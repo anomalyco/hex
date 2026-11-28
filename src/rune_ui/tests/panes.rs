@@ -3675,7 +3675,7 @@ fn modifier_only_shortcuts_choose_their_side() {
 #[test]
 fn a_side_that_would_collide_is_refused() {
     use crate::app_settings::{HotkeyBinding, HotkeyModifiers, ModifierSide};
-    let mut ui = fixture(DesktopShortcuts::Registered);
+    let mut ui = scenes::fixture(DesktopShortcuts::Registered);
     let option = |side| HotkeyBinding {
         modifiers: HotkeyModifiers {
             option: Some(side),
