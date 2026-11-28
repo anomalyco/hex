@@ -1,12 +1,12 @@
 import SafariServices
 import UIKit
 
-/// Hex's web pages for the iPhone app, under one base so they can move to
-/// `https://anoma.ly/hex` once the site's production deploy serves them (it 404s until then).
+/// Hex's web pages for the iPhone app.
 enum HexLinks {
-    static let site = URL(string: "https://dev.anoma.ly/hex")!
+    static let site = URL(string: "https://anoma.ly/hex")!
     static let privacyPolicy = site.appending(path: "privacy")
     static let support = site.appending(path: "iphone")
+    static let appStoreReview = URL(string: "itms-apps://itunes.apple.com/app/id6836837368?action=write-review")!
 }
 
 /// Opens a web page in Safari inside Hex (`SFSafariViewController`), over whatever is showing.

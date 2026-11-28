@@ -1303,13 +1303,6 @@ objc2::define_class!(
             with_window(|window| window.close());
         }
 
-        #[unsafe(method(togglePlayground:))]
-        fn toggle_playground(&self, _sender: Option<&AnyObject>) {
-            if crate::rune_ui::playground::enabled() {
-                with_window(|window| window.update(|_, tx| tx.toggle_playground()));
-            }
-        }
-
         #[unsafe(method(minimizeWindow:))]
         fn minimize_window(&self, _sender: Option<&AnyObject>) {
             let mtm = self.mtm();

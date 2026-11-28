@@ -40,6 +40,7 @@ fn main() {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     let mut command = std::process::Command::new(&hex);
     command.args(&arguments);
+    keep_standard_handles_to_hex_exe();
     let result = if opens_app(&arguments) {
         command.spawn().map(|_| 0)
     } else {
@@ -50,6 +51,33 @@ fn main() {
         Err(error) => {
             eprintln!("hex: couldn't start {}: {error}", hex.display());
             std::process::exit(1);
+        }
+    }
+}
+
+/// Windows hands a child every inheritable handle its parent holds. std
+/// gives `hex.exe` inheritable copies of these standard handles as its own,
+/// but the originals (inheritable when a shell passed in a pipe) would reach
+/// `hex.exe` too, under values it never sees as standard handles, and from
+/// there the resident Hex that `hex start` and `hex restart` open: the
+/// caller's pipe would stay open, and the shell reading it waiting, for as
+/// long as Hex runs. So only the copies cross into `hex.exe`.
+#[cfg(windows)]
+fn keep_standard_handles_to_hex_exe() {
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: reads this process's standard handle and clears only its
+        // inherit flag; the handle stays open and usable here.
+        unsafe {
+            let handle = GetStdHandle(id);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
         }
     }
 }

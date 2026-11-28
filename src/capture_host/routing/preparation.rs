@@ -127,6 +127,11 @@ impl Worker {
             app.as_deref(),
         );
         let site = rule.as_ref().map(site_of);
+        let pick_key = last_pick::key(
+            live.url.as_deref(),
+            live.terminal.as_deref(),
+            bundle_id.as_deref(),
+        );
         let early = look.router.run(|| {
             let evidence = smart::Evidence {
                 clues: ruled.clues.clone(),
@@ -179,6 +184,7 @@ impl Worker {
             bundle_id,
             rule,
             rule_match: scope,
+            pick_key,
             candidates: live.candidates,
             answer: answered.answer,
             send,
@@ -229,7 +235,20 @@ impl Worker {
                             sessions_error: live.error.clone(),
                         }
                     } else {
-                        look::evidence_for(&loaded, &bundle, live.clone())
+                        let mut evidence = look::evidence_for(&loaded, &bundle, live.clone());
+                        // Labs › Suggest the last session: where the last capture of
+                        // this site, terminal folder or app was sent by hand.
+                        let key = last_pick::key(
+                            live.url.as_deref(),
+                            live.terminal.as_deref(),
+                            loaded.target.bundle_id.as_deref(),
+                        );
+                        evidence.clues.extend(last_pick::clue(
+                            key.as_deref(),
+                            now_ms(),
+                            &evidence.candidates,
+                        ));
+                        evidence
                     };
                     let policy = if look.router.config().smart_routing {
                         smart::Policy::Weigh
@@ -357,6 +376,16 @@ impl Worker {
                 current.bundle_id.as_deref(),
                 current.app.as_deref(),
             );
+            // The finished look may have read a tab or a terminal folder the
+            // early one hadn't: a pick is remembered under the same key the
+            // clue was read from.
+            if let Some(key) = last_pick::key(
+                update.live.url.as_deref(),
+                update.live.terminal.as_deref(),
+                current.bundle_id.as_deref(),
+            ) {
+                current.pick_key = Some(key);
+            }
             current.candidates = update.live.candidates;
             current.url = update.live.url;
             if let Some(rule) = live_rule {

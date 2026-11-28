@@ -39,7 +39,7 @@ pub fn run(command: Option<&LabsCommand>) -> Result<()> {
         println!(
             "{}",
             crate::rune_ui::deep_link::labs_link(
-                crate::rune_ui::story_link::scheme(),
+                crate::rune_ui::deep_link::scheme(),
                 resolve(feature, Feature::shipped)?
             )
         );
@@ -137,7 +137,11 @@ fn live_typing_note() -> Option<&'static str> {
 
 /// The feature `name` names, if this OS has it and `reaches` admits it.
 /// Features that left Labs: `hex labs` still knows their names.
-const GRADUATED: [(&str, &str); 25] = [
+const GRADUATED: [(&str, &str); 27] = [
+    (
+        "meetings",
+        "meetings graduated: turn on Meetings in the Meetings pane, or hex settings set meetings.enabled true",
+    ),
     (
         "custom-models",
         "custom-models graduated: adding a model file and models found on this computer are always on now",
@@ -237,6 +241,10 @@ const GRADUATED: [(&str, &str); 25] = [
     (
         "dictate-while-annotating",
         "dictate-while-annotating graduated: the dictation shortcut always dictates while an Annotate capture records now",
+    ),
+    (
+        "playground",
+        "playground was removed: use `hex app -- --list-scenes` and `--snap` for headless scene renders",
     ),
 ];
 

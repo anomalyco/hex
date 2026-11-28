@@ -17,14 +17,12 @@ mod lines;
 mod share;
 
 use crate::desktop::i18n::tr;
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
-use std::time::Duration;
 
 use rune::{
-    Anim, Color, Cx, El, MotionIntent, Playground, ScrollSpec, Story, TextEdit, TextStyle,
-    Transition, Tx, col, effect, el, row, text,
+    Anim, Color, El, MotionIntent, ScrollSpec, TextEdit, TextStyle, Transition, Tx, col, effect,
+    el, row, text,
 };
 use rune_kit::{Button, ButtonVariant, TextInput};
 
@@ -50,7 +48,6 @@ const STAGE_W: f32 = 880.0;
 const STAGE_H: f32 = 620.0;
 const HUD_AT: [f32; 2] = [STAGE_W * 0.5, STAGE_H - 34.0];
 const HUD_SCALE: f32 = 1.0;
-const FRAME: Duration = Duration::from_millis(16);
 
 /// When the first card shows, and when it lights.
 const FIRST_ARRIVES: f64 = 0.3;
@@ -1040,72 +1037,6 @@ pub(super) fn page(p: Paint, s: &Onboard) -> Option<El> {
     )
 }
 
-/// The playground's game, answered by a script.
-pub(crate) struct Game {
-    play: Play,
-    script: Script,
-    hud: GameHud,
-    now: f64,
-    started: bool,
-    force_reduced: bool,
-    reduced: Cell<bool>,
-}
-
-impl Game {
-    fn new() -> Self {
-        Self {
-            play: Play::new(0.0, 0, 0),
-            script: Script::new(true),
-            hud: GameHud::default(),
-            now: 0.0,
-            started: false,
-            force_reduced: false,
-            reduced: Cell::new(false),
-        }
-    }
-
-    /// Plays again, in a new order after the first time.
-    fn restart(&mut self) {
-        let seed = if self.started { lines::fresh_seed() } else { 0 };
-        self.play = Play::new(self.now, seed, self.play.best);
-        self.script = Script {
-            keep: self.script.keep,
-            ..Script::new(self.script.streams)
-        };
-    }
-}
-
-pub(crate) fn add<S: 'static>(playground: Playground<S>) -> Playground<S> {
-    playground.story(
-        Story::new("Prototypes/Onboarding/Practice game", Game::new, view)
-            .poll(poll)
-            .trigger('r', "Play", |g, play| {
-                g.now = play.now();
-                g.restart();
-                play.wake_after(Duration::ZERO);
-            })
-            .variant("Streaming model", |_| {})
-            .variant("Model that doesn't stream", |g| g.script.streams = false)
-            .variant("Keep playing", |g| g.script.keep = true)
-            .variant("Reduce Motion", |g| g.force_reduced = true),
-    )
-}
-
-fn poll(g: &mut Game, now: f64, tx: &mut Tx) -> bool {
-    g.now = now;
-    // Plays on open, so headless renders and recordings start at once.
-    if !g.started {
-        g.restart();
-        g.started = true;
-    }
-    g.script.run(&mut g.play, now);
-    let peak = g.script.meter.map(|(_, peak)| peak);
-    g.hud
-        .step(&g.play, now, peak.is_some(), peak, g.reduced.get());
-    tx.wake_after(FRAME);
-    true
-}
-
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
@@ -1113,37 +1044,6 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 fn smooth(a: f32, b: f32, x: f32) -> f32 {
     let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-fn view(g: &Game, cx: &mut Cx<Game>) -> El {
-    let p = Paint::new(cx.system_dark(), cx.env().scale);
-    g.reduced.set(cx.is_reduced_motion() || g.force_reduced);
-    let caps = ["⌥".to_string()];
-    let stage = render(
-        p,
-        &g.play,
-        g.now,
-        g.reduced.get(),
-        &Look::<Game> {
-            caps: &caps,
-            hud: g.hud.frame(),
-            hud_changed: g.hud.changed,
-            title: "Clear your messages",
-            toggle: false,
-            warming: false,
-            reopen: false,
-            hint: None,
-            offer: None,
-            finish: Rc::new(|g: &mut Game| {
-                if !g.play.finish(g.now) {
-                    g.restart();
-                }
-            }),
-            done: Rc::new(Game::restart),
-            keep: Rc::new(|g: &mut Game| g.play.keep(g.now)),
-        },
-    );
-    el().key("game").w_full().h_full().center().child(stage)
 }
 
 /// The game at `t`, on its stage.

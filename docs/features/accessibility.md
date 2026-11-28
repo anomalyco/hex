@@ -20,7 +20,7 @@ Settings window                               // a11y.window
 ├── Root -> the window, named by its title
 ├── Sidebar -> a list; each pane a list item named by its title    // a11y.sidebar
 │   ├── The pane that shows -> selected; the others unselected
-│   ├── Labs and Playground -> list items too; Labs selected while its page shows
+│   ├── Labs -> a list item too; selected while its page shows
 │   │   └── Up and Down reach Labs from the last pane
 │   └── Select through accessibility (Invoke) -> the same switch as a click
 ├── Pane -> main; its title a level 1 heading, each card's label a level 2 heading

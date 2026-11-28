@@ -2,9 +2,9 @@
 //! (`crate::labs`), each off by default. Discover shows what's new, then
 //! every lab as a card under its group's collapsible header, and Turned on
 //! what's on. Each card shows its description and switch, and while on any
-//! settings the lab has of its own. A feature with its own pane (Meetings,
-//! Voice Filter, Playground, Modes editor) joins the main sidebar while on
-//! and is hidden while off.
+//! settings the lab has of its own. A feature with its own pane (Voice Filter,
+//! Modes editor) joins the main sidebar while on and is hidden
+//! while off.
 
 mod clipboard_phrase;
 mod group;
@@ -40,8 +40,8 @@ pub(super) static LABS_ICON: Icon = Icon {
 };
 
 /// The main sidebar's panes, in order: General, Output, the Modes editor
-/// while its lab is on, History, then the features turned on (Meetings and
-/// Voice Filter from Labs, Annotate in dev builds).
+/// while its lab is on, History, Meetings, Annotate, and Voice Filter while
+/// its lab or driver is on.
 pub(super) fn main_panes(ui: &Ui) -> Vec<Pane> {
     let mut panes = vec![Pane::General, Pane::Output];
     if Pane::Modes.shown(ui) {
@@ -61,7 +61,7 @@ pub(super) fn order(ui: &Ui) -> Vec<Pane> {
     main_panes(ui)
 }
 
-/// A sidebar item that isn't a pane: Labs, or the playground. Its slot
+/// A sidebar item that isn't a pane (Labs). Its slot
 /// takes presses in the gaps around it too; assistive technology sees the
 /// item alone, selected while `on`. A focusable item joins the navigation
 /// list's arrows.
@@ -116,22 +116,6 @@ fn nav_row(
         .pb(NAV_ROW_GAP / 2.0)
         .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| in_slot(ui, tx))
         .child(item.grow(1.0))
-}
-
-/// The Playground item while Labs › Playground is on (dev builds only): it
-/// opens it.
-pub(super) fn playground_nav(ui: &Ui, p: Paint) -> Option<El> {
-    (Feature::Playground.shipped() && ui.settings.labs.playground).then(|| {
-        nav_row(
-            p,
-            "nav-playground",
-            &SPARKLES,
-            "Playground",
-            false,
-            false,
-            |_: &mut Ui, tx: &mut Tx| tx.open_playground(),
-        )
-    })
 }
 
 /// The Labs item: opens the Labs page.
@@ -654,9 +638,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
         None => row(feature, icon),
     };
     let mut rows = Vec::new();
-    if caps.meetings {
-        rows.push(row(Feature::Meetings, Some(Pane::Meetings.icon())));
-    }
     if caps.fun && Feature::VoiceFilter.managed().is_some() {
         rows.push(row(Feature::VoiceFilter, Some(&VOICE_FILTER_ICON)));
     } else if caps.fun {
@@ -673,7 +654,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
             ..voice_filter
         });
     }
-    rows.push(row(Feature::Playground, Some(&SPARKLES)));
     let live_text = row(Feature::LiveText, Some(&WAVE));
     rows.push(Row {
         note: live_text_note(ui),
@@ -710,6 +690,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // macOS's menu bar, capsule, and Meetings pane offer the switch.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingMicrophoneMute, None));
+            // macOS's Accessibility client reads the call app's window.
+            rows.push(row(Feature::MeetingSpeakerNames, None));
         }
         // macOS's status item lists them, from the meeting controller's own
         // calendar read.
@@ -811,6 +793,13 @@ fn rows(ui: &Ui) -> Vec<Row> {
             if Feature::AnnotateReplay.on_this_os() {
                 rows.push(row(Feature::AnnotateReplay, Some(Pane::Annotate.icon())));
             }
+            // Hex's session tap hands a finished capsule the capture shortcut.
+            #[cfg(hex_capture)]
+            if ui.platform.scrawl.is_some() {
+                rows.push(row(Feature::AnnotateShortcutPastes, Some(&KEYBOARD)));
+                // Hex's session tap hands the open suggestions their arrow keys.
+                rows.push(row(Feature::AnnotateArrowSuggestions, Some(&KEYBOARD)));
+            }
         }
     }
     // The ISO section key, left of 1, may be a shortcut with no modifier
@@ -852,6 +841,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     // Linux renders of macOS scenes leave it out.
     if caps.os == super::platform::Os::Macos && cfg!(target_os = "macos") {
         rows.push(row(Feature::CleanupTagger, Some(&SPARKLES)));
+        rows.push(row(Feature::CleanupTaggerV2, Some(&SPARKLES)));
     }
     // Every OS writes each dictation in the chosen style after its
     // corrections and before its transformations.
@@ -970,6 +960,14 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::CopyCaptureZip, Some(&FOLDER)));
         rows.push(row(Feature::AnnotateAgentTools, Some(&TERMINAL)));
         rows.push(row(Feature::AnnotateAgentInstall, Some(&TERMINAL)));
+        rows.push(row(
+            Feature::AnnotateLastSession,
+            Some(Pane::Annotate.icon()),
+        ));
+        rows.push(row(
+            Feature::AnnotateRepeatSend,
+            Some(Pane::Annotate.icon()),
+        ));
         let locked = crate::policy::Policy::current().locks(crate::policy::Lock::Annotate);
         rows.push(Row {
             lab: Lab::Annotate,
@@ -1045,9 +1043,7 @@ fn row_key(lab: Lab) -> &'static str {
         Lab::Annotate => return "lab-annotate",
     };
     match feature {
-        Feature::Meetings => "lab-meetings",
         Feature::VoiceFilter => "lab-voice-filter",
-        Feature::Playground => "lab-playground",
         Feature::LiveText => "lab-live-text",
         Feature::FasterLiveText => "lab-faster-live-text",
         Feature::FailureNotices => "lab-failure-notices",
@@ -1070,6 +1066,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::CleanUpWithAppleIntelligence => "lab-clean-up",
         Feature::NeutralVoice => "lab-neutral-voice",
         Feature::CleanupTagger => "lab-clean-up-what-i-say",
+        Feature::CleanupTaggerV2 => "lab-clean-up-what-i-say-v2",
         Feature::SecondDictationShortcut => "lab-second-dictation-shortcut",
         Feature::MoreDictationShortcuts => "lab-more-dictation-shortcuts",
         Feature::TerminalPasteShortcut => "lab-terminal-paste-shortcut",
@@ -1112,6 +1109,10 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::CopyCaptureZip => "lab-copy-capture-zip",
         Feature::AnnotateAgentTools => "lab-annotate-agent-tools",
         Feature::AnnotateAgentInstall => "lab-annotate-agent-install",
+        Feature::AnnotateShortcutPastes => "lab-annotate-shortcut-pastes",
+        Feature::AnnotateLastSession => "lab-annotate-last-session",
+        Feature::AnnotateRepeatSend => "lab-annotate-repeat-send",
+        Feature::AnnotateArrowSuggestions => "lab-annotate-arrow-suggestions",
         Feature::MeetingImport => "lab-meeting-import",
         Feature::TranscriptEdits => "lab-transcript-edits",
         Feature::OpenCodeInWsl => "lab-opencode-in-wsl",
@@ -1140,6 +1141,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::MeetingIndicatorDisplay => "lab-meeting-indicator-display",
         Feature::MeetingAudioSource => "lab-meeting-audio-source",
         Feature::MiddleMouseDictation => "lab-middle-mouse-dictation",
+        Feature::MeetingSpeakerNames => "lab-meeting-speaker-names",
     }
 }
 
