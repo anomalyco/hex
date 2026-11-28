@@ -129,6 +129,8 @@ export default function Below() {
           <a href={withBase("/changelog")}>Changelog</a>
           <a href={withBase("/meetings/")}>Meetings</a>
           <a href={withBase("/mcp")}>MCP</a>
+          <a href={withBase("/mac")}>Mac</a>
+          <a href={withBase("/windows")}>Windows</a>
           <a href={withBase("/linux")}>Linux</a>
           <a href={withBase("/iphone")}>iOS</a>
           <a href={withBase("/android")}>Android</a>
@@ -138,6 +140,7 @@ export default function Below() {
         <nav className="site-footer__links site-footer__links--compare" aria-label="Compare Hex">
           <a href={withBase("/vs-wispr-flow")}>Hex vs Wispr Flow</a>
           <a href={withBase("/vs-superwhisper")}>Hex vs Superwhisper</a>
+          <a href={withBase("/vs-granola")}>Hex vs Granola</a>
         </nav>
         <div className="copyright">
           <img src={signature} alt="" aria-hidden="true" width={163} height={64} />

@@ -276,6 +276,26 @@ Labs are features Hex is trying out. Each is off until it is turned on in
 Settings › Labs or with `hex labs on <id>`. They are listed, with one page
 each, at https://anoma.ly/hex/labs. Stable builds never list Dev-only labs.
 
+## Mac
+
+Hex for Mac needs Apple silicon and macOS 15 or later. Install the DMG or
+`brew install --cask anomalyco/tap/hex`. Hold Option to dictate; Paste Last is
+Option-Shift-V. Models: Parakeet, Whisper, Apple Speech, or a compatible GGUF
+file. Meetings records system audio through a Core Audio process tap, or
+ScreenCaptureKit with Screen Recording, and Apple Intelligence can write a
+title and short summary on the Mac. Hex for iPhone is a keyboard on the App
+Store. Page: https://anoma.ly/hex/mac
+
+## Windows
+
+Hex for Windows runs on 64-bit Windows 10 and 11, x64 (with AVX2) and ARM64.
+The installer needs no administrator rights and puts `hex` on the PATH. Hold
+left Alt to dictate; Paste Last is Ctrl+Alt+V. x64 transcribes on the GPU
+through Vulkan 1.2 when the driver has it, otherwise on the CPU; ARM64 on the
+CPU. Meetings records the call's outputs through WASAPI loopback. With Labs ›
+OpenCode in WSL on, Hex uses an OpenCode running in WSL2. Page:
+https://anoma.ly/hex/windows
+
 ## Linux
 
 Hex for Linux needs x86_64 (with AVX2) or ARM64, with glibc 2.36 or
@@ -306,6 +326,17 @@ November 28, 2026, and says when the other app may fit better.
   free, works on X11 and Wayland, and has meetings, the CLI, and `hex mcp` on
   Mac, Windows, and Linux. Superwhisper runs on
   Intel Macs and macOS 14; Hex needs Apple silicon and macOS 15.
+- Hex vs Granola: https://anoma.ly/hex/vs-granola. Both record meetings
+  from the microphone and system audio with no bot. Granola transcribes in
+  the cloud, needs a live connection, deletes the audio after transcription,
+  and stores notes and transcripts on AWS in the US. It runs on Mac (macOS
+  14.2+), Windows, iPhone, Android, and Apple Watch, needs a Google,
+  Microsoft, or SSO account, and has a free plan with 30 days of meeting
+  history and paid Business and Enterprise plans. Its MCP server is remote.
+  Hex transcribes on your computer, keeps transcripts there as Markdown, is
+  free and open source, runs on Linux, and serves meetings locally with
+  `hex mcp`. Granola names speakers in Meet, Zoom, and Teams and has team
+  workspaces; Hex labels the microphone You and everyone else Them.
 
 ## Common questions
 
@@ -332,7 +363,8 @@ record, separate remote speakers, or send audio to a cloud service.
 ## Links
 
 - https://anoma.ly/hex/ · https://anoma.ly/hex/meetings/ · https://anoma.ly/hex/mcp
-- https://anoma.ly/hex/linux · https://anoma.ly/hex/vs-wispr-flow · https://anoma.ly/hex/vs-superwhisper
+- https://anoma.ly/hex/mac · https://anoma.ly/hex/windows · https://anoma.ly/hex/linux
+- https://anoma.ly/hex/vs-wispr-flow · https://anoma.ly/hex/vs-superwhisper · https://anoma.ly/hex/vs-granola
 - https://anoma.ly/hex/changelog · https://anoma.ly/hex/iphone · https://anoma.ly/hex/android
 - https://anoma.ly/hex/docs/transforms · https://anoma.ly/hex/docs/admin
 - https://github.com/anomalyco/hex · https://github.com/anomalyco/hex/blob/dev/docs/transcript-cli.md

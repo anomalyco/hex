@@ -110,7 +110,7 @@ hex mcp                               <span># the same meetings, over MCP</span>
 <h2>Questions</h2>
 ${questions}
 
-<p class="mx__links"><a href="${withBase("/")}">Get Hex</a> · <a href="${withBase("/linux")}">Hex for Linux</a> · <a href="${withBase("/vs-wispr-flow")}">Hex vs Wispr Flow</a> · <a href="${withBase("/vs-superwhisper")}">Hex vs Superwhisper</a> · <a href="https://github.com/anomalyco/hex/blob/dev/docs/transcript-cli.md">Transcript CLI docs</a></p>
+<p class="mx__links"><a href="${withBase("/")}">Get Hex</a> · <a href="${withBase("/mac")}">Mac</a> · <a href="${withBase("/windows")}">Windows</a> · <a href="${withBase("/linux")}">Linux</a> · <a href="${withBase("/vs-granola")}">Hex vs Granola</a> · <a href="${withBase("/vs-wispr-flow")}">Hex vs Wispr Flow</a> · <a href="${withBase("/vs-superwhisper")}">Hex vs Superwhisper</a> · <a href="https://github.com/anomalyco/hex/blob/dev/docs/transcript-cli.md">Transcript CLI docs</a></p>
 </section>
 `
 }
