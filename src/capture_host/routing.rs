@@ -25,6 +25,7 @@ use scrawl_capture::{Router, RouterConfig, RouterDirs, RuleKind, Undone};
 
 use super::{SharedOutcomes, lock};
 
+mod last_pick;
 mod opencode;
 mod preparation;
 pub(crate) mod rule_match;
@@ -449,6 +450,9 @@ struct Routed {
     rule: Option<(RuleKind, String)>,
     /// Structured match scope for the post-send `Always…` configurator.
     rule_match: Option<RuleMatch>,
+    /// What a hand pick of this capture is remembered under (Labs › Suggest
+    /// the last session).
+    pick_key: Option<String>,
     candidates: Vec<smart::Candidate>,
     answer: RouteAnswer,
     /// The send, hold, delivery, and undo lifecycle; [`CaptureRoute::delivery`]
@@ -693,6 +697,7 @@ impl Worker {
             .as_mut()
             .is_some_and(|current| current.send.cancel_scheduled())
         {
+            last_pick::cancelled(self.current.as_ref());
             self.publish();
             return;
         }
@@ -704,6 +709,7 @@ impl Worker {
             forget_rule(&saved);
         }
         if self.take_back() {
+            last_pick::taken_back(self.current.as_ref());
             self.publish();
         }
     }
@@ -806,6 +812,7 @@ impl Worker {
             "capture sent"
         );
         let saved = if outcome.succeeded_or_queued() {
+            last_pick::sent(current, via == Some("chosen"), &dest);
             rule_spec.and_then(persist_rule)
         } else {
             None
@@ -1199,11 +1206,14 @@ fn answer_for(
             smart::Source::Rule | smart::Source::AppRule | smart::Source::TerminalRule,
         )) => Some(AutoSendBy::Rule),
         Some(smart::Basis::Jev) if jev_auto_send => Some(AutoSendBy::Jev),
+        // Labs › Repeat the last send: a pick made minutes ago.
+        _ if last_pick::sends(to) => Some(AutoSendBy::LastPick),
         _ => None,
     };
     let mut answered = match decided {
         // Saved site, terminal, or app rules always auto-send; confident Jev
-        // picks auto-send only when `Auto-send with Jev` is enabled.
+        // picks auto-send only when `Auto-send with Jev` is enabled, and a
+        // pick made minutes ago only with Labs › Repeat the last send.
         Decided::Judged(smart::Decision::Send { to, instead }) if auto_by(&to).is_some() => {
             let by = auto_by(&to).expect("checked");
             let dest = smart::destination_of(&to, url);
@@ -1311,6 +1321,7 @@ fn why(via: &str) -> &str {
         "document" => "same file",
         "app" => "same app",
         "title" => "same window",
+        "last-pick" => "last one went here",
         "weighed" => "recent",
         _ => "",
     }

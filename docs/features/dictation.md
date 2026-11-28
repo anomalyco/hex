@@ -701,7 +701,9 @@ Corrected transcript (speech Labs, then Global's and the mode's corrections)
      │   Neutral voice, a voice prompt   -> skipped, nothing recorded
      ├── Words -> chunks -> tagger (Core ML, CPU only, 150 ms)
      │   -> guard (keeps names, numbers, and vocabulary terms that were not
-     │      corrected out loud) -> render
+     │      corrected out loud, comparative "like", and distinct parallel items;
+     │      keeps a correction when it would lose an anaphoric noun or strand
+     │      a contradictory "Yes," / "No,") -> render
      ├── Model still downloading, late, or failing
      │   -> the corrected words as heard, and History says why
      └── Only ever removes words that were heard
@@ -716,6 +718,34 @@ off nothing is fetched or loaded. One copy stays loaded while the lab is on,
 and Labs › Free memory when idle frees it with the speech model. See
 [labs.md](labs.md) for the stage, the install, the fallbacks, and the checks.
 Not observed: a real dictation through the running app with the lab on.
+
+### Clean Up What I Say v2 (Dev Labs, macOS)
+
+Developer builds have Labs › Clean up what I say v2
+(`labs.cleanup_tagger_v2`, off by default). While it is on it runs in place of
+v1, under the same rules for what is cleaned, with the next cleanup tagger: four
+answers per word (keep or delete, punctuation, case, and span), so it also
+writes spoken numbers, amounts, times, units, emails, links, and code as text
+("two hundred fifty milliseconds" becomes "250 milliseconds").
+
+```text
+Words, one line at a time -> byte-level BPE (the folder's tokenizer.json)
+  -> Core ML (CPU only, 150 ms) -> four heads per word
+  -> KEEP bias + minimum edit probability (runtime.json)
+  -> a correction keeps its words unless it has both a cue and what it takes back
+  -> outside a correction, a run with a name, number, negation, hyphenated
+     compound, or vocabulary term stays whole
+  -> spans written by fixed grammars, or as heard when one does not parse
+```
+
+Nothing downloads: the model is the folder `<models>/cleanup-v2/`
+(`HEX_CLEANUP_V2_DIR` overrides it) with `CleanupTaggerV2.mlpackage`,
+`tokenizer.json`, and an optional `runtime.json`. The package is compiled once
+next to itself. A missing folder, a late answer, or a failed run pastes the
+words as heard, and History says why. `parity_tests` hold the decoder and
+renderer to the tagger's Python reference on recorded model logits and 600
+recorded lines; the real-model test runs by hand. Not observed: a real dictation
+through the running app with the lab on.
 
 ### Rewrite With Nearby Text (Labs, macOS)
 
@@ -1040,6 +1070,14 @@ takes the paste.
 Windows paste                                     // dictate.windows-paste-target
 ├── Capture starts -> The window in front is remembered, with its process
 ├── Target is an app -> Ctrl+V goes there
+│   └── Windows rejects the chord (SendInput accepts fewer events: an
+│       elevated window, or security software such as 360 Total Security
+│       blocking Hex's simulated input, #2975) -> the job fails with the error
+│       tone, the transcript stays on the clipboard (no restore), and the HUD
+│       notice says to press Ctrl+V and names both likely causes. Like the
+│       macOS refused-paste notice, it shows even with Labs › Failure notices
+│       off; the sent/total counts go to the log only. A YOLO Return rejected
+│       the same way fails with a short "Windows blocked Hex's Return key"
 ├── Target is the shell
 │   ├── The remembered window is still its process's, alive, visible, not
 │   │   minimized, not Hex's, not the shell
@@ -1075,7 +1113,12 @@ Checks: `the_desktop_and_taskbars_take_no_paste`,
 `another_process_using_a_shell_class_is_not_the_shell` in
 [paste_target.rs](../../src/dictation/paste_target.rs), and
 `a_copied_dictation_completes_the_practice_like_a_paste` in
-[practice.rs](../../src/rune_ui/practice.rs). Proof limits: the classification
+[practice.rs](../../src/rune_ui/practice.rs). The blocked-paste notice:
+`a_refused_paste_is_shown_with_failure_notices_off` in
+[live_text.rs](../../src/rune_ui/live_text.rs),
+`known_microphone_failures_get_an_actionable_explanation` in [activity.rs](../../src/desktop/activity.rs), and
+`the_blocked_windows_paste_notice_has_every_language` in
+[i18n.rs](../../src/desktop/i18n.rs). Proof limits: the classification
 and the practice mapping are unit-tested only; the foreground read, the return
 attempt, and the copy fallback have not run on a real Windows PC.
 
@@ -1813,15 +1856,18 @@ Keep ready -> Press shortcut                          // dictate.boundaries
   -> Linux: press and release placed on the stream clock (newest chunk's end
      plus the time since it arrived), so large chunks add no pre-press audio
   -> Delayed handling still uses original event boundaries
-  -> Release excludes audio captured after physical release + 200 ms
+  -> Release keeps a silence-aware tail; sustained trailing speech can grow it
 
 Release or locked finishing press                     // dictate.release-tail
   -> Hold threshold judged on the physical release alone
-  -> Wait for audio through release + 200 ms (POST_RELEASE_TAIL)
-     ├── Arrives -> Clip ends exactly at release + 200 ms
+  -> Base tail: 200 ms (POST_RELEASE_TAIL)
+     ├── Already quiet for 60+ ms -> Credit complete pre-release quiet frames,
+     │   keeping max(40 ms, 200 ms - quiet time) after release
+     │   └── All frames through that end must arrive and still be quiet
+     ├── Active/ambiguous energy, renewed sound, missing audio -> Keep base tail
      └── Stream stalls/fails -> Finish within tail + 100 ms with what arrived
-  -> The live stream is capped there when the finish begins (limit_stream_to):
-     a tail that grows to 600 ms, or a wait for the stop tone to pass, is fed
+  -> The live stream is capped at release + 40 ms when the finish begins
+     (limit_stream_to): any longer tail, or a wait for the stop tone to pass, is fed
      to the stream as the finished clip's remainder, never as live audio
   -> Not short taps, voice controls, programmatic stop, or meetings
   -> Linux and Windows wait the same tail; Linux ends at the release it observes
@@ -1940,9 +1986,26 @@ silent), `restoring_without_a_mute_runs_its_callback_first`, and
 (unmute, then tone) is checked by reading the code, not on a muted device, and a
 physical F12 release has not been recorded.
 
+**Silence-aware release:** the existing frame-energy tracker distinguishes quiet
+from merely not meeting its speech threshold. Once at least 60 ms before key-up
+is confirmed quiet, complete quiet frames subtract from the 200 ms base tail,
+with a 40 ms minimum. Every frame through the shortened endpoint must also be
+quiet and already classified, including resampler delay. A quiet consonant above
+the noise floor, renewed speech, a captured stop tone, invalid samples, or missing
+audio prevents an early finish. Padded stream gaps are not silence evidence.
+The speech-path extension below remains unchanged. The live stream stops at the
+shortest possible tail while this is decided; the finished clip supplies any
+remainder.
+
+Automated checks use synthetic audio at 8, 16, 44.1, and 48 kHz, low-SNR endings,
+resumed speech, stream limits, missing frames, and bounded history.
+`release_tail_latency_budget` checks at least 120 ms saved on its already-quiet
+16 kHz cases. These are sample-timeline measurements; end-to-end release-to-paste
+latency and real-microphone consonant preservation are not established by them.
+
 **Growing tail, November 3, 2026 (issue 1101):** stopping while still saying
 the last word cut it partway, and the model guessed another word. The 200 ms
-tail is now the minimum: when sustained speech (100 ms of 20 ms frames 12 dB
+tail remains the speech-path minimum: when sustained speech (100 ms of 20 ms frames 12 dB
 over the noise floor, syllable gaps up to 40 ms) runs into its end, capture
 continues until 160 ms of quiet or 600 ms after the release
 (`DictationCapture::release_tail`, `MAX_RELEASE_TAIL`). A key click is too
@@ -1990,10 +2053,12 @@ Model advertises streaming, GPU device             // dictate.streaming
   Shortcut capture passes the hold threshold (Toggle on Windows and Linux: on press)
     -> Open one live stream; feed the 16 kHz backlog, then every 160 ms
        // same audio as the final clip, pre-roll included; never blocks capture
-  Release -> Collect the release tail (200 ms, up to 600 ms while speech goes on)
+       └── Unified English with no live words to show (Live text, Stop phrase,
+           or a board asking for them) -> No stream; whole clip after release  // #1933
+  Release -> Collect the release tail (40–200 ms when already quiet; up to 600 ms during speech)
     -> Finish with the complete clip
     -> Feed any unfed remainder
-    -> The finish caps the stream at release + 200 ms when it begins
+    -> The finish caps the stream at release + 40 ms when it begins
        // audio captured while the tail decides is trimmed unless the tail grows
     -> Unified English: feed 400 ms of silence, as the whole clip gets (every OS)
     -> Finalize -> Final text
@@ -2351,6 +2416,24 @@ latency was not measured. Checks:
 `text_with_nothing_before_the_closers_fails_the_mark_check`, and
 `only_unified_english_streams_require_a_closing_mark` (synthetic text). Not
 measured on a real model or microphone.
+
+**Changed November 28, 2026 (issue 1933 latency):** in real dictation logs about
+80% of Unified English streams failed the mark check. A stream's finalize took
+about 100 ms at the median and the whole-clip run came after it, so a fallback
+dictation finished in about 220 ms at the median against 100 ms for an accepted
+stream. Replaying such clips whole put the mark back on about 58% of them, so
+the check stays. Decoding only the last 2–6 s did not reproduce the whole
+clip's mark reliably (a 4 s tail missed it on about a third of clips). A
+Unified English dictation now opens a stream only when it shows live words
+(Labs › Live text, Stop phrase, or a board that asks for them); otherwise it
+transcribes the whole clip once (`source=offline`): the same text the fallback
+gave, without the stream's finalize first. Other streaming models are
+unchanged. Checks:
+`a_unified_english_dictation_without_live_text_decodes_the_clip_once`,
+`a_unified_english_dictation_with_live_text_still_streams`, and
+`other_streaming_models_stream_without_live_text` (fake engine). Latency
+figures come from dictation logs and local-API replays on one Mac, not from a
+benchmark of this build.
 
 **Fixed November 22, 2026 (opening slack, Unified English):** the opening
 check used the trailing check's 400 ms slack, but Unified English's first-word
@@ -3515,9 +3598,8 @@ island fit. At the bottom, the window's bottom edge sits on `visibleFrame.y`
 and `Layout.center` moves the plate down inside it by the shadow padding, so
 the window never crosses onto a display below. Notch metrics come from `safeAreaInsets.top` and
 `auxiliaryTopLeftArea`/`auxiliaryTopRightArea`; the bar's height from
-`NSStatusBar.systemStatusBar.thickness`. HUD Lab tunes it live in debug
-builds, and in release builds while the `playground` experiment is on
-(Settings › Labs › HUD Lab):
+`NSStatusBar.systemStatusBar.thickness`. HUD Lab (`mac-hud-lab` scene)
+tunes it live:
 
 ```ts
 HUD Lab
@@ -3532,27 +3614,6 @@ HUD Lab
 └── Leave the pane or close the window -> The demo hides; unsaved values
     stay on the HUD until Hex restarts
 ```
-
-The playground (⇧⌘D, experiment `playground`) lists HUD stories
-([hud_stories.rs](../../src/rune_ui/hud_stories.rs)),
-so every combination plays without HUD Lab:
-
-```ts
-Prototypes › HUD                             // R plays, P next look, A auto level, S stop
-├── Notch, Pretend notch, Menu bar, Below the menu bar -> A whole dictation
-│   from that placement; variants <look>-<ending>: flow, pulse, or sweep
-│   with done, cancel (while recording), or fail (while processing)
-├── Processing -> Records, then holds processing 12 s
-├── Your voice -> Waits for your shortcut and meters your microphone
-│   └── Both: variants hud-lab, notch, pretend-notch, menu-bar, below
-└── Links name the story and variant:
-    hex://story/prototypes/hud/notch?variant=pulse-fail&play=1
-```
-
-The HUD is its own Rune overlay, not a view in the window, so a story drives
-the real HUD at the top of the screen and its stage only says what it shows. Playing a story
-puts its placement and look into the one tuning it shares with HUD Lab
-(`rune_hud::dot_scope::lab`).
 
 Hex meters no spectrum, so the prototype's band emphasis is the same for
 every component.

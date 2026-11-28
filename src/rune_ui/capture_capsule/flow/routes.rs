@@ -18,8 +18,17 @@ pub(super) fn short(name: &str) -> String {
     format!("{}…", cut.trim_end())
 }
 
-pub(super) fn refine(mut routed: Routed, route: Route, _now: f64, suggest: bool) -> Routed {
+pub(super) fn refine(
+    mut routed: Routed,
+    route: Route,
+    _now: f64,
+    suggest: bool,
+    arrows: Option<Open>,
+) -> Routed {
     let resolving = matches!(routed.route, Route::ResolvingRule { .. });
+    // Sessions to arrow through arrive for the first time: a list that was
+    // folded, or one already showing, is left as it is.
+    let listless = sections(&routed.route) == (&[][..], &[][..]);
     let selected = routed.open.as_ref().and_then(|open| {
         list(&routed.route, open)
             .rows
@@ -29,6 +38,14 @@ pub(super) fn refine(mut routed: Routed, route: Route, _now: f64, suggest: bool)
     routed.route = keep_rows(&routed.route, route);
     if resolving && suggest && matches!(routed.route, Route::Guess { .. }) {
         routed.open = Some(Open::suggesting());
+    }
+    if listless
+        && routed.open.is_none()
+        && !routed.sending
+        && !routed.delivered
+        && let Some(open) = arrows
+    {
+        routed.open = Some(open);
     }
     if let Some(open) = &mut routed.open {
         let rows = list(&routed.route, open).rows;

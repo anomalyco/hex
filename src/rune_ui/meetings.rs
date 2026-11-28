@@ -1,27 +1,25 @@
-//! The Meetings pane (macOS beta): recorded calls by day with their status,
-//! search, a detail with notes, the live or final transcript as turns,
-//! Copy transcript, Rename, an overflow menu (copy summary, reveal,
-//! summarize, delete), and the two-step trash confirmation. Recording is
-//! started and stopped from the header, whose `Recordings | Settings` switch
-//! also shows the feature's settings (Call recording, Calendar, Detected
-//! calls). With Meetings off, the pane is the opt-in card alone.
+//! The Meetings pane: recorded calls by day with their status, search, a
+//! detail with notes, the live or final transcript as turns, Copy transcript,
+//! Rename, an overflow menu (copy summary, reveal, summarize, delete), and the
+//! two-step trash confirmation. Recording is started and stopped from the
+//! header, whose `Recordings | Settings` switch also shows the feature's
+//! settings (When a call starts, After a meeting, Export, Advanced). With
+//! Meetings off, the pane shows its one-screen setup.
 //!
-//! The meetings store and controller are macOS-only, so the pane reads
-//! [`Meeting`] values the host loads (formatted with `meeting::day_label`,
-//! `meeting::clock`, and the coalesced transcript) and sends
-//! [`MeetingRequest`]s back. Scenes feed [`MeetingsPane::fixture`].
+//! The pane reads [`Meeting`] values the host or window loads (formatted with
+//! `meeting::day_label`, `meeting::clock`, and the coalesced transcript) and
+//! sends [`MeetingRequest`]s back. Scenes feed [`MeetingsPane::fixture`].
 
 use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::{
-    Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Loader, Menu as KitMenu,
-    MenuItem, Placement, TextInput,
+    Button, ButtonVariant, ControlSize, Loader, Menu as KitMenu, MenuItem, Placement, TextInput,
 };
 
 use super::controls::{
-    ButtonKind, DESCRIPTION, Paint, button, card, page, pulsing_dot, segmented_tx,
+    ButtonKind, DESCRIPTION, METRICS, Paint, button, card, page, pulsing_dot, segmented_tx,
 };
 use super::list_detail::{self as ld, Item};
-use super::lists::{Tone, dismissible_error_panel, error_panel, tone_tag};
+use super::lists::{Tone, dismissible_error_panel, error_panel, status_pill};
 use super::notes_writer::NotesWriter;
 use super::platform::MeetingRequest;
 use super::{Menu, Ui};
@@ -32,6 +30,7 @@ pub(in crate::rune_ui) mod audio_source;
 mod detail;
 mod fixture;
 mod selection;
+mod setup;
 
 use detail::*;
 
@@ -162,9 +161,9 @@ pub(super) enum View {
 }
 
 /// Meetings is on, so the pane lists recordings and settings instead of the
-/// opt-in card (`MeetingSettings::available`; scenes leave `developer` off).
+/// setup screen (`MeetingSettings::available`; scenes leave `developer` off).
 pub(super) fn available(ui: &Ui) -> bool {
-    crate::labs::Feature::Meetings.managed().is_none()
+    !crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
         && (ui.settings.meetings.enabled || ui.platform.developer)
 }
 
@@ -373,9 +372,8 @@ fn copy(ui: &mut Ui, tx: &mut Tx, id: String, what: impl Into<String>, text: Str
     ui.meetings.copied = Some((id, what.into()));
 }
 
-/// The status tag; `Ready` only in the detail header, so the list stays
-/// quiet for finished meetings.
-/// The detail's status, while it is one worth a tag.
+/// The detail's status as a soft pill, while it is one worth showing; a
+/// finished meeting shows none.
 pub(super) fn status_tag(p: Paint, status: Status, stop_pending: bool) -> Option<El> {
     let (label, tone) = match status {
         Status::Recording if stop_pending => (tr("Transcribing"), Tone::Accent),
@@ -385,7 +383,7 @@ pub(super) fn status_tag(p: Paint, status: Status, stop_pending: bool) -> Option
         Status::Interrupted => (tr("Interrupted"), Tone::Neutral),
         Status::Failed => (tr("Failed"), Tone::Danger),
     };
-    Some(tone_tag(p, "status", label, tone))
+    Some(status_pill(p, "status", label, tone))
 }
 
 /// Escape in the Meetings pane: the selection's confirmation or selection
@@ -400,12 +398,12 @@ pub(super) fn cancel_edit(ui: &mut Ui) -> bool {
     renaming || deleting
 }
 
-/// The opt-in card while Meetings is off; otherwise the header's view
+/// The setup screen while Meetings is off; otherwise the header's view
 /// switch and Start/Stop, then the recordings or the settings.
 pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     if !available(ui) {
-        if crate::labs::Feature::Meetings.managed().is_none() {
-            return (Vec::new(), off_state(p));
+        if !crate::policy::Policy::current().locks(crate::policy::Lock::Meetings) {
+            return (Vec::new(), setup::setup(ui, p, layer));
         }
         let content = page("content").child(card(
             p,
@@ -836,72 +834,15 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
     )
 }
 
-/// The pane while Meetings is off: what it does and its one
-/// action, Turn on Meetings.
-fn off_state(p: Paint) -> El {
-    col()
-        .key("meetings-off")
-        .grow(1.0)
-        .shrink()
-        .center()
-        .gap(6.0)
-        .pb(40.0)
-        .child(
-            rune::el()
-                .key("badge")
-                .size(40.0, 40.0)
-                .mb(6.0)
-                .radius(p.k.radius.lg)
-                .fill(p.k.c.layer_01)
-                .center()
-                .child(
-                    rune::icon(super::sidebar::Pane::Meetings.icon(), 20.0)
-                        .key("icon")
-                        .color(p.k.c.icon_faint),
-                )
-                .a11y_hidden(),
-        )
-        .child(
-            text(tr("Record your calls"))
-                .key("title")
-                .font(p.k.ty.ui_medium)
-                .color(p.text()),
-        )
-        .child(
-            text(tr("Local transcripts and notes for your calls."))
-                .key("hint")
-                .font(DESCRIPTION)
-                .color(p.muted())
-                .align(rune::Align::Center)
-                .wrap()
-                .w(300.0),
-        )
-        .child(row().key("cta").mt(12.0).child(button(
-            p,
-            "meetings-turn-on",
-            tr("Turn on Meetings"),
-            ButtonKind::Primary,
-            |ui: &mut Ui, _| {
-                ui.update(|settings| settings.meetings.enabled = true);
-            },
-        )))
-}
-
 /// The first-run pane, with Start recording as its one action
 /// and where meetings are kept.
 fn empty_state(ui: &Ui, p: Paint) -> El {
-    use crate::app_settings::MeetingRetention;
-    let kept = ui
-        .settings
-        .meetings
-        .retention
-        .unwrap_or(MeetingRetention::DEFAULT);
-    let where_kept = match kept {
-        MeetingRetention::Forever => tr("Meetings stay on this Mac.").to_owned(),
-        kept => tr_fill(
-            "Kept in Hex on this Mac for {}, then moved to the Trash. Exported Markdown stays.",
-            tr(kept.label()),
-        ),
+    use crate::app_settings::MeetingPolicy;
+    // Says what happens next, from the answer setup chose.
+    let hint = match ui.settings.meetings.default_policy {
+        MeetingPolicy::Ask => tr("Hex offers to record when a call starts."),
+        MeetingPolicy::AlwaysRecord => tr("Hex starts recording when a call starts."),
+        MeetingPolicy::NeverOffer => tr("Record a call to get its transcript and notes here."),
     };
     col()
         .key("meetings-empty")
@@ -932,7 +873,7 @@ fn empty_state(ui: &Ui, p: Paint) -> El {
                 .color(p.text()),
         )
         .child(
-            text(tr("Record a call to get its transcript and notes here."))
+            text(hint)
                 .key("hint")
                 .font(DESCRIPTION)
                 .color(p.muted())
@@ -947,15 +888,7 @@ fn empty_state(ui: &Ui, p: Paint) -> El {
             ButtonKind::Primary,
             |ui: &mut Ui, _| start(ui),
         )))
-        .child(
-            row()
-                .key("where-kept")
-                .mt(16.0)
-                .gap(6.0)
-                .center_y()
-                .child(rune::icon(&rune_theme_opencode::icons::LOCK, 12.0).color(p.k.c.icon_faint))
-                .child(text(where_kept).font(p.k.ty.small).color(p.faint())),
-        )
+        .child(setup::kept_note(ui, p).mt(METRICS.row_px))
 }
 
 /// The pane's notice while System Audio Recording is off, with
@@ -1003,51 +936,64 @@ fn system_audio_notice(p: Paint) -> El {
         ))
 }
 
-/// The detail's two copies, labelled, transcript first.
-fn copy_buttons(p: Paint, pane: &MeetingsPane, meeting: &Meeting) -> [El; 2] {
+/// What a detail copy puts on the clipboard: the agent prompt for
+/// `"prompt"`, otherwise the transcript as Markdown.
+fn copy_detail(ui: &mut Ui, tx: &mut Tx, id: &str, what: &'static str) {
+    let Some(meeting) = ui.meetings.meeting(id) else {
+        return;
+    };
+    let text = if what == "prompt" {
+        let recording = (meeting.status == Status::Recording)
+            .then(|| meeting.turns().last().map_or(0, |turn| turn.start_ms));
+        super::meeting_capsules::meeting_agent_prompt(&meeting.id, shown_title(meeting), recording)
+    } else {
+        transcript_markdown(meeting.turns(), meeting.imported)
+    };
+    copy(ui, tx, id.to_string(), what, text);
+}
+
+/// The detail's two copies as quiet actions, transcript first, each under
+/// its short `labels` entry, or as its icon alone without one. The tooltip
+/// gives the full name.
+fn copy_actions(
+    p: Paint,
+    pane: &MeetingsPane,
+    meeting: &Meeting,
+    labels: [Option<&'static str>; 2],
+) -> [El; 2] {
     let copied = |what: &str| {
         pane.copied
             .as_ref()
             .is_some_and(|(id, copied)| id == &meeting.id && copied == what)
     };
-    let labelled = |key: &'static str, what: &'static str, glyph, label: &'static str| {
-        let done = copied(what);
-        let id = meeting.id.clone();
-        Button::new(if done { tr("Copied") } else { label })
-            .variant(ButtonVariant::Neutral)
-            .control_size(ControlSize::Small)
-            .icon(if done { p.k.glyph.check_small } else { glyph })
-            .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| {
-                let Some(meeting) = ui.meetings.meeting(&id) else {
-                    return;
-                };
-                let text = if what == "prompt" {
-                    let recording = (meeting.status == Status::Recording)
-                        .then(|| meeting.turns().last().map_or(0, |turn| turn.start_ms));
-                    super::meeting_capsules::meeting_agent_prompt(
-                        &meeting.id,
-                        shown_title(meeting),
-                        recording,
-                    )
-                } else {
-                    transcript_markdown(meeting.turns(), meeting.imported)
-                };
-                copy(ui, tx, id.clone(), what, text);
-            })
-            .build(p.k)
-            .key(key)
-    };
+    let quiet =
+        |key: &'static str, what: &'static str, glyph, label: Option<&'static str>, name| {
+            let done = copied(what);
+            let id = meeting.id.clone();
+            ld::quiet_action(
+                p,
+                key,
+                if done { p.k.glyph.check_small } else { glyph },
+                label.map(|label| if done { tr("Copied") } else { label }),
+                name,
+                None,
+                move |ui: &mut Ui, tx: &mut Tx| copy_detail(ui, tx, &id, what),
+            )
+        };
+    let [transcript, prompt] = labels;
     [
-        labelled(
+        quiet(
             "meeting-copy-transcript",
             "transcript",
             ld::COPY_ICON,
+            transcript,
             tr("Copy transcript"),
         ),
-        labelled(
+        quiet(
             "meeting-copy-prompt",
             "prompt",
-            &rune_theme_opencode::icons::OUTLINE_CONSOLE,
+            &super::icons::SPARKLES_OUTLINE,
+            prompt,
             tr("Copy agent prompt"),
         ),
     ]

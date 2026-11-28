@@ -8,6 +8,9 @@ internal object KeyboardLetters {
         "es" to listOf("qwertyuiop", "asdfghjklñ", "zxcvbnm"),
         "nb" to listOf("qwertyuiopå", "asdfghjkløæ", "zxcvbnm"),
         "de" to listOf("qwertzuiopü", "asdfghjklöä", "yxcvbnm"),
+        // Labs › Keyboard › Compact German layout: Gboard's compact QWERTZ, ten keys on rows 1 and 2 and no
+        // umlaut keys; ä, ö and ü are held first on a, o and u (LetterFeedback).
+        COMPACT_GERMAN to listOf("qwertzuiop", "asdfghjkl", "yxcvbnm"),
         // Gboard's French AZERTY (Pixel 8 emulator): ten keys edge to edge on rows 1 and 2, and an
         // apostrophe key after n on row 3, between shift and delete.
         "fr" to listOf("azertyuiop", "qsdfghjklm", "wxcvbn'"),
@@ -17,6 +20,10 @@ internal object KeyboardLetters {
         // letter wide. ё is held on е and ъ on ь.
         "ru" to listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю"),
     )
+
+    /** The letters' key for Labs › Keyboard › Compact German layout. Only the keys and their holds use it; the
+     * typing model, suggestions and autocorrect stay German's ("de"). */
+    const val COMPACT_GERMAN = "de-compact"
 
     /** The number row's digits, in the order Gboard's row 1 holds them. */
     const val DIGITS = "1234567890"
@@ -44,4 +51,25 @@ internal object KeyboardLetters {
         }
         return listOf("~`|•√π÷×§Δ", "${money}^°={}\\", "%©®™✓[]")
     }
+
+    /** Labs › Keyboard › SwiftKey layout's 123 page (Microsoft SwiftKey, English QWERTY, Android): its digits, ten
+     * marks, then the eight between its {&= switch and delete. A local currency takes $'s place, as on ?123. */
+    fun swiftKeyNumbers(currency: Char? = null) =
+        listOf(DIGITS, "@#${currency ?: '$'}&_-()=%", "\"*':/!?+")
+
+    /** The tab key's place on SwiftKey's {&= page: it types a tab and is drawn as Tab. */
+    const val TAB = '\t'
+
+    /** SwiftKey's {&= page: money and marks, Tab and brackets, then seven between its 123 switch and delete; its
+     * bottom row's four marks are [SWIFTKEY_BOTTOM]. A local currency on the 123 page gives $ its slot here if it
+     * has one, else ¥'s, so $ is always drawn and nothing twice. */
+    fun swiftKeySymbols(currency: Char? = null): List<String> {
+        val money = when {
+            currency == null -> "£€¥¢"
+            currency in "£€¥¢" -> "£€¥¢".replace(currency, '$')
+            else -> "£€\$¢"
+        }
+        return listOf("${money}©®™~¿", "${TAB}[]{}<>^¡", "`;÷\\|¦¬")
+    }
+    const val SWIFTKEY_BOTTOM = "×§¶°"
 }

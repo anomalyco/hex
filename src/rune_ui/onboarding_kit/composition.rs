@@ -41,11 +41,6 @@ impl Layout {
         Self::ALL[usize::from(CHOSEN.load(Ordering::Relaxed)).min(3)]
     }
 
-    pub(crate) fn choose(self) {
-        let i = Self::ALL.iter().position(|&l| l == self).unwrap_or(0);
-        CHOSEN.store(i as u8, Ordering::Relaxed);
-    }
-
     /// The conversation, its thread and the words flying into it.
     pub(crate) fn card(self) -> Place {
         match self {

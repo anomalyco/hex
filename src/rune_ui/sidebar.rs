@@ -63,7 +63,7 @@ pub(super) enum Pane {
     /// The old per-app editor, in the sidebar while Labs › Modes editor is on
     /// (the `--snap` scenes render it directly).
     Modes,
-    /// Recorded calls and their settings, or the opt-in (macOS beta).
+    /// Recorded calls and their settings, or the setup screen while off.
     Meetings,
     History,
     /// Annotate (Scrawl's captures inside Hex): past annotations (or captures
@@ -73,9 +73,9 @@ pub(super) enum Pane {
     /// The Hex Microphone's driver, tuning, and try-it demo (macOS, while
     /// its Labs toggle is on).
     VoiceFilter,
-    /// The dictation indicator's tuning scene (Playground only).
+    /// The dictation indicator's tuning scene (dev scene only).
     HudLab,
-    /// Legacy event-log inspector scene (Playground only).
+    /// Legacy event-log inspector scene (scene only).
     Activity,
     WhatsNew,
 }
@@ -101,13 +101,11 @@ impl Pane {
             Pane::HudLab | Pane::Activity => false,
             // Labs › Modes editor; scenes render the pane without the lab.
             Pane::Modes => ui.settings.labs.modes_editor,
-            // On a Mac an ordinary item even while off: the pane itself
-            // offers to turn it on. Elsewhere it shows once it is on.
+            // An ordinary item on every OS even while off: the pane itself
+            // offers to turn it on. Hidden only when an organization locks it.
             Pane::Meetings => {
                 caps.meetings
-                    && (meetings::available(ui)
-                        || (caps.os == super::platform::Os::Macos
-                            && crate::labs::Feature::Meetings.managed().is_none()))
+                    && !crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
             }
             // On from Labs (dev builds), or while its driver is installed.
             Pane::VoiceFilter => caps.fun && fun::running(ui),
@@ -214,6 +212,16 @@ pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Ve
         .children(actions)
 }
 
+/// The hairline under the pane header, full bleed across the panel, so
+/// every pane's body starts under the same rule and a split's divider runs
+/// up to meet it.
+pub(super) fn pane_header_rule(p: Paint) -> El {
+    el().key("header-rule")
+        .h(p.hair)
+        .fill(p.k.c.border_weak)
+        .a11y_hidden()
+}
+
 pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
     let mut nav = lists::source_list(col().key("nav"));
     for pane in labs::main_panes(ui) {
@@ -225,7 +233,6 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
             NAV_ROW_GAP / 2.0,
         ));
     }
-    nav = nav.children(labs::playground_nav(ui, p));
     nav = nav.child(labs::nav(ui, p));
     // Pinned to the foot of the list, but still reached by Down from Labs.
     nav = nav.child(el().key("spacer").grow(1.0)).child(nav_slot(

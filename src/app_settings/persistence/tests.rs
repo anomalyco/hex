@@ -107,6 +107,22 @@ fn a_retired_yearly_stats_key_never_returns_to_the_file() {
 }
 
 #[test]
+fn a_retired_playground_switch_loads_cleanly_without_backup() {
+    for raw in [
+        br#"{"labs":{"playground":true}}"#.as_slice(),
+        br#"{"labs":{"playground":false}}"#.as_slice(),
+    ] {
+        let file = SettingsFile::new(raw);
+        let (_, issue) = AppSettings::load_checked_from(&file.path).unwrap();
+        assert!(issue.is_none(), "retired labs.playground must load cleanly");
+        assert!(
+            file.backups().is_empty(),
+            "must not create unreadable backup"
+        );
+    }
+}
+
+#[test]
 fn simultaneous_updates_serialize_the_read_merge_and_write() {
     let file = SettingsFile::new(b"{}");
     let base = AppSettings::load_from(&file.path).unwrap();
