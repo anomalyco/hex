@@ -1,3 +1,4 @@
+import StoreKit
 import SwiftUI
 import UIKit
 
@@ -34,6 +35,7 @@ struct ContentView: View {
     }
 
     @Environment(\.openURL) private var openURL
+    @Environment(\.requestReview) private var requestReview
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var dictation: DictationController
@@ -202,6 +204,21 @@ struct ContentView: View {
             guard !Task.isCancelled, let release = WhatsNew.shows(WhatsNew.dueAtLaunch, at: whatsNewMoment) else { return }
             showWhatsNew(release)
         }
+        // Gently invoke Apple's native StoreKit review sheet only in the container app,
+        // after setup is complete and >= 10 successful dictations, yielding to What's new.
+        .task(id: scenePhase) {
+            guard scenePhase == .active else { return }
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            let version = ReviewPrompt.currentAppVersion
+            guard ReviewPrompt.shouldPrompt(
+                dictationCount: dictation.keyboardBridge.successfulDictationCount,
+                currentVersion: version,
+                at: reviewPromptMoment
+            ) else { return }
+            ReviewPrompt.recordPrompted(version: version)
+            requestReview()
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 setupMonitor.refresh()
@@ -231,6 +248,20 @@ struct ContentView: View {
             presenting: whatsNew != nil || WhatsNew.somethingIsPresented,
             dictationBusy: busy.contains(appStageMode),
             active: scenePhase == .active
+        )
+    }
+
+    private var reviewPromptMoment: ReviewPromptMoment {
+        let busy: Set<AppStageMode> = [.recording, .transcribing, .preparing, .permission]
+        return ReviewPromptMoment(
+            openedByLink: WhatsNew.openedByLink,
+            setupComplete: onboardingPage == nil && setupStepsLeft == 0,
+            setupSheet: showSetup,
+            settingsPage: !settingsPath.isEmpty,
+            presenting: whatsNew != nil || showAcknowledgements || WhatsNew.somethingIsPresented,
+            dictationBusy: busy.contains(appStageMode),
+            active: scenePhase == .active,
+            isSnapshot: OnboardingFixture.isSnapshot && !ReviewPrompt.snapshotShows
         )
     }
 
@@ -370,6 +401,15 @@ struct ContentView: View {
                     SettingsDivider(leading: 50)
 
                     Button {
+                        openURL(HexLinks.appStoreReview)
+                    } label: {
+                        SettingsLinkLabel(title: String(localized: "Rate Hex on the App Store"), icon: "star", trailingIcon: "arrow.up.right")
+                    }
+                    .buttonStyle(.plain)
+
+                    SettingsDivider(leading: 50)
+
+                    Button {
                         showAcknowledgements = true
                     } label: {
                         SettingsLinkLabel(title: String(localized: "Acknowledgements"), icon: "doc.text")
@@ -393,6 +433,7 @@ struct ContentView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
+        .defaultScrollAnchor(SettingsSnapshotFixture.scrollsToEnd ? .bottom : .top)
         .background(HexTheme.bgDeep.ignoresSafeArea())
     }
 

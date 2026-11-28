@@ -952,6 +952,9 @@ final class DictationController {
                 let formatted = stages.formatted
                 self.recordingDuration = 0
                 self.transcript = formatted
+                if keyboardJobID == nil && !formatted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    self.keyboardBridge.recordSuccessfulDictation()
+                }
                 if session.copyToPasteboard && !formatted.isEmpty {
                     UIPasteboard.general.string = formatted
                     KeyboardClipboardTracker().markOwnedCopy()

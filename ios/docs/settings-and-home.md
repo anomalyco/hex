@@ -13,10 +13,13 @@ Dictate, and four rows that each open a short page, then **iOS Settings ↗**
 (Hex's page in iOS Settings), **Run setup again** and **What's new** (see
 [What's new](#whats-new)), and last **Privacy
 policy**, **Support**, **Send feedback** (only in a build with a report key; see
-[Send feedback](#send-feedback)) and **Acknowledgements**. Privacy policy (App Review
-5.1.1(i)) and Support open in Safari inside Hex (`HexLinks`, one base URL:
-`https://dev.anoma.ly/hex` until the production site serves
-`anoma.ly/hex/privacy`). Each row has a one-line description at most. While Home or its
+[Send feedback](#send-feedback)), **Rate Hex on the App Store** and **Acknowledgements**.
+After 10 completed dictations (counted silently in the App Group under
+`successful_dictation_count`), the container app invokes Apple's native StoreKit review
+prompt at most once per `CFBundleShortVersionString` on a calm Home open (never inside the
+keyboard extension, onboarding, a link handoff, or active dictation). Privacy policy (App Review
+5.1.1(i)) and Support open in Safari inside Hex (`HexLinks`, base URL
+`https://anoma.ly/hex`). Each row has a one-line description at most. While Home or its
 setup sheet shows (and Hex is active), Home reads the setup state once a second
 (`KeyboardSetupMonitor.refresh`), as well as when Hex comes to the foreground and when the
 keyboard reports Full Access, so a change made with Hex still in front (the keyboard's Allow

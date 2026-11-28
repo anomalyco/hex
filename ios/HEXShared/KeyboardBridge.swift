@@ -518,6 +518,7 @@ struct KeyboardBridge {
         static let heldDictation = "keyboard.heldDictation"
         static let shownAt = "keyboard.shownAt"
         static let hiddenAt = "keyboard.hiddenAt"
+        static let successfulDictationCount = "successful_dictation_count"
     }
 
     private let defaults: UserDefaults?
@@ -786,6 +787,19 @@ struct KeyboardBridge {
             heartbeat: fullAccessOnReport?.at,
             now: now
         )
+    }
+
+    /// Total completed dictations with non-empty text across the keyboard and app.
+    /// Written silently by both targets; read only by the container app for review prompting.
+    var successfulDictationCount: Int {
+        defaults?.integer(forKey: Key.successfulDictationCount) ?? 0
+    }
+
+    @discardableResult
+    func recordSuccessfulDictation() -> Int {
+        let next = successfulDictationCount + 1
+        defaults?.set(next, forKey: Key.successfulDictationCount)
+        return next
     }
 
     func publish(_ snapshot: KeyboardSnapshot) {

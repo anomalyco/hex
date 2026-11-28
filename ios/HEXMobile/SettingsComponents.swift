@@ -333,5 +333,12 @@ enum SettingsSnapshotFixture {
         AdaptiveTouchSettings().isEnabled = on
         // Settings scenes skip preparing a model, so this only draws the switch.
         MultilingualParakeetSettings().isEnabled = on || scene.contains("-multilingual-")
+        if scene == "settings-review-prompt" {
+            UserDefaults(suiteName: KeyboardBridge.appGroup)?.set(
+                ReviewPrompt.minimumDictations,
+                forKey: "successful_dictation_count"
+            )
+            UserDefaults.standard.removeObject(forKey: ReviewPrompt.promptedVersionKey)
+        }
     }
 }
