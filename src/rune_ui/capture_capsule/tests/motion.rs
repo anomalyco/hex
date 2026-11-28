@@ -1524,3 +1524,122 @@ fn recording_dim_stills() {
 
 #[cfg(not(target_os = "macos"))]
 fn recording_dim_stills() {}
+
+/// The Undo ring's drawn length: every stroke as wide as its line. The
+/// faint track under it stands still, so only the line changes it.
+fn ring_length(rt: &Runtime<CapsuleState>) -> f32 {
+    rt.instances
+        .iter()
+        .filter(|q| {
+            q.params[1] == rune::render::KIND_SEGMENT && (q.params[0] - 1.5).abs() < 0.01
+        })
+        .map(|q| (q.radii[2] - q.radii[0]).hypot(q.radii[3] - q.radii[1]))
+        .sum()
+}
+
+/// The Undo ring drains by about the same small step every frame, stands
+/// still with no frames asked for while the pointer holds it, drains again
+/// from there once it leaves, and asks for nothing once the window ends.
+#[test]
+fn the_undo_ring_drains_every_frame_holds_under_the_pointer_and_rests() {
+    let stage = |s| In(Input::Stage(s));
+    let script = Script {
+        name: "undo-ring",
+        beats: vec![
+            (0.2, stage(Stage::Transcribing)),
+            (1.2, In(Input::Routed(rule()))),
+        ],
+        end: 6.6,
+    };
+    // On the capsule from 2 s, off it at 2.8 s.
+    let (on, off) = (120, 168);
+    for variant in [Variant::Calm, Variant::Reduced] {
+        let mut frames = Vec::new();
+        let (samples, _) = play(&script, variant, true, None, |rt, index| {
+            frames.push((ring_length(rt), rt.stats.commits));
+            let shell = rt
+                .elements()
+                .iter()
+                .find(|e| e.key.as_deref() == Some("shell"))
+                .map(|e| e.rect);
+            if let Some([x, y, w, h]) = shell {
+                match index {
+                    // A move onto it, then a step on it, as a pointer comes.
+                    _ if (on..on + 3).contains(&index) => {
+                        let dx = (on + 2 - index) as f32 * 3.0;
+                        rt.pointer_move(x + w * 0.5 - dx, y + h * 0.5)
+                    }
+                    _ if index == off => rt.pointer_move(2.0, PANEL_H - 2.0),
+                    _ => {}
+                }
+            }
+        });
+        let name = variant.name();
+        let window = |s: &Sample| match &s.pres {
+            Pres::Done(done) if done.undo => done.countdown.map(|end| (end, done.held)),
+            _ => None,
+        };
+        let shown = samples
+            .iter()
+            .position(|s| window(s).is_some())
+            .expect("an Undo window");
+        let (mut drains, mut holds) = (Vec::new(), 0);
+        for k in shown + 1..samples.len() {
+            let (Some((end, held)), Some(was)) = (window(&samples[k]), window(&samples[k - 1]))
+            else {
+                continue;
+            };
+            // Past the chip's entrance, and short of the last moment, where
+            // the head runs into the top.
+            let t = samples[k].t;
+            if (end, held) != was || t < samples[shown].t + 0.4 || t > end - 0.15 {
+                continue;
+            }
+            let step = frames[k].0 - frames[k - 1].0;
+            if held.is_some() {
+                holds += 1;
+                assert!(
+                    step.abs() < 1e-3,
+                    "{name} at {t:.3} s: a held ring moved {step}"
+                );
+                assert!(
+                    !samples[k].animating,
+                    "{name} at {t:.3} s: a held ring asked for a frame"
+                );
+            } else {
+                drains.push((t, step, end));
+            }
+        }
+        assert!(
+            holds > 30,
+            "{name}: the pointer held the ring for {holds} frames"
+        );
+        let ends: std::collections::BTreeSet<_> =
+            drains.iter().map(|d| d.2.to_bits()).collect();
+        assert_eq!(
+            ends.len(),
+            2,
+            "{name}: it drains before the hold and after it"
+        );
+        let mut steps: Vec<f32> = drains.iter().map(|d| -d.1).collect();
+        steps.sort_by(f32::total_cmp);
+        let typical = steps[steps.len() / 2];
+        assert!(typical > 0.5, "{name}: the ring drains {typical} a frame");
+        for (t, step, _) in &drains {
+            assert!(
+                (-step) > typical * 0.6 && (-step) < typical * 1.4,
+                "{name} at {t:.3} s: the ring stepped {step}, not about {typical}"
+            );
+        }
+        // Long after the window, nothing redraws.
+        let rest = &frames[frames.len() - 40..];
+        assert!(
+            rest.iter().all(|f| f.1 == rest[0].1),
+            "{name}: commits at rest"
+        );
+        assert!(
+            samples[samples.len() - 40..].iter().all(|s| !s.animating),
+            "{name}: frames asked for at rest"
+        );
+    }
+}

@@ -350,8 +350,10 @@ impl Animated {
     }
 
     /// Tells the meter what the surface shows: which loops run, at what
-    /// speed, and when a morph lights the edge.
-    fn sync(&mut self, surface: &Surface) {
+    /// speed, and when a morph lights the edge, and keeps the Undo ring on
+    /// the window it counts. True when the ring changed: the view must
+    /// re-run to bind its new tweens, or it keeps drawing the old ones.
+    fn sync(&mut self, surface: &Surface, now: f64) -> bool {
         let activity = match surface.pres {
             Pres::Recording { .. } => 1,
             Pres::Processing => 2,
@@ -370,6 +372,7 @@ impl Animated {
         if wake {
             self.meter.wake();
         }
+        undo_ring::sync(&mut self.ring, &surface.pres, now, surface.reduced)
     }
 }
 
@@ -574,7 +577,7 @@ impl CapsuleState {
         let actions = self.flow.click(id, now);
         self.dispatch(actions);
         self.present(now);
-        self.live.sync(&self.surface);
+        self.live.sync(&self.surface, now);
         tx.wake_after(Duration::ZERO);
     }
 
@@ -591,7 +594,7 @@ impl CapsuleState {
         let actions = self.flow.hover(on, now);
         self.dispatch(actions);
         self.present(now);
-        self.live.sync(&self.surface);
+        self.live.sync(&self.surface, now);
         tx.wake_after(Duration::ZERO);
     }
 
@@ -607,7 +610,7 @@ impl CapsuleState {
         if moved.held {
             self.dispatch(moved.actions);
             self.present(now);
-            self.live.sync(&self.surface);
+            self.live.sync(&self.surface, now);
         }
         if moved.keys || moved.held {
             tx.wake_after(Duration::ZERO);
@@ -625,7 +628,7 @@ impl CapsuleState {
         }
         let now = self.now;
         self.present(now);
-        self.live.sync(&self.surface);
+        self.live.sync(&self.surface, now);
         tx.wake_after(Duration::ZERO);
     }
 
@@ -750,8 +753,7 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
         changed |= s.live.set_clock(&mut s.surface, &clock, now);
         wake = earliest(wake, Some(whole as f64 + 1.0 - secs));
     }
-    s.live.sync(&s.surface);
-    undo_ring::sync(&mut s.live.ring, &s.surface.pres, now, s.surface.reduced);
+    changed |= s.live.sync(&s.surface, now);
 
     // The overlay stays up while the capsule leaves, then hides; placed
     // above, before Rune is asked to show it.
