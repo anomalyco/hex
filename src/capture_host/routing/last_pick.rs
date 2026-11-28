@@ -4,7 +4,7 @@
 //! clue for the next capture of it. A suggestion only: it never sends on its
 //! own, and a saved rule or any obeyed source still decides first.
 //!
-//! Labs › Keep sending to the last session reads the same store: a pick in
+//! Labs › Repeat the last send reads the same store: a pick in
 //! the last five minutes is worth a send, which goes after the Undo countdown
 //! and keeps the run going. Undo forgets the pick, which ends the run.
 
@@ -23,7 +23,7 @@ const FRESH_MS: u64 = 60 * MINUTE_MS;
 /// An older pick is worth less, and after this long nothing.
 const KEPT_MS: u64 = 24 * 60 * MINUTE_MS;
 const OLDER_POINTS: u32 = 60;
-/// With Keep sending on, a pick this recent sends the next capture.
+/// With Repeat the last send on, a pick this recent sends the next capture.
 const RUN_MS: u64 = 5 * MINUTE_MS;
 /// The most keys remembered; the oldest go first.
 const MAX_KEYS: usize = 200;
@@ -61,23 +61,23 @@ pub(super) fn key(
 }
 
 fn file() -> Option<PathBuf> {
-    (crate::labs::annotate_last_session() || crate::labs::annotate_keep_sending()).then_some(())?;
+    (crate::labs::annotate_last_session() || crate::labs::annotate_repeat_send()).then_some(())?;
     let support = crate::app_paths::support_dir().ok()?;
     Some(support.join("annotation-router").join("last-picks.json"))
 }
 
 /// Whether a send that went out counts as a pick: one made by hand, or one
-/// Keep sending made from an earlier pick.
+/// repeated from an earlier pick.
 pub(super) fn counts(by_hand: bool, via: &str) -> bool {
     by_hand || via == smart::Source::LastPick.via()
 }
 
-/// Whether `to` leads on a pick recent enough for Keep sending to send it.
+/// Whether `to` leads on a pick recent enough to be repeated.
 pub(super) fn sends(to: &smart::Scored) -> bool {
     to.lead().is_some_and(|reason| {
         reason.basis == smart::Basis::Clue(smart::Source::LastPick)
             && reason.points >= smart::SEND_AT
-    }) && crate::labs::annotate_keep_sending()
+    }) && crate::labs::annotate_repeat_send()
 }
 
 /// A send of `routed` went out: remembered when it counts as a pick.
@@ -98,7 +98,7 @@ pub(super) fn taken_back(routed: Option<&Routed>) {
     }
 }
 
-/// `routed`'s send was cancelled before it went. A kept send's pick is
+/// `routed`'s send was cancelled before it went. A repeated send's pick is
 /// forgotten, whichever capture made it, which ends the run: the next capture
 /// only suggests.
 pub(super) fn cancelled(routed: Option<&Routed>) {
@@ -130,7 +130,7 @@ pub(super) fn clue(
         key?,
         now_ms,
         candidates,
-        crate::labs::annotate_keep_sending(),
+        crate::labs::annotate_repeat_send(),
     )
 }
 
@@ -207,7 +207,7 @@ fn clue_in(
     key: &str,
     now_ms: u64,
     candidates: &[smart::Candidate],
-    keep_sending: bool,
+    repeat: bool,
 ) -> Option<smart::Clue> {
     let pick = read(file).picks.remove(key)?;
     let ago = now_ms.checked_sub(pick.at_ms)?;
@@ -230,7 +230,7 @@ fn clue_in(
             smart::ago_text(ago)
         ),
     );
-    Some(if keep_sending && ago <= RUN_MS {
+    Some(if repeat && ago <= RUN_MS {
         clue.worth(smart::SEND_AT)
     } else if ago <= FRESH_MS {
         clue
@@ -387,20 +387,20 @@ mod tests {
     }
 
     #[test]
-    fn keep_sending_sends_a_capture_within_five_minutes_of_the_pick_and_suggests_after() {
+    fn repeat_sends_a_capture_within_five_minutes_of_the_pick_and_suggests_after() {
         let (_dir, file) = store();
         let candidates = [
             candidate("ses_home", "Nightmail homepage"),
             candidate("ses_sign", "Nightmail sign-in"),
         ];
         record_in(&file, "site:https://nightmail.dev", "ses_home", "a", 0);
-        let decided = |now_ms: u64, keep_sending: bool| {
+        let decided = |now_ms: u64, repeat: bool| {
             let clue = clue_in(
                 &file,
                 "site:https://nightmail.dev",
                 now_ms,
                 &candidates,
-                keep_sending,
+                repeat,
             )
             .expect("a clue");
             let evidence = smart::Evidence {
@@ -429,7 +429,7 @@ mod tests {
     }
 
     #[test]
-    fn a_hand_pick_and_a_kept_send_count_as_picks_and_nothing_else_does() {
+    fn a_hand_pick_and_a_repeated_send_count_as_picks_and_nothing_else_does() {
         assert!(counts(true, "chosen"));
         assert!(counts(false, "last-pick"));
         assert!(!counts(false, "rule"));

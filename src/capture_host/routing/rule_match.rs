@@ -17,7 +17,7 @@ pub enum AutoSendBy {
     /// Jev was confident enough to auto-send.
     Jev,
     /// The last capture of the same site, terminal folder or app was sent
-    /// there by hand minutes ago (Labs › Keep sending to the last session).
+    /// there by hand minutes ago (Labs › Repeat the last send).
     LastPick,
 }
 

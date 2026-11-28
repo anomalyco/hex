@@ -1206,14 +1206,14 @@ fn answer_for(
             smart::Source::Rule | smart::Source::AppRule | smart::Source::TerminalRule,
         )) => Some(AutoSendBy::Rule),
         Some(smart::Basis::Jev) if jev_auto_send => Some(AutoSendBy::Jev),
-        // Labs › Keep sending to the last session: a pick made minutes ago.
+        // Labs › Repeat the last send: a pick made minutes ago.
         _ if last_pick::sends(to) => Some(AutoSendBy::LastPick),
         _ => None,
     };
     let mut answered = match decided {
         // Saved site, terminal, or app rules always auto-send; confident Jev
         // picks auto-send only when `Auto-send with Jev` is enabled, and a
-        // pick made minutes ago only with Labs › Keep sending to the last session.
+        // pick made minutes ago only with Labs › Repeat the last send.
         Decided::Judged(smart::Decision::Send { to, instead }) if auto_by(&to).is_some() => {
             let by = auto_by(&to).expect("checked");
             let dest = smart::destination_of(&to, url);

@@ -695,7 +695,7 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: a capture's suggestions lead with the session the last capture of the same site, terminal folder or app was sent to by hand in the past day; a suggestion only, never sent on its own, and saved rules still decide first (macOS, Linux, Windows)",
     ),
     key(
-        "labs.annotate_keep_sending",
+        "labs.annotate_repeat_send",
         Kind::Bool,
         "Labs: a capture made within five minutes of sending one of the same site, terminal folder or app to a session by hand is sent to that session after the Undo countdown, and each send keeps the run going; Undo ends the run, and saved rules still decide first (macOS, Linux, Windows)",
     ),

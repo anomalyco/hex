@@ -21,7 +21,7 @@ impl Feature {
                     | Self::AnnotateAgentInstall
                     | Self::AnnotateShortcutPastes
                     | Self::AnnotateLastSession
-                    | Self::AnnotateKeepSending
+                    | Self::AnnotateRepeatSend
             )
     }
 
@@ -133,7 +133,7 @@ mod tests {
             Feature::AnnotateAgentInstall,
             Feature::AnnotateShortcutPastes,
             Feature::AnnotateLastSession,
-            Feature::AnnotateKeepSending,
+            Feature::AnnotateRepeatSend,
         ] {
             assert!(!feature.on_the_web(), "{}", feature.name());
         }

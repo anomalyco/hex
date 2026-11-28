@@ -228,7 +228,7 @@ define_features! {
     AnnotateAgentInstall => labs(annotate_agent_install), "annotate-agent-install", Annotate, Everyone, EVERY, 20261121;
     AnnotateShortcutPastes => labs(annotate_shortcut_pastes), "annotate-shortcut-pastes", Annotate, Everyone, MACOS, 20261128;
     AnnotateLastSession => labs(annotate_last_session), "annotate-last-session", Annotate, Everyone, EVERY, 20261128;
-    AnnotateKeepSending => labs(annotate_keep_sending), "annotate-keep-sending", Annotate, Everyone, EVERY, 20261128;
+    AnnotateRepeatSend => labs(annotate_repeat_send), "annotate-repeat-send", Annotate, Everyone, EVERY, 20261128;
     Signature => labs(signature), "signature", Output, Everyone, EVERY, 20261121, extra: ["labs.signature_text"];
     DictationStyle => labs(dictation_style), "dictation-style", Output, Everyone, EVERY, 20261122, extra: ["labs.dictation_style_choice"];
     HudHeight => labs(hud_height), "hud-height", Dictation, Everyone, MACOS, 20261122, extra: ["labs.hud_bottom_gap"];

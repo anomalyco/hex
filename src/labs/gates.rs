@@ -132,12 +132,12 @@ pub fn annotate_last_session() -> bool {
     feature_on(Feature::AnnotateLastSession)
 }
 
-/// Labs › Keep sending to the last session: a capture made minutes after a
+/// Labs › Repeat the last send: a capture made minutes after a
 /// hand pick for the same site, terminal folder or app is sent there after
 /// the Undo countdown (read where a capture's route is judged and answered).
 #[cfg_attr(not(hex_capture), allow(dead_code))]
-pub fn annotate_keep_sending() -> bool {
-    feature_on(Feature::AnnotateKeepSending)
+pub fn annotate_repeat_send() -> bool {
+    feature_on(Feature::AnnotateRepeatSend)
 }
 
 /// A kept dictation recording may be copied from History and the menu bar or

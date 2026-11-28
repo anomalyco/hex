@@ -963,7 +963,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
             Some(Pane::Annotate.icon()),
         ));
         rows.push(row(
-            Feature::AnnotateKeepSending,
+            Feature::AnnotateRepeatSend,
             Some(Pane::Annotate.icon()),
         ));
         let locked = crate::policy::Policy::current().locks(crate::policy::Lock::Annotate);
@@ -1109,7 +1109,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::AnnotateAgentInstall => "lab-annotate-agent-install",
         Feature::AnnotateShortcutPastes => "lab-annotate-shortcut-pastes",
         Feature::AnnotateLastSession => "lab-annotate-last-session",
-        Feature::AnnotateKeepSending => "lab-annotate-keep-sending",
+        Feature::AnnotateRepeatSend => "lab-annotate-repeat-send",
         Feature::MeetingImport => "lab-meeting-import",
         Feature::TranscriptEdits => "lab-transcript-edits",
         Feature::OpenCodeInWsl => "lab-opencode-in-wsl",

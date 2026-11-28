@@ -719,18 +719,18 @@ The capsule                              // capture.capsule (rune_ui/capture_cap
 │   │       decide first, and Undo forgets the capture's own pick. Check:
 │   │       capture_host::routing::last_pick (the store and the clue; no live
 │   │       capture was run)
-│   │   └── Labs › Keep sending to the last session (labs.annotate_keep_sending,
+│   │   └── Labs › Repeat the last send (labs.annotate_repeat_send,
 │   │       macOS, Linux, Windows, off) -> the same store, read whether or not
 │   │       Suggest the last session is on. A capture within five minutes of the
 │   │       pick gets the clue at send strength (95), so with a clear lead it is
 │   │       `Route::Rule` marked "Same as last": "Sending to X" with the Undo
 │   │       ring, sent when the countdown ends, with `Always…` offered as after
-│   │       a Jev pick. A kept send counts as a pick, so the run goes on five
+│   │       a Jev pick. A repeated send counts as a pick, so the run goes on five
 │   │       minutes at a time; Undo (before or after it goes) forgets the pick
 │   │       and ends the run. Another clue as strong (a dev server's port, the
 │   │       terminal's own session) leaves it a suggestion. Check:
 │   │       capture_host::routing::last_pick
-│   │       keep_sending_sends_a_capture_within_five_minutes_of_the_pick_and_suggests_after
+│   │       repeat_sends_a_capture_within_five_minutes_of_the_pick_and_suggests_after
 │   │       (the decision only; no capsule or live send was run)
 │   ├── Queued (`RouteDelivery::Queued`) -> `[thumb] Queued  [⏱ X  ⌄]  ✕`
 │   │   naming the target session, with the hover tooltip carrying `why`, and `⌄`
