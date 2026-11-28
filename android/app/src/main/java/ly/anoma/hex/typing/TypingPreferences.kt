@@ -86,6 +86,11 @@ internal class TypingPreferences(context: Context) {
     var deleteWordsSpeedup: Int
         get() = HeldDeleteWords.clampSpeedup(prefs.getInt(DELETE_WORDS_SPEEDUP, HeldDeleteWords.SPEEDUP))
         set(value) { prefs.edit().putInt(DELETE_WORDS_SPEEDUP, HeldDeleteWords.clampSpeedup(value)).apply() }
+    /** Labs › Keyboard › Hold space to move the cursor: the space bar held still becomes a trackpad instead of opening the
+     * dictation-language menu, which stays in the Hex menu. Off by default. */
+    var spaceHoldCursor: Boolean
+        get() = prefs.getBoolean(SPACE_HOLD_CURSOR, false)
+        set(value) { prefs.edit().putBoolean(SPACE_HOLD_CURSOR, value).apply() }
     /** Labs › Keyboard › SwiftKey words: the words imported from another keyboard's export ([ImportedWords])
      * join your own words in suggestions. Off by default; the imported list stays on the phone while off. */
     var importedWords: Boolean
@@ -219,6 +224,7 @@ internal class TypingPreferences(context: Context) {
         const val DELETE_WORDS = "deleteWords"
         const val DELETE_WORDS_DELAY = "deleteWordsDelay"
         const val DELETE_WORDS_SPEEDUP = "deleteWordsSpeedup"
+        const val SPACE_HOLD_CURSOR = "spaceHoldCursor"
         const val MARKS_TAKE_FIX_SPACE = "marksTakeFixSpace"
         const val MARKS_KEEP_SPACE = "marksKeepSpace"
         const val HOLD_CLICK = "holdClick"
