@@ -276,6 +276,20 @@ final class KeyboardLayoutTests: XCTestCase {
         XCTAssertEqual(phone.stripHintBand, phone.stripFrame)
     }
 
+    /// A live dictation's bar, ✕, ✓ and words keep a centred column no wider than 600 pt on the
+    /// split keyboard, ✕ and ✓ at its end; an iPhone keeps them at the keys' own edges.
+    func testSplitKeyboardGivesLiveWordsACentredColumn() {
+        let split = KeyboardLayout(width: 801, posture: .unfoldedWide, windowInset: 75)
+        XCTAssertEqual(split.liveColumn.lowerBound, 100.5, accuracy: 0.001)
+        XCTAssertEqual(split.liveColumn.upperBound, 700.5, accuracy: 0.001)
+        XCTAssertEqual(split.liveColumn.upperBound - split.liveColumn.lowerBound, 600, accuracy: 0.001)
+        XCTAssertEqual((split.liveColumn.lowerBound + split.liveColumn.upperBound) / 2, 400.5, accuracy: 0.001, "centred")
+
+        let phone = KeyboardLayout(width: 402)
+        XCTAssertEqual(phone.liveColumn.lowerBound, phone.metrics.side, accuracy: 0.001)
+        XCTAssertEqual(phone.liveColumn.upperBound, 402 - phone.metrics.side, accuracy: 0.001)
+    }
+
     /// Each half's targets tile it; the middle maps to no key; both of a doubled letter's keys
     /// read as one for Spatial autocorrect.
     func testSplitTargetsLeaveTheMiddleToNoKey() {

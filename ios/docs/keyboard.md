@@ -1013,15 +1013,16 @@ and row 3's letters a key and a half, an odd row's middle key on both halves (G 
 in English), a space bar on each half, and nothing in the middle, where a tap types
 nothing. The strip sits over the right half, where Apple's predictions are. The Full
 Access hint runs across the empty band over the other half, so both of its lines read
-whole. Every layout splits by the same rule (measured against Apple's English split
-only; AZERTY, QWERTZ, Russian and the rest follow the rule unchecked), and every page
-(123, #+=). Spatial autocorrect reads taps as on the unsplit keyboard
-(`KeyboardLayout.unsplitX`), so either G is one key. Apple's split
-follows its own Split Keyboard preference, which a keyboard extension can't read, so
-Hex splits whenever the Duo is in that posture (the iOS 27.2 simulator has Apple's off
-until `KeyboardShouldSplitInDefaultContext` is set). Settings › Labs › Join the
-keyboard when unfolded (off by default, `experiments.joinKeyboardWhenUnfolded`, App
-Group) draws one joined keyboard there instead: unfoldedWide's own 39 pt rows on a
+whole, and a live dictation's recording bar and words keep a centred column no wider
+than 600 pt (`KeyboardLayout.liveColumn`), ✕ and ✓ at its end. Every layout splits by
+the same rule (measured against Apple's English split only; AZERTY, QWERTZ, Russian
+and the rest follow the rule unchecked), and every page (123, #+=). Spatial autocorrect
+reads taps as on the unsplit keyboard (`KeyboardLayout.unsplitX`), so either G is one
+key. Apple's split follows its own Split Keyboard preference, which a keyboard extension
+can't read, so Hex splits whenever the Duo is in that posture (the iOS 27.2 simulator
+has Apple's off until `KeyboardShouldSplitInDefaultContext` is set). Settings › Labs ›
+Join the keyboard when unfolded (off by default, `experiments.joinKeyboardWhenUnfolded`,
+App Group) draws one joined keyboard there instead: unfoldedWide's own 39 pt rows on a
 51.7 pt row pitch, 19 pt in from the keyboard's own side as unfoldedTall's keys sit
 from its screen's, with the iPhone's portrait bottom row (123 and the globe to z's
 right edge, the emoji key on x's column when the globe shows, space after them,

@@ -818,6 +818,7 @@ final class FullKeyboardView: UIView {
             panel.metrics = layout.metrics
             panel.sideKeyWidth = layout.modifierWidth
             panel.hexOnLeading = layout.hexOnLeading
+            panel.column = layout.isSplit ? layout.liveColumn : nil
         }
         if let menu = styleMenu, let hex = layout.key(.hex) {
             menu.frame = bounds

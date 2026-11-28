@@ -826,6 +826,18 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
             : CGRect(x: horizontalInset, y: stripFrame.minY, width: stripFrame.maxX - horizontalInset, height: stripFrame.height)
     }
 
+    /// The column a live dictation reads in (the recording bar's well, ✕ and ✓, and the words
+    /// under them), across the keyboard: the keys' own edges, and on a split keyboard a centred
+    /// column no wider than `liveColumnWidth`, so the panel reads as one unit instead of
+    /// reaching both halves' edges.
+    static let liveColumnWidth: CGFloat = 600
+    var liveColumn: ClosedRange<CGFloat> {
+        let content = max(0, width - 2 * horizontalInset - 2 * metrics.side)
+        let column = isSplit ? min(content, Self.liveColumnWidth) : content
+        let minX = horizontalInset + metrics.side + (content - column) / 2
+        return minX...(minX + column)
+    }
+
     /// The three suggestion slots, in keyboard coordinates: thirds of the bar, as Apple's are
     /// (its dividers sit at a third and two thirds of the keyboard), with the Hex key's room
     /// taken from the slot beside it. In Apple's bar, thirds of what the Hex key's cell leaves,
