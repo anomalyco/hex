@@ -243,7 +243,7 @@ fn tagged(
         let mut tags = decode::tags(&scored.words, &scored.decode);
         removed.protected += decode::protect(words, &mut tags, &guard);
         let heard: Vec<&str> = words.iter().collect();
-        for action in render::actions(&heard, &tags, &scored.decode) {
+        for action in render::actions_v22(&heard, &tags, &scored.decode) {
             match action {
                 Action::Keep => {}
                 Action::DeleteFiller => removed.fillers += 1,
@@ -252,7 +252,7 @@ fn tagged(
                 Action::DeleteCorrection => removed.corrections += 1,
             }
         }
-        let rendered = compounds.join(&render::render_v21(&heard, &tags, &scored.decode));
+        let rendered = compounds.join(&render::render_v22(&heard, &tags, &scored.decode));
         if rendered.is_empty() || rendered == heard.join(" ") {
             cleaned.push((*line).to_owned());
             continue;
@@ -267,7 +267,8 @@ fn tagged(
         ));
     }
     let joined = cleaned.join("\n");
-    let aligned = post::align_email_handles(&joined);
+    let normalized = post::normalize_mixed_dot_emails(&joined);
+    let aligned = post::align_email_handles(&normalized);
     if aligned != joined {
         changed = changed.max(1);
     }
@@ -371,6 +372,46 @@ mod tests {
         assert_eq!(
             text,
             "Hi Elena Morales, switch the stream-kit client to CloudSync and email elena.morales@example.com."
+        );
+    }
+
+    #[test]
+    fn post_tagger_v22_normalizes_mixed_dot_emails_and_rescues_long_runons() {
+        // Mixed-dot email normalizes and feeds straight into surname alignment.
+        let (text, _) = cleaned(
+            "Hi Elena Morales, email Elena.morals at example.com.",
+            &[],
+            &[],
+        );
+        assert_eq!(text, "Hi Elena Morales, email elena.morales@example.com.");
+
+        // Long unpunctuated run-on (>= 15 words) rescues high-confidence PERIOD/QUESTION
+        // from WordLogits end-to-end through decode::tags -> render_v22.
+        let said = concat!(
+            "we should check the build logs first then ask if the release branch ",
+            "is ready to ship today"
+        );
+        let protected = ProtectedTerms::default();
+        let compounds = post::CompoundVocabulary::default();
+        let (rescued, _) = clean_with(
+            said,
+            &protected,
+            &compounds,
+            Duration::from_secs(5),
+            |lines, _| {
+                let mut scored = deleting(&[], &lines);
+                scored[0].words[6].punct[2] = 6.0; // PERIOD after "first"
+                let last = scored[0].words.len() - 1;
+                scored[0].words[last].punct[3] = 6.0; // QUESTION after "today"
+                Ok(scored)
+            },
+        );
+        assert_eq!(
+            rescued,
+            concat!(
+                "we should check the build logs first. Then ask if the release branch ",
+                "is ready to ship today?"
+            )
         );
     }
 
