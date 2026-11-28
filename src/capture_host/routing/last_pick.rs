@@ -3,12 +3,19 @@
 //! `<support>/annotation-router/last-picks.json` and read back as a weighed
 //! clue for the next capture of it. A suggestion only: it never sends on its
 //! own, and a saved rule or any obeyed source still decides first.
+//!
+//! Labs › Keep sending to the last session reads the same store: a pick in
+//! the last five minutes is worth a send, which goes after the Undo countdown
+//! and keeps the run going. Undo forgets the pick, which ends the run.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use scrawl_capture::model::Destination;
 use scrawl_capture::routing::{self, policy, smart};
 use serde::{Deserialize, Serialize};
+
+use super::{AutoSendBy, RouteAnswer, Routed, now_ms};
 
 const MINUTE_MS: u64 = 60_000;
 /// A pick this recent is worth the source's full points.
@@ -16,6 +23,8 @@ const FRESH_MS: u64 = 60 * MINUTE_MS;
 /// An older pick is worth less, and after this long nothing.
 const KEPT_MS: u64 = 24 * 60 * MINUTE_MS;
 const OLDER_POINTS: u32 = 60;
+/// With Keep sending on, a pick this recent sends the next capture.
+const RUN_MS: u64 = 5 * MINUTE_MS;
 /// The most keys remembered; the oldest go first.
 const MAX_KEYS: usize = 200;
 
@@ -52,22 +61,61 @@ pub(super) fn key(
 }
 
 fn file() -> Option<PathBuf> {
-    crate::labs::annotate_last_session().then_some(())?;
+    (crate::labs::annotate_last_session() || crate::labs::annotate_keep_sending()).then_some(())?;
     let support = crate::app_paths::support_dir().ok()?;
     Some(support.join("annotation-router").join("last-picks.json"))
 }
 
-/// Remembers that `bundle` was sent to `session` by hand.
-pub(super) fn record(key: Option<&str>, session: &str, bundle: &Path, now_ms: u64) {
-    if let (Some(key), Some(file)) = (key, file()) {
-        record_in(&file, key, session, &name(bundle), now_ms);
+/// Whether a send that went out counts as a pick: one made by hand, or one
+/// Keep sending made from an earlier pick.
+pub(super) fn counts(by_hand: bool, via: &str) -> bool {
+    by_hand || via == smart::Source::LastPick.via()
+}
+
+/// Whether `to` leads on a pick recent enough for Keep sending to send it.
+pub(super) fn sends(to: &smart::Scored) -> bool {
+    to.lead().is_some_and(|reason| {
+        reason.basis == smart::Basis::Clue(smart::Source::LastPick)
+            && reason.points >= smart::SEND_AT
+    }) && crate::labs::annotate_keep_sending()
+}
+
+/// A send of `routed` went out: remembered when it counts as a pick.
+pub(super) fn sent(routed: &Routed, by_hand: bool, dest: &Destination) {
+    if counts(by_hand, &dest.via)
+        && let (Some(key), Some(file)) = (routed.pick_key.as_deref(), file())
+    {
+        record_in(&file, key, &dest.session, &name(&routed.bundle), now_ms());
     }
 }
 
-/// Forgets `bundle`'s pick, when it is still the one remembered for `key`.
-pub(super) fn forget(key: Option<&str>, bundle: &Path) {
-    if let (Some(key), Some(file)) = (key, file()) {
-        forget_in(&file, key, &name(bundle));
+/// `routed`'s send was taken back: its own pick is forgotten.
+pub(super) fn taken_back(routed: Option<&Routed>) {
+    if let Some(routed) = routed
+        && let (Some(key), Some(file)) = (routed.pick_key.as_deref(), file())
+    {
+        forget_in(&file, key, &name(&routed.bundle));
+    }
+}
+
+/// `routed`'s send was cancelled before it went. A kept send's pick is
+/// forgotten, whichever capture made it, which ends the run: the next capture
+/// only suggests.
+pub(super) fn cancelled(routed: Option<&Routed>) {
+    if let Some(routed) = routed
+        && matches!(
+            routed.answer,
+            RouteAnswer::Rule {
+                by: AutoSendBy::LastPick,
+                ..
+            }
+        )
+        && let (Some(key), Some(file)) = (routed.pick_key.as_deref(), file())
+    {
+        let mut store = read(&file);
+        if store.picks.remove(key).is_some() {
+            write(&file, &store);
+        }
     }
 }
 
@@ -77,7 +125,13 @@ pub(super) fn clue(
     now_ms: u64,
     candidates: &[smart::Candidate],
 ) -> Option<smart::Clue> {
-    clue_in(&file()?, key?, now_ms, candidates)
+    clue_in(
+        &file()?,
+        key?,
+        now_ms,
+        candidates,
+        crate::labs::annotate_keep_sending(),
+    )
 }
 
 fn name(bundle: &Path) -> String {
@@ -153,6 +207,7 @@ fn clue_in(
     key: &str,
     now_ms: u64,
     candidates: &[smart::Candidate],
+    keep_sending: bool,
 ) -> Option<smart::Clue> {
     let pick = read(file).picks.remove(key)?;
     let ago = now_ms.checked_sub(pick.at_ms)?;
@@ -175,7 +230,9 @@ fn clue_in(
             smart::ago_text(ago)
         ),
     );
-    Some(if ago <= FRESH_MS {
+    Some(if keep_sending && ago <= RUN_MS {
+        clue.worth(smart::SEND_AT)
+    } else if ago <= FRESH_MS {
         clue
     } else {
         clue.worth(OLDER_POINTS)
@@ -258,6 +315,7 @@ mod tests {
             "site:https://nightmail.dev",
             now + 8 * MINUTE_MS,
             &candidates,
+            false,
         )
         .expect("a clue");
         assert!(clue.note.contains("8 min"), "{}", clue.note);
@@ -275,8 +333,17 @@ mod tests {
             other => panic!("a suggestion, never a send: {other:?}"),
         }
         // Another site, or a session that closed since, gets nothing.
-        assert!(clue_in(&file, "site:https://x.com", now, &candidates).is_none());
-        assert!(clue_in(&file, "site:https://nightmail.dev", now, &candidates[1..]).is_none());
+        assert!(clue_in(&file, "site:https://x.com", now, &candidates, false).is_none());
+        assert!(
+            clue_in(
+                &file,
+                "site:https://nightmail.dev",
+                now,
+                &candidates[1..],
+                false
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -284,11 +351,27 @@ mod tests {
         let (_dir, file) = store();
         let candidates = [candidate("ses_rune", "Rune desktop")];
         record_in(&file, "app:dev.rune.opencode", "ses_rune", "a", 0);
-        let fresh = clue_in(&file, "app:dev.rune.opencode", FRESH_MS, &candidates).unwrap();
-        let older = clue_in(&file, "app:dev.rune.opencode", 16 * FRESH_MS, &candidates).unwrap();
+        let fresh = clue_in(&file, "app:dev.rune.opencode", FRESH_MS, &candidates, false).unwrap();
+        let older = clue_in(
+            &file,
+            "app:dev.rune.opencode",
+            16 * FRESH_MS,
+            &candidates,
+            false,
+        )
+        .unwrap();
         assert_eq!(fresh.points, None);
         assert_eq!(older.points, Some(OLDER_POINTS));
-        assert!(clue_in(&file, "app:dev.rune.opencode", KEPT_MS + 1, &candidates).is_none());
+        assert!(
+            clue_in(
+                &file,
+                "app:dev.rune.opencode",
+                KEPT_MS + 1,
+                &candidates,
+                false
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -298,8 +381,58 @@ mod tests {
         record_in(&file, "app:x", "ses_a", "first", 0);
         record_in(&file, "app:x", "ses_b", "second", 1);
         forget_in(&file, "app:x", "first");
-        assert!(clue_in(&file, "app:x", 2, &candidates).is_some());
+        assert!(clue_in(&file, "app:x", 2, &candidates, false).is_some());
         forget_in(&file, "app:x", "second");
-        assert!(clue_in(&file, "app:x", 2, &candidates).is_none());
+        assert!(clue_in(&file, "app:x", 2, &candidates, false).is_none());
+    }
+
+    #[test]
+    fn keep_sending_sends_a_capture_within_five_minutes_of_the_pick_and_suggests_after() {
+        let (_dir, file) = store();
+        let candidates = [
+            candidate("ses_home", "Nightmail homepage"),
+            candidate("ses_sign", "Nightmail sign-in"),
+        ];
+        record_in(&file, "site:https://nightmail.dev", "ses_home", "a", 0);
+        let decided = |now_ms: u64, keep_sending: bool| {
+            let clue = clue_in(
+                &file,
+                "site:https://nightmail.dev",
+                now_ms,
+                &candidates,
+                keep_sending,
+            )
+            .expect("a clue");
+            let evidence = smart::Evidence {
+                clues: vec![clue],
+                candidates: candidates.to_vec(),
+                now_ms,
+                ..Default::default()
+            };
+            smart::decide(&evidence, smart::Policy::Weigh).decision
+        };
+        match decided(MINUTE_MS, true) {
+            smart::Decision::Send { to, .. } => {
+                assert_eq!(to.candidate.id, "ses_home");
+                assert_eq!(to.lead().map(|r| r.points), Some(smart::SEND_AT));
+            }
+            other => panic!("a send within the run: {other:?}"),
+        }
+        assert!(matches!(
+            decided(RUN_MS + 1, true),
+            smart::Decision::Offer { .. }
+        ));
+        assert!(matches!(
+            decided(MINUTE_MS, false),
+            smart::Decision::Offer { .. }
+        ));
+    }
+
+    #[test]
+    fn a_hand_pick_and_a_kept_send_count_as_picks_and_nothing_else_does() {
+        assert!(counts(true, "chosen"));
+        assert!(counts(false, "last-pick"));
+        assert!(!counts(false, "rule"));
+        assert!(!counts(false, ""));
     }
 }

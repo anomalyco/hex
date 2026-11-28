@@ -697,6 +697,7 @@ impl Worker {
             .as_mut()
             .is_some_and(|current| current.send.cancel_scheduled())
         {
+            last_pick::cancelled(self.current.as_ref());
             self.publish();
             return;
         }
@@ -708,9 +709,7 @@ impl Worker {
             forget_rule(&saved);
         }
         if self.take_back() {
-            if let Some(current) = &self.current {
-                last_pick::forget(current.pick_key.as_deref(), &current.bundle);
-            }
+            last_pick::taken_back(self.current.as_ref());
             self.publish();
         }
     }
@@ -813,14 +812,7 @@ impl Worker {
             "capture sent"
         );
         let saved = if outcome.succeeded_or_queued() {
-            if via == Some("chosen") {
-                last_pick::record(
-                    current.pick_key.as_deref(),
-                    &dest.session,
-                    &current.bundle,
-                    now_ms(),
-                );
-            }
+            last_pick::sent(current, via == Some("chosen"), &dest);
             rule_spec.and_then(persist_rule)
         } else {
             None
@@ -1214,11 +1206,14 @@ fn answer_for(
             smart::Source::Rule | smart::Source::AppRule | smart::Source::TerminalRule,
         )) => Some(AutoSendBy::Rule),
         Some(smart::Basis::Jev) if jev_auto_send => Some(AutoSendBy::Jev),
+        // Labs › Keep sending to the last session: a pick made minutes ago.
+        _ if last_pick::sends(to) => Some(AutoSendBy::LastPick),
         _ => None,
     };
     let mut answered = match decided {
         // Saved site, terminal, or app rules always auto-send; confident Jev
-        // picks auto-send only when `Auto-send with Jev` is enabled.
+        // picks auto-send only when `Auto-send with Jev` is enabled, and a
+        // pick made minutes ago only with Labs › Keep sending to the last session.
         Decided::Judged(smart::Decision::Send { to, instead }) if auto_by(&to).is_some() => {
             let by = auto_by(&to).expect("checked");
             let dest = smart::destination_of(&to, url);

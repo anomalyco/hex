@@ -92,6 +92,7 @@ impl Feature {
             Self::AnnotateAgentInstall => "Install agent skill from Annotate",
             Self::AnnotateShortcutPastes => "Shortcut pastes a capture",
             Self::AnnotateLastSession => "Suggest the last session",
+            Self::AnnotateKeepSending => "Keep sending to the last session",
             Self::Signature => "Signature",
             Self::DictationStyle => "Dictation style",
             Self::HudHeight => "HUD height",
@@ -357,6 +358,9 @@ impl Feature {
             }
             Self::AnnotateLastSession => {
                 "Suggests the session your last capture of the same site, terminal folder, or app went to"
+            }
+            Self::AnnotateKeepSending => {
+                "Sends a capture to the session you picked for the same site, terminal folder, or app in the last five minutes"
             }
             Self::Signature => "Add a line to the end of each dictation, such as \"Sent from Hex\"",
             Self::DictationStyle => {

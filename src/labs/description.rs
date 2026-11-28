@@ -253,6 +253,9 @@ impl Feature {
             Self::AnnotateLastSession => {
                 "When you pick a session for a capture, Hex remembers it for that site, terminal folder, or app, and the next capture of the same one within a day lists that session first as a suggestion. Nothing is sent on its own, a saved rule still decides first, and Undo forgets the pick. The picks stay on this computer in Hex's data folder"
             }
+            Self::AnnotateKeepSending => {
+                "After you pick a session for a capture, the next capture of the same site, terminal folder, or app within five minutes is sent to that session when the Undo countdown ends, marked Same as last. Each send keeps the run going for another five minutes. Undo takes the capture back and ends the run, and a saved rule still decides first. The picks stay on this computer in Hex's data folder"
+            }
             Self::Signature => {
                 "Each normal dictation pastes with your signature on its own line at the end, and Paste Last and History keep the same text; not added to raw, printed, or API output"
             }

@@ -428,14 +428,14 @@ pub(super) fn routed_done(routed: &Routed, now: f64) -> Done {
             // "Smart", a rule "Rule".
             why: (!routed.delivered).then(|| {
                 match by {
-                    AutoSendBy::Rule => tr(by.label()),
+                    AutoSendBy::Rule | AutoSendBy::LastPick => tr(by.label()),
                     AutoSendBy::Jev => tr("Smart"),
                 }
                 .into()
             }),
-            // Jev picked it, not a rule: `Always…` turns the pick into one,
-            // as it does after a manual send.
-            always_button: matches!(by, AutoSendBy::Jev).then_some(false),
+            // Jev or the last pick chose it, not a rule: `Always…` turns the
+            // pick into one, as it does after a manual send.
+            always_button: matches!(by, AutoSendBy::Jev | AutoSendBy::LastPick).then_some(false),
             undo: !going,
             countdown,
             window,

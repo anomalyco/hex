@@ -331,6 +331,10 @@ pub struct LabsSettings {
     /// same site, terminal folder or app was sent to by hand (Labs › Suggest
     /// the last session).
     pub annotate_last_session: bool,
+    /// A capture made within five minutes of a hand pick for the same site,
+    /// terminal folder or app is sent to that session after the Undo
+    /// countdown (Labs › Keep sending to the last session).
+    pub annotate_keep_sending: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -600,6 +604,7 @@ impl Default for LabsSettings {
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,
             annotate_last_session: false,
+            annotate_keep_sending: false,
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,

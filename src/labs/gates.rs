@@ -132,6 +132,14 @@ pub fn annotate_last_session() -> bool {
     feature_on(Feature::AnnotateLastSession)
 }
 
+/// Labs › Keep sending to the last session: a capture made minutes after a
+/// hand pick for the same site, terminal folder or app is sent there after
+/// the Undo countdown (read where a capture's route is judged and answered).
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+pub fn annotate_keep_sending() -> bool {
+    feature_on(Feature::AnnotateKeepSending)
+}
+
 /// A kept dictation recording may be copied from History and the menu bar or
 /// tray as a file on the clipboard (read as each Copy audio runs and each
 /// menu or tray opens). It needs Labs › Keep recordings, which owns every
