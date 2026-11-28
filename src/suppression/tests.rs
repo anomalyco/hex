@@ -1751,7 +1751,9 @@ fn arrow_function_metadata_does_not_block_the_next_option_hold() {
                 HotkeyAction::Discard(DiscardCause::ExtraModifier)
             ]
         );
-        assert!(matches!(hotkey.state, State::Dirty));
+        // The arrow's key-up carries SecondaryFn, but modifier changes say Fn
+        // is up, so it reads as the neutral keyboard.
+        assert!(matches!(hotkey.state, State::Idle { .. }));
         assert!(hotkey.held.keys_empty());
 
         let first = now + Duration::from_secs(1);
@@ -1768,6 +1770,101 @@ fn arrow_function_metadata_does_not_block_the_next_option_hold() {
             Some(HotkeyAction::Finish)
         );
     }
+}
+
+// Option-Down discarded by HID evidence, then a clean Option press 170 ms
+// later, before the stale-key poll could sample 100 ms of neutral keyboard.
+#[test]
+fn option_press_after_an_arrow_chord_starts_without_waiting_for_recovery() {
+    const DOWN_ARROW: u16 = 125;
+    let arrow_flags = 0x00a0_0100;
+    let now = capture_time();
+    let ms = |millis| now + Duration::from_millis(millis);
+    let arrow = |down, flags| InputEvent::Key {
+        code: DOWN_ARROW,
+        down,
+        flags,
+    };
+    for option_released_first in [true, false] {
+        let mut hotkey = test_hotkey(false, now);
+        hotkey.physical = PhysicalKeyboard {
+            flags: || 0,
+            key_down: |code| code == DOWN_ARROW,
+        };
+        assert_eq!(
+            hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), ms(0)),
+            Some(HotkeyAction::Start)
+        );
+        assert_eq!(
+            hotkey.process(hid_key(DOWN_ARROW), ms(49)),
+            Some(HotkeyAction::Discard(DiscardCause::HidKey))
+        );
+        assert_eq!(
+            hotkey.process(arrow(true, arrow_flags | OPTION_KEY_MASK), ms(50)),
+            None
+        );
+        if option_released_first {
+            assert_eq!(hotkey.process(InputEvent::Flags(0x100), ms(120)), None);
+            // The arrow is still held: an Option press is still a chord.
+            assert_eq!(
+                hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), ms(130)),
+                None
+            );
+            assert_eq!(hotkey.process(InputEvent::Flags(0x100), ms(140)), None);
+            assert_eq!(hotkey.process(arrow(false, arrow_flags), ms(150)), None);
+        } else {
+            assert_eq!(
+                hotkey.process(arrow(false, arrow_flags | OPTION_KEY_MASK), ms(120)),
+                None
+            );
+            assert_eq!(hotkey.process(InputEvent::Flags(0x100), ms(150)), None);
+        }
+        assert!(
+            matches!(hotkey.state, State::Idle { .. }),
+            "option_released_first={option_released_first}"
+        );
+        assert_eq!(
+            hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), ms(320)),
+            Some(HotkeyAction::Start),
+            "option_released_first={option_released_first}"
+        );
+        assert_eq!(
+            hotkey.process(InputEvent::Flags(0x100), ms(1_000)),
+            Some(HotkeyAction::Finish)
+        );
+    }
+}
+
+#[test]
+fn an_arrow_key_up_is_no_neutral_keyboard_while_fn_is_held() {
+    let arrow_flags = 0x00a0_0100;
+    let now = capture_time();
+    let ms = |millis| now + Duration::from_millis(millis);
+    let mut hotkey = test_hotkey(false, now);
+    assert_eq!(
+        hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), ms(0)),
+        Some(HotkeyAction::Start)
+    );
+    assert_eq!(
+        hotkey.process(
+            InputEvent::Flags(OPTION_KEY_MASK | FUNCTION_KEY_MASK),
+            ms(40)
+        ),
+        Some(HotkeyAction::Discard(DiscardCause::ExtraModifier))
+    );
+    assert_eq!(
+        hotkey.process(InputEvent::Flags(FUNCTION_KEY_MASK), ms(80)),
+        None
+    );
+    for (at, down) in [(100, true), (150, false)] {
+        let key = InputEvent::Key {
+            code: 125,
+            down,
+            flags: arrow_flags,
+        };
+        assert_eq!(hotkey.process(key, ms(at)), None);
+    }
+    assert!(matches!(hotkey.state, State::Dirty));
 }
 
 #[test]
