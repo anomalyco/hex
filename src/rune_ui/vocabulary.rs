@@ -996,13 +996,13 @@ mod tests {
         );
         ui.settings.transcription.model = TranscriptionModelId::ParakeetV3;
         assert_eq!(budget_note(&ui), None);
-        for n in 52..70 {
+        for n in 52..140 {
             ui.vocabulary
                 .push(TextEdit::new(format!("Extra {n}")), TextEdit::default());
         }
         assert_eq!(
             budget_note(&ui).unwrap(),
-            "This model reads the first 64 of 70 terms"
+            "This model reads the first 128 of 140 terms"
         );
         ui.settings.transcription.model = TranscriptionModelId::SenseVoiceSmall;
         assert!(unused_note(&ui).is_some());

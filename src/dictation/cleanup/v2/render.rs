@@ -263,8 +263,18 @@ pub(crate) fn actions(words: &[&str], tags: &[Tag], decode: &Decode) -> Vec<Acti
     actions
 }
 
-/// The cleaned line for `words` as heard and each word's tag.
+/// The cleaned line for `words` as heard and each word's tag (frozen Round 4
+/// parity contract).
 pub(crate) fn render(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
+    render_inner(words, tags, decode, false)
+}
+
+/// The cleaned line with v2.1 spoken time self-correction meridiem preservation.
+pub(super) fn render_v21(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
+    render_inner(words, tags, decode, true)
+}
+
+fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, carry_meridiem: bool) -> String {
     let count = words.len();
     if count == 0 {
         return String::new();
@@ -276,6 +286,8 @@ pub(crate) fn render(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
     let spans: Vec<Span> = tags.iter().map(|tag| tag.span).collect();
 
     let mut out: Vec<String> = Vec::with_capacity(count);
+    let mut deleted_correction: Vec<&str> = Vec::new();
+    let mut meridiem_repairs: Vec<(usize, String)> = Vec::new();
     let mut index = 0;
     let mut after_gap = false;
     let mut gap_terminal: Option<char> = None;
@@ -283,6 +295,9 @@ pub(crate) fn render(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
     let mut sentence_start = true;
     while index < count {
         if actions[index].is_delete() {
+            if carry_meridiem && actions[index] == Action::DeleteCorrection {
+                deleted_correction.push(words[index]);
+            }
             after_gap = true;
             gap_end = terminal(words[index]);
             if gap_end.is_some() {
@@ -305,6 +320,13 @@ pub(crate) fn render(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
             last.push(mark);
             sentence_start = true;
         }
+        let pending_meridiem = if carry_meridiem && !deleted_correction.is_empty() {
+            let found = super::post::deleted_time_meridiem(&deleted_correction);
+            deleted_correction.clear();
+            found
+        } else {
+            None
+        };
         let span = spans[index]
             .kind()
             .filter(|_| decode.use_itn)
@@ -314,6 +336,9 @@ pub(crate) fn render(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
                 piece = piece.trim_start_matches(DANGLING).to_owned();
             }
             if !piece.is_empty() {
+                if let Some(meridiem) = pending_meridiem {
+                    meridiem_repairs.push((out.len(), meridiem));
+                }
                 sentence_start = ends_sentence(&piece);
                 out.push(piece);
             }
@@ -332,6 +357,9 @@ pub(crate) fn render(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
             }
         }
         if !word.is_empty() {
+            if let Some(meridiem) = pending_meridiem {
+                meridiem_repairs.push((out.len(), meridiem));
+            }
             sentence_start = ends_sentence(&word) || word.ends_with('\n');
             out.push(word);
         }
@@ -352,6 +380,9 @@ pub(crate) fn render(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
         return words.join(" ");
     }
     super::clock::clock_times(&mut out);
+    if carry_meridiem && !meridiem_repairs.is_empty() {
+        super::post::restore_meridiems(&mut out, &meridiem_repairs);
+    }
     let mut line = String::new();
     for word in &out {
         line.push_str(word);

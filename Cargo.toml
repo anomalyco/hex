@@ -50,11 +50,12 @@ strip = true
 # its keep-alive runs out (branch hex/metal-idle-residency), Fluid Speech
 # Pro's pre-Conformer encoder block (branch hex/fluid-pre-block),
 # upstream's Parakeet padding-frame fix (branch hex/nemo-padding-frame), and
-# the lowered 1.5 default vocabulary boost (branch hex/vocabulary-boost-1.5).
+# sublinear Parakeet vocabulary bonuses with context-gated short terms
+# (branch hex/vocabulary-sublinear-contextual).
 # Drop this once a transcribe.cpp release carries them.
 [patch.crates-io]
-transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "2205347439534a157455915f870d7870994b08fa" }
-transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "2205347439534a157455915f870d7870994b08fa" }
+transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "762cd9f9df42975a91a2690012fa12c3f34d2528" }
+transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "762cd9f9df42975a91a2690012fa12c3f34d2528" }
 # The crates Rune patches in its own workspace (Rune's README, "Depending on
 # Rune"): a dependency's `[patch]` never reaches the workspace that depends on
 # it, and without these Hex builds against stock winit, sctk-adwaita,

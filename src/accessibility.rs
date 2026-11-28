@@ -182,10 +182,26 @@ const TEXT_DEADLINE: Duration = Duration::from_millis(150);
 /// text.
 pub fn focused_window_text(pid: i32) -> Option<String> {
     let application = foreign_application(pid)?;
-    let window = copy_element(&application, c"AXFocusedWindow")?;
+    let focused = copy_element(&application, c"AXFocusedUIElement");
+    let window = copy_element(&application, c"AXFocusedWindow")
+        .or_else(|| copy_element(&application, c"AXMainWindow"));
+    let mut queue = VecDeque::new();
+    if let Some(ref field) = focused {
+        queue.push_back((CfObject(unsafe { CFRetain(field.0) }), 0_usize));
+    }
+    if let Some(window) = window {
+        let same_as_focused = focused
+            .as_ref()
+            .is_some_and(|field| unsafe { CFEqual(field.0, window.0) } != 0);
+        if !same_as_focused {
+            queue.push_back((window, 0_usize));
+        }
+    }
+    if queue.is_empty() {
+        return None;
+    }
     let started = Instant::now();
     let mut text = String::new();
-    let mut queue = VecDeque::from([(window, 0_usize)]);
     let mut visited = 0_usize;
     while let Some((element, depth)) = queue.pop_front() {
         if visited >= MAX_TEXT_NODES
@@ -221,7 +237,12 @@ pub fn focused_window_text(pid: i32) -> Option<String> {
         }
         let room = MAX_TEXT_NODES - visited - queue.len();
         for child in copy_elements_up_to(&element, c"AXChildren", room) {
-            queue.push_back((child, depth + 1));
+            let already_seeded = focused
+                .as_ref()
+                .is_some_and(|field| unsafe { CFEqual(field.0, child.0) } != 0);
+            if !already_seeded {
+                queue.push_back((child, depth + 1));
+            }
         }
     }
     (!text.trim().is_empty()).then_some(text)

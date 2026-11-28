@@ -28,7 +28,7 @@ pub(crate) const MAX_SOUNDS_LIKE: usize = 16;
 /// Most terms one transcription is biased toward, first in list order: the
 /// engine's own cap (`k_vocab_max_terms` in transcribe.cpp), which keeps the
 /// biasing a bounded cost per decode.
-const MAX_BIASED_TERMS: usize = 64;
+const MAX_BIASED_TERMS: usize = 128;
 /// Read limit for settings.json when reading it without loading `AppSettings`.
 const SETTINGS_READ_LIMIT: u64 = 4 * 1024 * 1024;
 
@@ -277,13 +277,26 @@ pub(crate) fn transcription_bias()
     if boost == VocabularyBoost::Off {
         return None;
     }
-    bias_for(&transcription_entries(), boost)
+    let entries = transcription_entries();
+    if DICTATING.with(Cell::get) {
+        SCREEN_TERMS.with(|screen| bias_for_with_screen(&entries, &screen.borrow(), boost))
+    } else {
+        bias_for(&entries, boost)
+    }
 }
 
 /// The bias these entries produce, without the Labs switch and globals
 /// [`transcription_bias`] reads first.
 pub(crate) fn bias_for(
     entries: &[VocabularyEntry],
+    boost: VocabularyBoost,
+) -> Option<(Vec<String>, transcribe_cpp::ParakeetVocabularyOptions)> {
+    bias_for_with_screen(entries, &[], boost)
+}
+
+fn bias_for_with_screen(
+    entries: &[VocabularyEntry],
+    screen_terms: &[String],
     boost: VocabularyBoost,
 ) -> Option<(Vec<String>, transcribe_cpp::ParakeetVocabularyOptions)> {
     let entries = &entries[..entries.len().min(MAX_BIASED_TERMS)];
@@ -300,11 +313,22 @@ pub(crate) fn bias_for(
                 .map(move |spelling| (index, spelling.clone()))
         })
         .collect();
+    let contextual_terms = entries
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| {
+            screen_terms
+                .iter()
+                .any(|term| term.eq_ignore_ascii_case(&entry.term))
+                .then_some(index)
+        })
+        .collect();
     Some((
         entries.iter().map(|entry| entry.term.clone()).collect(),
         transcribe_cpp::ParakeetVocabularyOptions {
             boost: Some(boost.nats()),
             sounds_like,
+            contextual_terms,
         },
     ))
 }
@@ -790,11 +814,12 @@ mod tests {
             entry("Cappuccino", &["capuchin", "cap a chino"]),
             entry("Rune", &[]),
         ];
-        list.extend((0..70).map(|index| entry(&format!("term {index}"), &["x"])));
+        list.extend((0..140).map(|index| entry(&format!("term {index}"), &["x"])));
         let (terms, options) = bias_for(&list, VocabularyBoost::Strong).unwrap();
         assert_eq!(terms.len(), MAX_BIASED_TERMS);
         assert_eq!(terms[..2], ["Cappuccino", "Rune"]);
         assert_eq!(options.boost, Some(4.0));
+        assert!(options.contextual_terms.is_empty());
         assert_eq!(
             options.sounds_like[..2],
             [(0, "capuchin".into()), (0, "cap a chino".into())]
@@ -806,6 +831,9 @@ mod tests {
                 .iter()
                 .all(|(index, _)| *index < MAX_BIASED_TERMS)
         );
+        let (_, with_screen) =
+            bias_for_with_screen(&list[..4], &["rune".into()], VocabularyBoost::Normal).unwrap();
+        assert_eq!(with_screen.contextual_terms, [1]);
     }
 
     #[test]
@@ -1026,10 +1054,10 @@ mod tests {
         assert_eq!(prompt_for(&list, 20).as_deref(), Some("Kaffar, Rodolfo"));
         assert_eq!(prompt_for(&list, 3), None);
         assert_eq!(prompt_for(&[], 100), None);
-        let many: Vec<_> = (0..100).map(|n| entry(&format!("T{n}"), &[])).collect();
+        let many: Vec<_> = (0..160).map(|n| entry(&format!("T{n}"), &[])).collect();
         // Only the character budget limits the prompt, not the bias's term cap.
         let prompt = prompt_for(&many, 10_000).unwrap();
-        assert_eq!(prompt.split(", ").count(), 100);
+        assert_eq!(prompt.split(", ").count(), 160);
         let prompt = prompt_for(&many, 1_000).unwrap();
         assert!(prompt.split(", ").count() > MAX_BIASED_TERMS);
         assert!(prompt.chars().count() <= 1_000);

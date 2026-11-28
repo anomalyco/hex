@@ -619,6 +619,7 @@ impl Profiles {
                     numbers_only,
                     cancelled,
                     vocabulary: &profile.vocabulary,
+                    screen_terms: &context.screen_terms,
                 },
             )
         } else {
