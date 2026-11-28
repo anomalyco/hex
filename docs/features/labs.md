@@ -100,7 +100,8 @@ see [docs/cli.md](../cli.md)).
 `src/labs/web.rs` exports every `Audience::Everyone` feature except internal
 Annotate sub-labs (`Screenshots`, `AnnotateReplay`, `AnnotatePointerScreen`,
 `CopyCaptureZip`, `AnnotateAgentTools`, `AnnotateAgentInstall`,
-`AnnotateShortcutPastes`).
+`AnnotateShortcutPastes`, `AnnotateLastSession`,
+`AnnotateRepeatSend`, `AnnotateArrowSuggestions`).
 
 ```sh
 HEX_UPDATE_LABS_JSON=1 scripts/check labs::web

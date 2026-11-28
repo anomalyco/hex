@@ -55,7 +55,7 @@ pub(super) fn list_view(
         );
         for n in range {
             let dest = &list.rows[n];
-            let highlighted = !suggesting && n == list.selected;
+            let highlighted = (!suggesting || list.arrows) && n == list.selected;
             let send_w = send_hint_width();
             // The name keeps its width; a long reason is cut first, to no
             // less than two fifths of the row.

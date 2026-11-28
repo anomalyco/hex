@@ -427,6 +427,9 @@ pub(crate) struct List {
     /// How many of `rows`, from the top, are suggestions; the rest are
     /// recent sessions, under their own header.
     pub(crate) suggested: usize,
+    /// The suggestions take the arrow keys (Labs › Arrow keys pick a
+    /// session): the selected row is highlighted and says ⏎ sends.
+    pub(crate) arrows: bool,
 }
 
 impl List {
@@ -776,6 +779,9 @@ struct Open {
     /// The row the pointer moved onto, until it leaves the row, a key
     /// moves the highlight, or the rows change under it.
     pointed: Option<usize>,
+    /// Labs › Arrow keys pick a session opened these suggestions: the
+    /// arrows move a highlight over them, Return sends it, Escape folds.
+    arrows: bool,
 }
 
 impl Open {
@@ -787,6 +793,16 @@ impl Open {
             back: false,
             shift: false,
             pointed: None,
+            arrows: false,
+        }
+    }
+
+    /// The suggestions a capture opens with under Labs › Arrow keys pick a
+    /// session, the best one highlighted.
+    fn arrows() -> Self {
+        Self {
+            arrows: true,
+            ..Self::suggesting()
         }
     }
 }
@@ -940,6 +956,9 @@ pub(crate) struct Flow {
     /// The capture shortcut presses Paste while it shows (Labs › Shortcut
     /// pastes a capture).
     shortcut_pastes: bool,
+    /// A finished capture opens its top sessions for the arrow keys (Labs ›
+    /// Arrow keys pick a session).
+    arrow_suggestions: bool,
     /// Annotate draws now.
     drawing: bool,
     /// A capture that just finished with no screen asked for the
@@ -974,6 +993,7 @@ impl Flow {
             undo: Undo::Idle,
             suggest_on_route: true,
             shortcut_pastes: false,
+            arrow_suggestions: false,
             drawing: false,
             helper_next: None,
             rule_match: None,

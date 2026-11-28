@@ -23,6 +23,7 @@ mod history;
 mod hud_height;
 mod hungarian;
 mod labs;
+mod last_session;
 mod meeting_audio_source;
 mod meeting_mute;
 mod meetings;
@@ -414,6 +415,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(confirm_cancel::TRANSLATIONS)
         .chain(middle_mouse::TRANSLATIONS)
         .chain(shortcut_paste::TRANSLATIONS)
+        .chain(last_session::TRANSLATIONS)
         .chain(speaker_names::TRANSLATIONS)
         .chain(style::TRANSLATIONS)
         .chain(signature::TRANSLATIONS)

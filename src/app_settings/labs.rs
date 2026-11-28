@@ -327,6 +327,18 @@ pub struct LabsSettings {
     /// with no list open, pastes as clicking Paste does (macOS; Labs ›
     /// Shortcut pastes a capture).
     pub annotate_shortcut_pastes: bool,
+    /// A capture's suggestions lead with the session the last capture of the
+    /// same site, terminal folder or app was sent to by hand (Labs › Suggest
+    /// the last session).
+    pub annotate_last_session: bool,
+    /// A capture made within five minutes of a hand pick for the same site,
+    /// terminal folder or app is sent to that session after the Undo
+    /// countdown (Labs › Repeat the last send).
+    pub annotate_repeat_send: bool,
+    /// A finished capture opens its top five sessions, best first, and the
+    /// arrow keys, Return and Escape work them (macOS; Labs › Arrow keys
+    /// pick a session).
+    pub annotate_arrow_suggestions: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -595,6 +607,9 @@ impl Default for LabsSettings {
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,
+            annotate_last_session: false,
+            annotate_repeat_send: false,
+            annotate_arrow_suggestions: false,
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,

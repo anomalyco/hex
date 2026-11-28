@@ -707,6 +707,43 @@ The capsule                              // capture.capsule (rune_ui/capture_cap
 │   │       Check: capture_capsule::flow::keys
 │   │       the_capture_shortcut_pastes_while_paste_shows,
 │   │       the_capture_shortcut_still_searches_where_paste_is_hidden_or_the_lab_is_off
+│   │   └── Labs › Arrow keys pick a session (labs.annotate_arrow_suggestions,
+│   │       macOS, off) -> a capture answered with a guess or recent sessions
+│   │       opens its Send-to list at once (up to five rows, suggestions first,
+│   │       then the newest sessions) with the first row highlighted. The tap
+│   │       hands the capsule Up, Down, Return and Escape (`CapsuleKeys::Arrows`):
+│   │       the arrows move the highlight, Return sends to it (⇧ saves a rule),
+│   │       Escape or a click away folds the list and releases the keys. Other
+│   │       keys still reach the app in front unless the pointer moved onto the
+│   │       list. A rule, a failure and an empty list open nothing, and a folded
+│   │       list is not reopened by a later answer. Check:
+│   │       capture_capsule::flow::keys the_arrow_keys_work_a_finished_captures_top_sessions
+│   │       and capture_host takes; no live capture was run
+│   │   └── Labs › Suggest the last session (labs.annotate_last_session, macOS,
+│   │       Linux, Windows, off) -> a session picked by hand (a chip, the list, a
+│   │       reroute) is remembered for the capture's site (the tab's origin),
+│   │       else its terminal folder, else its app, in
+│   │       `<support>/annotation-router/last-picks.json`. The next capture of
+│   │       the same one within a day gets that session as a weighed clue
+│   │       ("last one went here": 80 points within an hour, 60 after), so it
+│   │       leads the suggestions while the session is still open. A suggestion
+│   │       only, never sent by itself; saved rules and every obeyed source still
+│   │       decide first, and Undo forgets the capture's own pick. Check:
+│   │       capture_host::routing::last_pick (the store and the clue; no live
+│   │       capture was run)
+│   │   └── Labs › Repeat the last send (labs.annotate_repeat_send,
+│   │       macOS, Linux, Windows, off) -> the same store, read whether or not
+│   │       Suggest the last session is on. A capture within five minutes of the
+│   │       pick gets the clue at send strength (95), so with a clear lead it is
+│   │       `Route::Rule` marked "Same as last": "Sending to X" with the Undo
+│   │       ring, sent when the countdown ends, with `Always…` offered as after
+│   │       a Jev pick. A repeated send counts as a pick, so the run goes on five
+│   │       minutes at a time; Undo (before or after it goes) forgets the pick
+│   │       and ends the run. Another clue as strong (a dev server's port, the
+│   │       terminal's own session) leaves it a suggestion. Check:
+│   │       capture_host::routing::last_pick
+│   │       repeat_sends_a_capture_within_five_minutes_of_the_pick_and_suggests_after
+│   │       (the decision only; no capsule or live send was run)
 │   ├── Queued (`RouteDelivery::Queued`) -> `[thumb] Queued  [⏱ X  ⌄]  ✕`
 │   │   naming the target session, with the hover tooltip carrying `why`, and `⌄`
 │   │   or pressing the Annotate shortcut again opening the Send-to list to

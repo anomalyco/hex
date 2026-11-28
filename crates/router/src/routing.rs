@@ -270,13 +270,14 @@ pub enum Browser {
 }
 
 pub fn browser_kind(bundle_id: &str) -> Option<Browser> {
-    const CHROMIUM: [&str; 6] = [
+    const CHROMIUM: [&str; 7] = [
         "com.google.chrome",
         "com.brave.browser",
         "company.thebrowser.browser",
         "com.microsoft.edgemac",
         "com.vivaldi.vivaldi",
         "org.chromium.chromium",
+        "net.imput.helium",
     ];
     let id = bundle_id.to_ascii_lowercase();
     if id == "com.apple.safari" || id == "com.apple.safaritechnologypreview" {

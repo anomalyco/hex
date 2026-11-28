@@ -137,7 +137,7 @@ pub(super) fn list_for(route: &Route, open: &Open, queued: bool) -> List {
     rows.extend(rest);
     let target = open
         .pointed
-        .or(open.typing.then_some(open.selected))
+        .or((open.typing || open.arrows).then_some(open.selected))
         .filter(|row| *row < rows.len());
     let mut list = List {
         rows,
@@ -165,6 +165,7 @@ pub(super) fn list_for(route: &Route, open: &Open, queued: bool) -> List {
         always,
         queued,
         suggested: suggested_rows,
+        arrows: open.arrows && !open.typing,
     };
     // Shift down, the target row is where the rule would send it.
     if list.always.as_ref().is_some_and(|(_, shift)| *shift)
@@ -428,14 +429,14 @@ pub(super) fn routed_done(routed: &Routed, now: f64) -> Done {
             // "Smart", a rule "Rule".
             why: (!routed.delivered).then(|| {
                 match by {
-                    AutoSendBy::Rule => tr(by.label()),
+                    AutoSendBy::Rule | AutoSendBy::LastPick => tr(by.label()),
                     AutoSendBy::Jev => tr("Smart"),
                 }
                 .into()
             }),
-            // Jev picked it, not a rule: `Always…` turns the pick into one,
-            // as it does after a manual send.
-            always_button: matches!(by, AutoSendBy::Jev).then_some(false),
+            // Jev or the last pick chose it, not a rule: `Always…` turns the
+            // pick into one, as it does after a manual send.
+            always_button: matches!(by, AutoSendBy::Jev | AutoSendBy::LastPick).then_some(false),
             undo: !going,
             countdown,
             window,
