@@ -1,10 +1,12 @@
-// The comparison pages, Hex for Linux, and the crawlable half of Meetings:
+// The comparison pages, Hex for Mac, Windows, and Linux, and the crawlable half of Meetings:
 // prerendered and complete, their questions word for word in their FAQPage,
 // honest about platforms and limits, and linked from the landing page.
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
-import { COMPARISONS, renderComparison, SUPERWHISPER, WISPR_FLOW } from "./src/compare"
+import { COMPARISONS, GRANOLA, renderComparison, SUPERWHISPER, WISPR_FLOW } from "./src/compare"
 import { LINUX_PATH, renderLinux } from "./src/linux"
+import { MAC_PATH, renderMac } from "./src/mac"
+import { renderWindows, WINDOWS_PATH } from "./src/windows"
 import { finishMeetings, MEETINGS_DESCRIPTION, MEETINGS_QUESTIONS, MEETINGS_TITLE } from "./src/meetings-page"
 import { render } from "./src/prerender"
 import worker from "./worker"
@@ -17,6 +19,12 @@ const INSTALL = {
   rpm: "curl -fLo /tmp/hex.rpm https://anoma.ly/hex/download/linux-x64-rpm && sudo dnf install /tmp/hex.rpm",
   nix: "nix profile add github:anomalyco/hex",
 }
+const WINDOWS_INSTALL = {
+  x64: "https://anoma.ly/hex/download/windows-x64-setup",
+  arm64: "https://anoma.ly/hex/download/windows-arm64-setup",
+  command: 'powershell -ExecutionPolicy Bypass -Command "iwr https://anoma.ly/hex/install-windows.ps1 -OutFile install-windows.ps1; ./install-windows.ps1"',
+}
+const MAC_INSTALL = { dmg: "https://anoma.ly/hex/download/macos-arm64-dmg", homebrew: "brew install --cask anomalyco/tap/hex" }
 
 const text = (markup: string) =>
   markup
@@ -76,7 +84,13 @@ test("the comparisons state the facts each side's pages state", () => {
   }
   // Superwhisper ships on Linux and has a CLI and MCP on the Mac; the page must not say otherwise.
   expect(superwhisper).not.toMatch(/Superwhisper[^.]*(no Linux|not on Linux|Mac and iOS only)/)
-  for (const page of [wispr, superwhisper]) {
+  const granola = text(renderComparison(GRANOLA, ORIGIN))
+  for (const fact of ["Transcription needs a live connection", "30 days of meeting history", "$14", "$35", "macOS 14.2+", "Deleted after transcription", "AWS in the US", "speaker tags", "Apple Watch"]) {
+    expect(granola).toContain(fact)
+  }
+  // Both record without a bot; the page must not claim Granola joins the call.
+  expect(granola).not.toMatch(/Granola (joins|sends a bot|uses a bot)/)
+  for (const page of [wispr, superwhisper, granola]) {
     expect(page).toContain("Mac, Windows, and Linux")
     expect(page).not.toContain("—")
   }
@@ -100,6 +114,40 @@ test("the Linux page offers this release's commands and every desktop's path", (
   expectFaqVisible(page)
 })
 
+test("the Windows page offers this release's installers and command, and every Windows path", () => {
+  const page = renderWindows(ORIGIN, WINDOWS_INSTALL)
+  expect(page).toContain('<link rel="canonical" href="https://anoma.ly/hex/windows">')
+  expect(page).toContain("<title>Hex for Windows: offline voice dictation for Windows 10 and 11</title>")
+  expect(page).toContain(`href="${WINDOWS_INSTALL.x64}"`)
+  expect(page).toContain(`href="${WINDOWS_INSTALL.arm64}"`)
+  expect(page).toContain(WINDOWS_INSTALL.command.replaceAll('"', "&#34;"))
+  for (const phrase of ["left Alt", "Ctrl+Alt+V", "Vulkan 1.2", "AVX2", "ARM64", "WASAPI loopback", "/hex/labs/opencode-in-wsl", "SmartScreen", "hex mcp", "%APPDATA%\\hex"]) {
+    expect(page).toContain(phrase)
+  }
+  // The download links work without scripts; only the copy button waits for one.
+  const buttons = page.match(/<button [^>]*>/g) ?? []
+  expect(buttons).toHaveLength(1)
+  for (const button of buttons) expect(button).toMatch(/ hidden>$/)
+  expect(page.match(/<script>/g)).toHaveLength(1)
+  expect(page.match(/<h1[ >]/g)).toHaveLength(1)
+  expectFaqVisible(page)
+})
+
+test("the Mac page offers this release's DMG and Homebrew, and the Mac's models and meetings", () => {
+  const page = renderMac(ORIGIN, MAC_INSTALL)
+  expect(page).toContain('<link rel="canonical" href="https://anoma.ly/hex/mac">')
+  expect(page).toContain("<title>Hex for Mac: offline voice dictation and meeting recorder</title>")
+  expect(page).toContain(`href="${MAC_INSTALL.dmg}"`)
+  expect(page).toContain(MAC_INSTALL.homebrew)
+  for (const phrase of ["Apple silicon", "macOS 15", "Parakeet", "Whisper", "Apple Speech", "GGUF", "Core Audio process tap", "ScreenCaptureKit", "Annotate", "/hex/iphone", "Option-Shift-V", "hex mcp"]) {
+    expect(page).toContain(phrase)
+  }
+  const buttons = page.match(/<button [^>]*>/g) ?? []
+  expect(buttons).toHaveLength(1)
+  expect(page.match(/<h1[ >]/g)).toHaveLength(1)
+  expectFaqVisible(page)
+})
+
 test("the Meetings build adds the crawlable section, title, and FAQ to the showcase", () => {
   const html = finishMeetings(read("./public/meetings/index.html"), ORIGIN)
   expect(html).toContain(`<title>${MEETINGS_TITLE}</title>`)
@@ -115,25 +163,33 @@ test("the Meetings build adds the crawlable section, title, and FAQ to the showc
   expect(() => finishMeetings("<html><head></head><body></body></html>", ORIGIN)).toThrow()
 })
 
+const PAGES = ["/hex/mac", "/hex/windows", "/hex/linux", "/hex/vs-wispr-flow", "/hex/vs-superwhisper", "/hex/vs-granola"]
+
 test("the landing page's footer and the agent files link every new page", () => {
   const footer = render().slice(render().indexOf("<footer"))
-  for (const href of ["/hex/linux", "/hex/vs-wispr-flow", "/hex/vs-superwhisper"]) expect(footer).toContain(`href="${href}"`)
+  for (const href of PAGES) expect(footer).toContain(`href="${href}"`)
   const sitemap = read("./public/sitemap.xml")
-  for (const path of ["/linux", "/vs-wispr-flow", "/vs-superwhisper", "/meetings/"]) expect(sitemap).toContain(`<loc>__ORIGIN__${path}</loc>`)
+  for (const path of [...PAGES, "/hex/meetings/"]) expect(sitemap).toContain(`<loc>__ORIGIN__${path.slice("/hex".length)}</loc>`)
   for (const file of ["./public/llms.txt", "./public/llms-full.txt"]) {
     const body = read(file)
-    for (const page of ["https://anoma.ly/hex/linux", "https://anoma.ly/hex/vs-wispr-flow", "https://anoma.ly/hex/vs-superwhisper"]) expect(body).toContain(page)
+    for (const page of PAGES) expect(body).toContain(`https://anoma.ly${page}`)
+  }
+  // Every page links every other at its foot.
+  for (const page of [...COMPARISONS.map((comparison) => renderComparison(comparison, ORIGIN)), renderLinux(ORIGIN, INSTALL), renderWindows(ORIGIN, WINDOWS_INSTALL), renderMac(ORIGIN, MAC_INSTALL)]) {
+    const about = page.slice(page.indexOf('<section class="about">'))
+    expect(about.match(/<a href="\/hex\/(mac|windows|linux|vs-[a-z-]+)"/g)?.length).toBe(PAGES.length - 1)
   }
   expect(read("./scripts/build.ts")).toContain("scripts/pages.ts")
-  expect(LINUX_PATH).toBe("/hex/linux")
+  expect([MAC_PATH, WINDOWS_PATH, LINUX_PATH]).toEqual(["/hex/mac", "/hex/windows", "/hex/linux"])
 })
 
 test("every page draws Hex's real mark: two rings and a solid core", () => {
   const core = "m32 24 7.5 4.25v8.5L32 41l-7.5-4.25v-8.5Z"
   expect(read("./src/App.tsx")).toContain(core)
   expect(read("./public/favicon.svg")).toContain(core)
-  for (const page of [...COMPARISONS.map((comparison) => renderComparison(comparison, ORIGIN)), renderLinux(ORIGIN, INSTALL)]) {
+  for (const page of [...COMPARISONS.map((comparison) => renderComparison(comparison, ORIGIN)), renderLinux(ORIGIN, INSTALL), renderWindows(ORIGIN, WINDOWS_INSTALL), renderMac(ORIGIN, MAC_INSTALL)]) {
     expect(page).toContain(`<path class="core" d="${core}"/>`)
+    expect(page).toContain('<link rel="icon" href="/hex/favicon.svg" type="image/svg+xml">')
   }
 })
 
@@ -143,7 +199,7 @@ test("the new pages are noindex on dev.anoma.ly", async () => {
     FILES: { get: () => Promise.resolve(null), head: () => Promise.resolve(null) },
     CANONICAL_HOST: "dev.anoma.ly",
   } as unknown as Parameters<typeof worker.fetch>[1]
-  for (const path of ["/hex/linux", "/hex/vs-wispr-flow", "/hex/vs-superwhisper", "/hex/meetings/"]) {
+  for (const path of [...PAGES, "/hex/meetings/"]) {
     const response = await worker.fetch(new Request(`https://dev.anoma.ly${path}`), env)
     expect(response.status).toBe(200)
     expect(response.headers.get("X-Robots-Tag")).toBe("noindex, nofollow")

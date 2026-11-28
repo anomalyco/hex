@@ -1,5 +1,5 @@
-// What the comparison pages (src/compare.ts) and the Linux page (src/linux.ts)
-// share: their styles, the visible questions with their FAQPage twin, and the
+// What the comparison pages (src/compare.ts) and the platform pages
+// (src/linux.ts, src/windows.ts, src/mac.ts) share: their styles, the visible questions with their FAQPage twin, and the
 // app's structured data. Every word is in the HTML a crawler fetches; the only
 // script on these pages is the copy buttons' (src/mcp.ts).
 import { withBase } from "./base"
@@ -55,6 +55,7 @@ export const STYLE = `
 .cmd { display: block; overflow-x: auto; padding: 0; border: 0; background: none; color: #d6d7db; font: 13px/1.6 ${MONO}; white-space: pre; scrollbar-width: none; }
 .copy { display: inline-grid; width: 36px; height: 36px; place-items: center; padding: 0; border: 1px solid rgba(242, 242, 239, 0.14); border-radius: 9px; color: #f2f2ef; background: transparent; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease; }
 .copy[hidden] { display: none; }
+a.copy { text-decoration: none; }
 .copy:hover { border-color: rgba(242, 242, 239, 0.3); background: rgba(242, 242, 239, 0.06); }
 .copy svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .copy svg + svg, .copy[data-copied] svg:first-child { display: none; }
@@ -135,6 +136,12 @@ export function hexApp(origin: string, extra: Record<string, unknown> = {}) {
   }
 }
 
+// A file's download, drawn like the copy buttons beside it but a plain link,
+// so it works without the page's script.
+export function download(href: string, name: string): string {
+  return `<a class="copy" href="${escape(href)}" aria-label="Download ${escape(name)}" title="Download"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 4.5v10.5"/><path d="m7.5 10.5 4.5 4.5 4.5-4.5"/><path d="M5.5 19.5h13"/></svg></a>`
+}
+
 export const GET_HEX = `<div class="actions"><a class="button button--primary" href="${withBase("/")}">Get Hex</a><a class="button button--secondary" href="https://github.com/anomalyco/hex">Source on GitHub</a></div>`
 
 // The other pages, linked at the foot of each.
@@ -143,9 +150,12 @@ export function about(current: string): string {
     [withBase("/"), "Hex for Mac, Windows, and Linux"],
     [withBase("/meetings/"), "Meetings"],
     [withBase("/mcp"), "MCP"],
+    [withBase("/mac"), "Mac"],
+    [withBase("/windows"), "Windows"],
     [withBase("/linux"), "Linux"],
     [withBase("/vs-wispr-flow"), "Hex vs Wispr Flow"],
     [withBase("/vs-superwhisper"), "Hex vs Superwhisper"],
+    [withBase("/vs-granola"), "Hex vs Granola"],
   ]
   return `<section class="about">\n<p>${links
     .filter(([href]) => href !== current)

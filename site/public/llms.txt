@@ -22,9 +22,12 @@
 - [Hex](https://anoma.ly/hex/): what it is, every platform's install, and the demo
 - [Meetings](https://anoma.ly/hex/meetings/): meeting transcripts with no bot, where it runs, and how your agent reads them
 - [MCP](https://anoma.ly/hex/mcp): setup for OpenCode, Claude Code, Claude Desktop, and Cursor, and the five read-only tools
+- [Hex for Mac](https://anoma.ly/hex/mac): DMG and Homebrew install, the speech models, the shortcut, Meetings, Annotate, and Hex for iPhone
+- [Hex for Windows](https://anoma.ly/hex/windows): x64 and ARM64 installers, GPU and CPU transcription, the shortcut, Meetings over WASAPI loopback, and OpenCode in WSL
 - [Hex for Linux](https://anoma.ly/hex/linux): install, shortcuts and paste on each desktop (X11, GNOME, KDE Plasma, Hyprland, Sway, niri), and requirements
 - [Hex vs Wispr Flow](https://anoma.ly/hex/vs-wispr-flow): local against cloud transcription, side by side, and when Wispr Flow may fit better
 - [Hex vs Superwhisper](https://anoma.ly/hex/vs-superwhisper): price, platforms, Linux desktops, meetings, and MCP side by side, and when Superwhisper may fit better
+- [Hex vs Granola](https://anoma.ly/hex/vs-granola): two no-bot meeting recorders, local against cloud transcription, side by side, and when Granola may fit better
 - [Changelog](https://anoma.ly/hex/changelog): what changed in each stable release
 - [Hex for iPhone](https://anoma.ly/hex/iphone): the keyboard, App Store link, and FAQ
 - [Hex for Android](https://anoma.ly/hex/android): Hex Preview's download and setup

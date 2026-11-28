@@ -1,4 +1,4 @@
-// The comparison pages: /hex/vs-wispr-flow and /hex/vs-superwhisper. Hex's
+// The comparison pages: /hex/vs-wispr-flow, /hex/vs-superwhisper, and /hex/vs-granola. Hex's
 // side is checked against docs/ and llms-full.txt; the other app's side
 // against its own public pages, which each page links under the table, read on
 // CHECKED. Keep to what those pages say, and update the date with the facts.
@@ -146,7 +146,77 @@ export const SUPERWHISPER: Comparison = {
   card: { title: "Hex vs Superwhisper", line: "Free and open source, with Parakeet, meetings, and hex mcp on Mac, Windows, and Linux." },
 }
 
-export const COMPARISONS = [WISPR_FLOW, SUPERWHISPER]
+export const GRANOLA: Comparison = {
+  id: "granola",
+  name: "Granola",
+  path: withBase("/vs-granola"),
+  title: "Hex vs Granola: meeting notes with no bot, on your computer",
+  description:
+    "Hex and Granola both record meetings without a bot. Hex transcribes on your computer, works offline, keeps every transcript on your machine, is free and open source, and runs on Linux.",
+  lede: "Both record your microphone and system audio, so no bot joins the call. Hex transcribes on your computer and keeps the transcript there. Granola transcribes in the cloud and keeps your notes on its servers.",
+  rows: [
+    ["Meetings without a bot", "Yes. Records your microphone and system audio", "Yes. Records your device's microphone and system audio"],
+    ["Speech to text", "On your computer", "In the cloud, through Granola's transcription providers"],
+    ["Offline", "Yes, after one model download", "No. Transcription needs a live connection"],
+    ["Transcripts", "Markdown files on your computer, in a folder you choose", "Stored on AWS in the US, and cached on your device"],
+    ["Meeting audio", "Stays on your computer, kept with the meeting (7 days by default)", "Deleted after transcription"],
+    ["Price", "Free, with unlimited history", "Basic is free with 30 days of meeting history. Business is $14 and Enterprise $35 per user a month"],
+    ["Account", "None", "Google, Microsoft, or SSO sign-in"],
+    ["Source code", "Open source (MIT)", "Closed"],
+    ["Computers", COMPUTERS_HEX, "Mac (macOS 14.2+), Windows 10 and later"],
+    ["Linux", "X11 and Wayland, on x86_64 and ARM64", "Not supported"],
+    ["Phones", "iPhone keyboard, and Android through Hex Preview. Meetings are desktop only", "iPhone, Android, and Apple Watch, including phone calls"],
+    ["Speakers", "Your microphone is You, everyone else is Them", "Me and Them, with names in Meet, Zoom, and Teams through speaker tags"],
+    ["Notes", "A title and short summary from Apple Intelligence on a Mac, or from your own OpenCode model", "AI notes built from what you typed and the transcript, with templates and chat"],
+    ["MCP", "<code>hex mcp</code> reads your meeting files locally. No account or API key", "Remote server with sign-in. Basic reaches 30 days of notes, and transcripts need a paid plan"],
+    ["Voice typing", "Included. A local model types into any app", "In beta. Audio goes to Granola's transcription providers"],
+  ],
+  also: `Hex also types what you say into any app, reads your meetings from a terminal with the <a href="https://github.com/anomalyco/hex/blob/dev/docs/transcript-cli.md">transcript CLI</a> (<code>hex meetings show latest --md</code>), copies a transcript as Markdown, SRT, or VTT, and sends a screenshot or window to OpenCode with Annotate.`,
+  fits: [
+    "Your team shares meeting notes in one workspace, with shared folders, team spaces, and admin controls.",
+    "You want AI notes that build on what you typed during the call, with templates, recipes, and chat across meetings.",
+    "You want each speaker named in Meet, Zoom, or Teams. Hex labels your microphone You and everyone else Them.",
+    "You want your notes synced to your phone and the web, or meeting notes from your iPhone or Apple Watch. Hex Meetings is desktop only.",
+    "Your company's review asks for SOC 2 Type II, SSO, or HIPAA from a hosted service. Granola's Enterprise plan has them.",
+  ],
+  questions: [
+    {
+      question: "Is Hex a free alternative to Granola?",
+      answer: `Yes. Hex is free and open source under the MIT license, with no account and no limit on meeting history. <a href="${withBase("/meetings/")}">Hex Meetings</a> is off until you turn it on in the Meetings tab.`,
+    },
+    {
+      question: "Does Hex join my call as a bot?",
+      answer: "No. Like Granola, Hex records your microphone and your computer's audio, so nothing joins the meeting. Unlike Granola, it transcribes on your computer.",
+    },
+    {
+      question: "Does Hex work offline?",
+      answer:
+        "Yes. After a one-time model download, Hex transcribes meetings with no network. Granola's help center says transcription needs a live connection to its transcription providers.",
+    },
+    {
+      question: "Does Hex run on Linux?",
+      answer: `Yes, on X11 and Wayland, x86_64 and ARM64, with meetings through PipeWire. See <a href="${withBase("/linux")}">Hex for Linux</a>. Granola's desktop app runs on macOS and Windows.`,
+    },
+    {
+      question: "Can my AI agent read my Hex meetings?",
+      answer: `Yes. <a href="${withBase("/mcp")}">hex mcp</a> is a local, read-only MCP server for OpenCode, Claude Code, Claude Desktop, and Cursor. It reads the meeting files on your computer, with no account or API key.`,
+    },
+  ],
+  sources: [
+    ["Pricing", "https://www.granola.ai/pricing"],
+    ["Setup guide", "https://docs.granola.ai/help-center/getting-started/setting-up-granola-for-the-first-time"],
+    ["How transcription works", "https://docs.granola.ai/help-center/taking-notes/transcription"],
+    ["Transcription issues", "https://docs.granola.ai/help-center/troubleshooting/transcription-issues"],
+    ["Where Granola runs", "https://www.granola.ai/blog/local-first-ai-notetaker-vs-cloud"],
+    ["Data storage", "https://docs.granola.ai/help-center/consent-security-privacy/security-privacy-data-faqs"],
+    ["Speaker tags", "https://docs.granola.ai/help-center/taking-notes/speaker-attribution"],
+    ["MCP", "https://docs.granola.ai/help-center/sharing/integrations/mcp"],
+    ["Voice typing", "https://docs.granola.ai/help-center/voice-typing/dictation-history-and-privacy"],
+  ],
+  card: { title: "Hex vs Granola", line: "Meeting notes with no bot, transcribed on your computer. Free, open source, and on Linux." },
+}
+
+export const COMPARISONS = [WISPR_FLOW, SUPERWHISPER, GRANOLA]
 
 export const cardPath = (comparison: Comparison) => `${comparison.path}.png`
 
