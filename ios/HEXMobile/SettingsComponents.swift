@@ -49,19 +49,29 @@ enum SettingsPage: String, Hashable, CaseIterable {
 
 /// A settings page: a short scrolling column of cards under an inline title.
 struct SettingsPageScaffold<Content: View>: View {
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let title: LocalizedStringKey
     /// The `id` of a row to start at instead of the top.
     var startsAt: String?
     @ViewBuilder var content: Content
 
+    /// A wide window's bar draws its inline title at the window's edge: the page's title goes in
+    /// the column then, lined up with the cards.
+    private var wideWindow: Bool { sizeClass == .regular }
+
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    if wideWindow {
+                        Text(title)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(HexTheme.textBase)
+                    }
                     content
                 }
-                .frame(maxWidth: 500)
-                .padding(.horizontal, 20)
+                .frame(maxWidth: HexLayout.column(for: sizeClass))
+                .padding(.horizontal, HexLayout.margin)
                 .padding(.top, 8)
                 .padding(.bottom, 28)
                 .frame(maxWidth: .infinity)
@@ -75,7 +85,7 @@ struct SettingsPageScaffold<Content: View>: View {
         .scrollDismissesKeyboard(.interactively)
         .defaultScrollAnchor(SettingsSnapshotFixture.scrollsToEnd ? .bottom : .top)
         .background(HexTheme.bgDeep.ignoresSafeArea())
-        .navigationTitle(title)
+        .navigationTitle(wideWindow ? Text("") : Text(title))
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(HexTheme.bgDeep, for: .navigationBar)
     }
