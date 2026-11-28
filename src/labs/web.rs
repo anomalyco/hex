@@ -122,7 +122,6 @@ mod tests {
     fn the_website_leaves_out_developer_and_capture_build_labs() {
         assert!(Feature::YoloMode.on_the_web());
         for feature in [
-            Feature::Playground,
             Feature::VoiceFilter,
             Feature::Screenshots,
             Feature::AnnotateReplay,

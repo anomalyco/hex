@@ -23,43 +23,17 @@ pub enum KeySoundStyle {
     #[default]
     Clack,
     /// Dry, crisp 13 ms Apple Taptic-style micro-pulse.
+    #[cfg_attr(not(test), allow(dead_code))]
     Taptic,
     /// Whisper-quiet 28 ms felt-damped Magic Keyboard tap.
+    #[cfg_attr(not(test), allow(dead_code))]
     Felt,
     /// Rounded 22 ms low-pitch warm droplet.
+    #[cfg_attr(not(test), allow(dead_code))]
     Soft,
     /// Silent typing (only Hex's dictation tones play).
+    #[cfg_attr(not(test), allow(dead_code))]
     Silent,
-}
-
-impl KeySoundStyle {
-    pub const ALL: [Self; 5] = [
-        Self::Clack,
-        Self::Taptic,
-        Self::Felt,
-        Self::Soft,
-        Self::Silent,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Clack => "Mechanical clack",
-            Self::Taptic => "Taptic tick",
-            Self::Felt => "Muted felt",
-            Self::Soft => "Soft warm",
-            Self::Silent => "Silent typing",
-        }
-    }
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Clack => Self::Taptic,
-            Self::Taptic => Self::Felt,
-            Self::Felt => Self::Soft,
-            Self::Soft => Self::Silent,
-            Self::Silent => Self::Clack,
-        }
-    }
 }
 
 /// A Messages tapback.

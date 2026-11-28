@@ -381,19 +381,6 @@ pub enum WindowCommand {
         #[command(flatten)]
         output: Output,
     },
-    /// Labs: open the window on a playground story by its path, name, or
-    /// slug (`Prototypes/HUD/Processing`, `prototypes-hud-processing`).
-    Story {
-        story: String,
-        /// The variant, by number from 1 or by name.
-        #[arg(long)]
-        variant: Option<String>,
-        /// Run the story's `r` trigger once it's open, as pressing R does.
-        #[arg(long)]
-        play: bool,
-        #[command(flatten)]
-        output: Output,
-    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -541,19 +528,6 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
                 send(ControlCommand::WindowShow { pane }, output)
             }
             WindowCommand::Hide { output } => send(ControlCommand::WindowHide, output),
-            WindowCommand::Story {
-                story,
-                variant,
-                play,
-                output,
-            } => send(
-                ControlCommand::WindowStory {
-                    story,
-                    variant,
-                    play,
-                },
-                output,
-            ),
         },
         ControlCli::Onboarding {
             command: OnboardingCommand::Reset { output },

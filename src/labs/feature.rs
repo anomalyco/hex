@@ -145,7 +145,6 @@ macro_rules! define_features {
 
 define_features! {
     VoiceFilter => app(experimental.hex_microphone), "voice-filter", Dictation, Dev, MACOS_LINUX, 20261030;
-    Playground => labs(playground), "playground", Dictation, Dev, EVERY, 20261030;
     LiveText => labs(live_text), "live-text", Dictation, Everyone, EVERY, 20261030;
     FasterLiveText => labs(faster_live_text), "faster-live-text", Dictation, Everyone, EVERY, 20261120;
     FailureNotices => labs(failure_notices), "failure-notices", Dictation, Everyone, EVERY, 20261107;

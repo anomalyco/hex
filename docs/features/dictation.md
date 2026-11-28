@@ -3598,9 +3598,8 @@ island fit. At the bottom, the window's bottom edge sits on `visibleFrame.y`
 and `Layout.center` moves the plate down inside it by the shadow padding, so
 the window never crosses onto a display below. Notch metrics come from `safeAreaInsets.top` and
 `auxiliaryTopLeftArea`/`auxiliaryTopRightArea`; the bar's height from
-`NSStatusBar.systemStatusBar.thickness`. HUD Lab tunes it live in debug
-builds, and in release builds while the `playground` experiment is on
-(Settings › Labs › HUD Lab):
+`NSStatusBar.systemStatusBar.thickness`. HUD Lab (`mac-hud-lab` scene)
+tunes it live:
 
 ```ts
 HUD Lab
@@ -3615,27 +3614,6 @@ HUD Lab
 └── Leave the pane or close the window -> The demo hides; unsaved values
     stay on the HUD until Hex restarts
 ```
-
-The playground (⇧⌘D, experiment `playground`) lists HUD stories
-([hud_stories.rs](../../src/rune_ui/hud_stories.rs)),
-so every combination plays without HUD Lab:
-
-```ts
-Prototypes › HUD                             // R plays, P next look, A auto level, S stop
-├── Notch, Pretend notch, Menu bar, Below the menu bar -> A whole dictation
-│   from that placement; variants <look>-<ending>: flow, pulse, or sweep
-│   with done, cancel (while recording), or fail (while processing)
-├── Processing -> Records, then holds processing 12 s
-├── Your voice -> Waits for your shortcut and meters your microphone
-│   └── Both: variants hud-lab, notch, pretend-notch, menu-bar, below
-└── Links name the story and variant:
-    hex://story/prototypes/hud/notch?variant=pulse-fail&play=1
-```
-
-The HUD is its own Rune overlay, not a view in the window, so a story drives
-the real HUD at the top of the screen and its stage only says what it shows. Playing a story
-puts its placement and look into the one tuning it shares with HUD Lab
-(`rune_hud::dot_scope::lab`).
 
 Hex meters no spectrum, so the prototype's band emphasis is the same for
 every component.

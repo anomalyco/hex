@@ -69,11 +69,6 @@ pub fn meeting_indicator_display() -> bool {
     feature_on(Feature::MeetingIndicatorDisplay)
 }
 
-/// The playground in the window.
-pub fn playground() -> bool {
-    feature_on(Feature::Playground)
-}
-
 /// Names and terms visible in the focused window join one dictation's
 /// vocabulary, read once as the capture becomes real (macOS; read by the
 /// listener at its hold threshold, its control start, or the released

@@ -11,5 +11,4 @@ ios/HEXShared/DotScope.swift 1750
 src/capture_host.rs 2332
 src/meeting/query.rs 2379
 src/meeting/transcript.rs 1928
-src/rune_ui/capture_capsule/flow.rs 1523
-src/rune_ui/onboarding_kit/game.rs 2180
+src/rune_ui/onboarding_kit/game.rs 2080

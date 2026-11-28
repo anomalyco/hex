@@ -1416,7 +1416,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Copy a capture as one file", "Copiar uma captura como um arquivo"),
     ("Tab completion for hex", "Completar o hex com Tab"),
     ("A Hex Microphone other apps can pick, with live voice filters", "Um Hex Microphone que outros apps podem escolher, com filtros de voz ao vivo"),
-    ("Browse scenes and stories in a window", "Navegue por cenas e histórias em uma janela"),
     ("Split a meeting's text into chapters while it records", "Divide o texto de uma reunião em capítulos durante a gravação"),
     ("Help Parakeet-based speech models hear your Vocabulary words. Rewriting and search use them anyway", "Ajuda os modelos de voz baseados no Parakeet a ouvir as palavras do seu Vocabulário. A reescrita e a busca as usam de qualquer forma"),
     ("Tell left and right Option, Command, Shift, and Control apart, so Right Command + Right Option doesn't trigger from the left keys", "Distingue as teclas Option, Command, Shift e Control da esquerda e da direita, para que Command direita + Option direita não dispare com as teclas da esquerda"),

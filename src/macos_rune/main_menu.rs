@@ -8,8 +8,7 @@ use objc2_foundation::{MainThreadMarker, NSString};
 
 use super::MenuTarget;
 
-/// The menu bar while the window is active: Hex, File, View (with the
-/// Labs), Window.
+/// The menu bar while the window is active: Hex, File, Window.
 /// Rune draws no Edit menu items, so ⌘C/⌘V reach its text fields as keys.
 pub(super) fn install_main_menu(target: &MenuTarget, mtm: MainThreadMarker) {
     let main = NSMenu::new(mtm);
@@ -27,24 +26,17 @@ pub(super) fn install_main_menu(target: &MenuTarget, mtm: MainThreadMarker) {
         None,
         Some((quit.as_str(), sel!(quitHex:), "q")),
     ]);
-    let mut menus = vec![
+    let menus = [
         (name, application),
         (
             "File",
             vec![Some(("Close Window", sel!(closeWindow:), "w"))],
         ),
+        (
+            "Window",
+            vec![Some(("Minimize", sel!(minimizeWindow:), "m"))],
+        ),
     ];
-    // Rune's own View › Playground item, which this menu bar replaces. A
-    // capital letter adds Shift: ⇧⌘D. It opens the playground only while
-    // Labs › Playground is on.
-    menus.push((
-        "View",
-        vec![Some(("Playground", sel!(togglePlayground:), "D"))],
-    ));
-    menus.push((
-        "Window",
-        vec![Some(("Minimize", sel!(minimizeWindow:), "m"))],
-    ));
     for (title, items) in menus {
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(title));
         for item in items {

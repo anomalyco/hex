@@ -2605,7 +2605,6 @@ fn labs_lists_every_toggle_off_by_default() {
     for hidden in [
         "nav-annotate",
         "nav-voice-filter",
-        "nav-playground",
         "nav-hud-lab",
         "nav-activity",
     ] {
@@ -2618,7 +2617,6 @@ fn labs_lists_every_toggle_off_by_default() {
     let settings = &rt.state.settings;
     for (row, on) in [
         ("lab-voice-filter", settings.experimental.hex_microphone),
-        ("lab-playground", settings.labs.playground),
         ("lab-live-text", settings.labs.live_text),
         ("lab-live-chapters", settings.labs.live_chapters),
         ("lab-vocabulary-files", settings.labs.vocabulary_files),
@@ -3677,7 +3675,7 @@ fn modifier_only_shortcuts_choose_their_side() {
 #[test]
 fn a_side_that_would_collide_is_refused() {
     use crate::app_settings::{HotkeyBinding, HotkeyModifiers, ModifierSide};
-    let mut ui = fixture(DesktopShortcuts::Registered);
+    let mut ui = scenes::fixture(DesktopShortcuts::Registered);
     let option = |side| HotkeyBinding {
         modifiers: HotkeyModifiers {
             option: Some(side),
@@ -4060,17 +4058,16 @@ fn a_stable_build_offers_only_uninstall_for_an_installed_driver() {
 }
 
 #[test]
-fn a_stable_build_has_no_playground_or_voice_filter_lab() {
+fn a_stable_build_has_no_dev_only_labs() {
     let _stable = crate::dev_build::pretend_stable();
     let mut rt = runtime("mac-settings", true, (980.0, 4000.0));
-    rt.state.settings.labs.playground = true;
+    rt.state.settings.labs.paste_last_picker = true;
     rt.state.settings.experimental.hex_microphone = true;
     refresh(&mut rt);
-    assert!(rt.find("nav-playground").is_none());
     open_labs(&mut rt);
     unfold_labs(&mut rt);
     assert!(rt.find("lab-live-text").is_some());
-    assert!(rt.find("lab-playground").is_none());
+    assert!(rt.find("lab-paste-last-picker").is_none());
     assert!(rt.find("lab-voice-filter").is_none());
 }
 

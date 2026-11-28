@@ -608,8 +608,7 @@ The capsule                              // capture.capsule (rune_ui/capture_cap
 │   │   (Screen Recording is off for Hex, or the screen source failed or sent
 │   │   no frames), no contact sheet; a permission miss opens the helper once
 │   │   its capsule folds
-│   └── Story: hex://story/prototypes/capture-capsule/permission; goldens
-│       capture-capsule-permission{,-restart,-ready}
+│   └── Goldens: capture-capsule-permission{,-restart,-ready}
 ├── A shown recording that leaves with no outcome (a discard, from a chip or
 │   `hex capture discard`) -> the capsule leaves; the picker a chip opened
 │   stays. A switch that can't start settles the recording it discarded as

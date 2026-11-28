@@ -130,9 +130,7 @@ Agent or terminal                                  // control.cli; every OS
 │       check, transcribe run here (macOS: unsupported)
 ├── hex window show [pane] | hide
 │   ├── settings -> the General pane (status window.pane stays "settings")
-│   ├── meetings pane with Meetings off -> the pane's opt-in card
-│   └── story <story> [--variant V] [--play] -> a playground story, as a
-│       hex://story link opens (labs.md); playground off -> feature-off
+│   └── meetings pane with Meetings off -> the pane's opt-in card
 ├── hex history clear --yes -> without --yes refused before Hex is asked
 ├── hex check-for-updates -> The updater checks now
 ├── hex launch-at-login [on|off] -> SMAppService (changes need Hex.app);
@@ -193,7 +191,7 @@ go to the meeting recorder (`meeting/runtime`) as the tray's items do, and
 record/stop decision from the mirrored state (a recording or a start whose
 stop is under way answers `record` with `busy` and `stop` with `unchanged`)
 and the state `hex status` reports, including `stopping`;
-`window story` answers `unsupported`; Windows sends every `annotate`
+Windows sends every `annotate`
 command to the running Hex. `hex history`, `hex meetings list|show|search`, and
 `hex mcp` read files on every OS.
 

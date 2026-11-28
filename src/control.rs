@@ -27,7 +27,7 @@ use crate::dictation::vocabulary::{self, VocabularyEntry};
 
 /// The wire version of [`ControlRequest`] and [`ControlResponse`]. A change
 /// that breaks either shape increments it.
-pub const CONTROL_VERSION: u32 = 5;
+pub const CONTROL_VERSION: u32 = 6;
 
 /// What a capture command does. Commands are idempotent: starting while
 /// recording or stopping while idle changes nothing and succeeds.
@@ -157,14 +157,6 @@ pub enum ControlCommand {
     /// Replay the first-run onboarding in the window (dev, test, and local
     /// builds); settings, history, models, and permissions stay.
     OnboardingReset,
-    /// Open the window on a playground story (Labs).
-    WindowStory {
-        story: String,
-        #[serde(default)]
-        variant: Option<String>,
-        #[serde(default)]
-        play: bool,
-    },
     HistoryClear,
     CheckForUpdates,
     /// Report Launch at Login, or turn it on or off.
@@ -1305,11 +1297,6 @@ mod tests {
             },
             ControlCommand::WindowHide,
             ControlCommand::OnboardingReset,
-            ControlCommand::WindowStory {
-                story: "HUD/Processing".into(),
-                variant: Some("2".into()),
-                play: true,
-            },
             ControlCommand::HistoryClear,
             ControlCommand::CheckForUpdates,
             ControlCommand::LaunchAtLogin {

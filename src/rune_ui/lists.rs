@@ -721,8 +721,7 @@ pub(super) fn slider(
     slider_in(p, key, label, value, display, width, set)
 }
 
-/// A [`slider`] for a window whose state isn't [`Ui`].
-pub(super) fn slider_in<S: 'static>(
+fn slider_in<S: 'static>(
     p: Paint,
     key: &str,
     label: &str,
