@@ -261,7 +261,7 @@ struct ContentView: View {
             presenting: whatsNew != nil || showAcknowledgements || WhatsNew.somethingIsPresented,
             dictationBusy: busy.contains(appStageMode),
             active: scenePhase == .active,
-            isSnapshot: OnboardingFixture.isSnapshot
+            isSnapshot: OnboardingFixture.isSnapshot && !ReviewPrompt.snapshotShows
         )
     }
 
@@ -433,6 +433,7 @@ struct ContentView: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
+        .defaultScrollAnchor(SettingsSnapshotFixture.scrollsToEnd ? .bottom : .top)
         .background(HexTheme.bgDeep.ignoresSafeArea())
     }
 

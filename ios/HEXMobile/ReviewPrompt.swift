@@ -26,6 +26,9 @@ enum ReviewPrompt {
     static let minimumDictations = 10
     static let promptedVersionKey = "reviewPrompt.lastPromptedVersion"
 
+    /// `--snap-state settings-review-prompt`: Home with Apple's native review sheet open.
+    static var snapshotShows: Bool { SettingsSnapshotFixture.scene == "settings-review-prompt" }
+
     static var currentAppVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
     }
