@@ -1405,7 +1405,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Copy a capture as one file", "Rögzítés másolása egy fájlként"),
     ("Tab completion for hex", "Tab-kiegészítés a hexhez"),
     ("A Hex Microphone other apps can pick, with live voice filters", "Egy Hex Microphone, amelyet más alkalmazások is választhatnak, élő hangszűrőkkel"),
-    ("Browse scenes and stories in a window", "Jelenetek és történetek böngészése egy ablakban"),
     ("Split a meeting's text into chapters while it records", "A megbeszélés szövegének fejezetekre bontása felvétel közben"),
     ("Help Parakeet-based speech models hear your Vocabulary words. Rewriting and search use them anyway", "Segít a Parakeet-alapú beszédmodelleknek felismerni a Szókincs szavait. Az átfogalmazás és a keresés enélkül is használja őket"),
     ("Tell left and right Option, Command, Shift, and Control apart, so Right Command + Right Option doesn't trigger from the left keys", "Megkülönbözteti a bal és jobb Option, Command, Shift és Control billentyűt, így a jobb Command + jobb Option nem indul el a bal billentyűkről"),

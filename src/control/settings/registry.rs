@@ -381,11 +381,6 @@ pub(super) const KEYS: &[Key] = &[
          started by hand watches the one call app on the microphone when it starts",
     ),
     key(
-        "labs.playground",
-        Kind::Bool,
-        "Labs: the scene and story browser in the window",
-    ),
-    key(
         "labs.vocabulary_files",
         Kind::Bool,
         "Labs: import vocabulary terms from a CSV file in the Vocabulary sheet, and export the list as one",

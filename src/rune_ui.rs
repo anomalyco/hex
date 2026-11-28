@@ -31,13 +31,10 @@ mod host;
 #[cfg(target_os = "macos")]
 mod hotkey_keys;
 mod hud_lab;
-#[cfg(target_os = "macos")]
-mod hud_stories;
 mod icons;
 mod labs;
 mod list_detail;
 mod lists;
-mod live_notes;
 pub(crate) mod live_text;
 pub(crate) mod meeting_capsules;
 mod meetings;
@@ -60,7 +57,6 @@ pub(crate) mod paste_picker;
 mod picker;
 mod platform;
 mod platform_settings;
-pub(crate) mod playground;
 mod practice;
 mod scenes;
 #[cfg(hex_capture)]
@@ -75,8 +71,6 @@ mod sidebar_update;
 mod sound_sets;
 mod spark;
 mod speech_model;
-#[cfg(target_os = "macos")]
-pub(crate) mod story_link;
 pub(crate) mod vocabulary;
 mod whats_new;
 
@@ -97,7 +91,7 @@ use crate::transcription::models::TranscriptionModelId;
 use controls::{METRICS, Paint};
 use host::{Backend, Request, ShortcutTarget};
 use onboarding_kit::live::Page;
-use scenes::{SCENES, Scene, fixture, mac_fixture, portal_fixture};
+use scenes::{SCENES, mac_fixture, portal_fixture};
 use settings::Capture;
 pub(crate) use shortcut_rule::shortcut_rules;
 use sidebar::{BuildKind, Pane, pane_header, pane_header_rule, sidebar};
@@ -201,11 +195,10 @@ pub(crate) fn run_app(
 }
 
 /// The window as a Rune app whose lifetime the caller chooses, connected to
-/// its host through `connect`, with the playground that Labs › Playground
-/// opens.
+/// its host through `connect`.
 pub(crate) fn app(connect: host::Connect) -> rune::App<Ui> {
     onboarding_kit::set_live_window(true);
-    let app = build(move || Ui::load_with(connect), PlaygroundMode::Gated);
+    let app = build(move || Ui::load_with(connect));
     #[cfg(target_os = "macos")]
     let app = app.on_open_url(on_open_url);
     app
@@ -225,40 +218,24 @@ fn managed_note() -> &'static str {
     tr("Managed by your organization")
 }
 
-/// A `hex://` link the system opened with Hex: a story link opens the window
-/// on that playground story; anything else is ignored.
+/// A `hex://` link the system opened with Hex; anything else is ignored.
 #[cfg(target_os = "macos")]
 fn on_open_url(ui: &mut Ui, link: &str, tx: &mut Tx) {
-    if let Some(target) = deep_link::parse(link, story_link::scheme()) {
-        match target {
-            Ok(target) => deep_link::open(ui, target, tx),
-            Err(why) => tracing::warn!(%why, "ignored a link opened with Hex"),
-        }
-        crate::macos_rune::bring_window_forward();
+    let Some(target) = deep_link::parse(link, deep_link::scheme()) else {
+        tracing::warn!("ignored a link opened with Hex");
         return;
-    }
-    let link = match story_link::parse(link, story_link::scheme()) {
-        Ok(link) => link,
-        Err(why) => {
-            tracing::warn!(%why, "ignored a link opened with Hex");
-            return;
-        }
     };
-    if let Err(why) = story_link::open(&link, tx) {
-        tracing::warn!(story = %link.story, %why, "a story link opened only the window");
+    match target {
+        Ok(target) => deep_link::open(ui, target, tx),
+        Err(why) => tracing::warn!(%why, "ignored a link opened with Hex"),
     }
     crate::macos_rune::bring_window_forward();
 }
 
-/// `hex app -- --snap …`: a headless render of a fixture scene. With the
-/// Labs on, `--playground [story]` renders the playground.
+/// `hex app -- --snap …`: a headless render of a fixture scene.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(crate) fn render_app(rune_args: Vec<String>) -> rune::App<Ui> {
-    let playground = rune_args.iter().any(|arg| arg == "--playground");
-    let headless = rune_args
-        .iter()
-        .any(|arg| arg == "--snap" || arg == "--video" || arg == "--list-scenes");
-    onboarding_kit::set_live_window(playground && !headless);
+    onboarding_kit::set_live_window(false);
     // A render is in English unless `HEX_RENDER_LANGUAGE` names an
     // interface language (`ru`, `pl`, …) to check its copy in.
     if let Ok(code) = std::env::var("HEX_RENDER_LANGUAGE") {
@@ -266,24 +243,7 @@ pub(crate) fn render_app(rune_args: Vec<String>) -> rune::App<Ui> {
     }
     // Fixtures only: a render never reads, migrates, or saves the user's
     // settings, History, or anything else in the data folder.
-    let app = build(
-        Ui::fixture_base,
-        if playground && playground::enabled() {
-            PlaygroundMode::Attached
-        } else {
-            PlaygroundMode::None
-        },
-    )
-    .args(rune_args);
-    if playground && !headless {
-        app.handle().update_if(|_, _| {
-            crate::feedback::set_enabled(true);
-            crate::feedback::set_volume(0.65);
-            let _ = crate::feedback::preload();
-            false
-        });
-    }
-    app
+    build(Ui::fixture_base).args(rune_args)
 }
 
 /// The window's compositor: the UI, through the first run's GPU stage or
@@ -332,24 +292,8 @@ impl rune::compose::Compositor<Ui> for WindowCompositor {
     }
 }
 
-/// Whether and how the window has the playground.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum PlaygroundMode {
-    None,
-    /// With Rune's own ⇧⌘D (headless `--playground` renders).
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
-    Attached,
-    /// Opened only while Labs › Playground is on (the window).
-    Gated,
-}
-
-fn build(init: impl FnOnce() -> Ui + 'static, playground: PlaygroundMode) -> rune::App<Ui> {
-    let spec = if playground == PlaygroundMode::None {
-        spec()
-    } else {
-        playground::spec(spec())
-    };
-    let app = rune::App::new(spec)
+fn build(init: impl FnOnce() -> Ui + 'static) -> rune::App<Ui> {
+    let app = rune::App::new(spec())
         .init(init)
         .on_close(on_close)
         .compositor(WindowCompositor::default());
@@ -357,11 +301,6 @@ fn build(init: impl FnOnce() -> Ui + 'static, playground: PlaygroundMode) -> run
     // alone reaches the recorder, which says Linux needs a key with it.
     #[cfg(target_os = "linux")]
     let app = app.modifier_keys();
-    let app = match playground {
-        PlaygroundMode::None => app,
-        PlaygroundMode::Attached => playground::attach(app),
-        PlaygroundMode::Gated => playground::attach_gated(app),
-    };
     let window = app.handle();
     // Nothing shown reads the handle, so this asks for no frame. The first
     // frame's poll ran without it, so the window's tick starts from here.
@@ -509,14 +448,7 @@ pub(crate) fn update_check_asked(ui: &mut Ui) {
 /// scene, or `live` for the running Hex's `hex status`.
 #[cfg(target_os = "linux")]
 pub(crate) fn render() {
-    let with_playground =
-        std::env::args().any(|arg| arg == "--playground") && playground::enabled();
-    if !with_playground {
-        rune::run_with(spec(), WindowCompositor::default());
-        return;
-    }
-    let app = rune::App::new(playground::spec(spec())).compositor(WindowCompositor::default());
-    playground::attach(app).run();
+    rune::run_with(spec(), WindowCompositor::default());
 }
 
 /// The window's logical size, which every pane and the picker fit.
@@ -526,13 +458,9 @@ const WINDOW_SIZE: (f32, f32) = (980.0, 760.0);
 const MIN_WINDOW_SIZE: (f32, f32) = (860.0, 560.0);
 
 /// One fixed size the user cannot change, which macOS tiling window managers
-/// (AeroSpace, yabai) float: the first-run tour opens centred this way. With
-/// the playground, it resizes, so the stage beside its columns has room.
+/// (AeroSpace, yabai) float: the first-run tour opens centred this way.
 #[cfg(target_os = "macos")]
 pub(crate) fn fixed_window() -> rune::WindowOptions {
-    if playground::enabled() {
-        return rune::WindowOptions::default();
-    }
     rune::WindowOptions {
         min_size: Some(WINDOW_SIZE),
         max_size: Some(WINDOW_SIZE),
@@ -1260,11 +1188,6 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     if find_popover::open_key(ui, event, tx) {
-        return true;
-    }
-    // Labs › Playground: ⇧⌘D (Ctrl+Shift+D off macOS) opens the playground.
-    if event.key == rune::Key::Command('d') && event.mods.shift && playground::enabled() {
-        tx.toggle_playground();
         return true;
     }
     // Ctrl+Q quits Hex on Linux, as Quit Hex in the sidebar does (#808).

@@ -4,7 +4,7 @@ Labs holds unproven, user-requested, and externally contributed features behind
 per-feature switches, **off by default**. There is no master switch. Every build
 shows General, Output, History, Meetings (`meetings.enabled`, off by default),
 Annotate (`capture.enabled`, on by default), and Labs; a Labs feature with its
-own sidebar pane (such as Voice Filter, Playground, or the Modes editor) joins
+own sidebar pane (such as Voice Filter or the Modes editor) joins
 the sidebar only while enabled.
 
 ## Single Source Of Truth

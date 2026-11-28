@@ -923,7 +923,7 @@ mod tests {
     /// Each Labs card translates its feature's title and line, and each
     /// group header its title (`labs::Feature::title`, `summary`,
     /// `labs::Group::title`), which are not literals at the
-    /// call. Playground keeps its English name.
+    /// call.
     #[test]
     fn every_lab_card_string_has_every_language() {
         use crate::labs::Feature;
@@ -931,8 +931,7 @@ mod tests {
         let strings = Feature::ALL
             .into_iter()
             .flat_map(|feature| [feature.title(), feature.summary()])
-            .chain(crate::labs::Group::ALL.map(crate::labs::Group::title))
-            .filter(|english| *english != "Playground");
+            .chain(crate::labs::Group::ALL.map(crate::labs::Group::title));
         for english in strings {
             assert_every_language(&table, english);
         }

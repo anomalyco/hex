@@ -73,9 +73,9 @@ pub(super) enum Pane {
     /// The Hex Microphone's driver, tuning, and try-it demo (macOS, while
     /// its Labs toggle is on).
     VoiceFilter,
-    /// The dictation indicator's tuning scene (Playground only).
+    /// The dictation indicator's tuning scene (dev scene only).
     HudLab,
-    /// Legacy event-log inspector scene (Playground only).
+    /// Legacy event-log inspector scene (scene only).
     Activity,
     WhatsNew,
 }
@@ -233,7 +233,6 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
             NAV_ROW_GAP / 2.0,
         ));
     }
-    nav = nav.children(labs::playground_nav(ui, p));
     nav = nav.child(labs::nav(ui, p));
     // Pinned to the foot of the list, but still reached by Down from Labs.
     nav = nav.child(el().key("spacer").grow(1.0)).child(nav_slot(

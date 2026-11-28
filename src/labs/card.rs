@@ -9,7 +9,6 @@ impl Feature {
     pub const fn title(self) -> &'static str {
         match self {
             Self::VoiceFilter => "Voice Filter",
-            Self::Playground => "Playground",
             Self::LiveText => "Live text",
             Self::FasterLiveText => "Faster live text",
             Self::FailureNotices => "Failure notices",
@@ -112,7 +111,6 @@ impl Feature {
     pub const fn summary(self) -> &'static str {
         match self {
             Self::VoiceFilter => "A Hex Microphone other apps can pick, with live voice filters",
-            Self::Playground => "Browse scenes and stories in a window",
             Self::LiveText => {
                 "Show your words next to the small recording indicator (Dictation HUD) as you speak, before the text is pasted"
             }

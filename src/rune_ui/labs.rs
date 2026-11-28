@@ -3,7 +3,7 @@
 //! every lab as a card under its group's collapsible header, and Turned on
 //! what's on. Each card shows its description and switch, and while on any
 //! settings the lab has of its own. A feature with its own pane (Voice Filter,
-//! Playground, Modes editor) joins the main sidebar while on and is hidden
+//! Modes editor) joins the main sidebar while on and is hidden
 //! while off.
 
 mod clipboard_phrase;
@@ -61,7 +61,7 @@ pub(super) fn order(ui: &Ui) -> Vec<Pane> {
     main_panes(ui)
 }
 
-/// A sidebar item that isn't a pane: Labs, or the playground. Its slot
+/// A sidebar item that isn't a pane (Labs). Its slot
 /// takes presses in the gaps around it too; assistive technology sees the
 /// item alone, selected while `on`. A focusable item joins the navigation
 /// list's arrows.
@@ -116,22 +116,6 @@ fn nav_row(
         .pb(NAV_ROW_GAP / 2.0)
         .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| in_slot(ui, tx))
         .child(item.grow(1.0))
-}
-
-/// The Playground item while Labs › Playground is on (dev builds only): it
-/// opens it.
-pub(super) fn playground_nav(ui: &Ui, p: Paint) -> Option<El> {
-    (Feature::Playground.shipped() && ui.settings.labs.playground).then(|| {
-        nav_row(
-            p,
-            "nav-playground",
-            &SPARKLES,
-            "Playground",
-            false,
-            false,
-            |_: &mut Ui, tx: &mut Tx| tx.open_playground(),
-        )
-    })
 }
 
 /// The Labs item: opens the Labs page.
@@ -670,7 +654,6 @@ fn rows(ui: &Ui) -> Vec<Row> {
             ..voice_filter
         });
     }
-    rows.push(row(Feature::Playground, Some(&SPARKLES)));
     let live_text = row(Feature::LiveText, Some(&WAVE));
     rows.push(Row {
         note: live_text_note(ui),
@@ -1051,7 +1034,6 @@ fn row_key(lab: Lab) -> &'static str {
     };
     match feature {
         Feature::VoiceFilter => "lab-voice-filter",
-        Feature::Playground => "lab-playground",
         Feature::LiveText => "lab-live-text",
         Feature::FasterLiveText => "lab-faster-live-text",
         Feature::FailureNotices => "lab-failure-notices",
