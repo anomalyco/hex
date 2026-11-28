@@ -91,6 +91,7 @@ impl Feature {
             Self::AnnotateAgentTools => "Agent tools for captures",
             Self::AnnotateAgentInstall => "Install agent skill from Annotate",
             Self::AnnotateShortcutPastes => "Shortcut pastes a capture",
+            Self::AnnotateLastSession => "Suggest the last session",
             Self::Signature => "Signature",
             Self::DictationStyle => "Dictation style",
             Self::HudHeight => "HUD height",
@@ -353,6 +354,9 @@ impl Feature {
             }
             Self::AnnotateShortcutPastes => {
                 "Press the Annotate shortcut again to paste a finished capture when its capsule shows Paste"
+            }
+            Self::AnnotateLastSession => {
+                "Suggests the session your last capture of the same site, terminal folder, or app went to"
             }
             Self::Signature => "Add a line to the end of each dictation, such as \"Sent from Hex\"",
             Self::DictationStyle => {

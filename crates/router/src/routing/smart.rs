@@ -152,6 +152,9 @@ pub enum Source {
     Title,
     /// Words that were said.
     Speech,
+    /// Where the last capture of the same site, terminal folder or app was sent by hand (Hex's
+    /// Labs › Suggest the last session). Weighed, never obeyed: a suggestion on its own.
+    LastPick,
 }
 
 impl Source {
@@ -182,6 +185,7 @@ impl Source {
             Self::App => "app",
             Self::Title => "title",
             Self::Speech => "speech",
+            Self::LastPick => "last-pick",
         }
     }
 
@@ -196,6 +200,7 @@ impl Source {
             | Self::Page
             | Self::Port
             | Self::Publisher => 95,
+            Self::LastPick => 80,
             Self::Terminal => 70,
             Self::Viewed => 60,
             Self::App => 50,

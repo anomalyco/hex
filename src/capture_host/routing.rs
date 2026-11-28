@@ -25,6 +25,7 @@ use scrawl_capture::{Router, RouterConfig, RouterDirs, RuleKind, Undone};
 
 use super::{SharedOutcomes, lock};
 
+mod last_pick;
 mod opencode;
 mod preparation;
 pub(crate) mod rule_match;
@@ -449,6 +450,9 @@ struct Routed {
     rule: Option<(RuleKind, String)>,
     /// Structured match scope for the post-send `Always…` configurator.
     rule_match: Option<RuleMatch>,
+    /// What a hand pick of this capture is remembered under (Labs › Suggest
+    /// the last session).
+    pick_key: Option<String>,
     candidates: Vec<smart::Candidate>,
     answer: RouteAnswer,
     /// The send, hold, delivery, and undo lifecycle; [`CaptureRoute::delivery`]
@@ -704,6 +708,9 @@ impl Worker {
             forget_rule(&saved);
         }
         if self.take_back() {
+            if let Some(current) = &self.current {
+                last_pick::forget(current.pick_key.as_deref(), &current.bundle);
+            }
             self.publish();
         }
     }
@@ -806,6 +813,14 @@ impl Worker {
             "capture sent"
         );
         let saved = if outcome.succeeded_or_queued() {
+            if via == Some("chosen") {
+                last_pick::record(
+                    current.pick_key.as_deref(),
+                    &dest.session,
+                    &current.bundle,
+                    now_ms(),
+                );
+            }
             rule_spec.and_then(persist_rule)
         } else {
             None
@@ -1311,6 +1326,7 @@ fn why(via: &str) -> &str {
         "document" => "same file",
         "app" => "same app",
         "title" => "same window",
+        "last-pick" => "last one went here",
         "weighed" => "recent",
         _ => "",
     }

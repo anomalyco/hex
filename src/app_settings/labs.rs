@@ -327,6 +327,10 @@ pub struct LabsSettings {
     /// with no list open, pastes as clicking Paste does (macOS; Labs ›
     /// Shortcut pastes a capture).
     pub annotate_shortcut_pastes: bool,
+    /// A capture's suggestions lead with the session the last capture of the
+    /// same site, terminal folder or app was sent to by hand (Labs › Suggest
+    /// the last session).
+    pub annotate_last_session: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -595,6 +599,7 @@ impl Default for LabsSettings {
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,
+            annotate_last_session: false,
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,

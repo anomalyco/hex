@@ -707,6 +707,18 @@ The capsule                              // capture.capsule (rune_ui/capture_cap
 │   │       Check: capture_capsule::flow::keys
 │   │       the_capture_shortcut_pastes_while_paste_shows,
 │   │       the_capture_shortcut_still_searches_where_paste_is_hidden_or_the_lab_is_off
+│   │   └── Labs › Suggest the last session (labs.annotate_last_session, macOS,
+│   │       Linux, Windows, off) -> a session picked by hand (a chip, the list, a
+│   │       reroute) is remembered for the capture's site (the tab's origin),
+│   │       else its terminal folder, else its app, in
+│   │       `<support>/annotation-router/last-picks.json`. The next capture of
+│   │       the same one within a day gets that session as a weighed clue
+│   │       ("last one went here": 80 points within an hour, 60 after), so it
+│   │       leads the suggestions while the session is still open. A suggestion
+│   │       only, never sent by itself; saved rules and every obeyed source still
+│   │       decide first, and Undo forgets the capture's own pick. Check:
+│   │       capture_host::routing::last_pick (the store and the clue; no live
+│   │       capture was run)
 │   ├── Queued (`RouteDelivery::Queued`) -> `[thumb] Queued  [⏱ X  ⌄]  ✕`
 │   │   naming the target session, with the hover tooltip carrying `why`, and `⌄`
 │   │   or pressing the Annotate shortcut again opening the Send-to list to

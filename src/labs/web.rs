@@ -20,6 +20,7 @@ impl Feature {
                     | Self::AnnotateAgentTools
                     | Self::AnnotateAgentInstall
                     | Self::AnnotateShortcutPastes
+                    | Self::AnnotateLastSession
             )
     }
 
@@ -130,6 +131,7 @@ mod tests {
             Feature::AnnotateAgentTools,
             Feature::AnnotateAgentInstall,
             Feature::AnnotateShortcutPastes,
+            Feature::AnnotateLastSession,
         ] {
             assert!(!feature.on_the_web(), "{}", feature.name());
         }

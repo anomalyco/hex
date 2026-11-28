@@ -124,6 +124,14 @@ pub fn annotate_shortcut_pastes() -> bool {
     feature_on(Feature::AnnotateShortcutPastes)
 }
 
+/// Labs › Suggest the last session: a hand pick is remembered per site,
+/// terminal folder or app and leads the next capture's suggestions (read
+/// where a capture's route is judged and where a pick is sent).
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+pub fn annotate_last_session() -> bool {
+    feature_on(Feature::AnnotateLastSession)
+}
+
 /// A kept dictation recording may be copied from History and the menu bar or
 /// tray as a file on the clipboard (read as each Copy audio runs and each
 /// menu or tray opens). It needs Labs › Keep recordings, which owns every
