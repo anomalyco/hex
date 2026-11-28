@@ -176,6 +176,8 @@ pub(crate) const SCHEMA: [(&str, &[&str]); 4] = [
 pub(crate) struct Tag {
     pub(crate) action: Action,
     pub(crate) punct: Punct,
+    /// Softmax probability of `punct` in basis points (0..=10_000).
+    pub(crate) punct_prob_bps: u16,
     pub(crate) case: Case,
     pub(crate) span: Span,
 }
@@ -184,6 +186,7 @@ impl Tag {
     pub(crate) const KEEP: Self = Self {
         action: Action::Keep,
         punct: Punct::None,
+        punct_prob_bps: 0,
         case: Case::Keep,
         span: Span::Outside,
     };
@@ -196,6 +199,7 @@ impl Tag {
         Some(Self {
             action: Action::ALL[at(0, action)?],
             punct: Punct::ALL[at(1, punct)?],
+            punct_prob_bps: 0,
             case: Case::ALL[at(2, case)?],
             span: Span::ALL[at(3, span)?],
         })
@@ -297,15 +301,28 @@ fn action(logits: &[f32; ACTIONS], decode: &Decode) -> Action {
     Action::ALL[best]
 }
 
+/// One word's winning punctuation class and its softmax confidence in basis
+/// points (0..=10_000).
+fn punct_with_prob_bps(logits: &[f32; PUNCTS]) -> (Punct, u16) {
+    let best = argmax(logits);
+    let prob = softmax(logits)[best];
+    let bps = (prob.clamp(0.0, 1.0) * 10_000.0).round() as u16;
+    (Punct::ALL[best], bps)
+}
+
 /// Each word's tag, straight from the model's answer.
 pub(crate) fn tags(logits: &[WordLogits], decode: &Decode) -> Vec<Tag> {
     logits
         .iter()
-        .map(|word| Tag {
-            action: action(&word.action, decode),
-            punct: Punct::ALL[argmax(&word.punct)],
-            case: Case::ALL[argmax(&word.case)],
-            span: Span::ALL[argmax(&word.span)],
+        .map(|word| {
+            let (punct, punct_prob_bps) = punct_with_prob_bps(&word.punct);
+            Tag {
+                action: action(&word.action, decode),
+                punct,
+                punct_prob_bps,
+                case: Case::ALL[argmax(&word.case)],
+                span: Span::ALL[argmax(&word.span)],
+            }
         })
         .collect()
 }
@@ -899,6 +916,14 @@ mod tests {
         let tags = tags(&[logits(sure)], &decode);
         assert_eq!(tags[0].span, Span::Outside);
         assert_eq!(tags[0].case, Case::Keep);
+        assert_eq!(tags[0].punct_prob_bps, 1250);
+
+        let mut high_period = logits(sure);
+        high_period.punct = [0.0; PUNCTS];
+        high_period.punct[2] = 6.0;
+        let high_tags = super::tags(&[high_period], &decode);
+        assert_eq!(high_tags[0].punct, Punct::Period);
+        assert!(high_tags[0].punct_prob_bps >= 9_500);
     }
 
     #[test]
