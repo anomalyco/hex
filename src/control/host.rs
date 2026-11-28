@@ -264,9 +264,6 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
                 ControlReply::unchanged("The window isn't open")
             }
         }
-        ControlCommand::WindowStory { .. } => {
-            unsupported("playground story links are macOS-only; open the playground in the window")
-        }
         ControlCommand::OnboardingReset => host.onboarding_reset(),
         ControlCommand::HistoryClear => reply(clear_history(host)),
         ControlCommand::CheckForUpdates => reply(host.state().and_then(|state| {
@@ -925,11 +922,7 @@ mod tests {
             ControlCommand::LaunchAtLogin { enabled: None },
             ControlCommand::TypedText,
             ControlCommand::ScrawlCaptureUndo,
-            ControlCommand::WindowStory {
-                story: "HUD".into(),
-                variant: None,
-                play: false,
-            },
+            ControlCommand::Screenshot { pick: false },
         ] {
             assert_eq!(
                 code(&ask(&host, command.clone())),

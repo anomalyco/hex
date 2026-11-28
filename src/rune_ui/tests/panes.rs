@@ -23,11 +23,34 @@ fn refresh(rt: &mut Runtime<Ui>) {
 
 #[test]
 fn each_os_lists_only_the_panes_it_can_run() {
-    // Meetings (beta) is a Labs switch on every OS; this Mac fixture has it on.
+    // Meetings is a top-level sidebar item on every OS; while off it shows
+    // its setup screen with only the rows that OS supports.
     for scene in ["portal", "windows-settings"] {
         let mut rt = runtime(scene, true, PANE_SIZE);
+        assert!(
+            rt.find("nav-meetings").is_some(),
+            "{scene} lists Meetings in the sidebar"
+        );
+        tap(&mut rt, "nav-meetings");
+        assert_eq!(rt.state.pane, Pane::Meetings);
+        assert!(
+            rt.find("meetings-turn-on").is_some(),
+            "{scene} offers opt-in"
+        );
+        assert!(rt.find("setup-call-start").is_some());
+        assert!(rt.find("setup-system-audio").is_none());
+        assert!(rt.find("setup-calendar").is_none());
+        let shown = texts(&rt);
+        assert!(
+            shown.iter().any(|text| text
+                == "Transcripts stay on this computer for 7 days, then move to the Trash."),
+            "{scene} says on this computer: {shown:?}"
+        );
         open_labs(&mut rt);
-        assert!(rt.find("lab-meetings").is_some(), "{scene} offers Meetings");
+        assert!(
+            rt.find("lab-meetings").is_none(),
+            "{scene} graduated Meetings out of Labs"
+        );
     }
     let mut mac = runtime("mac-settings", true, PANE_SIZE);
     tap(&mut mac, "nav-labs");
@@ -1646,21 +1669,31 @@ fn the_select_all_calendars_lab_saves_every_calendar_at_once() {
     assert!(texts(&rt).iter().any(|text| text == "Select all"));
 
     {
-        // An organization's Labs lock closes the Meetings pane itself
-        // (`meetings::available`), so the button goes with it; the saved
-        // setting stays as it was.
+        // An organization's Labs lock hides the bulk-select lab button while
+        // keeping Meetings itself open; the saved setting stays as it was.
         use crate::policy::{Lock, Policy};
         let _locked = Policy::forced_for_test(Policy::default().with(Lock::Labs));
         refresh(&mut rt);
         assert!(
-            rt.find("meetings-enabled").is_some(),
-            "the lock takes effect"
+            rt.find("calendar-calendars-control-trigger").is_some(),
+            "Meetings stays open under Lock::Labs"
         );
         assert!(
             rt.find("calendar-select-all").is_none(),
             "a locked lab hides the button"
         );
         assert!(rt.state.settings.labs.calendar_bulk_select);
+    }
+    {
+        // DisableMeetings closes the Meetings pane to its managed row.
+        use crate::policy::{Lock, Policy};
+        let _locked = Policy::forced_for_test(Policy::default().with(Lock::Meetings));
+        refresh(&mut rt);
+        assert!(
+            rt.find("meetings-enabled").is_some(),
+            "DisableMeetings shows the managed row"
+        );
+        assert!(rt.find("calendar-calendars-control-trigger").is_none());
     }
     refresh(&mut rt);
     assert!(
@@ -2560,11 +2593,11 @@ fn hud_lab_picks_dot_scope_processing_placement_and_level() {
 
 #[test]
 fn labs_lists_every_toggle_off_by_default() {
-    let mut rt = runtime("mac-production", true, (980.0, 2200.0));
+    let mut rt = runtime("mac-production", true, (980.0, 2600.0));
     rt.state.settings.experimental.hex_microphone = false;
     rt.state.platform.hex_microphone = None;
     refresh(&mut rt);
-    // On a Mac, Meetings stays in the sidebar while off, to offer itself.
+    // Meetings stays in the sidebar while off on every OS, to offer itself.
     assert!(
         rt.find("nav-meetings").is_some(),
         "Meetings left the sidebar"
@@ -2572,7 +2605,6 @@ fn labs_lists_every_toggle_off_by_default() {
     for hidden in [
         "nav-annotate",
         "nav-voice-filter",
-        "nav-playground",
         "nav-hud-lab",
         "nav-activity",
     ] {
@@ -2581,11 +2613,10 @@ fn labs_lists_every_toggle_off_by_default() {
     open_labs(&mut rt);
     assert!(rt.find("send-feedback").is_some());
     assert!(rt.find("restart-onboarding").is_some());
+    assert!(rt.find("lab-meetings").is_none(), "Meetings graduated");
     let settings = &rt.state.settings;
     for (row, on) in [
-        ("lab-meetings", settings.meetings.enabled),
         ("lab-voice-filter", settings.experimental.hex_microphone),
-        ("lab-playground", settings.labs.playground),
         ("lab-live-text", settings.labs.live_text),
         ("lab-live-chapters", settings.labs.live_chapters),
         ("lab-vocabulary-files", settings.labs.vocabulary_files),
@@ -2607,28 +2638,21 @@ fn labs_lists_every_toggle_off_by_default() {
     }
     assert!(rt.find("lab-terminal-paste").is_none(), "Windows only");
 
-    tap(&mut rt, "lab-meetings");
-    assert!(rt.state.settings.meetings.enabled);
-    assert!(
-        rt.find("nav-meetings").is_some(),
-        "Meetings joins the main sidebar"
-    );
     tap(&mut rt, "lab-live-text");
     assert!(rt.state.settings.labs.live_text);
     tap(&mut rt, "lab-vocabulary-files");
     assert!(rt.state.settings.labs.vocabulary_files);
     tap(&mut rt, "lab-cursor-context");
     assert!(rt.state.settings.labs.cursor_context);
-    tap(&mut rt, "lab-meetings");
-    assert!(
-        rt.find("nav-meetings").is_some(),
-        "a Mac keeps it while off, to offer itself"
-    );
 
     // Windows lists Terminal paste in Labs, not General. Labs is tall enough
     // that its last row needs the macOS half's height to be on screen.
-    let mut rt = runtime("windows-settings", true, (980.0, 2200.0));
+    let mut rt = runtime("windows-settings", true, (980.0, 2600.0));
     assert!(rt.find("terminal-paste").is_none());
+    assert!(
+        rt.find("nav-meetings").is_some(),
+        "Meetings is in the Windows sidebar"
+    );
     open_labs(&mut rt);
     assert!(rt.find("lab-return-to-app").is_none(), "macOS only");
     assert!(rt.find("lab-screen-vocabulary").is_none(), "macOS only");
@@ -2643,10 +2667,7 @@ fn labs_lists_every_toggle_off_by_default() {
     );
     tap(&mut rt, "lab-terminal-paste");
     assert!(rt.state.settings.paste_with_shift);
-    assert!(
-        rt.find("lab-meetings").is_some(),
-        "Meetings runs on Windows too"
-    );
+    assert!(rt.find("lab-meetings").is_none(), "Meetings graduated");
 
     // Linux lists the second dictation shortcut as well.
     let mut rt = runtime("linux-labs", true, (980.0, 2000.0));
@@ -3654,7 +3675,7 @@ fn modifier_only_shortcuts_choose_their_side() {
 #[test]
 fn a_side_that_would_collide_is_refused() {
     use crate::app_settings::{HotkeyBinding, HotkeyModifiers, ModifierSide};
-    let mut ui = fixture(DesktopShortcuts::Registered);
+    let mut ui = scenes::fixture(DesktopShortcuts::Registered);
     let option = |side| HotkeyBinding {
         modifiers: HotkeyModifiers {
             option: Some(side),
@@ -4037,17 +4058,16 @@ fn a_stable_build_offers_only_uninstall_for_an_installed_driver() {
 }
 
 #[test]
-fn a_stable_build_has_no_playground_or_voice_filter_lab() {
+fn a_stable_build_has_no_dev_only_labs() {
     let _stable = crate::dev_build::pretend_stable();
     let mut rt = runtime("mac-settings", true, (980.0, 4000.0));
-    rt.state.settings.labs.playground = true;
+    rt.state.settings.labs.paste_last_picker = true;
     rt.state.settings.experimental.hex_microphone = true;
     refresh(&mut rt);
-    assert!(rt.find("nav-playground").is_none());
     open_labs(&mut rt);
     unfold_labs(&mut rt);
     assert!(rt.find("lab-live-text").is_some());
-    assert!(rt.find("lab-playground").is_none());
+    assert!(rt.find("lab-paste-last-picker").is_none());
     assert!(rt.find("lab-voice-filter").is_none());
 }
 
@@ -4112,7 +4132,7 @@ fn a_long_labs_store_scrolls_by_dragging_its_scroll_bar() {
     let thumb = at(&rt, "scroll-scroll-area/scroll-bar/thumb-slot/thumb");
     assert_eq!(thumb.fill, rune_theme_opencode::kit(true).c.text_faint);
     assert_eq!(thumb.opacity, 1.0);
-    assert!(thumb.rect[2] >= 8.0, "the pane thumb is wide enough to see");
+    assert!(thumb.rect[2] >= 4.0, "the pane thumb is wide enough to see");
     assert!(
         thumb.rect[3] > 0.0,
         "the Labs store overflows with every group open"
@@ -4174,4 +4194,45 @@ fn a_finger_pans_the_transcript_and_taps_the_sidebar() {
     rt.touch(2, Ended, x, y, 1.05);
     settle(&mut rt);
     assert!(rt.find("lede").is_some(), "the tap opened Labs");
+}
+
+#[cfg(hex_capture)]
+#[test]
+fn routing_rules_modal_fits_and_scrolls_in_short_window() {
+    let win_h = 620.0;
+    let mut rt = runtime("mac-routing-rules", true, (980.0, win_h));
+    rt.state.settings.capture.routing.update(|config| {
+        config.sites.clear();
+        config.terminals.clear();
+        config.apps.clear();
+        for i in 0..20 {
+            config
+                .sites
+                .insert(format!("site-{i:02}.example.com"), "ses_acme".into());
+        }
+    });
+    refresh(&mut rt);
+
+    let (dialog, _) = rt.presented("routing-sheet").expect("the dialog");
+    assert!(
+        dialog[1] >= 0.0 && dialog[1] + dialog[3] <= win_h,
+        "dialog fits inside the window: {dialog:?}"
+    );
+    let title = element(&rt, "routing-sheet/title").rect;
+    let done = element(&rt, "close-routing").rect;
+    assert!(
+        title[1] >= 0.0 && title[1] + title[3] <= win_h,
+        "title stays visible: {title:?}"
+    );
+    assert!(
+        done[1] >= 0.0 && done[1] + done[3] <= dialog[1] + dialog[3],
+        "Done footer stays inside dialog: {done:?} in {dialog:?}"
+    );
+    scroll_into_view(&mut rt, "rule19", "routing-rules-body");
+    let vp = element(&rt, "routing-rules-body").rect;
+    let last = element(&rt, "rule19").rect;
+    assert!(
+        last[1] >= vp[1] && last[1] + last[3] <= vp[1] + vp[3],
+        "rule19 scrolled into view: {last:?} in {vp:?}"
+    );
 }

@@ -51,17 +51,22 @@ pub fn meeting_microphone_mute() -> bool {
     feature_on(Feature::MeetingMicrophoneMute)
 }
 
+/// Labs › Speaker names: while a meeting records a call in an app Hex can
+/// read (Slack huddles), a reader saves who the app shows speaking, and the
+/// transcript's remote lines take those names (macOS; read where a
+/// recording would start its speaker reader and at each of the reader's
+/// looks, so nothing is read through Accessibility with the lab off, and
+/// each time a transcript is named, in the call and after it).
+pub fn meeting_speaker_names() -> bool {
+    feature_on(Feature::MeetingSpeakerNames)
+}
+
 /// Labs › Indicator on any display: a released meeting capsule lands in
 /// the corner of the display under the pointer, and the capsules show on the
 /// display they were dragged to instead of only the primary display (macOS
 /// and Windows; read as each capsule draws and as each drag ends).
 pub fn meeting_indicator_display() -> bool {
     feature_on(Feature::MeetingIndicatorDisplay)
-}
-
-/// The playground in the window.
-pub fn playground() -> bool {
-    feature_on(Feature::Playground)
 }
 
 /// Names and terms visible in the focused window join one dictation's
@@ -109,6 +114,38 @@ pub fn cursor_context() -> bool {
 #[cfg_attr(not(hex_capture), allow(dead_code))]
 pub fn copy_capture_zip() -> bool {
     feature_on(Feature::CopyCaptureZip)
+}
+
+/// Labs › Shortcut pastes a capture: pressing the Annotate shortcut while a
+/// finished capsule shows Paste (and no list is open) pastes, as clicking
+/// Paste does (macOS; read on every poll of the capsule).
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+pub fn annotate_shortcut_pastes() -> bool {
+    feature_on(Feature::AnnotateShortcutPastes)
+}
+
+/// Labs › Suggest the last session: a hand pick is remembered per site,
+/// terminal folder or app and leads the next capture's suggestions (read
+/// where a capture's route is judged and where a pick is sent).
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+pub fn annotate_last_session() -> bool {
+    feature_on(Feature::AnnotateLastSession)
+}
+
+/// Labs › Repeat the last send: a capture made minutes after a
+/// hand pick for the same site, terminal folder or app is sent there after
+/// the Undo countdown (read where a capture's route is judged and answered).
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+pub fn annotate_repeat_send() -> bool {
+    feature_on(Feature::AnnotateRepeatSend)
+}
+
+/// Labs › Arrow keys pick a session: a finished capture opens its top
+/// sessions and takes the arrow keys, Return and Escape for them (macOS;
+/// read on every poll of the capsule).
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+pub fn annotate_arrow_suggestions() -> bool {
+    feature_on(Feature::AnnotateArrowSuggestions)
 }
 
 /// A kept dictation recording may be copied from History and the menu bar or
@@ -196,6 +233,14 @@ pub fn neutral_voice() -> bool {
 /// and as each dictation's processing starts).
 pub fn cleanup_tagger() -> bool {
     feature_on(Feature::CleanupTagger)
+}
+
+/// Labs › Clean up what I say v2: the next cleanup tagger cleans each
+/// English dictation in place of v1, from the model folder on this Mac
+/// (macOS developer builds; read as each capture starts, which loads the
+/// model, and as each dictation's processing starts).
+pub fn cleanup_tagger_v2() -> bool {
+    feature_on(Feature::CleanupTaggerV2)
 }
 
 /// A pasted dictation gets one leading space when the character before the

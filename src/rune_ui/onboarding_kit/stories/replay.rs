@@ -3,8 +3,10 @@
 //! and fake a slower download. Every build logs how long the download
 //! showed for.
 
+use rune::{El, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 
+use super::super::super::controls::Paint;
 use super::super::live;
 use super::*;
 

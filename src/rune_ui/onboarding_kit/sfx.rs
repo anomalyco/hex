@@ -93,7 +93,6 @@ impl Default for WordHits {
 
 #[derive(Default)]
 pub(crate) struct SfxTrack {
-    pub(crate) style: KeySoundStyle,
     /// Each cue's time, tone, and percent of its level.
     cues: Vec<(f64, Tone, u8)>,
     fired: usize,
@@ -114,39 +113,6 @@ impl SfxTrack {
         self.cues
             .get(self.fired)
             .is_some_and(|&(at, ..)| at <= now + 1.0)
-    }
-
-    /// Switches the active typing sound candidate (including any unfired
-    /// strokes already queued) and plays a short 5-stroke typing cadence so
-    /// the candidate can be heard immediately on click.
-    pub(crate) fn set_style_and_preview(&mut self, style: KeySoundStyle, now: f64) {
-        self.style = style;
-        for (_, tone, _) in &mut self.cues[self.fired..] {
-            *tone = match *tone {
-                Tone::Onboarding(OnboardingTone::Key(_, v)) => {
-                    Tone::Onboarding(OnboardingTone::Key(style, v))
-                }
-                Tone::Onboarding(OnboardingTone::KeySpace(_)) => {
-                    Tone::Onboarding(OnboardingTone::KeySpace(style))
-                }
-                Tone::Onboarding(OnboardingTone::KeyBackspace(_)) => {
-                    Tone::Onboarding(OnboardingTone::KeyBackspace(style))
-                }
-                other => other,
-            };
-        }
-        if style == KeySoundStyle::Silent {
-            return;
-        }
-        for (dt, cue) in [
-            (0.005, OnboardingTone::Key(style, 0)),
-            (0.082, OnboardingTone::Key(style, 2)),
-            (0.152, OnboardingTone::Key(style, 4)),
-            (0.228, OnboardingTone::Key(style, 1)),
-            (0.312, OnboardingTone::KeySpace(style)),
-        ] {
-            self.push(now + dt, Tone::Onboarding(cue));
-        }
     }
 
     fn push(&mut self, at: f64, tone: Tone) {
@@ -572,12 +538,9 @@ mod tests {
     }
 
     #[test]
-    fn without_hex_clacks_whatever_key_sound_was_picked() {
+    fn without_hex_clacks() {
         let scene = typing::Scene::default();
-        let mut track = SfxTrack {
-            style: KeySoundStyle::Silent,
-            ..SfxTrack::default()
-        };
+        let mut track = SfxTrack::default();
         track.on_without_hex(0.0, &scene);
         track.advance_to(60.0);
         let styles: Vec<KeySoundStyle> = track

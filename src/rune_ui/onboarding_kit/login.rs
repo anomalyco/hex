@@ -34,6 +34,7 @@ pub(crate) struct LoginAsk {
 impl LoginAsk {
     /// A preview's ask, which flips by itself; a real one stays hidden
     /// until the OS answers.
+    #[cfg(test)]
     pub(crate) fn preview() -> Self {
         Self {
             login: Login::Off,

@@ -119,20 +119,27 @@ impl Ring {
     }
 }
 
-/// Keeps `ring` on the window `pres` counts down: built when one begins,
-/// kept while it runs, dropped when Undo has none.
-pub(crate) fn sync(ring: &mut Option<Ring>, pres: &Pres, now: f64, reduced: bool) {
+/// Keeps `ring` on the window `pres` counts down: built when one begins
+/// or the pointer holds or lets it go, kept while it runs, dropped when
+/// Undo has none. True when it changed.
+pub(crate) fn sync(ring: &mut Option<Ring>, pres: &Pres, now: f64, reduced: bool) -> bool {
     let (end, window, held) = match pres {
         Pres::Done(done) if done.undo => (done.countdown, done.window, done.held),
         _ => (None, 0.0, None),
     };
     match end {
-        None => *ring = None,
+        None => ring.take().is_some(),
         Some(end)
             if ring
                 .as_ref()
-                .is_some_and(|ring| (ring.end, ring.held) == (end, held)) => {}
-        Some(end) => *ring = Some(Ring::new(end, window, held, now, reduced)),
+                .is_some_and(|ring| (ring.end, ring.held) == (end, held)) =>
+        {
+            false
+        }
+        Some(end) => {
+            *ring = Some(Ring::new(end, window, held, now, reduced));
+            true
+        }
     }
 }
 
@@ -274,18 +281,19 @@ mod tests {
             })
         };
         let mut ring = None;
-        sync(&mut ring, &counting(Some(5.0)), 0.0, false);
+        assert!(sync(&mut ring, &counting(Some(5.0)), 0.0, false));
         assert!(
             ring.as_ref()
                 .is_some_and(|r| r.layers.iter().any(|(l, _)| *l == LINE))
         );
         // The same window a second on keeps the ring it had.
-        sync(&mut ring, &counting(Some(5.0)), 1.0, false);
+        assert!(!sync(&mut ring, &counting(Some(5.0)), 1.0, false));
         assert_eq!(ring.as_ref().map(|r| r.end), Some(5.0));
-        sync(&mut ring, &counting(Some(9.0)), 4.0, false);
+        assert!(sync(&mut ring, &counting(Some(9.0)), 4.0, false));
         assert_eq!(ring.as_ref().map(|r| r.end), Some(9.0));
-        sync(&mut ring, &counting(None), 6.0, false);
+        assert!(sync(&mut ring, &counting(None), 6.0, false));
         assert!(ring.is_none());
+        assert!(!sync(&mut ring, &counting(None), 7.0, false));
     }
 
     #[test]

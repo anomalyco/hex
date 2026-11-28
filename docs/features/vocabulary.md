@@ -14,7 +14,7 @@ General › Vocabulary   // vocabulary.settings; after Language
 │   Underdog Bark, Whisper, and Qwen3-ASR (QwenCleo too) show none
 ├── Selected model reads fewer terms than the list holds -> muted line under
 │   the sheet's description: "This model reads the first 38 of 52 terms"
-│   (dictation::vocabulary::terms_read: Parakeet's 64-term cap or the
+│   (dictation::vocabulary::terms_read: Parakeet's 128-term cap or the
 │   prompt's character budget, the same count transcription takes; scene
 │   vocabulary-budget)
 ├── Sheet description -> one line: "Names and words Hex should spell right.
@@ -77,7 +77,7 @@ Transcription (Parakeet: RNN-T and TDT, Underdog Bark and Nemotron 3.5 ASR too) 
 │       the saved vocabulary, boost, Labs switches, and speech engine once
 │       when it starts (AppSettings::apply_for_embedded_service); a saved
 │       change reaches a running child only after it restarts
-├── First 64 terms (the engine's cap) and their spellings; empty or Off -> unchanged
+├── First 128 terms (the engine's cap), their spellings, and screen-corroborated indices; empty or Off -> unchanged
 ├── Whole-clip run on an RNN-T model (Parakeet unified): meetings, captures,
 │   the local API, dictation that falls back to the whole clip
 │   ├── The greedy words stand; where the audio could also spell a term, the
@@ -110,9 +110,9 @@ Context prompt (Whisper incl. ivrit.ai, NB-Whisper and KB-Whisper, Qwen3-ASR, Qw
 ├── "Term, Term, …": the first terms in list order, as many as fit 500
 │   characters (Whisper: its prompt slot holds 223 tokens and trims an
 │   overlong one from the front) or 1,000 (Qwen3-ASR's system message); the
-│   64-term cap is Parakeet's bias array only (#1246)
+│   128-term cap is Parakeet's bias array only (#1246)
 ├── The sheet says how many terms the selected model reads when that is
-│   fewer than the list; the 64-term vs full-budget hit rate is unmeasured
+│   fewer than the list; the 128-term vs full-budget hit rate is unmeasured
 ├── Whisper: transcribe.cpp's generic context prompt in the <|startofprev|>
 │   slot; Qwen3-ASR: the system message
 ├── Output that only repeats the prompt (two or more terms) is dropped, as
@@ -161,7 +161,7 @@ Words on screen (Labs › Words on screen, macOS)  // vocabulary.screen
 │   labels, hex ids, ordinals, times, units, and random-looking tokens are
 │   dropped
 ├── Joins that dictation after the mode's terms and the shared list, inside
-│   the same 64-term/character budgets; a model with VocabularyUse::None gets
+│   the same 128-term/character budgets; a model with VocabularyUse::None gets
 │   nothing
 ├── Parakeet reads them only with a boost other than Off; Whisper and
 │   Qwen3-ASR read them as a prompt
@@ -238,7 +238,7 @@ A mode's own vocabulary                  // vocabulary.modes; DictationMode::voc
 │   window editor yet (Output lists it as the mode's first step; Edit with
 │   agent's prompt explains it)
 ├── Its terms come first, then the shared list's, each term once (any case),
-│   so the 64-term cap keeps them
+│   so the 128-term cap keeps them
 ├── OpenCode rewriting -> every OS, the mode chosen for the dictation
 └── Transcription -> macOS dictation only: the mode of the app and page the
     context monitor last saw when the stream or whole-clip run starts. The app
@@ -328,7 +328,7 @@ and export through its draft path in [rune_ui/vocabulary.rs](../../src/rune_ui/v
 in a desktop session.
 `dictation::vocabulary::tests` (dedupe and merge, clamping, case-insensitive removal,
 comma splitting, reading the saved list without settings, the
-first 64 terms and their spellings reaching transcription, the prompt bounded
+first 128 terms and their spellings reaching transcription, the prompt bounded
 by characters alone (`the_prompt_keeps_the_first_terms_that_fit`), the
 sheet's count matching both (`terms_read_counts_exactly_what_transcription_takes`),
 the post-run spelling correction

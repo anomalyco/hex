@@ -1,13 +1,10 @@
-//! The onboarding options as playground stories (the `playground`
-//! experiment, ⇧⌘D, group Onboarding). Each plays itself on open and on R,
-//! and in a live desktop window pauses on `"Your turn"` with a focused
-//! [`rune::TextEdit`] so you can hold `⌥` and test real voice dictation live.
+//! Onboarding story state and progression used by the live first-run tour
+//! and its headless scenes/motion-gate tests.
 
 mod beat;
 #[cfg(test)]
 mod motion_gate;
 mod replay;
-mod side;
 
 pub(crate) use beat::{
     Beat, DemoBeat, DemoPhase, PermissionKind, PracticeBeat, PracticePhase, TypingRun,
@@ -18,21 +15,23 @@ use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rune::{Cx, El, Play, Playground, Story, TextEdit, TextStyle, Tx, canvas, col, el, row, text};
+#[cfg(test)]
+use rune::{Cx, El};
+use rune::{TextEdit, Tx};
 
+#[cfg(test)]
 use super::super::controls::Paint;
-use super::cards::{self, Caption, Side, TAP_BOX, bubble};
 use super::dictated::Dictated;
 use super::fixture::{ANSWER_TRY, Download, EXAMPLE_REPLIES, Language, Speech, Take, downloaded};
+#[cfg(test)]
+use super::flows;
 use super::hex_meter::BUILD_SECS;
 use super::hud_stage::{FlowHud, LiveHud};
 use super::live::Live;
 use super::scene_script::Script;
 use super::sfx::SfxTrack;
-use super::typing::Glyph;
-use super::{flows, permissions, typing, versus};
+use super::{permissions, typing, versus};
 use crate::desktop::onboarding::Practice;
-use crate::feedback::KeySoundStyle;
 
 static LIVE_WINDOW: AtomicBool = AtomicBool::new(false);
 
@@ -46,11 +45,10 @@ pub(crate) fn is_live_window() -> bool {
 
 const DOWNLOAD_SECS: f64 = 9.0;
 const FIRST_RUN_SECS: f64 = 23.0;
-const SLOW_SECS: f64 = 31.0;
 /// Long enough that `"Almost ready"` waits and a sketch plays before the
 /// model lands, mid-sketch.
+#[cfg(test)]
 const SKETCH_DOWNLOAD_SECS: f64 = 59.2;
-const DOWNLOAD_HOLD: f64 = 2.8;
 /// How long the first run's `"Setting up Hex"` holds before its download
 /// flies up and `"Without Hex"` opens.
 const FIRST_RUN_HOLD: f64 = 1.6;
@@ -62,13 +60,16 @@ const EXAMPLE_GAP: f64 = 0.5;
 // Ask for the next display frame, including 120 Hz displays. Rune paces a
 // hidden or unpaced window itself rather than spinning on a zero deadline.
 pub(super) const FRAME: Duration = Duration::ZERO;
-const SIDE_W: f32 = 240.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Flow {
+    #[cfg_attr(not(test), allow(dead_code))]
     Pill,
+    #[allow(dead_code)]
     Fill,
+    #[cfg_attr(not(test), allow(dead_code))]
     Shout,
+    #[cfg_attr(not(test), allow(dead_code))]
     Versus,
     FirstRun,
 }
@@ -368,10 +369,6 @@ impl Onboard {
         self.sfx.on_capsule_tap();
     }
 
-    pub(crate) fn choose_key_sound(&mut self, style: KeySoundStyle) {
-        self.sfx.set_style_and_preview(style, self.now);
-    }
-
     /// Called when the interactive `"Your turn"` [`TextArea`] changes (e.g. a
     /// real dictation paste from Hex lands or the user types).
     pub(crate) fn on_practice_change(&mut self, _: &mut Tx) {
@@ -465,25 +462,6 @@ impl Onboard {
         self.auto_due_at = Some(self.now);
     }
 
-    pub(crate) fn jump_to_download(&mut self) {
-        self.manual_override = true;
-        self.sfx.clear();
-        self.practice.focused = false;
-        self.beat = Beat::Started;
-        let lang = self.wants;
-        self.language = Some(lang);
-        self.download_from = Some(self.now);
-        self.closed_from = None;
-        self.closed = 0.0;
-        self.download = Some(Download {
-            language: lang,
-            downloaded: 0,
-            total: lang.bytes(),
-        });
-        self.sfx.on_download_start(self.now);
-        self.auto_due_at = Some(self.now + DOWNLOAD_HOLD);
-    }
-
     pub(crate) fn jump_to_demo(&mut self) {
         self.manual_override = true;
         self.sfx.clear();
@@ -557,6 +535,7 @@ impl Onboard {
     }
 
     /// Rebuilds [`Self::scene`] after a change to [`Self::timing`].
+    #[cfg(test)]
     fn retime(&mut self) {
         self.scene = typing::Scene::build(&self.timing);
         if let Some(demo) = self.beat.demo_mut()
@@ -632,16 +611,6 @@ impl Onboard {
 
     /// The real first run's `"Almost ready"`, for a run resumed past the
     /// permissions while the model still downloads.
-    /// The story's `"Almost ready"`, with the download restarted so it
-    /// shows a while before the game.
-    pub(crate) fn jump_to_download_wait(&mut self) {
-        self.jump_to_download();
-        self.beat = Beat::Waiting;
-        self.sfx.clear();
-        self.sfx.on_almost_ready(self.now);
-        self.auto_due_at = Some(self.now);
-    }
-
     pub(super) fn jump_to_waiting(&mut self) {
         self.manual_override = true;
         self.sfx.clear();
@@ -715,246 +684,11 @@ impl Onboard {
     }
 }
 
-pub(crate) fn add<S: 'static>(playground: Playground<S>) -> Playground<S> {
-    playground
-        .story(story("Prototypes/Onboarding/Option · Pill", || {
-            Onboard::new(Flow::Pill)
-        }))
-        .story(story("Prototypes/Onboarding/Option · Fill", || {
-            Onboard::new(Flow::Fill)
-        }))
-        .story(story("Prototypes/Onboarding/Option · Shout", || {
-            Onboard::new(Flow::Shout)
-        }))
-        .story(story(
-            "Prototypes/Onboarding/Without Hex · With Hex",
-            || Onboard::new(Flow::Versus),
-        ))
-        .story(first_run())
-        .story(Story::new(
-            "Prototypes/Onboarding/Tapbacks",
-            || Onboard::new(Flow::Versus),
-            tapback_sheet,
-        ))
-}
-
-/// Every tapback glyph, other people's then the reader's own, over stacks
-/// on both sides of a thread, to hold against Messages.
-fn tapback_sheet(_: &Onboard, cx: &mut Cx<Onboard>) -> El {
-    let p = Paint::new(cx.system_dark(), cx.env().scale);
-    let glyphs = [
-        Glyph::Heart,
-        Glyph::ThumbsUp,
-        Glyph::ThumbsDown,
-        Glyph::Haha,
-        Glyph::Bang,
-        Glyph::Question,
-    ];
-    let set = |key: &str, own: bool| {
-        row()
-            .key(key.to_string())
-            .gap(8.0)
-            .children(glyphs.iter().enumerate().map(|(i, &glyph)| {
-                canvas(cards::tapback(p, glyph, Side::Them, own, true))
-                    .key(format!("g{i}"))
-                    .size(TAP_BOX, TAP_BOX)
-            }))
-    };
-    let line = |key: &str, side: Side, copy: &str, taps: &[Glyph]| {
-        bubble(
-            p,
-            key.to_string(),
-            side,
-            Caption::None,
-            copy,
-            taps,
-            1.0,
-            true,
-        )
-    };
-    let (fill, rim) = cards::material(p);
-    col()
-        .key("tapback-sheet")
-        .w(380.0)
-        .padding(20.0)
-        .gap(10.0)
-        .radius(18.0)
-        .continuous_corners()
-        .fill(fill)
-        .border(p.hair, rim)
-        .child(set("theirs", false))
-        .child(set("own", true))
-        .child(line(
-            "they",
-            Side::Them,
-            "they can see my screen",
-            &[Glyph::Haha],
-        ))
-        .child(line(
-            "sorry",
-            Side::You,
-            "sorry fart fingers",
-            &[Glyph::Haha, Glyph::Haha],
-        ))
-        .child(line(
-            "incontinence",
-            Side::You,
-            "So sorry for the incontinence",
-            &[Glyph::Haha, Glyph::Haha, Glyph::Bang],
-        ))
-        .child(line(
-            "desk",
-            Side::Them,
-            "Clear your desk.",
-            &[Glyph::ThumbsUp, Glyph::ThumbsUp, Glyph::Heart],
-        ))
-}
-
-fn first_run() -> Story<Onboard> {
-    Story::new(
-        "Prototypes/Onboarding/First run",
-        || {
-            super::composition::Layout::Today.choose();
-            let mut s = Onboard::new(Flow::FirstRun);
-            s.speech = Speech::AfterDownload;
-            s.login = super::login::LoginAsk::preview();
-            s
-        },
-        view,
-    )
-    .poll(poll)
-    .trigger('r', "Play", play)
-    .trigger('t', "Jump to Your turn", |s, _| s.jump_to_try())
-    .trigger('s', "Next typing sound", |s, _| {
-        let next = s.sfx.style.next();
-        s.choose_key_sound(next);
-    })
-    .trigger('d', "Finish the download", finish_download)
-    .variant("Download done by the try", |_| {})
-    .variant("Slow download", |s| s.download_secs = SLOW_SECS)
-    .variant("Mac in French", |s| s.wants = Language::Other)
-    .variant("Model already downloaded", |s| s.had_model = true)
-    .variant("Permissions already granted", |s| s.granted = true)
-    .variant("Hex is ready", |s| {
-        s.had_model = true;
-        s.jump_to_ready();
-    })
-    .variant("Auto-play video", |s| s.scripted_try = true)
-    .variant("Your turn, model streams", |s| {
-        s.rehearsal = Some(Rehearsal::new(true));
-    })
-    .variant("Your turn, model doesn't stream", |s| {
-        s.rehearsal = Some(Rehearsal::new(false));
-    })
-    .variant("Whole run, scripted game", |s| {
-        s.rehearsal = Some(Rehearsal::new(true));
-        s.autoplay = true;
-    })
-    .variant("Whole run, layout A: tighter centre", |s| {
-        whole_run_in(s, super::composition::Layout::Centre)
-    })
-    .variant("Whole run, layout B: split", |s| {
-        whole_run_in(s, super::composition::Layout::Split)
-    })
-    .variant("Whole run, layout C: laptop", |s| {
-        whole_run_in(s, super::composition::Layout::Laptop)
-    })
-    .variant("Whole run, slow download, a sketch", |s| {
-        s.rehearsal = Some(Rehearsal::new(true));
-        s.autoplay = true;
-        s.download_secs = SKETCH_DOWNLOAD_SECS;
-    })
-    .variant("Your turn, keeps tapping", |s| {
-        s.rehearsal = Some(Rehearsal::new(true));
-        s.taps = TAPS_BEFORE_TOGGLE;
-    })
-    .variant("Your turn, practice field", |s| {
-        s.rehearsal = Some(Rehearsal::new(true));
-        s.practice_field = true;
-    })
-    .variant("Quick motion", |s| {
-        s.motion.enter = 0.28;
-        s.motion.exit = 0.20;
-        s.motion.keyboard = 0.5;
-    })
-    .variant("Gentle motion", |s| {
-        s.motion.enter = 0.4;
-        s.motion.exit = 0.3;
-        s.motion.keyboard = 0.8;
-    })
-    .side(side::side)
-}
-
-/// The scripted whole run, composed in `layout`.
-fn whole_run_in(s: &mut Onboard, layout: super::composition::Layout) {
-    layout.choose();
-    s.rehearsal = Some(Rehearsal::new(true));
-    s.autoplay = true;
-}
-
-fn finish_download(s: &mut Onboard, _: &mut Play<'_, Onboard>) {
-    if let Some(from) = s.download_from.as_mut() {
-        *from -= s.download_secs;
-    }
-}
-
-fn story(name: &'static str, init: fn() -> Onboard) -> Story<Onboard> {
-    Story::new(name, init, view)
-        .poll(poll)
-        .trigger('r', "Play", play)
-        .trigger('d', "Finish the download", finish_download)
-        .variant("macOS 26 and later", |s| s.speech = Speech::Apple)
-        .variant("Windows, Linux, older macOS", |s| {
-            s.speech = Speech::AfterDownload;
-        })
-        .variant("Other language, no Apple Speech", |s| {
-            s.speech = Speech::AfterDownload;
-            s.wants = Language::Other;
-        })
-        .side(side::side)
-}
-
+#[cfg(test)]
 fn view(s: &Onboard, cx: &mut Cx<Onboard>) -> El {
     let p = Paint::new(cx.system_dark(), cx.env().scale);
     s.reduced.set(cx.is_reduced_motion());
     flows::view(p, s)
-}
-
-fn play(s: &mut Onboard, play: &mut Play<'_, Onboard>) {
-    // A story opened on `"Hex is ready"` plays that page again.
-    let on_ready = s.step() == Step::Ready;
-    s.now = play.now();
-    s.beat = Beat::Pick;
-    s.manual_override = false;
-    s.auto_due_at = None;
-    s.practice.focused = false;
-    s.sfx.clear();
-    s.examples_from = Some(play.now());
-    if s.rehearsal.is_some() && !s.autoplay {
-        s.had_model = true;
-        s.granted = true;
-        s.jump_to_try();
-        play.wake_after(Duration::ZERO);
-        return;
-    }
-    if on_ready {
-        s.jump_to_ready();
-        play.wake_after(Duration::ZERO);
-        return;
-    }
-    if s.flow == Flow::FirstRun {
-        start_first_run(s, play);
-        return;
-    }
-    play.after(if s.flow == Flow::Versus { 1.4 } else { 2.6 }, advance);
-    play.wake_after(Duration::ZERO);
-}
-
-fn start_first_run(s: &mut Onboard, play: &mut Play<'_, Onboard>) {
-    if let Some(delay) = begin_first_run(s, play.now()) {
-        play.after(delay, advance);
-    }
-    play.wake_after(Duration::ZERO);
 }
 
 /// `"Without Hex"`, waiting for the Launch Room's row.
@@ -983,17 +717,6 @@ pub(super) fn begin_first_run(s: &mut Onboard, now: f64) -> Option<f64> {
         s.sfx.on_download_start(now);
         Some(FIRST_RUN_HOLD)
     }
-}
-
-fn advance(s: &mut Onboard, play: &mut Play<'_, Onboard>) {
-    if s.manual_override {
-        return;
-    }
-    s.now = play.now();
-    if let Some(secs) = next_beat(s, play.now()) {
-        play.after(secs, advance);
-    }
-    play.wake_after(Duration::ZERO);
 }
 
 /// Moves the story one beat on at `now`; the next is due after the returned
@@ -1312,6 +1035,7 @@ pub(super) fn physical_shortcut_held(_: &[String]) -> bool {
     false
 }
 
+#[cfg(test)]
 fn poll(s: &mut Onboard, now: f64, tx: &mut Tx) -> bool {
     if advance_to(s, now, tx) {
         tx.wake_after(FRAME);

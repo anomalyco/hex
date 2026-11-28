@@ -110,6 +110,44 @@ resolve. Its card, `public/meetings/og-meetings.png`, shows the Hex mark,
 `bun run generate:og-meetings` (`CHROMIUM_PATH` names another Chromium when
 Playwright's isn't downloaded).
 
+## Search and agents
+
+The landing page keeps its TV hero and puts the crawlable copy below it, on
+the install stack's width, hairlines, and text spine. `src/Below.tsx` is one
+spec sheet (four facts over a 2×2 of features, each an `h2`, one sentence, and
+a line of mono tags), the questions as closed native `<details>` (no script,
+every answer in the HTML), and the footer's links. `index.html` carries the
+matching `FAQPage`, `SoftwareApplication`, `Organization`, `WebSite`, and
+`VideoObject` graph. `seo.test.ts` checks the headings, that no paragraph
+there passes 22 words (260 in all), and that every visible question and answer
+is its structured copy word for word.
+
+`/hex/mcp` (`src/mcp.ts`, `scripts/mcp.ts`) is the MCP page: where `hex` is on
+macOS, Windows, and Linux, one tab per client (OpenCode, Claude Code, Claude
+Desktop, Cursor; radio buttons and CSS, with every card in one grid cell so a
+tab never moves the page), and the five tools `src/meeting/mcp.rs` serves. Its
+one script only reveals the copy buttons and makes them work.
+`/hex/vs-wispr-flow`, `/hex/vs-superwhisper`, and `/hex/vs-granola`
+(`src/compare.ts`) compare Hex with each app's own public pages, sourced and
+dated on the page (`CHECKED`), with a "may fit better" list, and an optional
+`art` image drawn above the title. The platform pages `/hex/mac`
+(`src/mac.ts`), `/hex/windows` (`src/windows.ts`), and `/hex/linux`
+(`src/linux.ts`) have this build's installs and each platform's shortcut,
+models, and Meetings path. `scripts/pages.ts` writes all six, their cards,
+and their sitemap entries. The Meetings build
+adds `src/meetings-page.ts`'s crawlable section, title, and FAQPage under the
+showcase. `intent.test.ts` checks every visible question against its
+structured copy. Update a comparison's facts and its date together.
+`public/llms.txt` is the agent index, `public/llms-full.txt` the single-file
+reference, and `public/skill.md` the skill an agent loads.
+`public/sitemap.xml` lists the static routes and each build script adds its
+own pages.
+
+Canonicals, social tags, and sitemap URLs always name `anoma.ly` even in a dev
+build (`canonicalOriginForMode`). `worker.ts` puts `X-Robots-Tag: noindex,
+nofollow` on every response from another host, so `dev.anoma.ly` is never the
+indexed copy, and it sets the charset on `.md` and `.txt` routes.
+
 ## Performance
 
 `perf/hex.bench.ts` is a [strobe](https://github.com/anomalyco/strobe) bench: load to

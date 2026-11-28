@@ -864,11 +864,7 @@ impl DictationHotkey {
             // A key can go down during the non-atomic scan. Retain its edge but
             // require a later neutral event before accepting another gesture.
             // An old neutral release cannot invalidate the recovery's neutral sample.
-            let neutral = matches!(
-                event,
-                InputEvent::Flags(flags) | InputEvent::Key { flags, .. }
-                    if flags & HOTKEY_MODIFIERS_MASK == 0 && self.held.keys_empty()
-            );
+            let neutral = self.reports_no_modifiers(event) && self.held.keys_empty();
             if !neutral && matches!(self.state, State::Idle { .. } | State::Dirty) {
                 self.state = State::Dirty;
             }
@@ -1184,10 +1180,7 @@ impl DictationHotkey {
                 };
                 Some(HotkeyAction::Discard(cause))
             }
-            State::Dirty
-                if flags.is_some_and(|flags| flags & HOTKEY_MODIFIERS_MASK == 0)
-                    && self.held.keys_empty() =>
-            {
+            State::Dirty if self.reports_no_modifiers(event) && self.held.keys_empty() => {
                 self.state = State::IDLE;
                 None
             }
@@ -1199,6 +1192,27 @@ impl DictationHotkey {
             self.log_ignored_press(reason);
         }
         action
+    }
+
+    /// The event reports no shortcut modifier down. macOS marks every arrow
+    /// and navigation key event with SecondaryFn, so the last such key-up
+    /// after a chord like Option-Down still carries it. As in
+    /// `recover_stale_keys`, a key event's Fn counts only when modifier
+    /// changes do not say Fn is up.
+    fn reports_no_modifiers(&self, event: InputEvent) -> bool {
+        match event {
+            InputEvent::Flags(flags) => flags & HOTKEY_MODIFIERS_MASK == 0,
+            InputEvent::Key { flags, .. } => {
+                let mut mask = HOTKEY_MODIFIERS_MASK;
+                if self.function_modifier.1 == Some(false) {
+                    mask &= !crate::app_settings::FUNCTION_KEY_MASK;
+                }
+                flags & mask == 0
+            }
+            InputEvent::PhysicalKeyDown { .. }
+            | InputEvent::MouseDown
+            | InputEvent::TapDisabled => false,
+        }
     }
 
     /// A down edge of the binding, whether or not tracked keys block it.

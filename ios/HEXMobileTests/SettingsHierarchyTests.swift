@@ -110,4 +110,60 @@ final class SettingsHierarchyTests: XCTestCase {
             XCTAssertNotNil(UIImage(named: item.imageName), item.picture)
         }
     }
+
+    // MARK: - Container-app review prompt
+
+    @MainActor
+    func testKeyboardBridgeTracksSuccessfulDictationCount() {
+        let bridge = KeyboardBridge(defaults: defaults)
+        XCTAssertEqual(bridge.successfulDictationCount, 0)
+        XCTAssertEqual(bridge.recordSuccessfulDictation(), 1)
+        XCTAssertEqual(bridge.recordSuccessfulDictation(), 2)
+        XCTAssertEqual(bridge.successfulDictationCount, 2)
+        XCTAssertEqual(defaults.integer(forKey: "successful_dictation_count"), 2)
+    }
+
+    @MainActor
+    func testReviewPromptWaitsForTenDictationsAndFiresOncePerVersion() {
+        let calm = ReviewPromptMoment()
+        XCTAssertFalse(ReviewPrompt.shouldPrompt(dictationCount: 0, currentVersion: "1.0.6", defaults: defaults, at: calm))
+        XCTAssertFalse(ReviewPrompt.shouldPrompt(dictationCount: 9, currentVersion: "1.0.6", defaults: defaults, at: calm))
+        XCTAssertTrue(ReviewPrompt.shouldPrompt(dictationCount: 10, currentVersion: "1.0.6", defaults: defaults, at: calm))
+
+        ReviewPrompt.recordPrompted(version: "1.0.6", defaults: defaults)
+        XCTAssertFalse(ReviewPrompt.shouldPrompt(dictationCount: 25, currentVersion: "1.0.6", defaults: defaults, at: calm))
+        // A newer App Store version may ask again once.
+        XCTAssertTrue(ReviewPrompt.shouldPrompt(dictationCount: 25, currentVersion: "1.0.7", defaults: defaults, at: calm))
+        XCTAssertFalse(ReviewPrompt.shouldPrompt(dictationCount: 25, currentVersion: "", defaults: defaults, at: calm))
+    }
+
+    @MainActor
+    func testReviewPromptBlocksDuringSetupLinksOrActiveDictation() {
+        let blocked = [
+            ReviewPromptMoment(openedByLink: true),
+            ReviewPromptMoment(setupComplete: false),
+            ReviewPromptMoment(setupSheet: true),
+            ReviewPromptMoment(settingsPage: true),
+            ReviewPromptMoment(presenting: true),
+            ReviewPromptMoment(dictationBusy: true),
+            ReviewPromptMoment(active: false),
+            ReviewPromptMoment(isSnapshot: true),
+        ]
+        for moment in blocked {
+            XCTAssertFalse(
+                ReviewPrompt.shouldPrompt(dictationCount: 12, currentVersion: "1.0.6", defaults: defaults, at: moment),
+                "\(moment)"
+            )
+        }
+    }
+
+    func testAppStoreReviewAndSiteLinksUseProductionURLs() {
+        XCTAssertEqual(HexLinks.site.absoluteString, "https://anoma.ly/hex")
+        XCTAssertEqual(HexLinks.privacyPolicy.absoluteString, "https://anoma.ly/hex/privacy")
+        XCTAssertEqual(HexLinks.support.absoluteString, "https://anoma.ly/hex/iphone")
+        XCTAssertEqual(
+            HexLinks.appStoreReview.absoluteString,
+            "itms-apps://itunes.apple.com/app/id6836837368?action=write-review"
+        )
+    }
 }

@@ -1,7 +1,7 @@
-# Meetings (beta)
+# Meetings
 
 Record a call locally: Hex captures the other participants (system audio) and
-you (microphone) as separate tracks, transcribes them on this Mac, and saves a
+you (microphone) as separate tracks, transcribes them locally, and saves a
 Markdown transcript with `You` and `Them` turns. Recording starts automatically
 only for calls answered Always record (Meetings › Settings › Calls), and
 never stops automatically unless the Calls sheet's Stop when the call ends is
@@ -25,10 +25,10 @@ Checks: `retention_expires_meetings_by_when_they_ended_and_skips_active_ones`,
 ## How To Get To It
 
 ```ts
-Labs > Meetings switch (macOS)                       // meetings.opt-in; off by default
-├── Off -> only the Labs switch -> Turn on -> meetings.enabled = true
-├── On -> Meetings joins the sidebar; header switch Recordings | Settings;
-│   menu-bar items, call detection
+Meetings pane (macOS, Windows, and Linux)            // meetings.opt-in; off by default (graduated from Labs)
+├── Off -> Meetings stays in the sidebar (hidden only under DisableMeetings);
+│   its pane shows the one-screen setup (Turn on Meetings -> meetings.enabled = true)
+├── On -> header switch Recordings | Settings; menu-bar / tray items, call detection
 │   Settings view: When a call starts, After a meeting, Export, Advanced ▸
 │   ├── System Audio Recording                  // meetings.permission; asked only now
 │   │   ├── Untrusted row shown / Allow -> retired Hex IDs cleared (`ScreenCapture` + `AudioCapture`)
@@ -113,9 +113,9 @@ Labs > Meetings switch (macOS)                       // meetings.opt-in; off by 
 │       │   beside the Calendars row // labs.calendar_bulk_select
 │       └── Labs › Upcoming meetings in menu bar -> the same meetings in the status menu // labs.calendar_menu
 └── Off -> Controller idles; no microphone-activity inspection or shortcut;
-           the pane leaves the sidebar
+           the pane returns to its setup screen
 
-Debug builds -> Always in the sidebar (DEVELOPER_FEATURES_ENABLED)
+Debug builds -> Recording and settings available without opt-in (DEVELOPER_FEATURES_ENABLED)
 Agents -> hex mcp (read-only MCP server; works whether or not Meetings is on)
 Subtitles -> hex meetings show <id> --srt | --vtt   // always on (#633; graduated from Labs)
              one cue per transcript entry (You / Them), timed by entry offsets,
@@ -175,7 +175,7 @@ refuses to start without either grant and asks macOS for System Audio Recording.
 ## Linux and Windows
 
 The same controller, recorder, transcript pipeline, store, pane, capsules,
-and notes run on Linux and Windows (beta, in Labs, off by default). Only these
+and notes run on both Linux and Windows (in the sidebar, off by default). Only these
 adapters differ ([meeting/linux.rs](../../src/meeting/linux.rs),
 [meeting/windows.rs](../../src/meeting/windows.rs),
 [microphone_activity/linux.rs](../../src/microphone_activity/linux.rs),
@@ -1063,6 +1063,12 @@ Lead time reached (or Mac wakes within 5 min of the start)   // meetings.reminde
      meeting is cancelled, moved, or reminders are turned off. One at a time: an
      overlapping meeting's reminder waits until this one is answered or closes.
      Waits while Hex records; a recording that starts closes it.
+Detected or manual recording with no calendar event already attached
+  -> the one matching active meeting names it: a link to the call's own
+     service first, else the only meeting in progress, then the only one
+     starting within 15 min. Overlapping meetings with nothing to tell them
+     apart leave it unnamed; a title the user typed or a named call's own
+     title stays. Works with reminders off while a calendar is connected.
 Detected call during a calendar meeting on the same service
   -> recording takes the calendar title and attendees
 ```
@@ -1096,7 +1102,10 @@ from the link's service until the meeting ends; without a link it covers only
 the next detected call, and only until 5 min after the start (or the end, if
 sooner). The manifest's `calendar` field and the
 Markdown's Attendees line carry the calendar title and attendees, and the notes
-prompt gets them as context.
+prompt gets them as context. The same read titles and fills detected and
+manual recordings whose start carries no calendar event yet, so a call
+answers by name even when reminders are off; matching uses the meetings
+already read for reminders, never a fresh EventKit query at the start.
 
 Checks: `meetings_need_other_people_or_a_call_link`,
 `all_day_declined_free_and_cancelled_events_are_skipped`,
@@ -1112,14 +1121,28 @@ Checks: `meetings_need_other_people_or_a_call_link`,
 `a_showing_reminder_closes_when_its_meeting_is_cancelled_or_long_started`,
 `a_moved_meeting_is_reminded_at_its_new_time`, `back_to_back_meetings_each_remind`,
 `reminded_occurrences_are_forgotten_after_they_end`,
-`turning_reminders_off_withdraws_the_showing_one`, and
-`a_detected_call_belongs_to_the_current_meeting_on_its_service` in
+`turning_reminders_off_withdraws_the_showing_one`,
+`a_call_matches_the_one_meeting_its_link_names`,
+`a_link_wins_even_when_another_meeting_is_already_under_way`,
+`one_active_or_starting_meeting_matches_without_a_provider`,
+`a_meeting_linked_to_another_service_never_matches`,
+`a_linkless_meeting_matches_a_call_only_when_nothing_contradicts_it`,
+`two_overlapping_meetings_leave_an_unlinked_call_unmatched`,
+`a_meeting_in_progress_wins_over_one_starting_soon`, and
+`excluded_calendars_never_match_a_call` in
 [calendar.rs](../../src/calendar.rs);
 `a_call_answered_from_its_calendar_reminder_is_not_offered_again` and
 `a_reminder_without_a_call_link_covers_only_the_next_call` in
 [meeting/detection.rs](../../src/meeting/detection.rs);
-`no_reminder_shows_over_a_recording` and
-`a_dismissed_reminder_without_a_link_snoozes_only_around_its_start` in
+`no_reminder_shows_over_a_recording`,
+`a_dismissed_reminder_without_a_link_snoozes_only_around_its_start`,
+`a_manual_recording_takes_the_one_active_meetings_title_and_attendees`,
+`a_detected_call_takes_the_title_of_the_meeting_its_service_names`,
+`a_call_never_takes_a_meeting_linked_to_another_service`,
+`two_overlapping_meetings_leave_a_recording_unnamed_by_the_calendar`,
+`a_title_the_user_gave_is_kept_beside_the_calendar_context`,
+`a_named_call_keeps_its_title_and_still_takes_the_attendees`, and
+`a_connected_calendar_is_read_for_matching_with_reminders_off` in
 [meeting/watcher.rs](../../src/meeting/watcher.rs);
 `calendar_reminders_stay_off_until_connected_and_survive_older_files` in
 [app_settings.rs](../../src/app_settings.rs);
@@ -1205,7 +1228,7 @@ Checks: `an_in_progress_meeting_reads_now`,
 `joining_elsewhere_while_showing_withdraws_it_for_good` in
 [calendar.rs](../../src/calendar.rs);
 `joining_from_the_menu_withdraws_its_reminder_and_starts_nothing`,
-`only_reminders_keep_the_titling_and_reminder_list`, and
+`the_menu_alone_never_keeps_the_titling_and_reminder_list`, and
 `a_menu_only_read_and_a_new_lab_both_force_an_immediate_read` in
 [meeting/watcher.rs](../../src/meeting/watcher.rs);
 `calendar_menu_is_its_own_switch_and_macos_only` in
@@ -1294,9 +1317,9 @@ Record (offer, menu bar "Record Meeting", Meetings pane, or voice command)
      │   │   `either_track_can_interrupt_the_release_in_place` (synthetic levels)
      │   ├── Its corners are the capsules' 14 pt at rest and open, so opening
      │   │   changes its size and never its silhouette
-     │   ├── The pill is 165 × 36 pt: its field 78 pt wide (31 columns), then
-     │   │   an 8 pt red dot 6 pt before the time, with the rows' 14 pt inset on
-     │   │   both sides (`the_header_keeps_the_rows_inset_at_rest_open_and_finished`)
+     │   ├── The pill is 150 × 36 pt: its field 78 pt wide (31 columns) and
+     │   │   the time, with the rows' inset on both sides and no recording dot
+     │   │   (`the_header_keeps_the_rows_inset_at_rest_open_and_finished`)
      │   └── "Microphone is silent" (warning), "Microphone muted" (Labs ›
      │       Mute the microphone while recording, in its place), or, for its
      │       first 10 s, "Started automatically" shows beside the meter
@@ -1312,23 +1335,23 @@ Record (offer, menu bar "Record Meeting", Meetings pane, or voice command)
      │   │   oldest fading out, and the panel grows 28 pt for them
      │   │   (panel/peek.rs; `the_open_recordings_foot_opens_the_live_meeting`;
      │   │   not observed on a real call)
-     │   ├── A quiet 28 pt ✕ (Discard recording) on the rows' icon spine, on
-     │   │   the field's free side -> "Discard recording?" / "Deletes its
-     │   │   audio and transcript" over Keep and Discard (Danger), equal
-     │   │   width; the panel hugs it (126 pt) and the ✕ fades and takes no
-     │   │   input while asked. Discard stops capture, skips the final pass,
-     │   │   and moves the recording folder to the Trash; no finished panel.
-     │   │   Leaving the pill answers Keep
+     │   ├── No bare ✕ sits in the open header: Discard waits behind Stop's
+     │   │   confirmation -> "Discard recording?" / "Deletes its audio and
+     │   │   transcript" over Keep and Discard (Danger), equal width; the panel
+     │   │   hugs it (126 pt) and takes no other input while asked. Discard
+     │   │   stops capture, skips the final pass, and moves the recording
+     │   │   folder to the Trash; no finished panel. Leaving the pill answers
+     │   │   Keep
      │   │   (`a_discarded_recording_dismisses_the_pill_and_shows_no_finished_panel`)
-     │   ├── The field widens with the wall, from the rows' 14 pt inset to the
-     │   │   time, clear of the ✕: 143 pt, 56 columns at the same 2.6 pt
-     │   │   pitch, 8 pt fewer for each further digit on the time. It is one field: its free end
+     │   ├── The field widens with the wall, from its resting 12 pt tuck to the
+     │   │   time: 180 pt, 70 columns at the same 2.6 pt pitch, 8 pt fewer for
+     │   │   each further digit on the time. It is one field: its free end
      │   │   is the wall's motion every frame, in whole columns counted from
      │   │   the held end, no dot is drawn outside its place, the dots that
      │   │   stay keep their light, and a column that arrives is lit from the
      │   │   voice's history. In a right corner it is held beside the time,
      │   │   which stays put; in a left corner it is held at the wall and the
-     │   │   time rides the moving wall 14 pt inside it, with the ✕ beyond. A
+     │   │   time rides the moving wall inside it. A
      │   │   notice in the header keeps its place and its cut while the
      │   │   field's end, or on the left the time, wipes over it, and has gone
      │   │   by the time the field is halfway.
@@ -1352,7 +1375,7 @@ Record (offer, menu bar "Record Meeting", Meetings pane, or voice command)
      │       `an_interrupted_panel_turns_round_without_a_stop_or_a_jump`,
      │       `reduced_motion_lands_the_surface_and_only_fades`). Offscreen
      │       Rune with a synthetic pointer; not seen in a native window
-     ├── Stop -> the icon, label and whitespace use the same 242 × 44 pt row
+     ├── Stop -> the icon, label and whitespace use the same 240 × 32 pt row
      │   and hover/focus bounds as the copies. An enabled row shows the
      │   pointer, a row with nothing to do keeps the arrow, and the meter
      │   band shows the grab hand. Dragging the band repositions the
@@ -1389,8 +1412,8 @@ Record (offer, menu bar "Record Meeting", Meetings pane, or voice command)
      │   │   whatever the meters read. Check:
      │   │   `after_capture_ends_the_time_holds_and_the_field_only_cools`
      │   └── Not done: the length can change by a second, in one frame, when
-     │       the finished meeting's own length replaces the recording's; a
-     │       summary line's first words wipe on but its removal is one frame.
+     │       the finished meeting's own length replaces the recording's. The
+     │       notes' summary is not drawn, so their arrival moves nothing.
      ├── Closing any capsule (✕, Not now, the offer's timeout, a refused
      │   start, a withdrawn reminder or call-ended notice, the indicator
      │   turned off) -> it is closed at once: nothing in it takes input and
@@ -2398,13 +2421,24 @@ Detail (a raised card beside the list)
     empty Complete meeting, or one whose automatic Trash move failed (a lock
     race or a Trash error leaves it listed)
 Under "Summary" and "Transcript" headings; the list's icons keep one column
-Empty: "No meetings yet" with a one-line hint, Start recording, and a note
-that meetings are kept in Hex on this Mac for 7 days before moving to the
-Trash while exported Markdown stays; "No meetings match." while searching
+Empty: "No meetings yet" with a hint from the default answer (Ask each time
+offers to record, Record automatically starts, Don't offer asks for a call),
+Start recording, and a note that transcripts stay on this Mac (or on this
+computer on Windows and Linux) for 7 days before moving to the Trash while
+exported Markdown stays; "No meetings match." while searching
 System Audio Recording not allowed -> a warning above the list ("Hex can't
 hear the other participants") with Open System Settings
-Meetings off (macOS) -> the sidebar still lists Meetings; its pane is
-"Record your calls" with Turn on Meetings (unless a policy locks it)
+Meetings off (macOS, Windows, and Linux) -> the sidebar lists Meetings
+(unless DisableMeetings locks it); its pane is one setup screen: "Transcribe
+your meetings", "Records your mic and call audio locally. No bots join your
+calls.", Turn on Meetings, and where transcripts are kept
+├── System audio -> Allow where the OS asks for it; Allowed once granted
+│   (macOS only, where the tour asks for the permission)
+├── When a call starts -> the same Ask each time / Record automatically /
+│   Don't offer answer Settings › Calls edits // meetings.default_policy
+├── Calendar -> Connect / Connected, then Remind me before meetings; each
+│   acts in place, so nothing waits for a second screen (macOS) // meetings.calendar
+└── A policy that locks Meetings shows the managed switch card instead
 
 Rename -> inline field; Enter or Save          // meetings.rename
   -> manifest title; Markdown heading only while it reads the old title
@@ -2435,7 +2469,7 @@ Agents -> hex meetings delete <id>                 // exact `meetings list --jso
   -> done -> "Deleted “<title>”; moved to the Trash"; an open pane drops the
      row at its next 1 s rescan
   // checks: deleting_a_meeting_answers_its_refusal_code; JSON shape
-  // {"version":4,"command":"meeting-delete","id":"…"} (control.rs)
+  // {"version":5,"command":"meeting-delete","id":"…"} (control.rs)
 ```
 
 Choice: Delete trashes the Markdown copy too, since it holds the transcript;
@@ -2830,14 +2864,17 @@ current one), which is why Rust's name overlap decides.
 
 ### Speaker Names
 
-Implemented: the data model, every reader of it, the rules that work out
-names from what a call app shows, and on macOS the reader that writes down
-what a call app shows ([Working out names](#working-out-names)).
-Not implemented: an adapter for any call app, or anything that starts the
-reader, so nothing runs those rules.
-No build writes a `speaker` or a `speakers` table yet, so every remote line
-is still `Them` and every saved file, prompt, and JSON response is what it
-was before.
+Implemented on macOS behind Labs › Speaker names
+(`labs.meeting_speaker_names`, off by default): while a Slack huddle in
+Slack's desktop app records, a reader notes who Slack marks as speaking, and
+a remote line said while one person held the floor takes that person's name,
+in the in-call transcript and the final one
+([Working out names](#working-out-names)).
+With the lab off, in any other call app or a browser, and on Windows and
+Linux, nothing writes a `speaker` or a `speakers` table: every remote line
+is `Them` and every saved file, prompt, and JSON response is what it was
+before. Not implemented: an adapter for any other call app, the pane's
+corrections, any voice model.
 
 ```ts
 manifest.json -> speakers?: [{ id, name, from }]     // omitted when empty
@@ -2846,8 +2883,8 @@ manifest.json -> speakers?: [{ id, name, from }]     // omitted when empty
 ├── name: the display name, cleaned (below)
 └── from: "call_app" | "calendar" | "user"
 transcript.ndjson, transcript.rolling.ndjson -> speaker?: "s1"
-└── An id in that table; omitted when Hex is not sure, which is every line
-    today. The schema versions stay 1: both fields are additive
+└── An id in that table; omitted when Hex is not sure. The schema versions
+    stay 1: both fields are additive
 What a line is called -> one rule (src/meeting/speakers.rs, Labels::of)
 ├── A remote line whose speaker the table knows -> the name
 ├── Otherwise exactly as before: You, Them, or Speaker where an imported
@@ -2871,8 +2908,8 @@ Readers that show the name
 Readers that stay You / Them
 ├── Chapter prompts: where a topic changes does not depend on who speaks,
 │   so no name goes to that model
-├── The provisional-title prompt and the recording capsule: a recording
-│   under way has no names
+├── The provisional-title prompt and the recording capsule: they read the
+│   tracks, not the table
 └── get_transcript's speaker filter (you | them | all)
 Names are untrusted: other people choose them, and models and agents read them
 ├── A name exists in the code only as a cleaned value (SpeakerName), made
@@ -2901,26 +2938,75 @@ Checks: `an_old_manifest_and_transcript_round_trip_byte_for_byte`,
 `a_named_speaker_shows_in_meeting_json_and_subtitles`,
 `a_named_speaker_gets_their_own_turn_under_their_name`, and
 `meeting_json_contract_snapshot` (unnamed JSON is unchanged). All run on
-hand-built tables; no recorded meeting has a named speaker.
+hand-built tables.
 
 #### Working Out Names
 
-Exists (`src/meeting/speakers/`), tested, and called by nothing: the evidence
-a reader saves, a calibration, the resolver, the step that turns its answer
-into the table and ids above, and on macOS the reader itself with the seam a
-call app's adapter plugs into. Does not exist: an adapter for any call app
-(each is written against a live read of that app), anything that starts the
-reader with a recording, the wiring into the transcript worker, a Labs
-switch, the pane's corrections, any voice model. No file is written and no
-name appears.
+`src/meeting/speakers/`: the evidence a reader saves, a calibration, the
+resolver, the step that turns its answer into the table and ids above, and
+on macOS the reader, its adapter for Slack huddles, and the wiring that runs
+them beside a recording and names its transcripts, all behind Labs › Speaker
+names. Does not exist: an adapter for any other call app (each is written
+against a live read of that app), the pane's corrections (a correction line
+is read and obeyed, and nothing writes one), any voice model.
 
 ```ts
+When it runs (macOS, Labs › Speaker names on; off, none of it starts)
+├── A recording starts -> one "meeting-speakers" thread beside it when its
+│   call app is one Hex has an adapter for. A recording that names no call
+│   app (started by hand) -> the thread checks every 5 s for such an app
+│   holding the microphone. Any other call app, or a browser -> no thread
+├── The thread shares nothing with audio capture: a slow or hung look costs
+│   that look (4,000 nodes, 80 deep, 0.4 s at most), never a packet
+├── Needs the Accessibility permission dictation context uses; without it
+│   every look is empty. Slack is asked for its web accessibility tree once
+│   each time it is found running; nothing else is written to it, and it is
+│   never clicked, focused, raised or typed into
+├── Times are the transcript's: both count from the recording's first
+│   audio, and no look is made before it
+├── Recording stops, or the lab is turned off -> the thread ends at its next
+│   wait and is joined before the final transcript is worked out
+├── In-call transcript -> each time it is written, the whole transcript so
+│   far is named again from the file so far, and the table goes to
+│   manifest.json when it changed
+├── Final transcript (wherever one is made: after Stop, when a stranded
+│   meeting is finished, when a meeting is transcribed again) -> named the
+│   same way from the whole file, with the lab on and a
+│   speakers.ndjson in the folder; otherwise unnamed and the table emptied
+├── Ids hold for the meeting: s1 is whoever was first given it, however
+│   often names are worked out, and an id is never handed to someone else.
+│   A reader that catches the table and the lines between their two writes
+│   sees Them, never another person's name
+├── Early in a call -> names start with the first remote line, on the
+│   assumed timing below, until the user's own tile has lit 5 times. A line
+│   can change its name as more is seen, in the in-call transcript; the
+│   final pass decides
+└── Word times -> a line keeps its start and end, not its words', so its
+    time is shared among its words by their length before the resolver runs
+Slack huddles (com.tinyspeck.slackmacgap; a pure function of one snapshot)
+├── A person -> an AXCell with the class p-huddle_peer_tile, in the gallery
+│   or the compact view. Who: the Slack user id that ends the tile's DOM id
+│   (in memory only). The user's own tile's id starts
+│   huddle-grid-gridcell-self_
+├── Name -> the text in the tile's name overlay, else the name in the tile's
+│   label ("View Alice's profile"); cleaned like every name
+├── Speaking -> a descendant with the class
+│   p-huddle_peer_tile__overlay--active_speaker
+├── Floor -> the lone remote person marked (even while the user's own tile
+│   is also marked, since the microphone is its own track), or the user when
+│   only they are marked. Nobody, two or more remote people, or a mark on a
+│   tile with no id -> nobody holds it; `local_speaking` still records the
+│   user's own tile for calibration
+└── Windows with tiles: none -> no call window; one -> the call; two or
+    more -> untrusted two_windows
 speakers.ndjson (meeting folder, owner-only, to the Trash with the folder)
 ├── The one record of who spoke. The manifest's table and each line's
 │   speaker are rebuilt whole from it and are never edited themselves
 ├── participant: key ("p1", "p2": opaque, per meeting, never a call app's
 │   user id), cleaned name or none, whether they are the user, first seen
 ├── floor: one look at the call app -> who it marked as speaking, or nobody
+│   (plus optional `local_speaking` when the user's own tile is marked
+│   independently alongside remote tiles)
 ├── untrusted: one look that counts as no look -> cut_short | window_hidden
 │   | two_windows | failed_health_check
 ├── correction: the user says these words were this person's, or "not
@@ -2957,8 +3043,10 @@ Lines -> a remote line takes a speaker only when everything it overlaps was
     in the order people first speak; a name the user gave is from "user"
 Reader (macOS only: it reads accessibility::tree snapshots) -> speakers.ndjson
 ├── Adapter, one per call app (pure) -> a snapshot of the app's windows ->
-│   active { roster, floor } | no call window | untrusted(reason). Found by
-│   canonical bundle id or by the call page's host. None is listed yet
+│   active { roster, floor, local_speaking } | no call window |
+│   untrusted(reason). Found by
+│   canonical bundle id or by the call page's host. Listed: Slack's
+│   desktop app; no page host yet
 ├── Before any adapter is asked: a snapshot a budget cut short -> untrusted
 │   cut_short; an app with no window -> no call window
 ├── Poll state (pure) -> one look in, the lines it adds out
@@ -2979,9 +3067,19 @@ Reader (macOS only: it reads accessibility::tree snapshots) -> speakers.ndjson
     a run of failed writes, counts at the end. Never a name or an app id
 ```
 
-Not reconciled yet: when the app shows someone differently the reader writes
-a second participant line, and the resolver still takes the first line for
-each key, so a name that arrives after the tile does names nobody.
+When the app shows someone differently the reader writes a second
+participant line, and the latest line with a usable name is who they are, so
+a name that arrives after the tile does is still used.
+
+A call is judged by the user's own tile against the user's own microphone,
+so a user who talks with their Slack microphone muted (dictating during a
+huddle, say) for 8 stretches of 2 s with the tile never lit makes the call
+unhealthy, and nobody on it is named.
+
+Not observed: a huddle window that is hidden or minimised (the Slack adapter
+never reports `window_hidden`; a window with no tiles in its tree reads as
+no call window, and the time it covers as no evidence), and a huddle too
+large for one look's budget (a look cut short names nobody).
 
 The accepted limit: a call app marks one speaker at a time, so words said
 over the person holding the floor take that person's name, at every
@@ -2997,7 +3095,8 @@ words its rules ranged from 79.8% right / 11.9% wrong (as seen) to 61.3% /
 voice check on real audio: 85.1% right / 10.3% wrong against 80.8% / 8.5%,
 with 95.6% of its wrong names on overlapped words, so no voice model is
 planned here. The resolver's own constants have not been run against that
-corpus, and nothing has been measured on a real call.
+corpus, and nothing has been measured on a real call: no accuracy figure
+exists for a Slack huddle.
 
 Checks: `people_taking_turns_are_each_named_for_every_word`,
 `a_change_of_floor_in_a_pause_keeps_the_words_on_both_sides`,
@@ -3032,7 +3131,45 @@ property over random looks:
 `whatever_an_app_shows_every_key_is_introduced_before_it_is_used_and_no_id_is_written`.
 Seam: `a_snapshot_cut_short_is_never_shown_to_an_adapter`,
 `an_app_is_read_by_the_adapter_listed_under_its_key`, `no_app_is_listed_twice`.
-Nothing has read a real call app through it.
+
+Slack adapter checks (macOS; hand-written trees in the shape a live read
+of Slack's huddle gave, with invented people):
+`a_huddle_is_read_as_everyone_on_it_and_the_one_person_speaking`,
+`nobody_holds_the_floor_when_nobody_or_several_remote_people_are_marked`,
+`the_sole_remote_speaker_holds_the_floor_when_the_user_speaks_too`,
+`the_mark_counts_on_either_overlay_and_only_inside_a_tile`,
+`someone_who_reconnects_is_still_the_same_person`,
+`a_tile_is_told_apart_by_whatever_its_id_gives`,
+`a_name_is_the_overlays_text_or_else_the_one_in_the_tiles_label`,
+`only_a_grid_cell_with_the_tile_class_is_a_tile`,
+`slack_with_no_huddle_on_screen_has_no_call_window`,
+`the_huddle_is_read_wherever_its_one_window_is_and_however_deep`,
+`two_windows_with_tiles_are_not_believed`,
+`slack_is_read_by_this_adapter_under_its_bundle_id`,
+`what_the_reader_saves_of_a_huddle_holds_names_and_never_a_slack_id`, and
+`someone_written_again_keeps_the_latest_usable_name`.
+
+Naming checks (every OS; evidence and transcripts written by hand):
+`a_call_is_named_from_its_first_remote_line_on_the_assumed_timing`,
+`once_the_users_own_tile_has_lit_enough_the_call_is_judged_by_it`,
+`a_line_said_across_a_change_of_floor_stays_them`,
+`a_meeting_with_nothing_seen_names_nobody`,
+`the_words_of_a_line_share_its_time_by_their_length`,
+`microphone_lines_that_run_on_are_one_stretch_of_talking`,
+`nothing_is_named_with_the_lab_off_or_without_evidence`,
+`the_final_transcript_and_the_manifests_table_are_named_together`,
+`the_final_pass_keeps_the_ids_the_recording_saved`,
+`the_in_call_transcript_is_named_as_it_grows_and_its_table_handed_on_when_it_changes`,
+and `a_meeting_worked_out_again_keeps_the_ids_it_gave`.
+
+Thread checks (macOS; an invented call app and a hand-built window, no real
+app): `the_clock_counts_from_the_first_audio_and_waits_for_it`,
+`the_clock_stops_with_the_recording_or_the_lab`,
+`only_a_call_app_hex_can_read_gets_a_reader`,
+`a_reader_saves_what_it_sees_and_dropping_it_stops_and_joins_it` (the real
+thread and the real owner-only file), `an_app_that_is_not_running_reads_as_no_windows`.
+
+No automated check reads a real Slack huddle or records one end to end.
 
 ### Agent Access (MCP)
 
