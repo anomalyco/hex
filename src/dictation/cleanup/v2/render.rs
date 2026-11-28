@@ -15,7 +15,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::decode::{
-    Action, Case, Decode, Span, Tag, collapse_bridged_stutters, guard_corrections,
+    Action, Case, Decode, Punct, Span, Tag, collapse_bridged_stutters, guard_corrections,
     guard_paired_fillers, guard_restarts,
 };
 use super::itn::{self, Kind, format_with_punctuation, norm};
@@ -26,10 +26,36 @@ static ENDS_IN_PUNCTUATION: LazyLock<Regex> =
 /// camelCase, and dotted names ("alex@acme.com", "useState", "acme.com").
 static PATH_LIKE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[@/:_]|[a-z][A-Z]|\w\.\w").expect("a fixed pattern compiles"));
+/// Dotted words such as domains, filenames, versions, or dotted abbreviations
+/// ("example.com", "billing.ts", "v2.2", "e.g").
+static DOTTED_WORD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\w\.\w").expect("a fixed pattern compiles"));
 
 const CLOSERS: &[char] = &['"', '\'', '(', ')', '[', ']', '}', '\u{201d}', '\u{2019}'];
+const OPENERS: &[char] = &['"', '\'', '(', '[', '{', '\u{201c}', '\u{2018}', '`'];
 const DANGLING: &[char] = &[',', ';', ':', '-', '\u{2014}', '\u{2013}'];
 const TRAILING: &[char] = &[',', '.', '?', '!', ';', ':'];
+
+/// Minimum contiguous kept words with zero sentence-ending punctuation before
+/// high-confidence `PERIOD`/`QUESTION` tags are rescued.
+const RUNON_RESCUE_MIN_WORDS: usize = 15;
+/// Minimum softmax probability in basis points (8_500 = 0.85) for rescuing a
+/// `PERIOD` or `QUESTION` tag inside a long unpunctuated run-on.
+const RUNON_RESCUE_MIN_PROB_BPS: u16 = 8_500;
+/// Common undotted abbreviations that must never receive a rescued period.
+const RESCUE_ABBREVS: &[&str] = &[
+    "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "approx", "dept", "inc", "ltd",
+    "corp", "fig", "vol",
+];
+/// Closed-class function words that cannot grammatically repeat verbatim
+/// side-by-side within a clause (articles, conjunctions, non-object possessive
+/// determiners, pure subject pronouns, and subject+auxiliary contractions).
+const IMMEDIATE_STUTTER_WORDS: &[&str] = &[
+    "the", "a", "an", "and", "but", "or", "because", "although", "unless", "whether", "our",
+    "your", "their", "its", "i", "we", "she", "they", "i'm", "we're", "you're", "they're", "it's",
+    "that's", "there's", "i've", "we've", "you've", "they've", "i'd", "we'd", "you'd", "they'd",
+    "i'll", "we'll", "you'll", "they'll",
+];
 
 /// The sentence mark a word ends with, behind any closing quote or bracket.
 fn terminal(word: &str) -> Option<char> {
@@ -253,10 +279,119 @@ fn guarded(words: &[&str], tags: &[Tag], decode: &Decode) -> Vec<Action> {
     actions
 }
 
-/// What happens to each word as [`render`] writes the line. When every
-/// word would go, none does.
-pub(crate) fn actions(words: &[&str], tags: &[Tag], decode: &Decode) -> Vec<Action> {
+/// Collapses immediate verbatim repetitions of closed-class function words
+/// ("the the", "we we", "and and", "I'm I'm") that cannot occur legitimately
+/// side-by-side, skipping quoted/bracketed/hyphenated/digit tokens and
+/// sentence boundaries.
+fn collapse_immediate_function_stutters(words: &[&str], tags: &[Tag], actions: &mut [Action]) {
+    let count = actions.len();
+    for index in 0..count.saturating_sub(1) {
+        if actions[index] != Action::Keep
+            || actions[index + 1] != Action::Keep
+            || tags[index].span != Span::Outside
+            || tags[index + 1].span != Span::Outside
+        {
+            continue;
+        }
+        let first = words[index];
+        let second = words[index + 1];
+        if first.starts_with(OPENERS)
+            || second.starts_with(OPENERS)
+            || first.ends_with(CLOSERS)
+            || first.contains('-')
+            || second.contains('-')
+            || first.chars().any(|ch| ch.is_ascii_digit())
+            || second.chars().any(|ch| ch.is_ascii_digit())
+        {
+            continue;
+        }
+        // Allow at most a trailing comma on the first copy ("the, the"); never
+        // collapse across sentence marks, colons, semicolons, or dashes.
+        let first_core = first.strip_suffix(',').unwrap_or(first);
+        if first_core.is_empty()
+            || !first_core
+                .chars()
+                .all(|ch| ch.is_alphabetic() || ch == '\'' || ch == '\u{2019}')
+        {
+            continue;
+        }
+        let left = norm(first);
+        let right = norm(second);
+        if !left.is_empty() && left == right && IMMEDIATE_STUTTER_WORDS.contains(&left.as_str()) {
+            actions[index] = Action::DeleteRestart;
+        }
+    }
+}
+
+/// Whether a kept word inside an unpunctuated run-on is safe to receive a
+/// rescued `.` or `?` suffix: skips URLs, paths, emails, dotted tokens,
+/// abbreviations, and already-punctuated words.
+fn is_rescue_eligible(word: &str) -> bool {
+    if word.is_empty() || ends_sentence(word) || word.ends_with('\n') {
+        return false;
+    }
+    if !word.chars().next_back().is_some_and(char::is_alphanumeric) {
+        return false;
+    }
+    if word.contains(['@', '/', '\\', ':']) || DOTTED_WORD.is_match(word) {
+        return false;
+    }
+    let lowered = norm(word);
+    !lowered.is_empty() && !RESCUE_ABBREVS.contains(&lowered.as_str())
+}
+
+/// Rescues high-confidence `PERIOD` / `QUESTION` predictions from the model's
+/// `punct_after` head strictly inside contiguous runs of `>= 15` kept words
+/// with zero sentence-ending punctuation, capitalizing the next kept word
+/// (respecting `PATH_LIKE`).
+fn rescue_runon_punctuation(out: &mut [String], meta: &[(Punct, u16, bool)]) {
+    debug_assert_eq!(out.len(), meta.len());
+    let len = out.len();
+    let mut cursor = 0;
+    while cursor < len {
+        while cursor < len && (ends_sentence(&out[cursor]) || out[cursor].ends_with('\n')) {
+            cursor += 1;
+        }
+        let run_start = cursor;
+        while cursor < len && !ends_sentence(&out[cursor]) && !out[cursor].ends_with('\n') {
+            cursor += 1;
+        }
+        let run_end = cursor;
+        if run_end - run_start < RUNON_RESCUE_MIN_WORDS {
+            continue;
+        }
+        for index in run_start..run_end {
+            let (punct, prob_bps, skip_span) = meta[index];
+            let mark = match punct {
+                Punct::Period => '.',
+                Punct::Question => '?',
+                _ => continue,
+            };
+            if skip_span || prob_bps < RUNON_RESCUE_MIN_PROB_BPS || !is_rescue_eligible(&out[index])
+            {
+                continue;
+            }
+            out[index].push(mark);
+            if let Some(next) = out.get_mut(index + 1)
+                && !next.is_empty()
+                && !PATH_LIKE.is_match(next)
+            {
+                *next = capitalize_first_letter(next);
+            }
+        }
+    }
+}
+
+fn guarded_v22(words: &[&str], tags: &[Tag], decode: &Decode) -> Vec<Action> {
     let mut actions = guarded(words, tags, decode);
+    collapse_immediate_function_stutters(words, tags, &mut actions);
+    actions
+}
+
+/// What happens to each word as [`render_v22`] writes the line. When every
+/// word would go, none does.
+pub(crate) fn actions_v22(words: &[&str], tags: &[Tag], decode: &Decode) -> Vec<Action> {
+    let mut actions = guarded_v22(words, tags, decode);
     if actions.iter().all(|action| action.is_delete()) {
         actions.fill(Action::Keep);
     }
@@ -269,23 +404,30 @@ pub(crate) fn render(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
     render_inner(words, tags, decode, false)
 }
 
-/// The cleaned line with v2.1 spoken time self-correction meridiem preservation.
-pub(super) fn render_v21(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
+/// The cleaned line with v2.2 desktop post-processing: spoken time meridiem
+/// preservation, conservative long run-on punctuation rescue, and immediate
+/// closed-class function-word stutter collapse.
+pub(super) fn render_v22(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
     render_inner(words, tags, decode, true)
 }
 
-fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, carry_meridiem: bool) -> String {
+fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, v22: bool) -> String {
     let count = words.len();
     if count == 0 {
         return String::new();
     }
-    let actions = guarded(words, tags, decode);
+    let actions = if v22 {
+        guarded_v22(words, tags, decode)
+    } else {
+        guarded(words, tags, decode)
+    };
     if actions.iter().all(|action| action.is_delete()) {
         return words.join(" ");
     }
     let spans: Vec<Span> = tags.iter().map(|tag| tag.span).collect();
 
     let mut out: Vec<String> = Vec::with_capacity(count);
+    let mut out_meta: Vec<(Punct, u16, bool)> = Vec::with_capacity(count);
     let mut deleted_correction: Vec<&str> = Vec::new();
     let mut meridiem_repairs: Vec<(usize, String)> = Vec::new();
     let mut index = 0;
@@ -295,7 +437,7 @@ fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, carry_meridiem: b
     let mut sentence_start = true;
     while index < count {
         if actions[index].is_delete() {
-            if carry_meridiem && actions[index] == Action::DeleteCorrection {
+            if v22 && actions[index] == Action::DeleteCorrection {
                 deleted_correction.push(words[index]);
             }
             after_gap = true;
@@ -320,7 +462,7 @@ fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, carry_meridiem: b
             last.push(mark);
             sentence_start = true;
         }
-        let pending_meridiem = if carry_meridiem && !deleted_correction.is_empty() {
+        let pending_meridiem = if v22 && !deleted_correction.is_empty() {
             let found = super::post::deleted_time_meridiem(&deleted_correction);
             deleted_correction.clear();
             found
@@ -331,6 +473,8 @@ fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, carry_meridiem: b
             .kind()
             .filter(|_| decode.use_itn)
             .and_then(|kind| span_at(words, &actions, &spans, index, kind, &mut out));
+        // `span_at` may have popped `out.last()` to join with the previous token.
+        out_meta.truncate(out.len());
         if let Some((mut piece, taken)) = span {
             if sentence_start && after_gap {
                 piece = piece.trim_start_matches(DANGLING).to_owned();
@@ -340,7 +484,13 @@ fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, carry_meridiem: b
                     meridiem_repairs.push((out.len(), meridiem));
                 }
                 sentence_start = ends_sentence(&piece);
+                let tail_tag = tags[index + taken - 1];
+                let non_prose = matches!(
+                    spans[index].kind(),
+                    Some(Kind::Email | Kind::Url | Kind::Code)
+                );
                 out.push(piece);
+                out_meta.push((tail_tag.punct, tail_tag.punct_prob_bps, non_prose));
             }
             after_gap = false;
             gap_terminal = None;
@@ -362,6 +512,7 @@ fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, carry_meridiem: b
             }
             sentence_start = ends_sentence(&word) || word.ends_with('\n');
             out.push(word);
+            out_meta.push((tags[index].punct, tags[index].punct_prob_bps, false));
         }
         after_gap = false;
         gap_terminal = None;
@@ -380,8 +531,11 @@ fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, carry_meridiem: b
         return words.join(" ");
     }
     super::clock::clock_times(&mut out);
-    if carry_meridiem && !meridiem_repairs.is_empty() {
+    if v22 && !meridiem_repairs.is_empty() {
         super::post::restore_meridiems(&mut out, &meridiem_repairs);
+    }
+    if v22 && !decode.apply_case_punct {
+        rescue_runon_punctuation(&mut out, &out_meta);
     }
     let mut line = String::new();
     for word in &out {
@@ -679,5 +833,153 @@ mod tests {
             render(&words, &tags, &Decode::default()),
             "hello WORLD how are you ok"
         );
+    }
+
+    #[test]
+    fn runon_punctuation_rescue_only_fires_on_long_unpunctuated_runs_with_high_confidence() {
+        let decode = Decode::default();
+
+        // 14 words (< 15): even with 0.99 PERIOD/QUESTION, stays completely untouched.
+        let short_words: Vec<&str> =
+            "we should check the build first then ask if the tests are green today"
+                .split_whitespace()
+                .collect();
+        assert_eq!(short_words.len(), 14);
+        let mut short_tags = vec![Tag::KEEP; short_words.len()];
+        short_tags[5].punct = Punct::Period;
+        short_tags[5].punct_prob_bps = 9_900;
+        short_tags[13].punct = Punct::Question;
+        short_tags[13].punct_prob_bps = 9_900;
+        assert_eq!(
+            render_v22(&short_words, &short_tags, &decode),
+            short_words.join(" ")
+        );
+
+        // Already-punctuated 20-word dictation (runs of 9 and 9 words): stays untouched.
+        let punct_words: Vec<&str> = concat!(
+            "we checked the build logs early this morning already. ",
+            "then we reviewed the draft plan with the whole team."
+        )
+        .split_whitespace()
+        .collect();
+        let mut punct_tags = vec![Tag::KEEP; punct_words.len()];
+        punct_tags[4].punct = Punct::Period;
+        punct_tags[4].punct_prob_bps = 9_800;
+        punct_tags[14].punct = Punct::Question;
+        punct_tags[14].punct_prob_bps = 9_800;
+        assert_eq!(
+            render_v22(&punct_words, &punct_tags, &decode),
+            punct_words.join(" ")
+        );
+
+        // 19-word unpunctuated run-on: high-confidence PERIOD and QUESTION rescue,
+        // capitalizing the next word (unless PATH_LIKE), while low-confidence and
+        // non-terminal marks stay untouched.
+        let long_words: Vec<&str> = concat!(
+            "we should check the build first then review useState ",
+            "and can we ship the release branch before Friday afternoon"
+        )
+        .split_whitespace()
+        .collect();
+        assert_eq!(long_words.len(), 19);
+        let mut long_tags = vec![Tag::KEEP; long_words.len()];
+        // High-confidence PERIOD after "first" (5) -> capitalizes "then" -> "Then".
+        long_tags[5].punct = Punct::Period;
+        long_tags[5].punct_prob_bps = 9_200;
+        // High-confidence PERIOD after "review" (7) -> next word is PATH_LIKE "useState" (stays lowercase).
+        long_tags[7].punct = Punct::Period;
+        long_tags[7].punct_prob_bps = 9_100;
+        // Below-threshold PERIOD (8_499 < 8_500) after "and" (9) -> ignored.
+        long_tags[9].punct = Punct::Period;
+        long_tags[9].punct_prob_bps = 8_499;
+        // High-confidence COMMA after "branch" (15) -> ignored by rescue.
+        long_tags[15].punct = Punct::Comma;
+        long_tags[15].punct_prob_bps = 9_900;
+        // High-confidence QUESTION at final word "afternoon" (18) -> rescued.
+        long_tags[18].punct = Punct::Question;
+        long_tags[18].punct_prob_bps = 9_600;
+
+        assert_eq!(
+            render_v22(&long_words, &long_tags, &decode),
+            concat!(
+                "we should check the build first. Then review. useState ",
+                "and can we ship the release branch before Friday afternoon?"
+            )
+        );
+        // Frozen Round 4 parity renderer ignores punct_after when apply_case_punct is false.
+        assert_eq!(
+            render(&long_words, &long_tags, &decode),
+            long_words.join(" ")
+        );
+    }
+
+    #[test]
+    fn runon_punctuation_rescue_skips_urls_paths_emails_abbrevs_and_punctuated_words() {
+        let decode = Decode::default();
+        let words: Vec<&str> = concat!(
+            "please ask Dr Smith to check example.com and src/main.rs ",
+            "and alex@example.com right away, then confirm the build status today"
+        )
+        .split_whitespace()
+        .collect();
+        assert!(words.len() >= 15);
+        let mut tags = vec![Tag::KEEP; words.len()];
+        for index in [2, 6, 8, 10, 12] {
+            // "Dr", "example.com", "src/main.rs", "alex@example.com", "away,"
+            tags[index].punct = Punct::Period;
+            tags[index].punct_prob_bps = 9_900;
+        }
+        // Only plain final word "today" should receive a rescued period.
+        let last = words.len() - 1;
+        tags[last].punct = Punct::Period;
+        tags[last].punct_prob_bps = 9_500;
+        assert_eq!(
+            render_v22(&words, &tags, &decode),
+            concat!(
+                "please ask Dr Smith to check example.com and src/main.rs ",
+                "and alex@example.com right away, then confirm the build status today."
+            )
+        );
+    }
+
+    #[test]
+    fn immediate_closed_class_function_stutters_collapse_safely_in_v22() {
+        let decode = Decode::default();
+        let keep_all = |line: &str| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let tags = vec![Tag::KEEP; words.len()];
+            (
+                render_v22(&words, &tags, &decode),
+                render(&words, &tags, &decode),
+            )
+        };
+
+        assert_eq!(keep_all("The the build is green.").0, "The build is green.");
+        assert_eq!(
+            keep_all("We we should check the, the metrics and and ship it.").0,
+            "We should check the metrics and ship it."
+        );
+        assert_eq!(
+            keep_all("I'm I'm ready because because it's it's green.").0,
+            "I'm ready because it's green."
+        );
+        // Frozen Round 4 renderer keeps them unchanged.
+        assert_eq!(
+            keep_all("The the build is green.").1,
+            "The the build is green."
+        );
+
+        // Legitimate grammatical, emphatic, or quoted repetitions stay untouched.
+        for untouched in [
+            "He had had enough.",
+            "I know that that works.",
+            "What it is is clear.",
+            "No, no, wait until Friday.",
+            "Yes, yes, very, very fast.",
+            "The repo I pushed to to test it.",
+            r#"The "the" tag stays."#,
+        ] {
+            assert_eq!(keep_all(untouched).0, untouched, "{untouched}");
+        }
     }
 }
