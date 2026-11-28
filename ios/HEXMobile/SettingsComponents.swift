@@ -1,5 +1,26 @@
 import SwiftUI
 
+/// Hex's content column widths: an iPhone's, and a wide window's (the Duo unfolded, an iPad).
+enum HexLayout {
+    /// An iPhone's column.
+    static let compactColumn: CGFloat = 500
+    /// A wide window's: the settings pages and onboarding.
+    static let wideColumn: CGFloat = 680
+    /// Either side of a column.
+    static let margin: CGFloat = 20
+
+    /// The column a screen's content sits in: 500 pt on an iPhone, 680 in a wide window.
+    static func column(for sizeClass: UserInterfaceSizeClass?) -> CGFloat {
+        sizeClass == .regular ? wideColumn : compactColumn
+    }
+
+    /// The practice step's column: in a wide window its field matches the keyboard under it, so
+    /// it takes the whole safe area; an iPhone keeps its 500 pt.
+    static func practiceColumn(for sizeClass: UserInterfaceSizeClass?) -> CGFloat? {
+        sizeClass == .regular ? nil : compactColumn
+    }
+}
+
 /// The home screen's four settings pages.
 enum SettingsPage: String, Hashable, CaseIterable {
     case dictation

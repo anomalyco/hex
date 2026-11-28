@@ -38,6 +38,7 @@ struct ContentView: View {
     @Environment(\.requestReview) private var requestReview
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable var dictation: DictationController
     @Binding var openedFromKeyboard: Bool
     @Binding var showSetup: Bool
@@ -276,152 +277,28 @@ struct ContentView: View {
         scenePhase == .active && (settingsPath.isEmpty || showSetup)
     }
 
-    /// Fits one screen: the header and its status line, Dictate, and the four pages.
+    /// Fits one screen: the header and its status line, Dictate, and the four pages. A wide
+    /// window puts dictation on the left and the pages on the right.
     private var homeView: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 2) {
-                    headerRow
-                    SetupStatusRow(stepsLeft: setupStepsLeft) {
-                        showSetup = true
+            Group {
+                if sizeClass == .regular {
+                    HStack(alignment: .top, spacing: 20) {
+                        homeDictationColumn
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        homeLinksColumn
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                }
-
-                stageBar
-
-                if hasTranscript {
-                    transcriptCard
-                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
-                }
-
-                if case .failed(let message) = dictation.phase {
-                    // Beside Use English, without "Try English.", which the button says.
-                    errorBanner(
-                        dictation.languageOffer == nil ? message : dictation.languageOfferLine ?? message,
-                        offer: dictation.languageOffer
-                    )
-                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
-                } else if let notice = dictation.languageNotice {
-                    noticeBanner(notice)
-                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
-                }
-
-                // Settings › Dictation › Model: Multilingual: its download or load, beside dictation.
-                MultilingualModelStatus(
-                    download: dictation.multilingualDownload,
-                    retry: { dictation.retryMultilingualParakeet() },
-                    turnOff: { dictation.turnOffMultilingualParakeet() },
-                    useMobileData: { dictation.useMobileDataForMultilingualParakeet() }
-                )
-
-                SpeechModelHomeCard(download: KeyboardParakeetDownload.shared, open: {
-                    dictationOpensAtSpeechModel = true
-                    settingsPath = [.dictation]
-                })
-
-                if setupMonitor.needsAllowPasteSetting {
-                    AllowPasteBanner(
-                        openSettings: {
-                            if let url = URL(string: UIApplication.openSettingsURLString) {
-                                openURL(url)
-                            }
-                        },
-                        dismiss: { setupMonitor.dismissAllowPasteSetting() }
-                    )
-                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
-                }
-
-                SettingsCard {
-                    ForEach(Array(SettingsPage.allCases.enumerated()), id: \.element) { index, page in
-                        if index > 0 {
-                            SettingsDivider(leading: 50)
-                        }
-                        NavigationLink(value: page) {
-                            SettingsLinkLabel(title: page.title, icon: page.icon)
-                        }
-                        .buttonStyle(.plain)
+                } else {
+                    VStack(alignment: .leading, spacing: 16) {
+                        homeDictationColumn
+                        homeLinksColumn
+                            .padding(.top, 8)
                     }
-                }
-                .padding(.top, 8)
-
-                SettingsCard {
-                    Button {
-                        if let url = URL(string: UIApplication.openSettingsURLString) {
-                            openURL(url)
-                        }
-                    } label: {
-                        SettingsLinkLabel(title: String(localized: "iOS Settings"), icon: "gearshape", trailingIcon: "arrow.up.right")
-                    }
-                    .buttonStyle(.plain)
-
-                    SettingsDivider(leading: 50)
-
-                    Button {
-                        OnboardingProgress.save(.setup)
-                        onboardingPage = .setup
-                    } label: {
-                        SettingsLinkLabel(title: String(localized: "Run setup again"), icon: "arrow.counterclockwise")
-                    }
-                    .buttonStyle(.plain)
-
-                    if let release = WhatsNew.current {
-                        SettingsDivider(leading: 50)
-
-                        Button {
-                            showWhatsNew(release)
-                        } label: {
-                            SettingsLinkLabel(title: String(localized: "What's new"), icon: "newspaper")
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-
-                // The privacy policy link App Review 5.1.1(i) asks for, with support and the
-                // licence notices.
-                SettingsCard {
-                    Button {
-                        SafariSheet.present(HexLinks.privacyPolicy)
-                    } label: {
-                        SettingsLinkLabel(title: String(localized: "Privacy policy"), icon: "hand.raised", trailingIcon: "arrow.up.right")
-                    }
-                    .buttonStyle(.plain)
-
-                    SettingsDivider(leading: 50)
-
-                    Button {
-                        SafariSheet.present(HexLinks.support)
-                    } label: {
-                        SettingsLinkLabel(title: String(localized: "Support"), icon: "questionmark.circle", trailingIcon: "arrow.up.right")
-                    }
-                    .buttonStyle(.plain)
-
-                    // Absent in a build without a report key (FeedbackRow).
-                    FeedbackRow(screen: "Home", dictation: dictation, divider: true)
-
-                    SettingsDivider(leading: 50)
-
-                    Button {
-                        openURL(HexLinks.appStoreReview)
-                    } label: {
-                        SettingsLinkLabel(title: String(localized: "Rate Hex on the App Store"), icon: "star", trailingIcon: "arrow.up.right")
-                    }
-                    .buttonStyle(.plain)
-
-                    SettingsDivider(leading: 50)
-
-                    Button {
-                        showAcknowledgements = true
-                    } label: {
-                        SettingsLinkLabel(title: String(localized: "Acknowledgements"), icon: "doc.text")
-                    }
-                    .buttonStyle(.plain)
-                    .sheet(isPresented: $showAcknowledgements) {
-                        AcknowledgementsView()
-                    }
+                    .frame(maxWidth: HexLayout.compactColumn)
                 }
             }
-            .frame(maxWidth: 500)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, HexLayout.margin)
             .padding(.top, 14)
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity)
@@ -435,6 +312,156 @@ struct ContentView: View {
         .scrollDismissesKeyboard(.interactively)
         .defaultScrollAnchor(SettingsSnapshotFixture.scrollsToEnd ? .bottom : .top)
         .background(HexTheme.bgDeep.ignoresSafeArea())
+    }
+
+    /// Home's dictation column: the header and its status line, Dictate, then the transcript,
+    /// notices and the speech model's cards.
+    private var homeDictationColumn: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 2) {
+                headerRow
+                SetupStatusRow(stepsLeft: setupStepsLeft) {
+                    showSetup = true
+                }
+            }
+
+            stageBar
+
+            if hasTranscript {
+                transcriptCard
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            }
+
+            if case .failed(let message) = dictation.phase {
+                // Beside Use English, without "Try English.", which the button says.
+                errorBanner(
+                    dictation.languageOffer == nil ? message : dictation.languageOfferLine ?? message,
+                    offer: dictation.languageOffer
+                )
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            } else if let notice = dictation.languageNotice {
+                noticeBanner(notice)
+                    .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            }
+
+            // Settings › Dictation › Model: Multilingual: its download or load, beside dictation.
+            MultilingualModelStatus(
+                download: dictation.multilingualDownload,
+                retry: { dictation.retryMultilingualParakeet() },
+                turnOff: { dictation.turnOffMultilingualParakeet() },
+                useMobileData: { dictation.useMobileDataForMultilingualParakeet() }
+            )
+
+            SpeechModelHomeCard(download: KeyboardParakeetDownload.shared, open: {
+                dictationOpensAtSpeechModel = true
+                settingsPath = [.dictation]
+            })
+
+            if setupMonitor.needsAllowPasteSetting {
+                AllowPasteBanner(
+                    openSettings: {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            openURL(url)
+                        }
+                    },
+                    dismiss: { setupMonitor.dismissAllowPasteSetting() }
+                )
+                .transition(.opacity.combined(with: .scale(scale: 0.98)))
+            }
+        }
+    }
+
+    /// A wide window's other column: the four pages and the links below them.
+    private var homeLinksColumn: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            SettingsCard {
+                ForEach(Array(SettingsPage.allCases.enumerated()), id: \.element) { index, page in
+                    if index > 0 {
+                        SettingsDivider(leading: 50)
+                    }
+                    NavigationLink(value: page) {
+                        SettingsLinkLabel(title: page.title, icon: page.icon)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            SettingsCard {
+                Button {
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        openURL(url)
+                    }
+                } label: {
+                    SettingsLinkLabel(title: String(localized: "iOS Settings"), icon: "gearshape", trailingIcon: "arrow.up.right")
+                }
+                .buttonStyle(.plain)
+
+                SettingsDivider(leading: 50)
+
+                Button {
+                    OnboardingProgress.save(.setup)
+                    onboardingPage = .setup
+                } label: {
+                    SettingsLinkLabel(title: String(localized: "Run setup again"), icon: "arrow.counterclockwise")
+                }
+                .buttonStyle(.plain)
+
+                if let release = WhatsNew.current {
+                    SettingsDivider(leading: 50)
+
+                    Button {
+                        showWhatsNew(release)
+                    } label: {
+                        SettingsLinkLabel(title: String(localized: "What's new"), icon: "newspaper")
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            // The privacy policy link App Review 5.1.1(i) asks for, with support and the
+            // licence notices.
+            SettingsCard {
+                Button {
+                    SafariSheet.present(HexLinks.privacyPolicy)
+                } label: {
+                    SettingsLinkLabel(title: String(localized: "Privacy policy"), icon: "hand.raised", trailingIcon: "arrow.up.right")
+                }
+                .buttonStyle(.plain)
+
+                SettingsDivider(leading: 50)
+
+                Button {
+                    SafariSheet.present(HexLinks.support)
+                } label: {
+                    SettingsLinkLabel(title: String(localized: "Support"), icon: "questionmark.circle", trailingIcon: "arrow.up.right")
+                }
+                .buttonStyle(.plain)
+
+                // Absent in a build without a report key (FeedbackRow).
+                FeedbackRow(screen: "Home", dictation: dictation, divider: true)
+
+                SettingsDivider(leading: 50)
+
+                Button {
+                    openURL(HexLinks.appStoreReview)
+                } label: {
+                    SettingsLinkLabel(title: String(localized: "Rate Hex on the App Store"), icon: "star", trailingIcon: "arrow.up.right")
+                }
+                .buttonStyle(.plain)
+
+                SettingsDivider(leading: 50)
+
+                Button {
+                    showAcknowledgements = true
+                } label: {
+                    SettingsLinkLabel(title: String(localized: "Acknowledgements"), icon: "doc.text")
+                }
+                .buttonStyle(.plain)
+                .sheet(isPresented: $showAcknowledgements) {
+                    AcknowledgementsView()
+                }
+            }
+        }
     }
 
     @ViewBuilder
