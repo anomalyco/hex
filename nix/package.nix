@@ -91,8 +91,8 @@ let
       hash = "sha256-h7g5m6MAQ+7SjmZjLfXbKaTvbCyBLcEGwop3oFzL4qg=";
     };
     "transcribe-cpp-sys-0.4.1" = {
-      rev = "2205347439534a157455915f870d7870994b08fa";
-      hash = "sha256-aQo6JrzMuJQz3PVxMNz4VMoaFbqXmvGGqD9Ow3oc2Eg=";
+      rev = "762cd9f9df42975a91a2690012fa12c3f34d2528";
+      hash = "sha256-u9RtB7XCK/hGFAZ1ZZBz/OneUuPUhvTDWAm662lx1dM=";
     };
   };
   # The vendor tree names every Git crate `<name>-<version>`, so the rune

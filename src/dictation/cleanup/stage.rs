@@ -74,6 +74,8 @@ pub(crate) struct Dictation<'a> {
     pub(crate) cancelled: &'a AtomicBool,
     /// The mode's own vocabulary; the shared list joins it.
     pub(crate) vocabulary: &'a [VocabularyEntry],
+    /// Labs › Words on screen's terms read from the focused window for this capture.
+    pub(crate) screen_terms: &'a [String],
 }
 
 /// Whether the tagger reads a dictation in `language`. Only English: "auto"
@@ -128,7 +130,7 @@ pub(crate) fn stage(
         return (text.to_owned(), None);
     }
     match model {
-        Some(Model::V2) => super::v2::clean(text, dictation.vocabulary),
+        Some(Model::V2) => super::v2::clean(text, dictation.vocabulary, dictation.screen_terms),
         _ => clean(text, dictation.vocabulary),
     }
 }
@@ -383,6 +385,7 @@ mod tests {
             numbers_only: false,
             cancelled,
             vocabulary: &[],
+            screen_terms: &[],
         }
     }
 

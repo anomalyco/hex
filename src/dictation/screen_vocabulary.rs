@@ -91,9 +91,10 @@ pub(crate) fn extract(text: &str, known: &[String]) -> Vec<String> {
 #[cfg(target_os = "macos")]
 pub(crate) fn from_focused_window() -> Option<Vec<String>> {
     let started = std::time::Instant::now();
+    let entries = crate::dictation::vocabulary::entries();
     let terms = crate::dictation::context::frontmost_pid()
         .and_then(crate::accessibility::focused_window_text)
-        .map(|text| extract(&text, &crate::dictation::vocabulary::terms()))
+        .map(|text| extract_for_entries(&text, &entries))
         .unwrap_or_default();
     tracing::debug!(
         terms = terms.len(),
@@ -101,6 +102,43 @@ pub(crate) fn from_focused_window() -> Option<Vec<String>> {
         "screen vocabulary read"
     );
     (!terms.is_empty()).then_some(terms)
+}
+
+/// Extracts screen terms for a capture, keeping MAX_TERMS slots for terms not
+/// already fully biased by entries, while also recording any 3-4 letter saved
+/// term (without explicit sounds_like) that appears verbatim in the window so
+/// Parakeet knows the active screen corroborates it.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn extract_for_entries(
+    text: &str,
+    entries: &[crate::dictation::vocabulary::VocabularyEntry],
+) -> Vec<String> {
+    let mut known = Vec::with_capacity(entries.len());
+    let mut short_saved: HashMap<String, String> = HashMap::new();
+    for entry in entries {
+        let letters = entry.term.chars().filter(|ch| ch.is_alphabetic()).count();
+        if (3..=4).contains(&letters) && entry.sounds_like.is_empty() {
+            short_saved
+                .entry(entry.term.to_lowercase())
+                .or_insert_with(|| entry.term.clone());
+        } else {
+            known.push(entry.term.clone());
+        }
+    }
+    let mut out = extract(text, &known);
+    if !short_saved.is_empty() {
+        for token in tokens(text) {
+            let key = token.text.to_lowercase();
+            if let Some(canonical) = short_saved.remove(&key)
+                && !out
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&canonical))
+            {
+                out.push(canonical);
+            }
+        }
+    }
+    out
 }
 
 struct Candidate {
@@ -311,8 +349,128 @@ fn looks_like_a_term(token: &Token<'_>) -> bool {
     {
         return true;
     }
+    // react-query, date-fns, tree-sitter, cargo-nextest.
+    if is_technical_kebab(token.text) {
+        return true;
+    }
     // Qdrant, away from the start of a sentence.
     characters[0].is_uppercase() && !token.sentence_start
+}
+
+const KEBAB_PREFIX_STOPLIST: &[&str] = &[
+    "re", "pre", "post", "non", "sub", "co", "de", "un", "anti", "auto", "bi", "inter", "intra",
+    "macro", "micro", "mid", "mini", "multi", "over", "under", "out", "self", "cross", "semi",
+    "super", "ultra", "hyper", "meta", "pseudo", "quasi", "vice", "ex", "pro", "all", "well",
+    "ill", "high", "low", "long", "short", "full", "part", "real", "end", "one", "two", "three",
+    "four", "five", "six", "seven", "eight", "nine", "ten", "twenty", "thirty", "forty", "fifty",
+    "sixty", "seventy", "eighty", "ninety", "first", "second", "third", "next", "last", "old",
+    "new", "good", "bad", "hard", "soft", "fast", "slow", "open", "closed", "free", "read",
+    "write", "opt", "log", "sign", "check", "set", "follow", "stand", "start", "break", "roll",
+    "drop", "pick", "pop", "pull", "push", "put", "cut", "run", "hand", "hands", "side", "step",
+    "day", "year", "time", "user", "client", "server", "fine", "top", "bottom", "left", "right",
+    "front", "back", "in", "on", "up", "off", "by", "to", "for", "of", "at", "no", "so", "as",
+];
+
+const KEBAB_SUFFIX_STOPLIST: &[&str] = &[
+    "in", "out", "up", "down", "on", "off", "by", "to", "for", "of", "at", "into", "onto", "over",
+    "under", "away", "back", "through", "around", "along", "apart", "aside", "ahead", "only",
+    "free", "safe", "wise", "like", "wide", "based", "driven", "oriented", "aware", "friendly",
+    "ready", "specific", "related", "bound", "first", "last", "most", "less", "more", "known",
+    "made", "built", "born", "grown", "held", "kept", "left", "sent", "seen", "done", "gone",
+    "run", "set", "cut", "put", "led", "fed", "paid", "said", "read", "time", "term", "scale",
+    "level", "grade", "style", "type", "kind", "side", "hand", "way", "day", "days", "week",
+    "weeks", "month", "months", "year", "years", "hour", "hours", "minute", "minutes", "second",
+    "seconds", "old", "new", "offs", "ups", "ins", "outs", "ons",
+];
+
+const KEBAB_NUMBER_WORDS: &[&str] = &[
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+    "twenty",
+    "thirty",
+    "forty",
+    "fifty",
+    "sixty",
+    "seventy",
+    "eighty",
+    "ninety",
+    "hundred",
+    "thousand",
+    "half",
+    "quarter",
+    "first",
+    "second",
+    "third",
+    "fourth",
+    "fifth",
+];
+
+/// Whether text is a lowercase kebab-case technical identifier (react-query,
+/// date-fns, cargo-nextest, tree-sitter) rather than an ordinary English
+/// hyphenated modifier (well-known, up-to-date, real-time, set-up).
+pub(crate) fn is_technical_kebab(text: &str) -> bool {
+    if !(5..=MAX_CHARS).contains(&text.len()) || !text.contains('-') {
+        return false;
+    }
+    let parts: Vec<&str> = text.split('-').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return false;
+    }
+    if !parts
+        .iter()
+        .all(|part| part.len() >= 2 && part.bytes().all(|b| b.is_ascii_lowercase()))
+    {
+        return false;
+    }
+    if !parts.iter().any(|part| part.len() >= 3) {
+        return false;
+    }
+    if parts.iter().any(|part| KEBAB_NUMBER_WORDS.contains(part)) {
+        return false;
+    }
+    if KEBAB_PREFIX_STOPLIST.contains(&parts[0])
+        || KEBAB_SUFFIX_STOPLIST.contains(parts.last().expect("2..=3 parts"))
+    {
+        return false;
+    }
+    if parts.len() == 3
+        && matches!(
+            parts[1],
+            "to" | "by"
+                | "of"
+                | "in"
+                | "on"
+                | "or"
+                | "and"
+                | "for"
+                | "the"
+                | "a"
+                | "an"
+                | "as"
+                | "at"
+        )
+    {
+        return false;
+    }
+    true
 }
 
 /// Whether a token's digits look like part of a name rather than a hash,
@@ -496,6 +654,54 @@ mod tests {
             ["Node.js", "gpt-4o"]
         );
         assert_eq!(terms("Use Node.js."), ["Node.js"]);
+    }
+
+    #[test]
+    fn technical_kebab_case_is_kept_and_english_hyphenation_is_dropped() {
+        assert_eq!(
+            terms(
+                "Install react-query, date-fns, and tree-sitter for the well-known, up-to-date real-time set-up."
+            ),
+            ["react-query", "date-fns", "tree-sitter"]
+        );
+        for prose in [
+            "end-to-end",
+            "long-term",
+            "high-level",
+            "read-only",
+            "follow-up",
+            "twenty-five",
+            "self-hosted",
+            "non-blocking",
+            "client-side",
+            "type-safe",
+        ] {
+            assert!(terms(&format!("Use {prose} here.")).is_empty(), "{prose}");
+        }
+    }
+
+    #[test]
+    fn short_saved_terms_visible_on_screen_are_corroborated() {
+        use crate::dictation::vocabulary::VocabularyEntry;
+        let saved = vec![
+            VocabularyEntry {
+                term: "git".into(),
+                sounds_like: Vec::new(),
+            },
+            VocabularyEntry {
+                term: "Jest".into(),
+                sounds_like: Vec::new(),
+            },
+            VocabularyEntry {
+                term: "OpenCode".into(),
+                sounds_like: Vec::new(),
+            },
+        ];
+        assert_eq!(
+            extract_for_entries("Run git status and OpenCode before the Jest suite.", &saved),
+            ["Jest", "git"]
+        );
+        assert!(extract_for_entries("Everything is clean today.", &saved).is_empty());
     }
 
     #[test]
