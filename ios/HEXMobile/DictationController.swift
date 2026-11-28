@@ -56,6 +56,8 @@ final class DictationController {
     @ObservationIgnored let downloadNetwork: SpeechModelDownloadNetwork
     private let cleaner: (any TranscriptCleaning)?
     private let cleanupSettings: AppleIntelligenceCleanupSettings
+    private let cleanupV2: any CleanupV2Cleaning
+    private let cleanupV2Settings: CleanupV2Settings
     private let customVocabularySettings: CustomVocabularySettings
     private let lowercaseSettings: DictationLowercaseSettings
     private let listSettings: DictationListSettings
@@ -195,6 +197,8 @@ final class DictationController {
         autoPrepareOnInit: Bool = true,
         cleaner: (any TranscriptCleaning)? = nil,
         cleanupSettings: AppleIntelligenceCleanupSettings = AppleIntelligenceCleanupSettings(),
+        cleanupV2: any CleanupV2Cleaning = CleanupV2Engine.shared,
+        cleanupV2Settings: CleanupV2Settings = CleanupV2Settings(),
         customVocabularySettings: CustomVocabularySettings = CustomVocabularySettings(),
         lowercaseSettings: DictationLowercaseSettings = DictationLowercaseSettings(),
         listSettings: DictationListSettings = DictationListSettings(),
@@ -223,6 +227,8 @@ final class DictationController {
         self.downloadNetwork = downloadNetwork ?? .shared
         self.cleaner = cleaner
         self.cleanupSettings = cleanupSettings
+        self.cleanupV2 = cleanupV2
+        self.cleanupV2Settings = cleanupV2Settings
         self.customVocabularySettings = customVocabularySettings
         self.lowercaseSettings = lowercaseSettings
         self.listSettings = listSettings
@@ -793,8 +799,13 @@ final class DictationController {
         transcriptionTask = nil
         let effectiveStyle = styleOverride ?? style
         let usesCleanup = cleanupSettings.isEnabled
+        let usesCleanupV2 = cleanupV2Settings.isEnabled && cleanupV2.isAvailable
         let language = transcriptionLanguageID
-        CleanupTagger.prepareIfEnabled(style: effectiveStyle, language: language)
+        if usesCleanupV2 && effectiveStyle != .verbatim && SpeechLanguagePicker.isEnglish(language) {
+            cleanupV2.prepare()
+        } else {
+            CleanupTagger.prepareIfEnabled(style: effectiveStyle, language: language)
+        }
         let preferences = DictationPipeline.Preferences.current(
             style: effectiveStyle,
             vocabulary: customVocabularySettings,
@@ -855,6 +866,7 @@ final class DictationController {
                     keyboardJobID: keyboardJobID,
                     preferences: preferences,
                     usesCleanup: usesCleanup,
+                    usesCleanupV2: usesCleanupV2,
                     sharesHeard: sharesHeard,
                     copyToPasteboard: copyToPasteboard,
                     language: language
@@ -942,7 +954,15 @@ final class DictationController {
                     preferences: session.preferences,
                     language: session.language
                 )
-                let stages = await pipeline.run(rawText) { tagged in
+                let stages = await pipeline.run(
+                    rawText,
+                    cleanupOverride: session.usesCleanupV2 ? { spelled in
+                        await self.cleanupV2.clean(
+                            spelled,
+                            protectedTerms: session.preferences.recognitionHints
+                        )
+                    } : nil
+                ) { tagged in
                     await self.cleanedTranscriptIfEnabled(tagged, session: session)
                 }
                 let translated = stages.translated
@@ -975,7 +995,7 @@ final class DictationController {
                             raw: rawText,
                             fixed: stages.fixed,
                             spelled: stages.spelled,
-                            tagged: CleanupTaggerSettings().isEnabled && session.preferences.style != .verbatim ? stages.tagged : nil,
+                            tagged: (CleanupTaggerSettings().isEnabled || session.usesCleanupV2) && session.preferences.style != .verbatim ? stages.tagged : nil,
                             cleaned: session.usesCleanup && session.preferences.style != .verbatim ? stages.cleaned : nil,
                             translated: translated,
                             formatted: formatted
