@@ -7,6 +7,7 @@ enum HexLinks {
     static let site = URL(string: "https://dev.anoma.ly/hex")!
     static let privacyPolicy = site.appending(path: "privacy")
     static let support = site.appending(path: "iphone")
+    static let appStoreReview = URL(string: "itms-apps://itunes.apple.com/app/id6836837368?action=write-review")!
 }
 
 /// Opens a web page in Safari inside Hex (`SFSafariViewController`), over whatever is showing.
