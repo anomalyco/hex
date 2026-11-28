@@ -797,6 +797,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
             #[cfg(hex_capture)]
             if ui.platform.scrawl.is_some() {
                 rows.push(row(Feature::AnnotateShortcutPastes, Some(&KEYBOARD)));
+                // Hex's session tap hands the open suggestions their arrow keys.
+                rows.push(row(Feature::AnnotateArrowSuggestions, Some(&KEYBOARD)));
             }
         }
     }
@@ -1110,6 +1112,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::AnnotateShortcutPastes => "lab-annotate-shortcut-pastes",
         Feature::AnnotateLastSession => "lab-annotate-last-session",
         Feature::AnnotateRepeatSend => "lab-annotate-repeat-send",
+        Feature::AnnotateArrowSuggestions => "lab-annotate-arrow-suggestions",
         Feature::MeetingImport => "lab-meeting-import",
         Feature::TranscriptEdits => "lab-transcript-edits",
         Feature::OpenCodeInWsl => "lab-opencode-in-wsl",

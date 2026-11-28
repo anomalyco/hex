@@ -233,16 +233,25 @@ impl Flow {
                 why: plain_reason(&why),
             },
             (Phase::Routed(routed), Input::Refined(route)) if !routed.taken_back => {
-                Phase::Routed(routes::refine(routed, route, now, self.suggest_on_route))
+                let arrows = self.arrows_for(&route);
+                Phase::Routed(routes::refine(
+                    routed,
+                    route,
+                    now,
+                    self.suggest_on_route,
+                    arrows,
+                ))
             }
             (_, Input::Routed(route)) => {
                 // Finished capsules stay compact (`Copied [→ ACME ⌄] ✕` with a
                 // suggestion, or `Annotation copied [Paste] ✕` without one)
-                // until `⌄` or `Send to…` is clicked.
+                // until `⌄` or `Send to…` is clicked. Labs › Arrow keys pick a
+                // session opens the top sessions instead.
+                let open = self.arrows_for(&route);
                 Phase::Routed(Routed {
                     route,
                     at: now,
-                    open: None,
+                    open,
                     taken_back: false,
                     already_with: None,
                     taken_from: None,
@@ -400,6 +409,7 @@ impl Flow {
                 if let Some(open) = &mut routed.open {
                     *open = Open {
                         shift: open.shift,
+                        arrows: open.arrows,
                         ..Open::suggesting()
                     };
                 }
@@ -443,7 +453,10 @@ impl Flow {
             // Escape only reaches an open list; it folds it. It never takes
             // a send back: that is the Undo button's.
             (Phase::Routed(mut routed), Input::Escape)
-                if routed.open.as_ref().is_some_and(|open| open.typing) =>
+                if routed
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.typing || open.arrows) =>
             {
                 if routed.open.take().is_some() {
                     self.fold_hold(now);

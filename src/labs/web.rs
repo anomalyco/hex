@@ -22,6 +22,7 @@ impl Feature {
                     | Self::AnnotateShortcutPastes
                     | Self::AnnotateLastSession
                     | Self::AnnotateRepeatSend
+                    | Self::AnnotateArrowSuggestions
             )
     }
 
@@ -134,6 +135,7 @@ mod tests {
             Feature::AnnotateShortcutPastes,
             Feature::AnnotateLastSession,
             Feature::AnnotateRepeatSend,
+            Feature::AnnotateArrowSuggestions,
         ] {
             assert!(!feature.on_the_web(), "{}", feature.name());
         }

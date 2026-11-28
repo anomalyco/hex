@@ -335,6 +335,10 @@ pub struct LabsSettings {
     /// terminal folder or app is sent to that session after the Undo
     /// countdown (Labs › Repeat the last send).
     pub annotate_repeat_send: bool,
+    /// A finished capture opens its top five sessions, best first, and the
+    /// arrow keys, Return and Escape work them (macOS; Labs › Arrow keys
+    /// pick a session).
+    pub annotate_arrow_suggestions: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -605,6 +609,7 @@ impl Default for LabsSettings {
             annotate_shortcut_pastes: false,
             annotate_last_session: false,
             annotate_repeat_send: false,
+            annotate_arrow_suggestions: false,
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,

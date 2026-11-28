@@ -140,6 +140,14 @@ pub fn annotate_repeat_send() -> bool {
     feature_on(Feature::AnnotateRepeatSend)
 }
 
+/// Labs › Arrow keys pick a session: a finished capture opens its top
+/// sessions and takes the arrow keys, Return and Escape for them (macOS;
+/// read on every poll of the capsule).
+#[cfg_attr(not(hex_capture), allow(dead_code))]
+pub fn annotate_arrow_suggestions() -> bool {
+    feature_on(Feature::AnnotateArrowSuggestions)
+}
+
 /// A kept dictation recording may be copied from History and the menu bar or
 /// tray as a file on the clipboard (read as each Copy audio runs and each
 /// menu or tray opens). It needs Labs › Keep recordings, which owns every

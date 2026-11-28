@@ -137,7 +137,7 @@ pub(super) fn list_for(route: &Route, open: &Open, queued: bool) -> List {
     rows.extend(rest);
     let target = open
         .pointed
-        .or(open.typing.then_some(open.selected))
+        .or((open.typing || open.arrows).then_some(open.selected))
         .filter(|row| *row < rows.len());
     let mut list = List {
         rows,
@@ -165,6 +165,7 @@ pub(super) fn list_for(route: &Route, open: &Open, queued: bool) -> List {
         always,
         queued,
         suggested: suggested_rows,
+        arrows: open.arrows && !open.typing,
     };
     // Shift down, the target row is where the rule would send it.
     if list.always.as_ref().is_some_and(|(_, shift)| *shift)

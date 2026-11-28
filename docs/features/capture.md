@@ -707,6 +707,18 @@ The capsule                              // capture.capsule (rune_ui/capture_cap
 │   │       Check: capture_capsule::flow::keys
 │   │       the_capture_shortcut_pastes_while_paste_shows,
 │   │       the_capture_shortcut_still_searches_where_paste_is_hidden_or_the_lab_is_off
+│   │   └── Labs › Arrow keys pick a session (labs.annotate_arrow_suggestions,
+│   │       macOS, off) -> a capture answered with a guess or recent sessions
+│   │       opens its Send-to list at once (up to five rows, suggestions first,
+│   │       then the newest sessions) with the first row highlighted. The tap
+│   │       hands the capsule Up, Down, Return and Escape (`CapsuleKeys::Arrows`):
+│   │       the arrows move the highlight, Return sends to it (⇧ saves a rule),
+│   │       Escape or a click away folds the list and releases the keys. Other
+│   │       keys still reach the app in front unless the pointer moved onto the
+│   │       list. A rule, a failure and an empty list open nothing, and a folded
+│   │       list is not reopened by a later answer. Check:
+│   │       capture_capsule::flow::keys the_arrow_keys_work_a_finished_captures_top_sessions
+│   │       and capture_host takes; no live capture was run
 │   │   └── Labs › Suggest the last session (labs.annotate_last_session, macOS,
 │   │       Linux, Windows, off) -> a session picked by hand (a chip, the list, a
 │   │       reroute) is remembered for the capture's site (the tab's origin),
