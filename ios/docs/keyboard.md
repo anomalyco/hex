@@ -1011,11 +1011,12 @@ tall), the full keyboard splits as Apple's does there (`SplitGeometry`): each ha
 the keyboard's side with Apple's 46.3 pt keys on a 57 pt pitch, row 2 half a key in
 and row 3's letters a key and a half, an odd row's middle key on both halves (G and V
 in English), a space bar on each half, and nothing in the middle, where a tap types
-nothing. The strip sits over the right half, where Apple's predictions are; the
-recording bar still spans the top. Every layout splits by the same rule (measured
-against Apple's English split only; AZERTY, QWERTZ, Russian and the rest follow the
-rule unchecked), and every page (123, #+=). Spatial autocorrect reads taps as on the
-unsplit keyboard (`KeyboardLayout.unsplitX`), so either G is one key. Apple's split
+nothing. The strip sits over the right half, where Apple's predictions are. The Full
+Access hint runs across the empty band over the other half, so both of its lines read
+whole. Every layout splits by the same rule (measured against Apple's English split
+only; AZERTY, QWERTZ, Russian and the rest follow the rule unchecked), and every page
+(123, #+=). Spatial autocorrect reads taps as on the unsplit keyboard
+(`KeyboardLayout.unsplitX`), so either G is one key. Apple's split
 follows its own Split Keyboard preference, which a keyboard extension can't read, so
 Hex splits whenever the Duo is in that posture (the iOS 27.2 simulator has Apple's off
 until `KeyboardShouldSplitInDefaultContext` is set). Settings › Labs › Join the

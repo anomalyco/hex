@@ -815,6 +815,17 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
             : CGRect(x: full.minX, y: full.minY, width: full.width - reserved, height: full.height)
     }
 
+    /// Where the Full Access hint goes: its two lines and chip keep the strip's band, and on a
+    /// split keyboard the empty band over the other half too, so both of its lines read whole
+    /// rather than in one half. Its Open Hex chip stays at the strip's end, beside the Hex key,
+    /// so the band grows away from the key.
+    var stripHintBand: CGRect {
+        guard isSplit else { return stripFrame }
+        return hexOnLeading
+            ? CGRect(x: stripFrame.minX, y: stripFrame.minY, width: width - horizontalInset - stripFrame.minX, height: stripFrame.height)
+            : CGRect(x: horizontalInset, y: stripFrame.minY, width: stripFrame.maxX - horizontalInset, height: stripFrame.height)
+    }
+
     /// The three suggestion slots, in keyboard coordinates: thirds of the bar, as Apple's are
     /// (its dividers sit at a third and two thirds of the keyboard), with the Hex key's room
     /// taken from the slot beside it. In Apple's bar, thirds of what the Hex key's cell leaves,
