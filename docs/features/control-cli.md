@@ -21,6 +21,10 @@ Agent or terminal                                  // control.cli; every OS
 │   │   managed copy. Any other launch that exits gets a 2 s grace
 │   ├── Still no answer after an exit -> failed, "run `hex start` again":
 │   │   another Hex is probably still shutting down and holds the instance
+│   ├── Windows: neither `hex.com` nor `hex.exe` lets the caller's terminal
+│   │   or pipe handles reach the launched Hex, and it leaves the caller's job
+│   │   when the job allows it, so the command returns once Hex answers and
+│   │   Hex outlives a closed terminal or `timeout`
 │   └── The caller's HEX_* variables -> open --env (values never logged)
 ├── hex quit | restart [--force]
 │   ├── Meeting or dictation in progress, no --force -> refused, exit 1
