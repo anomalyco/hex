@@ -31,8 +31,6 @@ export type Comparison = {
   art?: { src: string; alt: string; width: number; height: number }
 }
 
-const COMPUTERS_HEX = "Mac with Apple silicon (macOS 15+)<br>Windows 10 and 11<br>Linux"
-const PHONES_HEX = "iPhone, and Android through Hex Preview"
 const MEETINGS_HEX = "Mac, Windows, and Linux. Transcribed and saved on your computer"
 
 export const WISPR_FLOW: Comparison = {
@@ -49,8 +47,6 @@ export const WISPR_FLOW: Comparison = {
     ["Price", "Free, with no word limit", "Free plan with limited dictation. Pro is $15 a month or $144 a year"],
     ["Account", "None", "Required"],
     ["Source code", "Open source (MIT)", "Closed"],
-    ["Computers", COMPUTERS_HEX, "Mac with Apple silicon or Intel (macOS 12+), Windows 10 and 11 on x64"],
-    ["Phones", PHONES_HEX, "iPhone and Android"],
     ["Linux", "X11 and Wayland, on x86_64 and ARM64", "Not supported"],
     ["Meetings without a bot", MEETINGS_HEX, "Notetaker on Mac, Windows, and iPhone. Recordings upload to Wispr"],
     ["MCP", "<code>hex mcp</code> runs on your computer. No account or API key", "Remote server for Notetaker meetings, through your Wispr account"],
@@ -105,9 +101,7 @@ export const SUPERWHISPER: Comparison = {
     ["Price", "Free, everything included", "Free with local Whisper models. Pro is $8.49 a month, $84.99 a year, or $249.99 once"],
     ["Speech to text", "Always on your computer", "Local models, plus cloud models in Pro"],
     ["Parakeet", "Free", "Pro"],
-    ["Computers", COMPUTERS_HEX, "Mac with Apple silicon or Intel (macOS 14+), Windows 10 and 11, Linux"],
     ["Linux desktops", "X11 and Wayland: GNOME, KDE Plasma, Hyprland, Sway, and other wlroots compositors", "Wayland only: Hyprland, KDE Plasma, or GNOME, with systemd"],
-    ["Phones", PHONES_HEX, "iPhone, and Android with cloud transcription"],
     ["Meetings without a bot", MEETINGS_HEX, "Mac only"],
     ["CLI and MCP", "Mac, Windows, and Linux. <code>hex mcp</code> reads your meetings", "Mac only, for dictations and meetings"],
   ],
@@ -155,19 +149,13 @@ export const GRANOLA: Comparison = {
     "Hex and Granola both record meetings without a bot. Hex transcribes on your computer, works offline, keeps every transcript on your machine, is free and open source, and runs on Linux.",
   lede: "Both record your microphone and system audio, so no bot joins the call. Hex transcribes on your computer and keeps the transcript there. Granola transcribes in the cloud and keeps your notes on its servers.",
   rows: [
-    ["Meetings without a bot", "Yes. Records your microphone and system audio", "Yes. Records your device's microphone and system audio"],
     ["Speech to text", "On your computer", "In the cloud, through Granola's transcription providers"],
     ["Offline", "Yes, after one model download", "No. Transcription needs a live connection"],
     ["Transcripts", "Markdown files on your computer, in a folder you choose", "Stored on AWS in the US, and cached on your device"],
-    ["Meeting audio", "Stays on your computer, kept with the meeting (7 days by default)", "Deleted after transcription"],
     ["Price", "Free, with unlimited history", "Basic is free with 30 days of meeting history. Business is $14 and Enterprise $35 per user a month"],
     ["Account", "None", "Google, Microsoft, or SSO sign-in"],
     ["Source code", "Open source (MIT)", "Closed"],
-    ["Computers", COMPUTERS_HEX, "Mac (macOS 14.2+), Windows 10 and later"],
     ["Linux", "X11 and Wayland, on x86_64 and ARM64", "Not supported"],
-    ["Phones", "iPhone keyboard, and Android through Hex Preview. Meetings are desktop only", "iPhone, Android, and Apple Watch, including phone calls"],
-    ["Speakers", "Your microphone is You, everyone else is Them", "Me and Them, with names in Meet, Zoom, and Teams through speaker tags"],
-    ["Notes", "A title and short summary from Apple Intelligence on a Mac, or from your own OpenCode model", "AI notes built from what you typed and the transcript, with templates and chat"],
     ["MCP", "<code>hex mcp</code> reads your meeting files locally. No account or API key", "Remote server with sign-in. Basic reaches 30 days of notes, and transcripts need a paid plan"],
     ["Voice typing", "Included. A local model types into any app", "In beta. Audio goes to Granola's transcription providers"],
   ],

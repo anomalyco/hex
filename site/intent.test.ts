@@ -85,7 +85,7 @@ test("the comparisons state the facts each side's pages state", () => {
   // Superwhisper ships on Linux and has a CLI and MCP on the Mac; the page must not say otherwise.
   expect(superwhisper).not.toMatch(/Superwhisper[^.]*(no Linux|not on Linux|Mac and iOS only)/)
   const granola = text(renderComparison(GRANOLA, ORIGIN))
-  for (const fact of ["Transcription needs a live connection", "30 days of meeting history", "$14", "$35", "macOS 14.2+", "Deleted after transcription", "AWS in the US", "speaker tags", "Apple Watch"]) {
+  for (const fact of ["Transcription needs a live connection", "30 days of meeting history", "$14", "$35", "AWS in the US", "each speaker named", "Apple Watch"]) {
     expect(granola).toContain(fact)
   }
   // Both record without a bot; the page must not claim Granola joins the call.
