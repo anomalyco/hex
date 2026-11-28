@@ -1619,6 +1619,16 @@
         }
       }
     },
+    "Hex for Mac, Windows & Linux" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Mac、Windows 和 Linux 版 Hex"
+          }
+        }
+      }
+    },
     "Hex is ready" : {
       "localizations" : {
         "zh-Hans" : {

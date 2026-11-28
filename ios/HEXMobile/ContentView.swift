@@ -409,6 +409,17 @@ struct ContentView: View {
 
                     SettingsDivider(leading: 50)
 
+                    // Desktop Hex, beside the App Store row, so iPhone users find the Mac,
+                    // Windows and Linux app and its Meetings.
+                    Button {
+                        openURL(HexLinks.site)
+                    } label: {
+                        SettingsLinkLabel(title: String(localized: "Hex for Mac, Windows & Linux"), icon: "desktopcomputer", trailingIcon: "arrow.up.right")
+                    }
+                    .buttonStyle(.plain)
+
+                    SettingsDivider(leading: 50)
+
                     Button {
                         showAcknowledgements = true
                     } label: {
