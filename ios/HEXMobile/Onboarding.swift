@@ -105,6 +105,7 @@ struct OnboardingModel: Equatable {
 struct OnboardingView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.horizontalSizeClass) private var sizeClass
     let dictation: DictationController
     let monitor: KeyboardSetupMonitor
     let keyboardSpeech: KeyboardSpeechPreparation
@@ -137,6 +138,14 @@ struct OnboardingView: View {
 
     private var model: OnboardingModel {
         fixtureModel ?? OnboardingModel(dictation: dictation, keyboard: keyboardSpeech)
+    }
+
+    /// The practice step's field matches the keyboard under it in a wide window, so its column
+    /// takes the whole safe area; every other page keeps the column.
+    private var columnWidth: CGFloat? {
+        page == .practice
+            ? HexLayout.practiceColumn(for: sizeClass)
+            : HexLayout.column(for: sizeClass)
     }
 
     var body: some View {
@@ -179,8 +188,8 @@ struct OnboardingView: View {
                 EmptyView()
             }
         }
-        .frame(maxWidth: 500)
-        .padding(.horizontal, 20)
+        .frame(maxWidth: columnWidth)
+        .padding(.horizontal, HexLayout.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.onboardingPillSpace, reduceMotion ? nil : pillSpace)
         .task {
