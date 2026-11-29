@@ -658,7 +658,31 @@ fn run_output_worker(
     let mut paster = Paster::new(activity);
     let mut last_transcript = None;
     let mut ordered = OrderedOutputs::default();
-    while let Ok(job) = jobs.recv() {
+    let mut pending = PendingSend::default();
+    'jobs: loop {
+        // A YOLO Return waits out its window here, not in a sleep: the worker
+        // keeps taking jobs, and wakes when Return is due.
+        let job = match pending.deadline() {
+            None => jobs
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            Some(due) => jobs.recv_timeout(due.saturating_duration_since(Instant::now())),
+        };
+        let job = match job {
+            Ok(job) => job,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                pending.resolve(
+                    crate::dictation::context::frontmost_pid(),
+                    &mut |text, mode| paster.paste(text, mode),
+                    history.as_ref(),
+                );
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        // Any job (a new dictation starting, a paste, a cancel) means the
+        // person moved on before Return went.
+        pending.cancel(history.as_ref());
         if matches!(job, OutputJob::PreparePaste) {
             paster.prepare();
             continue;
@@ -691,12 +715,23 @@ fn run_output_worker(
                     &mut |text, mode| paster.paste(text, mode),
                     &mut last_transcript,
                     history.as_ref(),
+                    &mut pending,
                 ),
             };
             if events.send(event).is_err() {
-                return;
+                break 'jobs;
             }
         }
+    }
+    // Stopping: a waiting Return still gets its window, and History saves
+    // what its worker hasn't yet.
+    pending.drain(
+        crate::dictation::context::frontmost_pid,
+        &mut |text, mode| paster.paste(text, mode),
+        history.as_ref(),
+    );
+    if let Some(history) = &history {
+        history.flush();
     }
 }
 
@@ -991,6 +1026,7 @@ fn finish_output(
     paste: &mut impl FnMut(&str, PasteMode) -> Result<String>,
     last_transcript: &mut Option<LastDictation>,
     history: Option<&History>,
+    pending: &mut PendingSend,
 ) -> WorkerEvent {
     match job {
         OutputJob::PreparePaste => unreachable!("paste preparation bypasses ordered output"),
@@ -1016,6 +1052,7 @@ fn finish_output(
                     paste,
                     last_transcript,
                     history,
+                    pending,
                 )
             });
             if target.is_print() {
@@ -1051,7 +1088,9 @@ fn finish_output(
 
 mod output_history;
 #[cfg(test)]
-use output_history::{record_history, send_unless_escaped};
+use output_history::record_history;
+mod pending_return;
+use pending_return::PendingSend;
 
 pub(crate) fn default_model_path() -> Result<std::path::PathBuf> {
     model_path(&crate::transcription::models::definition(
@@ -1421,6 +1460,18 @@ mod tests {
 
         let deliver = |text: Result<&str, &str>, app: &str, paste_succeeds: bool| {
             let mut calls = Vec::new();
+            let mut paste = |text: &str, mode| {
+                calls.push(match mode {
+                    PasteMode::Return => "Return".into(),
+                    PasteMode::CopyOnly => format!("copy {text}"),
+                    _ => format!("paste {text}"),
+                });
+                if !paste_succeeds {
+                    return Err(eyre!("failed insertion"));
+                }
+                Ok(text.to_owned())
+            };
+            let mut pending = PendingSend::default();
             let result = text
                 .map(|text| CompletedTranscript {
                     raw: "yep".into(),
@@ -1446,20 +1497,13 @@ mod tests {
                     target: TranscriptionTarget::Paste,
                     result: Box::new(result),
                 },
-                &mut |text, mode| {
-                    calls.push(match mode {
-                        PasteMode::Return => "Return".into(),
-                        PasteMode::CopyOnly => format!("copy {text}"),
-                        _ => format!("paste {text}"),
-                    });
-                    if !paste_succeeds {
-                        return Err(eyre!("failed insertion"));
-                    }
-                    Ok(text.to_owned())
-                },
+                &mut paste,
                 &mut Some(LastDictation::new("older dictation".to_owned(), false)),
                 None,
+                &mut pending,
             );
+            // Return waits on the worker's loop, never inside the delivery.
+            pending.resolve(crate::dictation::context::frontmost_pid(), &mut paste, None);
             calls
         };
         assert_eq!(
@@ -1515,6 +1559,7 @@ mod tests {
             &mut |_, _| Err(eyre!("clipboard changed while Hex was preserving it")),
             &mut last_transcript,
             None,
+            &mut PendingSend::default(),
         );
 
         assert!(matches!(
@@ -1551,6 +1596,7 @@ mod tests {
                 },
                 &mut last_transcript,
                 None,
+                &mut PendingSend::default(),
             );
 
             assert!(matches!(event, WorkerEvent::Pasted { result: Ok(_), .. }));
@@ -1611,6 +1657,7 @@ mod tests {
                 },
                 &mut last_transcript,
                 Some(&history),
+                &mut PendingSend::default(),
             );
 
             assert!(matches!(
@@ -1643,32 +1690,9 @@ mod tests {
     /// the Return, so History records a dictation rather than a send.
     #[test]
     fn escape_after_release_pastes_a_yolo_dictation_without_return() {
-        use crate::dictation::yolo_mode::{ESCAPE_WINDOW, SendGate};
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static ESCAPES: AtomicU64 = AtomicU64::new(0);
-        let submitted = Instant::now() - ESCAPE_WINDOW;
-        let presses = std::cell::RefCell::new(Vec::new());
-        let mut paste = |text: &str, mode| {
-            presses
-                .borrow_mut()
-                .push((text.to_owned(), matches!(mode, PasteMode::Return)));
-            Ok(text.to_owned())
-        };
-
-        let gate = SendGate::on(&ESCAPES, submitted);
-        ESCAPES.fetch_add(1, Ordering::AcqRel);
-        assert!(!send_unless_escaped(gate, submitted, &mut paste));
-        assert!(presses.borrow().is_empty(), "no Return after an Escape");
-
-        let gate = SendGate::on(&ESCAPES, submitted);
-        assert!(send_unless_escaped(gate, submitted, &mut paste));
-        assert_eq!(*presses.borrow(), [(String::new(), true)]);
-
-        let failing = SendGate::on(&ESCAPES, submitted);
-        assert!(!send_unless_escaped(failing, submitted, &mut |_, _| Err(
-            eyre!("Return failed")
-        )));
-
+        use crate::dictation::yolo_mode::SendGate;
+        // Escape, a moved app, and a cancel are `pending_return`'s tests;
+        // here History tells a send from a dictation.
         let directory =
             std::env::temp_dir().join(format!("hex-parakeet-yolo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);

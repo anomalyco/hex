@@ -100,13 +100,17 @@ fn with_terms(
 /// Starts a watch when a finished output really pasted `inserted` into a
 /// field: not a copy, not a YOLO send, and only while Labs › Learn from
 /// corrections is on. Runs on the ordered output worker, so the field is the
-/// one the paste just reached; the watch thread only reads it.
+/// one the paste just reached; the watch thread only reads it. `generation`
+/// is [`crate::paste::paste_generation`] read right after the paste: a YOLO
+/// paste whose Return never went starts its watch later, and a newer paste in
+/// between must look newer to it.
 #[cfg(target_os = "macos")]
 pub(crate) fn watch_paste(
     inserted: &str,
     target: crate::parakeet::TranscriptionTarget,
     mode: crate::paste::PasteMode,
     sent: bool,
+    generation: u64,
 ) {
     let pasted = matches!(
         target,
@@ -121,10 +125,10 @@ pub(crate) fn watch_paste(
     {
         return;
     }
-    // Before the field is captured: a newer paste landing between the two
-    // must look newer to this watch, never become the paste it believes it
-    // belongs to.
-    let generation = crate::paste::paste_generation();
+    // A newer paste already landed: the field in front is not this one's.
+    if crate::paste::paste_generation() != generation {
+        return;
+    }
     let Some(focus) = crate::dictation::context::frontmost_pid()
         .and_then(crate::accessibility::PasteFocus::capture)
     else {
