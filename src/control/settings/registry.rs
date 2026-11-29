@@ -479,7 +479,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.cleanup_tagger_v2",
         Kind::Bool,
-        "Labs: clean up English dictations with the next cleanup tagger in place of labs.cleanup_tagger; it also writes spoken numbers, emails, and links as text, and reads its model from the cleanup-v2 folder in Hex's models folder (macOS, developer builds)",
+        "Labs: clean up English dictations with the next cleanup tagger in place of labs.cleanup_tagger; it also writes spoken numbers, emails, and links as text, and reads its model from the cleanup-v2 folder in Hex's models folder (developer builds)",
     ),
     key(
         "labs.second_dictation_shortcut",

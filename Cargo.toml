@@ -113,6 +113,12 @@ ureq = { version = "3.4.2", default-features = false, features = ["native-tls"] 
 [dev-dependencies]
 # The cleanup tagger's archive reader is tested on every OS; only macOS ships it.
 flate2 = "1.1.10"
+# Cleanup tagger v2's ONNX runner is tested on every OS; macOS ships Core ML.
+tract-onnx = { version = "0.23.11", default-features = false }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+# Cleanup tagger v2's CPU ONNX runner on Windows and Linux (`dictation/cleanup/v2/onnx.rs`).
+tract-onnx = { version = "0.23.11", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 capture-core = { path = "crates/capture-core" }

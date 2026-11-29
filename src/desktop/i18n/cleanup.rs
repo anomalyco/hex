@@ -8,8 +8,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Clean up what I say", "Nettoyer ce que je dis"),
     ("Clean up what I say v2", "Nettoyer ce que je dis v2"),
     (
-        "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this Mac",
-        "Testez le prochain modèle de nettoyage sur les dictées en anglais, qui écrit aussi en texte les nombres, e-mails et liens prononcés, depuis un dossier de modèle sur ce Mac",
+        "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer",
+        "Testez le prochain modèle de nettoyage sur les dictées en anglais, qui écrit aussi en texte les nombres, e-mails et liens prononcés, depuis un dossier de modèle sur cet ordinateur",
     ),
     (
         "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word",
@@ -21,8 +21,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Clean up what I say", "Limpar o que eu digo"),
     ("Clean up what I say v2", "Limpar o que eu digo v2"),
     (
-        "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this Mac",
-        "Teste o próximo modelo de limpeza nos ditados em inglês, que também escreve como texto os números, e-mails e links falados, a partir de uma pasta de modelo neste Mac",
+        "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer",
+        "Teste o próximo modelo de limpeza nos ditados em inglês, que também escreve como texto os números, e-mails e links falados, a partir de uma pasta de modelo neste computador",
     ),
     (
         "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word",
@@ -34,8 +34,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Clean up what I say", "Очищать сказанное"),
     ("Clean up what I say v2", "Очищать сказанное v2"),
     (
-        "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this Mac",
-        "Проверяйте следующую модель очистки на диктовках на английском: она также записывает произнесённые числа, адреса e-mail и ссылки текстом, из папки модели на этом Mac",
+        "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer",
+        "Проверяйте следующую модель очистки на диктовках на английском: она также записывает произнесённые числа, адреса e-mail и ссылки текстом, из папки модели на этом компьютере",
     ),
     (
         "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word",
@@ -48,8 +48,8 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Clean up what I say", "A kimondottak megtisztítása"),
     ("Clean up what I say v2", "A kimondottak megtisztítása v2"),
     (
-        "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this Mac",
-        "Az angol diktálásokon kipróbálhatod a következő tisztító modellt, amely a kimondott számokat, e-mail-címeket és linkeket is szövegként írja, egy modellmappából ezen a Macen",
+        "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer",
+        "Az angol diktálásokon kipróbálhatod a következő tisztító modellt, amely a kimondott számokat, e-mail-címeket és linkeket is szövegként írja, egy modellmappából ezen a számítógépen",
     ),
     (
         "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word",

@@ -11,11 +11,17 @@
 
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "macos")]
 use super::super::tagger::{compile, load};
+#[cfg(target_os = "macos")]
+use super::bpe::Bpe;
 use super::decode::{self, WordLogits};
+use super::onnx;
 use super::parity_tests::model_cases;
-use super::runtime::{self, Warm};
-use super::{bpe::Bpe, render};
+use super::render;
+use super::runtime;
+#[cfg(target_os = "macos")]
+use super::runtime::Warm;
 
 fn argmax(values: &[f32]) -> usize {
     let mut best = 0;
@@ -38,6 +44,7 @@ fn heads(word: &WordLogits) -> [usize; 4] {
 
 /// The recorded sentences, on the reference's tags and lines, each inside
 /// 15 ms once the model is warm.
+#[cfg(target_os = "macos")]
 #[test]
 #[ignore = "needs a v2 model folder and Core ML"]
 fn the_real_v2_model_answers_as_the_reference_recorded() {
@@ -118,5 +125,93 @@ fn the_real_v2_model_answers_as_the_reference_recorded() {
     let started = Instant::now();
     let scored = runtime::score(&warm, &long, runtime::run).unwrap();
     println!("400 words in {:?}", started.elapsed());
+    assert_eq!(scored.words.len(), 400);
+}
+
+/// The recorded sentences through the cross-platform ONNX runner (`tract-onnx`),
+/// verifying 4-head parity against the Core ML reference and < 15 ms median CPU latency.
+#[test]
+#[ignore = "needs a v2 model folder with cleanup_tagger_v2.int8.onnx or cleanup_tagger_v2.onnx"]
+fn the_real_v2_onnx_model_answers_as_the_reference_recorded() {
+    let folder = runtime::folder().unwrap();
+    let started = Instant::now();
+    let warm = onnx::load_from(&folder).unwrap();
+    println!(
+        "loaded, optimized, and warmed ONNX in {} ms; keep_bias {} min_edit_prob {}",
+        started.elapsed().as_millis(),
+        warm.settings.decode.keep_bias,
+        warm.settings.decode.min_edit_prob
+    );
+    let (cases, decode) = model_cases();
+
+    let mut elapsed: Vec<Duration> = Vec::new();
+    let (mut words, mut agreeing, mut lines, mut same_lines) = (0, 0, 0, 0);
+    let mut head_agree = [0usize; 4];
+    let mut max_diff = 0.0_f32;
+    for case in &cases.cases {
+        let started = Instant::now();
+        let scored = runtime::score(&warm, &case.words, onnx::run).unwrap();
+        elapsed.push(started.elapsed());
+        let recorded = case.word_logits();
+        assert_eq!(scored.words.len(), recorded.len());
+        for (live, recorded) in scored.words.iter().zip(&recorded) {
+            words += 1;
+            let l = heads(live);
+            let r = heads(recorded);
+            for h in 0..4 {
+                head_agree[h] += usize::from(l[h] == r[h]);
+            }
+            agreeing += usize::from(l == r);
+            for (a, b) in live.action.iter().zip(&recorded.action) {
+                max_diff = max_diff.max((a - b).abs());
+            }
+        }
+        let tags = decode::tags(&scored.words, &decode);
+        let heard: Vec<&str> = case.words.iter().map(String::as_str).collect();
+        let written = render::render(&heard, &tags, &decode);
+        lines += 1;
+        if written == case.cleaned {
+            same_lines += 1;
+        } else {
+            println!(
+                "differs: {:?}\n  want {:?}\n  got  {written:?}",
+                case.words, case.cleaned
+            );
+        }
+    }
+    elapsed.sort();
+    let median = elapsed[elapsed.len() / 2];
+    let p95 = elapsed[elapsed.len() * 95 / 100];
+    println!(
+        "ONNX: {agreeing}/{words} words agree on all four heads ({head_agree:?}); \
+         {same_lines}/{lines} lines the same; action logits within {max_diff:.4}; \
+         median {median:?}, p95 {p95:?}, slowest {:?}",
+        elapsed[elapsed.len() - 1]
+    );
+    assert_eq!(head_agree[0], words, "action head mismatch");
+    assert_eq!(head_agree[1], words, "punct head mismatch");
+    assert_eq!(head_agree[2], words, "case head mismatch");
+    assert!(
+        agreeing * 100 >= words * 99,
+        "4-head agreement {agreeing}/{words} below 99%"
+    );
+    // model-parity.json records Core ML's logits; on one borderline span
+    // ("twenty first.") both FP32 ONNX and dequantized INT8 ONNX produce
+    // "21st." where Core ML produced "20 first.".
+    assert!(
+        same_lines + 1 >= lines,
+        "only {same_lines}/{lines} rendered lines matched Core ML"
+    );
+    assert!(median < Duration::from_millis(15), "median {median:?}");
+
+    // A 400-word line, read in one window.
+    let long: Vec<String> = vec!["so we, um, ship the build on Thursday"; 50]
+        .join(" ")
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect();
+    let started = Instant::now();
+    let scored = runtime::score(&warm, &long, onnx::run).unwrap();
+    println!("ONNX 400 words in {:?}", started.elapsed());
     assert_eq!(scored.words.len(), 400);
 }

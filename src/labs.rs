@@ -613,15 +613,16 @@ mod tests {
     }
 
     #[test]
-    fn the_cleanup_tagger_v2_is_a_macos_dev_output_lab_off_by_default() {
+    fn the_cleanup_tagger_v2_is_a_dev_output_lab_off_by_default() {
         let feature = Feature::CleanupTaggerV2;
         assert_eq!(feature.name(), "clean-up-what-i-say-v2");
         assert_eq!(feature.settings_key(), "labs.cleanup_tagger_v2");
         assert_eq!(feature.group(), Group::Output);
         assert_eq!(feature.audience(), Audience::Dev);
-        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
         assert_eq!(feature.added(), 20261127);
         assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
         assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
         assert_eq!(Feature::from_name("clean-up-what-i-say-v2"), Some(feature));
     }

@@ -837,12 +837,14 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::SpokenFormatting, None));
     rows.push(row(Feature::SpokenSymbols, None));
     rows.push(row(Feature::FillerWords, None));
-    // Core ML runs the tagger, and only macOS builds link its bridge, so
+    // Core ML runs the v1 tagger, and only macOS builds link its bridge, so
     // Linux renders of macOS scenes leave it out.
     if caps.os == super::platform::Os::Macos && cfg!(target_os = "macos") {
         rows.push(row(Feature::CleanupTagger, Some(&SPARKLES)));
-        rows.push(row(Feature::CleanupTaggerV2, Some(&SPARKLES)));
     }
+    // Every OS runs the v2 tagger (Core ML on macOS, pure-Rust ONNX on Windows
+    // and Linux) in developer builds.
+    rows.push(row(Feature::CleanupTaggerV2, Some(&SPARKLES)));
     // Every OS writes each dictation in the chosen style after its
     // corrections and before its transformations.
     rows.push(row(Feature::DictationStyle, None));
