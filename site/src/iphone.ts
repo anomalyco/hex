@@ -95,6 +95,8 @@ export function renderIphone(origin: string): string {
 <p>Yes, once the speech model for your language has downloaded. That happens once, the first time you use a language.</p>
 <h3>Why does the orange microphone dot stay on?</h3>
 <p>After a dictation that goes through the Hex app, Hex keeps the microphone ready so the next one starts at once. Choose how long in Hex under <strong>Keep mic warm</strong>, or turn it off.</p>
+<h3>Why does my iPhone still sleep while I dictate?</h3>
+<p>iOS does not let a custom keyboard keep the screen awake while another app is open, so your iPhone's Auto-Lock still applies when you dictate from Hex Keyboard. If your iPhone locks, in-keyboard dictation stops and keeps everything you said up to that point. Dictating inside the Hex app itself keeps the screen awake, and a warm session (under <strong>Keep mic warm</strong>) or the Action Button keeps recording after lock for up to 60 seconds. For longer keyboard dictations, raise <strong>Settings › Display &amp; Brightness › Auto-Lock</strong>.</p>
 </section>
 <section>
 <h2>Get help</h2>
