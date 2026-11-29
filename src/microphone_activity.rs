@@ -282,6 +282,30 @@ pub(crate) fn app_output_running(id: &str) -> Option<bool> {
 }
 
 #[cfg(target_os = "macos")]
+/// Whether any Core Audio process other than Hex reports active output right
+/// now, including CLI tools and daemons without a bundle identifier. `None`
+/// when Core Audio's process list cannot be read.
+pub(crate) fn any_other_process_running_output() -> Option<bool> {
+    let own_pid = std::process::id() as i32;
+    let process_objects = property_vec::<AudioObjectID>(
+        kAudioObjectSystemObject as AudioObjectID,
+        kAudioHardwarePropertyProcessObjectList,
+    )
+    .ok()?;
+    for process_object in process_objects {
+        if property_value::<i32>(process_object, kAudioProcessPropertyPID).ok() == Some(own_pid) {
+            continue;
+        }
+        if property_value::<u32>(process_object, kAudioProcessPropertyIsRunningOutput)
+            .is_ok_and(|running| running != 0)
+        {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+#[cfg(target_os = "macos")]
 /// Every Core Audio process object, Hex's own processes excluded, with the
 /// app each belongs to: a helper process is its app's, so a browser's audio
 /// service belongs to the browser. Only Core Audio's process metadata is
