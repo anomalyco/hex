@@ -462,7 +462,8 @@ pub(crate) fn run(
         .spawn(crate::linux::login_item::announce_background);
     crate::labs::log_launch();
     // Once, at startup: a Wayland session without wl-copy can record but
-    // never copy or paste, and Settings and `hex status` repeat this warning.
+    // never copy or paste, one where only a missing wtype could paste leaves
+    // Ctrl+V to the person, and Settings and `hex status` repeat this warning.
     crate::linux::paste::missing_wayland_helper().inspect(|warning| tracing::warn!("{warning}"));
     crate::audio::hex_microphone::host_service();
     let launch = AppSettings::load_for_launch();

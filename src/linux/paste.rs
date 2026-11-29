@@ -212,9 +212,22 @@ impl WaylandKeys {
 
 /// Whether this session pastes through the desktop's RemoteDesktop portal,
 /// whose dialog asks once before the first paste: Wayland without `wtype`'s
-/// virtual keyboard (GNOME, KDE).
+/// virtual keyboard (GNOME, KDE). Not where only `wtype` could paste: there is
+/// no portal dialog to ask through, so Settings names `wtype` instead (#3092).
 pub(crate) fn pastes_through_portal() -> bool {
-    LinuxSession::detect().is_wayland() && !wtype_pastes()
+    LinuxSession::detect().is_wayland() && !wtype_pastes() && !only_wtype_pastes()
+}
+
+/// Whether `wtype` is this desktop's only way to paste: the compositor offers
+/// the virtual keyboard but there is no RemoteDesktop portal (wlroots
+/// compositors with only the wlr and GTK portal backends). Probed once;
+/// neither changes within a session.
+fn only_wtype_pastes() -> bool {
+    static ONLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ONLY.get_or_init(|| {
+        offers_virtual_keyboard()
+            && !crate::linux::portal::offers(crate::linux::remote_desktop::INTERFACE)
+    })
 }
 
 fn wtype_pastes() -> bool {
@@ -278,13 +291,18 @@ const WL_COPY: &str = "wl-copy";
 const WL_COPY_MISSING: &str =
     "wl-copy is not installed. Install the wl-clipboard package, then try again.";
 
+/// What a Wayland session warns with when only `wtype` could paste and it is
+/// missing: Hex copies each transcript and the person presses Ctrl+V.
+const WTYPE_MISSING: &str = "wtype is not installed, so Hex copies your words and you press Ctrl+V. Install the wtype package to paste automatically.";
+
 /// What Settings and `hex status` warn with while this Wayland session can't
-/// copy or paste at all.
+/// copy or paste at all, or can't paste on its own.
 pub(crate) fn missing_wayland_helper() -> Option<&'static str> {
     if !LinuxSession::detect().is_wayland() {
         return None;
     }
-    missing_wl_copy(std::env::var_os("PATH").as_deref())
+    let path = std::env::var_os("PATH");
+    missing_wl_copy(path.as_deref()).or_else(|| missing_wtype(path.as_deref(), only_wtype_pastes))
 }
 
 /// The notice Settings and `hex status` show while one runs.
@@ -299,6 +317,12 @@ pub(crate) fn listener_warning(running: bool) -> Option<String> {
 /// change the process environment.
 fn missing_wl_copy(path: Option<&OsStr>) -> Option<&'static str> {
     (!on_path_in(path, WL_COPY)).then_some(WL_COPY_MISSING)
+}
+
+/// `Some` when `path` has no executable `wtype` and `only_wtype` says nothing
+/// else could paste; asks `only_wtype` only while `wtype` is missing.
+fn missing_wtype(path: Option<&OsStr>, only_wtype: impl FnOnce() -> bool) -> Option<&'static str> {
+    (!on_path_in(path, "wtype") && only_wtype()).then_some(WTYPE_MISSING)
 }
 
 /// Fails before spawning a helper that isn't there, naming what to install.
@@ -1143,6 +1167,27 @@ mod tests {
         assert_eq!(
             missing_wl_copy(Some(directory.as_os_str())),
             Some(WL_COPY_MISSING)
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_missing_wtype_is_named_only_where_nothing_else_pastes() {
+        let nowhere = Some(OsStr::new("/hex-test-no-such-directory"));
+        assert_eq!(missing_wtype(nowhere, || true), Some(WTYPE_MISSING));
+        // A RemoteDesktop portal or no virtual keyboard: the portal pastes.
+        assert_eq!(missing_wtype(nowhere, || false), None);
+
+        let directory = std::env::temp_dir().join(format!("hex-wtype-path-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let helper = directory.join("wtype");
+        std::fs::write(&helper, b"").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            missing_wtype(Some(directory.as_os_str()), || unreachable!(
+                "wtype is installed"
+            )),
+            None
         );
         let _ = std::fs::remove_dir_all(directory);
     }

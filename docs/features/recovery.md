@@ -967,6 +967,11 @@ Wayland listener starts without wl-copy -> process.log warns once; Settings and
 `hex status` carry the warning
   -> capture and transcription still run; copy and paste fail naming wl-clipboard
 
+Wayland compositor with the virtual keyboard, no RemoteDesktop portal, and no
+wtype -> no "Paste into apps" Allow (there is no portal dialog to open);
+process.log, Settings, and `hex status` warn that wtype is missing
+  -> dictations stay on the clipboard for Ctrl+V until wtype is installed
+
 close the window -> Hex keeps running
   └── uncommitted shortcut capture -> cancel edit -> restore prior listening
 
