@@ -3815,4 +3815,37 @@ final class FullKeyboardSettingsTests: XCTestCase {
         XCTAssertEqual(KeyboardNumberPad.letters(for: "7"), "PQRS")
         XCTAssertNil(KeyboardNumberPad.letters(for: "1"))
     }
+
+    func testKoreanNumbersAndSymbolsLayoutsLabelLettersKeyAsHangul() throws {
+        XCTAssertEqual(KeyboardLanguage.korean.lettersKeyLabel, "한글")
+        XCTAssertEqual(KeyboardLanguage.english.lettersKeyLabel, "ABC")
+
+        for layer in [KeyboardLayer.numbers, .symbols] {
+            // Portrait iPhone
+            let portrait = KeyboardLayout(width: 402, layer: layer, language: .korean)
+            XCTAssertEqual(portrait.key(.layerSwitch(.letters))?.label, "한글")
+
+            // Landscape iPhone
+            let landscape = KeyboardLayout(width: 874, orientation: .landscape, layer: layer, language: .korean)
+            XCTAssertEqual(landscape.key(.layerSwitch(.letters))?.label, "한글")
+
+            // Email/URL compact bottom row fallback
+            let email = KeyboardLayout(width: 402, layer: layer, field: .email, language: .korean)
+            XCTAssertEqual(email.key(.layerSwitch(.letters))?.label, "한글")
+
+            // Docked iPad (KeyboardPadRows): both left and right page keys show "한글"
+            let pad = KeyboardLayout(width: 744, layer: layer, language: .korean, pad: .docked(.mini))
+            let padSwitchKeys = pad.keys.filter { $0.kind == .layerSwitch(.letters) }
+            XCTAssertEqual(padSwitchKeys.count, 2)
+            XCTAssertTrue(padSwitchKeys.allSatisfy { $0.label == "한글" })
+
+            // Split / unfolded foldable layout
+            let split = KeyboardLayout(width: 951, layer: layer, language: .korean, posture: .unfoldedWide)
+            XCTAssertEqual(split.key(.layerSwitch(.letters))?.label, "한글")
+
+            // English keeps "ABC"
+            let english = KeyboardLayout(width: 402, layer: layer, language: .english)
+            XCTAssertEqual(english.key(.layerSwitch(.letters))?.label, "ABC")
+        }
+    }
 }

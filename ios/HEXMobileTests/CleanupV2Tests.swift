@@ -179,12 +179,12 @@ final class CleanupV2Tests: XCTestCase {
         ]
         let rewrite = CleanupV2DecodeConfig(applyCasePunct: true)
         XCTAssertEqual(
-            CleanupV2Decoder.render(words, tags: tags, config: rewrite, carryMeridiem: false),
+            CleanupV2Decoder.render(words, tags: tags, config: rewrite, v22: false),
             "Hello, world. How are you? OK! Next: item\n-"
         )
         // With applyCasePunct off, recognizer casing & punctuation stay untouched.
         XCTAssertEqual(
-            CleanupV2Decoder.render(words, tags: tags, config: .default, carryMeridiem: false),
+            CleanupV2Decoder.render(words, tags: tags, config: .default, v22: false),
             "hello WORLD how are you ok next item"
         )
     }
@@ -325,7 +325,7 @@ final class CleanupV2Tests: XCTestCase {
             let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
             let resolvedSpans = spans ?? Array(repeating: .outside, count: words.count)
             let tags = zip(actions, resolvedSpans).map { CleanupV2Tag(action: $0, span: $1) }
-            return CleanupV2Decoder.render(words, tags: tags, config: .default, carryMeridiem: true)
+            return CleanupV2Decoder.renderV22(words, tags: tags, config: .default)
         }
 
         XCTAssertEqual(renderV21("10 a.m., sorry, 10:30", [C, C, C, K]), "10:30 a.m.")
@@ -382,6 +382,223 @@ final class CleanupV2Tests: XCTestCase {
         )
     }
 
+    // MARK: - Cleanup v2.2 (PR #3076): Run-on Punctuation Rescue, Mixed-Dot Emails, Function-Word Stutters
+
+    func testDecodeTagsRecordsPunctSoftmaxConfidenceInBasisPoints() {
+        let uniform = CleanupV2WordLogits(
+            action: [0, 0, 0, 0, 0],
+            punct: [Float](repeating: 0, count: CleanupV2WordLogits.punctCount),
+            casing: [0, 0, 0, 0],
+            span: [Float](repeating: 0, count: CleanupV2WordLogits.spanCount)
+        )
+        let uniformTags = CleanupV2Decoder.decodeTags([uniform], config: .default)
+        XCTAssertEqual(uniformTags[0].punct, .none)
+        XCTAssertEqual(uniformTags[0].punctProbBps, 1_250)
+
+        var highPeriodPunct = [Float](repeating: 0, count: CleanupV2WordLogits.punctCount)
+        highPeriodPunct[CleanupV2Punct.period.rawValue] = 6.0
+        let highPeriod = CleanupV2WordLogits(
+            action: [0, 0, 0, 0, 0],
+            punct: highPeriodPunct,
+            casing: [0, 0, 0, 0],
+            span: [Float](repeating: 0, count: CleanupV2WordLogits.spanCount)
+        )
+        let highTags = CleanupV2Decoder.decodeTags([highPeriod], config: .default)
+        XCTAssertEqual(highTags[0].punct, .period)
+        XCTAssertGreaterThanOrEqual(highTags[0].punctProbBps, 9_500)
+    }
+
+    func testRunonPunctuationRescueOnlyFiresOnLongUnpunctuatedRunsWithHighConfidence() {
+        let decode = CleanupV2DecodeConfig.default
+
+        // 14 words (< 15): even with 0.99 PERIOD/QUESTION, stays completely untouched.
+        let shortWords = "we should check the build first then ask if the tests are green today"
+            .split(whereSeparator: \.isWhitespace).map(String.init)
+        XCTAssertEqual(shortWords.count, 14)
+        var shortTags = Array(repeating: CleanupV2Tag.keep, count: shortWords.count)
+        shortTags[5].punct = .period
+        shortTags[5].punctProbBps = 9_900
+        shortTags[13].punct = .question
+        shortTags[13].punctProbBps = 9_900
+        XCTAssertEqual(
+            CleanupV2Decoder.renderV22(shortWords, tags: shortTags, config: decode),
+            shortWords.joined(separator: " ")
+        )
+
+        // Already-punctuated dictation (two short runs < 15 words): stays untouched.
+        let punctWords = (
+            "we checked the build logs early this morning already. "
+            + "then we reviewed the draft plan with the whole team."
+        ).split(whereSeparator: \.isWhitespace).map(String.init)
+        var punctTags = Array(repeating: CleanupV2Tag.keep, count: punctWords.count)
+        punctTags[4].punct = .period
+        punctTags[4].punctProbBps = 9_800
+        punctTags[14].punct = .question
+        punctTags[14].punctProbBps = 9_800
+        XCTAssertEqual(
+            CleanupV2Decoder.renderV22(punctWords, tags: punctTags, config: decode),
+            punctWords.joined(separator: " ")
+        )
+
+        // 19-word unpunctuated run-on: high-confidence PERIOD and QUESTION rescue,
+        // capitalizing the next word (unless path-like), while < 8500 and COMMA stay untouched.
+        let longWords = (
+            "we should check the build first then review useState "
+            + "and can we ship the release branch before Friday afternoon"
+        ).split(whereSeparator: \.isWhitespace).map(String.init)
+        XCTAssertEqual(longWords.count, 19)
+        var longTags = Array(repeating: CleanupV2Tag.keep, count: longWords.count)
+        longTags[5].punct = .period
+        longTags[5].punctProbBps = 9_200
+        longTags[7].punct = .period
+        longTags[7].punctProbBps = 9_100
+        longTags[9].punct = .period
+        longTags[9].punctProbBps = 8_499
+        longTags[15].punct = .comma
+        longTags[15].punctProbBps = 9_900
+        longTags[18].punct = .question
+        longTags[18].punctProbBps = 9_600
+
+        XCTAssertEqual(
+            CleanupV2Decoder.renderV22(longWords, tags: longTags, config: decode),
+            "we should check the build first. Then review. useState "
+            + "and can we ship the release branch before Friday afternoon?"
+        )
+        // Frozen Round 4 parity renderer ignores punct_after when applyCasePunct is false.
+        XCTAssertEqual(
+            CleanupV2Decoder.render(longWords, tags: longTags, config: decode, v22: false),
+            longWords.joined(separator: " ")
+        )
+    }
+
+    func testRunonPunctuationRescueSkipsURLsPathsEmailsAbbrevsAndPunctuatedWords() {
+        let decode = CleanupV2DecodeConfig.default
+        let words = (
+            "please ask Dr Smith to check example.com and src/main.rs "
+            + "and alex@example.com right away, then confirm the build status today"
+        ).split(whereSeparator: \.isWhitespace).map(String.init)
+        XCTAssertGreaterThanOrEqual(words.count, 15)
+        var tags = Array(repeating: CleanupV2Tag.keep, count: words.count)
+        // "Dr", "example.com", "src/main.rs", "alex@example.com", "away,"
+        for index in [2, 6, 8, 10, 12] {
+            tags[index].punct = .period
+            tags[index].punctProbBps = 9_900
+        }
+        let last = words.count - 1
+        tags[last].punct = .period
+        tags[last].punctProbBps = 9_500
+        XCTAssertEqual(
+            CleanupV2Decoder.renderV22(words, tags: tags, config: decode),
+            "please ask Dr Smith to check example.com and src/main.rs "
+            + "and alex@example.com right away, then confirm the build status today."
+        )
+    }
+
+    func testImmediateClosedClassFunctionStuttersCollapseSafelyInV22() {
+        let decode = CleanupV2DecodeConfig.default
+        func renderBoth(_ line: String) -> (v22: String, r4: String) {
+            let words = line.split(whereSeparator: \.isWhitespace).map(String.init)
+            let tags = Array(repeating: CleanupV2Tag.keep, count: words.count)
+            return (
+                CleanupV2Decoder.renderV22(words, tags: tags, config: decode),
+                CleanupV2Decoder.render(words, tags: tags, config: decode, v22: false)
+            )
+        }
+
+        XCTAssertEqual(renderBoth("The the build is green.").v22, "The build is green.")
+        XCTAssertEqual(
+            renderBoth("We we should check the, the metrics and and ship it.").v22,
+            "We should check the metrics and ship it."
+        )
+        XCTAssertEqual(
+            renderBoth("I'm I'm ready because because it's it's green.").v22,
+            "I'm ready because it's green."
+        )
+        // Frozen Round 4 renderer keeps them unchanged.
+        XCTAssertEqual(renderBoth("The the build is green.").r4, "The the build is green.")
+
+        for untouched in [
+            "He had had enough.",
+            "I know that that works.",
+            "What it is is clear.",
+            "No, no, wait until Friday.",
+            "Yes, yes, very, very fast.",
+            "The repo I pushed to to test it.",
+            "The \"the\" tag stays.",
+        ] {
+            XCTAssertEqual(renderBoth(untouched).v22, untouched, untouched)
+        }
+    }
+
+    func testMixedDotSpokenEmailsNormalizeWithoutTouchingProse() {
+        XCTAssertEqual(
+            CleanupV2Post.normalizeMixedDotEmails("Alex.smith at example.com"),
+            "alex.smith@example.com"
+        )
+        XCTAssertEqual(
+            CleanupV2Post.normalizeMixedDotEmails("Send it to First.Last at Gmail.com."),
+            "Send it to first.last@gmail.com."
+        )
+        XCTAssertEqual(
+            CleanupV2Post.normalizeMixedDotEmails("Copy (alex.j.smith at mail.company.co.uk), please."),
+            "Copy (alex.j.smith@mail.company.co.uk), please."
+        )
+        XCTAssertEqual(
+            CleanupV2Post.normalizeMixedDotEmails("Reach J.Doe at acme.org or alex.m at northwind.io."),
+            "Reach j.doe@acme.org or alex.m@northwind.io."
+        )
+        XCTAssertEqual(
+            CleanupV2Post.normalizeMixedDotEmails(
+                "Email first.last at example dot com and first.last at example dot co dot uk."
+            ),
+            "Email first.last@example.com and first.last@example.co.uk."
+        )
+
+        for unchanged in [
+            "Let's meet at noon.",
+            "Look at file.rs",
+            "Look at example.com",
+            "Check billing.ts at github.com",
+            "Read README.md at example.org",
+            "Compare example.com at acme.io",
+            "Upgrade v2.1 at example.com",
+            "Meet at 10 a.m. at example.com",
+            "Check https://alex.smith at example.com",
+            "Email alex.smith at example.com/docs",
+            "Alex.smith\nat example.com",
+            "Alex.smith. At example.com",
+            "Alex.smith at file.rs",
+        ] {
+            XCTAssertEqual(CleanupV2Post.normalizeMixedDotEmails(unchanged), unchanged, unchanged)
+        }
+    }
+
+    func testEngineV22EndToEndMixedDotEmailAndLongRunonRescue() async {
+        // Mixed-dot email normalizes and feeds straight into surname alignment.
+        let keepEngine = CleanupV2Engine(scorer: { words in
+            Self.deletingLogits(words: words, delete: [])
+        })
+        let aligned = await keepEngine.clean("Hi Elena Morales, email Elena.morals at example.com.")
+        XCTAssertEqual(aligned, "Hi Elena Morales, email elena.morales@example.com.")
+
+        // Long unpunctuated run-on (>= 15 words) rescues high-confidence PERIOD/QUESTION
+        // end-to-end through decodeTags -> renderV22.
+        let said = "we should check the build logs first then ask if the release branch is ready to ship today"
+        let runonEngine = CleanupV2Engine(scorer: { words in
+            var puncts: [Int: CleanupV2Punct] = [:]
+            if words.count > 6 {
+                puncts[6] = .period // after "first"
+                puncts[words.count - 1] = .question // after "today"
+            }
+            return Self.deletingLogits(words: words, delete: [], puncts: puncts)
+        })
+        let rescued = await runonEngine.clean(said)
+        XCTAssertEqual(
+            rescued,
+            "we should check the build logs first. Then ask if the release branch is ready to ship today?"
+        )
+    }
+
     // MARK: - Full 600-case Rust/Python Parity Fixtures
 
     private struct RenderParityFixture: Decodable {
@@ -435,7 +652,7 @@ final class CleanupV2Tests: XCTestCase {
                 useITN: item.use_itn,
                 applyCasePunct: item.apply_case_punct
             )
-            let actual = CleanupV2Decoder.render(item.words, tags: tags, config: config, carryMeridiem: false)
+            let actual = CleanupV2Decoder.render(item.words, tags: tags, config: config, v22: false)
             if actual != item.cleaned {
                 failures.append("#\(idx): got '\(actual)' expected '\(item.cleaned)'")
             }
@@ -466,12 +683,12 @@ final class CleanupV2Tests: XCTestCase {
             XCTAssertEqual(tags.map(\.action.label), item.actions, "case #\(idx) actions")
             XCTAssertEqual(tags.map(\.span.label), item.spans, "case #\(idx) spans")
             XCTAssertEqual(
-                CleanupV2Decoder.render(item.words, tags: tags, config: baseConfig, carryMeridiem: false),
+                CleanupV2Decoder.render(item.words, tags: tags, config: baseConfig, v22: false),
                 item.cleaned,
                 "case #\(idx) cleaned"
             )
             XCTAssertEqual(
-                CleanupV2Decoder.render(item.words, tags: tags, config: casePunctConfig, carryMeridiem: false),
+                CleanupV2Decoder.render(item.words, tags: tags, config: casePunctConfig, v22: false),
                 item.cleaned_case_punct,
                 "case #\(idx) cleaned_case_punct"
             )

@@ -148,6 +148,30 @@ final class EmojiPanelLettersKeyTests: XCTestCase {
         assertDrawnEverywhere(results, "the search's results")
     }
 
+    func testKoreanEmojiPanelShowsHangulOnLettersKeyAndNonEmptyLocalizedCategories() throws {
+        let model = KeyboardViewModel()
+        let view = FullKeyboardView(model: model, target: FixtureTextTarget())
+        view.engine.language = .korean
+        view.emojiOverride = true
+        view.makeEmojiUsage = { EmojiUsageStore(defaults: self.defaults) }
+        view.frame = CGRect(x: 0, y: 0, width: 402, height: 306)
+        view.layoutIfNeeded()
+        view.debugOpenEmoji()
+        view.layoutIfNeeded()
+
+        let panel = try XCTUnwrap(view.emojiPanel)
+        let letters = try XCTUnwrap(
+            panel.subviews.compactMap { $0 as? PanelKeyButton }.first {
+                $0.accessibilityLabel == String(localized: "Letters")
+            }
+        )
+        XCTAssertEqual(letters.title, "한글")
+
+        for category in EmojiCategory.allCases {
+            XCTAssertFalse(category.title.isEmpty)
+        }
+    }
+
     /// Every point 4 pt apart in `view` lies on a layer that draws (a fill or contents), as iOS
     /// needs before it routes a touch there to the keyboard.
     private func assertDrawnEverywhere(_ view: UIView, _ what: String, file: StaticString = #filePath, line: UInt = #line) {

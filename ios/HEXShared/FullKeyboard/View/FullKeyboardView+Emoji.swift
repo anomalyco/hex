@@ -64,6 +64,7 @@ extension FullKeyboardView {
         dismissStyleMenu()
         plane.cancelAllTouches()
         let panel = EmojiPanelView(library: library, usage: makeEmojiUsage())
+        panel.lettersTitle = engine.language.lettersKeyLabel
         panel.palette = palette
         panel.showsKeyPopups = engine.showsKeyPopups
         panel.onKeyDown = { [weak self] in self?.keyFeedback() }
@@ -250,7 +251,7 @@ extension FullKeyboardView {
         results.renderer = panel.glyphs
         results.palette = palette
         results.fontSize = panel.rowFontSize
-        results.emptyText = "No emoji"
+        results.emptyText = String(localized: "No emoji")
         results.onPick = { [weak self] index in
             guard let self, index < self.emojiResultEntries.count, let panel = self.emojiPanel else { return }
             self.keyFeedback()
