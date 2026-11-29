@@ -1418,6 +1418,7 @@ fn submit_capture(
         Finish::Transcribe(mut clip) => {
             let audio_ms = clip.duration_ms();
             let stream = clip.take_stream();
+            let pause_chunks = clip.take_pause_chunks();
             let samples = clip.into_transcription_samples();
             let language = engine
                 .held_selection()
@@ -1425,7 +1426,7 @@ fn submit_capture(
                 .language;
             let recording = crate::history::Recording::keep(&samples);
             let job = OutputJob::Dictation(Box::new(Job {
-                transcript: engine.finish(stream, samples)?,
+                transcript: engine.finish(stream, pause_chunks, samples)?,
                 context,
                 audio_ms,
                 language,

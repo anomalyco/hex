@@ -2054,7 +2054,10 @@ Model advertises streaming, GPU device             // dictate.streaming
     -> Open one live stream; feed the 16 kHz backlog, then every 160 ms
        // same audio as the final clip, pre-roll included; never blocks capture
        └── Unified English with no live words to show (Live text, Stop phrase,
-           or a board asking for them) -> No stream; whole clip after release  // #1933
+           or a board asking for them) -> No stream; short clips (<10 s) decode whole
+           after release (source=offline), while long clips pre-encode completed
+           pause-separated chunks offline during capture and decode only the tail at
+           release (source=chunked)  // #1933
   Release -> Collect the release tail (40–200 ms when already quiet; up to 600 ms during speech)
     -> Finish with the complete clip
     -> Feed any unfed remainder

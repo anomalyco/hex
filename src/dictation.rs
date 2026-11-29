@@ -59,7 +59,7 @@ use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Indexing, Resampler, WindowFunction};
 
 use crate::audio::CaptureInstant;
-use crate::transcription::engine::{LiveStream, Partial, TranscriptionEngine};
+use crate::transcription::engine::{LiveStream, Partial, PauseChunks, TranscriptionEngine};
 
 #[cfg(any(target_os = "macos", test))]
 pub use release_tail::ReleaseTail;
@@ -283,6 +283,9 @@ pub struct DictationClip {
     source: Option<Box<ClipSource>>,
     /// The live stream fed with this clip's audio during capture, if any.
     stream: Option<LiveStream>,
+    /// Background pause-chunk encoder active during capture when no live
+    /// stream ran, if any.
+    pause_chunks: Option<Box<PauseChunks>>,
     /// Keeps background work deferring until the clip is submitted.
     #[cfg(target_os = "macos")]
     capture: Option<crate::audio::recording_environment::CaptureMarker>,
@@ -296,6 +299,11 @@ impl DictationClip {
     /// Takes the clip's live stream; finish it with the complete clip.
     pub fn take_stream(&mut self) -> Option<LiveStream> {
         self.stream.take()
+    }
+
+    /// Takes the clip's background pause-chunk encoder, if one ran.
+    pub fn take_pause_chunks(&mut self) -> Option<PauseChunks> {
+        self.pause_chunks.take().map(|chunks| *chunks)
     }
 
     /// Takes the marker that defers background work; hold it until the clip
@@ -325,6 +333,7 @@ impl DictationClip {
             timeline: ClipTimeline::default(),
             source: None,
             stream: None,
+            pause_chunks: None,
             #[cfg(target_os = "macos")]
             capture: None,
         }
@@ -741,6 +750,7 @@ struct Recording {
     input_buffer: Vec<f32>,
     resampler: Option<Fft<f32>>,
     stream: Option<LiveStream>,
+    pause_chunks: Option<Box<PauseChunks>>,
     /// Clip samples a live stream may hear once a finish begins. The clip is
     /// authoritative; audio fed before the finish can still sit past its end,
     /// which the engine's overfeed tolerance covers.
@@ -811,6 +821,7 @@ impl Recording {
             input_buffer: Vec::with_capacity(Self::CHUNK_SIZE),
             resampler,
             stream: None,
+            pause_chunks: None,
             feed_limit: None,
             stream_refusal_logged: false,
             show_live_text: false,
@@ -926,21 +937,23 @@ impl Recording {
         offset.saturating_sub(self.pre_press + ended_at.duration_since(self.started_at))
     }
 
-    /// Hands the stream every complete block of audio it has not seen, in
-    /// final-clip coordinates (after the resampler delay), and never past the
-    /// clip a finish will keep: the limit is in those same coordinates.
+    /// Hands the stream (or background pause-chunk encoder) every complete
+    /// block of audio it has not seen, in final-clip coordinates (after the
+    /// resampler delay), and never past the clip a finish will keep: the limit
+    /// is in those same coordinates.
     fn feed_stream(&mut self) {
         let delay = self.resampler.as_ref().map_or(0, Fft::output_delay);
-        let Some(stream) = &mut self.stream else {
-            return;
-        };
         let recorded = &self.samples[delay.min(self.samples.len())..];
         let available = self
             .feed_limit
             .map_or(recorded.len(), |limit| limit.min(recorded.len()));
-        let fresh = &recorded[stream.fed().min(available)..available];
-        if fresh.len() >= STREAM_FEED_SAMPLES {
-            stream.feed(fresh);
+        if let Some(stream) = &mut self.stream {
+            let fresh = &recorded[stream.fed().min(available)..available];
+            if fresh.len() >= STREAM_FEED_SAMPLES {
+                stream.feed(fresh);
+            }
+        } else if let Some(chunks) = &mut self.pause_chunks {
+            chunks.observe(&recorded[..available]);
         }
     }
 
@@ -1322,7 +1335,7 @@ impl DictationCapture {
         let Some(recording) = &mut self.recording else {
             return;
         };
-        if recording.stream.is_some() {
+        if recording.stream.is_some() || recording.pause_chunks.is_some() {
             return;
         }
         recording.stream = engine.begin_ignoring_head(recording.head_ignored());
@@ -1339,6 +1352,9 @@ impl DictationCapture {
                     .unwrap_or("no live stream is available"),
                 "no live stream has opened yet; provisional words show only if one opens later"
             );
+        }
+        if recording.stream.is_none() {
+            recording.pause_chunks = engine.begin_pause_chunks().map(Box::new);
         }
         recording.show_live_text = recording.stream.is_some()
             && (crate::labs::live_text() || crate::dictation::live_text::board_demanded());
@@ -1387,6 +1403,7 @@ impl DictationCapture {
         };
 
         let stream = recording.stream.take();
+        let pause_chunks = recording.pause_chunks.take();
         let kept_tail = recording
             .recorded_through
             .and_then(|through| through.checked_duration_since(ended_at))
@@ -1410,6 +1427,7 @@ impl DictationCapture {
             source: None,
             samples,
             stream,
+            pause_chunks,
             #[cfg(target_os = "macos")]
             capture,
         })
@@ -2748,6 +2766,75 @@ mod tests {
             panic!("expected transcription")
         };
         assert!(clip.take_stream().is_none());
+        assert!(clip.take_pause_chunks().is_none());
         assert!(commands.try_iter().next().is_none());
+    }
+
+    #[test]
+    fn unified_english_without_live_text_uses_pause_chunks_only_for_long_captures() {
+        use crate::transcription::engine::Command;
+        use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
+        use crate::transcription::pause_segmenter::tests::utterance;
+
+        let (engine, commands) = TranscriptionEngine::for_test_with_selection(
+            TranscriptionSelection {
+                model: TranscriptionModelId::ParakeetUnifiedEnglish,
+                language: "en".into(),
+            },
+            true,
+        );
+        let start = capture_time();
+
+        // Short capture (~6 s): PauseChunks attaches, sends ZERO commands,
+        // and clip finishes on the single-clip path.
+        let mut capture = DictationCapture::new(16_000);
+        capture.start(start);
+        assert!(capture.become_intentional(start + MINIMUM_HOLD_DURATION));
+        capture.begin_stream(&engine);
+        assert!(!capture.is_streaming());
+        let short_audio = utterance(&[(3_000, 600), (2_500, 0)], -70.0);
+        let mut through = start;
+        for chunk in short_audio.chunks(1_600) {
+            through = through + Duration::from_millis(100);
+            capture.ingest(chunk, through);
+        }
+        assert!(
+            commands.try_iter().next().is_none(),
+            "short dictation must send zero commands before release"
+        );
+        let Finish::Transcribe(mut clip) = capture.finish(through) else {
+            panic!("expected transcription")
+        };
+        assert!(clip.take_stream().is_none());
+        let short_chunks = clip.take_pause_chunks().expect("pause chunks handle");
+        assert_eq!(short_chunks.submitted_chunks(), 0);
+        drop(short_chunks);
+        assert!(
+            commands.try_iter().next().is_none(),
+            "dropping unused pause chunks sends no CancelChunks"
+        );
+
+        // Long capture (~14 s with a 600 ms pause after 11 s): seals 1 chunk
+        // while recording and respects limit_stream_to on release.
+        capture.start(through + Duration::from_secs(1));
+        let long_start = through + Duration::from_secs(1);
+        assert!(capture.become_intentional(long_start + MINIMUM_HOLD_DURATION));
+        capture.begin_stream(&engine);
+        let long_audio = utterance(&[(11_000, 600), (2_500, 0)], -70.0);
+        let mut through = long_start;
+        for chunk in long_audio.chunks(1_600) {
+            through = through + Duration::from_millis(100);
+            capture.ingest(chunk, through);
+        }
+        let queued: Vec<_> = commands.try_iter().collect();
+        assert_eq!(queued.len(), 1);
+        assert!(matches!(queued[0], Command::PreEncodeChunk(_)));
+
+        // Cancelling a long capture aborts and notifies the engine cleanly.
+        capture.cancel();
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::CancelChunks { .. })
+        ));
     }
 }

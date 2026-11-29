@@ -600,9 +600,10 @@ pub(super) fn drive_stream(
                 let _ = reply.send(Err(PREEMPTED.into()));
             }
             Command::Cancel { stream: s } if s == id => return StreamEnd::Cancelled,
-            Command::Cancel { .. } => {}
+            Command::Cancel { .. } | Command::CancelChunks { .. } => {}
             Command::Finish {
                 stream: Some(s),
+                pause_chunks: _,
                 clip,
                 offline,
                 job,
@@ -659,7 +660,7 @@ pub(super) fn drive_yielding(
             Command::Background { work, .. } => work(None),
             foreground @ Command::Foreground { .. } => deferred.push_back(foreground),
             Command::Cancel { stream: s } if s == id => return None,
-            Command::Cancel { .. } => {}
+            Command::Cancel { .. } | Command::CancelChunks { .. } => {}
             Command::FinishYielding { stream: s, reply } if s == id => {
                 let _ = reply.send(stream.finalize());
                 return None;
