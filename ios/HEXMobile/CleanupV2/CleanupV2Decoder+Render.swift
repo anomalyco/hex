@@ -119,15 +119,22 @@ extension CleanupV2Decoder {
         return !lowered.isEmpty && !rescueAbbrevs.contains(lowered)
     }
 
+    private struct RescueMeta {
+        let punct: CleanupV2Punct
+        let probBps: UInt16
+        let skipSpan: Bool
+    }
+
     /// Rescues high-confidence `PERIOD` / `QUESTION` predictions from the model's
     /// `punct_after` head strictly inside contiguous runs of `>= 15` kept words
     /// with zero sentence-ending punctuation, capitalizing the next kept word
     /// (respecting `pathLikeRegex`).
     private static func rescueRunonPunctuation(
         _ out: inout [String],
-        meta: [(punct: CleanupV2Punct, probBps: UInt16, skipSpan: Bool)]
+        meta: [RescueMeta]
     ) {
-        assert(out.count == meta.count)
+        assert(out.count == meta.count, "rescue meta drift: \(out.count) vs \(meta.count)")
+        guard out.count == meta.count else { return }
         let len = out.count
         var cursor = 0
         while cursor < len {
@@ -143,14 +150,14 @@ extension CleanupV2Decoder {
                 continue
             }
             for index in runStart..<runEnd {
-                let (punct, probBps, skipSpan) = meta[index]
+                let entry = meta[index]
                 let mark: Character
-                switch punct {
+                switch entry.punct {
                 case .period: mark = "."
                 case .question: mark = "?"
                 default: continue
                 }
-                if skipSpan || probBps < runonRescueMinProbBps || !isRescueEligible(out[index]) {
+                if entry.skipSpan || entry.probBps < runonRescueMinProbBps || !isRescueEligible(out[index]) {
                     continue
                 }
                 out[index].append(mark)
@@ -340,6 +347,16 @@ extension CleanupV2Decoder {
         return nil
     }
 
+    /// Renders a cleaned line from `words` and their decoded `tags` (frozen Round 4
+    /// parity contract, mirroring `render::render`).
+    static func render(
+        _ words: [String],
+        tags: [CleanupV2Tag],
+        config: CleanupV2DecodeConfig = .default
+    ) -> String {
+        renderInner(words, tags: tags, config: config, v22: false)
+    }
+
     /// The cleaned line with v2.2 post-processing: spoken time meridiem preservation,
     /// conservative long run-on punctuation rescue, and immediate closed-class
     /// function-word stutter collapse (mirrors `render::render_v22`).
@@ -348,17 +365,14 @@ extension CleanupV2Decoder {
         tags: [CleanupV2Tag],
         config: CleanupV2DecodeConfig = .default
     ) -> String {
-        render(words, tags: tags, config: config, v22: true)
+        renderInner(words, tags: tags, config: config, v22: true)
     }
 
-    /// Renders a cleaned line from `words` and their decoded `tags`.
-    /// Set `v22: false` for the frozen Round 4 parity renderer; `v22: true` enables v2.2
-    /// meridiem preservation, long run-on punctuation rescue, and function-word stutter collapse.
-    static func render(
+    private static func renderInner(
         _ words: [String],
         tags: [CleanupV2Tag],
-        config: CleanupV2DecodeConfig = .default,
-        v22: Bool = true
+        config: CleanupV2DecodeConfig,
+        v22: Bool
     ) -> String {
         let count = words.count
         guard count > 0, tags.count == count else { return words.joined(separator: " ") }
@@ -372,7 +386,7 @@ extension CleanupV2Decoder {
 
         var out: [String] = []
         out.reserveCapacity(count)
-        var outMeta: [(punct: CleanupV2Punct, probBps: UInt16, skipSpan: Bool)] = []
+        var outMeta: [RescueMeta] = []
         outMeta.reserveCapacity(count)
         var deletedCorrection: [String] = []
         var meridiemRepairs: [(index: Int, meridiem: String)] = []
@@ -412,8 +426,9 @@ extension CleanupV2Decoder {
             } else {
                 pendingMeridiem = nil
             }
-            let span: (piece: String, taken: Int)? = if config.useITN, let kind = spans[index].kind {
-                spanAt(words: words, actions: actions, spans: spans, start: index, kind: kind, out: &out)
+            let spanKind = spans[index].kind
+            let span: (piece: String, taken: Int)? = if config.useITN, let spanKind {
+                spanAt(words: words, actions: actions, spans: spans, start: index, kind: spanKind, out: &out)
             } else {
                 nil
             }
@@ -432,10 +447,9 @@ extension CleanupV2Decoder {
                     }
                     sentenceStart = endsSentence(piece)
                     let tailTag = tags[index + span.taken - 1]
-                    let kind = spans[index].kind
-                    let nonProse = kind == .email || kind == .url || kind == .code
+                    let nonProse = spanKind == .email || spanKind == .url || spanKind == .code
                     out.append(piece)
-                    outMeta.append((tailTag.punct, tailTag.punctProbBps, nonProse))
+                    outMeta.append(RescueMeta(punct: tailTag.punct, probBps: tailTag.punctProbBps, skipSpan: nonProse))
                 }
                 afterGap = false
                 gapTerminal = nil
@@ -457,7 +471,7 @@ extension CleanupV2Decoder {
                 }
                 sentenceStart = endsSentence(word) || word.hasSuffix("\n")
                 out.append(word)
-                outMeta.append((tags[index].punct, tags[index].punctProbBps, false))
+                outMeta.append(RescueMeta(punct: tags[index].punct, probBps: tags[index].punctProbBps, skipSpan: false))
             }
             afterGap = false
             gapTerminal = nil

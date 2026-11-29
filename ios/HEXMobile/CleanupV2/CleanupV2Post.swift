@@ -388,24 +388,13 @@ nonisolated enum CleanupV2Post {
                   let domainRange = Range(match.range(at: 2), in: text) else {
                 continue
             }
-            let leftOK: Bool = if fullRange.lowerBound == text.startIndex {
-                true
-            } else {
-                {
-                    let ch = text[text.index(before: fullRange.lowerBound)]
-                    return ch.isWhitespace || openQuotesBrackets.contains(ch)
-                }()
+            if fullRange.lowerBound > text.startIndex {
+                let prev = text[text.index(before: fullRange.lowerBound)]
+                if !prev.isWhitespace && !openQuotesBrackets.contains(prev) { continue }
             }
-            let rightOK: Bool = if fullRange.upperBound == text.endIndex {
-                true
-            } else {
-                {
-                    let ch = text[fullRange.upperBound]
-                    return ch.isWhitespace || closePunct.contains(ch)
-                }()
-            }
-            if !leftOK || !rightOK {
-                continue
+            if fullRange.upperBound < text.endIndex {
+                let next = text[fullRange.upperBound]
+                if !next.isWhitespace && !closePunct.contains(next) { continue }
             }
 
             let localLower = String(text[localRange]).lowercased()

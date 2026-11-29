@@ -144,13 +144,7 @@ nonisolated struct CleanupV2Tag: Equatable, Sendable {
     var casing: CleanupV2Case
     var span: CleanupV2Span
 
-    static let keep = CleanupV2Tag(
-        action: .keep,
-        punct: .none,
-        punctProbBps: 0,
-        casing: .keep,
-        span: .outside
-    )
+    static let keep = CleanupV2Tag()
 
     init(
         action: CleanupV2Action = .keep,
@@ -173,7 +167,7 @@ nonisolated struct CleanupV2Tag: Equatable, Sendable {
               let s = CleanupV2Span(label: span) else {
             return nil
         }
-        self.init(action: a, punct: p, punctProbBps: 0, casing: c, span: s)
+        self.init(action: a, punct: p, casing: c, span: s)
     }
 }
 
@@ -796,6 +790,6 @@ nonisolated enum CleanupV2Decoder {
             return false
         }
         let bare = bares[index]
-        return bare != "i" && !bare.hasPrefix("i'")
+        return bare != "i" && !bare.hasPrefix("i'") && !bare.hasPrefix("i\u{2019}")
     }
 }

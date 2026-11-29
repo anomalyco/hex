@@ -4,7 +4,7 @@ import Foundation
 import UIKit
 
 /// Labs › Clean up what I say v2 switch in the shared App Group.
-/// Off by default and gated to Debug/Dev builds until the 32.7 MB bundle downloader ships
+/// Off by default and gated to Debug builds until the 32.7 MB bundle downloader ships
 /// (matching desktop's `Dev` audience in `src/labs/feature.rs`). Runs strictly inside the
 /// main container app (`HEXMobile`), never in `HEXKeyboard`.
 nonisolated struct CleanupV2Settings: Sendable {

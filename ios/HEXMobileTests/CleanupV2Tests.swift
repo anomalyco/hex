@@ -179,12 +179,12 @@ final class CleanupV2Tests: XCTestCase {
         ]
         let rewrite = CleanupV2DecodeConfig(applyCasePunct: true)
         XCTAssertEqual(
-            CleanupV2Decoder.render(words, tags: tags, config: rewrite, v22: false),
+            CleanupV2Decoder.render(words, tags: tags, config: rewrite),
             "Hello, world. How are you? OK! Next: item\n-"
         )
         // With applyCasePunct off, recognizer casing & punctuation stay untouched.
         XCTAssertEqual(
-            CleanupV2Decoder.render(words, tags: tags, config: .default, v22: false),
+            CleanupV2Decoder.render(words, tags: tags, config: .default),
             "hello WORLD how are you ok next item"
         )
     }
@@ -321,31 +321,31 @@ final class CleanupV2Tests: XCTestCase {
         let F = CleanupV2Action.deleteFiller
         let K = CleanupV2Action.keep
 
-        func renderV21(_ text: String, _ actions: [CleanupV2Action], spans: [CleanupV2Span]? = nil) -> String {
+        func rendered(_ text: String, _ actions: [CleanupV2Action], spans: [CleanupV2Span]? = nil) -> String {
             let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
             let resolvedSpans = spans ?? Array(repeating: .outside, count: words.count)
             let tags = zip(actions, resolvedSpans).map { CleanupV2Tag(action: $0, span: $1) }
             return CleanupV2Decoder.renderV22(words, tags: tags, config: .default)
         }
 
-        XCTAssertEqual(renderV21("10 a.m., sorry, 10:30", [C, C, C, K]), "10:30 a.m.")
-        XCTAssertEqual(renderV21("10 a.m. Sorry, 10.30.", [C, C, C, K]), "10:30 a.m.")
+        XCTAssertEqual(rendered("10 a.m., sorry, 10:30", [C, C, C, K]), "10:30 a.m.")
+        XCTAssertEqual(rendered("10 a.m. Sorry, 10.30.", [C, C, C, K]), "10:30 a.m.")
         XCTAssertEqual(
-            renderV21("Let's meet at 2 p.m., um, no wait, 2:15?", [K, K, K, C, C, F, C, C, K]),
+            rendered("Let's meet at 2 p.m., um, no wait, 2:15?", [K, K, K, C, C, F, C, C, K]),
             "Let's meet at 2:15 p.m.?"
         )
         XCTAssertEqual(
-            renderV21("Let's meet at 10:00, sorry, 10:30.", [K, K, K, C, C, K]),
+            rendered("Let's meet at 10:00, sorry, 10:30.", [K, K, K, C, C, K]),
             "Let's meet at 10:30.",
             "never invents a meridiem when none was spoken"
         )
         XCTAssertEqual(
-            renderV21("I am, sorry, 10:30 works.", [C, C, C, K, K]),
+            rendered("I am, sorry, 10:30 works.", [C, C, C, K, K]),
             "10:30 works.",
             "never treats the verb am as a clock meridiem"
         )
         XCTAssertEqual(
-            renderV21("Meet at 10 a.m., sorry, 11:30 a.m.", [K, K, C, C, C, K, K]),
+            rendered("Meet at 10 a.m., sorry, 11:30 a.m.", [K, K, C, C, C, K, K]),
             "Meet at 11:30 a.m.",
             "never duplicates an already-spoken meridiem"
         )
@@ -466,7 +466,7 @@ final class CleanupV2Tests: XCTestCase {
         )
         // Frozen Round 4 parity renderer ignores punct_after when applyCasePunct is false.
         XCTAssertEqual(
-            CleanupV2Decoder.render(longWords, tags: longTags, config: decode, v22: false),
+            CleanupV2Decoder.render(longWords, tags: longTags, config: decode),
             longWords.joined(separator: " ")
         )
     }
@@ -501,7 +501,7 @@ final class CleanupV2Tests: XCTestCase {
             let tags = Array(repeating: CleanupV2Tag.keep, count: words.count)
             return (
                 CleanupV2Decoder.renderV22(words, tags: tags, config: decode),
-                CleanupV2Decoder.render(words, tags: tags, config: decode, v22: false)
+                CleanupV2Decoder.render(words, tags: tags, config: decode)
             )
         }
 
@@ -513,6 +513,10 @@ final class CleanupV2Tests: XCTestCase {
         XCTAssertEqual(
             renderBoth("I'm I'm ready because because it's it's green.").v22,
             "I'm ready because it's green."
+        )
+        XCTAssertEqual(
+            renderBoth("I\u{2019}m I\u{2019}m ready and it\u{2019}s it\u{2019}s green.").v22,
+            "I\u{2019}m ready and it\u{2019}s green."
         )
         // Frozen Round 4 renderer keeps them unchanged.
         XCTAssertEqual(renderBoth("The the build is green.").r4, "The the build is green.")
@@ -652,7 +656,7 @@ final class CleanupV2Tests: XCTestCase {
                 useITN: item.use_itn,
                 applyCasePunct: item.apply_case_punct
             )
-            let actual = CleanupV2Decoder.render(item.words, tags: tags, config: config, v22: false)
+            let actual = CleanupV2Decoder.render(item.words, tags: tags, config: config)
             if actual != item.cleaned {
                 failures.append("#\(idx): got '\(actual)' expected '\(item.cleaned)'")
             }
@@ -683,12 +687,12 @@ final class CleanupV2Tests: XCTestCase {
             XCTAssertEqual(tags.map(\.action.label), item.actions, "case #\(idx) actions")
             XCTAssertEqual(tags.map(\.span.label), item.spans, "case #\(idx) spans")
             XCTAssertEqual(
-                CleanupV2Decoder.render(item.words, tags: tags, config: baseConfig, v22: false),
+                CleanupV2Decoder.render(item.words, tags: tags, config: baseConfig),
                 item.cleaned,
                 "case #\(idx) cleaned"
             )
             XCTAssertEqual(
-                CleanupV2Decoder.render(item.words, tags: tags, config: casePunctConfig, v22: false),
+                CleanupV2Decoder.render(item.words, tags: tags, config: casePunctConfig),
                 item.cleaned_case_punct,
                 "case #\(idx) cleaned_case_punct"
             )
@@ -705,7 +709,7 @@ final class CleanupV2Tests: XCTestCase {
         let settings = CleanupV2Settings(suiteName: suite)
         XCTAssertFalse(settings.isEnabled, "Labs › Clean up what I say v2 must be off by default")
         settings.isEnabled = true
-        XCTAssertTrue(settings.isEnabled)
+        XCTAssertEqual(settings.isEnabled, CleanupV2Settings.isSupportedInBuild)
 
         let emptyDir = try makeTempDirectory("missing")
         XCTAssertFalse(CleanupV2ModelStore.isInstalled(in: emptyDir))
@@ -858,6 +862,7 @@ final class CleanupV2Tests: XCTestCase {
         XCTAssertEqual(spy.cleanedInputs.count, 0)
 
         // Turn Labs toggle on: prepare() runs on startRecording and clean() runs on finishRecording.
+        guard CleanupV2Settings.isSupportedInBuild else { return }
         v2Settings.isEnabled = true
         controller.clearTranscript()
         controller.startRecording(keyboardJobID: "v2-on", styleOverride: .polished)

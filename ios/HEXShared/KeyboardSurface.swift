@@ -38,7 +38,7 @@ private struct GlobeKeyRepresentable: UIViewRepresentable {
             ? UIColor(white: 0.92, alpha: 1)
             : UIColor(red: 0x14 / 255.0, green: 0x16 / 255.0, blue: 0x1B / 255.0, alpha: 1)
         button.configuration = config
-        button.accessibilityLabel = "Next keyboard"
+        button.accessibilityLabel = String(localized: "Next keyboard")
         if controller != nil {
             button.addTarget(context.coordinator, action: #selector(Coordinator.touch(_:with:)), for: .allTouchEvents)
         }

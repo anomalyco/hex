@@ -317,6 +317,7 @@ extension FullKeyboardView {
             panel.frame = routedTarget.isSearching ? content : bounds
             panel.metrics = m
             panel.horizontalInset = layout.horizontalInset
+            panel.lettersTitle = layout.language.lettersKeyLabel
             // The panel covers the keyboard while it shows, so the emoji key's keycap sits in
             // it at the plane's frame (the lift is zero then); the ABC experiment puts the
             // panel's ABC under it. Searching lifts the panel and hides it, and shows ABC

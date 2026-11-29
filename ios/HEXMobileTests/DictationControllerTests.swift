@@ -592,15 +592,21 @@ final class DictationControllerTests: XCTestCase {
 
         // Warm session MUST stay suspended (not torn down to .cold) and must not attempt keepalive.
         XCTAssertEqual(audio.keepaliveStarts, startsBeforeCall, "must not reactivate audio while suspended on a call")
+        XCTAssertFalse(audio.isKeepaliveRunning)
         XCTAssertTrue(controller.warmSession.isWarm)
         XCTAssertTrue(controller.warmSession.isSuspendedOnInterruption)
         XCTAssertEqual(controller.transcript, "Saved before call.")
 
-        // Route changes and mediaServicesReset during the call must also respect the suspension.
+        // Route changes, mediaServicesReset, and a mid-call keyboard handoff must preserve the suspension.
         controller.handleAudioSystemEvent(.routeOldDeviceUnavailable(lostInput: false))
         controller.handleAudioSystemEvent(.routeNewDeviceAvailable)
         controller.handleAudioSystemEvent(.mediaServicesReset)
+        audio.captureShouldThrow = true
+        controller.handleKeyboardLaunch(.startRecording(jobID: "mid-call-handoff", requestedAt: now, style: .polished))
+        try await settle()
+        audio.captureShouldThrow = false
         XCTAssertEqual(audio.keepaliveStarts, startsBeforeCall)
+        XCTAssertTrue(controller.warmSession.isWarm)
         XCTAssertTrue(controller.warmSession.isSuspendedOnInterruption)
 
         // Phone call ends: resume guard fires and brings keepalive back.
@@ -622,10 +628,26 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(audio.keepaliveStarts, startsBeforeShortCall)
         XCTAssertTrue(controller.warmSession.isSuspendedOnInterruption)
 
+        // Foregrounding while a call is still active stays suspended; once audio is available
+        // again, appBecameActive() recovers even if iOS dropped .interruptionEnded.
+        controller.appBecameActive()
+        XCTAssertTrue(controller.warmSession.isWarm)
+        XCTAssertTrue(controller.warmSession.isSuspendedOnInterruption)
+        XCTAssertFalse(audio.isKeepaliveRunning)
+
         audio.keepaliveShouldThrow = false
-        controller.handleAudioSystemEvent(.interruptionEnded(shouldResume: true))
+        controller.appBecameActive()
         XCTAssertTrue(controller.warmSession.isWarm)
         XCTAssertFalse(controller.warmSession.isSuspendedOnInterruption)
+        XCTAssertTrue(audio.isKeepaliveRunning)
+
+        // mediaServicesReset during a short warm recording restarts keepalive once (not twice).
+        audio.nextCaptureDuration = 0.1
+        controller.startRecording(keyboardJobID: "reset-short")
+        try await settle()
+        let startsBeforeReset = audio.keepaliveStarts
+        controller.handleAudioSystemEvent(.mediaServicesReset)
+        XCTAssertEqual(audio.keepaliveStarts, startsBeforeReset + 1)
         XCTAssertTrue(audio.isKeepaliveRunning)
     }
 
@@ -3889,14 +3911,12 @@ private final class FakeAudioSession: AudioSessionControlling {
     var connected: [Microphone] = []
     private var allowsBluetooth = false
 
-    var activeInputs: [Microphone]?
-
     var microphones: [Microphone] {
         connected.filter { allowsBluetooth || ($0.port != .bluetoothHFP && $0.port != .bluetoothLE) }
     }
 
     var currentInputs: [Microphone] {
-        activeInputs ?? microphones
+        microphones
     }
 
     func setCategory(
