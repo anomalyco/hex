@@ -104,6 +104,34 @@ ln -s /Applications/Hex.app/Contents/MacOS/hex ~/.local/bin/hex
 
 Linux and Windows installs put `hex` on your `PATH`.
 
+## MCP server
+
+Hex includes a built-in local Model Context Protocol (MCP) server. `hex mcp`
+speaks MCP over stdio and serves the meetings Hex recorded on this machine,
+read-only. It runs against Hex's local data without launching the app, needs no
+API key, and sends no audio or text anywhere. Its tools are:
+
+- `list_meetings`: recorded meetings, newest first
+- `search_transcripts`: stemmed, fuzzy, BM25-ranked search over transcripts and notes
+- `get_transcript`: a meeting as You/Them turns, optionally one time range or speaker
+- `get_meeting_notes`: the stored title and summary, when there is one
+- `get_chapters`: the topics a meeting moved through, when it has chapters
+
+Each meeting is also a `hex-meeting://<meeting_id>` resource holding its
+metadata, notes, and transcript as Markdown. Point an MCP client at it:
+
+```json
+{
+  "mcpServers": {
+    "hex": { "command": "hex", "args": ["mcp"] }
+  }
+}
+```
+
+The tools share their queries with `hex meetings`; see
+[`docs/transcript-cli.md`](docs/transcript-cli.md) and
+[anoma.ly/hex/mcp](https://anoma.ly/hex/mcp).
+
 More docs are in [`docs/`](docs/README.md).
 
 ## Contributing
