@@ -1756,7 +1756,7 @@ mod tests {
     }
 
     #[test]
-    fn an_automatic_recording_says_so_at_first() {
+    fn an_automatic_recording_says_so_in_the_open_panel_at_first() {
         let recording = |started| {
             Kind::Recording(Recording {
                 id: "m".into(),
@@ -1767,10 +1767,13 @@ mod tests {
             })
         };
         let (mut rt, _, _) = runtime(recording(Instant::now()), false, true, RECORDING);
-        assert!(texts(&rt).contains(&"Started automatically".to_string()));
-        // Open, it says so under the header.
+        // At rest the pill is the meter and the time: no line it would cut.
+        assert!(rt.find("notice").is_none());
+        assert!(!texts(&rt).iter().any(|text| text.contains("automatically")));
+        // Open, it says so under the header, where it fits.
         open_recording(&mut rt);
         assert!(rt.find("notice-line").is_some());
+        assert!(texts(&rt).contains(&"Started automatically".to_string()));
         let earlier = Instant::now() - AUTOMATIC_LABEL - Duration::from_secs(1);
         let (rt, _, _) = runtime(recording(earlier), false, true, RECORDING);
         assert!(!texts(&rt).iter().any(|text| text.contains("automatically")));
@@ -1789,6 +1792,8 @@ mod tests {
             "{:?}",
             texts(&rt)
         );
+        // The warning stays on the resting pill, beside the meter.
+        assert!(rt.find("notice-lane").is_some());
     }
 
     #[test]
