@@ -136,15 +136,13 @@ struct FeedbackForm: View {
         FeedbackHeader(title: String(localized: "Send feedback"), close: { dismiss() })
 
         SettingsCard {
-            HStack {
-                SettingsSegments(
-                    items: Kind.allCases,
-                    selected: Kind.allCases.first { $0.category == draft.category } ?? .other,
-                    label: \.label,
-                    onSelect: { kind in draft.category = kind.category }
-                )
-                Spacer(minLength: 0)
-            }
+            SettingsSegments(
+                items: Kind.allCases,
+                selected: Kind.allCases.first { $0.category == draft.category } ?? .other,
+                label: \.label,
+                onSelect: { kind in draft.category = kind.category }
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
             .frame(minHeight: 50)
 

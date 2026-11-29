@@ -77,9 +77,7 @@ struct SpeechModelChoiceRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                SettingsRowLabel(title: String(localized: "Model"))
-                Spacer(minLength: 8)
+            SettingsAdaptiveRow(title: String(localized: "Model")) {
                 SettingsSegments(
                     items: SpeechModelChoice.allCases,
                     selected: choice,

@@ -21,7 +21,7 @@ struct DictationLanguageRow: View {
     var body: some View {
         VStack(spacing: 0) {
             LanguageRowDivider()
-            HStack(spacing: 12) {
+            SettingsAdaptiveRow(stacksFrom: .accessibility1) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Dictation language")
                         .font(.body)
@@ -33,7 +33,7 @@ struct DictationLanguageRow: View {
                             .lineLimit(followsKeyboard == nil ? 1 : 2)
                     }
                 }
-                Spacer(minLength: 8)
+            } control: {
                 Menu {
                     Button {
                         dictation.setDictationLanguage(nil)
@@ -477,13 +477,14 @@ private struct LanguageRowDivider: View {
 /// A menu's current value with the up-down chevron, as the settings card's other menus show it.
 private struct LanguageMenuValue: View {
     let value: String
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: 5) {
             Text(value)
                 .font(.body)
                 .foregroundStyle(HexTheme.textMuted)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             Image(systemName: "chevron.up.chevron.down")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(HexTheme.textMuted)

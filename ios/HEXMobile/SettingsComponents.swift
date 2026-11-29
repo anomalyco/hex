@@ -170,13 +170,14 @@ struct SettingsLinkLabel: View {
 /// A menu's current value with the up-down chevron.
 struct SettingsMenuValue: View {
     let value: String
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
         HStack(spacing: 5) {
             Text(value)
                 .font(.body)
                 .foregroundStyle(HexTheme.textMuted)
-                .lineLimit(1)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
             Image(systemName: "chevron.up.chevron.down")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(HexTheme.textMuted)
@@ -186,43 +187,95 @@ struct SettingsMenuValue: View {
     }
 }
 
-/// A small segmented control in the settings rows' style.
+extension DynamicTypeSize {
+    /// From this text size up, settings rows put their segmented choice under the label and
+    /// `SettingsSegments` fills the row's width.
+    static var settingsSegmentsStack: DynamicTypeSize { .xxLarge }
+}
+
+/// A row's label beside its control, or from `stacksFrom` up the label above the control so
+/// neither is squeezed.
+struct SettingsAdaptiveRow<Label: View, Control: View>: View {
+    var stacksFrom: DynamicTypeSize = .settingsSegmentsStack
+    @ViewBuilder var label: Label
+    @ViewBuilder var control: Control
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    var body: some View {
+        if dynamicTypeSize >= stacksFrom {
+            VStack(alignment: .leading, spacing: 8) {
+                label
+                control
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(spacing: 12) {
+                label
+                Spacer(minLength: 8)
+                control
+            }
+        }
+    }
+}
+
+extension SettingsAdaptiveRow where Label == SettingsRowLabel {
+    init(title: String, detail: String? = nil, @ViewBuilder control: () -> Control) {
+        self.init(label: { SettingsRowLabel(title: title, detail: detail) }, control: control)
+    }
+}
+
+/// A small segmented control in the settings rows' style. From `.settingsSegmentsStack` up it
+/// fills the width with equal segments, or, where a label wouldn't fit on one line beside the
+/// others, puts the segments one under another.
 struct SettingsSegments<Item: Hashable>: View {
     let items: [Item]
     let selected: Item
     let label: KeyPath<Item, String>
     let onSelect: (Item) -> Void
     @ScaledMetric(relativeTo: .subheadline) private var segmentHeight: CGFloat = 30
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(items, id: \.self) { item in
-                let isSelected = item == selected
-                Button {
-                    onSelect(item)
-                } label: {
-                    Text(item[keyPath: label])
-                        .font(.subheadline.weight(.medium))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(isSelected ? HexTheme.textBase : HexTheme.textMuted)
-                        .padding(.horizontal, 10)
-                        .frame(minHeight: segmentHeight)
-                        .background(
-                            isSelected ? Color.white.opacity(0.14) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        Group {
+            if dynamicTypeSize >= .settingsSegmentsStack {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 2) { segments(fill: true, wraps: false) }
+                    VStack(spacing: 2) { segments(fill: true, wraps: true) }
                 }
-                .buttonStyle(.plain)
+            } else {
+                HStack(spacing: 2) { segments(fill: false, wraps: false) }
+                    .fixedSize(horizontal: true, vertical: false)
             }
         }
-        .fixedSize(horizontal: true, vertical: false)
         .padding(2)
         .background(
             Color.white.opacity(0.055),
             in: RoundedRectangle(cornerRadius: 9, style: .continuous)
         )
+    }
+
+    private func segments(fill: Bool, wraps: Bool) -> some View {
+        ForEach(items, id: \.self) { item in
+            let isSelected = item == selected
+            Button {
+                onSelect(item)
+            } label: {
+                Text(item[keyPath: label])
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(wraps ? 2 : 1)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: !wraps, vertical: wraps)
+                    .foregroundStyle(isSelected ? HexTheme.textBase : HexTheme.textMuted)
+                    .padding(.horizontal, 10)
+                    .frame(maxWidth: fill ? .infinity : nil, minHeight: segmentHeight)
+                    .background(
+                        isSelected ? Color.white.opacity(0.14) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+            }
+            .buttonStyle(.plain)
+        }
     }
 }
 
