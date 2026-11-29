@@ -55,10 +55,18 @@ impl Calibration {
     }
 }
 
-/// How many times the user's tile must light before the call is judged.
+/// How many turns the user's tile must light for before the call is judged.
 const ENOUGH_TURNS: usize = 5;
+/// How many of those turns the microphone must account for before the
+/// call is believed.
+const ENOUGH_MATCHES: usize = 3;
 /// How many measurements a delay needs before it replaces the assumed one.
 const ENOUGH_SAMPLES: usize = 3;
+/// A mark held for less than this is a flicker, not a turn: a breath, a
+/// laugh or a burst of noise the call app heard and Hex did not transcribe.
+/// Up to three looks. It still shows whether the tile ever lights for the
+/// user, but it is not weighed in judging how well it follows them.
+const SHORTEST_TURN_MS: u64 = 3 * POLL_MS;
 /// A mark that comes on later than this after speech was not set off by it.
 const LONGEST_LAG_MS: u64 = 2_000;
 /// A mark that outlasts speech by more than this was not kept on by it.
@@ -74,18 +82,49 @@ const UNSEEN_TURNS: usize = 8;
 /// Judges a call from when the user's tile was marked
 /// ([`local_floor`](super::floor::local_floor)) and when the user's
 /// microphone heard speech, both on the recording's clock.
+///
+/// Only turns, marks held for at least [`SHORTEST_TURN_MS`], are judged,
+/// and they are weighed by how long they lasted: a tile is healthy when
+/// the microphone accounts for four fifths of the time it was lit for
+/// turns, across at least [`ENOUGH_MATCHES`] of them. So a few early
+/// flickers never outweigh minutes of speech the tile followed, while
+/// someone else's tile, lit through the user's silences, stays unhealthy.
 pub fn calibrate(local_floor: &[Interval], microphone_speech: &[Interval]) -> Calibration {
-    let mut explained = 0;
+    let spoke_near = |lit: &Interval| {
+        microphone_speech.iter().any(|speech| {
+            speech.start_ms() <= lit.end_ms() && speech.end_ms() + LONGEST_LAG_MS >= lit.start_ms()
+        })
+    };
+    // A tile that has never lit near the user's speech, while the user
+    // talked at length, cannot see the user: whether it never lit at all,
+    // or lit again and again, however briefly, only in the user's silences.
+    let unseen = microphone_speech
+        .iter()
+        .filter(|speech| speech.end_ms() - speech.start_ms() >= UNSEEN_TURN_MS)
+        .count();
+    let lit_elsewhere = local_floor.len() >= ENOUGH_TURNS && unseen >= ENOUGH_MATCHES;
+    if !local_floor.iter().any(spoke_near) && (unseen >= UNSEEN_TURNS || lit_elsewhere) {
+        return Calibration::Unhealthy;
+    }
+    let turns = local_floor
+        .iter()
+        .filter(|lit| lit.end_ms() - lit.start_ms() >= SHORTEST_TURN_MS)
+        .collect::<Vec<_>>();
+    if turns.len() < ENOUGH_TURNS {
+        return Calibration::Unproven;
+    }
+
+    let (mut lit_ms, mut explained_ms, mut explained) = (0, 0, 0);
     let mut lags = Vec::new();
     let mut tails = Vec::new();
-    for lit in local_floor {
-        let spoke_near = microphone_speech.iter().any(|speech| {
-            speech.start_ms() <= lit.end_ms() && speech.end_ms() + LONGEST_LAG_MS >= lit.start_ms()
-        });
-        if !spoke_near {
+    for lit in turns {
+        let length = lit.end_ms() - lit.start_ms();
+        lit_ms += length;
+        if !spoke_near(lit) {
             continue;
         }
         explained += 1;
+        explained_ms += length;
         // The speech under way when the mark came on set it off.
         let started = microphone_speech
             .iter()
@@ -108,19 +147,11 @@ pub fn calibrate(local_floor: &[Interval], microphone_speech: &[Interval]) -> Ca
         tails.extend(stopped.filter(|tail| !still_talking && *tail <= LONGEST_TAIL_MS));
     }
 
-    if local_floor.len() < ENOUGH_TURNS {
-        let unseen = microphone_speech
-            .iter()
-            .filter(|speech| speech.end_ms() - speech.start_ms() >= UNSEEN_TURN_MS)
-            .count();
-        return if explained == 0 && unseen >= UNSEEN_TURNS {
-            Calibration::Unhealthy
-        } else {
-            Calibration::Unproven
-        };
-    }
-    if explained * 5 < local_floor.len() * 4 {
+    if explained_ms * 5 < lit_ms * 4 {
         return Calibration::Unhealthy;
+    }
+    if explained < ENOUGH_MATCHES {
+        return Calibration::Unproven;
     }
     let assumed = Timing::default();
     Calibration::Healthy(Timing {
@@ -255,5 +286,107 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(calibrate(&[], &remarks), Calibration::Unproven);
         assert_eq!(calibrate(&[], &[]), Calibration::Unproven);
+    }
+
+    /// The call app lights the user's tile for `length` ms at `at` with
+    /// nothing transcribed: a breath, a laugh, a noise.
+    fn flickers(at: &[u64], length: u64) -> Vec<Interval> {
+        at.iter()
+            .map(|start| Interval::new(*start, start + length))
+            .collect()
+    }
+
+    /// The user talks for `length` ms every `every` ms from `from`.
+    fn long_turns(from: u64, count: u64, every: u64, length: u64) -> Vec<Interval> {
+        (0..count)
+            .map(|turn| Interval::new(from + turn * every, from + turn * every + length))
+            .collect()
+    }
+
+    fn by_start(mut floor: Vec<Interval>) -> Vec<Interval> {
+        floor.sort_by_key(|lit| lit.start_ms());
+        floor
+    }
+
+    #[test]
+    fn flickers_the_microphone_never_heard_prove_nothing() {
+        // Four half-second to one-second flickers and one real turn: too
+        // little to judge, so naming keeps the assumed timing.
+        let spoken = long_turns(30_000, 1, 10_000, 4_000);
+        let mut floor = flickers(&[2_000, 8_000, 14_000, 20_000], 500);
+        floor.extend(flickers(&[24_000], 1_000));
+        floor.extend(tile(&spoken, 700, 1_300));
+        let floor = by_start(floor);
+        assert_eq!(calibrate(&floor, &spoken), Calibration::Unproven);
+        // Once five real turns line up, the flickers do not hold it back.
+        let spoken = long_turns(30_000, 5, 10_000, 4_000);
+        let mut floor = flickers(&[2_000, 8_000, 14_000, 20_000], 500);
+        floor.extend(flickers(&[24_000, 75_000, 95_000], 1_000));
+        floor.extend(tile(&spoken, 700, 1_300));
+        assert_eq!(
+            calibrate(&by_start(floor), &spoken),
+            Calibration::Healthy(Timing {
+                onset_lag_ms: 700,
+                release_tail_ms: 1_300
+            })
+        );
+    }
+
+    #[test]
+    fn early_noises_do_not_outweigh_long_turns_the_tile_followed() {
+        // Four untranscribed noises of one to three seconds, about eight
+        // seconds in all, then four turns of twenty-five seconds.
+        let mut floor = flickers(&[1_000], 1_000);
+        floor.extend(flickers(&[6_000, 12_000], 2_000));
+        floor.extend(flickers(&[20_000], 3_000));
+        let spoken = long_turns(45_000, 4, 40_000, 25_000);
+        floor.extend(tile(&spoken, 600, 1_400));
+        let calibration = calibrate(&by_start(floor), &spoken);
+        assert_eq!(
+            calibration,
+            Calibration::Healthy(Timing {
+                onset_lag_ms: 600,
+                release_tail_ms: 1_400
+            })
+        );
+    }
+
+    #[test]
+    fn someone_elses_tile_is_unhealthy_however_long_the_user_talks() {
+        // The tile lights for the other person's long turns, in the user's
+        // silences, with one stretch that happens to touch the user's
+        // speech.
+        let spoken = long_turns(0, 6, 30_000, 8_000);
+        let mut floor = spoken
+            .iter()
+            .map(|turn| Interval::new(turn.end_ms() + 4_000, turn.end_ms() + 20_000))
+            .collect::<Vec<_>>();
+        floor.push(Interval::new(
+            spoken[5].start_ms() + 500,
+            spoken[5].start_ms() + 3_000,
+        ));
+        let calibration = calibrate(&by_start(floor), &spoken);
+        assert_eq!(calibration, Calibration::Unhealthy);
+        assert_eq!(calibration.timing(), None);
+        // Flickering through the silences while the user talks at length
+        // is a tile that never lit for the user.
+        let floor = spoken
+            .iter()
+            .map(|turn| Interval::new(turn.end_ms() + 5_000, turn.end_ms() + 5_500))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            calibrate(&floor, &long_turns(0, 8, 30_000, 8_000)),
+            Calibration::Unhealthy
+        );
+    }
+
+    #[test]
+    fn a_tile_lit_mostly_for_one_turn_is_not_yet_proven() {
+        // One long monologue followed, four noises of two seconds not: the
+        // time adds up, but one turn is too few to believe.
+        let spoken = long_turns(10_000, 1, 1, 120_000);
+        let mut floor = tile(&spoken, 600, 1_400);
+        floor.extend(flickers(&[140_000, 150_000, 160_000, 170_000], 2_000));
+        assert_eq!(calibrate(&floor, &spoken), Calibration::Unproven);
     }
 }
