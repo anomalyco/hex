@@ -551,6 +551,7 @@ pub fn record(
             source,
             sender: sender.clone(),
             drops: drops.clone(),
+            delivered: Arc::new(AtomicU64::new(0)),
             clock: capture_clock,
             // The system supervisor fills this in with its own watch.
             system_silence: None,
