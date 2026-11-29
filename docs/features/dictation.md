@@ -719,9 +719,9 @@ and Labs › Free memory when idle frees it with the speech model. See
 [labs.md](labs.md) for the stage, the install, the fallbacks, and the checks.
 Not observed: a real dictation through the running app with the lab on.
 
-### Clean Up What I Say v2 (Dev Labs, macOS)
+### Clean Up What I Say v2 (Dev Labs)
 
-Developer builds have Labs › Clean up what I say v2
+Developer builds on macOS, Windows, and Linux have Labs › Clean up what I say v2
 (`labs.cleanup_tagger_v2`, off by default). While it is on it runs in place of
 v1, under the same rules for what is cleaned, with the next cleanup tagger: four
 answers per word (keep or delete, punctuation, case, and span), so it also
@@ -730,7 +730,8 @@ writes spoken numbers, amounts, times, units, emails, links, and code as text
 
 ```text
 Words, one line at a time -> byte-level BPE (the folder's tokenizer.json)
-  -> Core ML (CPU only, 150 ms) -> four heads per word
+  -> Core ML on macOS / pure-Rust ONNX (`tract-onnx`) on Windows & Linux (CPU only, 150 ms)
+  -> four heads per word
   -> KEEP bias + minimum edit probability (runtime.json)
   -> a correction keeps its words unless it has both a cue and what it takes back
   -> outside a correction, a run with a name, number, negation, hyphenated
@@ -739,13 +740,15 @@ Words, one line at a time -> byte-level BPE (the folder's tokenizer.json)
 ```
 
 Nothing downloads: the model is the folder `<models>/cleanup-v2/`
-(`HEX_CLEANUP_V2_DIR` overrides it) with `CleanupTaggerV2.mlpackage`,
-`tokenizer.json`, and an optional `runtime.json`. The package is compiled once
-next to itself. A missing folder, a late answer, or a failed run pastes the
-words as heard, and History says why. `parity_tests` hold the decoder and
-renderer to the tagger's Python reference on recorded model logits and 600
-recorded lines; the real-model test runs by hand. Not observed: a real dictation
-through the running app with the lab on.
+(`HEX_CLEANUP_V2_DIR` overrides it) with `tokenizer.json`, an optional
+`runtime.json`, and either `CleanupTaggerV2.mlpackage` (macOS Core ML,
+compiled once next to itself) or `cleanup_tagger_v2.int8.onnx` (preferred,
+32.5 MB; fallback `cleanup_tagger_v2.onnx`) on Windows and Linux. A missing
+folder, a late answer, or a failed run pastes the words as heard, and History
+says why. `parity_tests` hold the decoder and renderer to the tagger's Python
+reference on recorded model logits and 600 recorded lines; the real-model tests
+(Core ML and ONNX) run by hand. Not observed: a real dictation through the
+running app with the lab on.
 
 ### Rewrite With Nearby Text (Labs, macOS)
 

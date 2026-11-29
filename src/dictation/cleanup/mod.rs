@@ -44,7 +44,6 @@ mod model;
 mod plan;
 mod render;
 mod stage;
-#[cfg(any(target_os = "macos", test))]
 mod tagger;
 mod tokenizer;
 mod v2;
@@ -56,7 +55,6 @@ pub(crate) use guard::{
 };
 pub(crate) use plan::{Disfluency, Edit, EditOp, EditPlan, Proposal};
 pub(crate) use render::render;
-#[cfg(target_os = "macos")]
 pub(crate) use stage::prepare;
 pub(crate) use stage::{Dictation, Model, reconcile, stage};
 #[cfg(test)]

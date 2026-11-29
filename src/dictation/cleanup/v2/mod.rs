@@ -18,6 +18,8 @@ mod bpe;
 mod clock;
 mod decode;
 mod itn;
+#[cfg(any(not(target_os = "macos"), test))]
+mod onnx;
 mod post;
 mod render;
 mod runtime;
@@ -39,20 +41,24 @@ const PROFILE: &str = "Clean up what I say v2";
 static TAGGER: super::tagger::Tagger<runtime::CoreMlV2> =
     super::tagger::Tagger::new(runtime::CoreMlV2);
 
-/// Loads the model in the background (compiling it the first time), so the
-/// next dictation finds it warm.
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(all(not(target_os = "macos"), not(test)))]
+static TAGGER: super::tagger::Tagger<onnx::OnnxV2> = super::tagger::Tagger::new(onnx::OnnxV2);
+
+/// Loads the model in the background (compiling it the first time on macOS,
+/// or optimizing the ONNX graph on Windows and Linux), so the next dictation
+/// finds it warm.
+#[cfg(not(test))]
 pub(super) fn warm() {
     TAGGER.warm();
 }
 
 /// Frees the loaded model.
 pub(super) fn release() {
-    #[cfg(all(target_os = "macos", not(test)))]
+    #[cfg(not(test))]
     TAGGER.release();
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
+#[cfg(not(test))]
 pub(super) fn clean(
     text: &str,
     vocabulary: &[VocabularyEntry],
@@ -79,19 +85,8 @@ pub(super) fn clean(
 }
 
 /// How long a dictation waits for a model that is not loaded yet: its load
-/// (about 30 ms) and warm-up run (about 120 ms on a cold Core ML), with room.
-#[cfg(any(all(target_os = "macos", not(test)), test))]
+/// (about 30 ms Core ML / ~85 ms ONNX) and warm-up run, with room.
 const COLD_BUDGET: Duration = Duration::from_millis(1_000);
-
-/// No other OS runs the tagger yet.
-#[cfg(not(any(target_os = "macos", test)))]
-pub(super) fn clean(
-    text: &str,
-    _vocabulary: &[VocabularyEntry],
-    _screen_terms: &[String],
-) -> (String, Option<ProcessingObservation>) {
-    (text.to_owned(), None)
-}
 
 /// A test's dictation is tagged by the stand-in its thread names, and stays
 /// as heard without one: no test loads the real model.
@@ -277,7 +272,7 @@ fn tagged(
 
 #[cfg(test)]
 mod parity_tests;
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod real_model_tests;
 
 #[cfg(test)]

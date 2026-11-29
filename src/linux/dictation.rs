@@ -478,6 +478,9 @@ pub(crate) fn run(
         timestamp_ms: now_ms(),
     })?;
     emit_state(&mut events, VoiceState::Listening, &device_label)?;
+    // Labs › Clean up what I say v2: warm the ONNX model as Hex starts so the
+    // first dictation finds it loaded.
+    crate::dictation::cleanup::prepare();
     println!(
         "{}",
         readiness_message(
@@ -800,6 +803,9 @@ pub(crate) fn run(
                     if input.is_recovering() || input.is_stalled() {
                         input.retry_now();
                     }
+                    // Labs › Clean up what I say v2: load the ONNX model behind
+                    // the person talking when the lab is on.
+                    crate::dictation::cleanup::prepare();
                     recording_flavour = flavour;
                     recording_by_shortcut = !command;
                     // Labs › Stop phrase: a new capture listens for the phrase
