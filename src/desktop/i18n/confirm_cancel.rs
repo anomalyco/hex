@@ -78,5 +78,8 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
         "After 10 seconds, cancelling a dictation takes two presses, so one slip keeps your words",
         "10 saniyeden sonra bir dikteyi iptal etmek iki basış gerektirir, böylece tek bir hata sözlerinizi silmez",
     ),
-    ("Press again to discard this dictation", "Bu dikteyi silmek için tekrar basın"),
+    (
+        "Press again to discard this dictation",
+        "Bu dikteyi silmek için tekrar basın",
+    ),
 ];
