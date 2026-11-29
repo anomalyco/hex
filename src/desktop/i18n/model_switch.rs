@@ -45,3 +45,14 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Couldn't switch the speech model: {}", "Nem sikerült átváltani a beszédfelismerő modellt: {}"),
     ("Couldn't switch the speech model: {} isn't installed", "Nem sikerült átváltani a beszédfelismerő modellt: {} nincs telepítve"),
 ];
+
+#[rustfmt::skip]
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Model switch shortcut", "Model değiştirme kısayolu"),
+    ("Swaps dictation to the other model, and back", "Dikteyi diğer modele geçirir ve geri alır"),
+    ("Other model", "Diğer model"),
+    ("The model and language the shortcut switches to", "Kısayolun geçiş yaptığı model ve dil"),
+    ("One shortcut swaps dictation to another model and language, and pressing it again swaps back", "Tek bir kısayol dikteyi başka bir model ve dile geçirir, tekrar basmak geri döndürür"),
+    ("Couldn't switch the speech model: {}", "Konuşma modeli değiştirilemedi: {}"),
+    ("Couldn't switch the speech model: {} isn't installed", "Konuşma modeli değiştirilemedi: {} yüklü değil"),
+];

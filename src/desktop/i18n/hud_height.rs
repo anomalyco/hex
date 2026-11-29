@@ -72,3 +72,20 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "A diktálás jelzője az egérmutató mellett jelenjen meg a képernyő teteje vagy alja helyett",
     ),
 ];
+
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("HUD height", "Gösterge yüksekliği"),
+    (
+        "Choose how high the dictation HUD sits above the Dock when it's at the bottom",
+        "Dikte göstergesi alttayken Dock'un ne kadar üstünde duracağını seçin",
+    ),
+    ("Height", "Yükseklik"),
+    ("{} pt", "{} pt"),
+    ("Lower", "Alçalt"),
+    ("Raise", "Yükselt"),
+    ("Indicator follows mouse", "Gösterge fareyi izler"),
+    (
+        "Show the dictation indicator next to your mouse pointer instead of at the top or bottom of the screen",
+        "Dikte göstergesini ekranın üstü veya altı yerine fare işaretçinizin yanında gösterin",
+    ),
+];

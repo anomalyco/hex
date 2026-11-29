@@ -1,6 +1,6 @@
 //! Labs › Screenshots' recording strings, kept beside [`super::TRANSLATIONS`]
-//! and the French, Portuguese, Russian, and Hungarian tables so those stay
-//! under the source cap.
+//! and the French, Portuguese, Russian, Hungarian, and Turkish tables so
+//! those stay under the source cap.
 
 use std::collections::HashMap;
 
@@ -12,6 +12,7 @@ pub(super) enum Language {
     Portuguese,
     Russian,
     Hungarian,
+    Turkish,
 }
 
 /// Every `(english, translated)` entry for a one-language table plus all
@@ -104,6 +105,27 @@ pub(super) fn entries(
             super::speaker_names::HUNGARIAN,
             super::model_switch::HUNGARIAN,
             super::confirm_cancel::HUNGARIAN,
+        ],
+        Language::Turkish => &[
+            TURKISH,
+            super::agents::TURKISH,
+            super::signature::TURKISH,
+            super::clipboard_phrase::TURKISH,
+            super::style::TURKISH,
+            super::hud_height::TURKISH,
+            super::voice_isolation::TURKISH,
+            super::cleanup::TURKISH,
+            super::calls::TURKISH,
+            super::transcript_edits::TURKISH,
+            super::routing::TURKISH,
+            super::meeting_audio_source::TURKISH,
+            super::meeting_mute::TURKISH,
+            super::middle_mouse::TURKISH,
+            super::shortcut_paste::TURKISH,
+            super::last_session::TURKISH,
+            super::speaker_names::TURKISH,
+            super::model_switch::TURKISH,
+            super::confirm_cancel::TURKISH,
         ],
     };
 
@@ -276,4 +298,35 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Couldn't open", "Nem sikerült megnyitni"),
     ("No image on clipboard", "Nincs kép a vágólapon"),
     ("Couldn't paste image", "Nem sikerült beilleszteni a képet"),
+];
+
+#[rustfmt::skip]
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Scale Retina to 1x", "Retina'yı 1x'e ölçekle"),
+    ("Max resolution", "En yüksek çözünürlük"),
+    ("Frame rate", "Kare hızı"),
+    ("Quality", "Kalite"),
+    ("30 fps", "30 fps"),
+    ("60 fps", "60 fps"),
+    ("High", "Yüksek"),
+    ("Medium", "Orta"),
+    ("Low", "Düşük"),
+    ("1440p", "1440p"),
+    ("1080p", "1080p"),
+    ("720p", "720p"),
+    ("Full screen", "Tam ekran"),
+    ("No microphone", "Mikrofon yok"),
+    ("Computer audio", "Bilgisayar sesi"),
+    ("Options", "Seçenekler"),
+    ("Same as dictation", "Dikteyle aynı"),
+    ("Record computer audio", "Bilgisayar sesini kaydet"),
+    ("Display {}", "Ekran {}"),
+    ("Export size", "Dışa aktarma boyutu"),
+    ("Pause", "Duraklat"),
+    ("Open in Preview", "Önizleme'de aç"),
+    ("Open in default viewer", "Varsayılan görüntüleyicide aç"),
+    ("Delete image", "Görüntüyü sil"),
+    ("Couldn't open", "Açılamadı"),
+    ("No image on clipboard", "Panoda görüntü yok"),
+    ("Couldn't paste image", "Görüntü yapıştırılamadı"),
 ];

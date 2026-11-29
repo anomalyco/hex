@@ -35,3 +35,11 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Rögzítse a diktálást az Apple hangfeldolgozásán keresztül, hogy a Mikrofon mód bekapcsolhassa a hangizolációt és csökkenthesse a háttérzajt.",
     ),
 ];
+
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Voice isolation", "Ses yalıtımı"),
+    (
+        "Record dictation through Apple's voice processing so Mic Mode can turn on Voice Isolation and cut background noise.",
+        "Mikrofon Modu'nun Ses Yalıtımı'nı açıp arka plan gürültüsünü kesebilmesi için dikteyi Apple'ın ses işleme özelliğiyle kaydedin.",
+    ),
+];

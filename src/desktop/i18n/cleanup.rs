@@ -56,3 +56,16 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Eltávolítja az angol diktálásokból az „um”-okat, az ismétléseket és a hangosan kimondott javításokat egy kis modellel ezen a Macen, amely soha nem ad hozzá szót",
     ),
 ];
+
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Clean up what I say", "Söylediklerimi temizle"),
+    ("Clean up what I say v2", "Söylediklerimi temizle v2"),
+    (
+        "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer",
+        "Bu bilgisayardaki bir model klasöründen, İngilizce diktelerde söylenen sayıları, e-postaları ve bağlantıları da metin olarak yazan yeni temizleme modelini deneyin",
+    ),
+    (
+        "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word",
+        "Bu Mac'teki, hiçbir zaman kelime eklemeyen küçük bir modelle İngilizce diktelerden “um”ları, tekrarları ve sesli düzelttiğiniz şeyleri kaldırın",
+    ),
+];
