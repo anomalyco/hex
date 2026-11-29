@@ -275,7 +275,7 @@ struct ExperimentsSettingsPage: View {
 
             if adaptiveTouchOn {
                 Text(adaptiveTouchStatusText)
-                    .font(.system(size: 12))
+                    .font(.footnote)
                     .foregroundStyle(HexTheme.textMuted)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
@@ -288,7 +288,7 @@ struct ExperimentsSettingsPage: View {
                     confirmingTouchReset = true
                 } label: {
                     Text("Reset touch learning")
-                        .font(.system(size: 15, weight: .regular))
+                        .font(.body)
                         .foregroundStyle(HexTheme.danger)
                         .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                         .padding(.horizontal, 16)

@@ -50,7 +50,7 @@ struct HexWordsRows: View {
                 SettingsRowLabel(title: title, detail: detail)
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(HexTheme.textMuted)
             }
             .padding(.horizontal, 16)
@@ -93,7 +93,7 @@ struct WordReplacementsPage: View {
 
     var body: some View {
         Text(String(localized: "Hex writes these instead of the words it hears, matching whole words, up to 8. Yours win over fixes Hex learned."))
-            .font(.system(size: 14))
+            .font(.callout)
             .foregroundStyle(HexTheme.textMuted)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 16)
@@ -105,12 +105,12 @@ struct WordReplacementsPage: View {
             SettingsDivider()
             HStack(spacing: 8) {
                 Text(problem.map(Self.text(for:)) ?? "")
-                    .font(.system(size: 13))
+                    .font(.subheadline)
                     .foregroundStyle(HexTheme.textMuted)
                     .lineLimit(3)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button(String(localized: "Add"), action: add)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(HexTheme.textBase)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 44)
@@ -128,7 +128,7 @@ struct WordReplacementsPage: View {
                     if index > 0 { SettingsDivider() }
                     HStack(spacing: 10) {
                         Text(verbatim: entry.heard + " → " + entry.write)
-                            .font(.system(size: 15))
+                            .font(.body)
                             .foregroundStyle(HexTheme.textBase)
                             .lineLimit(3)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -137,7 +137,7 @@ struct WordReplacementsPage: View {
                             reload()
                         } label: {
                             Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.caption.weight(.semibold))
                                 .foregroundStyle(HexTheme.textMuted)
                                 .frame(width: 26, height: 26)
                                 .background(HexTheme.layer02, in: Circle())
@@ -161,7 +161,7 @@ struct WordReplacementsPage: View {
     private func field(_ prompt: String, text: Binding<String>, axis: Axis) -> some View {
         TextField(prompt, text: text, axis: axis)
             .lineLimit(axis == .vertical ? 1...4 : 1...1)
-            .font(.system(size: 16))
+            .font(.body)
             .foregroundStyle(HexTheme.textBase)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -220,7 +220,7 @@ struct WordsFilePage: View {
                     )
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(HexTheme.textMuted)
                 }
                 .padding(.horizontal, 16)
@@ -233,7 +233,7 @@ struct WordsFilePage: View {
 
         VStack(alignment: .leading, spacing: 8) {
             Text(String(localized: "Export"))
-                .font(.system(size: 14))
+                .font(.callout)
                 .foregroundStyle(HexTheme.textMuted)
                 .padding(.leading, 16)
             SettingsCard {
@@ -251,7 +251,7 @@ struct WordsFilePage: View {
                 .buttonStyle(.plain)
             }
             Text(status ?? String(localized: "Exports your Custom vocabulary terms and Word replacements as hex-words.hexwords, which Hex on a Mac, a PC, an iPhone or an Android phone can open."))
-                .font(.system(size: 13))
+                .font(.subheadline)
                 .foregroundStyle(HexTheme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16)

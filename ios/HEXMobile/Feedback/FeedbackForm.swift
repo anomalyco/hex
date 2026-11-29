@@ -151,7 +151,7 @@ struct FeedbackForm: View {
             SettingsDivider()
 
             TextField(String(localized: "Subject (optional)"), text: $draft.subject)
-                .font(.system(size: 15))
+                .font(.body)
                 .foregroundStyle(HexTheme.textBase)
                 .padding(.horizontal, 16)
                 .frame(minHeight: 50)
@@ -164,14 +164,14 @@ struct FeedbackForm: View {
             ZStack(alignment: .topLeading) {
                 if draft.message.isEmpty {
                     Text("What happened, or what would you like?")
-                        .font(.system(size: 15))
+                        .font(.body)
                         .foregroundStyle(HexTheme.textFaint)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
                         .allowsHitTesting(false)
                 }
                 TextEditor(text: $draft.message)
-                    .font(.system(size: 15))
+                    .font(.body)
                     .foregroundStyle(HexTheme.textBase)
                     .scrollContentBackground(.hidden)
                     .focused($messageFocused)
@@ -182,7 +182,7 @@ struct FeedbackForm: View {
             }
             if draft.message.count > Feedback.messageLimit - 1000 {
                 Text("\(draft.message.count.formatted()) of \(Feedback.messageLimit.formatted()) characters")
-                    .font(.system(size: 12))
+                    .font(.footnote)
                     .monospacedDigit()
                     .foregroundStyle(draft.message.count > Feedback.messageLimit ? HexTheme.danger : HexTheme.textMuted)
                     .padding(.horizontal, 16)
@@ -195,7 +195,7 @@ struct FeedbackForm: View {
 
         SettingsCard {
             TextField(String(localized: "Email for a reply (optional)"), text: $draft.email)
-                .font(.system(size: 15))
+                .font(.body)
                 .foregroundStyle(HexTheme.textBase)
                 .keyboardType(.emailAddress)
                 .textContentType(.emailAddress)
@@ -207,21 +207,21 @@ struct FeedbackForm: View {
         }
 
         Text("With an email, the team can reply. Without one, your feedback is anonymous.")
-            .font(.system(size: 12))
+            .font(.footnote)
             .foregroundStyle(HexTheme.textMuted)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 16)
             .padding(.top, -8)
 
         Text(whatIsSent)
-            .font(.system(size: 12))
+            .font(.footnote)
             .foregroundStyle(HexTheme.textMuted)
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 16)
 
         if let problem = shownProblem {
             Text(problem)
-                .font(.system(size: 13))
+                .font(.subheadline)
                 .foregroundStyle(HexTheme.danger)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 16)
@@ -232,7 +232,7 @@ struct FeedbackForm: View {
                 ProgressView(value: sender.progress)
                     .tint(HexTheme.textBase)
                 Text(sender.attempt > 1 ? String(localized: "Sending… trying again") : String(localized: "Sending…"))
-                    .font(.system(size: 12))
+                    .font(.footnote)
                     .foregroundStyle(HexTheme.textMuted)
             }
             .padding(.horizontal, 16)
@@ -254,9 +254,9 @@ struct FeedbackForm: View {
                     PhotosPicker(selection: $picked, maxSelectionCount: Feedback.imageLimit - draft.images.count, matching: .images) {
                         VStack(spacing: 6) {
                             Image(systemName: "plus")
-                                .font(.system(size: 18, weight: .medium))
+                                .font(.title3.weight(.medium))
                             Text("Add")
-                                .font(.system(size: 12))
+                                .font(.footnote)
                         }
                         .foregroundStyle(HexTheme.textMuted)
                         .frame(width: 84, height: 120)
@@ -284,7 +284,7 @@ struct FeedbackForm: View {
                 draft.images.remove(at: index)
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.caption2.weight(.bold))
                     .foregroundStyle(HexTheme.textBase)
                     .frame(width: 24, height: 24)
                     .background(Color.black.opacity(0.7), in: Circle())
@@ -378,7 +378,7 @@ struct FeedbackForm: View {
             : draft.anonymous
                 ? String(localized: "It's with the Hex team. It was sent anonymously, so it can't be answered.")
                 : String(localized: "It's with the Hex team."))
-            .font(.system(size: 15))
+            .font(.body)
             .foregroundStyle(HexTheme.textMuted)
             .fixedSize(horizontal: false, vertical: true)
         OnboardingPrimaryButton(title: "Done") { dismiss() }
@@ -394,13 +394,13 @@ private struct FeedbackHeader: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(title)
-                .font(.system(size: 17, weight: .semibold))
+                .font(.headline)
                 .tracking(-0.2)
                 .foregroundStyle(HexTheme.textBase)
             Spacer(minLength: 8)
             Button(action: close) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(HexTheme.textMuted)
                     .frame(width: 30, height: 30)
                     .background(Color.white.opacity(0.07), in: Circle())

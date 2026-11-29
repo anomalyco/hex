@@ -24,11 +24,11 @@ struct DictationLanguageRow: View {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Dictation language")
-                        .font(.system(size: 15, weight: .regular))
+                        .font(.body)
                         .foregroundStyle(HexTheme.textBase)
                     if dictation.dictationLanguage == nil, let detail = followsKeyboard ?? automaticName {
                         Text(detail)
-                            .font(.system(size: 12))
+                            .font(.footnote)
                             .foregroundStyle(HexTheme.textMuted)
                             .lineLimit(followsKeyboard == nil ? 1 : 2)
                     }
@@ -83,7 +83,7 @@ struct DictationLanguageRow: View {
             .frame(minHeight: 48)
             if listsOnDeviceLanguages {
                 Text("To add a language, turn on its keyboard and dictation in Settings › General › Keyboard.")
-                    .font(.system(size: 12))
+                    .font(.footnote)
                     .foregroundStyle(HexTheme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -197,16 +197,16 @@ struct KeyboardLanguagesRow: View {
                 HStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Languages")
-                            .font(.system(size: 15, weight: .regular))
+                            .font(.body)
                             .foregroundStyle(HexTheme.textBase)
                         Text(summary)
-                            .font(.system(size: 12))
+                            .font(.footnote)
                             .foregroundStyle(HexTheme.textMuted)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 8)
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(HexTheme.textMuted)
                 }
                 .padding(.horizontal, 16)
@@ -270,7 +270,7 @@ struct KeyboardLanguagesPage: View {
                 } footer: {
                     if chosen.count > 1 {
                         Text("Slide the space bar to switch. Hold it first to move the cursor.")
-                            .font(.system(size: 12))
+                            .font(.footnote)
                             .foregroundStyle(HexTheme.textMuted)
                     }
                 }
@@ -285,7 +285,7 @@ struct KeyboardLanguagesPage: View {
                     LanguageSectionHeader(title: "Layout")
                 } footer: {
                     Text("Accents and autocorrect still follow the language.")
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(HexTheme.textMuted)
                 }
             }
@@ -315,10 +315,10 @@ struct KeyboardLanguagesPage: View {
                     Toggle(isOn: $switchDictation) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Switch dictation too")
-                                .font(.system(size: 15, weight: .regular))
+                                .font(.body)
                                 .foregroundStyle(HexTheme.textBase)
                             Text("Dictate in the keyboard's language")
-                                .font(.system(size: 12))
+                                .font(.footnote)
                                 .foregroundStyle(HexTheme.textMuted)
                         }
                     }
@@ -360,7 +360,7 @@ struct KeyboardLanguagesPage: View {
         let current = language.offered(letterLayouts[language.rawValue].flatMap(KeyboardLetterLayout.init(rawValue:)))
         return HStack(spacing: 12) {
             Text(language.displayName)
-                .font(.system(size: 15, weight: .regular))
+                .font(.body)
                 .foregroundStyle(HexTheme.textBase)
             Spacer(minLength: 8)
             Menu {
@@ -427,15 +427,15 @@ private struct LanguageChoiceRow: View {
         Button(action: action) {
             HStack(spacing: 12) {
                 Image(systemName: isChosen ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 19, weight: .regular))
+                    .font(.title3)
                     .foregroundStyle(isChosen ? HexTheme.success : HexTheme.textFaint)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 15, weight: .regular))
+                        .font(.body)
                         .foregroundStyle(HexTheme.textBase)
                     if let detail {
                         Text(detail)
-                            .font(.system(size: 12))
+                            .font(.footnote)
                             .foregroundStyle(HexTheme.textMuted)
                             .lineLimit(1)
                     }
@@ -458,7 +458,7 @@ private struct LanguageSectionHeader: View {
 
     var body: some View {
         Text(title)
-            .font(.system(size: 13, weight: .medium))
+            .font(.subheadline.weight(.medium))
             .foregroundStyle(HexTheme.textMuted)
             .textCase(nil)
     }
@@ -481,11 +481,11 @@ private struct LanguageMenuValue: View {
     var body: some View {
         HStack(spacing: 5) {
             Text(value)
-                .font(.system(size: 15, weight: .regular))
+                .font(.body)
                 .foregroundStyle(HexTheme.textMuted)
                 .lineLimit(1)
             Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 11, weight: .medium))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(HexTheme.textMuted)
         }
         .padding(.vertical, 6)

@@ -316,7 +316,7 @@ struct DictationSettingsPage: View {
                         // Under the row, full width: beside the four segments it wrapped to three
                         // lines.
                         Text("Keeps the mic open after a dictation so the next starts at once")
-                            .font(.system(size: 12))
+                            .font(.footnote)
                             .foregroundStyle(HexTheme.textMuted)
                             .fixedSize(horizontal: false, vertical: true)
                     }

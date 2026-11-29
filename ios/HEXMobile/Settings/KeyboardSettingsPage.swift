@@ -350,7 +350,7 @@ struct KeyboardSettingsPage: View {
                         confirmingClearEmoji = true
                     } label: {
                         Text("Clear emoji history")
-                            .font(.system(size: 15, weight: .regular))
+                            .font(.body)
                             .foregroundStyle(emojiHistoryEmpty ? HexTheme.textFaint : HexTheme.danger)
                             .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
                             .padding(.horizontal, 16)
@@ -368,7 +368,7 @@ struct KeyboardSettingsPage: View {
             }
 
             TextField("Test keyboard…", text: $practiceText, axis: .vertical)
-                .font(.system(size: 15))
+                .font(.body)
                 .foregroundStyle(HexTheme.textBase)
                 .lineLimit(1...4)
                 .padding(.horizontal, 16)

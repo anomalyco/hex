@@ -81,7 +81,7 @@ struct SettingsSectionHeader: View {
 
     var body: some View {
         Text(title)
-            .font(.system(size: 13, weight: .medium))
+            .font(.subheadline.weight(.medium))
             .foregroundStyle(HexTheme.textMuted)
             .padding(.leading, 16)
             .padding(.top, 12)
@@ -107,11 +107,11 @@ struct SettingsRowLabel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 15, weight: .regular))
+                .font(.body)
                 .foregroundStyle(HexTheme.textBase)
             if let detail {
                 Text(detail)
-                    .font(.system(size: 12))
+                    .font(.footnote)
                     .foregroundStyle(HexTheme.textMuted)
             }
         }
@@ -123,6 +123,7 @@ struct SettingsToggleRow: View {
     let title: String
     var detail: String?
     @Binding var isOn: Bool
+    @ScaledMetric(relativeTo: .body) private var minHeight: CGFloat = 54
 
     var body: some View {
         Toggle(isOn: $isOn) {
@@ -131,7 +132,7 @@ struct SettingsToggleRow: View {
         .tint(HexTheme.success)
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .frame(minHeight: 50)
+        .frame(minHeight: minHeight)
     }
 }
 
@@ -140,25 +141,28 @@ struct SettingsLinkLabel: View {
     let title: String
     var icon: String?
     var trailingIcon = "chevron.right"
+    @ScaledMetric(relativeTo: .body) private var iconWidth: CGFloat = 24
+    @ScaledMetric(relativeTo: .body) private var minHeight: CGFloat = 54
 
     var body: some View {
         HStack(spacing: 12) {
             if let icon {
                 Image(systemName: icon)
-                    .font(.system(size: 15, weight: .regular))
+                    .font(.body)
                     .foregroundStyle(HexTheme.textMuted)
-                    .frame(width: 22)
+                    .frame(width: iconWidth)
             }
             Text(title)
-                .font(.system(size: 15, weight: .regular))
+                .font(.body)
                 .foregroundStyle(HexTheme.textBase)
             Spacer(minLength: 8)
             Image(systemName: trailingIcon)
-                .font(.system(size: 13, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(HexTheme.textMuted)
         }
         .padding(.horizontal, 16)
-        .frame(minHeight: 50)
+        .padding(.vertical, 10)
+        .frame(minHeight: minHeight)
         .contentShape(Rectangle())
     }
 }
@@ -170,11 +174,11 @@ struct SettingsMenuValue: View {
     var body: some View {
         HStack(spacing: 5) {
             Text(value)
-                .font(.system(size: 15, weight: .regular))
+                .font(.body)
                 .foregroundStyle(HexTheme.textMuted)
                 .lineLimit(1)
             Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 11, weight: .medium))
+                .font(.caption.weight(.medium))
                 .foregroundStyle(HexTheme.textMuted)
         }
         .padding(.vertical, 6)
@@ -188,6 +192,7 @@ struct SettingsSegments<Item: Hashable>: View {
     let selected: Item
     let label: KeyPath<Item, String>
     let onSelect: (Item) -> Void
+    @ScaledMetric(relativeTo: .subheadline) private var segmentHeight: CGFloat = 30
 
     var body: some View {
         HStack(spacing: 2) {
@@ -197,12 +202,12 @@ struct SettingsSegments<Item: Hashable>: View {
                     onSelect(item)
                 } label: {
                     Text(item[keyPath: label])
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(isSelected ? HexTheme.textBase : HexTheme.textMuted)
                         .padding(.horizontal, 10)
-                        .frame(height: 28)
+                        .frame(minHeight: segmentHeight)
                         .background(
                             isSelected ? Color.white.opacity(0.14) : Color.clear,
                             in: RoundedRectangle(cornerRadius: 7, style: .continuous)
