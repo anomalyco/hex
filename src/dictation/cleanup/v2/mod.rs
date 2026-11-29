@@ -15,6 +15,7 @@
 //! and History says why.
 
 mod bpe;
+mod budget;
 mod clock;
 mod decode;
 mod itn;
@@ -24,13 +25,14 @@ mod post;
 mod render;
 mod runtime;
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::guard::{CleanupGuard, Policy, ProtectedTerms};
 use super::stage::Skip;
 use super::words::Words;
 use crate::dictation::processor::ProcessingObservation;
 use crate::dictation::vocabulary::VocabularyEntry;
+use budget::Budget;
 use decode::Action;
 use runtime::Scored;
 
@@ -73,20 +75,13 @@ pub(super) fn clean(
     let protected = ProtectedTerms::new(all_terms.clone());
     let compounds = post::CompoundVocabulary::new(all_terms);
     // A model still loading (the first dictation after launch) is given
-    // the time a load and its warm-up run take; a warm one, the budget.
-    let budget = if TAGGER.loaded() {
-        super::stage::TIME_BUDGET
-    } else {
-        COLD_BUDGET
-    };
+    // the time a load and its warm-up run take; a warm one, time for each
+    // of its windows.
+    let budget = Budget::for_text(text, TAGGER.loaded());
     clean_with(text, &protected, &compounds, budget, |lines, deadline| {
         TAGGER.score(lines, deadline)
     })
 }
-
-/// How long a dictation waits for a model that is not loaded yet: its load
-/// (about 30 ms Core ML / ~85 ms ONNX) and warm-up run, with room.
-const COLD_BUDGET: Duration = Duration::from_millis(1_000);
 
 /// A test's dictation is tagged by the stand-in its thread names, and stays
 /// as heard without one: no test loads the real model.
@@ -109,7 +104,7 @@ pub(super) fn clean(
         text,
         &protected,
         &compounds,
-        super::stage::TIME_BUDGET,
+        Budget::Warm(budget::WARM),
         |lines, _| tagger.map(|delete| tests::deleting(delete, &lines)),
     )
 }
@@ -138,11 +133,12 @@ fn clean_with(
     text: &str,
     protected: &ProtectedTerms,
     compounds: &post::CompoundVocabulary,
-    budget: Duration,
+    budget: Budget,
     score: impl FnOnce(Vec<Vec<String>>, Instant) -> Result<Vec<Scored>, Skip>,
 ) -> (String, Option<ProcessingObservation>) {
     let started = Instant::now();
-    let outcome = tagged(text, protected, compounds, started + budget, score);
+    let deadline = started + budget.duration();
+    let outcome = tagged(text, protected, compounds, deadline, score);
     let latency_ms = started.elapsed().as_millis() as u64;
     let observation = |fallback| ProcessingObservation {
         profile: PROFILE.into(),
@@ -168,14 +164,14 @@ fn clean_with(
         }
         Err(skip) => {
             let reason = match skip {
-                Skip::Late if budget > super::stage::TIME_BUDGET => format!(
-                    "the cleanup model was still loading after {} ms",
-                    budget.as_millis()
-                ),
+                Skip::Late => budget.late(),
                 _ => skip.reason(),
             };
+            // A late answer's own run time is logged by the tagger when it
+            // lands; this is how long the dictation waited.
             tracing::warn!(
                 latency_ms,
+                budget_ms = budget.duration().as_millis() as u64,
                 %reason,
                 "dictation tagger v2 cleanup kept the words as heard"
             );
@@ -278,6 +274,7 @@ mod real_model_tests;
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::time::Duration;
 
     use super::decode::{ACTIONS, CASES, Decode, PUNCTS, SPANS, WordLogits};
     use super::*;
@@ -324,7 +321,7 @@ mod tests {
             text,
             &protected,
             &compounds,
-            Duration::from_secs(5),
+            Budget::Warm(Duration::from_secs(5)),
             |lines, _| Ok(deleting(delete, &lines)),
         )
     }
@@ -392,7 +389,7 @@ mod tests {
             said,
             &protected,
             &compounds,
-            Duration::from_secs(5),
+            Budget::Warm(Duration::from_secs(5)),
             |lines, _| {
                 let mut scored = deleting(&[], &lines);
                 scored[0].words[6].punct[2] = 6.0; // PERIOD after "first"
@@ -417,21 +414,21 @@ mod tests {
         let compounds = post::CompoundVocabulary::default();
         for (skip, why) in [
             (Skip::NotInstalled, "the cleanup v2 model is not installed"),
-            (Skip::Late, "the cleanup took longer than 150 ms"),
+            (Skip::Late, "the cleanup took longer than 350 ms"),
             (Skip::Failed("no model".into()), "no model"),
         ] {
             let (text, observation) = clean_with(
                 said,
                 &protected,
                 &compounds,
-                super::super::stage::TIME_BUDGET,
+                Budget::Warm(budget::WARM),
                 |_, _| Err(skip),
             );
             assert_eq!(text, said);
             assert_eq!(observation.unwrap().fallback.as_deref(), Some(why));
         }
         // A model still loading past the cold budget says so.
-        let (_, observation) = clean_with(said, &protected, &compounds, COLD_BUDGET, |_, _| {
+        let (_, observation) = clean_with(said, &protected, &compounds, Budget::Loading, |_, _| {
             Err(Skip::Late)
         });
         assert_eq!(
@@ -443,7 +440,7 @@ mod tests {
             said,
             &protected,
             &compounds,
-            Duration::from_secs(5),
+            Budget::Warm(Duration::from_secs(5)),
             |lines, _| {
                 let mut scored = deleting(&["um"], &lines);
                 scored[0].words.pop();
@@ -456,7 +453,7 @@ mod tests {
             said,
             &protected,
             &compounds,
-            Duration::from_secs(5),
+            Budget::Warm(Duration::from_secs(5)),
             |_, _| Ok(Vec::new()),
         );
         assert!(observation.unwrap().fallback.is_some());
@@ -465,7 +462,7 @@ mod tests {
             " \n ",
             &protected,
             &compounds,
-            Duration::from_secs(5),
+            Budget::Warm(Duration::from_secs(5)),
             |_, _| panic!("asked about no words"),
         );
         assert_eq!(text, " \n ");

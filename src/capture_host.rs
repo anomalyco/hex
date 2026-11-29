@@ -70,6 +70,8 @@ mod drawing;
 // them yet.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 mod library;
+#[cfg(test)]
+mod log_privacy_tests;
 mod microphone;
 mod outcomes;
 mod own_windows;
@@ -424,7 +426,8 @@ impl Sealed for scrawl_capture::capture::SealedCapture {
         tracing::info!(
             bundle = %finished.dir.display(),
             duration_ms = finished.duration_ms,
-            summary = %finished.summary,
+            // Counts only: the summary holds the capture's transcript.
+            summary_chars = finished.summary.chars().count(),
             "capture written"
         );
         Ok(Written {

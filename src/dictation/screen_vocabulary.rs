@@ -8,9 +8,8 @@
 //! text.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 #[cfg(target_os = "macos")]
 use std::thread;
 
@@ -147,6 +146,47 @@ struct Candidate {
     first: usize,
 }
 
+/// The recording capture's terms, as soon as its read finds them, for work
+/// that runs before the capture finishes: a long dictation's pause chunks are
+/// decoded with them (`transcription::engine::PauseChunks`). Each read and
+/// each cancel starts a new generation, so a read that lands late never
+/// reaches the next capture.
+static LIVE: Mutex<Live> = Mutex::new(Live {
+    generation: 0,
+    terms: Vec::new(),
+});
+
+struct Live {
+    generation: u64,
+    terms: Vec<String>,
+}
+
+fn live_slot() -> std::sync::MutexGuard<'static, Live> {
+    LIVE.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+/// Starts a new generation with no terms, and returns it.
+fn renew() -> u64 {
+    let mut live = live_slot();
+    live.generation += 1;
+    live.terms.clear();
+    live.generation
+}
+
+/// Sets the terms for `generation`, unless a cancel or a newer read
+/// started since.
+fn publish(generation: u64, terms: &[String]) {
+    let mut live = live_slot();
+    if live.generation == generation {
+        live.terms = terms.to_vec();
+    }
+}
+
+/// The recording capture's terms so far: none until its read finishes.
+pub(crate) fn live() -> Vec<String> {
+    live_slot().terms.clone()
+}
+
 /// One capture's screen vocabulary read: at most one waiting result and at
 /// most one running reader. `recognition::context_watch` starts it as the
 /// capture becomes real and takes it when the capture finishes.
@@ -165,7 +205,7 @@ impl ScreenVocabulary {
     pub(crate) fn start(&mut self, pending: bool) {
         let reading =
             crate::labs::screen_vocabulary() && crate::dictation::vocabulary::uses_terms();
-        let Some(sender) = self.begin(pending, reading) else {
+        let Some((sender, generation)) = self.begin(pending, reading) else {
             return;
         };
         let running = self.running.clone();
@@ -181,6 +221,7 @@ impl ScreenVocabulary {
                 }
                 let _done = Done(running);
                 if let Some(terms) = from_focused_window() {
+                    publish(generation, &terms);
                     let _ = sender.send(terms);
                 }
             });
@@ -194,13 +235,13 @@ impl ScreenVocabulary {
     /// Claims the one read slot. `pending` is the capture's state and
     /// `reading` the lab and model gate; a read already waiting or a reader
     /// still running keeps this one from starting.
-    fn begin(&mut self, pending: bool, reading: bool) -> Option<mpsc::Sender<Vec<String>>> {
+    fn begin(&mut self, pending: bool, reading: bool) -> Option<(mpsc::Sender<Vec<String>>, u64)> {
         if !pending || !reading || self.read.is_some() || self.running.load(Ordering::Acquire) {
             return None;
         }
         let (sender, read) = mpsc::channel();
         self.read = Some(read);
-        Some(sender)
+        Some((sender, renew()))
     }
 
     /// This capture's terms, if the read finished before its run.
@@ -215,15 +256,17 @@ impl ScreenVocabulary {
     /// read is discarded instead of reaching another dictation.
     pub(crate) fn cancel(&mut self) {
         self.read = None;
+        renew();
     }
 
     /// A read that answers at once, for the sequence tests.
     #[cfg(test)]
     fn read_now(&mut self, pending: bool, reading: bool, terms: &[&str]) -> bool {
-        let Some(sender) = self.begin(pending, reading) else {
+        let Some((sender, generation)) = self.begin(pending, reading) else {
             return false;
         };
-        let terms = terms.iter().map(|term| (*term).to_string()).collect();
+        let terms: Vec<String> = terms.iter().map(|term| (*term).to_string()).collect();
+        publish(generation, &terms);
         sender.send(terms).expect("the read's receiver is held");
         true
     }
@@ -769,6 +812,29 @@ mod context_watch {
         // The next capture's own read is the only one that reaches it.
         assert!(screen.read_now(true, true, &["Rune"]));
         assert_eq!(screen.take(), ["Rune"]);
+    }
+
+    /// A long dictation's pause chunks see the terms as soon as the read
+    /// lands, and a read cancelled or replaced never reaches the next capture.
+    #[test]
+    fn the_recording_captures_terms_are_live_until_the_next_capture() {
+        let mut screen = ScreenVocabulary::default();
+        screen.cancel();
+        assert!(super::live().is_empty());
+        assert!(screen.read_now(true, true, &["Qdrant"]));
+        assert_eq!(super::live(), ["Qdrant"]);
+        // Finishing takes the read but keeps the terms for chunks sealed
+        // by the release.
+        assert_eq!(screen.take(), ["Qdrant"]);
+        assert_eq!(super::live(), ["Qdrant"]);
+        // The next press cancels them.
+        screen.cancel();
+        assert!(super::live().is_empty());
+        // A reader of an earlier generation publishes nothing.
+        let (_, stale) = screen.begin(true, true).expect("a read starts");
+        screen.cancel();
+        super::publish(stale, &["Stale".to_string()]);
+        assert!(super::live().is_empty());
     }
 
     #[test]

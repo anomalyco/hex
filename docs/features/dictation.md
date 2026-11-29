@@ -730,7 +730,8 @@ writes spoken numbers, amounts, times, units, emails, links, and code as text
 
 ```text
 Words, one line at a time -> byte-level BPE (the folder's tokenizer.json)
-  -> Core ML on macOS / pure-Rust ONNX (`tract-onnx`) on Windows & Linux (CPU only, 150 ms)
+  -> Core ML on macOS / pure-Rust ONNX (`tract-onnx`) on Windows & Linux (CPU only; 350 ms, plus 150 ms
+     per further 512-token window, at most 1 s)
   -> four heads per word
   -> KEEP bias + minimum edit probability (runtime.json)
   -> a correction keeps its words unless it has both a cue and what it takes back

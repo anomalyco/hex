@@ -961,7 +961,8 @@ impl SealedReplay {
             video_duration_ms,
             total_duration_ms,
             words,
-            summary = %summary,
+            // Counts only: the summary holds the capture's transcript.
+            summary_chars = summary.chars().count(),
             "15 s replay capture written"
         );
         Ok(Written {
