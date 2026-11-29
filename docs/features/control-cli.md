@@ -9,7 +9,9 @@ Agent or terminal                                  // control.cli; every OS
 │   ├── Speech -> the loaded model's device ("Vulkan — AMD Radeon RX 9060 XT"),
 │   │   or "CPU (GPU start crashed twice)" after a Windows GPU-start
 │   │   crash; omitted before a load, once unloaded, and on macOS
-│   ├── Wayland listener -> its warning names a missing wl-copy before paste fails
+│   ├── Wayland listener -> its warning names a missing wl-copy before paste fails,
+│   │   or a missing wtype where the compositor's virtual keyboard is the only way
+│   │   to paste (no RemoteDesktop portal)
 │   ├── Capture -> listener query: shortcut/CLI or SDK recording, including a
 │   │   pending microphone start and release tail, plus accepted output jobs
 │   │   └── Listener does not answer -> capture unknown, never inferred idle from logs
