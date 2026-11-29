@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, eyre};
 
+mod clock;
+
+use self::clock::CaptureClock;
 use super::warning::{SilenceAction, SilencePolicy, SilenceRecovery, TrackWarnings};
 use super::{AudioPacket, MeetingSource, SAMPLE_RATE};
 use crate::dictation::StreamingResampler;
@@ -82,15 +85,46 @@ impl PacketSink {
         self.deliver(sample_rate, samples, pts_us, muted, true);
     }
 
+    /// [`Self::send`] for a chunk the input stream timed: placed on the
+    /// shared clock by when it was captured, so chunks that queued while the
+    /// source's loop was busy are not mistaken for an outage.
+    fn send_captured(
+        &self,
+        sample_rate: u32,
+        samples: Vec<f32>,
+        captured: crate::audio::CaptureInstant,
+        clock: &mut CaptureClock,
+    ) {
+        let arrival_us = clock.arrival_us(captured, self.elapsed_us());
+        self.deliver_at(sample_rate, samples, None, microphone_muted(), true, arrival_us);
+    }
+
+    fn elapsed_us(&self) -> u64 {
+        self.clock.elapsed().as_micros() as u64
+    }
+
     /// Delivers one packet. `observe` says whether it is evidence about the
     /// stream for the system track's digital-silence watch.
     fn deliver(
+        &self,
+        sample_rate: u32,
+        samples: Vec<f32>,
+        pts_us: Option<i64>,
+        muted: bool,
+        observe: bool,
+    ) {
+        let arrival_us = self.elapsed_us();
+        self.deliver_at(sample_rate, samples, pts_us, muted, observe, arrival_us);
+    }
+
+    fn deliver_at(
         &self,
         sample_rate: u32,
         mut samples: Vec<f32>,
         pts_us: Option<i64>,
         muted: bool,
         observe: bool,
+        arrival_us: u64,
     ) {
         if samples.is_empty() {
             return;
@@ -115,7 +149,7 @@ impl PacketSink {
         let packet = AudioPacket {
             source: self.source,
             pts_us,
-            arrival_us: self.clock.elapsed().as_micros() as u64,
+            arrival_us,
             position: 0,
             sample_rate,
             samples,
@@ -856,6 +890,8 @@ fn recording_processes(uid: Option<&str>) -> Option<Vec<i32>> {
 struct MicrophoneSource {
     input: crate::audio::AudioInput,
     resample: To16k,
+    /// The current input's capture times on the meeting clock.
+    capture_clock: CaptureClock,
     last_audio: Instant,
     /// The per-chunk digital silence decision, sharing this recording's
     /// reopen budget and retry count with every reopened stream.
@@ -964,6 +1000,7 @@ impl MicrophoneSource {
             silence: SilencePolicy::new(resample.rate, silence_recovery, warning),
             warnings,
             resample,
+            capture_clock: CaptureClock::default(),
             last_audio: Instant::now(),
             selected,
             selection_revision,
@@ -1101,6 +1138,8 @@ impl MicrophoneSource {
         self.silence.forget_release();
         self.silence.clear_renegotiation();
         self.input = input;
+        // The new input's timestamps share nothing with the old one's.
+        self.capture_clock = CaptureClock::default();
         self.last_audio = Instant::now();
     }
 }
@@ -1109,14 +1148,22 @@ impl LiveSource for MicrophoneSource {
     fn poll(&mut self, sink: &PacketSink) -> std::result::Result<(), String> {
         self.follow_route();
         match self.input.recv_timeout(POLL_INTERVAL) {
-            crate::audio::AudioInputEvent::Chunk { samples, .. } => {
+            crate::audio::AudioInputEvent::Chunk {
+                samples,
+                captured_through,
+            } => {
                 self.last_audio = Instant::now();
                 let action = self.silence.observe(
                     &samples,
                     self.call_app_holds_device(),
                     crate::transcription::engine::dictation_busy,
                 );
-                sink.send(SAMPLE_RATE, self.resample.push(&samples), None);
+                sink.send_captured(
+                    SAMPLE_RATE,
+                    self.resample.push(&samples),
+                    captured_through,
+                    &mut self.capture_clock,
+                );
                 match action {
                     SilenceAction::Reopen => {
                         self.silence.request_renegotiation();

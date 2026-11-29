@@ -1936,6 +1936,11 @@ digitally silent after carrying sound)
   -> Retried every 0.5-5 s until it reopens or the meeting stops
   -> Resumes into the same track; silence fills the gap (>= 1 s) on the
      shared capture clock, recorded in the manifest as track `gaps`
+  -> Microphone chunks are placed by their capture time, so audio that
+     queued while the source's loop was busy (opening an input, asking
+     Core Audio for the call app's input) is not padded as a gap; padding
+     it put the microphone behind the system track and out of echo
+     suppression's reach (#3106; checks in meeting/capture/clock.rs)
   -> Rolling transcription restarts that source after the gap; the padded WAV
      keeps the final pass on the same timeline
   -> The digital-silence check runs on every OS through the shared source
