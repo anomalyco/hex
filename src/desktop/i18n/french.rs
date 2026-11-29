@@ -1043,6 +1043,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("A Parakeet v3 retrain with fewer wrong words in its 25 languages", "Une version réentraînée de Parakeet v3, avec moins de mots erronés dans ses 25 langues"),
     ("Parakeet v3, retrained for fewer wrong words", "Parakeet v3, réentraîné pour moins de mots erronés"),
     ("Chinese and 29 more, and it reads your vocabulary", "Le chinois et 29 autres, et il lit votre vocabulaire"),
+    ("Chinese and 29 more, with fewer wrong words. A big download", "Chinois et 29 autres, avec moins de mots erronés. Un gros téléchargement"),
     ("Egyptian Arabic, mixed with English", "Arabe égyptien, mêlé d'anglais"),
     ("Whisper, tuned for Hebrew", "Whisper, ajusté pour l'hébreu"),
     ("IBM's model for seven languages, with punctuation", "Le modèle d'IBM pour sept langues, avec ponctuation"),

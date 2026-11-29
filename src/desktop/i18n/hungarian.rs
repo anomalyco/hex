@@ -1029,6 +1029,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("A Parakeet v3 retrain with fewer wrong words in its 25 languages", "Újratanított Parakeet v3, kevesebb hibás szóval a 25 nyelvén"),
     ("Parakeet v3, retrained for fewer wrong words", "Parakeet v3, kevesebb hibás szóra újratanítva"),
     ("Chinese and 29 more, and it reads your vocabulary", "Kínai és még 29 nyelv, és olvassa a szókincsét"),
+    ("Chinese and 29 more, with fewer wrong words. A big download", "Kínai és még 29 nyelv, kevesebb hibás szóval. Nagy letöltés"),
     ("Egyptian Arabic, mixed with English", "Egyiptomi arab, angollal keverve"),
     ("Whisper, tuned for Hebrew", "Whisper, héberre hangolva"),
     ("IBM's model for seven languages, with punctuation", "Az IBM modellje hét nyelvre, írásjelekkel"),

@@ -103,6 +103,22 @@ const SENSEVOICE_RECORD: BenchmarkRecord = BenchmarkRecord {
     value: 10.12,
     ..QWEN3_ASR_RECORD
 };
+/// transcribe.cpp's catalog record (`catalog/qwen3-asr-1.7b.json`) for the
+/// Q8_0 file on the full FLEURS Indonesian test split, legacy-published with
+/// no engine revision or hardware. On the same catalog Whisper
+/// large-v3-turbo scores 7.20% and Qwen3-ASR 0.6B 8.49%; Hex has not run it.
+const QWEN3_ASR_17B_RECORD: BenchmarkRecord = BenchmarkRecord {
+    metric: ErrorMetric::Wer,
+    value: 5.37,
+    language: "id",
+    dataset: Some("FLEURS test"),
+    source: Some("transcribe.cpp benchmark record, legacy-published"),
+    source_revision: None,
+    utterances: Some(687),
+    batch_size: Some(8),
+    timestamps: Some(false),
+    hardware: None,
+};
 const QWENCLEO_RECORD: BenchmarkRecord = BenchmarkRecord {
     dataset: Some("Author's Egyptian Arabic test"),
     source: Some("The model author's own evaluation"),
@@ -241,6 +257,7 @@ pub fn benchmark(model: &ModelDefinition) -> Option<BenchmarkRecord> {
     match model.id {
         TranscriptionModelId::Qwen3Asr06B => Some(QWEN3_ASR_RECORD),
         TranscriptionModelId::SenseVoiceSmall => Some(SENSEVOICE_RECORD),
+        TranscriptionModelId::Qwen3Asr17B => Some(QWEN3_ASR_17B_RECORD),
         TranscriptionModelId::QwenCleoAsr17B => Some(QWENCLEO_RECORD),
         TranscriptionModelId::IvritWhisperLargeV3Turbo => Some(IVRIT_WHISPER_RECORD),
         TranscriptionModelId::ParakeetUltra => Some(PARAKEET_ULTRA_RECORD),

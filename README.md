@@ -51,6 +51,7 @@ Settings' picker offers more, among others:
 - Cohere Transcribe: the fewest wrong words, in 14 languages; a big download
 - Whisper large-v3-turbo: almost any language, and it reads your vocabulary
 - Qwen3-ASR 0.6B: Chinese and 29 more, and it reads your vocabulary
+- Qwen3-ASR 1.7B: the same languages with fewer wrong words; a big download
 - SenseVoice Small: Chinese, Japanese, Korean and English; a small download
 - Nemotron 3.5 ASR: writes while you talk, in 27 languages
 - Granite Speech 5.0: IBM's model, seven languages, with punctuation
