@@ -26,11 +26,13 @@ struct DictationLanguageRow: View {
                     Text("Dictation language")
                         .font(.body)
                         .foregroundStyle(HexTheme.textBase)
+                        .settingsRowTitle()
                     if dictation.dictationLanguage == nil, let detail = followsKeyboard ?? automaticName {
                         Text(detail)
                             .font(.footnote)
                             .foregroundStyle(HexTheme.textMuted)
                             .lineLimit(followsKeyboard == nil ? 1 : 2)
+                            .settingsRowDetail()
                     }
                 }
             } control: {

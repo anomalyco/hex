@@ -109,10 +109,12 @@ struct SettingsRowLabel: View {
             Text(title)
                 .font(.body)
                 .foregroundStyle(HexTheme.textBase)
+                .settingsRowTitle()
             if let detail {
                 Text(detail)
                     .font(.footnote)
                     .foregroundStyle(HexTheme.textMuted)
+                    .settingsRowDetail()
             }
         }
     }
@@ -193,8 +195,73 @@ extension DynamicTypeSize {
     static var settingsSegmentsStack: DynamicTypeSize { .xxLarge }
 }
 
-/// A row's label beside its control, or from `stacksFrom` up the label above the control so
-/// neither is squeezed.
+extension EnvironmentValues {
+    /// Inside a `SettingsAdaptiveRow` laid out side by side: the label's title keeps to one
+    /// line, and only the title counts toward whether the row fits.
+    @Entry var settingsRowSideBySide = false
+    /// Inside a stacked `SettingsAdaptiveRow`: `SettingsSegments` fills the row's width.
+    @Entry var settingsSegmentsFill = false
+}
+
+extension View {
+    /// A settings row label's title: on one line while its row is side by side, so a title
+    /// that would wrap beside the control stacks the row instead.
+    func settingsRowTitle() -> some View {
+        modifier(SettingsRowTitle())
+    }
+
+    /// A settings row label's description: it wraps beside the control without deciding
+    /// whether the row fits.
+    func settingsRowDetail() -> some View {
+        modifier(SettingsRowDetail())
+    }
+}
+
+private struct SettingsRowTitle: ViewModifier {
+    @Environment(\.settingsRowSideBySide) private var sideBySide
+
+    func body(content: Content) -> some View {
+        if sideBySide {
+            content
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        } else {
+            content
+        }
+    }
+}
+
+private struct SettingsRowDetail: ViewModifier {
+    @Environment(\.settingsRowSideBySide) private var sideBySide
+
+    func body(content: Content) -> some View {
+        if sideBySide {
+            NoIdealWidth { content }
+        } else {
+            content
+        }
+    }
+}
+
+/// Lays its content out in the width it's given, but asks for none when asked for its ideal
+/// width, as `ViewThatFits` does.
+private struct NoIdealWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let content = subviews.first else { return .zero }
+        guard proposal.width != nil else {
+            return CGSize(width: 0, height: content.sizeThatFits(proposal).height)
+        }
+        return content.sizeThatFits(proposal)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
+/// A row's label beside its control while the label's title fits on one line there,
+/// otherwise (and always from `stacksFrom` up) the label above the control so neither is
+/// squeezed.
 struct SettingsAdaptiveRow<Label: View, Control: View>: View {
     var stacksFrom: DynamicTypeSize = .settingsSegmentsStack
     @ViewBuilder var label: Label
@@ -203,18 +270,27 @@ struct SettingsAdaptiveRow<Label: View, Control: View>: View {
 
     var body: some View {
         if dynamicTypeSize >= stacksFrom {
-            VStack(alignment: .leading, spacing: 8) {
-                label
-                control
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            stacked
         } else {
-            HStack(spacing: 12) {
-                label
-                Spacer(minLength: 8)
-                control
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    label
+                    Spacer(minLength: 8)
+                    control
+                }
+                .environment(\.settingsRowSideBySide, true)
+                stacked
             }
         }
+    }
+
+    private var stacked: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            label
+            control
+                .environment(\.settingsSegmentsFill, true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -224,9 +300,9 @@ extension SettingsAdaptiveRow where Label == SettingsRowLabel {
     }
 }
 
-/// A small segmented control in the settings rows' style. From `.settingsSegmentsStack` up it
-/// fills the width with equal segments, or, where a label wouldn't fit on one line beside the
-/// others, puts the segments one under another.
+/// A small segmented control in the settings rows' style. Under a stacked row's label, and
+/// from `.settingsSegmentsStack` up, it fills the width with equal segments, or, where a label
+/// wouldn't fit on one line beside the others, puts the segments one under another.
 struct SettingsSegments<Item: Hashable>: View {
     let items: [Item]
     let selected: Item
@@ -234,10 +310,11 @@ struct SettingsSegments<Item: Hashable>: View {
     let onSelect: (Item) -> Void
     @ScaledMetric(relativeTo: .subheadline) private var segmentHeight: CGFloat = 30
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.settingsSegmentsFill) private var fillsRow
 
     var body: some View {
         Group {
-            if dynamicTypeSize >= .settingsSegmentsStack {
+            if fillsRow || dynamicTypeSize >= .settingsSegmentsStack {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 2) { segments(fill: true, wraps: false) }
                     VStack(spacing: 2) { segments(fill: true, wraps: true) }
