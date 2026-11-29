@@ -583,7 +583,7 @@ Keyboard". There it fixed "I dont know" and "Dont do it" to "don't", kept "est" 
 thin ("je pense" became "he pence"), so how it weighs French there is unverified.
 **한국어 (두벌식):** Settings › Labs › Korean keyboard (off by
 default, `experiments.koreanKeyboard`) adds 한국어 to the list: the standard Dubeolsik rows
-with shift's ㅃㅉㄸㄲㅆ and ㅒㅖ, and no qwerty/azerty choice. `HangulComposer` composes each
+with shift's ㅃㅉㄸㄲㅆ and ㅒㅖ, 한글 on the 123, #+= and emoji return-to-letters key (`KeyboardLanguage.lettersKeyLabel`), and no qwerty/azerty choice. `HangulComposer` composes each
 syllable in the field (한, then delete to 하, ㅎ, nothing; ㅘ splits to ㅗ; 닭 + ㅗ → 달고,
 한 + ㅏ → 하나), the keyboard replacing only the run's changed characters through
 `deleteBackward`/`insertText` (no marked text). Space, return, punctuation, a page or
@@ -1045,7 +1045,7 @@ many letters as row 1, as AZERTY's does), the left shift is a letter wide (1.061
 and delete, return and the right shift take what's left; the bottom row's keys are the same
 in every language. The 123 and #+= pages follow Apple's: digits and delete, @ # $ & * ( ) '
 " (€ £ ¥ _ ^ [ ] { } on #+=) and return, a page key either side of % - + = / ; : and the two
-two-symbol keys (§ | ~ … \ < > ! ? on #+=), and row 4 as the letters' with ABC; Hex has no
+two-symbol keys (§ | ~ … \ < > ! ? on #+=), and row 4 as the letters' with ABC (한글 on Korean); Hex has no
 undo or redo key there, so ABC takes the room of Apple's undo and second ABC.
 German is QWERTZ without ü, ö and ä as Apple's iPad German is, holding them on u, o and a.
 Measured against Apple's iPad mini in English, German and French (every key within a point);

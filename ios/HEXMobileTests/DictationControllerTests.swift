@@ -556,6 +556,169 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertNotEqual(bridge.snapshot().state, .recording)
     }
 
+    func testPhoneCallInterruptionPreservesSuspendedWarmSessionAndResumesAfterCall() async throws {
+        var now = 20_000.0
+        let audio = FakeAudioManager()
+        let transcriber = ControlledTranscriber()
+        await transcriber.setCannedOutput("Saved before call.")
+        let bridge = KeyboardBridge(defaults: defaults)
+
+        let controller = DictationController(
+            audio: audio,
+            keyboardBridge: bridge,
+            transcriber: transcriber,
+            transcriberFactory: { transcriber },
+            now: { now },
+            autoPrepareOnInit: false
+        )
+        controller.prepareModel()
+        try await settle()
+        controller.selectWarmDuration(.fifteenMinutes)
+        try await settle()
+        XCTAssertTrue(controller.warmSession.isWarm)
+        XCTAssertTrue(audio.isKeepaliveRunning)
+
+        // Start a real dictation (>= 300ms) while warm, then a phone call arrives:
+        // during the call iOS rejects audio reactivation (`keepaliveShouldThrow = true`).
+        audio.nextCaptureDuration = 1.8
+        controller.startRecording(keyboardJobID: "call-long")
+        try await settle()
+        XCTAssertEqual(controller.phase, .recording)
+
+        let startsBeforeCall = audio.keepaliveStarts
+        audio.keepaliveShouldThrow = true
+        controller.handleAudioSystemEvent(.interruptionBegan)
+        try await settle()
+
+        // Warm session MUST stay suspended (not torn down to .cold) and must not attempt keepalive.
+        XCTAssertEqual(audio.keepaliveStarts, startsBeforeCall, "must not reactivate audio while suspended on a call")
+        XCTAssertFalse(audio.isKeepaliveRunning)
+        XCTAssertTrue(controller.warmSession.isWarm)
+        XCTAssertTrue(controller.warmSession.isSuspendedOnInterruption)
+        XCTAssertEqual(controller.transcript, "Saved before call.")
+
+        // Route changes, mediaServicesReset, and a mid-call keyboard handoff must preserve the suspension.
+        controller.handleAudioSystemEvent(.routeOldDeviceUnavailable(lostInput: false))
+        controller.handleAudioSystemEvent(.routeNewDeviceAvailable)
+        controller.handleAudioSystemEvent(.mediaServicesReset)
+        audio.captureShouldThrow = true
+        controller.handleKeyboardLaunch(.startRecording(jobID: "mid-call-handoff", requestedAt: now, style: .polished))
+        try await settle()
+        audio.captureShouldThrow = false
+        XCTAssertEqual(audio.keepaliveStarts, startsBeforeCall)
+        XCTAssertTrue(controller.warmSession.isWarm)
+        XCTAssertTrue(controller.warmSession.isSuspendedOnInterruption)
+
+        // Phone call ends: resume guard fires and brings keepalive back.
+        audio.keepaliveShouldThrow = false
+        now += 45
+        controller.handleAudioSystemEvent(.interruptionEnded(shouldResume: true))
+        XCTAssertTrue(controller.warmSession.isWarm)
+        XCTAssertFalse(controller.warmSession.isSuspendedOnInterruption)
+        XCTAssertTrue(audio.isKeepaliveRunning)
+        XCTAssertEqual(audio.keepaliveStarts, startsBeforeCall + 1)
+
+        // Same invariant when interrupted during a short (< 300ms) recording via cancelCurrentJob().
+        audio.nextCaptureDuration = 0.1
+        controller.startRecording(keyboardJobID: "call-short")
+        try await settle()
+        let startsBeforeShortCall = audio.keepaliveStarts
+        audio.keepaliveShouldThrow = true
+        controller.handleAudioSystemEvent(.interruptionBegan)
+        XCTAssertEqual(audio.keepaliveStarts, startsBeforeShortCall)
+        XCTAssertTrue(controller.warmSession.isSuspendedOnInterruption)
+
+        // Foregrounding while a call is still active stays suspended; once audio is available
+        // again, appBecameActive() recovers even if iOS dropped .interruptionEnded.
+        controller.appBecameActive()
+        XCTAssertTrue(controller.warmSession.isWarm)
+        XCTAssertTrue(controller.warmSession.isSuspendedOnInterruption)
+        XCTAssertFalse(audio.isKeepaliveRunning)
+
+        audio.keepaliveShouldThrow = false
+        controller.appBecameActive()
+        XCTAssertTrue(controller.warmSession.isWarm)
+        XCTAssertFalse(controller.warmSession.isSuspendedOnInterruption)
+        XCTAssertTrue(audio.isKeepaliveRunning)
+
+        // mediaServicesReset during a short warm recording restarts keepalive once (not twice).
+        audio.nextCaptureDuration = 0.1
+        controller.startRecording(keyboardJobID: "reset-short")
+        try await settle()
+        let startsBeforeReset = audio.keepaliveStarts
+        controller.handleAudioSystemEvent(.mediaServicesReset)
+        XCTAssertEqual(audio.keepaliveStarts, startsBeforeReset + 1)
+        XCTAssertTrue(audio.isKeepaliveRunning)
+    }
+
+    func testOutputOnlyRouteLossDoesNotAbortBuiltInMicDictation() async throws {
+        // Pure helper check: AirPods A2DP output disconnect leaves built-in mic active.
+        XCTAssertFalse(SystemAudioManager.didLoseAudioInput(
+            previousInputs: [iPhoneMic],
+            currentInputs: [iPhoneMic]
+        ))
+        // Empty previous inputs means no active input was lost.
+        XCTAssertFalse(SystemAudioManager.didLoseAudioInput(
+            previousInputs: [],
+            currentInputs: [iPhoneMic]
+        ))
+        // Genuine input loss (AirPods HFP or wired headset mic unplugged) returns true.
+        XCTAssertTrue(SystemAudioManager.didLoseAudioInput(
+            previousInputs: [airPods],
+            currentInputs: [iPhoneMic]
+        ))
+        XCTAssertTrue(SystemAudioManager.didLoseAudioInput(
+            previousInputs: [wiredHeadset],
+            currentInputs: [iPhoneMic]
+        ))
+        // Defensive fallback when iOS omits previousRoute.
+        XCTAssertTrue(SystemAudioManager.didLoseAudioInput(
+            previousInputs: nil,
+            currentInputs: [iPhoneMic]
+        ))
+
+        let now = 25_000.0
+        let audio = FakeAudioManager()
+        let transcriber = ControlledTranscriber()
+        await transcriber.setCannedOutput("Keep recording.")
+        let bridge = KeyboardBridge(defaults: defaults)
+
+        let controller = DictationController(
+            audio: audio,
+            keyboardBridge: bridge,
+            transcriber: transcriber,
+            transcriberFactory: { transcriber },
+            now: { now },
+            autoPrepareOnInit: false
+        )
+        controller.prepareModel()
+        try await settle()
+
+        // Active dictation on built-in mic: output-only AirPods disconnect keeps recording alive!
+        audio.nextCaptureDuration = 0.15
+        controller.startRecording(keyboardJobID: "airpods-out")
+        try await settle()
+        XCTAssertEqual(controller.phase, .recording)
+
+        controller.handleAudioSystemEvent(.routeOldDeviceUnavailable(lostInput: false))
+        XCTAssertEqual(controller.phase, .recording, "output-only route loss must not abort built-in mic recording")
+
+        // When the actual input microphone disconnects, short recording cancels cleanly.
+        controller.handleAudioSystemEvent(.routeOldDeviceUnavailable(lostInput: true))
+        XCTAssertEqual(controller.phase, .ready)
+        XCTAssertTrue(controller.transcript.isEmpty)
+
+        // When an active input disconnects after >= 300ms, spoken audio is saved and transcribed.
+        audio.nextCaptureDuration = 1.5
+        controller.startRecording(keyboardJobID: "headset-out")
+        try await settle()
+        XCTAssertEqual(controller.phase, .recording)
+        controller.handleAudioSystemEvent(.routeOldDeviceUnavailable(lostInput: true))
+        try await settle()
+        XCTAssertEqual(controller.phase, .ready)
+        XCTAssertEqual(controller.transcript, "Keep recording.")
+    }
+
     func testRecordedWAVFixtureIsValidSilentTestInput() throws {
         let bundle = Bundle(for: Self.self)
         let wavURL = try XCTUnwrap(
@@ -3750,6 +3913,10 @@ private final class FakeAudioSession: AudioSessionControlling {
 
     var microphones: [Microphone] {
         connected.filter { allowsBluetooth || ($0.port != .bluetoothHFP && $0.port != .bluetoothLE) }
+    }
+
+    var currentInputs: [Microphone] {
+        microphones
     }
 
     func setCategory(

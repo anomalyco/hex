@@ -139,19 +139,23 @@ nonisolated enum CleanupV2Span: Equatable, Sendable {
 nonisolated struct CleanupV2Tag: Equatable, Sendable {
     var action: CleanupV2Action
     var punct: CleanupV2Punct
+    /// Softmax probability of `punct` in basis points (`0...10_000`).
+    var punctProbBps: UInt16
     var casing: CleanupV2Case
     var span: CleanupV2Span
 
-    static let keep = CleanupV2Tag(action: .keep, punct: .none, casing: .keep, span: .outside)
+    static let keep = CleanupV2Tag()
 
     init(
         action: CleanupV2Action = .keep,
         punct: CleanupV2Punct = .none,
+        punctProbBps: UInt16 = 0,
         casing: CleanupV2Case = .keep,
         span: CleanupV2Span = .outside
     ) {
         self.action = action
         self.punct = punct
+        self.punctProbBps = punctProbBps
         self.casing = casing
         self.span = span
     }
@@ -256,15 +260,26 @@ nonisolated enum CleanupV2Decoder {
         return CleanupV2Action.allCases[best]
     }
 
+    /// One word's winning punctuation class and its softmax confidence in basis points (`0...10_000`).
+    static func decodePunctWithProbBps(_ logits: [Float]) -> (CleanupV2Punct, UInt16) {
+        guard logits.count == CleanupV2WordLogits.punctCount else { return (.none, 0) }
+        let best = argmax(logits)
+        let prob = softmax(logits)[best]
+        let clamped = min(1.0, max(0.0, prob))
+        let bps = UInt16((clamped * 10_000.0).rounded())
+        return (CleanupV2Punct.allCases[best], bps)
+    }
+
     /// Decodes every word's four-head logits into tags.
     static func decodeTags(_ logits: [CleanupV2WordLogits], config: CleanupV2DecodeConfig) -> [CleanupV2Tag] {
         logits.map { word in
-            let punctIndex = word.punct.count == CleanupV2WordLogits.punctCount ? argmax(word.punct) : 0
+            let (punct, punctProbBps) = decodePunctWithProbBps(word.punct)
             let caseIndex = word.casing.count == CleanupV2WordLogits.caseCount ? argmax(word.casing) : 0
             let spanIndex = word.span.count == CleanupV2WordLogits.spanCount ? argmax(word.span) : 0
             return CleanupV2Tag(
                 action: decodeAction(word.action, config: config),
-                punct: CleanupV2Punct.allCases[punctIndex],
+                punct: punct,
+                punctProbBps: punctProbBps,
                 casing: CleanupV2Case.allCases[caseIndex],
                 span: CleanupV2Span.allCases[spanIndex]
             )
@@ -342,12 +357,14 @@ nonisolated enum CleanupV2Decoder {
         "maybe", "actually", "really", "probably", "definitely", "perhaps",
     ]
 
-    private static let closers: Set<Character> = ["\"", "'", "(", ")", "[", "]", "}", "\u{201d}", "\u{2019}"]
+    static let closers: Set<Character> = ["\"", "'", "(", ")", "[", "]", "}", "\u{201d}", "\u{2019}"]
+    static let openers: Set<Character> = ["\"", "'", "(", "[", "{", "\u{201c}", "\u{2018}", "`"]
     static let dangling: Set<Character> = [",", ";", ":", "-", "\u{2014}", "\u{2013}"]
     static let trailing: Set<Character> = [",", ".", "?", "!", ";", ":"]
     private static let pauseOrPunct: Set<Character> = [",", ".", "?", "!", ";", ":"]
 
     static let pathLikeRegex = try! NSRegularExpression(pattern: "[@/:_]|[a-z][A-Z]|\\w\\.\\w")
+    static let dottedWordRegex = try! NSRegularExpression(pattern: "\\w\\.\\w")
 
     private static func lastCueEnd(_ norms: [String]) -> Int? {
         let single = norms.lastIndex(where: { cueWords.contains($0) })
@@ -773,6 +790,6 @@ nonisolated enum CleanupV2Decoder {
             return false
         }
         let bare = bares[index]
-        return bare != "i" && !bare.hasPrefix("i'")
+        return bare != "i" && !bare.hasPrefix("i'") && !bare.hasPrefix("i\u{2019}")
     }
 }

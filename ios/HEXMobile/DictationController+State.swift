@@ -44,6 +44,10 @@ extension DictationController {
             return false
         }
 
+        var canRestartKeepalive: Bool {
+            isWarm && !isSuspendedOnInterruption
+        }
+
         func remaining(at now: TimeInterval) -> TimeInterval {
             guard case .warm(let expiresAt, _) = self else { return 0 }
             return expiresAt - now

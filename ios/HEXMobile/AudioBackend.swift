@@ -4,7 +4,10 @@ import Foundation
 nonisolated enum AudioSystemEvent: Equatable, Sendable {
     case interruptionBegan
     case interruptionEnded(shouldResume: Bool)
-    case routeOldDeviceUnavailable
+    /// An audio device disconnected. `lostInput` is true only when an active input route
+    /// disappeared (not an output-only disconnect such as AirPods removed while recording
+    /// on the iPhone's built-in microphone).
+    case routeOldDeviceUnavailable(lostInput: Bool)
     case routeNewDeviceAvailable
     case mediaServicesReset
 }
@@ -295,6 +298,23 @@ final class SystemAudioManager: AudioManaging {
         try? session.prefer(input)
     }
 
+    /// Whether an `.oldDeviceUnavailable` route change actually removed an active input device.
+    /// Disconnecting A2DP headphones while recording from the iPhone's built-in microphone leaves
+    /// the built-in mic in both `previousInputs` and `currentInputs`, so active dictation keeps
+    /// recording instead of being cut off mid-sentence.
+    nonisolated static func didLoseAudioInput(
+        previousInputs: [Microphone]?,
+        currentInputs: [Microphone]
+    ) -> Bool {
+        guard let previousInputs else { return true }
+        guard !previousInputs.isEmpty else { return false }
+        return previousInputs.contains { previous in
+            !currentInputs.contains { current in
+                current.uid == previous.uid && current.port == previous.port
+            }
+        }
+    }
+
     nonisolated private static func discardSamples(
         _ buffer: AVAudioPCMBuffer,
         at time: AVAudioTime
@@ -337,6 +357,9 @@ final class SystemAudioManager: AudioManaging {
                 queue: .main
             ) { [weak self] notification in
                 let reasonRaw = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                let previousInputs = (notification.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription)?
+                    .inputs
+                    .map(Microphone.init)
                 MainActor.assumeIsolated {
                     guard let self,
                           let reasonRaw,
@@ -345,7 +368,11 @@ final class SystemAudioManager: AudioManaging {
                     }
                     switch reason {
                     case .oldDeviceUnavailable:
-                        self.onSystemEvent?(.routeOldDeviceUnavailable)
+                        let lostInput = Self.didLoseAudioInput(
+                            previousInputs: previousInputs,
+                            currentInputs: self.session.currentInputs
+                        )
+                        self.onSystemEvent?(.routeOldDeviceUnavailable(lostInput: lostInput))
                     case .newDeviceAvailable:
                         self.onSystemEvent?(.routeNewDeviceAvailable)
                     default:

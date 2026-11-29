@@ -4,9 +4,19 @@ import Foundation
 import UIKit
 
 /// Labs › Clean up what I say v2 switch in the shared App Group.
-/// Off by default; runs strictly inside the main container app (`HEXMobile`), never in `HEXKeyboard`.
+/// Off by default and gated to Debug builds until the 32.7 MB bundle downloader ships
+/// (matching desktop's `Dev` audience in `src/labs/feature.rs`). Runs strictly inside the
+/// main container app (`HEXMobile`), never in `HEXKeyboard`.
 nonisolated struct CleanupV2Settings: Sendable {
     static let enabledKey = "experiments.cleanupTaggerV2"
+
+    static var isSupportedInBuild: Bool {
+        #if DEBUG
+        true
+        #else
+        false
+        #endif
+    }
 
     private let suiteName: String?
 
@@ -20,8 +30,14 @@ nonisolated struct CleanupV2Settings: Sendable {
     }
 
     var isEnabled: Bool {
-        get { defaults?.bool(forKey: Self.enabledKey) ?? false }
-        nonmutating set { defaults?.set(newValue, forKey: Self.enabledKey) }
+        get {
+            guard Self.isSupportedInBuild else { return false }
+            return defaults?.bool(forKey: Self.enabledKey) ?? false
+        }
+        nonmutating set {
+            guard Self.isSupportedInBuild else { return }
+            defaults?.set(newValue, forKey: Self.enabledKey)
+        }
     }
 }
 
@@ -444,7 +460,7 @@ nonisolated final class CleanupV2Engine: CleanupV2Cleaning, @unchecked Sendable 
             var tags = CleanupV2Decoder.decodeTags(scored.words, config: scored.decode)
             CleanupV2Decoder.protect(words: words, tags: &tags, protectedTerms: protected)
             let rendered = compounds.join(
-                CleanupV2Decoder.render(words, tags: tags, config: scored.decode, carryMeridiem: true)
+                CleanupV2Decoder.renderV22(words, tags: tags, config: scored.decode)
             )
             if rendered.isEmpty || rendered == words.joined(separator: " ") {
                 cleanedLines.append(line)
@@ -456,7 +472,8 @@ nonisolated final class CleanupV2Engine: CleanupV2Cleaning, @unchecked Sendable 
         }
 
         let joined = cleanedLines.joined(separator: "\n")
-        return CleanupV2Post.alignEmailHandles(joined)
+        let normalized = CleanupV2Post.normalizeMixedDotEmails(joined)
+        return CleanupV2Post.alignEmailHandles(normalized)
     }
 
     private func scoreLineOnQueue(_ words: [String]) throws -> CleanupV2ScoredLine {

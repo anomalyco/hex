@@ -1,9 +1,10 @@
 import Foundation
 
-/// Cleanup v2.1 post-tagger consistency passes (mirrors `src/dictation/cleanup/v2/post.rs`):
+/// Cleanup v2.2 post-tagger consistency passes (mirrors `src/dictation/cleanup/v2/post.rs`):
 /// 1. Preserve spoken `a.m.`/`p.m.` deleted inside a time self-correction onto a bare 12-hour repair.
 /// 2. Join 2-3 adjacent plain words matching an active mixed-case or technical kebab-case vocabulary term.
-/// 3. Align a 1-edit `first.<near_last>@domain` email surname to an explicit `First Last` in the same dictation.
+/// 3. Normalize mixed-dot spoken emails ("Alex.smith at example.com" -> "alex.smith@example.com").
+/// 4. Align a 1-edit `first.<near_last>@domain` email surname to an explicit `First Last` in the same dictation.
 nonisolated enum CleanupV2Post {
     private static let attachedTimeMeridiemRegex = try! NSRegularExpression(
         pattern: "^(\\d{1,2})(?:[:.][0-5]\\d)?(a\\.m\\.?|p\\.m\\.?|am|pm)$",
@@ -22,6 +23,30 @@ nonisolated enum CleanupV2Post {
     private static let emailHandleRegex = try! NSRegularExpression(
         pattern: "\\b([A-Za-z]+)\\.([A-Za-z]{4,})@([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)"
     )
+    /// Matches a dotted email local part followed by spoken "at" and either a dotted domain
+    /// ("example.com") or a spoken-dot domain ("example dot com"), never crossing newlines.
+    private static let mixedDotEmailRegex = try! NSRegularExpression(
+        pattern: "([A-Za-z][A-Za-z0-9_-]*(?:\\.[A-Za-z][A-Za-z0-9_-]*)+)[ \\t]+[Aa][Tt][ \\t]+([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:(?:\\.|[ \\t]+[Dd][Oo][Tt][ \\t]+)[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)"
+    )
+    private static let spokenDotRegex = try! NSRegularExpression(
+        pattern: "[ \\t]+[Dd][Oo][Tt][ \\t]+"
+    )
+    /// Recognized email domain TLDs for mixed-dot email normalization (excludes source-code
+    /// extensions like `.rs`, `.ts`, `.sh`, `.so`).
+    private static let emailTLDs: Set<String> = [
+        "com", "org", "net", "io", "dev", "ai", "co", "app", "edu", "gov", "ly", "gg", "xyz", "me",
+        "uk", "ca", "de", "fr", "jp", "us", "au", "eu", "nl", "ch", "se", "nz", "in", "br", "es",
+        "it", "info", "biz",
+    ]
+    /// File extensions and web TLDs that disqualify a dotted left-hand token from being treated
+    /// as an email local part ("billing.ts at github.com", "example.com at github.com").
+    private static let localBlockedSuffixes: Set<String> = [
+        "rs", "ts", "tsx", "js", "jsx", "py", "go", "sh", "so", "md", "json", "toml", "yaml",
+        "yml", "txt", "html", "css", "scss", "sql", "swift", "kt", "java", "rb", "php", "cpp",
+        "hpp", "csv", "xml", "pdf", "png", "jpg", "jpeg", "svg", "gif", "mp3", "mp4", "wav",
+        "zip", "tar", "gz", "dmg", "pkg", "app", "exe", "dll", "log", "env", "lock", "bak", "tmp",
+        "cfg", "ini", "conf", "com", "org", "net", "io", "dev", "ai", "edu", "gov", "xyz", "gg",
+    ]
 
     private static let meridiemOrOClock: Set<String> = ["am", "pm", "a.m", "p.m", "a.m.", "p.m.", "o'clock"]
     private static let nonClockFollowers: Set<String> = [
@@ -335,6 +360,73 @@ nonisolated enum CleanupV2Post {
             }
         }
         return lowerValue
+    }
+
+    /// Normalizes mixed-dot spoken emails where ASR already inserted dots into the local part
+    /// (and usually the domain) while leaving "at" as a spoken word
+    /// ("Alex.smith at example.com" -> "alex.smith@example.com").
+    ///
+    /// Guarded strictly so normal prose ("meet at noon", "look at example.com",
+    /// "check billing.ts at github.com", "v2.1 at example.com") stays untouched.
+    static func normalizeMixedDotEmails(_ text: String) -> String {
+        guard text.contains(".") else { return text }
+        let nsText = text as NSString
+        let matches = mixedDotEmailRegex.matches(
+            in: text,
+            options: [],
+            range: NSRange(location: 0, length: nsText.length)
+        )
+        guard !matches.isEmpty else { return text }
+
+        var out = ""
+        var cursor = text.startIndex
+        var changed = false
+
+        for match in matches {
+            guard let fullRange = Range(match.range, in: text),
+                  let localRange = Range(match.range(at: 1), in: text),
+                  let domainRange = Range(match.range(at: 2), in: text) else {
+                continue
+            }
+            if fullRange.lowerBound > text.startIndex {
+                let prev = text[text.index(before: fullRange.lowerBound)]
+                if !prev.isWhitespace && !openQuotesBrackets.contains(prev) { continue }
+            }
+            if fullRange.upperBound < text.endIndex {
+                let next = text[fullRange.upperBound]
+                if !next.isWhitespace && !closePunct.contains(next) { continue }
+            }
+
+            let localLower = String(text[localRange]).lowercased()
+            let segments = localLower.split(separator: ".", omittingEmptySubsequences: false)
+            guard segments.contains(where: { $0.count >= 2 }) else { continue }
+            if let suffix = segments.last, localBlockedSuffixes.contains(String(suffix)) {
+                continue
+            }
+
+            let rawDomain = String(text[domainRange])
+            let nsDomain = rawDomain as NSString
+            let domainLower = spokenDotRegex.stringByReplacingMatches(
+                in: rawDomain,
+                options: [],
+                range: NSRange(location: 0, length: nsDomain.length),
+                withTemplate: "."
+            ).lowercased()
+            guard let dotIndex = domainLower.lastIndex(of: ".") else { continue }
+            let tld = String(domainLower[domainLower.index(after: dotIndex)...])
+            guard emailTLDs.contains(tld) else { continue }
+
+            out.append(contentsOf: text[cursor..<fullRange.lowerBound])
+            out.append(localLower)
+            out.append("@")
+            out.append(domainLower)
+            cursor = fullRange.upperBound
+            changed = true
+        }
+
+        guard changed else { return text }
+        out.append(contentsOf: text[cursor...])
+        return out
     }
 
     static func alignEmailHandles(_ text: String) -> String {

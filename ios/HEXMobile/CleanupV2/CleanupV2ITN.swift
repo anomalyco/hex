@@ -147,6 +147,9 @@ nonisolated enum CleanupV2ITN {
         while let last = result.last, trailingPunct.contains(last) {
             result.removeLast()
         }
+        if result.contains("\u{2019}") {
+            result = result.replacingOccurrences(of: "\u{2019}", with: "'")
+        }
         return result.lowercased()
     }
 
