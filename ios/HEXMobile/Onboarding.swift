@@ -180,7 +180,7 @@ struct OnboardingView: View {
             }
         }
         .frame(maxWidth: 500)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, HexTheme.pageMargin)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.onboardingPillSpace, reduceMotion ? nil : pillSpace)
         .task {

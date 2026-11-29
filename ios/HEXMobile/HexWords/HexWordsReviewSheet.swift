@@ -37,7 +37,7 @@ struct HexWordsReviewSheet: View {
                 content
             }
             .frame(maxWidth: 520, alignment: .leading)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, HexTheme.pageMargin)
             .padding(.top, 12)
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity)

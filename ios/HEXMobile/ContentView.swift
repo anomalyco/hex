@@ -435,7 +435,7 @@ struct ContentView: View {
                 }
             }
             .frame(maxWidth: 500)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, HexTheme.pageMargin)
             .padding(.top, 14)
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity)
@@ -884,7 +884,7 @@ struct ContentView: View {
                     Spacer()
                 }
                 .frame(maxWidth: 500)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, HexTheme.pageMargin)
                 .padding(.top, 14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 

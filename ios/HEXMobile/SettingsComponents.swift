@@ -40,7 +40,7 @@ struct SettingsPageScaffold<Content: View>: View {
                     content
                 }
                 .frame(maxWidth: 500)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, HexTheme.pageMargin)
                 .padding(.top, 8)
                 .padding(.bottom, 28)
                 .frame(maxWidth: .infinity)

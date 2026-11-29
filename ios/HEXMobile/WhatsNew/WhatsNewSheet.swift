@@ -32,7 +32,7 @@ struct WhatsNewSheet: View {
                 }
             }
             .frame(maxWidth: 500, alignment: .leading)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, HexTheme.pageMargin)
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity)
         }
@@ -41,7 +41,7 @@ struct WhatsNewSheet: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             OnboardingPrimaryButton(title: "Continue") { dismiss() }
                 .frame(maxWidth: 500)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, HexTheme.pageMargin)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
                 .frame(maxWidth: .infinity)

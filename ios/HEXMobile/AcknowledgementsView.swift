@@ -20,7 +20,8 @@ struct AcknowledgementsView: View {
                         }
                     }
                 }
-                .padding(20)
+                .padding(.horizontal, HexTheme.pageMargin)
+                .padding(.vertical, 20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(HexTheme.bgBase)

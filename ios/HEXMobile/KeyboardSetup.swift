@@ -372,7 +372,7 @@ struct SetupSheet: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, HexTheme.pageMargin)
         .padding(.top, 24)
         .padding(.bottom, 20)
     }
