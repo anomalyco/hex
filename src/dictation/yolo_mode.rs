@@ -18,8 +18,9 @@ pub const SETTLE: Duration = Duration::from_millis(100);
 
 /// How long after a dictation is submitted (its release plus the 200 ms
 /// release tail) Return waits, so an Escape has time to stop it. Pastes land
-/// 0.25–0.5 s after submission and Return went 100 ms later, so it delays a
-/// send by at most about 0.25 s.
+/// 0.15–0.5 s after submission and Return goes at least [`SETTLE`] later.
+/// The output worker waits for it without blocking, so the dictation itself
+/// finishes as soon as its text lands.
 #[cfg(target_os = "macos")]
 pub const ESCAPE_WINDOW: Duration = Duration::from_millis(500);
 
@@ -63,13 +64,17 @@ impl SendGate {
         self.submitted_at
     }
 
-    /// Waits until Return may go, at least `SETTLE` after the paste landed
-    /// at `pasted_at` and no sooner than `ESCAPE_WINDOW` after submission,
-    /// then answers whether it still goes: no Escape came since submission.
-    pub fn wait(self, pasted_at: Instant) -> bool {
-        let at = (self.submitted_at + ESCAPE_WINDOW).max(pasted_at + SETTLE);
-        std::thread::sleep(at.saturating_duration_since(Instant::now()));
-        self.escapes.load(Ordering::Acquire) == self.seen
+    /// When Return may go after a paste whose ⌘V went at `pasted_at`: at
+    /// least `SETTLE` after it and no sooner than `ESCAPE_WINDOW` after
+    /// submission.
+    pub fn send_at(self, pasted_at: Instant) -> Instant {
+        (self.submitted_at + ESCAPE_WINDOW).max(pasted_at + SETTLE)
+    }
+
+    /// Whether an Escape came since submission, which keeps Return from
+    /// going.
+    pub fn escaped(self) -> bool {
+        self.escapes.load(Ordering::Acquire) != self.seen
     }
 }
 
@@ -103,26 +108,24 @@ mod tests {
         let past = Instant::now() - ESCAPE_WINDOW - SETTLE;
         ESCAPES.fetch_add(1, Ordering::AcqRel);
         let gate = SendGate::on(&ESCAPES, past);
-        assert!(gate.wait(past), "an Escape before submission doesn't count");
+        assert!(!gate.escaped(), "an Escape before submission doesn't count");
         ESCAPES.fetch_add(1, Ordering::AcqRel);
-        assert!(!gate.wait(past));
-        assert!(SendGate::on(&ESCAPES, past).wait(past));
+        assert!(gate.escaped());
+        assert!(!SendGate::on(&ESCAPES, past).escaped());
     }
 
     #[cfg(target_os = "macos")]
     #[test]
     fn return_waits_for_the_window_and_the_settle() {
         static ESCAPES: AtomicU64 = AtomicU64::new(0);
-        let started = Instant::now();
-        let gate = SendGate::on(
-            &ESCAPES,
-            started - ESCAPE_WINDOW + Duration::from_millis(30),
-        );
-        assert!(gate.wait(started - SETTLE));
-        assert!(started.elapsed() >= Duration::from_millis(30));
-        let started = Instant::now();
-        assert!(gate.wait(started - SETTLE + Duration::from_millis(30)));
-        assert!(started.elapsed() >= Duration::from_millis(30));
+        let submitted = Instant::now();
+        let gate = SendGate::on(&ESCAPES, submitted);
+        // A fast paste waits out the Escape window.
+        let early = submitted + Duration::from_millis(150);
+        assert_eq!(gate.send_at(early), submitted + ESCAPE_WINDOW);
+        // A slow paste still gets its settle, counted once from its ⌘V.
+        let late = submitted + ESCAPE_WINDOW;
+        assert_eq!(gate.send_at(late), late + SETTLE);
     }
 
     #[test]

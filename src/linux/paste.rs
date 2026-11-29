@@ -26,13 +26,13 @@ use crate::linux::input::{
 use crate::linux::remote_desktop::RemoteDesktop;
 use crate::linux::session::LinuxSession;
 use crate::paste::clipboard_restore::{CLIPBOARD_RESTORE_DELAY, ClipboardRestore, RestoreDecision};
+use crate::paste::settle::PasteSettleGate;
 
 const XK_A: u32 = 0x61;
 const XK_C: u32 = 0x63;
 const XK_V: u32 = 0x76;
 const XK_RETURN: u32 = 0xff0d;
 const HELPER_TIMEOUT: Duration = Duration::from_secs(3);
-const PASTE_SETTLE: Duration = Duration::from_millis(100);
 const PORTAL_FOCUS_SETTLE: Duration = Duration::from_millis(250);
 /// How long an existing portal session waits after setting the clipboard
 /// before its paste shortcut, so the target has the new selection (#578).
@@ -57,6 +57,18 @@ pub(crate) struct LinuxPaster {
     restore: Arc<Mutex<Restore>>,
     /// The dictation the next one may join.
     continuation: Continuation,
+    /// When the last paste shortcut went: the next clipboard change or
+    /// shortcut waits out what is left of its window, so the target can
+    /// still request the selection.
+    settle: PasteSettleGate,
+}
+
+impl Drop for LinuxPaster {
+    /// On X11 this paster serves the selection: a target still reading the
+    /// last paste gets its window before the owner goes away.
+    fn drop(&mut self) {
+        self.settle.wait();
+    }
 }
 
 /// The clipboard a paste replaced, waiting to come back.
@@ -380,12 +392,14 @@ impl LinuxPaster {
             selection,
             restore: Arc::default(),
             continuation: Continuation::default(),
+            settle: PasteSettleGate::default(),
         })
     }
 
     /// Puts `text` on the clipboard without pasting it. On X11 the clipboard
     /// is served for as long as this paster lives.
     pub(crate) fn copy(&mut self, text: &str) -> Result<()> {
+        self.settle.wait();
         self.continuation.clear();
         let mut restore = self.restore.lock().unwrap_or_else(PoisonError::into_inner);
         restore.keep();
@@ -411,6 +425,7 @@ impl LinuxPaster {
     /// or agent attaches the file itself (Labs › Copy a capture as one file).
     pub(crate) fn copy_file_uri(&mut self, path: &Path) -> Result<()> {
         let uri = file_uri(path)?;
+        self.settle.wait();
         let mut restore = self.restore.lock().unwrap_or_else(PoisonError::into_inner);
         restore.keep();
         match &mut self.backend {
@@ -449,6 +464,7 @@ impl LinuxPaster {
     /// Empties the clipboard, so a copy that the focused app ignores cannot
     /// leave older text looking like a fresh selection.
     pub(crate) fn clear_clipboard(&self) -> Result<()> {
+        self.settle.wait();
         let selection = self.selection.current();
         // GNOME offers neither data-control protocol, so only wl-copy can
         // clear its clipboard; restoring an empty selection would fail.
@@ -469,6 +485,7 @@ impl LinuxPaster {
     /// there is one, or snapshots the clipboard now. `None` when Hex cannot
     /// read it; the job still runs, and its result stays on the clipboard.
     pub(crate) fn begin_clipboard_job(&mut self) -> Result<Option<Snapshot>> {
+        self.settle.wait();
         let selection = self.selection.current();
         let mut state = self.restore.lock().unwrap_or_else(PoisonError::into_inner);
         // The lock keeps a scheduled restore from putting its original back
@@ -510,6 +527,7 @@ impl LinuxPaster {
 
     /// Puts a [`Self::begin_clipboard_job`] snapshot back.
     pub(crate) fn restore(&self, snapshot: Snapshot) -> Result<()> {
+        self.settle.wait();
         self.selection.current().restore(snapshot)
     }
 
@@ -525,6 +543,9 @@ impl LinuxPaster {
     /// Sends Ctrl+A, Ctrl+C, Ctrl+V, or Return through this session's key
     /// path.
     fn send_chord(&mut self, chord: Chord) -> Result<()> {
+        // Ctrl+A or Ctrl+C right after a paste could reach the target before
+        // it read the paste.
+        self.settle.wait();
         match &mut self.backend {
             Backend::X11(paster) => paster.chord(chord, &self.stop, &self.keys),
             Backend::Wayland(wayland) => {
@@ -604,6 +625,8 @@ impl LinuxPaster {
         // last one; a dictation's own paste records itself afterwards.
         self.continuation.clear();
         let restore = self.restore.clone();
+        // The previous paste keeps the selection until its window ends.
+        self.settle.wait();
         let selection = self.selection.current();
         let mut state = restore.lock().unwrap_or_else(PoisonError::into_inner);
         if keep {
@@ -625,6 +648,10 @@ impl LinuxPaster {
             );
         }
         let result = self.send_paste(mime, bytes, shift);
+        // The target requests the selection after the shortcut, so the next
+        // transcript waits before replacing it. A bounded settling policy,
+        // not an ACK; a lone paste returns at once.
+        self.settle.posted(Instant::now());
         if result.is_err() {
             // A paste that only reached the clipboard leaves the transcript
             // there for Ctrl+V; a typed-text job restores its own original.
@@ -634,9 +661,6 @@ impl LinuxPaster {
             schedule_restore(restore.clone(), generation, selection);
         }
         drop(state);
-        // Give the target time to request the selection before the next queued
-        // transcript replaces it. This is a bounded settling policy, not an ACK.
-        thread::sleep(PASTE_SETTLE);
         result
     }
 

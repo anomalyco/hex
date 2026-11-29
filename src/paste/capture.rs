@@ -127,9 +127,14 @@ impl Paster {
         // without its keystroke grant, which would otherwise look like a
         // capture that landed.
         super::ensure_keystroke_access()?;
+        // A dictation's ⌘V just before keeps the clipboard until it settles.
+        self.settle.wait();
         // A capture's sheet and summary replace what a running dictation
         // watch has in front of it, exactly as another dictation would.
         super::note_paste();
+        let gap = super::pacing::shortcut_gap(
+            crate::dictation::context::frontmost_bundle_id().as_deref(),
+        );
         let revision = self.activity.revision();
         self.continuation.clear();
         self.prepared_clipboard = None;
@@ -142,7 +147,7 @@ impl Paster {
             capture.first(),
             &capture.summary,
             || self.activity.revision() == revision && target.unchanged(),
-            || crate::keyboard::post_command('v'),
+            || crate::keyboard::post_command_paced('v', gap),
             std::thread::sleep,
         )
     }
