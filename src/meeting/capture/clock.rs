@@ -54,7 +54,10 @@ mod tests {
         // The loop stalls 1.3 s; the chunks captured meanwhile come at once.
         for (index, captured) in (300..=1_500).step_by(100).enumerate() {
             let received = 1_510_000 + index as u64 * 50;
-            assert_eq!(clock.arrival_us(at_ms(captured), received), (captured + 10) * 1_000);
+            assert_eq!(
+                clock.arrival_us(at_ms(captured), received),
+                (captured + 10) * 1_000
+            );
         }
     }
 

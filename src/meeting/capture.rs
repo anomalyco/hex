@@ -96,7 +96,14 @@ impl PacketSink {
         clock: &mut CaptureClock,
     ) {
         let arrival_us = clock.arrival_us(captured, self.elapsed_us());
-        self.deliver_at(sample_rate, samples, None, microphone_muted(), true, arrival_us);
+        self.deliver_at(
+            sample_rate,
+            samples,
+            None,
+            microphone_muted(),
+            true,
+            arrival_us,
+        );
     }
 
     fn elapsed_us(&self) -> u64 {
