@@ -446,6 +446,9 @@ impl DictationWorker {
         let screen_terms = context.screen_terms.clone();
         let keeps_stream = screen_terms.is_empty() || !crate::dictation::vocabulary::uses_terms();
         let stream = clip.take_stream().filter(|_| keeps_stream);
+        let pause_chunks = clip
+            .take_pause_chunks()
+            .filter(|chunks| keeps_stream && chunks.matches_selection(&selection));
         let _capture = clip.take_capture_marker();
         let samples = clip.into_transcription_samples();
         crate::dictation::diagnostics::persist(&samples);
@@ -465,7 +468,7 @@ impl DictationWorker {
             .map_err(|error| error.to_string())
         });
         let transcript = engine
-            .finish_with(stream, samples, offline)
+            .finish_with_chunks(stream, pause_chunks, samples, offline)
             .map_err(|_| "dictation worker is unavailable")?;
         let ticket = OutputTicket::new(
             job_id.0,
@@ -1951,6 +1954,215 @@ mod tests {
             }
             assert!(differences * 20 <= reference.len().max(20));
         }
+    }
+
+    /// Opt-in benchmark against the real Unified English GGUF model on a ~60 s
+    /// multi-sentence speech fixture built from `tests/fixtures/vocabulary/audio/`.
+    /// Measures before (whole-clip offline) vs after (background pause-chunking)
+    /// post-release latency, verifies exact parity against synchronous pause-split
+    /// offline decoding, and confirms short clips stay on the untouched offline path.
+    #[test]
+    #[ignore = "requires HEX_STREAM_MODEL pointing to parakeet-unified-en-0.6b-Q8_0.gguf"]
+    fn pause_chunks_cut_long_dictation_release_latency() {
+        use crate::transcription::engine::{Offline, Source, TranscriptionEngine};
+        use crate::transcription::pause_segmenter::PauseSegmenter;
+        use crate::transcription::{Transcriber, WarmTranscriber};
+
+        let selection = TranscriptionSelection::default();
+        let path = PathBuf::from(std::env::var("HEX_STREAM_MODEL").unwrap());
+        let mut model = Parakeet::load_from(&path, false, Some(&selection)).unwrap();
+        model
+            .session
+            .probe_stream(&model.stream_run_options(), &path);
+        let engine = TranscriptionEngine::start(WarmTranscriber::serving(Transcriber::Gguf(
+            Box::new(model),
+        )))
+        .unwrap();
+
+        let offline = || -> Offline {
+            let selection = selection.clone();
+            Box::new(move |model, samples| {
+                model
+                    .activate(&selection)
+                    .and_then(|model| model.transcribe(samples))
+                    .map_err(|error| error.to_string())
+            })
+        };
+
+        // Load real 16 kHz speech clips from tests/fixtures/vocabulary/audio/
+        // and stitch ~60 s of natural multi-sentence speech with 650 ms pauses
+        // every 4 utterances (~11-12 s) and a short ~5 s final tail.
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vocabulary/audio");
+        let mut wavs: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                path.extension()
+                    .is_some_and(|ext| ext == "wav")
+                    .then_some(path)
+            })
+            .collect();
+        wavs.sort();
+        let mut long_clip = Vec::new();
+        let mut short_clip = Vec::new();
+        for (index, wav) in wavs.iter().take(22).enumerate() {
+            let mut reader = WavReader::open(wav).unwrap();
+            assert_eq!(reader.spec().sample_rate, 16_000);
+            let samples: Vec<f32> = reader
+                .samples::<i16>()
+                .map(|sample| f32::from(sample.unwrap()) / 32_768.0)
+                .collect();
+            if index < 3 {
+                short_clip.extend_from_slice(&samples);
+                short_clip.extend(std::iter::repeat_n(0.0_f32, 3_200));
+            }
+            long_clip.extend_from_slice(&samples);
+            // Every 4th utterance (~10-12 s), leave a clean 650 ms natural pause;
+            // otherwise a short 180 ms inter-sentence gap.
+            let gap = if (index + 1) % 4 == 0 && index + 1 < 22 {
+                10_400
+            } else {
+                2_880
+            };
+            long_clip.extend(std::iter::repeat_n(0.0_f32, gap));
+        }
+
+        // Warm the Metal graph on the same audio sizes.
+        let _ = engine
+            .finish_with(None, long_clip.clone(), offline())
+            .unwrap()
+            .wait()
+            .unwrap();
+
+        // 1. BEFORE: whole-clip offline decode (3 runs, median).
+        let mut before_runs = Vec::new();
+        let mut whole_text = String::new();
+        for _ in 0..3 {
+            let result = engine
+                .finish_with(None, long_clip.clone(), offline())
+                .unwrap()
+                .wait()
+                .unwrap();
+            assert_eq!(result.source, Source::Offline);
+            before_runs.push(result.finish_ms);
+            whole_text = result.text;
+        }
+        before_runs.sort();
+
+        // 2. Synchronous pause-split reference (exact cuts PauseSegmenter makes).
+        let mut segmenter = PauseSegmenter::for_dictation();
+        let mut cuts = Vec::new();
+        for block in long_clip.chunks(320) {
+            if let Some(cut) = segmenter.push(block) {
+                cuts.push(cut);
+            }
+        }
+        let mut sync_parts = Vec::new();
+        let mut start = 0;
+        for &cut in &cuts {
+            let chunk =
+                crate::transcription::engine::trim_leading_silence(long_clip[start..cut].to_vec());
+            let part = engine
+                .finish_with(None, chunk, offline())
+                .unwrap()
+                .wait()
+                .unwrap();
+            if !part.text.trim().is_empty() {
+                sync_parts.push(part.text.trim().to_string());
+            }
+            start = cut;
+        }
+        let tail_chunk =
+            crate::transcription::engine::trim_leading_silence(long_clip[start..].to_vec());
+        let tail_ref = engine
+            .finish_with(None, tail_chunk, offline())
+            .unwrap()
+            .wait()
+            .unwrap();
+        if !tail_ref.text.trim().is_empty() {
+            sync_parts.push(tail_ref.text.trim().to_string());
+        }
+        let sync_text = sync_parts.join(" ");
+
+        // 3. AFTER: background pause-chunking during capture (Live Text OFF).
+        let mut after_runs = Vec::new();
+        let mut chunked_text = String::new();
+        for _ in 0..3 {
+            assert!(
+                engine.begin().is_none(),
+                "Unified English skips live stream"
+            );
+            let mut chunks = engine.begin_pause_chunks().expect("pause chunks enabled");
+            let held = long_clip.len().saturating_sub(3_200);
+            let mut prev_submitted = 0;
+            for end in (2_560..=held).step_by(2_560) {
+                chunks.observe(&long_clip[..end]);
+                if chunks.submitted_chunks() > prev_submitted {
+                    prev_submitted = chunks.submitted_chunks();
+                    // Simulate speaker continuing to talk while chunk decodes in background.
+                    thread::sleep(std::time::Duration::from_millis(250));
+                }
+            }
+            chunks.observe(&long_clip[..held]);
+            thread::sleep(std::time::Duration::from_millis(250));
+            let result = engine
+                .finish_with_chunks(None, Some(chunks), long_clip.clone(), offline())
+                .unwrap()
+                .wait()
+                .unwrap();
+            assert_eq!(result.source, Source::Chunked);
+            after_runs.push(result.finish_ms);
+            chunked_text = result.text;
+        }
+        after_runs.sort();
+
+        // 4. Short clip (~6 s): ZERO background chunks, stays Source::Offline.
+        let mut short_chunks = engine.begin_pause_chunks().expect("pause chunks enabled");
+        short_chunks.observe(&short_clip);
+        assert_eq!(short_chunks.submitted_chunks(), 0);
+        let short_result = engine
+            .finish_with_chunks(None, Some(short_chunks), short_clip.clone(), offline())
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert_eq!(short_result.source, Source::Offline);
+
+        println!(
+            "LONG CLIP ({:.1}s, {} cuts, tail={:.1}s): BEFORE whole-clip={:?}ms (median={}ms) -> AFTER pause-chunks={:?}ms (median={}ms)",
+            long_clip.len() as f64 / 16_000.0,
+            cuts.len(),
+            (long_clip.len() - start) as f64 / 16_000.0,
+            before_runs,
+            before_runs[1],
+            after_runs,
+            after_runs[1],
+        );
+        println!(
+            "SHORT CLIP ({:.1}s): source={} finish_ms={}",
+            short_clip.len() as f64 / 16_000.0,
+            short_result.source.label(),
+            short_result.finish_ms,
+        );
+        println!("WHOLE:   {whole_text}");
+        println!("SYNC:    {sync_text}");
+        println!("CHUNKED: {chunked_text}");
+
+        // Exact string parity with synchronous pause-split offline decoding!
+        assert_eq!(chunked_text, sync_text);
+        // Closing punctuation preserved!
+        assert!(
+            chunked_text.ends_with('.')
+                || chunked_text.ends_with('?')
+                || chunked_text.ends_with('!'),
+            "missing closing punctuation: {chunked_text}"
+        );
+        // Significant post-release latency reduction!
+        assert!(
+            after_runs[1] < before_runs[1] / 2,
+            "expected >2x release speedup: before={}ms after={}ms",
+            before_runs[1],
+            after_runs[1]
+        );
     }
 
     #[cfg(hex_capture)]

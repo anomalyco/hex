@@ -739,9 +739,11 @@ pub(crate) fn run(
                         Finish::Discard => service.complete(id, Err("capture-discarded".into())),
                         Finish::Transcribe(mut clip) => {
                             service.transcribing(id, clip.duration_ms());
-                            match engine
-                                .finish(clip.take_stream(), clip.into_transcription_samples())
-                            {
+                            match engine.finish(
+                                clip.take_stream(),
+                                clip.take_pause_chunks(),
+                                clip.into_transcription_samples(),
+                            ) {
                                 Ok(transcript) => {
                                     let results = service_results.clone();
                                     thread::spawn(move || {
@@ -1418,6 +1420,7 @@ fn submit_capture(
         Finish::Transcribe(mut clip) => {
             let audio_ms = clip.duration_ms();
             let stream = clip.take_stream();
+            let pause_chunks = clip.take_pause_chunks();
             let samples = clip.into_transcription_samples();
             let language = engine
                 .held_selection()
@@ -1425,7 +1428,7 @@ fn submit_capture(
                 .language;
             let recording = crate::history::Recording::keep(&samples);
             let job = OutputJob::Dictation(Box::new(Job {
-                transcript: engine.finish(stream, samples)?,
+                transcript: engine.finish(stream, pause_chunks, samples)?,
                 context,
                 audio_ms,
                 language,
