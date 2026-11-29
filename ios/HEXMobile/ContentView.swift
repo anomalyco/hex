@@ -643,7 +643,8 @@ struct ContentView: View {
                             .foregroundStyle(HexTheme.textBase)
                     }
                     .padding(.horizontal, 12)
-                    .frame(minWidth: idleWidth, height: stageControlHeight)
+                    .frame(minWidth: idleWidth)
+                    .frame(height: stageControlHeight)
                     .background(Color.white.opacity(0.09), in: Capsule())
                 }
                 .padding(.horizontal, Self.stageInset)
