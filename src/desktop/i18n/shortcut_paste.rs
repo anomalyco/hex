@@ -48,3 +48,11 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Nyomja meg újra a jegyzetelés billentyűparancsát egy kész rögzítés beillesztéséhez, amikor a kapszula a Beillesztés gombot mutatja",
     ),
 ];
+
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Shortcut pastes a capture", "Kısayol yakalamayı yapıştırır"),
+    (
+        "Press the Annotate shortcut again to paste a finished capture when its capsule shows Paste",
+        "Kapsülde Yapıştır göründüğünde biten bir yakalamayı yapıştırmak için Annotate kısayoluna tekrar basın",
+    ),
+];

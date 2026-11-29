@@ -44,6 +44,7 @@ mod style;
 mod text_language;
 mod traditional_chinese;
 mod transcript_edits;
+mod turkish;
 mod voice_isolation;
 
 pub(crate) use clock::{clock_time, twelve_hour_clock};
@@ -54,8 +55,8 @@ pub(crate) type LanguageChoice = (Option<&'static str>, &'static str);
 
 /// The selectable interface languages: persisted code and native name. The
 /// leading `None` entry follows the system display language. Português
-/// (Brasil), Français, 繁體中文, Русский, and Magyar have not had a native
-/// speaker's review yet.
+/// (Brasil), Français, 繁體中文, Русский, Magyar, and Türkçe have not had a
+/// native speaker's review yet.
 pub(crate) const LANGUAGE_CHOICES: &[LanguageChoice] = &[
     (None, "System"),
     (Some("en"), "English"),
@@ -70,6 +71,7 @@ pub(crate) const LANGUAGE_CHOICES: &[LanguageChoice] = &[
     (Some("fr"), "Français"),
     (Some("ru"), "Русский"),
     (Some("hu"), "Magyar"),
+    (Some("tr"), "Türkçe"),
 ];
 
 /// [`LANGUAGE_CHOICES`] in the order the select offers them: System first,
@@ -123,10 +125,12 @@ const TRADITIONAL_CHINESE_COLUMN: u8 = 8;
 const RUSSIAN_COLUMN: u8 = 9;
 /// Hungarian, kept in its own table ([`hungarian::TRANSLATIONS`]).
 const HUNGARIAN_COLUMN: u8 = 10;
+/// Turkish, kept in its own table ([`turkish::TRANSLATIONS`]).
+const TURKISH_COLUMN: u8 = 11;
 
 /// The column for a persisted code; `pt` (any Portuguese system language)
-/// is Brazilian Portuguese, `fr` any French one, `ru` any Russian one, and
-/// `hu` any Hungarian one.
+/// is Brazilian Portuguese, `fr` any French one, `ru` any Russian one, `hu`
+/// any Hungarian one, and `tr` any Turkish one.
 fn column_for_code(code: &str) -> u8 {
     match code {
         "pl" => 0,
@@ -140,6 +144,7 @@ fn column_for_code(code: &str) -> u8 {
         "fr" => FRENCH_COLUMN,
         "ru" => RUSSIAN_COLUMN,
         "hu" => HUNGARIAN_COLUMN,
+        "tr" => TURKISH_COLUMN,
         _ => ENGLISH,
     }
 }
@@ -339,6 +344,7 @@ pub(crate) fn tr(english: &str) -> &str {
         FRENCH_COLUMN => french::table(),
         RUSSIAN_COLUMN => russian::table(),
         HUNGARIAN_COLUMN => hungarian::table(),
+        TURKISH_COLUMN => turkish::table(),
         _ => &tables()[column as usize],
     };
     table.get(english).copied().unwrap_or(english)
@@ -465,6 +471,13 @@ mod tests {
         );
         assert_eq!(column_for_code("hu"), super::HUNGARIAN_COLUMN);
         assert!(LANGUAGE_CHOICES.contains(&(Some("hu"), "Magyar")));
+        assert_eq!(column_for_language_tag("tr-TR"), super::TURKISH_COLUMN);
+        assert_eq!(
+            column_for_language_tag("tr_TR.UTF-8"),
+            super::TURKISH_COLUMN
+        );
+        assert_eq!(column_for_code("tr"), super::TURKISH_COLUMN);
+        assert!(LANGUAGE_CHOICES.contains(&(Some("tr"), "Türkçe")));
     }
 
     #[test]
@@ -564,6 +577,15 @@ mod tests {
     }
 
     #[test]
+    fn turkish_translates_with_its_column() {
+        super::set_current(super::TURKISH_COLUMN);
+        assert_eq!(super::tr("Don't switch"), "Değiştirme");
+        assert_eq!(super::tr_fill("Remove {}?", "x"), "x kaldırılsın mı?");
+        super::set_current(super::ENGLISH);
+        assert_eq!(super::tr("Don't switch"), "Don't switch");
+    }
+
+    #[test]
     fn portuguese_translates_with_its_column() {
         super::set_current(super::PORTUGUESE_COLUMN);
         assert_eq!(super::tr("Labs"), "Labs");
@@ -615,27 +637,29 @@ mod tests {
     fn extra_language_tables() -> [(
         &'static str,
         &'static std::collections::HashMap<&'static str, &'static str>,
-    ); 4] {
+    ); 5] {
         [
             ("French", super::french::table()),
             ("Portuguese", super::portuguese::table()),
             ("Russian", super::russian::table()),
             ("Hungarian", super::hungarian::table()),
+            ("Turkish", super::turkish::table()),
         ]
     }
 
-    fn extra_language_entries() -> [(&'static str, Vec<(&'static str, &'static str)>); 4] {
+    fn extra_language_entries() -> [(&'static str, Vec<(&'static str, &'static str)>); 5] {
         [
             ("French", super::french::entries().collect()),
             ("Portuguese", super::portuguese::entries().collect()),
             ("Russian", super::russian::entries().collect()),
             ("Hungarian", super::hungarian::entries().collect()),
+            ("Turkish", super::turkish::entries().collect()),
         ]
     }
 
     /// Asserts that `english` has a non-empty translation in every supported
     /// non-English language: the 6-column table, French, Portuguese, Russian,
-    /// Hungarian, and Traditional Chinese.
+    /// Hungarian, Turkish, and Traditional Chinese.
     fn assert_every_language(
         six_column: &std::collections::HashMap<&'static str, [&'static str; 6]>,
         english: &str,
