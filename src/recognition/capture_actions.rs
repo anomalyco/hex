@@ -1,6 +1,23 @@
 //! Shortcut and control transitions for dictation. Capture boundaries belong to the audio owner.
 use super::*;
 
+/// Brings the HUD and the Caps Lock light up with the press, then starts the
+/// capture. `start` waits until the microphone delivers audio through the
+/// press, which is its input latency plus up to a buffer (about 30 to 60 ms
+/// on common microphones, up to its 100 ms bound), and nothing they show
+/// depends on that. A start the microphone refuses takes them back down.
+fn start_with_hud(
+    indicator: DictationSink<'_>,
+    start: impl FnOnce() -> Result<bool>,
+) -> Result<bool> {
+    indicator.send(DictationIndicatorEvent::Started);
+    let accepted = start()?;
+    if !accepted {
+        indicator.send(DictationIndicatorEvent::Discarded);
+    }
+    Ok(accepted)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn handle_hotkey_action(
     action: HotkeyAction,
@@ -17,7 +34,7 @@ pub(super) fn handle_hotkey_action(
 ) -> Result<bool> {
     match action {
         HotkeyAction::Start => {
-            if !dictation.start(action_at)? {
+            if !start_with_hud(indicator, || dictation.start(action_at))? {
                 return Ok(false);
             }
             // This capture remembers the press it started from. The latch
@@ -47,7 +64,6 @@ pub(super) fn handle_hotkey_action(
             #[cfg(hex_capture)]
             crate::screenshots::narration::started();
             events.dictation(DictationPhase::Started, "")?;
-            indicator.send(DictationIndicatorEvent::Started);
             emit_state(events, true, device)
         }
         HotkeyAction::Finish => {
@@ -398,4 +414,58 @@ pub(super) fn paste_last(
     };
     emit_engine_state(events, false, worker, device)?;
     Ok(reply)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The HUD comes up before the start waits on the microphone's audio
+    /// through the press, so its first frame never waits on input latency.
+    #[test]
+    fn the_hud_hears_the_press_before_the_start_waits_on_audio() {
+        let caps_lock = crate::caps_lock_dictation::CapsLockDictation::for_test();
+        let (hud, events) = crate::dictation::indicator::channel();
+        let indicator = DictationSink {
+            hud: Some(&hud),
+            caps_lock: &caps_lock,
+        };
+        let accepted = start_with_hud(indicator, || {
+            assert!(
+                matches!(events.try_recv(), Ok(DictationIndicatorEvent::Started)),
+                "the HUD already heard the press"
+            );
+            Ok(true)
+        })
+        .unwrap();
+        assert!(accepted);
+        assert!(
+            events.try_recv().is_err(),
+            "an accepted start says nothing more"
+        );
+    }
+
+    /// A start the microphone refuses takes the HUD and the light back down.
+    #[test]
+    fn a_refused_start_takes_the_hud_back_down() {
+        let caps_lock = crate::caps_lock_dictation::CapsLockDictation::for_test();
+        let (hud, events) = crate::dictation::indicator::channel();
+        let indicator = DictationSink {
+            hud: Some(&hud),
+            caps_lock: &caps_lock,
+        };
+        assert!(!start_with_hud(indicator, || Ok(false)).unwrap());
+        assert!(matches!(
+            events.try_recv(),
+            Ok(DictationIndicatorEvent::Started)
+        ));
+        assert!(matches!(
+            events.try_recv(),
+            Ok(DictationIndicatorEvent::Discarded)
+        ));
+        assert_eq!(
+            caps_lock.pattern_for_test(),
+            crate::caps_lock_dictation::LedPattern::Off
+        );
+    }
 }
