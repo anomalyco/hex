@@ -8,6 +8,12 @@
 //! sealed chunk runs through the exact same offline whole-clip decoder on the
 //! single [`TranscriptionEngine`] thread while capture continues. Release then
 //! decodes only the unencoded tail and joins the pieces in order.
+//!
+//! Labs › Words on screen reads the window as the capture becomes real, long
+//! before the first chunk seals, so each chunk is decoded with the terms that
+//! read found by then ([`crate::dictation::screen_vocabulary::live`]). Release
+//! keeps the chunks only when every one heard exactly the capture's final
+//! terms; a read that landed after a chunk sealed decodes the whole clip.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -40,6 +46,12 @@ const CHUNK_LEAD_IN_SAMPLES: usize = 1_600;
 pub struct PauseChunks {
     id: u64,
     selection: TranscriptionSelection,
+    /// Where each sealed chunk reads the capture's screen terms so far.
+    screen_terms: fn() -> Vec<String>,
+    /// The screen terms the submitted chunks were decoded with, and whether
+    /// they differed from one chunk to the next.
+    heard: Option<Vec<String>>,
+    mixed_terms: bool,
     cancel: CancelToken,
     in_flight: Arc<AtomicUsize>,
     requests: Arc<AtomicU64>,
@@ -61,6 +73,9 @@ impl PauseChunks {
         Self {
             id,
             selection,
+            screen_terms: crate::dictation::screen_vocabulary::live,
+            heard: None,
+            mixed_terms: false,
             cancel: CancelToken::new(),
             in_flight: Arc::new(AtomicUsize::new(0)),
             requests,
@@ -92,6 +107,7 @@ impl PauseChunks {
                 continue;
             }
             let samples = recorded[self.sealed_end..cut].to_vec();
+            let screen_terms = (self.screen_terms)();
             self.in_flight.fetch_add(1, Ordering::AcqRel);
             self.requests.fetch_add(1, Ordering::AcqRel);
             let command = Command::PreEncodeChunk(PreEncodeChunk {
@@ -100,10 +116,15 @@ impl PauseChunks {
                 cancel: self.cancel.clone(),
                 in_flight: self.in_flight.clone(),
                 samples,
+                screen_terms: screen_terms.clone(),
             });
             if self.commands.send(command).is_ok() {
                 self.sealed_end = cut;
                 self.submitted += 1;
+                match &self.heard {
+                    Some(heard) => self.mixed_terms |= *heard != screen_terms,
+                    None => self.heard = Some(screen_terms),
+                }
             } else {
                 self.in_flight.fetch_sub(1, Ordering::AcqRel);
             }
@@ -115,6 +136,41 @@ impl PauseChunks {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn matches_selection(&self, selection: &TranscriptionSelection) -> bool {
         &self.selection == selection
+    }
+
+    /// Whether these chunks may stand in for the start of a clip finished
+    /// with `selection` and the capture's final `screen_terms`. A model that
+    /// reads vocabulary (`uses_terms`) needs every chunk to have heard exactly
+    /// those terms; one that ignores them only needs the same model.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn reusable_for(
+        &self,
+        selection: &TranscriptionSelection,
+        screen_terms: &[String],
+        uses_terms: bool,
+    ) -> bool {
+        if !self.matches_selection(selection) {
+            return false;
+        }
+        let heard_these = self.submitted == 0
+            || (!self.mixed_terms && self.heard.as_deref() == Some(screen_terms));
+        if uses_terms && !heard_these {
+            // Counts only: a term is never logged.
+            tracing::info!(
+                chunks = self.submitted,
+                screen_terms = screen_terms.len(),
+                heard_terms = self.heard.as_ref().map_or(0, Vec::len),
+                "pause chunks heard other screen terms; transcribing the full clip"
+            );
+            return false;
+        }
+        true
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_screen_terms(mut self, source: fn() -> Vec<String>) -> Self {
+        self.screen_terms = source;
+        self
     }
 
     /// Converts into finish metadata, or `None` when no chunk was submitted so
@@ -159,6 +215,8 @@ pub(crate) struct PreEncodeChunk {
     pub(super) cancel: CancelToken,
     pub(super) in_flight: Arc<AtomicUsize>,
     pub(super) samples: Vec<f32>,
+    /// Labs › Words on screen's terms for this capture when it sealed.
+    pub(super) screen_terms: Vec<String>,
 }
 
 /// Finish-time descriptor verifying that the engine's cached chunks cover
@@ -320,26 +378,31 @@ fn transcribe_dictation_chunk(model: &mut HeldModel, samples: Vec<f32>) -> Resul
 }
 
 impl Worker {
-    pub(super) fn pre_encode_chunk(&mut self, chunk: PreEncodeChunk) {
+    pub(super) fn pre_encode_chunk(&mut self, mut chunk: PreEncodeChunk) {
         let running = &self.running;
         let slot = &mut self.slot;
         let held_state = &self.held;
-        handle_chunk(
-            &mut self.chunk_cache,
-            chunk,
-            |selection, samples, cancel| {
-                running.enter(cancel);
-                let Some(model) = super::reload_if_parked(slot, held_state) else {
-                    return Err("the speech model could not be reloaded".into());
-                };
-                let Some(held_model) = held(model, selection) else {
-                    return Err("the speech model changed during capture".into());
-                };
-                crate::transcription::gguf_session::with_job_cancel(cancel, || {
-                    transcribe_dictation_chunk(held_model, samples)
-                })
-            },
-        );
+        let screen_terms = std::mem::take(&mut chunk.screen_terms);
+        // The chunk hears the capture's screen terms as its tail will, so
+        // the joined transcript reads as one whole-clip run would.
+        crate::dictation::vocabulary::for_capture(&screen_terms, || {
+            handle_chunk(
+                &mut self.chunk_cache,
+                chunk,
+                |selection, samples, cancel| {
+                    running.enter(cancel);
+                    let Some(model) = super::reload_if_parked(slot, held_state) else {
+                        return Err("the speech model could not be reloaded".into());
+                    };
+                    let Some(held_model) = held(model, selection) else {
+                        return Err("the speech model changed during capture".into());
+                    };
+                    crate::transcription::gguf_session::with_job_cancel(cancel, || {
+                        transcribe_dictation_chunk(held_model, samples)
+                    })
+                },
+            );
+        });
     }
 
     pub(super) fn run_chunked_finish(
@@ -563,6 +626,87 @@ mod tests {
             failed: false,
         });
         assert!(take_usable(&mut cache, &finish, finish.sealed_end - 1).is_err());
+    }
+
+    fn qdrant() -> Vec<String> {
+        vec!["Qdrant".into(), "OpenCode".into()]
+    }
+
+    /// Feeds `audio` in 100 ms blocks, decoding each sealed chunk and
+    /// keeping the screen terms it was sent with.
+    fn record(
+        chunks: &mut PauseChunks,
+        rx: &mpsc::Receiver<Command>,
+        audio: &[f32],
+        cache: &mut Option<ChunkCache>,
+    ) -> Vec<Vec<String>> {
+        let mut heard = Vec::new();
+        for end in (1_600..=audio.len()).step_by(1_600) {
+            chunks.observe(&audio[..end]);
+            while let Ok(Command::PreEncodeChunk(chunk)) = rx.try_recv() {
+                heard.push(chunk.screen_terms.clone());
+                handle_chunk(cache, chunk, |_, _, _| Ok("Chunk.".into()));
+            }
+        }
+        heard
+    }
+
+    /// Regression: Labs › Words on screen gave every long dictation's
+    /// capture screen terms, and release threw away all of its pre-encoded
+    /// chunks (0 of 152 live dictations reused one). Chunks sealed after the
+    /// window read decode with its terms and are kept.
+    #[test]
+    fn pause_chunks_are_kept_when_words_on_screen_found_terms_during_the_hold() {
+        let (tx, rx) = mpsc::channel();
+        let mut chunks = PauseChunks::new(12, selection(), Arc::new(AtomicU64::new(0)), tx)
+            .with_screen_terms(qdrant);
+        let audio = utterance(&[(10_500, 600), (11_000, 600), (4_000, 0)], -70.0);
+        let mut cache = None;
+        let heard = record(&mut chunks, &rx, &audio, &mut cache);
+
+        assert_eq!(heard, [qdrant(), qdrant()], "each chunk hears the terms");
+        assert!(chunks.reusable_for(&selection(), &qdrant(), true));
+        // Other terms at release, or none, decode the whole clip.
+        assert!(!chunks.reusable_for(&selection(), &[], true));
+        assert!(!chunks.reusable_for(&selection(), &["Rune".into()], true));
+        // A model that ignores vocabulary keeps them whatever the terms.
+        assert!(chunks.reusable_for(&selection(), &[], false));
+        let finish = chunks.into_finish().expect("sealed chunks");
+        let prefix = take_usable(&mut cache, &finish, audio.len()).expect("usable");
+        assert_eq!(join_transcripts(prefix, "Tail."), "Chunk. Chunk. Tail.");
+    }
+
+    thread_local! {
+        static READ_LANDED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[test]
+    fn a_screen_read_that_lands_after_a_chunk_sealed_decodes_the_whole_clip() {
+        fn landing() -> Vec<String> {
+            if READ_LANDED.with(std::cell::Cell::get) {
+                qdrant()
+            } else {
+                Vec::new()
+            }
+        }
+        let (tx, rx) = mpsc::channel();
+        let mut chunks = PauseChunks::new(13, selection(), Arc::new(AtomicU64::new(0)), tx)
+            .with_screen_terms(landing);
+        let audio = utterance(&[(10_500, 600), (11_000, 600), (4_000, 0)], -70.0);
+        let first = utterance(&[(10_500, 600)], -70.0).len() + 3_200;
+        let mut cache = None;
+        let mut heard = record(&mut chunks, &rx, &audio[..first], &mut cache);
+        READ_LANDED.with(|landed| landed.set(true));
+        for end in (first..=audio.len()).step_by(1_600) {
+            chunks.observe(&audio[..end]);
+            while let Ok(Command::PreEncodeChunk(chunk)) = rx.try_recv() {
+                heard.push(chunk.screen_terms.clone());
+            }
+        }
+        assert_eq!(heard, [Vec::new(), qdrant()]);
+        assert!(!chunks.reusable_for(&selection(), &qdrant(), true));
+        assert!(!chunks.reusable_for(&selection(), &[], true));
+        assert!(chunks.reusable_for(&selection(), &qdrant(), false));
     }
 
     #[test]

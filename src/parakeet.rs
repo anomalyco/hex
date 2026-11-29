@@ -446,9 +446,13 @@ impl DictationWorker {
         let screen_terms = context.screen_terms.clone();
         let keeps_stream = screen_terms.is_empty() || !crate::dictation::vocabulary::uses_terms();
         let stream = clip.take_stream().filter(|_| keeps_stream);
+        // Pause chunks decoded during the hold heard the terms the window
+        // read had found by then: they stand in for the clip's start when
+        // those are this capture's terms.
+        let uses_terms = crate::dictation::vocabulary::uses_terms();
         let pause_chunks = clip
             .take_pause_chunks()
-            .filter(|chunks| keeps_stream && chunks.matches_selection(&selection));
+            .filter(|chunks| chunks.reusable_for(&selection, &screen_terms, uses_terms));
         let _capture = clip.take_capture_marker();
         let samples = clip.into_transcription_samples();
         crate::dictation::diagnostics::persist(&samples);

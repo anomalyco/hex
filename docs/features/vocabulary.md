@@ -168,6 +168,10 @@ Words on screen (Labs › Words on screen, macOS)  // vocabulary.screen
 ├── A capture with terms for a model that reads them uses its whole-clip run
 │   rather than a live stream's text: a stream fixes its vocabulary when it
 │   starts, so the text arrives after release with a little more latency
+├── A long capture's pause chunks (Unified English, no live stream) decode
+│   with the terms the read found by the time each chunk sealed, and release
+│   keeps them only when every chunk heard exactly that capture's terms; a
+│   read that landed after a chunk sealed decodes the whole clip
 ├── Only that capture: meetings, the local API, and OpenCode rewriting never
 │   see the terms, and only the term count and read time are logged, at debug
 ├── One reader runs at a time; an intend with no pending capture reads nothing

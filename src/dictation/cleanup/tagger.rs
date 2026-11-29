@@ -44,6 +44,8 @@ pub(super) trait Runtime: Clone + Send + 'static {
 /// A dictation's inputs, waiting for their answers.
 struct Request<R: Runtime> {
     inputs: Vec<R::Input>,
+    /// When the dictation asked, so a late answer logs its real time.
+    asked: Instant,
     deadline: Instant,
     reply: mpsc::Sender<Result<Vec<R::Output>, Skip>>,
 }
@@ -89,6 +91,7 @@ impl<R: Runtime> Tagger<R> {
         let (reply, answer) = mpsc::channel();
         self.send(Some(Request {
             inputs,
+            asked: Instant::now(),
             deadline,
             reply,
         }))?;
@@ -185,14 +188,28 @@ fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, lo
         };
         // Its dictation has pasted as heard: nothing reads this answer.
         if Instant::now() >= request.deadline {
+            tracing::info!(
+                waited_ms = request.asked.elapsed().as_millis() as u64,
+                "the cleanup model reached a dictation after its deadline"
+            );
             continue;
         }
+        let ran = Instant::now();
         let scores = request
             .inputs
             .iter()
             .map(|input| R::run(model, input))
             .collect::<Result<Vec<_>, _>>();
-        let _ = request.reply.send(scores.map_err(Skip::Failed));
+        if request.reply.send(scores.map_err(Skip::Failed)).is_err() {
+            // The dictation stopped waiting: log what the late answer
+            // really took, so a slow model shows as slow and not as capped.
+            tracing::info!(
+                latency_ms = request.asked.elapsed().as_millis() as u64,
+                run_ms = ran.elapsed().as_millis() as u64,
+                inputs = request.inputs.len(),
+                "the cleanup model answered after its dictation pasted"
+            );
+        }
     }
 }
 
