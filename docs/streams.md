@@ -17,8 +17,13 @@ The code is `src/local_api/streams.rs` (routes) and `src/transcription/stream.rs
 ## Availability
 
 - The running Hex app on macOS, Linux, and Windows, with a GGUF model loaded
-  by dictation (on Linux and Windows, once the listener is on).
-- `GET /capabilities` reports `"streams": true` when the routes exist, and
+  by dictation (on Linux and Windows, once the listener is on, even while it
+  waits for a microphone).
+- `hex service` (including `--embedded`) has no dictation engine: it reports
+  `"streams": false` and creating a stream answers `503 engine-unavailable`.
+  Use `/transcriptions` there.
+- `GET /capabilities` reports `"streams": true` when this process can serve
+  them, and
   `"outputProcessing": true` when `process=global` would run (Labs › Process
   API transcripts on, and the running app installed its processor).
 - Streams never load, download, or switch a model. They use whatever model
