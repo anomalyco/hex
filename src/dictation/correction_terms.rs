@@ -720,7 +720,10 @@ mod tests {
             learned("「好的。」thanks", "thanks", "「好的。」Thanks"),
             Vec::<String>::new()
         );
-        assert_eq!(learned("好的，thanks", "thanks", "好的，Thanks"), ["Thanks"]);
+        assert_eq!(
+            learned("好的，thanks", "thanks", "好的，Thanks"),
+            ["Thanks"]
+        );
     }
 
     #[test]

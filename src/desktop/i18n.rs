@@ -13,6 +13,7 @@ use strings::TRANSLATIONS;
 
 mod agents;
 mod calls;
+mod chinese_output;
 mod cleanup;
 mod clipboard_phrase;
 mod clock;
@@ -435,6 +436,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(history::TRANSLATIONS)
         .chain(screenshots::TRANSLATIONS)
         .chain(routing::TRANSLATIONS)
+        .chain(chinese_output::TRANSLATIONS)
 }
 
 #[cfg(test)]

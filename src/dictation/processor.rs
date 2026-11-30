@@ -569,9 +569,8 @@ impl Profiles {
         let corrected = self.corrected(profile, transcript, language, source, labs);
         // Labs › Dictation style writes a dictation's final text, after the
         // corrections and any rewrite and before the transformations.
-        let style = labs
-            .dictation_style
-            .filter(|_| style_dictation && source == Source::Dictation);
+        let is_dictation = style_dictation && source == Source::Dictation;
+        let style = labs.dictation_style.filter(|_| is_dictation);
         // A transcript of numbers alone has nothing to rewrite; a model only
         // turns it into digits and re-punctuates it (#949). The neutral pass
         // and Labs › Clean up with Apple Intelligence skip those too.
@@ -587,7 +586,7 @@ impl Profiles {
             source,
             &profile.transformations,
         ) {
-            return with_style(processed, style, language);
+            return with_style(processed, style, is_dictation, language);
         }
         // Labs › Rewrite by voice: heard speech may carry a spoken instruction
         // that replaces the mode's rewrite with one request of its own.
@@ -599,6 +598,7 @@ impl Profiles {
             return with_style(
                 voice_prompt_processed(profile, &instruction, &corrected, context, cancelled),
                 style,
+                is_dictation,
                 language,
             );
         }
@@ -655,6 +655,7 @@ impl Profiles {
                     transformations: profile.transformations.clone(),
                 },
                 style,
+                is_dictation,
                 language,
             );
         }
@@ -700,21 +701,20 @@ impl Profiles {
                 transformations: profile.transformations.clone(),
             },
             style,
+            is_dictation,
             language,
         )
     }
 }
 
-/// `processed` after Labs › Dictation style: the text is written in `style`
-/// when the lab is on, and stays exactly as it was otherwise.
 fn with_style(
     mut processed: Processed,
     style: Option<DictationStyle>,
+    is_dictation: bool,
     language: &str,
 ) -> Processed {
-    if let Some(style) = style {
-        processed.text = crate::dictation::style::format(&processed.text, style, language);
-    }
+    processed.text =
+        crate::dictation::style::format_dictation(&processed.text, style, is_dictation, language);
     processed
 }
 

@@ -2126,6 +2126,10 @@ Model advertises streaming, GPU device             // dictate.streaming
   ├── auto, yue, ko: no SenseVoice; mt: Parakeet v3 only (Whisper fails Maltese)
   ├── en: Underdog Bark 3.0 Pro and Clean (Parakeet v3 fine-tunes; Clean
   │   drops filler words) follow without a badge
+  ├── zh: Qwen3-ASR 0.6B Recommended, SenseVoice Small Fastest, and Qwen3-ASR
+  │   1.7B Most accurate (2.2 GB, 7.14% CER on FLEURS Mandarin test; both
+  │   Qwen3-ASR models omit a forced Chinese language tag when Chinese is
+  │   selected so Mandarin-English code-switching keeps English tokens intact)
   ├── ar: QwenCleo-ASR 1.7B (Qwen3-ASR 1.7B fine-tune for Egyptian Arabic and
   │   Arabic/English code-switching; Arabic only, 2.2 GB; its 19.85% WER is
   │   the author's own test) follows without a badge
@@ -2782,7 +2786,15 @@ half-width `, ? ! ; :` (or a sentence-ending `.`) after a Han character
 becomes full-width unless the text has kana; spaces next to Latin words,
 numbers, and all Korean spaces are kept (#3120; synthetic strings in
 [cjk_spacing.rs](../../src/transcription/cjk_spacing.rs), not measured on a
-real model).
+real model). When a transcript contains Han characters, `dictation::style::cjk`
+converts characters for `chinese_script` (`simplified` default,
+`traditional_tw`, `traditional_hk`; OpenCC phrase dictionaries, skipping
+Japanese kana text), normalizes CJK/ASCII punctuation without touching decimal
+dots, identifiers, URLs, paths, or code spans, and when `cjk_spacing` is on
+(`true` default) inserts spaces between Han characters and Latin/digit tokens
+outside protected spans and `第 1 个`/`3 个` counters; General › Language shows
+Chinese script and Space between Chinese and English while Chinese or Cantonese
+is selected.
 `silence_gate_discards_only_near_silent_captures`, the
 `relative_level_gate_*` tests (quiet speech needs the detector's confirmation;
 scattered clicks, a zero lead, the -66 dBFS clamp, the six-window boundary, and

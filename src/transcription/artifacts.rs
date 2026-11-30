@@ -99,6 +99,16 @@ pub(super) const QWEN_ARTIFACT: GgufArtifact = GgufArtifact {
     architecture: "qwen3_asr",
     variant: Cow::Borrowed("qwen3-asr-0.6b"),
 };
+pub(super) const QWEN_1_7B_ARTIFACT: GgufArtifact = GgufArtifact {
+    filename: Cow::Borrowed("Qwen3-ASR-1.7B-Q8_0.gguf"),
+    stored_as: None,
+    revision: "0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f",
+    repository: "handy-computer/Qwen3-ASR-1.7B-gguf",
+    bytes: 2_185_030_624,
+    sha256: Cow::Borrowed("9a0d81792dfea2d5f278b8a63deb3ea6e02139ce42c2301f32ea19c4f77526b7"),
+    architecture: "qwen3_asr",
+    variant: Cow::Borrowed("qwen3-asr-1.7b"),
+};
 // Mohammed Aly's Qwen3-ASR 1.7B fine-tune for Egyptian Arabic and
 // Arabic/English code-switching (Apache-2.0), from mohammedaly22/QwenCleo-ASR
 // at 50f6b901. Converted with transcribe.cpp 7045d1c's Qwen3-ASR converter,

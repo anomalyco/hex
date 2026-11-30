@@ -292,12 +292,9 @@ impl TrackTranscript {
         let text = if segmented || !transcript.text.trim().is_empty() {
             transcript.text
         } else {
-            segments
-                .iter()
-                .map(|segment| segment.text.trim())
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
+            crate::transcription::cjk_spacing::join_pieces(
+                segments.iter().map(|segment| segment.text.as_str()),
+            )
         };
         let mut incoming: Vec<TranscriptEntry> = if segmented {
             segments
@@ -408,7 +405,9 @@ impl TrackTranscript {
                 .take_while(|(index, group)| {
                     let before_seam = |word: &TranscriptSegment| word.start_ms < seam_ms;
                     self.words[group.start..group.end].iter().all(before_seam)
-                        && (self.words[group.end - 1].text.ends_with(['.', '?', '!'])
+                        && (self.words[group.end - 1]
+                            .text
+                            .ends_with(['.', '?', '!', '。', '？', '！'])
                             || groups
                                 .get(index + 1)
                                 .is_some_and(|next| before_seam(&self.words[next.start])))
@@ -422,11 +421,9 @@ impl TrackTranscript {
         for group in groups.into_iter().take(published) {
             let group = words.drain(..group.len()).collect::<Vec<_>>();
             let end_ms = group.iter().map(|word| word.end_ms).max();
-            let text = group
-                .iter()
-                .map(|word| word.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
+            let text = crate::transcription::cjk_spacing::join_pieces(
+                group.iter().map(|word| word.text.as_str()),
+            );
             self.entries.push(TranscriptEntry::new(
                 self.source,
                 group[0].start_ms as u64,
@@ -444,7 +441,9 @@ fn sentence_groups(words: &[TranscriptSegment]) -> Vec<std::ops::Range<usize>> {
     for (index, word) in words.iter().enumerate() {
         match groups.last_mut() {
             Some(group)
-                if !words[group.end - 1].text.ends_with(['.', '?', '!'])
+                if !words[group.end - 1]
+                    .text
+                    .ends_with(['.', '?', '!', '。', '？', '！'])
                     && word.start_ms.saturating_sub(
                         words[group.clone()]
                             .iter()
@@ -461,116 +460,10 @@ fn sentence_groups(words: &[TranscriptSegment]) -> Vec<std::ops::Range<usize>> {
     groups
 }
 
-/// A word both chunks heard inside their overlap, at nearly the same time,
-/// closest to the overlap's middle: the earlier chunk keeps it and the words
-/// before it, the later chunk supplies what follows. Returns how many pending
-/// words to keep and how many incoming words to skip. Splicing at a shared
-/// word neither drops nor repeats a word whose timestamp shifts across the
-/// middle between the two chunks.
-fn seam_anchor(
-    previous: &[TranscriptSegment],
-    incoming: &[TranscriptSegment],
-    overlap_start_ms: u64,
-    overlap_ms: u64,
-) -> Option<(usize, usize)> {
-    let start = overlap_start_ms as i64;
-    let end = start + overlap_ms as i64;
-    let middle = start + overlap_ms as i64 / 2;
-    let in_overlap = |word: &TranscriptSegment| word.start_ms >= start && word.start_ms < end;
-    let mut best: Option<(i64, usize, usize)> = None;
-    for (kept, old) in previous
-        .iter()
-        .enumerate()
-        .filter(|(_, word)| in_overlap(word))
-    {
-        let old_text = normalize_word(&old.text);
-        if old_text.is_empty() {
-            continue;
-        }
-        for (skipped, new) in incoming
-            .iter()
-            .enumerate()
-            .filter(|(_, word)| in_overlap(word))
-        {
-            if (old.start_ms - new.start_ms).abs() <= SEAM_ANCHOR_MS
-                && normalize_word(&new.text) == old_text
-            {
-                let distance = (old.start_ms - middle).abs();
-                if best.is_none_or(|(best, _, _)| distance < best) {
-                    best = Some((distance, kept + 1, skipped + 1));
-                }
-            }
-        }
-    }
-    best.map(|(_, kept, skipped)| (kept, skipped))
-}
-
-/// Removes words at the start of `next` that repeat the end of `previous`.
-fn strip_repeated_prefix(previous: &str, next: &str) -> String {
-    let previous_words = previous
-        .split_whitespace()
-        .map(normalize_word)
-        .collect::<Vec<_>>();
-    let next_words = next.split_whitespace().collect::<Vec<_>>();
-    let normalized_next = next_words
-        .iter()
-        .map(|word| normalize_word(word))
-        .collect::<Vec<_>>();
-    next_words[repeated_prefix(&previous_words, &normalized_next)..].join(" ")
-}
-
-/// How many words (two to twelve) at the start of `next` repeat the end of
-/// `previous`.
-fn repeated_prefix(previous: &[String], next: &[String]) -> usize {
-    let longest = previous.len().min(next.len()).min(SEAM_MAX_WORDS);
-    (2..=longest)
-        .rev()
-        .find(|&count| previous[previous.len() - count..] == next[..count])
-        .unwrap_or(0)
-}
-
-fn normalize_word(word: &str) -> String {
-    word.chars()
-        .filter(|character| character.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-fn tokens(text: &str) -> Vec<String> {
-    text.split(|character: char| !character.is_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
-
-fn tokens_match(left: &str, right: &str) -> bool {
-    if left == right {
-        return true;
-    }
-    let left = left.chars().collect::<Vec<_>>();
-    let right = right.chars().collect::<Vec<_>>();
-    if left.len() < 3 || right.len() < 3 {
-        return false;
-    }
-    let distance = edit_distance(&left, &right);
-    1.0 - distance as f32 / left.len().max(right.len()) as f32 >= ECHO_SIMILARITY
-}
-
-fn edit_distance(left: &[char], right: &[char]) -> usize {
-    let mut previous = (0..=right.len()).collect::<Vec<_>>();
-    let mut current = vec![0; right.len() + 1];
-    for (row, left_char) in left.iter().enumerate() {
-        current[0] = row + 1;
-        for (column, right_char) in right.iter().enumerate() {
-            let substitution = previous[column] + usize::from(left_char != right_char);
-            current[column + 1] = substitution
-                .min(previous[column + 1] + 1)
-                .min(current[column] + 1);
-        }
-        std::mem::swap(&mut previous, &mut current);
-    }
-    previous[right.len()]
-}
+mod seam;
+use seam::{
+    normalize_word, repeated_prefix, seam_anchor, strip_repeated_prefix, tokens, tokens_match,
+};
 
 /// Drops microphone utterances that echo remote speech, which happens when
 /// the call plays through speakers. An utterance is echo when the signal

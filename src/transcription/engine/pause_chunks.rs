@@ -353,14 +353,14 @@ pub(crate) fn trim_leading_silence(mut samples: Vec<f32>) -> Vec<f32> {
     samples
 }
 
-/// Joins non-empty chunk transcripts and the tail transcript with single
-/// spaces, matching `gguf_session::transcribe_chunked`.
+/// Joins non-empty chunk transcripts and the tail transcript without inserting
+/// ASCII spaces between adjacent spaceless CJK characters.
 pub(super) fn join_transcripts(mut prefix: Vec<String>, tail: &str) -> String {
     let tail = tail.trim();
     if !tail.is_empty() {
         prefix.push(tail.to_string());
     }
-    prefix.join(" ")
+    crate::transcription::cjk_spacing::join_pieces(prefix.iter().map(String::as_str))
 }
 
 #[cfg(target_os = "macos")]
@@ -499,6 +499,22 @@ mod tests {
             model: TranscriptionModelId::ParakeetUnifiedEnglish,
             language: "en".into(),
         }
+    }
+
+    #[test]
+    fn join_transcripts_preserves_english_spaces_and_omits_bogus_cjk_spaces() {
+        assert_eq!(
+            join_transcripts(vec!["First sentence.".into()], "Second sentence."),
+            "First sentence. Second sentence."
+        );
+        assert_eq!(
+            join_transcripts(vec!["帮我把这个功能".into(), "测试一下".into()], "再合并"),
+            "帮我把这个功能测试一下再合并"
+        );
+        assert_eq!(
+            join_transcripts(vec!["帮我把这个".into()], "PR merge 一下"),
+            "帮我把这个 PR merge 一下"
+        );
     }
 
     #[test]
