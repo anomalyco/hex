@@ -452,31 +452,63 @@ fn correct(transcript: &mut transcribe_cpp::Transcript, corrections: &SoundsLike
 /// the front, dropping the first (most important) terms, so the list stays
 /// well inside it. Qwen3-ASR's system message has far more room; the bound
 /// keeps a long list from crowding out the audio or being echoed.
+/// Maximum vocabulary terms passed to Qwen3-ASR's system-message `vocabulary`
+/// slot, preventing long screen-term lists from triggering prompt echoes.
+pub(crate) const MAX_QWEN_TERMS: usize = 24;
+pub(crate) const QWEN_VOCABULARY_CHARS: usize = 1_000;
+
 pub(crate) fn prompt_chars(architecture: &str) -> Option<usize> {
     match architecture {
         "whisper" => Some(500),
-        "qwen3_asr" => Some(1_000),
         _ => None,
     }
 }
 
 /// How many of `entries`, first in list order, a model of this
-/// architecture reads: Parakeet's bias cap, or the terms that fit the
-/// prompt. The same budget [`transcription_bias`] and
-/// [`transcription_prompt`] apply.
+/// architecture reads: Parakeet's bias cap, Qwen3-ASR's term/character cap,
+/// or the terms that fit Whisper's prompt.
 pub(crate) fn terms_read(entries: &[VocabularyEntry], architecture: &str) -> usize {
-    if architecture == "parakeet" {
-        return entries.len().min(MAX_BIASED_TERMS);
+    match architecture {
+        "parakeet" => entries.len().min(MAX_BIASED_TERMS),
+        "qwen3_asr" => vocabulary_terms_count(entries, MAX_QWEN_TERMS, QWEN_VOCABULARY_CHARS),
+        _ => prompt_chars(architecture).map_or(0, |max_chars| prompt_terms(entries, max_chars)),
     }
-    prompt_chars(architecture).map_or(0, |max_chars| prompt_terms(entries, max_chars))
 }
 
-/// The context prompt Whisper and Qwen3-ASR runs read: the first terms in
-/// list order, comma-separated so the echo filter can recognise the list,
-/// and as many as fit `max_chars`. The bias's term cap is Parakeet's and
-/// does not apply here; the character budget is the prompt's own limit.
-/// `None` while the list is empty. Read at the start of each run, like the
-/// bias.
+/// The vocabulary terms Qwen3-ASR runs pass through `RunOptions::vocabulary`
+/// (formatted space-joined by `transcribe.cpp`): capped at `max_terms` and
+/// `max_chars`.
+pub(crate) fn transcription_terms(max_terms: usize, max_chars: usize) -> Vec<String> {
+    terms_for(&transcription_entries(), max_terms, max_chars)
+}
+
+fn terms_for(entries: &[VocabularyEntry], max_terms: usize, max_chars: usize) -> Vec<String> {
+    entries[..vocabulary_terms_count(entries, max_terms, max_chars)]
+        .iter()
+        .map(|entry| entry.term.clone())
+        .collect()
+}
+
+fn vocabulary_terms_count(
+    entries: &[VocabularyEntry],
+    max_terms: usize,
+    max_chars: usize,
+) -> usize {
+    let limit = entries.len().min(max_terms);
+    let mut chars = 0;
+    for (index, entry) in entries[..limit].iter().enumerate() {
+        let separator = usize::from(index > 0);
+        chars += separator + entry.term.chars().count();
+        if chars > max_chars {
+            return index;
+        }
+    }
+    limit
+}
+
+/// The context prompt Whisper runs read: the first terms in list order,
+/// comma-separated so the echo filter can recognise the list, and as many as
+/// fit `max_chars`. `None` while the list is empty.
 pub(crate) fn transcription_prompt(max_chars: usize) -> Option<String> {
     prompt_for(&transcription_entries(), max_chars)
 }
@@ -1070,23 +1102,27 @@ mod tests {
             .collect();
         for count in [0, 1, 20, 40, 64, 65, 200] {
             let list = &many[..count];
-            for architecture in ["whisper", "qwen3_asr"] {
-                let prompt = prompt_for(list, prompt_chars(architecture).unwrap());
-                let taken = prompt.map_or(0, |prompt| prompt.split(", ").count());
-                assert_eq!(
-                    terms_read(list, architecture),
-                    taken,
-                    "{architecture} {count}"
-                );
-            }
+            let whisper_prompt = prompt_for(list, prompt_chars("whisper").unwrap());
+            let whisper_taken = whisper_prompt.map_or(0, |prompt| prompt.split(", ").count());
+            assert_eq!(
+                terms_read(list, "whisper"),
+                whisper_taken,
+                "whisper {count}"
+            );
+            let qwen_taken = terms_for(list, MAX_QWEN_TERMS, QWEN_VOCABULARY_CHARS).len();
+            assert_eq!(
+                terms_read(list, "qwen3_asr"),
+                qwen_taken,
+                "qwen3_asr {count}"
+            );
             let biased =
                 bias_for(list, VocabularyBoost::Normal).map_or(0, |(terms, _)| terms.len());
             assert_eq!(terms_read(list, "parakeet"), biased);
             assert_eq!(terms_read(list, "sense_voice"), 0);
         }
         assert_eq!(terms_read(&many, "parakeet"), MAX_BIASED_TERMS);
-        assert!(terms_read(&many, "whisper") < terms_read(&many, "qwen3_asr"));
-        assert!(terms_read(&many, "qwen3_asr") < many.len());
+        assert_eq!(terms_read(&many, "qwen3_asr"), MAX_QWEN_TERMS);
+        assert!(terms_read(&many, "whisper") < many.len());
     }
 
     #[test]

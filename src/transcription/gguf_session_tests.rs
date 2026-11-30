@@ -390,6 +390,45 @@ fn single_hint_dictation_is_kept() {
 }
 
 #[test]
+fn single_hint_loops_wrappers_and_partial_vocabulary_dumps_are_dropped() {
+    let mut loop_echo = transcript(&["Ottobit, Ottobit."]);
+    drop_prompt_echo(&mut loop_echo, "Ottobit");
+    assert_eq!(loop_echo.text, "");
+
+    let mut wrapper_echo = transcript(&["Vocabulary: Ottobit"]);
+    drop_vocabulary_echo(&mut wrapper_echo, &["Ottobit".into()]);
+    assert_eq!(wrapper_echo.text, "");
+
+    let mut zh_wrapper = transcript(&["热词列表：OpenCode"]);
+    drop_vocabulary_echo(&mut zh_wrapper, &["OpenCode".into()]);
+    assert_eq!(zh_wrapper.text, "");
+
+    let vocab: Vec<String> = ["OpenCode", "Cargo.toml", "Qwen3", "Parakeet"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let mut prefix_dump = transcript(&["OpenCode Cargo.toml"]);
+    drop_vocabulary_echo(&mut prefix_dump, &vocab);
+    assert_eq!(prefix_dump.text, "");
+
+    let mut suffix_after_speech = transcribe_cpp::Transcript {
+        text: "先把这个功能合进去。Qwen3 Parakeet.".into(),
+        ..Default::default()
+    };
+    drop_vocabulary_echo(&mut suffix_after_speech, &vocab);
+    assert_eq!(suffix_after_speech.text, "先把这个功能合进去。");
+
+    let mut cjk_segments = transcript(&["OpenCode Cargo.toml", "帮我看看", "这个问题"]);
+    drop_vocabulary_echo(&mut cjk_segments, &vocab);
+    assert_eq!(cjk_segments.text, "帮我看看这个问题");
+
+    let mut real_speech = transcript(&["帮我合一下 OpenCode 的 PR"]);
+    let before = real_speech.clone();
+    drop_vocabulary_echo(&mut real_speech, &vocab);
+    assert_eq!(real_speech, before);
+}
+
+#[test]
 fn hints_without_spaces_after_commas_are_matched() {
     let mut echo = transcript(&["T3 Code, Ottobit."]);
     drop_prompt_echo(&mut echo, "T3 Code,Ottobit");

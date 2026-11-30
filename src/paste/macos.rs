@@ -830,11 +830,22 @@ fn with_smart_spacing(text: &str) -> String {
 /// `@` and `$`, and never before text that starts with whitespace or
 /// closing punctuation.
 fn needs_leading_space(previous: char, text: &str) -> bool {
+    use crate::transcription::cjk_spacing::{is_han, is_spaceless, is_wide_punctuation};
     let Some(first) = text.chars().next() else {
         return false;
     };
-    if first.is_whitespace() || is_closing(first) {
+    if first.is_whitespace()
+        || is_closing(first)
+        || is_wide_punctuation(previous)
+        || is_wide_punctuation(first)
+        || (is_spaceless(previous) && is_spaceless(first))
+    {
         return false;
+    }
+    if (is_han(previous) && first.is_ascii_alphanumeric())
+        || (previous.is_ascii_alphanumeric() && is_han(first))
+    {
+        return crate::app_settings::cjk_spacing();
     }
     previous.is_alphanumeric()
         || matches!(
@@ -846,7 +857,20 @@ fn needs_leading_space(previous: char, text: &str) -> bool {
 fn is_closing(character: char) -> bool {
     matches!(
         character,
-        ',' | '.' | '?' | '!' | ';' | ':' | ')' | ']' | '}'
+        ',' | '.'
+            | '?'
+            | '!'
+            | ';'
+            | ':'
+            | ')'
+            | ']'
+            | '}'
+            | '，'
+            | '。'
+            | '？'
+            | '！'
+            | '；'
+            | '：'
     )
 }
 
@@ -864,6 +888,18 @@ mod tests {
         let mut continuation = Continuation::default();
         continuation.record(revision, true, inserted.into());
         continuation
+    }
+
+    #[test]
+    fn smart_spacing_handles_cjk_and_keeps_english_unchanged() {
+        assert!(needs_leading_space('a', "world"));
+        assert!(needs_leading_space('.', "Next"));
+        assert!(!needs_leading_space('a', ", world"));
+        assert!(!needs_leading_space('看', "这个问题"));
+        assert!(!needs_leading_space('。', "Next"));
+        assert!(!needs_leading_space('，', "然后"));
+        assert!(needs_leading_space('看', "PR"));
+        assert!(needs_leading_space('R', "一下"));
     }
 
     #[test]

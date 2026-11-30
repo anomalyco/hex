@@ -47,6 +47,28 @@ pub(crate) fn tidy(text: &str) -> String {
     out
 }
 
+/// Joins non-empty trimmed transcript pieces: single ASCII spaces between
+/// spaced scripts, and no space between adjacent spaceless CJK characters or
+/// around full-width punctuation.
+pub(crate) fn join_pieces<'a>(pieces: impl IntoIterator<Item = &'a str>) -> String {
+    let mut out = String::new();
+    for piece in pieces {
+        let piece = piece.trim();
+        if piece.is_empty() {
+            continue;
+        }
+        if let (Some(before), Some(after)) = (out.chars().next_back(), piece.chars().next())
+            && !((is_spaceless(before) && is_spaceless(after))
+                || is_wide_punctuation(before)
+                || is_wide_punctuation(after))
+        {
+            out.push(' ');
+        }
+        out.push_str(piece);
+    }
+    out
+}
+
 /// A live partial with [`tidy`] applied, keeping `stable` a prefix that
 /// only grows: a space it ends with after a Han or kana character waits for
 /// the text that follows before it is kept or dropped.
@@ -81,11 +103,17 @@ fn drops_space(before: Option<char>, after: Option<char>, widen: bool) -> bool {
 }
 
 /// A character Chinese or Japanese text sets without spaces around it.
-fn is_spaceless(character: char) -> bool {
+pub(crate) fn is_spaceless(character: char) -> bool {
     is_han(character) || is_kana(character) || is_wide_punctuation(character)
 }
 
-fn is_han(character: char) -> bool {
+/// Any East Asian script character (Han, Kana, or Hangul), used when breaking
+/// mixed CJK and Latin identifier runs.
+pub(crate) fn is_cjk_script(character: char) -> bool {
+    is_han(character) || is_kana(character) || is_hangul(character)
+}
+
+pub(crate) fn is_han(character: char) -> bool {
     matches!(character,
         '\u{3400}'..='\u{4dbf}' // CJK Extension A
         | '\u{4e00}'..='\u{9fff}' // CJK Unified Ideographs
@@ -94,12 +122,20 @@ fn is_han(character: char) -> bool {
     )
 }
 
-fn is_kana(character: char) -> bool {
+pub(crate) fn is_kana(character: char) -> bool {
     matches!(character, '\u{3040}'..='\u{30ff}' | '\u{31f0}'..='\u{31ff}')
 }
 
+pub(crate) fn is_hangul(character: char) -> bool {
+    matches!(character,
+        '\u{1100}'..='\u{11ff}'
+        | '\u{3130}'..='\u{318f}'
+        | '\u{ac00}'..='\u{d7af}'
+    )
+}
+
 /// CJK and full-width punctuation such as 。，、？！：；「」（）.
-fn is_wide_punctuation(character: char) -> bool {
+pub(crate) fn is_wide_punctuation(character: char) -> bool {
     matches!(character,
         '\u{3000}'..='\u{303f}'
         | '\u{ff01}'..='\u{ff0f}'
@@ -110,7 +146,7 @@ fn is_wide_punctuation(character: char) -> bool {
 }
 
 /// The full-width form Chinese writes for a half-width mark.
-fn full_width(character: char) -> Option<char> {
+pub(crate) fn full_width(character: char) -> Option<char> {
     Some(match character {
         ',' => '，',
         '?' => '？',
@@ -165,6 +201,26 @@ mod tests {
             "今日はいい天気ですね, 本当に"
         );
         assert_eq!(tidy("東 京 へ 行 き ま す 。"), "東京へ行きます。");
+    }
+
+    #[test]
+    fn join_pieces_omits_spaces_only_between_spaceless_cjk_pieces() {
+        assert_eq!(
+            join_pieces(["First chunk.", "Second chunk."]),
+            "First chunk. Second chunk."
+        );
+        assert_eq!(
+            join_pieces(["帮我把这个功能", "合并到主分支"]),
+            "帮我把这个功能合并到主分支"
+        );
+        assert_eq!(
+            join_pieces(["帮我把这个", "PR merge 一下"]),
+            "帮我把这个 PR merge 一下"
+        );
+        assert_eq!(
+            join_pieces(["你好。", "Let's ship it."]),
+            "你好。Let's ship it."
+        );
     }
 
     #[test]

@@ -44,6 +44,7 @@ pub(super) fn entries(
             super::speaker_names::FRENCH,
             super::model_switch::FRENCH,
             super::confirm_cancel::FRENCH,
+            super::chinese_output::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -66,6 +67,7 @@ pub(super) fn entries(
             super::speaker_names::PORTUGUESE,
             super::model_switch::PORTUGUESE,
             super::confirm_cancel::PORTUGUESE,
+            super::chinese_output::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -88,6 +90,7 @@ pub(super) fn entries(
             super::speaker_names::RUSSIAN,
             super::model_switch::RUSSIAN,
             super::confirm_cancel::RUSSIAN,
+            super::chinese_output::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -110,6 +113,7 @@ pub(super) fn entries(
             super::speaker_names::HUNGARIAN,
             super::model_switch::HUNGARIAN,
             super::confirm_cancel::HUNGARIAN,
+            super::chinese_output::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -132,6 +136,7 @@ pub(super) fn entries(
             super::speaker_names::TURKISH,
             super::model_switch::TURKISH,
             super::confirm_cancel::TURKISH,
+            super::chinese_output::TURKISH,
         ],
     };
 

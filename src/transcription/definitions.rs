@@ -16,8 +16,9 @@ use super::artifacts::{
     KB_WHISPER_MEDIUM_ARTIFACT, NB_WHISPER_MEDIUM_ARTIFACT, NEMOTRON_3_5_ASR_ARTIFACT,
     NEMOTRON_3_5_LANGUAGES, NEMOTRON_3_5_LOCALES, ORUKEET_ARTIFACT, PARAKEET_ULTRA_ARTIFACT,
     PARAKEET_UNIFIED_ENGLISH_ARTIFACT, PARAKEET_V2_ARTIFACT, PARAKEET_V3_ARTIFACT,
-    PARAKEET_V3_LANGUAGES, QWEN_ARTIFACT, QWEN_LANGUAGES, QWENCLEO_ARTIFACT, SENSEVOICE_ARTIFACT,
-    UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT, WHISPER_ARTIFACT,
+    PARAKEET_V3_LANGUAGES, QWEN_1_7B_ARTIFACT, QWEN_ARTIFACT, QWEN_LANGUAGES, QWENCLEO_ARTIFACT,
+    SENSEVOICE_ARTIFACT, UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT,
+    WHISPER_ARTIFACT,
 };
 use super::languages::LANGUAGES;
 use super::models::TranscriptionModelId;
@@ -170,8 +171,21 @@ impl ModelDefinition {
     }
 
     pub fn runtime_language_hint<'a>(&self, language: &'a str) -> Option<&'a str> {
-        (language != AUTO_LANGUAGE && self.accepts_language_hint)
-            .then(|| self.runtime_language(language))
+        if language == AUTO_LANGUAGE || !self.accepts_language_hint {
+            return None;
+        }
+        // Omit forced `language Chinese` on Qwen3-ASR when Chinese is selected
+        // so intra-sentential Mandarin-English code-switching preserves English
+        // tokens instead of transliterating them into Hanzi.
+        if language == "zh"
+            && matches!(
+                &self.runtime,
+                ModelRuntime::Gguf(artifact) if artifact.architecture == "qwen3_asr"
+            )
+        {
+            return None;
+        }
+        Some(self.runtime_language(language))
     }
 
     /// The languages Settings offers for this model, in [`LANGUAGES`] order,
@@ -374,6 +388,17 @@ pub const MODELS: &[ModelDefinition] = &[
         word_error_rate: Some(7.64),
         streams: false,
         runtime: gguf(&QWEN_ARTIFACT),
+        languages: languages(QWEN_LANGUAGES),
+        accepts_language_hint: true,
+        supports_language_detection: true,
+    },
+    ModelDefinition {
+        id: TranscriptionModelId::Qwen3Asr17B,
+        name: text("Qwen3-ASR 1.7B"),
+        realtime: "~9x",
+        word_error_rate: Some(7.14),
+        streams: false,
+        runtime: gguf(&QWEN_1_7B_ARTIFACT),
         languages: languages(QWEN_LANGUAGES),
         accepts_language_hint: true,
         supports_language_detection: true,

@@ -31,6 +31,8 @@ pub(crate) mod pause_segmenter;
 pub(crate) mod pieces;
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 pub(crate) mod preparation;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub(crate) mod prompt_echo;
 pub(crate) mod readiness;
 pub(crate) mod service;
 pub(crate) mod speech_detector;

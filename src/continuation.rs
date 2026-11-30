@@ -62,34 +62,75 @@ impl Continuation {
 fn join(previous: &str, next: &str) -> String {
     let sentence_start = ends_sentence(previous);
     let mut next = set_initial_case(next, sentence_start);
-    let needs_space = previous
-        .chars()
-        .next_back()
-        .is_some_and(|character| !character.is_whitespace() && !is_opening(character))
-        && next
-            .chars()
-            .next()
-            .is_some_and(|character| !character.is_whitespace() && !is_closing(character));
+    let needs_space = match (previous.chars().next_back(), next.chars().next()) {
+        (Some(prev), Some(first)) => needs_join_space(prev, first),
+        _ => false,
+    };
     if needs_space {
         next.insert(0, ' ');
     }
     next
 }
 
+fn needs_join_space(previous: char, first: char) -> bool {
+    use crate::transcription::cjk_spacing::{is_han, is_spaceless, is_wide_punctuation};
+    if previous.is_whitespace()
+        || first.is_whitespace()
+        || is_opening(previous)
+        || is_closing(first)
+        || is_wide_punctuation(previous)
+        || is_wide_punctuation(first)
+        || (is_spaceless(previous) && is_spaceless(first))
+    {
+        return false;
+    }
+    if (is_han(previous) && first.is_ascii_alphanumeric())
+        || (previous.is_ascii_alphanumeric() && is_han(first))
+    {
+        return crate::app_settings::cjk_spacing();
+    }
+    true
+}
+
 fn ends_sentence(text: &str) -> bool {
     text.trim_end()
-        .trim_end_matches(['\'', '"', ')', ']', '}'])
-        .ends_with(['.', '?', '!'])
+        .trim_end_matches([
+            '\'', '"', '”', '’', ')', ']', '}', '）', '】', '」', '』', '》',
+        ])
+        .ends_with(['.', '?', '!', '。', '？', '！', '；', '：'])
 }
 
 fn is_opening(character: char) -> bool {
-    matches!(character, '(' | '[' | '{')
+    matches!(
+        character,
+        '(' | '[' | '{' | '（' | '【' | '「' | '『' | '《' | '“'
+    )
 }
 
 fn is_closing(character: char) -> bool {
     matches!(
         character,
-        ',' | '.' | '?' | '!' | ';' | ':' | ')' | ']' | '}'
+        ',' | '.'
+            | '?'
+            | '!'
+            | ';'
+            | ':'
+            | ')'
+            | ']'
+            | '}'
+            | '，'
+            | '。'
+            | '？'
+            | '！'
+            | '；'
+            | '：'
+            | '、'
+            | '）'
+            | '】'
+            | '」'
+            | '』'
+            | '》'
+            | '”'
     )
 }
 
@@ -215,5 +256,14 @@ mod tests {
     fn preserves_likely_proper_nouns_mid_sentence() {
         assert_eq!(join("Open", "GitHub next."), " GitHub next.");
         assert_eq!(join("Message", "Slack now."), " Slack now.");
+    }
+
+    #[test]
+    fn cjk_continuations_avoid_spaces_between_hanzi_and_recognize_cjk_stops() {
+        assert_eq!(join("帮我把这个功能", "合并到主分支"), "合并到主分支");
+        assert_eq!(join("完成了。", "接下来发版。"), "接下来发版。");
+        assert_eq!(join("完成了。", "well, ship it."), "Well, ship it.");
+        assert_eq!(join("帮我把这个", "PR merge 一下"), " PR merge 一下");
+        assert_eq!(join("帮我把 PR", "合并一下"), " 合并一下");
     }
 }

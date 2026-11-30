@@ -316,6 +316,17 @@ pub(super) const KEYS: &[Key] = &[
         "The dictation language",
         MODEL_CHANGE,
     ),
+    key(
+        "chinese_script",
+        Kind::Choice(&["simplified", "traditional_tw", "traditional_hk"]),
+        "How Chinese dictation writes characters: simplified (the default), \
+         traditional_tw (Taiwan), or traditional_hk (Hong Kong)",
+    ),
+    key(
+        "cjk_spacing",
+        Kind::Bool,
+        "Put a space between Chinese characters and English words or numbers; on by default",
+    ),
     read_only(
         "transcription_recents",
         Kind::Json,

@@ -845,6 +845,34 @@ fn every_scene_stops_asking_for_frames() {
 }
 
 #[test]
+fn chinese_output_controls_mount_only_for_chinese_and_persist_script_and_spacing() {
+    let english = runtime("mac-settings", true, GOLDEN_SIZE);
+    assert!(english.find("chinese-script").is_none());
+    assert!(english.find("cjk-spacing").is_none());
+
+    let mut zh = runtime("chinese-dictation", true, GOLDEN_SIZE);
+    assert!(zh.find("chinese-script").is_some());
+    assert!(zh.find("cjk-spacing").is_some());
+    assert_eq!(
+        a11y_value(&zh, "chinese-script-control").as_deref(),
+        Some("Simplified")
+    );
+    pick(&mut zh, "chinese-script", 1);
+    assert_eq!(
+        zh.state.settings.chinese_script,
+        crate::app_settings::ChineseScript::TraditionalTw
+    );
+    assert_eq!(
+        a11y_value(&zh, "chinese-script-control").as_deref(),
+        Some("Traditional (Taiwan)")
+    );
+    assert!(zh.state.settings.cjk_spacing);
+    tap(&mut zh, "cjk-spacing");
+    assert!(!zh.state.settings.cjk_spacing);
+    assert_eq!(saved(&zh), 2);
+}
+
+#[test]
 fn the_sidebar_always_shows_output() {
     for scene in ["portal", "mac-settings", "mac-production"] {
         let rt = runtime(scene, true, PANE_SIZE);
@@ -3365,6 +3393,7 @@ fn the_vocabulary_row_says_when_the_model_ignores_the_list() {
     for model in [
         TranscriptionModelId::UnderdogBark3Pro,
         TranscriptionModelId::WhisperLargeV3Turbo,
+        TranscriptionModelId::Qwen3Asr17B,
         TranscriptionModelId::QwenCleoAsr17B,
     ] {
         rt.state.settings.transcription.model = model;

@@ -286,19 +286,44 @@ struct Token<'a> {
     sentence_start: bool,
 }
 
-/// The words in `text`, keeping `.`, `-`, and `_` inside a word such as
-/// `Node.js`, `gpt-4o`, or `my_variable`, and trimming them at its edges.
+/// The words in `text`, keeping `.`, `-`, and `_` inside a Latin/digit word
+/// such as `Node.js`, `gpt-4o`, or `my_variable`, trimming them at its edges,
+/// and splitting on transitions between East Asian (CJK) and Latin scripts so
+/// technical identifiers inside Chinese UI text are extracted cleanly.
 fn tokens(text: &str) -> Vec<Token<'_>> {
+    use crate::transcription::cjk_spacing::is_cjk_script;
     let mut tokens = Vec::new();
     let mut begin = None;
+    let mut in_cjk = None;
     for (index, character) in text.char_indices() {
-        if is_word_char(character) {
-            begin.get_or_insert(index);
+        if character.is_alphanumeric() {
+            let curr_cjk = is_cjk_script(character);
+            if let (Some(start), Some(was_cjk)) = (begin, in_cjk)
+                && was_cjk != curr_cjk
+            {
+                push_token(&mut tokens, text, start, index);
+                begin = Some(index);
+            } else {
+                begin.get_or_insert(index);
+            }
+            in_cjk = Some(curr_cjk);
+            continue;
+        }
+        if matches!(character, '.' | '-' | '_') {
+            if in_cjk == Some(true) {
+                if let Some(start) = begin.take() {
+                    push_token(&mut tokens, text, start, index);
+                }
+                in_cjk = None;
+            } else {
+                begin.get_or_insert(index);
+            }
             continue;
         }
         if let Some(start) = begin.take() {
             push_token(&mut tokens, text, start, index);
         }
+        in_cjk = None;
     }
     if let Some(start) = begin {
         push_token(&mut tokens, text, start, text.len());
@@ -319,10 +344,6 @@ fn push_token<'a>(tokens: &mut Vec<Token<'a>>, text: &'a str, start: usize, end:
     });
 }
 
-fn is_word_char(character: char) -> bool {
-    character.is_alphanumeric() || matches!(character, '.' | '-' | '_')
-}
-
 fn at_a_sentence_start(text: &str, start: usize) -> bool {
     for character in text[..start].chars().rev() {
         if matches!(character, '\n' | '\r') {
@@ -331,7 +352,7 @@ fn at_a_sentence_start(text: &str, start: usize) -> bool {
         if character.is_whitespace() {
             continue;
         }
-        return matches!(character, '.' | '!' | '?');
+        return matches!(character, '.' | '!' | '?' | '。' | '！' | '？');
     }
     true
 }
@@ -687,6 +708,22 @@ mod tests {
         assert_eq!(
             terms("Use Qdrant here. Then OpenCode calls Qdrant again."),
             ["Qdrant", "OpenCode"]
+        );
+    }
+
+    #[test]
+    fn extracts_english_identifiers_and_acronyms_embedded_in_chinese_text() {
+        assert_eq!(
+            terms("在Cargo.toml和Node.js里修复OpenCode的PR，调用gpt-4o和tree-sitter以及Claude"),
+            [
+                "Cargo.toml",
+                "Node.js",
+                "OpenCode",
+                "PR",
+                "gpt-4o",
+                "tree-sitter",
+                "Claude",
+            ]
         );
     }
 
