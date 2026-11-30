@@ -171,6 +171,19 @@ macOS app.
 
 License: https://www.apache.org/licenses/LICENSE-2.0
 
+## 3D-Speaker CAM++
+
+3D-Speaker `CAM++` (`speech_campplus_sv_zh_en_16k-common_advanced`) by Alibaba
+DAMO Academy / ModelScope (`https://github.com/modelscope/3D-Speaker`), with
+ONNX packaging from `k2-fsa/sherpa-onnx`
+(`https://github.com/k2-fsa/sherpa-onnx`), both licensed under the Apache
+License 2.0. Hex downloads
+`3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx` only while Labs ›
+Speaker names is on; it does not ship the weights, and speaker embeddings live
+only in memory for a single meeting.
+
+License: https://www.apache.org/licenses/LICENSE-2.0
+
 ## Wayland Input Method Protocol
 
 `src/linux/protocols/input-method-unstable-v2.xml` is the upstream

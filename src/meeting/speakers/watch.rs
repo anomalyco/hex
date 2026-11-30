@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 use super::adapter::CallAppAdapter;
 use super::evidence::{self, Evidence};
 use super::floor::POLL_MS;
+use super::model;
 use super::reader::{self, CaptureClock, PollState, Wait};
 use super::registry::{CallApp, adapter_for, tile_predicate};
 use crate::accessibility::tree::{Budgets, Snapshot};
@@ -73,6 +74,7 @@ impl SpeakerReader {
         if !crate::labs::meeting_speaker_names() {
             return None;
         }
+        let _ = model::installed_or_kick_background();
         let call = match application {
             Some(bundle_id) => Some(readable(bundle_id)?),
             None => None,

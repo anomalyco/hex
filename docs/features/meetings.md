@@ -3098,8 +3098,11 @@ wrong; on words spoken over someone else it was wrong on 27.2%. Over all
 words its rules ranged from 79.8% right / 11.9% wrong (as seen) to 61.3% /
 4.5% (whole segments). `measurements-voice-hybrid.md` added a per-meeting
 voice check on real audio: 85.1% right / 10.3% wrong against 80.8% / 8.5%,
-with 95.6% of its wrong names on overlapped words, so no voice model is
-planned here. The resolver's own constants have not been run against that
+with 95.6% of its wrong names on overlapped words. Ephemeral in-memory
+`CAM++` voiceprints (`src/meeting/speakers/voiceprints.rs`, downloaded on
+demand into `<models>/speakers/` while the lab is on and zeroized on drop)
+therefore abstain to `Them` on `<0.6 s` zero-ring vocalizations, simultaneous
+overlaps, and low-margin matches, and never persist biometric vectors to disk. The resolver's own constants have not been run against that
 corpus, and nothing has been measured on a real call: no accuracy figure
 exists for a Slack huddle.
 

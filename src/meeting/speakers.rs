@@ -40,9 +40,12 @@ use super::{MeetingManifest, MeetingSource, TranscriptEntry};
 #[cfg(target_os = "macos")]
 mod adapter;
 mod calibrate;
+mod campplus;
 mod evidence;
+mod fbank;
 mod floor;
 mod handoff;
+mod model;
 mod names;
 mod naming;
 #[cfg(target_os = "macos")]
@@ -52,6 +55,7 @@ mod registry;
 mod resolve;
 #[cfg(target_os = "macos")]
 mod slack;
+mod voiceprints;
 #[cfg(target_os = "macos")]
 mod watch;
 

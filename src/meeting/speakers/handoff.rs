@@ -41,12 +41,24 @@ struct RemoteLine {
 /// Resolves remote speech with native word timings when available, splits
 /// clean two-speaker handoff entries, and returns the updated transcript
 /// entries alongside their span attributions.
+#[cfg(test)]
 pub(super) fn resolve_entries(
     entries: &[TranscriptEntry],
     entry_words: &[Vec<WordTiming>],
     evidence: &[Evidence],
     calibration: Calibration,
 ) -> (Vec<TranscriptEntry>, Vec<Attribution>) {
+    let (out_entries, _, attributions) =
+        resolve_entries_with_words(entries, entry_words, evidence, calibration);
+    (out_entries, attributions)
+}
+
+pub(super) fn resolve_entries_with_words(
+    entries: &[TranscriptEntry],
+    entry_words: &[Vec<WordTiming>],
+    evidence: &[Evidence],
+    calibration: Calibration,
+) -> (Vec<TranscriptEntry>, Vec<Vec<WordTiming>>, Vec<Attribution>) {
     let mut remote_lines = Vec::new();
     let mut flat_intervals = Vec::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -160,7 +172,7 @@ fn unique_speakers(said: &[Said]) -> Vec<ParticipantKey> {
     out
 }
 
-type SplitHalf = (TranscriptEntry, Vec<(Interval, Said)>);
+type SplitHalf = (TranscriptEntry, Vec<WordTiming>, Vec<(Interval, Said)>);
 
 fn strip_closing_quotes(text: &str) -> &str {
     text.trim_end_matches(['"', '\'', ')', ']'])
@@ -502,6 +514,7 @@ fn try_split_handoff(
             .collect::<Vec<_>>();
         (
             TranscriptEntry::new(MeetingSource::System, start_ms, end_ms, text),
+            slice.to_vec(),
             spans,
         )
     };
@@ -510,7 +523,7 @@ fn try_split_handoff(
     if left.0.end_ms > right.0.start_ms {
         left.0.end_ms = right.0.start_ms;
     }
-    if let Some((last_span, _)) = left.1.last_mut()
+    if let Some((last_span, _)) = left.2.last_mut()
         && last_span.end_ms() > right.0.start_ms
     {
         *last_span = Interval::new(last_span.start_ms().min(right.0.start_ms), right.0.start_ms);
@@ -522,8 +535,9 @@ fn rebuild_entries_and_attributions(
     entries: &[TranscriptEntry],
     remote_lines: Vec<RemoteLine>,
     floors: Option<(&Floor, &Floor)>,
-) -> (Vec<TranscriptEntry>, Vec<Attribution>) {
+) -> (Vec<TranscriptEntry>, Vec<Vec<WordTiming>>, Vec<Attribution>) {
     let mut out_entries = Vec::with_capacity(entries.len() + 8);
+    let mut out_words = Vec::with_capacity(entries.len() + 8);
     let mut word_attributions: Vec<(Interval, Said)> = Vec::new();
     let mut remote_cursor = 0;
 
@@ -543,17 +557,25 @@ fn rebuild_entries_and_attributions(
             remote_cursor += 1;
             if let Some([left, right]) = try_split_handoff(remote, floors, silence_after_ms) {
                 out_entries.push(left.0);
-                word_attributions.extend(left.1);
+                out_words.push(left.1);
+                word_attributions.extend(left.2);
                 out_entries.push(right.0);
-                word_attributions.extend(right.1);
+                out_words.push(right.1);
+                word_attributions.extend(right.2);
             } else {
                 for (word, &said) in remote.words.iter().zip(&remote.said) {
                     word_attributions.push((Interval::new(word.start_ms, word.end_ms), said));
                 }
                 out_entries.push(remote.entry.clone());
+                out_words.push(if remote.native {
+                    remote.words.clone()
+                } else {
+                    Vec::new()
+                });
             }
         } else {
             out_entries.push(entry.clone());
+            out_words.push(Vec::new());
         }
     }
 
@@ -571,7 +593,7 @@ fn rebuild_entries_and_attributions(
         }
         heard_until_ms = heard_until_ms.max(word.end_ms());
     }
-    (out_entries, attributions)
+    (out_entries, out_words, attributions)
 }
 
 /// Character-proportional word intervals when native word timings are absent.

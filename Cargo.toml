@@ -91,6 +91,7 @@ regex = "1.13.1"
 rquickjs = { version = "0.14.0", default-features = false, features = ["std", "loader"] }
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3"] }
 rubato = "5.0.1"
+rustfft = "6.4.1"
 same-file = "1.0.6"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["unbounded_depth"] }
@@ -98,6 +99,7 @@ serde_path_to_error = "0.1"
 sha2 = "0.11.0"
 # `hex transcribe`'s media reader. Opus decodes through `opuscule`.
 symphonia = { version = "0.5.5", default-features = false, features = ["wav", "aiff", "caf", "mp3", "flac", "ogg", "vorbis", "mkv", "isomp4", "aac", "alac", "pcm"] }
+tract-onnx = { version = "0.23.11", default-features = false }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 transcribe-cpp = "=0.4.1"
@@ -105,6 +107,7 @@ transcribe-rs = { git = "https://github.com/cjpais/transcribe-rs", rev = "e37c66
 unicode-normalization = "0.1.25"
 unicode-segmentation = "1.13.3"
 url = "2.5.8"
+zeroize = "1.9.0"
 # Hex's HTTPS (`net`): model downloads, update checks, and transformation
 # scripts' `fetch`, over the platform's TLS and trusted roots.
 # `native-tls`, not `native-tls-no-default`: ureq 3.4 checks the former's
@@ -114,12 +117,6 @@ ureq = { version = "3.4.2", default-features = false, features = ["native-tls"] 
 [dev-dependencies]
 # The cleanup tagger's archive reader is tested on every OS; only macOS ships it.
 flate2 = "1.1.10"
-# Cleanup tagger v2's ONNX runner is tested on every OS; macOS ships Core ML.
-tract-onnx = { version = "0.23.11", default-features = false }
-
-[target.'cfg(not(target_os = "macos"))'.dependencies]
-# Cleanup tagger v2's CPU ONNX runner on Windows and Linux (`dictation/cleanup/v2/onnx.rs`).
-tract-onnx = { version = "0.23.11", default-features = false }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 capture-core = { path = "crates/capture-core" }
