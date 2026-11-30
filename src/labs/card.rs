@@ -108,6 +108,7 @@ impl Feature {
             Self::MiddleMouseDictation => "Middle mouse dictation",
             Self::MeetingSpeakerNames => "Speaker names",
             Self::ScreenshotAutoClose => "Auto-close screenshot cards",
+            Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
         }
     }
 
@@ -406,6 +407,9 @@ impl Feature {
             }
             Self::ScreenshotAutoClose => {
                 "Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it"
+            }
+            Self::HideMeetingMenuBarTimer => {
+                "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it"
             }
         }
     }

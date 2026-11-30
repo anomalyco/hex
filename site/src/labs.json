@@ -1033,6 +1033,17 @@
       ],
       "summary": "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts",
       "title": "Speaker names"
+    },
+    {
+      "added": "2026-11-30",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "hide-meeting-menu-bar-timer",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it",
+      "title": "Hide meeting timer in menu bar"
     }
   ]
 }

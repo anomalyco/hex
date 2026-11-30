@@ -656,6 +656,24 @@ mod tests {
     }
 
     #[test]
+    fn the_hide_meeting_menu_bar_timer_lab_is_a_macos_meetings_lab_off_by_default() {
+        let feature = Feature::HideMeetingMenuBarTimer;
+        assert_eq!(feature.name(), "hide-meeting-menu-bar-timer");
+        assert_eq!(feature.settings_key(), "labs.hide_meeting_menu_bar_timer");
+        assert_eq!(feature.title(), "Hide meeting timer in menu bar");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261130);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(
+            Feature::from_name("hide-meeting-menu-bar-timer"),
+            Some(feature)
+        );
+    }
+
+    #[test]
     fn the_meeting_microphone_mute_lab_is_a_macos_meetings_lab_off_by_default() {
         let feature = Feature::MeetingMicrophoneMute;
         assert_eq!(feature.name(), "meeting-microphone-mute");

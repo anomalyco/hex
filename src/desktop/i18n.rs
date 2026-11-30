@@ -25,6 +25,7 @@ mod hungarian;
 mod labs;
 mod last_session;
 mod meeting_audio_source;
+mod meeting_menu_bar_timer;
 mod meeting_mute;
 mod meetings;
 mod menu;
@@ -417,6 +418,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(meetings::TRANSLATIONS)
         .chain(labs::TRANSLATIONS)
         .chain(meeting_audio_source::TRANSLATIONS)
+        .chain(meeting_menu_bar_timer::TRANSLATIONS)
         .chain(meeting_mute::TRANSLATIONS)
         .chain(confirm_cancel::TRANSLATIONS)
         .chain(middle_mouse::TRANSLATIONS)
