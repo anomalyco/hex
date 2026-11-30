@@ -854,7 +854,7 @@ fn chinese_output_controls_mount_only_for_chinese_and_persist_script_and_spacing
     assert!(zh.find("chinese-script").is_some());
     assert!(zh.find("cjk-spacing").is_some());
     assert_eq!(
-        a11y_value(&zh, "chinese-script-control").as_deref(),
+        a11y_value(&zh, "chinese-script-control-trigger").as_deref(),
         Some("Simplified")
     );
     pick(&mut zh, "chinese-script", 1);
@@ -863,7 +863,7 @@ fn chinese_output_controls_mount_only_for_chinese_and_persist_script_and_spacing
         crate::app_settings::ChineseScript::TraditionalTw
     );
     assert_eq!(
-        a11y_value(&zh, "chinese-script-control").as_deref(),
+        a11y_value(&zh, "chinese-script-control-trigger").as_deref(),
         Some("Traditional (Taiwan)")
     );
     assert!(zh.state.settings.cjk_spacing);
