@@ -625,6 +625,8 @@ screen, or turns it off.
 
 Insertion uses the clipboard and **Ctrl-V** for new installations. Enable
 **Terminal paste** in Settings for targets that require **Ctrl-Shift-V**.
+On X11 a paste into Hex's own window (Settings search, for example) still
+uses Ctrl-V, since Hex's text fields do not take Ctrl-Shift-V as paste.
 Labs › Terminal paste shortcut (`hex labs on terminal-paste-shortcut`, off by
 default) adds a second dictation shortcut whose paste is always Ctrl-Shift-V,
 while the main shortcut keeps this setting. On X11 Hex grabs it like the other
