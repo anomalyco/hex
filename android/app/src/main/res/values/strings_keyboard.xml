@@ -17,6 +17,8 @@
     <string name="keyboard_note_microphone">Microphone unavailable. Try again.</string>
     <string name="keyboard_note_transcribe">Couldn’t transcribe. Try again.</string>
     <string name="keyboard_note_no_speech">No speech heard</string>
+    <!-- The recorder gave only exact zeros (MicCapture.Silenced): a Mode or the microphone switch muted it. -->
+    <string name="keyboard_note_mic_muted">The phone muted the microphone. Check its Modes and microphone access</string>
     <string name="keyboard_note_model">Speech model unavailable</string>
     <!-- A recording reached its 1-minute limit: its text is inserted with this note. -->
     <string name="keyboard_note_minute">Stopped at 1 minute</string>
