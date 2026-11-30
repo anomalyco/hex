@@ -491,6 +491,44 @@ fn a_new_shot_mid_zoom_moves_the_card_the_shot_flies_back_to() {
     assert!(near(landed, moved, 0.01), "{landed:?} vs {moved:?}");
 }
 
+#[test]
+fn chrome_enters_with_the_glide_and_small_shots_progress_smoothly() {
+    let mut driver = Driver::new(Scene::new());
+    let id = driver.shoot();
+    for _ in 0..120 {
+        driver.step(1.0 / 60.0);
+    }
+    driver.open(id);
+    // Handoff frame: pixel-locked on card, chrome still hidden.
+    let first = driver.step(1.0 / 60.0);
+    assert_eq!(first.lent, Lent::Away);
+    assert!(!first.chrome);
+    // Within ~80 ms of flight, chrome joins the glide rather than waiting for landing.
+    let mut joined_mid_flight = false;
+    for _ in 0..8 {
+        let row = driver.step(1.0 / 60.0);
+        if row.chrome && row.flying.is_some() {
+            joined_mid_flight = true;
+            break;
+        }
+    }
+    assert!(joined_mid_flight, "chrome should fade in during the glide");
+
+    // A small shot whose width matches the card width still progresses smoothly along x/y.
+    let small = Zoom::new(From {
+        card: 1,
+        rect: [700.0, 420.0, 240.0, 160.0],
+        reduced: false,
+    });
+    let target = [360.0, 220.0, 240.0, 160.0];
+    let mid = [530.0, 320.0, 240.0, 160.0];
+    assert!(
+        (small.toward_panel(mid, target) - 0.5).abs() < 0.01,
+        "small shot progress should interpolate smoothly, got {}",
+        small.toward_panel(mid, target)
+    );
+}
+
 /// The two overlays, each in its offscreen runtime.
 struct Rendered {
     cards: rune::Runtime<Cards>,

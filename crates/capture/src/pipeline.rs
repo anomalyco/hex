@@ -358,6 +358,114 @@ pub fn finalize_capture_bundle_with_flags(
     )
 }
 
+/// Fast-path finalizer for plain video clips (Screenshots `⌘⇧5`): waits for the movie and
+/// transcribes narration in parallel, skipping candidate selection, autocrop, keyframe decoding,
+/// and PNG contact-sheet generation. Returns an error if the movie did not finish cleanly.
+pub fn finalize_clip_bundle(
+    bundle_dir: &Path,
+    target: TargetInfo,
+    recording: capture::ScreenRecording,
+    recorded_audio: Option<RecordedAudio>,
+    note: Option<String>,
+    transcriber: Option<&dyn transcribe::Transcriber>,
+) -> Result<(PathBuf, ScrawlBundle, String)> {
+    let capture::ScreenRecording {
+        video: movie,
+        duration_ms,
+        no_screen,
+        ..
+    } = recording;
+    std::fs::create_dir_all(bundle_dir)
+        .with_context(|| format!("could not create {}", bundle_dir.display()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(bundle_dir, std::fs::Permissions::from_mode(0o700));
+    }
+    let wav_path = bundle_dir.join("audio.wav");
+    if let Some(ref audio) = recorded_audio
+        && !audio.is_on_disk()
+        && let Ok(wav_bytes) = audio.wav_bytes_16k()
+        && !wav_bytes.is_empty()
+    {
+        let _ = crate::routing::undo::write_private(&wav_path, &wav_bytes);
+    }
+    let recorded_audio = settle_streamed_audio(bundle_dir, recorded_audio, &wav_path)?;
+    let has_wav = wav_path.exists();
+    let (transcript, finished) = std::thread::scope(|scope| {
+        let transcribe_handle = scope.spawn(|| {
+            if !has_wav && recorded_audio.is_none() {
+                return TranscriptData::default();
+            }
+            match transcriber {
+                Some(transcriber) => transcribe::transcribe_with(
+                    has_wav.then_some(wav_path.as_path()),
+                    recorded_audio.as_ref(),
+                    transcriber,
+                ),
+                None => transcribe::transcribe(
+                    has_wav.then_some(wav_path.as_path()),
+                    recorded_audio.as_ref(),
+                ),
+            }
+        });
+        let finished = movie.and_then(capture::Movie::wait);
+        let transcript = transcribe_handle.join().unwrap_or_default();
+        (transcript, finished)
+    });
+    let Some((video_path, video_offset_ms)) = finished else {
+        anyhow::bail!(
+            "{}",
+            no_screen.unwrap_or_else(|| "the screen recording could not be saved".into())
+        );
+    };
+    let id = bundle_dir
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("scrawl-bundle")
+        .to_string();
+    let video_rel = video_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(str::to_owned);
+    let audio_rel = has_wav.then(|| "audio.wav".to_string());
+    let audio_stopped_at_ms = recorded_audio
+        .as_ref()
+        .and_then(RecordedAudio::audio_stopped_at_ms);
+    let bundle = ScrawlBundle {
+        version: 1,
+        id,
+        created_at_ms: now_epoch_ms(),
+        duration_ms,
+        target,
+        transcript,
+        note,
+        strokes: Vec::new(),
+        marks: Vec::new(),
+        events: Vec::new(),
+        keyframes: Vec::new(),
+        contact_sheet: String::new(),
+        video: video_rel,
+        video_offset_ms,
+        audio: audio_rel,
+        audio_stopped_at_ms,
+        source: None,
+        device: None,
+        context: Default::default(),
+        context_changes: Vec::new(),
+        screens: Vec::new(),
+        windows: Vec::new(),
+        cursor: Vec::new(),
+        autocrop: None,
+        clean_frames: None,
+        destination: None,
+        no_screen: None,
+        extra: Default::default(),
+    };
+    capture::publish_manifest(bundle_dir, &bundle)?;
+    Ok((bundle_dir.to_path_buf(), bundle, String::new()))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn finalize_capture_bundle_for_config(
     bundle_dir: &Path,

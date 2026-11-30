@@ -118,12 +118,19 @@ pub(crate) fn begin() -> bool {
     open(false)
 }
 
+/// Minimum recording age before pressing the record shortcut stops it,
+/// guarding against accidental key repeats right after starting.
+const STOP_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(450);
+
 /// The record shortcut: stops the Screenshots recording under way, or opens
 /// the recording toolbar. Nothing while an Annotate capture records. Safe
 /// from any thread.
 pub(crate) fn record() -> bool {
     match crate::capture_host::snapshot().recording {
         Some(recording) if recording.clip => {
+            if crate::audio::CaptureInstant::now().duration_since(recording.since) < STOP_DEBOUNCE {
+                return true;
+            }
             let stop = crate::capture_host::CaptureControl::Scrawl(
                 crate::control::ScrawlCaptureAction::Stop,
             );
@@ -138,14 +145,20 @@ pub(crate) fn record() -> bool {
     }
 }
 
-/// Opens the picker to shoot or, with `record`, to record. The picker's own
-/// permission helper calls this again once its grant is made.
+/// Opens the picker to shoot or, with `record`, reopens the recording toolbar.
+/// The permission helper calls this again once its grant is made.
 pub(crate) fn open(record: bool) -> bool {
-    open_as(record, false)
+    if record {
+        crate::labs::screenshots() && toolbar::open()
+    } else {
+        open_as_verified(false, false, false)
+    }
 }
 
-/// Opens the picker on an area, or with `window` on a window.
-fn open_as(record: bool, window: bool) -> bool {
+/// Opens the picker on an area, or with `window` on a window. When `verified`
+/// is true (transitioning from the recording toolbar, which already verified
+/// Screen Recording), opens immediately without a redundant helper check.
+pub(super) fn open_as_verified(record: bool, window: bool, verified: bool) -> bool {
     if !crate::labs::screenshots() || OVERLAYS.get().is_none() {
         return false;
     }
@@ -162,39 +175,46 @@ fn open_as(record: bool, window: bool) -> bool {
     let Some(id) = front().begin_picker(purpose, mode) else {
         return false;
     };
+    let complete = move |allowed: bool| {
+        let mut state = front();
+        match state.picker_permission(id, allowed) {
+            picker::PermissionOutcome::Stale => {}
+            picker::PermissionOutcome::Denied => {
+                drop(state);
+                tracing::info!("screenshot needs Screen Recording");
+                // The helper returns here, to the picker, once it's granted:
+                // never to Annotate's whole-screen recording.
+                crate::capture_host::report_screenshot_permission(
+                    CaptureNeed::ScreenRecording,
+                    record,
+                );
+            }
+            picker::PermissionOutcome::Allowed(intent) => {
+                if let Some(overlays) = OVERLAYS.get() {
+                    overlays.picker.set_screen_label(match intent.purpose {
+                        picker::Purpose::Record => {
+                            crate::desktop::i18n::tr("Full screen · Click to record")
+                        }
+                        picker::Purpose::Shot => {
+                            crate::desktop::i18n::tr("Full screen · Click to capture")
+                        }
+                    });
+                }
+                show(id, Some(intent.mode.into_mode()));
+            }
+        }
+    };
+    if verified {
+        complete(true);
+        return true;
+    }
     // Off the tap's thread: a fresh Screen Recording read may take a moment.
     let spawned = std::thread::Builder::new()
         .name("hex-screenshot-open".into())
         .spawn(move || {
             let allowed =
                 crate::capture_host::permission_state(CaptureNeed::ScreenRecording, true).is_none();
-            let mut state = front();
-            match state.picker_permission(id, allowed) {
-                picker::PermissionOutcome::Stale => {}
-                picker::PermissionOutcome::Denied => {
-                    drop(state);
-                    tracing::info!("screenshot needs Screen Recording");
-                    // The helper returns here, to the picker, once it's granted:
-                    // never to Annotate's whole-screen recording.
-                    crate::capture_host::report_screenshot_permission(
-                        CaptureNeed::ScreenRecording,
-                        record,
-                    );
-                }
-                picker::PermissionOutcome::Allowed(intent) => {
-                    if let Some(overlays) = OVERLAYS.get() {
-                        overlays.picker.set_screen_label(match intent.purpose {
-                            picker::Purpose::Record => {
-                                crate::desktop::i18n::tr("Full screen · Click to record")
-                            }
-                            picker::Purpose::Shot => {
-                                crate::desktop::i18n::tr("Full screen · Click to capture")
-                            }
-                        });
-                    }
-                    show(id, Some(intent.mode.into_mode()));
-                }
-            }
+            complete(allowed);
         });
     if spawned.is_err() {
         front().picker_permission(id, false);

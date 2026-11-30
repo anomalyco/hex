@@ -142,6 +142,10 @@ impl Flow {
             }
             _ => {}
         }
+        if let Input::Clip(clip) = input {
+            self.clip = clip;
+            return actions;
+        }
         if let Input::Phone(phone) = input {
             self.phone = phone;
             if !phone && self.phase == Phase::Selecting(Mode::Iphone) {
@@ -160,7 +164,10 @@ impl Flow {
                     Phase::Processing
                 }
                 Stage::Done => Phase::Saved { at: now },
-                Stage::Cancelled => Phase::Hidden,
+                Stage::Cancelled => {
+                    self.clip = false;
+                    Phase::Hidden
+                }
                 Stage::Failed => Phase::Failed {
                     at: now,
                     what: Failure::Save,
@@ -186,7 +193,10 @@ impl Flow {
                 }),
                 discard_until,
             },
-            (Phase::Recording { .. }, Input::Gone) => Phase::Hidden,
+            (Phase::Recording { .. } | Phase::Processing, Input::Gone) => {
+                self.clip = false;
+                Phase::Hidden
+            }
             (Phase::Selecting(mode), Input::Record) => {
                 actions.push(Action::Record(mode));
                 Phase::Selecting(mode)
