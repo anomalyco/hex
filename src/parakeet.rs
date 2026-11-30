@@ -1138,6 +1138,11 @@ impl Parakeet {
         self.session.stream_options()
     }
 
+    /// Whether this model's family can stream on some device.
+    pub(crate) fn supports_streaming(&self) -> bool {
+        self.session.supports_streaming()
+    }
+
     /// Whether this model streams with Parakeet's buffered chunk menus, whose
     /// first-word timestamp lags its audio.
     pub(crate) fn streams_buffered_parakeet(&mut self) -> bool {
