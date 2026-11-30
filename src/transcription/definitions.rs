@@ -16,8 +16,9 @@ use super::artifacts::{
     KB_WHISPER_MEDIUM_ARTIFACT, NB_WHISPER_MEDIUM_ARTIFACT, NEMOTRON_3_5_ASR_ARTIFACT,
     NEMOTRON_3_5_LANGUAGES, NEMOTRON_3_5_LOCALES, ORUKEET_ARTIFACT, PARAKEET_ULTRA_ARTIFACT,
     PARAKEET_UNIFIED_ENGLISH_ARTIFACT, PARAKEET_V2_ARTIFACT, PARAKEET_V3_ARTIFACT,
-    PARAKEET_V3_LANGUAGES, QWEN_ARTIFACT, QWEN_LANGUAGES, QWENCLEO_ARTIFACT, SENSEVOICE_ARTIFACT,
-    UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT, WHISPER_ARTIFACT,
+    PARAKEET_V3_LANGUAGES, QWEN_ARTIFACT, QWEN_LANGUAGES, QWEN3_ASR_17B_ARTIFACT, QWENCLEO_ARTIFACT,
+    SENSEVOICE_ARTIFACT, UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT,
+    WHISPER_ARTIFACT,
 };
 use super::languages::LANGUAGES;
 use super::models::TranscriptionModelId;
@@ -374,6 +375,20 @@ pub const MODELS: &[ModelDefinition] = &[
         word_error_rate: Some(7.64),
         streams: false,
         runtime: gguf(&QWEN_ARTIFACT),
+        languages: languages(QWEN_LANGUAGES),
+        accepts_language_hint: true,
+        supports_language_detection: true,
+    },
+    ModelDefinition {
+        id: TranscriptionModelId::Qwen3Asr17B,
+        name: text("Qwen3-ASR 1.7B"),
+        // QwenCleo's base at the same size and quantization: half Qwen3-ASR
+        // 0.6B's speed on apollo's Vulkan GPU (22x against 41x).
+        realtime: "~9x",
+        // FLEURS Indonesian test (model_benchmarks).
+        word_error_rate: Some(5.37),
+        streams: false,
+        runtime: gguf(&QWEN3_ASR_17B_ARTIFACT),
         languages: languages(QWEN_LANGUAGES),
         accepts_language_hint: true,
         supports_language_detection: true,

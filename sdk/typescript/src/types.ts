@@ -6,6 +6,7 @@ export const MODEL_IDS = [
   "fluid_speech_pro",
   "whisper_large_v3_turbo",
   "qwen3_asr06_b",
+  "qwen3_asr_1_7b",
   "qwencleo_asr_1_7b",
   "ivrit_whisper_large_v3_turbo",
   "sense_voice_small",

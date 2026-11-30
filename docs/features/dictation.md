@@ -2126,6 +2126,15 @@ Model advertises streaming, GPU device             // dictate.streaming
   ├── auto, yue, ko: no SenseVoice; mt: Parakeet v3 only (Whisper fails Maltese)
   ├── en: Underdog Bark 3.0 Pro and Clean (Parakeet v3 fine-tunes; Clean
   │   drops filler words) follow without a badge
+  ├── id: Qwen3-ASR 1.7B Recommended (2.2 GB; 5.37% WER on FLEURS Indonesian
+  │   test against Whisper turbo's 7.20% and Qwen3-ASR 0.6B's 8.49%, and
+  │   3.23% against 4.23% in English; transcribe.cpp's catalog, not Hex's
+  │   run), then Qwen3-ASR 0.6B as Fastest and Whisper turbo for Vocabulary
+  │   (#3082)
+  ├── vi: Qwen3-ASR 0.6B Recommended, then Qwen3-ASR 1.7B as Most accurate
+  │   (6.15% WER on FLEURS Vietnamese test against Cohere's 7.39%,
+  │   transcribe.cpp's catalog) and Whisper turbo for Vocabulary; ms stays on
+  │   Whisper turbo (8.64% against the 1.7B's 10.42%)
   ├── ar: QwenCleo-ASR 1.7B (Qwen3-ASR 1.7B fine-tune for Egyptian Arabic and
   │   Arabic/English code-switching; Arabic only, 2.2 GB; its 19.85% WER is
   │   the author's own test) follows without a badge

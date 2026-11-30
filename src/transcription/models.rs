@@ -36,6 +36,7 @@ pub enum TranscriptionModelId {
     FluidSpeechPro,
     WhisperLargeV3Turbo,
     Qwen3Asr06B,
+    Qwen3Asr17B,
     QwenCleoAsr17B,
     IvritWhisperLargeV3Turbo,
     SenseVoiceSmall,
@@ -75,6 +76,7 @@ impl TranscriptionModelId {
             Self::FluidSpeechPro => "fluid_speech_pro",
             Self::WhisperLargeV3Turbo => "whisper_large_v3_turbo",
             Self::Qwen3Asr06B => "qwen3_asr06_b",
+            Self::Qwen3Asr17B => "qwen3_asr_1_7b",
             Self::QwenCleoAsr17B => "qwencleo_asr_1_7b",
             Self::IvritWhisperLargeV3Turbo => "ivrit_whisper_large_v3_turbo",
             Self::SenseVoiceSmall => "sense_voice_small",
@@ -116,6 +118,7 @@ impl FromStr for TranscriptionModelId {
             "fluid_speech_pro" => Ok(Self::FluidSpeechPro),
             "whisper_large_v3_turbo" => Ok(Self::WhisperLargeV3Turbo),
             "qwen3_asr06_b" => Ok(Self::Qwen3Asr06B),
+            "qwen3_asr_1_7b" => Ok(Self::Qwen3Asr17B),
             "qwencleo_asr_1_7b" => Ok(Self::QwenCleoAsr17B),
             "ivrit_whisper_large_v3_turbo" => Ok(Self::IvritWhisperLargeV3Turbo),
             "sense_voice_small" => Ok(Self::SenseVoiceSmall),
@@ -241,7 +244,8 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
     use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
     use TranscriptionModelId::{
         CohereTranscribe, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, NbWhisperMedium,
-        ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, SenseVoiceSmall, WhisperLargeV3Turbo,
+        ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B, SenseVoiceSmall,
+        WhisperLargeV3Turbo,
     };
     let choices: &[(TranscriptionModelId, Recommendation)] = match language {
         AUTO_LANGUAGE => &[(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)],
@@ -276,7 +280,17 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
             (WhisperLargeV3Turbo, Recommended),
             (CohereTranscribe, MostAccurate),
         ],
+        // FLEURS Malay test: Whisper turbo 8.64% WER against Qwen3-ASR
+        // 1.7B's 10.42% and 0.6B's 17.18% (transcribe.cpp's catalog).
         "tr" | "ms" | "fil" | "fa" | "mk" => &[(WhisperLargeV3Turbo, Recommended)],
+        // FLEURS Indonesian test: Qwen3-ASR 1.7B 5.37% WER against Whisper
+        // turbo's 7.20% and 0.6B's 8.49%, and 3.23% against 4.23% in English
+        // for calls that switch to it (transcribe.cpp's catalog; #3082).
+        "id" => &[
+            (Qwen3Asr17B, Recommended),
+            (Qwen3Asr06B, Fastest),
+            (WhisperLargeV3Turbo, Vocabulary),
+        ],
         // FLEURS Hebrew test: 18.45% WER against stock Whisper's 29.69%.
         "he" => &[
             (IvritWhisperLargeV3Turbo, Recommended),
@@ -299,9 +313,12 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
             (ParakeetV3, Fastest),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
+        // FLEURS Vietnamese test: Qwen3-ASR 1.7B 6.15% WER against Cohere's
+        // 7.39% and 0.6B's 9.32%, in a smaller download than Cohere's
+        // (transcribe.cpp's catalog).
         "vi" => &[
             (Qwen3Asr06B, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (Qwen3Asr17B, MostAccurate),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         language if PARAKEET_V3_LANGUAGES.contains(&language) => {
@@ -1454,6 +1471,7 @@ mod tests {
                 "whisper_large_v3_turbo",
             ),
             (TranscriptionModelId::Qwen3Asr06B, "qwen3_asr06_b"),
+            (TranscriptionModelId::Qwen3Asr17B, "qwen3_asr_1_7b"),
             (TranscriptionModelId::QwenCleoAsr17B, "qwencleo_asr_1_7b"),
             (
                 TranscriptionModelId::IvritWhisperLargeV3Turbo,
@@ -1581,7 +1599,8 @@ mod tests {
     fn weak_qwen_and_parakeet_languages_route_to_stronger_shipped_models() {
         use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
         use TranscriptionModelId::{
-            CohereTranscribe, ParakeetV3, Qwen3Asr06B, SenseVoiceSmall, WhisperLargeV3Turbo,
+            CohereTranscribe, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B, SenseVoiceSmall,
+            WhisperLargeV3Turbo,
         };
         assert_eq!(
             routing("el"),
@@ -1630,12 +1649,20 @@ mod tests {
             routing("vi"),
             [
                 (Qwen3Asr06B, Recommended),
-                (CohereTranscribe, MostAccurate),
+                (Qwen3Asr17B, MostAccurate),
+                (WhisperLargeV3Turbo, Vocabulary)
+            ]
+        );
+        assert_eq!(
+            routing("id"),
+            [
+                (Qwen3Asr17B, Recommended),
+                (Qwen3Asr06B, Fastest),
                 (WhisperLargeV3Turbo, Vocabulary)
             ]
         );
         assert_eq!(routing("mt"), [(ParakeetV3, Recommended)]);
-        for language in ["hi", "th", "id", "zh"] {
+        for language in ["hi", "th", "zh"] {
             assert_eq!(routing(language)[0], (Qwen3Asr06B, Recommended));
         }
         assert_eq!(routing("de")[0], (ParakeetV3, Recommended));
@@ -1879,6 +1906,7 @@ mod tests {
             [
                 WhisperLargeV3Turbo,
                 Qwen3Asr06B,
+                Qwen3Asr17B,
                 QwenCleoAsr17B,
                 IvritWhisperLargeV3Turbo,
                 NbWhisperMedium,
