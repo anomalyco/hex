@@ -109,6 +109,7 @@ impl Feature {
             Self::MeetingSpeakerNames => "Speaker names",
             Self::ScreenshotAutoClose => "Auto-close screenshot cards",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
+            Self::DictationMenu => "Dictate from menu bar",
         }
     }
 
@@ -410,6 +411,9 @@ impl Feature {
             }
             Self::HideMeetingMenuBarTimer => {
                 "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it"
+            }
+            Self::DictationMenu => {
+                "Add Start Dictation to the menu bar, for when the shortcut doesn't reach Hex"
             }
         }
     }
