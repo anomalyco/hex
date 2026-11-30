@@ -34,6 +34,7 @@ use crate::accessibility::tree::Snapshot;
 
 /// The least the reader rests between two looks, however long the first
 /// took: an app slow to answer is still left a pause between reads.
+#[cfg(test)]
 const REST_MS: u64 = POLL_MS / 2;
 
 /// What one look came to. This and counts are all the reader ever logs.
@@ -141,7 +142,13 @@ impl PollState {
 
     /// Takes one look, made `at_ms` into the recording, and says what it
     /// adds to the evidence.
+    #[cfg(test)]
     pub fn observe(&mut self, at_ms: u64, observation: Observation) -> Step {
+        self.observe_timed(at_ms, 0, observation)
+    }
+
+    /// Takes one look started at `at_ms` that took `took_ms` to read.
+    pub fn observe_timed(&mut self, at_ms: u64, took_ms: u64, observation: Observation) -> Step {
         let mut evidence = Vec::new();
         let sight = match observation {
             Observation::NoCallWindow => Sight::NoCallWindow,
@@ -163,6 +170,7 @@ impl PollState {
                             at_ms,
                             holder,
                             local_speaking,
+                            took_ms,
                         });
                         Sight::Floor
                     }
@@ -271,18 +279,42 @@ impl<F: FnMut(&[Evidence]) -> Result<()>> EvidenceSink for F {
 /// followed by a short rest and then the next one, never by the ones it
 /// missed. Once the recording has stopped nothing more is read or written,
 /// and a reader started on a stopped recording never looks at all.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "live watch uses run_every with 100 ms leaf polling"
+    )
+)]
 pub fn run(
+    state: PollState,
+    adapter: &dyn CallAppAdapter,
+    snapshot: impl FnMut() -> Snapshot,
+    clock: &mut impl CaptureClock,
+    sink: &mut impl EvidenceSink,
+) -> Tally {
+    run_every(POLL_MS, state, adapter, snapshot, clock, sink)
+}
+
+/// Runs the reader on `pace_ms` intervals (with at least `pace_ms / 2` rest
+/// between reads) and stamps `took_ms` on every floor observation.
+pub fn run_every(
+    pace_ms: u64,
     mut state: PollState,
     adapter: &dyn CallAppAdapter,
     mut snapshot: impl FnMut() -> Snapshot,
     clock: &mut impl CaptureClock,
     sink: &mut impl EvidenceSink,
 ) -> Tally {
+    let pace_ms = pace_ms.max(20);
+    let min_rest_ms = (pace_ms / 2).max(10);
     let mut rest_ms = 0;
     let mut saving = true;
     while clock.wait(rest_ms) == Wait::Elapsed {
         let at_ms = clock.now_ms();
-        let step = state.observe(at_ms, Observation::of(&snapshot(), adapter));
+        let snap = snapshot();
+        let took_ms = clock.now_ms().saturating_sub(at_ms);
+        let step = state.observe_timed(at_ms, took_ms, Observation::of(&snap, adapter));
         if let Some(Change { now, before }) = step.change {
             tracing::debug!(?now, ?before, "the speaker reader sees something else");
         }
@@ -291,7 +323,7 @@ pub fn run(
                 Ok(()) => saving = true,
                 Err(error) => {
                     state.unsaved(step.evidence.len());
-                    // Once for a run of failures, not twice a second.
+                    // Once for a run of failures, not on every tick.
                     if saving {
                         tracing::warn!(%error, "could not save what the speaker reader saw");
                     }
@@ -299,8 +331,8 @@ pub fn run(
                 }
             }
         }
-        let due_ms = at_ms.saturating_add(POLL_MS);
-        rest_ms = due_ms.saturating_sub(clock.now_ms()).max(REST_MS);
+        let due_ms = at_ms.saturating_add(pace_ms);
+        rest_ms = due_ms.saturating_sub(clock.now_ms()).max(min_rest_ms);
     }
     let tally = state.tally();
     tracing::info!(

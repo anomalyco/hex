@@ -130,6 +130,7 @@ impl Call {
                 at_ms,
                 holder: shown.and_then(|(_, holder)| holder.map(key)),
                 local_speaking: false,
+                took_ms: 0,
             });
             at_ms += POLL;
         }
@@ -348,14 +349,33 @@ fn a_reply_under_a_lingering_mark_is_not_named_unless_read_as_seen() {
 }
 
 #[test]
-fn remote_words_while_the_user_holds_the_floor_are_nobodys() {
+fn remote_words_while_only_the_user_holds_the_floor_are_nobodys() {
     let call = Call::of(3).says(0, 1_000, 6_000).says(1, 3_000, 3_600);
     for phase in PHASES {
         for strictness in EVERY {
             let said = call.heard(phase, strictness);
-            let user = Said::ByNobody(WhyNot::LocalHeldFloor);
-            assert_eq!(said, [user, user], "{phase} {strictness:?}");
+            let nobody = Said::ByNobody(WhyNot::NobodyHeldFloor);
+            assert_eq!(said, [nobody, nobody], "{phase} {strictness:?}");
         }
+    }
+}
+
+#[test]
+fn lingering_local_ring_never_blocks_a_remote_speakers_opening_words() {
+    // Person 0 (local) finishes at 4_000 (ring lingers to 5_500); Person 1
+    // starts at 4_200 on system.wav. Because Person 0 is decoupled from the
+    // remote floor, Person 1's opening words keep Person 1's name cleanly.
+    let call = Call::of(3).says(0, 1_000, 4_000).says(1, 4_200, 8_000);
+    let (words, _) = call.words();
+    for phase in PHASES {
+        let evidence = independent_tile_evidence(&call, phase);
+        let said = each_word(
+            &words,
+            &evidence,
+            Calibration::Unproven,
+            Strictness::SteadyWindow,
+        );
+        assert_eq!(call.score(&said), all_right(words.len()), "{phase}");
     }
 }
 
@@ -455,6 +475,7 @@ fn a_mark_that_blinks_off_for_one_look_keeps_its_owners_words() {
                         at_ms,
                         holder: None,
                         local_speaking: false,
+                        took_ms: 0,
                     }
                 }
                 line => line,
@@ -568,6 +589,7 @@ fn independent_tile_evidence(call: &Call, phase_ms: u64) -> Vec<Evidence> {
             at_ms,
             holder,
             local_speaking,
+            took_ms: 0,
         });
         at_ms += POLL;
     }

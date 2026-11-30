@@ -977,12 +977,12 @@ fn transcribe(
     selection: &crate::transcription::models::TranscriptionSelection,
     rolling: Option<transcript::RollingOutcome>,
 ) -> Result<()> {
-    let (transcript, echo_suppressed) =
-        transcript::transcribe(directory, manifest, selection, rolling)?;
+    let (transcript, entry_words, echo_suppressed) =
+        transcript::transcribe_timed(directory, manifest, selection, rolling)?;
     manifest.echo_suppressed_utterances = echo_suppressed;
     // Labs › Speaker names: the lines and the manifest's table, from what
     // the speaker reader saved beside the recording.
-    let transcript = speakers::name_transcript(directory, manifest, transcript);
+    let transcript = speakers::name_transcript_timed(directory, manifest, transcript, &entry_words);
     // Transcription takes a while; the headings use a rename made meanwhile.
     keep_rename(directory, manifest);
     publish_transcript_files(directory, manifest, &transcript)?;

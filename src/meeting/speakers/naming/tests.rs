@@ -43,6 +43,7 @@ fn looks(end_ms: u64, marked: impl Fn(u64) -> Option<u32>) -> Vec<Evidence> {
         at_ms: look * POLL,
         holder: marked(look * POLL).map(key),
         local_speaking: false,
+        took_ms: 0,
     }));
     evidence
 }
@@ -462,6 +463,7 @@ fn simultaneous_local_speech_keeps_calibration_healthy_and_names_the_sole_remote
             at_ms,
             holder,
             local_speaking,
+            took_ms: 0,
         });
     }
 
