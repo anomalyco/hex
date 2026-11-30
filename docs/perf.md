@@ -208,7 +208,11 @@ build answers the same way for a screen reader.
   `AutomationId`s: `nav-history`, `history-search`, `transcription-control`.
   A key path (`model0/choose-model`) names a key inside a keyed ancestor.
   `role=<role>` and `text=<name>` also work. Keep the keys these cases use
-  stable; `docs/features/accessibility.md` lists them.
+  stable; the settings window's are `nav-general`, `nav-history`, `nav-output`,
+  `basics`, `output-content`, `history-list`, `history-scroll`,
+  `history-search`, `transcription-control`, `transcription-picker`,
+  `more-models`, `all-view`, `picker-back`, `compare-view`, and
+  `close-picker`.
 - Each click waits (`until`) for a key that only the next view has, so a run
   ends when the change is in the tree, not after a fixed wait.
 - `interaction.*` counts an input only when the accessibility tree changed

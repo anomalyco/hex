@@ -1,5 +1,5 @@
 //! The window as screen readers and automation read it: the accessibility
-//! tree Rune builds from the panes (`docs/features/accessibility.md`).
+//! tree Rune builds from the panes.
 //! Every control a person can reach has a name, switches say whether they
 //! are on, choices say what they choose and their value, the sidebar says
 //! which pane shows, and lists say how long they are.

@@ -121,8 +121,7 @@ not by word timings: SRT numbers its cues, uses `HH:MM:SS,mmm` times, and
 prefixes the text `You:` or `Them:`; VTT starts with `WEBVTT`, uses
 `HH:MM:SS.mmm` times and `<v You>`/`<v Them>` voice tags, and escapes `&`, `<`,
 and `>`. A remote entry whose speaker the meeting has named carries that name
-in place of `Them` (macOS, Labs › Speaker names, Slack huddles; see
-[Speaker names](features/meetings.md#speaker-names)). An end before its start is clamped to the start, entries with no text
+in place of `Them` (macOS, Labs › Speaker names, Slack huddles). An end before its start is clamped to the start, entries with no text
 are skipped, and blank lines and `-->` are removed from the text so a cue
 can't break.
 
@@ -150,7 +149,7 @@ final text counted as one document (so a word in both counts once) and its
 better text as the hit.
 
 With the `vocabulary` experiment on, both searches (and MCP
-`search_transcripts`) also read the saved [vocabulary](features/vocabulary.md)
+`search_transcripts`) also read the saved vocabulary
 from `settings.json` without loading or migrating it. A query word that is a
 one-word vocabulary term also finds its "sounds like" spellings and the term
 split into two adjacent words (0.5, like a prefix), and words that sound like
