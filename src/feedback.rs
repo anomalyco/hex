@@ -985,6 +985,8 @@ pub fn retract_start() {
 }
 
 /// Opens the output ahead of a tone expected soon, without playing anything.
+/// macOS never warms it: a cold press waits for the microphone first (#3127).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn prepare() {
     if sounds_enabled() {
         enqueue(DICTATION_PLAYER.get(), Request::Prepare);

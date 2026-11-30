@@ -3024,8 +3024,11 @@ Record -> Release -> Transcribing/processing/paste -> Finished // dictate.feedba
      -> Chord within 40 ms (e.g. Option-Command-I) -> Silent
      -> Chord or short tap before 300 ms -> Tone fades out over 20 ms
      -> Hold reaches 300 ms -> Tone already played; mute/pause/sleep begin now
-     -> Release microphone while idle -> Output warms on press; tone once
-        the microphone is open and the hold counts
+     -> Release microphone while idle -> Tone once the microphone is open
+        and the hold counts; Windows and Linux warm the output on press, macOS
+        opens it only once the microphone delivers audio (a slow Bluetooth
+        output opened alongside held the microphone back, #3127)
+        // a_cold_capture_reports_ready_only_once_its_first_audio_arrives
   Dictation pasted >= 2 s after the stop tone -> Done tone      // dictate.done-tone
      -> Pasted sooner (the usual case) -> Stop tone only; `DONE_MIN_AFTER_STOP`
      -> Stop tone still waiting on Lower audio -> Stop only, never done first
