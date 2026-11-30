@@ -44,11 +44,7 @@ impl ChineseScript {
     }
 
     const fn decode(raw: u8) -> Self {
-        match raw {
-            1 => Self::TraditionalTw,
-            2 => Self::TraditionalHk,
-            _ => Self::Simplified,
-        }
+        Self::from_index(raw as usize)
     }
 }
 

@@ -138,11 +138,8 @@ pub(super) fn ends_sentence(chars: &[char], index: usize) -> bool {
 
 /// Chinese and Japanese end a sentence with "。", not ".".
 fn uses_ideographic_full_stop(character: char) -> bool {
-    let scalar = character as u32;
-    (0x4E00..=0x9FFF).contains(&scalar)
-        || (0x3400..=0x4DBF).contains(&scalar)
-        || (0x3040..=0x30FF).contains(&scalar)
-        || (0xF900..=0xFAFF).contains(&scalar)
+    use crate::transcription::cjk_spacing::{is_han, is_kana};
+    is_han(character) || is_kana(character)
 }
 
 /// The first letter of `word` capitalized, the rest as given.

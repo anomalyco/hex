@@ -401,18 +401,7 @@ fn closes_a_quote(text: &str, index: usize) -> bool {
     })
 }
 
-/// Whether `character` is a Chinese, Japanese, or Korean character.
-fn is_cjk(character: char) -> bool {
-    matches!(character,
-        '\u{1100}'..='\u{11ff}'   // Hangul Jamo
-        | '\u{3040}'..='\u{30ff}' // Hiragana and Katakana
-        | '\u{3400}'..='\u{4dbf}' // CJK Extension A
-        | '\u{4e00}'..='\u{9fff}' // CJK Unified Ideographs
-        | '\u{ac00}'..='\u{d7af}' // Hangul syllables
-        | '\u{f900}'..='\u{faff}' // CJK Compatibility Ideographs
-        | '\u{20000}'..='\u{2fa1f}' // CJK Extensions B and later
-    )
-}
+use crate::transcription::cjk_spacing::is_cjk_script as is_cjk;
 
 /// Characters a link, code, or path token is made of beyond ASCII letters
 /// and digits. CJK characters end a run, so a number or link embedded in a

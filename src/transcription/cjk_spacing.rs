@@ -102,6 +102,24 @@ fn drops_space(before: Option<char>, after: Option<char>, widen: bool) -> bool {
         || (widen && is_han(before) && full_width(after).is_some())
 }
 
+/// Spacing decision when joining `first` right after `previous` across CJK
+/// characters or full-width punctuation; `None` when neither character triggers
+/// a CJK rule so the caller's Latin rule decides.
+pub(crate) fn cjk_join_space(previous: char, first: char, cjk_spacing: bool) -> Option<bool> {
+    if is_wide_punctuation(previous)
+        || is_wide_punctuation(first)
+        || (is_spaceless(previous) && is_spaceless(first))
+    {
+        return Some(false);
+    }
+    if (is_han(previous) && first.is_ascii_alphanumeric())
+        || (previous.is_ascii_alphanumeric() && is_han(first))
+    {
+        return Some(cjk_spacing);
+    }
+    None
+}
+
 /// A character Chinese or Japanese text sets without spaces around it.
 pub(crate) fn is_spaceless(character: char) -> bool {
     is_han(character) || is_kana(character) || is_wide_punctuation(character)

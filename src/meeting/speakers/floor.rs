@@ -385,30 +385,6 @@ pub fn local_floor(evidence: &[Evidence]) -> Vec<Interval> {
         .collect()
 }
 
-/// The median step between adjacent trusted floor looks in `evidence`,
-/// clamped to `50..=POLL_MS` (500 ms when too few looks exist).
-#[cfg(test)]
-pub(super) fn effective_poll_ms(evidence: &[Evidence]) -> u64 {
-    let mut times = evidence
-        .iter()
-        .filter_map(|line| match line {
-            Evidence::Floor { at_ms, took_ms, .. } if *took_ms <= MAX_LOOK_MS => Some(*at_ms),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    times.sort_unstable();
-    let mut deltas = times
-        .windows(2)
-        .map(|pair| pair[1] - pair[0])
-        .filter(|delta| *delta > 0 && *delta <= POLL_REACH_MS)
-        .collect::<Vec<_>>();
-    if deltas.len() < 3 {
-        return POLL_MS;
-    }
-    deltas.sort_unstable();
-    deltas[deltas.len() / 2].clamp(50, POLL_MS)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -752,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn hundred_millisecond_polls_bridge_subsecond_breath_and_measure_poll_step() {
+    fn hundred_millisecond_polls_bridge_subsecond_breath() {
         let mut evidence = vec![shown(1, "Ana", true, 0), shown(2, "Ben", false, 0)];
         for step in 0..=20 {
             let at_ms = step * 100;
@@ -768,7 +744,6 @@ mod tests {
                 took_ms: 4,
             });
         }
-        assert_eq!(effective_poll_ms(&evidence), 100);
         let roster = Roster::of(&evidence);
         let floor = Floor::seen(&evidence, &roster);
         assert_eq!(

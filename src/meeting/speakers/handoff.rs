@@ -256,33 +256,15 @@ fn preserve_entry_tail(
     let speakers = unique_speakers(&line.said);
     let (from_ms, to_ms) = (line.entry.start_ms, line.entry.end_ms);
 
-    if speakers.is_empty()
-        && to_ms.saturating_sub(from_ms) <= 2_500
-        && silence_before_ms >= TAIL_SILENCE_MS
-        && silence_after_ms >= TAIL_SILENCE_MS
-    {
-        let onset_from = from_ms.saturating_sub(POLL_MS);
-        let mut raw_holders = raw_heard
-            .within(from_ms, to_ms)
-            .filter_map(|state| match state {
-                State::Held(who) if roster.is_remote(who) => Some(who),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        raw_holders.sort_unstable();
-        raw_holders.dedup();
-        if let [who] = raw_holders.as_slice()
-            && raw_heard
-                .within(onset_from, to_ms)
-                .any(|state| state == State::Onset(*who))
-            && !raw_heard
-                .within(onset_from, to_ms)
-                .any(|state| state.against(*who))
-            && !heard
-                .within(from_ms, to_ms)
-                .any(|state| state.against(*who))
-        {
-            line.said.fill(Said::By(*who, Why::HeldFloor));
+    if speakers.is_empty() {
+        if let Some(who) = super::resolve::short_solo_holder(
+            heard,
+            raw_heard,
+            roster,
+            (from_ms, to_ms),
+            (silence_before_ms, silence_after_ms),
+        ) {
+            line.said.fill(Said::By(who, Why::HeldFloor));
         }
         return;
     }
@@ -468,67 +450,94 @@ fn try_split_handoff(
         return None;
     }
 
-    let mut best_cut = None;
-    for cut in min_cut..=max_cut {
-        let prev_end = line.words[cut - 1].end_ms;
-        let next_start = line.words[cut].start_ms;
-        let gap_mid = prev_end / 2 + next_start / 2;
-        let distance = gap_mid.abs_diff(target_ms);
-        if distance > STEADY_MARGIN_MS + POLL_MS {
+    let cut = best_word_cut(
+        &line.words,
+        min_cut..=max_cut,
+        target_ms,
+        STEADY_MARGIN_MS + POLL_MS,
+    )?;
+    let (left_entry, right_entry) = split_entries_at_cut(&line.words, cut);
+    let spans_for = |slice: &[WordTiming], who: ParticipantKey| {
+        slice
+            .iter()
+            .map(|w| {
+                (
+                    Interval::new(w.start_ms, w.end_ms.max(w.start_ms + 1)),
+                    Said::By(who, Why::HeldFloor),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut left_spans = spans_for(&line.words[..cut], *first_speaker);
+    if let Some((last_span, _)) = left_spans.last_mut()
+        && last_span.end_ms() > right_entry.start_ms
+    {
+        *last_span = Interval::new(
+            last_span.start_ms().min(right_entry.start_ms),
+            right_entry.start_ms,
+        );
+    }
+    Some([
+        (left_entry, line.words[..cut].to_vec(), left_spans),
+        (
+            right_entry,
+            line.words[cut..].to_vec(),
+            spans_for(&line.words[cut..], *second_speaker),
+        ),
+    ])
+}
+
+pub(super) fn best_word_cut(
+    words: &[WordTiming],
+    range: std::ops::RangeInclusive<usize>,
+    target_ms: u64,
+    max_dist_ms: u64,
+) -> Option<usize> {
+    let mut best = None;
+    for cut in range {
+        let (prev_end, next_start) = (words[cut - 1].end_ms, words[cut].start_ms);
+        let dist = (prev_end / 2 + next_start / 2).abs_diff(target_ms);
+        if dist > max_dist_ms {
             continue;
         }
-        let pause_ms = next_start.saturating_sub(prev_end) as i64;
-        let punct = if strip_closing_quotes(&line.words[cut - 1].text)
-            .ends_with([',', ';', ':', '.', '?', '!', '-', '\u{2014}'])
-        {
+        let pause = next_start.saturating_sub(prev_end) as i64;
+        let punct = if strip_closing_quotes(&words[cut - 1].text).ends_with([
+            ',', ';', ':', '.', '?', '!', '-', '\u{2014}', '，', '；', '：', '。', '？', '！',
+        ]) {
             PUNCT_CUT_BONUS_MS
         } else {
             0
         };
-        let cost = distance as i64 - pause_ms / 2 - punct;
-        if best_cut.is_none_or(|(best_cost, _)| cost < best_cost) {
-            best_cut = Some((cost, cut));
+        let cost = dist as i64 - pause / 2 - punct;
+        if best.is_none_or(|(best_cost, _)| cost < best_cost) {
+            best = Some((cost, cut));
         }
     }
-    let (_, cut) = best_cut?;
+    best.map(|(_, cut)| cut)
+}
 
-    let build_half = |slice: &[WordTiming], who: ParticipantKey| {
+pub(super) fn split_entries_at_cut(
+    words: &[WordTiming],
+    cut: usize,
+) -> (TranscriptEntry, TranscriptEntry) {
+    let build = |slice: &[WordTiming]| {
         let start_ms = slice[0].start_ms;
         let end_ms = slice
             .iter()
-            .map(|word| word.end_ms)
+            .map(|w| w.end_ms)
             .max()
             .unwrap_or(start_ms)
             .max(start_ms + 1);
-        let text = crate::transcription::cjk_spacing::join_pieces(
-            slice.iter().map(|word| word.text.as_str()),
-        );
-        let spans = slice
-            .iter()
-            .map(|word| {
-                (
-                    Interval::new(word.start_ms, word.end_ms.max(word.start_ms + 1)),
-                    Said::By(who, Why::HeldFloor),
-                )
-            })
-            .collect::<Vec<_>>();
-        (
-            TranscriptEntry::new(MeetingSource::System, start_ms, end_ms, text),
-            slice.to_vec(),
-            spans,
-        )
+        let text =
+            crate::transcription::cjk_spacing::join_pieces(slice.iter().map(|w| w.text.as_str()));
+        TranscriptEntry::new(MeetingSource::System, start_ms, end_ms, text)
     };
-    let mut left = build_half(&line.words[..cut], *first_speaker);
-    let right = build_half(&line.words[cut..], *second_speaker);
-    if left.0.end_ms > right.0.start_ms {
-        left.0.end_ms = right.0.start_ms;
+    let mut left = build(&words[..cut]);
+    let right = build(&words[cut..]);
+    if left.end_ms > right.start_ms {
+        left.end_ms = right.start_ms.max(left.start_ms);
     }
-    if let Some((last_span, _)) = left.2.last_mut()
-        && last_span.end_ms() > right.0.start_ms
-    {
-        *last_span = Interval::new(last_span.start_ms().min(right.0.start_ms), right.0.start_ms);
-    }
-    Some([left, right])
+    (left, right)
 }
 
 fn rebuild_entries_and_attributions(
