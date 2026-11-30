@@ -627,6 +627,7 @@ enum Media {
     let mp4 = out.pathExtension.lowercased() == "mp4"
     let writer = try AVAssetWriter(outputURL: out, fileType: mp4 ? .mp4 : .mov)
     writer.movieTimeScale = whole.timescale
+    writer.shouldOptimizeForNetworkUse = true
     if !mp4 { writer.metadata = (try? await asset.load(.metadata)) ?? [] }
 
     let videoOut = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: [
@@ -656,6 +657,11 @@ enum Media {
       AVVideoCodecKey: AVVideoCodecType.hevc,
       AVVideoWidthKey: outW,
       AVVideoHeightKey: outH,
+      AVVideoColorPropertiesKey: [
+        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+      ],
       AVVideoCompressionPropertiesKey: compression,
     ])
     videoIn.transform = transform
@@ -805,6 +811,7 @@ enum Media {
     guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetPassthrough) else {
       throw HelperError("Could not trim the movie")
     }
+    session.shouldOptimizeForNetworkUse = true
     session.timeRange = CMTimeRange(
       start: CMTime(value: CMTimeValue(fromMs), timescale: 1000),
       end: CMTime(value: CMTimeValue(toMs), timescale: 1000)

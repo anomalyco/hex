@@ -55,14 +55,14 @@ const RADIUS: f32 = SCREEN_RADIUS - INSET;
 const CLOSE_INSET: f32 = 6.0;
 const CLOSE_RADIUS: f32 = RADIUS - CLOSE_INSET;
 const FADE: Spring = Spring::new(0.15, 0.0);
-/// Out past the display's edge: short, no bounce.
-const LEAVE: Spring = Spring::new(0.17, 0.0);
+/// Out past the display's edge: short, critically damped, no bounce.
+const LEAVE: Spring = Spring::new(0.18, 0.0);
 const REDUCED: Spring =
     super::capture_capsule::tuning::spring(crate::rune_hud::spring::REDUCED_FADE);
 /// How far it leans back as it leaves, about its bottom-right corner.
 const TRAVEL_SCALE: f32 = 0.94;
 /// How long leaving takes, before the empty overlay hides.
-const LEAVE_S: f64 = 0.28;
+const LEAVE_S: f64 = 0.26;
 /// How long a note such as "Copied" shows on its card.
 const NOTE_S: f64 = 1.6;
 /// How long a resting card waits, with the pointer off it, no note on it and

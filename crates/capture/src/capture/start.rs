@@ -18,6 +18,9 @@ pub struct Start {
     pub movie: MovieQuality,
     /// Where a screen-cast portal keeps the screen's restore token; `None` keeps none.
     pub portal_token: PortalToken,
+    /// Plain video clip (Screenshots `⌘⇧5`): records only the movie and audio without Annotate's
+    /// candidate screenshots, window log, autocrop, keyframes, or contact sheet.
+    pub clip: bool,
 }
 
 impl Default for Start {
@@ -31,6 +34,7 @@ impl Default for Start {
             note: None,
             movie: MovieQuality::Compact,
             portal_token: PortalToken::None,
+            clip: false,
         }
     }
 }
