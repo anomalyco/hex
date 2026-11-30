@@ -1135,8 +1135,7 @@ impl Owner {
                 {
                     self.capture.begin_stream(engine);
                 }
-                if self.first_audio.arrived()
-                    && matches!(self.slot, CaptureSlot::Recording { .. })
+                if self.first_audio.arrived() && matches!(self.slot, CaptureSlot::Recording { .. })
                 {
                     let _ = self.events.send(DictationAudioEvent::ReadyIntentional {
                         capture_generation: self.state.capture_generation.load(Ordering::Acquire),
