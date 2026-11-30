@@ -24,6 +24,7 @@ mod onnx;
 mod post;
 mod render;
 mod runtime;
+mod seams;
 
 use std::time::Instant;
 
@@ -68,12 +69,10 @@ pub(super) fn clean(
 ) -> (String, Option<ProcessingObservation>) {
     let vocabulary =
         crate::dictation::vocabulary::merged(vocabulary, &crate::dictation::vocabulary::entries());
-    let all_terms = vocabulary
-        .iter()
-        .map(|entry| entry.term.as_str())
-        .chain(screen_terms.iter().map(String::as_str));
-    let protected = ProtectedTerms::new(all_terms.clone());
-    let compounds = post::CompoundVocabulary::new(all_terms);
+    let saved = vocabulary.iter().map(|entry| entry.term.as_str());
+    let screen = screen_terms.iter().map(String::as_str);
+    let protected = ProtectedTerms::new(saved.clone().chain(screen.clone()));
+    let compounds = post::CompoundVocabulary::with_screen(saved, screen);
     // A model still loading (the first dictation after launch) is given
     // the time a load and its warm-up run take; a warm one, time for each
     // of its windows.
@@ -94,12 +93,10 @@ pub(super) fn clean(
     let Some(tagger) = tests::STAND_IN.with(|tagger| tagger.borrow().clone()) else {
         return (text.to_owned(), None);
     };
-    let all_terms = vocabulary
-        .iter()
-        .map(|entry| entry.term.as_str())
-        .chain(screen_terms.iter().map(String::as_str));
-    let protected = ProtectedTerms::new(all_terms.clone());
-    let compounds = post::CompoundVocabulary::new(all_terms);
+    let saved = vocabulary.iter().map(|entry| entry.term.as_str());
+    let screen = screen_terms.iter().map(String::as_str);
+    let protected = ProtectedTerms::new(saved.clone().chain(screen.clone()));
+    let compounds = post::CompoundVocabulary::with_screen(saved, screen);
     clean_with(
         text,
         &protected,
@@ -405,6 +402,15 @@ mod tests {
                 "is ready to ship today?"
             )
         );
+    }
+
+    #[test]
+    fn post_tagger_v23_keeps_a_restart_seam_and_a_repeated_contraction_grammatical() {
+        // The deleted "we," leaves "Do we're"; the stranded auxiliary goes.
+        let (text, _) = cleaned("Do we, we're going to ship it.", &[], &["we"]);
+        assert_eq!(text, "We're going to ship it.");
+        let (text, _) = cleaned("Don't don't do that.", &[], &[]);
+        assert_eq!(text, "Don't do that.");
     }
 
     #[test]
