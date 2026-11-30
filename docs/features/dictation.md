@@ -2776,6 +2776,13 @@ audio outside its detected speech plus 500 ms before a whole-clip transcription
 run, and a chunk of a longer one the detector hears no speech in is skipped (see
 [ongoing jobs and output](#ongoing-jobs-and-output)). Other hallucinations
 after real speech are not addressed; a credit followed by more speech is kept.
+Chinese and Japanese text from a GGUF model, whole-clip or live, loses the
+spaces a model such as Nemotron 3.5 ASR writes between characters, and a
+half-width `, ? ! ; :` (or a sentence-ending `.`) after a Han character
+becomes full-width unless the text has kana; spaces next to Latin words,
+numbers, and all Korean spaces are kept (#3120; synthetic strings in
+[cjk_spacing.rs](../../src/transcription/cjk_spacing.rs), not measured on a
+real model).
 `silence_gate_discards_only_near_silent_captures`, the
 `relative_level_gate_*` tests (quiet speech needs the detector's confirmation;
 scattered clicks, a zero lead, the -66 dBFS clamp, the six-window boundary, and

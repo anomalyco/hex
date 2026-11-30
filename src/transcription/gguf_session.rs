@@ -512,6 +512,7 @@ impl OfflineGgufSession {
                     drop_prompt_echo(&mut transcript, prompt);
                 }
                 drop_subtitle_credit(&mut transcript);
+                tidy_cjk_spacing(&mut transcript);
                 if correct_spellings {
                     crate::dictation::vocabulary::correct_sounds_like(&mut transcript);
                 }
@@ -596,7 +597,7 @@ impl OfflineGgufSession {
                 output.push(text.to_string());
             }
         }
-        Ok(output.join(" "))
+        Ok(crate::transcription::cjk_spacing::tidy(&output.join(" ")))
     }
 
     /// [`Self::transcribe_chunked`] with the model's own segment and word
@@ -646,7 +647,7 @@ impl OfflineGgufSession {
             timed.segments.extend(spans.segments);
             timed.words.extend(spans.words);
         }
-        timed.text = texts.join(" ");
+        timed.text = crate::transcription::cjk_spacing::tidy(&texts.join(" "));
         Ok(timed)
     }
 }
@@ -954,6 +955,16 @@ fn drop_prompt_echo(transcript: &mut transcribe_cpp::Transcript, prompt: &str) {
         .collect::<Vec<_>>()
         .join(" ");
     transcript.segments = segments;
+}
+
+/// Drops the spaces a model such as Nemotron 3.5 ASR puts between Chinese
+/// or Japanese characters (#3120) from the text and each segment.
+fn tidy_cjk_spacing(transcript: &mut transcribe_cpp::Transcript) {
+    use crate::transcription::cjk_spacing::tidy;
+    transcript.text = tidy(&transcript.text);
+    for segment in &mut transcript.segments {
+        segment.text = tidy(&segment.text);
+    }
 }
 
 /// Removes a subtitle credit the model appended to the end of the clip
