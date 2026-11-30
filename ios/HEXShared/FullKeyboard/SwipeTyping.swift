@@ -28,8 +28,26 @@ final class SwipeTyping {
         var times: [TimeInterval] = []
 
         mutating func add(_ point: CGPoint, at time: TimeInterval) {
+            let clamped = max(time, times.last ?? time)
+            if points.count >= 2 {
+                let anchor = points[points.count - 2]
+                let prev = points[points.count - 1]
+                if hypot(prev.x - anchor.x, prev.y - anchor.y) < 0.05,
+                   hypot(point.x - anchor.x, point.y - anchor.y) < 0.05 {
+                    points[points.count - 1] = point
+                    times[times.count - 1] = clamped
+                    return
+                }
+            }
             points.append(point)
-            times.append(time)
+            times.append(clamped)
+        }
+
+        func acceptsCoalesced(_ point: CGPoint, at time: TimeInterval) -> Bool {
+            guard let lastTime = times.last, let lastPoint = points.last else { return true }
+            if time < lastTime { return false }
+            if time == lastTime, hypot(point.x - lastPoint.x, point.y - lastPoint.y) < 0.05 { return false }
+            return true
         }
     }
 
@@ -112,6 +130,21 @@ final class SwipeTyping {
         pending[id] = stroke
     }
 
+    /// Records intermediate 240 Hz coalesced sub-frame samples into the active or pending
+    /// swipe stroke so fast corners and double-letter loops aren't clipped to frame rate.
+    func recordCoalesced(id: Int, point: CGPoint, time: TimeInterval) {
+        if var swipe = active, swipe.id == id {
+            guard swipe.stroke.acceptsCoalesced(point, at: time) else { return }
+            swipe.stroke.add(point, at: time)
+            active = swipe
+            trail.appendCoalesced(point)
+            return
+        }
+        guard var stroke = pending[id], stroke.acceptsCoalesced(point, at: time) else { return }
+        stroke.add(point, at: time)
+        pending[id] = stroke
+    }
+
     /// True when the touch is a swipe (now or already): the plane leaves it to this.
     func moved(id: Int, to point: CGPoint, time: TimeInterval? = nil) -> Bool {
         if var swipe = active, swipe.id == id {
@@ -187,7 +220,7 @@ final class SwipeTyping {
         let elapsed = clock() - started
         lastDecodeTime = elapsed
         if let letter = slidTapLetter(stroke), let start = stroke.points.first,
-           words.first.map({ !Self.word($0, startsAndEndsWith: letter) }) ?? true {
+           !words.prefix(2).contains(where: { Self.word($0, startsAndEndsWith: letter) }) {
             // A tap that slid: its letter goes in as a tap's would, after the space a swiped
             // word before it keeps pending and with the capital shift gives it.
             engine.endSwipe(typing: [], points: stroke.points.count, decodeTime: elapsed)
@@ -356,6 +389,10 @@ final class SwipeTrailView: UIView {
             self.link = link
         }
         redraw()
+    }
+
+    func appendCoalesced(_ point: CGPoint) {
+        points.append((point, clock()))
     }
 
     func add(_ point: CGPoint) {

@@ -140,6 +140,191 @@ final class SwipeDecoderTests: XCTestCase {
         XCTAssertTrue(en.decode([h, CGPoint(x: h.x + 4, y: h.y)], keys: keys).isEmpty)
         XCTAssertTrue(en.decode([h], keys: keys).isEmpty)
     }
+
+    func testDoubleLetterMicroLoopsAndKeyHoldsDisambiguateSharedPaths() throws {
+        let (en, keys) = try decoder(.english)
+        let loopRadius = keys.pitch.width * 0.28
+
+        func looped(_ word: String, repeating index: Int) -> [CGPoint] {
+            var centres: [CGPoint] = []
+            for ch in word {
+                if let c = keys.centres[ch], centres.last != c { centres.append(c) }
+            }
+            var pts = [centres[0]]
+            for (segIdx, (a, b)) in zip(centres, centres.dropFirst()).enumerated() {
+                let steps = max(1, Int((hypot(b.x - a.x, b.y - a.y) / 6).rounded(.up)))
+                for s in 1...steps {
+                    let t = CGFloat(s) / CGFloat(steps)
+                    pts.append(CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+                }
+                if segIdx + 1 == index {
+                    for s in 1...14 {
+                        let theta = (2 * .pi * CGFloat(s)) / 14
+                        pts.append(CGPoint(x: b.x + loopRadius * (cos(theta) - 1), y: b.y + loopRadius * sin(theta)))
+                    }
+                }
+            }
+            return pts
+        }
+
+        // Micro-loops select the doubled-letter reading without disturbing plain straight swipes.
+        XCTAssertEqual(en.decode(looped("to", repeating: 1), keys: keys).first?.text, "too")
+        XCTAssertEqual(en.decode(looped("of", repeating: 1), keys: keys).first?.text, "off")
+        XCTAssertEqual(en.decode(looped("pol", repeating: 2), keys: keys).first?.text, "poll")
+        XCTAssertEqual(en.decode(looped("pol", repeating: 1), keys: keys).first?.text, "pool")
+        XCTAssertEqual(en.decode(looped("red", repeating: 1), keys: keys).first?.text, "reed")
+        XCTAssertEqual(en.decode(looped("fed", repeating: 1), keys: keys).first?.text, "feed")
+        XCTAssertEqual(en.decode(looped("hel", repeating: 1), keys: keys).first?.text, "heel")
+        XCTAssertEqual(en.decode(looped("tre", repeating: 2), keys: keys).first?.text, "tree")
+
+        // Stationary final-key hold before lift selects "too" and "off".
+        let (toPts, toTimes) = SwipePath.timed("to", keys: keys, pausingOn: [])
+        var heldPts = toPts
+        var heldTimes = toTimes
+        heldPts.append(toPts[toPts.count - 1])
+        heldTimes.append(toTimes[toTimes.count - 1] + 0.14)
+        XCTAssertEqual(en.decode(heldPts, times: heldTimes, keys: keys).first?.text, "too")
+        XCTAssertEqual(en.decode(toPts, times: toTimes, keys: keys).first?.text, "to")
+    }
+
+    func testElevenColumnSwipePitchMatchesDrawnCharacterKeys() {
+        let german = KeyboardLayout(width: 402, language: .german)
+        XCTAssertEqual(german.swipePitch, german.characterWidth + german.metrics.gap, accuracy: 0.01)
+        XCTAssertLessThan(german.swipePitch, german.letterWidth + german.metrics.gap - 2.0)
+    }
+
+    func testCoalescedSubFrameSamplesReachSwipeTypingStroke() throws {
+        let target = FixtureTextTarget()
+        let defaults = UserDefaults(suiteName: "SwipeCoalesced-\(UUID().uuidString)")!
+        let engine = FullKeyboardEngine(
+            target: target,
+            autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
+        )
+        engine.width = 390
+        engine.configureForField()
+        let swipe = SwipeTyping(engine: engine, model: try XCTUnwrap(TypingDecoderModel.bundled("en")))
+        let pts = SwipePath.through("tired", keys: engine.swipeKeys)
+        engine.touchBegan(id: 1, at: pts[0])
+        swipe.began(id: 1, at: pts[0], time: 10.0)
+        // Feed intermediate points as 240 Hz coalesced samples with a dwell on 'r', and only the end point as frame move.
+        let rCentre = try XCTUnwrap(engine.swipeKeys.centres["r"])
+        var t = 10.0
+        for p in pts.dropFirst().dropLast() {
+            let nearR = hypot(p.x - rCentre.x, p.y - rCentre.y) < 4
+            t += nearR ? 0.16 : 0.008
+            swipe.recordCoalesced(id: 1, point: p, time: t)
+        }
+        t += 0.008
+        _ = swipe.moved(id: 1, to: pts[pts.count - 1], time: t)
+        swipe.ended(id: 1, at: pts[pts.count - 1], time: t + 0.008)
+        XCTAssertEqual(target.text.lowercased(), "tired")
+    }
+
+    func testPlainSwipesCornersAnd1DJitterNeverFalsePositiveDoubleLetters() throws {
+        let (en, keys) = try decoder(.english)
+
+        // Plain fast swipes without loops or stationary holds keep their non-doubled readings.
+        for word in ["to", "of", "red", "fed", "get", "son"] {
+            let (pts, times) = SwipePath.timed(word, keys: keys, pausingOn: [])
+            XCTAssertEqual(en.decode(pts, times: times, keys: keys).first?.text, word, "plain " + word)
+        }
+
+        // Sharp geometric corners (>= 30 degrees) without stationary holds never trigger repeat dwells.
+        for word in ["fled", "held", "for", "dog", "bad"] {
+            let (pts, times) = SwipePath.timed(word, keys: keys, pausingOn: [])
+            XCTAssertEqual(en.decode(pts, times: times, keys: keys).first?.text, word, "corner " + word)
+        }
+
+        // 1D horizontal back-and-forth jitter on a key (zero vertical breadth) never counts as a 2D loop.
+        var jitterTo = SwipePath.through("to", keys: keys)
+        let o = try XCTUnwrap(keys.centres["o"])
+        for dx in [CGFloat(9), CGFloat(-9), CGFloat(8), CGFloat(-8), CGFloat(0)] {
+            jitterTo.append(CGPoint(x: o.x + dx, y: o.y))
+        }
+        XCTAssertEqual(en.decode(jitterTo, keys: keys).first?.text, "to")
+    }
+
+    func testCoalescedTouchesDropOutOfOrderStaleSamplesAndBoundStationaryHoldMemory() throws {
+        var stroke = SwipeTyping.Stroke()
+        stroke.add(CGPoint(x: 40, y: 80), at: 10.0)
+        XCTAssertFalse(stroke.acceptsCoalesced(CGPoint(x: 42, y: 80), at: 9.98))
+        XCTAssertFalse(stroke.acceptsCoalesced(CGPoint(x: 40, y: 80), at: 10.0))
+        for s in 1...240 {
+            let p = CGPoint(x: 40 + CGFloat(s % 2) * 0.01, y: 80)
+            let t = 10.0 + Double(s) / 240.0
+            XCTAssertTrue(stroke.acceptsCoalesced(p, at: t))
+            stroke.add(p, at: t)
+        }
+        XCTAssertEqual(stroke.points.count, 2, "stationary 240 Hz flood must coalesce in place")
+        XCTAssertEqual(stroke.times.last ?? 0, 11.0, accuracy: 1e-6)
+
+        let suite = "SwipeHold240-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let target = FixtureTextTarget()
+        let engine = FullKeyboardEngine(
+            target: target,
+            autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
+        )
+        engine.width = 402
+        engine.configureForField()
+        let swipe = SwipeTyping(engine: engine, model: try XCTUnwrap(TypingDecoderModel.bundled("en")))
+        let pts = SwipePath.through("of", keys: engine.swipeKeys)
+        engine.touchBegan(id: 1, at: pts[0])
+        swipe.began(id: 1, at: pts[0], time: 20.0)
+        var t = 20.0
+        for p in pts.dropFirst() {
+            t += 0.008
+            _ = swipe.moved(id: 1, to: p, time: t)
+        }
+        let endPt = pts[pts.count - 1]
+        for _ in 0..<40 {
+            t += 1.0 / 240.0
+            swipe.recordCoalesced(id: 1, point: endPt, time: t)
+        }
+        swipe.ended(id: 1, at: endPt, time: t + 1.0 / 240.0)
+        XCTAssertEqual(target.text.lowercased(), "off")
+    }
+
+    func testLargeVocabularySkipBitsetBoundsAndLayoutRotationUpdates() throws {
+        let plModel = try XCTUnwrap(TypingDecoderModel.bundled("pl"))
+        XCTAssertGreaterThanOrEqual(plModel.wordCount, 100_000)
+        var plDecoder = SwipeDecoder(model: plModel)
+        var blocked = TypingDecoder.NeverSuggest()
+        blocked.words = [0, plModel.wordCount - 1]
+        if let dzienIdx = plModel.index(of: "dzień") {
+            blocked.words.insert(dzienIdx)
+        }
+        plDecoder.neverSuggest = blocked
+        plDecoder.extraWords = SwipeDecoder.ExtraWords(["custompolishword"], cost: 9.0, model: plModel)
+        let plLayout = KeyboardLayout(width: 402, language: .polish)
+        let plKeys = try XCTUnwrap(TypingDecoder.Keys(layout: plLayout))
+        let plCandidates = plDecoder.decode(SwipePath.through("dzień", keys: plKeys), keys: plKeys).map(\.text)
+        XCTAssertFalse(plCandidates.contains("dzień"), "skip bitset must filter blocked word on 150k-word model")
+
+        let target = FixtureTextTarget()
+        let engine = FullKeyboardEngine(target: target, autocorrect: AutocorrectEngine())
+        engine.width = 402
+        engine.orientation = .portrait
+        engine.language = .english
+        engine.configureForField()
+        let portraitPitch = engine.swipeKeys.pitch.width
+
+        engine.orientation = .landscape
+        engine.width = 874
+        let landscapePitch = engine.swipeKeys.pitch.width
+        XCTAssertGreaterThan(landscapePitch, portraitPitch + 15)
+
+        engine.orientation = .portrait
+        engine.width = 402
+        engine.language = .german
+        XCTAssertEqual(engine.swipeKeys.pitch.width, engine.layout.swipePitch, accuracy: 0.01)
+        XCTAssertLessThan(engine.swipeKeys.pitch.width, portraitPitch - 2.0)
+
+        engine.language = .english
+        engine.letterLayout = .dvorak
+        XCTAssertEqual(engine.swipeKeys.pitch.width, engine.layout.swipePitch, accuracy: 0.01)
+    }
 }
 
 /// Swipes for tests: straight strokes through the centres of a word's keys.
