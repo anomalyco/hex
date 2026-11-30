@@ -891,7 +891,7 @@ pub fn update_transcription(settings: &AppSettings, status: &PreparationStatus) 
     });
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, Default, Eq, PartialEq)]
 struct MeetingMenu {
     status: Option<String>,
     button_title: String,
@@ -909,13 +909,8 @@ fn meeting_menu(state: &crate::meeting::watcher::MeetingMenuState, enabled: bool
     use crate::meeting::watcher::MeetingMenuState;
     match state {
         MeetingMenuState::Idle => MeetingMenu {
-            status: None,
-            button_title: String::new(),
-            recording: false,
             can_start: enabled,
-            can_stop: false,
-            mute: None,
-            sections: Vec::new(),
+            ..Default::default()
         },
         // A stop asked while the recorder starts keeps Record disabled and
         // says so, exactly as the tray's Stopping item does.
@@ -941,9 +936,9 @@ fn meeting_menu(state: &crate::meeting::watcher::MeetingMenuState, enabled: bool
             ..
         } => MeetingMenu {
             status: Some(tr("Stopping…").into()),
-            button_title: format!(
-                " {}",
-                crate::meeting::format_duration(started.elapsed().as_millis() as u64)
+            button_title: button_timer(
+                &crate::meeting::format_duration(started.elapsed().as_millis() as u64),
+                crate::labs::hide_meeting_menu_bar_timer(),
             ),
             recording: true,
             can_start: false,
@@ -974,7 +969,7 @@ fn meeting_menu(state: &crate::meeting::watcher::MeetingMenuState, enabled: bool
             let mute = crate::labs::meeting_microphone_mute().then(mute_title);
             MeetingMenu {
                 status: Some(status),
-                button_title: format!(" {elapsed}"),
+                button_title: button_timer(&elapsed, crate::labs::hide_meeting_menu_bar_timer()),
                 recording: true,
                 can_start: false,
                 can_stop: true,
@@ -993,13 +988,16 @@ fn meeting_menu(state: &crate::meeting::watcher::MeetingMenuState, enabled: bool
         }
         MeetingMenuState::Transcribing => MeetingMenu {
             status: Some(tr("Transcribing meeting…").into()),
-            button_title: String::new(),
-            recording: false,
-            can_start: false,
-            can_stop: false,
-            mute: None,
-            sections: Vec::new(),
+            ..Default::default()
         },
+    }
+}
+
+fn button_timer(elapsed: &str, hide: bool) -> String {
+    if hide {
+        String::new()
+    } else {
+        format!(" {elapsed}")
     }
 }
 
@@ -1580,6 +1578,12 @@ mod tests {
         assert!(!stopping.can_start && !stopping.can_stop);
         assert!(stopping.recording);
         assert_eq!(stopping.status.as_deref(), Some("Stopping…"));
+    }
+
+    #[test]
+    fn button_timer_hides_elapsed_time_when_the_lab_is_on() {
+        assert_eq!(button_timer("12:34", false), " 12:34");
+        assert_eq!(button_timer("12:34", true), "");
     }
 
     #[test]

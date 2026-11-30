@@ -61,6 +61,14 @@ pub fn meeting_speaker_names() -> bool {
     feature_on(Feature::MeetingSpeakerNames)
 }
 
+/// Labs › Hide meeting timer in menu bar: while a meeting records on macOS,
+/// omit the elapsed-time text beside Hex's recording icon in the menu bar
+/// (read on each status-item refresh, so toggling takes effect at once).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn hide_meeting_menu_bar_timer() -> bool {
+    feature_on(Feature::HideMeetingMenuBarTimer)
+}
+
 /// Labs › Indicator on any display: a released meeting capsule lands in
 /// the corner of the display under the pointer, and the capsules show on the
 /// display they were dragged to instead of only the primary display (macOS
