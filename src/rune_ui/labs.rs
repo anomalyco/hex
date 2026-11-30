@@ -879,6 +879,17 @@ fn rows(ui: &Ui) -> Vec<Row> {
                 ..neutral
             },
         });
+        // The same local model again, restructuring a chosen mode's
+        // dictations into a prompt for a coding agent.
+        let prompt = row(Feature::PromptRewrite, Some(&SPARKLES));
+        rows.push(match Feature::PromptRewrite.managed() {
+            Some(_) => prompt,
+            None => Row {
+                locked: !ui.platform.notes.is_available() && !prompt.on,
+                note: super::platform_settings::clean_up_note(ui.platform.notes),
+                ..prompt
+            },
+        });
     }
     rows.push(row(Feature::HistoryStats, None));
     rows.push(row(Feature::HistoryStatsStrip, None));
@@ -1075,6 +1086,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::FillerWords => "lab-filler-words",
         Feature::CleanUpWithAppleIntelligence => "lab-clean-up",
         Feature::NeutralVoice => "lab-neutral-voice",
+        Feature::PromptRewrite => "lab-prompt-rewrite",
         Feature::CleanupTagger => "lab-clean-up-what-i-say",
         Feature::CleanupTaggerV2 => "lab-clean-up-what-i-say-v2",
         Feature::SecondDictationShortcut => "lab-second-dictation-shortcut",
