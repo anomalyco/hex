@@ -35,6 +35,8 @@ const CLOSERS: &[char] = &['"', '\'', '(', ')', '[', ']', '}', '\u{201d}', '\u{2
 const OPENERS: &[char] = &['"', '\'', '(', '[', '{', '\u{201c}', '\u{2018}', '`'];
 const DANGLING: &[char] = &[',', ';', ':', '-', '\u{2014}', '\u{2013}'];
 const TRAILING: &[char] = &[',', '.', '?', '!', ';', ':'];
+/// The right single quote a recognizer may write for an apostrophe.
+const CURLY: char = '\u{2019}';
 
 /// Minimum contiguous kept words with zero sentence-ending punctuation before
 /// high-confidence `PERIOD`/`QUESTION` tags are rescued.
@@ -55,6 +57,25 @@ const IMMEDIATE_STUTTER_WORDS: &[&str] = &[
     "your", "their", "its", "i", "we", "she", "they", "i'm", "we're", "you're", "they're", "it's",
     "that's", "there's", "i've", "we've", "you've", "they've", "i'd", "we'd", "you'd", "they'd",
     "i'll", "we'll", "you'll", "they'll",
+];
+/// Negative and auxiliary contractions that also cannot repeat side by side
+/// without a pause ("Don't don't do that"), collapsed only without the comma
+/// that marks an emphatic repeat ("Don't, don't!").
+const IMMEDIATE_CONTRACTION_STUTTER_WORDS: &[&str] = &[
+    "don't",
+    "doesn't",
+    "didn't",
+    "can't",
+    "won't",
+    "wouldn't",
+    "shouldn't",
+    "couldn't",
+    "isn't",
+    "aren't",
+    "wasn't",
+    "weren't",
+    "haven't",
+    "hasn't",
 ];
 
 /// The sentence mark a word ends with, behind any closing quote or bracket.
@@ -315,9 +336,14 @@ fn collapse_immediate_function_stutters(words: &[&str], tags: &[Tag], actions: &
         {
             continue;
         }
-        let left = norm(first);
-        let right = norm(second);
-        if !left.is_empty() && left == right && IMMEDIATE_STUTTER_WORDS.contains(&left.as_str()) {
+        let left = norm(first).replace(CURLY, "'");
+        let right = norm(second).replace(CURLY, "'");
+        if left.is_empty() || left != right {
+            continue;
+        }
+        let contraction =
+            IMMEDIATE_CONTRACTION_STUTTER_WORDS.contains(&left.as_str()) && !first.ends_with(',');
+        if contraction || IMMEDIATE_STUTTER_WORDS.contains(&left.as_str()) {
             actions[index] = Action::DeleteRestart;
         }
     }
@@ -384,6 +410,8 @@ fn rescue_runon_punctuation(out: &mut [String], meta: &[(Punct, u16, bool)]) {
 
 fn guarded_v22(words: &[&str], tags: &[Tag], decode: &Decode) -> Vec<Action> {
     let mut actions = guarded(words, tags, decode);
+    super::seams::guard_negation_pivots(words, &mut actions);
+    super::seams::guard_stranded_auxiliaries(words, &mut actions);
     collapse_immediate_function_stutters(words, tags, &mut actions);
     actions
 }
@@ -405,8 +433,9 @@ pub(crate) fn render(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
 }
 
 /// The cleaned line with v2.2 desktop post-processing: spoken time meridiem
-/// preservation, conservative long run-on punctuation rescue, and immediate
-/// closed-class function-word stutter collapse.
+/// preservation, conservative long run-on punctuation rescue, immediate
+/// closed-class function-word stutter collapse, and the v2.3 seam guards
+/// ([super::seams]).
 pub(super) fn render_v22(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
     render_inner(words, tags, decode, true)
 }
@@ -979,6 +1008,40 @@ mod tests {
             "The repo I pushed to to test it.",
             r#"The "the" tag stays."#,
         ] {
+            assert_eq!(keep_all(untouched).0, untouched, "{untouched}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_negative_contraction_collapses_without_its_emphatic_comma() {
+        let decode = Decode::default();
+        let keep_all = |line: &str| {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let tags = vec![Tag::KEEP; words.len()];
+            (
+                render_v22(&words, &tags, &decode),
+                render(&words, &tags, &decode),
+            )
+        };
+
+        for (heard, want) in [
+            ("Don't don't do that.", "Don't do that."),
+            ("I can't can't ship it.", "I can't ship it."),
+            ("It won't won't work.", "It won't work."),
+            ("We shouldn't shouldn't wait.", "We shouldn't wait."),
+            ("It isn't isn't ready.", "It isn't ready."),
+            (
+                "Don\u{2019}t don\u{2019}t do that.",
+                "Don\u{2019}t do that.",
+            ),
+        ] {
+            assert_eq!(keep_all(heard).0, want, "{heard}");
+            // The frozen Round 4 renderer leaves both copies.
+            assert_eq!(keep_all(heard).1, heard, "{heard}");
+        }
+
+        // A comma marks the emphatic repeat the speaker meant ("Don't, don't!").
+        for untouched in ["Don't, don't!", "Can't, can't!", "Don't, don't do that."] {
             assert_eq!(keep_all(untouched).0, untouched, "{untouched}");
         }
     }

@@ -217,29 +217,29 @@ pub(super) struct CompoundVocabulary {
 }
 
 impl CompoundVocabulary {
+    /// The speaker's own vocabulary: a mixed-case name and a technical
+    /// hyphenated term both join ("Cloud sync" to "CloudSync", "react query"
+    /// to "react-query").
     pub(super) fn new<'a>(terms: impl IntoIterator<Item = &'a str>) -> Self {
+        Self::with_screen(terms, std::iter::empty::<&str>())
+    }
+
+    /// The speaker's vocabulary first, then one capture's screen vocabulary.
+    /// A screen scrape annotates a window, not the words the speaker chose, so
+    /// an all-lowercase kebab slug read off it ("dark-mode" in a settings pane)
+    /// never hyphenates an ordinary prose pair ("dark mode"): only its
+    /// mixed-case names join. A lowercase slug joins when the speaker saved
+    /// it; saved terms reach both constructors unchanged.
+    pub(super) fn with_screen<'a, 'b>(
+        terms: impl IntoIterator<Item = &'a str>,
+        screen: impl IntoIterator<Item = &'b str>,
+    ) -> Self {
         let mut by_alnum = HashMap::new();
         for raw in terms {
-            let term = raw.trim();
-            if term.is_empty()
-                || term.contains(char::is_whitespace)
-                || term.contains(['@', '/', '\\', ':'])
-            {
-                continue;
-            }
-            let mixed_case = term.chars().skip(1).any(char::is_uppercase)
-                && term.chars().any(char::is_lowercase);
-            let hyphenated = term.contains('-')
-                && !term.starts_with('-')
-                && !term.ends_with('-')
-                && (mixed_case || is_technical_kebab(term));
-            if !mixed_case && !hyphenated {
-                continue;
-            }
-            let key = alnum_lower(term);
-            if key.chars().count() >= 5 {
-                by_alnum.entry(key).or_insert_with(|| term.to_owned());
-            }
+            add(&mut by_alnum, raw, true);
+        }
+        for raw in screen {
+            add(&mut by_alnum, raw, false);
         }
         Self { by_alnum }
     }
@@ -323,6 +323,31 @@ impl CompoundVocabulary {
         key.push_str(&alnum_lower(last_core));
         let canonical = self.by_alnum.get(&key)?;
         Some(format!("{lead}{canonical}{possessive}{trail}"))
+    }
+}
+
+/// Adds one join target under its lowercase alphanumeric letters. When
+/// slug is false the term is screen vocabulary, whose all-lowercase kebab
+/// identifiers are read off a window rather than saved by the speaker, so
+/// only its mixed-case names join.
+fn add(by_alnum: &mut HashMap<String, String>, raw: &str, slug: bool) {
+    let term = raw.trim();
+    if term.is_empty() || term.contains(char::is_whitespace) || term.contains(['@', '/', '\\', ':'])
+    {
+        return;
+    }
+    let mixed_case =
+        term.chars().skip(1).any(char::is_uppercase) && term.chars().any(char::is_lowercase);
+    let hyphenated = term.contains('-')
+        && !term.starts_with('-')
+        && !term.ends_with('-')
+        && (mixed_case || (slug && is_technical_kebab(term)));
+    if !mixed_case && !hyphenated {
+        return;
+    }
+    let key = alnum_lower(term);
+    if key.chars().count() >= 5 {
+        by_alnum.entry(key).or_insert_with(|| term.to_owned());
     }
 }
 
@@ -630,6 +655,35 @@ mod tests {
 
         let ordered = CompoundVocabulary::new(["StreamKit", "stream-kit"]);
         assert_eq!(ordered.join("Use stream kit here."), "Use StreamKit here.");
+    }
+
+    #[test]
+    fn screen_vocabulary_never_hyphenates_an_ordinary_prose_pair() {
+        let vocab = CompoundVocabulary::with_screen(
+            ["CloudSync"],
+            ["dark-mode", "login-flow", "react-query"],
+        );
+        // A screen-scraped name still joins its spoken pair.
+        assert_eq!(
+            vocab.join("Switch to Cloud sync now."),
+            "Switch to CloudSync now."
+        );
+        // Its lowercase kebab slugs annotate the window, not the speaker, so
+        // ordinary prose pairs stay two words.
+        assert_eq!(
+            vocab.join("Turn on dark mode, then fix the login flow."),
+            "Turn on dark mode, then fix the login flow."
+        );
+        assert_eq!(
+            vocab.join("Warm the react query cache."),
+            "Warm the react query cache."
+        );
+        // Saved vocabulary still joins its own hyphenated term.
+        let saved = CompoundVocabulary::new(["react-query"]);
+        assert_eq!(
+            saved.join("Warm the react query cache."),
+            "Warm the react-query cache."
+        );
     }
 
     #[test]
