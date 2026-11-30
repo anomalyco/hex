@@ -437,6 +437,14 @@ pub fn screenshots() -> bool {
     feature_on(Feature::Screenshots)
 }
 
+/// Labs › Auto-close screenshot cards: a screenshot card left alone closes
+/// by itself (macOS; read on every poll of the cards, so turning it off
+/// keeps every card from then on).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn screenshot_auto_close() -> bool {
+    feature_on(Feature::ScreenshotAutoClose)
+}
+
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
 /// macOS 27+; read where the replay worker starts and on each `hex capture
 /// replay`).

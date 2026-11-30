@@ -107,6 +107,7 @@ impl Feature {
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
             Self::MeetingSpeakerNames => "Speaker names",
+            Self::ScreenshotAutoClose => "Auto-close screenshot cards",
         }
     }
 
@@ -402,6 +403,9 @@ impl Feature {
             }
             Self::MeetingSpeakerNames => {
                 "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts"
+            }
+            Self::ScreenshotAutoClose => {
+                "Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it"
             }
         }
     }

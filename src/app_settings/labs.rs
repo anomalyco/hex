@@ -339,6 +339,10 @@ pub struct LabsSettings {
     /// arrow keys, Return and Escape work them (macOS; Labs › Arrow keys
     /// pick a session).
     pub annotate_arrow_suggestions: bool,
+    /// A screenshot card left alone in the corner closes by itself after a
+    /// few seconds, as macOS's own thumbnail does (macOS; Labs › Auto-close
+    /// screenshot cards).
+    pub screenshot_auto_close: bool,
     /// The local API's `process=global` returns transcripts after Global
     /// mode's output processing.
     pub api_processing: bool,
@@ -610,6 +614,7 @@ impl Default for LabsSettings {
             annotate_last_session: false,
             annotate_repeat_send: false,
             annotate_arrow_suggestions: false,
+            screenshot_auto_close: false,
             api_processing: false,
             api_timestamps: false,
             speakers_only: false,

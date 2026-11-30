@@ -101,7 +101,7 @@ see [docs/cli.md](../cli.md)).
 Annotate sub-labs (`Screenshots`, `AnnotateReplay`, `AnnotatePointerScreen`,
 `CopyCaptureZip`, `AnnotateAgentTools`, `AnnotateAgentInstall`,
 `AnnotateShortcutPastes`, `AnnotateLastSession`,
-`AnnotateRepeatSend`, `AnnotateArrowSuggestions`).
+`AnnotateRepeatSend`, `AnnotateArrowSuggestions`, `ScreenshotAutoClose`).
 
 ```sh
 HEX_UPDATE_LABS_JSON=1 scripts/check labs::web

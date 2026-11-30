@@ -788,6 +788,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // Hex's session tap takes the shortcut; ScreenCaptureKit shoots.
             #[cfg(hex_capture)]
             rows.push(row(Feature::Screenshots, Some(&CAMERA)));
+            // The screenshot cards' own poll closes a card left alone.
+            #[cfg(hex_capture)]
+            rows.push(row(Feature::ScreenshotAutoClose, Some(&CAMERA)));
             // macOS 27's SCClipBufferingOutput keeps a rolling 15 s display ring in replayd.
             #[cfg(hex_capture)]
             if Feature::AnnotateReplay.on_this_os() {
@@ -1144,6 +1147,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::MeetingAudioSource => "lab-meeting-audio-source",
         Feature::MiddleMouseDictation => "lab-middle-mouse-dictation",
         Feature::MeetingSpeakerNames => "lab-meeting-speaker-names",
+        Feature::ScreenshotAutoClose => "lab-screenshot-auto-close",
     }
 }
 

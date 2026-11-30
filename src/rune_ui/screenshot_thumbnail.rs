@@ -1,9 +1,10 @@
 //! The shots and recordings just taken, as cards stacked in the
 //! bottom-right corner of the display under the pointer, as CleanShot's
 //! Quick Access Overlay shows them: the newest nearest the corner, the older
-//! ones above it. Each stays until it's closed. A click opens one in the
-//! editor, a drag carries its file out, ✕ closes it, and a right-click
-//! offers the rest. While the pointer is on a card, its keys work
+//! ones above it. Each stays until it's closed, or with Labs › Auto-close
+//! screenshot cards on, until it has sat [`AUTO_CLOSE_S`] untouched. A click
+//! opens one in the editor, a drag carries its file out, ✕ closes it, and
+//! a right-click offers the rest. While the pointer is on a card, its keys work
 //! (`screenshots::key` takes them in the session tap): ⌘C copies, ⌘S shows
 //! the file in Finder, ⌘E opens the editor, ⌘W or Escape closes it, Return
 //! keeps it and closes. A dictation while cards show pastes as usual; only
@@ -64,6 +65,10 @@ const TRAVEL_SCALE: f32 = 0.94;
 const LEAVE_S: f64 = 0.28;
 /// How long a note such as "Copied" shows on its card.
 const NOTE_S: f64 = 1.6;
+/// How long a resting card waits, with the pointer off it, no note on it and
+/// not open in the editor, before it closes itself while Labs › Auto-close
+/// screenshot cards is on: about as long as macOS's own floating thumbnail.
+const AUTO_CLOSE_S: f64 = 5.0;
 /// The recording pill's height, inside the card's bottom-left corner.
 const PILL_H: f32 = 24.0;
 
@@ -140,6 +145,9 @@ struct Entry {
     /// A short note on it and the animation seconds it appeared.
     note: Option<(String, f64)>,
     lent: Lent,
+    /// Animation seconds it last began waiting untouched, for Labs ›
+    /// Auto-close screenshot cards; none while it can't close itself.
+    idle: Option<f64>,
 }
 
 /// A card open in the editor: the editor draws its shot from where the
@@ -252,6 +260,7 @@ impl Cards {
             sharp,
             note: None,
             lent: Lent::No,
+            idle: None,
         });
         self.leaving = None;
         let room = self.screen.1 - 2.0 * INSET;
@@ -305,6 +314,7 @@ impl Cards {
             card.note = None;
             card.sharp = None;
             card.lent = Lent::No;
+            card.idle = None;
             self.closed.push(card);
             if self.closed.len() > RECENT {
                 self.closed.remove(0);
@@ -507,6 +517,12 @@ fn card_size(shot: &Shot) -> (f32, f32) {
 }
 
 fn poll(s: &mut Cards, now: f64, tx: &mut Tx) -> bool {
+    step(s, now, tx, crate::labs::screenshot_auto_close())
+}
+
+/// One poll of the cards at `now`; `auto_close` is Labs › Auto-close
+/// screenshot cards, read each poll so turning it off keeps every card.
+fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
     s.now = now;
     let dt = flight::tick(&mut s.stepped, now);
     let mut changed = false;
@@ -514,6 +530,8 @@ fn poll(s: &mut Cards, now: f64, tx: &mut Tx) -> bool {
     let mut soonest = |at: f64| next = Some(next.map_or(at, |n: f64| n.min(at)));
     let reduced = s.reduced.get();
     let mut flying = false;
+    let hovered = s.hovered;
+    let mut expired = Vec::new();
     let slots = s.slots();
     for (card, (_, slot)) in s.cards.iter_mut().zip(slots) {
         // A card the editor draws holds still in its slot for the shot to
@@ -543,6 +561,33 @@ fn poll(s: &mut Cards, now: f64, tx: &mut Tx) -> bool {
                 soonest(at + NOTE_S);
             }
         }
+        // Only a card left alone counts down: resting in its slot, the
+        // pointer off it, no note on it, and not open in the editor.
+        let waiting = auto_close
+            && card.lent == Lent::No
+            && hovered != Some(card.id)
+            && card.note.is_none()
+            && card.flight.resting();
+        if waiting {
+            let since = *card.idle.get_or_insert(now);
+            if now - since >= AUTO_CLOSE_S {
+                expired.push(card.id);
+            } else {
+                soonest(since + AUTO_CLOSE_S);
+            }
+        } else {
+            card.idle = None;
+        }
+    }
+    if !expired.is_empty() {
+        // Each leaves as ✕ would close it, so Restore Last Capture can
+        // bring it back.
+        for id in expired {
+            s.retire(id);
+        }
+        tx.animated();
+        soonest(now);
+        changed = true;
     }
     if s.cards.is_empty() {
         let at = *s.leaving.get_or_insert(now);

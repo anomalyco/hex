@@ -1591,6 +1591,25 @@ The [Mac picker](dictation.md#paste-last-picker-labs-macos) (Labs › Paste Last
 picker) reads the mark; failure to write it does not fail the capture or affect
 its send.
 
+## Screenshot cards (Labs › Screenshots, macOS)
+
+Each shot or recording the Screenshots lab takes lands as a card in the
+bottom-right corner of the display under the pointer, newest nearest the
+corner (`rune_ui::screenshot_thumbnail`). A card stays until ✕, ⌘W, Escape,
+Return, or Move to Trash closes it, or until the stack runs out of room and
+the oldest closes; Restore Last Capture in the menu bar brings back any of
+the last ten closed (not trashed) cards whose file still exists.
+
+- Labs › Auto-close screenshot cards (`labs.screenshot_auto_close`, macOS,
+  off) -> a card closes by itself, as ✕ would (so Restore Last Capture still
+  brings it back), once it has rested in its slot for 5 s (`AUTO_CLOSE_S`)
+  with the pointer off it, no note such as "Copied" on it, and not open in
+  the editor. Any of those restarts its count once it ends; the lab is read
+  on every poll, so turning it off keeps every card from then on. Off, cards
+  behave exactly as above. Check:
+  `screenshot_thumbnail::tests::auto_close_closes_only_a_card_left_alone`
+  and `a_card_stays_until_its_closed`. Not yet observed on a Mac.
+
 ## Overlay dock
 
 Meeting capsules, Annotate's capsule and recording toolbar, and the dictation
