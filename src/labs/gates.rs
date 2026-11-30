@@ -235,6 +235,14 @@ pub fn neutral_voice() -> bool {
     feature_on(Feature::NeutralVoice)
 }
 
+/// Labs › Rewrite as a prompt: a dictation in a mode that opts in is
+/// restructured into a short prompt for a coding agent on this Mac, instead
+/// of the OpenCode rewrite and the cleanup (read as each dictation's
+/// processing starts, and for the HUD's processing stage).
+pub fn prompt_rewrite() -> bool {
+    feature_on(Feature::PromptRewrite)
+}
+
 /// Labs › Clean up what I say: Hex's cleanup tagger takes ums, repeats, false
 /// starts, and spoken corrections out of each English dictation on this Mac
 /// (macOS; read as each capture starts, which fetches and loads the model,

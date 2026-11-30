@@ -31,6 +31,7 @@ impl Feature {
             Self::FillerWords => "Remove filler words",
             Self::CleanUpWithAppleIntelligence => "Clean up with Apple Intelligence",
             Self::NeutralVoice => "Neutral voice",
+            Self::PromptRewrite => "Rewrite as a prompt",
             Self::CleanupTagger => "Clean up what I say",
             Self::CleanupTaggerV2 => "Clean up what I say v2",
             Self::SecondDictationShortcut => "Second dictation shortcut",
@@ -174,6 +175,9 @@ impl Feature {
             }
             Self::NeutralVoice => {
                 "Rewrite dictations in chosen modes into plain, neutral wording on this Mac, so your writing style doesn't show"
+            }
+            Self::PromptRewrite => {
+                "Turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal first, then constraints, done when, and open questions as lists"
             }
             Self::CleanupTagger => {
                 "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word"

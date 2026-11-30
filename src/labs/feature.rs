@@ -167,6 +167,7 @@ define_features! {
     FillerWords => labs(filler_words), "filler-words", Output, Everyone, EVERY, 20261031;
     CleanUpWithAppleIntelligence => labs(clean_up_with_apple_intelligence), "clean-up-apple-intelligence", Output, Everyone, MACOS, 20261113;
     NeutralVoice => labs(neutral_voice), "neutral-voice", Output, Everyone, MACOS, 20261120;
+    PromptRewrite => labs(prompt_rewrite), "prompt-rewrite", Output, Everyone, MACOS, 20261130;
     CleanupTagger => labs(cleanup_tagger), "clean-up-what-i-say", Output, Everyone, MACOS, 20261126;
     CleanupTaggerV2 => labs(cleanup_tagger_v2), "clean-up-what-i-say-v2", Output, Dev, EVERY, 20261127;
     SecondDictationShortcut => labs(second_dictation_shortcut), "second-dictation-shortcut", Shortcuts, Everyone, EVERY, 20261031;

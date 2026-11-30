@@ -153,6 +153,10 @@ pub struct LabsSettings {
     /// wording on this Mac instead of the OpenCode rewrite and the cleanup
     /// (macOS).
     pub neutral_voice: bool,
+    /// A dictation in a mode that opts in is restructured into a short prompt
+    /// for a coding agent on this Mac instead of the OpenCode rewrite and the
+    /// cleanup (macOS).
+    pub prompt_rewrite: bool,
     /// Ums, repeated words, false starts, and spoken corrections leave an
     /// English dictation: Hex's own tagger proposes the words to remove, on
     /// this Mac's CPU, and a guard admits them. It only removes words (macOS,
@@ -568,6 +572,7 @@ impl Default for LabsSettings {
             filler_words: false,
             clean_up_with_apple_intelligence: false,
             neutral_voice: false,
+            prompt_rewrite: false,
             cleanup_tagger: false,
             cleanup_tagger_v2: false,
             second_dictation_shortcut: false,

@@ -266,6 +266,17 @@
       "title": "Neutral voice"
     },
     {
+      "added": "2026-11-30",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "prompt-rewrite",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal first, then constraints, done when, and open questions as lists",
+      "title": "Rewrite as a prompt"
+    },
+    {
       "added": "2026-11-26",
       "group": "output",
       "groupTitle": "Output",

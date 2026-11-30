@@ -14,8 +14,12 @@ use crate::dictation::vocabulary::VocabularyEntry;
 
 mod generation;
 mod processed;
+mod voice_prompt;
 
 pub use self::processed::{Processed, ProcessingObservation};
+use self::voice_prompt::voice_prompt_processed;
+#[cfg(test)]
+use self::voice_prompt::{voice_prompt_answer, voice_prompt_fallback, voice_prompt_request};
 
 use self::generation::{
     Request, Response, generate_single_model, post_generation, remaining_generation_deadline,
@@ -100,6 +104,9 @@ pub struct Profile {
     /// Rewrite this mode's dictations into plain, neutral wording on this Mac
     /// (Labs › Neutral voice, macOS).
     neutral_voice: bool,
+    /// Restructure this mode's dictations into a prompt for a coding agent
+    /// on this Mac (Labs › Rewrite as a prompt, macOS).
+    prompt_rewrite: bool,
 }
 
 impl Profile {
@@ -115,6 +122,7 @@ impl Profile {
             vocabulary: Vec::new(),
             speech: None,
             neutral_voice: false,
+            prompt_rewrite: false,
         }
     }
 
@@ -189,6 +197,7 @@ impl Profile {
         .vocabulary(mode.vocabulary.clone())
         .speech(mode.speech.clone());
         profile.neutral_voice = mode.neutral_voice;
+        profile.prompt_rewrite = mode.prompt_rewrite;
         profile
     }
 
@@ -434,6 +443,7 @@ impl Profiles {
             || !profile.transformations.is_empty()
             || crate::dictation::apple_cleanup::runs_here()
             || (profile.neutral_voice && crate::dictation::neutral_voice::runs_here())
+            || (profile.prompt_rewrite && crate::dictation::prompt_rewrite::runs_here())
     }
 
     fn corrected(
@@ -625,6 +635,28 @@ impl Profiles {
         } else {
             (corrected, None)
         };
+        // Labs › Rewrite as a prompt replaces the cleanup and the rewrite for
+        // an opted-in mode. An accepted prompt keeps its own layout, so the
+        // dictation style leaves it alone.
+        if let Some(outcome) = crate::dictation::prompt_rewrite::run(
+            &corrected,
+            numbers_only,
+            cancelled,
+            profile.prompt_rewrite,
+            source,
+        ) {
+            return with_style(
+                Processed {
+                    text: outcome.text,
+                    nothing: false,
+                    observation: outcome.observation.or(tagged),
+                    transformations: profile.transformations.clone(),
+                },
+                style.filter(|_| !outcome.rewritten),
+                is_dictation,
+                language,
+            );
+        }
         if profile.ai_enabled && numbers_only {
             tracing::info!(
                 profile = profile.name,
@@ -716,144 +748,6 @@ fn with_style(
     processed.text =
         crate::dictation::style::format_dictation(&processed.text, style, is_dictation, language);
     processed
-}
-
-/// One voice-prompt request instead of the mode's rewrite: the spoken
-/// instruction over the text before it, or what is there when one side is
-/// empty. A phrase with nothing around it asks nothing and pastes nothing.
-fn voice_prompt_processed(
-    profile: &Profile,
-    instruction: &crate::dictation::voice_prompt::Instruction,
-    corrected: &str,
-    context: &ContextSnapshot,
-    cancelled: &AtomicBool,
-) -> Processed {
-    use crate::dictation::voice_prompt::Instruction;
-    if matches!(instruction, Instruction::Nothing) {
-        tracing::info!(
-            profile = profile.name,
-            "voice prompt had nothing to ask; nothing is pasted"
-        );
-        // No request ran, and no transformation gets a chance to turn an
-        // empty result into something that would paste.
-        return Processed {
-            text: String::new(),
-            nothing: true,
-            observation: None,
-            transformations: Vec::new(),
-        };
-    }
-    let request = voice_prompt_request(
-        profile,
-        instruction,
-        context,
-        &crate::dictation::vocabulary::merged(
-            &profile.vocabulary,
-            &crate::dictation::vocabulary::entries(),
-        ),
-    );
-    // A voice prompt is one request: the mode's own rewrite never runs, even
-    // while its switch is off, with its model and deadline when it names one.
-    let (text, observation) = generate_observed(
-        &request,
-        profile.model.as_ref(),
-        profile.deadline,
-        cancelled,
-        &profile.name,
-        Instant::now(),
-    );
-    let model = model_label(&observation);
-    match &observation.fallback {
-        None => tracing::info!(
-            profile = profile.name,
-            latency_ms = observation.latency_ms,
-            model = %model,
-            "voice prompt completed"
-        ),
-        Some(reason) => tracing::warn!(
-            profile = profile.name,
-            latency_ms = observation.latency_ms,
-            model = %model,
-            %reason,
-            "voice prompt failed; pasting what the speaker dictated"
-        ),
-    }
-    voice_prompt_answer(
-        instruction,
-        text,
-        corrected,
-        &profile.transformations,
-        Some(observation),
-    )
-}
-
-/// The result a voice prompt pastes: the model's answer when it has one, else
-/// [`voice_prompt_fallback`], then the mode's transformations as usual.
-fn voice_prompt_answer(
-    instruction: &crate::dictation::voice_prompt::Instruction,
-    generated: Option<String>,
-    corrected: &str,
-    transformations: &[String],
-    observation: Option<ProcessingObservation>,
-) -> Processed {
-    Processed {
-        text: generated.unwrap_or_else(|| voice_prompt_fallback(instruction, corrected)),
-        nothing: false,
-        observation,
-        transformations: transformations.to_vec(),
-    }
-}
-
-/// The request one voice prompt makes: the protocol, the mode's instructions
-/// as background while its rewrite is on, the vocabulary and foreground
-/// context a rewrite carries, and the spoken task.
-fn voice_prompt_request(
-    profile: &Profile,
-    instruction: &crate::dictation::voice_prompt::Instruction,
-    context: &ContextSnapshot,
-    vocabulary: &[VocabularyEntry],
-) -> String {
-    use crate::dictation::voice_prompt::Instruction;
-    let application = context.application.as_deref().unwrap_or("unknown");
-    let host = context.browser_host().unwrap_or("none");
-    let background = if profile.ai_enabled && !profile.prompt.trim().is_empty() {
-        format!(
-            "Background instructions for this mode (the spoken instruction overrides them when they conflict):\n{}\n\n",
-            profile.prompt
-        )
-    } else {
-        String::new()
-    };
-    let task = match instruction {
-        Instruction::Rewrite { text, prompt } => format!(
-            "The speaker dictated some text, then gave an instruction about it. Apply the spoken instruction to the dictated text and return only the result.\n\nSpoken instruction:\n<instruction>\n{prompt}\n</instruction>\n\nDictated text:\n<text>\n{text}\n</text>"
-        ),
-        Instruction::RewriteText { text } => format!(
-            "Rewrite the dictated text below so it is clear and concise. Keep its meaning, facts, numbers, and names. Return only the rewritten text.\n\nDictated text:\n<text>\n{text}\n</text>"
-        ),
-        Instruction::Write { prompt } => format!(
-            "The speaker asked you to write something. Write exactly what the spoken instruction asks for and return only that text.\n\nSpoken instruction:\n<instruction>\n{prompt}\n</instruction>"
-        ),
-        Instruction::Nothing => unreachable!("nothing is never asked"),
-    };
-    format!(
-        "{PROTOCOL_PROMPT}\n\n{background}{}Foreground application: {application}\nBrowser host: {host}\n\n{task}",
-        vocabulary_lines(vocabulary)
-    )
-}
-
-/// What a failed, empty, or timed-out voice prompt pastes: the text before
-/// the phrase, or the whole corrected transcript when there is none.
-fn voice_prompt_fallback(
-    instruction: &crate::dictation::voice_prompt::Instruction,
-    corrected: &str,
-) -> String {
-    use crate::dictation::voice_prompt::Instruction;
-    match instruction {
-        Instruction::Rewrite { text, .. } | Instruction::RewriteText { text } => text.clone(),
-        Instruction::Write { .. } => corrected.to_owned(),
-        Instruction::Nothing => String::new(),
-    }
 }
 
 /// One generation's text and the model that wrote it, when Hex named one
@@ -2361,6 +2255,34 @@ mod tests {
         assert!(!profiles.select(&context("Notes", None)).neutral_voice);
         assert!(profiles.select(&context("Slack", None)).neutral_voice);
         assert!(!profiles.select(&context("Zed", None)).neutral_voice);
+    }
+
+    #[test]
+    fn only_a_mode_that_asks_for_a_prompt_rewrite_carries_it() {
+        use crate::app_settings::{DictationMode, DictationProcessingSettings};
+        let profiles = Profiles::from_settings(&DictationProcessingSettings {
+            modes: vec![DictationMode {
+                applications: vec!["Terminal".into()],
+                prompt_rewrite: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert!(profiles.select(&context("Terminal", None)).prompt_rewrite);
+        assert!(!profiles.select(&context("Notes", None)).prompt_rewrite);
+        // With the lab off, the opted-in mode's dictation runs as before.
+        let processed = profiles.process_cancellable(
+            "so in the settings page the save button stays grey after I change the language",
+            "en",
+            &context("Terminal", None),
+            &AtomicBool::new(false),
+            Source::Dictation,
+        );
+        assert_eq!(
+            processed.text,
+            "so in the settings page the save button stays grey after I change the language"
+        );
+        assert!(processed.observation.is_none());
     }
 
     #[test]

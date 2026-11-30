@@ -191,6 +191,17 @@ pub(crate) fn calls() -> usize {
 /// same numbers and negations, carry every protected span (a number run,
 /// link, code, path, or quoted span) verbatim, and stay on the same content.
 pub(crate) fn rejection(original: &str, rewritten: &str) -> Option<&'static str> {
+    rejection_within(original, rewritten, 0)
+}
+
+/// [`rejection`], with `headroom` more characters allowed beyond twice the
+/// transcript's length, for a rewrite that adds its own layout (Labs ›
+/// Rewrite as a prompt's section headings).
+pub(crate) fn rejection_within(
+    original: &str,
+    rewritten: &str,
+    headroom: u64,
+) -> Option<&'static str> {
     let original = original.trim();
     let rewritten = rewritten.trim();
     if original.is_empty() || rewritten.is_empty() {
@@ -201,7 +212,7 @@ pub(crate) fn rejection(original: &str, rewritten: &str) -> Option<&'static str>
     if after * 5 < before * 2 {
         return Some("the rewritten text is much shorter than the transcript");
     }
-    if after > before * 2 {
+    if after > before * 2 + headroom {
         return Some("the rewritten text is much longer than the transcript");
     }
     if !same_numbers(original, rewritten) {
@@ -285,18 +296,24 @@ fn protected_tokens(text: &str) -> Vec<String> {
     for span in quoted_spans(text) {
         add(span);
     }
-    for run in compound_runs(text) {
-        // A sentence's own punctuation around a token is not part of it,
-        // while punctuation inside one (file.rs, foo(), a::b) is.
-        let core = trim_code_token(run);
-        if looks_like_code(core) {
-            add(core);
-        }
+    for token in code_tokens(text) {
+        add(token);
     }
     for run in digit_runs(text) {
         add(run);
     }
     tokens
+}
+
+/// Every span of `text` that reads as a link, or as code or a path, in
+/// order. A sentence's own punctuation around a token is not part of it,
+/// while punctuation inside one (file.rs, foo(), a::b) is.
+pub(crate) fn code_tokens(text: &str) -> Vec<&str> {
+    compound_runs(text)
+        .into_iter()
+        .map(trim_code_token)
+        .filter(|core| looks_like_code(core))
+        .collect()
 }
 
 /// The spans between matched double or curly double quotes, where a quote
