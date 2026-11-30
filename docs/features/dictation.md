@@ -1142,6 +1142,30 @@ Menu bar > Copy Recent Dictation (under Paste Last Dictation)  // dictate.copy-r
 
 Details and checks in [labs.md](labs.md).
 
+### Dictate from menu bar (Labs, macOS)
+
+When the shortcut does not reach Hex (another app took the keys, a remote
+desktop or full-screen app swallowed them, or a hand is on the trackpad),
+there is still a mouse path. With Labs › Dictate from menu bar on
+(`labs.dictation_menu`, off by default, Shortcuts group, issue 3143):
+
+```ts
+Menu bar > Start Dictation (first action, under the meeting rows)  // dictate.menu
+├── Menu opens -> Row shown; titled Stop Dictation while a dictation records
+│   (the runtime's last published state, from the listener's event log)
+├── Click -> The listener's own toggle, as `hex dictation toggle`: a start
+│   records into the app in front (the status menu never activates Hex),
+│   with the same sounds, HUD, and processing; the shortcut can finish it
+├── Hex waiting for setup, or the listener stopped -> Row dimmed
+└── Toggle off -> Row hidden, nothing read, the menu is as before
+```
+
+Checks: `the_dictation_row_reads_start_or_stop` and
+`the_menu_reads_upcoming_then_meetings_then_actions_then_the_app`
+(`macos_rune/status_item.rs`, macOS only), and
+`the_dictation_menu_is_a_macos_shortcuts_lab_off_by_default` (`labs.rs`).
+Proof limits: the native menu was not opened on a Mac.
+
 ### Return to app (Labs, macOS)
 
 A dictation pastes into whichever app is frontmost when its transcript is

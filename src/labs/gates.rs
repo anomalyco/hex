@@ -491,6 +491,14 @@ pub fn pause_menu() -> bool {
     feature_on(Feature::PauseMenu)
 }
 
+/// The menu bar offers Start Dictation, or Stop Dictation while one records
+/// (macOS; read each time the status item refreshes, as the menu opens, by
+/// the runtime as it publishes, and by the row's action).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn dictation_menu() -> bool {
+    feature_on(Feature::DictationMenu)
+}
+
 /// The menu bar lists the next calendar meetings, and choosing one with a
 /// call link joins it (macOS; read each time the status item refreshes and
 /// as the menu opens, and by the meeting controller before it reads its

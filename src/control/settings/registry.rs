@@ -863,6 +863,12 @@ pub(super) const KEYS: &[Key] = &[
          Resume; a restart starts unpaused (macOS)",
     ),
     key(
+        "labs.dictation_menu",
+        Kind::Bool,
+        "Labs: the menu bar offers Start Dictation, or Stop Dictation while one records, which \
+         does what the dictation shortcut and `hex dictation toggle` do (macOS)",
+    ),
+    key(
         "labs.voice_prompt",
         Kind::Bool,
         "Labs: a spoken phrase inside a dictation hands the mode's OpenCode model a one-off \

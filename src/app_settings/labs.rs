@@ -373,6 +373,9 @@ pub struct LabsSettings {
     /// The menu bar offers Pause Hex, which makes every capture shortcut
     /// inert until Resume (macOS).
     pub pause_menu: bool,
+    /// The menu bar offers Start Dictation (Stop Dictation while one
+    /// records), as the shortcut would (macOS; Labs › Dictate from menu bar).
+    pub dictation_menu: bool,
     /// A spoken trigger phrase inside a dictation hands the mode's OpenCode
     /// model a one-off instruction for that dictation.
     pub voice_prompt: bool,
@@ -627,6 +630,7 @@ impl Default for LabsSettings {
             calendar_menu: false,
             calendar_bulk_select: false,
             pause_menu: false,
+            dictation_menu: false,
             voice_prompt: false,
             voice_prompt_phrase: crate::dictation::voice_prompt::DEFAULT_PHRASE.to_owned(),
             dictation_style: false,

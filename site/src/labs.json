@@ -1044,6 +1044,17 @@
       ],
       "summary": "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it",
       "title": "Hide meeting timer in menu bar"
+    },
+    {
+      "added": "2026-11-30",
+      "group": "shortcuts",
+      "groupTitle": "Shortcuts",
+      "id": "dictation-menu",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Add Start Dictation to the menu bar, for when the shortcut doesn't reach Hex",
+      "title": "Dictate from menu bar"
     }
   ]
 }
