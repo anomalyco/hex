@@ -35,8 +35,12 @@ use super::Speakers;
 use super::calibrate::{Calibration, calibrate};
 use super::evidence::{self, Evidence, Interval};
 use super::floor::local_floor;
+#[cfg(test)]
+use super::handoff::proportional_words;
+use super::handoff::resolve_entries;
 use super::names::{Named, name_lines};
-use super::resolve::{Attribution, Said, Strictness, Why, WhyNot, resolve};
+use super::resolve::{Attribution, Said, Why, WhyNot};
+use crate::meeting::entry::WordTiming;
 use crate::meeting::{MeetingManifest, MeetingSource, TranscriptEntry};
 
 /// Microphone lines closer than this are one stretch of the user talking,
@@ -46,7 +50,7 @@ const SPEECH_GAP_MS: u64 = 300;
 /// What naming one transcript came to: counts and reasons, and nothing of
 /// who anyone is.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Summary {
+struct Summary {
     pub calibration: Calibration,
     /// Lines heard on the remote track, and how many of them took a name.
     pub remote_lines: usize,
@@ -136,47 +140,33 @@ impl Summary {
 
 /// Names `entries`, a whole transcript on the recording's clock, from
 /// `evidence`. A pure function of the two.
+#[cfg(test)]
 fn derive(entries: &[TranscriptEntry], evidence: &[Evidence]) -> (Named, Summary) {
+    derive_timed(entries, &[], evidence)
+}
+
+fn derive_timed(
+    entries: &[TranscriptEntry],
+    entry_words: &[Vec<WordTiming>],
+    evidence: &[Evidence],
+) -> (Named, Summary) {
     let from = |source: MeetingSource| entries.iter().filter(move |entry| entry.source == source);
     let calibration = calibrate(
         &local_floor(evidence),
         &speech(from(MeetingSource::Microphone)),
     );
-    let words = from(MeetingSource::System)
-        .flat_map(words)
-        .collect::<Vec<_>>();
-    let attributions = resolve(&words, evidence, calibration, Strictness::default());
-    let named = name_lines(entries, &attributions, evidence);
+    let (resolved_entries, attributions) =
+        resolve_entries(entries, entry_words, evidence, calibration);
+    let named = name_lines(&resolved_entries, &attributions, evidence);
     let summary = Summary::of(calibration, &attributions, &named);
     (named, summary)
 }
 
-/// When each word of a line was said, as nearly as the line can tell. A
-/// line keeps its own start and end and not its words', so its time is
-/// shared among its words by their length. A line has no long pause inside
-/// it, so a word is placed within a few hundred milliseconds of where it
-/// was said, which is finer than the half second between two looks at the
-/// floor.
+#[cfg(test)]
 fn words(line: &TranscriptEntry) -> Vec<Interval> {
-    let lengths = line
-        .text
-        .split_whitespace()
-        .map(|word| word.chars().count() as u64 + 1)
-        .collect::<Vec<_>>();
-    let whole: u64 = lengths.iter().sum();
-    let (start_ms, end_ms) = (line.start_ms, line.end_ms.max(line.start_ms));
-    if whole == 0 {
-        return vec![Interval::new(start_ms, end_ms)];
-    }
-    let at = |said: u64| start_ms + (end_ms - start_ms) * said / whole;
-    let mut said = 0;
-    lengths
+    proportional_words(line)
         .into_iter()
-        .map(|length| {
-            let word = Interval::new(at(said), at(said + length));
-            said += length;
-            word
-        })
+        .map(|word| Interval::new(word.start_ms, word.end_ms))
         .collect()
 }
 
@@ -201,9 +191,20 @@ fn speech<'a>(lines: impl Iterator<Item = &'a TranscriptEntry>) -> Vec<Interval>
 
 /// Names `entries` from the evidence in `directory`, under the ids
 /// `known` has given. With `lab_on` unset, or no evidence, nobody is named.
+#[cfg(test)]
 fn named(
     directory: &Path,
     entries: Vec<TranscriptEntry>,
+    known: &mut Speakers,
+    lab_on: bool,
+) -> (Named, Option<Summary>) {
+    named_timed(directory, entries, &[], known, lab_on)
+}
+
+fn named_timed(
+    directory: &Path,
+    entries: Vec<TranscriptEntry>,
+    entry_words: &[Vec<WordTiming>],
     known: &mut Speakers,
     lab_on: bool,
 ) -> (Named, Option<Summary>) {
@@ -219,34 +220,47 @@ fn named(
         let speakers = Speakers::default();
         return (Named { speakers, entries }, None);
     }
-    let (named, summary) = derive(&entries, &evidence);
+    let (named, summary) = derive_timed(&entries, entry_words, &evidence);
     (named.keeping_ids(known), Some(summary))
 }
 
 /// Names a meeting's final transcript and sets the manifest's speaker
 /// table to match it. The caller publishes both.
-pub fn name_transcript(
+pub(in crate::meeting) fn name_transcript_timed(
     directory: &Path,
     manifest: &mut MeetingManifest,
     entries: Vec<TranscriptEntry>,
+    entry_words: &[Vec<WordTiming>],
 ) -> Vec<TranscriptEntry> {
-    name_transcript_when(
+    name_transcript_timed_when(
         directory,
         manifest,
         entries,
+        entry_words,
         crate::labs::meeting_speaker_names(),
     )
 }
 
+#[cfg(test)]
 fn name_transcript_when(
     directory: &Path,
     manifest: &mut MeetingManifest,
     entries: Vec<TranscriptEntry>,
     lab_on: bool,
 ) -> Vec<TranscriptEntry> {
+    name_transcript_timed_when(directory, manifest, entries, &[], lab_on)
+}
+
+fn name_transcript_timed_when(
+    directory: &Path,
+    manifest: &mut MeetingManifest,
+    entries: Vec<TranscriptEntry>,
+    entry_words: &[Vec<WordTiming>],
+    lab_on: bool,
+) -> Vec<TranscriptEntry> {
     // The table the recording saved: the ids its lines already carry.
     let mut known = manifest.speakers.clone();
-    let (named, summary) = named(directory, entries, &mut known, lab_on);
+    let (named, summary) = named_timed(directory, entries, entry_words, &mut known, lab_on);
     if let Some(summary) = summary {
         summary.log(&manifest.id, "final");
     }
@@ -297,21 +311,39 @@ impl LiveNames {
 
     /// Names `entries`, the whole transcript so far, from what the reader
     /// has saved in `directory` so far.
-    pub fn name(
+    pub(in crate::meeting) fn name_timed(
         &mut self,
         directory: &Path,
         entries: Vec<TranscriptEntry>,
+        entry_words: &[Vec<WordTiming>],
     ) -> Vec<TranscriptEntry> {
-        self.name_when(directory, entries, crate::labs::meeting_speaker_names())
+        self.name_timed_when(
+            directory,
+            entries,
+            entry_words,
+            crate::labs::meeting_speaker_names(),
+        )
     }
 
+    #[cfg(test)]
     fn name_when(
         &mut self,
         directory: &Path,
         entries: Vec<TranscriptEntry>,
         lab_on: bool,
     ) -> Vec<TranscriptEntry> {
-        let (named, summary) = named(directory, entries, &mut self.known, lab_on);
+        self.name_timed_when(directory, entries, &[], lab_on)
+    }
+
+    fn name_timed_when(
+        &mut self,
+        directory: &Path,
+        entries: Vec<TranscriptEntry>,
+        entry_words: &[Vec<WordTiming>],
+        lab_on: bool,
+    ) -> Vec<TranscriptEntry> {
+        let (named, summary) =
+            named_timed(directory, entries, entry_words, &mut self.known, lab_on);
         // Once for each change in how the call is judged, not at every
         // transcript.
         if let Some(summary) = summary

@@ -42,6 +42,7 @@ mod adapter;
 mod calibrate;
 mod evidence;
 mod floor;
+mod handoff;
 mod names;
 mod naming;
 #[cfg(target_os = "macos")]
@@ -54,7 +55,7 @@ mod slack;
 #[cfg(target_os = "macos")]
 mod watch;
 
-pub(super) use naming::{LiveNames, LiveTable, name_transcript};
+pub(super) use naming::{LiveNames, LiveTable, name_transcript_timed};
 #[cfg(target_os = "macos")]
 pub(super) use watch::SpeakerReader;
 
