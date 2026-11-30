@@ -279,16 +279,11 @@ struct ContentView: View {
         scenePhase == .active && (settingsPath.isEmpty || showSetup)
     }
 
-    /// Fits one screen: the header and its status line, Dictate, and the four pages.
+    /// Fits one screen: the header (with its status), Dictate, and the four pages.
     private var homeView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                VStack(alignment: .leading, spacing: 2) {
-                    headerRow
-                    SetupStatusRow(stepsLeft: setupStepsLeft) {
-                        showSetup = true
-                    }
-                }
+                headerRow
 
                 stageBar
 
@@ -474,6 +469,7 @@ struct ContentView: View {
         let showWarmPill = appStageMode != .recording
             && appStageMode != .transcribing
             && dictation.keyboardSessionEnabled
+        let showSetupStatus = !showRecordingPill && !showWarmPill
 
         return HStack(alignment: .center, spacing: 9) {
             HexMarkView(
@@ -489,6 +485,11 @@ struct ContentView: View {
             Spacer()
 
             ZStack(alignment: .trailing) {
+                SetupStatusRow(stepsLeft: setupStepsLeft) {
+                    showSetup = true
+                }
+                .hexTrayReveal(showSetupStatus, reduceMotion: reduceMotion, offsetY: 2)
+
                 HStack(spacing: 6) {
                     HexStatusDot(color: HexTheme.danger, size: 6.5)
                     AppRecordingClockLabel(dictation: dictation)
