@@ -119,7 +119,8 @@ most one word of context on each side. Only plain text fields that allow
 autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
 
 - **Typing:** words you erase and retype, autocorrect fixes you undo from the
-  strip, suggestions you pick, and autocorrections you turn down by
+  strip (or by erasing the correction with backspace and retyping what you
+  typed), suggestions you pick, and autocorrections you turn down by
   tapping what you typed. A word you erase and retype counts only when it was
   plausibly a slip of the new one (`TypingLearning.isSlip`): the same word with
   other capitals or an apostrophe ("Im" then "I'm"), or, two letters or more,
@@ -153,7 +154,8 @@ autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
   in-keyboard dictation and in the app before custom vocabulary and cleanup,
   whole words only (never inside a longer, hyphenated, dotted, or slashed
   word) and following the original's case unless the fix has capitals. Its
-  meant words join the Apple Speech hints after custom vocabulary's.
+  meant words join the Apple Speech hints after custom vocabulary's, and
+  single-word ones spell and protect your words on the keys too.
   Typing insights lists these dictation fixes with a switch each and the share of
   dictations kept and edited; Delete what Hex learned erases everything,
   including what a running keyboard still holds.

@@ -159,6 +159,20 @@ nonisolated struct TypingLearning: Equatable, Sendable {
     /// Lowercased words you kept as typed at least twice (undoing autocorrect with
     /// backspace, or tapping what you typed); autocorrect never rewrites them again.
     var rejected: Set<String> = []
+    /// Single-word spellings proven across dictations, carried over to typing.
+    var dictationWords: [String] = []
+
+    static func singleWords(from fixes: [DictationCorrection]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for fix in fixes {
+            let word = fix.meant.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard word.count >= 2, !word.contains(" "),
+                  seen.insert(word.lowercased()).inserted else { continue }
+            out.append(word)
+        }
+        return out
+    }
 
     static func derive(from corrections: [TypingJournalCorrection]) -> TypingLearning {
         var rejections: [String: Int] = [:]

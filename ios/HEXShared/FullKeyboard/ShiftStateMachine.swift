@@ -168,8 +168,13 @@ nonisolated enum DoubleSpacePeriod {
 
     /// `lastSpaceAt` is when this keyboard typed the space now before the cursor (nil if
     /// anything else happened since). Requires a letter or digit right before that space.
-    static func shouldReplace(before: String?, lastSpaceAt: TimeInterval?, now: TimeInterval) -> Bool {
-        guard let before, let lastSpaceAt, now - lastSpaceAt <= window, now >= lastSpaceAt else {
+    static func shouldReplace(
+        before: String?,
+        lastSpaceAt: TimeInterval?,
+        now: TimeInterval,
+        field: KeyboardFieldKind = .text
+    ) -> Bool {
+        guard field.takesWords, let before, let lastSpaceAt, now - lastSpaceAt <= window, now >= lastSpaceAt else {
             return false
         }
         guard before.last == " " else { return false }
