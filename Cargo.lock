@@ -2484,6 +2484,7 @@ dependencies = [
  "rune-kit",
  "rune-motion",
  "rune-theme-opencode",
+ "rustfft",
  "same-file",
  "scrawl-capture",
  "screencapturekit",
@@ -2517,6 +2518,7 @@ dependencies = [
  "x11rb 0.14.0",
  "xkbcommon",
  "zbus 6.1.0",
+ "zeroize",
 ]
 
 [[package]]

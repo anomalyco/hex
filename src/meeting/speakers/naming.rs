@@ -37,9 +37,11 @@ use super::evidence::{self, Evidence, Interval};
 use super::floor::local_floor;
 #[cfg(test)]
 use super::handoff::proportional_words;
-use super::handoff::resolve_entries;
+use super::handoff::resolve_entries_with_words;
+use super::model;
 use super::names::{Named, name_lines};
 use super::resolve::{Attribution, Said, Why, WhyNot};
+use super::voiceprints::{SessionVoiceCache, refine_with_voiceprints};
 use crate::meeting::entry::WordTiming;
 use crate::meeting::{MeetingManifest, MeetingSource, TranscriptEntry};
 
@@ -145,18 +147,41 @@ fn derive(entries: &[TranscriptEntry], evidence: &[Evidence]) -> (Named, Summary
     derive_timed(entries, &[], evidence)
 }
 
+#[cfg(test)]
 fn derive_timed(
     entries: &[TranscriptEntry],
     entry_words: &[Vec<WordTiming>],
     evidence: &[Evidence],
+) -> (Named, Summary) {
+    let mut cache = SessionVoiceCache::default();
+    derive_with_voice(None, entries, entry_words, evidence, &mut cache)
+}
+
+fn derive_with_voice(
+    directory_and_model: Option<(&Path, &Path)>,
+    entries: &[TranscriptEntry],
+    entry_words: &[Vec<WordTiming>],
+    evidence: &[Evidence],
+    voice_cache: &mut SessionVoiceCache,
 ) -> (Named, Summary) {
     let from = |source: MeetingSource| entries.iter().filter(move |entry| entry.source == source);
     let calibration = calibrate(
         &local_floor(evidence),
         &speech(from(MeetingSource::Microphone)),
     );
-    let (resolved_entries, attributions) =
-        resolve_entries(entries, entry_words, evidence, calibration);
+    let (mut resolved_entries, resolved_words, mut attributions) =
+        resolve_entries_with_words(entries, entry_words, evidence, calibration);
+    if let Some(dir_and_model) = directory_and_model {
+        (resolved_entries, attributions) = refine_with_voiceprints(
+            dir_and_model,
+            resolved_entries,
+            &resolved_words,
+            attributions,
+            evidence,
+            calibration,
+            voice_cache,
+        );
+    }
     let named = name_lines(&resolved_entries, &attributions, evidence);
     let summary = Summary::of(calibration, &attributions, &named);
     (named, summary)
@@ -198,14 +223,17 @@ fn named(
     known: &mut Speakers,
     lab_on: bool,
 ) -> (Named, Option<Summary>) {
-    named_timed(directory, entries, &[], known, lab_on)
+    let mut cache = SessionVoiceCache::default();
+    named_timed(directory, None, entries, &[], known, &mut cache, lab_on)
 }
 
 fn named_timed(
     directory: &Path,
+    model_path: Option<&Path>,
     entries: Vec<TranscriptEntry>,
     entry_words: &[Vec<WordTiming>],
     known: &mut Speakers,
+    voice_cache: &mut SessionVoiceCache,
     lab_on: bool,
 ) -> (Named, Option<Summary>) {
     let evidence = if lab_on {
@@ -220,7 +248,9 @@ fn named_timed(
         let speakers = Speakers::default();
         return (Named { speakers, entries }, None);
     }
-    let (named, summary) = derive_timed(&entries, entry_words, &evidence);
+    let dir_and_model = model_path.map(|mp| (directory, mp));
+    let (named, summary) =
+        derive_with_voice(dir_and_model, &entries, entry_words, &evidence, voice_cache);
     (named.keeping_ids(known), Some(summary))
 }
 
@@ -260,7 +290,21 @@ fn name_transcript_timed_when(
 ) -> Vec<TranscriptEntry> {
     // The table the recording saved: the ids its lines already carry.
     let mut known = manifest.speakers.clone();
-    let (named, summary) = named_timed(directory, entries, entry_words, &mut known, lab_on);
+    let mut voice_cache = SessionVoiceCache::default();
+    let model_path = if lab_on {
+        model::ensure_installed()
+    } else {
+        None
+    };
+    let (named, summary) = named_timed(
+        directory,
+        model_path.as_deref(),
+        entries,
+        entry_words,
+        &mut known,
+        &mut voice_cache,
+        lab_on,
+    );
     if let Some(summary) = summary {
         summary.log(&manifest.id, "final");
     }
@@ -299,6 +343,8 @@ pub struct LiveNames {
     handed: Speakers,
     /// What the call had shown of its speaking mark, last time.
     calibration: Option<Calibration>,
+    /// Ephemeral in-RAM clip embeddings for this recording only.
+    voice_cache: SessionVoiceCache,
 }
 
 impl LiveNames {
@@ -342,8 +388,20 @@ impl LiveNames {
         entry_words: &[Vec<WordTiming>],
         lab_on: bool,
     ) -> Vec<TranscriptEntry> {
-        let (named, summary) =
-            named_timed(directory, entries, entry_words, &mut self.known, lab_on);
+        let model_path = if lab_on {
+            model::installed_or_kick_background()
+        } else {
+            None
+        };
+        let (named, summary) = named_timed(
+            directory,
+            model_path.as_deref(),
+            entries,
+            entry_words,
+            &mut self.known,
+            &mut self.voice_cache,
+            lab_on,
+        );
         // Once for each change in how the call is judged, not at every
         // transcript.
         if let Some(summary) = summary
