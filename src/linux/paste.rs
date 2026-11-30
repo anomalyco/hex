@@ -822,6 +822,8 @@ impl X11Paster {
             .store(atoms.clipboard, target, bytes)
             .wrap_err("could not own the X11 clipboard")?;
         thread::sleep(Duration::from_millis(60));
+        let paste_with_shift = paste_with_shift
+            && !crate::linux::context::x11_active_window_is_hex(&self.connection, self.root);
         let mut sequence = vec![(KEY_PRESS, self.control)];
         if paste_with_shift {
             sequence.push((KEY_PRESS, self.shift));

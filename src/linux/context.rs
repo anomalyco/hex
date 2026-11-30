@@ -141,6 +141,25 @@ fn x11_focused_window() -> Option<FocusedWindow> {
     })
 }
 
+/// Whether the active X11 window is Hex's own (its settings window). Hex's
+/// text fields take only Ctrl+V as paste and treat Ctrl+Shift+V as a
+/// shortcut, so Terminal paste sends them plain Ctrl+V (#3114).
+pub(crate) fn x11_active_window_is_hex(
+    connection: &impl x11rb::connection::Connection,
+    root: Window,
+) -> bool {
+    let pid = (|| {
+        let active = intern(connection, b"_NET_ACTIVE_WINDOW")?;
+        let pid = intern(connection, b"_NET_WM_PID")?;
+        let window = property(connection, root, active, AtomEnum::WINDOW.into())?;
+        if window == 0 {
+            return None;
+        }
+        property(connection, window, pid, AtomEnum::CARDINAL.into())
+    })();
+    pid == Some(std::process::id())
+}
+
 fn intern(connection: &impl x11rb::connection::Connection, name: &[u8]) -> Option<u32> {
     Some(connection.intern_atom(true, name).ok()?.reply().ok()?.atom)
 }

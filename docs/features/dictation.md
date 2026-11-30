@@ -821,7 +821,8 @@ Labs > Terminal paste shortcut > recorder   // dictate.terminal-paste-shortcut
 │   └── Its flavour survives the post-release tail to the paste
 ├── Finish -> processed like a dictation (modes, History kind Dictation,
 │   last dictation updated) and pasted with Ctrl+Shift+V
-│   └── Windows javaw/java still take plain Ctrl+V
+│   ├── Windows javaw/java still take plain Ctrl+V
+│   └── Linux X11: Hex's own window (Settings search) still takes plain Ctrl+V
 ├── Clear (trash) -> unbound again; the lab off -> inactive and unregistered
 └── Paste Last -> keeps the global Terminal paste setting
 ```
@@ -2897,6 +2898,12 @@ Java games (`javaw`/`java`) still take plain Ctrl+V, override or not.
 Source: `control_chord` in [windows/paste.rs](../../src/windows/paste.rs).
 Check: `paste_chords_press_shift_inside_control_and_leave_a_held_control_alone`
 (the synthesized key sequence only; no paste into a real Windows app).
+
+**Linux Terminal paste into Hex (X11):** with Terminal paste on, a paste
+into Hex's own window (Settings search, for example) still uses Ctrl+V,
+override or not, because Hex's text fields do not take Ctrl+Shift+V as paste
+(#3114). Source: `x11_active_window_is_hex` in
+[linux/context.rs](../../src/linux/context.rs); no automated check.
 
 **Linux paste continuation (Wayland):** back-to-back dictations join there too,
 on a desktop whose compositor offers `ext_idle_notifier_v1` version 2 (tried on
