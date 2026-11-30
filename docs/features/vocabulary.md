@@ -199,7 +199,10 @@ Learn from corrections (Labs › Learn from corrections, macOS)  // vocabulary.l
 ├── It compares the final text with what it pasted and adds up to 5 name-like
 │   corrected words to Vocabulary: capitalized mid-sentence, all caps, mixed
 │   case, letters with digits, and short phrases of those. A word after a
-│   line break, colon, or sentence end is never name-like; neither is I'm
+│   line break, colon, or sentence end is never name-like; neither is I'm.
+│   Chinese and Japanese text is compared character by character (each Han,
+│   kana, and full-width punctuation mark is its own word), so a fix inside a
+│   sentence teaches only the corrected term, never the clause around it
 ├── Password fields, fields over 20,000 characters, text over 400 words,
 │   rewrites (more than 3 inserted words and over 60% changed), plain
 │   lowercase words, and terms already in Vocabulary are skipped

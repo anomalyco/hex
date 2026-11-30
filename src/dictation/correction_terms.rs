@@ -34,8 +34,10 @@ const MIN_CHANGED: usize = 3;
 /// or the edit changed more than [`MAX_CHANGED_PERCENT`] percent of the
 /// inserted words and more than [`MIN_CHANGED`] of them.
 ///
-/// Both fields are split on whitespace and compared by each token without its
-/// leading and trailing punctuation, so "Raunak," compares as Raunak while
+/// Both fields are split on whitespace, with every Han, kana, and CJK
+/// punctuation character a token of its own (Chinese and Japanese use no
+/// spaces), and compared by each token without its leading and trailing
+/// punctuation, so "Raunak," compares as Raunak while
 /// Node.js, GPT-4, and O'Brien keep their insides. The words are diffed with a
 /// longest-common-subsequence walk, and only replacement hunks are read: a
 /// hunk must replace words (never a pure insertion or deletion), and all of
@@ -60,7 +62,7 @@ const MIN_CHANGED: usize = 3;
 /// sentence starts at the field's first word, after a line break (a newline,
 /// carriage return, or Unicode line or paragraph separator), and after a
 /// word ending in a colon, or in a period, exclamation mark, or question
-/// mark once closing quotes and brackets are ignored.
+/// mark (ASCII or full width) once closing quotes and brackets are ignored.
 ///
 /// The exact capitalization rule is: learning is a casing decision, not a
 /// dictionary. A replacement that only capitalizes the first word of a
@@ -134,7 +136,8 @@ pub(crate) fn learned_terms(
     terms
 }
 
-/// One whitespace-delimited token of a field.
+/// One token of a field: a whitespace-delimited word, or one Han, kana, or
+/// CJK punctuation character.
 struct Token<'a> {
     /// The token without its leading and trailing punctuation, compared and
     /// learned as is. Empty for a punctuation-only token.
@@ -159,9 +162,12 @@ fn tokenize(text: &str) -> Vec<Token<'_>> {
     let mut tokens = Vec::new();
     let mut start = None;
     for (index, character) in text.char_indices() {
-        if character.is_whitespace() {
+        if character.is_whitespace() || stands_alone(character) {
             if let Some(start) = start.take() {
                 push_token(&mut tokens, text, start, index);
+            }
+            if !character.is_whitespace() {
+                push_token(&mut tokens, text, index, index + character.len_utf8());
             }
         } else if start.is_none() {
             start = Some(index);
@@ -173,10 +179,31 @@ fn tokenize(text: &str) -> Vec<Token<'_>> {
     tokens
 }
 
+/// Whether `character` is a token on its own: Chinese and Japanese write
+/// without spaces, so each Han, kana, and CJK or full-width punctuation
+/// character is one token, and a Latin word written against them (了AGY，)
+/// is its own token. Full-width letters and digits stay inside words.
+fn stands_alone(character: char) -> bool {
+    match character {
+        '\u{3000}'..='\u{30FF}'
+        | '\u{3400}'..='\u{4DBF}'
+        | '\u{4E00}'..='\u{9FFF}'
+        | '\u{F900}'..='\u{FAFF}'
+        | '\u{20000}'..='\u{3FFFF}' => true,
+        '\u{FE30}'..='\u{FE4F}' | '\u{FF00}'..='\u{FF65}' => !character.is_alphanumeric(),
+        _ => false,
+    }
+}
+
 fn push_token<'a>(tokens: &mut Vec<Token<'a>>, text: &'a str, start: usize, end: usize) {
     let sentence_start = tokens.last().is_none_or(|previous| {
+        let previous_text = &text[previous.start..previous.end];
         breaks_line(&text[previous.end..start])
-            || ends_sentence(&text[previous.start..previous.end])
+            || ends_sentence(previous_text)
+            // A closing CJK quote or bracket is a token of its own, so the
+            // sentence a 。 ended before it carries past it: 好。」Then.
+            || (previous.sentence_start
+                && matches!(previous_text, "」" | "』" | "）" | "】" | "》" | "〉"))
     });
     tokens.push(Token {
         word: strip_punctuation(&text[start..end]),
@@ -200,7 +227,7 @@ fn breaks_line(gap: &str) -> bool {
 fn ends_sentence(token: &str) -> bool {
     token
         .trim_end_matches(['"', '\'', '”', '’', ')', ']'])
-        .ends_with([':', '.', '!', '?'])
+        .ends_with([':', '.', '!', '?', '：', '。', '！', '？', '．'])
 }
 
 /// The last byte offset of `needle` in `haystack` that keeps the word
@@ -210,7 +237,9 @@ fn ends_sentence(token: &str) -> bool {
 /// one. A later occurrence inside a longer word ("ok" in "book") is skipped
 /// for the pasted one before it.
 fn last_whole_word(haystack: &str, needle: &str) -> Option<usize> {
-    let punctuated = |character: char| !character.is_alphanumeric();
+    // A Han or kana character is a word of its own, so it is a boundary on
+    // either side of the paste.
+    let punctuated = |character: char| !character.is_alphanumeric() || stands_alone(character);
     let left_free = needle.chars().next().is_some_and(punctuated);
     let right_free = needle.chars().next_back().is_some_and(punctuated);
     let mut end = haystack.len();
@@ -218,8 +247,8 @@ fn last_whole_word(haystack: &str, needle: &str) -> Option<usize> {
         let index = haystack[..end].rfind(needle)?;
         let before = haystack[..index].chars().next_back();
         let after = haystack[index + needle.len()..].chars().next();
-        let left = left_free || !before.is_some_and(|character| character.is_alphanumeric());
-        let right = right_free || !after.is_some_and(|character| character.is_alphanumeric());
+        let left = left_free || before.is_none_or(punctuated);
+        let right = right_free || after.is_none_or(punctuated);
         if left && right {
             return Some(index);
         }
@@ -661,6 +690,37 @@ mod tests {
             ),
             ["Raunak"]
         );
+    }
+
+    #[test]
+    fn a_fix_inside_chinese_learns_only_the_corrected_term() {
+        let pasted = "我看到 X 上面很多说法，说已经看到了一句 Y，在开发新功能。";
+        assert_eq!(
+            learned(
+                pasted,
+                pasted,
+                "我看到 X 上面很多说法，说已经看到了AGY，在开发新功能。",
+            ),
+            ["AGY"]
+        );
+        // A paste written straight after earlier Chinese text still counts.
+        assert_eq!(
+            learned("我说看到了一句 Y", "看到了一句 Y", "我说看到了AGY"),
+            ["AGY"]
+        );
+    }
+
+    #[test]
+    fn chinese_and_japanese_sentence_ends_start_a_sentence() {
+        assert_eq!(
+            learned("好的。thanks", "thanks", "好的。Thanks"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            learned("「好的。」thanks", "thanks", "「好的。」Thanks"),
+            Vec::<String>::new()
+        );
+        assert_eq!(learned("好的，thanks", "thanks", "好的，Thanks"), ["Thanks"]);
     }
 
     #[test]
