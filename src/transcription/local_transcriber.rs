@@ -860,9 +860,16 @@ impl LocalTranscriber {
         let mut texts = Vec::new();
         for range in chunk_ranges(samples, chunk) {
             let offset = sample_offset_ms(range.start);
+            // A silent chunk never runs: models such as Cohere invent long,
+            // repeating text for it (#3160), and digital silence is ruled out
+            // even without the speech detector.
+            let piece = &samples[range];
+            if crate::transcription::speech_detector::holds_no_speech(piece) {
+                continue;
+            }
             let transcript = self
                 .session
-                .run(&samples[range], &options)
+                .run(piece, &options)
                 .wrap_err("transcription failed")?;
             let text = transcript.text.trim();
             if !text.is_empty() {

@@ -1090,6 +1090,9 @@ hex capture stop                         // capture.stop
     │   Check: scrawl-capture keyframes spoken_cues_count_in_other_languages,
     │   turkish_spoken_cues_match_with_a_dotted_capital_i
     ├── Transcription fails -> logged; the bundle has no words, and the outcome says why
+    ├── Audio with no speech (a muted microphone's digital silence, or the speech
+    │   detector hears none) -> never sent to the model, so the capture has no
+    │   words instead of invented text (#3160)
     ├── Written -> image and text copied to the clipboard (Scrawl's handoff),
     │   or the light zip alone with Labs › Copy a capture as one file (capture.copy)
     └── Sent -> the capture-route thread (capture.route)
