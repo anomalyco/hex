@@ -35,24 +35,23 @@ Support>/hex/settings.json`; deterministic personal transcript transformations l
 `~/.config/hex/hex.config.ts` (embedded QuickJS; public contract at
 `site/public/docs/transforms.md`).
 
-- **Labs gate (`src/labs/feature.rs`, [`docs/features/labs.md`](docs/features/labs.md)):**
+- **Labs gate (`src/labs/feature.rs`):**
   Every build shows General, Output, History, **Meetings** (off by default via
   `meetings.enabled`), **Annotate** (on by default in every build via `capture.enabled`),
   and Labs. **New, unproven, user-requested, and externally contributed
   features land in Labs, off by default** — never add a master switch or ship them on by
   default. Each `labs::Feature` declares its settings key, group, OSes, and audience
   (`Everyone` or `Dev`; stable builds never list, accept, or run `Dev` labs). Gate where the
-  feature's work starts (worker, thread, capture), not only its UI. Adding or changing a lab
-  requires `HEX_UPDATE_LABS_JSON=1 scripts/check labs::web` (updates `site/src/labs.json`
-  for `/hex/labs/<id>`) and `scripts/check labs control::settings`.
-- **Feature map ([`docs/features/README.md`](docs/features/README.md)):** Read the index and
-  relevant capability maps (`dictation.md`, `capture.md`, `meetings.md`, `labs.md`,
-  `own-models.md`, `vocabulary.md`, `control-cli.md`, `transcript-cli.md`,
-  `accessibility.md`, `recovery.md`) before changing user-facing behavior, then verify
-  against the source. Update an affected map only when user-facing behavior, defaults,
-  prerequisites, OS availability, or recovery contracts change — do not narrate internal
-  refactors or paste dated test logs. Distinguish implemented behavior, automated checks,
-  and physical-device proof limits. Keep future work in [`ROADMAP.md`](ROADMAP.md).
+  feature's work starts (worker, thread, capture), not only its UI. Adding a lab means an
+  off-by-default `#[serde(default)]` setting with its `src/control/settings/` key, the
+  `Feature` plus card, description, every-language copy, and gates, the gate at the work,
+  then `HEX_UPDATE_LABS_JSON=1 scripts/check labs::web` and
+  `scripts/check labs control::settings` (regenerate `site/src/labs.json` for `/hex/labs/<id>`).
+  Graduating removes the variant and gates but keeps saved settings loading, and adds the
+  name to `GRADUATED` in `src/labs/cli.rs`; retiring removes the variant, card, and code,
+  keeping old keys loading. Both regenerate `site/src/labs.json` and run
+  `scripts/check labs control::settings`,
+  `scripts/check every_lab_card_string_has_every_language`, and `bun test` in `site/`.
 - **Desktop UI ([`docs/design-system.md`](docs/design-system.md)):** Read before touching
   any pane, capsule, or picker. Compose `rune-kit` components and Hex pieces
   (`src/rune_ui/controls.rs`, `src/rune_ui/lists.rs`) using `rune-theme-opencode` tokens —
@@ -68,23 +67,19 @@ Support>/hex/settings.json`; deterministic personal transcript transformations l
 - `src/audio/`, `src/dictation/`, `src/suppression/`, `src/recognition/`,
   `src/keyboard*.rs`, `src/paste/`, `src/continuation.rs`, `src/feedback/`: authoritative
   microphone timeline, bounded stream recovery, pre-roll/release-tail capture, chord state
-  machine, foreground context/mode processing, tones, and clipboard-restoring paste
-  ([`docs/features/dictation.md`](docs/features/dictation.md),
-  [`docs/features/recovery.md`](docs/features/recovery.md)).
+  machine, foreground context/mode processing, tones, and clipboard-restoring paste.
 - `src/transcription/`, `src/parakeet/`, `src/apple_speech.*`: single-thread
   `TranscriptionEngine` owning the warm model, speculative GPU streaming with whole-clip
   fallback, catalog/custom/HuggingFace-found GGUF models, preparation worker, Silero VAD,
-  and `/transcriptions` + `/streams` ([`docs/streams.md`](docs/streams.md),
-  [`docs/features/own-models.md`](docs/features/own-models.md)).
+  and `/transcriptions` + `/streams` ([`docs/streams.md`](docs/streams.md)).
 - `src/meeting/`, `src/calendar*`, `src/microphone_activity/`, `src/apple_intelligence.*`:
   dual-track meeting capture, rolling pause-cut Parakeet transcription yielding to
   dictation, sample-timeline echo suppression, chapters/notes, retention, and read-only
-  `meeting::query` + `hex mcp` ([`docs/features/meetings.md`](docs/features/meetings.md)).
+  `meeting::query` + `hex mcp`.
 - `src/capture_host/`, `crates/capture/`, `crates/capture-core/`, `crates/router/`: Annotate
   screen/window/area/iPhone capture (`cfg(hex_capture)`, `scrawl-capture` excluded from the
   Cargo workspace), `.hexannotation` packages, dictation-timeline audio sink, and in-process
-  OpenCode session routing ([`docs/hex-annotation.md`](docs/hex-annotation.md),
-  [`docs/features/capture.md`](docs/features/capture.md)).
+  OpenCode session routing ([`docs/hex-annotation.md`](docs/hex-annotation.md)).
 - `src/rune_ui/`, `src/rune_hud/`, `src/macos_rune/`, `src/windows/`, `src/linux/`,
   `src/desktop/`: shared Rune window/onboarding/capsules, click-through GPU Dot-scope HUD
   (`src/rune_hud.wgsl`), and single-instance menu-bar/tray/daemon hosts
@@ -197,7 +192,7 @@ cargo run -- app -- --snap /tmp/hex-settings.png --scene mac-settings --theme da
   changes.
 - **Benchmarks ([`docs/perf.md`](docs/perf.md)):** `strobe.json` and `perf/*.bench.ts` drive
   release builds through AccessKit element keys (keep benchmarked keys stable;
-  [`docs/features/accessibility.md`](docs/features/accessibility.md)) using isolated
+  [`docs/perf.md`](docs/perf.md) lists them) using isolated
   `HEX_APPLICATION_SUPPORT_DIR`, `HEX_DISABLE_UPDATES=1`, and redirected
   `HOME`/`USERPROFILE`. Add a benchmark case alongside performance changes.
 - **TypeScript SDK (`sdk/typescript`, `@kitlangton/hex`):** User-facing SDK changes require

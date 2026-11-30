@@ -59,8 +59,7 @@ Settings' picker offers more, among others:
   Arabic
 - more English models: Parakeet v2 and Underdog Bark 3.0
 
-Add a GGUF model of your own with "Add model file…" in the picker; see
-[your own speech models](docs/features/own-models.md).
+Add a GGUF model of your own with "Add model file…" in the picker.
 
 ## Downloads
 

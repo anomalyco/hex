@@ -7,8 +7,7 @@ Apple Silicon macOS, Windows (x64 and ARM64), and Linux (x64 and ARM64, X11 and 
 Wayland compositors), plus Hex Mobile in TestFlight and Android development.
 
 This document tracks genuinely unshipped work and physical validation gates. Shipped
-behavior and per-capability gaps live in
-[`docs/features/README.md`](docs/features/README.md).
+behavior lives in [`docs/README.md`](docs/README.md) and the source.
 
 ## Hardware & Clean-Install Validation Gates
 
@@ -30,8 +29,7 @@ before stable releases:
 - **Windows x64 & ARM64 desktop parity:** Run physical smoke checks of the tray host, WASAPI
   capture/loopback, Authenticode self-updates, and modifier-only shortcuts on native x64 and
   ARM64 machines. Report the effective output-suppression timestamp from the Linux and
-  Windows audio suppressors into the live stream head (matching macOS; see
-  [`docs/features/dictation.md`](docs/features/dictation.md)).
+  Windows audio suppressors into the live stream head (matching macOS).
 
 ## Embedded Transcription SDK Helper Packaging
 
@@ -85,7 +83,7 @@ when thread QoS is interactive.
 
 ## Grow Labs › Screenshots
 
-The ⌘⇧4 lab ([`docs/features/labs.md`](docs/features/labs.md)) shoots an area, window, or
+The ⌘⇧4 lab shoots an area, window, or
 display to the clipboard, a folder, and a corner thumbnail. Next, once exercised on
 hardware:
 
