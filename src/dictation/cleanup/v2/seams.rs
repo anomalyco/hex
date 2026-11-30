@@ -14,7 +14,7 @@
 //!   "Is it's", "Can I'm") goes, with what was deleted between them
 //!   ("Do we, we're going" -> "We're going").
 
-use super::decode::Action;
+use super::decode::{Action, CONTRACTED_SUBJ_AUX};
 use super::itn::norm;
 use super::render::ends_sentence;
 
@@ -24,15 +24,8 @@ const NEGATIONS: &[&str] = &["not", "never", "no"];
 /// Auxiliaries and modals that can never stand directly before a subject
 /// contraction in English.
 const STRANDED_AUXILIARIES: &[&str] = &[
-    "do", "does", "did", "is", "are", "was", "were", "can", "could", "will", "would", "should",
-    "have", "has",
-];
-
-/// Contracted subject and auxiliary ("I'm", "we're", "it's").
-const CONTRACTED_SUBJECTS: &[&str] = &[
-    "i'm", "i've", "i'll", "i'd", "we're", "we've", "we'll", "we'd", "it's", "that's", "there's",
-    "they're", "they've", "they'll", "they'd", "you're", "you've", "you'll", "you'd", "he's",
-    "she's",
+    "do", "does", "did", "am", "is", "are", "was", "were", "can", "could", "may", "might", "must",
+    "shall", "will", "would", "should", "have", "has", "had",
 ];
 
 /// A word as the recognizer wrote it, with no quote, bracket, or mark.
@@ -67,6 +60,7 @@ pub(crate) fn guard_negation_pivots(words: &[&str], actions: &mut [Action]) {
         }
         let before = (0..start).rev().find(|&index| !actions[index].is_delete());
         if let Some(before) = before
+            && !ends_sentence(words[before])
             && NEGATIONS.contains(&norm(words[before]).as_str())
         {
             let opens_sentence = (0..before)
@@ -77,7 +71,9 @@ pub(crate) fn guard_negation_pivots(words: &[&str], actions: &mut [Action]) {
                 actions[before] = Action::DeleteCorrection;
             } else {
                 for action in &mut actions[start..end] {
-                    *action = Action::Keep;
+                    if *action == Action::DeleteCorrection {
+                        *action = Action::Keep;
+                    }
                 }
             }
         }
@@ -107,7 +103,7 @@ pub(crate) fn guard_stranded_auxiliaries(words: &[&str], actions: &mut [Action])
         let opens_line = index == 0 || actions[..index].iter().all(|action| action.is_delete());
         if !opens_line && next == index + 1
             || !plain_word(words[next])
-            || !CONTRACTED_SUBJECTS.contains(&norm(words[next]).as_str())
+            || !CONTRACTED_SUBJ_AUX.contains(&norm(words[next]).as_str())
             || words[index + 1..next]
                 .iter()
                 .any(|word| ends_sentence(word))
@@ -169,6 +165,25 @@ mod tests {
         let said = "I am not actually sure.";
         assert_eq!(render(said, &[K, K, K, K, K]), said);
         assert_eq!(render(said, &[K, K, K, C, K]), said);
+        // A complete negative sentence before a new sentence's correction stays whole.
+        assert_eq!(
+            render("No. Tuesday, actually Wednesday.", &[K, C, C, K]),
+            "No. Wednesday."
+        );
+        assert_eq!(
+            render(
+                "I said no. Tuesday, actually Wednesday.",
+                &[K, K, K, C, C, K]
+            ),
+            "I said no. Wednesday."
+        );
+        assert_eq!(
+            render(
+                "That is not red, um, actually blue.",
+                &[K, K, K, C, F, C, K]
+            ),
+            "That is not red, actually blue."
+        );
         // A correction the speaker opened with its own cue is untouched.
         assert_eq!(
             render("I said red, sorry, blue.", &[K, K, C, C, K]),
@@ -195,6 +210,8 @@ mod tests {
             render("Um, could I, I'm ready", &[F, K, R, K, K]),
             "I'm ready"
         );
+        assert_eq!(render("Am I, I'm ready", &[K, R, K, K]), "I'm ready");
+        assert_eq!(render("Had we, we've gone", &[K, R, K, K]), "We've gone");
         // Deleted words of any kind between them do not hide the seam.
         let said = "Do they, uh, they're going";
         let actions = [K, R, F, K, K];

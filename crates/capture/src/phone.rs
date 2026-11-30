@@ -1774,12 +1774,12 @@ fn handle_ingest_connection_with_token(
         reply_wait(&header),
     );
     let body = crate::delivery::reply_json(&outcome, &title);
-    scrawl_log(format!("ingest http: replied {body}"));
     let status = if matches!(outcome, Outcome::Failed(_)) {
         "500 Internal Server Error"
     } else {
         "200 OK"
     };
+    scrawl_log(format!("ingest http: replied {status}"));
     http_json(&mut stream, status, &body);
     let _ = stream.shutdown(std::net::Shutdown::Both);
     Ok(())

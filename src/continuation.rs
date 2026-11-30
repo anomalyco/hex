@@ -73,21 +73,19 @@ fn join(previous: &str, next: &str) -> String {
 }
 
 fn needs_join_space(previous: char, first: char) -> bool {
-    use crate::transcription::cjk_spacing::{is_han, is_spaceless, is_wide_punctuation};
     if previous.is_whitespace()
         || first.is_whitespace()
         || is_opening(previous)
         || is_closing(first)
-        || is_wide_punctuation(previous)
-        || is_wide_punctuation(first)
-        || (is_spaceless(previous) && is_spaceless(first))
     {
         return false;
     }
-    if (is_han(previous) && first.is_ascii_alphanumeric())
-        || (previous.is_ascii_alphanumeric() && is_han(first))
-    {
-        return crate::app_settings::cjk_spacing();
+    if let Some(space) = crate::transcription::cjk_spacing::cjk_join_space(
+        previous,
+        first,
+        crate::app_settings::cjk_spacing(),
+    ) {
+        return space;
     }
     true
 }
@@ -101,36 +99,13 @@ fn ends_sentence(text: &str) -> bool {
 }
 
 fn is_opening(character: char) -> bool {
-    matches!(
-        character,
-        '(' | '[' | '{' | '（' | '【' | '「' | '『' | '《' | '“'
-    )
+    matches!(character, '(' | '[' | '{' | '“')
 }
 
 fn is_closing(character: char) -> bool {
     matches!(
         character,
-        ',' | '.'
-            | '?'
-            | '!'
-            | ';'
-            | ':'
-            | ')'
-            | ']'
-            | '}'
-            | '，'
-            | '。'
-            | '？'
-            | '！'
-            | '；'
-            | '：'
-            | '、'
-            | '）'
-            | '】'
-            | '」'
-            | '』'
-            | '》'
-            | '”'
+        ',' | '.' | '?' | '!' | ';' | ':' | ')' | ']' | '}' | '”'
     )
 }
 

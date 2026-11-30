@@ -74,7 +74,6 @@ impl SpeakerReader {
         if !crate::labs::meeting_speaker_names() {
             return None;
         }
-        let _ = model::installed_or_kick_background();
         let call = match application {
             Some(bundle_id) => Some(readable(bundle_id)?),
             None => None,
@@ -91,6 +90,7 @@ impl SpeakerReader {
             else {
                 return;
             };
+            let _ = model::installed_or_kick_background();
             let tiles = tile_predicate(CallApp::Bundle(bundle_id));
             let pace_ms = if tiles.is_some() {
                 LIVE_LEAF_POLL_MS

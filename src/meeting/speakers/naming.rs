@@ -224,12 +224,11 @@ fn named(
     lab_on: bool,
 ) -> (Named, Option<Summary>) {
     let mut cache = SessionVoiceCache::default();
-    named_timed(directory, None, entries, &[], known, &mut cache, lab_on)
+    named_timed(directory, entries, &[], known, &mut cache, lab_on)
 }
 
 fn named_timed(
     directory: &Path,
-    model_path: Option<&Path>,
     entries: Vec<TranscriptEntry>,
     entry_words: &[Vec<WordTiming>],
     known: &mut Speakers,
@@ -248,7 +247,12 @@ fn named_timed(
         let speakers = Speakers::default();
         return (Named { speakers, entries }, None);
     }
-    let dir_and_model = model_path.map(|mp| (directory, mp));
+    let model_path = super::floor::Roster::of(&evidence)
+        .only_remote()
+        .is_none()
+        .then(model::installed_or_kick_background)
+        .flatten();
+    let dir_and_model = model_path.as_deref().map(|mp| (directory, mp));
     let (named, summary) =
         derive_with_voice(dir_and_model, &entries, entry_words, &evidence, voice_cache);
     (named.keeping_ids(known), Some(summary))
@@ -291,14 +295,8 @@ fn name_transcript_timed_when(
     // The table the recording saved: the ids its lines already carry.
     let mut known = manifest.speakers.clone();
     let mut voice_cache = SessionVoiceCache::default();
-    let model_path = if lab_on {
-        model::ensure_installed()
-    } else {
-        None
-    };
     let (named, summary) = named_timed(
         directory,
-        model_path.as_deref(),
         entries,
         entry_words,
         &mut known,
@@ -388,14 +386,8 @@ impl LiveNames {
         entry_words: &[Vec<WordTiming>],
         lab_on: bool,
     ) -> Vec<TranscriptEntry> {
-        let model_path = if lab_on {
-            model::installed_or_kick_background()
-        } else {
-            None
-        };
         let (named, summary) = named_timed(
             directory,
-            model_path.as_deref(),
             entries,
             entry_words,
             &mut self.known,

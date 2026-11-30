@@ -426,6 +426,23 @@ fn single_hint_loops_wrappers_and_partial_vocabulary_dumps_are_dropped() {
     let before = real_speech.clone();
     drop_vocabulary_echo(&mut real_speech, &vocab);
     assert_eq!(real_speech, before);
+
+    let zh_vocab: Vec<String> = ["抓取", "合并", "发版"]
+        .into_iter()
+        .map(String::from)
+        .collect();
+    let mut zh_spaceless = transcript(&["抓取合并发版。"]);
+    drop_vocabulary_echo(&mut zh_spaceless, &zh_vocab);
+    assert_eq!(zh_spaceless.text, "");
+    assert!(zh_spaceless.segments.is_empty());
+    assert!(zh_spaceless.words.is_empty());
+
+    let mut edge_seg = transcript(&["Let's ship it. OpenCode Cargo.toml."]);
+    drop_vocabulary_echo(&mut edge_seg, &vocab);
+    assert_eq!(edge_seg.text, "Let's ship it.");
+    assert_eq!(edge_seg.segments[0].text, "Let's ship it.");
+    assert_eq!(edge_seg.segments[0].n_words, 3);
+    assert_eq!(words(&edge_seg), ["Let's", "ship", "it."]);
 }
 
 #[test]

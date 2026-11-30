@@ -1786,7 +1786,7 @@ pub(super) fn echo_report(
     Ok(report)
 }
 
-mod local_time;
+pub(super) mod local_time;
 pub(super) use local_time::LocalTime;
 
 /// Writes the user-facing Markdown copy without replacing an existing file.

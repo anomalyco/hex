@@ -195,12 +195,20 @@ fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, lo
             continue;
         }
         let ran = Instant::now();
+        let mut aborted_late = false;
         let scores = request
             .inputs
             .iter()
-            .map(|input| R::run(model, input))
+            .enumerate()
+            .map_while(|(index, input)| {
+                if index > 0 && Instant::now() >= request.deadline {
+                    aborted_late = true;
+                    return None;
+                }
+                Some(R::run(model, input))
+            })
             .collect::<Result<Vec<_>, _>>();
-        if request.reply.send(scores.map_err(Skip::Failed)).is_err() {
+        if aborted_late || request.reply.send(scores.map_err(Skip::Failed)).is_err() {
             // The dictation stopped waiting: log what the late answer
             // really took, so a slow model shows as slow and not as capped.
             tracing::info!(
@@ -410,14 +418,18 @@ mod tests {
     struct Stub {
         loads: Arc<AtomicUsize>,
         frees: Arc<AtomicUsize>,
+        runs: Arc<AtomicUsize>,
         missing: bool,
         load_time: Duration,
+        run_time: Duration,
         fails: bool,
         idle: Option<Duration>,
     }
 
     struct StubModel {
         frees: Arc<AtomicUsize>,
+        runs: Arc<AtomicUsize>,
+        run_time: Duration,
         fails: bool,
     }
 
@@ -440,6 +452,8 @@ mod tests {
             self.loads.fetch_add(1, Ordering::SeqCst);
             Ok(StubModel {
                 frees: self.frees.clone(),
+                runs: self.runs.clone(),
+                run_time: self.run_time,
                 fails: self.fails,
             })
         }
@@ -448,6 +462,10 @@ mod tests {
             if model.fails {
                 return Err("Core ML could not run the model".into());
             }
+            if !model.run_time.is_zero() {
+                std::thread::sleep(model.run_time);
+            }
+            model.runs.fetch_add(1, Ordering::SeqCst);
             let ids = chunk.input_ids();
             Ok(ids[..chunk.length()].iter().map(|&id| id as f32).collect())
         }
@@ -586,5 +604,19 @@ mod tests {
             tagger.score(chunks("um hello"), Instant::now()),
             Err(Skip::Late)
         );
+
+        // A multi-chunk request that misses its deadline after chunk 0 skips remaining chunks.
+        let slow = Stub {
+            run_time: Duration::from_millis(40),
+            ..Default::default()
+        };
+        let slow_tagger = Tagger::new(slow.clone());
+        let many = vec!["word"; 300].join(" ");
+        assert_eq!(
+            slow_tagger.score(chunks(&many), Instant::now() + Duration::from_millis(20)),
+            Err(Skip::Late)
+        );
+        assert!(slow_tagger.score(chunks("um hello"), soon()).is_ok());
+        assert_eq!(slow.runs.load(Ordering::SeqCst), 2);
     }
 }

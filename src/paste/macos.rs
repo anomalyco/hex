@@ -830,22 +830,18 @@ fn with_smart_spacing(text: &str) -> String {
 /// `@` and `$`, and never before text that starts with whitespace or
 /// closing punctuation.
 fn needs_leading_space(previous: char, text: &str) -> bool {
-    use crate::transcription::cjk_spacing::{is_han, is_spaceless, is_wide_punctuation};
     let Some(first) = text.chars().next() else {
         return false;
     };
-    if first.is_whitespace()
-        || is_closing(first)
-        || is_wide_punctuation(previous)
-        || is_wide_punctuation(first)
-        || (is_spaceless(previous) && is_spaceless(first))
-    {
+    if first.is_whitespace() || is_closing(first) {
         return false;
     }
-    if (is_han(previous) && first.is_ascii_alphanumeric())
-        || (previous.is_ascii_alphanumeric() && is_han(first))
-    {
-        return crate::app_settings::cjk_spacing();
+    if let Some(space) = crate::transcription::cjk_spacing::cjk_join_space(
+        previous,
+        first,
+        crate::app_settings::cjk_spacing(),
+    ) {
+        return space;
     }
     previous.is_alphanumeric()
         || matches!(
@@ -857,20 +853,7 @@ fn needs_leading_space(previous: char, text: &str) -> bool {
 fn is_closing(character: char) -> bool {
     matches!(
         character,
-        ',' | '.'
-            | '?'
-            | '!'
-            | ';'
-            | ':'
-            | ')'
-            | ']'
-            | '}'
-            | '，'
-            | '。'
-            | '？'
-            | '！'
-            | '；'
-            | '：'
+        ',' | '.' | '?' | '!' | ';' | ':' | ')' | ']' | '}'
     )
 }
 

@@ -591,13 +591,13 @@ pub fn route_capture(
     ) {
         Ok(dest) => {
             scrawl_log(format!(
-                "routing: {url} → {} ({}) via {}",
-                dest.title, dest.session, dest.via
+                "routing: routed to {} via {}",
+                dest.session, dest.via
             ));
             Some(dest)
         }
         Err(reason) => {
-            scrawl_log(format!("routing: {url} stays on the clipboard: {reason}"));
+            scrawl_log(format!("routing: stays on the clipboard: {reason}"));
             None
         }
     }

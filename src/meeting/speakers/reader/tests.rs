@@ -229,7 +229,8 @@ fn read_into(
     let now_ms = Cell::new(0);
     let mut looks = VecDeque::from(looks);
     let mut looked_at_ms = Vec::new();
-    let tally = run(
+    let tally = run_every(
+        POLL_MS,
         state,
         &invented_app,
         || {
@@ -951,7 +952,6 @@ fn a_slow_look_is_followed_by_a_rest_and_one_look_not_by_the_ones_it_missed() {
         (call(&seen), 0),
     ];
     let (tally, looked_at_ms) = read_into(PollState::continuing(&[]), looks, 3_800, |_| Ok(()));
-    assert_eq!(REST_MS, 250);
     assert_eq!(looked_at_ms, [0, 500, 1_000, 2_850, 3_500]);
     assert_eq!(tally.looks(), 5);
 }

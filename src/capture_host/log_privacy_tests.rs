@@ -79,8 +79,8 @@ fn arguments(body: &str) -> Vec<&str> {
         match bytes[at] {
             b'\\' if in_string => at += 1,
             b'"' => in_string = !in_string,
-            b'(' | b'[' | b'{' | b'<' if !in_string => depth += 1,
-            b')' | b']' | b'}' | b'>' if !in_string => depth = depth.saturating_sub(1),
+            b'(' | b'[' | b'{' if !in_string => depth += 1,
+            b')' | b']' | b'}' if !in_string => depth = depth.saturating_sub(1),
             b',' if !in_string && depth == 0 => {
                 parts.push(&body[start..at]);
                 start = at + 1;
@@ -108,31 +108,51 @@ fn field(argument: &str) -> Option<&str> {
     Some(name.rsplit('.').next().unwrap_or(name).trim())
 }
 
+fn forbidden_in_argument(argument: &str) -> Option<&'static str> {
+    let inline = argument.trim().starts_with('"').then(|| {
+        FORBIDDEN
+            .iter()
+            .find(|name| argument.contains(&format!("{{{name}")))
+            .copied()
+    });
+    let named = field(argument).and_then(|name| FORBIDDEN.iter().find(|&&f| f == name).copied());
+    named.or(inline.flatten())
+}
+
+fn inspect_call(source: &str, call: &str, found: &mut Vec<String>) {
+    for (at, _) in source.match_indices(call) {
+        let before = source[..at].chars().next_back();
+        if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
+            continue;
+        }
+        let body = invocation(source, at + call.len() - 1);
+        let line = source[..at].lines().count();
+        for argument in arguments(body) {
+            let trimmed = argument.trim();
+            if trimmed.starts_with("format!(") {
+                let inner = invocation(trimmed, "format!".len());
+                for fmt_arg in arguments(inner) {
+                    if let Some(name) = forbidden_in_argument(fmt_arg) {
+                        found.push(format!("{line}: {name}"));
+                    }
+                }
+                continue;
+            }
+            if let Some(name) = forbidden_in_argument(trimmed) {
+                found.push(format!("{line}: {name}"));
+            }
+        }
+    }
+}
+
 /// Each forbidden field a log call in `source` records, as `line: name`.
 fn leaks(source: &str) -> Vec<String> {
     let mut found = Vec::new();
     for level in LEVELS {
         let call = format!("{level}!(");
-        for (at, _) in source.match_indices(&call) {
-            let before = source[..at].chars().next_back();
-            if before.is_some_and(|ch| ch.is_alphanumeric() || ch == '_') {
-                continue;
-            }
-            let body = invocation(source, at + call.len() - 1);
-            let line = source[..at].lines().count();
-            for argument in arguments(body) {
-                let inline = argument.trim().starts_with('"').then(|| {
-                    FORBIDDEN
-                        .iter()
-                        .find(|name| argument.contains(&format!("{{{name}")))
-                });
-                let named = field(argument).filter(|name| FORBIDDEN.contains(name));
-                if let Some(name) = named.or(inline.flatten().copied()) {
-                    found.push(format!("{line}: {name}"));
-                }
-            }
-        }
+        inspect_call(source, &call, &mut found);
     }
+    inspect_call(source, "scrawl_log(", &mut found);
     found
 }
 
@@ -169,6 +189,8 @@ fn the_lint_sees_fields_shorthands_and_format_arguments() {
         warn!(?state.transcript, "late");
         tracing::debug!("routed {prompt}");
         tracing::error!("routed {}", body);
+        tracing::info!(small = count < 10, window_title = %w, "checked");
+        scrawl_log(format!("deliver: sent to {}", pending.title));
     "#;
     let mut found = leaks(leaky);
     found.sort();
@@ -179,7 +201,9 @@ fn the_lint_sees_fields_shorthands_and_format_arguments() {
             "3: text",
             "4: transcript",
             "5: prompt",
-            "6: body"
+            "6: body",
+            "7: window_title",
+            "8: title"
         ]
     );
     let safe = r#"

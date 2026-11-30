@@ -7,20 +7,25 @@ pub(in crate::meeting) struct LocalTime {
     minute: u32,
 }
 
+pub(in crate::meeting) fn local_tm(milliseconds: u64) -> libc::tm {
+    let seconds = (milliseconds / 1_000) as libc::time_t;
+    // SAFETY: `localtime_r` and `localtime_s` write only into the provided
+    // zeroed `tm`.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    #[cfg(unix)]
+    unsafe {
+        libc::localtime_r(&seconds, &mut tm)
+    };
+    #[cfg(windows)]
+    unsafe {
+        libc::localtime_s(&mut tm, &seconds)
+    };
+    tm
+}
+
 impl LocalTime {
     pub(in crate::meeting) fn from_ms(milliseconds: u64) -> Self {
-        let seconds = (milliseconds / 1_000) as libc::time_t;
-        // SAFETY: `localtime_r` and `localtime_s` write only into the
-        // provided zeroed `tm`.
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        #[cfg(unix)]
-        unsafe {
-            libc::localtime_r(&seconds, &mut tm)
-        };
-        #[cfg(windows)]
-        unsafe {
-            libc::localtime_s(&mut tm, &seconds)
-        };
+        let tm = local_tm(milliseconds);
         Self {
             year: tm.tm_year + 1_900,
             month: (tm.tm_mon + 1) as u32,

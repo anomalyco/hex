@@ -263,6 +263,45 @@ fn as_seen(state: State, roster: &Roster) -> Said {
     }
 }
 
+/// A short solo turn (2–3 polls) whose trimmed `Held(who)` shrank to zero
+/// even though the speaking mark turned on specifically for this turn
+/// (`Onset(who) -> Held(who)` on `raw_floor`) with silence on both sides.
+pub(super) fn short_solo_holder(
+    floor: &Floor,
+    raw_floor: &Floor,
+    roster: &Roster,
+    (from_ms, to_ms): (u64, u64),
+    (silence_before_ms, silence_after_ms): (u64, u64),
+) -> Option<ParticipantKey> {
+    if to_ms.saturating_sub(from_ms) > 2_500
+        || silence_before_ms < TAIL_SILENCE_MS
+        || silence_after_ms < TAIL_SILENCE_MS
+    {
+        return None;
+    }
+    let onset_from = from_ms.saturating_sub(LOOK_MS);
+    let mut raw_holders = raw_floor
+        .within(from_ms, to_ms)
+        .filter_map(|state| match state {
+            State::Held(who) if roster.is_remote(who) => Some(who),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    raw_holders.sort_unstable();
+    raw_holders.dedup();
+    let [who] = *raw_holders.as_slice() else {
+        return None;
+    };
+    (raw_floor
+        .within(onset_from, to_ms)
+        .any(|state| state == State::Onset(who))
+        && !raw_floor
+            .within(onset_from, to_ms)
+            .any(|state| state.against(who))
+        && !floor.within(from_ms, to_ms).any(|state| state.against(who)))
+    .then_some(who)
+}
+
 /// One span under [`Strictness::SteadyWindow`].
 ///
 /// When the span's whole time shows one remote person and nothing against
@@ -295,39 +334,17 @@ fn steady(
     holders.sort_unstable();
     holders.dedup();
 
-    // A short solo turn (2–3 polls) can have its `Held(who)` trimmed to zero
-    // length even when the speaking mark turned on specifically for this turn
-    // (`Onset(who) -> Held(who)` on the untrimmed floor) and silence surrounds
-    // it on both sides.
     if holders.is_empty()
-        && to_ms.saturating_sub(from_ms) <= 2_500
-        && silence_before_ms >= TAIL_SILENCE_MS
-        && silence_after_ms >= TAIL_SILENCE_MS
+        && let Some(who) = short_solo_holder(
+            floor,
+            raw_floor,
+            roster,
+            (from_ms, to_ms),
+            (silence_before_ms, silence_after_ms),
+        )
     {
-        let onset_from = from_ms.saturating_sub(LOOK_MS);
-        let mut raw_holders = raw_floor
-            .within(from_ms, to_ms)
-            .filter_map(|state| match state {
-                State::Held(who) if roster.is_remote(who) => Some(who),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        raw_holders.sort_unstable();
-        raw_holders.dedup();
-        if let [who] = raw_holders.as_slice()
-            && raw_floor
-                .within(onset_from, to_ms)
-                .any(|state| state == State::Onset(*who))
-            && !raw_floor
-                .within(onset_from, to_ms)
-                .any(|state| state.against(*who))
-            && !floor
-                .within(from_ms, to_ms)
-                .any(|state| state.against(*who))
-        {
-            said.fill(Said::By(*who, Why::HeldFloor));
-            return;
-        }
+        said.fill(Said::By(who, Why::HeldFloor));
+        return;
     }
 
     for who in holders {

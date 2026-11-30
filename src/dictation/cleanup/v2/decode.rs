@@ -477,7 +477,7 @@ pub(crate) fn guard_corrections(words: &[&str], actions: &mut [Action]) {
 }
 
 /// Contracted subject + auxiliary forms ("it's", "we're", "I've").
-const CONTRACTED_SUBJ_AUX: &[&str] = &[
+pub(super) const CONTRACTED_SUBJ_AUX: &[&str] = &[
     "i'm", "we're", "you're", "he's", "she's", "they're", "it's", "that's", "there's", "i'd",
     "we'd", "you'd", "they'd", "i'll", "we'll", "you'll", "they'll", "i've", "we've", "you've",
     "they've",

@@ -29,13 +29,9 @@ use color_eyre::eyre::Result;
 use super::SpeakerName;
 use super::adapter::{AppParticipantId, CallAppAdapter, Observation, ObservedParticipant};
 use super::evidence::{Evidence, Participant, ParticipantKey, Untrusted};
+#[cfg(test)]
 use super::floor::POLL_MS;
 use crate::accessibility::tree::Snapshot;
-
-/// The least the reader rests between two looks, however long the first
-/// took: an app slow to answer is still left a pause between reads.
-#[cfg(test)]
-const REST_MS: u64 = POLL_MS / 2;
 
 /// What one look came to. This and counts are all the reader ever logs.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -268,32 +264,6 @@ impl<F: FnMut(&[Evidence]) -> Result<()>> EvidenceSink for F {
     fn append(&mut self, evidence: &[Evidence]) -> Result<()> {
         self(evidence)
     }
-}
-
-/// Reads a call app for as long as a recording runs: takes a snapshot with
-/// `snapshot`, has `adapter` read it, and saves what that adds to `sink`,
-/// every [`POLL_MS`] by `clock`, until `clock` says the recording stopped.
-/// Returns what its looks came to.
-///
-/// A look is stamped with the moment it started. A look that overran is
-/// followed by a short rest and then the next one, never by the ones it
-/// missed. Once the recording has stopped nothing more is read or written,
-/// and a reader started on a stopped recording never looks at all.
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "live watch uses run_every with 100 ms leaf polling"
-    )
-)]
-pub fn run(
-    state: PollState,
-    adapter: &dyn CallAppAdapter,
-    snapshot: impl FnMut() -> Snapshot,
-    clock: &mut impl CaptureClock,
-    sink: &mut impl EvidenceSink,
-) -> Tally {
-    run_every(POLL_MS, state, adapter, snapshot, clock, sink)
 }
 
 /// Runs the reader on `pace_ms` intervals (with at least `pace_ms / 2` rest
