@@ -139,46 +139,35 @@ extension KeyboardSetupMonitor {
     }
 }
 
-/// Home's one status line under the Hex header: "Ready", or "Finish setup · 1 step" opening
-/// the sheet.
+/// Home's top-bar status indicator: "Ready", or "Finish setup" opening the sheet.
 struct SetupStatusRow: View {
     let stepsLeft: Int
     let action: () -> Void
-    @ScaledMetric(relativeTo: .subheadline) private var iconWidth: CGFloat = 22
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 9) {
-                Group {
-                    if stepsLeft == 0 {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(HexTheme.success)
-                    } else {
-                        Image(systemName: "circle.dotted")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(HexTheme.textMuted)
-                    }
-                }
-                .frame(width: iconWidth)
-
-                HStack(spacing: 5) {
-                    if stepsLeft == 0 {
-                        Text("Ready")
-                            .foregroundStyle(HexTheme.textMuted)
-                    } else {
-                        Text("Finish setup")
-                            .foregroundStyle(HexTheme.textBase)
-                        Text("· \(stepsLeft) steps")
-                            .foregroundStyle(HexTheme.textMuted)
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(HexTheme.textMuted)
-                    }
+            HStack(spacing: 6) {
+                if stepsLeft == 0 {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(HexTheme.success)
+                    Text("Ready")
+                        .foregroundStyle(HexTheme.textMuted)
+                } else {
+                    Image(systemName: "circle.dotted")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(HexTheme.textMuted)
+                    Text("Finish setup")
+                        .foregroundStyle(HexTheme.textBase)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(HexTheme.textMuted)
                 }
             }
             .font(.subheadline.weight(.medium))
-            .frame(minHeight: 32, alignment: .leading)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .frame(minHeight: 32, alignment: .trailing)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
