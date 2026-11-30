@@ -277,6 +277,14 @@ pub fn run(
         release_while_idle,
     )?;
     let mut events = EventLog::create(event_path)?;
+    // The local API transcribes host audio on this engine's model. It is
+    // shared before the microphone primes, which waits for a microphone that
+    // may never come, so `/streams` runs without one.
+    let mut engine = match transcriber {
+        Some(transcriber) => Arc::new(TranscriptionEngine::start(transcriber)?),
+        None => Arc::new(TranscriptionEngine::start_parked(selection.clone())?),
+    };
+    engine.share();
     // With the microphone released the real sample rate is unknown until the
     // first open; this placeholder capture is replaced on Reopened.
     let mut capture = DictationCapture::new(if input.is_open() {
@@ -308,12 +316,6 @@ pub fn run(
     let mut audio_suppressor =
         crate::windows::audio_control::AudioSuppressor::start(while_dictating);
     let mut model = crate::transcription::local_transcriber::ModelSwap::new(selection);
-    let mut engine = match transcriber {
-        Some(transcriber) => Arc::new(TranscriptionEngine::start(transcriber)?),
-        None => Arc::new(TranscriptionEngine::start_parked(selection.clone())?),
-    };
-    // The local API transcribes host audio on this engine's model.
-    engine.share();
     // The `capture` experiment: its host, the audio it copies from this
     // listener's microphone, and the capsule's commands.
     let timeline = crate::capture_host::ListenerTimeline::default();
