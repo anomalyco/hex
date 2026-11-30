@@ -273,6 +273,14 @@ impl WarmTranscriber {
         }
     }
 
+    /// Whether the warm model's family can stream on some device.
+    pub(crate) fn supports_streaming(&self) -> bool {
+        match &self.active {
+            Some(Transcriber::Gguf(model)) => model.supports_streaming(),
+            _ => false,
+        }
+    }
+
     /// Re-probes the live stream when Labs › Faster live text or an env
     /// override changed, so the next capture streams with it.
     pub(crate) fn refresh_stream(&mut self) {

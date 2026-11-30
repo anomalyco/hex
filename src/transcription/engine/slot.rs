@@ -17,6 +17,7 @@ pub(super) enum ModelSlot {
     Parked {
         selection: TranscriptionSelection,
         streams: bool,
+        model_streams: bool,
     },
     /// Reloading `selection` failed: retried on the next command that needs
     /// it, never claims to stream, and does not count as held.
@@ -33,7 +34,13 @@ impl ModelSlot {
 
     pub(super) fn parked(selection: TranscriptionSelection) -> Self {
         let streams = validate(&selection).is_ok_and(|model| model.streams);
-        Self::Parked { selection, streams }
+        // Nothing has read an imported model's GGUF yet, so it is not blamed.
+        let model_streams = defined_to_stream(selection.model);
+        Self::Parked {
+            selection,
+            streams,
+            model_streams,
+        }
     }
 
     pub(super) fn model(&self) -> Option<&Model> {
@@ -59,9 +66,11 @@ impl ModelSlot {
         };
         let selection = model.gguf_selection()?.clone();
         let streams = model.stream_options().is_some();
+        let model_streams = streams_somewhere(model, &selection);
         *self = Self::Parked {
             selection: selection.clone(),
             streams,
+            model_streams,
         };
         Some(selection)
     }
@@ -90,19 +99,41 @@ impl ModelSlot {
                 let backend = Some(model.backend().clone());
                 #[cfg(target_os = "macos")]
                 let backend = None;
+                let selection = model.gguf_selection().cloned();
+                let model_streams = selection
+                    .as_ref()
+                    .is_some_and(|selection| streams_somewhere(model, selection));
                 HeldState::Loaded {
-                    selection: model.gguf_selection().cloned(),
+                    selection,
                     backend,
                     streams: model.stream_options().is_some(),
+                    model_streams,
                 }
             }
-            Self::Parked { selection, streams } => HeldState::Parked {
+            Self::Parked {
+                selection,
+                streams,
+                model_streams,
+            } => HeldState::Parked {
                 selection: selection.clone(),
                 streams: *streams,
+                model_streams: *model_streams,
             },
             Self::ReloadFailed { .. } => HeldState::Empty,
         }
     }
+}
+
+/// Whether `model`'s catalog entry lets it stream. An imported model's entry
+/// never claims to, but its GGUF decides once it loads, so it counts here.
+fn defined_to_stream(model: TranscriptionModelId) -> bool {
+    matches!(model, TranscriptionModelId::Custom(_)) || definition(model).streams
+}
+
+/// Whether a loaded model can stream on some device: its catalog entry allows
+/// it and its GGUF's family streams (Qwen3-ASR's does not, issue 3121).
+pub(super) fn streams_somewhere(model: &Model, selection: &TranscriptionSelection) -> bool {
+    defined_to_stream(selection.model) && model.supports_streaming()
 }
 
 /// What callers outside the engine thread can observe about the worker's
@@ -115,13 +146,18 @@ pub(super) enum HeldState {
     Loaded {
         selection: Option<TranscriptionSelection>,
         backend: Option<SpeechBackend>,
+        /// Whether a stream can open on the device it loaded on.
         streams: bool,
+        /// Whether the model streams on some device: `false` names the model,
+        /// not the device, as the reason it doesn't stream.
+        model_streams: bool,
     },
     /// Unloaded for idleness (Labs › Free memory when idle): still counts as
     /// held so callers never load a second copy, and reports no live device.
     Parked {
         selection: TranscriptionSelection,
         streams: bool,
+        model_streams: bool,
     },
 }
 
@@ -173,28 +209,32 @@ impl HeldState {
     }
 
     /// Why a live stream cannot open for a capture, when it can't: the
-    /// model's own definition doesn't stream, or it streams in principle but
-    /// not on the device it loaded on (a CPU, or a GPU whose stream probe
-    /// failed). `None` when a stream can open.
+    /// model itself doesn't stream (its catalog entry, or once loaded its
+    /// GGUF's family), or it streams in principle but not on the device it
+    /// loaded on (a CPU, or a GPU whose stream probe failed). `None` when a
+    /// stream can open.
     pub(super) fn stream_refusal(&self) -> Option<&'static str> {
         if self.streams() {
             return None;
         }
-        match self.selection() {
-            Some(selection) => {
-                // An imported model's catalog entry says it can't stream, but
-                // its GGUF is only checked when it loads; blame the device.
-                if !matches!(selection.model, TranscriptionModelId::Custom(_))
-                    && !definition(selection.model).streams
-                {
-                    Some("the selected speech model doesn't stream")
-                } else {
-                    Some(
-                        "the speech model isn't streaming on this device (a CPU, or a GPU that could not start streaming)",
-                    )
-                }
+        let model_streams = match self {
+            Self::Loaded {
+                selection: Some(_),
+                model_streams,
+                ..
             }
-            None => Some("no streaming speech model is loaded"),
+            | Self::Parked { model_streams, .. } => *model_streams,
+            Self::Empty
+            | Self::Loaded {
+                selection: None, ..
+            } => return Some("no streaming speech model is loaded"),
+        };
+        if model_streams {
+            Some(
+                "the speech model isn't streaming on this device (a CPU, or a GPU that could not start streaming)",
+            )
+        } else {
+            Some("the selected speech model doesn't stream")
         }
     }
 }
