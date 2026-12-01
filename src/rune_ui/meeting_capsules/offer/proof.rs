@@ -28,6 +28,7 @@ fn provider_cases() -> Vec<(&'static str, MeetingCandidate)> {
         ("whatsapp", "net.whatsapp.WhatsApp", "WhatsApp", None, ""),
         ("gather", "com.gather.GatherV2", "Gather", None, ""),
         ("discord", "com.hnc.Discord", "Discord", None, ""),
+        ("tuple", "app.tuple.app", "Tuple", None, ""),
         (
             "signal",
             "org.whispersystems.signal-desktop",
