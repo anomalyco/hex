@@ -48,9 +48,6 @@ Download and run the installer for your PC:
 - x64: [`HexSetup.exe`](https://anoma.ly/hex/download/windows-x64-setup)
 - ARM64: [`HexSetup.exe`](https://anoma.ly/hex/download/windows-arm64-setup)
 
-Until Hex's first stable release these are the newest dev build, which keeps
-updating itself from the Dev channel; afterwards, the stable release.
-
 [anoma.ly/hex](https://anoma.ly/hex/) picks the right one. The
 installer needs no administrator rights: it installs for the current user,
 adds Hex to the Start menu, to **Settings › Apps** for uninstalling, and
@@ -304,11 +301,9 @@ hex app
   itself when the window is destroyed.
 - Without a tray (creation failed) closing the window quits Hex.
 
-**This app has never run on Windows.** Earlier releases shipped a GPUI app
-that a person did run; that app is gone, and the Rune app replaces it in the
-next release, so a person must run it on Windows (x64 and ARM64) before that
-release. It is type-checked by cross-compiling on Linux with
-[cargo-xwin](https://github.com/rust-cross/cargo-xwin):
+Automated checks do not replace physical smoke checks on native x64 and ARM64
+Windows hardware before stable releases. To cross-check Windows targets from
+Linux without a Windows host, use [cargo-xwin](https://github.com/rust-cross/cargo-xwin):
 
 ```sh
 rustup target add x86_64-pc-windows-msvc && cargo install cargo-xwin

@@ -435,7 +435,7 @@ mod tests {
         }
         for origin in [
             "https://example.com",
-            "http://studio.example.ts.net:5173",
+            "http://devbox.example.ts.net:5173",
             "http://localhost.evil.com",
             "http://192.168.1.4:5173",
         ] {
@@ -473,12 +473,12 @@ mod tests {
         assert!(registration_from(Body::default(), None, false).is_err());
 
         let with_token = Body {
-            url: Some("https://studio.ts.net:5173/a".into()),
+            url: Some("https://devbox.ts.net:5173/a".into()),
             directory: Some("/p/app/".into()),
             ..Body::default()
         };
         let reg = registration_from(with_token, None, true).unwrap();
-        assert_eq!(reg.origin, "https://studio.ts.net:5173");
+        assert_eq!(reg.origin, "https://devbox.ts.net:5173");
         assert_eq!(reg.directory.as_deref(), Some("/p/app"));
     }
 

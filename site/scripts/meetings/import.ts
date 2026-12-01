@@ -5,7 +5,7 @@
 // audio stay behind. The page's social tags come from the build
 // (scripts/meetings/build.ts), so the bundle's own are dropped here.
 //
-//   bun run import:meetings ~/code/home/artifacts/<date>-hex-meetings-v15
+//   bun run import:meetings <path-to-meetings-bundle>
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { MEETINGS_CARD, runtimeFiles, stripHead } from "./bundle"

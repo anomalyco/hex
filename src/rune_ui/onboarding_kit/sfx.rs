@@ -171,8 +171,9 @@ impl SfxTrack {
     /// `"Without Hex"` from `from`: every keystroke, harder as panic builds
     /// (a space-bar thud under the tap), a soft send, Jay's messages, a
     /// deadpan tick on `"Read"`, and the selected set's error on removal.
-    /// The keys are always the mechanical clack, whatever the reader picked
-    /// for their own typing: this is someone else's keyboard.
+    /// The keys are always the mechanical clack (`scripts/sounds/comedy.py`),
+    /// whatever the reader picked for their own typing: this is someone else's
+    /// keyboard.
     pub(crate) fn on_without_hex(&mut self, from: f64, scene: &typing::Scene) {
         let style = KeySoundStyle::Clack;
         let mut prev_variant: Option<u8> = None;

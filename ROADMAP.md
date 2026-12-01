@@ -2,9 +2,9 @@
 
 Hex ships native local dictation, modes and OpenCode rewriting, user TypeScript
 transformations, History, Annotate (`.hexannotation` screen/window/area capture and session
-routing), Meetings (beta), the Rune desktop app, and release-service self-updates across
+routing), Meetings, the Rune desktop app, and release-service self-updates across
 Apple Silicon macOS, Windows (x64 and ARM64), and Linux (x64 and ARM64, X11 and compatible
-Wayland compositors), plus Hex Mobile in TestFlight and Android development.
+Wayland compositors), plus Hex Mobile on the App Store and Android preview builds.
 
 This document tracks genuinely unshipped work and physical validation gates. Shipped
 behavior lives in [`docs/README.md`](docs/README.md) and the source.
@@ -94,7 +94,7 @@ hardware:
 
 ## Grow Hex Mobile (iOS)
 
-Hex Mobile is in TestFlight with an on-device dictation keyboard. Larger tester requests
+Hex Mobile ships on the App Store (with continuous TestFlight builds) and an on-device dictation keyboard. Larger tester requests
 kept on device and commercially safe:
 
 - **Adaptive touch offsets:** per-user key offsets learned on device from confirmed

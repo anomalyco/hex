@@ -328,56 +328,6 @@ static OVERRIDE: AtomicU8 = AtomicU8::new(0);
 static LOGGED_NOT_CONNECTED: std::sync::Once = std::sync::Once::new();
 static LOGGED_NO_COMMAND: std::sync::Once = std::sync::Once::new();
 
-/// What the Settings window's Transcription controls show. A Hex preference stays saved while Hex
-/// is away, but the active choice follows what recordings would really use.
-#[derive(Debug, PartialEq, Eq)]
-pub struct MenuState {
-    pub hex_title: &'static str,
-    pub hex_enabled: bool,
-    pub hex_checked: bool,
-    /// Ready Hex models as `(id, title, chosen)`, empty when Hex is away.
-    pub models: Vec<(String, String, bool)>,
-}
-
-#[cfg(feature = "hex-client")]
-pub fn menu_state(
-    preferred: Engine,
-    status: Option<&crate::hex::Status>,
-    configured_model: Option<&str>,
-) -> MenuState {
-    let Some(status) = status else {
-        return MenuState {
-            hex_title: "Hex (not running)",
-            hex_enabled: false,
-            hex_checked: false,
-            models: Vec::new(),
-        };
-    };
-    let chosen = crate::hex::pick_model(&status.models, configured_model);
-    let models: Vec<_> = status
-        .usable_models()
-        .map(|model| {
-            let title = if model.name.is_empty() {
-                &model.id
-            } else {
-                &model.name
-            };
-            (
-                model.id.clone(),
-                title.clone(),
-                chosen.as_deref() == Some(model.id.as_str()),
-            )
-        })
-        .collect();
-    let ready = chosen.is_some();
-    MenuState {
-        hex_title: if ready { "Hex" } else { "Hex (no model ready)" },
-        hex_enabled: ready,
-        hex_checked: ready && preferred == Engine::Hex,
-        models,
-    }
-}
-
 /// Pins the engine for this process (`scrawl reprocess --transcriber`).
 pub fn set_override(engine: Engine) {
     OVERRIDE.store(
@@ -551,33 +501,10 @@ fn try_command(wav: &Path, audio: &RecordedAudio) -> Result<Option<TranscriptDat
     Ok(Some(transcript))
 }
 
-#[cfg(feature = "hex-client")]
-fn try_hex(audio: &RecordedAudio) -> Result<Option<TranscriptData>> {
-    let not_connected = |reason: String| {
-        LOGGED_NOT_CONNECTED.call_once(|| {
-            crate::log::scrawl_log(format!(
-                "Hex preferred but unavailable ({reason}); using {LOCAL_ENGINE_TITLE}"
-            ));
-        });
-        Ok(None)
-    };
-    let client = match crate::hex::Client::connect() {
-        Ok(client) => client,
-        Err(error) => return not_connected(format!("{error:#}")),
-    };
-    let models = client.models()?;
-    let configured = crate::handoff::hex_model();
-    let Some(model) = crate::hex::pick_model(&models, configured.as_deref()) else {
-        return not_connected("no ready model".into());
-    };
-    crate::hex::transcribe_audio(&client, &model, &crate::handoff::hex_language(), audio).map(Some)
-}
-
-#[cfg(not(feature = "hex-client"))]
 fn try_hex(_audio: &RecordedAudio) -> Result<Option<TranscriptData>> {
     LOGGED_NOT_CONNECTED.call_once(|| {
         crate::log::scrawl_log(format!(
-            "Hex preferred but hex-client feature is disabled; using {LOCAL_ENGINE_TITLE}"
+            "Hex preferred but unavailable; using {LOCAL_ENGINE_TITLE}"
         ));
     });
     Ok(None)
@@ -657,52 +584,6 @@ mod tests {
             let failed = run(engine, || Err(anyhow::anyhow!("took too long")), apple);
             assert_eq!(failed.source, "speech-analyzer");
         }
-    }
-
-    #[test]
-    #[cfg(feature = "hex-client")]
-    fn menu_follows_what_recordings_would_use() {
-        use crate::hex::{Model, Status};
-        let status = |models: Vec<Model>| Status {
-            version: "2.2.0".into(),
-            models,
-        };
-        let ready = |id: &str, name: &str| Model {
-            id: id.into(),
-            name: name.into(),
-            installed: true,
-            verified: true,
-        };
-
-        let away = menu_state(Engine::Hex, None, None);
-        assert!(!away.hex_checked && !away.hex_enabled);
-        assert_eq!(away.hex_title, "Hex (not running)");
-
-        let up = status(vec![
-            ready("parakeet_v3", "Parakeet v3"),
-            ready("qwen3_asr06_b", ""),
-        ]);
-        let hex = menu_state(Engine::Hex, Some(&up), Some("qwen3_asr06_b"));
-        assert!(hex.hex_checked && hex.hex_enabled);
-        assert_eq!(
-            hex.models,
-            vec![
-                ("parakeet_v3".into(), "Parakeet v3".into(), false),
-                ("qwen3_asr06_b".into(), "qwen3_asr06_b".into(), true),
-            ]
-        );
-        let apple = menu_state(Engine::Apple, Some(&up), None);
-        assert!(!apple.hex_checked && apple.hex_enabled);
-
-        let empty = status(vec![Model {
-            id: "parakeet_v3".into(),
-            name: String::new(),
-            installed: false,
-            verified: false,
-        }]);
-        let none = menu_state(Engine::Hex, Some(&empty), None);
-        assert!(!none.hex_checked && !none.hex_enabled && none.models.is_empty());
-        assert_eq!(none.hex_title, "Hex (no model ready)");
     }
 
     #[test]

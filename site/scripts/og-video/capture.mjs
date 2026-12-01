@@ -44,7 +44,7 @@ for (const name of args) {
   await page.waitForFunction(() => window.ready, null, { timeout: 120000 })
   const frames = await page.evaluate(() => window.frameCount)
   const file = path.join(root, "public/og.mp4")
-  const crfFor = { "hex-pour": 23, "scrawl-pile": 21 }[name] ?? crf
+  const crfFor = { "hex-pour": 23 }[name] ?? crf
   const vf = sheet ? ["-vf", `select='not(mod(n\\,${Math.ceil(frames / 20)}))',scale=400:-1,tile=5x4`, "-frames:v", "1", `/tmp/${name}-sheet.png`] : null
   const ff = spawn(
     "ffmpeg",

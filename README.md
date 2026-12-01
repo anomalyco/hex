@@ -29,7 +29,7 @@ it pastes.
   Windows (GNOME Wayland needs Labs › Annotate on GNOME)
 - an authenticated local API and the [TypeScript SDK](sdk/typescript/README.md)
   transcribe with the same model, for your own tools
-- Meetings is a macOS lab that records a call and writes the transcript
+- Meetings records a call and writes the transcript on macOS, Windows and Linux (off by default)
 
 Output and History:
 
@@ -89,7 +89,7 @@ Or install with:
 ## Command line
 
 `hex transcribe meeting.m4a` prints a recording's transcript, whether or not
-the app is running. It reads WAV, AIFF, CAF, FLAC, MP3, Ogg, WebM, and
+the app is running. It reads WAV, AIFF, CAF, FLAC, MP3, AAC, Ogg, WebM, MKV, and
 MP4/M4A/MOV, including a video's soundtrack. The same `hex` controls the
 running app (`hex status`, `hex dictation`, `hex settings`); see
 [`docs/cli.md`](docs/cli.md).
@@ -135,7 +135,9 @@ More docs are in [`docs/`](docs/README.md).
 
 ## Contributing
 
-We don't take pull requests. [Open an issue](https://github.com/anomalyco/hex/issues)
+We don't take pull requests. [Open an issue](https://github.com/anomalyco/hex/issues/new/choose)
 describing the bug or idea, and our agents usually turn it around fast.
+Diagnoses, redacted logs, or diff snippets are welcome in the issue; if your
+analysis shapes the fix, we credit you in the pull request that lands it.
 
 MIT licensed.

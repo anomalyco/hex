@@ -4390,7 +4390,7 @@ fn hid_evidence_that_overtakes_its_press_prevents_the_capture() {
     );
 }
 
-// Kit's Studio, 2026-10-25: holds discarded ~20 ms after the press. Suspect:
+// Holds discarded ~20 ms after the press. Suspect:
 // the HID press of a key typed just before Option, delivered late in Mach
 // ticks, reads as a chord. The conversion and the guard keep it a hold.
 #[test]

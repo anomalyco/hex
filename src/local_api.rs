@@ -280,12 +280,12 @@ impl LocalApi {
         let worker_stop_observed = stop_observed.clone();
         let unexpected_shutdown = worker_shutdown.clone();
         // A `hex service` has no dictation engine to stream on.
-        let stream_engine: crate::transcription::stream::EngineSource =
-            match options.stream_engine {
-                _ if options.without_streams => Arc::new(|| Err("engine-unavailable")),
-                Some(source) => source,
-                None => Arc::new(crate::transcription::stream::shared_engine),
-            };
+        let stream_engine: crate::transcription::stream::EngineSource = match options.stream_engine
+        {
+            _ if options.without_streams => Arc::new(|| Err("engine-unavailable")),
+            Some(source) => source,
+            None => Arc::new(crate::transcription::stream::shared_engine),
+        };
         let http_context = HttpContext {
             token: token.into(),
             health,
