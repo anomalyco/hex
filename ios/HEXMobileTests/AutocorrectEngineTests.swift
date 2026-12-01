@@ -287,7 +287,9 @@ final class AutocorrectEngineTests: XCTestCase {
             ("as well as ", "as well as "),
             ("till hell freezes over ", "till hell freezes over "),
             ("hell be here ", "he'll be here "),
-            ("were going home ", "were going home "),
+            ("were going home ", "we're going home "),
+            ("they were going home ", "they were going home "),
+            ("were you there ", "were you there "),
         ]
         for (typed, expected) in cases {
             XCTAssertEqual(try typedWithContext(typed), expected, typed)
@@ -331,17 +333,13 @@ final class AutocorrectEngineTests: XCTestCase {
     /// delete takes only the space and the strip offers both words as typed; tapping it puts
     /// them back, and the words you kept stay.
     func testDeleteAfterARevisionOffersBothWordsBack() throws {
+        let revert = KeyboardSuggestion(displayText: "well see", replacement: "well see", kind: .revert)
         let text = try typedWithContext("well see ") { keys in
             XCTAssertEqual(keys.target.documentContextBeforeInput, "we'll see ")
-            keys.deleteBackward()
-            XCTAssertEqual(keys.target.documentContextBeforeInput, "we'll see")
-            let revert = KeyboardSuggestion(displayText: "well see", replacement: "well see", kind: .revert)
             XCTAssertEqual(keys.suggestions.first, revert)
-            keys.acceptSuggestion(revert)
-            XCTAssertEqual(keys.target.documentContextBeforeInput, "well see")
-            let space = keys.layout.key(.space)!.frame
-            keys.touchBegan(id: 1, at: CGPoint(x: space.midX, y: space.midY))
-            keys.touchEnded(id: 1, at: CGPoint(x: space.midX, y: space.midY))
+            keys.deleteBackward()
+            XCTAssertEqual(keys.target.documentContextBeforeInput, "well see ")
+            XCTAssertTrue(keys.suggestions.contains { $0.kind == .secondary && $0.replacement == "we'll see" })
         }
         XCTAssertEqual(text, "well see ")
     }

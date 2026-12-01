@@ -176,6 +176,7 @@ final class FullKeyboardEngine {
             guard language != oldValue else { return }
             commitHangulComposition()
             cancelAllTouches()
+            retroactiveRepair.resetForLanguage()
             autocorrect.setLanguage(language)
             rebuildLayout(cause: "language")
             refreshSuggestions()
@@ -283,6 +284,7 @@ final class FullKeyboardEngine {
         swipedWord = nil
         swipeRetries.forget()
         finishedWord = nil
+        retroactiveRepair.resetForField()
         autocorrect.forgetCorrection()
         adaptiveTouch?.beginSession()
         syncAdaptiveField()
@@ -306,7 +308,14 @@ final class FullKeyboardEngine {
         if let swipe = swipedWord, !hostEchoed(swipe) {
             swipedWord = nil
         }
-        finishedWord = nil
+        if let finished = finishedWord, !hostEchoed(finished) {
+            finishedWord = nil
+        }
+        retroactiveRepair.hostDidChange(
+            typingContext: typingContext,
+            afterInput: target.documentContextAfterInput,
+            selectedText: target.selectedText
+        )
         syncAdaptiveField()
         adaptiveLearning?.hostChanged(before: textBefore)
         autocorrect.hostDidChange(beforeInput: typingContext)
@@ -323,6 +332,8 @@ final class FullKeyboardEngine {
     /// space belongs to the old text.
     func forgetTextAroundKeys() {
         forgetTypingContext()
+        finishedWord = nil
+        retroactiveRepair.cursorMoved()
         swipedWord = nil
         swipeRetries.forget()
         autocorrect.clearDismantledCorrection()
@@ -385,6 +396,9 @@ final class FullKeyboardEngine {
         if isSwiping { return }
         if suggestion.kind == .swiped {
             replaceSwipedWord(with: suggestion.replacement)
+            return
+        }
+        if reapplyRetroactiveRepairIfNeeded(suggestion) {
             return
         }
         if suggestion.kind == .revert {
@@ -710,6 +724,7 @@ final class FullKeyboardEngine {
         forgetTypingContext()
         tokenTaps.removeAll()
         finishedWord = nil
+        retroactiveRepair.cursorMoved()
         adaptiveTouch?.forget()
         suggestionSpaceBefore = nil
         target.adjustTextPosition(byCharacterOffset: offset)
@@ -865,9 +880,11 @@ final class FullKeyboardEngine {
     /// (`offeringRevert`); Adaptive touch keeps the word's taps for that revert.
     func deleteBackward(takesSwipeBack: Bool = true, source: String = "key") {
         if deleteHangulBackward() { return }
+        if source == "key", undoRetroactiveRepairIfNeeded() { return }
         // The held space is a boundary question that deletes nothing: ask it before forgetting
         // what Hex typed, and keep the record when it answers, as the text has not changed.
         if takesSwipeBack, dropsHeldSpace() { return }
+        retroactiveRepair.clearTransient()
         forgetTypingContext()
         // Right after a swipe, delete takes back its whole word (and the space it added),
         // unless its experiment asks for one character at a time, as anywhere else.
@@ -900,6 +917,7 @@ final class FullKeyboardEngine {
 
     func deleteWordBackward() {
         commitHangulComposition()
+        retroactiveRepair.clearTransient()
         forgetTypingContext()
         swipedWord = nil
         adaptiveTouch?.forget()
@@ -1014,6 +1032,7 @@ final class FullKeyboardEngine {
         tokenTaps.removeAll()
         swipedWord = nil
         finishedWord = nil
+        retroactiveRepair.clearTransient()
         lastSpaceAt = nil
         layerState.didInsert(ending)
         rebuildLayoutIfNeeded()
@@ -1021,28 +1040,11 @@ final class FullKeyboardEngine {
         return true
     }
 
-    /// The word a space finished, while the next one is typed: that word's space or mark may
-    /// still revise it ("well see" becomes "we'll see"), as Apple's keyboard decides some
-    /// words at the next one.
-    struct FinishedWord {
-        /// The word as it reads now.
-        var text: String
-        /// As you typed it: one you gave an apostrophe yourself is never revised.
-        var typed: String
-        /// The text before the cursor right after its space.
-        var before: String
-        /// Where its letters were tapped, and its space: a space near the letter row's edge
-        /// may have been a letter, and the next word joins it (`AutocorrectEngine.merge`).
-        var taps: [CGPoint]?
-        var space: CGPoint?
-    }
-
     var finishedWord: FinishedWord?
+    var retroactiveRepair = RetroactiveWordRepair.State()
 
     /// Corrects the word before the cursor as `ending` (a space or a closing mark) finishes
-    /// it, and revises the word before it now that this one follows (`AutocorrectEngine.
-    /// revision`); then types `ending`. The strip offers what was typed once delete took
-    /// `ending` back (`offeringRevert`). False, typing nothing, when neither changes.
+    /// it, and revises the word before it now that this one follows (`RetroactiveWordRepair`).
     private func finishWord(ending: String) -> Bool {
         let before = textBefore ?? ""
         guard let token = AutocorrectEngine.currentToken(in: before) else { return false }
@@ -1059,8 +1061,8 @@ final class FullKeyboardEngine {
                first: finished.typed, firstTaps: taps, space: space, second: token,
                before: String(finished.before.dropLast())
            ) {
-            // Two words machine-joined teach nothing.
             adaptiveTouch?.forget()
+            retroactiveRepair.clearTransient()
             let original = finished.text + " " + token
             rememberTypingContext(before: String(before.dropLast(original.count)), inserted: merged + ending)
             for _ in 0..<original.count {
@@ -1083,44 +1085,34 @@ final class FullKeyboardEngine {
         let fix = autocorrect.replacementOnSpace(beforeInput: before, field: field, autocorrectionType: target.autocorrectionType)
         let fixLanguage = autocorrect.lastFixLanguage
         let word = fix?.replacement ?? token
-        var revised: (from: String, to: String)?
-        if let finished = finishedWord, before == finished.before + token, !finished.typed.contains("'"),
-           let to = autocorrect.revision(
-               of: finished.text, before: String(finished.before.dropLast()), next: word,
-               field: field, autocorrectionType: target.autocorrectionType
-           ) {
-            revised = (finished.text, to)
+        if let finished = finishedWord,
+           let revised = evaluateRetroactiveRevision(finished: finished, plainToken: token, nextWord: word, ending: ending, before: before) {
+            swipedWord = nil
+            return commitRetroactiveRevision(
+                revised: revised, token: token, word: word, fix: fix, fixLanguage: fixLanguage, ending: ending, before: before
+            )
         }
-        guard fix != nil || revised != nil else { return false }
-        adaptiveLearning?.finish(token: token, corrected: fix?.replacement, previousRevised: revised != nil, before: before)
-        let original = (revised.map { $0.from + " " } ?? "") + (fix?.original ?? token)
-        let inserted = (revised.map { $0.to + " " } ?? "") + word + ending
-        rememberTypingContext(before: String(before.dropLast(original.count)), inserted: inserted)
-        for _ in 0..<original.count {
+        guard let fix else { return false }
+        retroactiveRepair.clearTransient()
+        adaptiveLearning?.finish(token: token, corrected: fix.replacement, previousRevised: false, before: before)
+        let inserted = word + ending
+        rememberTypingContext(before: String(before.dropLast(fix.original.count)), inserted: inserted)
+        for _ in 0..<fix.original.count {
             target.deleteBackward()
         }
         tokenTaps.removeAll()
         var fields = [
-            TypingLogField("from", .string(fix?.original ?? token)),
+            TypingLogField("from", .string(fix.original)),
             TypingLogField("to", .string(word)),
-            TypingLogField("deleted", .string(original)),
+            TypingLogField("deleted", .string(fix.original)),
             TypingLogField("inserted", .string(inserted)),
         ]
         if ending != " " { fields.append(TypingLogField("ending", .string(ending))) }
-        if let revised { fields.append(TypingLogField("revised", .strings([revised.from, revised.to]))) }
         typingLog?.edit("autocorrect", fields)
         target.insertText(smartened(inserted))
-        var changes: [AutocorrectEngine.AppliedCorrection.Change] = []
-        if let revised {
-            let language = autocorrect.lastRevisionLanguage ?? autocorrect.language
-            changes.append(.init(from: revised.from, to: revised.to, language: language))
-            learning?.record(.autocorrected, typed: revised.from, final: revised.to, language: language.rawValue)
-        }
-        if let fix {
-            changes.append(.init(from: fix.original, to: word, language: fixLanguage))
-            learning?.record(.autocorrected, typed: fix.original, final: word, language: fixLanguage?.rawValue)
-        }
-        recordCorrection(original: original, corrected: String(inserted.dropLast(ending.count)), ending: ending, changes: changes)
+        let changes: [AutocorrectEngine.AppliedCorrection.Change] = [.init(from: fix.original, to: word, language: fixLanguage)]
+        learning?.record(.autocorrected, typed: fix.original, final: word, language: fixLanguage?.rawValue)
+        recordCorrection(original: fix.original, corrected: word, ending: ending, changes: changes)
         swipedWord = nil
         return true
     }
@@ -1179,6 +1171,7 @@ final class FullKeyboardEngine {
             target.insertText(". ")
             tokenTaps.removeAll()
             finishedWord = nil
+            retroactiveRepair.clearTransient()
             lastSpaceAt = nil
             layerState.didInsert(" ")
             rebuildLayoutIfNeeded()
@@ -1213,25 +1206,10 @@ final class FullKeyboardEngine {
         typingLog?.context("space")
     }
 
-    /// The word right before the space just typed, for the next word's revision.
-    private func rememberFinishedWord(typed: String?, taps: [CGPoint]?, space: CGPoint?) {
-        guard let typed, let before = textBefore, before.last == " ",
-              let word = AutocorrectEngine.currentToken(in: String(before.dropLast())) else {
-            finishedWord = nil
-            return
-        }
-        // After a split or a merge the word reads other letters than you typed ("of the" for
-        // "ofthe"): it is remembered as it reads, without taps.
-        guard word.filter({ $0 != "'" }).count == typed.count else {
-            finishedWord = FinishedWord(text: word, typed: word, before: before, taps: nil, space: nil)
-            return
-        }
-        finishedWord = FinishedWord(text: word, typed: typed, before: before, taps: taps, space: space)
-    }
-
     /// `source` names the edit in typing logs; nil when the caller writes its own line.
     func insert(_ text: String, source: String?, at point: CGPoint? = nil) {
         commitHangulComposition()
+        retroactiveRepair.clearTransient()
         swipedWord = nil
         // Anything but the next word's letters ends the chance to revise the word before.
         if !(text.count == 1 && (text.first?.isLetter == true || text == "'")) {
@@ -1346,6 +1324,7 @@ final class FullKeyboardEngine {
         rememberTypingContext(before: before, inserted: rendered)
         target.insertText(rendered)
         finishedWord = nil
+        retroactiveRepair.clearTransient()
         lastSpaceAt = nil
         layerState.didInsert(inserted)
         if layerState.layer == .letters { shift.didType() }
