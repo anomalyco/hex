@@ -410,14 +410,20 @@ sent it.
 load. Each case's `name` says in a sentence what it checks.
 
 - **`read.json`**: about 50 files in `files/`, from a small one to hostile ones, each with the
-  whole expected result. Two cases are generated rather than stored: the small file padded with
-  spaces to exactly 8 MiB (read) and to 8 MiB + 1 byte (`tooLarge`).
+  whole expected result. Compare `skipped` as a set of `{path, reason}` (or counts per reason
+  where `skippedCounts` is set). Two cases are generated rather than stored: the small file
+  padded with spaces to exactly 8 MiB (read) and to 8 MiB + 1 byte (`tooLarge`).
 - **`merge.json`**: a device's lists before, a file already read, the person's choices, and the
-  lists, counts, clashes and refusals after, for the desktop and for a phone. Some cases set
-  lower limits so they stay small. Undo after any case must give back `before` exactly.
-- **`write.json`**: an app's own lists, and the file it must write (compared after parsing,
-  without `madeBy`) with what it must leave out.
-- **`hex-words.schema.json`**: what a writer's output must pass.
+  lists, counts, clashes and refusals after, for the desktop and for a phone (`receiver` is
+  `desktop` or `phone`, with optional per-case `limits`). Undo after any case must give back
+  `before` exactly.
+- **`write.json`**: an app's own lists, and the file it must write (compared after parsing and
+  dropping `madeBy`) with `expect.notExported` compared as a set. Written bytes must be UTF-8
+  without a BOM, pass `hex-words.schema.json`, and read back with nothing skipped.
+- **`hex-words.schema.json`**: JSON Schema 2020-12 for what a writer outputs.
+
+Some files in `files/` are broken on purpose (invalid UTF-8, UTF-16, 10,000 nesting levels);
+keep them byte for byte without reformatting or re-encoding.
 
 How each app loads them:
 

@@ -6,14 +6,7 @@ license = "MIT"
 publish = false
 
 [features]
-default = ["screen", "helper"]
-screen = []
-helper = []
-input = []
 mic = ["dep:cpal"]
-phone = ["helper"]
-hex-client = []
-cli = []
 
 [dependencies]
 anyhow = "1.0.104"
@@ -32,7 +25,6 @@ block2 = "0.6.2"
 capture-core = { path = "../capture-core" }
 core-foundation = "0.10.0"
 core-graphics = "0.24.0"
-core-graphics-types = "0.1.3"
 core-text = "21.0.0"
 objc2 = "0.6.4"
 objc2-app-kit = { version = "0.3.2", features = ["NSPasteboard", "NSPasteboardItem"] }

@@ -1343,7 +1343,7 @@ mod session_lookup {
         };
         assert_eq!(wildcard.address(), Some("127.0.0.1:4096".parse().unwrap()));
         assert_eq!(addr("https://10.0.0.2").as_deref(), Some("10.0.0.2:443"));
-        assert_eq!(addr("http://studio.example.ts.net:4096"), None);
+        assert_eq!(addr("http://devbox.example.ts.net:4096"), None);
         assert_eq!(addr("nonsense"), None);
     }
 

@@ -297,6 +297,7 @@ mod tests {
         unsafe { CFRetained::from_raw(NonNull::new(sample).unwrap()) }
     }
 
+    /// Driven by `python3 perf/run-encoder-memory.py <out.json> <pool:0|1> <label>`.
     #[test]
     #[ignore = "opt-in native memory probe; requires HEX_MEMORY_OUT"]
     fn headless_encoder_memory() {

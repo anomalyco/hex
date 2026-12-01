@@ -837,7 +837,7 @@ unmeasured and keeps the 38 pt strip it had (247, 254 and 266 pt). Apple's keybo
 the same keycaps, but upright its panel is 7 pt taller under the keys on an 844 to 874 pt
 iPhone and 2 pt shorter on a 900 pt or taller one, so on iOS 26 Hex's rows sit 7 pt higher
 (row 4 whole, 260 pt) or 2 pt lower (270 pt) to stay on Apple's (`KeyboardMetrics.appleRowsAreIOS26`);
-the SE is the same on both. iOS 18 is unmeasured (the Studio has no iOS 18 simulator) and
+the SE is the same on both. iOS 18 is unmeasured (no iOS 18 simulator installed) and
 keeps the iOS 27 rows Hex drew there before.
 Turned, the bar is 44 pt with 6 pt to row 1 and the keyboard 204 pt (32 pt keycaps on a 40 pt pitch); on iOS
 26 Apple's turned keycaps are 27.33 pt on a 35.33 pt pitch ending 4 pt above the bottom, and
@@ -1372,7 +1372,7 @@ emoji font draws them. Nothing leaves the iPhone.
 ## GPU Dot Scope (`HEXShared/DotScope.swift`, `DotScopeShader.metal`)
 
 Both `HEXMobile` and `HEXKeyboard` render Hex's desktop menu-bar braided
-oscilloscope (`src/dot_scope.rs`, `src/rune_hud.wgsl`) at native display
+oscilloscope (`src/rune_hud/dot_scope.rs`, `src/rune_hud.wgsl`) at native display
 refresh via `CAMetalLayer` + `CADisplayLink`, pausing at 0% CPU/GPU once
 settled in idle. The keyboard extension mounts it only while a capture or
 transcription is active and shows a static `Canvas` dot row at rest, so a

@@ -15,7 +15,7 @@ commands through each OS's thin adapter (`linux/app`, `windows/rune`); macOS's
 host is `macos_rune::control`. A command the running Hex can't do on its OS
 answers `unsupported` at runtime (exit 1) instead of being missing from the
 CLI; `hex status --json` lists the OS's `capabilities`. Today that is
-`screenshot` outside macOS and the local `model`
+`screenshot` outside macOS, `typed-text` outside Linux, and the local `model`
 tools on macOS.
 
 On Windows a terminal runs `hex` as `hex.com`, a console program that runs
@@ -55,12 +55,13 @@ hex
 ├── model
 │   ├── list                       every model, its languages and size, installed or not
 │   ├── use <id> [--language L]    installed models only; never downloads or repairs
+│   ├── switch <id> [--language L] switch to an installed model, or download it first
 │   ├── install [id] [--language L] download, then switch to it (default: the selected model)
 │   ├── cancel                     stop a download or load in progress
-│   ├── import <path> [--name N]   Labs: check and copy in a GGUF; prints its custom-… id
-│   ├── rename <id> <name>         Labs: an import's picker name
-│   ├── repair <id>                Labs: rehash Hex's copy; ready again if it still matches
-│   ├── remove <id>                Labs: Hex's copy of an import (not the selected model)
+│   ├── import <path> [--name N]   check and copy in a GGUF; prints its custom-… id
+│   ├── rename <id> <name>         an import's picker name
+│   ├── repair <id>                rehash Hex's copy; ready again if it still matches
+│   ├── remove <id>                Hex's copy of an import (not the selected model)
 │   └── status|devices|check|transcribe <wav>  Linux and Windows, run in this process
 ├── commands
 │   ├── init                       create ~/.config/hex (local, no running Hex needed)
@@ -306,7 +307,7 @@ are still writing is refused with `busy`. Every action is idempotent.
 optional), a path, or `latest` (newest readable completed package, not a paste receipt).
 `show` reads [both formats](hex-annotation.md) in place. `send` on legacy originals
 is refused rather than modifying them. `list`, `show`, and `route` read the captures
-folder and need only the experiment; `send` needs captures on and a listening
+folder without needing the listener; `send` needs Annotate on and a listening
 Hex. `send` with `--to` takes a session ID; for the newest capture it also
 takes a name its route lists, and it acts as the capsule's pick, so the
 capsule's Undo follows it. Without `--to` it goes where the capture's route
@@ -513,13 +514,13 @@ dictation {action, print?, raw?}                 action: start | stop | toggle |
 paste-last
 typed-text
 meeting-record {title?} | meeting-stop | meeting-copy-last | meeting-delete {id}
-settings-get {key?} | settings-set {key, value}
-model-list | model-use {model, language?} | model-install {model, language?} | model-cancel
-window-show {pane?} | window-hide
+settings-get {key?} | settings-set {key, value} | settings-apply {values}
+model-list | model-use {model, language?} | model-switch {model, language?} | model-install {model, language?} | model-cancel
+window-show {pane?} | window-hide | screenshot {action?}
 onboarding-reset
 history-clear | check-for-updates | launch-at-login {enabled?}
 vocabulary-list | vocabulary-add {term, sounds_like} | vocabulary-remove {term}
-scrawl-capture {action}                          action: start | stop | cancel | status; `capture` experiment
+scrawl-capture {action}                          action: start | stop | cancel | status; Annotate
 scrawl-capture-list {limit?} | scrawl-capture-show {capture}
 scrawl-capture-send {capture, to?, always?} | scrawl-capture-route {capture, ask_jev}
 ```
@@ -762,15 +763,15 @@ support this lab.
   another channel than the build's offers that channel's current release
   ("Switch to Stable 2.3.1" in the window); Hex installs it only once you
   confirm there. Versions are never compared.
-- With the `capture` experiment, `capture.*` keys appear:
+- Annotate exposes `capture.*` keys:
   `capture.enabled`, `capture.hotkey` (default `option+shift+s`),
-  `capture.list_hotkey` (the capsule's send-to list, default
-  `option+shift+v`), `capture.transcriber`, `capture.folder`,
-  `capture.media_days`, `capture.bundle_days`, `capture.routing`,
+  `capture.replay_hotkey` (reopen the last capture's capsule),
+  `capture.transcriber`, `capture.folder`, `capture.media_days`,
+  `capture.bundle_days`, `capture.routing`, and
   `capture.show_overlays_in_recordings` (default off; on lets screen
-  recordings, Hex's captures included, show its overlays), and
-  capture shortcuts need a key, and `capture.enabled on` needs both free; on
-  a Mac whose Paste Last is still ⌥⇧V, rebind one of the two first.
+  recordings, Hex's captures included, show its overlays). Capture shortcuts
+  require a non-modifier key and must not collide with active dictation or
+  Paste Last bindings.
 - `meetings.retention` is `day`, `week`, `month`, `forever`, or `none` (the
   default: meetings recorded since the default began are kept 7 days, and
   older ones stay until you choose). Hex moves meetings that ended longer

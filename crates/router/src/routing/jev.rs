@@ -1,6 +1,6 @@
 //! Jev routing (`"experiments": {"jevRouting": true}`, on top of smart routing): instead of
 //! weighing words, Scrawl asks Jev, TypeSafe's System One model behind OpenCode's gateway, which
-//! of the recent open root sessions a capture is about (`docs/routing.md`).
+//! of the recent open root sessions a capture is about.
 //!
 //! Deterministic sources still decide first: an address, a `routing.sites` rule, a page's
 //! `/sdk.js` session, a publisher marker and a localhost port ([`settled`]). Jev replaces only the
@@ -1923,7 +1923,7 @@ impl Subject<'_> {
     }
 }
 
-/// The line logging a decision (schema in `docs/routing.md`).
+/// The line logging a decision.
 pub fn decision_line(
     kind: &str,
     subject: Subject,
@@ -2011,7 +2011,7 @@ impl Action {
 }
 
 /// A correction to a route. The app's captures and `scrawl router correct` both log through
-/// [`Correction::log`] (schema in `docs/routing.md`).
+/// [`Correction::log`].
 #[derive(Clone, Copy, Debug)]
 pub struct Correction<'a> {
     pub kind: &'a str,
@@ -2053,7 +2053,7 @@ impl Correction<'_> {
     }
 }
 
-/// Checks a correction line against the schema in `docs/routing.md` and appends it. Every
+/// Checks a correction line against the schema and appends it. Every
 /// correction comes through here: the app's, `scrawl router correct` and `scrawl router log`.
 pub fn write_correction(line: &Value) -> Result<()> {
     check(line)?;
@@ -2222,9 +2222,9 @@ mod tests {
             address: None,
             clues,
             candidates: vec![
-                candidate("ses_home", "HOME", "/Users/k", 9_000),
-                candidate("ses_hex", "HEX", "/Users/k/code/hex", 10_000),
-                candidate("ses_board", "PROBLEMS", "/Users/k/code/board", 8_000),
+                candidate("ses_home", "HOME", "/Users/example", 9_000),
+                candidate("ses_hex", "HEX", "/Users/example/code/hex", 10_000),
+                candidate("ses_board", "PROBLEMS", "/Users/example/code/board", 8_000),
             ],
             now_ms: 100_000,
             url: None,
@@ -2334,12 +2334,12 @@ mod tests {
         let terminal = Clue::new(
             Source::Terminal,
             Pointer::Folder(smart::Folder {
-                path: "/Users/k/code/board".into(),
-                root: "/Users/k/code/board".into(),
+                path: "/Users/example/code/board".into(),
+                root: "/Users/example/code/board".into(),
                 tree: true,
                 repo: None,
             }),
-            "the terminal's focused pane is in /Users/k/code/board",
+            "the terminal's focused pane is in /Users/example/code/board",
         );
         let (judgement, record) = run(&evidence(vec![terminal]), &Thresholds::default());
         let Decision::Offer { choices } = &judgement.decision else {
@@ -2540,12 +2540,12 @@ mod tests {
         let terminal = Clue::new(
             Source::Terminal,
             Pointer::Folder(smart::Folder {
-                path: "/Users/k/code/hex/src".into(),
-                root: "/Users/k/code/hex".into(),
+                path: "/Users/example/code/hex/src".into(),
+                root: "/Users/example/code/hex".into(),
                 tree: true,
                 repo: None,
             }),
-            "the terminal's focused pane is in /Users/k/code/hex/src",
+            "the terminal's focused pane is in /Users/example/code/hex/src",
         );
         let said = Clue::new(
             Source::Speech,
@@ -2564,7 +2564,7 @@ mod tests {
         let targets = sent["state"]["targets"].as_object().unwrap();
         assert_eq!(
             targets["t1"],
-            "HEX [/Users/k/code/hex] (active 1 min ago) \u{2014} recent: user: last words in ses_hex"
+            "HEX [/Users/example/code/hex] (active 1 min ago) \u{2014} recent: user: last words in ses_hex"
         );
         assert_eq!(
             targets["t2"],
@@ -2573,7 +2573,7 @@ mod tests {
         let criteria = &sent["questions"]["target"]["criteria"];
         assert_eq!(
             criteria["t1"],
-            "HEX \u{2014} project: /Users/k/code/hex (active 1 min ago) \u{2014} recent: user: last words in ses_hex"
+            "HEX \u{2014} project: /Users/example/code/hex (active 1 min ago) \u{2014} recent: user: last words in ses_hex"
         );
         assert!(
             criteria["t2"]
@@ -2583,7 +2583,7 @@ mod tests {
         );
         assert_eq!(
             criteria["t3"],
-            "PROBLEMS \u{2014} project: /Users/k/code/board (active 1 min ago) \u{2014} recent: user: last words in ses_board"
+            "PROBLEMS \u{2014} project: /Users/example/code/board (active 1 min ago) \u{2014} recent: user: last words in ses_board"
         );
         for key in ["t1", "t2", "t3"] {
             assert!(
@@ -2619,11 +2619,11 @@ mod tests {
         let sent = SENT.with(|s| s.borrow().clone()).unwrap();
         assert_eq!(
             sent["state"]["targets"]["t1"],
-            "HEX [/Users/k/code/hex] (active 1 min ago)"
+            "HEX [/Users/example/code/hex] (active 1 min ago)"
         );
         assert_eq!(
             sent["questions"]["target"]["criteria"]["t1"],
-            "HEX \u{2014} project: /Users/k/code/hex (active 1 min ago)"
+            "HEX \u{2014} project: /Users/example/code/hex (active 1 min ago)"
         );
         let instructions = sent["questions"]["target"]["instructions"]
             .as_str()
@@ -2983,12 +2983,12 @@ mod tests {
             Clue::new(
                 Source::Terminal,
                 Pointer::Folder(smart::Folder {
-                    path: "/Users/k/code/unmatched".into(),
-                    root: "/Users/k/code/unmatched".into(),
+                    path: "/Users/example/code/unmatched".into(),
+                    root: "/Users/example/code/unmatched".into(),
                     tree: true,
                     repo: None,
                 }),
-                "terminal in /Users/k/code/unmatched",
+                "terminal in /Users/example/code/unmatched",
             ),
             Clue::new(
                 Source::Viewed,

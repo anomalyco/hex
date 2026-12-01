@@ -2497,8 +2497,8 @@ mod tests {
     #[test]
     fn a_chosen_model_not_found_at_startup_is_retried_once() {
         let chosen = Model {
-            provider: "console-anthropic".into(),
-            id: "claude-fable-5-2".into(),
+            provider: "example".into(),
+            id: "rewrite-model".into(),
             variant: None,
         };
         let mut posts = 0;
@@ -2512,7 +2512,7 @@ mod tests {
                 posts += 1;
                 Ok(if posts == 1 {
                     Response::Error {
-                        message: "Model not found: console-anthropic/claude-fable-5-2".into(),
+                        message: "Model not found: example/rewrite-model".into(),
                     }
                 } else {
                     Response::Success {

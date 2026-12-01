@@ -62,7 +62,9 @@ const DIGITAL_SILENCE_PEAK: f32 = 1.0e-4;
 /// Whether 16 kHz mono `samples` are digital silence, which needs no detector
 /// to rule out speech.
 fn digital_silence(samples: &[f32]) -> bool {
-    samples.iter().all(|sample| sample.abs() < DIGITAL_SILENCE_PEAK)
+    samples
+        .iter()
+        .all(|sample| sample.abs() < DIGITAL_SILENCE_PEAK)
 }
 
 /// Whether `samples` surely hold no speech: digital silence, or the detector

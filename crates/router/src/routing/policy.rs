@@ -1,5 +1,5 @@
 //! Who may send on their own (`routing.autoSend`), the apps no rule may name, and the rules
-//! Scrawl offers once picks agree (`router/learned.json`). See `docs/routing.md`.
+//! Scrawl offers once picks agree (`router/learned.json`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
