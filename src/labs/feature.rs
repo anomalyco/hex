@@ -221,6 +221,7 @@ define_features! {
     StopPhrase => labs(stop_phrase), "stop-phrase", Dictation, Everyone, EVERY, 20261116, extra: ["labs.stop_phrase_text"];
     HoldThroughKeys => labs(hold_through_keys), "hold-through-keys", Shortcuts, Everyone, MACOS_WINDOWS, 20261116;
     ModesEditor => labs(modes_editor), "modes-editor", Output, Everyone, EVERY, 20261118;
+    SkipShortRewrites => labs(skip_short_rewrites), "skip-short-rewrites", Output, Everyone, EVERY, 20261201;
     DropTranscribe => labs(drop_transcribe), "drop-transcribe", Models, Everyone, EVERY, 20261113;
     PasteLastPicker => labs(paste_last_picker), "paste-last-picker", History, Dev, MACOS, 20261119;
     VocabularyFiles => labs(vocabulary_files), "vocabulary-files", Dictation, Everyone, EVERY, 20261120;

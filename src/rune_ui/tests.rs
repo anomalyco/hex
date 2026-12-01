@@ -967,6 +967,45 @@ fn neutral_voice_shows_in_modes_only_with_its_lab_and_toggles_the_mode() {
     );
 }
 
+/// Labs › Paste short dictations fast's Modes row shows only with
+/// its lab and the mode's rewrite on, and sets the mode's cutoff (#3206).
+#[test]
+fn short_dictation_cutoff_shows_in_modes_only_with_its_lab() {
+    let mut rt = runtime("mac-labs", true, (980.0, 2000.0));
+    crate::labs::Feature::ModesEditor.set(&mut rt.state.settings, true);
+    rt.state
+        .settings
+        .dictation_processing
+        .default_mode
+        .post_processing
+        .enabled = true;
+    rt.invalidate();
+    settle(&mut rt);
+    tap(&mut rt, "nav-modes");
+    settle(&mut rt);
+    assert!(rt.find("skip-short-rewrites").is_none(), "off, no row");
+
+    crate::labs::Feature::SkipShortRewrites.set(&mut rt.state.settings, true);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        rt.find("skip-short-rewrites").is_some(),
+        "on, the row shows"
+    );
+    tap(&mut rt, "skip-short-rewrites/cutoff/segment3");
+    let cutoff = |rt: &Runtime<Ui>| {
+        rt.state
+            .settings
+            .dictation_processing
+            .default_mode
+            .post_processing
+            .skip_under_words
+    };
+    assert_eq!(cutoff(&rt), 30);
+    tap(&mut rt, "skip-short-rewrites/cutoff/segment0");
+    assert_eq!(cutoff(&rt), 0, "Off always rewrites");
+}
+
 /// Labs › Rewrite as a prompt's Modes row shows only with its lab, toggles
 /// the selected mode, and turns that mode's Neutral voice off.
 #[cfg(target_os = "macos")]

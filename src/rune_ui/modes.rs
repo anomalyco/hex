@@ -34,6 +34,7 @@ use transformations::transformations;
 
 mod neutral_voice;
 mod prompt_rewrite;
+mod short_rewrite;
 mod transformations;
 
 const LIST_WIDTH: f32 = 240.0;
@@ -1312,6 +1313,7 @@ fn processing(
     rows.extend(prompt_rewrite::row(ui, p));
     if enabled {
         rows.extend(models::rows(ui, p, Target::Mode(selection), layer));
+        rows.extend(short_rewrite::row(ui, p));
         rows.push(setting_row(
             p,
             "deadline",

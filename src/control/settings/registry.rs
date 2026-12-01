@@ -488,6 +488,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal, then constraints, done when, and open questions (macOS)",
     ),
     key(
+        "labs.skip_short_rewrites",
+        Kind::Bool,
+        "Labs: paste dictations shorter than a mode's word cutoff without the OpenCode rewrite; set the cutoff for each mode in Modes",
+    ),
+    key(
         "labs.cleanup_tagger",
         Kind::Bool,
         "Labs: remove ums, repeated words, false starts, and spoken self-corrections from English dictations with a small model on this Mac that only removes words; turning it on downloads the 26 MB model at the next dictation (macOS)",
