@@ -418,7 +418,9 @@ distance: a turn or pause no key of the word explains costs, and so does a key t
 goes straight through without a pause on it), and weighed with the model's word-pair
 frequency after the word before. A straight stroke runs over the letters between its
 ends, so the path alone can't tell "tired" from "tied" or "wire" from "write" (X
-tester: guesses didn't account for the letters under the swipe); a pause on r can.
+tester: guesses didn't account for the letters under the swipe); a pause on r can, and a
+small single-key loop or stationary hold disambiguates doubled letters ("too" from "to",
+"off" from "of", "poll" from "pool") with 240 Hz coalesced touches feeding the stroke.
 English contractions, which the Google Books model barely counts, and your own words
 (Contacts names and other `UILexicon` terms, one-word
 text replacements, words you kept) are read beside it. It never reads a slur, and reads
