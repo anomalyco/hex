@@ -240,7 +240,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                     }
                     v.isPressed = true; cursorSlide = null; spaceGesture.down(e.x, e.y, e.eventTime)
                     spacePoint = KeyPoint((v.left + e.x).toDouble(), (bottom.top - rows.top + e.y).toDouble())
-                    postDelayed(holdSpace, ViewConfiguration.getLongPressTimeout().toLong())
+                    postDelayed(holdSpace, ime.feedback.holdDelay.space(ViewConfiguration.getLongPressTimeout().toLong()))
                 }
                 MotionEvent.ACTION_MOVE -> if (v.isPressed) {
                     val characters = spaceGesture.move(e.x, e.y, e.eventTime)
@@ -744,7 +744,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         item?.performClick()
     }
 
-    /** Touches for a key that types as it lifts: pressed, its pop-up, after [KeyboardMetrics.HOLD_MS] its held
+    /** Touches for a key that types as it lifts: pressed, its pop-up, after Labs › Keyboard › Hold delay ([HoldDelay]) its held
      * options to slide over, and on lifting (or when another key goes down first) [type] with the option
      * chosen, or null for the key's own. [ordered]: the held row keeps its order wherever the key is. [flicks]: a sideways slide opens the held options at
      * once and the finger already picks among them. [talks]: held still for [KeyboardMetrics.TALK_HOLD_MS], the key
@@ -791,7 +791,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                             // Labs › Keyboard › Click when a hold opens: the press's click, felt as the options appear.
                             if (ime.feedback.holdClick && ime.feedback.haptics) tap(context, true, Tap.Press)
                         }
-                        postDelayed(pendingAccents!!, KeyboardMetrics.HOLD_MS)
+                        postDelayed(pendingAccents!!, ime.feedback.holdDelay.millis)
                     }
                 }
                 MotionEvent.ACTION_MOVE -> {
