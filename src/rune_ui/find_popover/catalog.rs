@@ -95,14 +95,7 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
             tr("Pastes your words as Hex heard them"),
         );
     }
-    add(g, "transcription", false, tr("Speech model"), "");
-    if crate::transcription::models::definition(ui.settings.transcription.model)
-        .language_choices()
-        .len()
-        > 1
-    {
-        add(g, "transcription-language", false, tr("Language"), "");
-    }
+    add(g, "transcription-language", false, tr("Language"), "");
     if super::general::chinese::shown(ui) {
         add(
             g,
@@ -112,13 +105,14 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
             tr("Simplified or Traditional characters for Chinese dictation"),
         );
         add(
-            g,
+            Pane::Output,
             "cjk-spacing",
             false,
             tr("Space between Chinese and English"),
             tr("Adds a space between Chinese characters and English words or numbers"),
         );
     }
+    add(g, "transcription", false, tr("Speech model"), "");
     add(g, "vocabulary", false, tr("Vocabulary"), "");
     add(g, "microphone", false, tr("Microphone"), "");
     add(

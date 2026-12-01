@@ -83,6 +83,7 @@ fn state(ui: &Ui, def: &ModelDefinition, language: &str) -> State {
     if let Some((label, fraction)) = picker::preparation(ui, def) {
         State::Preparing { label, fraction }
     } else if picker::transcription_selection_is_active(&ui.settings.transcription, def, ready)
+        && ui.settings.transcription.language == language
         // A selected import that is missing or changed isn't what Hex runs.
         && (!def.id.is_custom() || def.available())
     {

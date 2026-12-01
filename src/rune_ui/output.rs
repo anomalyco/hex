@@ -10,7 +10,7 @@ use rune_kit::{Button, ButtonVariant, TextInput};
 
 use super::controls::{
     ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, button, card, folding,
-    note, page, raised, select_sized, setting_row, status_dot,
+    note, page, raised, select_sized, setting_row, status_dot, toggle_row,
 };
 use super::icons::MIC;
 use super::lists::{Tone, tone_tag};
@@ -209,6 +209,9 @@ pub(super) fn pane(ui: &Ui, p: Paint, reduced: bool, layer: &mut Vec<El>) -> El 
     if ui.settings.labs.dictation_style {
         content = content.child(dictation_style(ui, p, layer));
     }
+    if super::general::chinese::shown(ui) {
+        content = content.child(chinese_spacing(ui, p));
+    }
     content = content.child(every_dictation(ui, p, &processing.default_mode));
     #[cfg(target_os = "linux")]
     if ui.settings.labs.typed_text {
@@ -389,6 +392,26 @@ fn every_dictation(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
         tr("Every dictation"),
         tr("Runs top to bottom"),
         rows,
+    )
+}
+
+/// Space between Chinese characters and English words or numbers, shown in
+/// Output while Chinese or Cantonese is the dictation language.
+fn chinese_spacing(ui: &Ui, p: Paint) -> El {
+    card(
+        p,
+        "chinese-output",
+        vec![toggle_row(
+            p,
+            "cjk-spacing",
+            tr("Space between Chinese and English"),
+            tr("Adds a space between Chinese characters and English words or numbers"),
+            ui.settings.cjk_spacing,
+            |ui: &mut Ui| {
+                let spacing = !ui.settings.cjk_spacing;
+                ui.update(|settings| settings.cjk_spacing = spacing);
+            },
+        )],
     )
 }
 

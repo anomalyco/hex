@@ -129,8 +129,13 @@ pub(super) fn poll(ui: &mut Ui) -> bool {
         match result {
             Ok(id) => {
                 let model = TranscriptionModelId::Custom(id);
+                let target = if onboarding {
+                    ui.settings.transcription.language.as_str()
+                } else {
+                    super::picker::language(ui)
+                };
                 let language = crate::transcription::models::definition(model)
-                    .language_for(&ui.settings.transcription.language)
+                    .language_for(target)
                     .to_owned();
                 if onboarding {
                     super::found_choice::prepare(ui, TranscriptionSelection { model, language });
