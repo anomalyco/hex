@@ -313,6 +313,9 @@ impl Feature {
             Self::LiquidGlassHud => {
                 "Give the dictation HUD a subtle smoked Liquid Glass surround, a center-out phosphor wake when recording starts, and a hover control that locks a held dictation hands-free and finishes it once locked; processing stays stock (macOS)"
             }
+            Self::VoiceRemote => {
+                "Run short standalone spoken commands such as \"scroll down\", \"scroll to bottom\", \"go to <session>\", and \"go back\" silently without touching the clipboard or moving the pointer, with a brief HUD echo (macOS, developer builds)"
+            }
         }
     }
 }

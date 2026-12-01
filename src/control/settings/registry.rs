@@ -879,6 +879,12 @@ pub(super) const KEYS: &[Key] = &[
          does what the dictation shortcut and `hex dictation toggle` do (macOS)",
     ),
     key(
+        "labs.voice_remote",
+        Kind::Bool,
+        "Labs: short standalone spoken commands scroll and switch OpenCode sessions silently \
+         with a brief HUD echo instead of pasting (macOS, developer builds)",
+    ),
+    key(
         "labs.voice_prompt",
         Kind::Bool,
         "Labs: a spoken phrase inside a dictation hands the mode's OpenCode model a one-off \

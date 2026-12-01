@@ -262,6 +262,10 @@ pub struct LabsSettings {
     /// Control Center's Mic Mode can offer Voice Isolation (macOS, Labs ›
     /// Voice isolation).
     pub voice_isolation: bool,
+    /// Short standalone spoken commands scroll and switch OpenCode sessions
+    /// silently with a brief HUD echo instead of pasting (macOS developer
+    /// builds, Labs › Voice remote).
+    pub voice_remote: bool,
     /// The meeting capsules float on a running XWayland on Wayland desktops without layer-shell, such as GNOME (Linux, issue 1274).
     pub gnome_meeting_capsules: bool,
     /// Annotate's capsule and ink float on a running XWayland on Wayland desktops without layer-shell, such as GNOME (Linux).
@@ -618,6 +622,7 @@ impl Default for LabsSettings {
             indicator_follows_mouse: false,
             liquid_glass_hud: false,
             voice_isolation: false,
+            voice_remote: false,
             annotate_replay: false,
             opencode_in_wsl: false,
             yolo_mode: false,

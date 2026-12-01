@@ -394,3 +394,19 @@ fn liquid_glass_hud_lab_switch_is_off_by_default_and_flips_through_accessibility
     assert!(rt.state.settings.labs.liquid_glass_hud);
     assert!(states(&node(&rt, "lab-liquid-glass-hud")).contains(&"checked"));
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn voice_remote_lab_switch_is_off_by_default_and_flips_through_accessibility() {
+    let mut rt = runtime("mac-labs");
+    assert!(!rt.state.settings.labs.voice_remote);
+    let row = node(&rt, "lab-voice-remote");
+    assert_eq!(row["role"], "switch");
+    assert_eq!(name(&row), "Voice remote");
+    assert!(!states(&row).contains(&"checked"));
+
+    assert!(rt.accessibility_action("lab-voice-remote", Action::Click, None));
+    settle(&mut rt);
+    assert!(rt.state.settings.labs.voice_remote);
+    assert!(states(&node(&rt, "lab-voice-remote")).contains(&"checked"));
+}

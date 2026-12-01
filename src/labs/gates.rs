@@ -408,6 +408,15 @@ pub fn liquid_glass_hud() -> bool {
     feature_on(Feature::LiquidGlassHud)
 }
 
+/// Labs › Voice remote: short standalone spoken commands scroll the
+/// OpenCode or frontmost window and switch OpenCode sessions silently, with
+/// a brief HUD echo and no paste (macOS developer builds; read only when a
+/// shortcut capture starts or finishes, so nothing runs while the lab is off).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn voice_remote() -> bool {
+    feature_on(Feature::VoiceRemote)
+}
+
 /// Dictation's microphone opens through Apple's voice processing, so Control
 /// Center's Mic Mode can offer Voice Isolation (macOS; read as each dictation
 /// stream opens, and when an idle one may be replaced).
