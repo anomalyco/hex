@@ -32,7 +32,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use super::Speakers;
-use super::calibrate::{Calibration, calibrate};
+use super::calibrate::{
+    Calibration, CalibrationReading, LIVE_SETTLE_HORIZON_MS, Timing, calibrate, calibrate_settled,
+};
 use super::evidence::{self, Evidence, Interval};
 use super::floor::local_floor;
 #[cfg(test)]
@@ -147,6 +149,62 @@ fn derive(entries: &[TranscriptEntry], evidence: &[Evidence]) -> (Named, Summary
     derive_timed(entries, &[], evidence)
 }
 
+/// Consecutive severely degraded live passes required to drop an already
+/// proven `Healthy` call to `Unhealthy`.
+const HYSTERESIS_UNHEALTHY_STREAK: u8 = 3;
+
+/// Stateful live calibration hysteresis preventing in-flight microphone lag
+/// and boundary oscillations around 80% from flashing live names to `Them`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct CalibrationHysteresis {
+    last_healthy: Option<Timing>,
+    unhealthy_streak: u8,
+}
+
+impl CalibrationHysteresis {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub(super) fn stabilize(&mut self, reading: CalibrationReading) -> Calibration {
+        if let Calibration::Healthy(timing) = reading.calibration {
+            self.last_healthy = Some(timing);
+            self.unhealthy_streak = 0;
+            return Calibration::Healthy(timing);
+        }
+        let Some(prev_timing) = self.last_healthy else {
+            return reading.calibration;
+        };
+        let severely_degraded = match reading.settled_ratio {
+            Some((explained_ms, lit_ms)) => lit_ms > 0 && explained_ms * 5 < lit_ms * 3,
+            None => reading.calibration == Calibration::Unhealthy,
+        };
+        if severely_degraded {
+            self.unhealthy_streak = self.unhealthy_streak.saturating_add(1);
+            if self.unhealthy_streak >= HYSTERESIS_UNHEALTHY_STREAK {
+                return Calibration::Unhealthy;
+            }
+        } else {
+            self.unhealthy_streak = 0;
+        }
+        Calibration::Healthy(prev_timing)
+    }
+}
+
+fn live_horizon_ms(entries: &[TranscriptEntry], evidence: &[Evidence]) -> u64 {
+    let max_entry = entries.iter().map(|e| e.end_ms).max().unwrap_or(0);
+    let max_ev = evidence
+        .iter()
+        .filter_map(|ev| match ev {
+            Evidence::Floor { at_ms, .. } | Evidence::Untrusted { at_ms, .. } => Some(*at_ms),
+            Evidence::Participant(p) => Some(p.at_ms),
+            Evidence::Correction(_) => None,
+        })
+        .max()
+        .unwrap_or(0);
+    max_entry.max(max_ev)
+}
+
 #[cfg(test)]
 fn derive_timed(
     entries: &[TranscriptEntry],
@@ -154,7 +212,7 @@ fn derive_timed(
     evidence: &[Evidence],
 ) -> (Named, Summary) {
     let mut cache = SessionVoiceCache::default();
-    derive_with_voice(None, entries, entry_words, evidence, &mut cache)
+    derive_with_voice(None, entries, entry_words, evidence, &mut cache, None)
 }
 
 fn derive_with_voice(
@@ -163,12 +221,20 @@ fn derive_with_voice(
     entry_words: &[Vec<WordTiming>],
     evidence: &[Evidence],
     voice_cache: &mut SessionVoiceCache,
+    live_hysteresis: Option<&mut CalibrationHysteresis>,
 ) -> (Named, Summary) {
     let from = |source: MeetingSource| entries.iter().filter(move |entry| entry.source == source);
-    let calibration = calibrate(
-        &local_floor(evidence),
-        &speech(from(MeetingSource::Microphone)),
-    );
+    let floor_intervals = local_floor(evidence);
+    let mic_stretches = speech(from(MeetingSource::Microphone));
+    let calibration = match live_hysteresis {
+        Some(hysteresis) => {
+            let settled_ms =
+                live_horizon_ms(entries, evidence).saturating_sub(LIVE_SETTLE_HORIZON_MS);
+            let reading = calibrate_settled(&floor_intervals, &mic_stretches, Some(settled_ms));
+            hysteresis.stabilize(reading)
+        }
+        None => calibrate(&floor_intervals, &mic_stretches),
+    };
     let (mut resolved_entries, resolved_words, mut attributions) =
         resolve_entries_with_words(entries, entry_words, evidence, calibration);
     if let Some(dir_and_model) = directory_and_model {
@@ -224,7 +290,7 @@ fn named(
     lab_on: bool,
 ) -> (Named, Option<Summary>) {
     let mut cache = SessionVoiceCache::default();
-    named_timed(directory, entries, &[], known, &mut cache, lab_on)
+    named_timed(directory, entries, &[], known, &mut cache, None, lab_on)
 }
 
 fn named_timed(
@@ -233,6 +299,7 @@ fn named_timed(
     entry_words: &[Vec<WordTiming>],
     known: &mut Speakers,
     voice_cache: &mut SessionVoiceCache,
+    mut live_hysteresis: Option<&mut CalibrationHysteresis>,
     lab_on: bool,
 ) -> (Named, Option<Summary>) {
     let evidence = if lab_on {
@@ -244,6 +311,9 @@ fn named_timed(
         Vec::new()
     };
     if evidence.is_empty() {
+        if let Some(hysteresis) = live_hysteresis.as_deref_mut() {
+            hysteresis.reset();
+        }
         let speakers = Speakers::default();
         return (Named { speakers, entries }, None);
     }
@@ -253,8 +323,14 @@ fn named_timed(
         .then(model::installed_or_kick_background)
         .flatten();
     let dir_and_model = model_path.as_deref().map(|mp| (directory, mp));
-    let (named, summary) =
-        derive_with_voice(dir_and_model, &entries, entry_words, &evidence, voice_cache);
+    let (named, summary) = derive_with_voice(
+        dir_and_model,
+        &entries,
+        entry_words,
+        &evidence,
+        voice_cache,
+        live_hysteresis,
+    );
     (named.keeping_ids(known), Some(summary))
 }
 
@@ -301,6 +377,7 @@ fn name_transcript_timed_when(
         entry_words,
         &mut known,
         &mut voice_cache,
+        None,
         lab_on,
     );
     if let Some(summary) = summary {
@@ -341,6 +418,10 @@ pub struct LiveNames {
     handed: Speakers,
     /// What the call had shown of its speaking mark, last time.
     calibration: Option<Calibration>,
+    /// Settled-turn hysteresis preventing live microphone lag wipeouts.
+    hysteresis: CalibrationHysteresis,
+    /// Directory of the active recording, resetting hysteresis on change.
+    directory: Option<std::path::PathBuf>,
     /// Ephemeral in-RAM clip embeddings for this recording only.
     voice_cache: SessionVoiceCache,
 }
@@ -386,12 +467,17 @@ impl LiveNames {
         entry_words: &[Vec<WordTiming>],
         lab_on: bool,
     ) -> Vec<TranscriptEntry> {
+        if self.directory.as_deref() != Some(directory) {
+            self.hysteresis.reset();
+            self.directory = Some(directory.to_path_buf());
+        }
         let (named, summary) = named_timed(
             directory,
             entries,
             entry_words,
             &mut self.known,
             &mut self.voice_cache,
+            Some(&mut self.hysteresis),
             lab_on,
         );
         // Once for each change in how the call is judged, not at every

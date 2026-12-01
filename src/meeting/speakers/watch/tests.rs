@@ -101,13 +101,14 @@ fn only_a_call_app_hex_can_read_gets_a_reader() {
     ] {
         assert!(readable(other).is_none(), "{other}");
     }
-    // The lab is off in a test: no thread, whatever the call app.
+    // With the lab off: no thread, whatever the call app.
     let (_stop, clock, first_audio) = clock(0);
-    let reader = SpeakerReader::start(
+    let reader = SpeakerReader::start_when(
         &folder("gate"),
         Some("com.tinyspeck.slackmacgap"),
         clock.capture,
         first_audio,
+        || false,
     );
     assert!(reader.is_none());
     assert!(!folder("gate").join("speakers.ndjson").exists());

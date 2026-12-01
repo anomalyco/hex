@@ -480,3 +480,110 @@ fn simultaneous_local_speech_keeps_calibration_healthy_and_names_the_sole_remote
     expected.extend(["You", "Them"]);
     assert_eq!(labels(&named), expected);
 }
+
+#[test]
+fn bug1_live_settled_hysteresis_eliminates_in_flight_mic_flaps_and_requires_sustained_drop() {
+    let folder = folder("live-hysteresis");
+    let table = LiveTable::default();
+    let mut live = LiveNames::handing_to(table.clone());
+
+    // Simulate 80 live rounds where AX polls run ahead of microphone chunk flushes
+    // (causing >74 raw stateless Unhealthy blips without settled-turn hysteresis).
+    evidence::append(&folder, &huddle()).unwrap();
+    let mut entries = Vec::new();
+    let mut wipeouts = 0usize;
+
+    for round in 0..80_u64 {
+        let base = round * 12_000;
+        let mut batch = Vec::with_capacity(24);
+        // Remote speaker Alice speaks at base + 1_000..2_800, Carol (local) speaks
+        // at base + 4_000..11_500 (7.5 s turn).
+        for step in 0..24 {
+            let at_ms = base + step * POLL;
+            let holder = if (1_500..=3_000).contains(&(step * POLL)) {
+                Some(key(ALICE))
+            } else if (4_500..=11_500).contains(&(step * POLL)) {
+                Some(key(CAROL))
+            } else {
+                None
+            };
+            batch.push(Evidence::Floor {
+                at_ms,
+                holder,
+                local_speaking: holder == Some(key(CAROL)),
+                took_ms: 4,
+            });
+        }
+        evidence::append(&folder, &batch).unwrap();
+
+        // System entry arrives BEFORE the local microphone chunk flushes!
+        entries.push(them(base + 1_200, base + 2_600, "Remote status update."));
+        let mid_refresh = live.name_when(&folder, entries.clone(), true);
+        let latest_speakers = table.take().unwrap_or_else(|| live.handed.clone());
+        let remote_named = called(&latest_speakers, &mid_refresh)
+            .into_iter()
+            .filter(|&lbl| lbl == "Alice")
+            .count();
+        if remote_named != (round as usize + 1) {
+            wipeouts += 1;
+        }
+
+        // Microphone chunk flushes slightly later.
+        entries.push(you(base + 4_000, base + 11_000, "Local walkthrough."));
+    }
+    assert_eq!(
+        wipeouts, 0,
+        "live speaker names must never flap to Them on mic lag"
+    );
+
+    // Unit-check the hysteresis state machine directly: transient 60..80% dips keep
+    // last_healthy; >= 3 consecutive <60% passes transition to Unhealthy; >=80% recovers.
+    let mut hyst = super::CalibrationHysteresis::default();
+    let t = Timing {
+        onset_lag_ms: 500,
+        release_tail_ms: 1_200,
+    };
+    assert_eq!(
+        hyst.stabilize(super::CalibrationReading {
+            calibration: Calibration::Healthy(t),
+            settled_ratio: Some((9_000, 10_000)),
+        }),
+        Calibration::Healthy(t)
+    );
+    // Transient dip at 65% (between 60% and 80%): holds Healthy(t).
+    assert_eq!(
+        hyst.stabilize(super::CalibrationReading {
+            calibration: Calibration::Unhealthy,
+            settled_ratio: Some((6_500, 10_000)),
+        }),
+        Calibration::Healthy(t)
+    );
+    // Severe drop (<60%): passes 1 and 2 hold Healthy(t), pass 3 transitions to Unhealthy.
+    for pass in 1..=2 {
+        assert_eq!(
+            hyst.stabilize(super::CalibrationReading {
+                calibration: Calibration::Unhealthy,
+                settled_ratio: Some((5_000, 10_000)),
+            }),
+            Calibration::Healthy(t),
+            "pass {pass}"
+        );
+    }
+    assert_eq!(
+        hyst.stabilize(super::CalibrationReading {
+            calibration: Calibration::Unhealthy,
+            settled_ratio: Some((5_000, 10_000)),
+        }),
+        Calibration::Unhealthy
+    );
+    // Re-enters Healthy once >=80% returns:
+    assert_eq!(
+        hyst.stabilize(super::CalibrationReading {
+            calibration: Calibration::Healthy(t),
+            settled_ratio: Some((8_500, 10_000)),
+        }),
+        Calibration::Healthy(t)
+    );
+
+    fs::remove_dir_all(folder).unwrap();
+}
