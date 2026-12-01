@@ -157,6 +157,9 @@ pub struct LabsSettings {
     /// for a coding agent on this Mac instead of the OpenCode rewrite and the
     /// cleanup (macOS).
     pub prompt_rewrite: bool,
+    /// A dictation shorter than its mode's word cutoff pastes without the
+    /// OpenCode rewrite (Labs › Paste short dictations fast).
+    pub skip_short_rewrites: bool,
     /// Ums, repeated words, false starts, and spoken corrections leave an
     /// English dictation: Hex's own tagger proposes the words to remove, on
     /// this Mac's CPU, and a guard admits them. It only removes words (macOS,
@@ -578,6 +581,7 @@ impl Default for LabsSettings {
             clean_up_with_apple_intelligence: false,
             neutral_voice: false,
             prompt_rewrite: false,
+            skip_short_rewrites: false,
             cleanup_tagger: false,
             cleanup_tagger_v2: false,
             second_dictation_shortcut: false,

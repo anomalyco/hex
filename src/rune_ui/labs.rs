@@ -910,6 +910,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::OutputFixes, Some(&BOOK)));
     // The Modes editor's card carries its pane.
     rows.push(row(Feature::ModesEditor, Some(Pane::Modes.icon())));
+    rows.push(row(Feature::SkipShortRewrites, Some(&TIMER)));
     rows.push(row(Feature::VoicePrompt, None));
     // macOS's Accessibility reads the text element's caret and nearby text.
     if caps.os == super::platform::Os::Macos {
@@ -1161,6 +1162,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::VoiceIsolation => "lab-voice-isolation",
         Feature::HoldThroughKeys => "lab-hold-through-keys",
         Feature::ModesEditor => "lab-modes-editor",
+        Feature::SkipShortRewrites => "lab-skip-short-rewrites",
         Feature::DropTranscribe => "lab-drop-transcribe",
         Feature::VocabularyFiles => "lab-vocabulary-files",
         Feature::VocabularyMenu => "lab-vocabulary-menu",

@@ -244,6 +244,13 @@ pub fn prompt_rewrite() -> bool {
     feature_on(Feature::PromptRewrite)
 }
 
+/// Labs › Paste short dictations fast: a dictation under its
+/// mode's word cutoff pastes without the OpenCode rewrite (read as each
+/// dictation's processing starts).
+pub fn skip_short_rewrites() -> bool {
+    feature_on(Feature::SkipShortRewrites)
+}
+
 /// Labs › Clean up what I say: Hex's cleanup tagger takes ums, repeats, false
 /// starts, and spoken corrections out of each English dictation on this Mac
 /// (macOS; read as each capture starts, which fetches and loads the model,

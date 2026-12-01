@@ -853,6 +853,19 @@
       "title": "Modes editor"
     },
     {
+      "added": "2026-12-01",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "skip-short-rewrites",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Short dictations paste without the OpenCode rewrite, under a word count you set per mode",
+      "title": "Paste short dictations fast"
+    },
+    {
       "added": "2026-11-13",
       "group": "models",
       "groupTitle": "Models",
