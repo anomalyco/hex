@@ -445,6 +445,8 @@ final class TypingLogTests: XCTestCase {
         for (value, expected) in zip(logged, [q.minX, q.minY, q.width, q.height]) {
             XCTAssertEqual(value, Double(expected), accuracy: 0.006)
         }
+        let space = try XCTUnwrap(keys.first { $0["id"] as? String == "space" })
+        XCTAssertNotNil(space["gapHitFrame"] as? [Double], "the space bar's gap band is logged")
         XCTAssertEqual((fullLayout["slots"] as? [Any])?.count, 3)
 
         let text = try String(contentsOf: url, encoding: .utf8)

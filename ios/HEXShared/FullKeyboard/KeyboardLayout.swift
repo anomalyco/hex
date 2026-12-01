@@ -1243,6 +1243,16 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
                 let x0 = i == 0 ? 0 : (rowKeys[i - 1].frame.maxX + item.frame.minX) / 2
                 let x1 = i == rowKeys.count - 1 ? width : (item.frame.maxX + rowKeys[i + 1].frame.minX) / 2
                 var hit = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+                if row == 3, item.kind == .space, i > 0, rowKeys[i - 1].kind == .emoji {
+                    // Apple's emoji key takes only the middle of its keycap, leaving a 9 pt strip
+                    // beside the space bar that types nothing. Space takes half of it, keeping a
+                    // 4.5 pt dead buffer beside emoji so a thumb aimed at it doesn't type space.
+                    let emojiHitMaxX = rowKeys[i - 1].frame.maxX - (m.keyHeight >= 40 ? 6 : 0)
+                    if hit.minX - emojiHitMaxX > 4.5 {
+                        hit.origin.x -= 4.5
+                        hit.size.width += 4.5
+                    }
+                }
                 if row == 2, let space = spaceKeycap, item.frame.midX > space.minX, item.frame.midX < space.maxX {
                     hit.size.height = item.frame.maxY - y0
                     spaceBand = (min(spaceBand?.0 ?? x0, x0), max(spaceBand?.1 ?? x1, x1))

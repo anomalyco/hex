@@ -522,8 +522,11 @@ nonisolated struct TypingDecoder {
             guard let c = key.character, c.count == 1, let letter = c.first, letter.isLetter,
                   let s = stats[c], s.count >= 20 else { continue }
             let weight = Double(s.count) / Double(s.count + 20)
+            // A few outlier drags must not swing a key's centre across its neighbours.
             let mean = s.meanOffset
-            out[letter] = CGVector(dx: mean.dx * key.frame.width * weight, dy: mean.dy * key.frame.height * weight)
+            let dx = min(0.25, max(-0.25, mean.dx))
+            let dy = min(0.25, max(-0.25, mean.dy))
+            out[letter] = CGVector(dx: dx * key.frame.width * weight, dy: dy * key.frame.height * weight)
         }
         return out
     }
