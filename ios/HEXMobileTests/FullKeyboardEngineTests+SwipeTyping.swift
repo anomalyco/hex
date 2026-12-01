@@ -526,6 +526,59 @@ extension FullKeyboardEngineTests {
         swipe("hello", on: keys)
         XCTAssertEqual(sentence.text, "Great. thanks Hello", "shift still capitalises")
     }
+
+    /// A swipe that began low on row 2 and slid down onto the space bar is a space, not the
+    /// letters the path crossed.
+    func testASwipeDownFromRowTwoOntoSpaceTypesASpace() throws {
+        let (field, plane) = try swipeKeyboard()
+        let n = plane.engine.layout.key(.character("n"))!
+        let space = plane.engine.layout.key(.space)!
+        let start = CGPoint(x: n.frame.midX, y: n.frame.midY + 5)
+        let end = CGPoint(x: start.x, y: space.frame.maxY - 4)
+        plane.began(id: 50, sample: sample(start))
+        plane.moved(id: 50, sample: sample(end))
+        XCTAssertTrue(plane.swipe?.isSwiping == true)
+        plane.ended(id: 50, sample: sample(end))
+        XCTAssertEqual(field.text, " ")
+    }
+
+    /// A quick two-key roll over adjacent letters is not a swipe: it types the letter it began
+    /// on rather than a rare reading, while a common two-key word still swipes.
+    func testAShortMicroRollTypesItsStartingLetter() throws {
+        for (from, to) in [("j", "k"), ("r", "e")] {
+            let (field, plane) = try swipeKeyboard()
+            let first = plane.engine.layout.key(.character(from))!
+            let second = plane.engine.layout.key(.character(to))!
+            let start = CGPoint(x: first.frame.midX, y: first.frame.midY)
+            let direction: CGFloat = second.frame.midX >= first.frame.midX ? 1 : -1
+            let end = CGPoint(x: second.frame.midX + direction * 2, y: second.frame.midY)
+            let steps = 12
+            let points = (0...steps).map { index -> CGPoint in
+                let t = CGFloat(index) / CGFloat(steps)
+                return CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+            }
+            swipe(points: points, on: plane)
+            XCTAssertEqual(field.text, from, "a micro-roll is the key it landed on")
+        }
+    }
+
+    /// Common two-key words still swipe: their readings are prose, not a roll's junk.
+    func testCommonTwoKeyWordsStillSwipe() throws {
+        for word in ["we", "as", "ok"] {
+            let (field, plane) = try swipeKeyboard()
+            let first = plane.engine.layout.key(.character(String(word.first!)))!
+            let last = plane.engine.layout.key(.character(String(word.last!)))!
+            let start = CGPoint(x: first.frame.midX, y: first.frame.midY)
+            let end = CGPoint(x: last.frame.midX + 2, y: last.frame.midY)
+            let steps = 12
+            let points = (0...steps).map { index -> CGPoint in
+                let t = CGFloat(index) / CGFloat(steps)
+                return CGPoint(x: start.x + (end.x - start.x) * t, y: start.y + (end.y - start.y) * t)
+            }
+            swipe(points: points, on: plane)
+            XCTAssertEqual(field.text, word, word)
+        }
+    }
 }
 
 /// A host whose proxy keeps reporting `stale` until it is cleared, as one that has not caught
