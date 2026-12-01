@@ -22,6 +22,7 @@ mod itn;
 #[cfg(any(not(target_os = "macos"), test))]
 mod onnx;
 mod post;
+mod punct;
 mod render;
 mod runtime;
 mod seams;
@@ -31,6 +32,7 @@ use std::time::Instant;
 use super::guard::{CleanupGuard, Policy, ProtectedTerms};
 use super::stage::Skip;
 use super::words::Words;
+use crate::app_settings::DictationStyle;
 use crate::dictation::processor::ProcessingObservation;
 use crate::dictation::vocabulary::VocabularyEntry;
 use budget::Budget;
@@ -64,6 +66,7 @@ pub(super) fn release() {
 #[cfg(not(test))]
 pub(super) fn clean(
     text: &str,
+    style: Option<DictationStyle>,
     vocabulary: &[VocabularyEntry],
     screen_terms: &[String],
 ) -> (String, Option<ProcessingObservation>) {
@@ -77,9 +80,14 @@ pub(super) fn clean(
     // the time a load and its warm-up run take; a warm one, time for each
     // of its windows.
     let budget = Budget::for_text(text, TAGGER.loaded());
-    clean_with(text, &protected, &compounds, budget, |lines, deadline| {
-        TAGGER.score(lines, deadline)
-    })
+    clean_with(
+        text,
+        style,
+        &protected,
+        &compounds,
+        budget,
+        |lines, deadline| TAGGER.score(lines, deadline),
+    )
 }
 
 /// A test's dictation is tagged by the stand-in its thread names, and stays
@@ -87,6 +95,7 @@ pub(super) fn clean(
 #[cfg(test)]
 pub(super) fn clean(
     text: &str,
+    style: Option<DictationStyle>,
     vocabulary: &[VocabularyEntry],
     screen_terms: &[String],
 ) -> (String, Option<ProcessingObservation>) {
@@ -99,6 +108,7 @@ pub(super) fn clean(
     let compounds = post::CompoundVocabulary::with_screen(saved, screen);
     clean_with(
         text,
+        style,
         &protected,
         &compounds,
         Budget::Warm(budget::WARM),
@@ -128,6 +138,7 @@ struct Removed {
 /// each line's words by the deadline it is given.
 fn clean_with(
     text: &str,
+    style: Option<DictationStyle>,
     protected: &ProtectedTerms,
     compounds: &post::CompoundVocabulary,
     budget: Budget,
@@ -135,7 +146,7 @@ fn clean_with(
 ) -> (String, Option<ProcessingObservation>) {
     let started = Instant::now();
     let deadline = started + budget.duration();
-    let outcome = tagged(text, protected, compounds, deadline, score);
+    let outcome = tagged(text, style, protected, compounds, deadline, score);
     let latency_ms = started.elapsed().as_millis() as u64;
     let observation = |fallback| ProcessingObservation {
         profile: PROFILE.into(),
@@ -182,6 +193,7 @@ fn clean_with(
 /// around it, so spoken formatting's line breaks stay where they are.
 fn tagged(
     text: &str,
+    style: Option<DictationStyle>,
     protected: &ProtectedTerms,
     compounds: &post::CompoundVocabulary,
     deadline: Instant,
@@ -240,7 +252,12 @@ fn tagged(
                 Action::DeleteCorrection => removed.corrections += 1,
             }
         }
-        let rendered = compounds.join(&render::render_v22(&heard, &tags, &scored.decode));
+        let rendered = compounds.join(&render::render_v22_styled(
+            &heard,
+            &tags,
+            &scored.decode,
+            style,
+        ));
         if rendered.is_empty() || rendered == heard.join(" ") {
             cleaned.push((*line).to_owned());
             continue;
@@ -268,6 +285,8 @@ fn tagged(
 mod parity_tests;
 #[cfg(test)]
 mod real_model_tests;
+#[cfg(test)]
+mod safety_suite_tests;
 
 #[cfg(test)]
 mod tests {
@@ -317,6 +336,7 @@ mod tests {
         let compounds = post::CompoundVocabulary::new(terms.iter().copied());
         clean_with(
             text,
+            None,
             &protected,
             &compounds,
             Budget::Warm(Duration::from_secs(5)),
@@ -385,6 +405,7 @@ mod tests {
         let compounds = post::CompoundVocabulary::default();
         let (rescued, _) = clean_with(
             said,
+            None,
             &protected,
             &compounds,
             Budget::Warm(Duration::from_secs(5)),
@@ -426,6 +447,7 @@ mod tests {
         ] {
             let (text, observation) = clean_with(
                 said,
+                None,
                 &protected,
                 &compounds,
                 Budget::Warm(budget::WARM),
@@ -435,9 +457,14 @@ mod tests {
             assert_eq!(observation.unwrap().fallback.as_deref(), Some(why));
         }
         // A model still loading past the cold budget says so.
-        let (_, observation) = clean_with(said, &protected, &compounds, Budget::Loading, |_, _| {
-            Err(Skip::Late)
-        });
+        let (_, observation) = clean_with(
+            said,
+            None,
+            &protected,
+            &compounds,
+            Budget::Loading,
+            |_, _| Err(Skip::Late),
+        );
         assert_eq!(
             observation.unwrap().fallback.as_deref(),
             Some("the cleanup model was still loading after 1000 ms")
@@ -445,6 +472,7 @@ mod tests {
         // An answer of the wrong shape is no answer.
         let (text, observation) = clean_with(
             said,
+            None,
             &protected,
             &compounds,
             Budget::Warm(Duration::from_secs(5)),
@@ -458,6 +486,7 @@ mod tests {
         assert!(observation.unwrap().fallback.is_some());
         let (_, observation) = clean_with(
             said,
+            None,
             &protected,
             &compounds,
             Budget::Warm(Duration::from_secs(5)),
@@ -467,6 +496,7 @@ mod tests {
         // Nothing said asks nothing.
         let (text, _) = clean_with(
             " \n ",
+            None,
             &protected,
             &compounds,
             Budget::Warm(Duration::from_secs(5)),

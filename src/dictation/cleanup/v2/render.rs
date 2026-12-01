@@ -15,21 +15,19 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::decode::{
-    Action, Case, Decode, Punct, Span, Tag, collapse_bridged_stutters, guard_corrections,
+    Action, Case, Decode, Span, Tag, collapse_bridged_stutters, guard_corrections,
     guard_paired_fillers, guard_restarts,
 };
 use super::itn::{self, Kind, format_with_punctuation, norm};
+use super::punct::WordPunctMeta;
+use crate::app_settings::DictationStyle;
 
 static ENDS_IN_PUNCTUATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[,.?!;:]$").expect("a fixed pattern compiles"));
 /// Never capitalized at a promoted sentence start: addresses, paths,
 /// camelCase, and dotted names ("alex@acme.com", "useState", "acme.com").
-static PATH_LIKE: LazyLock<Regex> =
+pub(super) static PATH_LIKE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[@/:_]|[a-z][A-Z]|\w\.\w").expect("a fixed pattern compiles"));
-/// Dotted words such as domains, filenames, versions, or dotted abbreviations
-/// ("example.com", "billing.ts", "v2.2", "e.g").
-static DOTTED_WORD: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\w\.\w").expect("a fixed pattern compiles"));
 
 const CLOSERS: &[char] = &['"', '\'', '(', ')', '[', ']', '}', '\u{201d}', '\u{2019}'];
 const OPENERS: &[char] = &['"', '\'', '(', '[', '{', '\u{201c}', '\u{2018}', '`'];
@@ -38,17 +36,6 @@ const TRAILING: &[char] = &[',', '.', '?', '!', ';', ':'];
 /// The right single quote a recognizer may write for an apostrophe.
 const CURLY: char = '\u{2019}';
 
-/// Minimum contiguous kept words with zero sentence-ending punctuation before
-/// high-confidence `PERIOD`/`QUESTION` tags are rescued.
-const RUNON_RESCUE_MIN_WORDS: usize = 15;
-/// Minimum softmax probability in basis points (8_500 = 0.85) for rescuing a
-/// `PERIOD` or `QUESTION` tag inside a long unpunctuated run-on.
-const RUNON_RESCUE_MIN_PROB_BPS: u16 = 8_500;
-/// Common undotted abbreviations that must never receive a rescued period.
-const RESCUE_ABBREVS: &[&str] = &[
-    "mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "approx", "dept", "inc", "ltd",
-    "corp", "fig", "vol",
-];
 /// Closed-class function words that cannot grammatically repeat verbatim
 /// side-by-side within a clause (articles, conjunctions, non-object possessive
 /// determiners, pure subject pronouns, and subject+auxiliary contractions).
@@ -97,7 +84,7 @@ fn starts_upper(word: &str) -> bool {
         .is_some_and(char::is_uppercase)
 }
 
-fn capitalize_first_letter(word: &str) -> String {
+pub(super) fn capitalize_first_letter(word: &str) -> String {
     match word.char_indices().find(|(_, ch)| ch.is_alphabetic()) {
         Some((at, ch)) if !ch.is_uppercase() => {
             let mut out = String::with_capacity(word.len() + 2);
@@ -243,8 +230,6 @@ fn span_at(
         }
     }
     if matches!(spans[start], Span::Begin(_)) || end - start >= 2 {
-        // Never split a spoken compound across digits and words: neither the
-        // tail ("twenty [six hours]") nor the head ("[four] hundred twelve").
         let previous = out.last().map(|word| norm(word)).unwrap_or_default();
         let last = norm(words[end - 1]);
         let following = if live(end) && spans[end] == Span::Outside && open_end(end) {
@@ -326,8 +311,6 @@ fn collapse_immediate_function_stutters(words: &[&str], tags: &[Tag], actions: &
         {
             continue;
         }
-        // Allow at most a trailing comma on the first copy ("the, the"); never
-        // collapse across sentence marks, colons, semicolons, or dashes.
         let first_core = first.strip_suffix(',').unwrap_or(first);
         if first_core.is_empty()
             || !first_core
@@ -349,69 +332,9 @@ fn collapse_immediate_function_stutters(words: &[&str], tags: &[Tag], actions: &
     }
 }
 
-/// Whether a kept word inside an unpunctuated run-on is safe to receive a
-/// rescued `.` or `?` suffix: skips URLs, paths, emails, dotted tokens,
-/// abbreviations, and already-punctuated words.
-fn is_rescue_eligible(word: &str) -> bool {
-    if word.is_empty() || ends_sentence(word) || word.ends_with('\n') {
-        return false;
-    }
-    if !word.chars().next_back().is_some_and(char::is_alphanumeric) {
-        return false;
-    }
-    if word.contains(['@', '/', '\\', ':']) || DOTTED_WORD.is_match(word) {
-        return false;
-    }
-    let lowered = norm(word);
-    !lowered.is_empty() && !RESCUE_ABBREVS.contains(&lowered.as_str())
-}
-
-/// Rescues high-confidence `PERIOD` / `QUESTION` predictions from the model's
-/// `punct_after` head strictly inside contiguous runs of `>= 15` kept words
-/// with zero sentence-ending punctuation, capitalizing the next kept word
-/// (respecting `PATH_LIKE`).
-fn rescue_runon_punctuation(out: &mut [String], meta: &[(Punct, u16, bool)]) {
-    debug_assert_eq!(out.len(), meta.len());
-    let len = out.len();
-    let mut cursor = 0;
-    while cursor < len {
-        while cursor < len && (ends_sentence(&out[cursor]) || out[cursor].ends_with('\n')) {
-            cursor += 1;
-        }
-        let run_start = cursor;
-        while cursor < len && !ends_sentence(&out[cursor]) && !out[cursor].ends_with('\n') {
-            cursor += 1;
-        }
-        let run_end = cursor;
-        if run_end - run_start < RUNON_RESCUE_MIN_WORDS {
-            continue;
-        }
-        for index in run_start..run_end {
-            let (punct, prob_bps, skip_span) = meta[index];
-            let mark = match punct {
-                Punct::Period => '.',
-                Punct::Question => '?',
-                _ => continue,
-            };
-            if skip_span || prob_bps < RUNON_RESCUE_MIN_PROB_BPS || !is_rescue_eligible(&out[index])
-            {
-                continue;
-            }
-            out[index].push(mark);
-            if let Some(next) = out.get_mut(index + 1)
-                && !next.is_empty()
-                && !PATH_LIKE.is_match(next)
-            {
-                *next = capitalize_first_letter(next);
-            }
-        }
-    }
-}
-
 fn guarded_v22(words: &[&str], tags: &[Tag], decode: &Decode) -> Vec<Action> {
     let mut actions = guarded(words, tags, decode);
-    super::seams::guard_negation_pivots(words, &mut actions);
-    super::seams::guard_stranded_auxiliaries(words, &mut actions);
+    super::seams::guard_all(words, tags, &mut actions);
     collapse_immediate_function_stutters(words, tags, &mut actions);
     actions
 }
@@ -429,18 +352,36 @@ pub(crate) fn actions_v22(words: &[&str], tags: &[Tag], decode: &Decode) -> Vec<
 /// The cleaned line for `words` as heard and each word's tag (frozen Round 4
 /// parity contract).
 pub(crate) fn render(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
-    render_inner(words, tags, decode, false)
+    render_inner(words, tags, decode, false, None)
 }
 
-/// The cleaned line with v2.2 desktop post-processing: spoken time meridiem
-/// preservation, conservative long run-on punctuation rescue, immediate
-/// closed-class function-word stutter collapse, and the v2.3 seam guards
-/// ([super::seams]).
+/// The cleaned line with desktop post-processing: spoken time meridiem
+/// preservation, confidence-gated run-on and prose terminal punctuation
+/// rescue, immediate closed-class function-word stutter collapse, and seam
+/// guards ([super::seams]).
+#[cfg(test)]
 pub(super) fn render_v22(words: &[&str], tags: &[Tag], decode: &Decode) -> String {
-    render_inner(words, tags, decode, true)
+    render_inner(words, tags, decode, true, None)
 }
 
-fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, v22: bool) -> String {
+/// Desktop renderer with optional dictation style awareness (suppressing
+/// trailing periods on short `Casual` chat replies).
+pub(super) fn render_v22_styled(
+    words: &[&str],
+    tags: &[Tag],
+    decode: &Decode,
+    style: Option<DictationStyle>,
+) -> String {
+    render_inner(words, tags, decode, true, style)
+}
+
+fn render_inner(
+    words: &[&str],
+    tags: &[Tag],
+    decode: &Decode,
+    v22: bool,
+    style: Option<DictationStyle>,
+) -> String {
     let count = words.len();
     if count == 0 {
         return String::new();
@@ -456,7 +397,7 @@ fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, v22: bool) -> Str
     let spans: Vec<Span> = tags.iter().map(|tag| tag.span).collect();
 
     let mut out: Vec<String> = Vec::with_capacity(count);
-    let mut out_meta: Vec<(Punct, u16, bool)> = Vec::with_capacity(count);
+    let mut out_meta: Vec<WordPunctMeta> = Vec::with_capacity(count);
     let mut deleted_correction: Vec<&str> = Vec::new();
     let mut meridiem_repairs: Vec<(usize, String)> = Vec::new();
     let mut index = 0;
@@ -477,8 +418,6 @@ fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, v22: bool) -> Str
             index += 1;
             continue;
         }
-        // "Thanks, um. See you": a deleted word's sentence mark, followed
-        // by a new sentence, moves onto the kept word before the gap.
         if after_gap
             && !decode.apply_case_punct
             && starts_upper(words[index])
@@ -502,7 +441,6 @@ fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, v22: bool) -> Str
             .kind()
             .filter(|_| decode.use_itn)
             .and_then(|kind| span_at(words, &actions, &spans, index, kind, &mut out));
-        // `span_at` may have popped `out.last()` to join with the previous token.
         out_meta.truncate(out.len());
         if let Some((mut piece, taken)) = span {
             if sentence_start && after_gap {
@@ -519,7 +457,10 @@ fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, v22: bool) -> Str
                     Some(Kind::Email | Kind::Url | Kind::Code)
                 );
                 out.push(piece);
-                out_meta.push((tail_tag.punct, tail_tag.punct_prob_bps, non_prose));
+                out_meta.push(WordPunctMeta {
+                    tag: tail_tag,
+                    non_prose_span: non_prose,
+                });
             }
             after_gap = false;
             gap_terminal = None;
@@ -541,13 +482,15 @@ fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, v22: bool) -> Str
             }
             sentence_start = ends_sentence(&word) || word.ends_with('\n');
             out.push(word);
-            out_meta.push((tags[index].punct, tags[index].punct_prob_bps, false));
+            out_meta.push(WordPunctMeta {
+                tag: tags[index],
+                non_prose_span: false,
+            });
         }
         after_gap = false;
         gap_terminal = None;
         index += 1;
     }
-    // "Ship it, um." keeps its period.
     if after_gap
         && let (Some(mark), Some(last)) = (gap_terminal, out.last_mut())
         && !ends_sentence(last)
@@ -564,7 +507,7 @@ fn render_inner(words: &[&str], tags: &[Tag], decode: &Decode, v22: bool) -> Str
         super::post::restore_meridiems(&mut out, &meridiem_repairs);
     }
     if v22 && !decode.apply_case_punct {
-        rescue_runon_punctuation(&mut out, &out_meta);
+        super::punct::rescue_punctuation(&mut out, &out_meta, style);
     }
     let mut line = String::new();
     for word in &out {
@@ -610,8 +553,6 @@ mod tests {
             ),
             "Done. Next we ship it."
         );
-        // Paired discourse fillers ("I mean", "you know") never half-delete
-        // into "I we should" when one word stays (e.g. an opener).
         assert_eq!(
             cleaned(
                 "I mean we should ship it.",
@@ -628,8 +569,6 @@ mod tests {
             cleaned("way, way better", &[Action::DeleteRestart, K, K], &[o; 3]),
             "way, way better"
         );
-        // A deleted word's sentence mark moves back before a new sentence,
-        // never doubled, never before a lowercase continuation.
         assert_eq!(
             cleaned("Thanks, um. See you", &[K, F, K, K], &[o; 4]),
             "Thanks. See you"
@@ -643,9 +582,7 @@ mod tests {
             cleaned("went to the, uh. store", &[K, K, K, F, K], &[o; 5]),
             "went to the, store"
         );
-        // Every word would go: the line stays as heard.
         assert_eq!(cleaned("Um, uh.", &[F, F], &[o; 2]), "Um, uh.");
-        // An opener stays unless the decode deletes openers.
         let opener = [Action::DeleteOpener, Action::DeleteOpener, K, K];
         assert_eq!(
             cleaned("Okay, so ship it.", &opener, &[o; 4]),
@@ -663,14 +600,11 @@ mod tests {
         );
     }
 
-    /// One live dictation, line by line: each reads as said, minus its
-    /// disfluencies.
     #[test]
     fn a_dictation_with_every_kind_of_disfluency_reads_right() {
         use Action::{DeleteCorrection as C, DeleteFiller as F, DeleteRestart as R, Keep as K};
         let o = Span::Outside;
         let keep = |count| vec![K; count];
-        // A deleted sentence start capitalizes the next word.
         assert_eq!(
             cleaned(
                 "Um, can you, uh, can you send me the, like, the final deck before three?",
@@ -679,7 +613,6 @@ mod tests {
             ),
             "Can you send me the final deck before three?"
         );
-        // An address, a dotted name, or camelCase keeps its own case.
         for (heard, want) in [
             ("Um, sam@example.com is mine.", "sam@example.com is mine."),
             ("Uh, example.com is down.", "example.com is down."),
@@ -687,7 +620,6 @@ mod tests {
         ] {
             assert_eq!(cleaned(heard, &[F, K, K, K], &[o; 4]), want);
         }
-        // A dotted clock time gets its colon.
         assert_eq!(
             cleaned(
                 "Let's meet on Tuesday. No wait Thursday at 2.30.",
@@ -708,7 +640,6 @@ mod tests {
             ),
             "at 2:30."
         );
-        // A restart never leaves a broken imperative.
         let said = "I was going to email him, actually let's just drop it in Slack.";
         let mut restart = vec![R; 4];
         restart.extend(keep(9));
@@ -725,7 +656,6 @@ mod tests {
             ),
             "We wanted to, call Sam first."
         );
-        // A real restart before a new clause or its own repeat still goes.
         assert_eq!(
             cleaned(
                 "I was going to, let's just call him.",
@@ -827,7 +757,6 @@ mod tests {
             ),
             "rent is $1,850,"
         );
-        // Without ITN the words stay as heard.
         let words: Vec<&str> = vec!["two", "hundred"];
         let plain = Decode {
             use_itn: false,
@@ -865,45 +794,55 @@ mod tests {
     }
 
     #[test]
-    fn runon_punctuation_rescue_only_fires_on_long_unpunctuated_runs_with_high_confidence() {
+    fn runon_punctuation_rescue_unlocks_multi_clause_runs_while_keeping_short_replies_clean() {
         let decode = Decode::default();
 
-        // 14 words (< 15): even with 0.99 PERIOD/QUESTION, stays completely untouched.
-        let short_words: Vec<&str> =
+        // Short 1-4 word casual replies stay period-free even at 0.99 confidence.
+        for reply in ["looks good", "sounds good to me", "on my way", "ship it"] {
+            let reply_words: Vec<&str> = reply.split_whitespace().collect();
+            let mut reply_tags = vec![Tag::KEEP; reply_words.len()];
+            let last = reply_tags.len() - 1;
+            reply_tags[last].punct = Punct::Period;
+            reply_tags[last].punct_prob_bps = 9_900;
+            assert_eq!(render_v22(&reply_words, &reply_tags, &decode), reply);
+        }
+
+        // 14-word unpunctuated two-clause run (>= 8 words) rescues both mid-sentence
+        // period and final question mark.
+        let mid_words: Vec<&str> =
             "we should check the build first then ask if the tests are green today"
                 .split_whitespace()
                 .collect();
-        assert_eq!(short_words.len(), 14);
-        let mut short_tags = vec![Tag::KEEP; short_words.len()];
-        short_tags[5].punct = Punct::Period;
-        short_tags[5].punct_prob_bps = 9_900;
-        short_tags[13].punct = Punct::Question;
-        short_tags[13].punct_prob_bps = 9_900;
+        assert_eq!(mid_words.len(), 14);
+        let mut mid_tags = vec![Tag::KEEP; mid_words.len()];
+        mid_tags[5].punct = Punct::Period;
+        mid_tags[5].punct_prob_bps = 7_400;
+        mid_tags[13].punct = Punct::Question;
+        mid_tags[13].punct_prob_bps = 7_200;
         assert_eq!(
-            render_v22(&short_words, &short_tags, &decode),
-            short_words.join(" ")
+            render_v22(&mid_words, &mid_tags, &decode),
+            "we should check the build first. Then ask if the tests are green today?"
         );
 
-        // Already-punctuated 20-word dictation (runs of 9 and 9 words): stays untouched.
-        let punct_words: Vec<&str> = concat!(
-            "we checked the build logs early this morning already. ",
-            "then we reviewed the draft plan with the whole team."
-        )
-        .split_whitespace()
-        .collect();
+        // Already-punctuated 20-word dictation with sub-8-word segments stays untouched
+        // when mid-clause words have spurious predictions.
+        let punct_words: Vec<&str> =
+            concat!("we checked the logs today. ", "then we shipped the fix.")
+                .split_whitespace()
+                .collect();
         let mut punct_tags = vec![Tag::KEEP; punct_words.len()];
-        punct_tags[4].punct = Punct::Period;
-        punct_tags[4].punct_prob_bps = 9_800;
-        punct_tags[14].punct = Punct::Question;
-        punct_tags[14].punct_prob_bps = 9_800;
+        punct_tags[2].punct = Punct::Period;
+        punct_tags[2].punct_prob_bps = 9_800;
+        punct_tags[7].punct = Punct::Question;
+        punct_tags[7].punct_prob_bps = 9_800;
         assert_eq!(
             render_v22(&punct_words, &punct_tags, &decode),
             punct_words.join(" ")
         );
 
-        // 19-word unpunctuated run-on: high-confidence PERIOD and QUESTION rescue,
-        // capitalizing the next word (unless PATH_LIKE), while low-confidence and
-        // non-terminal marks stay untouched.
+        // 19-word unpunctuated run-on: rescues calibrated PERIOD and QUESTION,
+        // skips PATH_LIKE capitalization ("useState"), blocks function-word period
+        // ("and"), and ignores prepositional-tail comma ("branch before").
         let long_words: Vec<&str> = concat!(
             "we should check the build first then review useState ",
             "and can we ship the release branch before Friday afternoon"
@@ -912,19 +851,14 @@ mod tests {
         .collect();
         assert_eq!(long_words.len(), 19);
         let mut long_tags = vec![Tag::KEEP; long_words.len()];
-        // High-confidence PERIOD after "first" (5) -> capitalizes "then" -> "Then".
         long_tags[5].punct = Punct::Period;
-        long_tags[5].punct_prob_bps = 9_200;
-        // High-confidence PERIOD after "review" (7) -> next word is PATH_LIKE "useState" (stays lowercase).
+        long_tags[5].punct_prob_bps = 7_200;
         long_tags[7].punct = Punct::Period;
         long_tags[7].punct_prob_bps = 9_100;
-        // Below-threshold PERIOD (8_499 < 8_500) after "and" (9) -> ignored.
         long_tags[9].punct = Punct::Period;
-        long_tags[9].punct_prob_bps = 8_499;
-        // High-confidence COMMA after "branch" (15) -> ignored by rescue.
+        long_tags[9].punct_prob_bps = 9_500; // "and" -> blocked by syntax guard
         long_tags[15].punct = Punct::Comma;
-        long_tags[15].punct_prob_bps = 9_900;
-        // High-confidence QUESTION at final word "afternoon" (18) -> rescued.
+        long_tags[15].punct_prob_bps = 9_900; // before "before" -> blocked
         long_tags[18].punct = Punct::Question;
         long_tags[18].punct_prob_bps = 9_600;
 
@@ -954,11 +888,9 @@ mod tests {
         assert!(words.len() >= 15);
         let mut tags = vec![Tag::KEEP; words.len()];
         for index in [2, 6, 8, 10, 12] {
-            // "Dr", "example.com", "src/main.rs", "alex@example.com", "away,"
             tags[index].punct = Punct::Period;
             tags[index].punct_prob_bps = 9_900;
         }
-        // Only plain final word "today" should receive a rescued period.
         let last = words.len() - 1;
         tags[last].punct = Punct::Period;
         tags[last].punct_prob_bps = 9_500;
@@ -992,13 +924,11 @@ mod tests {
             keep_all("I'm I'm ready because because it's it's green.").0,
             "I'm ready because it's green."
         );
-        // Frozen Round 4 renderer keeps them unchanged.
         assert_eq!(
             keep_all("The the build is green.").1,
             "The the build is green."
         );
 
-        // Legitimate grammatical, emphatic, or quoted repetitions stay untouched.
         for untouched in [
             "He had had enough.",
             "I know that that works.",
@@ -1036,11 +966,9 @@ mod tests {
             ),
         ] {
             assert_eq!(keep_all(heard).0, want, "{heard}");
-            // The frozen Round 4 renderer leaves both copies.
             assert_eq!(keep_all(heard).1, heard, "{heard}");
         }
 
-        // A comma marks the emphatic repeat the speaker meant ("Don't, don't!").
         for untouched in ["Don't, don't!", "Can't, can't!", "Don't, don't do that."] {
             assert_eq!(keep_all(untouched).0, untouched, "{untouched}");
         }

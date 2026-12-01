@@ -16,8 +16,12 @@
 //! A port of the tagger's Python reference (`decode.py`, `itn.py`), checked
 //! against the real model's recorded logits by `parity_tests`.
 
-use super::super::guard::{CleanupGuard, Protection};
-use super::super::words::Words;
+mod guards;
+
+pub(crate) use guards::{
+    CONTRACTED_SUBJ_AUX, collapse_bridged_stutters, guard_corrections, guard_paired_fillers,
+    guard_restarts, is_cue_token_run, protect,
+};
 
 /// What happens to a word.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -178,6 +182,12 @@ pub(crate) struct Tag {
     pub(crate) punct: Punct,
     /// Softmax probability of `punct` in basis points (0..=10_000).
     pub(crate) punct_prob_bps: u16,
+    /// Winning sentence-ending mark among `.?!` when logits were decoded.
+    pub(crate) terminal_punct: Punct,
+    /// Combined softmax probability of `.?!` (`Period + Question + Exclamation`) in basis points.
+    pub(crate) terminal_prob_bps: u16,
+    /// Softmax probability of `Comma` in basis points.
+    pub(crate) comma_prob_bps: u16,
     pub(crate) case: Case,
     pub(crate) span: Span,
 }
@@ -187,9 +197,44 @@ impl Tag {
         action: Action::Keep,
         punct: Punct::None,
         punct_prob_bps: 0,
+        terminal_punct: Punct::Period,
+        terminal_prob_bps: 0,
+        comma_prob_bps: 0,
         case: Case::Keep,
         span: Span::Outside,
     };
+
+    /// Effective sentence-ending mark and combined `.?!` confidence in basis
+    /// points, supporting both live logits and synthetic unit-test tags.
+    pub(crate) fn effective_terminal(self) -> (Punct, u16) {
+        if matches!(
+            self.punct,
+            Punct::Period | Punct::Question | Punct::Exclamation
+        ) {
+            (self.punct, self.terminal_prob_bps.max(self.punct_prob_bps))
+        } else if self.terminal_prob_bps > 0 {
+            (self.terminal_punct, self.terminal_prob_bps)
+        } else {
+            (Punct::None, 0)
+        }
+    }
+
+    /// Effective `Comma` confidence in basis points.
+    pub(crate) fn effective_comma_bps(self) -> u16 {
+        if self.punct == Punct::Comma {
+            self.comma_prob_bps.max(self.punct_prob_bps)
+        } else {
+            self.comma_prob_bps
+        }
+    }
+
+    /// Total clause-boundary confidence (`,` + `.?!`) in basis points.
+    pub(crate) fn boundary_prob_bps(self) -> u16 {
+        self.effective_terminal()
+            .1
+            .saturating_add(self.effective_comma_bps())
+            .min(10_000)
+    }
 
     /// A tag from the schema's label names, as the reference's fixtures
     /// write them.
@@ -200,6 +245,9 @@ impl Tag {
             action: Action::ALL[at(0, action)?],
             punct: Punct::ALL[at(1, punct)?],
             punct_prob_bps: 0,
+            terminal_punct: Punct::Period,
+            terminal_prob_bps: 0,
+            comma_prob_bps: 0,
             case: Case::ALL[at(2, case)?],
             span: Span::ALL[at(3, span)?],
         })
@@ -240,7 +288,8 @@ pub(crate) struct Decode {
     /// Whether tagged spans are written as digits and symbols.
     pub(crate) use_itn: bool,
     /// Whether the punctuation and case heads rewrite each kept word;
-    /// off, the recogniser's own punctuation and capitals stay.
+    /// off, the recogniser's own punctuation and capitals stay while
+    /// high-confidence run-on and terminal marks are selectively rescued.
     pub(crate) apply_case_punct: bool,
 }
 
@@ -284,6 +333,10 @@ fn argmax(logits: &[f32]) -> usize {
     best
 }
 
+fn to_bps(prob: f64) -> u16 {
+    (prob.clamp(0.0, 1.0) * 10_000.0).round() as u16
+}
+
 /// One word's action under the KEEP bias and the minimum edit probability.
 fn action(logits: &[f32; ACTIONS], decode: &Decode) -> Action {
     let probs = softmax(logits);
@@ -301,13 +354,22 @@ fn action(logits: &[f32; ACTIONS], decode: &Decode) -> Action {
     Action::ALL[best]
 }
 
-/// One word's winning punctuation class and its softmax confidence in basis
-/// points (0..=10_000).
-fn punct_with_prob_bps(logits: &[f32; PUNCTS]) -> (Punct, u16) {
+/// Decodes winning punctuation class plus calibrated terminal (`.?!`) and
+/// comma probabilities in basis points.
+fn decode_punct(logits: &[f32; PUNCTS]) -> (Punct, u16, Punct, u16, u16) {
     let best = argmax(logits);
-    let prob = softmax(logits)[best];
-    let bps = (prob.clamp(0.0, 1.0) * 10_000.0).round() as u16;
-    (Punct::ALL[best], bps)
+    let probs = softmax(logits);
+    let best_term_offset = argmax(&logits[2..=4]);
+    let terminal_punct = Punct::ALL[2 + best_term_offset];
+    let terminal_prob_bps = to_bps(probs[2] + probs[3] + probs[4]);
+    let comma_prob_bps = to_bps(probs[1]);
+    (
+        Punct::ALL[best],
+        to_bps(probs[best]),
+        terminal_punct,
+        terminal_prob_bps,
+        comma_prob_bps,
+    )
 }
 
 /// Each word's tag, straight from the model's answer.
@@ -315,11 +377,15 @@ pub(crate) fn tags(logits: &[WordLogits], decode: &Decode) -> Vec<Tag> {
     logits
         .iter()
         .map(|word| {
-            let (punct, punct_prob_bps) = punct_with_prob_bps(&word.punct);
+            let (punct, punct_prob_bps, terminal_punct, terminal_prob_bps, comma_prob_bps) =
+                decode_punct(&word.punct);
             Tag {
                 action: action(&word.action, decode),
                 punct,
                 punct_prob_bps,
+                terminal_punct,
+                terminal_prob_bps,
+                comma_prob_bps,
                 case: Case::ALL[argmax(&word.case)],
                 span: Span::ALL[argmax(&word.span)],
             }
@@ -327,565 +393,10 @@ pub(crate) fn tags(logits: &[WordLogits], decode: &Decode) -> Vec<Tag> {
         .collect()
 }
 
-const CUE_WORDS: &[&str] = &[
-    "sorry",
-    "actually",
-    "wait",
-    "rather",
-    "correction",
-    "oops",
-    "nope",
-    "no",
-];
-const CUE_PHRASES: &[&[&str]] = &[
-    &["i", "mean"],
-    &["i", "meant"],
-    &["no", "wait"],
-    &["scratch", "that"],
-    &["strike", "that"],
-    &["delete", "that"],
-    &["never", "mind"],
-    &["my", "bad"],
-    &["hold", "on"],
-    &["i'm", "sorry"],
-    &["make", "that"],
-    &["make", "it"],
-    &["change", "that", "to"],
-    &["let", "me", "correct", "that"],
-    &["let", "me", "rephrase", "that"],
-];
-/// Hesitations a correction may carry besides its cue.
-const HESITATIONS: &[&str] = &["um", "uh", "er", "erm", "ah", "hmm", "like"];
-/// Discourse markers, never what a correction takes back on their own:
-/// "Okay, sorry," takes nothing back.
-const DISCOURSE: &[&str] = &["oh", "okay", "ok", "alright", "well", "so", "right", "yeah"];
-/// How many kept words may separate a correction from a cue-less piece of
-/// the same reparandum.
-const SPLIT_WINDOW: usize = 3;
-
-/// Where the last cue in `norms` ends, if there is one.
-fn last_cue_end(norms: &[String]) -> Option<usize> {
-    let single = norms
-        .iter()
-        .rposition(|word| CUE_WORDS.contains(&word.as_str()));
-    let phrase = CUE_PHRASES
-        .iter()
-        .filter_map(|phrase| {
-            norms
-                .windows(phrase.len())
-                .rposition(|window| window.iter().map(String::as_str).eq(phrase.iter().copied()))
-                .map(|at| at + phrase.len() - 1)
-        })
-        .max();
-    single.max(phrase)
-}
-
-fn is_cue_word(word: &str) -> bool {
-    CUE_WORDS.contains(&word)
-        || HESITATIONS.contains(&word)
-        || CUE_PHRASES.iter().any(|phrase| phrase.contains(&word))
-}
-
-/// Every run of correction deletions, with the fillers inside it, must
-/// take something back, say so, and leave its repair and the sentence
-/// around it whole. The guard keeps:
-/// - every correction word of a run without a cue ("came to four hundred
-///   twelve" keeps "four") or with nothing taken back but cues,
-///   hesitations and discourse markers ("um sorry could you", "Okay,
-///   sorry,");
-/// - the repair: correction words after the run's last cue, other than
-///   hesitations ("Tuesday. Oh no wait, Wednesday." keeps "Wednesday.");
-/// - the whole run when it ends a sentence the kept words before it left
-///   open ("today is Tuesday. Scratch that." would leave "today is");
-/// - the whole run when a cue-less correction word it kept sits just
-///   before it in the same sentence: the model split one reparandum, and
-///   cutting part of it leaves a fragment ("fifty megabytes of cache, I
-///   mean sixty megabytes" would leave "fifty megabytes of").
-pub(crate) fn guard_corrections(words: &[&str], actions: &mut [Action]) {
-    let count = actions.len();
-    let mut cueless = vec![false; count];
-    let mut start = 0;
-    while start < count {
-        if actions[start] != Action::DeleteCorrection {
-            start += 1;
-            continue;
-        }
-        let mut end = start;
-        let mut corrections = Vec::new();
-        while end < count
-            && matches!(
-                actions[end],
-                Action::DeleteCorrection | Action::DeleteFiller
-            )
-        {
-            if actions[end] == Action::DeleteCorrection {
-                corrections.push(end);
-            }
-            end += 1;
-        }
-        let norms: Vec<String> = corrections
-            .iter()
-            .map(|&index| super::itn::norm(words[index]))
-            .collect();
-        let Some(cue_end) = last_cue_end(&norms) else {
-            for &index in &corrections {
-                actions[index] = Action::Keep;
-                cueless[index] = true;
-            }
-            start = end;
-            continue;
-        };
-        for (position, &index) in corrections.iter().enumerate().skip(cue_end + 1) {
-            if !HESITATIONS.contains(&norms[position].as_str()) {
-                actions[index] = Action::Keep;
-            }
-        }
-        let taken_back = norms[..=cue_end].iter().any(|word| {
-            !word.is_empty() && !is_cue_word(word) && !DISCOURSE.contains(&word.as_str())
-        });
-        let mut last_deleted = start;
-        while last_deleted + 1 < end && actions[last_deleted + 1].is_delete() {
-            last_deleted += 1;
-        }
-        let before = (0..start).rev().find(|&index| !actions[index].is_delete());
-        let leaves_open = before.is_some_and(|before| {
-            super::render::ends_sentence(words[last_deleted])
-                && !super::render::ends_sentence(words[before])
-        });
-        let mut split = false;
-        for back in (start.saturating_sub(SPLIT_WINDOW)..start).rev() {
-            if cueless[back] {
-                split = true;
-                break;
-            }
-            if super::render::ends_sentence(words[back]) {
-                break;
-            }
-        }
-        let strands_affirmative = norms.iter().any(|word| word == "no")
-            && before.is_some_and(|before| {
-                matches!(super::itn::norm(words[before]).as_str(), "yes" | "yeah")
-                    && (before == 0 || super::render::ends_sentence(words[before - 1]))
-            });
-        if !taken_back || leaves_open || split || strands_affirmative {
-            for index in corrections {
-                actions[index] = Action::Keep;
-            }
-        }
-        start = end;
-    }
-}
-
-/// Contracted subject + auxiliary forms ("it's", "we're", "I've").
-pub(super) const CONTRACTED_SUBJ_AUX: &[&str] = &[
-    "i'm", "we're", "you're", "he's", "she's", "they're", "it's", "that's", "there's", "i'd",
-    "we'd", "you'd", "they'd", "i'll", "we'll", "you'll", "they'll", "i've", "we've", "you've",
-    "they've",
-];
-/// Subjects a restart may take back with its auxiliaries.
-const RESTART_SUBJECTS: &[&str] = &[
-    "i", "we", "you", "he", "she", "they", "it", "i'm", "we're", "you're", "he's", "she's",
-    "they're", "it's", "that's", "there's", "i'd", "we'd", "you'd", "they'd", "i'll", "we'll",
-    "you'll", "they'll", "i've", "we've", "you've", "they've",
-];
-/// Auxiliaries and modals that lead into a bare verb: "was going to".
-const RESTART_AUXILIARIES: &[&str] = &[
-    "was", "were", "am", "is", "are", "be", "been", "going", "gonna", "to", "wanna", "want",
-    "wanted", "gotta", "got", "have", "had", "has", "will", "would", "should", "could", "can",
-    "might", "may", "must", "need", "needed", "try", "trying", "tried", "just", "planning",
-    "hoping", "meant", "supposed",
-];
-/// Words that open a new clause, besides subjects, auxiliaries,
-/// hesitations and discourse markers: a restart before one is a real one
-/// ("I was going to, let's").
-const RESTART_CLAUSE_OPENERS: &[&str] = &[
-    "let's", "lets", "let", "and", "but", "or", "then", "maybe", "no", "not", "never", "the", "a",
-    "an", "this", "that", "there", "here", "what", "how", "why", "when", "where", "who", "if",
-    "please", "actually",
-];
-/// Conversational or emphatic reduplications that stay even if tagged as a
-/// restart ("very, very", "way, way", "ha ha", "bye bye", "blah blah").
-const EMPHATIC_REDUPLICATIONS: &[&str] = &["very", "really", "way", "ha", "bye", "blah"];
-/// Linking words inside X-prep-X / X-and-X idioms ("back to back", "one on one", "more and more").
-const REDUPLICATIVE_LINKS: &[&str] = &["to", "by", "on", "in", "for", "after", "and", "or"];
-/// Closed-class words a single unpunctuated mid-clause restart may remove without a repeat.
-const SINGLE_RESTART_EXTRA_FUNC: &[&str] = &[
-    "in", "on", "at", "to", "for", "with", "of", "from", "by", "as", "into", "about", "my", "our",
-    "your", "his", "her", "their", "its", "some", "any", "all", "one", "do", "does", "did",
-    "don't", "doesn't", "didn't", "can't", "won't", "isn't", "aren't",
-];
-/// Two-word discourse fillers that must go or stay together ("I mean", "you know").
-const PAIRED_FILLER_PHRASES: &[(&str, &str)] = &[("i", "mean"), ("you", "know")];
-/// Words immediately before unpunctuated "like" where "like" is the verb or a comparison.
-const STRICT_CONTENT_LIKE_PREV: &[&str] = &[
-    "look",
-    "looks",
-    "looked",
-    "sound",
-    "sounds",
-    "sounded",
-    "feel",
-    "feels",
-    "felt",
-    "seem",
-    "seems",
-    "seemed",
-    "would",
-    "i'd",
-    "you'd",
-    "we'd",
-    "they'd",
-    "don't",
-    "didn't",
-    "doesn't",
-    "something",
-    "anything",
-    "nothing",
-    "someone",
-    "anyone",
-    "everyone",
-    "more",
-    "less",
-];
-const SUBJ_PRONOUNS: &[&str] = &["i", "we", "you", "they", "he", "she"];
-const INVERTED_MODALS: &[&str] = &[
-    "can",
-    "could",
-    "should",
-    "would",
-    "will",
-    "do",
-    "does",
-    "did",
-    "can't",
-    "couldn't",
-    "shouldn't",
-    "won't",
-    "what",
-    "how",
-    "why",
-    "when",
-    "where",
-];
-/// Words that stay even when a deleted filler separates two copies ("very, um, very").
-const BRIDGE_STUTTER_EXEMPT: &[&str] = &[
-    "very", "really", "way", "ha", "bye", "blah", "so", "no", "yes", "yeah", "okay", "ok", "good",
-    "wait", "stop", "please", "never", "ever", "many", "much", "far", "long", "more", "again",
-    "over", "had", "that", "is", "do", "in", "on", "out", "up", "maybe", "probably", "perhaps",
-    "honestly", "might", "roughly", "kinda", "sorta", "think", "guess", "suppose", "seem", "seems",
-    "pretty", "kind", "sort",
-];
-
-fn opens_clause(word: &str) -> bool {
-    RESTART_SUBJECTS.contains(&word)
-        || RESTART_AUXILIARIES.contains(&word)
-        || HESITATIONS.contains(&word)
-        || DISCOURSE.contains(&word)
-        || RESTART_CLAUSE_OPENERS.contains(&word)
-}
-
-/// Whether a word's first letter is lowercase, before any digit.
-fn starts_lower(word: &str) -> bool {
-    word.chars()
-        .find(|ch| ch.is_alphabetic() || ch.is_ascii_digit())
-        .is_some_and(char::is_lowercase)
-}
-
-/// Every run of restart deletions, with the fillers inside it, is kept
-/// when it takes back only a subject and its auxiliaries and a bare verb
-/// follows: "[I was going to] email him" would leave "Email him", and "I
-/// [was gonna] email him" would leave "I email him". A run before a new
-/// clause ("I was going to, let's") or its own repeat ("can you, uh, can
-/// you send") still goes. The reference's `_guard_restart_runs`.
-pub(crate) fn guard_restarts(words: &[&str], actions: &mut [Action]) {
-    let count = actions.len();
-    let mut start = 0;
-    while start < count {
-        if actions[start] != Action::DeleteRestart {
-            start += 1;
-            continue;
-        }
-        let mut end = start;
-        let mut restarts = Vec::new();
-        while end < count && matches!(actions[end], Action::DeleteRestart | Action::DeleteFiller) {
-            if actions[end] == Action::DeleteRestart {
-                restarts.push(end);
-            }
-            end += 1;
-        }
-        let norms: Vec<String> = restarts
-            .iter()
-            .map(|&index| super::itn::norm(words[index]))
-            .collect();
-        if !norms.is_empty()
-            && norms
-                .iter()
-                .all(|word| EMPHATIC_REDUPLICATIONS.contains(&word.as_str()))
-        {
-            for index in restarts {
-                actions[index] = Action::Keep;
-            }
-            start = end;
-            continue;
-        }
-        if !norms.is_empty()
-            && restarts.iter().zip(&norms).all(|(&index, word)| {
-                super::itn::is_digit_word(word)
-                    && !words[index].ends_with([',', '.', '?', '!', ';', ':'])
-            })
-        {
-            for index in restarts {
-                actions[index] = Action::Keep;
-            }
-            start = end;
-            continue;
-        }
-        if restarts.len() == 1 {
-            let index = restarts[0];
-            let word = words[index];
-            let norm = &norms[0];
-            let at_clause_edge =
-                index == 0 || words[index - 1].ends_with([',', '.', '?', '!', ';', ':']);
-            let has_pause_or_cutoff =
-                word.ends_with('-') || word.ends_with([',', '.', '?', '!', ';', ':']);
-            let next1 = if end < count && actions[end] == Action::Keep {
-                super::itn::norm(words[end])
-            } else {
-                String::new()
-            };
-            let next2 = if end + 1 < count && actions[end + 1] == Action::Keep {
-                super::itn::norm(words[end + 1])
-            } else {
-                String::new()
-            };
-            let is_repeated = !norm.is_empty() && (norm == &next1 || norm == &next2);
-            let is_func = opens_clause(norm) || SINGLE_RESTART_EXTRA_FUNC.contains(&norm.as_str());
-            if !at_clause_edge && !has_pause_or_cutoff && !is_repeated && !is_func {
-                actions[index] = Action::Keep;
-                start = end;
-                continue;
-            }
-        }
-        if restarts.len() == 2
-            && restarts[1] == restarts[0] + 1
-            && end < count
-            && actions[end] == Action::Keep
-            && REDUPLICATIVE_LINKS.contains(&norms[1].as_str())
-            && norms[0] == super::itn::norm(words[end])
-            && !RESTART_AUXILIARIES.contains(&norms[0].as_str())
-            && !super::render::ends_sentence(words[restarts[0]])
-            && !super::render::ends_sentence(words[restarts[1]])
-        {
-            for index in restarts {
-                actions[index] = Action::Keep;
-            }
-            start = end;
-            continue;
-        }
-        let prefix_only = norms.iter().all(|word| {
-            RESTART_SUBJECTS.contains(&word.as_str())
-                || RESTART_AUXILIARIES.contains(&word.as_str())
-        }) && norms.iter().any(|word| {
-            RESTART_AUXILIARIES.contains(&word.as_str())
-                || CONTRACTED_SUBJ_AUX.contains(&word.as_str())
-        });
-        let bare_verb = end < count && actions[end] == Action::Keep && {
-            let next = super::itn::norm(words[end]);
-            !next.is_empty()
-                && next.chars().all(char::is_alphabetic)
-                && starts_lower(words[end])
-                && !opens_clause(&next)
-        };
-        let last = restarts[restarts.len() - 1];
-        if prefix_only && bare_verb && !super::render::ends_sentence(words[last]) {
-            for index in restarts {
-                actions[index] = Action::Keep;
-            }
-        }
-        start = end;
-    }
-}
-
-/// Never half-deletes "I mean" or "you know": when one word stays (for
-/// instance because "I" was tagged `DeleteOpener` while openers stay) and
-/// the other would go as a filler or non-stutter restart, both stay so the
-/// line never reads "I we should" or "you it works". Verbatim single-word
-/// stutters ("I, I mean it", "I mean mean it") still go. The reference's
-/// `guard_paired_fillers`.
-pub(crate) fn guard_paired_fillers(words: &[&str], actions: &mut [Action]) {
-    let count = actions.len();
-    for index in 0..count.saturating_sub(1) {
-        if super::render::ends_sentence(words[index]) {
-            continue;
-        }
-        let first = super::itn::norm(words[index]);
-        let second = super::itn::norm(words[index + 1]);
-        if !PAIRED_FILLER_PHRASES.contains(&(first.as_str(), second.as_str())) {
-            continue;
-        }
-        if (first.as_str(), second.as_str()) == ("i", "mean")
-            && index > 0
-            && super::render::ends_sentence(words[index - 1])
-            && actions[index] == Action::DeleteFiller
-            && actions[index + 1] == Action::DeleteFiller
-        {
-            actions[index] = Action::Keep;
-            actions[index + 1] = Action::Keep;
-            continue;
-        }
-        match (actions[index], actions[index + 1]) {
-            (Action::Keep, Action::DeleteFiller) | (Action::DeleteFiller, Action::Keep) => {
-                actions[index] = Action::Keep;
-                actions[index + 1] = Action::Keep;
-            }
-            (Action::Keep, Action::DeleteRestart) => {
-                let second_stutter =
-                    index + 2 < count && super::itn::norm(words[index + 2]) == second;
-                if !second_stutter {
-                    actions[index] = Action::Keep;
-                    actions[index + 1] = Action::Keep;
-                }
-            }
-            (Action::DeleteRestart, Action::Keep) => {
-                let first_stutter = index > 0
-                    && actions[index - 1] == Action::Keep
-                    && !super::render::ends_sentence(words[index - 1])
-                    && super::itn::norm(words[index - 1]) == first;
-                if !first_stutter {
-                    actions[index] = Action::Keep;
-                    actions[index + 1] = Action::Keep;
-                }
-            }
-            _ => {}
-        }
-    }
-    for index in 1..count {
-        if actions[index] != Action::DeleteFiller || super::itn::norm(words[index]) != "like" {
-            continue;
-        }
-        if words[index].ends_with(',') || words[index - 1].ends_with([',', ';', ':', '.', '?', '!'])
-        {
-            continue;
-        }
-        let prev = super::itn::norm(words[index - 1]);
-        if STRICT_CONTENT_LIKE_PREV.contains(&prev.as_str()) {
-            actions[index] = Action::Keep;
-        } else if SUBJ_PRONOUNS.contains(&prev.as_str()) {
-            let prev2 = if index >= 2 && !super::render::ends_sentence(words[index - 2]) {
-                super::itn::norm(words[index - 2])
-            } else {
-                String::new()
-            };
-            if !INVERTED_MODALS.contains(&prev2.as_str()) {
-                actions[index] = Action::Keep;
-            }
-        }
-    }
-}
-
-/// When a deleted filler or restart run sits immediately between two
-/// identical kept words ("and I [you know] I think", "the, [the,] the file"),
-/// drops the first copy too so removing the filler never leaves a duplicate.
-pub(crate) fn collapse_bridged_stutters(words: &[&str], actions: &mut [Action]) {
-    let count = actions.len();
-    let mut start = 0;
-    while start < count {
-        if !matches!(actions[start], Action::DeleteFiller | Action::DeleteRestart) {
-            start += 1;
-            continue;
-        }
-        let mut end = start;
-        while end < count && matches!(actions[end], Action::DeleteFiller | Action::DeleteRestart) {
-            end += 1;
-        }
-        if start > 0
-            && end < count
-            && actions[start - 1] == Action::Keep
-            && actions[end] == Action::Keep
-            && !super::render::ends_sentence(words[start - 1])
-            && !words[start - 1].contains('-')
-            && !words[start - 1].chars().any(|ch| ch.is_ascii_digit())
-        {
-            let previous = super::itn::norm(words[start - 1]);
-            let following = super::itn::norm(words[end]);
-            if !previous.is_empty()
-                && previous == following
-                && !BRIDGE_STUTTER_EXEMPT.contains(&previous.as_str())
-            {
-                actions[start - 1] = Action::DeleteRestart;
-            }
-        }
-        start = end;
-    }
-}
-
-/// Keeps every run of deletions outside a correction, whole, when the
-/// guard protects any of its words, unless a restart run is said verbatim
-/// again right after it ("can't we can't we"). A content adverb is left to
-/// the model, which was measured to keep every hedge: "actually" is also a
-/// cue.
-pub(crate) fn protect(words: &Words, tags: &mut [Tag], guard: &CleanupGuard<'_>) -> usize {
-    let heard: Vec<&str> = words.iter().collect();
-    let protections = guard.protections(words);
-    let protected = |index: usize| {
-        protections
-            .get(index)
-            .copied()
-            .flatten()
-            .is_some_and(|protection| protection != Protection::Adverb)
-    };
-    let mut kept = 0;
-    let mut start = 0;
-    while start < tags.len() {
-        let action = tags[start].action;
-        if !action.is_delete() || action == Action::DeleteCorrection {
-            start += 1;
-            continue;
-        }
-        let mut end = start;
-        while end < tags.len() && tags[end].action == action {
-            end += 1;
-        }
-        let verbatim_stutter = action == Action::DeleteRestart && {
-            let len = end - start;
-            let mut next = end;
-            while next < tags.len() && tags[next].action == Action::DeleteFiller {
-                next += 1;
-            }
-            let norms: Vec<String> = heard[start..end]
-                .iter()
-                .map(|word| super::itn::norm(word))
-                .collect();
-            let bare_negation = norms.len() == 1
-                && matches!(norms[0].as_str(), "no" | "not" | "never")
-                || norms
-                    .iter()
-                    .all(|word| EMPHATIC_REDUPLICATIONS.contains(&word.as_str()));
-            !bare_negation
-                && next + len <= tags.len()
-                && !heard[start..end]
-                    .iter()
-                    .any(|word| super::render::ends_sentence(word))
-                && tags[next..next + len]
-                    .iter()
-                    .all(|tag| tag.action == Action::Keep)
-                && norms.iter().all(|word| !word.is_empty())
-                && (0..len).all(|offset| super::itn::norm(heard[next + offset]) == norms[offset])
-        };
-        if !verbatim_stutter && (start..end).any(protected) {
-            for tag in &mut tags[start..end] {
-                tag.action = Action::Keep;
-            }
-            kept += end - start;
-        }
-        start = end;
-    }
-    kept
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::super::guard::{Policy, ProtectedTerms};
+    use super::super::super::guard::{CleanupGuard, Policy, ProtectedTerms};
+    use super::super::super::words::Words;
     use super::*;
 
     fn logits(action: [f32; ACTIONS]) -> WordLogits {
@@ -917,6 +428,7 @@ mod tests {
         assert_eq!(tags[0].span, Span::Outside);
         assert_eq!(tags[0].case, Case::Keep);
         assert_eq!(tags[0].punct_prob_bps, 1250);
+        assert_eq!(tags[0].terminal_prob_bps, 3750);
 
         let mut high_period = logits(sure);
         high_period.punct = [0.0; PUNCTS];
@@ -924,6 +436,7 @@ mod tests {
         let high_tags = super::tags(&[high_period], &decode);
         assert_eq!(high_tags[0].punct, Punct::Period);
         assert!(high_tags[0].punct_prob_bps >= 9_500);
+        assert!(high_tags[0].terminal_prob_bps >= 9_500);
     }
 
     #[test]
@@ -950,8 +463,6 @@ mod tests {
                 &[K, C, F, C, K],
                 &[K, C, F, C, K],
             ),
-            // The repair after the last cue stays, and the discourse
-            // marker the model swept in with it.
             (
                 &[
                     "is",
@@ -965,19 +476,16 @@ mod tests {
                 &[K, C, C, C, C, C, C],
                 &[K, C, C, C, C, K, K],
             ),
-            // A cue with only discourse markers takes nothing back.
             (
                 &["Okay,", "sorry,", "let's", "start."],
                 &[C, C, K, K],
                 &[K, K, K, K],
             ),
-            // Ending a sentence the kept words left open.
             (
                 &["pizza", "with", "mushrooms.", "Scratch", "that.", "Order"],
                 &[K, K, C, C, C, K],
                 &[K, K, K, K, K, K],
             ),
-            // One reparandum the model split around "of".
             (
                 &["fifty", "megabytes", "of", "cache,", "I", "mean", "sixty"],
                 &[C, C, K, C, C, C, K],
@@ -1006,16 +514,12 @@ mod tests {
             }
         };
         let mut tags = vec![Tag::KEEP; said.len()];
-        // "Tell Priya," holds a name, "we did not," a negation.
         restart(0..2, &mut tags);
         restart(4..7, &mut tags);
-        tags[10].action = Action::DeleteFiller; // "actually,": an adverb only
-        tags[12].action = Action::DeleteFiller; // "kubectl": vocabulary
+        tags[10].action = Action::DeleteFiller;
+        tags[12].action = Action::DeleteFiller;
         assert_eq!(protect(&said, &mut tags, &guard), 6);
 
-        // A verbatim phrase stutter ("can't we can't we") goes because the
-        // identical kept words right after it preserve the contraction; a
-        // standalone emphatic "No, no, wait" still stays.
         let stutter = Words::new("Can't we can't we ship this today?");
         let mut stutter_tags = vec![Tag::KEEP; stutter.len()];
         restart(0..2, &mut stutter_tags);
@@ -1032,7 +536,6 @@ mod tests {
             .collect();
         assert_eq!(gone, [10]);
 
-        // A correction is the guard's own to judge.
         let mut tags = vec![Tag::KEEP; said.len()];
         tags[1].action = Action::DeleteCorrection;
         assert_eq!(protect(&said, &mut tags, &guard), 0);
