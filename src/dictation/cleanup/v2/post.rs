@@ -10,8 +10,12 @@
 //! - align a "first.<near_last>@domain" email handle's surname to an explicit
 //!   "First Last" name spoken in the same utterance when within one edit.
 
+mod dev_itn;
+
 use std::collections::HashMap;
 use std::sync::LazyLock;
+
+pub(super) use dev_itn::normalize_developer_tokens;
 
 use regex::Regex;
 
@@ -67,11 +71,86 @@ const EMAIL_TLDS: &[&str] = &[
 /// being treated as an email local part ("billing.ts at github.com",
 /// "example.com at github.com").
 const LOCAL_BLOCKED_SUFFIXES: &[&str] = &[
-    "rs", "ts", "tsx", "js", "jsx", "py", "go", "sh", "so", "md", "json", "toml", "yaml", "yml",
-    "txt", "html", "css", "scss", "sql", "swift", "kt", "java", "rb", "php", "cpp", "hpp", "csv",
-    "xml", "pdf", "png", "jpg", "jpeg", "svg", "gif", "mp3", "mp4", "wav", "zip", "tar", "gz",
-    "dmg", "pkg", "app", "exe", "dll", "log", "env", "lock", "bak", "tmp", "cfg", "ini", "conf",
-    "com", "org", "net", "io", "dev", "ai", "edu", "gov", "xyz", "gg",
+    "rs",
+    "ts",
+    "tsx",
+    "js",
+    "jsx",
+    "py",
+    "go",
+    "sh",
+    "zsh",
+    "so",
+    "md",
+    "mdx",
+    "json",
+    "jsonl",
+    "ndjson",
+    "toml",
+    "yaml",
+    "yml",
+    "txt",
+    "html",
+    "css",
+    "scss",
+    "sql",
+    "swift",
+    "kt",
+    "java",
+    "rb",
+    "php",
+    "cpp",
+    "hpp",
+    "c",
+    "h",
+    "wgsl",
+    "onnx",
+    "gguf",
+    "plist",
+    "xcprivacy",
+    "proto",
+    "graphql",
+    "tf",
+    "nix",
+    "lua",
+    "zig",
+    "csv",
+    "xml",
+    "pdf",
+    "png",
+    "jpg",
+    "jpeg",
+    "svg",
+    "gif",
+    "mp3",
+    "mp4",
+    "wav",
+    "zip",
+    "tar",
+    "gz",
+    "dmg",
+    "pkg",
+    "app",
+    "exe",
+    "dll",
+    "log",
+    "env",
+    "lock",
+    "bak",
+    "tmp",
+    "cfg",
+    "ini",
+    "conf",
+    "com",
+    "org",
+    "net",
+    "io",
+    "dev",
+    "ai",
+    "edu",
+    "gov",
+    "xyz",
+    "gg",
 ];
 
 const MERIDIEM_OR_OCLOCK: &[&str] = &["am", "pm", "a.m", "p.m", "a.m.", "p.m.", "o'clock"];
@@ -321,6 +400,20 @@ impl CompoundVocabulary {
             return None;
         }
         key.push_str(&alnum_lower(last_core));
+        if key.chars().count() < 5 {
+            let mut cores = Vec::with_capacity(span.len());
+            cores.push(first_core);
+            cores.extend_from_slice(&span[1..span.len() - 1]);
+            cores.push(last_core);
+            let has_prose_word = cores.iter().any(|core| {
+                core.chars().count() >= 2
+                    && crate::dictation::short_terms::is_short_english_stopword(core)
+            });
+            let all_single_chars = cores.iter().all(|core| core.chars().count() == 1);
+            if has_prose_word || (all_single_chars && cores.len() < 3) {
+                return None;
+            }
+        }
         let canonical = self.by_alnum.get(&key)?;
         Some(format!("{lead}{canonical}{possessive}{trail}"))
     }
@@ -338,15 +431,22 @@ fn add(by_alnum: &mut HashMap<String, String>, raw: &str, slug: bool) {
     }
     let mixed_case =
         term.chars().skip(1).any(char::is_uppercase) && term.chars().any(char::is_lowercase);
+    let short_alnum_id = term.chars().any(|ch| ch.is_ascii_digit())
+        && term.chars().any(char::is_alphabetic)
+        && crate::dictation::short_terms::is_corroborated_short_identifier(term, false);
     let hyphenated = term.contains('-')
         && !term.starts_with('-')
         && !term.ends_with('-')
         && (mixed_case || (slug && is_technical_kebab(term)));
-    if !mixed_case && !hyphenated {
+    if !mixed_case && !hyphenated && !short_alnum_id {
         return;
     }
     let key = alnum_lower(term);
-    if key.chars().count() >= 5 {
+    let len = key.chars().count();
+    if len >= 5
+        || ((3..=4).contains(&len)
+            && !crate::dictation::short_terms::is_short_english_stopword(&key))
+    {
         by_alnum.entry(key).or_insert_with(|| term.to_owned());
     }
 }
@@ -760,5 +860,18 @@ mod tests {
         for line in unchanged {
             assert_eq!(normalize_mixed_dot_emails(line), line, "{line}");
         }
+    }
+
+    #[test]
+    fn corroborated_short_compounds_join_without_collapsing_prose_pairs() {
+        let vocab = CompoundVocabulary::new(["NaN", "gRPC", "GPT4", "iOS", "InAn", "OnA"]);
+        assert_eq!(
+            vocab.join("Handle n a n in g rpc on i os with gpt 4."),
+            "Handle NaN in gRPC on iOS with GPT4."
+        );
+        assert_eq!(
+            vocab.join("Wait in an hour and put it on a shelf, as a test."),
+            "Wait in an hour and put it on a shelf, as a test."
+        );
     }
 }

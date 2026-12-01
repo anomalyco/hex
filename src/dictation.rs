@@ -14,6 +14,8 @@ pub(crate) mod config;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
 pub(crate) mod context;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) mod correction_pairs;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod correction_terms;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod correction_watch;
@@ -41,6 +43,7 @@ mod release_tail;
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(crate) mod screen_vocabulary;
 pub(crate) mod service;
+pub(crate) mod short_terms;
 pub(crate) mod signature;
 pub(crate) mod spoken_formatting;
 pub(crate) mod spoken_symbols;

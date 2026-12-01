@@ -171,10 +171,11 @@ pub(crate) fn for_capture<R>(terms: &[String], work: impl FnOnce() -> R) -> R {
     work()
 }
 
-/// The focused mode's own terms first, so the bias cap keeps them, then the
-/// shared list, then the terms this capture read from its window, each term
-/// once. Screen terms are lowest priority because they change with every
-/// window, and only a dictation hears them.
+/// Live screen and active-document terms take the top 24 priority slots so
+/// neither Qwen3-ASR's 24-term cap nor Parakeet's 128-term bias cap crowds
+/// them out, while a matching saved entry keeps its canonical spelling and
+/// explicit `sounds_like` overrides. Remaining mode and shared entries follow
+/// in order, each term once.
 fn transcription_entries() -> Vec<VocabularyEntry> {
     let shared = entries();
     if !DICTATING.with(Cell::get) {
@@ -195,23 +196,43 @@ fn transcription_entries() -> Vec<VocabularyEntry> {
     };
     #[cfg(not(target_os = "macos"))]
     let _ = focused;
-    let screen = SCREEN_TERMS.with(|terms| screen_entries(&terms.borrow()));
-    if screen.is_empty() {
-        return shared;
-    }
-    merged(&shared, &screen)
+    SCREEN_TERMS.with(|terms| prioritize_screen(&shared, &terms.borrow()))
 }
 
-/// Labs › Words on screen's terms as entries with no "sounds like"
-/// spellings.
-fn screen_entries(terms: &[String]) -> Vec<VocabularyEntry> {
-    terms
-        .iter()
-        .map(|term| VocabularyEntry {
-            term: term.clone(),
-            sounds_like: Vec::new(),
-        })
-        .collect()
+/// Promotes up to `MAX_QWEN_TERMS` (24) live `screen_terms` to the front of
+/// `base`, reusing a matching saved entry so its casing and `sounds_like`
+/// overrides survive, then appends remaining `base` entries without duplicates.
+pub(crate) fn prioritize_screen(
+    base: &[VocabularyEntry],
+    screen_terms: &[String],
+) -> Vec<VocabularyEntry> {
+    if screen_terms.is_empty() {
+        return base.to_vec();
+    }
+    let mut out = Vec::with_capacity(base.len() + screen_terms.len().min(MAX_QWEN_TERMS));
+    for raw in screen_terms {
+        if out.len() >= MAX_QWEN_TERMS {
+            break;
+        }
+        let term = clean(raw);
+        if term.is_empty() || contains(&out, &term) {
+            continue;
+        }
+        if let Some(saved) = base.iter().find(|entry| same(&entry.term, &term)) {
+            out.push(saved.clone());
+        } else {
+            out.push(VocabularyEntry {
+                term,
+                sounds_like: Vec::new(),
+            });
+        }
+    }
+    for entry in base {
+        if !contains(&out, &entry.term) {
+            out.push(entry.clone());
+        }
+    }
+    out
 }
 
 /// `first`, then the entries of `then` whose term `first` lacks, in any case.
@@ -317,10 +338,15 @@ fn bias_for_with_screen(
         .iter()
         .enumerate()
         .filter_map(|(index, entry)| {
-            screen_terms
+            let on_screen = screen_terms
                 .iter()
-                .any(|term| term.eq_ignore_ascii_case(&entry.term))
-                .then_some(index)
+                .any(|term| term.eq_ignore_ascii_case(&entry.term));
+            let corroborated = if on_screen {
+                !crate::dictation::short_terms::is_short_english_stopword(&entry.term)
+            } else {
+                crate::dictation::short_terms::is_corroborated_short_identifier(&entry.term, false)
+            };
+            corroborated.then_some(index)
         })
         .collect();
     Some((
@@ -726,8 +752,7 @@ mod tests {
             vocabulary: Vec<VocabularyEntry>,
         }
         let file: File = serde_json::from_str(
-            r#"{"vocabulary": ["Rune", {"term": "OpenCode", "sounds_like": ["open code"]},
-                {"term": "Kaffar"}]}"#,
+            "{\"vocabulary\": [\"Rune\", {\"term\": \"OpenCode\", \"sounds_like\": [\"open code\"]}, {\"term\": \"Kaffar\"}]}",
         )
         .unwrap();
         assert_eq!(
@@ -777,16 +802,88 @@ mod tests {
     }
 
     #[test]
-    fn a_captures_screen_terms_come_last_and_leave_with_it() {
-        apply(&[entry("OpenCode", &[])], VocabularyBoost::Normal);
-        let terms = vec!["opencode".to_string(), "Qdrant".to_string()];
+    fn a_captures_screen_terms_take_top_priority_slots_and_leave_with_it() {
+        apply(
+            &[entry("StaleTerm", &[]), entry("OpenCode", &["open code"])],
+            VocabularyBoost::Normal,
+        );
+        let terms = vec!["Qdrant".to_string(), "opencode".to_string()];
         let inside = for_dictation(|| for_capture(&terms, transcription_entries));
-        assert_eq!(inside, [entry("OpenCode", &[]), entry("Qdrant", &[])]);
+        assert_eq!(
+            inside,
+            [
+                entry("Qdrant", &[]),
+                entry("OpenCode", &["open code"]),
+                entry("StaleTerm", &[]),
+            ]
+        );
         // A later job, such as a local API request or a meeting, hears none.
         assert_eq!(
             for_dictation(transcription_entries),
-            [entry("OpenCode", &[])]
+            [entry("StaleTerm", &[]), entry("OpenCode", &["open code"])]
         );
+    }
+
+    #[test]
+    fn screen_terms_survive_parakeet_and_qwen_caps_past_128_saved_entries() {
+        let mut saved: Vec<VocabularyEntry> = (0..160)
+            .map(|index| entry(&format!("SavedEntry{index}"), &[]))
+            .collect();
+        saved.push(entry("OpenCode", &["open code"]));
+        apply(&saved, VocabularyBoost::Normal);
+
+        let live_screen: Vec<String> = (0..22)
+            .map(|index| format!("LiveScreen{index}"))
+            .chain(["opencode".to_string(), "tsx".to_string()])
+            .collect();
+
+        let (biased_terms, bias_opts) = for_dictation(|| {
+            for_capture(&live_screen, || transcription_bias().expect("bias active"))
+        });
+        assert_eq!(biased_terms.len(), MAX_BIASED_TERMS);
+        assert_eq!(biased_terms[0], "LiveScreen0");
+        assert_eq!(biased_terms[22], "OpenCode");
+        assert_eq!(biased_terms[23], "tsx");
+        assert_eq!(biased_terms[24], "SavedEntry0");
+        assert!(
+            bias_opts
+                .sounds_like
+                .contains(&(22, "open code".to_string())),
+            "promoted saved entry keeps its explicit sounds_like override"
+        );
+        assert!(bias_opts.contextual_terms.contains(&23));
+
+        let qwen_terms = for_dictation(|| {
+            for_capture(&live_screen, || {
+                transcription_terms(MAX_QWEN_TERMS, QWEN_VOCABULARY_CHARS)
+            })
+        });
+        assert_eq!(qwen_terms.len(), MAX_QWEN_TERMS);
+        assert_eq!(qwen_terms[0], "LiveScreen0");
+        assert_eq!(qwen_terms[22], "OpenCode");
+        assert_eq!(qwen_terms[23], "tsx");
+    }
+
+    #[test]
+    fn corroborated_short_tech_terms_bias_while_english_stopwords_never_do() {
+        let entries = vec![
+            entry("git", &[]),
+            entry("tsx", &[]),
+            entry("NaN", &[]),
+            entry("the", &[]),
+            entry("run", &[]),
+            entry("key", &[]),
+            entry("zip", &[]),
+            entry("Run", &["ron"]),
+        ];
+        let (_, opts) = bias_for_with_screen(
+            &entries,
+            &["the".into(), "run".into(), "key".into(), "zip".into()],
+            VocabularyBoost::Normal,
+        )
+        .unwrap();
+        assert_eq!(opts.contextual_terms, [0, 1, 2]);
+        assert_eq!(opts.sounds_like, [(7, "ron".into())]);
     }
 
     #[test]
