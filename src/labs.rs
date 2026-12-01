@@ -689,6 +689,21 @@ mod tests {
     }
 
     #[test]
+    fn the_liquid_glass_hud_lab_is_a_macos_dictation_lab_off_by_default() {
+        let feature = Feature::LiquidGlassHud;
+        assert_eq!(feature.name(), "liquid-glass-hud");
+        assert_eq!(feature.settings_key(), "labs.liquid_glass_hud");
+        assert_eq!(feature.title(), "Liquid Glass HUD");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261130);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(Feature::from_name("liquid-glass-hud"), Some(feature));
+    }
+
+    #[test]
     fn the_meeting_microphone_mute_lab_is_a_macos_meetings_lab_off_by_default() {
         let feature = Feature::MeetingMicrophoneMute;
         assert_eq!(feature.name(), "meeting-microphone-mute");

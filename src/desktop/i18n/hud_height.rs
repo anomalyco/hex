@@ -1,6 +1,6 @@
-//! Labs › HUD height's and Labs › Indicator follows mouse's strings in the
-//! languages whose tables live beside the main one: where the dictation HUD
-//! sits, above the Dock or beside the pointer.
+//! Labs › HUD height's, Labs › Indicator follows mouse's, and Labs › Liquid
+//! Glass HUD's strings in the languages whose tables live beside the main one:
+//! where the dictation HUD sits and how it renders.
 //!
 //! Not yet reviewed by native speakers, like their neighbouring tables.
 
@@ -19,6 +19,19 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
         "Show the dictation indicator next to your mouse pointer instead of at the top or bottom of the screen",
         "Affichez l'indicateur de dictée à côté du pointeur de la souris au lieu du haut ou du bas de l'écran",
     ),
+    ("Liquid Glass HUD", "HUD Liquid Glass"),
+    (
+        "Give the dictation HUD a subtle Liquid Glass capsule, a center-out wake, and a hover button to lock or finish",
+        "Donnez au HUD de dictée une capsule Liquid Glass discrète, un éveil depuis le centre et un bouton au survol pour verrouiller ou terminer",
+    ),
+    (
+        "Lock dictation hands-free",
+        "Verrouiller la dictée mains libres",
+    ),
+    (
+        "Finish and transcribe dictation",
+        "Terminer et transcrire la dictée",
+    ),
 ];
 
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
@@ -36,6 +49,16 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
         "Show the dictation indicator next to your mouse pointer instead of at the top or bottom of the screen",
         "Mostre o indicador de ditado ao lado do ponteiro do mouse em vez de no topo ou na parte de baixo da tela",
     ),
+    ("Liquid Glass HUD", "HUD Liquid Glass"),
+    (
+        "Give the dictation HUD a subtle Liquid Glass capsule, a center-out wake, and a hover button to lock or finish",
+        "Dê ao HUD de ditado uma cápsula sutil de Liquid Glass, um despertar do centro para fora e um botão ao passar o cursor para travar ou concluir",
+    ),
+    ("Lock dictation hands-free", "Travar ditado sem as mãos"),
+    (
+        "Finish and transcribe dictation",
+        "Concluir e transcrever ditado",
+    ),
 ];
 
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
@@ -52,6 +75,19 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     (
         "Show the dictation indicator next to your mouse pointer instead of at the top or bottom of the screen",
         "Показывать индикатор диктовки рядом с указателем мыши, а не вверху или внизу экрана",
+    ),
+    ("Liquid Glass HUD", "HUD Liquid Glass"),
+    (
+        "Give the dictation HUD a subtle Liquid Glass capsule, a center-out wake, and a hover button to lock or finish",
+        "Придайте HUD диктовки деликатную капсулу Liquid Glass, пробуждение от центра и кнопку при наведении для фиксации или завершения",
+    ),
+    (
+        "Lock dictation hands-free",
+        "Зафиксировать диктовку без рук",
+    ),
+    (
+        "Finish and transcribe dictation",
+        "Завершить и транскрибировать диктовку",
     ),
 ];
 
@@ -71,6 +107,16 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Show the dictation indicator next to your mouse pointer instead of at the top or bottom of the screen",
         "A diktálás jelzője az egérmutató mellett jelenjen meg a képernyő teteje vagy alja helyett",
     ),
+    ("Liquid Glass HUD", "Liquid Glass kijelző"),
+    (
+        "Give the dictation HUD a subtle Liquid Glass capsule, a center-out wake, and a hover button to lock or finish",
+        "Adjon a diktálás kijelzőjének finom Liquid Glass kapszulát, középről induló ébredést, valamint rámutatáskor megjelenő zárolás vagy befejezés gombot",
+    ),
+    ("Lock dictation hands-free", "Kéz nélküli diktálás zárolása"),
+    (
+        "Finish and transcribe dictation",
+        "Diktálás befejezése és leiratozása",
+    ),
 ];
 
 pub(super) const TURKISH: &[(&str, &str)] = &[
@@ -87,5 +133,15 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     (
         "Show the dictation indicator next to your mouse pointer instead of at the top or bottom of the screen",
         "Dikte göstergesini ekranın üstü veya altı yerine fare işaretçinizin yanında gösterin",
+    ),
+    ("Liquid Glass HUD", "Liquid Glass gösterge"),
+    (
+        "Give the dictation HUD a subtle Liquid Glass capsule, a center-out wake, and a hover button to lock or finish",
+        "Dikte göstergesine zarif bir Liquid Glass kapsülü, merkezden dışa uyanış ve üzerine gelindiğinde kilitleme ya da bitirme düğmesi kazandırın",
+    ),
+    ("Lock dictation hands-free", "Eller serbest dikteyi kilitle"),
+    (
+        "Finish and transcribe dictation",
+        "Dikteyi bitir ve metne dök",
     ),
 ];

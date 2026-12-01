@@ -33,6 +33,9 @@ pub enum DictationIndicatorEvent {
     /// HUD Lab: Dot scope follows a synthetic voice instead of the meter
     /// until the next `Reset`.
     DemoVoice,
+    /// Whether the active dictation is currently held (finger down in Hold
+    /// mode) rather than hands-free locked/toggle.
+    Holding(bool),
     Started,
     Meter {
         average: f32,
@@ -242,6 +245,8 @@ pub struct IndicatorModel {
     loudness: f32,
     /// HUD Lab's synthetic voice and how far into it Dot scope is.
     demo_voice: Option<f32>,
+    /// Whether the current recording is actively held (finger down, not locked).
+    holding: bool,
     /// Since an event, until a step finds everything settled out of sight.
     active: bool,
 }
@@ -256,8 +261,31 @@ impl IndicatorModel {
             island: None,
             loudness: SILENT,
             demo_voice: None,
+            holding: false,
             active: false,
         }
+    }
+
+    /// Whether the HUD is actively recording and the user is holding the key
+    /// (not locked/toggle).
+    pub fn is_holding(&self) -> bool {
+        self.holding && matches!(self.state, HudState::Recording { .. })
+    }
+
+    /// Whether the HUD is recording hands-free (locked from the HUD, a double
+    /// tap, or `hex dictation start`): its hover control is Submit.
+    pub fn is_hands_free(&self) -> bool {
+        !self.holding && matches!(self.state, HudState::Recording { .. })
+    }
+
+    /// Whether this is HUD Lab's demo rather than a live dictation.
+    pub fn is_demo(&self) -> bool {
+        self.demo_voice.is_some()
+    }
+
+    /// Updates holding state immediately (for example when Lock is clicked on the HUD).
+    pub fn set_holding(&mut self, holding: bool) {
+        self.holding = holding;
     }
 
     /// Whether the HUD wants frames: from an event until a step finds it
@@ -326,12 +354,21 @@ impl IndicatorModel {
     }
 
     pub fn handle(&mut self, event: DictationIndicatorEvent, now: Instant, reduce: bool) {
+        if let DictationIndicatorEvent::Holding(holding) = event {
+            self.holding = holding;
+            if matches!(self.state, HudState::Recording { .. }) {
+                self.active = true;
+            }
+            return;
+        }
         self.active = true;
         match event {
+            DictationIndicatorEvent::Holding(_) => unreachable!(),
             DictationIndicatorEvent::Reset => {
                 self.state = HudState::Hidden;
                 self.loudness = SILENT;
                 self.demo_voice = None;
+                self.holding = false;
             }
             DictationIndicatorEvent::ConfigureDotScope(tuning) => {
                 self.tuning = tuning;
@@ -347,12 +384,15 @@ impl IndicatorModel {
                 self.state = HudState::Recording { jobs };
                 self.loudness = SILENT;
                 self.stage = Stage::Recording;
+                self.scope
+                    .set_coalesce_start(crate::labs::liquid_glass_hud());
                 self.scope.restart(reduce);
             }
             DictationIndicatorEvent::Meter { average, .. } => {
                 self.loudness = dot_scope::loudness(average);
             }
             DictationIndicatorEvent::Submitted { job_id } => {
+                self.holding = false;
                 let mut jobs = self.state.take_jobs();
                 jobs.insert(job_id);
                 self.state = HudState::Transcribing { jobs };
@@ -378,6 +418,7 @@ impl IndicatorModel {
     }
 
     fn finish_capture(&mut self, now: Instant, failed: bool) {
+        self.holding = false;
         match std::mem::replace(&mut self.state, HudState::Hidden) {
             HudState::Recording { jobs } if !jobs.is_empty() => {
                 self.state = HudState::Transcribing { jobs };
@@ -417,6 +458,19 @@ impl IndicatorModel {
     /// Advances `dt` seconds to `now` and returns what to draw. Once
     /// everything has settled out of sight, [`Self::active`] turns false.
     pub fn step(&mut self, now: Instant, dt: f32, reduce: bool) -> DotFrame {
+        self.step_with_coalesce(now, dt, reduce, false)
+    }
+
+    /// Advances `dt` seconds to `now`, enabling Liquid Coalesce's start wake
+    /// when `coalesce_start` is true (Labs › Liquid Glass HUD on macOS).
+    pub fn step_with_coalesce(
+        &mut self,
+        now: Instant,
+        dt: f32,
+        reduce: bool,
+        coalesce_start: bool,
+    ) -> DotFrame {
+        self.scope.set_coalesce_start(coalesce_start);
         let dt = dt.clamp(1.0 / 240.0, 1.0 / 20.0);
         let ears = self.island.is_some_and(|island| island.ears);
         let completed_duration = if ears {

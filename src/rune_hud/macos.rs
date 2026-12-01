@@ -232,9 +232,13 @@ impl DictationIndicatorUi {
         if !animating {
             return;
         }
-        self.hud.overlay.update_if(|hud, _| {
+        let pointer = crate::labs::liquid_glass_hud().then(|| {
+            let p = NSEvent::mouseLocation();
+            (p.x, p.y)
+        });
+        self.hud.overlay.update_if(move |hud, _| {
             hud.sync_placement();
-            false
+            hud.sync_pointer_hover(pointer)
         });
     }
 
@@ -371,6 +375,51 @@ impl Hud {
         if let super::HudPresence::Shown { placed } = &mut self.presence {
             *placed = Some(next);
         }
+    }
+
+    /// Keeps `OverlayInput::None` on every normal press while Labs › Liquid Glass
+    /// HUD is off or the pointer is outside the pill, flipping to
+    /// `OverlayInput::Regions` and requesting one `view()` update only while
+    /// recording with the lab on and the pointer inside the ~8 pt halo.
+    pub(super) fn sync_pointer_hover(&mut self, pointer: Option<(f64, f64)>) -> bool {
+        let Some(pointer) = pointer.filter(|_| self.can_hover_lock()) else {
+            let changed = self.hover.hovered || self.hover.input_mode != rune::OverlayInput::None;
+            self.hover.disarm(self.this.as_ref());
+            if changed {
+                self.animating.store(true, Ordering::Release);
+            }
+            return changed;
+        };
+        let inside = self.pointer_in_hover_halo(pointer);
+        let was_hovered = self.hover.hovered;
+        let want_input = if inside {
+            rune::OverlayInput::Regions
+        } else {
+            rune::OverlayInput::None
+        };
+        let input_changed = self.hover.set_input(want_input, self.this.as_ref());
+        self.hover.hovered = inside;
+        super::hover_lock::set_pointer_over_hud(inside);
+        if inside != was_hovered || input_changed {
+            self.animating.store(true, Ordering::Release);
+            return true;
+        }
+        false
+    }
+
+    fn pointer_in_hover_halo(&self, pointer: (f64, f64)) -> bool {
+        let (Some(placed), Some(drawn)) = (self.placed(), self.drawn.as_ref()) else {
+            return false;
+        };
+        let (wx, wy) = super::hover_lock::screen_to_window(placed.top_left, pointer);
+        let geom = super::hover_lock::WingGeom::compute(
+            drawn,
+            self.layout,
+            true,
+            self.hover.progress(),
+            self.hover.hovered,
+        );
+        super::hover_lock::rect_contains(geom.hover_sensor, wx, wy)
     }
 
     /// With the HUD hidden, the live text starts where its plate would sit

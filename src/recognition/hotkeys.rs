@@ -151,6 +151,25 @@ impl Hotkeys {
             .any(DictationHotkey::is_recording)
     }
 
+    pub(super) fn any_holding(&self) -> bool {
+        Shortcut::all()
+            .filter_map(|shortcut| self.machine(shortcut))
+            .any(DictationHotkey::is_holding)
+    }
+
+    /// Transitions whichever shortcut machine is currently held (`State::Recording`)
+    /// into hands-free `State::Locked`.
+    pub(super) fn lock_active(&mut self) -> bool {
+        for shortcut in Shortcut::all() {
+            if let Some(machine) = self.machine_mut(shortcut)
+                && machine.lock_active()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Labs › Stop phrase: ends whichever machine's hands-free capture records
     /// now, as its own finishing press would, and reports which one it was. A
     /// held press (Hold mode, or Toggle's push-to-talk) records on.

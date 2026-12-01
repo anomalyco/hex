@@ -1066,6 +1066,17 @@
       ],
       "summary": "Add Start Dictation to the menu bar, for when the shortcut doesn't reach Hex",
       "title": "Dictate from menu bar"
+    },
+    {
+      "added": "2026-11-30",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "liquid-glass-hud",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Give the dictation HUD a subtle Liquid Glass capsule, a center-out wake, and a hover button to lock or finish",
+      "title": "Liquid Glass HUD"
     }
   ]
 }

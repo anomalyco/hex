@@ -111,6 +111,7 @@ impl Feature {
             Self::ScreenshotAutoClose => "Auto-close screenshot cards",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
             Self::DictationMenu => "Dictate from menu bar",
+            Self::LiquidGlassHud => "Liquid Glass HUD",
         }
     }
 
@@ -418,6 +419,9 @@ impl Feature {
             }
             Self::DictationMenu => {
                 "Add Start Dictation to the menu bar, for when the shortcut doesn't reach Hex"
+            }
+            Self::LiquidGlassHud => {
+                "Give the dictation HUD a subtle Liquid Glass capsule, a center-out wake, and a hover button to lock or finish"
             }
         }
     }

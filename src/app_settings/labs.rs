@@ -253,6 +253,11 @@ pub struct LabsSettings {
     /// and inside its visible frame, instead of at the Top or Bottom position;
     /// Hidden still hides it (macOS, Labs › Indicator follows mouse).
     pub indicator_follows_mouse: bool,
+    /// The dictation HUD draws a subtle smoked Liquid Glass capsule, wakes
+    /// from the middle out as a dictation starts, and reveals a hover Lock
+    /// button while holding to talk that becomes Submit once hands-free;
+    /// processing stays stock (macOS, Labs › Liquid Glass HUD).
+    pub liquid_glass_hud: bool,
     /// Dictation's microphone opens through Apple's voice processing, so
     /// Control Center's Mic Mode can offer Voice Isolation (macOS, Labs ›
     /// Voice isolation).
@@ -611,6 +616,7 @@ impl Default for LabsSettings {
             hud_height: false,
             hud_bottom_gap: HUD_BOTTOM_GAP_DEFAULT,
             indicator_follows_mouse: false,
+            liquid_glass_hud: false,
             voice_isolation: false,
             annotate_replay: false,
             opencode_in_wsl: false,

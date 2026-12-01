@@ -399,6 +399,14 @@ pub fn indicator_follows_mouse() -> bool {
     feature_on(Feature::IndicatorFollowsMouse)
 }
 
+/// Labs › Liquid Glass HUD: Subtle Liquid Glass surround, Liquid Coalesce
+/// center-out wake on recording start, and hover Lock -> Submit on the
+/// dictation HUD (macOS; read at the listener, pointer sync, and compositor).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn liquid_glass_hud() -> bool {
+    feature_on(Feature::LiquidGlassHud)
+}
+
 /// Dictation's microphone opens through Apple's voice processing, so Control
 /// Center's Mic Mode can offer Voice Isolation (macOS; read as each dictation
 /// stream opens, and when an idle one may be replaced).

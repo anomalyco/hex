@@ -12,6 +12,10 @@ fn dot_uniform_layout_matches_wgsl() {
     assert_eq!(std::mem::offset_of!(DotUniforms, plate_layout), 144);
     assert_eq!(std::mem::offset_of!(DotUniforms, island), 160);
     assert_eq!(std::mem::offset_of!(DotUniforms, field), 176);
+    assert_eq!(std::mem::offset_of!(DotUniforms, ears), 192);
+    assert_eq!(std::mem::offset_of!(DotUniforms, glass), 208);
+    assert_eq!(std::mem::offset_of!(DotUniforms, wing), 224);
+    assert_eq!(std::mem::size_of::<DotUniforms>() % 16, 0);
 }
 
 #[test]
@@ -882,6 +886,7 @@ fn hud(shown: bool) -> Hud {
         presence,
         #[cfg(target_os = "macos")]
         shown: Arc::new(AtomicBool::new(shown)),
+        hover: hover_lock::HoverState::default(),
         reduce: false,
         animating: Arc::new(AtomicBool::new(false)),
         #[cfg(not(target_os = "macos"))]
@@ -1113,4 +1118,188 @@ fn a_frame_drawn_since_the_last_poll_keeps_the_timer_armed() {
     hud.last_drawn = Some(Instant::now() - RESHOW_AFTER - Duration::from_millis(1));
     windows_pacing::poll(&mut hud, 0.0, &mut rune::Tx::default());
     assert!(!hud.armed, "no frame since the last poll, and a stale one");
+}
+
+struct ResetLiquidGlassLab;
+
+impl Drop for ResetLiquidGlassLab {
+    fn drop(&mut self) {
+        crate::labs::apply(&crate::app_settings::LabsSettings::default());
+        hover_lock::set_pointer_over_hud(false);
+    }
+}
+
+#[test]
+fn default_off_uniforms_wake_and_hover_gate_match_stock_hud() {
+    let _reset = ResetLiquidGlassLab;
+    crate::labs::apply(&crate::app_settings::LabsSettings::default());
+    assert!(!crate::labs::liquid_glass_hud());
+
+    let start = Instant::now();
+    let mut hud = hud(true);
+    hud.model = IndicatorModel::new(Tuning::default(), start);
+    hud.model.handle(HudEvent::Started, start, false);
+    hud.model.handle(HudEvent::Holding(true), start, false);
+    let frame = hud
+        .model
+        .step(start + Duration::from_millis(100), 0.1, false);
+    hud.drawn = Some(frame.clone());
+
+    assert!(hud.model.is_holding());
+    assert!(
+        !hud.can_hover_lock(),
+        "hover lock stays off while lab is off"
+    );
+    hud.set_hovered(true);
+    assert!(!hud.hover.hovered);
+    assert!(!pointer_over_hud());
+    assert_eq!(hud.hover.input_mode, rune::OverlayInput::None);
+
+    let target = Target::whole((640, 256), 2.0);
+    let stock = DotUniforms::new(&frame, Layout::default(), target);
+    let off = DotUniforms::new_with_hud(&frame, Layout::default(), target, false, 0.0);
+    assert_eq!(bytes(&stock), bytes(&off));
+    assert_eq!(off.field[3], 0.0);
+    assert_eq!(off.glass, [0.0; 4]);
+    assert_eq!(off.wing, [0.0; 4]);
+}
+
+#[test]
+fn liquid_glass_uniforms_and_coalesce_wake_keep_processing_and_island_stock() {
+    let start = Instant::now();
+    let tuning = Tuning::default();
+    assert_eq!(tuning.juice, dot_scope::Juice::Baseline);
+
+    // 1. Liquid Coalesce wakes recording from the middle out, while processing stays identical.
+    let mut stock = IndicatorModel::new(tuning, start);
+    let mut coalesce = IndicatorModel::new(tuning, start);
+    stock.handle(HudEvent::Started, start, false);
+    coalesce.handle(HudEvent::Started, start, false);
+    let t1 = start + Duration::from_millis(60);
+    let f_stock = stock.step_with_coalesce(t1, 0.06, false, false);
+    let f_coal = coalesce.step_with_coalesce(t1, 0.06, false, true);
+    assert_ne!(
+        f_stock.dots, f_coal.dots,
+        "Liquid Coalesce changes the recording start wake"
+    );
+
+    // Entering Processing directly from rest is bit-for-bit identical whether
+    // coalesce_start is on or off; and after a recording, once the 0.6 s
+    // recording phosphor tail cools, both converge to the exact stock beam.
+    let mut proc_stock = IndicatorModel::new(tuning, start);
+    let mut proc_coal = IndicatorModel::new(tuning, start);
+    proc_stock.handle(HudEvent::Submitted { job_id: 1 }, start, false);
+    proc_coal.handle(HudEvent::Submitted { job_id: 1 }, start, false);
+    for n in 1..=30 {
+        let now = start + Duration::from_secs_f32(n as f32 / 60.0);
+        let ps = proc_stock.step_with_coalesce(now, 1.0 / 60.0, false, false);
+        let pc = proc_coal.step_with_coalesce(now, 1.0 / 60.0, false, true);
+        assert_eq!(ps.dots, pc.dots, "Processing stays 100% stock monochrome");
+        assert_eq!(ps.pose, pc.pose);
+    }
+    let mut now = t1;
+    for _ in 0..360 {
+        now += Duration::from_secs_f32(1.0 / 60.0);
+        stock.step_with_coalesce(now, 1.0 / 60.0, false, false);
+        coalesce.step_with_coalesce(now, 1.0 / 60.0, false, true);
+    }
+    stock.handle(HudEvent::Submitted { job_id: 1 }, now, false);
+    coalesce.handle(HudEvent::Submitted { job_id: 1 }, now, false);
+    let ps = stock.step_with_coalesce(now + Duration::from_millis(200), 0.2, false, false);
+    let pc = coalesce.step_with_coalesce(now + Duration::from_millis(200), 0.2, false, true);
+    assert_eq!(ps.pose, pc.pose);
+    for (a, b) in ps.dots.iter().zip(pc.dots.iter()) {
+        assert!(a[0].abs_diff(b[0]) <= 32, "{a:?} vs {b:?}");
+    }
+
+    // 2. Subtle Liquid Glass uniforms set smoked tint, glass parameters, and right wing,
+    //    while notch islands keep transparent plate and stock island uniforms.
+    let target = Target::whole((640, 256), 2.0);
+    let glass = DotUniforms::new_with_hud(
+        &f_coal,
+        Layout::default(),
+        target,
+        true,
+        hover_lock::SINGLE_WING,
+    );
+    assert_eq!(glass.field[3], 1.0);
+    assert_eq!(glass.glass, [0.5, 0.5, 0.5, 0.5]);
+    assert!((glass.width - (f_coal.pose.width + hover_lock::SINGLE_WING)).abs() < 1e-4);
+    assert!((glass.wing[0] + hover_lock::SINGLE_WING * 0.5).abs() < 1e-4);
+    assert!((glass.wing[1] - f_coal.pose.width * 0.5).abs() < 1e-4);
+
+    let island_layout = place_on(
+        &macbook(),
+        Tuning {
+            placement: dot_scope::Placement::Notch,
+            ..tuning
+        },
+    )
+    .layout;
+    let island_glass = DotUniforms::new_with_hud(&f_coal, island_layout, target, true, 28.0);
+    assert_eq!(island_glass.plate[3], 0.0, "island plate stays transparent");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_hover_lock_transitions_to_submit_and_guards_double_click() {
+    let _reset = ResetLiquidGlassLab;
+    crate::labs::apply(&crate::app_settings::LabsSettings {
+        liquid_glass_hud: true,
+        ..Default::default()
+    });
+    assert!(crate::labs::liquid_glass_hud());
+
+    let start = Instant::now();
+    let mut hud = hud(true);
+    let placed = place_on(&studio_display(), Tuning::default());
+    hud.layout = placed.layout;
+    hud.set_placed(placed);
+    hud.model = IndicatorModel::new(Tuning::default(), start);
+    hud.model.handle(HudEvent::Started, start, false);
+    hud.model.handle(HudEvent::DemoVoice, start, false);
+    hud.model.handle(HudEvent::Holding(true), start, false);
+    for n in 1..=20 {
+        let now = start + Duration::from_millis(n * 16);
+        hud.drawn = Some(hud.model.step_with_coalesce(now, 0.016, false, true));
+    }
+    assert!(hud.can_hover_lock());
+    assert!(hud.model.is_holding());
+
+    // Pointer far from the pill keeps OverlayInput::None.
+    let far = (placed.top_left.0 + 10.0, placed.top_left.1 - 120.0);
+    assert!(!hud.sync_pointer_hover(Some(far)));
+    assert_eq!(hud.hover.input_mode, rune::OverlayInput::None);
+    assert!(!pointer_over_hud());
+
+    // Pointer entering the pill arms OverlayInput::Regions and hover.
+    let over_pill = (
+        placed.top_left.0 + f64::from(WINDOW.0) * 0.5,
+        placed.top_left.1 - f64::from(WINDOW.1) * 0.5 - f64::from(placed.layout.center[1]),
+    );
+    assert!(hud.sync_pointer_hover(Some(over_pill)));
+    assert_eq!(hud.hover.input_mode, rune::OverlayInput::Regions);
+    assert!(hud.hover.hovered);
+    assert!(pointer_over_hud());
+
+    // Clicking Lock flips holding -> hands-free and keeps hover open for Submit.
+    hud.lock_active();
+    assert!(!hud.model.is_holding());
+    assert!(hud.model.is_hands_free());
+    assert!(hud.can_hover_lock());
+
+    // Immediate second click inside SUBMIT_GUARD is ignored so double-click never submits early.
+    hud.submit_active();
+    assert!(
+        hud.model.is_hands_free(),
+        "SUBMIT_GUARD ignores immediate second click"
+    );
+
+    // Once SUBMIT_GUARD elapses, Submit finishes the hands-free demo and disarms hover.
+    hud.hover.locked_at =
+        Some(Instant::now() - hover_lock::SUBMIT_GUARD - Duration::from_millis(10));
+    hud.submit_active();
+    assert!(!hud.hover.hovered);
+    assert_eq!(hud.hover.input_mode, rune::OverlayInput::None);
+    assert!(!pointer_over_hud());
 }

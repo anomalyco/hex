@@ -844,6 +844,7 @@ mod tests {
         include_str!("../windows/app.rs"),
         include_str!("../windows/rune.rs"),
         include_str!("../rune_hud.rs"),
+        include_str!("../rune_hud/hover_lock.rs"),
     ];
 
     /// The string literals passed to `tr`, `tr_fill`, and `tr_named`.
