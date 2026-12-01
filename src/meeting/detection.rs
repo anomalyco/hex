@@ -574,6 +574,7 @@ pub enum MeetingSource {
     GoogleVoice,
     Messenger,
     GroupMe,
+    Tuple,
 }
 
 impl MeetingSource {
@@ -600,6 +601,7 @@ impl MeetingSource {
             Self::GoogleVoice => "Google Voice",
             Self::Messenger => "Messenger",
             Self::GroupMe => "GroupMe",
+            Self::Tuple => "Tuple",
         }
     }
 }
@@ -720,6 +722,7 @@ fn more_call_app(canonical_bundle: &str) -> Option<(MeetingSource, &'static str)
         "com.webex.meetingmanager" => (MeetingSource::Webex, "Webex meeting"),
         "im.riot.app" => (MeetingSource::Element, "Element call"),
         "com.apple.mobilephone" => (MeetingSource::Phone, "Phone call"),
+        "app.tuple.app" => (MeetingSource::Tuple, "Tuple call"),
         _ => return None,
     })
 }
@@ -1254,6 +1257,41 @@ mod tests {
     }
 
     #[test]
+    fn tuple_calls_are_detected_on_every_desktop() {
+        // Tuple's app on macOS plus its Sidekick, Triggers and XPC helpers,
+        // and its executable on Windows and Linux.
+        for bundle_id in [
+            "app.tuple.app",
+            "app.tuple.app.helper",
+            "app.tuple.app.helper.Renderer",
+            "app.tuple.app-Triggers",
+            "app.tuple.sidekick",
+            "app.tuple.webcam-capturer",
+            "app.tuple.window-veil",
+            "app.tuple.log",
+            "Tuple.exe",
+            "Tuple",
+            "tuple",
+            "tuple.exe",
+        ] {
+            let app = ActiveMicrophoneApplication {
+                pid: 7,
+                bundle_id: bundle_id.into(),
+                name: "Tuple".into(),
+            };
+            let call = candidate_from_microphone(&app, &ContextSnapshot::default())
+                .unwrap_or_else(|| panic!("{bundle_id} is Tuple"));
+            assert_eq!(call.source, MeetingSource::Tuple, "{bundle_id}");
+            assert_eq!(call.application.as_deref(), Some("app.tuple.app"));
+            assert_eq!(call.title, "Tuple call");
+            assert_eq!(call.required_stability(), STABLE_FOR);
+            assert_eq!(call.provider().unwrap().label, "Tuple");
+            assert_eq!(call.offer_title(), "Tuple call detected");
+        }
+        assert_eq!(known_provider_label("app.tuple.app"), Some("Tuple"));
+    }
+
+    #[test]
     fn whatsapp_calls_are_detected_after_a_voice_note_would_have_ended() {
         let mut offers = Vec::new();
         for (bundle_id, name) in [
@@ -1373,6 +1411,20 @@ mod tests {
                 MeetingSource::Phone,
                 "com.apple.mobilephone",
                 "Phone call",
+                STABLE_FOR,
+            ),
+            (
+                "app.tuple.app",
+                MeetingSource::Tuple,
+                "app.tuple.app",
+                "Tuple call",
+                STABLE_FOR,
+            ),
+            (
+                "app.tuple.sidekick",
+                MeetingSource::Tuple,
+                "app.tuple.app",
+                "Tuple call",
                 STABLE_FOR,
             ),
         ] {

@@ -566,7 +566,7 @@ fn is_process_of(bundle_id: &str, canonical_bundle_id: &str) -> bool {
 
 /// Linux and Windows executables (lowercase, without `.exe`) by the bundle
 /// identifier of the same app on macOS.
-const EXECUTABLES: [(&str, &str); 47] = [
+const EXECUTABLES: [(&str, &str); 48] = [
     // Discord and its Canary and PTB builds, on Windows and Linux (the
     // Flatpak runs the same binary).
     ("discord", "com.hnc.Discord"),
@@ -591,6 +591,8 @@ const EXECUTABLES: [(&str, &str); 47] = [
     ("webex", "com.webex.meetingmanager"),
     // The Webex app's multiprocess host on Windows (Cisco's executable list).
     ("ciscocollabhost", "com.webex.meetingmanager"),
+    // Tuple for Windows.
+    ("tuple", "app.tuple.app"),
     ("wechat", "com.tencent.xinWeChat"),
     ("weixin", "com.tencent.xinWeChat"),
     ("line", "jp.naver.line.mac"),
@@ -677,6 +679,9 @@ pub(crate) fn canonical_bundle_id_for(bundle_id: &str, name: Option<&str>) -> Op
         ("cisco-systems.spark", "com.webex.meetingmanager"),
         ("im.riot.app", "im.riot.app"),
         ("com.apple.mobilephone", "com.apple.mobilephone"),
+        // Tuple and its helpers: the Sidekick and Triggers apps, and the
+        // log, webcam and window XPC services, all under `app.tuple`.
+        ("app.tuple", "app.tuple.app"),
         ("com.google.chrome", "com.google.Chrome"),
         ("at.studio.asidebrowser", "at.studio.AsideBrowser"),
         ("com.brave.browser", "com.brave.Browser"),
@@ -718,6 +723,7 @@ pub(crate) fn canonical_application_name(canonical_bundle_id: &str) -> Option<&'
         "com.webex.meetingmanager" => Some("Webex"),
         "im.riot.app" => Some("Element"),
         "com.apple.mobilephone" => Some("Phone"),
+        "app.tuple.app" => Some("Tuple"),
         "at.studio.AsideBrowser" => Some("Aside"),
         "com.google.Chrome" => Some("Google Chrome"),
         "com.brave.Browser" => Some("Brave Browser"),
@@ -1683,6 +1689,13 @@ mod tests {
             ("WeChat.exe", "com.tencent.xinWeChat"),
             ("Weixin.exe", "com.tencent.xinWeChat"),
             ("LINE.exe", "jp.naver.line.mac"),
+            ("app.tuple.app", "app.tuple.app"),
+            ("app.tuple.app.helper.Renderer", "app.tuple.app"),
+            ("app.tuple.app-Triggers", "app.tuple.app"),
+            ("app.tuple.sidekick", "app.tuple.app"),
+            ("app.tuple.webcam-capturer", "app.tuple.app"),
+            ("Tuple.exe", "app.tuple.app"),
+            ("tuple", "app.tuple.app"),
         ] {
             assert_eq!(
                 canonical_bundle_id_for(bundle_id, None),
@@ -1698,6 +1711,7 @@ mod tests {
             canonical_application_name("jp.naver.line.mac"),
             Some("LINE")
         );
+        assert_eq!(canonical_application_name("app.tuple.app"), Some("Tuple"));
         let signal = ActiveMicrophoneApplication {
             pid: 7,
             bundle_id: "org.whispersystems.signal-desktop".into(),
