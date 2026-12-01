@@ -1224,7 +1224,8 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
     if let Some(modal) = ui.modal {
         // A row's open menu inside Calls or Auto-send rules closes before the sheet itself.
-        let inner_menu = modal == Modal::Calls && matches!(ui.open, Some(Menu::Call(_)));
+        let inner_menu = (modal == Modal::Calls && matches!(ui.open, Some(Menu::Call(_))))
+            || (modal == Modal::Picker && ui.open == Some(Menu::Pick("picker-language")));
         #[cfg(hex_capture)]
         let inner_menu = inner_menu
             || (modal == Modal::RoutingRules && scrawl::routing_rules::is_routing_menu(ui.open));

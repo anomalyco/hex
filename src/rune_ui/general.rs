@@ -119,6 +119,8 @@ pub(super) fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
             rows.push(row.into());
         }
     }
+    rows.push(language_row(ui, p, layer).into());
+    rows.extend(chinese::rows(ui, p, layer));
     let picker_button = value_button(
         p,
         "transcription-control",
@@ -202,10 +204,6 @@ pub(super) fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
         )
         .into(),
     );
-    if let Some(row) = language_row(ui, p, layer) {
-        rows.push(row.into());
-    }
-    rows.extend(chinese::rows(ui, p, layer));
     let vocabulary_note = super::vocabulary::unused_note(ui);
     rows.push(
         icon_row(
@@ -338,61 +336,42 @@ fn pause_browser_rows(ui: &Ui, p: Paint) -> Vec<El> {
     rows
 }
 
-/// The model's languages as a quiet select, or the fallback note when
-/// switching to a single-language model changed the saved language.
-fn language_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
+/// The dictation language, always offered above Speech model so any language
+/// is one pick away even while a single-language model runs.
+fn language_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     let selection = &ui.settings.transcription;
-    let model = transcription_models::definition(selection.model);
-    let current = transcription_models::language_name(&selection.language);
-    let codes = transcription_models::menu_order(&model.language_choices());
+    let codes = super::picker::language_choices(ui);
+    let labels: Vec<&'static str> = codes
+        .iter()
+        .map(|code| transcription_models::language_name(code))
+        .collect();
+    let selected = codes
+        .iter()
+        .position(|code| *code == selection.language)
+        .unwrap_or(0);
+    let control = pick_select(
+        ui,
+        p,
+        "transcription-language",
+        tr("Language"),
+        labels,
+        selected,
+        move |ui, index| {
+            if let Some(code) = codes.get(index).copied() {
+                super::picker::choose_language(ui, code);
+            }
+        },
+        layer,
+    );
     let fallback = super::picker::fallback_note(ui);
-    if codes.len() <= 1 && fallback.is_none() {
-        return None;
-    }
-    let control = if codes.len() <= 1 {
-        row()
-            .key("transcription-language-control")
-            .h(24.0)
-            .center_y()
-            .child(
-                text(current.to_string())
-                    .key("value")
-                    .font(value_font(p))
-                    .color(p.faint()),
-            )
-    } else {
-        let labels: Vec<&'static str> = codes
-            .iter()
-            .map(|code| transcription_models::language_name(code))
-            .collect();
-        let selected = codes
-            .iter()
-            .position(|code| *code == selection.language)
-            .unwrap_or(0);
-        let menu_codes = codes.clone();
-        pick_select(
-            ui,
-            p,
-            "transcription-language",
-            tr("Language"),
-            labels,
-            selected,
-            move |ui, index| {
-                if let Some(code) = menu_codes.get(index).copied() {
-                    super::picker::choose_language(ui, code);
-                }
-            },
-            layer,
-        )
-    };
-    Some(icon_row(
+    icon_row(
         p,
         "transcription-language",
         &LANGUAGES,
         tr("Language"),
         fallback.as_deref(),
         control,
-    ))
+    )
 }
 
 /// The microphone with the input it resolves to, why another input stands

@@ -10,7 +10,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import { canonicalOriginForMode } from "../src/base"
-import { type Channel, type Lab, cardLine, INDEX_PATH, inSource, osList, pagePath, renderIndex, renderLab } from "../src/labs"
+import { type Channel, type Lab, cardLine, INDEX_PATH, inSource, osList, pagePath, renderIndex, renderLab, STABLE_SOURCE_PATH } from "../src/labs"
 import catalog from "../src/labs.json"
 import data from "../src/release-data.json"
 import { card } from "./card"
@@ -24,7 +24,7 @@ const address = `${origin.replace("https://", "")}/labs`
 
 async function stableSource(): Promise<string | undefined> {
   if (data.channel !== "stable") return undefined
-  const url = `https://raw.githubusercontent.com/anomalyco/hex/v${data.version}/src/labs.rs`
+  const url = `https://raw.githubusercontent.com/anomalyco/hex/v${data.version}/${STABLE_SOURCE_PATH}`
   try {
     const response = await fetch(url, { headers: { "User-Agent": "hex-site" } })
     if (response.ok) return await response.text()

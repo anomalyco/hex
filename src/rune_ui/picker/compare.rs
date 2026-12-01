@@ -26,7 +26,11 @@ const COLUMNS: usize = 3;
 /// three leave it out. The model in use (`first`) takes the first
 /// column and the rest follow without it.
 fn columns(entries: &[Entry], first: Option<TranscriptionModelId>) -> Vec<&Entry> {
-    let pinned = first.and_then(|id| entries.iter().find(|entry| entry.def.id == id));
+    let pinned = first.and_then(|id| {
+        entries
+            .iter()
+            .find(|entry| entry.def.id == id && entry.supports)
+    });
     let mut shown: Vec<&Entry> = pinned
         .into_iter()
         .chain(
@@ -39,11 +43,11 @@ fn columns(entries: &[Entry], first: Option<TranscriptionModelId>) -> Vec<&Entry
     let left_out = |entry: &&Entry| shown.iter().all(|column| column.def.id != entry.def.id);
     let extra = entries
         .iter()
-        .find(|entry| entry.preparing() && left_out(entry))
+        .find(|entry| entry.supports && entry.preparing() && left_out(entry))
         .or_else(|| {
             entries
                 .iter()
-                .find(|entry| entry.in_use() && left_out(entry))
+                .find(|entry| entry.supports && entry.in_use() && left_out(entry))
         });
     if let Some(extra) = extra {
         if shown.len() == COLUMNS {
@@ -363,6 +367,25 @@ mod tests {
         // Already among the first three: it moves to the front.
         let shown = ids(&columns(&entries, Some(speaking[1])));
         assert_eq!(shown, [speaking[1], speaking[0], speaking[2]]);
+
+        // An English-only active model never displaces Mandarin's three columns.
+        let mut mandarin = self::entries("zh");
+        mandarin
+            .iter_mut()
+            .find(|entry| entry.def.id == TranscriptionModelId::ParakeetUnifiedEnglish)
+            .unwrap()
+            .state = State::InUse;
+        assert_eq!(
+            ids(&columns(
+                &mandarin,
+                Some(TranscriptionModelId::ParakeetUnifiedEnglish)
+            )),
+            [
+                TranscriptionModelId::Qwen3Asr06B,
+                TranscriptionModelId::SenseVoiceSmall,
+                TranscriptionModelId::Qwen3Asr17B,
+            ]
+        );
     }
 
     #[test]
