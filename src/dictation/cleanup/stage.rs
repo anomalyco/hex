@@ -130,7 +130,12 @@ pub(crate) fn stage(
         return (text.to_owned(), None);
     }
     match model {
-        Some(Model::V2) => super::v2::clean(text, dictation.vocabulary, dictation.screen_terms),
+        Some(Model::V2) => super::v2::clean(
+            text,
+            dictation.style,
+            dictation.vocabulary,
+            dictation.screen_terms,
+        ),
         _ => clean(text, dictation.vocabulary),
     }
 }

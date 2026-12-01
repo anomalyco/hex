@@ -21,12 +21,29 @@ const LEADS: &[&str] = &[
     "at", "by", "around", "until", "till", "til", "before", "after", "since",
 ];
 const MERIDIEMS: &[&str] = &["am", "pm", "a.m", "p.m", "a.m.", "p.m."];
-/// Words before "at" that make it a price: "trading at 2.30".
+/// Words before "at" that make it a price, metric, or version: "trading at 2.30", "pinned at 2.30".
 const AMOUNT_LEADS: &[&str] = &[
-    "priced", "trading", "trades", "traded", "valued", "sold", "selling", "costs", "cost", "rated",
-    "capped", "pegged",
+    "priced",
+    "trading",
+    "trades",
+    "traded",
+    "valued",
+    "sold",
+    "selling",
+    "costs",
+    "cost",
+    "rated",
+    "capped",
+    "pegged",
+    "peaked",
+    "pinned",
+    "locked",
+    "measured",
+    "clocked",
+    "benchmarked",
+    "stayed",
 ];
-/// Words after a number that make it an amount: "2.30 a share".
+/// Words or unit abbreviations after a number that make it an amount: "2.30 a share", "2.30 GB".
 const AMOUNT_FOLLOWERS: &[&str] = &[
     "percent",
     "percentage",
@@ -39,6 +56,22 @@ const AMOUNT_FOLLOWERS: &[&str] = &[
     "apiece",
     "points",
     "point",
+    "gb",
+    "mb",
+    "kb",
+    "tb",
+    "ms",
+    "ns",
+    "us",
+    "ghz",
+    "mhz",
+    "khz",
+    "hz",
+    "fps",
+    "db",
+    "px",
+    "rem",
+    "em",
 ];
 
 /// `word` written as a clock time, when it reads as one.
@@ -113,6 +146,9 @@ mod tests {
         }
         for kept in [
             "Upgrade to version 2.30 today",
+            "Release v2.30 shipped at v2.30",
+            "Memory peaked at 2.30 GB",
+            "Build pinned at 2.30",
             "The pole is at 2.30 meters",
             "It costs $2.30 now",
             "Shares trading at 2.30 today",
