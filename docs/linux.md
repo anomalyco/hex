@@ -334,10 +334,9 @@ so a package from the dev channel learns of the next stable release only.
 
 ### AUR
 
-From the next release on, the AUR package `hex-bin` installs `/usr/bin/hex`,
-the desktop entry, and the systemd user unit `hex.service`, from the same
-release executable, for `x86_64` and `aarch64`. It is not on the AUR yet. With
-an AUR helper:
+The AUR package `hex-bin` installs `/usr/bin/hex`, the desktop entry, and the
+systemd user unit `hex.service` from the release executable for `x86_64` and
+`aarch64`. With an AUR helper:
 
 ```sh
 yay -S hex-bin
@@ -695,7 +694,9 @@ whenever a session starts, so reopening it per paste would pop up constantly.
     it in the desktop's settings.
   - With neither, the dictation fails with "Copied to the clipboard; press
     Ctrl+V to paste" and, with `wl-copy` installed, the transcript stays on the
-    clipboard.
+    clipboard. Where the compositor offers the virtual keyboard protocol but
+    the desktop has no RemoteDesktop portal, Settings and `hex status` warn
+    that `wtype` is missing instead of offering the portal's Allow.
 
   There is no silent XWayland, direct-typing, uinput, or privileged
   input-injection fallback; the only XWayland uses besides the HUD are the

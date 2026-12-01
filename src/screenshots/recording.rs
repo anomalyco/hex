@@ -32,20 +32,33 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
     let (recorded, words) = clip::recorded(bundle)?;
     let folder = crate::app_settings::screenshot_settings().folder();
     let sound = sound(bundle);
-    // A failed save still shows the card, on Annotate's copy.
-    let movie = match save(&recorded, &sound, &folder) {
-        Ok(movie) => {
+    // Read the recorded area before cleaning up the staging bundle.
+    let (screen, capture) = recorded_area(bundle);
+    // A failed save still shows the card, on the staged copy.
+    let (movie, saved_copy) = match save(&recorded, &sound, &folder) {
+        Ok((movie, mux_failed)) => {
             tracing::info!(path = %movie.display(), "recording saved");
             super::clear_save_error();
-            movie
+            if mux_failed {
+                crate::feedback::play(crate::feedback::Tone::Error);
+            }
+            (movie, true)
         }
         Err(error) => {
             tracing::warn!(%error, folder = %folder.display(), "could not save the recording");
             super::record_save_error(&folder, &error);
             crate::feedback::play(crate::feedback::Tone::Error);
-            recorded
+            (recorded, false)
         }
     };
+    if saved_copy
+        && bundle
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .is_some_and(|name| name == ".clip-staging")
+    {
+        let _ = std::fs::remove_dir_all(bundle);
+    }
     let probe = helper::probe(&movie)?;
     let duration_ms = probe.duration_ms;
     let frame = helper::frames(&movie, FrameTimes::At(&[0]), super::SHARP_PX)?
@@ -74,7 +87,6 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
         (width, height, &small),
     );
     if let Some(overlays) = super::OVERLAYS.get() {
-        let (screen, capture) = recorded_area(bundle);
         overlays.thumbnail.show_recording(
             Taken {
                 path: movie,
@@ -155,14 +167,20 @@ fn sound(bundle: &Path) -> Vec<Sound> {
                     .all(|p| matches!(p, std::path::Component::Normal(_))))
             .then(|| (name, scrawl["videoOffsetMs"].as_i64().unwrap_or(0)))
         });
-    if let Some((name, offset)) = mic
-        && let file = bundle.join(name)
-        && heard(&file)
-    {
-        sound.push(Sound {
-            file,
-            offset_ms: -offset,
-        });
+    if let Some((name, offset)) = mic {
+        let native_mic = bundle.join("mic.wav");
+        let file = if native_mic.is_file() && heard(&native_mic) {
+            Some(native_mic)
+        } else {
+            let fallback = bundle.join(name);
+            heard(&fallback).then_some(fallback)
+        };
+        if let Some(file) = file {
+            sound.push(Sound {
+                file,
+                offset_ms: -offset,
+            });
+        }
     }
     if let Some(manifest) = read("capture.json")
         && let Some(video) = manifest["sources"][0]["start_ns"].as_i64()
@@ -196,10 +214,12 @@ fn heard(wav: &Path) -> bool {
 /// `movie` saved as a fresh "Hex Recording … .mp4" in `folder`, making the
 /// folder if it's missing, with `sound` mixed in as one AAC track. Without
 /// sound it's a copy, which on one volume is a clone: instant, and taking no
-/// space until either changes. A mix that fails saves the silent copy.
-fn save(movie: &Path, sound: &[Sound], folder: &Path) -> anyhow::Result<PathBuf> {
+/// space until either changes. Returns `(path, mux_failed)`: a mix that fails
+/// saves the silent copy and flags `mux_failed` so the caller can alert the user.
+fn save(movie: &Path, sound: &[Sound], folder: &Path) -> anyhow::Result<(PathBuf, bool)> {
     std::fs::create_dir_all(folder)?;
     let path = super::save::recording_path(folder);
+    let mut mux_failed = false;
     if !sound.is_empty() {
         let audio: Vec<_> = sound
             .iter()
@@ -209,15 +229,16 @@ fn save(movie: &Path, sound: &[Sound], folder: &Path) -> anyhow::Result<PathBuf>
             })
             .collect();
         match scrawl_capture::helper::mux(movie, &audio, &path) {
-            Ok(()) => return Ok(path),
+            Ok(()) => return Ok((path, false)),
             Err(error) => {
                 tracing::warn!(%error, "could not mix the recording's sound in; saving it silent");
                 let _ = std::fs::remove_file(&path);
+                mux_failed = true;
             }
         }
     }
     std::fs::copy(movie, &path)?;
-    Ok(path)
+    Ok((path, mux_failed))
 }
 
 #[cfg(test)]
@@ -231,8 +252,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&folder);
         let source = std::env::temp_dir().join(format!("hex-recording-{}.mp4", std::process::id()));
         std::fs::write(&source, b"movie").unwrap();
-        let first = save(&source, &[], &folder).unwrap();
-        let second = save(&source, &[], &folder).unwrap();
+        let (first, mux_failed_1) = save(&source, &[], &folder).unwrap();
+        let (second, mux_failed_2) = save(&source, &[], &folder).unwrap();
+        assert!(!mux_failed_1 && !mux_failed_2);
         let name = first.file_name().unwrap().to_string_lossy().into_owned();
         assert!(
             name.starts_with("Hex Recording ") && name.ends_with(".mp4"),
@@ -293,6 +315,26 @@ mod tests {
             }
         );
         assert_eq!(heard.len(), 2);
+        // When a native-rate mic.wav sidecar exists and isn't silence, prefer it over 16 kHz audio.wav.
+        let spec_48k = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut w48 = hound::WavWriter::create(bundle.join("mic.wav"), spec_48k).unwrap();
+        for s in [0_i16, 120, -120, 0] {
+            w48.write_sample(s).unwrap();
+        }
+        w48.finalize().unwrap();
+        let heard_hq = sound(&bundle);
+        assert_eq!(
+            heard_hq[0],
+            Sound {
+                file: bundle.join("mic.wav"),
+                offset_ms: -142,
+            }
+        );
         let hex_bundle = bundle.with_extension(scrawl_capture::bundle::EXTENSION);
         let _ = std::fs::remove_dir_all(&hex_bundle);
         std::fs::create_dir_all(&hex_bundle).unwrap();

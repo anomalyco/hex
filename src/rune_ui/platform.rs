@@ -389,6 +389,9 @@ pub(super) enum HudDemo {
 pub(super) struct HudLab {
     pub(super) tuning: crate::rune_hud::dot_scope::Tuning,
     pub(super) demo: HudDemo,
+    /// The Recording demo acts as if the shortcut is held, so hovering the
+    /// HUD shows Lock -> Submit while Labs › Liquid Glass HUD is on.
+    pub(super) hold: bool,
 }
 
 /// The Voice Filter pane's demo controls (`hex_microphone`'s demo functions).

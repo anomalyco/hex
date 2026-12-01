@@ -13,6 +13,12 @@ use crate::model::{
 
 // The operating system side of capture: global shortcuts, input monitoring, the frontmost app,
 // displays and windows, and the screen recorder. Each platform module provides the same items.
+#[path = "capture/candidates.rs"]
+mod candidates;
+pub use candidates::CandidateBuffer;
+#[cfg(target_os = "macos")]
+#[path = "capture/macos_recording.rs"]
+mod macos_recording;
 #[cfg_attr(target_os = "macos", path = "capture/macos.rs")]
 #[cfg_attr(target_os = "windows", path = "capture/windows.rs")]
 #[cfg_attr(target_os = "linux", path = "capture/linux.rs")]
@@ -28,88 +34,6 @@ pub const CANDIDATE_EDGE: f64 = 480.0;
 pub(crate) const CANDIDATE_EDGE_NO_VIDEO: f64 = 1280.0;
 /// The candidates' memory ceiling, however long the capture runs.
 pub const CANDIDATE_BUDGET_BYTES: usize = 384 << 20;
-
-/// The candidate frames of a capture, bounded in memory. When full it drops every other frame
-/// (keeping the first and the ones taken for a click, stroke or shortcut) and samples half as
-/// often from then on, so a long capture keeps its whole timeline, evenly, at a coarser step.
-pub struct CandidateBuffer {
-    frames: Vec<(RgbaFrame, bool)>,
-    cap: usize,
-    budget: usize,
-    interval: Duration,
-}
-
-impl CandidateBuffer {
-    pub fn new(budget_bytes: usize) -> Self {
-        Self {
-            frames: Vec::new(),
-            cap: 0,
-            budget: budget_bytes,
-            interval: FRAME_SAMPLE_INTERVAL,
-        }
-    }
-
-    /// How often to sample now.
-    pub fn interval(&self) -> Duration {
-        self.interval
-    }
-
-    #[cfg(test)]
-    fn len(&self) -> usize {
-        self.frames.len()
-    }
-
-    pub fn push(&mut self, frame: RgbaFrame, urgent: bool) {
-        if self.cap == 0 {
-            self.cap = (self.budget / frame.rgba.len().max(1)).clamp(60, 1_200);
-        }
-        self.frames.push((frame, urgent));
-        if self.frames.len() >= self.cap {
-            self.thin();
-        }
-    }
-
-    fn thin(&mut self) {
-        let mut regular = 0_usize;
-        let mut kept: Vec<(RgbaFrame, bool)> = std::mem::take(&mut self.frames)
-            .into_iter()
-            .enumerate()
-            .filter(|(i, (_, urgent))| {
-                let keep = *i == 0 || *urgent || regular.is_multiple_of(2);
-                if !urgent {
-                    regular += 1;
-                }
-                keep
-            })
-            .map(|(_, f)| f)
-            .collect();
-        // Mostly urgent frames (a storm of clicks): thin those too.
-        if kept.len() > self.cap * 3 / 4 {
-            kept = kept
-                .into_iter()
-                .enumerate()
-                .filter(|(i, _)| i.is_multiple_of(2))
-                .map(|(_, f)| f)
-                .collect();
-        }
-        self.frames = kept;
-        self.interval *= 2;
-    }
-
-    /// Forgets frames taken after `t_ms`, except the first.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn drop_since(&mut self, t_ms: u64) {
-        let mut index = 0;
-        self.frames.retain(|(frame, _)| {
-            index += 1;
-            index == 1 || frame.t_ms <= t_ms
-        });
-    }
-
-    pub fn into_frames(self) -> Vec<RgbaFrame> {
-        self.frames.into_iter().map(|(f, _)| f).collect()
-    }
-}
 
 /// What a finished screen capture leaves behind.
 pub struct ScreenRecording {
@@ -874,9 +798,14 @@ pub(crate) struct Sampler {
     pub urgent: Arc<AtomicBool>,
     pub frames: Arc<Mutex<CandidateBuffer>>,
     /// Why the screen source gave up before the stop (Linux: the portal's picker was cancelled
-    /// or the stream never started), so the host can end the capture.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// or the stream never started; macOS: ScreenCaptureKit or the HEVC encoder failed), so the
+    /// host can end the capture.
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     pub failure: Arc<Mutex<Option<String>>>,
+    /// Whether to take periodic candidate screenshots alongside the movie (`false` for plain
+    /// video clips that don't build Annotate keyframes or contact sheets).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub sample_candidates: bool,
     /// Where the Windows recorder stores when its movie started (ms since `started_at`).
     #[cfg(target_os = "windows")]
     pub video_offset_ms: Arc<AtomicU64>,
@@ -908,9 +837,12 @@ impl ScreenCaptureSession {
             CANDIDATE_BUDGET_BYTES,
             MovieQuality::Compact,
             PortalToken::None,
+            None,
+            true,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn start_with_budget(
         target: TargetInfo,
         video_output_path: Option<PathBuf>,
@@ -919,10 +851,16 @@ impl ScreenCaptureSession {
         budget_bytes: usize,
         movie_quality: MovieQuality,
         portal_token: PortalToken,
+        t0_boot_ns: Option<u64>,
+        sample_candidates: bool,
     ) -> Self {
         let started_at = Instant::now();
         #[cfg(target_os = "macos")]
-        let started_host = capture_core::HostTime::now();
+        let started_host = t0_boot_ns
+            .map(capture_core::HostTime::from_nanos)
+            .unwrap_or_else(capture_core::HostTime::now);
+        #[cfg(not(target_os = "macos"))]
+        let _ = t0_boot_ns;
         let stopping = Arc::new(AtomicBool::new(false));
         let urgent_snapshot = Arc::new(AtomicBool::new(true));
         let frames = Arc::new(Mutex::new(CandidateBuffer::new(budget_bytes)));
@@ -950,6 +888,7 @@ impl ScreenCaptureSession {
                     urgent: thread_urgent,
                     frames: thread_frames,
                     failure: thread_failure,
+                    sample_candidates,
                     #[cfg(target_os = "windows")]
                     video_offset_ms: Arc::new(AtomicU64::new(0)),
                 })
@@ -1008,7 +947,10 @@ impl ScreenCaptureSession {
         );
         let frames = buffer.into_frames();
         // Never a made-up frame: the capture goes with its voice and marks alone, and says why.
-        let no_screen = frames.is_empty().then(|| no_screen_reason(self.failure()));
+        // A clip skips candidate frames and records only the movie, so a live movie counts as
+        // having captured the screen.
+        let no_screen =
+            (video.is_none() && frames.is_empty()).then(|| no_screen_reason(self.failure()));
         ScreenRecording {
             frames,
             video,
@@ -2697,6 +2639,8 @@ impl Engine {
                     engine_cfg.candidate_budget_bytes(),
                     req.movie,
                     req.portal_token,
+                    Some(req.t0_boot_ns),
+                    !req.clip,
                 );
                 self.host
                     .metric("sck_start_ms", stage.elapsed().as_secs_f64() * 1_000.0);
@@ -2740,6 +2684,7 @@ impl Engine {
             t0_boot_ns: req.t0_boot_ns,
             note: req.note,
             host_narration: req.audio == AudioIn::External,
+            clip: req.clip,
             source,
             stopped_input: None,
         })
@@ -2785,6 +2730,7 @@ pub struct Capture {
     note: Option<String>,
     /// A phone capture's narration is `finish`'s audio, not the movie's.
     host_narration: bool,
+    clip: bool,
     source: InnerSource,
     stopped_input: Option<(Vec<InteractionEvent>, Vec<Stroke>, Vec<u64>)>,
 }
@@ -2800,6 +2746,7 @@ pub struct SealedCapture {
     t0_boot_ns: u64,
     note: Option<String>,
     host_narration: bool,
+    clip: bool,
     route_hint: RouteContext,
     events: Vec<InteractionEvent>,
     strokes: Vec<Stroke>,
@@ -3012,6 +2959,7 @@ impl Capture {
             t0_boot_ns: self.t0_boot_ns,
             note: self.note,
             host_narration: self.host_narration,
+            clip: self.clip,
             route_hint,
             events,
             strokes,
@@ -3143,20 +3091,31 @@ impl SealedCapture {
                     bundle: bundle_dir.clone(),
                     stage: Stage::Transcribing,
                 });
-                crate::pipeline::finalize_capture_bundle_for_config(
-                    &bundle_dir,
-                    self.target,
-                    recording,
-                    strokes,
-                    events,
-                    flags,
-                    recorded_audio,
-                    self.note,
-                    activity,
-                    self.transcriber.as_deref(),
-                    Some(&self.engine_cfg),
-                )
-                .map(|(dir, bundle, summary)| {
+                let finalized = if self.clip {
+                    crate::pipeline::finalize_clip_bundle(
+                        &bundle_dir,
+                        self.target,
+                        recording,
+                        recorded_audio,
+                        self.note,
+                        self.transcriber.as_deref(),
+                    )
+                } else {
+                    crate::pipeline::finalize_capture_bundle_for_config(
+                        &bundle_dir,
+                        self.target,
+                        recording,
+                        strokes,
+                        events,
+                        flags,
+                        recorded_audio,
+                        self.note,
+                        activity,
+                        self.transcriber.as_deref(),
+                        Some(&self.engine_cfg),
+                    )
+                };
+                finalized.map(|(dir, bundle, summary)| {
                     let words = crate::transcribe::word_count(&bundle.transcript);
                     let missing_transcript = bundle
                         .transcript
@@ -3827,6 +3786,7 @@ mod tests {
             t0_boot_ns: 123_456_789,
             note: Some("unit test".into()),
             host_narration: false,
+            clip: false,
             source: InnerSource::Screen {
                 session: screen_session,
                 audio: None,
@@ -3913,6 +3873,7 @@ mod tests {
             t0_boot_ns: 100,
             note: None,
             host_narration: false,
+            clip: false,
             source: InnerSource::Screen {
                 session: ScreenCaptureSession {
                     failure: Arc::default(),
@@ -3952,6 +3913,7 @@ mod tests {
             t0_boot_ns: 100,
             note: None,
             host_narration: false,
+            clip: false,
             source: InnerSource::Screen {
                 session: ScreenCaptureSession {
                     failure: Arc::default(),

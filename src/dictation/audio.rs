@@ -205,6 +205,12 @@ struct Owner {
     engine: Option<Arc<TranscriptionEngine>>,
     /// When the stream last opened or reopened, while it is open.
     stream_opened_at: Option<Instant>,
+    /// The capture pressed while the microphone was released, before its
+    /// stream delivers its first audio. Its start tone waits for that audio
+    /// (`ReadyIntentional`): opening the tone's output while the microphone
+    /// starts (a Bluetooth output can take hundreds of milliseconds) held
+    /// back the microphone's first audio on macOS (#3127).
+    first_audio: FirstAudio,
     /// When the timeline last had a gap or the stream last failed.
     discontinuity_at: Option<Instant>,
     /// Labs › Stop phrase: this capture's detector, fresh for every capture
@@ -234,6 +240,34 @@ struct PendingCapture {
     /// Defers background work while the microphone opens; the recording
     /// takes over with its own.
     _capture: CaptureMarker,
+}
+
+/// Whether a capture pressed cold still waits for its stream's first audio,
+/// and whether it became intentional meanwhile and so owes `ReadyIntentional`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+struct FirstAudio {
+    awaiting: bool,
+    ready_owed: bool,
+}
+
+impl FirstAudio {
+    /// A capture that just became intentional reports it now, or, still
+    /// waiting for audio, once that audio arrives.
+    fn became_intentional(&mut self, became: bool) -> bool {
+        if became && self.awaiting {
+            self.ready_owed = true;
+            return false;
+        }
+        became
+    }
+
+    /// The stream delivered audio: true when the capture owes its
+    /// `ReadyIntentional` now.
+    fn arrived(&mut self) -> bool {
+        let owed = self.awaiting && self.ready_owed;
+        *self = Self::default();
+        owed
+    }
 }
 
 impl PendingCapture {
@@ -646,6 +680,7 @@ impl Owner {
             last_captured_through: None,
             engine,
             stream_opened_at,
+            first_audio: FirstAudio::default(),
             discontinuity_at: None,
             stop_phrase: crate::dictation::stop_phrase::Detector::new(),
             #[cfg(hex_capture)]
@@ -736,7 +771,10 @@ impl Owner {
                         pending.mark_intentional(at);
                         false
                     }
-                    CaptureSlot::Recording { .. } => self.capture.become_intentional(at),
+                    CaptureSlot::Recording { .. } => {
+                        let became = self.capture.become_intentional(at);
+                        self.first_audio.became_intentional(became)
+                    }
                     CaptureSlot::Idle => false,
                 };
                 let _ = reply.send(became_intentional);
@@ -748,7 +786,10 @@ impl Owner {
                             .mark_intentional(pending.at + crate::dictation::MINIMUM_HOLD_DURATION);
                         false
                     }
-                    CaptureSlot::Recording { .. } => self.capture.mark_intentional(),
+                    CaptureSlot::Recording { .. } => {
+                        let became = self.capture.mark_intentional();
+                        self.first_audio.became_intentional(became)
+                    }
                     CaptureSlot::Idle => false,
                 };
                 let _ = reply.send(became_intentional);
@@ -969,6 +1010,7 @@ impl Owner {
     /// `State::recording = false`.
     fn leave(&mut self) {
         debug_assert!(!self.capture.is_recording());
+        self.first_audio = FirstAudio::default();
         self.slot = CaptureSlot::Idle;
         self.state.recording.store(false, Ordering::Release);
     }
@@ -1093,6 +1135,12 @@ impl Owner {
                 {
                     self.capture.begin_stream(engine);
                 }
+                if self.first_audio.arrived() && matches!(self.slot, CaptureSlot::Recording { .. })
+                {
+                    let _ = self.events.send(DictationAudioEvent::ReadyIntentional {
+                        capture_generation: self.state.capture_generation.load(Ordering::Acquire),
+                    });
+                }
                 if let Some(partial) = self.capture.report_live_text()
                     && crate::labs::stop_phrase()
                 {
@@ -1193,14 +1241,11 @@ impl Owner {
                     self.input.device_name().to_owned();
                 self.state.recovering.store(false, Ordering::Release);
                 if let Some(pending) = self.promote_pending() {
+                    // Its start tone waits for the stream's first audio.
+                    self.first_audio.awaiting = true;
                     if let Some(at) = pending.intentional_at {
-                        let _ = self.capture.become_intentional(at);
-                        let _ = self.events.send(DictationAudioEvent::ReadyIntentional {
-                            capture_generation: self
-                                .state
-                                .capture_generation
-                                .load(Ordering::Acquire),
-                        });
+                        let became = self.capture.become_intentional(at);
+                        self.first_audio.became_intentional(became);
                     }
                 } else {
                     self.leave();
@@ -1657,7 +1702,8 @@ pub(crate) mod tests {
             Finish::Transcribe(_)
         ));
 
-        // Microphone still opening: it reports ReadyIntentional once open.
+        // Microphone still opening: it reports ReadyIntentional once its
+        // first audio arrives, not when the stream opens (#3127).
         let (mut owner, input, _samples) = owner_for_test(false);
         start(&mut owner, at);
         assert!(!control(&mut owner, |reply| Command::MarkIntentional {
@@ -1667,8 +1713,51 @@ pub(crate) mod tests {
         owner.handle_input(event);
         assert!(matches!(
             input.try_recv_event(),
+            Some(DictationAudioEvent::Reopened)
+        ));
+        assert!(input.try_recv_event().is_none());
+        owner.handle_input(RecoveringAudioInputEvent::Chunk {
+            samples: vec![0.25; 2_400],
+            captured_through: at + Duration::from_millis(50),
+        });
+        assert!(matches!(
+            input.try_recv_event(),
             Some(DictationAudioEvent::ReadyIntentional { .. })
         ));
+    }
+
+    /// A capture pressed while the microphone was released holds its start
+    /// tone until the stream delivers audio, even when its hold counts first,
+    /// so the tone's output never opens while the microphone starts (#3127).
+    #[test]
+    fn a_cold_capture_reports_ready_only_once_its_first_audio_arrives() {
+        let (mut owner, input, _samples) = owner_for_test(false);
+        let at = capture_time();
+        start(&mut owner, at);
+        let event = owner.input.recv_timeout(Duration::ZERO, false);
+        owner.handle_input(event);
+        assert!(matches!(
+            input.try_recv_event(),
+            Some(DictationAudioEvent::Reopened)
+        ));
+        assert!(!control(&mut owner, |reply| Command::BecomeIntentional {
+            at: at + crate::dictation::MINIMUM_HOLD_DURATION,
+            reply,
+        }));
+        assert!(input.try_recv_event().is_none());
+        owner.handle_input(RecoveringAudioInputEvent::Chunk {
+            samples: vec![0.25; 2_400],
+            captured_through: at + Duration::from_millis(50),
+        });
+        assert!(matches!(
+            input.try_recv_event(),
+            Some(DictationAudioEvent::ReadyIntentional { .. })
+        ));
+        owner.handle_input(RecoveringAudioInputEvent::Chunk {
+            samples: vec![0.25; 2_400],
+            captured_through: at + Duration::from_millis(100),
+        });
+        assert!(input.try_recv_event().is_none(), "reported once");
     }
 
     #[test]
@@ -1748,6 +1837,16 @@ pub(crate) mod tests {
                 if ready {
                     let event = owner.input.recv_timeout(Duration::ZERO, false);
                     owner.handle_input(event);
+                    // Stream-wide events pass through; the capture's
+                    // readiness waits for its first audio.
+                    assert!(matches!(
+                        input.try_recv_event(),
+                        Some(DictationAudioEvent::Reopened)
+                    ));
+                    owner.handle_input(RecoveringAudioInputEvent::Chunk {
+                        samples: vec![0.25; 2_400],
+                        captured_through: at + Duration::from_millis(50),
+                    });
                 } else {
                     owner
                         .handle_input(RecoveringAudioInputEvent::OpenFailed("test failure".into()));
@@ -1769,13 +1868,6 @@ pub(crate) mod tests {
                         (ready, input.try_recv_event()),
                         (true, Some(DictationAudioEvent::ReadyIntentional { .. }))
                             | (false, Some(DictationAudioEvent::OpenFailed { .. }))
-                    ));
-                }
-                // Stream-wide events still pass through after a stale capture event.
-                if ready {
-                    assert!(matches!(
-                        input.try_recv_event(),
-                        Some(DictationAudioEvent::Reopened)
                     ));
                 }
                 assert!(input.try_recv_event().is_none(), "ready={ready} {boundary}");
@@ -1855,13 +1947,10 @@ pub(crate) mod tests {
             assert!(input.is_recording());
             assert!(matches!(
                 input.try_recv_event(),
-                Some(DictationAudioEvent::ReadyIntentional { capture_generation })
-                    if capture_generation == second_generation
-            ));
-            assert!(matches!(
-                input.try_recv_event(),
                 Some(DictationAudioEvent::Reopened)
             ));
+            // Readiness waits for the stream's first audio.
+            assert!(input.try_recv_event().is_none());
 
             let finished_at = at + Duration::from_millis(700);
             samples.send((vec![0.25; 4_800], finished_at)).unwrap();
@@ -1873,6 +1962,11 @@ pub(crate) mod tests {
             let Finish::Transcribe(clip) = finish else {
                 panic!("second capture must preserve its original press and produce one clip");
             };
+            assert!(matches!(
+                input.try_recv_event(),
+                Some(DictationAudioEvent::ReadyIntentional { capture_generation })
+                    if capture_generation == second_generation
+            ));
             assert_eq!(clip.duration_ms(), 100);
             owner.reconcile_input();
             assert!(!input.is_recording());
@@ -2557,8 +2651,7 @@ pub(crate) mod tests {
             owner.handle_input(event);
             assert!(matches!(
                 input.try_recv_event(),
-                Some(DictationAudioEvent::ReadyIntentional { capture_generation })
-                    if capture_generation == generation
+                Some(DictationAudioEvent::Reopened)
             ));
             let finished_at = pressed_at + Duration::from_millis(700);
             samples.send((vec![0.25; 4_800], finished_at)).unwrap();
@@ -2569,6 +2662,12 @@ pub(crate) mod tests {
             }) else {
                 panic!("the reopened press must still produce its clip");
             };
+            // Readiness waited for the reopened stream's first audio.
+            assert!(matches!(
+                input.try_recv_event(),
+                Some(DictationAudioEvent::ReadyIntentional { capture_generation })
+                    if capture_generation == generation
+            ));
             assert_eq!(clip.duration_ms(), 100);
         }
     }

@@ -434,17 +434,17 @@ struct MultilingualModelStatus: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(alignment: .firstTextBaseline, spacing: 10) {
                     Image(systemName: download.isFailed ? "exclamationmark.circle.fill" : "arrow.down.circle")
-                        .font(.system(size: 15))
+                        .font(.body)
                         .foregroundStyle(download.isFailed ? HexTheme.danger : HexTheme.textMuted)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(status)
-                            .font(.system(size: 13))
+                            .font(.subheadline)
                             .foregroundStyle(HexTheme.textBase)
                             .monospacedDigit()
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("multilingual-model-status")
                         Text("Until then, Hex uses its usual model.")
-                            .font(.system(size: 12))
+                            .font(.footnote)
                             .foregroundStyle(HexTheme.textMuted)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -461,14 +461,14 @@ struct MultilingualModelStatus: View {
                         Button("Use English", action: turnOff)
                             .accessibilityIdentifier("multilingual-model-use-english")
                     }
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(HexTheme.textBase)
                     .buttonStyle(MultilingualStatusButtonStyle())
                 }
                 if download.isWaitingForWiFi {
                     Button("Use mobile data", action: useMobileData)
                         .accessibilityIdentifier("multilingual-model-use-mobile-data")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(HexTheme.textBase)
                         .buttonStyle(MultilingualStatusButtonStyle())
                 }

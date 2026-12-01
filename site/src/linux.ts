@@ -1,7 +1,7 @@
 // Hex for Linux at /hex/linux: the install commands this build's release
 // offers (src/release.ts, passed in by scripts/pages.ts), how each desktop gets
 // its shortcut and paste, the requirements, and Meetings on PipeWire. Every
-// claim is checked against docs/linux.md and docs/features/meetings.md.
+// claim is checked against docs/linux.md.
 import { withBase } from "./base"
 import { about, breadcrumbs, faqPage, hexApp, questions, STYLE, type Question } from "./intent"
 import { escape, shell } from "./labs"

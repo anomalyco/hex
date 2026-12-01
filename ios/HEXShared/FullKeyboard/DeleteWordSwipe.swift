@@ -29,6 +29,7 @@ final class DeleteWordSwipe {
     /// is. True once the slide is active.
     @discardableResult
     func move(to x: CGFloat) -> Bool {
+        let before = engine.textBefore
         let wanted = max(0, Int(((startX - x) / step).rounded(.down)))
         if !isActive {
             guard wanted > 0 else { return false }
@@ -52,6 +53,7 @@ final class DeleteWordSwipe {
         }
         if changed {
             engine.textDidChange()
+            engine.autocorrect.noteDeleteAcrossCorrection(beforeDelete: before, afterDelete: engine.textBefore)
             engine.onEdit?()
         }
         return true

@@ -845,6 +845,34 @@ fn every_scene_stops_asking_for_frames() {
 }
 
 #[test]
+fn chinese_output_controls_mount_only_for_chinese_and_persist_script_and_spacing() {
+    let english = runtime("mac-settings", true, GOLDEN_SIZE);
+    assert!(english.find("chinese-script").is_none());
+    assert!(english.find("cjk-spacing").is_none());
+
+    let mut zh = runtime("chinese-dictation", true, GOLDEN_SIZE);
+    assert!(zh.find("chinese-script").is_some());
+    assert!(zh.find("cjk-spacing").is_some());
+    assert_eq!(
+        a11y_value(&zh, "chinese-script-control-trigger").as_deref(),
+        Some("Simplified")
+    );
+    pick(&mut zh, "chinese-script", 1);
+    assert_eq!(
+        zh.state.settings.chinese_script,
+        crate::app_settings::ChineseScript::TraditionalTw
+    );
+    assert_eq!(
+        a11y_value(&zh, "chinese-script-control-trigger").as_deref(),
+        Some("Traditional (Taiwan)")
+    );
+    assert!(zh.state.settings.cjk_spacing);
+    tap(&mut zh, "cjk-spacing");
+    assert!(!zh.state.settings.cjk_spacing);
+    assert_eq!(saved(&zh), 2);
+}
+
+#[test]
 fn the_sidebar_always_shows_output() {
     for scene in ["portal", "mac-settings", "mac-production"] {
         let rt = runtime(scene, true, PANE_SIZE);
@@ -937,6 +965,35 @@ fn neutral_voice_shows_in_modes_only_with_its_lab_and_toggles_the_mode() {
             .default_mode
             .neutral_voice
     );
+}
+
+/// Labs › Rewrite as a prompt's Modes row shows only with its lab, toggles
+/// the selected mode, and turns that mode's Neutral voice off.
+#[cfg(target_os = "macos")]
+#[test]
+fn prompt_rewrite_shows_in_modes_only_with_its_lab_and_replaces_neutral_voice() {
+    let mut rt = runtime("mac-labs", true, (980.0, 2000.0));
+    crate::labs::Feature::ModesEditor.set(&mut rt.state.settings, true);
+    crate::labs::Feature::NeutralVoice.set(&mut rt.state.settings, true);
+    rt.invalidate();
+    settle(&mut rt);
+    tap(&mut rt, "nav-modes");
+    settle(&mut rt);
+    assert!(rt.find("prompt-rewrite").is_none(), "off, no row");
+
+    crate::labs::Feature::PromptRewrite.set(&mut rt.state.settings, true);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("prompt-rewrite").is_some(), "on, the row shows");
+    tap(&mut rt, "neutral-voice");
+    tap(&mut rt, "prompt-rewrite");
+    let mode = &rt.state.settings.dictation_processing.default_mode;
+    assert!(mode.prompt_rewrite);
+    assert!(!mode.neutral_voice, "one on-device pass per mode");
+    tap(&mut rt, "neutral-voice");
+    let mode = &rt.state.settings.dictation_processing.default_mode;
+    assert!(mode.neutral_voice);
+    assert!(!mode.prompt_rewrite);
 }
 
 #[test]
@@ -3365,6 +3422,7 @@ fn the_vocabulary_row_says_when_the_model_ignores_the_list() {
     for model in [
         TranscriptionModelId::UnderdogBark3Pro,
         TranscriptionModelId::WhisperLargeV3Turbo,
+        TranscriptionModelId::Qwen3Asr17B,
         TranscriptionModelId::QwenCleoAsr17B,
     ] {
         rt.state.settings.transcription.model = model;

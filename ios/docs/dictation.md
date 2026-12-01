@@ -205,8 +205,7 @@ Numbers said in words are written in digits, as Apple's
 the tagger, so the tagger never removes a number in digits outside a self-correction).
 Parakeet V2 now and then writes a whole sentence in words ("The ratio is five point
 five.", "november twenty second"), mostly in a real voice: 53 of 80 test sentences in
-Ryan's cloned voice against 11 of 80 in macOS voices (macOS 27.2.1,
-`experiments/2026-11-22-hex-numbers`). It writes decimals ("5.5", "3.1.4", "1.2
+Ryan's cloned voice against 11 of 80 in macOS voices (macOS 27.2.1). It writes decimals ("5.5", "3.1.4", "1.2
 million"), percentages ("20%"), numbers from ten up and compounds ("25", "312",
 "15,000"; commas from 10,000, as Apple writes "8000"), years ("1999", "2026"), money
 with "dollars" ("$5", "$15.40"), two to nine before a plural noun or unit ("2 dogs", "6
@@ -400,7 +399,7 @@ picked and Multilingual again. The keyboard dictates its languages itself, as it
 it once Settings › Dictation › Speech model in keyboard has it loaded there (below), and
 with Apple's speech recognition until then or wherever it can't load. Which model is picked
 never opens Hex (until 2026-11-24, once Hex had it ready, Dictate and the Hex key opened
-Hex for its languages unless the keyboard had it loaded too). Measured on a Mac (`~/dev/experiments/2026-11-21-hex-multilingual-parakeet`):
+Hex for its languages unless the keyboard had it loaded too). Measured on macOS:
 mixed Dutch-English test sentences 7.5% WER against Apple Speech nl-NL's 26.9%,
 pure Dutch 0.9% (0.4%), pure English 0% (0%). Load memory, compile time and speed
 on an iPhone are unmeasured.
@@ -511,7 +510,7 @@ keyboard recording at 56 MB and peaking at 72 MB while V2 transcribed 9.4 s of a
 outside the footprint. Twenty dictations in one keyboard process stayed on V2 with a
 peak of 96 MB, ten hide-and-show cycles and a five-minute hide kept the process and the
 model, a new process reloaded it in 0.3 s, and Ultra peaked at 66 MB (607 MB on the
-Neural Engine). A probe keyboard (`~/dev/experiments/2026-11-22-hex-keyboard-asr/native`)
+Neural Engine). A probe keyboard
 put 60 s of audio at 0.25–0.5 s; on the CPU, four chunks at once passed the limit
 there, so the keyboard never runs that. Linking FluidAudio into the keyboard grows its binary from
 5.9 to 12.6 MB and, with the switch off, its footprint at launch by about 0.2 MB

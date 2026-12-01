@@ -184,6 +184,33 @@ pub(crate) struct PortalBus {
     pub(crate) registered: bool,
 }
 
+/// Whether the desktop's portal implements `interface`, read from its
+/// `version` property without registering Hex or opening a session; false
+/// without a session bus or portal.
+pub(crate) fn offers(interface: &str) -> bool {
+    let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return false;
+    };
+    runtime.block_on(async {
+        let Ok(Ok(connection)) = tokio::time::timeout(CALL_TIMEOUT, Connection::session()).await
+        else {
+            return false;
+        };
+        let property = (interface, "version");
+        let reply = connection.call_method(
+            Some(DESKTOP),
+            DESKTOP_PATH,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &property,
+        );
+        matches!(tokio::time::timeout(CALL_TIMEOUT, reply).await, Ok(Ok(_)))
+    })
+}
+
 impl PortalBus {
     /// `None` when the session has no portal offering `interface`.
     pub(crate) fn open(interface: &'static str, stop: &AtomicBool) -> Result<Option<Self>> {

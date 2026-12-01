@@ -253,8 +253,9 @@ pub(crate) enum Input {
     Failed(Failure, Option<String>),
     /// An iPhone was cabled (true) or unplugged.
     Phone(bool),
-    /// Annotate started (true) or stopped drawing: the pen lights.
     Drawing(bool),
+    /// Screenshots video clip (hides Annotate's pen and source switcher).
+    Clip(bool),
     /// The recording got its first click, scroll, or stroke: the chips
     /// fold, once they have been seen.
     Worked,
@@ -663,10 +664,10 @@ impl Pres {
 /// The recording capsule's pen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pen {
-    /// The pen icon; a click turns drawing on.
+    /// Off, On, or Hidden (Screenshots clip).
     Off,
-    /// Drawing: the pen lit; a click turns it off.
     On,
+    Hidden,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -961,6 +962,8 @@ pub(crate) struct Flow {
     arrow_suggestions: bool,
     /// Annotate draws now.
     drawing: bool,
+    /// The active recording is a Screenshots video clip.
+    clip: bool,
     /// A capture that just finished with no screen asked for the
     /// permission helper: it opens once that capture's capsule folds, and
     /// returns to what asked.
@@ -995,6 +998,7 @@ impl Flow {
             shortcut_pastes: false,
             arrow_suggestions: false,
             drawing: false,
+            clip: false,
             helper_next: None,
             rule_match: None,
         }
@@ -1411,7 +1415,11 @@ impl Flow {
                 discard_until,
             } => {
                 let discarding = discard_until.is_some_and(|t| self.hovered || now < t);
-                let pen = if self.drawing { Pen::On } else { Pen::Off };
+                let pen = match (self.clip, self.drawing) {
+                    (true, _) => Pen::Hidden,
+                    (false, true) => Pen::On,
+                    (false, false) => Pen::Off,
+                };
                 Pres::Recording {
                     chips: !discarding && chips_until.is_some_and(|t| self.hovered || now < t),
                     phone: self.phone,

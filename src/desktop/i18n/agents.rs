@@ -116,3 +116,25 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Install agent skill from Annotate", "Ügynökkészség telepítése az Annotálásból"),
     ("Adds an Agents section to the Annotate pane that writes the hex-annotate skill into Claude Code, Codex, OpenCode, or Pi, and on macOS links hex onto PATH", "Hozzáad egy Ügynökök szakaszt az Annotálás panelhez, amely beírja a hex-annotate készséget a Claude Code-ba, a Codexbe, az OpenCode-ba vagy a Pibe, és macOS-en a hexet a PATH-hoz adja"),
 ];
+
+#[rustfmt::skip]
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Agents", "Ajanlar"),
+    ("Let coding agents read your captures with the hex-annotate skill", "Kodlama ajanlarının hex-annotate becerisiyle yakalamalarınızı okumasına izin verin"),
+    ("Not found", "Bulunamadı"),
+    ("Installed", "Yüklü"),
+    ("Update available", "Güncelleme var"),
+    ("Managed elsewhere", "Başka yerden yönetiliyor"),
+    ("Install with the skills CLI", "Skills CLI ile yükleyin"),
+    ("For skills you manage yourself", "Kendi yönettiğiniz beceriler için"),
+    ("Command-line tool", "Komut satırı aracı"),
+    ("Installed at {}", "Yüklendiği yer: {}"),
+    ("Owned by another program", "Başka bir programa ait"),
+    ("{} isn't on your PATH", "PATH'te yok: {}"),
+    ("Move Hex to Applications first", "Önce Hex'i Uygulamalar klasörüne taşıyın"),
+    ("The skill's zoom, inspect, and frames commands need Labs › Agent tools for captures on", "Becerinin zoom, inspect ve frames komutları için Labs › Yakalamalar için ajan araçları açık olmalı"),
+    ("Couldn't install the skill: {}", "Beceri yüklenemedi: {}"),
+    ("Couldn't link the command-line tool: {}", "Komut satırı aracı bağlanamadı: {}"),
+    ("Install agent skill from Annotate", "Ajan becerisini Annotate'ten yükle"),
+    ("Adds an Agents section to the Annotate pane that writes the hex-annotate skill into Claude Code, Codex, OpenCode, or Pi, and on macOS links hex onto PATH", "Annotate bölmesine, hex-annotate becerisini Claude Code, Codex, OpenCode veya Pi'ye yazan bir Ajanlar bölümü ekler ve macOS'te hex'i PATH'e bağlar"),
+];

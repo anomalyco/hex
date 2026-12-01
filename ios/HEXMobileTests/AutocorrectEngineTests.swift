@@ -2258,6 +2258,24 @@ extension AutocorrectEngineTests {
         XCTAssertEqual(try typed(profile: true), "the delicate ")
     }
 
+    /// Return finishes the word before it as space does: a typo and a missing-apostrophe
+    /// contraction are corrected before the new line goes in.
+    func testReturnFinishesTheWordBeforeTheNewLine() {
+        typeWord("im")
+        tap(.returnKey)
+        XCTAssertEqual(target.text, "I'm\n")
+
+        typeWord("teh")
+        tap(.returnKey)
+        XCTAssertEqual(target.text, "I'm\nthe\n")
+    }
+
+    /// "shed" keeps itself and offers "she'd".
+    func testShedOffersItsContraction() {
+        typeWord("shed")
+        XCTAssertTrue(engine.suggestions.contains { $0.replacement == "she'd" }, "shed offers she'd")
+    }
+
     /// Every key's personal centre at the bound, a third of a key to the right, in use.
     private func engageStrongProfile() throws {
         let touch = AdaptiveTouch(storage: .memory, settings: AdaptiveTouchSettings(defaults: defaults))

@@ -229,7 +229,8 @@ fn read_into(
     let now_ms = Cell::new(0);
     let mut looks = VecDeque::from(looks);
     let mut looked_at_ms = Vec::new();
-    let tally = run(
+    let tally = run_every(
+        POLL_MS,
         state,
         &invented_app,
         || {
@@ -287,6 +288,7 @@ fn floor(at_ms: u64, holder: Option<u32>) -> Evidence {
         at_ms,
         holder: holder.map(key),
         local_speaking: false,
+        took_ms: 0,
     }
 }
 
@@ -950,7 +952,6 @@ fn a_slow_look_is_followed_by_a_rest_and_one_look_not_by_the_ones_it_missed() {
         (call(&seen), 0),
     ];
     let (tally, looked_at_ms) = read_into(PollState::continuing(&[]), looks, 3_800, |_| Ok(()));
-    assert_eq!(REST_MS, 250);
     assert_eq!(looked_at_ms, [0, 500, 1_000, 2_850, 3_500]);
     assert_eq!(tally.looks(), 5);
 }
@@ -994,4 +995,43 @@ fn stopping_ends_the_reader_with_nothing_read_or_written_afterwards() {
         panic!("nothing is saved")
     });
     assert_eq!((tally, looked_at_ms), (Tally::default(), Vec::new()));
+}
+
+#[test]
+fn run_every_polls_at_hundred_milliseconds_and_stamps_took_ms() {
+    let kit = tile(KIT, "Kit").local();
+    let priya = tile(PRIYA, "Priya Nair").speaking();
+    let now_ms = Cell::new(0);
+    let mut durations = VecDeque::from([4_u64, 7, 12]);
+    let mut saved = Vec::new();
+    let mut looked_at_ms = Vec::new();
+    let tally = run_every(
+        100,
+        PollState::continuing(&[]),
+        &invented_app,
+        || {
+            looked_at_ms.push(now_ms.get());
+            let d = durations.pop_front().unwrap();
+            now_ms.set(now_ms.get() + d);
+            call(&[kit, priya])
+        },
+        &mut Recording {
+            now_ms: &now_ms,
+            stops_at_ms: 280,
+        },
+        &mut |lines: &[Evidence]| {
+            saved.extend_from_slice(lines);
+            Ok(())
+        },
+    );
+    assert_eq!(tally.looks(), 3);
+    assert_eq!(looked_at_ms, [0, 100, 200]);
+    let floors = saved
+        .iter()
+        .filter_map(|line| match line {
+            Evidence::Floor { at_ms, took_ms, .. } => Some((*at_ms, *took_ms)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(floors, [(0, 4), (100, 7), (200, 12)]);
 }

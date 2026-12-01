@@ -13,6 +13,7 @@ extension AutocorrectEngine {
         "lets": "let's",
         "hell": "he'll",
         "shell": "she'll",
+        "shed": "she'd",
     ]
 
     /// Words a period after them makes an abbreviation ("approx.", "etc."): a period never

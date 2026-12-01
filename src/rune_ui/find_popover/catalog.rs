@@ -103,6 +103,22 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
     {
         add(g, "transcription-language", false, tr("Language"), "");
     }
+    if super::general::chinese::shown(ui) {
+        add(
+            g,
+            "chinese-script",
+            false,
+            tr("Chinese script"),
+            tr("Simplified or Traditional characters for Chinese dictation"),
+        );
+        add(
+            g,
+            "cjk-spacing",
+            false,
+            tr("Space between Chinese and English"),
+            tr("Adds a space between Chinese characters and English words or numbers"),
+        );
+    }
     add(g, "vocabulary", false, tr("Vocabulary"), "");
     add(g, "microphone", false, tr("Microphone"), "");
     add(

@@ -48,9 +48,6 @@ Download and run the installer for your PC:
 - x64: [`HexSetup.exe`](https://anoma.ly/hex/download/windows-x64-setup)
 - ARM64: [`HexSetup.exe`](https://anoma.ly/hex/download/windows-arm64-setup)
 
-Until Hex's first stable release these are the newest dev build, which keeps
-updating itself from the Dev channel; afterwards, the stable release.
-
 [anoma.ly/hex](https://anoma.ly/hex/) picks the right one. The
 installer needs no administrator rights: it installs for the current user,
 adds Hex to the Start menu, to **Settings › Apps** for uninstalling, and
@@ -111,8 +108,7 @@ same engine streams on macOS (Metal) and Linux (Vulkan). Each dictation logs
 `source=stream` or `source=fallback` in `logs\process.log`; a stream that fails,
 stalls past its deadline, or returns nothing falls back to transcribing the
 whole clip. CPU devices (including ARM64) always use the whole-clip path. Set
-`HEX_STREAMING=0` to force the whole-clip path. See
-[dictation](features/dictation.md#streaming-finish).
+`HEX_STREAMING=0` to force the whole-clip path.
 
 ## Requirements For Source Builds
 
@@ -305,11 +301,9 @@ hex app
   itself when the window is destroyed.
 - Without a tray (creation failed) closing the window quits Hex.
 
-**This app has never run on Windows.** Earlier releases shipped a GPUI app
-that a person did run; that app is gone, and the Rune app replaces it in the
-next release, so a person must run it on Windows (x64 and ARM64) before that
-release. It is type-checked by cross-compiling on Linux with
-[cargo-xwin](https://github.com/rust-cross/cargo-xwin):
+Automated checks do not replace physical smoke checks on native x64 and ARM64
+Windows hardware before stable releases. To cross-check Windows targets from
+Linux without a Windows host, use [cargo-xwin](https://github.com/rust-cross/cargo-xwin):
 
 ```sh
 rustup target add x86_64-pc-windows-msvc && cargo install cargo-xwin
@@ -358,7 +352,7 @@ current-user startup registry, UI Automation, and Windows capture APIs.
 | History retention, list, detail, search, copy, delete, and clear | Implemented |
 | Text replacements | Implemented in the Windows Modes pane using the shared phrase-boundary replacement engine |
 | Application picker in Modes | Implemented; lists Start menu shortcuts, App Paths, and apps with an open window, with each executable's icon; "Choose a file…" opens the native dialog through `rune::FileDialogs` |
-| Interface language | Implemented on every OS; English, Polish, Simplified and Traditional Chinese, Japanese, German, Spanish, Ukrainian, Portuguese (Brazil), French, Russian, and Hungarian |
+| Interface language | Implemented on every OS; English, Polish, Simplified and Traditional Chinese, Japanese, German, Spanish, Ukrainian, Portuguese (Brazil), French, Russian, Hungarian, and Turkish |
 | Resident tray and Launch at login | Implemented; the tray menu (shared with Linux) has Paste last dictation, the speech-model picker, and the recording state |
 | Application modes with per-mode corrections, OpenCode rewriting, and transformations | Implemented on the shared ordered processing policy; global and contextual profiles persist their own corrections, model, reasoning variant, deadline, and ordered built-in/TypeScript transformations, while modes match by application name — physical end-to-end paste/UI validation remains |
 | Vocabulary as Whisper and Qwen3-ASR's context prompt | Implemented |

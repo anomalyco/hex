@@ -61,6 +61,14 @@ pub fn meeting_speaker_names() -> bool {
     feature_on(Feature::MeetingSpeakerNames)
 }
 
+/// Labs › Hide meeting timer in menu bar: while a meeting records on macOS,
+/// omit the elapsed-time text beside Hex's recording icon in the menu bar
+/// (read on each status-item refresh, so toggling takes effect at once).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn hide_meeting_menu_bar_timer() -> bool {
+    feature_on(Feature::HideMeetingMenuBarTimer)
+}
+
 /// Labs › Indicator on any display: a released meeting capsule lands in
 /// the corner of the display under the pointer, and the capsules show on the
 /// display they were dragged to instead of only the primary display (macOS
@@ -227,6 +235,14 @@ pub fn neutral_voice() -> bool {
     feature_on(Feature::NeutralVoice)
 }
 
+/// Labs › Rewrite as a prompt: a dictation in a mode that opts in is
+/// restructured into a short prompt for a coding agent on this Mac, instead
+/// of the OpenCode rewrite and the cleanup (read as each dictation's
+/// processing starts, and for the HUD's processing stage).
+pub fn prompt_rewrite() -> bool {
+    feature_on(Feature::PromptRewrite)
+}
+
 /// Labs › Clean up what I say: Hex's cleanup tagger takes ums, repeats, false
 /// starts, and spoken corrections out of each English dictation on this Mac
 /// (macOS; read as each capture starts, which fetches and loads the model,
@@ -383,6 +399,14 @@ pub fn indicator_follows_mouse() -> bool {
     feature_on(Feature::IndicatorFollowsMouse)
 }
 
+/// Labs › Liquid Glass HUD: Subtle Liquid Glass surround, Liquid Coalesce
+/// center-out wake on recording start, and hover Lock -> Submit on the
+/// dictation HUD (macOS; read at the listener, pointer sync, and compositor).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn liquid_glass_hud() -> bool {
+    feature_on(Feature::LiquidGlassHud)
+}
+
 /// Dictation's microphone opens through Apple's voice processing, so Control
 /// Center's Mic Mode can offer Voice Isolation (macOS; read as each dictation
 /// stream opens, and when an idle one may be replaced).
@@ -437,6 +461,14 @@ pub fn screenshots() -> bool {
     feature_on(Feature::Screenshots)
 }
 
+/// Labs › Auto-close screenshot cards: a screenshot card left alone closes
+/// by itself (macOS; read on every poll of the cards, so turning it off
+/// keeps every card from then on).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn screenshot_auto_close() -> bool {
+    feature_on(Feature::ScreenshotAutoClose)
+}
+
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
 /// macOS 27+; read where the replay worker starts and on each `hex capture
 /// replay`).
@@ -473,6 +505,14 @@ pub fn speakers_only() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn pause_menu() -> bool {
     feature_on(Feature::PauseMenu)
+}
+
+/// The menu bar offers Start Dictation, or Stop Dictation while one records
+/// (macOS; read each time the status item refreshes, as the menu opens, by
+/// the runtime as it publishes, and by the row's action).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn dictation_menu() -> bool {
+    feature_on(Feature::DictationMenu)
 }
 
 /// The menu bar lists the next calendar meetings, and choosing one with a

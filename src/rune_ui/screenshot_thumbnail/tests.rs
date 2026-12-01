@@ -279,12 +279,40 @@ fn the_card_keeps_the_shots_shape() {
 fn a_card_stays_until_its_closed() {
     let mut cards = Cards::one(shot([800, 600]), false);
     let mut tx = Tx::default();
-    poll(&mut cards, 0.0, &mut tx);
-    poll(&mut cards, 3_600.0, &mut tx);
+    step(&mut cards, 0.0, &mut tx, false);
+    step(&mut cards, 3_600.0, &mut tx, false);
     assert_eq!(cards.cards.len(), 1);
     let id = cards.cards[0].id;
     cards.close(id, &mut tx);
     assert!(cards.cards.is_empty());
+}
+
+#[test]
+fn auto_close_closes_only_a_card_left_alone() {
+    // The newest, in the corner, has the pointer on it; the older one above
+    // it is left alone.
+    let mut cards = Cards::still(
+        vec![shot([800, 600]), shot([800, 600])],
+        (800.0, 600.0),
+        Some(1),
+    );
+    let newest = cards.cards[1].id;
+    let mut tx = Tx::default();
+    step(&mut cards, 0.0, &mut tx, true);
+    step(&mut cards, AUTO_CLOSE_S - 0.1, &mut tx, true);
+    assert_eq!(cards.cards.len(), 2);
+    step(&mut cards, AUTO_CLOSE_S, &mut tx, true);
+    assert_eq!(cards.cards.len(), 1);
+    assert_eq!(cards.cards[0].id, newest);
+    // Its countdown starts once the pointer leaves it.
+    cards.hover(None);
+    step(&mut cards, 10.0, &mut tx, true);
+    step(&mut cards, 10.0 + AUTO_CLOSE_S - 0.1, &mut tx, true);
+    assert_eq!(cards.cards.len(), 1);
+    step(&mut cards, 10.0 + AUTO_CLOSE_S, &mut tx, true);
+    assert!(cards.cards.is_empty());
+    // Both close as ✕ closes them, for Restore Last Capture.
+    assert_eq!(cards.closed.len(), 2);
 }
 
 #[test]

@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use crate::app_settings::AppSettings;
 use crate::desktop::activity::{DesktopActivity, last_completed_at};
-use crate::desktop::events::EventReader;
+use crate::desktop::events::{EventReader, VoiceState};
 use crate::desktop::host::{
     DesktopListenerSnapshot, DesktopShortcuts, DesktopTranscriptionSnapshot, ListenerStatus,
 };
@@ -491,6 +491,8 @@ impl Runtime {
             update_notes: UPDATER.get().and_then(crate::updater::Updater::notes),
             settings: self.settings.clone(),
             preparation,
+            dictating: crate::labs::dictation_menu()
+                && matches!(self.activity.state, Some(VoiceState::Dictating)),
         }
     }
 }

@@ -1,6 +1,5 @@
 //! Annotate (macOS, Linux, and Windows): Scrawl's capture engine, the
-//! `scrawl-capture` crate, hosted inside Hex (`docs/features/capture.md`,
-//! `docs/hex-annotation.md`). Everything here is shared; what differs
+//! `scrawl-capture` crate, hosted inside Hex (`docs/hex-annotation.md`). Everything here is shared; what differs
 //! by OS is the engine's own platform adapter (ScreenCaptureKit; the portal,
 //! PipeWire and VA-API; or Windows.Graphics.Capture), where the audio
 //! timeline comes from (`DictationAudio` on macOS, the Linux and Windows
@@ -70,6 +69,8 @@ mod drawing;
 // them yet.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 mod library;
+#[cfg(test)]
+mod log_privacy_tests;
 mod microphone;
 mod outcomes;
 mod own_windows;
@@ -424,7 +425,8 @@ impl Sealed for scrawl_capture::capture::SealedCapture {
         tracing::info!(
             bundle = %finished.dir.display(),
             duration_ms = finished.duration_ms,
-            summary = %finished.summary,
+            // Counts only: the summary holds the capture's transcript.
+            summary_chars = finished.summary.chars().count(),
             "capture written"
         );
         Ok(Written {
@@ -477,6 +479,7 @@ fn start_request(
     bundle: PathBuf,
     target: Target,
     movie: MovieQuality,
+    clip: bool,
 ) -> Start {
     // Only a screen goes through the portal's remembered output; a window is
     // picked each time and an iPhone never asks.
@@ -495,10 +498,11 @@ fn start_request(
         target,
         bundle_dir: Some(bundle),
         audio: AudioIn::External,
-        window_log: true,
+        window_log: !clip,
         note: None,
         movie,
         portal_token,
+        clip,
     }
 }
 
@@ -1526,11 +1530,26 @@ impl CaptureHost {
             return Ok(self.report(false, None));
         }
         if let Some(refused) = self.refuse_start() {
+            if clip && !cfg!(test) {
+                tracing::warn!(?refused, "clip start refused");
+                crate::feedback::play(crate::feedback::Tone::Error);
+            }
             return Ok(refused);
         }
+        // A Screenshots recording keeps the microphone it asks for; every
+        // other capture copies the dictation timeline.
+        let screenshots = clip.then(crate::app_settings::screenshot_settings);
+        let choice = match &screenshots {
+            Some(settings) => {
+                microphone::Choice::of(&settings.record_microphone, audio.device_name().as_deref())
+            }
+            None => microphone::Choice::Timeline,
+        };
+        let silent = choice == microphone::Choice::Silent;
         // Never in tests: their engine records no screen.
         if !cfg!(test)
-            && let Some((need, _)) = permissions::missing(target != CaptureTarget::Phone)
+            && let Some((need, _)) =
+                permissions::missing_for(target != CaptureTarget::Phone, !silent, !clip)
         {
             // A Screenshots recording (`clip`) goes back to its picker once
             // the grant is made; any other capture records the screen.
@@ -1541,6 +1560,9 @@ impl CaptureHost {
             ));
         }
         let Some((jobs, _)) = &self.finisher else {
+            if clip && !cfg!(test) {
+                crate::feedback::play(crate::feedback::Tone::Error);
+            }
             return Ok(ControlReply::error("busy", "Hex is stopping"));
         };
         self.ended.retain(|collector| !collector.is_finished());
@@ -1548,20 +1570,15 @@ impl CaptureHost {
             .captures_dir
             .clone()
             .unwrap_or_else(|| crate::app_settings::capture_settings().captures_dir());
-        let bundle = new_bundle_dir(&captures_dir)?;
-        let (sink, chunks) = mpsc::sync_channel(SINK_CAPACITY);
-        // A Screenshots recording keeps the microphone it asks for; every
-        // other capture copies the dictation timeline.
-        let screenshots = clip.then(crate::app_settings::screenshot_settings);
-        let choice = match &screenshots {
-            Some(settings) => {
-                microphone::Choice::of(&settings.record_microphone, audio.device_name().as_deref())
-            }
-            None => microphone::Choice::Timeline,
+        let bundle_parent = if clip {
+            captures_dir.join(".clip-staging")
+        } else {
+            captures_dir
         };
+        let bundle = new_bundle_dir(&bundle_parent)?;
+        let (sink, chunks) = mpsc::sync_channel(SINK_CAPACITY);
         // "While dictating" quiets the computer for a voice over it; a
         // recording of the computer's own sound, or with no voice, keeps it.
-        let silent = choice == microphone::Choice::Silent;
         let quiet = if screenshots
             .as_ref()
             .is_some_and(|settings| !wants_quiet(settings.record_system_audio, &choice))
@@ -1581,7 +1598,9 @@ impl CaptureHost {
         // Unfinished from here until its collector or the finisher settles
         // it, whatever stop or cancel does meanwhile.
         lock(&self.outcomes).start(bundle.clone(), now, target.kind(), clip);
-        self.input.recording(Some(&bundle));
+        if !clip {
+            self.input.recording(Some(&bundle));
+        }
         let (seal, sealed) = mpsc::sync_channel(1);
         let collector = {
             let engine = self.engine.clone();
@@ -1595,10 +1614,10 @@ impl CaptureHost {
                     let movie = movie_for(clip, &crate::app_settings::screenshot_settings());
                     let start = engine
                         .target(target)
-                        .map(|target| start_request(now, recording.clone(), target, movie));
+                        .map(|target| start_request(now, recording.clone(), target, movie, clip));
                     collect(
                         &*engine, start, &recording, chunks, sealed, &jobs, &outcomes, &input,
-                        silent,
+                        silent, clip,
                     );
                 })
                 .inspect_err(|error| {
@@ -2806,12 +2825,13 @@ fn collect(
     outcomes: &SharedOutcomes,
     input: &LiveInput,
     silent: bool,
+    clip: bool,
 ) {
     let bundle = bundle.to_path_buf();
     let capture = start.and_then(|start| {
         let t0 = CaptureInstant::from_nanos(start.t0_boot_ns);
         let capture = engine.start(start)?;
-        if let Some(sink) = capture.input() {
+        if !clip && let Some(sink) = capture.input() {
             let shift = modifiers(scrawl_capture::capture::modifier_flags()).shift;
             input.attach(&bundle, sink, t0, shift, outcomes);
         }
@@ -2828,7 +2848,11 @@ fn collect(
             return;
         }
     };
-    let mut timeline = Timeline::new(t0, bundle.join("audio.wav"));
+    let mut timeline = if clip && !silent {
+        Timeline::new_for_clip(t0, bundle.join("audio.wav"))
+    } else {
+        Timeline::new(t0, bundle.join("audio.wav"))
+    };
     // A Screenshots recording goes to its card, never the router.
     let routed = !lock(outcomes).is_clip(&bundle);
     let prepared = routed
@@ -3239,15 +3263,15 @@ mod tests {
         assert_eq!(
             movie_for(true, &defaults),
             MovieQuality::Full(MovieSize {
-                one_x: true,
+                one_x: false,
                 long_edge: None,
                 fps: 30,
-                quality: 50,
+                quality: 70,
                 system_audio: false,
             })
         );
         let full = ScreenshotSettings {
-            scale_to_1x: false,
+            scale_to_1x: true,
             max_resolution: MaxResolution::P1080,
             frame_rate: 60,
             quality: RecordingQuality::Low,
@@ -3256,10 +3280,10 @@ mod tests {
         assert_eq!(
             movie_for(true, &full),
             MovieQuality::Full(MovieSize {
-                one_x: false,
+                one_x: true,
                 long_edge: Some(1920),
                 fps: 60,
-                quality: 20,
+                quality: 30,
                 system_audio: false,
             })
         );
@@ -3270,6 +3294,7 @@ mod tests {
             PathBuf::new(),
             Target::ActiveDisplay,
             MovieQuality::Compact,
+            false,
         );
         assert_eq!(start.movie, MovieQuality::Compact);
     }
@@ -5333,7 +5358,7 @@ mod tests {
                 word_lag(*model),
                 Some(lag),
                 "{} has a new pinned file: measure its word lag again \
-                 (docs/features/capture.md) before keeping the correction",
+                 (docs/hex-annotation.md) before keeping the correction",
                 model.as_str()
             );
         }

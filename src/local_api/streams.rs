@@ -480,6 +480,39 @@ mod tests {
         );
     }
 
+    fn streams_capability(api: &LocalApi) -> serde_json::Value {
+        let (status, body) = send(
+            api,
+            &format!(
+                "GET /capabilities HTTP/1.1\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+                api.document.token
+            ),
+            &[],
+        );
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["streams"].clone()
+    }
+
+    #[test]
+    fn a_service_without_the_apps_engine_reports_no_streams_and_refuses_them() {
+        let directory = std::env::temp_dir().join(format!(
+            "hex-streams-{}-{}",
+            std::process::id(),
+            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let events = EventLog::create(&directory.join("events.ndjson")).unwrap();
+        let service = LocalApi::start_embedded(events).unwrap();
+        assert_eq!(streams_capability(&service), false);
+        let (status, body) = post_json(&service, "/streams", CREATE);
+        assert_eq!(
+            (status, body.as_str()),
+            (503, r#"{"code":"engine-unavailable"}"#)
+        );
+        let app = start(Some(crate::transcription::stream::tests::fake_source()));
+        assert_eq!(streams_capability(&app), true);
+    }
+
     #[test]
     fn create_validates_the_format_and_the_loaded_model_and_admits_one_stream() {
         let api = start(Some(crate::transcription::stream::tests::fake_source()));

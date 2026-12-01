@@ -44,6 +44,10 @@ extension DictationController {
             return false
         }
 
+        var canRestartKeepalive: Bool {
+            isWarm && !isSuspendedOnInterruption
+        }
+
         func remaining(at now: TimeInterval) -> TimeInterval {
             guard case .warm(let expiresAt, _) = self else { return 0 }
             return expiresAt - now
@@ -112,6 +116,8 @@ extension DictationController {
         let keyboardJobID: String?
         let preferences: DictationPipeline.Preferences
         let usesCleanup: Bool
+        /// Whether container-app Cleanup Tagger v2 is enabled for this capture.
+        let usesCleanupV2: Bool
         /// Whether the keyboard gets the raw transcript to learn from.
         let sharesHeard: Bool
         let copyToPasteboard: Bool

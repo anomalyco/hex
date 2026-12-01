@@ -51,7 +51,7 @@ final class EmojiPanelLettersKeyTests: XCTestCase {
 
                     let panel = try XCTUnwrap(view.emojiPanel)
                     panel.layoutIfNeeded()
-                    let letters = try XCTUnwrap(panel.subviews.first { $0.accessibilityLabel == "Letters" })
+                    let letters = try XCTUnwrap(panel.subviews.first { $0.accessibilityLabel == String(localized: "Letters") })
                     let key = try XCTUnwrap(view.engine.layout.key(.emoji), "an emoji key on a \(width) pt keyboard")
                     let bar = letters.frame
                     let frame = letters.convert(letters.bounds, to: view)
@@ -86,7 +86,7 @@ final class EmojiPanelLettersKeyTests: XCTestCase {
                             panel.subviews.compactMap { $0 as? EmojiCategoryBar }.first,
                             "a category bar on a \(width) pt keyboard"
                         )
-                        let delete = try XCTUnwrap(panel.subviews.first { $0.accessibilityLabel == "Delete" })
+                        let delete = try XCTUnwrap(panel.subviews.first { $0.accessibilityLabel == String(localized: "Delete") })
                         XCTAssertGreaterThan(categories.frame.width, 0, "the categories keep their room (\(context))")
                         XCTAssertLessThan(categories.frame.maxX, delete.frame.minX, "the categories end before delete (\(context))")
                     }
@@ -100,12 +100,12 @@ final class EmojiPanelLettersKeyTests: XCTestCase {
     func testDictationBarPanelShowsBackNotABC() throws {
         let library = try XCTUnwrap(EmojiLibrary.load(language: "en", bundle: Bundle(for: FullKeyboardView.self)))
         let panel = EmojiPanelView(library: library, usage: EmojiUsageStore(defaults: defaults))
-        XCTAssertNotNil(panel.subviews.first { $0.accessibilityLabel == "Letters" })
+        XCTAssertNotNil(panel.subviews.first { $0.accessibilityLabel == String(localized: "Letters") })
         panel.returnsToBar = true
         let back = try XCTUnwrap(panel.subviews.compactMap { $0 as? PanelKeyButton }.first { $0.accessibilityLabel == String(localized: "Back") })
         XCTAssertNil(back.title)
         XCTAssertEqual(back.symbol, "chevron.left")
-        XCTAssertNil(panel.subviews.first { $0.accessibilityLabel == "Letters" })
+        XCTAssertNil(panel.subviews.first { $0.accessibilityLabel == String(localized: "Letters") })
     }
 
     /// The panel a fixture or the dictation bar shows alone has no emoji key behind it
@@ -116,7 +116,7 @@ final class EmojiPanelLettersKeyTests: XCTestCase {
         panel.frame = CGRect(x: 0, y: 0, width: 402, height: 306)
         panel.fill(before: "pizza ")
         panel.layoutIfNeeded()
-        let letters = try XCTUnwrap(panel.subviews.first { $0.accessibilityLabel == "Letters" })
+        let letters = try XCTUnwrap(panel.subviews.first { $0.accessibilityLabel == String(localized: "Letters") })
         let keyWidth = min(44, KeyboardLayout.letterWidth(
             innerWidth: panel.bounds.width - 2 * panel.horizontalInset,
             metrics: panel.metrics
@@ -146,6 +146,41 @@ final class EmojiPanelLettersKeyTests: XCTestCase {
         let results = try XCTUnwrap(view.emojiResults)
         results.layoutIfNeeded()
         assertDrawnEverywhere(results, "the search's results")
+    }
+
+    func testKoreanEmojiPanelShowsHangulOnLettersKeyAndNonEmptyLocalizedCategories() throws {
+        let model = KeyboardViewModel()
+        let view = FullKeyboardView(model: model, target: FixtureTextTarget())
+        view.engine.language = .korean
+        view.emojiOverride = true
+        view.makeEmojiUsage = { EmojiUsageStore(defaults: self.defaults) }
+        view.frame = CGRect(x: 0, y: 0, width: 402, height: 306)
+        view.layoutIfNeeded()
+        view.debugOpenEmoji()
+        view.layoutIfNeeded()
+
+        let panel = try XCTUnwrap(view.emojiPanel)
+        let letters = try XCTUnwrap(
+            panel.subviews.compactMap { $0 as? PanelKeyButton }.first {
+                $0.accessibilityLabel == String(localized: "Letters")
+            }
+        )
+        XCTAssertEqual(letters.title, "한글")
+
+        let zhHans = Locale(identifier: "zh-Hans")
+        func zh(_ key: String.LocalizationValue) -> String {
+            String(localized: LocalizedStringResource(key, locale: zhHans, bundle: .main))
+        }
+        XCTAssertEqual(zh("Letters"), "字母")
+        XCTAssertEqual(zh("Frequently used"), "经常使用")
+        XCTAssertEqual(zh("Smileys and people"), "笑脸与人物")
+        XCTAssertEqual(zh("Next keyboard"), "下一个键盘")
+
+        // Switching language while the panel is open updates lettersKey on layout.
+        view.engine.language = .english
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        XCTAssertEqual(letters.title, "ABC")
     }
 
     /// Every point 4 pt apart in `view` lies on a layer that draws (a fill or contents), as iOS

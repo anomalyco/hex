@@ -139,45 +139,35 @@ extension KeyboardSetupMonitor {
     }
 }
 
-/// Home's one status line under the Hex header: "Ready", or "Finish setup · 1 step" opening
-/// the sheet.
+/// Home's top-bar status indicator: "Ready", or "Finish setup" opening the sheet.
 struct SetupStatusRow: View {
     let stepsLeft: Int
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 9) {
-                Group {
-                    if stepsLeft == 0 {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(HexTheme.success)
-                    } else {
-                        Image(systemName: "circle.dotted")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(HexTheme.textMuted)
-                    }
-                }
-                .frame(width: 20)
-
-                HStack(spacing: 5) {
-                    if stepsLeft == 0 {
-                        Text("Ready")
-                            .foregroundStyle(HexTheme.textMuted)
-                    } else {
-                        Text("Finish setup")
-                            .foregroundStyle(HexTheme.textBase)
-                        Text("· \(stepsLeft) steps")
-                            .foregroundStyle(HexTheme.textMuted)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(HexTheme.textMuted)
-                    }
+            HStack(spacing: 6) {
+                if stepsLeft == 0 {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(HexTheme.success)
+                    Text("Ready")
+                        .foregroundStyle(HexTheme.textMuted)
+                } else {
+                    Image(systemName: "circle.dotted")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(HexTheme.textMuted)
+                    Text("Finish setup")
+                        .foregroundStyle(HexTheme.textBase)
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(HexTheme.textMuted)
                 }
             }
-            .font(.system(size: 13, weight: .medium))
-            .frame(minHeight: 30, alignment: .leading)
+            .font(.subheadline.weight(.medium))
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .frame(minHeight: 32, alignment: .trailing)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -255,7 +245,7 @@ struct SetupSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 (monitor.stepsLeft(modelReady: modelReady) == 0 ? Text("Hex is ready") : Text("Finish setup"))
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.headline)
                     .tracking(-0.2)
                     .foregroundStyle(HexTheme.textBase)
                 Spacer()
@@ -263,7 +253,7 @@ struct SetupSheet: View {
                     dismiss()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(HexTheme.textMuted)
                         .frame(width: 30, height: 30)
                         .background(Color.white.opacity(0.07), in: Circle())
@@ -341,7 +331,7 @@ struct SetupSheet: View {
                         : Text("Tap here, then switch to Hex with \(Image(systemName: "globe"))"))
                         .foregroundStyle(HexTheme.textMuted)
                 )
-                .font(.system(size: 15))
+                .font(.body)
                 .foregroundStyle(HexTheme.textBase)
                 .focused($checkFocused)
                 .padding(.horizontal, 16)
@@ -363,7 +353,7 @@ struct SetupSheet: View {
                     }
                 } label: {
                     Text("Open Settings")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.body.weight(.medium))
                         .foregroundStyle(HexTheme.textBase)
                         .frame(maxWidth: .infinity, minHeight: 44)
                         .background(Color.white.opacity(0.09), in: Capsule())
@@ -371,7 +361,7 @@ struct SetupSheet: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, HexTheme.pageMargin)
         .padding(.top, 24)
         .padding(.bottom, 20)
     }
@@ -444,7 +434,7 @@ struct SetupSheet: View {
             rowLine(title: title, status: status, icon: icon, trailing: trailing)
             if let note {
                 Text(note)
-                    .font(.system(size: 13))
+                    .font(.subheadline)
                     .foregroundStyle(HexTheme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 26)
@@ -475,17 +465,17 @@ struct SetupSheet: View {
                         .foregroundStyle(HexTheme.textFaint)
                 }
             }
-            .font(.system(size: 16, weight: .medium))
+            .font(.body.weight(.medium))
             .frame(width: 16)
 
             Text(title)
-                .font(.system(size: 15, weight: .regular))
+                .font(.body)
                 .foregroundStyle(HexTheme.textBase)
 
             Spacer(minLength: 8)
 
             Text(status)
-                .font(.system(size: 13))
+                .font(.subheadline)
                 .foregroundStyle(HexTheme.textMuted)
                 .lineLimit(1)
 
@@ -495,7 +485,7 @@ struct SetupSheet: View {
 
     private func smallButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
         Button(title, action: action)
-            .font(.system(size: 13, weight: .medium))
+            .font(.subheadline.weight(.medium))
             .foregroundStyle(HexTheme.textBase)
             .padding(.horizontal, 12)
             .frame(height: 28)
@@ -516,22 +506,22 @@ struct AllowPasteBanner: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "doc.on.clipboard")
-                    .font(.system(size: 15))
+                    .font(.body)
                     .foregroundStyle(HexTheme.textMuted)
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Paste without asking")
-                        .font(.system(size: 14, weight: .medium))
+                        .font(.callout.weight(.medium))
                         .foregroundStyle(HexTheme.textBase)
                     Text("In Settings, choose Paste from Other Apps › Allow.")
-                        .font(.system(size: 12))
+                        .font(.footnote)
                         .foregroundStyle(HexTheme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 4)
                 Button(action: dismiss) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(HexTheme.textMuted)
                         .frame(width: 28, height: 28)
                         .contentShape(Rectangle())
@@ -544,9 +534,9 @@ struct AllowPasteBanner: View {
                 HStack(spacing: 5) {
                     Text("Open Settings")
                     Image(systemName: "arrow.up.right")
-                        .font(.system(size: 11, weight: .semibold))
+                        .font(.caption.weight(.semibold))
                 }
-                .font(.system(size: 13, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(HexTheme.textBase)
                 .padding(.horizontal, 12)
                 .frame(height: 30)

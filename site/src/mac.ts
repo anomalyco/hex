@@ -1,8 +1,7 @@
 // Hex for Mac at /hex/mac: this build's DMG and Homebrew command
 // (src/release.ts, passed in by scripts/pages.ts), the speech models, the
 // shortcut, Meetings, Annotate, and the iPhone keyboard. Every claim is checked
-// against docs/features/ (dictation.md, meetings.md, capture.md) and the
-// iPhone page (src/iphone.ts).
+// against docs/ and the iPhone page (src/iphone.ts).
 import { IOS_PATH, withBase } from "./base"
 import { about, breadcrumbs, download, faqPage, hexApp, questions, STYLE, type Question } from "./intent"
 import { escape, shell } from "./labs"

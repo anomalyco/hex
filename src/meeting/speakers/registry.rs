@@ -32,6 +32,14 @@ pub fn adapter_for(app: CallApp<'_>) -> Option<&'static dyn CallAppAdapter> {
     registered(ADAPTERS, app)
 }
 
+/// Optional tile-root predicate enabling 100 ms cached leaf polling for `app`.
+pub fn tile_predicate(app: CallApp<'_>) -> Option<fn(&crate::accessibility::tree::Node) -> bool> {
+    match app {
+        CallApp::Bundle(slack::BUNDLE_ID) => Some(slack::is_tile_node),
+        _ => None,
+    }
+}
+
 fn registered<'a>(
     adapters: &[(CallApp<'_>, &'a dyn CallAppAdapter)],
     app: CallApp<'_>,

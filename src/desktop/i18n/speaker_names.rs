@@ -42,3 +42,11 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "A Slack-hívásokból kiolvassa, ki beszél, és névvel jelöli a távoli beszélőket a megbeszélések átirataiban",
     ),
 ];
+
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Speaker names", "Konuşmacı adları"),
+    (
+        "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts",
+        "Toplantı dökümlerinde uzaktaki konuşmacıları adlandırmak için Slack huddle'larında kimin konuştuğunu okuyun",
+    ),
+];

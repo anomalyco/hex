@@ -167,6 +167,7 @@ impl AppSettings {
             }
         };
         crate::labs::apply(&settings.labs);
+        super::chinese::apply_chinese_output(settings.chinese_script, settings.cjk_spacing);
         crate::dictation::vocabulary::apply(&settings.vocabulary, settings.vocabulary_boost);
         #[cfg(not(target_os = "macos"))]
         crate::transcription::local_transcriber::set_device(settings.transcription_device);

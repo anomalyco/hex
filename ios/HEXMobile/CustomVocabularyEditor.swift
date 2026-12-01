@@ -20,7 +20,7 @@ struct CustomVocabularyEditor: View {
             ForEach(terms, id: \.self) { term in
                 HStack(spacing: 10) {
                     Text(term)
-                        .font(.system(size: 14))
+                        .font(.callout)
                         .foregroundStyle(HexTheme.textBase)
                         .lineLimit(1)
 
@@ -30,7 +30,7 @@ struct CustomVocabularyEditor: View {
                         remove(term)
                     } label: {
                         Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .semibold))
+                            .font(.caption.weight(.semibold))
                             .foregroundStyle(HexTheme.textMuted)
                             .frame(width: 26, height: 26)
                             .background(HexTheme.layer02, in: Circle())
@@ -51,7 +51,7 @@ struct CustomVocabularyEditor: View {
             }
 
             TextField("Add a word or phrase", text: $draft)
-                .font(.system(size: 14))
+                .font(.callout)
                 .foregroundStyle(HexTheme.textBase)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -74,19 +74,19 @@ struct CustomVocabularyEditor: View {
 
             if isAtLimit {
                 Text("Up to 100 terms")
-                    .font(.system(size: 12))
+                    .font(.footnote)
                     .foregroundStyle(HexTheme.textMuted)
             }
 
             if let notice {
                 Text(notice)
-                    .font(.system(size: 12))
+                    .font(.footnote)
                     .foregroundStyle(HexTheme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             Text(footer)
-            .font(.system(size: 12))
+            .font(.footnote)
             .foregroundStyle(HexTheme.textMuted)
             .fixedSize(horizontal: false, vertical: true)
         }
@@ -152,7 +152,7 @@ struct KeyboardVocabularyRow: View {
                 )
                 Spacer(minLength: 8)
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(HexTheme.textMuted)
             }
             .padding(.horizontal, 16)

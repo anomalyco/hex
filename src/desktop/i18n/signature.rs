@@ -76,3 +76,11 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Use one line", "Használjon egy sort"),
     ("Use 200 characters or fewer", "Használjon legfeljebb 200 karaktert"),
 ];
+
+#[rustfmt::skip]
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Signature", "İmza"),
+    ("Add a line to the end of each dictation, such as \"Sent from Hex\"", "Her diktenin sonuna “Sent from Hex” gibi bir satır ekleyin"),
+    ("Use one line", "Tek satır kullanın"),
+    ("Use 200 characters or fewer", "En fazla 200 karakter kullanın"),
+];

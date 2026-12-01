@@ -127,4 +127,56 @@ extension FullKeyboardEngine {
         }
         return best
     }
+
+    /// Whether a shift press goes down while another finger holds an uncommitted space or
+    /// delete: Caps Lock stays on through that quick rollover, as Apple's does.
+    func capsLockHoldsThroughRollover(for key: KeyboardKey) -> Bool {
+        key.kind == .shift && shift.state == .locked && touches.values.contains {
+            !$0.committed && ($0.key.kind == .space || $0.key.kind == .delete)
+        }
+    }
+
+    /// A thumb that landed low on row 2 and slides predominantly down onto the space bar: the
+    /// touch retargeted to space, or nil for any other move. Reading `.space` here covers the
+    /// band over the bar too, so a slide that stays just above the keycap still types a space.
+    func rowTwoSlideToSpace(_ touch: ActiveTouch, at point: CGPoint) -> ActiveTouch? {
+        guard touch.key.character != nil, !touch.committed, touch.key.row == 2,
+              touch.downPoint.y >= touch.key.frame.midY,
+              let space = layout.hitTest(point), space.kind == .space else { return nil }
+        let dx = point.x - touch.downPoint.x
+        let dy = point.y - touch.downPoint.y
+        guard dy >= 8, dy > abs(dx) else { return nil }
+        var retargeted = touch
+        retargeted.claimed = false
+        retargeted.key = space
+        retargeted.startPoint = point
+        return retargeted
+    }
+
+    /// The character key under `point` that a 123 or shift press types on letting go, or nil
+    /// over any other key or off the keys.
+    func slideTarget(for touch: ActiveTouch, at point: CGPoint) -> KeyboardKey? {
+        guard Self.slidesToType(touch), let under = layout.hitTest(point),
+              under.character != nil, under.kind != touch.key.kind else { return nil }
+        return under
+    }
+
+    /// A 123 or shift touch lifted: slid onto a character, it types that character and goes
+    /// back; slid back to the page key, it just goes back; off the keys it types nothing.
+    func layerSwitchEnded(_ touch: ActiveTouch, at point: CGPoint) {
+        guard let returnLayer = touch.returnLayer else { return }
+        if let under = slideTarget(for: touch, at: point), let character = under.character {
+            if dropsSuggestionSpace(before: character) || !correctWord(endingWith: character) {
+                insert(character, source: "slide")
+            }
+            layerState.switchTo(returnLayer)
+            rebuildLayout(cause: "layer_slide")
+            refreshAutoCapitalization()
+        } else if touch.hasSlid, layout.hitTest(point)?.kind == .layerSwitch(returnLayer) {
+            layerState.switchTo(returnLayer)
+            if returnLayer == .letters { shift.reset() }
+            rebuildLayout(cause: "layer_slide_back")
+            if returnLayer == .letters { refreshAutoCapitalization() }
+        }
+    }
 }

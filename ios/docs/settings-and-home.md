@@ -8,7 +8,7 @@ and every `--snap-state` scene the app and the keyboard render.
 ## Settings (`ContentView`, `HEXMobile/Settings/`)
 
 Home fits one screen: the
-Hex header, one status line ("Ready" with a check, or "Finish setup · 1 step ›"),
+Hex header (with "Ready" or "Finish setup ›" on the right, swapping with the recording and warm-mic pills),
 Dictate, and four rows that each open a short page, then **iOS Settings ↗**
 (Hex's page in iOS Settings), **Run setup again** and **What's new** (see
 [What's new](#whats-new)), and last **Privacy

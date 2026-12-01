@@ -15,7 +15,7 @@ commands through each OS's thin adapter (`linux/app`, `windows/rune`); macOS's
 host is `macos_rune::control`. A command the running Hex can't do on its OS
 answers `unsupported` at runtime (exit 1) instead of being missing from the
 CLI; `hex status --json` lists the OS's `capabilities`. Today that is
-`screenshot` outside macOS and the local `model`
+`screenshot` outside macOS, `typed-text` outside Linux, and the local `model`
 tools on macOS.
 
 On Windows a terminal runs `hex` as `hex.com`, a console program that runs
@@ -50,16 +50,18 @@ hex
 ├── settings
 │   ├── list                       every setting: key, value, kind, choices, writable, about
 │   ├── get <key|prefix>           one setting, or every key under a prefix (`meetings`)
-│   └── set <key> <value>
+│   ├── set <key> <value>
+│   └── apply <file|->              a JSON object of key: value, all or none
 ├── model
 │   ├── list                       every model, its languages and size, installed or not
 │   ├── use <id> [--language L]    installed models only; never downloads or repairs
+│   ├── switch <id> [--language L] switch to an installed model, or download it first
 │   ├── install [id] [--language L] download, then switch to it (default: the selected model)
 │   ├── cancel                     stop a download or load in progress
-│   ├── import <path> [--name N]   Labs: check and copy in a GGUF; prints its custom-… id
-│   ├── rename <id> <name>         Labs: an import's picker name
-│   ├── repair <id>                Labs: rehash Hex's copy; ready again if it still matches
-│   ├── remove <id>                Labs: Hex's copy of an import (not the selected model)
+│   ├── import <path> [--name N]   check and copy in a GGUF; prints its custom-… id
+│   ├── rename <id> <name>         an import's picker name
+│   ├── repair <id>                rehash Hex's copy; ready again if it still matches
+│   ├── remove <id>                Hex's copy of an import (not the selected model)
 │   └── status|devices|check|transcribe <wav>  Linux and Windows, run in this process
 ├── commands
 │   ├── init                       create ~/.config/hex (local, no running Hex needed)
@@ -69,11 +71,11 @@ hex
 │   └── hide                       close the window; Hex stays in the menu bar
 ├── onboarding reset (alias restart)  replay the first run now; every OS (below)
 ├── history clear --yes            delete every retained dictation
-├── vocabulary                     the shared vocabulary (features/vocabulary.md)
+├── vocabulary                     the shared vocabulary
 │   ├── list [--json]              every term and its "sounds like" spellings
 │   ├── add <term> [--sounds-like a,b]  add a term, or new spellings to an existing one
 │   └── remove <term>              any case
-├── annotate (alias capture)       Annotate (features/capture.md)
+├── annotate (alias capture)       Annotate
 │   ├── start|stop|cancel|replay|status  record a capture, end or discard it, save the last 15 s, or report
 │   ├── list [--limit N]           the newest captures in the captures folder
 │   ├── show <capture>             one capture's words, files, and where it went
@@ -81,7 +83,7 @@ hex
 │   ├── route <capture> [--ask-jev]  what routing sees and decides; sends nothing
 │   └── inspect|zoom|frames|skill  Labs: read a capture for a coding agent (off by default)
 ├── screenshot [--pick]           Labs (macOS): shoot the display under the pointer and print the PNG's path; --pick opens the ⌘⇧4 picker
-├── labs [on|off <feature>]       list Labs features or turn one on/off; edits settings.json (features/labs.md)
+├── labs [on|off <feature>]       list Labs features or turn one on/off; edits settings.json
 │   └── link <feature>             macOS: print hex://labs/<feature>, the link that opens Hex's Labs page on that lab's group
 ├── check-for-updates              check for an update now
 ├── launch-at-login [on|off]       report or change Launch at Login (macOS: installed Hex.app only; Windows Run key; Linux XDG autostart)
@@ -162,7 +164,7 @@ same.
 with `busy` while anything records or a shortcut gesture is in progress. The
 menu bar's Paste Last Dictation does nothing in that case.
 
-On a Mac with [Labs › Paste Last picker](features/dictation.md#paste-last-picker-labs-macos)
+On a Mac with Labs › Paste Last picker
 on, the same command immediately pastes the newest eligible dictation or
 Annotate capture. It does not open a picker or send the capture anywhere. Its
 reply acknowledges queue admission, not receipt by the focused app.
@@ -230,7 +232,7 @@ comes from (`download`, `hex`, `imported`, or `found: owner/name@abcdef1`); a
 compatible file there that isn't a catalog model is listed as `custom-<first 16
 hex of its blob>` `(not tested by Hex)`, and `model use` with that id checks it
 in full and uses it where it is. `remove` on a found file only forgets it
-([own models](features/own-models.md)).
+(see [Speech models](../README.md#speech-models)).
 
 `model use` switches only to a downloaded model and checks it on disk; it never
 downloads or repairs one (`model install` does). It keeps that model's own
@@ -250,7 +252,7 @@ can't be the saved other choice (Apple Speech) answers `unavailable`, the
 selection already running answers `changed: false`, and with the Lab off it
 answers `unavailable`.
 
-`vocabulary` edits the [shared vocabulary](features/vocabulary.md) through the
+`vocabulary` edits the shared vocabulary through the
 running Hex, which saves settings and reloads them as a window edit would.
 Terms match in any case; `add` of a term already listed only merges new
 spellings, and replies `changed: false` when there are none.
@@ -282,7 +284,7 @@ environment, so Hex passes each `HEX_*` variable to `open --env`. `start`
 takes them from the shell that runs it, `restart` from the running Hex. The
 values are never logged.
 
-`annotate` (or its old name `capture`) drives [Annotate](features/capture.md),
+`annotate` (or its old name `capture`) drives Annotate
 in every macOS, Linux, and Windows build; with `capture.enabled` off it refuses with
 `feature-off`. On Linux, `list`, `show`, `route`, and `send` run in the
 `hex` process itself and `start`, `stop`, and `cancel` are handed to the
@@ -305,7 +307,7 @@ are still writing is refused with `busy`. Every action is idempotent.
 optional), a path, or `latest` (newest readable completed package, not a paste receipt).
 `show` reads [both formats](hex-annotation.md) in place. `send` on legacy originals
 is refused rather than modifying them. `list`, `show`, and `route` read the captures
-folder and need only the experiment; `send` needs captures on and a listening
+folder without needing the listener; `send` needs Annotate on and a listening
 Hex. `send` with `--to` takes a session ID; for the newest capture it also
 takes a name its route lists, and it acts as the capsule's pick, so the
 capsule's Undo follows it. Without `--to` it goes where the capture's route
@@ -368,8 +370,7 @@ and offer the same two-step confirmation the pane does.
 
 `hex dev call-window` reads another app's windows through Accessibility and
 reports what is there. It exists to measure, before Hex names speakers from a
-call app's tiles, what those tiles expose and what a read costs
-([features/accessibility.md](features/accessibility.md#reading-another-app-dev-builds-macos)).
+call app's tiles, what those tiles expose and what a read costs.
 It is not a control command and has no `/control` wire form.
 
 Dev builds only: a stable `hex` leaves it out of `hex dev --help` and refuses
@@ -513,13 +514,13 @@ dictation {action, print?, raw?}                 action: start | stop | toggle |
 paste-last
 typed-text
 meeting-record {title?} | meeting-stop | meeting-copy-last | meeting-delete {id}
-settings-get {key?} | settings-set {key, value}
-model-list | model-use {model, language?} | model-install {model, language?} | model-cancel
-window-show {pane?} | window-hide
+settings-get {key?} | settings-set {key, value} | settings-apply {values}
+model-list | model-use {model, language?} | model-switch {model, language?} | model-install {model, language?} | model-cancel
+window-show {pane?} | window-hide | screenshot {action?}
 onboarding-reset
 history-clear | check-for-updates | launch-at-login {enabled?}
 vocabulary-list | vocabulary-add {term, sounds_like} | vocabulary-remove {term}
-scrawl-capture {action}                          action: start | stop | cancel | status; `capture` experiment
+scrawl-capture {action}                          action: start | stop | cancel | status; Annotate
 scrawl-capture-list {limit?} | scrawl-capture-show {capture}
 scrawl-capture-send {capture, to?, always?} | scrawl-capture-route {capture, ask_jev}
 ```
@@ -611,7 +612,7 @@ update              current | checking | available | unavailable
 `memory_footprint_bytes` is the physical footprint Activity Monitor shows.
 `permissions.transcription_model` is about the model Hex runs, the fallback
 included, so a missing import with a downloaded fallback is ready.
-`labs` lists the [Labs](features/labs.md) features turned on; older Hex omits it.
+`labs` lists the Labs features turned on; older Hex omits it.
 
 ### Error codes
 
@@ -659,6 +660,13 @@ key with its kind and description; `hex settings list --json` adds `choices`.
 Changes go through the same rules as the window and are saved by the app,
 which then reloads them live; an open window adopts the change unless it has
 an unsaved edit.
+
+`hex settings apply <file|->` reads one JSON object of key to value and applies
+it all or none: undeclared settings keep their values, and dependent keys may
+come in any order. `transcription.model` and `transcription.language` are
+selected, never downloaded. With Hex running the values are saved and adopted
+live as `set`; with it stopped they are written to `settings.json` under the
+service lock (Linux), waiting up to 35 s for a Hex that holds it.
 
 On macOS, Windows, and Linux on X11, `keyboard_model_switching.enabled` opts
 into switching the shared speech-model picker on keyboard input-source changes.
@@ -745,8 +753,8 @@ support this lab.
 - `json` settings (modes, extra dictation shortcuts, meeting providers,
   excluded calendars) take the JSON value the file stores.
 - `ui_language` takes `en`, `pl`, `zh` (Simplified Chinese), `zh-Hant`
-  (Traditional Chinese), `ja`, `de`, `es`, `uk`, `pt`, `fr`, `ru`, `hu`, or
-  `none` (follow the system language), the same languages Settings offers.
+  (Traditional Chinese), `ja`, `de`, `es`, `uk`, `pt`, `fr`, `ru`, `hu`,
+  `tr`, or `none` (follow the system language), the same languages Settings offers.
   Following the system, a Chinese locale with the Hant script or the TW, HK,
   or MO region shows Traditional Chinese; other Chinese locales show
   Simplified.
@@ -755,15 +763,15 @@ support this lab.
   another channel than the build's offers that channel's current release
   ("Switch to Stable 2.3.1" in the window); Hex installs it only once you
   confirm there. Versions are never compared.
-- With the `capture` experiment, `capture.*` keys appear:
+- Annotate exposes `capture.*` keys:
   `capture.enabled`, `capture.hotkey` (default `option+shift+s`),
-  `capture.list_hotkey` (the capsule's send-to list, default
-  `option+shift+v`), `capture.transcriber`, `capture.folder`,
-  `capture.media_days`, `capture.bundle_days`, `capture.routing`,
+  `capture.replay_hotkey` (reopen the last capture's capsule),
+  `capture.transcriber`, `capture.folder`, `capture.media_days`,
+  `capture.bundle_days`, `capture.routing`, and
   `capture.show_overlays_in_recordings` (default off; on lets screen
-  recordings, Hex's captures included, show its overlays), and
-  capture shortcuts need a key, and `capture.enabled on` needs both free; on
-  a Mac whose Paste Last is still ⌥⇧V, rebind one of the two first.
+  recordings, Hex's captures included, show its overlays). Capture shortcuts
+  require a non-modifier key and must not collide with active dictation or
+  Paste Last bindings.
 - `meetings.retention` is `day`, `week`, `month`, `forever`, or `none` (the
   default: meetings recorded since the default began are kept 7 days, and
   older ones stay until you choose). Hex moves meetings that ended longer
@@ -805,7 +813,7 @@ Writable keys: `release_microphone_while_idle`,
 `paste_with_shift`, `ui_language`, `indicator_position`, `updates.channel`.
 
 `transcription.recognition_hints` is deprecated: recognition hints merged into
-the [vocabulary](features/vocabulary.md). `get` returns the vocabulary's terms,
+the vocabulary. `get` returns the vocabulary's terms,
 comma-separated, and `set` (or `apply`) adds the comma-separated names to it;
 `list` leaves the key out. Model listings keep `supports_recognition_hints`
 (true where the model reads the vocabulary as its prompt) beside the newer

@@ -1,7 +1,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
-    <!-- Hex's interface is in English and Simplified Chinese (values-zh-rCN), as iPhone Hex's is. German, Spanish,
-         French, Italian and Norwegian have only the emoji picker's titles, so lint is told not to expect the rest
-         there (MissingTranslation); every string here has a Chinese one. -->
+    <!-- Hex's interface is in English, Simplified Chinese (values-zh-rCN), as iPhone Hex's is, and Turkish
+         (values-tr). German, Spanish, French, Italian and Norwegian have only the emoji picker's titles, so lint is
+         told not to expect the rest there (MissingTranslation); every string here has a Chinese and a Turkish one. -->
     <string name="app_name" translatable="false">Hex</string>
     <string name="full_keyboard">Full keyboard</string>
     <string name="voice_only">Voice only</string>
@@ -271,6 +271,8 @@
     <string name="adaptive_touch_reset_action">Reset</string>
     <string name="clipboard_history">Clipboard history</string>
     <string name="clipboard_history_detail">Reads what you copy and keeps the last 20 texts on this phone, each for an hour unless you pin it. Skips text an app marks as sensitive. Turning it off deletes them.</string>
+    <string name="offer_copied">Offer what I just copied</string>
+    <string name="offer_copied_detail">With Clipboard history and Keyboard tools on, a text copied in the last 2 minutes shows once in the strip of an empty field. Tap it to type it, or ✕ to hide it.</string>
     <string name="password_manager_suggestions">Password manager suggestions</string>
     <string name="password_manager_suggestions_detail">Show logins, codes and cards from your autofill service in the suggestion strip</string>
     <string name="voice_only_mode">Voice-only mode</string>

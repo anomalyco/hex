@@ -1,7 +1,6 @@
 //! `scrawl router decide`, `deliver`, `correct` and `eval`: Jev routing for any item (Hex calls
 //! it for dictation), sending a decided item, logging Kit's corrections, and Jev's accuracy on
-//! past captures whose real destination is known. Only `deliver` sends. The contract is in
-//! `docs/routing.md`.
+//! past captures whose real destination is known. Only `deliver` sends.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;

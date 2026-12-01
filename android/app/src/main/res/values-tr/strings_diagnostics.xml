@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="labs_troubleshooting">Sorun giderme</string>
+    <string name="diagnostics">Tanılama</string>
+    <string name="diagnostics_detail">Hex\'in bu telefonda nasıl çalıştığına dair bir rapor</string>
+    <string name="diagnostics_contents">Rapor; bu telefonun modelini, Android sürümünü, belleğini, işlemcisini ve titreşim desteğini, ayrıca Hex\'in sürümünü, ayarlarını, test sürelerini ve son diktenizin ne kadar sürdüğünü içerir. Yazdığınız veya söylediğiniz hiçbir şey içermez ve hiçbir şey gönderilmez.</string>
+    <string name="diagnostics_check">Bu telefonu kontrol et</string>
+    <string name="diagnostics_none">Raporu oluşturmak için “Bu telefonu kontrol et” seçeneğine veya bir teste dokunun.</string>
+    <string name="diagnostics_copy">Raporu kopyala</string>
+    <string name="diagnostics_speed">Hız testi</string>
+    <string name="diagnostics_speed_detail">Pakete dahil 11 saniyelik İngilizce bir kaydı, Hex\'in çalıştırabildiği her yolla ikişer kez yazıya döker. Birkaç dakika sürebilir.</string>
+    <string name="diagnostics_run_app">Uygulamada çalıştır</string>
+    <string name="diagnostics_run_keyboard">Klavyede çalıştır</string>
+    <string name="diagnostics_run_keyboard_detail">Sonra başka bir uygulamada bir metin alanı açın</string>
+    <string name="diagnostics_waiting">Başlatmak için başka bir uygulamada bir metin alanı açın</string>
+    <string name="diagnostics_running">Çalışıyor: %1$d / %2$d</string>
+    <string name="diagnostics_done">Bitti. Süreler raporda.</string>
+    <string name="diagnostics_failed">Konuşma modeli yüklenmedi</string>
+    <string name="diagnostics_haptics">Dokunsal geri bildirim</string>
+    <string name="diagnostics_haptics_detail">Mesajlar gibi başka bir uygulamada birkaç harf yazın, sonra buraya geri dönün.</string>
+    <string name="diagnostics_tick">Titreşim motoruyla dokunma</string>
+    <string name="diagnostics_tick_detail">Hex\'in anahtarlarıyla, bir tuşa basıldığında çalınan titreşim</string>
+    <string name="diagnostics_android_tap">Android\'in klavyeler için yaptığı gibi dokunma</string>
+    <string name="diagnostics_android_tap_detail">Android\'in kendi klavye dokunuşu; ayarlarından denetlenir</string>
+    <string name="diagnostics_tap_press">Tuşa basma</string>
+    <string name="diagnostics_tap_release">Basılı tuşu bırakma</string>
+    <string name="diagnostics_tap_start">Dikte başlangıcı</string>
+    <string name="diagnostics_tap_end">Dikte bitişi</string>
+    <string name="diagnostics_tap_word">Basılı Sil tuşunun kelimesi</string>
+    <string name="diagnostics_tap_heavy_click">güçlü tık</string>
+    <string name="diagnostics_tap_click">tık</string>
+    <string name="diagnostics_tap_tick">hafif tık</string>
+    <string name="diagnostics_tap_predefined" formatted="false">%1$s: Android\'in %2$s efekti</string>
+    <string name="diagnostics_tap_pulse" formatted="false">%1$s: %3$s %2$d ms\'lik bir titreşim, çünkü bu telefon Android\'in %4$s efektini sunmuyor</string>
+    <string name="diagnostics_tap_default_strength">telefonun varsayılan gücünde</string>
+    <string name="diagnostics_tap_strength" formatted="false">%%%1$d gücünde</string>
+    <string name="diagnostics_pulse">Daha güçlü titreşim</string>
+    <string name="diagnostics_pulse_detail">Anahtarlar ne derse desin, uzun ve tam güçte bir titreşim</string>
+    <string name="diagnostics_strip_running">Hex\'in hız testi çalışıyor…</string>
+    <string name="diagnostics_strip_done">Hız testi bitti. Görmek için dokunun</string>
+    <string name="diagnostics_dismiss">Kapat</string>
+</resources>

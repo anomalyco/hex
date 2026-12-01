@@ -134,7 +134,13 @@ impl RunKind {
 enum VocabularySlot {
     /// Parakeet's transducer heads, as a run extension (Labs).
     Bias,
-    /// The context prompt (Whisper, Qwen3-ASR), bounded to this many characters.
+    /// Qwen3-ASR's structured `RunOptions::vocabulary` list (space-joined in
+    /// `transcribe.cpp`), bounded by term count and total characters.
+    Terms {
+        max_terms: usize,
+        max_chars: usize,
+    },
+    /// The context prompt (Whisper), bounded to this many characters.
     Prompt(usize),
     None,
 }
@@ -150,6 +156,12 @@ impl VocabularySlot {
         {
             return Self::Bias;
         }
+        if architecture == "qwen3_asr" && model.supports(transcribe_cpp::Feature::Vocabulary) {
+            return Self::Terms {
+                max_terms: crate::dictation::vocabulary::MAX_QWEN_TERMS,
+                max_chars: crate::dictation::vocabulary::QWEN_VOCABULARY_CHARS,
+            };
+        }
         if !model.supports(transcribe_cpp::Feature::ContextPrompt) {
             return Self::None;
         }
@@ -157,12 +169,29 @@ impl VocabularySlot {
     }
 }
 
+/// Whether a whole-clip run that would read the term list is skipped because
+/// the audio surely holds no speech: digital silence, or a detector that
+/// heard none. Qwen3-ASR reads its term list back as dictionary echoes on
+/// silence, room tone, clicks, and other transients, so a run over
+/// non-speech only invents vocabulary. A warm-up never takes the list, and
+/// Parakeet's engine bias needs no prompt, so neither is skipped.
+fn skips_speechless_terms_run(vocabulary: VocabularySlot, kind: RunKind, samples: &[f32]) -> bool {
+    kind.takes_vocabulary()
+        && matches!(vocabulary, VocabularySlot::Terms { .. })
+        && crate::transcription::speech_detector::holds_no_speech(samples)
+}
+
 /// Whether a finished run corrects the listed "sounds like" spellings after
 /// it: only a whole-clip run on a model that read the vocabulary as a prompt
-/// (Whisper, Qwen3-ASR). Parakeet's bias already swaps the exact spelling in
-/// the engine, and a model with no vocabulary slot never read the list.
+/// or term list (Whisper, Qwen3-ASR). Parakeet's bias already swaps the exact
+/// spelling in the engine, and a model with no vocabulary slot never read the
+/// list.
 fn corrects_sounds_like(vocabulary: VocabularySlot, kind: RunKind) -> bool {
-    kind.takes_vocabulary() && matches!(vocabulary, VocabularySlot::Prompt(_))
+    kind.takes_vocabulary()
+        && matches!(
+            vocabulary,
+            VocabularySlot::Prompt(_) | VocabularySlot::Terms { .. }
+        )
 }
 
 /// A run this recent leaves the weights resident (ggml keeps them so for three
@@ -191,6 +220,9 @@ pub(crate) struct OfflineGgufSession {
     stream_menus_read: bool,
     /// The model file's path, kept for that lazy read.
     stream_path: Option<std::path::PathBuf>,
+    /// Whether the model's family can stream at all, whatever device it
+    /// loaded on, read once from its capabilities.
+    supports_streaming: bool,
 }
 
 impl OfflineGgufSession {
@@ -207,6 +239,9 @@ impl OfflineGgufSession {
         let session = model.session_with(&options)?;
         let vocabulary = VocabularySlot::of(&model);
         let architecture = model.arch();
+        let supports_streaming = model
+            .capabilities()
+            .is_ok_and(|capabilities| capabilities.supports_streaming);
         Ok(Self {
             model,
             session: Some(session),
@@ -218,6 +253,7 @@ impl OfflineGgufSession {
             stream_menus: None,
             stream_menus_read: false,
             stream_path: None,
+            supports_streaming,
         })
     }
 
@@ -245,6 +281,20 @@ impl OfflineGgufSession {
                         ..options.clone()
                     }),
                     None => Cow::Borrowed(options),
+                }
+            }
+            VocabularySlot::Terms {
+                max_terms,
+                max_chars,
+            } if !stream && options.vocabulary.is_empty() => {
+                let terms = crate::dictation::vocabulary::transcription_terms(max_terms, max_chars);
+                if terms.is_empty() {
+                    Cow::Borrowed(options)
+                } else {
+                    Cow::Owned(transcribe_cpp::RunOptions {
+                        vocabulary: terms,
+                        ..options.clone()
+                    })
                 }
             }
             VocabularySlot::Prompt(max_chars) if !stream && options.prompt.is_none() => {
@@ -288,11 +338,7 @@ impl OfflineGgufSession {
             Ok("1") => true,
             _ => false,
         };
-        if !self
-            .model
-            .capabilities()
-            .is_ok_and(|capabilities| capabilities.supports_streaming)
-        {
+        if !self.supports_streaming {
             return;
         }
         let Some(device_type) = self.model.device().ok().map(|device| device.device_type) else {
@@ -320,6 +366,12 @@ impl OfflineGgufSession {
                 "streaming transcription is available"
             );
         }
+    }
+
+    /// Whether the model's family can stream on some device, so a model that
+    /// never streams is told apart from one whose device keeps it offline.
+    pub(crate) fn supports_streaming(&self) -> bool {
+        self.supports_streaming
     }
 
     /// The stream geometry this model streams with, as the last probe found
@@ -483,6 +535,18 @@ impl OfflineGgufSession {
         options: &transcribe_cpp::RunOptions,
         kind: RunKind,
     ) -> transcribe_cpp::Result<transcribe_cpp::Transcript> {
+        if skips_speechless_terms_run(self.vocabulary, kind, samples) {
+            // Dictation pre-gates its audio, but files, meetings, and the local
+            // API reach the model directly. A term-list model reads its prompt
+            // back on silence, room tone, and clicks (#1568), so the list turns
+            // non-speech into dictionary echoes; nothing reached the model, so
+            // nothing runs and the transcript is empty.
+            tracing::info!(
+                audio_ms = samples.len() / 16,
+                "skipped a whole-clip run with no speech before a vocabulary prompt"
+            );
+            return Ok(transcribe_cpp::Transcript::default());
+        }
         // transcribe-cpp 0.1.x retains input-sized scheduler buffers for the
         // session lifetime. Drop each used session before creating its
         // successor so a long inference cannot pin that high-water mark or
@@ -510,8 +574,13 @@ impl OfflineGgufSession {
                 // options keeps that true by construction.
                 if let Some(prompt) = &options.prompt {
                     drop_prompt_echo(&mut transcript, prompt);
+                } else if matches!(self.vocabulary, VocabularySlot::Terms { .. })
+                    && !options.vocabulary.is_empty()
+                {
+                    drop_vocabulary_echo(&mut transcript, &options.vocabulary);
                 }
                 drop_subtitle_credit(&mut transcript);
+                tidy_cjk_spacing(&mut transcript);
                 if correct_spellings {
                     crate::dictation::vocabulary::correct_sounds_like(&mut transcript);
                 }
@@ -596,7 +665,9 @@ impl OfflineGgufSession {
                 output.push(text.to_string());
             }
         }
-        Ok(output.join(" "))
+        Ok(crate::transcription::cjk_spacing::tidy(
+            &crate::transcription::cjk_spacing::join_pieces(output.iter().map(String::as_str)),
+        ))
     }
 
     /// [`Self::transcribe_chunked`] with the model's own segment and word
@@ -646,7 +717,9 @@ impl OfflineGgufSession {
             timed.segments.extend(spans.segments);
             timed.words.extend(spans.words);
         }
-        timed.text = texts.join(" ");
+        timed.text = crate::transcription::cjk_spacing::tidy(
+            &crate::transcription::cjk_spacing::join_pieces(texts.iter().map(String::as_str)),
+        );
         Ok(timed)
     }
 }
@@ -873,87 +946,18 @@ fn ran_within(last_run: Option<Instant>, now: Instant, window: Duration) -> bool
     last_run.is_some_and(|last_run| now.saturating_duration_since(last_run) < window)
 }
 
-fn normalize_spoken(text: &str) -> String {
-    text.split_whitespace()
-        .filter_map(|word| {
-            let word = word.trim_matches(|character: char| character.is_ascii_punctuation());
-            if word.is_empty() {
-                return None;
-            }
-            let word = word.to_ascii_lowercase();
-            Some(match word.as_str() {
-                "zero" => "0".to_string(),
-                "one" => "1".to_string(),
-                "two" => "2".to_string(),
-                "three" => "3".to_string(),
-                "four" => "4".to_string(),
-                "five" => "5".to_string(),
-                "six" => "6".to_string(),
-                "seven" => "7".to_string(),
-                "eight" => "8".to_string(),
-                "nine" => "9".to_string(),
-                _ => word,
-            })
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
+#[cfg(test)]
+use crate::transcription::prompt_echo::normalize_spoken;
+use crate::transcription::prompt_echo::{drop_prompt_echo, drop_vocabulary_echo};
 
-/// Drops segments that only repeat the vocabulary prompt. Whisper and
-/// Qwen3-ASR can return their context prompt verbatim on silence or noise.
-/// Speech that merely contains a term is kept, and so is a single term:
-/// dictating the one listed name must still paste it.
-fn drop_prompt_echo(transcript: &mut transcribe_cpp::Transcript, prompt: &str) {
-    let is_separator = |character: char| matches!(character, ',' | ';' | '\n');
-    let hints = prompt
-        .split(is_separator)
-        .filter(|hint| !hint.trim().is_empty())
-        .count();
-    if hints < 2 {
-        return;
+/// Drops the spaces a model such as Nemotron 3.5 ASR puts between Chinese
+/// or Japanese characters (#3120) from the text and each segment.
+fn tidy_cjk_spacing(transcript: &mut transcribe_cpp::Transcript) {
+    use crate::transcription::cjk_spacing::tidy;
+    transcript.text = tidy(&transcript.text);
+    for segment in &mut transcript.segments {
+        segment.text = tidy(&segment.text);
     }
-    let normalize = |text: &str| normalize_spoken(&text.replace(is_separator, " "));
-    let prompt = normalize(prompt);
-    let echoes = |text: &str| normalize(text) == prompt;
-    if transcript.segments.is_empty() {
-        if echoes(&transcript.text) {
-            transcript.text.clear();
-            transcript.words.clear();
-        }
-        return;
-    }
-    if !transcript
-        .segments
-        .iter()
-        .any(|segment| echoes(&segment.text))
-    {
-        return;
-    }
-    let words = std::mem::take(&mut transcript.words);
-    let mut segments = Vec::new();
-    for mut segment in std::mem::take(&mut transcript.segments) {
-        if echoes(&segment.text) {
-            continue;
-        }
-        let first = (segment.first_word.max(0) as usize).min(words.len());
-        let last = (first + segment.n_words.max(0) as usize).min(words.len());
-        segment.first_word = transcript.words.len() as i32;
-        let index = segments.len() as i32;
-        transcript
-            .words
-            .extend(words[first..last].iter().cloned().map(|mut word| {
-                word.seg_index = index;
-                word
-            }));
-        segments.push(segment);
-    }
-    transcript.text = segments
-        .iter()
-        .map(|segment| segment.text.trim())
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    transcript.segments = segments;
 }
 
 /// Removes a subtitle credit the model appended to the end of the clip

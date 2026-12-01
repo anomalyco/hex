@@ -76,7 +76,7 @@ pub(super) struct WslHome {
     /// `\\wsl.localhost\<distribution><home>` or `\\wsl$\<distribution><home>`,
     /// the same folder Windows can read without running anything itself.
     pub(super) unc: PathBuf,
-    /// The home's Linux path, such as `/home/dax`.
+    /// The home's Linux path, such as `/home/user`.
     pub(super) linux: String,
     /// `/etc/wsl.conf`'s `[automount]`, read once when the home was looked
     /// up, so naming a capture folder never reads over UNC again.
@@ -701,23 +701,23 @@ mod tests {
 
     #[test]
     fn the_passwd_line_for_the_uid_names_its_home() {
-        let passwd = "root:x:0:0:root:/root:/bin/bash\ndax:x:1000:1000:Dax:/home/dax:/bin/zsh\n";
-        assert_eq!(home_for_uid(passwd, 1000), Some("/home/dax".into()));
+        let passwd = "root:x:0:0:root:/root:/bin/bash\nuser:x:1000:1000:User:/home/user:/bin/zsh\n";
+        assert_eq!(home_for_uid(passwd, 1000), Some("/home/user".into()));
         assert_eq!(home_for_uid(passwd, 0), Some("/root".into()));
         assert_eq!(home_for_uid(passwd, 1001), None);
         assert_eq!(home_for_uid("", 1000), None);
         assert_eq!(
-            home_for_uid("dax:x:1000:1000:Dax:/home/dax/:/bin/zsh", 1000),
-            Some("/home/dax".into()),
+            home_for_uid("user:x:1000:1000:User:/home/user/:/bin/zsh", 1000),
+            Some("/home/user".into()),
             "one trailing slash is accepted and dropped"
         );
         for line in [
-            "dax:x:1000",
-            "dax:x:not-a-uid:1000:Dax:/home/dax:/bin/zsh",
-            "dax:x:1000:1000:Dax",
-            "dax:x:1000:1000:Dax:/home/../root:/bin/zsh",
-            "dax:x:1000:1000:Dax:relative:/bin/zsh",
-            "dax:x:1000:1000:Dax:/home/dax//:/bin/zsh",
+            "user:x:1000",
+            "user:x:not-a-uid:1000:User:/home/user:/bin/zsh",
+            "user:x:1000:1000:Dax",
+            "user:x:1000:1000:User:/home/../root:/bin/zsh",
+            "user:x:1000:1000:User:relative:/bin/zsh",
+            "user:x:1000:1000:User:/home/user//:/bin/zsh",
         ] {
             assert_eq!(home_for_uid(line, 1000), None, "{line}");
         }
@@ -728,59 +728,65 @@ mod tests {
         let localhost = WslHome::home(
             WSL_PREFIXES[0],
             "Ubuntu-24.04",
-            "/home/dax",
+            "/home/user",
             Automount::default(),
         )
         .unwrap();
         assert_eq!(
             localhost.unc,
-            PathBuf::from(r"\\wsl.localhost\Ubuntu-24.04\home\dax")
+            PathBuf::from(r"\\wsl.localhost\Ubuntu-24.04\home\user")
         );
         let dollar = WslHome::home(
             WSL_PREFIXES[1],
             "Ubuntu-24.04",
-            "/home/dax",
+            "/home/user",
             Automount::default(),
         )
         .unwrap();
-        assert_eq!(dollar.unc, PathBuf::from(r"\\wsl$\Ubuntu-24.04\home\dax"));
+        assert_eq!(dollar.unc, PathBuf::from(r"\\wsl$\Ubuntu-24.04\home\user"));
         assert_eq!(localhost.linux, dollar.linux);
         let trimmed = WslHome::home(
             WSL_PREFIXES[0],
             "Ubuntu-24.04",
-            "/home/dax/",
+            "/home/user/",
             Automount::default(),
         )
         .unwrap();
         assert_eq!(trimmed.unc, localhost.unc);
-        assert_eq!(trimmed.linux, "/home/dax");
+        assert_eq!(trimmed.linux, "/home/user");
         assert_eq!(
             localhost.linux_workspace(),
-            "/home/dax/.local/share/hex/opencode"
+            "/home/user/.local/share/hex/opencode"
         );
     }
 
     #[test]
     fn a_distribution_or_home_windows_cant_reach_is_refused() {
         assert!(
-            WslHome::home(WSL_PREFIXES[0], "Ubuntu", "/home/dax", Automount::default()).is_some()
+            WslHome::home(
+                WSL_PREFIXES[0],
+                "Ubuntu",
+                "/home/user",
+                Automount::default()
+            )
+            .is_some()
         );
         assert!(WslHome::home(WSL_PREFIXES[0], "Ubuntu", "/root", Automount::default()).is_some());
         for (prefix, distribution, home) in [
-            (WSL_PREFIXES[0], "", "/home/dax"),
-            (WSL_PREFIXES[0], "..", "/home/dax"),
-            (WSL_PREFIXES[0], "Ubu/ntu", "/home/dax"),
-            (WSL_PREFIXES[0], "Ubu\\ntu", "/home/dax"),
+            (WSL_PREFIXES[0], "", "/home/user"),
+            (WSL_PREFIXES[0], "..", "/home/user"),
+            (WSL_PREFIXES[0], "Ubu/ntu", "/home/user"),
+            (WSL_PREFIXES[0], "Ubu\\ntu", "/home/user"),
             (WSL_PREFIXES[0], "Ubuntu", ""),
             (WSL_PREFIXES[0], "Ubuntu", "/"),
-            (WSL_PREFIXES[0], "Ubuntu", "home/dax"),
+            (WSL_PREFIXES[0], "Ubuntu", "home/user"),
             (WSL_PREFIXES[0], "Ubuntu", "/home/../root"),
-            (WSL_PREFIXES[0], "Ubuntu", "/home/./dax"),
-            (WSL_PREFIXES[0], "Ubuntu", "/home//dax"),
+            (WSL_PREFIXES[0], "Ubuntu", "/home/./user"),
+            (WSL_PREFIXES[0], "Ubuntu", "/home//user"),
             (WSL_PREFIXES[0], "Ubuntu", "/home\\dax"),
-            (WSL_PREFIXES[0], "Ubuntu", "/home/da:x"),
-            (WSL_PREFIXES[0], "Ubuntu", "/home/dax "),
-            (WSL_PREFIXES[0], "Ubuntu", "/home/dax//"),
+            (WSL_PREFIXES[0], "Ubuntu", "/home/us:er"),
+            (WSL_PREFIXES[0], "Ubuntu", "/home/user "),
+            (WSL_PREFIXES[0], "Ubuntu", "/home/user//"),
         ] {
             assert_eq!(
                 WslHome::home(prefix, distribution, home, Automount::default()),
@@ -794,18 +800,18 @@ mod tests {
     fn the_workspace_is_created_somewhere_windows_can_write_it() {
         let root = std::env::temp_dir().join(format!("hex-wsl-workspace-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let home = WslHome::for_test(root.join("home"), "/home/dax");
+        let home = WslHome::for_test(root.join("home"), "/home/user");
         assert_eq!(home.state_dir(), root.join("home/.local/state/opencode"));
         let workspace = root.join("home/.local/share/hex/opencode");
         assert_eq!(
             home.workspace().unwrap(),
-            "/home/dax/.local/share/hex/opencode"
+            "/home/user/.local/share/hex/opencode"
         );
         assert!(workspace.is_dir());
         fs::remove_dir_all(&workspace).unwrap();
         assert_eq!(
             home.workspace().unwrap(),
-            "/home/dax/.local/share/hex/opencode"
+            "/home/user/.local/share/hex/opencode"
         );
         assert!(
             !workspace.exists(),
@@ -1108,12 +1114,12 @@ mod tests {
             linux_directory(&automount(conf.unwrap_or_default()), Path::new(path))
         };
         assert_eq!(
-            map(None, r"C:\Users\dax\captures\a.scrawl").as_deref(),
-            Some("/mnt/c/Users/dax/captures/a.scrawl")
+            map(None, r"C:\Users\user\captures\a.scrawl").as_deref(),
+            Some("/mnt/c/Users/user/captures/a.scrawl")
         );
         assert_eq!(
-            map(None, r"\\?\C:\Users\dax\captures\a.scrawl").as_deref(),
-            Some("/mnt/c/Users/dax/captures/a.scrawl"),
+            map(None, r"\\?\C:\Users\user\captures\a.scrawl").as_deref(),
+            Some("/mnt/c/Users/user/captures/a.scrawl"),
             "the verbatim prefix canonicalize adds is dropped"
         );
         assert_eq!(
@@ -1125,8 +1131,8 @@ mod tests {
         assert_eq!(map(None, "C:").as_deref(), Some("/mnt/c"));
         let custom = Some("[automount]\nroot = /windir/\n");
         assert_eq!(
-            map(custom, r"C:\Users\dax\a.scrawl").as_deref(),
-            Some("/windir/c/Users/dax/a.scrawl")
+            map(custom, r"C:\Users\user\a.scrawl").as_deref(),
+            Some("/windir/c/Users/user/a.scrawl")
         );
         assert_eq!(
             map(Some("[automount]\nenabled = false\n"), r"C:\a").as_deref(),
@@ -1158,30 +1164,30 @@ mod tests {
         fs::write(&conf, "[automount]\nroot = \"/windir/\" # a comment\n").unwrap();
 
         let home =
-            WslHome::home(WSL_PREFIXES[0], "Ubuntu", "/home/dax", automount_at(&etc)).unwrap();
+            WslHome::home(WSL_PREFIXES[0], "Ubuntu", "/home/user", automount_at(&etc)).unwrap();
         assert_eq!(
-            home.directory(Path::new(r"C:\Users\dax\a.scrawl"))
+            home.directory(Path::new(r"C:\Users\user\a.scrawl"))
                 .as_deref(),
-            Some("/windir/c/Users/dax/a.scrawl")
+            Some("/windir/c/Users/user/a.scrawl")
         );
 
         // The home keeps what its lookup read, so naming a capture folder is
         // pure and never opens wsl.conf over UNC again.
         fs::write(&conf, "[automount]\nenabled = false\n").unwrap();
         assert_eq!(
-            home.directory(Path::new(r"C:\Users\dax\a.scrawl"))
+            home.directory(Path::new(r"C:\Users\user\a.scrawl"))
                 .as_deref(),
-            Some("/windir/c/Users/dax/a.scrawl"),
+            Some("/windir/c/Users/user/a.scrawl"),
             "the cached automount is used"
         );
         fs::remove_file(&conf).unwrap();
         let default =
-            WslHome::home(WSL_PREFIXES[0], "Ubuntu", "/home/dax", automount_at(&etc)).unwrap();
+            WslHome::home(WSL_PREFIXES[0], "Ubuntu", "/home/user", automount_at(&etc)).unwrap();
         assert_eq!(
             default
-                .directory(Path::new(r"C:\Users\dax\a.scrawl"))
+                .directory(Path::new(r"C:\Users\user\a.scrawl"))
                 .as_deref(),
-            Some("/mnt/c/Users/dax/a.scrawl"),
+            Some("/mnt/c/Users/user/a.scrawl"),
             "a missing wsl.conf keeps the default"
         );
         fs::remove_dir_all(root).unwrap();

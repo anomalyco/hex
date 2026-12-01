@@ -195,6 +195,13 @@ pub fn transform_trust_file() -> Result<PathBuf> {
     Ok(support_dir()?.join("transform-trust.json"))
 }
 
+/// Bounded local confusion-pair counts for Labs › Learn from corrections,
+/// stored owner-only beside settings rather than inside `settings.json`.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn correction_pairs_file() -> Result<PathBuf> {
+    Ok(support_dir()?.join("correction-pairs.json"))
+}
+
 pub fn personal_commands_workspace() -> Result<PathBuf> {
     user_config_dir()
 }

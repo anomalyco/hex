@@ -236,6 +236,10 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 /// One line of the evidence.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -253,6 +257,10 @@ pub enum Evidence {
         /// looks keep their existing shape.
         #[serde(default, skip_serializing_if = "is_false")]
         local_speaking: bool,
+        /// How long the look took to read, in milliseconds. Omitted when zero
+        /// so instant looks and older evidence files keep their existing shape.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        took_ms: u64,
     },
     /// One look that could not be trusted. It counts as no look at all.
     Untrusted {
@@ -397,11 +405,13 @@ mod tests {
                 at_ms: 500,
                 holder: Some(key(2)),
                 local_speaking: false,
+                took_ms: 0,
             },
             Evidence::Floor {
                 at_ms: 1_000,
                 holder: None,
                 local_speaking: false,
+                took_ms: 0,
             },
             Evidence::Untrusted {
                 at_ms: 1_500,
@@ -502,6 +512,7 @@ mod tests {
             at_ms: 500,
             holder: None,
             local_speaking: false,
+            took_ms: 0,
         };
         assert_eq!(read(&folder).unwrap(), std::slice::from_ref(&floor));
 
@@ -621,6 +632,7 @@ mod tests {
                 at_ms: 500,
                 holder: Some(key(2)),
                 local_speaking: false,
+                took_ms: 0,
             }
         );
         assert_eq!(serde_json::to_string(&parsed).unwrap(), legacy);
@@ -629,6 +641,7 @@ mod tests {
             at_ms: 500,
             holder: Some(key(2)),
             local_speaking: true,
+            took_ms: 0,
         };
         let encoded = serde_json::to_string(&overlap).unwrap();
         assert_eq!(

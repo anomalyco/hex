@@ -181,6 +181,10 @@ targets:
       - path: ../tests/fixtures/hex-words
         type: folder
         buildPhase: resources
+      # Cleanup v2 parity fixtures shared with Rust (CleanupV2Tests).
+      - path: ../src/dictation/cleanup/v2/fixtures
+        type: folder
+        buildPhase: resources
     dependencies:
       - target: HEXMobile
     settings:
