@@ -173,6 +173,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val offerCopied = remember(revision) { typing.offerCopied }
     val smartQuotes = remember(revision) { typing.smartQuotes }
     val swipeDeleteLetters = remember(revision) { typing.swipeDeleteLetters }
+    val spaceHoldCursor = remember(revision) { typing.spaceHoldCursor }
     val marksTakeFixSpace = remember(revision) { typing.marksTakeFixSpace }
     val marksKeepSpace = remember(revision) { typing.marksKeepSpace }
     val holdClick = remember(revision) { typing.holdClick }
@@ -603,6 +604,10 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                     swipeDeleteLetters) { typing.swipeDeleteLetters = it }
                                 Rule()
                                 DeleteWordsRows(typing, revision)
+                                Rule()
+                                // Labs › Keyboard › Hold space to move the cursor: off, holding the space bar opens the language menu.
+                                Toggle(stringResource(R.string.space_hold_cursor), stringResource(R.string.space_hold_cursor_detail),
+                                    spaceHoldCursor) { typing.spaceHoldCursor = it }
                                 Rule()
                                 ImportedWordsRows(typing, revision)
                                 Rule()
