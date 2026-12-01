@@ -233,13 +233,17 @@ final class TypingLogger {
         let strip = layout.stripFrame
         let slots = layout.stripSlotFrames.map { TypingLogValue.rect($0) }
         let keys = layout.keys.map { key in
-            TypingLogValue.object([
+            var fields = [
                 TypingLogField("id", .string(keyID(key.kind))),
                 TypingLogField("label", .string(key.label)),
                 TypingLogField("row", .int(key.row)),
                 TypingLogField("frame", .rect(key.frame)),
                 TypingLogField("hitFrame", .rect(key.hitFrame)),
-            ])
+            ]
+            if let gap = key.gapHitFrame {
+                fields.append(TypingLogField("gapHitFrame", .rect(gap)))
+            }
+            return TypingLogValue.object(fields)
         }
         return [
             TypingLogField("letterWidth", .pt(layout.letterWidth)),

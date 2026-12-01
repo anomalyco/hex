@@ -99,6 +99,10 @@ const QWEN3_ASR_RECORD: BenchmarkRecord = BenchmarkRecord {
     timestamps: Some(false),
     hardware: None,
 };
+const QWEN3_ASR_1_7B_RECORD: BenchmarkRecord = BenchmarkRecord {
+    value: 7.14,
+    ..QWEN3_ASR_RECORD
+};
 const SENSEVOICE_RECORD: BenchmarkRecord = BenchmarkRecord {
     value: 10.12,
     ..QWEN3_ASR_RECORD
@@ -240,6 +244,7 @@ const GRANITE_SPEECH_5_RECORD: BenchmarkRecord = BenchmarkRecord {
 pub fn benchmark(model: &ModelDefinition) -> Option<BenchmarkRecord> {
     match model.id {
         TranscriptionModelId::Qwen3Asr06B => Some(QWEN3_ASR_RECORD),
+        TranscriptionModelId::Qwen3Asr17B => Some(QWEN3_ASR_1_7B_RECORD),
         TranscriptionModelId::SenseVoiceSmall => Some(SENSEVOICE_RECORD),
         TranscriptionModelId::QwenCleoAsr17B => Some(QWENCLEO_RECORD),
         TranscriptionModelId::IvritWhisperLargeV3Turbo => Some(IVRIT_WHISPER_RECORD),

@@ -133,19 +133,35 @@ fn watch(dim: &RecordingDim, recorded: Recorded, pick: u64) {
         Recorded::Area(_) => LOOK_EVERY,
         Recorded::Window(_) => FOLLOW_EVERY,
     };
+    let mut dim_visible = true;
     loop {
         if !current(pick) {
             return;
         }
         if seen(&crate::capture_host::snapshot(), Some(&bundle)) == Seen::Over {
-            dim.hide();
+            if dim_visible {
+                dim.hide();
+            }
             return;
         }
-        if let Some(now) = recorded.rect()
-            && now != rect
-        {
-            rect = now;
-            dim.follow(rect);
+        match recorded.rect() {
+            Some(now) => {
+                if !dim_visible {
+                    rect = now;
+                    dim.show(&displays(), recorded.kind(), rect);
+                    dim_visible = true;
+                } else if now != rect {
+                    rect = now;
+                    dim.follow(rect);
+                }
+            }
+            None if dim_visible => {
+                // Window closed or minimized: clear the stale cutout instead
+                // of leaving a frozen hole on screen.
+                dim.hide();
+                dim_visible = false;
+            }
+            None => {}
         }
         let recorded_now = crate::capture_host::own_windows_recorded();
         if recorded_now != shown_in_recordings {

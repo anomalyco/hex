@@ -48,6 +48,11 @@ pub struct DictationMode {
     /// (Labs › Neutral voice, macOS). Off for every existing mode.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub neutral_voice: bool,
+    /// Restructure this mode's dictations into a short prompt for a coding
+    /// agent on this Mac (Labs › Rewrite as a prompt, macOS). Off for every
+    /// existing mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub prompt_rewrite: bool,
 }
 
 /// Persisted OpenCode rewrite settings for one mode.
@@ -87,6 +92,18 @@ mod tests {
         )
         .unwrap();
         assert!(!mode.neutral_voice);
+        assert!(!mode.prompt_rewrite);
+    }
+
+    #[test]
+    fn a_mode_keeps_its_prompt_rewrite_choice() {
+        let mode: DictationMode =
+            serde_json::from_str(r#"{"name":"Terminal","prompt_rewrite":true}"#).unwrap();
+        assert!(mode.prompt_rewrite);
+        let saved = serde_json::to_value(&mode).unwrap();
+        assert_eq!(saved["prompt_rewrite"], true);
+        let off = serde_json::to_value(DictationMode::default()).unwrap();
+        assert!(off.get("prompt_rewrite").is_none());
     }
 
     #[test]

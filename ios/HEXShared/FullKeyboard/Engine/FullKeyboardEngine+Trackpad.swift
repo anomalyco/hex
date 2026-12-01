@@ -13,7 +13,8 @@ extension FullKeyboardEngine {
     /// finger is, as Apple's does, so letting go types no space (a press held to move the
     /// cursor used to type one beside the space already there).
     func holdSpace(forTouch id: Int) {
-        guard var touch = touches[id], touch.key.kind == .space, !touch.committed, !touch.isTrackpad, !touch.isLanguageSwipe else { return }
+        guard var touch = touches[id], touch.key.kind == .space, !touch.committed, !touch.isTrackpad, !touch.isLanguageSwipe,
+              hypot(touch.point.x - touch.startPoint.x, touch.point.y - touch.startPoint.y) <= Self.trackpadActivationDistance else { return }
         startTrackpad(&touch, id: id, hold: true, time: nil)
     }
 

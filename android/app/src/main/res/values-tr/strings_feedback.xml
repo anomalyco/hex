@@ -1,0 +1,37 @@
+<resources>
+    <!-- “Geri bildirim gönder” formu (Türkçe). -->
+    <string name="feedback_send_feedback">Geri bildirim gönder</string>
+    <string name="feedback_problem">Sorun</string>
+    <string name="feedback_idea">Fikir</string>
+    <string name="feedback_question">Soru</string>
+    <string name="feedback_other">Diğer</string>
+    <string name="feedback_subject">Konu (isteğe bağlı)</string>
+    <string name="feedback_message">Ne oldu ya da ne istersiniz?</string>
+    <string name="feedback_count">%1$s / %2$s karakter</string>
+    <string name="feedback_pictures">Resimler</string>
+    <string name="feedback_add">Ekle</string>
+    <string name="feedback_add_picture">Resim ekle</string>
+    <string name="feedback_picture">Resim %1$d</string>
+    <string name="feedback_remove_picture">%1$d. resmi kaldır</string>
+    <string name="feedback_window_note">İlk resim, bunu açtığınız anda Hex\'in görünümüdür. Ana sayfada gösterilen dikte bu resme dahil edilmez.</string>
+    <string name="feedback_picture_unreadable">Bu resim açılamadı.</string>
+    <string name="feedback_email">Yanıt için e-posta (isteğe bağlı)</string>
+    <string name="feedback_sends_email">Gönder\'e dokunduğunuzda Hex; mesajınızı, yukarıdaki resimleri, e-posta adresinizi, Hex\'in sürümünü ve dikte ettiği dil ile konuşma modelini, telefonunuzun modelini, Android sürümünü ve dilini, bunu açtığınız ekranı ve raporlarınızı bir arada tutan rastgele bir kurulum kimliğini Anomaly\'nin geri bildirim gelen kutusuna (Bellhop) gönderir. Başka yerlerde dikte ettiğiniz veya yazdığınız hiçbir şey gönderilmez.</string>
+    <string name="feedback_sends_anonymous">Gönder\'e dokunduğunuzda Hex; mesajınızı, yukarıdaki resimleri, Hex\'in sürümünü ve dikte ettiği dil ile konuşma modelini, telefonunuzun modelini, Android sürümünü ve dilini ve bunu açtığınız ekranı Anomaly\'nin geri bildirim gelen kutusuna (Bellhop) gönderir. E-posta olmadan anonimdir: kurulum kimliği gönderilmez ve yanıtlanamaz. Başka yerlerde dikte ettiğiniz veya yazdığınız hiçbir şey gönderilmez.</string>
+    <string name="feedback_send">Gönder</string>
+    <string name="feedback_sending">Gönderiliyor… %%%1$d</string>
+    <string name="feedback_retrying">Gönderiliyor… tekrar deneniyor</string>
+    <string name="feedback_message_too_long">Mesaj çok uzun. 20.000 karakterin altında tutun.</string>
+    <string name="feedback_pictures_too_large">Resimler toplamda çok büyük. Birini kaldırıp tekrar deneyin.</string>
+    <string name="feedback_invalid_email">Bu e-posta adresi doğru görünmüyor. Düzeltin veya e-postasız göndermek için silin.</string>
+    <string name="feedback_offline">Gönderilemedi: telefonunuz çevrimdışı görünüyor. Mesajınız hâlâ burada; bağlandığınızda tekrar deneyin.</string>
+    <string name="feedback_too_large">Bu, gönderilemeyecek kadar büyük. Bir resmi kaldırın veya daha küçük bir resim ekleyip tekrar deneyin.</string>
+    <string name="feedback_unsupported_image">Resimlerden biri okunamadı. Kaldırıp tekrar deneyin.</string>
+    <string name="feedback_try_later">Şu anda çok fazla rapor var. Biraz sonra tekrar deneyin.</string>
+    <string name="feedback_unavailable">Hex\'in bu sürümünde geri bildirim kullanılamıyor.</string>
+    <string name="feedback_failed">Geri bildiriminiz gönderilemedi. Biraz sonra tekrar deneyin.</string>
+    <string name="feedback_thanks_title">Geri bildiriminiz için teşekkürler</string>
+    <string name="feedback_thanks_email">Hex ekibine ulaştı. Yanıt verirlerse %1$s adresine bir e-posta alacaksınız ve adresinizi o e-postadan bir kez onaylamanız gerekecek. Henüz hiçbir e-posta gönderilmedi.</string>
+    <string name="feedback_thanks_anonymous">Hex ekibine ulaştı. E-posta eklemediğiniz için anonim olarak gönderildi ve yanıtlanamaz.</string>
+    <string name="feedback_thanks">Hex ekibine ulaştı.</string>
+</resources>

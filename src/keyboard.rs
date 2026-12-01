@@ -29,9 +29,10 @@ const RETURN_KEY_CODE: u16 = 36;
 /// Right ⌘ through Fn: keys a real keyboard reports as flags-changed events.
 const MODIFIER_KEY_CODES: std::ops::RangeInclusive<u16> = 54..=63;
 const FLAGS_CHANGED_EVENT: u32 = 12;
-/// Pause between a posted shortcut's events. Remote desktop and VM clients
-/// track modifiers from their own events and can read a burst posted in one
-/// instant as the bare key, typing "v".
+/// Pause between a posted shortcut's events when nothing names the app in
+/// front. Remote desktop and VM clients track modifiers from their own events
+/// and can read a burst posted in one instant as the bare key, typing "v";
+/// `crate::paste::pacing` picks a shorter gap for a local app.
 const SHORTCUT_EVENT_GAP: std::time::Duration = std::time::Duration::from_millis(15);
 /// Pause between a paced typing's events, so a client that takes each key from
 /// its own event stream has time to forward one before the next arrives.
@@ -374,14 +375,22 @@ fn collect_key_codes(entries: impl IntoIterator<Item = (char, u16)>) -> HashMap<
         })
 }
 
+/// ⌘ plus `character`, paced for any app, remote clients included.
+#[cfg_attr(not(hex_capture), allow(dead_code))]
 pub fn post_command(character: char) -> Result<()> {
-    let key_code = resolve_key_code(character, true)?;
-    post_key_code(key_code, &[(COMMAND_FLAG, COMMAND_KEY_CODE)], 1)
+    post_command_paced(character, SHORTCUT_EVENT_GAP)
 }
 
-/// One press of Return with no modifier held, as a person sends a message.
-pub fn post_return() -> Result<()> {
-    post_key_code(RETURN_KEY_CODE, &[], 1)
+/// ⌘ plus `character`, with `gap` between its four events.
+pub fn post_command_paced(character: char, gap: std::time::Duration) -> Result<()> {
+    let key_code = resolve_key_code(character, true)?;
+    post_key_code(key_code, &[(COMMAND_FLAG, COMMAND_KEY_CODE)], 1, gap)
+}
+
+/// One press of Return with no modifier held, as a person sends a message,
+/// with `gap` between its down and up.
+pub fn post_return_paced(gap: std::time::Duration) -> Result<()> {
+    post_key_code(RETURN_KEY_CODE, &[], 1, gap)
 }
 
 /// Types `text` as synthesized key events, never touching the clipboard. Line
@@ -605,12 +614,17 @@ fn chord_breaker_event_specs(flags: u64) -> impl Iterator<Item = (u16, bool, u64
         .map(move |down| (CHORD_BREAKER_KEY_CODE, down, flags))
 }
 
-fn post_key_code(key_code: u16, modifiers: &[(u64, u16)], count: u8) -> Result<()> {
+fn post_key_code(
+    key_code: u16,
+    modifiers: &[(u64, u16)],
+    count: u8,
+    gap: std::time::Duration,
+) -> Result<()> {
     let specs = shortcut_event_specs(key_code, modifiers, count);
     let events = specs.map(KeyboardEvent::new).collect::<Result<Vec<_>>>()?;
     for (index, event) in events.iter().enumerate() {
         if index > 0 {
-            std::thread::sleep(SHORTCUT_EVENT_GAP);
+            std::thread::sleep(gap);
         }
         event.post();
     }

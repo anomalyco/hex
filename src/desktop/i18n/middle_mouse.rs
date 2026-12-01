@@ -42,3 +42,11 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Tartsa lenyomva a középső egérgombot fél másodpercig a kéz nélküli diktáláshoz, majd újra a befejezéshez. Az Escape megszakítja",
     ),
 ];
+
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Middle mouse dictation", "Orta fare tuşuyla dikte"),
+    (
+        "Hold the middle mouse button for half a second to start dictating hands-free, and again to finish. Escape cancels",
+        "Eller serbest dikte etmeye başlamak için orta fare tuşunu yarım saniye basılı tutun, bitirmek için tekrarlayın. Escape iptal eder",
+    ),
+];

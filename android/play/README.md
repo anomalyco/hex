@@ -23,7 +23,7 @@ Default language: English (United States). Store category: **Tools**. No account
 
 ## Release candidate
 
-`ly.anoma.hex` · 0.2.0 (version code 3) · Android 12+ · arm64-v8a. The first open-testing release, built from `dev` at `bbebfa75` plus the version bump (#2286). 0.1.1 (version code 2) is on internal testing.
+`ly.anoma.hex` · 0.2.3 (version code 6) · Android 12+ · arm64-v8a. The table below records the initial 0.2.0 open-testing bundle sizing baseline against 0.1.0.
 
 | Size | 0.2.0 bytes | 0.1.0 bytes |
 | --- | ---: | ---: |
@@ -46,7 +46,7 @@ Bundletool reported the same minimum and maximum for an API 36 arm64-v8a, en-US,
 
 ## Device matrix
 
-Both Studio emulators started with no installed model. Each downloaded the pinned Whisper small file from setup, verified its hash, then completed the rest in airplane mode with Wi-Fi disabled. In the practice field, tapping “library” completed “Meet me at the library”. In a separate Android Settings editor, the release inserted **“Meet me at the library tomorrow.”** from the emulator microphone.
+Both test emulators started with no installed model. Each downloaded the pinned Whisper small file from setup, verified its hash, then completed the rest in airplane mode with Wi-Fi disabled. In the practice field, tapping “library” completed “Meet me at the library”. In a separate Android Settings editor, the release inserted **“Meet me at the library tomorrow.”** from the emulator microphone.
 
 | Emulator | Guest page | First-run ready¹ | Typing PSS | Peak dictation PSS / RSS² | Home PSS after |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -59,11 +59,10 @@ Both Studio emulators started with no installed model. Each downloaded the pinne
 
 ## Real-device checklist
 
-The [upload-key-signed APK set](../build/phase5-proof/Hex-0.1.0-device.apks) can be installed on a connected arm64 Android 12+ handset with `bundletool install-apks --apks=<file>` without using Play.
+Build an APK set from `app-release.aab` with `bundletool build-apks` and install it on a connected arm64 Android 12+ handset with `bundletool install-apks --apks=<file>` without using Play.
 
 1. **Microphones and audio routes:** dictate with the handset mic and with Bluetooth earbuds while music is playing. Check input quality, playback continuity and that cancel or loss of focus releases the mic.
 2. **Low-memory hardware:** on a 2–3 GB phone, time a cold dictation and several long ones. Check insertion latency, heat, battery use and whether Android evicts the IME or the app you’re typing in.
 3. **Physical typing:** try rapid taps, accents, corrections and undo with one hand. Check haptics, edge keys and the language switch on an OEM keyboard picker and in a password-manager field.
 4. **Mobile network handoff:** interrupt the model download between cellular and Wi-Fi, then retry. Confirm the smaller model remains usable and the completed model works offline.
 
-The [Studio verification and cleanup log](../build/phase5-proof/studio-verification.txt) and [checksums](../build/phase5-proof/SHA256SUMS) accompany the local build.

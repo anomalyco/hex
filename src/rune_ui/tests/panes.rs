@@ -445,6 +445,7 @@ fn contributed_options_are_labs_toggles_off_by_default() {
         "lab-filler-words",
         "lab-clean-up",
         "lab-neutral-voice",
+        "lab-prompt-rewrite",
         "lab-spoken-symbols",
         "lab-caps-lock-dictation",
         "lab-copy-dictation-audio",
@@ -466,6 +467,9 @@ fn contributed_options_are_labs_toggles_off_by_default() {
     assert!(!rt.state.settings.labs.neutral_voice);
     tap(&mut rt, "lab-neutral-voice");
     assert!(rt.state.settings.labs.neutral_voice);
+    assert!(!rt.state.settings.labs.prompt_rewrite);
+    tap(&mut rt, "lab-prompt-rewrite");
+    assert!(rt.state.settings.labs.prompt_rewrite);
     assert!(rt.find("lab-share-shortcut").is_none(), "Windows only");
     assert!(!rt.state.settings.labs.mouse_shortcuts);
     tap(&mut rt, "lab-mouse-shortcuts");
@@ -503,6 +507,7 @@ fn contributed_options_are_labs_toggles_off_by_default() {
     assert!(rt.find("lab-filler-words").is_some(), "every OS");
     assert!(rt.find("lab-clean-up").is_none(), "macOS only");
     assert!(rt.find("lab-neutral-voice").is_none(), "macOS only");
+    assert!(rt.find("lab-prompt-rewrite").is_none(), "macOS only");
     assert!(rt.find("lab-spoken-symbols").is_some(), "every OS");
     assert!(!rt.state.settings.labs.keep_on_clipboard);
     tap(&mut rt, "lab-keep-on-clipboard");

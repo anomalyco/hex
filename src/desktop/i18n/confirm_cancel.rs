@@ -71,3 +71,15 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Nyomja meg újra a diktálás elvetéséhez",
     ),
 ];
+
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Confirm long cancels", "Uzun iptalleri onayla"),
+    (
+        "After 10 seconds, cancelling a dictation takes two presses, so one slip keeps your words",
+        "10 saniyeden sonra bir dikteyi iptal etmek iki basış gerektirir, böylece tek bir hata sözlerinizi silmez",
+    ),
+    (
+        "Press again to discard this dictation",
+        "Bu dikteyi silmek için tekrar basın",
+    ),
+];

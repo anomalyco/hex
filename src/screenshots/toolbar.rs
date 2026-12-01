@@ -203,10 +203,10 @@ fn act(toolbar: &Toolbar, action: ToolbarAction) {
 fn start(kind: RecordKind, at: Option<[f64; 2]>) {
     match kind {
         RecordKind::Area => {
-            super::open_as(true, false);
+            super::open_as_verified(true, false, true);
         }
         RecordKind::Window => {
-            super::open_as(true, true);
+            super::open_as_verified(true, true, true);
         }
         RecordKind::Screen => {
             let at = at

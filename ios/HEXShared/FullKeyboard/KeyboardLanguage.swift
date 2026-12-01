@@ -92,6 +92,15 @@ nonisolated enum KeyboardLanguage: String, CaseIterable, Sendable {
         }
     }
 
+    /// The label on the key that returns from numbers/symbols or emoji to this language's letter
+    /// layer ("한글" on Korean, matching Apple's Korean keyboard; "ABC" elsewhere).
+    var lettersKeyLabel: String {
+        switch self {
+        case .korean: "한글"
+        default: "ABC"
+        }
+    }
+
     /// The language its dictionary is for: Apple's three French layouts are one language.
     var baseLanguage: String {
         String(rawValue.prefix { $0 != "-" })

@@ -119,7 +119,8 @@ most one word of context on each side. Only plain text fields that allow
 autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
 
 - **Typing:** words you erase and retype, autocorrect fixes you undo from the
-  strip, suggestions you pick, and autocorrections you turn down by
+  strip (or by erasing the correction with backspace and retyping what you
+  typed), suggestions you pick, and autocorrections you turn down by
   tapping what you typed. A word you erase and retype counts only when it was
   plausibly a slip of the new one (`TypingLearning.isSlip`): the same word with
   other capitals or an apostrophe ("Im" then "I'm"), or, two letters or more,
@@ -153,7 +154,8 @@ autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
   in-keyboard dictation and in the app before custom vocabulary and cleanup,
   whole words only (never inside a longer, hyphenated, dotted, or slashed
   word) and following the original's case unless the fix has capitals. Its
-  meant words join the Apple Speech hints after custom vocabulary's.
+  meant words join the Apple Speech hints after custom vocabulary's, and
+  single-word ones spell and protect your words on the keys too.
   Typing insights lists these dictation fixes with a switch each and the share of
   dictations kept and edited; Delete what Hex learned erases everything,
   including what a running keyboard still holds.
@@ -416,7 +418,9 @@ distance: a turn or pause no key of the word explains costs, and so does a key t
 goes straight through without a pause on it), and weighed with the model's word-pair
 frequency after the word before. A straight stroke runs over the letters between its
 ends, so the path alone can't tell "tired" from "tied" or "wire" from "write" (X
-tester: guesses didn't account for the letters under the swipe); a pause on r can.
+tester: guesses didn't account for the letters under the swipe); a pause on r can, and a
+small single-key loop or stationary hold disambiguates doubled letters ("too" from "to",
+"off" from "of", "poll" from "pool") with 240 Hz coalesced touches feeding the stroke.
 English contractions, which the Google Books model barely counts, and your own words
 (Contacts names and other `UILexicon` terms, one-word
 text replacements, words you kept) are read beside it. It never reads a slur, and reads
@@ -583,7 +587,7 @@ Keyboard". There it fixed "I dont know" and "Dont do it" to "don't", kept "est" 
 thin ("je pense" became "he pence"), so how it weighs French there is unverified.
 **한국어 (두벌식):** Settings › Labs › Korean keyboard (off by
 default, `experiments.koreanKeyboard`) adds 한국어 to the list: the standard Dubeolsik rows
-with shift's ㅃㅉㄸㄲㅆ and ㅒㅖ, and no qwerty/azerty choice. `HangulComposer` composes each
+with shift's ㅃㅉㄸㄲㅆ and ㅒㅖ, 한글 on the 123, #+= and emoji return-to-letters key (`KeyboardLanguage.lettersKeyLabel`), and no qwerty/azerty choice. `HangulComposer` composes each
 syllable in the field (한, then delete to 하, ㅎ, nothing; ㅘ splits to ㅗ; 닭 + ㅗ → 달고,
 한 + ㅏ → 하나), the keyboard replacing only the run's changed characters through
 `deleteBackward`/`insertText` (no marked text). Space, return, punctuation, a page or
@@ -837,7 +841,7 @@ unmeasured and keeps the 38 pt strip it had (247, 254 and 266 pt). Apple's keybo
 the same keycaps, but upright its panel is 7 pt taller under the keys on an 844 to 874 pt
 iPhone and 2 pt shorter on a 900 pt or taller one, so on iOS 26 Hex's rows sit 7 pt higher
 (row 4 whole, 260 pt) or 2 pt lower (270 pt) to stay on Apple's (`KeyboardMetrics.appleRowsAreIOS26`);
-the SE is the same on both. iOS 18 is unmeasured (the Studio has no iOS 18 simulator) and
+the SE is the same on both. iOS 18 is unmeasured (no iOS 18 simulator installed) and
 keeps the iOS 27 rows Hex drew there before.
 Turned, the bar is 44 pt with 6 pt to row 1 and the keyboard 204 pt (32 pt keycaps on a 40 pt pitch); on iOS
 26 Apple's turned keycaps are 27.33 pt on a 35.33 pt pitch ending 4 pt above the bottom, and
@@ -1045,7 +1049,7 @@ many letters as row 1, as AZERTY's does), the left shift is a letter wide (1.061
 and delete, return and the right shift take what's left; the bottom row's keys are the same
 in every language. The 123 and #+= pages follow Apple's: digits and delete, @ # $ & * ( ) '
 " (€ £ ¥ _ ^ [ ] { } on #+=) and return, a page key either side of % - + = / ; : and the two
-two-symbol keys (§ | ~ … \ < > ! ? on #+=), and row 4 as the letters' with ABC; Hex has no
+two-symbol keys (§ | ~ … \ < > ! ? on #+=), and row 4 as the letters' with ABC (한글 on Korean); Hex has no
 undo or redo key there, so ABC takes the room of Apple's undo and second ABC.
 German is QWERTZ without ü, ö and ä as Apple's iPad German is, holding them on u, o and a.
 Measured against Apple's iPad mini in English, German and French (every key within a point);
@@ -1372,7 +1376,7 @@ emoji font draws them. Nothing leaves the iPhone.
 ## GPU Dot Scope (`HEXShared/DotScope.swift`, `DotScopeShader.metal`)
 
 Both `HEXMobile` and `HEXKeyboard` render Hex's desktop menu-bar braided
-oscilloscope (`src/dot_scope.rs`, `src/rune_hud.wgsl`) at native display
+oscilloscope (`src/rune_hud/dot_scope.rs`, `src/rune_hud.wgsl`) at native display
 refresh via `CAMetalLayer` + `CADisplayLink`, pausing at 0% CPU/GPU once
 settled in idle. The keyboard extension mounts it only while a capture or
 transcription is active and shows a static `Canvas` dot row at rest, so a

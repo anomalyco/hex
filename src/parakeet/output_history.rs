@@ -1,17 +1,21 @@
 //! macOS insertion and Paste Last adapter over the shared finished-dictation
 //! output policy (`crate::dictation::modes::output`).
+use super::pending_return::{PendingReturn, PendingSend};
 use super::*;
 use crate::dictation::modes::output::{
     DeliveryInput, DeliveryOutcome, InsertPlan, InsertResult, OutputAdapter, deliver,
     resolve_paste_last,
 };
 
+/// Delivers a finished dictation. A YOLO send leaves its Return in
+/// `pending` for the output worker to press once its window ends.
 pub(super) fn deliver_completed(
     target: TranscriptionTarget,
     completed: CompletedTranscript,
     paste: &mut impl FnMut(&str, PasteMode) -> Result<String>,
     last_transcript: &mut Option<LastDictation>,
     history: Option<&History>,
+    pending: &mut PendingSend,
 ) -> Result<String, String> {
     let paste_started = Instant::now();
     let timings = completed.timings;
@@ -37,18 +41,32 @@ pub(super) fn deliver_completed(
         paste,
         last_transcript,
         history,
+        pending,
+        text_paste_ms: None,
+        inserted_at: None,
+        history_ms: None,
     };
     let outcome = deliver(input, history, &mut adapter)?;
+    let (text_paste_ms, history_ms) = (adapter.text_paste_ms, adapter.history_ms);
     let text = match outcome {
         DeliveryOutcome::VoicePromptNothing | DeliveryOutcome::EmptyOutput => String::new(),
-        DeliveryOutcome::Delivered { text, .. } => text,
+        DeliveryOutcome::Delivered { text, recorded, .. } => {
+            pending.recorded(recorded);
+            text
+        }
     };
+    // `paste_ms` covers the whole output step, as it always has; it no longer
+    // includes a YOLO Return's Escape window (`yolo_wait_ms` on "YOLO mode
+    // pressed Return"). `text_paste_ms` is the insertion alone, and
+    // `history_ms` the History record after it.
     tracing::info!(
         audio_ms = timings.audio_ms,
         queue_ms = timings.queue_ms,
         prepare_ms = timings.prepare_ms,
         inference_ms = timings.inference_ms,
         paste_ms = paste_started.elapsed().as_millis(),
+        text_paste_ms,
+        history_ms,
         total_ms = timings.total_started.elapsed().as_millis(),
         "dictation pipeline completed"
     );
@@ -62,6 +80,10 @@ struct MacOutputAdapter<'a, F> {
     paste: &'a mut F,
     last_transcript: &'a mut Option<LastDictation>,
     history: Option<&'a History>,
+    pending: &'a mut PendingSend,
+    text_paste_ms: Option<u128>,
+    inserted_at: Option<Instant>,
+    history_ms: Option<u128>,
 }
 
 impl<F: FnMut(&str, PasteMode) -> Result<String>> OutputAdapter for MacOutputAdapter<'_, F> {
@@ -102,16 +124,25 @@ impl<F: FnMut(&str, PasteMode) -> Result<String>> OutputAdapter for MacOutputAda
             );
             return Err(error.to_string());
         }
+        let started = Instant::now();
         let pasted = (self.paste)(text, mode).map_err(|error| error.to_string())?;
-        let sent = if send {
-            self.send_gate
-                .take()
-                .is_some_and(|gate| send_unless_escaped(gate, Instant::now(), self.paste))
-        } else {
-            false
-        };
-        #[cfg(target_os = "macos")]
-        correction_watch::watch_paste(&pasted, self.target, mode, sent);
+        // The paste returns once ⌘V went, so this is when Return's settle
+        // starts, counted once.
+        let pasted_at = Instant::now();
+        self.text_paste_ms = Some(pasted_at.duration_since(started).as_millis());
+        self.inserted_at = Some(pasted_at);
+        let generation = crate::paste::paste_generation();
+        let gate = self.send_gate.take().filter(|_| send);
+        let sent = gate.is_some();
+        match gate {
+            Some(gate) => self.pending.schedule(PendingReturn::new(
+                gate,
+                pasted_at,
+                crate::dictation::context::frontmost_pid(),
+                (pasted, self.target, mode, generation),
+            )),
+            None => correction_watch::watch_paste(&pasted, self.target, mode, false, generation),
+        }
         Ok(InsertResult {
             sent,
             copied: matches!(mode, PasteMode::CopyOnly),
@@ -119,6 +150,7 @@ impl<F: FnMut(&str, PasteMode) -> Result<String>> OutputAdapter for MacOutputAda
     }
 
     fn remember_last(&mut self, last: LastDictation, recorded_in_history: bool) {
+        self.history_ms = self.inserted_at.map(|at| at.elapsed().as_millis());
         if recorded_in_history {
             *self.last_transcript = Some(last);
         } else {
@@ -161,33 +193,6 @@ pub(super) fn recover_output(
         *last = None;
     } else {
         *last = Some(kept);
-    }
-}
-
-/// Labs › YOLO mode, after a `Send` paste landed at `pasted_at`: presses
-/// Return unless Escape came after the release. Returns whether it sent; the
-/// text stays pasted either way.
-pub(super) fn send_unless_escaped(
-    gate: crate::dictation::yolo_mode::SendGate,
-    pasted_at: Instant,
-    paste: &mut impl FnMut(&str, PasteMode) -> Result<String>,
-) -> bool {
-    if !gate.wait(pasted_at) {
-        tracing::info!("YOLO mode pasted without Return: Escape after the release");
-        return false;
-    }
-    match paste("", PasteMode::Return) {
-        Ok(_) => {
-            tracing::info!(
-                after_submit_ms = gate.submitted_at().elapsed().as_millis(),
-                "YOLO mode pressed Return"
-            );
-            true
-        }
-        Err(error) => {
-            tracing::warn!(%error, "YOLO mode could not press Return");
-            false
-        }
     }
 }
 

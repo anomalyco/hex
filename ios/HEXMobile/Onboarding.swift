@@ -180,7 +180,7 @@ struct OnboardingView: View {
             }
         }
         .frame(maxWidth: 500)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, HexTheme.pageMargin)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .environment(\.onboardingPillSpace, reduceMotion ? nil : pillSpace)
         .task {
@@ -305,7 +305,7 @@ private struct OnboardingSetupPage: View {
                     OnboardingLanguageCapsule(language: model.language)
                     Text("speech model")
                 }
-                .font(.system(size: 15))
+                .font(.body)
                 .foregroundStyle(HexTheme.textMuted)
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
@@ -360,7 +360,7 @@ private struct OnboardingDemoPage: View {
             VStack(spacing: 10) {
                 OnboardingTitle("With Hex")
                 Text("Tap the Hex key and say it.")
-                    .font(.system(size: 15))
+                    .font(.body)
                     .foregroundStyle(HexTheme.textMuted)
             }
             .padding(.top, 12)
@@ -378,12 +378,12 @@ private struct OnboardingDemoPage: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
                 Text(verbatim: "S")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.callout.weight(.semibold))
                     .foregroundStyle(HexTheme.textBase)
                     .frame(width: 30, height: 30)
                     .background(Color.white.opacity(0.12), in: Circle())
                 Text(verbatim: "Sam")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(HexTheme.textBase)
                 Spacer()
             }
@@ -403,7 +403,7 @@ private struct OnboardingDemoPage: View {
                         Text(typed).foregroundStyle(HexTheme.textBase)
                     }
                 }
-                .font(.system(size: 15))
+                .font(.body)
                 .lineLimit(1)
                 Spacer(minLength: 8)
                 // The Hex key, lit while it listens.
@@ -427,7 +427,7 @@ private struct OnboardingDemoPage: View {
         HStack {
             if mine { Spacer(minLength: 40) }
             Text(text)
-                .font(.system(size: 15))
+                .font(.body)
                 .foregroundStyle(mine ? HexTheme.textContrast : HexTheme.textBase)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
@@ -495,7 +495,7 @@ private struct OnboardingPermissionsPage: View {
             VStack(spacing: 10) {
                 OnboardingTitle("Let Hex hear you")
                 Text("Hex listens only after you tap the Hex key.")
-                    .font(.system(size: 15))
+                    .font(.body)
                     .foregroundStyle(HexTheme.textMuted)
                     .multilineTextAlignment(.center)
             }
@@ -546,7 +546,7 @@ private struct OnboardingPermissionsPage: View {
                         .transition(.opacity)
                 }
             }
-            .font(.system(size: 13))
+            .font(.subheadline)
             .foregroundStyle(HexTheme.textMuted)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
@@ -618,7 +618,7 @@ struct OnboardingModelWait: View {
             } else {
                 OnboardingTitle("Almost ready")
                 Text("Getting the speech model ready.")
-                    .font(.system(size: 15))
+                    .font(.body)
                     .foregroundStyle(HexTheme.textMuted)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
@@ -641,7 +641,7 @@ struct OnboardingModelWait: View {
                         Text(model.fraction, format: .percent.precision(.fractionLength(0)))
                             .monospacedDigit()
                     }
-                    .font(.system(size: 13))
+                    .font(.subheadline)
                     .foregroundStyle(HexTheme.textMuted)
                 }
                 .frame(maxWidth: 260)
@@ -654,7 +654,7 @@ struct OnboardingModelWait: View {
                     Text(model.keyboardDictates
                         ? "The Hex keyboard dictates with Apple's speech recognition until it downloads."
                         : model.downloads ? "Dictation won't work until the speech model downloads." : "Dictation won't work until speech recognition is ready.")
-                        .font(.system(size: 13))
+                        .font(.subheadline)
                         .foregroundStyle(HexTheme.textFaint)
                         .multilineTextAlignment(.center)
                 }
@@ -731,7 +731,7 @@ private struct OnboardingPracticePage: View {
                     HStack(alignment: .center, spacing: 10) {
                         if complete {
                             Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 24, weight: .medium))
+                                .font(.title2.weight(.medium))
                                 .foregroundStyle(HexTheme.success)
                                 .transition(.opacity.combined(with: .scale(scale: 0.9)))
                         }
@@ -747,14 +747,14 @@ private struct OnboardingPracticePage: View {
                             Text("Switch to Hex with \(Image(systemName: "globe")), then tap the Hex key.")
                         }
                     }
-                    .font(.system(size: 15))
+                    .font(.body)
                     .foregroundStyle(HexTheme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, -8)
                     .onboardingStagger(2)
 
                     TextField("Say anything…", text: $text, axis: .vertical)
-                        .font(.system(size: 17))
+                        .font(.body)
                         .foregroundStyle(HexTheme.textBase)
                         .focused($fieldFocused)
                         .lineLimit(2...5)
@@ -909,11 +909,11 @@ private struct OnboardingPracticePage: View {
     private func practiceNote(icon: String, _ text: Text) -> some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .padding(.top, 1)
             text
         }
-        .font(.system(size: 13))
+        .font(.subheadline)
         .foregroundStyle(HexTheme.textMuted)
         .padding(.horizontal, 4)
         .transition(.opacity)
@@ -929,11 +929,11 @@ private struct OnboardingPracticePage: View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "exclamationmark.circle.fill")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.body.weight(.medium))
                     .foregroundStyle(HexTheme.warmMic)
                     .padding(.top, 1)
                 Text("Turn on Allow Full Access")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.body.weight(.medium))
                     .foregroundStyle(HexTheme.textBase)
             }
             .accessibilityElement(children: .combine)
@@ -1007,7 +1007,7 @@ private struct OnboardingReadyPage: View {
                         }
                         OnboardingTitle(left == .nothing ? "Hex is ready" : "Almost ready")
                         subtitle
-                            .font(.system(size: 15))
+                            .font(.body)
                             .foregroundStyle(HexTheme.textMuted)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)

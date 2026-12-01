@@ -120,6 +120,9 @@ fn entry(p: Paint, card: &Entry, hovered: bool, reduced: bool) -> El {
                 s.hover(None);
             }
             tx.animated();
+            // Labs › Auto-close screenshot cards counts down from when the
+            // pointer leaves.
+            tx.wake_after(std::time::Duration::ZERO);
         })
         .child(close);
     match pill {

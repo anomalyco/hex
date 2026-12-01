@@ -13,6 +13,7 @@
     <string name="keyboard_note_microphone">麦克风不可用，请再试一次。</string>
     <string name="keyboard_note_transcribe">无法转录，请再试一次。</string>
     <string name="keyboard_note_no_speech">没有听到说话</string>
+    <string name="keyboard_note_mic_muted">手机已将麦克风静音。请检查其模式和麦克风访问权限</string>
     <string name="keyboard_note_model">语音模型不可用</string>
     <string name="keyboard_note_minute">已录满 1 分钟，录音停止</string>
     <string name="keyboard_note_swipe">%1$s 暂不支持滑行输入</string>
@@ -36,7 +37,7 @@
     <string name="keyboard_suggest">建议 %1$s</string>
     <string name="keyboard_suggest_emoji">建议表情符号 %1$s</string>
     <string name="keyboard_menu">Hex 菜单</string>
-    <string name="keyboard_menu_open">"Hex 菜单  ›"</string>
+    <string name="keyboard_menu_open">Hex 菜单</string>
     <string name="keyboard_menu_done">完成</string>
     <string name="keyboard_numbers">数字和符号</string>
     <string name="keyboard_letters">字母</string>
@@ -76,6 +77,7 @@
     <string name="keyboard_menu_feedback">打字反馈</string>
     <string name="keyboard_menu_accents">更多字符</string>
     <string name="keyboard_menu_clipboard">剪贴板</string>
+    <string name="keyboard_paste_copied">粘贴“%1$s”</string>
     <string name="keyboard_menu_volume">音量</string>
     <string name="keyboard_clipboard_empty">你复制的文字会在这里显示一小时</string>
     <string name="keyboard_clipboard_hint">点按即可粘贴，长按可固定或删除</string>

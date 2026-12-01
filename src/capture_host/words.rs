@@ -88,8 +88,10 @@ impl Transcriber for HexTranscriber {
         };
         let (_, selection) = crate::app_settings::transcription_selection();
         let duration_ms = (samples.len() as u64) * 1_000 / u64::from(SAMPLE_RATE);
-        let (text, words) = transcribe_words(engine, &selection, samples)
-            .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        let heard = heard_words(samples, |samples| {
+            transcribe_words(engine, &selection, samples)
+        });
+        let (text, words) = heard.map_err(|error| anyhow::anyhow!("{error:#}"))?;
         Ok(Some(transcript(
             text,
             words,
@@ -128,7 +130,7 @@ impl Transcriber for HexTranscriber {
             }
         };
         let (text, words, duration_ms, estimated) = transcribe_pieces(&mut pieces, |piece| {
-            transcribe_words(engine, &selection, piece)
+            heard_words(piece, |piece| transcribe_words(engine, &selection, piece))
         })
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
         Ok(Some(transcript(
@@ -168,6 +170,22 @@ fn transcript(
         estimated,
         ..TranscriptData::default()
     }
+}
+
+/// A clip's or piece's words, with no model run for audio that surely holds
+/// no speech (a muted microphone, or the detector heard none): models such as
+/// Cohere and Whisper invent long, repeating text for silence (#3160), which
+/// dictation and meetings already keep away from them.
+fn heard_words(
+    samples: Vec<f32>,
+    transcribe: impl FnOnce(Vec<f32>) -> Result<(String, Vec<TimedWord>)>,
+) -> Result<(String, Vec<TimedWord>)> {
+    if crate::transcription::speech_detector::holds_no_speech(&samples) {
+        let audio_ms = samples.len() as u64 * 1_000 / u64::from(SAMPLE_RATE);
+        tracing::info!(audio_ms, "skipped capture audio with no speech");
+        return Ok((String::new(), Vec::new()));
+    }
+    transcribe(samples)
 }
 
 /// Transcribes saved pieces in order, moving each piece's words onto the
@@ -426,6 +444,27 @@ mod tests {
         );
         assert!(!timed.estimated, "a model's own times stay measured");
         assert_eq!(timed.words.len(), 1);
+    }
+
+    /// A muted microphone's capture never reaches the model, with or without
+    /// the speech detector, while quiet audio still does.
+    #[test]
+    fn a_silent_capture_never_reaches_the_model() {
+        let _unavailable = crate::transcription::speech_detector::override_for_test(None);
+        let mut ran = 0;
+        let (text, words) = heard_words(vec![0.0; 16_000 * 20], |_| {
+            ran += 1;
+            Ok(("invented".into(), Vec::new()))
+        })
+        .unwrap();
+        assert_eq!((text.as_str(), words.len(), ran), ("", 0, 0));
+
+        let (text, _) = heard_words(vec![0.001; 16_000], |_| {
+            ran += 1;
+            Ok(("quiet words".into(), Vec::new()))
+        })
+        .unwrap();
+        assert_eq!((text.as_str(), ran), ("quiet words", 1));
     }
 
     /// A piece with text but no word times is spread over that piece's own

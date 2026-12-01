@@ -27,8 +27,10 @@ use std::time::{Duration, Instant};
 
 use super::adapter::CallAppAdapter;
 use super::evidence::{self, Evidence};
+use super::floor::POLL_MS;
+use super::model;
 use super::reader::{self, CaptureClock, PollState, Wait};
-use super::registry::{CallApp, adapter_for};
+use super::registry::{CallApp, adapter_for, tile_predicate};
 use crate::accessibility::tree::{Budgets, Snapshot};
 use crate::accessibility::watch::AppWindows;
 use crate::meeting::NO_AUDIO_YET;
@@ -41,6 +43,8 @@ const LOOK: Budgets = Budgets {
     deadline: Duration::from_millis(400),
 };
 
+/// Poll interval when tile handles are cached directly (100 ms leaf reads).
+const LIVE_LEAF_POLL_MS: u64 = 100;
 /// How often a recording that named no call app looks for one.
 const CALL_APP_WAIT_MS: u64 = 5_000;
 /// How often a reader started before the first audio checks for it.
@@ -86,8 +90,21 @@ impl SpeakerReader {
             else {
                 return;
             };
-            let mut windows = AppWindows::of_web_app(bundle_id, LOOK);
-            read(&directory, adapter, || windows.snapshot(), &mut clock);
+            let _ = model::installed_or_kick_background();
+            let tiles = tile_predicate(CallApp::Bundle(bundle_id));
+            let pace_ms = if tiles.is_some() {
+                LIVE_LEAF_POLL_MS
+            } else {
+                POLL_MS
+            };
+            let mut windows = AppWindows::of_web_app(bundle_id, LOOK).caching_tiles(tiles);
+            read_every(
+                pace_ms,
+                &directory,
+                adapter,
+                || windows.snapshot(),
+                &mut clock,
+            );
         })
     }
 
@@ -150,7 +167,18 @@ fn call_on_the_microphone(
 
 /// Runs the reader on one call app until `clock` stops, saving what it
 /// sees to the evidence in `directory`.
+#[cfg(test)]
 fn read(
+    directory: &Path,
+    adapter: &dyn CallAppAdapter,
+    snapshot: impl FnMut() -> Snapshot,
+    clock: &mut Clock,
+) {
+    read_every(POLL_MS, directory, adapter, snapshot, clock);
+}
+
+fn read_every(
+    pace_ms: u64,
     directory: &Path,
     adapter: &dyn CallAppAdapter,
     snapshot: impl FnMut() -> Snapshot,
@@ -158,7 +186,8 @@ fn read(
 ) {
     let saved = evidence::read(directory).unwrap_or_default();
     let mut sink = |lines: &[Evidence]| evidence::append(directory, lines);
-    reader::run(
+    reader::run_every(
+        pace_ms,
         PollState::continuing(&saved),
         adapter,
         snapshot,

@@ -318,22 +318,61 @@ pub(crate) fn output_device_running(uid: &str) -> Option<bool> {
     .map(|running| running != 0)
 }
 
-/// The UID of the default output now, for a caller that must notice when the
-/// default output changes.
+/// The CoreAudio object ID of the default output device now.
 #[cfg(target_os = "macos")]
-pub(crate) fn default_output_uid() -> Option<String> {
+pub(crate) fn default_output_device_id() -> Option<u32> {
     use objc2_core_audio::{
         kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
         kAudioObjectSystemObject,
     };
-
-    let device = read_u32(
+    read_u32(
         kAudioObjectSystemObject as u32,
         kAudioHardwarePropertyDefaultOutputDevice,
         kAudioObjectPropertyScopeGlobal,
     )
-    .filter(|device| *device != 0)?;
-    read_uid(device)
+    .filter(|device| *device != 0)
+}
+
+/// The CoreAudio object ID of the output device matching `uid`.
+#[cfg(target_os = "macos")]
+pub(crate) fn output_device_id_for_uid(uid: &str) -> Option<u32> {
+    use objc2_core_audio::{kAudioHardwarePropertyDevices, kAudioObjectSystemObject};
+    read_u32_list(
+        kAudioObjectSystemObject as u32,
+        kAudioHardwarePropertyDevices,
+    )?
+    .into_iter()
+    .find(|device| read_uid(*device).as_deref() == Some(uid))
+}
+
+/// Whether any listed output device (excluding `exclude_device`) runs audio now.
+#[cfg(target_os = "macos")]
+pub(crate) fn any_output_device_running(exclude_device: Option<u32>) -> Option<bool> {
+    use objc2_core_audio::{
+        kAudioDevicePropertyDeviceIsRunningSomewhere, kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
+    };
+    let devices = read_u32_list(
+        kAudioObjectSystemObject as u32,
+        kAudioHardwarePropertyDevices,
+    )?;
+    Some(devices.into_iter().any(|device| {
+        Some(device) != exclude_device
+            && has_output_streams(device) != Some(false)
+            && read_u32(
+                device,
+                kAudioDevicePropertyDeviceIsRunningSomewhere,
+                kAudioObjectPropertyScopeGlobal,
+            )
+            .is_some_and(|running| running != 0)
+    }))
+}
+
+/// The UID of the default output now, for a caller that must notice when the
+/// default output changes.
+#[cfg(target_os = "macos")]
+pub(crate) fn default_output_uid() -> Option<String> {
+    read_uid(default_output_device_id()?)
 }
 
 /// The route of the default output now.

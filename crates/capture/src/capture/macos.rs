@@ -24,10 +24,10 @@ use crate::model::{CaptureMode, RgbaFrame, TargetInfo};
 /// Recordings may hold up to twice a frame's size in points (Retina pixels).
 pub const MAX_CAPTURE_SCALE: f64 = 2.0;
 
-/// ScreenCaptureKit records a frame only when the screen changes, at most this often.
-const RECORDING_FPS: u32 = 60;
-/// The bundle file a [`super::MovieSize::system_audio`] recording writes.
-const SYSTEM_AUDIO_FILE: &str = "system.m4a";
+pub(crate) use super::macos_recording::FinishingMovie;
+use super::macos_recording::{offset_ms, start_recording};
+#[cfg(test)]
+use super::macos_recording::{recording_long_edge, recording_plan};
 
 /// Where a session's clicks and keys come from, for the log.
 pub(super) const MOUSE_SOURCE: &str = "the mouse monitor";
@@ -1169,8 +1169,17 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
         stopping: thread_stopping,
         urgent: thread_urgent,
         frames: thread_frames,
-        failure: _,
+        failure,
+        sample_candidates,
     } = sampler;
+    let record_failure = |message: String| {
+        let mut slot = failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(message);
+        }
+    };
     // While the host's own windows are recorded, nothing of its is left out.
     let hidden = |shown: bool| {
         if shown {
@@ -1186,23 +1195,41 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
     let initial_excluded = hidden(last_shown);
     // Keep ScreenCaptureKit setup, capture and stop on the owning worker.
     // stop() joins even if it arrives while setup is still in progress.
-    let (recording, mut filter_and_config, shot_edge) = objc2::rc::autoreleasepool(|_| {
+    let (mut recording, mut filter_and_config, shot_edge) = objc2::rc::autoreleasepool(|_| {
         let content = shareable_content();
-        let recording = content
-            .as_ref()
-            .zip(video_output_path)
-            .and_then(|(content, path)| {
+        let recording = match (content.as_ref(), video_output_path) {
+            (Some(content), Some(path)) => {
                 let exclude = exclusions(content, &initial_excluded, !last_shown);
-                start_recording(content, &sampler_target, path, exclude, movie_quality)
-            });
+                match start_recording(
+                    content,
+                    &sampler_target,
+                    region_rect(&sampler_target),
+                    path,
+                    exclude,
+                    movie_quality,
+                ) {
+                    Ok(started) => Some(started),
+                    Err(error) => {
+                        record_failure(error);
+                        None
+                    }
+                }
+            }
+            (None, Some(_)) => {
+                record_failure(super::no_screen_reason(None));
+                None
+            }
+            (_, None) => None,
+        };
         crate::log::start_metric("sck_ready_ms", started_at);
         let shot_edge = if recording.is_some() {
             CANDIDATE_EDGE
         } else {
             CANDIDATE_EDGE_NO_VIDEO
         };
-        let filter_and_config = content
-            .as_ref()
+        let filter_and_config = sample_candidates
+            .then_some(())
+            .and_then(|()| content.as_ref())
             .and_then(|content| {
                 screenshot_filter(content, &sampler_target, &initial_excluded, !last_shown)
             })
@@ -1215,11 +1242,19 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
     let mut last_excluded = initial_excluded.clone();
     let mut prompts = SystemPrompts::new(&sampler_target);
     while !thread_stopping.load(Ordering::Acquire) {
+        if let Some((ref mut rec, _)) = recording
+            && let Err(error) = rec.health()
+        {
+            let message = format!("The screen recording stopped: {error}");
+            scrawl_log(&message);
+            record_failure(message);
+            break;
+        }
         // Drain native screenshot/filter temporaries every tick, including skipped shots.
         objc2::rc::autoreleasepool(|_| {
             let shown = own_windows_recorded.load(Ordering::Acquire);
             let mut cur_excluded = hidden(shown);
-            if prompts.check(started_at) {
+            if prompts.check(started_at) && sample_candidates {
                 // Frames since the last look may show the prompt.
                 thread_frames
                     .lock()
@@ -1231,10 +1266,7 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
                 last_excluded.clone_from(&cur_excluded);
                 last_shown = shown;
                 prompts.hidden = sck_lists_windows(&prompts.ids);
-                if let Some(content) = shareable_content()
-                    && let Some(new_filter) =
-                        screenshot_filter(&content, &sampler_target, &cur_excluded, !shown)
-                {
+                if let Some(content) = shareable_content() {
                     // The recording must hide the same windows as the candidates, or
                     // keyframes decoded from it could show Scrawl's own overlays.
                     if let Some((ref recording, _)) = recording
@@ -1243,8 +1275,17 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
                     {
                         scrawl_log(format!("Recording filter update failed: {error}"));
                     }
-                    filter_and_config = Some((new_filter, sck_config(&sampler_target, shot_edge)));
+                    if sample_candidates
+                        && let Some(new_filter) =
+                            screenshot_filter(&content, &sampler_target, &cur_excluded, !shown)
+                    {
+                        filter_and_config =
+                            Some((new_filter, sck_config(&sampler_target, shot_edge)));
+                    }
                 }
+            }
+            if !sample_candidates {
+                return;
             }
             let urgent = thread_urgent.swap(false, Ordering::AcqRel);
             let interval = thread_frames
@@ -1289,50 +1330,6 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
             )
         })
     })
-}
-
-/// A stopped screen recording whose movie the core is still finishing.
-pub(crate) struct FinishingMovie {
-    finishing: capture_core::Finishing,
-    /// The frames' clock's zero on the host clock.
-    started_host: capture_core::HostTime,
-    hint_ms: u64,
-}
-
-impl FinishingMovie {
-    /// When the recording started on the frames' clock: the movie starts at its first frame,
-    /// a little later.
-    pub(crate) fn offset_hint_ms(&self) -> u64 {
-        self.hint_ms
-    }
-
-    /// Blocks until the movie is finished (the core bounds this). Returns when its first frame
-    /// was shown on the frames' clock, or `None` when finishing was lost.
-    pub(crate) fn wait(self) -> Option<u64> {
-        let finished = match self.finishing.wait() {
-            Ok(finished) => finished,
-            Err(error) => {
-                scrawl_log(format!("The screen recording was lost: {error}"));
-                return None;
-            }
-        };
-        if let Some(error) = finished.error() {
-            scrawl_log(format!(
-                "The screen recording finished with an error: {error}"
-            ));
-        }
-        let source = finished.manifest.sources.first()?;
-        Some(offset_ms(self.started_host, source.start_ns))
-    }
-}
-
-/// Milliseconds from `started` to `at_ns` on the host clock, rounded: where a host time falls on
-/// the frames' clock. Zero for a time before it.
-fn offset_ms(started: capture_core::HostTime, at_ns: u64) -> u64 {
-    at_ns
-        .saturating_sub(started.as_nanos())
-        .saturating_add(500_000)
-        / 1_000_000
 }
 
 fn shareable_content() -> Option<SCShareableContent> {
@@ -1381,124 +1378,6 @@ fn exclusions(
             .map(SCWindow::window_id)
             .collect(),
         apps: Vec::new(),
-    }
-}
-
-/// What a capture of `target` records: its window while it's listed, else its display (or the
-/// first one), as the area for a region.
-fn recording_source(
-    content: &SCShareableContent,
-    target: &TargetInfo,
-) -> Option<capture_core::Source> {
-    if let Some(window_id) = target.window_id
-        && content.windows().iter().any(|w| w.window_id() == window_id)
-    {
-        return Some(capture_core::Source::Window(window_id));
-    }
-    let display = content
-        .displays()
-        .into_iter()
-        .find(|d| d.display_id() == target.display_id)
-        .or_else(|| content.displays().into_iter().next())?
-        .display_id();
-    if target.mode != CaptureMode::Region {
-        return Some(capture_core::Source::Display(display));
-    }
-    let [x, y, width, height] = region_rect(target);
-    Some(capture_core::Source::Region {
-        display,
-        rect: capture_core::Rect {
-            x,
-            y,
-            width,
-            height,
-        },
-    })
-}
-
-/// Full-screen captures get auto-cropped to a window or region afterwards (`scrawl autocrop`),
-/// so they need enough pixels for a crop to a quarter of the screen to stay sharp.
-fn recording_long_edge(mode: CaptureMode) -> u32 {
-    if mode == CaptureMode::Display {
-        2560
-    } else {
-        1280
-    }
-}
-
-/// The movie's size, encoder, and frame rate: compact H.264 for agents at
-/// [`RECORDING_FPS`], or HEVC at the size, frame rate, and quality asked.
-/// `points` is the source's size in points.
-fn recording_plan(
-    source: capture_core::Source,
-    mode: CaptureMode,
-    points: (f64, f64),
-    quality: super::MovieQuality,
-) -> (capture_core::SourcePlan, u32) {
-    match quality {
-        super::MovieQuality::Compact => (
-            capture_core::SourcePlan {
-                source,
-                long_edge: Some(recording_long_edge(mode)),
-                encoder: capture_core::Encoder::System,
-                quality: capture_core::HEVC_QUALITY,
-            },
-            RECORDING_FPS,
-        ),
-        super::MovieQuality::Full(size) => (
-            capture_core::SourcePlan {
-                source,
-                long_edge: size.long_edge_for(points),
-                encoder: capture_core::Encoder::Hevc,
-                quality: f64::from(size.quality.min(100)) / 100.0,
-            },
-            size.fps.clamp(1, RECORDING_FPS),
-        ),
-    }
-}
-
-/// Starts recording `target` into `path` (`recording.mp4` in its bundle).
-fn start_recording(
-    content: &SCShareableContent,
-    target: &TargetInfo,
-    path: PathBuf,
-    exclude: capture_core::Exclusions,
-    quality: super::MovieQuality,
-) -> Option<(capture_core::Recording, PathBuf)> {
-    let source = recording_source(content, target)?;
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return None;
-    };
-    let points = match source {
-        capture_core::Source::Region { rect, .. } => (rect.width, rect.height),
-        _ => (target.frame.width, target.frame.height),
-    };
-    let (source, fps) = recording_plan(source, target.mode, points, quality);
-    let system_audio = matches!(quality, super::MovieQuality::Full(size) if size.system_audio);
-    let plan = capture_core::Plan {
-        sources: vec![source],
-        cursor: capture_core::CursorDrawing::Baked,
-        audio: capture_core::AudioPlan {
-            system: system_audio,
-            ..capture_core::AudioPlan::default()
-        },
-        input: capture_core::Input::None,
-        frames: None,
-        exclude,
-        fps,
-        dir: dir.to_path_buf(),
-        names: capture_core::Names {
-            videos: vec![name.to_string_lossy().into_owned()],
-            system_audio: system_audio.then(|| SYSTEM_AUDIO_FILE.to_owned()),
-            ..capture_core::Names::default()
-        },
-    };
-    match capture_core::Recorder::start(plan) {
-        Ok(recording) => Some((recording, path)),
-        Err(error) => {
-            scrawl_log(format!("Could not start the screen recording: {error}"));
-            None
-        }
     }
 }
 

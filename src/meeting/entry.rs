@@ -71,3 +71,12 @@ pub enum MeetingSource {
     System,
     Microphone,
 }
+
+/// One timed word inside a [`TranscriptEntry`], kept in memory while
+/// transcription names speakers and splits clean two-speaker handoffs.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct WordTiming {
+    pub start_ms: u64,
+    pub end_ms: u64,
+    pub text: String,
+}

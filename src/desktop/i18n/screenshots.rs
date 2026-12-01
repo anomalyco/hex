@@ -1,6 +1,7 @@
-//! Labs › Screenshots' recording strings, kept beside [`super::TRANSLATIONS`]
-//! and the French, Portuguese, Russian, and Hungarian tables so those stay
-//! under the source cap.
+//! Labs › Screenshots' recording strings and Labs › Auto-close screenshot
+//! cards' card, kept beside [`super::TRANSLATIONS`]
+//! and the French, Portuguese, Russian, Hungarian, and Turkish tables so
+//! those stay under the source cap.
 
 use std::collections::HashMap;
 
@@ -12,6 +13,7 @@ pub(super) enum Language {
     Portuguese,
     Russian,
     Hungarian,
+    Turkish,
 }
 
 /// Every `(english, translated)` entry for a one-language table plus all
@@ -34,6 +36,8 @@ pub(super) fn entries(
             super::transcript_edits::FRENCH,
             super::routing::FRENCH,
             super::meeting_audio_source::FRENCH,
+            super::meeting_menu_bar_timer::FRENCH,
+            super::dictation_menu::FRENCH,
             super::meeting_mute::FRENCH,
             super::middle_mouse::FRENCH,
             super::shortcut_paste::FRENCH,
@@ -41,6 +45,7 @@ pub(super) fn entries(
             super::speaker_names::FRENCH,
             super::model_switch::FRENCH,
             super::confirm_cancel::FRENCH,
+            super::chinese_output::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -55,6 +60,8 @@ pub(super) fn entries(
             super::transcript_edits::PORTUGUESE,
             super::routing::PORTUGUESE,
             super::meeting_audio_source::PORTUGUESE,
+            super::meeting_menu_bar_timer::PORTUGUESE,
+            super::dictation_menu::PORTUGUESE,
             super::meeting_mute::PORTUGUESE,
             super::middle_mouse::PORTUGUESE,
             super::shortcut_paste::PORTUGUESE,
@@ -62,6 +69,7 @@ pub(super) fn entries(
             super::speaker_names::PORTUGUESE,
             super::model_switch::PORTUGUESE,
             super::confirm_cancel::PORTUGUESE,
+            super::chinese_output::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -76,6 +84,8 @@ pub(super) fn entries(
             super::transcript_edits::RUSSIAN,
             super::routing::RUSSIAN,
             super::meeting_audio_source::RUSSIAN,
+            super::meeting_menu_bar_timer::RUSSIAN,
+            super::dictation_menu::RUSSIAN,
             super::meeting_mute::RUSSIAN,
             super::middle_mouse::RUSSIAN,
             super::shortcut_paste::RUSSIAN,
@@ -83,6 +93,7 @@ pub(super) fn entries(
             super::speaker_names::RUSSIAN,
             super::model_switch::RUSSIAN,
             super::confirm_cancel::RUSSIAN,
+            super::chinese_output::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -97,6 +108,8 @@ pub(super) fn entries(
             super::transcript_edits::HUNGARIAN,
             super::routing::HUNGARIAN,
             super::meeting_audio_source::HUNGARIAN,
+            super::meeting_menu_bar_timer::HUNGARIAN,
+            super::dictation_menu::HUNGARIAN,
             super::meeting_mute::HUNGARIAN,
             super::middle_mouse::HUNGARIAN,
             super::shortcut_paste::HUNGARIAN,
@@ -104,6 +117,31 @@ pub(super) fn entries(
             super::speaker_names::HUNGARIAN,
             super::model_switch::HUNGARIAN,
             super::confirm_cancel::HUNGARIAN,
+            super::chinese_output::HUNGARIAN,
+        ],
+        Language::Turkish => &[
+            TURKISH,
+            super::agents::TURKISH,
+            super::signature::TURKISH,
+            super::clipboard_phrase::TURKISH,
+            super::style::TURKISH,
+            super::hud_height::TURKISH,
+            super::voice_isolation::TURKISH,
+            super::cleanup::TURKISH,
+            super::calls::TURKISH,
+            super::transcript_edits::TURKISH,
+            super::routing::TURKISH,
+            super::meeting_audio_source::TURKISH,
+            super::meeting_menu_bar_timer::TURKISH,
+            super::dictation_menu::TURKISH,
+            super::meeting_mute::TURKISH,
+            super::middle_mouse::TURKISH,
+            super::shortcut_paste::TURKISH,
+            super::last_session::TURKISH,
+            super::speaker_names::TURKISH,
+            super::model_switch::TURKISH,
+            super::confirm_cancel::TURKISH,
+            super::chinese_output::TURKISH,
         ],
     };
 
@@ -151,6 +189,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Couldn't open", ["Nie udało się otworzyć", "无法打开", "開けませんでした", "Öffnen fehlgeschlagen", "No se pudo abrir", "Не вдалося відкрити"]),
     ("No image on clipboard", ["Brak obrazu w schowku", "剪贴板中没有图片", "クリップボードに画像がありません", "Kein Bild in der Zwischenablage", "No hay ninguna imagen en el portapapeles", "У буфері обміну немає зображення"]),
     ("Couldn't paste image", ["Nie udało się wkleić obrazu", "无法粘贴图片", "画像を貼り付けられませんでした", "Bild konnte nicht eingefügt werden", "No se pudo pegar la imagen", "Не вдалося вставити зображення"]),
+    ("Auto-close screenshot cards", ["Automatycznie zamykaj karty zrzutów ekranu", "自动关闭截图卡片", "スクリーンショットのカードを自動で閉じる", "Bildschirmfoto-Karten automatisch schließen", "Cerrar automáticamente las tarjetas de capturas", "Автоматично закривати картки знімків екрана"]),
+    ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", ["Zamyka każdą kartę zrzutu w rogu po pięciu sekundach, chyba że wskaźnik jest na niej", "角落里的每张截图卡片在五秒后自动关闭，除非指针停在上面", "隅のスクリーンショットのカードを、ポインタが乗っていなければ5秒後に自動で閉じます", "Schließt jede Bildschirmfoto-Karte in der Ecke nach fünf Sekunden von selbst, außer der Zeiger liegt darauf", "Cierra cada tarjeta de captura de la esquina a los cinco segundos, salvo que el puntero esté sobre ella", "Закриває кожну картку знімка в куті через п’ять секунд, якщо на ній немає вказівника"]),
 ];
 
 #[rustfmt::skip]
@@ -182,6 +222,8 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Couldn't open", "Ouverture impossible"),
     ("No image on clipboard", "Aucune image dans le presse-papiers"),
     ("Couldn't paste image", "Impossible de coller l’image"),
+    ("Auto-close screenshot cards", "Fermer automatiquement les vignettes de capture"),
+    ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Ferme chaque vignette de capture dans le coin au bout de cinq secondes, sauf si le pointeur est dessus"),
 ];
 
 #[rustfmt::skip]
@@ -213,6 +255,8 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Couldn't open", "Não foi possível abrir"),
     ("No image on clipboard", "Nenhuma imagem na área de transferência"),
     ("Couldn't paste image", "Não foi possível colar a imagem"),
+    ("Auto-close screenshot cards", "Fechar cartões de captura automaticamente"),
+    ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Fecha cada cartão de captura no canto após cinco segundos, a menos que o ponteiro esteja sobre ele"),
 ];
 
 #[rustfmt::skip]
@@ -244,6 +288,8 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Couldn't open", "Не удалось открыть"),
     ("No image on clipboard", "В буфере обмена нет изображения"),
     ("Couldn't paste image", "Не удалось вставить изображение"),
+    ("Auto-close screenshot cards", "Автоматически закрывать карточки снимков"),
+    ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Закрывает каждую карточку снимка в углу через пять секунд, если на ней нет указателя"),
 ];
 
 /// Hungarian, for the strings above.
@@ -276,4 +322,39 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Couldn't open", "Nem sikerült megnyitni"),
     ("No image on clipboard", "Nincs kép a vágólapon"),
     ("Couldn't paste image", "Nem sikerült beilleszteni a képet"),
+    ("Auto-close screenshot cards", "Képernyőkép-kártyák automatikus bezárása"),
+    ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Öt másodperc után bezárja a sarokban lévő képernyőkép-kártyákat, hacsak nincs rajtuk a mutató"),
+];
+
+#[rustfmt::skip]
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Scale Retina to 1x", "Retina'yı 1x'e ölçekle"),
+    ("Max resolution", "En yüksek çözünürlük"),
+    ("Frame rate", "Kare hızı"),
+    ("Quality", "Kalite"),
+    ("30 fps", "30 fps"),
+    ("60 fps", "60 fps"),
+    ("High", "Yüksek"),
+    ("Medium", "Orta"),
+    ("Low", "Düşük"),
+    ("1440p", "1440p"),
+    ("1080p", "1080p"),
+    ("720p", "720p"),
+    ("Full screen", "Tam ekran"),
+    ("No microphone", "Mikrofon yok"),
+    ("Computer audio", "Bilgisayar sesi"),
+    ("Options", "Seçenekler"),
+    ("Same as dictation", "Dikteyle aynı"),
+    ("Record computer audio", "Bilgisayar sesini kaydet"),
+    ("Display {}", "Ekran {}"),
+    ("Export size", "Dışa aktarma boyutu"),
+    ("Pause", "Duraklat"),
+    ("Open in Preview", "Önizleme'de aç"),
+    ("Open in default viewer", "Varsayılan görüntüleyicide aç"),
+    ("Delete image", "Görüntüyü sil"),
+    ("Couldn't open", "Açılamadı"),
+    ("No image on clipboard", "Panoda görüntü yok"),
+    ("Couldn't paste image", "Görüntü yapıştırılamadı"),
+    ("Auto-close screenshot cards", "Ekran görüntüsü kartlarını otomatik kapat"),
+    ("Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it", "Köşedeki her ekran görüntüsü kartını, işaretçi üzerinde değilse beş saniye sonra kendiliğinden kapatır"),
 ];

@@ -107,6 +107,9 @@ struct HttpContext {
     dictations: dictation::Dictations,
     streams: Arc<crate::transcription::stream::Streams>,
     stream_engine: crate::transcription::stream::EngineSource,
+    /// Whether this process can run `/streams`: only the running app holds a
+    /// dictation engine to stream on.
+    serves_streams: bool,
     meeting_events: meeting_events::Source,
     processing: processing::Processing,
     timestamps: timestamps::Timestamps,
@@ -156,6 +159,9 @@ pub struct LocalApiOptions {
     /// Where `/streams` finds its engine; the running app's shared engine
     /// when unset.
     pub(crate) stream_engine: Option<crate::transcription::stream::EngineSource>,
+    /// A `hex service` process, which has no dictation engine: `/streams`
+    /// answers `503 engine-unavailable` and capabilities say so.
+    pub(crate) without_streams: bool,
 }
 
 impl LocalApi {
@@ -206,7 +212,10 @@ impl LocalApi {
             None,
             Arc::new(current_health),
             events,
-            LocalApiOptions::default(),
+            LocalApiOptions {
+                without_streams: true,
+                ..Default::default()
+            },
             None,
         )
     }
@@ -270,6 +279,13 @@ impl LocalApi {
         let stop_observed = Arc::new(AtomicBool::new(false));
         let worker_stop_observed = stop_observed.clone();
         let unexpected_shutdown = worker_shutdown.clone();
+        // A `hex service` has no dictation engine to stream on.
+        let stream_engine: crate::transcription::stream::EngineSource = match options.stream_engine
+        {
+            _ if options.without_streams => Arc::new(|| Err("engine-unavailable")),
+            Some(source) => source,
+            None => Arc::new(crate::transcription::stream::shared_engine),
+        };
         let http_context = HttpContext {
             token: token.into(),
             health,
@@ -282,9 +298,8 @@ impl LocalApi {
             control: options.control,
             dictations: dictation::Dictations::new(options.dictation_control),
             streams: Arc::default(),
-            stream_engine: options
-                .stream_engine
-                .unwrap_or_else(|| Arc::new(crate::transcription::stream::shared_engine)),
+            stream_engine,
+            serves_streams: !options.without_streams,
             meeting_events,
             processing: options.processing,
             timestamps: options.timestamps,
@@ -417,7 +432,13 @@ pub fn run_service(
         drop(stdout);
         api
     } else {
-        LocalApi::start(events, LocalApiOptions::default())?
+        LocalApi::start(
+            events,
+            LocalApiOptions {
+                without_streams: true,
+                ..Default::default()
+            },
+        )?
     };
     while !shutdown.load(Ordering::Relaxed) {
         thread::sleep(Duration::from_millis(100));
@@ -744,7 +765,7 @@ fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction 
                 partial_transcripts: false,
                 service_capture: context.dictations.available(),
                 dictation_partials: context.dictations.partials_available(),
-                streams: true,
+                streams: context.serves_streams,
                 output_processing: context.processing.available(),
                 developer_control: context.developer_control.is_some(),
                 control: context.control.is_some(),
@@ -2066,6 +2087,7 @@ mod tests {
             dictations: dictation::Dictations::new(None),
             streams: Arc::default(),
             stream_engine: Arc::new(crate::transcription::stream::shared_engine),
+            serves_streams: true,
             meeting_events: meeting_events::Source::default(),
             processing: Processing::default(),
             timestamps: Timestamps::default(),

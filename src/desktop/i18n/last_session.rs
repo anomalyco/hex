@@ -93,3 +93,22 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Megnyitja a kész rögzítés öt legvalószínűbb munkamenetét, hogy a nyilakkal és a Return billentyűvel elküldhesse",
     ),
 ];
+
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Suggest the last session", "Son oturumu öner"),
+    (
+        "Suggests the session your last capture of the same site, terminal folder, or app went to",
+        "Aynı site, terminal klasörü veya uygulamadan son yakalamanızın gittiği oturumu önerir",
+    ),
+    ("Repeat the last send", "Son gönderimi tekrarla"),
+    (
+        "Sends a capture to the session you picked for the same site, terminal folder, or app in the last five minutes",
+        "Yakalamayı, son beş dakikada aynı site, terminal klasörü veya uygulama için seçtiğiniz oturuma gönderir",
+    ),
+    ("Same as last", "Sonuncuyla aynı"),
+    ("Arrow keys pick a session", "Ok tuşlarıyla oturum seçme"),
+    (
+        "Opens a finished capture's top five sessions so the arrow keys and Return send it",
+        "Biten bir yakalamanın ilk beş oturumunu açar; ok tuşları ve Return ile gönderilir",
+    ),
+];

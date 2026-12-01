@@ -9,8 +9,8 @@ repository = "https://github.com/anomalyco/hex"
 # Crates imported from Scrawl live under `crates/`. Plain `cargo build` and
 # `cargo test` still select only Hex; pass `--workspace` or `-p` for the others.
 # `crates/capture` and `crates/capture-core` are excluded so `--workspace`
-# never builds them: they compile only as the macOS and Linux dependencies
-# of the `capture` experiment, and `-p scrawl-capture` / `-p capture-core` test and lint
+# never builds them: they compile only as the macOS, Linux, and Windows dependencies
+# of Annotate, and `-p scrawl-capture` / `-p capture-core` test and lint
 # them. The root package is a member without being listed; listing "." would
 # defeat `exclude`.
 [workspace]
@@ -76,6 +76,7 @@ color-eyre = "0.6.5"
 cpal = "0.18.2"
 ctrlc = "3.5.2"
 dirs = "7.0.0"
+ferrous-opencc = "0.4.0"
 fs2 = "0.4.3"
 getrandom = "0.4.3"
 hound = "3.5.1"
@@ -90,6 +91,7 @@ regex = "1.13.1"
 rquickjs = { version = "0.14.0", default-features = false, features = ["std", "loader"] }
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "mp3"] }
 rubato = "5.0.1"
+rustfft = "6.4.1"
 same-file = "1.0.6"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.151", features = ["unbounded_depth"] }
@@ -97,13 +99,14 @@ serde_path_to_error = "0.1"
 sha2 = "0.11.0"
 # `hex transcribe`'s media reader. Opus decodes through `opuscule`.
 symphonia = { version = "0.5.5", default-features = false, features = ["wav", "aiff", "caf", "mp3", "flac", "ogg", "vorbis", "mkv", "isomp4", "aac", "alac", "pcm"] }
+tract-onnx = { version = "0.23.11", default-features = false }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 transcribe-cpp = "=0.4.1"
 transcribe-rs = { git = "https://github.com/cjpais/transcribe-rs", rev = "e37c66b6df43af51fde8dec34f98a07aaf09564c", features = ["onnx"], optional = true }
 unicode-normalization = "0.1.25"
-unicode-segmentation = "1.13.3"
 url = "2.5.8"
+zeroize = "1.9.0"
 # Hex's HTTPS (`net`): model downloads, update checks, and transformation
 # scripts' `fetch`, over the platform's TLS and trusted roots.
 # `native-tls`, not `native-tls-no-default`: ureq 3.4 checks the former's
@@ -129,7 +132,6 @@ objc2-core-audio = "0.3.2"
 objc2-core-audio-types = "0.3.2"
 objc2-core-foundation = "0.3.2"
 objc2-foundation = "0.3.2"
-objc2-quartz-core = { version = "0.3.2", features = ["CALayer"] }
 objc2-service-management = { version = "0.3.2", features = ["SMAppService"] }
 ratatui = "0.30.2"
 screencapturekit = { version = "=11.0.0", features = ["macos_15_0"] }
@@ -138,8 +140,8 @@ screencapturekit = { version = "=11.0.0", features = ["macos_15_0"] }
 ctrlc = { version = "3.5.2", features = ["termination"] }
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
-tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "time"] }
 transcribe-cpp = { version = "=0.4.1", features = ["vulkan"] }
+# Referenced by `wayland_scanner::generate_interfaces!` in `src/linux/live_typing.rs`.
 wayland-backend = "0.3.17"
 wayland-client = "0.31.15"
 wayland-protocols = { version = "0.32.13", features = ["client", "staging", "unstable"] }
@@ -159,11 +161,11 @@ zbus = { version = "6.1.0", default-features = false, features = ["tokio", "prox
 [target.'cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))'.dependencies]
 # `hex mcp`.
 rmcp = { version = "3.5.1", default-features = false, features = ["server", "macros", "transport-io"] }
-tokio = { version = "1.53.1", features = ["rt", "io-std"] }
+tokio = { version = "1.54.1", features = ["rt", "rt-multi-thread", "time", "io-std"] }
 anyhow = "1.0.104"
 # The capture capsule's motion-lint trace.
 rune-motion = { git = "https://github.com/anomalyco/rune.git", rev = "9d4b4636f1f7e6d172053a0b6469a334c0bfc227" }
-scrawl-capture = { path = "crates/capture", default-features = false, features = ["screen", "helper"] }
+scrawl-capture = { path = "crates/capture", default-features = false }
 pollster = "1.0.1"
 # Screenshot PNGs and the screenshot editor's export.
 png = "0.18"

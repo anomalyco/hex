@@ -40,8 +40,12 @@ use super::{MeetingManifest, MeetingSource, TranscriptEntry};
 #[cfg(target_os = "macos")]
 mod adapter;
 mod calibrate;
+mod campplus;
 mod evidence;
+mod fbank;
 mod floor;
+mod handoff;
+mod model;
 mod names;
 mod naming;
 #[cfg(target_os = "macos")]
@@ -51,10 +55,11 @@ mod registry;
 mod resolve;
 #[cfg(target_os = "macos")]
 mod slack;
+mod voiceprints;
 #[cfg(target_os = "macos")]
 mod watch;
 
-pub(super) use naming::{LiveNames, LiveTable, name_transcript};
+pub(super) use naming::{LiveNames, LiveTable, name_transcript_timed};
 #[cfg(target_os = "macos")]
 pub(super) use watch::SpeakerReader;
 

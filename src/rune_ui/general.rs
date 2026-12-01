@@ -29,6 +29,7 @@ use crate::desktop::login_item::LoginItemStatus;
 use crate::desktop::onboarding::PermissionKind;
 use crate::transcription::models as transcription_models;
 
+pub(in crate::rune_ui) mod chinese;
 mod model_switch;
 mod page;
 mod shortcuts;
@@ -204,6 +205,7 @@ pub(super) fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
     if let Some(row) = language_row(ui, p, layer) {
         rows.push(row.into());
     }
+    rows.extend(chinese::rows(ui, p, layer));
     let vocabulary_note = super::vocabulary::unused_note(ui);
     rows.push(
         icon_row(

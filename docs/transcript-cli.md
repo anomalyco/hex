@@ -1,8 +1,8 @@
 # Read transcripts from the command line
 
-The macOS release binary can read retained dictations and recorded meetings
-while Hex runs. Use `/Applications/Hex.app/Contents/MacOS/hex` if `hex` is not
-on your PATH.
+`hex` reads retained dictations and recorded meetings directly from disk on
+macOS, Windows, and Linux without starting or contacting a running app. On macOS,
+use `/Applications/Hex.app/Contents/MacOS/hex` if `hex` is not on your PATH.
 
 ```sh
 hex history --since 3d --app 'OpenCode Beta' --grep problems --json
@@ -103,8 +103,8 @@ now fails with "so far". The MCP `get_transcript` tool takes the same range as
 `start`/`end` or, as separate schema fields, `from`/`to`; giving both names for
 one bound is an error.
 
-`meetings chapters` lists the chapters a meeting recorded with the
-`live-chapters` experiment: number, `mm:ss–mm:ss` span, model-written name, and
+`meetings chapters` lists the chapters a meeting recorded with
+Labs › Live chapters: number, `mm:ss–mm:ss` span, model-written name, and
 one line, and whether the boundaries were corrected after Stop. It takes the
 same IDs as `show`. A meeting without chapters says so (text) or returns an empty
 `chapters` list (JSON); nothing is generated. `show --chapter N` returns only
@@ -121,8 +121,7 @@ not by word timings: SRT numbers its cues, uses `HH:MM:SS,mmm` times, and
 prefixes the text `You:` or `Them:`; VTT starts with `WEBVTT`, uses
 `HH:MM:SS.mmm` times and `<v You>`/`<v Them>` voice tags, and escapes `&`, `<`,
 and `>`. A remote entry whose speaker the meeting has named carries that name
-in place of `Them` (macOS, Labs › Speaker names, Slack huddles; see
-[Speaker names](features/meetings.md#speaker-names)). An end before its start is clamped to the start, entries with no text
+in place of `Them` (macOS, Labs › Speaker names, Slack huddles). An end before its start is clamped to the start, entries with no text
 are skipped, and blank lines and `-->` are removed from the text so a cue
 can't break.
 
@@ -149,8 +148,8 @@ runs. `hex history --search` uses the same ranking, with an entry's raw and
 final text counted as one document (so a word in both counts once) and its
 better text as the hit.
 
-With the `vocabulary` experiment on, both searches (and MCP
-`search_transcripts`) also read the saved [vocabulary](features/vocabulary.md)
+With Labs › Vocabulary help on, both searches (and MCP
+`search_transcripts`) also read the saved vocabulary
 from `settings.json` without loading or migrating it. A query word that is a
 one-word vocabulary term also finds its "sounds like" spellings and the term
 split into two adjacent words (0.5, like a prefix), and words that sound like
@@ -159,11 +158,8 @@ it (0.3) unless they are common. Neither ever counts as an exact match.
 Debug builds retain `meeting record`, `watch`, `probe`, `transcribe`, and other
 developer commands. Their `meeting list/show` commands use the read-only query
 path too. The plural `meetings` commands are available in release builds.
-`meetings delete <id>` is the one that writes: it moves nothing itself but
-asks the running Hex to move the meeting's exported Markdown and its recording
-folder to the Trash, as the pane's Delete does, and refuses while the meeting
-still records, transcribes, writes notes, or waits for its final transcript
-([cli.md](cli.md#commands)). Everything above only reads.
+Everything above only reads; `meetings delete <id>` goes through the running
+Hex over `/control` ([`cli.md`](cli.md#commands)).
 
 ## JSON version 1
 
@@ -177,7 +173,7 @@ is omitted unless Labs › Keep recordings still holds the entry's audio file,
 is omitted without `--from` or `--to`, `chapters`, which is omitted when a
 meeting has none, `chapter`, which is omitted without `--chapter`, and a
 meeting's `speakers` and an entry's `speaker`, which are omitted unless the
-meeting has named speakers (nothing names one yet). `yearly`
+meeting has named speakers (macOS Labs › Speaker names). `yearly`
 is always present in `hex history stats` output, which refuses while Labs ›
 Dictation stats is off.
 JSON goes to stdout; errors go to stderr with a nonzero exit status. Empty
@@ -239,7 +235,7 @@ type Meeting = {
   in_progress: boolean
   transcript_source: "final" | "rolling" | "missing" // older builds also reported "draft"
   warnings: string[]
-  speakers?: { // only when the meeting has named speakers; nothing names one yet
+  speakers?: { // only when the meeting has named speakers (macOS Labs › Speaker names)
     id: string // per meeting, short and opaque ("s1"); never a call app's user id
     name: string // as the call showed it: untrusted text, cleaned to one plain line
     from: "call_app" | "calendar" | "user"

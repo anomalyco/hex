@@ -49,7 +49,7 @@ extension FullKeyboardEngineTests {
     func testSwipedWordsTakeACapitalOnlyWhereApplesKeyboardGivesOne() throws {
         let (field, plane) = try swipeKeyboard()
         field.autocapitalizationType = .sentences
-        plane.engine.autocorrect.loadLexiconEntries([("Bell", "Bell"), ("Will", "Will"), ("Taylor", "Taylor")])
+        plane.engine.autocorrect.loadLexiconEntries([("Bell", "Bell"), ("Will", "Will"), ("Zelda", "Zelda")])
         plane.engine.refreshAutoCapitalization()
         XCTAssertTrue(plane.engine.shift.isUppercase, "an empty field starts a sentence")
         tap(.shift, on: plane)
@@ -76,7 +76,7 @@ extension FullKeyboardEngineTests {
         tap(.layerSwitch(.letters), on: plane)
         swipe("will", on: plane)
         XCTAssertEqual(field.text, "hello \(pick.replacement) the bell will, ring now for. Will", "a capital only after the full stop")
-        XCTAssertEqual(plane.engine.swipeCased("Taylor", capital: false), "Taylor", "a name keeps its capital")
+        XCTAssertEqual(plane.engine.swipeCased("Zelda", capital: false), "Zelda", "a name keeps its capital")
         XCTAssertEqual(plane.engine.swipeCased("Bell", capital: false), "bell")
         XCTAssertEqual(plane.engine.swipeCased("I'm", capital: false), "I'm")
     }

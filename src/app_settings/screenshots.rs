@@ -42,7 +42,7 @@ impl Default for ScreenshotSettings {
             hotkey: HotkeyBinding::screenshot_default(),
             record_hotkey: Some(HotkeyBinding::screenshot_record_default()),
             folder: None,
-            scale_to_1x: true,
+            scale_to_1x: false,
             max_resolution: MaxResolution::Original,
             frame_rate: 30,
             quality: RecordingQuality::High,
@@ -172,12 +172,13 @@ impl RecordingQuality {
         }
     }
 
-    /// HEVC's constant quality, in hundredths.
+    /// HEVC's constant quality, in hundredths. High (0.70) matches
+    /// `capture-core`'s measured Retina text knee (`HEVC_QUALITY`).
     pub const fn hundredths(self) -> u8 {
         match self {
-            Self::High => 50,
-            Self::Medium => 30,
-            Self::Low => 20,
+            Self::High => 70,
+            Self::Medium => 50,
+            Self::Low => 30,
         }
     }
 

@@ -116,11 +116,6 @@ fn main() {
     }
 }
 
-/// The version Hex reports (`HEX_BUILD_VERSION`): the crate version, which
-/// the Release workflow stamps (scripts/set-crate-version.sh), else, for any
-/// other build of the unstamped `0.0.0`, `0.0.0-dev-local-<commit>` with
-/// `-dirty` for uncommitted changes (`0.0.0-dev-local` without git, as in Nix).
-/// It counts as a dev build, so it follows the dev channel's current release.
 /// Fails every OS's build when Cargo.lock puts gpu-allocator and wgpu-hal on
 /// different `windows` crates. wgpu-hal passes D3D12 types into
 /// gpu-allocator, so the split only breaks the Windows build, and
@@ -200,6 +195,11 @@ fn x86_baseline() {
     println!("cargo::rustc-cfg=hex_x86_ivybridge");
 }
 
+/// The version Hex reports (`HEX_BUILD_VERSION`): the crate version, which
+/// the Release workflow stamps (scripts/set-crate-version.sh), else, for any
+/// other build of the unstamped `0.0.0`, `0.0.0-dev-local-<commit>` with
+/// `-dirty` for uncommitted changes (`0.0.0-dev-local` without git, as in Nix).
+/// It counts as a dev build, so it follows the dev channel's current release.
 fn build_version() -> String {
     println!("cargo:rerun-if-env-changed=HEX_VERSION");
     let version = std::env::var("CARGO_PKG_VERSION").unwrap();

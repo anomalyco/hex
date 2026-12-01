@@ -7,7 +7,7 @@ set -euo pipefail
 # synthetic/pause_manifest.json under HEX_DICTATION_CORPUS_DIR. Never uses
 # microphone audio.
 
-CORPUS_DIR="${HEX_DICTATION_CORPUS_DIR:-/private/var/folders/4t/_jnrck017r5f_jttbc19b7s40000gn/T/opencode/hex-dictation-corpus}"
+CORPUS_DIR="${HEX_DICTATION_CORPUS_DIR:-${TMPDIR:-/tmp}/hex-dictation-corpus}"
 PAUSE_MS="${HEX_PAUSE_MS:-900}"
 OUT="$CORPUS_DIR/synthetic"
 WORK="$(mktemp -d)"

@@ -219,7 +219,7 @@ final class FullKeyboardView: UIView {
         }
         selectionStrip.onAction = { [weak self] action in self?.selectionAction(action) }
 
-        globeButton.accessibilityLabel = "Next keyboard"
+        globeButton.accessibilityLabel = String(localized: "Next keyboard")
         globeButton.isAccessibilityElement = true
         globeButton.addTarget(self, action: #selector(globeTapped), for: .touchUpInside)
 

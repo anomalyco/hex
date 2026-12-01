@@ -1094,7 +1094,7 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
         var leading: [(KeyKind, CGFloat, String)] = [
             layer == .letters
                 ? (.layerSwitch(.numbers), switchW, "123")
-                : (.layerSwitch(.letters), switchW, "ABC"),
+                : (.layerSwitch(.letters), switchW, language.lettersKeyLabel),
         ]
         if showsGlobe {
             leading.append((.globe, functionW, "globe"))
@@ -1123,7 +1123,7 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
             let returnStart = left + returnColumn * pitch
             let kColumn = returnStart - pitch
             let leadColumn = m.bottomRowLeadColumn ?? 1
-            var lead: [(KeyKind, String)] = [leading[0].0 == .layerSwitch(.numbers) ? (.layerSwitch(.numbers), "123") : (.layerSwitch(.letters), "ABC")]
+            var lead: [(KeyKind, String)] = [(leading[0].0, leading[0].2)]
             if showsGlobe { lead.append((.globe, "globe")) }
             if showsEmoji { lead.append((.emoji, "emoji")) }
             if placement == .leftOfSpace { lead.append((.hex, "hex")) }
@@ -1157,7 +1157,7 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
             // Docked on an iPad, Apple's hide-keyboard key ends the row: one letter wide, after return.
             let dismissW = m.pad?.isDocked == true ? referenceW : 0
             let returnEnd = dismissW > 0 ? right - dismissW - m.gap : right
-            var block: [(KeyKind, String)] = [leading[0].0 == .layerSwitch(.numbers) ? (.layerSwitch(.numbers), "123") : (.layerSwitch(.letters), "ABC")]
+            var block: [(KeyKind, String)] = [(leading[0].0, leading[0].2)]
             if showsGlobe { block.append((.globe, "globe")) }
             // Beside the globe, the emoji key takes x's column, where Apple's dictation key is.
             let emojiInColumn = showsEmoji && showsGlobe
@@ -1243,6 +1243,16 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
                 let x0 = i == 0 ? 0 : (rowKeys[i - 1].frame.maxX + item.frame.minX) / 2
                 let x1 = i == rowKeys.count - 1 ? width : (item.frame.maxX + rowKeys[i + 1].frame.minX) / 2
                 var hit = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+                if row == 3, item.kind == .space, i > 0, rowKeys[i - 1].kind == .emoji {
+                    // Apple's emoji key takes only the middle of its keycap, leaving a 9 pt strip
+                    // beside the space bar that types nothing. Space takes half of it, keeping a
+                    // 4.5 pt dead buffer beside emoji so a thumb aimed at it doesn't type space.
+                    let emojiHitMaxX = rowKeys[i - 1].frame.maxX - (m.keyHeight >= 40 ? 6 : 0)
+                    if hit.minX - emojiHitMaxX > 4.5 {
+                        hit.origin.x -= 4.5
+                        hit.size.width += 4.5
+                    }
+                }
                 if row == 2, let space = spaceKeycap, item.frame.midX > space.minX, item.frame.midX < space.maxX {
                     hit.size.height = item.frame.maxY - y0
                     spaceBand = (min(spaceBand?.0 ?? x0, x0), max(spaceBand?.1 ?? x1, x1))
@@ -1403,7 +1413,7 @@ extension KeyboardLayout {
         // extras, Hex (when it sits in the row) and return on the right.
         var x = left
         let switchKind: KeyKind = layer == .letters ? .layerSwitch(.numbers) : .layerSwitch(.letters)
-        add(switchKind, row: 3, x: x, w: G.layerSwitchWidth, label: layer == .letters ? "123" : "ABC", rightHalf: false)
+        add(switchKind, row: 3, x: x, w: G.layerSwitchWidth, label: layer == .letters ? "123" : language.lettersKeyLabel, rightHalf: false)
         x += G.layerSwitchWidth + G.gap
         if showsGlobe {
             add(.globe, row: 3, x: x, w: G.smallKeyWidth, label: "globe", rightHalf: false)

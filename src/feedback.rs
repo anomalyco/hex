@@ -985,6 +985,8 @@ pub fn retract_start() {
 }
 
 /// Opens the output ahead of a tone expected soon, without playing anything.
+/// macOS never warms it: a cold press waits for the microphone first (#3127).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn prepare() {
     if sounds_enabled() {
         enqueue(DICTATION_PLAYER.get(), Request::Prepare);
@@ -2008,9 +2010,8 @@ mod tests {
 
     /// Times the default output's tone path without recording it: from the
     /// request to the mixer's first pull of the tone, plus one output buffer
-    /// until that sample is presented. `HEX_TONE_PATH=legacy` measures the
-    /// previous path (rodio's default 50 ms buffer). Route the default output
-    /// to a virtual device first so nothing sounds aloud.
+    /// until that sample is presented. Route the default output to a virtual
+    /// device first so nothing sounds aloud.
     #[test]
     #[ignore = "opens the native default output; route it to a silent device or set HEX_TONE_MUTED"]
     fn native_start_tone_path_latency() {
@@ -2042,7 +2043,6 @@ mod tests {
             }
         }
 
-        let legacy = std::env::var("HEX_TONE_PATH").is_ok_and(|path| path == "legacy");
         // A muted probe times a real speaker path without sounding.
         let gain = if std::env::var_os("HEX_TONE_MUTED").is_some() {
             0.0
@@ -2055,15 +2055,7 @@ mod tests {
                 .map(|description| description.name().to_owned());
         eprintln!("default output: {device:?}");
         let start = decode_wav(BUNDLED_SETS[SoundSet::Signature as usize].start).unwrap();
-        let open = || {
-            if legacy {
-                let mut sink = DeviceSinkBuilder::open_default_sink().unwrap();
-                sink.log_on_drop(false);
-                opened(sink)
-            } else {
-                open_output().unwrap()
-            }
-        };
+        let open = || open_output().unwrap();
         let measure = |sink: &mut Option<Opened<MixerDeviceSink>>, label: &str| {
             let requested = Instant::now();
             let sink = sink.get_or_insert_with(open);
@@ -2103,8 +2095,7 @@ mod tests {
             .map(|_| measure(&mut sink, "warm").as_millis())
             .collect();
         eprintln!(
-            "{} path: cold {} ms, warm {warm:?} ms",
-            if legacy { "legacy" } else { "current" },
+            "current path: cold {} ms, warm {warm:?} ms",
             cold.as_millis()
         );
     }

@@ -593,6 +593,11 @@ impl LocalTranscriber {
         self.session.stream_options()
     }
 
+    /// Whether this model's family can stream on some device.
+    pub(crate) fn supports_streaming(&self) -> bool {
+        self.session.supports_streaming()
+    }
+
     /// Re-probes the live stream when Labs › Faster live text or an env
     /// override changed, so the next capture streams with it.
     pub(crate) fn refresh_stream(&mut self) {
@@ -855,9 +860,16 @@ impl LocalTranscriber {
         let mut texts = Vec::new();
         for range in chunk_ranges(samples, chunk) {
             let offset = sample_offset_ms(range.start);
+            // A silent chunk never runs: models such as Cohere invent long,
+            // repeating text for it (#3160), and digital silence is ruled out
+            // even without the speech detector.
+            let piece = &samples[range];
+            if crate::transcription::speech_detector::holds_no_speech(piece) {
+                continue;
+            }
             let transcript = self
                 .session
-                .run(&samples[range], &options)
+                .run(piece, &options)
                 .wrap_err("transcription failed")?;
             let text = transcript.text.trim();
             if !text.is_empty() {

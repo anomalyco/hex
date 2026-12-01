@@ -444,7 +444,7 @@ final class EmojiSearchField: UIView {
             UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17, weight: .regular)),
             for: .normal
         )
-        closeButton.accessibilityLabel = "Close search"
+        closeButton.accessibilityLabel = String(localized: "Close search")
         closeButton.addTarget(self, action: #selector(close), for: .touchUpInside)
         addSubview(closeButton)
         isAccessibilityElement = false
@@ -464,9 +464,9 @@ final class EmojiSearchField: UIView {
         icon.tintColor = palette.textMuted
         closeButton.tintColor = palette.textMuted
         caret.backgroundColor = palette.actionFill
-        label.text = query.isEmpty ? "Search emoji" : query
+        label.text = query.isEmpty ? String(localized: "Search emoji") : query
         label.textColor = query.isEmpty ? palette.textMuted : palette.textBase
-        label.accessibilityLabel = "Search emoji"
+        label.accessibilityLabel = String(localized: "Search emoji")
         label.accessibilityValue = query
         setNeedsLayout()
     }

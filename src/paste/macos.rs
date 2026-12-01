@@ -1,12 +1,8 @@
 use std::ffi::{c_char, c_void};
-use std::fs;
-use std::ops::RangeInclusive;
-use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
 use std::time::Instant;
 
 use color_eyre::eyre::{Result, eyre};
@@ -20,8 +16,11 @@ use super::clipboard_restore::{
 };
 #[cfg(hex_capture)]
 use super::recent;
+use super::settle::PasteSettleGate;
 use crate::continuation::{Continuation, InputActivity};
 use crate::keyboard;
+
+mod chromium;
 
 /// Every paste into another app since this process started, bumped before
 /// the app is touched. A watch that outlives its paste compares it to tell a
@@ -49,6 +48,9 @@ pub struct Paster {
     pub(super) continuation: Continuation,
     pub(super) clipboard_restore: Arc<Mutex<ClipboardRestore>>,
     pub(super) prepared_clipboard: Option<PreparedClipboard>,
+    /// When the last ⌘V went: the next paste waits out what is left of its
+    /// settle window instead of every paste sleeping through it.
+    pub(super) settle: PasteSettleGate,
 }
 
 #[derive(Clone, Copy)]
@@ -106,16 +108,21 @@ type CfDataRef = *const c_void;
 const CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 const BAD_PASTEBOARD_FLAVOR: i32 = -25133;
 const DUPLICATE_PASTEBOARD_FLAVOR: i32 = -25134;
-const PASTE_SETTLE_DELAY: Duration = Duration::from_millis(100);
-// Chromium 155 and 156 on macOS can drop a ⌘V that races its own pasteboard
-// change notification, however long Hex waits first (#136, #212). The bug
-// arrived with Chromium CL 8217390 and is fixed by CL 8503629 in 157.
-const CLIPBOARD_RACE_CHROMIUM: RangeInclusive<u32> = 155..=156;
 // Microsoft's Windows App (formerly Microsoft Remote Desktop) reads Hex's
 // synthetic ⌘V as a bare "v" (#1048), so Hex types its dictation instead,
 // one paced key at a time.
 const REMOTE_DESKTOP_CLIENTS: &[&str] = &["com.microsoft.rdc.macos", "com.microsoft.windowsapp"];
 const SYSTEM_TRANSLATED_FLAVOR: u32 = 1 << 8;
+/// `kPasteboardFlavorPromised`: the owner provides the data only when asked.
+const PROMISED_FLAVOR: u32 = 1 << 9;
+/// File promises: asking for one makes the source app write the file, and a
+/// restored copy can't be fulfilled, since Hex then owns the clipboard.
+const FILE_PROMISE_FLAVORS: &[&str] = &[
+    "com.apple.pasteboard.promised-file-url",
+    "com.apple.pasteboard.promised-file-content-type",
+    "com.apple.pasteboard.promised-suggested-file-name",
+    "com.apple.NSFilePromiseItemMetaData",
+];
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -195,6 +202,7 @@ impl Paster {
             continuation: Continuation::default(),
             clipboard_restore: Arc::new(Mutex::new(ClipboardRestore::default())),
             prepared_clipboard: None,
+            settle: PasteSettleGate::default(),
         }
     }
 
@@ -208,10 +216,15 @@ impl Paster {
             return;
         }
         self.prepared_clipboard = None;
-        let _restore = self
+        let restore = self
             .clipboard_restore
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        // The clipboard still holds Hex's last paste, whose pending restore
+        // already keeps the user's own clipboard.
+        if restore.holds(&change_count) {
+            return;
+        }
         let started = Instant::now();
         match capture_clipboard(&self.clipboard) {
             Ok(snapshot) => {
@@ -241,7 +254,9 @@ impl Paster {
         }
         if matches!(mode, PasteMode::Return) {
             ensure_keystroke_access()?;
-            keyboard::post_return()?;
+            self.settle.wait();
+            let bundle_id = crate::dictation::context::frontmost_bundle_id();
+            keyboard::post_return_paced(super::pacing::return_gap(bundle_id.as_deref()))?;
             return Ok(String::new());
         }
         self.insert_text(text, mode, None)
@@ -265,6 +280,8 @@ impl Paster {
         // process without the posting grant, which would otherwise look like
         // a paste that landed.
         ensure_keystroke_access()?;
+        // The last paste keeps the clipboard until its window ends.
+        self.settle.wait();
         // Before anything reaches the app: a watch still reading another
         // field may only learn from text taken before this paste.
         note_paste();
@@ -284,7 +301,8 @@ impl Paster {
         // Paste Last rechecks the app and field it captured, so a new focus
         // never receives an older dictation or capture.
         let focused = || target.is_none_or(|check| check());
-        match typing_for_frontmost() {
+        let bundle_id = crate::dictation::context::frontmost_bundle_id();
+        match typing_for_frontmost(bundle_id.as_deref()) {
             Some(_) if target.is_some() && text.contains(['\r', '\n']) => {
                 return Err(eyre!(
                     "this app requires typing; Paste Last cannot type line breaks"
@@ -294,7 +312,7 @@ impl Paster {
                 self.type_into_frontmost(&text, joinable, typing, focused)?
             }
             Some(_) => return Err(eyre!("paste target changed")),
-            None => self.paste_through_clipboard(&text, joinable, focused)?,
+            None => self.paste_through_clipboard(&text, joinable, bundle_id.as_deref(), focused)?,
         }
         self.continuation.record(revision, joinable, text.clone());
         Ok(text)
@@ -352,6 +370,7 @@ impl Paster {
     /// text, and no restore. A pending restore stands down and no earlier
     /// snapshot comes back, and the next paste starts a new continuation.
     fn copy_only(&mut self, text: &str) -> Result<()> {
+        self.settle.wait();
         self.continuation.clear();
         self.prepared_clipboard = None;
         self.clipboard_restore
@@ -365,6 +384,7 @@ impl Paster {
         &mut self,
         text: &str,
         joinable: bool,
+        bundle_id: Option<&str>,
         focused: impl Fn() -> bool,
     ) -> Result<()> {
         let generation = {
@@ -374,14 +394,19 @@ impl Paster {
                 .unwrap_or_else(|error| error.into_inner());
             let previous_change_count = self.clipboard.changeCount();
             let prepared = self.prepared_clipboard.take();
-            let previous = if let Some(prepared) = prepared
+            let previous = if restore.holds(&previous_change_count) {
+                // A back-to-back paste: the clipboard holds Hex's last
+                // transcript, and its pending restore keeps the original.
+                tracing::debug!("kept the pending restore's clipboard without a snapshot");
+                None
+            } else if let Some(prepared) = prepared
                 && prepared.change_count == previous_change_count
             {
                 tracing::debug!(
                     clipboard_capture_ms = prepared.capture_ms,
                     "used eagerly captured clipboard"
                 );
-                prepared.snapshot
+                Some(prepared.snapshot)
             } else {
                 let started = Instant::now();
                 let snapshot = capture_clipboard(&self.clipboard)?;
@@ -389,7 +414,7 @@ impl Paster {
                     clipboard_capture_ms = started.elapsed().as_millis(),
                     "captured clipboard at paste time"
                 );
-                snapshot
+                Some(snapshot)
             };
             if !focused() {
                 return Err(eyre!("paste target changed"));
@@ -406,7 +431,12 @@ impl Paster {
             // Read as the paste commits, so the toggle applies at once.
             let keep = crate::labs::keep_on_clipboard();
             if let Err(error) = write_clipboard_text(&self.clipboard, text, !keep) {
-                if let Err(restore_error) = restore_clipboard(&self.clipboard, &previous) {
+                // Without a snapshot the clipboard held Hex's own transcript:
+                // the pending restore's original comes back now instead.
+                let previous = previous.or_else(|| restore.take_pending(|_| true));
+                if let Some(previous) = &previous
+                    && let Err(restore_error) = restore_clipboard(&self.clipboard, previous)
+                {
                     tracing::error!(%restore_error, "could not recover the clipboard after a failed write");
                 }
                 return Err(error);
@@ -416,15 +446,17 @@ impl Paster {
                 None
             } else {
                 let inserted_change_count = self.clipboard.changeCount();
-                Some(restore.register(Some(previous), previous_change_count, inserted_change_count))
+                Some(restore.register(previous, previous_change_count, inserted_change_count))
             }
         };
 
         let clipboard_restore = self.clipboard_restore.clone();
+        let gap = super::pacing::shortcut_gap(bundle_id);
         complete_paste(
+            &mut self.settle,
             || {
                 if focused() {
-                    keyboard::post_command('v')
+                    keyboard::post_command_paced('v', gap)
                 } else {
                     Err(eyre!("paste target changed"))
                 }
@@ -452,7 +484,6 @@ impl Paster {
                     }
                 });
             },
-            thread::sleep,
         )
     }
 }
@@ -460,12 +491,11 @@ impl Paster {
 /// How this paste inserts the text, or `None` for a clipboard paste. The
 /// bundle identifier decides first, so a remote desktop client never pays for
 /// the Chromium check; every other app keeps it.
-fn typing_for_frontmost() -> Option<Typing> {
-    if remote_desktop_client_in_front() {
+fn typing_for_frontmost(bundle_id: Option<&str>) -> Option<Typing> {
+    if bundle_id.is_some_and(is_remote_desktop_client) {
         return Some(Typing::Paced);
     }
-    let bundle = crate::dictation::context::frontmost_bundle_path()?;
-    has_clipboard_race(&bundle).then_some(Typing::Burst)
+    chromium::frontmost_has_clipboard_race().then_some(Typing::Burst)
 }
 
 /// Whether the app in front is a remote desktop client that gets typed text.
@@ -481,46 +511,6 @@ fn is_remote_desktop_client(bundle_id: &str) -> bool {
         .any(|client| client.eq_ignore_ascii_case(bundle_id))
 }
 
-/// Whether the app at `bundle` embeds a Chromium 155 or 156 framework. Every
-/// version found counts, so a browser that has staged an update before
-/// relaunching is covered whichever version is running; typing works in any
-/// version, so the wrong guess there costs nothing.
-fn has_clipboard_race(bundle: &Path) -> bool {
-    chromium_major_versions(bundle).any(|major| CLIPBOARD_RACE_CHROMIUM.contains(&major))
-}
-
-/// Chromium browsers (Chrome, Helium, Brave, Edge, Chromium itself and
-/// most forks) ship `Contents/Frameworks/<Name> Framework.framework/Versions/
-/// <major>.<minor>.<build>.<patch>/`. Electron's `Versions/A` has no version.
-fn chromium_major_versions(bundle: &Path) -> impl Iterator<Item = u32> {
-    fs::read_dir(bundle.join("Contents/Frameworks"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|framework| {
-            framework
-                .file_name()
-                .to_str()
-                .is_some_and(|name| name.ends_with("Framework.framework"))
-        })
-        .flat_map(|framework| fs::read_dir(framework.path().join("Versions")).into_iter())
-        .flatten()
-        .flatten()
-        .filter_map(|version| chromium_major_version(version.file_name().to_str()?))
-}
-
-fn chromium_major_version(version: &str) -> Option<u32> {
-    let components = version
-        .split('.')
-        .map(str::parse::<u32>)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    match components[..] {
-        [major, _, _, _] => Some(major),
-        _ => None,
-    }
-}
-
 /// Refuses to post a keystroke when macOS 27.3 has not granted posting, before
 /// anything touches the clipboard. Below 27.3 the Accessibility grant covers
 /// posting and a stale preflight must not block a paste, so nothing changes.
@@ -534,18 +524,18 @@ pub(super) fn ensure_keystroke_access() -> Result<()> {
     Ok(())
 }
 
+/// Posts ⌘V and schedules the restore, returning as soon as the key went.
+/// The settle window starts once the post returns, even a failed one, since a
+/// key that went may still be read: the next paste waits out what is left.
 fn complete_paste(
+    settle: &mut PasteSettleGate,
     post_paste: impl FnOnce() -> Result<()>,
     schedule_restore: impl FnOnce(),
-    mut wait: impl FnMut(Duration),
 ) -> Result<()> {
     let posted = post_paste();
+    settle.posted(Instant::now());
     schedule_restore();
-    posted?;
-    // Keep the clipboard stable for the target's 100 ms consumption window.
-    // This is not an acknowledgment; longer OS or application stalls can still lose a paste.
-    wait(PASTE_SETTLE_DELAY);
-    Ok(())
+    posted
 }
 
 pub(super) fn capture_clipboard(clipboard: &NSPasteboard) -> Result<ClipboardSnapshot> {
@@ -558,6 +548,7 @@ pub(super) fn capture_clipboard(clipboard: &NSPasteboard) -> Result<ClipboardSna
         "count clipboard items",
     )?;
     let mut items = Vec::with_capacity(item_count);
+    let mut promised = 0_usize;
     for index in 1..=item_count {
         let mut item = ptr::null_mut();
         check_status(
@@ -599,6 +590,13 @@ pub(super) fn capture_clipboard(clipboard: &NSPasteboard) -> Result<ClipboardSna
                             tracing::debug!(%data_type, "skipping synthesized clipboard format");
                             return Ok(None);
                         }
+                        if is_unfulfilled_file_promise(flags, &data_type) {
+                            tracing::debug!(%data_type, "skipping an unfulfilled file promise");
+                            return Ok(None);
+                        }
+                        if flags & PROMISED_FLAVOR != 0 {
+                            promised += 1;
+                        }
                         let mut data = ptr::null();
                         let flavor_started = Instant::now();
                         let status = unsafe {
@@ -635,13 +633,29 @@ pub(super) fn capture_clipboard(clipboard: &NSPasteboard) -> Result<ClipboardSna
     }
     let capture_ms = capture_started.elapsed().as_millis();
     if capture_ms >= 100 {
-        tracing::warn!(capture_ms, item_count, "clipboard snapshot was slow");
+        tracing::warn!(
+            capture_ms,
+            item_count,
+            promised,
+            "clipboard snapshot was slow"
+        );
     }
     Ok(ClipboardSnapshot { items })
 }
 
 fn should_preserve_flavor(flags: u32, has_authoritative_flavor: bool) -> bool {
     !has_authoritative_flavor || flags & SYSTEM_TRANSLATED_FLAVOR == 0
+}
+
+/// A file promise the source app hasn't fulfilled yet. Reading it would make
+/// that app write the file (a hang on a large Finder or design-tool copy),
+/// and the copy Hex restored could never be fulfilled, so it is skipped.
+/// Every other promised format is read and restored as data.
+fn is_unfulfilled_file_promise(flags: u32, data_type: &str) -> bool {
+    flags & PROMISED_FLAVOR != 0
+        && FILE_PROMISE_FLAVORS
+            .iter()
+            .any(|promise| promise.eq_ignore_ascii_case(data_type))
 }
 
 /// nspasteboard.org markers asking clipboard managers not to record a write.
@@ -822,6 +836,13 @@ fn needs_leading_space(previous: char, text: &str) -> bool {
     if first.is_whitespace() || is_closing(first) {
         return false;
     }
+    if let Some(space) = crate::transcription::cjk_spacing::cjk_join_space(
+        previous,
+        first,
+        crate::app_settings::cjk_spacing(),
+    ) {
+        return space;
+    }
     previous.is_alphanumeric()
         || matches!(
             previous,
@@ -839,7 +860,9 @@ fn is_closing(character: char) -> bool {
 #[cfg(test)]
 mod tests {
     use std::cell::{Cell, RefCell};
+    use std::time::Duration;
 
+    use super::super::settle::PASTE_SETTLE;
     use super::*;
 
     static PASTEBOARD_TEST: Mutex<()> = Mutex::new(());
@@ -851,74 +874,162 @@ mod tests {
     }
 
     #[test]
-    fn sequential_pastes_settle_before_overwrite() {
+    fn smart_spacing_handles_cjk_and_keeps_english_unchanged() {
+        assert!(needs_leading_space('a', "world"));
+        assert!(needs_leading_space('.', "Next"));
+        assert!(!needs_leading_space('a', ", world"));
+        assert!(!needs_leading_space('看', "这个问题"));
+        assert!(!needs_leading_space('。', "Next"));
+        assert!(!needs_leading_space('，', "然后"));
+        assert!(needs_leading_space('看', "PR"));
+        assert!(needs_leading_space('R', "一下"));
+    }
+
+    #[test]
+    fn a_lone_paste_returns_once_its_key_went_and_the_next_one_settles_first() {
+        let mut settle = PasteSettleGate::default();
         let clipboard = Cell::new("");
-        let pending = Cell::new(false);
         let consumed = RefCell::new(Vec::new());
         let steps = RefCell::new(Vec::new());
-        let paste = |text| {
+        let mut paste = |text| {
+            let mut waited = Duration::ZERO;
+            settle.wait_with(Instant::now(), |delay| {
+                waited = delay;
+                steps.borrow_mut().push("settle");
+            });
             clipboard.set(text);
             complete_paste(
+                &mut settle,
                 || {
-                    pending.set(true);
+                    consumed.borrow_mut().push(clipboard.get());
                     steps.borrow_mut().push("post");
                     Ok(())
                 },
                 || steps.borrow_mut().push("restore"),
-                |delay| {
-                    assert_eq!(delay, PASTE_SETTLE_DELAY);
-                    assert!(pending.replace(false));
-                    consumed.borrow_mut().push(clipboard.get());
-                    steps.borrow_mut().push("settle");
-                },
             )
+            .map(|()| waited)
         };
 
-        paste("first").unwrap();
-        assert_eq!(*consumed.borrow(), ["first"]);
-        paste("second").unwrap();
+        assert_eq!(paste("first").unwrap(), Duration::ZERO, "nothing to settle");
+        let waited = paste("second").unwrap();
+        assert!(
+            waited > PASTE_SETTLE - Duration::from_millis(50) && waited <= PASTE_SETTLE,
+            "the second paste waits out the first one's window: {waited:?}"
+        );
         assert_eq!(*consumed.borrow(), ["first", "second"]);
-
         assert_eq!(
             steps.into_inner(),
-            ["post", "restore", "settle", "post", "restore", "settle"]
+            ["post", "restore", "settle", "post", "restore"]
         );
     }
 
     #[test]
     fn restoration_is_scheduled_after_a_stalled_post_completes() {
-        let elapsed = Cell::new(Duration::ZERO);
-        let restore_scheduled_at = Cell::new(None);
+        let mut settle = PasteSettleGate::default();
+        let posted = Cell::new(false);
+        let restore_after_post = Cell::new(false);
 
         complete_paste(
+            &mut settle,
             || {
-                elapsed.set(Duration::from_secs(1));
-                assert_eq!(restore_scheduled_at.get(), None);
+                posted.set(true);
                 Ok(())
             },
-            || restore_scheduled_at.set(Some(elapsed.get())),
-            |delay| elapsed.set(elapsed.get() + delay),
+            || restore_after_post.set(posted.get()),
         )
         .unwrap();
 
-        assert_eq!(restore_scheduled_at.get(), Some(Duration::from_secs(1)));
-        assert_eq!(elapsed.get(), Duration::from_secs(1) + PASTE_SETTLE_DELAY);
+        assert!(restore_after_post.get());
+        assert!(!settle.remaining(Instant::now()).is_zero());
     }
 
     #[test]
-    fn failed_paste_still_schedules_restore_without_settling() {
+    fn failed_paste_still_schedules_restore_and_settles_before_the_next() {
+        let mut settle = PasteSettleGate::default();
         let steps = RefCell::new(Vec::new());
         let result = complete_paste(
+            &mut settle,
             || {
                 steps.borrow_mut().push("post");
                 Err(eyre!("post failed"))
             },
             || steps.borrow_mut().push("restore"),
-            |_| steps.borrow_mut().push("settle"),
         );
 
         assert_eq!(result.unwrap_err().to_string(), "post failed");
         assert_eq!(steps.into_inner(), ["post", "restore"]);
+        assert!(
+            !settle.remaining(Instant::now()).is_zero(),
+            "a key that went may still be read"
+        );
+    }
+
+    #[test]
+    fn only_an_unfulfilled_file_promise_is_skipped() {
+        for promise in FILE_PROMISE_FLAVORS {
+            assert!(
+                is_unfulfilled_file_promise(PROMISED_FLAVOR, promise),
+                "{promise}"
+            );
+            assert!(
+                !is_unfulfilled_file_promise(0, promise),
+                "fulfilled {promise}"
+            );
+        }
+        for data in ["public.png", "public.utf8-plain-text", "com.figma.layers"] {
+            assert!(
+                !is_unfulfilled_file_promise(PROMISED_FLAVOR, data),
+                "{data}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clipboard_holding_hexs_own_paste_is_not_snapshotted_again() {
+        let _test = PASTEBOARD_TEST.lock().unwrap();
+        let clipboard = NSPasteboard::pasteboardWithUniqueName();
+        write_clipboard_text(&clipboard, "first dictation", true).unwrap();
+        let mut paster = Paster {
+            clipboard: clipboard.clone(),
+            activity: InputActivity::default(),
+            continuation: Continuation::default(),
+            clipboard_restore: Arc::new(Mutex::new(ClipboardRestore::default())),
+            prepared_clipboard: None,
+            settle: PasteSettleGate::default(),
+        };
+        let original = ClipboardSnapshot {
+            items: vec![vec![ClipboardFlavor {
+                data_type: "public.utf8-plain-text".into(),
+                data: b"the user's copy".to_vec(),
+                flags: 0,
+            }]],
+        };
+        let held = clipboard.changeCount();
+        paster
+            .clipboard_restore
+            .lock()
+            .unwrap()
+            .register(Some(original.clone()), held - 1, held);
+
+        paster.prepare();
+        assert!(
+            paster.prepared_clipboard.is_none(),
+            "the pending restore already keeps the user's clipboard"
+        );
+
+        // Once the user copies something new, it is snapshotted as usual.
+        write_clipboard_text(&clipboard, "a new copy", false).unwrap();
+        paster.prepare();
+        assert!(paster.prepared_clipboard.is_some());
+        assert_eq!(
+            paster
+                .clipboard_restore
+                .lock()
+                .unwrap()
+                .decide_restore(1, |&count| { count == clipboard.changeCount() }),
+            RestoreDecision::ChangedExternally,
+            "the user's new copy is never clobbered"
+        );
     }
 
     /// Microsoft's Windows App and the Remote Desktop client it replaced are
@@ -934,94 +1045,6 @@ mod tests {
             "com.microsoft.rdc.macos.beta",
         ] {
             assert!(!is_remote_desktop_client(other), "{other}");
-        }
-    }
-
-    #[test]
-    fn detects_the_chromium_major_version_from_the_bundle_framework() {
-        let root = std::env::temp_dir().join(format!("hex-chromium-{}", std::process::id()));
-        let bundle = |name: &str, frameworks: &[(&str, &[&str])]| {
-            let bundle = root.join(name);
-            for (framework, versions) in frameworks {
-                for version in *versions {
-                    fs::create_dir_all(
-                        bundle
-                            .join("Contents/Frameworks")
-                            .join(framework)
-                            .join("Versions")
-                            .join(version),
-                    )
-                    .unwrap();
-                }
-            }
-            fs::create_dir_all(bundle.join("Contents")).unwrap();
-            bundle
-        };
-
-        let chrome = bundle(
-            "Google Chrome.app",
-            &[("Google Chrome Framework.framework", &["155.0.8059.40"])],
-        );
-        let helium = bundle(
-            "Helium.app",
-            &[("Helium Framework.framework", &["156.0.8078.48"])],
-        );
-        let staged = bundle(
-            "Brave Browser.app",
-            &[(
-                "Brave Browser Framework.framework",
-                &["156.1.88.10", "157.1.89.2"],
-            )],
-        );
-        let fixed = bundle(
-            "Microsoft Edge.app",
-            &[("Microsoft Edge Framework.framework", &["157.0.8103.15"])],
-        );
-        let older = bundle(
-            "Chromium.app",
-            &[("Chromium Framework.framework", &["154.0.7999.1"])],
-        );
-        let electron = bundle(
-            "Slack.app",
-            &[
-                ("Electron Framework.framework", &["A", "Current"]),
-                ("Squirrel.framework", &["155.0.0.0"]),
-            ],
-        );
-        let safari = bundle("Safari.app", &[]);
-
-        assert_eq!(chromium_major_versions(&chrome).collect::<Vec<_>>(), [155]);
-        let mut staged_versions = chromium_major_versions(&staged).collect::<Vec<_>>();
-        staged_versions.sort_unstable();
-        assert_eq!(staged_versions, [156, 157]);
-        for affected in [&chrome, &helium, &staged] {
-            assert!(has_clipboard_race(affected), "{}", affected.display());
-        }
-        for unaffected in [
-            &fixed,
-            &older,
-            &electron,
-            &safari,
-            &root.join("Missing.app"),
-        ] {
-            assert!(!has_clipboard_race(unaffected), "{}", unaffected.display());
-        }
-        fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn chromium_versions_need_four_numeric_components() {
-        assert_eq!(chromium_major_version("155.0.8059.84"), Some(155));
-        assert_eq!(chromium_major_version("156.1.88.10"), Some(156));
-        for version in [
-            "A",
-            "Current",
-            "155",
-            "155.0.8059",
-            "155.0.8059.84.1",
-            "155.0.x.1",
-        ] {
-            assert_eq!(chromium_major_version(version), None, "{version}");
         }
     }
 
@@ -1142,6 +1165,7 @@ mod tests {
             continuation: continuation_of(0, "earlier"),
             clipboard_restore: Arc::new(Mutex::new(ClipboardRestore::default())),
             prepared_clipboard: None,
+            settle: PasteSettleGate::default(),
         };
         let pending = paster.clipboard_restore.lock().unwrap().register(
             Some(capture_clipboard(&clipboard).unwrap()),
@@ -1228,6 +1252,7 @@ mod tests {
             continuation: Continuation::default(),
             clipboard_restore: Arc::new(Mutex::new(ClipboardRestore::default())),
             prepared_clipboard: None,
+            settle: PasteSettleGate::default(),
         };
         paster.prepare();
         let first_change_count = paster.prepared_clipboard.as_ref().unwrap().change_count;

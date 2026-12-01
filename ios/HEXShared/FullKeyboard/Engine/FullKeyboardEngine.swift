@@ -93,7 +93,7 @@ final class FullKeyboardEngine {
         didSet { syncLearning() }
     }
 
-    private var learning: TypingJournal? {
+    var learning: TypingJournal? {
         guard let journal, TypingJournal.allows(field: field, target: target) else { return nil }
         return journal
     }
@@ -114,7 +114,7 @@ final class FullKeyboardEngine {
     }
 
     /// Adaptive touch where this field lets it learn (text or web search allowing autocorrect).
-    private var adaptiveLearning: AdaptiveTouch?
+    var adaptiveLearning: AdaptiveTouch?
 
     private func syncAdaptiveField() {
         adaptiveLearning = adaptiveTouch.flatMap { AdaptiveTouch.allows(field: field, target: target) ? $0 : nil }
@@ -309,6 +309,7 @@ final class FullKeyboardEngine {
         finishedWord = nil
         syncAdaptiveField()
         adaptiveLearning?.hostChanged(before: textBefore)
+        autocorrect.hostDidChange(beforeInput: typingContext)
         settleTypingContext()
         refreshAutoCapitalization()
         refreshSuggestions()
@@ -324,6 +325,7 @@ final class FullKeyboardEngine {
         forgetTypingContext()
         swipedWord = nil
         swipeRetries.forget()
+        autocorrect.clearDismantledCorrection()
     }
 
     func refreshAutoCapitalization() {
@@ -479,6 +481,9 @@ final class FullKeyboardEngine {
         let point = pointOnKeys(point)
         guard let key = key(at: point) else { return }
         lastKeyTouchAt = clock()
+        // Read before the rollover below commits a held space: a second finger's shift press
+        // must not unlock Caps Lock.
+        let capsLockHolds = capsLockHoldsThroughRollover(for: key)
         // Rollover: a new key going down commits any character, space or accent picker still held.
         for other in touchOrder {
             guard var touch = touches[other], !touch.committed else { continue }
@@ -512,12 +517,16 @@ final class FullKeyboardEngine {
         )
         touch.claimed = !key.takes(point)
         touch.downPoint = downPoint
-        if key.character != nil {
+        // A claimed key is not where the finger went down: its tap would teach the journal an
+        // offset toward a neighbour instead of this key's own grip.
+        if key.character != nil, !touch.claimed {
             learning?.recordTap(on: key, at: point)
         }
         switch key.kind {
         case .shift:
-            shift.shiftDown(now: clock())
+            if !capsLockHolds {
+                shift.shiftDown(now: clock())
+            }
             logState("shift_key")
         case .delete:
             deleteBackward()
@@ -660,11 +669,20 @@ final class FullKeyboardEngine {
         }
 
         if moveFlick(&touch, id: id, to: point) { return }
+        // 3b. A thumb that lands low on row 2 and slides onto the space bar means the space.
+        if let space = rowTwoSlideToSpace(touch, at: point) {
+            touches[id] = space
+            onChange?()
+            return
+        }
         // 4. Sliding across character keys updates the active key and re-anchors the hold timer.
-        // A letter the next-letter odds claimed keeps the touch while it stays within reach.
+        // A letter the next-letter odds claimed keeps the touch while it stays within reach, and
+        // every other touch keeps its key through a few points of drift across the border so a
+        // thumb roll does not type the neighbour.
+        let borderCushion: CGFloat = touch.claimed ? letterReach : 4.0
         if touch.key.character != nil, !touch.committed,
            let under = layout.hitTest(point), under.character != nil, under.kind != touch.key.kind,
-           !(touch.claimed && Self.distance(from: point, to: touch.key.hitFrame) < letterReach) {
+           Self.distance(from: point, to: touch.key.hitFrame) >= borderCushion {
             touch.claimed = false
             touch.key = under
             touch.startPoint = point
@@ -769,36 +787,27 @@ final class FullKeyboardEngine {
                 ])
                 break
             }
+            let afterSwipe = swipedWord != nil
+            swipedWord = nil
             learning?.didFinish(word: AutocorrectEngine.currentToken(in: textBefore), language: autocorrect.language.rawValue)
+            syncLearning()
             typingLog?.edit("return", [
                 TypingLogField("inserted", .string("\n")),
                 TypingLogField("returnKeyType", .string(TypingLogTraits.name(target.returnKeyType ?? .default))),
                 TypingLogField("send", .bool(target.returnKeyType == .send)),
             ])
             onReturn?()
-            // A text replacement goes in on return too, as on Apple's keyboard; the new line
-            // goes in on its own, so a field's return (Send, Search) still sees just "\n".
-            _ = applyTextReplacement(ending: "")
+            // A text replacement and the word's own correction go in on return too, as on
+            // Apple's keyboard; the new line goes in on its own, so a field's return (Send,
+            // Search) still sees just "\n". finishWord respects takesWords and autocorrection.
+            if !afterSwipe, !applyTextReplacement(ending: "") {
+                autocorrect.decoderTaps = currentTokenTaps
+                _ = finishWord(ending: "")
+            }
             insert("\n", source: nil)
             typingLog?.context("return")
         case .layerSwitch:
-            // Hold 123, slide to a key, let go: type it and go back. Back on the page key after
-            // a slide: nothing, and back too. Off the keys: nothing, and the page stays.
-            if let returnLayer = touch.returnLayer {
-                if let under = slideTarget(for: touch, at: point), let character = under.character {
-                    if dropsSuggestionSpace(before: character) || !correctWord(endingWith: character) {
-                        insert(character, source: "slide")
-                    }
-                    layerState.switchTo(returnLayer)
-                    rebuildLayout(cause: "layer_slide")
-                    refreshAutoCapitalization()
-                } else if touch.hasSlid, layout.hitTest(point)?.kind == .layerSwitch(returnLayer) {
-                    layerState.switchTo(returnLayer)
-                    if returnLayer == .letters { shift.reset() }
-                    rebuildLayout(cause: "layer_slide_back")
-                    if returnLayer == .letters { refreshAutoCapitalization() }
-                }
-            }
+            layerSwitchEnded(touch, at: point)
         case .emoji:
             onEmojiKey?()
         case .dismiss:
@@ -807,14 +816,6 @@ final class FullKeyboardEngine {
             break
         }
         onChange?()
-    }
-
-    /// The character key under `point` that such a press types on letting go, or nil over
-    /// any other key or off the keys.
-    private func slideTarget(for touch: ActiveTouch, at point: CGPoint) -> KeyboardKey? {
-        guard Self.slidesToType(touch), let under = layout.hitTest(point),
-              under.character != nil, under.kind != touch.key.kind else { return nil }
-        return under
     }
 
     func touchCancelled(id: Int) {
@@ -892,6 +893,7 @@ final class FullKeyboardEngine {
             tokenTaps.removeAll()
         }
         target.deleteBackward()
+        autocorrect.noteDeleteAcrossCorrection(beforeDelete: before, afterDelete: textBefore)
         lastSpaceAt = nil
         didEdit()
     }
@@ -924,6 +926,7 @@ final class FullKeyboardEngine {
         for _ in 0..<max(1, count) {
             target.deleteBackward()
         }
+        autocorrect.noteDeleteAcrossCorrection(beforeDelete: before, afterDelete: textBefore)
         lastSpaceAt = nil
         didEdit()
         typingLog?.context("delete_word")
@@ -1021,7 +1024,7 @@ final class FullKeyboardEngine {
     /// The word a space finished, while the next one is typed: that word's space or mark may
     /// still revise it ("well see" becomes "we'll see"), as Apple's keyboard decides some
     /// words at the next one.
-    private struct FinishedWord {
+    struct FinishedWord {
         /// The word as it reads now.
         var text: String
         /// As you typed it: one you gave an apostrophe yourself is never revised.
@@ -1034,7 +1037,7 @@ final class FullKeyboardEngine {
         var space: CGPoint?
     }
 
-    private var finishedWord: FinishedWord?
+    var finishedWord: FinishedWord?
 
     /// Corrects the word before the cursor as `ending` (a space or a closing mark) finishes
     /// it, and revises the word before it now that this one follows (`AutocorrectEngine.
@@ -1043,6 +1046,13 @@ final class FullKeyboardEngine {
     private func finishWord(ending: String) -> Bool {
         let before = textBefore ?? ""
         guard let token = AutocorrectEngine.currentToken(in: before) else { return false }
+        if field.takesWords, target.autocorrectionType != .no,
+           let undone = autocorrect.consumeDismantledRetype(beforeInput: before) {
+            for change in undone {
+                learning?.record(.undone, typed: change.to, final: change.from, language: change.language?.rawValue)
+            }
+            return false
+        }
         if let finished = finishedWord, before == finished.before + token,
            let taps = finished.taps, let space = finished.space, field.takesWords, target.autocorrectionType != .no,
            let merged = autocorrect.merge(
@@ -1122,39 +1132,6 @@ final class FullKeyboardEngine {
         autocorrect.recordAppliedCorrection(original: original, corrected: corrected, anchor: anchor, changes: changes)
     }
 
-    /// The strip's revert: what you typed back in place of the latest autocorrection, without
-    /// the space or mark delete took, as Apple's bubble puts it back; space then keeps it.
-    /// Learn how I type and Adaptive touch take it as an undone autocorrection.
-    private func revertCorrection() {
-        guard let correction = autocorrect.revertibleCorrection(before: textBefore) else {
-            return refreshSuggestions()
-        }
-        autocorrect.forgetCorrection()
-        typingLog?.edit("autocorrect_undo", [
-            TypingLogField("deleted", .string(correction.corrected)),
-            TypingLogField("inserted", .string(correction.original)),
-            TypingLogField("src", .string("strip")),
-        ])
-        rememberTypingContext(
-            before: textBefore.map { String($0.dropLast(correction.corrected.count)) },
-            inserted: correction.original
-        )
-        for _ in 0..<correction.corrected.count {
-            target.deleteBackward()
-        }
-        tokenTaps.removeAll()
-        finishedWord = nil
-        adaptiveLearning?.undone(original: correction.original)
-        target.insertText(smartened(correction.original))
-        for change in correction.changes {
-            autocorrect.suppressAndKeep(change.from)
-            learning?.record(.undone, typed: change.to, final: change.from, language: change.language?.rawValue)
-        }
-        lastSpaceAt = nil
-        didEdit()
-        typingLog?.context("revert")
-    }
-
     /// The taps of the word being typed when every letter came from a key, else nil.
     private var currentTokenTaps: [CGPoint]? {
         let taps = tokenTaps.compactMap { $0 }
@@ -1192,7 +1169,7 @@ final class FullKeyboardEngine {
                 return
             }
         }
-        if DoubleSpacePeriod.shouldReplace(before: textBefore, lastSpaceAt: lastSpaceAt, now: now) {
+        if DoubleSpacePeriod.shouldReplace(before: textBefore, lastSpaceAt: lastSpaceAt, now: now, field: field) {
             typingLog?.edit("double_space_period", [
                 TypingLogField("deleted", .string(" ")),
                 TypingLogField("inserted", .string(". ")),
@@ -1290,7 +1267,7 @@ final class FullKeyboardEngine {
     private func syncLearning() {
         autocorrect.applyLearning(
             journal?.typingLearning(for: autocorrect.language) ?? TypingLearning(),
-            partner: journal?.typingLearning(for: autocorrect.partner?.language) ?? TypingLearning()
+            partner: autocorrect.partner.flatMap { journal?.typingLearning(for: $0.language) }
         )
     }
 
@@ -1463,7 +1440,7 @@ final class FullKeyboardEngine {
         }
     }
 
-    private func rebuildLayout(cause: String = "layout") {
+    func rebuildLayout(cause: String = "layout") {
         layout = KeyboardLayout(
             width: width,
             orientation: orientation,

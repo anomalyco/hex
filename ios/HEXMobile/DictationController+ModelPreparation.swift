@@ -241,12 +241,29 @@ extension DictationController {
     func appBecameActive() {
         isInBackground = false
         refreshWarmDuration()
+        resumeInterruptedWarmSessionIfPossible()
         multilingualDownload.appBecameActive()
         keepOnlyThePickedSpeechModel()
         guard preparationFailedInBackground else { return }
         preparationFailedInBackground = false
         if case .failed = phase, !isModelReady {
             prepareModel()
+        }
+    }
+
+    private func resumeInterruptedWarmSessionIfPossible() {
+        guard warmSession.isSuspendedOnInterruption,
+              warmSession.remaining(at: now()) > 0,
+              phase == .ready,
+              !audio.isKeepaliveRunning else {
+            return
+        }
+        do {
+            try audio.startKeepalive()
+            setWarmSession(warmSession.clearingInterruption())
+            publishKeyboardSnapshot()
+        } catch {
+            audio.stopKeepalive()
         }
     }
 
