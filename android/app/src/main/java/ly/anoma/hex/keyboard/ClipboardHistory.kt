@@ -148,13 +148,22 @@ internal object ClipboardHistory {
         update(context, ClipboardRules.add(items, text!!, at))
     }
 
+    /** Labs › Keyboard › Offer what I just copied: the newest copy already tapped, dismissed or typed past, in memory
+     * only (a copy is offered for 2 minutes, so a restarted process at most offers it once more). */
+    private var offered = 0L
+    /** The copy the strip may offer now ([JustCopied.fresh]). */
+    @Synchronized fun fresh(context: Context, now: Long = System.currentTimeMillis()): CopiedText? =
+        JustCopied.fresh(items(context, now), now, offered)
+    /** The copy made at [copiedAt] was tapped, dismissed or typed past: it is never offered again. */
+    @Synchronized fun offered(copiedAt: Long) { offered = maxOf(offered, copiedAt) }
+
     @Synchronized fun pin(context: Context, text: String, on: Boolean) =
         update(context, ClipboardRules.pin(items(context), text, on))
     @Synchronized fun delete(context: Context, text: String) = update(context, ClipboardRules.delete(items(context), text))
     @Synchronized fun clearUnpinned(context: Context) = update(context, ClipboardRules.clear(items(context)))
     /** The lab turned off: every text goes, from memory and from the phone. */
     @Synchronized fun deleteAll(context: Context) {
-        loaded = emptyList(); seen = 0L
+        loaded = emptyList(); seen = 0L; offered = 0L
         file(context).delete()
         changed?.invoke()
     }
