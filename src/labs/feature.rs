@@ -243,7 +243,7 @@ define_features! {
     MeetingAudioSource => labs(meeting_audio_source), "meeting-audio-source", Meetings, Everyone, EVERY, 20261124, extra: ["labs.meeting_audio_source_choice"];
     ConfirmLongCancels => labs(confirm_long_cancels), "confirm-long-cancels", Dictation, Everyone, EVERY, 20261125;
     MiddleMouseDictation => labs(middle_mouse_dictation), "middle-mouse-dictation", Shortcuts, Everyone, MACOS, 20261125;
-    MeetingSpeakerNames => labs(meeting_speaker_names), "speaker-names", Meetings, Everyone, MACOS, 20261127;
+    MeetingSpeakerNames => labs(meeting_speaker_names), "speaker-names", Meetings, Everyone, MACOS_WINDOWS, 20261127;
     ScreenshotAutoClose => labs(screenshot_auto_close), "screenshot-auto-close", Annotate, Everyone, MACOS, 20261130;
     HideMeetingMenuBarTimer => labs(hide_meeting_menu_bar_timer), "hide-meeting-menu-bar-timer", Meetings, Everyone, MACOS, 20261130;
     DictationMenu => labs(dictation_menu), "dictation-menu", Shortcuts, Everyone, MACOS, 20261130;

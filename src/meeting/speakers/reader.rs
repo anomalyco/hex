@@ -20,7 +20,7 @@
 //! id has no way into a log line: everything logged is a [`Sight`] or a
 //! count.
 //!
-//! macOS only, as the [`adapter`](super::adapter) is.
+//! macOS and Windows only, as the [`adapter`](super::adapter) is.
 
 use std::collections::{HashMap, HashSet};
 

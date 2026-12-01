@@ -585,7 +585,7 @@ pub fn record(
         let started = Instant::now();
         // Labs › Speaker names: reads who the call app shows speaking, for
         // as long as the recording runs.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let speaker_reader = speakers::SpeakerReader::start(
             &meeting_dir,
             start.application.as_deref(),
@@ -625,7 +625,7 @@ pub fn record(
         drop(microphone_capture);
         drop(sender);
         drop(sleep_prevention);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         drop(speaker_reader);
 
         manifest.ended_at_ms = Some(now_ms());

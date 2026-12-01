@@ -516,6 +516,8 @@ fn application_and_menu_bar_children_are_not_recursed_into() {
     }
 }
 
+// The probe that sends replies is macOS's alone.
+#[cfg(target_os = "macos")]
 #[test]
 fn deep_reply_json_up_to_default_max_depth_deserializes_cleanly() {
     use crate::accessibility::probe::{Reading, Reply};

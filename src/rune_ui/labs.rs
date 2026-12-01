@@ -690,9 +690,14 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // macOS's menu bar, capsule, and Meetings pane offer the switch.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingMicrophoneMute, None));
-            // macOS's Accessibility client reads the call app's window.
+        }
+        // macOS's Accessibility client and Windows's UI Automation reader
+        // read the call app's window.
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
             rows.push(row(Feature::MeetingSpeakerNames, None));
-            // macOS's status item shows the elapsed time beside the mark.
+        }
+        // macOS's status item shows the elapsed time beside the mark.
+        if cfg!(target_os = "macos") {
             rows.push(row(Feature::HideMeetingMenuBarTimer, None));
         }
         // macOS's status item lists them, from the meeting controller's own
