@@ -26,6 +26,28 @@ pub enum CapsuleKeys {
 }
 
 #[cfg_attr(target_os = "linux", allow(dead_code))]
+/// How far an edit or caret move steps in the open search field.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextStep {
+    Char,
+    Word,
+    Line,
+}
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+/// An editing key in the open search field (`CapsuleKeys::List`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EditKey {
+    Backspace(TextStep),
+    Delete(TextStep),
+    Left { step: TextStep, shift: bool },
+    Right { step: TextStep, shift: bool },
+    Home { shift: bool },
+    End { shift: bool },
+    SelectAll,
+}
+
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 /// A key the capsule gets from Hex's tap, or from the Windows keyboard hook.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum CapsuleKey {
@@ -35,7 +57,7 @@ pub enum CapsuleKey {
     Escape,
     /// What a key types in the list, in the active layout.
     Text(String),
-    Backspace,
+    Edit(EditKey),
     Up,
     Down,
     /// Return or Enter, ⇧ for always.
@@ -90,4 +112,80 @@ pub(super) fn takes(keys: CapsuleKeys, key: &CapsuleKey) -> bool {
 /// that begins with something other than a space.
 pub fn opens_search(typed: &str) -> bool {
     typed.chars().next().is_some_and(|c| !c.is_whitespace())
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// What the tap does with a key press while the list is open.
+#[derive(Debug, Eq, PartialEq)]
+pub enum ListTap {
+    /// Not the list's: ⌘ or ⌃ held, or one of Hex's shortcuts.
+    Pass,
+    /// Kept from the app; the list does nothing with it.
+    Swallow,
+    Key(CapsuleKey),
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_select_all(code: u16, typed: &str) -> bool {
+    #[cfg(target_os = "macos")]
+    if let Some(matches) = crate::keyboard::is_command_char(code, 'a') {
+        return matches;
+    }
+    typed.eq_ignore_ascii_case("a") || (typed.is_empty() && code == 0)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+/// The list's reading of a key press, `typed` being what it types in the
+/// active layout.
+pub fn list_key(code: u16, flags: u64, typed: &str) -> ListTap {
+    const COMMAND: u64 = 1 << 20;
+    const OPTION: u64 = 1 << 19;
+    const CONTROL: u64 = 1 << 18;
+    const SHIFT: u64 = 1 << 17;
+    if flags & CONTROL != 0 {
+        return ListTap::Pass;
+    }
+    let shift = flags & SHIFT != 0;
+    if flags & COMMAND != 0 {
+        if flags & OPTION != 0 {
+            return ListTap::Pass;
+        }
+        let edit = match code {
+            51 if !shift => EditKey::Backspace(TextStep::Line),
+            123 => EditKey::Left {
+                step: TextStep::Line,
+                shift,
+            },
+            124 => EditKey::Right {
+                step: TextStep::Line,
+                shift,
+            },
+            _ if !shift && is_select_all(code, typed) => EditKey::SelectAll,
+            _ => return ListTap::Pass,
+        };
+        return ListTap::Key(CapsuleKey::Edit(edit));
+    }
+    let step = if flags & OPTION != 0 {
+        TextStep::Word
+    } else {
+        TextStep::Char
+    };
+    let key = match code {
+        53 => CapsuleKey::Escape,
+        36 | 76 => CapsuleKey::Return { shift },
+        48 => CapsuleKey::Tab { shift },
+        126 => CapsuleKey::Up,
+        125 => CapsuleKey::Down,
+        51 => CapsuleKey::Edit(EditKey::Backspace(step)),
+        117 => CapsuleKey::Edit(EditKey::Delete(step)),
+        123 => CapsuleKey::Edit(EditKey::Left { step, shift }),
+        124 => CapsuleKey::Edit(EditKey::Right { step, shift }),
+        115 => CapsuleKey::Edit(EditKey::Home { shift }),
+        119 => CapsuleKey::Edit(EditKey::End { shift }),
+        _ => match typed.chars().next() {
+            Some(_) if !typed.chars().any(char::is_control) => CapsuleKey::Text(typed.into()),
+            _ => return ListTap::Swallow,
+        },
+    };
+    ListTap::Key(key)
 }

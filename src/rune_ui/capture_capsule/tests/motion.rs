@@ -1502,7 +1502,11 @@ fn recording_dim_stills() {
     let display = [0.0, 0.0, DISPLAY[0], DISPLAY[1]];
     let window = picker::tests::windows()[0].frame;
     for (name, kind, target) in [
-        ("recording-dim-area", picker::Kind::Area, [340.0, 200.0, 300.0, 180.0]),
+        (
+            "recording-dim-area",
+            picker::Kind::Area,
+            [340.0, 200.0, 300.0, 180.0],
+        ),
         ("recording-dim-window", picker::Kind::Window, window),
     ] {
         for dark in [false, true] {
@@ -1530,16 +1534,76 @@ fn recording_dim_stills() {}
 fn ring_length(rt: &Runtime<CapsuleState>) -> f32 {
     rt.instances
         .iter()
-        .filter(|q| {
-            q.params[1] == rune::render::KIND_SEGMENT && (q.params[0] - 1.5).abs() < 0.01
-        })
+        .filter(|q| q.params[1] == rune::render::KIND_SEGMENT && (q.params[0] - 1.5).abs() < 0.01)
         .map(|q| (q.radii[2] - q.radii[0]).hypot(q.radii[3] - q.radii[1]))
         .sum()
 }
 
 /// The Undo ring drains by about the same small step every frame, stands
-/// still with no frames asked for while the pointer holds it, drains again
-/// from there once it leaves, and asks for nothing once the window ends.
+#[test]
+fn the_live_search_caret_blinks_resets_on_typing_and_keeps_focus_on_list_press() {
+    let (mut rt, _) = live(vec![processing_input(), Input::Routed(guess())]);
+    rt.update(|s, tx| {
+        s.inbox.push(Input::OpenList);
+        tx.wake_after(std::time::Duration::ZERO);
+    });
+    for _ in 0..12 {
+        rt.frame(1.0 / FPS);
+    }
+    assert!(
+        search_caret_x(&rt).is_some(),
+        "caret starts solid when search opens"
+    );
+    // Advance into the off half of the 0.53 s blink cycle (settle ran 1.0 s from t=0,
+    // wait 0.6 s past the latest reset).
+    let mut saw_off = false;
+    let mut saw_on_again = false;
+    for _ in 0..80 {
+        rt.frame(1.0 / FPS);
+        match (saw_off, search_caret_x(&rt).is_some()) {
+            (false, false) => saw_off = true,
+            (true, true) => {
+                saw_on_again = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_off && saw_on_again, "caret blinks off and back on");
+
+    // Advance until caret is in its off phase, then type: it must light immediately.
+    while search_caret_x(&rt).is_some() {
+        rt.frame(1.0 / FPS);
+    }
+    rt.update(|s, tx| {
+        s.inbox.push(Input::Type("s".into()));
+        tx.wake_after(std::time::Duration::ZERO);
+    });
+    rt.frame(1.0 / FPS);
+    assert!(
+        search_caret_x(&rt).is_some(),
+        "typing immediately lights the caret"
+    );
+
+    // Pressing inside the list panel (without releasing on a row) preserves field focus.
+    let [lx, ly, _, _] = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("footer"))
+        .unwrap()
+        .rect;
+    rt.pointer_move(lx + 4.0, ly + 4.0);
+    rt.frame(1.0 / FPS);
+    rt.pointer_down(lx + 4.0, ly + 4.0);
+    rt.frame(1.0 / FPS);
+    rt.pointer_up(lx + 4.0, ly + 4.0);
+    rt.frame(1.0 / FPS);
+    assert!(
+        search_caret_x(&rt).is_some(),
+        "pressing on the list panel does not blur the search field"
+    );
+}
+
 #[test]
 fn the_undo_ring_drains_every_frame_holds_under_the_pointer_and_rests() {
     let stage = |s| In(Input::Stage(s));
@@ -1614,8 +1678,7 @@ fn the_undo_ring_drains_every_frame_holds_under_the_pointer_and_rests() {
             holds > 30,
             "{name}: the pointer held the ring for {holds} frames"
         );
-        let ends: std::collections::BTreeSet<_> =
-            drains.iter().map(|d| d.2.to_bits()).collect();
+        let ends: std::collections::BTreeSet<_> = drains.iter().map(|d| d.2.to_bits()).collect();
         assert_eq!(
             ends.len(),
             2,

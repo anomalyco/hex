@@ -266,8 +266,8 @@ pub(crate) enum Input {
     OpenList,
     /// Typed into the open list's field.
     Type(String),
-    /// Backspace in the open list's field.
-    Backspace,
+    /// Editing or moving the caret in the open list's field.
+    Edit(crate::capture_host::EditKey),
     /// Up and Down in the open list.
     Move(i32),
     /// Return (or ⇧Return, `always`) in the open list.
@@ -1628,9 +1628,10 @@ mod tests {
         assert_eq!(flow.keys(), None);
         flow.input(Input::OpenList, 9.0);
         assert_eq!(flow.keys(), Some(CapsuleKeys::List));
+        use crate::capture_host::{EditKey, TextStep};
         flow.input(Input::Type("ho".into()), 9.1);
         flow.input(Input::Type("x".into()), 9.2);
-        flow.input(Input::Backspace, 9.3);
+        flow.input(Input::Edit(EditKey::Backspace(TextStep::Char)), 9.3);
         assert_eq!(done(&flow, 9.3).open.unwrap().0.text, "ho");
         flow.input(Input::SendRow(0), 9.4);
         assert_eq!(flow.keys(), None, "a send takes no keys: Undo is a click");
@@ -1644,12 +1645,15 @@ mod tests {
     /// and the caret follows the text.
     #[test]
     fn the_search_field_edits_at_its_caret() {
+        use crate::capture_host::{EditKey, TextStep};
         let mut flow = Flow::new();
         flow.input(Input::Stage(Stage::Recording), 0.0);
-        flow.input(Input::Routed(rule()), 2.0);
+        flow.input(Input::Routed(guess()), 2.0);
         flow.input(Input::OpenList, 9.0);
         let field = |flow: &Flow| done(flow, 9.5).open.unwrap().0;
+        let selected = |flow: &Flow| done(flow, 9.5).open.unwrap().1.selected;
         assert_eq!(field(&flow).text, "");
+        assert!(field(&flow).focused, "opening search focuses its field");
 
         flow.input(Input::Type("hé".into()), 9.1);
         flow.input(Input::Type("x".into()), 9.2);
@@ -1657,17 +1661,57 @@ mod tests {
         assert_eq!(typed.text, "héx");
         assert_eq!(typed.range(), (4, 4), "the caret sits after what's typed");
 
-        flow.input(Input::Backspace, 9.3);
-        flow.input(Input::Backspace, 9.3);
-        let typed = field(&flow);
-        assert_eq!(typed.text, "h");
-        assert_eq!(typed.range(), (1, 1));
+        // Moving the caret keeps the highlighted session row; typing or
+        // deleting text resets the highlight to the top match.
+        flow.input(Input::Type("".into()), 9.21);
+        flow.input(Input::Edit(EditKey::SelectAll), 9.22);
+        assert_eq!(field(&flow).range(), (0, 4));
+        flow.input(Input::Type("se er".into()), 9.23);
+        assert_eq!(field(&flow).text, "se er");
+        flow.input(Input::Edit(EditKey::Backspace(TextStep::Word)), 9.24);
+        assert_eq!(field(&flow).text, "se ");
+        flow.input(Input::Edit(EditKey::Backspace(TextStep::Line)), 9.25);
+        assert_eq!(field(&flow).text, "");
 
-        flow.input(Input::Backspace, 9.4);
-        flow.input(Input::Backspace, 9.4);
-        let typed = field(&flow);
-        assert_eq!(typed.text, "", "Backspace on an empty field does nothing");
-        assert_eq!(typed.range(), (0, 0));
+        flow.input(Input::Move(1), 9.26);
+        assert_eq!(selected(&flow), 1);
+        flow.input(Input::Type("hx".into()), 9.27);
+        assert_eq!(
+            selected(&flow),
+            0,
+            "typing resets row selection to top match"
+        );
+        flow.input(Input::Edit(EditKey::Backspace(TextStep::Line)), 9.28);
+        flow.input(Input::Type("e".into()), 9.29);
+        // Move caret without changing text while multiple sessions match ("SEER", "HEX", "HOME").
+        flow.input(Input::Move(1), 9.30);
+        assert_eq!(selected(&flow), 1);
+        flow.input(
+            Input::Edit(EditKey::Left {
+                step: TextStep::Char,
+                shift: false,
+            }),
+            9.31,
+        );
+        assert_eq!(field(&flow).range(), (0, 0));
+        assert_eq!(
+            selected(&flow),
+            1,
+            "pure caret movement preserves Up/Down row highlight"
+        );
+        flow.input(Input::Type("s".into()), 9.32);
+        assert_eq!(field(&flow).text, "se");
+        assert_eq!(field(&flow).range(), (1, 1));
+        flow.input(Input::Edit(EditKey::Delete(TextStep::Char)), 9.33);
+        assert_eq!(field(&flow).text, "s");
+        flow.input(Input::Edit(EditKey::Backspace(TextStep::Char)), 9.34);
+        flow.input(Input::Edit(EditKey::Backspace(TextStep::Char)), 9.35);
+        assert_eq!(
+            field(&flow).text,
+            "",
+            "Backspace on an empty field does nothing"
+        );
+        assert_eq!(field(&flow).range(), (0, 0));
     }
 
     #[test]

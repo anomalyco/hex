@@ -21,7 +21,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use super::Disposition;
 use super::disposition::Handled;
 use super::modifiers::ModifierState;
-use crate::capture_host::{CapsuleKey, capsule_key, list_open, suggesting, takes_text};
+use crate::capture_host::{
+    CapsuleKey, EditKey, TextStep, capsule_key, list_open, suggesting, takes_text,
+};
 
 /// Which of the capsule's states takes keys now: the typed search takes every
 /// key it edits with (`CapsuleKeys::List`), the suggestions only what their
@@ -82,15 +84,26 @@ impl Tap {
     ) -> Tap {
         let tap = match vk as u16 {
             VK_ESCAPE => Tap::Key(CapsuleKey::Escape),
-            VK_BACK => Tap::Key(CapsuleKey::Backspace),
+            VK_BACK => Tap::Key(CapsuleKey::Edit(EditKey::Backspace(TextStep::Char))),
             VK_UP => Tap::Key(CapsuleKey::Up),
             VK_DOWN => Tap::Key(CapsuleKey::Down),
             VK_RETURN => Tap::Key(CapsuleKey::Return { shift }),
             VK_TAB => Tap::Key(CapsuleKey::Tab { shift }),
-            // The rest of the keys a caret takes: Delete, Left and Right, Home
-            // and End, Page Up and Page Down, Insert. The capsule has no key for
-            // them, but the app behind must not get them while the search has
-            // the field. Over the suggestions they pass, as below.
+            VK_DELETE if mode == Mode::Search => {
+                Tap::Key(CapsuleKey::Edit(EditKey::Delete(TextStep::Char)))
+            }
+            VK_LEFT if mode == Mode::Search => Tap::Key(CapsuleKey::Edit(EditKey::Left {
+                step: TextStep::Char,
+                shift,
+            })),
+            VK_RIGHT if mode == Mode::Search => Tap::Key(CapsuleKey::Edit(EditKey::Right {
+                step: TextStep::Char,
+                shift,
+            })),
+            VK_HOME if mode == Mode::Search => Tap::Key(CapsuleKey::Edit(EditKey::Home { shift })),
+            VK_END if mode == Mode::Search => Tap::Key(CapsuleKey::Edit(EditKey::End { shift })),
+            // Over the suggestions caret keys pass; in the search Page Up,
+            // Page Down and Insert stay kept from the app behind.
             VK_DELETE | VK_LEFT | VK_RIGHT | VK_HOME | VK_END | VK_PRIOR | VK_NEXT | VK_INSERT => {
                 Tap::Swallow
             }
@@ -341,13 +354,18 @@ impl Keys {
             return Tap::Pass;
         };
         let held = held();
+        let shift = held.left_shift || held.right_shift;
         if chord(&held) {
-            // Ctrl, Alt and the Windows key make a shortcut's chord, not typing;
-            // AltGr arrives as Ctrl and Alt, so its characters stay the layout's
-            // for the app in front.
+            // Standard text-field Ctrl chords edit in the open search; Alt,
+            // Win, and AltGr (Ctrl+Alt) stay the foreground app's.
+            if mode == Mode::Search
+                && ctrl_only(&held)
+                && let Some(edit) = ctrl_edit(vk, shift)
+            {
+                return Tap::Key(CapsuleKey::Edit(edit));
+            }
             return Tap::Pass;
         }
-        let shift = held.left_shift || held.right_shift;
         if opening.text {
             let caps = self.caps_lock();
             Tap::read(mode, vk, scan, shift, || typed(vk, scan, shift, caps))
@@ -424,6 +442,33 @@ fn chord(held: &ModifierState) -> bool {
         || held.right_alt
         || held.left_windows
         || held.right_windows
+}
+
+fn ctrl_only(held: &ModifierState) -> bool {
+    (held.left_control || held.right_control)
+        && !held.left_alt
+        && !held.right_alt
+        && !held.left_windows
+        && !held.right_windows
+}
+
+fn ctrl_edit(vk: u32, shift: bool) -> Option<EditKey> {
+    match vk as u16 {
+        0x41 if !shift => Some(EditKey::SelectAll),
+        VK_BACK if !shift => Some(EditKey::Backspace(TextStep::Word)),
+        VK_DELETE if !shift => Some(EditKey::Delete(TextStep::Word)),
+        VK_LEFT => Some(EditKey::Left {
+            step: TextStep::Word,
+            shift,
+        }),
+        VK_RIGHT => Some(EditKey::Right {
+            step: TextStep::Word,
+            shift,
+        }),
+        VK_HOME => Some(EditKey::Home { shift }),
+        VK_END => Some(EditKey::End { shift }),
+        _ => None,
+    }
 }
 
 /// What `vk` types in the layout the window with keyboard focus uses, read
@@ -529,7 +574,10 @@ mod tests {
         for mode in [Mode::Search, Mode::Suggest] {
             for (vk, key) in [
                 (VK_ESCAPE, CapsuleKey::Escape),
-                (VK_BACK, CapsuleKey::Backspace),
+                (
+                    VK_BACK,
+                    CapsuleKey::Edit(EditKey::Backspace(TextStep::Char)),
+                ),
                 (VK_UP, CapsuleKey::Up),
                 (VK_DOWN, CapsuleKey::Down),
                 (VK_RETURN, CapsuleKey::Return { shift: false }),
@@ -577,13 +625,41 @@ mod tests {
         );
     }
 
-    /// The search keeps the rest of a caret's keys from the app; over the
-    /// suggestions they pass, as they always have.
+    /// The search edits with Delete, Left, Right, Home and End and keeps Page
+    /// Up, Page Down and Insert from the app; over the suggestions they pass.
     #[test]
-    fn the_search_keeps_the_caret_keys_from_the_app() {
-        for vk in [
-            VK_DELETE, VK_LEFT, VK_RIGHT, VK_HOME, VK_END, VK_PRIOR, VK_NEXT, VK_INSERT,
+    fn the_search_edits_with_caret_keys_and_keeps_paging_keys_from_the_app() {
+        for (vk, edit) in [
+            (VK_DELETE, EditKey::Delete(TextStep::Char)),
+            (
+                VK_LEFT,
+                EditKey::Left {
+                    step: TextStep::Char,
+                    shift: false,
+                },
+            ),
+            (
+                VK_RIGHT,
+                EditKey::Right {
+                    step: TextStep::Char,
+                    shift: false,
+                },
+            ),
+            (VK_HOME, EditKey::Home { shift: false }),
+            (VK_END, EditKey::End { shift: false }),
         ] {
+            assert_eq!(
+                Tap::read(Mode::Search, u32::from(vk), 0, false, nothing),
+                Tap::Key(CapsuleKey::Edit(edit)),
+                "vk {vk:#x} in the search"
+            );
+            assert_eq!(
+                Tap::read(Mode::Suggest, u32::from(vk), 0, false, nothing),
+                Tap::Pass,
+                "vk {vk:#x} over the suggestions"
+            );
+        }
+        for vk in [VK_PRIOR, VK_NEXT, VK_INSERT] {
             assert_eq!(
                 Tap::read(Mode::Search, u32::from(vk), 0, false, nothing),
                 Tap::Swallow,
@@ -771,7 +847,8 @@ mod tests {
         assert!(!keys.decide(back, 0, false, SEARCH, plain, asks_nothing));
     }
 
-    /// Ctrl, Alt and the Windows key make a chord, not typing.
+    /// Non-editing Ctrl, Alt, AltGr and Windows chords stay the app's, while
+    /// Ctrl+A, Ctrl+Backspace, Ctrl+Delete and Ctrl+Arrow edit in the search.
     #[test]
     fn a_chord_passes() {
         let mut keys = Keys::new();
@@ -785,11 +862,46 @@ mod tests {
                 ..Default::default()
             },
             ModifierState {
+                left_control: true,
+                right_alt: true,
+                ..Default::default()
+            },
+            ModifierState {
                 left_windows: true,
                 ..Default::default()
             },
         ] {
-            assert!(!keys.decide(0x41, 0, true, SEARCH, || held, asks_nothing));
+            assert!(!keys.decide(0x46, 0, true, SEARCH, || held, asks_nothing));
         }
+        let ctrl = || ModifierState {
+            left_control: true,
+            ..Default::default()
+        };
+        assert!(!keys.decide(0x41, 0, true, SUGGEST, ctrl, asks_nothing));
+        let mut received = Vec::new();
+        for (vk, down) in [
+            (0x41_u32, true),
+            (0x41, false),
+            (u32::from(VK_BACK), true),
+            (u32::from(VK_BACK), false),
+            (u32::from(VK_LEFT), true),
+            (u32::from(VK_LEFT), false),
+        ] {
+            assert!(keys.decide(vk, 0, down, SEARCH, ctrl, |key| {
+                received.push(key);
+                true
+            }));
+        }
+        assert_eq!(
+            received,
+            [
+                CapsuleKey::Edit(EditKey::SelectAll),
+                CapsuleKey::Edit(EditKey::Backspace(TextStep::Word)),
+                CapsuleKey::Edit(EditKey::Left {
+                    step: TextStep::Word,
+                    shift: false,
+                }),
+            ]
+        );
     }
 }

@@ -17,7 +17,7 @@ pub(super) fn tone(cue: Cue) -> crate::feedback::Tone {
 pub(super) fn view(s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> El {
     s.reduced.set(cx.is_reduced_motion());
     let p = Paint::new(cx.system_dark(), cx.env().scale);
-    let capsule = capsule(p, &s.surface, &s.live, cx);
+    let capsule = capsule(p, s, cx);
     if s.backdrop {
         return el()
             .size(PANEL_W, PANEL_H)
@@ -51,13 +51,11 @@ pub(super) fn presence(surface: &Surface, rect: [f32; 4], reduced: bool) -> Tran
 /// buttons and the list are its `.hit()` boxes (and, on Windows, the open
 /// search's field, which has no tap there to feed it): a click anywhere else
 /// on it reaches the app beneath, and hover still comes from the pointer.
-pub(super) fn capsule(
-    p: Paint,
-    surface: &Surface,
-    live: &Animated,
-    cx: &mut Cx<CapsuleState>,
-) -> El {
+pub(super) fn capsule(p: Paint, s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> El {
+    let surface = &s.surface;
+    let live = &s.live;
     let reduced = cx.is_reduced_motion() || surface.reduced;
+    let caret_on = s.caret_visible();
     if surface.reduced {
         cx.reduced_motion(true);
     }
@@ -106,7 +104,7 @@ pub(super) fn capsule(
         .dissolve();
     for shown in &surface.items {
         let transition = presence(surface, shown.rect, reduced);
-        content = content.child(item(p, surface, live, shown).transition(transition));
+        content = content.child(item(p, s, shown, caret_on).transition(transition));
     }
     let clip = el()
         .key("clip")
@@ -122,7 +120,8 @@ pub(super) fn capsule(
         ..
     }) = &surface.pres
     {
-        root = root.child(list_view(p, list, typed, x, w, reduced));
+        let typed = s.search_edit(typed);
+        root = root.child(list_view(p, list, typed, caret_on, x, w, reduced));
     }
     if let Pres::Done(Done {
         always_popover: Some(config),
@@ -200,7 +199,9 @@ pub(super) fn press(id: Id) -> impl Fn(&mut CapsuleState, &mut Tx) + 'static {
     move |s: &mut CapsuleState, tx: &mut Tx| s.click(id, tx)
 }
 
-pub(super) fn item(p: Paint, surface: &Surface, live: &Animated, shown: &Shown) -> El {
+pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) -> El {
+    let surface = &s.surface;
+    let live = &s.live;
     let c = &p.k.c;
     let id = shown.id;
     let base = placed(row().center(), shown).trace_name(id.trace_key());
@@ -554,10 +555,10 @@ pub(super) fn item(p: Paint, surface: &Surface, live: &Animated, shown: &Shown) 
                 Pres::Done(Done {
                     open: Some((typed, _)),
                     ..
-                }) => typed,
+                }) => s.search_edit(typed),
                 _ => &empty,
             };
-            let text = field(p, base, typed);
+            let text = field(p, base, typed, caret_on);
             // Windows takes the field's clicks in the overlay's input shape
             // (Rune's native regions): without a hit box there, the window
             // stays click-through over it and a click lands on the app in
@@ -646,17 +647,34 @@ pub(super) fn key_parts<S: AsRef<str>>(keys: &[S]) -> Vec<String> {
 /// The open capsule's field: the kit's search field over the typed
 /// text. The capsule never takes key focus, so the field always reads as
 /// focused and Hex's tap feeds it ([`flow::Input::Type`]).
-pub(super) fn field(p: Paint, base: El, typed: &rune::TextEdit) -> El {
+pub(super) fn field(p: Paint, base: El, typed: &rune::TextEdit, caret_on: bool) -> El {
+    let c = &p.k.c;
     let mut edit = typed.clone();
+    edit.set_single_line(true);
     edit.focused = true;
-    let input = TextInput::new(&edit)
-        .placeholder(tr("Send to…"))
+    let caret = p.k.alpha(c.text_base, if caret_on { 1.0 } else { 0.0 });
+    let input = rune::text_input(&edit, p.k.ty.ui_compact)
+        .single_line()
+        .key("input")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .color(c.text_base)
+        .placeholder(tr("Send to…"), c.text_faint)
+        .caret(caret, p.k.selection())
         .label(tr("Send to"))
-        .leading_icon(p.k.glyph.search)
-        .width(None)
-        .height(CHIP_H)
-        .build(p.k);
-    base.trace_name("field").child(input.grow(1.0))
+        .on_edit(CapsuleState::search_edit_mut);
+    base.role("textbox")
+        .cursor(rune::Cursor::Text)
+        .trace_name("field")
+        .gap(BADGE_GAP)
+        .px(ROW_PX)
+        .child(
+            rune::icon(p.k.glyph.search, 16.0)
+                .color(p.muted())
+                .a11y_hidden(),
+        )
+        .child(input)
 }
 
 /// The finished capsule's check, or its warning: its ink spans 12…20,

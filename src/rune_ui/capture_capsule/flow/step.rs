@@ -300,13 +300,16 @@ impl Flow {
                         Dest::new(to.clone(), tr("queued")).session(session.unwrap_or(to)),
                     ],
                 });
+                let mut open = Open {
+                    typing: true,
+                    ..Open::suggesting()
+                };
+                open.query.set_single_line(true);
+                open.query.focused = true;
                 let mut routed = Routed {
                     route,
                     at: now,
-                    open: Some(Open {
-                        typing: true,
-                        ..Open::suggesting()
-                    }),
+                    open: Some(open),
                     taken_back: false,
                     already_with: None,
                     taken_from: None,
@@ -325,22 +328,30 @@ impl Flow {
                         open.typing = true;
                         open.back = true;
                         open.selected = open.pointed.unwrap_or(0);
+                        open.query.set_single_line(true);
+                        open.query.focused = true;
                     }
-                    Some(_) => {}
+                    Some(open) => {
+                        open.query.set_single_line(true);
+                        open.query.focused = true;
+                    }
                     None => {
                         // A guess opens on itself; a rule on the next best place.
                         let selected = usize::from(matches!(routed.route, Route::Rule { .. }));
-                        routed.open = Some(Open {
+                        let mut open = Open {
                             selected,
                             typing: true,
                             ..Open::suggesting()
-                        });
+                        };
+                        open.query.set_single_line(true);
+                        open.query.focused = true;
+                        routed.open = Some(open);
                     }
                 }
                 clamp(&mut routed);
                 Phase::Routed(routed)
             }
-            (Phase::Routed(mut routed), input @ (Input::Type(_) | Input::Backspace)) => {
+            (Phase::Routed(mut routed), input @ (Input::Type(_) | Input::Edit(_))) => {
                 // Typed over the suggestions: the search opens with it, and
                 // Escape goes back to them.
                 if let (Input::Type(_), Some(open)) = (&input, routed.open.as_mut())
@@ -350,13 +361,23 @@ impl Flow {
                     open.back = true;
                 }
                 if let Some(open) = routed.open.as_mut().filter(|open| open.typing) {
-                    match input {
-                        Input::Type(typed) => open.query.insert(&typed),
-                        _ => backspace(&mut open.query),
+                    open.query.set_single_line(true);
+                    open.query.focused = true;
+                    let changed = match input {
+                        Input::Type(typed) => {
+                            let before = open.query.text.clone();
+                            open.query.insert(&typed);
+                            open.query.text != before
+                        }
+                        Input::Edit(edit) => apply_edit(&mut open.query, edit),
+                        _ => false,
+                    };
+                    if changed {
+                        open.selected = 0;
+                        open.pointed = None;
                     }
-                    open.selected = 0;
-                    open.pointed = None;
                 }
+                clamp(&mut routed);
                 Phase::Routed(routed)
             }
             (Phase::Routed(mut routed), Input::Move(by)) => {

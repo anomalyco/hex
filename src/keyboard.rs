@@ -273,6 +273,13 @@ pub fn command_character(code: u16) -> Option<char> {
         .map(|(character, _)| *character)
 }
 
+/// Whether `code` is the key for `character` on the active layout's Command
+/// layer, read from the published snapshot only (never TIS).
+#[cfg(hex_capture)]
+pub fn is_command_char(code: u16, character: char) -> Option<bool> {
+    Some(KEY_CODES.get()?.key_code(character, true) == Some(code))
+}
+
 /// GUI startup must build this snapshot on the main thread before starting
 /// workers; [`refresh_layout`] rebuilds it there when the selected input
 /// source changes. Lookups, including misses, never re-enter TIS/TSM from a
