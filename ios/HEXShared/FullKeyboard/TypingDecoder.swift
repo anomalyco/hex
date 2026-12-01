@@ -415,17 +415,30 @@ nonisolated struct TypingDecoder {
         /// The space bar's keycap as on the unsplit keyboard (both bars on a split one), or
         /// nil when unknown: a bottom-row tap above it may have been meant for space.
         var space: CGRect?
+        /// Optional per-key Gaussian spreads in points; nil keeps stock isotropic spreads.
+        var perKeySpread: [Character: CGSize]?
 
-        init(centres: [Character: CGPoint], pitch: CGSize, bottomRowY: CGFloat, space: CGRect? = nil) {
+        init(
+            centres: [Character: CGPoint],
+            pitch: CGSize,
+            bottomRowY: CGFloat,
+            space: CGRect? = nil,
+            perKeySpread: [Character: CGSize]? = nil
+        ) {
             self.centres = centres
             self.pitch = pitch
             self.bottomRowY = bottomRowY
             self.space = space
+            self.perKeySpread = perKeySpread
         }
 
         /// The letter keys of `layout` (nil off the letters page). `offsets` (in points, by
         /// letter) moves a centre to where you tend to tap it.
-        init?(layout: KeyboardLayout, offsets: [Character: CGVector] = [:]) {
+        init?(
+            layout: KeyboardLayout,
+            offsets: [Character: CGVector] = [:],
+            perKeySpread: [Character: CGSize]? = nil
+        ) {
             guard layout.layer == .letters else { return nil }
             var centres: [Character: CGPoint] = [:]
             var bottom: CGFloat = 0
@@ -451,7 +464,8 @@ nonisolated struct TypingDecoder {
                     height: m.keyHeight + m.rowGap
                 ),
                 bottomRowY: bottom,
-                space: space
+                space: space,
+                perKeySpread: perKeySpread
             )
         }
     }
@@ -542,7 +556,8 @@ nonisolated struct TypingDecoder {
         guard taps.count == typed.count, !typed.isEmpty, let letters = model.encode(typed),
               !letters.contains(where: { $0 == model.apostropheCode }) else { return nil }
         let centres = codeCentres(keys)
-        let costs = taps.map { tapCosts($0, centres: centres, keys: keys) }
+        let spreads = codeSpreads(keys)
+        let costs = taps.map { tapCosts($0, centres: centres, spreads: spreads, keys: keys) }
         let prev = previous.flatMap { model.index(of: $0) }
 
         var literalCost = 0.0
@@ -682,18 +697,47 @@ nonisolated struct TypingDecoder {
         return out
     }
 
+    private func codeSpreads(_ keys: Keys) -> [CGSize?]? {
+        guard let spreads = keys.perKeySpread, !spreads.isEmpty else { return nil }
+        let baseSx = Double(keys.pitch.width) * parameters.sigmaX
+        let baseSy = Double(keys.pitch.height) * parameters.sigmaY
+        var out = [CGSize?](repeating: nil, count: model.characters.count)
+        for (c, s) in spreads {
+            guard let code = model.codes[c] else { continue }
+            out[Int(code)] = CGSize(
+                width: min(1.35 * baseSx, max(0.85 * baseSx, Double(s.width))),
+                height: min(1.35 * baseSy, max(0.85 * baseSy, Double(s.height)))
+            )
+        }
+        return out
+    }
+
     /// Each letter code's cost for one tap, in nats above the likeliest letter's. An accented
     /// letter costs at most its base letter's plus `accentCost` (é on an English or Spanish
     /// layout, ñ typed with n); one with neither key is impossible (infinity).
-    private func tapCosts(_ p: CGPoint, centres: [CGPoint?], keys: Keys) -> [Double] {
+    private func tapCosts(_ p: CGPoint, centres: [CGPoint?], spreads: [CGSize?]? = nil, keys: Keys) -> [Double] {
         let sx = Double(keys.pitch.width) * parameters.sigmaX
         let sy = Double(keys.pitch.height) * parameters.sigmaY
-        var out = centres.map { centre -> Double in
-            guard let c = centre else { return .infinity }
-            let dx = (Double(p.x) - Double(c.x)) / sx
-            let dy = (Double(p.y) - Double(c.y)) / sy
-            return 0.5 * (dx * dx + dy * dy)
+        let outBase: [Double]
+        if let spreads {
+            outBase = centres.indices.map { code -> Double in
+                guard let c = centres[code] else { return .infinity }
+                let sp = spreads[code]
+                let kx = sp.map { Double($0.width) } ?? sx
+                let ky = sp.map { Double($0.height) } ?? sy
+                let dx = (Double(p.x) - Double(c.x)) / kx
+                let dy = (Double(p.y) - Double(c.y)) / ky
+                return 0.5 * (dx * dx + dy * dy) + log(kx / sx) + log(ky / sy)
+            }
+        } else {
+            outBase = centres.map { centre -> Double in
+                guard let c = centre else { return .infinity }
+                let dx = (Double(p.x) - Double(c.x)) / sx
+                let dy = (Double(p.y) - Double(c.y)) / sy
+                return 0.5 * (dx * dx + dy * dy)
+            }
         }
+        var out = outBase
         // Also from its base key even when it has its own (ñ from n on the Spanish layout):
         // whichever is cheaper.
         let raw = out
@@ -880,7 +924,8 @@ nonisolated struct TypingDecoder {
               let reach = rowCost(of: space, keys: keys), reach <= parameters.mergeReach else { return nil }
         let taps = firstTaps + [space] + secondTaps
         let centres = codeCentres(keys)
-        let costs = taps.map { tapCosts($0, centres: centres, keys: keys) }
+        let spreads = codeSpreads(keys)
+        let costs = taps.map { tapCosts($0, centres: centres, spreads: spreads, keys: keys) }
         let prev = previous.flatMap { model.index(of: $0) }
         // The two words as space would leave them: each as typed or its likeliest reading
         // ("i dkdnt" is "I didn't", never "obedient").
@@ -1045,7 +1090,8 @@ extension TypingDecoder {
               !letters.contains(where: { $0 == model.apostropheCode }),
               let codes = model.encode(reading.lowercased()) else { return false }
         let centres = codeCentres(keys)
-        let costs = taps.map { tapCosts($0, centres: centres, keys: keys) }
+        let spreads = codeSpreads(keys)
+        let costs = taps.map { tapCosts($0, centres: centres, spreads: spreads, keys: keys) }
         let prev = previous.flatMap { model.index(of: $0) }
         var literalCost = 0.0
         for (i, code) in letters.enumerated() {
