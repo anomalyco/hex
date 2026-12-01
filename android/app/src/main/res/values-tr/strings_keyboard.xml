@@ -37,7 +37,7 @@
     <string name="keyboard_suggest">Öner: %1$s</string>
     <string name="keyboard_suggest_emoji">Emoji öner: %1$s</string>
     <string name="keyboard_menu">Hex menüsü</string>
-    <string name="keyboard_menu_open">"Hex menüsü  ›"</string>
+    <string name="keyboard_menu_open">Hex menüsü</string>
     <string name="keyboard_menu_done">Bitti</string>
     <string name="keyboard_numbers">Rakamlar ve simgeler</string>
     <string name="keyboard_letters">Harfler</string>

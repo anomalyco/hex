@@ -37,7 +37,7 @@
     <string name="keyboard_suggest">建议 %1$s</string>
     <string name="keyboard_suggest_emoji">建议表情符号 %1$s</string>
     <string name="keyboard_menu">Hex 菜单</string>
-    <string name="keyboard_menu_open">"Hex 菜单  ›"</string>
+    <string name="keyboard_menu_open">Hex 菜单</string>
     <string name="keyboard_menu_done">完成</string>
     <string name="keyboard_numbers">数字和符号</string>
     <string name="keyboard_letters">字母</string>
