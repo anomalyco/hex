@@ -56,6 +56,27 @@ internal class SpeechEdges(private val rate: Int = 16_000) {
     }
 }
 
+/** A microphone's own noise never reads exactly 0, so this long a run of nothing but zero samples, before any other,
+ * means the phone muted the capture (Samsung's Modes and Routines when Hex isn't allowed, Android's microphone access
+ * switch): the recorder starts and reports recording, but every buffer is silence. */
+internal const val SILENCED_MS = 1000
+
+/** Said instead of "No speech heard" when [Silenced] ends a dictation. */
+internal const val MIC_MUTED_NOTE = "The phone muted the microphone"
+
+/** Whether a recording has so far read only exact zeros for [SILENCED_MS], fed its samples in order (leaving out the
+ * head Labs › Dictation sounds zeroes itself). Once one sample isn't 0 it never is. */
+internal class Silenced(private val rate: Int = 16_000) {
+    private var zeros = 0
+    private var live = false
+    fun block(pcm: ShortArray, from: Int, to: Int): Boolean {
+        if (live) return false
+        for (i in from until to) if (pcm[i].toInt() != 0) { live = true; return false }
+        zeros += to - from
+        return zeros >= rate * SILENCED_MS / 1000
+    }
+}
+
 /** Names a dictation's decode to whisper.cpp, in this process (Home and the keyboard share the model). */
 private val jobs = AtomicLong()
 
@@ -339,6 +360,8 @@ internal class MicCapture(
         val edges = SpeechEdges(rate)
         var lastUpdate = 0L
         var recordingStarted = 0L
+        val silence = Silenced(rate)
+        var silenced = false
         try {
             check(record.state == AudioRecord.STATE_INITIALIZED)
             if (!ticket.cancelled && !ticket.finish) {
@@ -356,12 +379,14 @@ internal class MicCapture(
                     } else ticket.startPending = false
                 }
             }
-            while (!ticket.finish && !ticket.cancelled && count < pcm.size) {
+            while (!ticket.finish && !ticket.cancelled && !silenced && count < pcm.size) {
                 val n = record.read(pcm, count, minOf(block, pcm.size - count), AudioRecord.READ_BLOCKING)
                 check(n > 0)
                 // The start sound and START_GUARD_EXTRA_MS after it are silence to Whisper (0 with the lab off).
                 val muted = startMuteSamples(ticket.startPending, ticket.muteEndsAt, recordingStarted, rate)
                 if (count < muted) pcm.fill(0, count, minOf(count + n, muted))
+                val heardFrom = maxOf(count, muted)
+                if (heardFrom < count + n && silence.block(pcm, heardFrom, count + n)) silenced = true
                 var energy = 0.0
                 for (i in count until count + n) energy += pcm[i].toDouble() * pcm[i]
                 val rms = sqrt(energy / n) / 32768.0
@@ -390,6 +415,11 @@ internal class MicCapture(
         // Only with "setprop log.tag.HexSpeech DEBUG": how much audio arrived, never the audio or its words.
         if (Log.isLoggable(LOG_TAG, Log.DEBUG)) Log.d(LOG_TAG, "captured $count samples, $voiced voiced, kept ${span.first}..${span.last + 1}")
         if (ticket.cancelled) return
+        // A muted capture stops at once with its own note, rather than listening on and reading as a quiet room.
+        if (silenced) {
+            complete(ticket, MIC_MUTED_NOTE, failed = true)
+            return
+        }
         if (voiced < rate / 10 || count < rate / 4) {
             complete(ticket, "No speech heard")
             return

@@ -105,6 +105,9 @@ pub enum RecognitionControl {
     },
     /// What is recording, for `hex status`.
     CaptureStatus { reply: SyncSender<CaptureSnapshot> },
+    /// Transitions an actively held hold-to-talk dictation into hands-free
+    /// locked mode (Labs › Liquid Glass HUD, macOS).
+    LockActive,
     /// `hex capture` (the `capture` experiment; see `capture_host`).
     #[cfg(hex_capture)]
     ScrawlCapture {
@@ -289,6 +292,10 @@ pub fn listen(
 
     #[cfg(hex_capture)]
     let mut capture_was_recording = false;
+    let mut was_holding = crate::labs::liquid_glass_hud() && hotkeys.any_holding();
+    if was_holding {
+        indicator.send(DictationIndicatorEvent::Holding(true));
+    }
 
     while !shutdown.load(Ordering::Relaxed) {
         release = warm_release.reconcile(&input, release);
@@ -386,6 +393,16 @@ pub fn listen(
                             pending_jobs: dictation_worker.pending_count(),
                             microphone_unavailable: input.is_recovering(),
                         });
+                    }
+                    RecognitionControl::LockActive => {
+                        if crate::labs::liquid_glass_hud() && hotkeys.lock_active() {
+                            context.intend();
+                            capture_actions::make_control_capture_intentional(
+                                &input,
+                                release.capture,
+                            )?;
+                            tracing::info!("locked active hold-to-talk dictation from HUD");
+                        }
                     }
                     RecognitionControl::Capture {
                         action,
@@ -967,8 +984,9 @@ pub fn listen(
             // The press is a real capture now: read its page once, here
             // rather than on every provisional press. A tap this loop never
             // sees that way asks when it finishes instead. A capture pressed
-            // while the microphone was released still owes its tone here,
-            // even if the stream has come back since.
+            // while the microphone was released still owes its tone here
+            // once its stream has delivered audio; before that, the audio
+            // owner reports `ReadyIntentional` with the first audio instead.
             context.intend();
             if release.capture {
                 feedback::play(Tone::DictationStart);
@@ -978,6 +996,11 @@ pub fn listen(
         // ends the press first.
         if !hotkey_capture_suspended && input_monitor.pending_events().oldest().is_none() {
             hotkeys.break_chords(CaptureInstant::now());
+        }
+        let now_holding = crate::labs::liquid_glass_hud() && hotkeys.any_holding();
+        if now_holding != was_holding {
+            was_holding = now_holding;
+            indicator.send(DictationIndicatorEvent::Holding(now_holding));
         }
         #[cfg(hex_capture)]
         if let Some(picker) = paste_lab.picker()
@@ -1067,8 +1090,10 @@ pub fn listen(
         while let Some(audio_event) = input.try_recv_event() {
             match audio_event {
                 DictationAudioEvent::ReadyIntentional { .. } => {
-                    // A released microphone opened after the press already
-                    // counted as intentional: read this capture's page now.
+                    // A released microphone delivered its first audio after
+                    // the press already counted as intentional: read this
+                    // capture's page now, and sound the tone only now so its
+                    // output never opens while the microphone starts (#3127).
                     context.intend();
                     if input.is_recording() {
                         feedback::play(Tone::DictationStart);

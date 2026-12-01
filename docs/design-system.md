@@ -99,7 +99,7 @@ values and inside kit controls. Two rails per side govern the window: card edge
 | `CAPSULE.row_px` / `text_rail()` | 10 / 16 | Text rail matches `METRICS.row_px` (icon spine 24, label rail 40) |
 | `CAPSULE.{header_h, row_h, row_gap}` | 36 / 44 / 2 | Recording and ready panel vertical rhythm |
 | `CAPSULE.{island_h, banner_h, close, panel_w}` | 40 / 44 / 28 / 252 | Island, banner, ✕ hit box, and panel width |
-| `overlay_dock::GAP` | 8 | Between floating surfaces sharing a screen edge (meeting capsules, Annotate, the HUD; [capture.md](features/capture.md#overlay-dock)) |
+| `overlay_dock::GAP` | 8 | Between floating surfaces sharing a screen edge (meeting capsules, Annotate, the HUD) |
 
 ## Concentric radius system
 
@@ -210,8 +210,8 @@ missing capability omits the row instead of imitating it.
 - Keep one direct line per control. Don't add intro paragraphs above cards,
   repeat field labels per row, put state words next to switches, or warn
   "cannot be undone" beside a two-step confirmation.
-- Every translated string (`tr`, `tr_fill`, `tr_named`) needs all five
-  languages in [`desktop/i18n.rs`](../src/desktop/i18n.rs);
+- Every translated string (`tr`, `tr_fill`, `tr_named`) needs every
+  language in [`desktop/i18n.rs`](../src/desktop/i18n.rs);
   `every_translated_string_has_every_language` scans each UI source.
   Developer-only panes (Activity, HUD Lab) stay English.
 - Exception: native macOS menus (`macos_rune/status_item.rs` and the app menu in
@@ -221,7 +221,7 @@ missing capability omits the row instead of imitating it.
 ## Verification
 
 ```sh
-# Headless renders of named fixture scenes (`SCENES` in src/rune_ui.rs):
+# Headless renders of named fixture scenes (`SCENES` in src/rune_ui/scenes.rs):
 cargo run -- app -- --list-scenes
 cargo run -- app -- --snap /tmp/hex-modes.png --scene modes
 cargo run -- app -- --snap /tmp/hex-modes-light.png --scene modes --theme light

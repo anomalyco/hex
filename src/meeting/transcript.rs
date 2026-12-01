@@ -31,6 +31,7 @@ use crate::transcription::transcript::{Transcript, TranscriptSegment};
 
 use super::chunk_level;
 use super::echo::{EchoEnvelope, Signal};
+use super::entry::WordTiming;
 use super::speakers::LiveNames;
 use super::{
     AudioPacket, MeetingManifest, MeetingSource, TranscriptEntry, set_owner_only, sync_directory,
@@ -248,6 +249,9 @@ pub(super) struct TrackTranscript {
     source: MeetingSource,
     origin_ms: u64,
     entries: Vec<TranscriptEntry>,
+    /// Native word timings for each entry in `entries` when produced by a
+    /// word-timed model; empty inner vectors for untimed models.
+    entry_words: Vec<Vec<WordTiming>>,
     /// Timed words, in capture-clock milliseconds, of a sentence the next
     /// chunk can still change: one that runs into its overlap.
     words: Vec<TranscriptSegment>,
@@ -262,6 +266,7 @@ impl TrackTranscript {
             source,
             origin_ms,
             entries: Vec::new(),
+            entry_words: Vec::new(),
             words: Vec::new(),
             settled_ms: origin_ms,
         }
@@ -292,12 +297,9 @@ impl TrackTranscript {
         let text = if segmented || !transcript.text.trim().is_empty() {
             transcript.text
         } else {
-            segments
-                .iter()
-                .map(|segment| segment.text.trim())
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join(" ")
+            crate::transcription::cjk_spacing::join_pieces(
+                segments.iter().map(|segment| segment.text.as_str()),
+            )
         };
         let mut incoming: Vec<TranscriptEntry> = if segmented {
             segments
@@ -321,7 +323,16 @@ impl TrackTranscript {
         if chunk.overlap > 0 {
             if segmented {
                 let seam = chunk_ms + samples_ms(chunk.overlap) / 2;
-                self.entries.retain(|entry| entry.start_ms < seam);
+                let mut at = 0;
+                self.entries.retain(|entry| {
+                    let keep = entry.start_ms < seam;
+                    if !keep && at < self.entry_words.len() {
+                        self.entry_words.remove(at);
+                    } else {
+                        at += 1;
+                    }
+                    keep
+                });
                 incoming.retain(|entry| entry.start_ms >= seam);
             }
             if let (Some(previous), Some(first)) = (self.entries.last(), incoming.first_mut()) {
@@ -330,6 +341,7 @@ impl TrackTranscript {
             incoming.retain(|entry| !entry.text.is_empty());
         }
         self.entries.extend(incoming);
+        self.entry_words.resize(self.entries.len(), Vec::new());
     }
 
     /// Joins a chunk's timed words at the seam word by word, so a sentence
@@ -408,7 +420,9 @@ impl TrackTranscript {
                 .take_while(|(index, group)| {
                     let before_seam = |word: &TranscriptSegment| word.start_ms < seam_ms;
                     self.words[group.start..group.end].iter().all(before_seam)
-                        && (self.words[group.end - 1].text.ends_with(['.', '?', '!'])
+                        && (self.words[group.end - 1]
+                            .text
+                            .ends_with(['.', '?', '!', '。', '？', '！'])
                             || groups
                                 .get(index + 1)
                                 .is_some_and(|next| before_seam(&self.words[next.start])))
@@ -422,17 +436,25 @@ impl TrackTranscript {
         for group in groups.into_iter().take(published) {
             let group = words.drain(..group.len()).collect::<Vec<_>>();
             let end_ms = group.iter().map(|word| word.end_ms).max();
-            let text = group
-                .iter()
-                .map(|word| word.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
+            let text = crate::transcription::cjk_spacing::join_pieces(
+                group.iter().map(|word| word.text.as_str()),
+            );
+            let start_ms = group[0].start_ms.max(0) as u64;
+            let timed = group
+                .into_iter()
+                .map(|word| WordTiming {
+                    start_ms: word.start_ms.max(0) as u64,
+                    end_ms: word.end_ms.max(0) as u64,
+                    text: word.text,
+                })
+                .collect();
             self.entries.push(TranscriptEntry::new(
                 self.source,
-                group[0].start_ms as u64,
-                end_ms.unwrap_or_default() as u64,
+                start_ms,
+                end_ms.unwrap_or_default().max(0) as u64,
                 text,
             ));
+            self.entry_words.push(timed);
         }
     }
 }
@@ -444,7 +466,9 @@ fn sentence_groups(words: &[TranscriptSegment]) -> Vec<std::ops::Range<usize>> {
     for (index, word) in words.iter().enumerate() {
         match groups.last_mut() {
             Some(group)
-                if !words[group.end - 1].text.ends_with(['.', '?', '!'])
+                if !words[group.end - 1]
+                    .text
+                    .ends_with(['.', '?', '!', '。', '？', '！'])
                     && word.start_ms.saturating_sub(
                         words[group.clone()]
                             .iter()
@@ -461,116 +485,10 @@ fn sentence_groups(words: &[TranscriptSegment]) -> Vec<std::ops::Range<usize>> {
     groups
 }
 
-/// A word both chunks heard inside their overlap, at nearly the same time,
-/// closest to the overlap's middle: the earlier chunk keeps it and the words
-/// before it, the later chunk supplies what follows. Returns how many pending
-/// words to keep and how many incoming words to skip. Splicing at a shared
-/// word neither drops nor repeats a word whose timestamp shifts across the
-/// middle between the two chunks.
-fn seam_anchor(
-    previous: &[TranscriptSegment],
-    incoming: &[TranscriptSegment],
-    overlap_start_ms: u64,
-    overlap_ms: u64,
-) -> Option<(usize, usize)> {
-    let start = overlap_start_ms as i64;
-    let end = start + overlap_ms as i64;
-    let middle = start + overlap_ms as i64 / 2;
-    let in_overlap = |word: &TranscriptSegment| word.start_ms >= start && word.start_ms < end;
-    let mut best: Option<(i64, usize, usize)> = None;
-    for (kept, old) in previous
-        .iter()
-        .enumerate()
-        .filter(|(_, word)| in_overlap(word))
-    {
-        let old_text = normalize_word(&old.text);
-        if old_text.is_empty() {
-            continue;
-        }
-        for (skipped, new) in incoming
-            .iter()
-            .enumerate()
-            .filter(|(_, word)| in_overlap(word))
-        {
-            if (old.start_ms - new.start_ms).abs() <= SEAM_ANCHOR_MS
-                && normalize_word(&new.text) == old_text
-            {
-                let distance = (old.start_ms - middle).abs();
-                if best.is_none_or(|(best, _, _)| distance < best) {
-                    best = Some((distance, kept + 1, skipped + 1));
-                }
-            }
-        }
-    }
-    best.map(|(_, kept, skipped)| (kept, skipped))
-}
-
-/// Removes words at the start of `next` that repeat the end of `previous`.
-fn strip_repeated_prefix(previous: &str, next: &str) -> String {
-    let previous_words = previous
-        .split_whitespace()
-        .map(normalize_word)
-        .collect::<Vec<_>>();
-    let next_words = next.split_whitespace().collect::<Vec<_>>();
-    let normalized_next = next_words
-        .iter()
-        .map(|word| normalize_word(word))
-        .collect::<Vec<_>>();
-    next_words[repeated_prefix(&previous_words, &normalized_next)..].join(" ")
-}
-
-/// How many words (two to twelve) at the start of `next` repeat the end of
-/// `previous`.
-fn repeated_prefix(previous: &[String], next: &[String]) -> usize {
-    let longest = previous.len().min(next.len()).min(SEAM_MAX_WORDS);
-    (2..=longest)
-        .rev()
-        .find(|&count| previous[previous.len() - count..] == next[..count])
-        .unwrap_or(0)
-}
-
-fn normalize_word(word: &str) -> String {
-    word.chars()
-        .filter(|character| character.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
-fn tokens(text: &str) -> Vec<String> {
-    text.split(|character: char| !character.is_alphanumeric())
-        .filter(|token| !token.is_empty())
-        .map(str::to_lowercase)
-        .collect()
-}
-
-fn tokens_match(left: &str, right: &str) -> bool {
-    if left == right {
-        return true;
-    }
-    let left = left.chars().collect::<Vec<_>>();
-    let right = right.chars().collect::<Vec<_>>();
-    if left.len() < 3 || right.len() < 3 {
-        return false;
-    }
-    let distance = edit_distance(&left, &right);
-    1.0 - distance as f32 / left.len().max(right.len()) as f32 >= ECHO_SIMILARITY
-}
-
-fn edit_distance(left: &[char], right: &[char]) -> usize {
-    let mut previous = (0..=right.len()).collect::<Vec<_>>();
-    let mut current = vec![0; right.len() + 1];
-    for (row, left_char) in left.iter().enumerate() {
-        current[0] = row + 1;
-        for (column, right_char) in right.iter().enumerate() {
-            let substitution = previous[column] + usize::from(left_char != right_char);
-            current[column + 1] = substitution
-                .min(previous[column + 1] + 1)
-                .min(current[column] + 1);
-        }
-        std::mem::swap(&mut previous, &mut current);
-    }
-    previous[right.len()]
-}
+mod seam;
+use seam::{
+    normalize_word, repeated_prefix, seam_anchor, strip_repeated_prefix, tokens, tokens_match,
+};
 
 /// Drops microphone utterances that echo remote speech, which happens when
 /// the call plays through speakers. An utterance is echo when the signal
@@ -582,6 +500,19 @@ pub(super) fn suppress_echo(
     entries: Vec<TranscriptEntry>,
     signal: impl Fn(u64, u64) -> Option<Signal>,
 ) -> (Vec<TranscriptEntry>, u64) {
+    let (dropped, dropped_utterances) = suppress_echo_mask(&entries, signal);
+    let kept = entries
+        .into_iter()
+        .zip(dropped)
+        .filter_map(|(entry, dropped)| (!dropped).then_some(entry))
+        .collect();
+    (kept, dropped_utterances)
+}
+
+fn suppress_echo_mask(
+    entries: &[TranscriptEntry],
+    signal: impl Fn(u64, u64) -> Option<Signal>,
+) -> (Vec<bool>, u64) {
     let system = entries
         .iter()
         .filter(|entry| entry.source == MeetingSource::System)
@@ -651,12 +582,7 @@ pub(super) fn suppress_echo(
             }
         }
     }
-    let kept = entries
-        .into_iter()
-        .zip(dropped)
-        .filter_map(|(entry, dropped)| (!dropped).then_some(entry))
-        .collect();
-    (kept, dropped_utterances)
+    (dropped, dropped_utterances)
 }
 
 /// The share of `spoken` that remote speech within the echo window contains.
@@ -680,18 +606,47 @@ fn echo_score(spoken: &[String], start_ms: u64, end_ms: u64, remote: &[&Transcri
 
 /// Removes echo from both sources' entries, then moves them onto the
 /// meeting timeline. Entries and the envelope share the capture clock.
+#[cfg(test)]
 fn join_entries(
-    mut entries: Vec<TranscriptEntry>,
+    entries: Vec<TranscriptEntry>,
     origin_ms: u64,
     envelope: &EchoEnvelope,
 ) -> (Vec<TranscriptEntry>, u64) {
-    entries.sort_by_key(|entry| entry.start_ms);
-    let (mut entries, dropped) = suppress_echo(entries, |start, end| envelope.assess(start, end));
-    for entry in &mut entries {
+    let pairs = entries
+        .into_iter()
+        .map(|entry| (entry, Vec::new()))
+        .collect();
+    let (entries, _, dropped) = join_timed_entries(pairs, origin_ms, envelope);
+    (entries, dropped)
+}
+
+fn join_timed_entries(
+    mut pairs: Vec<(TranscriptEntry, Vec<WordTiming>)>,
+    origin_ms: u64,
+    envelope: &EchoEnvelope,
+) -> (Vec<TranscriptEntry>, Vec<Vec<WordTiming>>, u64) {
+    pairs.sort_by_key(|(entry, _)| entry.start_ms);
+    let raw = pairs
+        .iter()
+        .map(|(entry, _)| entry.clone())
+        .collect::<Vec<_>>();
+    let (dropped, count) = suppress_echo_mask(&raw, |start, end| envelope.assess(start, end));
+    let mut entries = Vec::new();
+    let mut words = Vec::new();
+    for ((mut entry, mut entry_words), is_dropped) in pairs.into_iter().zip(dropped) {
+        if is_dropped {
+            continue;
+        }
         entry.start_ms = entry.start_ms.saturating_sub(origin_ms);
         entry.end_ms = entry.end_ms.saturating_sub(origin_ms);
+        for word in &mut entry_words {
+            word.start_ms = word.start_ms.saturating_sub(origin_ms);
+            word.end_ms = word.end_ms.saturating_sub(origin_ms);
+        }
+        entries.push(entry);
+        words.push(entry_words);
     }
-    (entries, dropped)
+    (entries, words, count)
 }
 
 fn samples_ms(samples: usize) -> u64 {
@@ -1384,12 +1339,22 @@ impl FromIterator<RollingLine> for RollingView {
 /// regardless of which chunk finished first. A system track that stopped
 /// advancing is not waited for. Microphone entries through
 /// `microphone_shown_ms` were already shown and stay shown.
+#[cfg(test)]
 fn rolling_view(
     tracks: [Option<&TrackTranscript>; 2],
     system_advancing: bool,
     microphone_shown_ms: u64,
     envelope: &EchoEnvelope,
 ) -> RollingView {
+    rolling_view_timed(tracks, system_advancing, microphone_shown_ms, envelope).0
+}
+
+fn rolling_view_timed(
+    tracks: [Option<&TrackTranscript>; 2],
+    system_advancing: bool,
+    microphone_shown_ms: u64,
+    envelope: &EchoEnvelope,
+) -> (RollingView, Vec<Vec<WordTiming>>) {
     let origin_ms = view_origin_ms(tracks);
     let [system, microphone] = tracks;
     let system_settled = system.map(|track| track.settled_ms);
@@ -1405,13 +1370,19 @@ fn rolling_view(
         track
             .entries
             .iter()
-            .filter(move |entry| {
+            .enumerate()
+            .filter(move |(_, entry)| {
                 entry.start_ms < settled && through.is_none_or(|through| entry.end_ms <= through)
             })
-            .cloned()
+            .map(|(index, entry)| {
+                (
+                    entry.clone(),
+                    track.entry_words.get(index).cloned().unwrap_or_default(),
+                )
+            })
             .collect::<Vec<_>>()
     };
-    let entries = system
+    let pairs = system
         .map(|track| settled(track, None))
         .into_iter()
         .flatten()
@@ -1422,14 +1393,17 @@ fn rolling_view(
                 .flatten(),
         )
         .collect::<Vec<_>>();
-    let (entries, _) = join_entries(entries, origin_ms, envelope);
-    RollingView {
-        entries,
-        covered_ms: RollingCoverage {
-            system: system_settled.map(|through| through.saturating_sub(origin_ms)),
-            microphone: microphone_settled.map(|through| through.saturating_sub(origin_ms)),
+    let (entries, words, _) = join_timed_entries(pairs, origin_ms, envelope);
+    (
+        RollingView {
+            entries,
+            covered_ms: RollingCoverage {
+                system: system_settled.map(|through| through.saturating_sub(origin_ms)),
+                microphone: microphone_settled.map(|through| through.saturating_sub(origin_ms)),
+            },
         },
-    }
+        words,
+    )
 }
 
 /// Where a rolling view's timeline starts: the earliest track's first
@@ -1466,7 +1440,7 @@ fn write_rolling_snapshot(
 ) {
     let result = (|| -> Result<()> {
         let [system, microphone] = tracks;
-        let view = rolling_view(
+        let (view, entry_words) = rolling_view_timed(
             [system, microphone].map(|track| track.as_ref().map(|track| &track.transcript)),
             system_advancing(tracks),
             *microphone_shown_ms,
@@ -1491,7 +1465,7 @@ fn write_rolling_snapshot(
             },
         )?;
         file.write_all(b"\n")?;
-        for entry in &names.name(directory, view.entries) {
+        for entry in &names.name_timed(directory, view.entries, &entry_words) {
             serde_json::to_writer(&mut file, entry)?;
             file.write_all(b"\n")?;
         }
@@ -1551,12 +1525,23 @@ impl TranscriptReader {
 /// Produces the final transcript, using complete rolling tracks and
 /// streaming any remaining track from its WAV. Returns the joined entries and
 /// the number of echo utterances removed.
+#[cfg(test)]
 pub(super) fn transcribe(
     directory: &Path,
     manifest: &MeetingManifest,
     selection: &TranscriptionSelection,
     rolling: Option<RollingOutcome>,
 ) -> Result<(Vec<TranscriptEntry>, u64)> {
+    let (entries, _, dropped) = transcribe_timed(directory, manifest, selection, rolling)?;
+    Ok((entries, dropped))
+}
+
+pub(super) fn transcribe_timed(
+    directory: &Path,
+    manifest: &MeetingManifest,
+    selection: &TranscriptionSelection,
+    rolling: Option<RollingOutcome>,
+) -> Result<(Vec<TranscriptEntry>, Vec<Vec<WordTiming>>, u64)> {
     crate::transcription::background_priority::deprioritize_background_thread();
     let (mut rolled, mut envelope, mut model) = match rolling {
         Some(outcome) => (outcome.tracks, outcome.envelope, outcome.model),
@@ -1595,8 +1580,17 @@ pub(super) fn transcribe(
     .min()
     .unwrap_or_default()
         / 1_000;
-    let entries = tracks.into_iter().flat_map(|track| track.entries).collect();
-    Ok(join_entries(entries, origin_ms, &envelope))
+    let pairs = tracks
+        .into_iter()
+        .flat_map(|mut track| {
+            let mut words = std::mem::take(&mut track.entry_words).into_iter();
+            track
+                .entries
+                .into_iter()
+                .map(move |entry| (entry, words.next().unwrap_or_default()))
+        })
+        .collect();
+    Ok(join_timed_entries(pairs, origin_ms, &envelope))
 }
 
 /// Transcribes a track's WAV into `transcript`, a new one.
@@ -1792,103 +1786,8 @@ pub(super) fn echo_report(
     Ok(report)
 }
 
-pub(super) struct LocalTime {
-    year: i32,
-    month: u32,
-    day: u32,
-    weekday: u32,
-    hour: u32,
-    minute: u32,
-}
-
-impl LocalTime {
-    pub(super) fn from_ms(milliseconds: u64) -> Self {
-        let seconds = (milliseconds / 1_000) as libc::time_t;
-        // SAFETY: `localtime_r` and `localtime_s` write only into the
-        // provided zeroed `tm`.
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        #[cfg(unix)]
-        unsafe {
-            libc::localtime_r(&seconds, &mut tm)
-        };
-        #[cfg(windows)]
-        unsafe {
-            libc::localtime_s(&mut tm, &seconds)
-        };
-        Self {
-            year: tm.tm_year + 1_900,
-            month: (tm.tm_mon + 1) as u32,
-            day: tm.tm_mday as u32,
-            weekday: tm.tm_wday as u32,
-            hour: tm.tm_hour as u32,
-            minute: tm.tm_min as u32,
-        }
-    }
-
-    pub(super) fn clock(&self) -> String {
-        crate::desktop::i18n::clock_time(self.hour, self.minute)
-    }
-
-    /// This time on English's 12-hour clock, `2:30 PM`, the form default
-    /// titles used before meeting times followed the interface language.
-    pub(super) fn twelve_hour_clock(&self) -> String {
-        crate::desktop::i18n::twelve_hour_clock(self.hour, self.minute)
-    }
-
-    /// `2026-10-30T14:05:00`, as the Trash records a deletion.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(super) fn iso(&self) -> String {
-        format!(
-            "{:04}-{:02}-{:02}T{:02}:{:02}:00",
-            self.year, self.month, self.day, self.hour, self.minute
-        )
-    }
-
-    /// `(year, month, day)`, for grouping meetings by local day.
-    pub(super) fn day(&self) -> (i32, u32, u32) {
-        (self.year, self.month, self.day)
-    }
-
-    pub(super) fn date(&self) -> String {
-        const WEEKDAYS: [&str; 7] = [
-            "Sunday",
-            "Monday",
-            "Tuesday",
-            "Wednesday",
-            "Thursday",
-            "Friday",
-            "Saturday",
-        ];
-        const MONTHS: [&str; 12] = [
-            "January",
-            "February",
-            "March",
-            "April",
-            "May",
-            "June",
-            "July",
-            "August",
-            "September",
-            "October",
-            "November",
-            "December",
-        ];
-        format!(
-            "{}, {} {}, {}",
-            WEEKDAYS[self.weekday as usize % 7],
-            MONTHS[(self.month as usize + 11) % 12],
-            self.day,
-            self.year
-        )
-    }
-
-    pub(super) fn file_stamp(&self) -> String {
-        format!(
-            "{:04}-{:02}-{:02} {:02}{:02}",
-            self.year, self.month, self.day, self.hour, self.minute
-        )
-    }
-}
+pub(super) mod local_time;
+pub(super) use local_time::LocalTime;
 
 /// Writes the user-facing Markdown copy without replacing an existing file.
 /// `separate_notes` is Separate notes file: the transcript becomes

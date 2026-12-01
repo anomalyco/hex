@@ -426,8 +426,12 @@ the release service compile `https://anoma.ly/release`.
   Sparkle and the Linux/Windows updaters (curl `--location`, HTTPS-only
   redirects, since the first updater) follow it, so those installs read the
   frozen 2.3.1 feeds and, once published, the informational appcast item. The
-  redirect must stay up while old installs remain; `wrangler delete` with the
-  same config takes it down.
+  The same Worker also redirects the legacy website hosts (`hex.kitlangton.dev`
+  and `.com`, Custom Domains moved from `hex-voice-site`) with 301s to
+  `https://anoma.ly/hex/` (`/download` → `macos-arm64-dmg`, installer scripts →
+  `/hex/files/<name>`). The redirect must stay up while old installs remain;
+  `wrangler delete` with the same config takes it down (reattach the website
+  domains to `hex-voice-site` if rolling back).
 - Kit's bucket stays as it is, frozen at 2.3.1, with its
   `pub-089d681d41754031a4aefa7017d8c2fb.r2.dev` endpoint: builds 2.0.9–2.1.16
   read that URL directly (no redirect is possible there), update to 2.3.1,

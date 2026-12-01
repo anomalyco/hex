@@ -389,6 +389,19 @@ final class KeyboardLayoutTests: XCTestCase {
         XCTAssertEqual(layout.hitTest(CGPoint(x: emoji.frame.maxX + 4, y: y))?.kind, .space)
     }
 
+    /// The 9 pt strip Apple's emoji inset leaves beside the space bar: space takes half of it,
+    /// and a 4.5 pt dead buffer stays immediately beside emoji.
+    func testSpaceTakesHalfTheDeadStripBesideEmoji() {
+        let layout = KeyboardLayout(width: 402, showsEmoji: true)
+        let emoji = layout.key(.emoji)!
+        let space = layout.key(.space)!
+        XCTAssertEqual(space.hitFrame.minX, emoji.hitFrame.maxX + 4.5, accuracy: 0.001)
+        XCTAssertEqual(space.frame.minX, emoji.frame.maxX + layout.metrics.gap, accuracy: 0.001, "the keycap does not move")
+        let y = space.frame.midY
+        XCTAssertNil(layout.hitTest(CGPoint(x: emoji.hitFrame.maxX + 2, y: y)), "the dead buffer")
+        XCTAssertEqual(layout.hitTest(CGPoint(x: emoji.hitFrame.maxX + 5, y: y))?.kind, .space)
+    }
+
     /// Apple's portrait bottom row stands on row 3's columns: 123 (and emoji or the globe) end
     /// at z's right edge, space runs from x to n, return from m to the edge. Without an emoji key
     /// Apple's 123 fills the first block, which is Hex's usual row.
@@ -3814,5 +3827,38 @@ final class FullKeyboardSettingsTests: XCTestCase {
         XCTAssertEqual(KeyboardNumberPad.decimalSeparator(Locale(identifier: "fr_FR")), ",")
         XCTAssertEqual(KeyboardNumberPad.letters(for: "7"), "PQRS")
         XCTAssertNil(KeyboardNumberPad.letters(for: "1"))
+    }
+
+    func testKoreanNumbersAndSymbolsLayoutsLabelLettersKeyAsHangul() throws {
+        XCTAssertEqual(KeyboardLanguage.korean.lettersKeyLabel, "한글")
+        XCTAssertEqual(KeyboardLanguage.english.lettersKeyLabel, "ABC")
+
+        for layer in [KeyboardLayer.numbers, .symbols] {
+            // Portrait iPhone
+            let portrait = KeyboardLayout(width: 402, layer: layer, language: .korean)
+            XCTAssertEqual(portrait.key(.layerSwitch(.letters))?.label, "한글")
+
+            // Landscape iPhone
+            let landscape = KeyboardLayout(width: 874, orientation: .landscape, layer: layer, language: .korean)
+            XCTAssertEqual(landscape.key(.layerSwitch(.letters))?.label, "한글")
+
+            // Email/URL compact bottom row fallback
+            let email = KeyboardLayout(width: 402, layer: layer, field: .email, language: .korean)
+            XCTAssertEqual(email.key(.layerSwitch(.letters))?.label, "한글")
+
+            // Docked iPad (KeyboardPadRows): both left and right page keys show "한글"
+            let pad = KeyboardLayout(width: 744, layer: layer, language: .korean, pad: .docked(.mini))
+            let padSwitchKeys = pad.keys.filter { $0.kind == .layerSwitch(.letters) }
+            XCTAssertEqual(padSwitchKeys.count, 2)
+            XCTAssertTrue(padSwitchKeys.allSatisfy { $0.label == "한글" })
+
+            // Split / unfolded foldable layout
+            let split = KeyboardLayout(width: 951, layer: layer, language: .korean, posture: .unfoldedWide)
+            XCTAssertEqual(split.key(.layerSwitch(.letters))?.label, "한글")
+
+            // English keeps "ABC"
+            let english = KeyboardLayout(width: 402, layer: layer, language: .english)
+            XCTAssertEqual(english.key(.layerSwitch(.letters))?.label, "ABC")
+        }
     }
 }

@@ -550,3 +550,32 @@ fn deep_reply_json_up_to_default_max_depth_deserializes_cleanly() {
     assert!(serde_json::from_slice::<Reply>(&json).is_err());
     assert_eq!(Reply::from_json_slice(&json).unwrap(), reply);
 }
+
+#[test]
+fn snapshot_collecting_captures_top_level_tile_handles_and_window_roots() {
+    let windows = huddle();
+    let values_asked = Cell::new(0);
+    let is_tile = |node: &Node| {
+        node.role.as_deref() == Some("AXCell")
+            && node.dom_classes.iter().any(|c| c == "p-huddle_peer_tile")
+    };
+    let (snap, collected) = snapshot_collecting(
+        windows.iter().map(|node| Fake {
+            node,
+            values_asked: &values_asked,
+        }),
+        WHOLE,
+        Some(is_tile),
+    );
+    assert!(snap.cut_short.is_empty());
+    assert_eq!(collected.root_ids.len(), 2);
+    assert_eq!(collected.matched_by_window.len(), 2);
+    // Both tiles sit in the single huddle window.
+    let first_win = collected.matched_by_window[0].0;
+    assert!(
+        collected
+            .matched_by_window
+            .iter()
+            .all(|(win, _)| *win == first_win)
+    );
+}

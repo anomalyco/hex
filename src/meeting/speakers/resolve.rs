@@ -30,7 +30,11 @@ const SPAN_GAP_MS: u64 = 300;
 const LOOK_MS: u64 = POLL_MS;
 /// Under [`Strictness::SteadyWindow`], how far a word must be from a change
 /// of floor inside continuous speech to keep its name.
-const STEADY_MARGIN_MS: u64 = 750;
+pub(super) const STEADY_MARGIN_MS: u64 = 750;
+/// Minimum remote silence after (and for short solo holds, before) a span
+/// before trailing words under `State::Tail(who)` keep `who`'s name.
+pub(super) const TAIL_SILENCE_MS: u64 = 400;
+pub(super) const CONTINUOUS_GAP_MS: u64 = SPAN_GAP_MS;
 /// Under [`Strictness::WholeSegment`], a pause this long ends a segment,
 /// and a longer segment is judged this much at a time.
 const SEGMENT_PAUSE_MS: u64 = 600;
@@ -118,6 +122,7 @@ pub struct Attribution {
 /// In order of rank: what the user corrected stands; a call judged
 /// unhealthy names nobody; a call with one remote person gives them every
 /// word; otherwise the floor decides, as strictly as `strictness` asks.
+#[cfg(test)]
 pub fn resolve(
     words: &[Interval],
     evidence: &[Evidence],
@@ -189,7 +194,9 @@ fn by_floor(
             timing.release_tail_ms.saturating_sub(LOOK_MS)
         }
     };
-    let floor = Floor::seen(evidence, roster).heard(timing.onset_lag_ms, trim_ms);
+    let seen = Floor::seen(evidence, roster);
+    let floor = seen.heard(timing.onset_lag_ms, trim_ms);
+    let raw_floor = seen.heard(timing.onset_lag_ms, 0);
     let states = words
         .iter()
         .map(|word| floor.at(word.middle_ms()))
@@ -202,8 +209,29 @@ fn by_floor(
         Strictness::AsSeen => {}
         Strictness::SteadyWindow => {
             for span in runs(words, SPAN_GAP_MS) {
-                let (words, states) = (&words[span.clone()], &states[span.clone()]);
-                steady(&floor, roster, words, states, &mut said[span]);
+                let span_words = &words[span.clone()];
+                let span_states = &states[span.clone()];
+                let from_ms = span_words[0].start_ms();
+                let to_ms = span_words
+                    .iter()
+                    .map(|word| word.end_ms())
+                    .max()
+                    .unwrap_or(from_ms);
+                let silence_before_ms = span.start.checked_sub(1).map_or(u64::MAX, |prev| {
+                    from_ms.saturating_sub(words[prev].end_ms())
+                });
+                let silence_after_ms = words
+                    .get(span.end)
+                    .map_or(u64::MAX, |next| next.start_ms().saturating_sub(to_ms));
+                steady(
+                    &floor,
+                    &raw_floor,
+                    roster,
+                    span_words,
+                    span_states,
+                    (silence_before_ms, silence_after_ms),
+                    &mut said[span],
+                );
             }
         }
         Strictness::WholeSegment => {
@@ -235,6 +263,45 @@ fn as_seen(state: State, roster: &Roster) -> Said {
     }
 }
 
+/// A short solo turn (2–3 polls) whose trimmed `Held(who)` shrank to zero
+/// even though the speaking mark turned on specifically for this turn
+/// (`Onset(who) -> Held(who)` on `raw_floor`) with silence on both sides.
+pub(super) fn short_solo_holder(
+    floor: &Floor,
+    raw_floor: &Floor,
+    roster: &Roster,
+    (from_ms, to_ms): (u64, u64),
+    (silence_before_ms, silence_after_ms): (u64, u64),
+) -> Option<ParticipantKey> {
+    if to_ms.saturating_sub(from_ms) > 2_500
+        || silence_before_ms < TAIL_SILENCE_MS
+        || silence_after_ms < TAIL_SILENCE_MS
+    {
+        return None;
+    }
+    let onset_from = from_ms.saturating_sub(LOOK_MS);
+    let mut raw_holders = raw_floor
+        .within(from_ms, to_ms)
+        .filter_map(|state| match state {
+            State::Held(who) if roster.is_remote(who) => Some(who),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    raw_holders.sort_unstable();
+    raw_holders.dedup();
+    let [who] = *raw_holders.as_slice() else {
+        return None;
+    };
+    (raw_floor
+        .within(onset_from, to_ms)
+        .any(|state| state == State::Onset(who))
+        && !raw_floor
+            .within(onset_from, to_ms)
+            .any(|state| state.against(who))
+        && !floor.within(from_ms, to_ms).any(|state| state.against(who)))
+    .then_some(who)
+}
+
 /// One span under [`Strictness::SteadyWindow`].
 ///
 /// When the span's whole time shows one remote person and nothing against
@@ -242,7 +309,15 @@ fn as_seen(state: State, roster: &Roster) -> Said {
 /// said while the mark was coming on or passing over are theirs too, and
 /// so is the half second before it came on. When anything else shows, a
 /// word keeps its name only clear of all of it.
-fn steady(floor: &Floor, roster: &Roster, words: &[Interval], states: &[State], said: &mut [Said]) {
+fn steady(
+    floor: &Floor,
+    raw_floor: &Floor,
+    roster: &Roster,
+    words: &[Interval],
+    states: &[State],
+    (silence_before_ms, silence_after_ms): (u64, u64),
+    said: &mut [Said],
+) {
     let from_ms = words[0].start_ms();
     let to_ms = words
         .iter()
@@ -259,6 +334,19 @@ fn steady(floor: &Floor, roster: &Roster, words: &[Interval], states: &[State], 
     holders.sort_unstable();
     holders.dedup();
 
+    if holders.is_empty()
+        && let Some(who) = short_solo_holder(
+            floor,
+            raw_floor,
+            roster,
+            (from_ms, to_ms),
+            (silence_before_ms, silence_after_ms),
+        )
+    {
+        said.fill(Said::By(who, Why::HeldFloor));
+        return;
+    }
+
     for who in holders {
         if !floor.within(from_ms, to_ms).any(|state| state.against(who)) {
             let theirs = |state: State| match state {
@@ -274,7 +362,12 @@ fn steady(floor: &Floor, roster: &Roster, words: &[Interval], states: &[State], 
                 let coming_on = index < first
                     && *state == State::Nobody
                     && first_ms - words[index].middle_ms() <= LOOK_MS;
-                if theirs(*state) || coming_on {
+                let trailing_tail = index > first
+                    && silence_after_ms >= TAIL_SILENCE_MS
+                    && states[index..]
+                        .iter()
+                        .all(|tail_state| *tail_state == State::Tail(who));
+                if theirs(*state) || coming_on || trailing_tail {
                     said[index] = Said::By(who, Why::HeldFloor);
                 }
             }

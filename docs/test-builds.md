@@ -7,10 +7,12 @@ Artifacts are kept 14 days, and downloading one requires a GitHub login with
 access to the repository.
 
 ```ts
-hex-test-<commit>-macos-arm64       // hex-test-<commit>-arm64.dmg
-hex-test-<commit>-windows-x86_64    // hex-setup-<version>-windows-x64.exe + bare hex-<version>-windows-x64.exe
-hex-test-<commit>-windows-aarch64   // hex-setup-<version>-windows-arm64.exe + bare hex-<version>-windows-arm64.exe
-hex-test-<commit>-linux-x86_64      // hex-<version>-linux-x64
+hex-test-<commit>-macos-arm64         // hex-test-<commit>-arm64.dmg
+hex-test-<commit>-windows-installers  // hex-setup-<version>-windows-<x64|arm64>.exe
+hex-test-<commit>-windows-x86_64      // bare hex-<version>-windows-x64.exe
+hex-test-<commit>-windows-aarch64     // bare hex-<version>-windows-arm64.exe
+hex-test-<commit>-linux-x86_64        // hex-<version>-linux-x64 + .deb + .rpm
+hex-test-<commit>-linux-aarch64       // hex-<version>-linux-arm64 + .deb + .rpm
 ```
 
 None of these are code-signed, notarized, or published. They never update
@@ -63,17 +65,18 @@ installers carry the signed engine and work with it on.
 3. The test build never self-updates. To return to the release, run the
    release installer from <https://anoma.ly/hex>.
 
-## Linux (x86_64)
+## Linux (x86_64 or ARM64)
 
+Each Linux artifact includes the bare executable plus `.deb` and `.rpm` packages.
 An installed Hex starts through its systemd user unit, so launching the test
 binary normally would just start the installed one. Run the test binary as the
 instance directly instead:
 
 ```sh
 hex quit
-chmod +x hex-*-linux-x64
-./hex-*-linux-x64 service     # runs Hex in the foreground; Ctrl-C quits
-./hex-*-linux-x64             # in another terminal: opens the window
+chmod +x hex-*-linux-<x64|arm64>
+./hex-*-linux-<x64|arm64> service   # runs Hex in the foreground; Ctrl-C quits
+./hex-*-linux-<x64|arm64>           # in another terminal: opens the window
 ```
 
 After Ctrl-C, `hex` starts the installed Hex again.

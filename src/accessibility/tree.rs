@@ -69,7 +69,7 @@ pub(crate) struct Read<E> {
 pub(crate) trait Element: Sized {
     /// Identity within a single walk. Any element whose identity has already
     /// been seen is skipped so cycles in the Accessibility graph cannot loop.
-    type Id: Eq + Hash;
+    type Id: Clone + Eq + Hash;
 
     /// The element's identity.
     fn id(&self) -> Self::Id;
@@ -115,29 +115,53 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    fn cut(&mut self, by: Cut) {
+    pub(super) fn cut(&mut self, by: Cut) {
         if !self.cut_short.contains(&by) {
             self.cut_short.push(by);
         }
     }
 }
 
+/// Collected handles of top-level nodes matching a predicate, grouped by the
+/// root window index they were read under.
+pub(crate) struct CollectedHandles<Id> {
+    pub(crate) root_ids: Vec<Id>,
+    pub(crate) matched_by_window: Vec<(usize, Id)>,
+}
+
 pub(crate) fn snapshot<E: Element>(
     windows: impl IntoIterator<Item = E>,
     budgets: Budgets,
 ) -> Snapshot {
+    snapshot_collecting(windows, budgets, None).0
+}
+
+pub(crate) fn snapshot_collecting<E: Element>(
+    windows: impl IntoIterator<Item = E>,
+    budgets: Budgets,
+    collect: Option<fn(&Node) -> bool>,
+) -> (Snapshot, CollectedHandles<E::Id>)
+where
+    E::Id: Clone,
+{
     let started = Instant::now();
     let mut visited: HashSet<E::Id> = HashSet::new();
-    let mut queue: VecDeque<(E, Option<usize>, usize)> = VecDeque::new();
+    let mut root_ids: Vec<E::Id> = Vec::new();
+    // Queue holds (element, parent_index, depth, window_index, inside_collected_match).
+    let mut queue: VecDeque<(E, Option<usize>, usize, usize, bool)> = VecDeque::new();
     for window in windows {
-        if visited.insert(window.id()) {
-            queue.push_back((window, None, 0));
+        let id = window.id();
+        if visited.insert(id.clone()) {
+            let win_index = root_ids.len();
+            root_ids.push(id);
+            queue.push_back((window, None, 0, win_index, false));
         }
     }
     // Breadth-first order: a parent always comes before its children.
     let mut read: Vec<(Node, Option<usize>)> = Vec::new();
+    let mut matched_by_window: Vec<(usize, E::Id)> = Vec::new();
     let mut snapshot = Snapshot::default();
-    while let Some((element, parent, depth)) = queue.pop_front() {
+    while let Some((element, parent, depth, win_index, inside_match)) = queue.pop_front() {
         if snapshot.nodes >= budgets.max_nodes {
             snapshot.cut(Cut::Nodes);
             break;
@@ -174,16 +198,32 @@ pub(crate) fn snapshot<E: Element>(
         if answer.dropped > 0 {
             snapshot.cut(if deeper { Cut::Nodes } else { Cut::Depth });
         }
+        let matched_here = !inside_match && collect.is_some_and(|predicate| predicate(&node));
+        if matched_here {
+            matched_by_window.push((win_index, element.id()));
+        }
         let index = read.len();
         read.push((node, parent));
         for child in answer.children {
             if visited.insert(child.id()) {
-                queue.push_back((child, Some(index), depth + 1));
+                queue.push_back((
+                    child,
+                    Some(index),
+                    depth + 1,
+                    win_index,
+                    inside_match || matched_here,
+                ));
             }
         }
     }
     snapshot.windows = assemble(read);
-    snapshot
+    (
+        snapshot,
+        CollectedHandles {
+            root_ids,
+            matched_by_window,
+        },
+    )
 }
 
 /// Nests breadth-first `(node, parent)` pairs. Taken from the end, every

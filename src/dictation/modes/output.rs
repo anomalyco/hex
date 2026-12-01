@@ -241,8 +241,9 @@ impl InsertPlan {
 /// Outcome of one OS insertion attempt.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct InsertResult {
-    /// Whether YOLO mode actually pressed Return (false when Escape cancelled
-    /// it on macOS, or when Windows fell back to copying for the shell).
+    /// Whether YOLO mode pressed Return, or on macOS will once its Escape
+    /// window ends (false when Windows fell back to copying for the shell).
+    /// A macOS Return that never goes relabels the History entry.
     pub(crate) sent: bool,
     /// Whether the text was left on the clipboard without pasting.
     pub(crate) copied: bool,
@@ -304,6 +305,9 @@ pub(crate) enum DeliveryOutcome {
         copied: bool,
         #[allow(dead_code)]
         signed: bool,
+        /// The History entry this dictation recorded, if any.
+        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+        recorded: Option<u64>,
     },
 }
 
@@ -395,6 +399,7 @@ pub(crate) fn deliver_with_flags(
         sent: inserted.sent,
         copied: inserted.copied,
         signed,
+        recorded,
     })
 }
 
@@ -735,6 +740,7 @@ mod tests {
                     sent: false,
                     copied: matches!(expected_plan, Some(InsertPlan::CopyOnly)),
                     signed: expected_signed,
+                    recorded: None,
                 }
             );
             match expected_plan {

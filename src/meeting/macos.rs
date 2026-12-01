@@ -6,7 +6,7 @@
 use std::ffi::{CStr, c_void};
 use std::path::Path;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 
@@ -26,8 +26,16 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use screencapturekit::prelude::*;
 use screencapturekit::stream::delegate_trait::ErrorHandler;
 
+#[path = "macos/listeners.rs"]
+mod listeners;
+#[path = "macos/ring.rs"]
+mod ring;
 #[path = "macos/system_audio.rs"]
 mod system_audio;
+#[path = "macos/tap.rs"]
+mod tap;
+#[path = "macos/tap_state.rs"]
+mod tap_state;
 
 use super::SAMPLE_RATE;
 use super::audio_source::effective;
@@ -126,47 +134,100 @@ pub(super) fn move_to_trash(path: &Path) -> Result<()> {
         })
 }
 
-pub(super) fn open_system_audio(
-    sink: &PacketSink,
-    _application: Option<&str>,
-) -> Result<Box<dyn LiveSource>> {
-    // A source rereads the choice on its route check and reopens when it
-    // differs, so turning the lab off, or choosing another source, applies
-    // mid-recording.
-    let choice = effective();
-    if !choice.is_all() {
-        // A chosen app or output never falls back to ScreenCaptureKit: that
-        // records every app the display plays, not the one chosen. A tap that
-        // cannot open fails this stream, and the supervisor retries it.
-        tap_consent()?;
-        return system_audio::ProcessTapSource::start(system_audio::Scope::of(&choice))
-            .map(|source| Box::new(source) as Box<dyn LiveSource>);
+/// Consecutive `Scope::All` process-tap failures while output is actively
+/// running before falling back to ScreenCaptureKit (when permitted).
+const TAP_FALLBACK_AFTER_FAILURES: u32 = 3;
+
+/// Decides whether every-output capture should open a Core Audio process tap
+/// or fall back to ScreenCaptureKit. After `TAP_FALLBACK_AFTER_FAILURES`
+/// consecutive active tap failures (when Screen Recording is permitted),
+/// ScreenCaptureKit takes over cleanly.
+fn should_prefer_tap(
+    authorization: SystemAudioAuthorization,
+    screen_permitted: bool,
+    consecutive_tap_failures: u32,
+) -> bool {
+    if consecutive_tap_failures >= TAP_FALLBACK_AFTER_FAILURES && screen_permitted {
+        return false;
     }
-    let authorization = system_audio_authorization();
-    let screen_permitted = screen_recording_permitted();
-    let prefer_tap = match authorization {
+    match authorization {
         SystemAudioAuthorization::Granted | SystemAudioAuthorization::Unknown => true,
-        SystemAudioAuthorization::NotDetermined => {
-            request_system_audio_access();
-            !screen_permitted
-        }
+        SystemAudioAuthorization::NotDetermined => !screen_permitted,
         SystemAudioAuthorization::Denied => false,
-    };
-    if prefer_tap {
-        match system_audio::ProcessTapSource::start(system_audio::Scope::All) {
-            Ok(source) => return Ok(Box::new(source)),
-            Err(error) if screen_permitted => {
-                tracing::warn!(%error, "could not start the system audio tap; using ScreenCaptureKit");
-            }
-            Err(error) => return Err(error),
+    }
+}
+
+/// Per-recording macOS system-audio opener tracking consecutive active
+/// `Scope::All` tap failures so 3 consecutive faults fall back to
+/// ScreenCaptureKit without ever widening a chosen app/output scope.
+pub(super) struct SystemAudioOpener {
+    sink: PacketSink,
+    tap_failures: Arc<AtomicU32>,
+}
+
+impl SystemAudioOpener {
+    pub(super) fn new(sink: PacketSink) -> Self {
+        Self {
+            sink,
+            tap_failures: Arc::new(AtomicU32::new(0)),
         }
     }
-    if !screen_permitted {
-        return Err(eyre!(
-            "Allow Hex under System Settings › Privacy & Security › Screen & System Audio Recording"
-        ));
+
+    pub(super) fn open(&mut self) -> Result<Box<dyn LiveSource>> {
+        // A source rereads the choice on its route check and reopens when it
+        // differs, so turning the lab off, or choosing another source, applies
+        // mid-recording.
+        let choice = effective();
+        if !choice.is_all() {
+            // A chosen app or output never falls back to ScreenCaptureKit: that
+            // records every app the display plays, not the one chosen. A tap
+            // that cannot open fails this stream, and the supervisor retries it.
+            tap_consent()?;
+            return system_audio::ProcessTapSource::start(
+                system_audio::Scope::of(&choice),
+                Arc::clone(&self.tap_failures),
+            )
+            .map(|source| Box::new(source) as Box<dyn LiveSource>);
+        }
+        let authorization = system_audio_authorization();
+        if authorization == SystemAudioAuthorization::NotDetermined {
+            request_system_audio_access();
+        }
+        let screen_permitted = screen_recording_permitted();
+        let failures = self.tap_failures.load(Ordering::Relaxed);
+        let prefer_tap = should_prefer_tap(authorization, screen_permitted, failures);
+        if !prefer_tap && failures >= TAP_FALLBACK_AFTER_FAILURES && screen_permitted {
+            tracing::warn!(
+                failures,
+                "system audio tap failed repeatedly while output was active; falling back to ScreenCaptureKit"
+            );
+        }
+        if prefer_tap {
+            match system_audio::ProcessTapSource::start(
+                system_audio::Scope::All,
+                Arc::clone(&self.tap_failures),
+            ) {
+                Ok(source) => return Ok(Box::new(source)),
+                Err(error) if screen_permitted => {
+                    self.tap_failures.fetch_add(1, Ordering::Relaxed);
+                    tracing::warn!(%error, "could not start the system audio tap; using ScreenCaptureKit");
+                }
+                Err(error) => {
+                    self.tap_failures.fetch_add(1, Ordering::Relaxed);
+                    return Err(error);
+                }
+            }
+        }
+        if !screen_permitted {
+            return Err(eyre!(
+                "Allow Hex under System Settings › Privacy & Security › Screen & System Audio Recording"
+            ));
+        }
+        let source = ScreenCaptureSource::start(&self.sink)
+            .map(|source| Box::new(source) as Box<dyn LiveSource>)?;
+        self.tap_failures.store(0, Ordering::Relaxed);
+        Ok(source)
     }
-    ScreenCaptureSource::start(sink).map(|source| Box::new(source) as Box<dyn LiveSource>)
 }
 
 /// Fails until Hex may tap a chosen app's or output's audio, without asking:
@@ -601,4 +662,21 @@ pub(super) fn decode_samples(
             },
         )
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn screen_capture_fallback_activates_after_three_consecutive_tap_failures() {
+        let granted = SystemAudioAuthorization::Granted;
+        assert!(should_prefer_tap(granted, true, 0));
+        assert!(should_prefer_tap(granted, true, 1));
+        assert!(should_prefer_tap(granted, true, 2));
+        // Third consecutive active failure falls back to ScreenCaptureKit when permitted.
+        assert!(!should_prefer_tap(granted, true, 3));
+        // Without Screen Recording permission, stay on the tap rather than failing permission.
+        assert!(should_prefer_tap(granted, false, 3));
+    }
 }

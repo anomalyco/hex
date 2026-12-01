@@ -226,6 +226,7 @@ pub(super) fn blurb(def: &ModelDefinition) -> &'static str {
         M::FluidSpeechPro => tr("A Parakeet v3 retrain with fewer wrong words in its 25 languages"),
         M::ParakeetUltra => tr("Parakeet v3, retrained for fewer wrong words"),
         M::Qwen3Asr06B => tr("Chinese and 29 more, and it reads your vocabulary"),
+        M::Qwen3Asr17B => tr("More accurate in Chinese and 29 more, and it reads your vocabulary"),
         M::QwenCleoAsr17B => tr("Egyptian Arabic, mixed with English"),
         M::IvritWhisperLargeV3Turbo => tr("Whisper, tuned for Hebrew"),
         M::SenseVoiceSmall => tr("Chinese, Japanese, Korean and English. A small download"),

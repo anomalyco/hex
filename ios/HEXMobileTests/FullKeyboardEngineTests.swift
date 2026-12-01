@@ -693,4 +693,97 @@ final class FullKeyboardEngineTests: XCTestCase {
         up(9, .character("1"))
         XCTAssertEqual(target.text, "óèábÁaé1")
     }
+
+    /// A thumb that lands low on n and slides straight down onto the space bar types a space,
+    /// not the letter it landed on.
+    func testRowTwoDownwardSlideOntoSpaceTypesASpace() {
+        let n = engine.layout.key(.character("n"))!
+        let space = engine.layout.key(.space)!
+        let start = CGPoint(x: n.frame.midX, y: n.frame.midY + 4)
+        let end = CGPoint(x: start.x, y: space.frame.minY + 8)
+        engine.touchBegan(id: 1, at: start)
+        engine.touchMoved(id: 1, to: end)
+        XCTAssertEqual(engine.touches[1]?.key.kind, .space)
+        engine.touchEnded(id: 1, at: end)
+        XCTAssertEqual(target.text, " ")
+
+        // A tap on n still types n.
+        tap(.character("n"))
+        XCTAssertEqual(target.text, " n")
+    }
+
+    /// A couple of points of drift across a key border keep the key the finger landed on;
+    /// a deliberate slide to another key still changes it.
+    func testAFewPointsOfDriftKeepTheKeyTheFingerLandedOn() {
+        let f = engine.layout.key(.character("f"))!
+        let g = engine.layout.key(.character("g"))!
+        let border = f.hitFrame.maxX
+        XCTAssertEqual(border, g.hitFrame.minX)
+        let start = CGPoint(x: border - 1, y: f.frame.midY)
+        engine.touchBegan(id: 1, at: start)
+        engine.touchMoved(id: 1, to: CGPoint(x: border + 3, y: f.frame.midY))
+        XCTAssertEqual(engine.touches[1]?.key.kind, .character("f"))
+        engine.touchEnded(id: 1, at: CGPoint(x: border + 3, y: f.frame.midY))
+        XCTAssertEqual(target.text, "f")
+
+        let deliberate = CGPoint(x: g.frame.midX, y: g.frame.midY)
+        engine.touchBegan(id: 2, at: start)
+        engine.touchMoved(id: 2, to: deliberate)
+        engine.touchEnded(id: 2, at: deliberate)
+        XCTAssertEqual(target.text, "fg")
+    }
+
+    /// A key's learned mean offset stops at a quarter keycap, so an outlier drag cannot pull
+    /// the decoder's centre across its neighbours.
+    func testDecoderOffsetsClampAnOutlierDrag() throws {
+        let layout = KeyboardLayout(width: 393)
+        var stats = TypingJournalKeyStats()
+        stats.count = 100
+        stats.dx = 100
+        stats.dy = -100
+        let offsets = TypingDecoder.offsets(from: ["e": stats], layout: layout)
+        let frame = try XCTUnwrap(layout.key(.character("e"))).frame
+        let weight = 100.0 / 120.0
+        XCTAssertEqual(try XCTUnwrap(offsets["e"]).dx, 0.25 * frame.width * weight, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(offsets["e"]).dy, -0.25 * frame.height * weight, accuracy: 0.001)
+    }
+
+    /// Caps Lock holds through a quick space or delete rollover: the other finger going down
+    /// while it is down does not turn shift off.
+    func testCapsLockHoldsThroughASpaceRollover() {
+        tap(.shift)
+        now += 0.1
+        tap(.shift)
+        XCTAssertEqual(engine.shift.state, .locked)
+
+        down(1, .space)
+        down(2, .shift)
+        XCTAssertEqual(engine.shift.state, .locked, "a space already down keeps caps lock")
+        up(2, .shift)
+        up(1, .space)
+        XCTAssertEqual(engine.shift.state, .locked)
+
+        down(3, .delete)
+        down(4, .shift)
+        XCTAssertEqual(engine.shift.state, .locked, "and a delete already down")
+        up(4, .shift)
+        up(3, .delete)
+
+        tap(.character("a"))
+        XCTAssertEqual(target.text, "A", "delete took the rollover's space, and caps lock typed A")
+    }
+
+    /// A space bar pushed aside before its hold fires types a space instead of starting the
+    /// trackpad, even if the finger stays down past the hold delay.
+    func testSlidingSpaceNeverStartsTheTrackpad() {
+        type("hi")
+        let space = point(.space)
+        let slid = CGPoint(x: space.x - 16, y: space.y)
+        engine.touchBegan(id: 1, at: space)
+        engine.touchMoved(id: 1, to: slid)
+        engine.holdSpace(forTouch: 1)
+        XCTAssertFalse(engine.isTrackpadActive)
+        engine.touchEnded(id: 1, at: slid)
+        XCTAssertEqual(target.text, "hi ")
+    }
 }

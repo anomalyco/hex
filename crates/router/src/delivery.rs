@@ -195,7 +195,7 @@ pub fn deliver_by<T>(
         Err(err) => {
             let error = format!("{err:#}");
             scrawl_log(format!(
-                "deliver: OpenCode send to {title} failed ({error}); retrying from the Mac"
+                "deliver: OpenCode send to {session} failed ({error}); retrying from the Mac"
             ));
             let pending = Pending::new(session, title, key, &error, crate::util::now_epoch_ms());
             if let Err(err) = pending.write(dir) {
@@ -295,7 +295,7 @@ fn retry_selected(
                 scrawl_log(format!(
                     "deliver: {} sent to {} on try {}",
                     dir.display(),
-                    pending.title,
+                    pending.session,
                     pending.attempts + 1
                 ));
                 report.sent.push((dir, pending));

@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(bare.label_text(), None);
         assert_eq!(bare.on_text(), None, "a role alone names nothing");
         assert_eq!(
-            document_name("file:///Users/k/My%20Notes.md").as_deref(),
+            document_name("file:///Users/example/My%20Notes.md").as_deref(),
             Some("My Notes.md")
         );
     }

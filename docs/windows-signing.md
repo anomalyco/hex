@@ -8,25 +8,7 @@ installing an update.
 
 ## Pipeline
 
-`.github/workflows/release.yml`, split like OpenCode's release:
-
-```ts
-build (build-desktop.yml; x64 and ARM64 runners)   // compiles; no environment or secrets
-└── build-windows-<arch>: hex-<v>-windows-<x64|arm64>.exe (+ SHA256SUMS, digest output)
-sign-windows (release env, .github/release only)
-├── verify the artifacts' digests
-├── azure/login (OIDC, no client secret)
-├── artifact-signing-action: both hex.exe     // SHA-256, RFC 3161 timestamp
-└── verify-authenticode.ps1                   // every exe Valid + timestamped
-setup-engine (windows-setup-engine.yml)        // signed runs only; no secrets
-└── build-windows-installer.ps1 -ExtractSignedEngine: uninst-<inno>-<hash>.e32
-sign-windows-engine (release env)              // signs that setup engine
-installers (windows-installers.yml)            // no secrets
-├── build-windows-installer.ps1 -SignedEngineDir // Inno embeds the signed bytes
-└── test-windows-installer.ps1 on native x64 and ARM64, -SignedEngine
-sign-windows-installers (release env)          // signs and checks both hex-setup-*.exe
-publish                                       // stable requires the signatures
-```
+Windows signing runs as `sign-windows` → `setup-engine` → `sign-windows-engine` → `installers` → `sign-windows-installers` inside `.github/workflows/release.yml` (see the full release graph in [`releasing.md`](releasing.md)):
 
 - The compile jobs never hold signing credentials. Only the signing jobs enter
   the `release` environment, and they run no repository code. Test builds never
@@ -103,7 +85,7 @@ The identity needs a federated credential with issuer
 `https://token.actions.githubusercontent.com`, subject
 `repo:anomalyco/hex:environment:release`, and audience
 `api://AzureADTokenExchange`. It also needs the *Artifact Signing Certificate
-Profile Signer* role on the profile. Luke (Hona) owns Anomaly's Azure
+Profile Signer* role on the profile. Anomaly infrastructure owns the Azure
 self-service setup.
 
 ## SmartScreen reputation

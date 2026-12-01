@@ -613,15 +613,16 @@ mod tests {
     }
 
     #[test]
-    fn the_cleanup_tagger_v2_is_a_macos_dev_output_lab_off_by_default() {
+    fn the_cleanup_tagger_v2_is_a_dev_output_lab_off_by_default() {
         let feature = Feature::CleanupTaggerV2;
         assert_eq!(feature.name(), "clean-up-what-i-say-v2");
         assert_eq!(feature.settings_key(), "labs.cleanup_tagger_v2");
         assert_eq!(feature.group(), Group::Output);
         assert_eq!(feature.audience(), Audience::Dev);
-        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
         assert_eq!(feature.added(), 20261127);
         assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
         assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
         assert_eq!(Feature::from_name("clean-up-what-i-say-v2"), Some(feature));
     }
@@ -652,6 +653,54 @@ mod tests {
         assert!(!feature.on(&AppSettings::default()));
         assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
         assert_eq!(Feature::from_name("speaker-names"), Some(feature));
+    }
+
+    #[test]
+    fn the_hide_meeting_menu_bar_timer_lab_is_a_macos_meetings_lab_off_by_default() {
+        let feature = Feature::HideMeetingMenuBarTimer;
+        assert_eq!(feature.name(), "hide-meeting-menu-bar-timer");
+        assert_eq!(feature.settings_key(), "labs.hide_meeting_menu_bar_timer");
+        assert_eq!(feature.title(), "Hide meeting timer in menu bar");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261130);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(
+            Feature::from_name("hide-meeting-menu-bar-timer"),
+            Some(feature)
+        );
+    }
+
+    #[test]
+    fn the_dictation_menu_is_a_macos_shortcuts_lab_off_by_default() {
+        let feature = Feature::DictationMenu;
+        assert_eq!(feature.name(), "dictation-menu");
+        assert_eq!(feature.settings_key(), "labs.dictation_menu");
+        assert_eq!(feature.title(), "Dictate from menu bar");
+        assert_eq!(feature.group(), Group::Shortcuts);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261130);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(Feature::from_name("dictation-menu"), Some(feature));
+    }
+
+    #[test]
+    fn the_liquid_glass_hud_lab_is_a_macos_dictation_lab_off_by_default() {
+        let feature = Feature::LiquidGlassHud;
+        assert_eq!(feature.name(), "liquid-glass-hud");
+        assert_eq!(feature.settings_key(), "labs.liquid_glass_hud");
+        assert_eq!(feature.title(), "Liquid Glass HUD");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261130);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(Feature::from_name("liquid-glass-hud"), Some(feature));
     }
 
     #[test]

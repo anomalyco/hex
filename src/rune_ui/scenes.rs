@@ -62,6 +62,14 @@ pub(super) const SCENES: &[Scene] = &[
         ui.settings.ui_language = Some("zh".into());
         crate::desktop::i18n::apply(Some("zh"));
     }),
+    ("chinese-dictation", |ui| {
+        *ui = portal_fixture();
+        ui.settings.transcription = crate::transcription::models::TranscriptionSelection {
+            model: TranscriptionModelId::Qwen3Asr06B,
+            language: "zh".into(),
+        };
+        ui.picker.installed = Some(vec![TranscriptionModelId::Qwen3Asr06B]);
+    }),
     ("menus", |ui| {
         *ui = portal_fixture();
         ui.open = Some(Menu::Microphone);

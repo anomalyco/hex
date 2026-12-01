@@ -44,6 +44,13 @@ impl Notice {
             Notice::Automatic => p.faint(),
         }
     }
+
+    /// Whether the resting pill says it beside the meter. The microphone's
+    /// state does; "Started automatically" waits for the open panel, where
+    /// it fits, so the pill is never widened for a line it would cut.
+    fn rests_in_pill(self) -> bool {
+        !matches!(self, Notice::Automatic)
+    }
 }
 
 /// A capsule ✕'s hit box: the open recording's discard and the ready
@@ -74,6 +81,11 @@ pub(super) fn recording_notice(shown: &Recording) -> Option<Notice> {
     } else {
         None
     }
+}
+
+/// The notice the resting pill's header says beside the meter, if any.
+fn pill_notice(shown: &Recording) -> Option<Notice> {
+    recording_notice(shown).filter(|notice| notice.rests_in_pill())
 }
 
 /// Whether Apple Intelligence writes meeting notes on this computer, which
@@ -597,7 +609,7 @@ fn timer_width(minutes: u64) -> f32 {
 
 /// Only grow the compact header for a notice or another minute digit.
 pub(super) fn rest_width(shown: &Recording) -> f32 {
-    if recording_notice(shown).is_some() {
+    if pill_notice(shown).is_some() {
         return PANEL_WIDTH;
     }
     let minutes = shown.started.elapsed().as_secs() / 60;
@@ -920,7 +932,7 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
     } else {
         f32::from(u8::from(open))
     };
-    let accessory = notice.filter(|_| covered < 1.).map(|notice| {
+    let accessory = pill_notice(shown).filter(|_| covered < 1.).map(|notice| {
         let gone = (covered / NOTICE_GONE).min(1.);
         let wipe = (field - waveform::WIDTH).min(NOTICE_WIPE);
         let lane = row()
@@ -1466,10 +1478,10 @@ mod tests {
         assert_eq!(open_window(None, peek::PEEK_FOOT), (260., 216.));
         // The discard question fits inside the open window.
         assert!(CONFIRM_HEIGHT + 2. * CAPSULE_INSET <= open().1);
-        // A notice widens the resting pill to the panel, and adds its line
-        // to the open one.
+        // "Started automatically" waits for the open panel: the resting pill
+        // keeps its width, and the open one adds the notice's line.
         let noticed = noticed();
-        assert_eq!(rest_window(Some(&noticed)), (260., 44.));
+        assert_eq!(rest_window(Some(&noticed)), rest());
         assert_eq!(open_window(Some(&noticed), peek::LINK_FOOT), (260., 204.));
     }
 

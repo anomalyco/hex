@@ -1812,17 +1812,17 @@ mod tests {
         ));
     }
 
-    /// The Air's first sends: Studio's OpenCode couldn't read the contact
-    /// sheet yet, and the capsule said only "couldn't reach SEER".
+    /// When OpenCode cannot read the contact sheet yet, report the attachment
+    /// error instead of a generic connection failure.
     #[test]
     fn a_failed_send_says_what_went_wrong() {
-        let unread = "OpenCode said: Unable to read attachment: file:///Users/alex/Library/\
+        let unread = "OpenCode said: Unable to read attachment: file:///Users/example/Library/\
                       Application%20Support/scrawl/captures/1.scrawl/contact-sheet.png: \
                       OpenCode API failed: HTTP 400 Bad Request";
         assert_eq!(send_why(unread, false), FILES_UNSEEN);
         assert_eq!(
             send_why(unread, true),
-            "Unable to read attachment: file:///Users/alex/Library/Applic…"
+            "Unable to read attachment: file:///Users/example/Library/App…"
         );
         let cases = [
             (

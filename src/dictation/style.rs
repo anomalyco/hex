@@ -11,6 +11,7 @@
 
 use crate::app_settings::DictationStyle;
 
+pub(crate) mod cjk;
 mod notes;
 mod spacing;
 
@@ -37,6 +38,29 @@ pub(crate) fn format(raw: &str, style: DictationStyle, language: &str) -> String
         DictationStyle::Casual => casual(strip_standalone_fillers(trimmed, fillers), english),
         DictationStyle::Notes => notes(strip_standalone_fillers(trimmed, fillers), english),
     }
+}
+
+/// Applies optional Labs › Dictation style and Chinese output formatting
+/// (`chinese_script` + `cjk_spacing`, strictly gated on `contains_cjk`) to a
+/// spoken dictation before mode transformations run.
+pub(crate) fn format_dictation(
+    text: &str,
+    style: Option<DictationStyle>,
+    is_dictation: bool,
+    language: &str,
+) -> String {
+    let mut out = match style {
+        Some(style) => format(text, style, language),
+        None => text.to_owned(),
+    };
+    if is_dictation && cjk::applies_to_language(language) {
+        out = cjk::format(
+            &out,
+            crate::app_settings::chinese_script(),
+            crate::app_settings::cjk_spacing(),
+        );
+    }
+    out
 }
 
 /// The leading language subtag of `language`, lowercase; None while the

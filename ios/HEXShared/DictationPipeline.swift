@@ -288,6 +288,7 @@ nonisolated struct DictationPipeline: Sendable {
     func run(
         _ spoken: String,
         translationSource: Locale.Language? = nil,
+        cleanupOverride: ((String) async -> String?)? = nil,
         refine: ((String) async -> String)? = nil
     ) async -> Stages {
         let translation = DictationTranslationSettings()
@@ -321,13 +322,23 @@ nonisolated struct DictationPipeline: Sendable {
             to: replaced
         )
         let spelled = SoundAlikeSpelling.apply(vocabulary, to: VocabularySpelling.apply(vocabulary, to: fixed), language: language)
-        let tagged = await CleanupTagger.cleanIfEnabled(
-            spelled,
-            style: style,
-            language: language,
-            protectedTerms: DictationCorrections.recognitionHints(vocabulary: vocabulary, corrections: corrections),
-            numbers: numbersAsDigits
-        )
+        let protectedTerms = DictationCorrections.recognitionHints(vocabulary: vocabulary, corrections: corrections)
+        let tagged: String
+        if let cleanupOverride,
+           style != .verbatim,
+           !spelled.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           SpeechLanguagePicker.isEnglish(language),
+           let overridden = await cleanupOverride(spelled) {
+            tagged = overridden
+        } else {
+            tagged = await CleanupTagger.cleanIfEnabled(
+                spelled,
+                style: style,
+                language: language,
+                protectedTerms: protectedTerms,
+                numbers: numbersAsDigits
+            )
+        }
         let refined = await refine?(tagged) ?? tagged
         let outcome = await DictationTranslator.translate(
             refined,

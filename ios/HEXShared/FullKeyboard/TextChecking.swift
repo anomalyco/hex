@@ -16,8 +16,10 @@ extension TextChecking {
 
 @MainActor
 final class SystemTextChecker: TextChecking {
+    private static let maxCachedWords = 2_048
     private var checker: UITextChecker?
     private var language: String
+    private var validityCache: [String: Bool] = [:]
 
     init(language: String = "en_US") {
         self.language = language
@@ -26,10 +28,17 @@ final class SystemTextChecker: TextChecking {
     /// Hex's own words for the language Spatial autocorrect reads (`AutocorrectEngine.useOwnWords`):
     /// while set, they alone say what is a word, and `UITextChecker`'s guesses and completions
     /// count only while it is in that language (iOS may have no dictionary for it).
-    var ownWords: HexOwnWords?
+    var ownWords: HexOwnWords? {
+        didSet {
+            validityCache.removeAll(keepingCapacity: true)
+        }
+    }
 
     func useLanguage(_ code: String) {
-        language = code
+        if language != code {
+            language = code
+            validityCache.removeAll(keepingCapacity: true)
+        }
     }
 
     /// Warms `UITextChecker` after the keyboard's first frame commits so cold open stays < 12 ms.
@@ -54,6 +63,17 @@ final class SystemTextChecker: TextChecking {
     }
 
     func isWordValid(_ word: String) -> Bool {
+        guard word.utf8.count <= 64 else { return computeWordValidity(word) }
+        if let cached = validityCache[word] { return cached }
+        let result = computeWordValidity(word)
+        if validityCache.count >= Self.maxCachedWords {
+            validityCache.removeAll(keepingCapacity: true)
+        }
+        validityCache[word] = result
+        return result
+    }
+
+    private func computeWordValidity(_ word: String) -> Bool {
         guard let ownWords else { return systemKnows(word) }
         guard ownWords.knows(word) else { return false }
         // A word the books capitalise only part of the time ("tom", 94%: also a word) is a name

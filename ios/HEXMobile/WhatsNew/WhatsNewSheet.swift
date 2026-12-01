@@ -17,7 +17,7 @@ struct WhatsNewSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 Text("What's new in Hex")
-                    .font(.system(size: 28, weight: .semibold))
+                    .font(.title.weight(.semibold))
                     .tracking(-0.4)
                     .foregroundStyle(HexTheme.textBase)
                     .fixedSize(horizontal: false, vertical: true)
@@ -32,7 +32,7 @@ struct WhatsNewSheet: View {
                 }
             }
             .frame(maxWidth: 500, alignment: .leading)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, HexTheme.pageMargin)
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity)
         }
@@ -41,7 +41,7 @@ struct WhatsNewSheet: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             OnboardingPrimaryButton(title: "Continue") { dismiss() }
                 .frame(maxWidth: 500)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, HexTheme.pageMargin)
                 .padding(.top, 12)
                 .padding(.bottom, 8)
                 .frame(maxWidth: .infinity)
@@ -76,14 +76,14 @@ private struct WhatsNewItemView: View {
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(item.title)
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.headline)
                     .tracking(-0.2)
                     .foregroundStyle(HexTheme.textBase)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilitySortPriority(3)
                 Text(item.detail)
-                    .font(.system(size: 15))
+                    .font(.body)
                     .foregroundStyle(HexTheme.textMuted)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilitySortPriority(2)

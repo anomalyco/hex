@@ -185,7 +185,7 @@ nonisolated final class TypingDecoderModel: @unchecked Sendable {
     /// bigrams when available. Word indices and each bigram row have the same sort order:
     /// walk only the matching prefix range, creating strings only for contenders.
     func completions(of prefix: String, after previous: String?, allowing: (String) -> Bool) -> [String] {
-        guard let codes = encode(prefix), (1...3).contains(codes.count) else { return [] }
+        guard let codes = encode(prefix), (1...6).contains(codes.count) else { return [] }
         var lo = 0, hi = wordCount
         for (depth, code) in codes.enumerated() {
             (lo, hi) = narrow(lo, hi, depth: depth, byte: Int(code))
@@ -251,11 +251,16 @@ nonisolated final class TypingDecoderModel: @unchecked Sendable {
     /// exp(-cost) for each stored unigram cost byte (cost = byte / 8 nats).
     private static let frequency: [Double] = (0..<256).map { exp(-Double($0) / 8) }
 
-    func index(ofCodes bytes: [UInt8]) -> Int? {
+    func index(ofCodes bytes: some Collection<UInt8>, extra: UInt8? = nil) -> Int? {
         var lo = 0, hi = wordCount
         for (depth, b) in bytes.enumerated() {
             (lo, hi) = narrow(lo, hi, depth: depth, byte: Int(b))
             if lo >= hi { return nil }
+        }
+        if let extra {
+            (lo, hi) = narrow(lo, hi, depth: bytes.count, byte: Int(extra))
+            if lo >= hi { return nil }
+            return length(lo) == bytes.count + 1 ? lo : nil
         }
         return length(lo) == bytes.count ? lo : nil
     }
@@ -442,7 +447,7 @@ nonisolated struct TypingDecoder {
             self.init(
                 centres: centres,
                 pitch: CGSize(
-                    width: layout.isSplit ? SplitGeometry.pitch : layout.letterWidth + m.gap,
+                    width: layout.isSplit ? SplitGeometry.pitch : layout.characterWidth + m.gap,
                     height: m.keyHeight + m.rowGap
                 ),
                 bottomRowY: bottom,
@@ -517,8 +522,11 @@ nonisolated struct TypingDecoder {
             guard let c = key.character, c.count == 1, let letter = c.first, letter.isLetter,
                   let s = stats[c], s.count >= 20 else { continue }
             let weight = Double(s.count) / Double(s.count + 20)
+            // A few outlier drags must not swing a key's centre across its neighbours.
             let mean = s.meanOffset
-            out[letter] = CGVector(dx: mean.dx * key.frame.width * weight, dy: mean.dy * key.frame.height * weight)
+            let dx = min(0.25, max(-0.25, mean.dx))
+            let dy = min(0.25, max(-0.25, mean.dy))
+            out[letter] = CGVector(dx: dx * key.frame.width * weight, dy: dy * key.frame.height * weight)
         }
         return out
     }
@@ -545,9 +553,9 @@ nonisolated struct TypingDecoder {
         }
         let literalIndex = model.index(ofCodes: letters)
         let literalIsYours = userWords.index(of: letters) != nil
-        var literalLM = literalIndex.map { lmCost($0, after: prev) }
-            ?? (literalIsValid ? parameters.unknownValidCost : parameters.unknownCost)
-        if literalIsYours { literalLM = min(literalLM, parameters.userWordCost) }
+        let literalLM = calibratedLiteralLM(
+            index: literalIndex, letters: letters, valid: literalIsValid, isYours: literalIsYours, prev: prev
+        )
         literalCost += parameters.lmWeight * literalLM
 
         var readings: [Reading] = []
@@ -572,9 +580,14 @@ nonisolated struct TypingDecoder {
 
         var replacement: String?
         if let best = readings.first {
-            var margin = (literalIndex != nil || literalIsValid || literalIsYours) ? parameters.validMargin : parameters.autoMargin
-            if Self.withoutAccents(best.text.lowercased()) == Self.withoutAccents(typed) {
+            let isKnownWord = literalIndex != nil || literalIsValid || literalIsYours
+            let accentOnly = Self.withoutAccents(best.text.lowercased()) == Self.withoutAccents(typed)
+            var margin = isKnownWord ? parameters.validMargin : parameters.autoMargin
+            if accentOnly {
                 margin = min(margin, parameters.accentMargin)
+            } else if isKnownWord, readings.count >= 2, readings[1].cost - best.cost < 0.75 {
+                // Two nearly tied rewrites of an already-valid word need slightly clearer evidence.
+                margin += 0.75
             }
             if literalCost - best.cost >= margin { replacement = best.text }
         }
@@ -611,6 +624,53 @@ nonisolated struct TypingDecoder {
         let backoff = 0.92 + model.unigramCost(word)
         guard let prev, let bigram = model.bigramCost(prev, word) else { return backoff }
         return min(bigram, backoff)
+    }
+
+    /// Language-model cost of what was literally typed. A valid dictionary word of four or more
+    /// letters that happens to sit in the model's rare tail (-ln P up to 31.875) is never
+    /// charged more than `unknownValidCost`, and regular English inflections inherit a floor
+    /// from their stem when commoner.
+    private func calibratedLiteralLM(index: Int?, letters: [UInt8], valid: Bool, isYours: Bool, prev: Int?) -> Double {
+        var lm = index.map { lmCost($0, after: prev) }
+            ?? (valid ? parameters.unknownValidCost : parameters.unknownCost)
+        if valid, letters.count >= 4 {
+            lm = min(lm, parameters.unknownValidCost)
+            if model.language == "en", letters.count >= 5, let stemLM = inflectedStemLM(letters) {
+                lm = min(lm, stemLM)
+            }
+        }
+        if isYours { lm = min(lm, parameters.userWordCost) }
+        return lm
+    }
+
+    private func inflectedStemLM(_ letters: [UInt8]) -> Double? {
+        func code(_ ch: Character) -> UInt8? { model.codes[ch] }
+        guard let s = code("s"), let e = code("e"), let d = code("d"),
+              let i = code("i"), let n = code("n"), let g = code("g"),
+              let l = code("l"), let y = code("y"), let r = code("r") else { return nil }
+        var best: Double?
+        func tryStem(_ stem: ArraySlice<UInt8>, extra: UInt8? = nil, penalty: Double) {
+            guard stem.count + (extra == nil ? 0 : 1) >= 3,
+                  let idx = model.index(ofCodes: stem, extra: extra) else { return }
+            let c = 0.92 + model.unigramCost(idx) + penalty
+            if c < best ?? .infinity { best = c }
+        }
+        if letters.last == s {
+            tryStem(letters.dropLast(1), penalty: 1.4)
+            if letters.count >= 6, letters[letters.count - 2] == e {
+                tryStem(letters.dropLast(2), penalty: 1.6)
+            }
+        } else if letters.count >= 6, letters.suffix(2).elementsEqual([e, d]) {
+            tryStem(letters.dropLast(2), penalty: 1.6)
+            tryStem(letters.dropLast(1), penalty: 1.6)
+        } else if letters.count >= 6, letters.suffix(2).elementsEqual([l, y]) || letters.suffix(2).elementsEqual([e, r]) {
+            tryStem(letters.dropLast(2), penalty: 1.8)
+        } else if letters.count >= 7, letters.suffix(3).elementsEqual([i, n, g]) {
+            let root = letters.dropLast(3)
+            tryStem(root, penalty: 1.8)
+            tryStem(root, extra: e, penalty: 1.8)
+        }
+        return best
     }
 
     /// Key centres by the model's letter codes; nil for letters without a key.
@@ -995,9 +1055,9 @@ extension TypingDecoder {
         }
         let literalIndex = model.index(ofCodes: letters)
         let literalIsYours = userWords.index(of: letters) != nil
-        var literalLM = literalIndex.map { lmCost($0, after: prev) }
-            ?? (literalIsValid ? parameters.unknownValidCost : parameters.unknownCost)
-        if literalIsYours { literalLM = min(literalLM, parameters.userWordCost) }
+        let literalLM = calibratedLiteralLM(
+            index: literalIndex, letters: letters, valid: literalIsValid, isYours: literalIsYours, prev: prev
+        )
         literalCost += parameters.lmWeight * literalLM
 
         var readingLM = Double.infinity
