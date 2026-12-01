@@ -35,6 +35,11 @@ use objc2_core_foundation::{CFRetained, CFString};
 #[cfg(target_os = "macos")]
 use objc2_foundation::NSString;
 
+mod catalog;
+#[cfg(target_os = "macos")]
+use catalog::is_helper_bundle_id;
+pub(crate) use catalog::{canonical_application_name, canonical_bundle_id_for, is_browser_id};
+
 #[cfg(target_os = "linux")]
 #[path = "microphone_activity/linux.rs"]
 mod os;
@@ -94,26 +99,6 @@ fn deduplicated(
     applications.sort_by(|left, right| left.dedup_key().cmp(right.dedup_key()));
     applications.dedup_by(|left, right| left.dedup_key() == right.dedup_key());
     applications
-}
-
-/// Whether a canonical bundle ID is a browser Hex reads pages from.
-pub(crate) fn is_browser_id(canonical_bundle_id: Option<&str>) -> bool {
-    matches!(
-        canonical_bundle_id,
-        Some(
-            "com.google.Chrome"
-                | "com.brave.Browser"
-                | "com.apple.Safari"
-                | "org.mozilla.firefox"
-                | "com.microsoft.edgemac"
-                | "company.thebrowser.Browser"
-                | "com.vivaldi.Vivaldi"
-                | "net.imput.helium"
-                | "com.ardia.browser"
-                | "app.zen-browser.zen"
-                | "at.studio.AsideBrowser"
-        )
-    )
 }
 
 /// One of the browsers Hex knows, or one of their audio helpers.
@@ -562,199 +547,6 @@ pub(crate) fn input_recorders(uid: &str) -> Result<Vec<i32>> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn is_process_of(bundle_id: &str, canonical_bundle_id: &str) -> bool {
     canonical_bundle_id_for(bundle_id, None) == Some(canonical_bundle_id)
-}
-
-/// Linux and Windows executables (lowercase, without `.exe`) by the bundle
-/// identifier of the same app on macOS.
-const EXECUTABLES: [(&str, &str); 48] = [
-    // Discord and its Canary and PTB builds, on Windows and Linux (the
-    // Flatpak runs the same binary).
-    ("discord", "com.hnc.Discord"),
-    ("discordcanary", "com.hnc.Discord"),
-    ("discordptb", "com.hnc.Discord"),
-    ("discord-canary", "com.hnc.Discord"),
-    ("discord-ptb", "com.hnc.Discord"),
-    ("com.discordapp.discord", "com.hnc.Discord"),
-    // Gather for Windows.
-    ("gather", "com.gather.GatherV2"),
-    ("gatherv2", "com.gather.GatherV2"),
-    // WhatsApp for Windows, before and after its WinUI rewrite.
-    ("whatsapp", "net.whatsapp.WhatsApp"),
-    ("whatsapp.root", "net.whatsapp.WhatsApp"),
-    // The apps Hex knows beyond the common ones.
-    ("signal", "org.whispersystems.signal-desktop"),
-    ("signal-desktop", "org.whispersystems.signal-desktop"),
-    ("telegram", "ru.keepcoder.Telegram"),
-    ("telegram-desktop", "ru.keepcoder.Telegram"),
-    ("element", "im.riot.app"),
-    ("element-desktop", "im.riot.app"),
-    ("webex", "com.webex.meetingmanager"),
-    // The Webex app's multiprocess host on Windows (Cisco's executable list).
-    ("ciscocollabhost", "com.webex.meetingmanager"),
-    // Tuple for Windows.
-    ("tuple", "app.tuple.app"),
-    ("wechat", "com.tencent.xinWeChat"),
-    ("weixin", "com.tencent.xinWeChat"),
-    ("line", "jp.naver.line.mac"),
-    ("zoom", "us.zoom.xos"),
-    ("ms-teams", "com.microsoft.teams2"),
-    ("teams", "com.microsoft.teams2"),
-    ("teams-for-linux", "com.microsoft.teams2"),
-    ("slack", "com.tinyspeck.slackmacgap"),
-    ("chrome", "com.google.Chrome"),
-    ("google-chrome", "com.google.Chrome"),
-    ("google-chrome-stable", "com.google.Chrome"),
-    ("chromium", "com.google.Chrome"),
-    ("chromium-browser", "com.google.Chrome"),
-    ("brave", "com.brave.Browser"),
-    ("brave-browser", "com.brave.Browser"),
-    ("helium", "net.imput.helium"),
-    ("helium-browser", "net.imput.helium"),
-    ("firefox", "org.mozilla.firefox"),
-    ("firefox-bin", "org.mozilla.firefox"),
-    ("firefox-esr", "org.mozilla.firefox"),
-    // Zen is Firefox-based. Its Flatpak and tarball launcher run `zen`, the
-    // tarball's binary is `zen-bin`, and every content process keeps the same
-    // executable, so the microphone's binary names the browser.
-    ("zen", "app.zen-browser.zen"),
-    ("zen-bin", "app.zen-browser.zen"),
-    ("msedge", "com.microsoft.edgemac"),
-    ("microsoft-edge", "com.microsoft.edgemac"),
-    ("microsoft-edge-stable", "com.microsoft.edgemac"),
-    // Vivaldi, its web apps (PWAs) included: they run in the same process.
-    ("vivaldi", "com.vivaldi.Vivaldi"),
-    ("vivaldi-bin", "com.vivaldi.Vivaldi"),
-    ("vivaldi-stable", "com.vivaldi.Vivaldi"),
-    ("vivaldi-snapshot", "com.vivaldi.Vivaldi"),
-];
-
-pub(crate) fn canonical_bundle_id_for(bundle_id: &str, name: Option<&str>) -> Option<&'static str> {
-    let bundle = bundle_id.to_ascii_lowercase();
-    let executable = bundle.strip_suffix(".exe").unwrap_or(&bundle);
-    if let Some((_, canonical)) = EXECUTABLES.iter().find(|(known, _)| *known == executable) {
-        return Some(canonical);
-    }
-    if bundle == "com.apple.webkit.gpu" {
-        return name
-            .is_some_and(|name| name.to_ascii_lowercase().starts_with("safari"))
-            .then_some("com.apple.Safari");
-    }
-    [
-        ("us.zoom.xos", "us.zoom.xos"),
-        ("us.zoom.cpthost", "us.zoom.xos"),
-        ("us.zoom.caphost", "us.zoom.xos"),
-        ("us.zoom.aomhost", "us.zoom.xos"),
-        ("us.zoom.zoomcefhelper", "us.zoom.xos"),
-        ("us.zoom.zccimeetinghost", "us.zoom.xos"),
-        ("us.zoom.zoomphone", "us.zoom.xos"),
-        ("us.zoom.zoomhybridconf", "us.zoom.xos"),
-        ("com.microsoft.teams2", "com.microsoft.teams2"),
-        ("com.microsoft.teams", "com.microsoft.teams2"),
-        ("com.tinyspeck.slackmacgap", "com.tinyspeck.slackmacgap"),
-        ("com.apple.facetime", "com.apple.FaceTime"),
-        // The native (Catalyst) app, and the older Electron one.
-        ("net.whatsapp.whatsapp", "net.whatsapp.WhatsApp"),
-        ("desktop.whatsapp", "net.whatsapp.WhatsApp"),
-        // Gather V2 and its Electron helpers, and Gather V1.
-        ("com.gather.gatherv2", "com.gather.GatherV2"),
-        ("com.gather.gather", "com.gather.GatherV2"),
-        // Discord and its helpers, and its Canary and PTB builds.
-        ("com.hnc.discord", "com.hnc.Discord"),
-        ("com.hnc.discordcanary", "com.hnc.Discord"),
-        ("com.hnc.discordptb", "com.hnc.Discord"),
-        // The apps Hex knows beyond the common ones, their Electron helpers and
-        // alternative bundle IDs included.
-        (
-            "org.whispersystems.signal-desktop",
-            "org.whispersystems.signal-desktop",
-        ),
-        ("ru.keepcoder.telegram", "ru.keepcoder.Telegram"),
-        ("com.tdesktop.telegram", "ru.keepcoder.Telegram"),
-        ("org.telegram.desktop", "ru.keepcoder.Telegram"),
-        ("com.tencent.xinwechat", "com.tencent.xinWeChat"),
-        ("jp.naver.line.mac", "jp.naver.line.mac"),
-        ("com.webex.meetingmanager", "com.webex.meetingmanager"),
-        ("com.cisco.webexmeetingsapp", "com.webex.meetingmanager"),
-        // The current Webex app uses Spark's bundle id, helpers included.
-        ("cisco-systems.spark", "com.webex.meetingmanager"),
-        ("im.riot.app", "im.riot.app"),
-        ("com.apple.mobilephone", "com.apple.mobilephone"),
-        // Tuple and its helpers: the Sidekick and Triggers apps, and the
-        // log, webcam and window XPC services, all under `app.tuple`.
-        ("app.tuple", "app.tuple.app"),
-        ("com.google.chrome", "com.google.Chrome"),
-        ("at.studio.asidebrowser", "at.studio.AsideBrowser"),
-        ("com.brave.browser", "com.brave.Browser"),
-        ("com.apple.safari", "com.apple.Safari"),
-        ("org.mozilla.firefox", "org.mozilla.firefox"),
-        ("org.mozilla.plugincontainer", "org.mozilla.firefox"),
-        ("com.microsoft.edgemac", "com.microsoft.edgemac"),
-        ("company.thebrowser.browser", "company.thebrowser.Browser"),
-        ("com.vivaldi.vivaldi", "com.vivaldi.Vivaldi"),
-        ("net.imput.helium", "net.imput.helium"),
-        // Ardia's Chromium audio service reports `com.ardia.browser.helper`.
-        ("com.ardia.browser", "com.ardia.browser"),
-        // Zen is Firefox-based: its main process and its helpers, which are
-        // `app.zen-browser.*` rather than `org.mozilla.*`.
-        ("app.zen-browser", "app.zen-browser.zen"),
-    ]
-    .iter()
-    .find_map(|(prefix, canonical)| {
-        bundle
-            .strip_prefix(prefix)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-            .then_some(*canonical)
-    })
-}
-
-pub(crate) fn canonical_application_name(canonical_bundle_id: &str) -> Option<&'static str> {
-    match canonical_bundle_id {
-        "us.zoom.xos" => Some("zoom.us"),
-        "com.microsoft.teams2" => Some("Microsoft Teams"),
-        "com.tinyspeck.slackmacgap" => Some("Slack"),
-        "com.apple.FaceTime" => Some("FaceTime"),
-        "net.whatsapp.WhatsApp" => Some("WhatsApp"),
-        "com.gather.GatherV2" => Some("Gather"),
-        "com.hnc.Discord" => Some("Discord"),
-        "org.whispersystems.signal-desktop" => Some("Signal"),
-        "ru.keepcoder.Telegram" => Some("Telegram"),
-        "com.tencent.xinWeChat" => Some("WeChat"),
-        "jp.naver.line.mac" => Some("LINE"),
-        "com.webex.meetingmanager" => Some("Webex"),
-        "im.riot.app" => Some("Element"),
-        "com.apple.mobilephone" => Some("Phone"),
-        "app.tuple.app" => Some("Tuple"),
-        "at.studio.AsideBrowser" => Some("Aside"),
-        "com.google.Chrome" => Some("Google Chrome"),
-        "com.brave.Browser" => Some("Brave Browser"),
-        "com.apple.Safari" => Some("Safari"),
-        "org.mozilla.firefox" => Some("Firefox"),
-        "com.microsoft.edgemac" => Some("Microsoft Edge"),
-        "company.thebrowser.Browser" => Some("Arc"),
-        "com.vivaldi.Vivaldi" => Some("Vivaldi"),
-        "net.imput.helium" => Some("Helium"),
-        "com.ardia.browser" => Some("Ardia"),
-        "app.zen-browser.zen" => Some("Zen"),
-        _ => None,
-    }
-}
-
-#[cfg(target_os = "macos")]
-fn is_helper_bundle_id(bundle_id: &str) -> bool {
-    let lower = bundle_id.to_ascii_lowercase();
-    lower.ends_with(".helper")
-        || lower.contains(".helper.")
-        || matches!(
-            lower.as_str(),
-            "com.apple.webkit.gpu"
-                | "us.zoom.cpthost"
-                | "us.zoom.caphost"
-                | "us.zoom.aomhost"
-                | "us.zoom.zoomcefhelper"
-                | "us.zoom.zccimeetinghost"
-                | "org.mozilla.plugincontainer"
-                | "app.zen-browser.plugincontainer"
-        )
 }
 
 #[cfg(target_os = "macos")]
@@ -1230,6 +1022,38 @@ mod tests {
             }
         );
         assert_eq!(zoom.canonical_bundle_id(), Some("us.zoom.xos"));
+
+        // Hyphenated and foreign-namespace helpers resolve to their host apps.
+        let dingtalk = resolve_application_with(
+            9110,
+            Some("com.alibaba.DingTalk-Helper".into()),
+            |_| {
+                Some((
+                    "com.alibaba.DingTalk-Helper".into(),
+                    Some("DingTalk Helper".into()),
+                ))
+            },
+            |_| None,
+            |bundle| (bundle == "com.alibaba.DingTalkMac").then_some((9100, "DingTalk".into())),
+        )
+        .unwrap();
+        assert_eq!(
+            dingtalk.canonical_bundle_id(),
+            Some("com.alibaba.DingTalkMac")
+        );
+        assert_eq!(dingtalk.name, "DingTalk");
+
+        let feishu = resolve_application_with(
+            9210,
+            Some("com.bytedance.lark.helper".into()),
+            |_| None,
+            |pid| (pid == 9210).then_some(9200),
+            |_| None,
+        );
+        assert_eq!(
+            feishu.unwrap().canonical_bundle_id(),
+            Some("com.electron.lark")
+        );
     }
 
     #[cfg(target_os = "macos")]
