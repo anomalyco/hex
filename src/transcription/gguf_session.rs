@@ -169,6 +169,18 @@ impl VocabularySlot {
     }
 }
 
+/// Whether a whole-clip run that would read the term list is skipped because
+/// the audio surely holds no speech: digital silence, or a detector that
+/// heard none. Qwen3-ASR reads its term list back as dictionary echoes on
+/// silence, room tone, clicks, and other transients, so a run over
+/// non-speech only invents vocabulary. A warm-up never takes the list, and
+/// Parakeet's engine bias needs no prompt, so neither is skipped.
+fn skips_speechless_terms_run(vocabulary: VocabularySlot, kind: RunKind, samples: &[f32]) -> bool {
+    kind.takes_vocabulary()
+        && matches!(vocabulary, VocabularySlot::Terms { .. })
+        && crate::transcription::speech_detector::holds_no_speech(samples)
+}
+
 /// Whether a finished run corrects the listed "sounds like" spellings after
 /// it: only a whole-clip run on a model that read the vocabulary as a prompt
 /// or term list (Whisper, Qwen3-ASR). Parakeet's bias already swaps the exact
@@ -523,6 +535,18 @@ impl OfflineGgufSession {
         options: &transcribe_cpp::RunOptions,
         kind: RunKind,
     ) -> transcribe_cpp::Result<transcribe_cpp::Transcript> {
+        if skips_speechless_terms_run(self.vocabulary, kind, samples) {
+            // Dictation pre-gates its audio, but files, meetings, and the local
+            // API reach the model directly. A term-list model reads its prompt
+            // back on silence, room tone, and clicks (#1568), so the list turns
+            // non-speech into dictionary echoes; nothing reached the model, so
+            // nothing runs and the transcript is empty.
+            tracing::info!(
+                audio_ms = samples.len() / 16,
+                "skipped a whole-clip run with no speech before a vocabulary prompt"
+            );
+            return Ok(transcribe_cpp::Transcript::default());
+        }
         // transcribe-cpp 0.1.x retains input-sized scheduler buffers for the
         // session lifetime. Drop each used session before creating its
         // successor so a long inference cannot pin that high-water mark or
