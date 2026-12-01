@@ -292,7 +292,7 @@ impl Runtime {
 
     /// Follows the keyboard layout switcher's due choice, if any.
     fn switch_with_keyboard(&mut self, now: Instant) {
-        if let Some(choice) = self.keyboard_switcher.take_due(now) {
+        if let Some(choice) = self.keyboard_switcher.take_due_when_idle(now) {
             let selection = TranscriptionSelection {
                 language: choice.language,
                 ..self.settings.transcription_for_model(choice.model)
@@ -319,7 +319,8 @@ impl Runtime {
     /// Feeds one foreground read to the app switcher. Hex's own window and a
     /// moment with no application in front carry no mode, so they leave the
     /// last match and any switch it scheduled alone. A dictation that records
-    /// or transcribes holds a due switch until it finishes.
+    /// or transcribes, or a meeting that records, holds a due switch until it
+    /// finishes.
     pub(super) fn follow_app(
         &mut self,
         observation: crate::transcription::app_model_switching::Observation<'_>,
@@ -341,7 +342,7 @@ impl Runtime {
         ) {
             self.supersede_automatic();
         }
-        if crate::transcription::engine::dictation_busy() {
+        if crate::transcription::app_model_switching::automatic_switch_held() {
             return;
         }
         let Some(choice) = self
