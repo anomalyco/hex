@@ -87,6 +87,12 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private val noticeText = TextView(context)
     private val noticeClose = FrameLayout(context)
     private var notice: StripNotice? = null
+    // Labs › Keyboard › Offer what I just copied: the text copied in the last 2 minutes, once, in the tools' place.
+    private val copyRow = LinearLayout(context)
+    private val copyChip = TextView(context)
+    private val copyClose = FrameLayout(context)
+    private var copy: CopiedText? = null
+    private val copyExpired = Runnable { update() }
 
     private val well = FrameLayout(context)
     private val scope = DotScopeView(context)
@@ -195,6 +201,29 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             visibility = GONE
         }
         idleRow.addView(undoBox, LinearLayout.LayoutParams(0, -1, 1f))
+        copyChip.apply {
+            useInter(500); setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f); setTextColor(ink)
+            maxLines = 1; ellipsize = TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER_VERTICAL; includeFontPadding = false; isFocusable = true
+            background = shape(key, dp(15).toFloat()); setPadding(dp(12), 0, dp(14), 0)
+            compoundDrawablePadding = dp(6)
+            setCompoundDrawablesRelativeWithIntrinsicBounds(context.getDrawable(R.drawable.ic_clipboard)?.mutate()?.apply {
+                setTint(ink); setBounds(0, 0, dp(16), dp(16))
+            }, null, null, null)
+            setOnClickListener { copy?.let { ClipboardHistory.offered(it.copiedAt); copy = null; ime.pasteCopied(it.text); update() } }
+        }
+        copyClose.apply {
+            isFocusable = true; contentDescription = context.getString(R.string.keyboard_note_dismiss)
+            addView(icon(R.drawable.ic_cancel), LayoutParams(dp(16), dp(16), Gravity.CENTER))
+            setOnClickListener { copy?.let { ClipboardHistory.offered(it.copiedAt); copy = null; update() } }
+        }
+        copyRow.gravity = Gravity.CENTER_VERTICAL
+        copyRow.addView(copyChip, LinearLayout.LayoutParams(0, dp(30), 1f).apply {
+            marginStart = dp(4)
+        })
+        copyRow.addView(copyClose, LinearLayout.LayoutParams(dp(40), -1))
+        copyRow.visibility = GONE
+        idleRow.addView(copyRow, LinearLayout.LayoutParams(0, -1, 1f))
         menuKey.apply {
             useInter(550); gravity = Gravity.CENTER; setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f); setTextColor(ink)
             setOnClickListener { if (choosing) host.closeMenu() else host.openMenu() }
@@ -380,8 +409,14 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         val chips = idle && !choosing && !spoken && !noted && !undo &&
             (inlineChips.childCount > 0 || inlinePinned.childCount > 0)
         val show = idle && !choosing && !chips && !undo && !noted && offered.any { it != null }
-        val tools = KeyboardTools.tools(enabled = ime.feedback.keyboardTools,
-            busy = !idle || choosing || show || chips || undo || noted || hint != holdHint, secure = { ime.engine.secure },
+        val busy = !idle || choosing || show || chips || undo || noted || hint != holdHint
+        // Suggestions taking the line (typing started) use up the copy it offered, as a tap or its ✕ does.
+        if (show) copy?.let { ClipboardHistory.offered(it.copiedAt) }
+        val fresh = JustCopied.offer(enabled = ime.feedback.offerCopied, history = ime.feedback.clipboardHistory,
+            tools = ime.feedback.keyboardTools, busy = busy, secure = { ime.engine.secure }, fresh = { ClipboardHistory.fresh(context) })
+        showCopy(fresh)
+        val tools = if (fresh != null) emptyList() else KeyboardTools.tools(enabled = ime.feedback.keyboardTools,
+            busy = busy, secure = { ime.engine.secure },
             emoji = { ime.engine.emojiAvailable }, canUndo = { ime.engine.canUndoAutocorrection },
             clipboard = { clipboard.hasPrimaryClip() }, history = { ime.feedback.clipboardHistory })
         noticeRow.visibility = if (noted) VISIBLE else GONE
@@ -419,13 +454,27 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         toolPaste.visibility = if (StripTool.Paste in tools) VISIBLE else GONE
         toolClipboard.visibility = if (StripTool.Clipboard in tools) VISIBLE else GONE
         toolUndo.visibility = if (StripTool.Undo in tools) VISIBLE else GONE
-        statusText.visibility = if (idle && !show && !chips && (!undo || spoken) && !noted && tools.isEmpty()) VISIBLE else GONE
+        statusText.visibility = if (idle && !show && !chips && (!undo || spoken) && !noted && tools.isEmpty() && fresh == null) VISIBLE else GONE
         menuKey.text = context.getString(when {
             choosing -> R.string.keyboard_menu_done
             show || shared || chips -> R.string.keyboard_menu_more
             else -> R.string.keyboard_menu_open
         })
         menuKey.contentDescription = context.getString(if (choosing) R.string.keyboard_menu_done else R.string.keyboard_menu)
+    }
+    /** The copy chip shows [fresh] (or goes), and goes by itself once the copy is 2 minutes old. */
+    private fun showCopy(fresh: CopiedText?) {
+        if (fresh != copy) {
+            removeCallbacks(copyExpired)
+            copy = fresh
+            if (fresh != null) {
+                val label = JustCopied.label(fresh.text)
+                copyChip.text = label
+                copyChip.contentDescription = context.getString(R.string.keyboard_paste_copied, label)
+                postDelayed(copyExpired, (fresh.copiedAt + JustCopied.FRESH_MS - System.currentTimeMillis()).coerceAtLeast(0) + 1)
+            }
+        }
+        copyRow.visibility = if (fresh != null) VISIBLE else GONE
     }
     /** The menu opened: the hint line shows its page's title and goes back a page when tapped. */
     fun menuOpened() { statusText.isClickable = true }

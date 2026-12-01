@@ -233,6 +233,8 @@
     <string name="adaptive_touch_reset_action">重置</string>
     <string name="clipboard_history">剪贴板历史记录</string>
     <string name="clipboard_history_detail">读取你复制的内容，并在这台手机上保留最近 20 条文字，未固定的保留一小时。跳过应用标记为敏感的内容。关闭后会全部删除。</string>
+    <string name="offer_copied">提供刚复制的内容</string>
+    <string name="offer_copied_detail">开启剪贴板历史记录和键盘工具后，2 分钟内复制的文字会在空白输入框的工具栏中显示一次。点按即可输入，点 ✕ 隐藏。</string>
     <string name="password_manager_suggestions">密码管理器建议</string>
     <string name="password_manager_suggestions_detail">在建议栏中显示自动填充服务提供的登录信息、验证码和卡片</string>
     <string name="voice_only_mode">仅语音模式</string>

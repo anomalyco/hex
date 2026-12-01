@@ -77,6 +77,7 @@
     <string name="keyboard_menu_feedback">Yazma geri bildirimi</string>
     <string name="keyboard_menu_accents">Daha fazla karakter</string>
     <string name="keyboard_menu_clipboard">Pano</string>
+    <string name="keyboard_paste_copied">“%1$s” yapıştır</string>
     <string name="keyboard_menu_volume">Ses düzeyi</string>
     <string name="keyboard_clipboard_empty">Kopyaladığınız metin burada bir saat görünür</string>
     <string name="keyboard_clipboard_hint">Yapıştırmak için dokunun, sabitlemek veya silmek için basılı tutun</string>

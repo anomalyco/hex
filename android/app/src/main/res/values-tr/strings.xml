@@ -238,6 +238,8 @@
     <string name="adaptive_touch_reset_action">Sıfırla</string>
     <string name="clipboard_history">Pano geçmişi</string>
     <string name="clipboard_history_detail">Kopyaladıklarınızı okur ve son 20 metni bu telefonda, sabitlemediğiniz sürece her birini bir saat tutar. Bir uygulamanın hassas olarak işaretlediği metinleri atlar. Kapatmak bunları siler.</string>
+    <string name="offer_copied">Az önce kopyaladığımı öner</string>
+    <string name="offer_copied_detail">Pano geçmişi ve Klavye araçları açıkken, son 2 dakikada kopyalanan metin boş bir alanda şeritte bir kez görünür. Yazmak için dokunun, gizlemek için ✕.</string>
     <string name="password_manager_suggestions">Parola yöneticisi önerileri</string>
     <string name="password_manager_suggestions_detail">Otomatik doldurma hizmetinizdeki girişleri, kodları ve kartları öneri şeridinde gösterir</string>
     <string name="voice_only_mode">Yalnızca ses modu</string>
