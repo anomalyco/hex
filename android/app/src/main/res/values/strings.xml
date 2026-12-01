@@ -216,6 +216,8 @@
     <string name="hold_delay_default">Default</string>
     <string name="hold_delay_long">Long</string>
     <string name="hold_delay_millis">%d ms</string>
+    <string name="emoji_search">Emoji search</string>
+    <string name="emoji_search_detail">Adds a search bar to the emoji panel: type an English word, like “laugh”, to find one</string>
     <string name="imported_words">SwiftKey words</string>
     <string name="imported_words_detail">Suggests the words SwiftKey learned from you, from its export. Stays on this phone.</string>
     <string name="imported_words_import">Import words…</string>
