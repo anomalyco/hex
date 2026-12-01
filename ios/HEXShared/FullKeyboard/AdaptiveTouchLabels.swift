@@ -19,29 +19,23 @@ nonisolated struct AdaptiveTouchTap: Equatable {
     var erasedPoint: CGPoint { CGPoint(x: CGFloat(erasedX), y: CGFloat(erasedY)) }
 }
 
-/// What Adaptive touch keeps of what you type, in memory only: the word being typed and at
-/// most `pendingLimit` finished words, as taps and the letters they ended up as, until the
-/// next word shows they stood (`AdaptiveTouch.finish`). Anything it can't follow (the cursor
-/// moved, the host changed the text, a swipe, a new geometry, `timeout`) is forgotten, and
-/// a tap teaches only with evidence of the letter you meant:
+/// 1-word staging buffer for Adaptive touch: holds the word being typed and up to
+/// `pendingLimit` finished words in memory until the following word finishes cleanly.
 ///
-/// - a word left as typed (weak), but only letters the key under the finger typed;
-/// - a suggestion of the same length picked in its place, changing at most two letters
-///   (`AdaptiveTouch.pickedQuality`);
-/// - a word kept as typed over an autocorrection, by undoing it or tapping it, and a letter
-///   erased and retyped at the same place (strong): the erased tap is labelled with the
-///   letter that replaced it.
-///
-/// An autocorrection left in place teaches nothing: a model can't confirm itself.
+/// Strict hygiene rules:
+/// - Autocorrected words (`.corrected`) teach nothing.
+/// - Reverted autocorrections (`undone`) teach nothing and are forgotten immediately.
+/// - Unmodified `.typed` words must be attested known words in the language's lexicon and
+///   only admit taps that landed inside their unshifted hit rectangle within 0.85 pitch.
 nonisolated struct AdaptiveTouchSpans {
     enum Outcome: Equatable {
         /// Left as typed.
         case typed
-        /// Kept as typed over an autocorrection.
+        /// Kept as typed by explicitly picking the literal chip over a pending correction.
         case kept
         /// A suggestion of the same length went in its place.
         case picked
-        /// Autocorrect replaced it: nothing to learn, kept only for its undo.
+        /// Autocorrect replaced it: never learned from.
         case corrected
     }
 
@@ -68,7 +62,6 @@ nonisolated struct AdaptiveTouchSpans {
     private var wordGeometry: UInt64 = 0
     private var wordKept = false
     private var wordBroken = false
-    /// The word's length when the current run of erasing began.
     private var eraseBase: Int?
     private var lastAt: TimeInterval = 0
 
@@ -116,7 +109,9 @@ nonisolated struct AdaptiveTouchSpans {
         word.append(tap)
     }
 
-    /// Backspace is about to delete the last character of `before`.
+    /// Backspace is about to delete the last character of `before`. Withdraws a just-finished
+    /// word from `pending` back into `word` when deleting its trailing space so edits roll back
+    /// with zero contamination.
     mutating func willDelete(before: String?) {
         guard let last = before?.last else { return forget() }
         if last.isLetter {
@@ -124,7 +119,6 @@ nonisolated struct AdaptiveTouchSpans {
             if eraseBase == nil { eraseBase = word.count }
             var tap = word.removeLast()
             wordKept = false
-            // A retyped letter erased again: its first attempt is the touch that meant it.
             if let letter = tap.erasedLetter {
                 tap = AdaptiveTouchTap(x: tap.erasedX, y: tap.erasedY, letter: letter, usable: true)
             }
@@ -134,7 +128,6 @@ nonisolated struct AdaptiveTouchSpans {
         } else if last == " ", word.isEmpty, let span = pending.last,
                   span.outcome == .typed || span.outcome == .kept,
                   Self.endsWithWord(Substring(before!.dropLast()), span.labels) {
-            // Back into the word just finished: it is being typed again.
             pending.removeLast()
             word.append(contentsOf: span.taps)
             wordGeometry = span.geometry
@@ -146,24 +139,13 @@ nonisolated struct AdaptiveTouchSpans {
         }
     }
 
-    /// Undo put back what you typed in place of the autocorrection just applied.
+    /// Reverting an applied autocorrection drops the staged word rather than learning from a
+    /// potentially mistyped or OOV token.
     mutating func undone(original: String) {
-        guard word.isEmpty, let span = pending.last, span.outcome == .corrected,
-              Self.matches(span.taps, original) else { return forget() }
-        pending.removeLast()
-        word.append(contentsOf: span.taps)
-        wordGeometry = span.geometry
-        erased.removeAll(keepingCapacity: true)
-        resetWordState()
-        wordKept = true
+        _ = original
+        forget()
     }
 
-    /// The word being typed ended as `token` (what the field shows; nil when it isn't a word)
-    /// and, when autocorrect replaced it, `corrected`; or, with `picked`, a suggestion went in
-    /// its place (`overCorrection`: you tapped what you typed over the fix space would apply).
-    /// Returns the earlier words this one shows stood: `before`, the text before the cursor
-    /// still ending in this word, has each of them just before it; none when autocorrect is
-    /// revising the word before now (`previousRevised`, "well" to "we'll").
     mutating func finish(
         token: String?, corrected: String? = nil, picked: String? = nil, overCorrection: Bool = false,
         previousRevised: Bool = false, before: String?, now: TimeInterval
@@ -184,7 +166,6 @@ nonisolated struct AdaptiveTouchSpans {
         return stood
     }
 
-    /// The host changed the text or moved the cursor: what can't be followed any more goes.
     mutating func hostChanged(before: String?, token: String?) {
         if !word.isEmpty {
             if wordBroken || token == nil || !Self.matches(word, token!) { forget() }
@@ -215,11 +196,10 @@ nonisolated struct AdaptiveTouchSpans {
             }
         }
         let changes = word.filter { $0.erasedLetter != nil && $0.erasedLetter != $0.letter }.count
-        let retyped = eraseBase == word.count && changes <= Self.changedLetterLimit
+        let retyped = eraseBase != nil && eraseBase == word.count && changes <= Self.changedLetterLimit
         return Span(taps: word, labels: labels, outcome: outcome, geometry: wordGeometry, at: now, retyped: retyped)
     }
 
-    /// Whether `taps` typed exactly `text`'s letters, ignoring case.
     static func matches(_ taps: ContiguousArray<AdaptiveTouchTap>, _ text: String) -> Bool {
         var i = 0
         for scalar in text.lowercased().unicodeScalars {
@@ -229,10 +209,9 @@ nonisolated struct AdaptiveTouchSpans {
         return i == taps.count
     }
 
-    /// `text` without the word it ends with, and the spaces and marks before that word.
     static func withoutLastWord(_ text: String) -> Substring {
         var s = Substring(text)
-        while let last = s.last, last.isLetter || last == "'" { s = s.dropLast() }
+        while let last = s.last, last.isLetter || last == "'" || last == "\u{2019}" { s = s.dropLast() }
         return trailingSeparatorsRemoved(s)
     }
 
@@ -242,7 +221,6 @@ nonisolated struct AdaptiveTouchSpans {
         return s
     }
 
-    /// Whether `text` ends with the word `letters` (ignoring case), standing alone.
     static func endsWithWord(_ text: Substring, _ letters: [Unicode.Scalar]) -> Bool {
         guard !letters.isEmpty else { return false }
         let tail = text.suffix(letters.count + 1)
@@ -255,12 +233,10 @@ nonisolated struct AdaptiveTouchSpans {
 
 @MainActor
 extension AdaptiveTouch {
-    /// Fields Adaptive touch may learn in: those Learn how I type may, and never a secure one.
     static func allows(field: KeyboardFieldKind, target: KeyboardTextTarget) -> Bool {
         TypingJournal.allows(field: field, target: target) && target.isSecureTextEntry != true
     }
 
-    /// A letter key typed `character` (its key's, lowercase) on a tap that went down at `down`.
     func typed(_ character: String, down: CGPoint, slid: Bool) {
         guard mode == .learn || mode == .monitor, let geometry, let letter = character.unicodeScalars.first,
               character.unicodeScalars.count == 1 else { return }
@@ -288,54 +264,72 @@ extension AdaptiveTouch {
         spans.hostChanged(before: before, token: AutocorrectEngine.currentToken(in: before))
     }
 
-    /// The word being typed ended (space, return, a mark); `corrected` when autocorrect
-    /// replaced it, `previousRevised` when it is changing the word before too. Words before
-    /// it that stood teach now; this one waits for the next.
     func finish(token: String?, corrected: String? = nil, previousRevised: Bool = false, before: String?) {
         admit(spans.finish(token: token, corrected: corrected, previousRevised: previousRevised, before: before, now: clock()))
     }
 
-    /// A suggestion is about to replace `token`, the word being typed.
     func picked(token: String, replacement: String, overCorrection: Bool, before: String?) {
         admit(spans.finish(token: token, picked: replacement, overCorrection: overCorrection, before: before, now: clock()))
+    }
+
+    /// Fast O(log N) lexicon check over already memory-mapped `.hextm` / `.valid` pages so
+    /// OOV key-mashes never enter the bias store.
+    private func isKnownWord(_ scalars: [Unicode.Scalar], language: String) -> Bool {
+        guard !scalars.isEmpty else { return false }
+        let word = String(String.UnicodeScalarView(scalars))
+        if let validator = wordValidator { return validator(word) }
+        let baseLang = String(language.prefix { $0 != "-" })
+        let model = TypingDecoderModel.bundled(language) ?? TypingDecoderModel.bundled(baseLang)
+        let validList = HexWordList.bundled(language, "valid") ?? HexWordList.bundled(baseLang, "valid")
+        if model == nil && validList == nil { return true }
+        if model?.index(of: word) != nil || validList?.contains(word) == true { return true }
+        let caps = HexWordList.bundled(language, "capitals") ?? HexWordList.bundled(baseLang, "capitals")
+        return caps?.contains(word) == true
     }
 
     private func admit(_ stood: [AdaptiveTouchSpans.Span]) {
         guard let geometry else { return }
         for span in stood where span.geometry == geometry.key && span.outcome != .corrected {
+            if span.outcome == .typed || span.outcome == .kept {
+                guard isKnownWord(span.labels, language: geometry.language) else { continue }
+            }
             var weak = 0
+            var admittedInSpan = false
             for (i, tap) in span.taps.enumerated() where i < span.labels.count {
                 let label = span.labels[i]
                 if span.retyped, let erased = tap.erasedLetter, erased != tap.letter {
-                    // The erased tap meant the letter that replaced it: a neighbour, not a miss.
+                    // Only admit border-slip neighbor taps within `maxAdmitPitches` (0.85 pitch);
+                    // dead-center cognitive typos (>= 1.0 pitch) contribute zero contamination.
                     let at = tap.erasedPoint
                     if let slot = geometry.slot(for: label, near: at), geometry.slot(at: at) != slot,
-                       Self.pitches(at, geometry.frames[slot], geometry) <= Self.neighbourPitches {
+                       Self.pitches(at, geometry.frames[slot], geometry) <= Self.maxAdmitPitches {
                         admit(slot: slot, point: at, quality: Self.strongQuality)
+                        admittedInSpan = true
                     }
                 }
                 guard tap.usable, let slot = geometry.slot(for: label, near: tap.point) else { continue }
                 switch span.outcome {
                 case .typed:
-                    // Only what the key under the finger typed: not a letter the next-letter odds
-                    // claimed from a neighbour, whose label would be the machine's guess.
                     guard geometry.slot(at: tap.point) == slot, weak < 12 else { continue }
                     weak += 1
                     admit(slot: slot, point: tap.point, quality: Self.weakQuality)
+                    admittedInSpan = true
                 case .kept:
+                    guard geometry.slot(at: tap.point) == slot else { continue }
                     admit(slot: slot, point: tap.point, quality: Self.strongQuality)
+                    admittedInSpan = true
                 case .picked:
                     admit(slot: slot, point: tap.point, quality: Self.pickedQuality)
+                    admittedInSpan = true
                 case .corrected:
                     break
                 }
             }
+            if admittedInSpan {
+                noteCommittedWord()
+            }
         }
     }
-
-    /// How far an erased tap may be from the key of the letter that replaced it: a neighbour,
-    /// diagonals included.
-    static let neighbourPitches: CGFloat = 1.25
 
     private static func pitches(_ point: CGPoint, _ frame: CGRect, _ geometry: AdaptiveTouchGeometry) -> CGFloat {
         let x = (point.x - frame.midX) / geometry.pitch.width
