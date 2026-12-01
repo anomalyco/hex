@@ -627,7 +627,7 @@ impl Profiles {
         // Intelligence pass or the mode's rewrite. Verbatim, numbers alone,
         // and typed text stay as they are.
         let (corrected, tagged) = if source == Source::Dictation {
-            crate::dictation::cleanup::stage(
+            let (cleaned, tagged) = crate::dictation::cleanup::stage(
                 crate::dictation::cleanup::Model::chosen(
                     labs.cleanup_tagger,
                     labs.cleanup_tagger_v2,
@@ -641,6 +641,17 @@ impl Profiles {
                     vocabulary: &profile.vocabulary,
                     screen_terms: &context.screen_terms,
                 },
+            );
+            (
+                crate::dictation::english_casing::apply_if(
+                    &cleaned,
+                    language,
+                    style,
+                    numbers_only,
+                    &profile.vocabulary,
+                    &context.screen_terms,
+                ),
+                tagged,
             )
         } else {
             (corrected, None)
@@ -1904,6 +1915,7 @@ mod tests {
         let transcript = "We ship Friday. rewrite this make it formal";
         let cancelled = AtomicBool::new(false);
 
+        let dictated_expected = "We ship Friday. Rewrite this make it formal";
         // Labs › Rewrite by voice off: no phrase is even resolved.
         let processed = profiles.process_cancellable_with(
             transcript,
@@ -1913,7 +1925,7 @@ mod tests {
             Source::Dictation,
             None,
         );
-        assert_eq!(processed.text, transcript);
+        assert_eq!(processed.text, dictated_expected);
         assert!(!processed.nothing);
 
         // An organization's DisableOpenCodeProcessing lock closes the gate,
@@ -1930,7 +1942,7 @@ mod tests {
             Source::Dictation,
             locked_phrase.as_deref(),
         );
-        assert_eq!(processed.text, transcript);
+        assert_eq!(processed.text, dictated_expected);
 
         // Typed text never splits on the phrase.
         let processed = profiles.process_cancellable_with(
@@ -3271,5 +3283,90 @@ mod tests {
             generate("Reply with exactly: test", None, Duration::from_secs(30)).unwrap(),
             "test"
         );
+    }
+
+    #[test]
+    fn english_casing_postpass_runs_with_cleanup_v2_both_off_and_on() {
+        let profiles = Profiles::new(Profile::new("Global", ""));
+        let ctx = context("Zed", None);
+        let cancelled = AtomicBool::new(false);
+        let said = "yeah i don't know. and the canvas UI could be nicer And sort of clean";
+        let expected = "yeah I don't know. And the canvas UI could be nicer and sort of clean";
+
+        // Cleanup v2 OFF.
+        let off = profiles.process_cancellable_inner(
+            said,
+            "en",
+            &ctx,
+            &cancelled,
+            Source::Dictation,
+            None,
+            true,
+            DictationLabs::default(),
+        );
+        assert_eq!(off.text, expected);
+        assert!(off.observation.is_none());
+
+        // Cleanup v2 ON.
+        crate::dictation::cleanup::stand_in_v2(Some(Ok(&["um"])));
+        let v2_on = DictationLabs {
+            cleanup_tagger_v2: true,
+            ..DictationLabs::default()
+        };
+        let on = profiles.process_cancellable_inner(
+            "um, yeah i don't know. and the canvas UI could be nicer And sort of clean",
+            "en-US",
+            &ctx,
+            &cancelled,
+            Source::Dictation,
+            None,
+            true,
+            v2_on,
+        );
+        assert_eq!(
+            on.text,
+            "Yeah I don't know. And the canvas UI could be nicer and sort of clean"
+        );
+        crate::dictation::cleanup::stand_in_v2(None);
+
+        // Non-English, Verbatim, and TypedText respect their contracts.
+        let italian = profiles.process_cancellable_inner(
+            "dimmi i nomi. e poi And vai",
+            "it",
+            &ctx,
+            &cancelled,
+            Source::Dictation,
+            None,
+            true,
+            DictationLabs::default(),
+        );
+        assert_eq!(italian.text, "dimmi i nomi. e poi And vai");
+
+        let verbatim = profiles.process_cancellable_inner(
+            said,
+            "en",
+            &ctx,
+            &cancelled,
+            Source::Dictation,
+            None,
+            true,
+            DictationLabs {
+                dictation_style: Some(DictationStyle::Verbatim),
+                ..DictationLabs::default()
+            },
+        );
+        assert_eq!(verbatim.text, said);
+
+        let typed = profiles.process_cancellable_inner(
+            said,
+            "en",
+            &ctx,
+            &cancelled,
+            Source::TypedText,
+            None,
+            true,
+            DictationLabs::default(),
+        );
+        assert_eq!(typed.text, said);
     }
 }
