@@ -181,6 +181,7 @@ impl PauseChunks {
             session: self.id,
             sealed_end: self.sealed_end,
             cancel: self.cancel.clone(),
+            screen_terms: self.heard.take().unwrap_or_default(),
         })
     }
 
@@ -225,6 +226,9 @@ pub(crate) struct PauseChunkFinish {
     pub(super) session: u64,
     pub(super) sealed_end: usize,
     pub(super) cancel: CancelToken,
+    /// Labs › Words on screen's terms the chunks were decoded with, so a join
+    /// keeps a term's capital.
+    pub(super) screen_terms: Vec<String>,
 }
 
 /// Cached chunk transcripts held on the engine thread for the active capture.
@@ -354,13 +358,24 @@ pub(crate) fn trim_leading_silence(mut samples: Vec<f32>) -> Vec<f32> {
 }
 
 /// Joins non-empty chunk transcripts and the tail transcript without inserting
-/// ASCII spaces between adjacent spaceless CJK characters.
-pub(super) fn join_transcripts(mut prefix: Vec<String>, tail: &str) -> String {
-    let tail = tail.trim();
-    if !tail.is_empty() {
-        prefix.push(tail.to_string());
+/// ASCII spaces between adjacent spaceless CJK characters. A piece that follows
+/// one ending without sentence punctuation loses a bogus leading capital, since
+/// each chunk was decoded as its own clip: "they No longer" reads "they no
+/// longer", while names, acronyms, camelCase, "I", and active terms stay.
+pub(super) fn join_transcripts(prefix: Vec<String>, tail: &str, terms: &[String]) -> String {
+    let mut pieces: Vec<String> = Vec::with_capacity(prefix.len() + 1);
+    for piece in prefix.into_iter().chain(std::iter::once(tail.to_string())) {
+        let piece = piece.trim();
+        if piece.is_empty() {
+            continue;
+        }
+        let piece = match pieces.last_mut() {
+            Some(previous) => super::pause_casing::join(previous, piece, terms),
+            None => piece.to_string(),
+        };
+        pieces.push(piece);
     }
-    crate::transcription::cjk_spacing::join_pieces(prefix.iter().map(String::as_str))
+    crate::transcription::cjk_spacing::join_pieces(pieces.iter().map(String::as_str))
 }
 
 #[cfg(target_os = "macos")]
@@ -419,6 +434,10 @@ impl Worker {
         }
         let started = Instant::now();
         self.start(&job);
+        // Active terms keep their own capital at a chunk start ("Alice",
+        // "Monday"); the saved list and the capture's screen terms both apply.
+        let mut terms = finish.screen_terms.clone();
+        terms.extend(crate::dictation::vocabulary::terms());
         let prefix = match take_usable(&mut self.chunk_cache, &finish, clip.len()) {
             Ok(texts) => texts,
             Err(reason) => {
@@ -435,7 +454,7 @@ impl Worker {
         let chunks = prefix.len();
         let tail_ms = tail.len() / 16;
         if tail.is_empty() || !crate::transcription::gguf_session::chunk_may_hold_speech(&tail) {
-            let text = join_transcripts(prefix, "");
+            let text = join_transcripts(prefix, "", &terms);
             let finish_ms = started.elapsed().as_millis() as u64;
             tracing::info!(
                 chunks,
@@ -465,7 +484,7 @@ impl Worker {
             offline(model, tail)
         })
         .map(|tail_text| {
-            let text = join_transcripts(prefix, &tail_text);
+            let text = join_transcripts(prefix, &tail_text, &terms);
             let finish_ms = started.elapsed().as_millis() as u64;
             tracing::info!(
                 chunks,
@@ -504,16 +523,161 @@ mod tests {
     #[test]
     fn join_transcripts_preserves_english_spaces_and_omits_bogus_cjk_spaces() {
         assert_eq!(
-            join_transcripts(vec!["First sentence.".into()], "Second sentence."),
+            join_transcripts(vec!["First sentence.".into()], "Second sentence.", &[]),
             "First sentence. Second sentence."
         );
         assert_eq!(
-            join_transcripts(vec!["帮我把这个功能".into(), "测试一下".into()], "再合并"),
+            join_transcripts(
+                vec!["帮我把这个功能".into(), "测试一下".into()],
+                "再合并",
+                &[]
+            ),
             "帮我把这个功能测试一下再合并"
         );
         assert_eq!(
-            join_transcripts(vec!["帮我把这个".into()], "PR merge 一下"),
+            join_transcripts(vec!["帮我把这个".into()], "PR merge 一下", &[]),
             "帮我把这个 PR merge 一下"
+        );
+    }
+
+    #[test]
+    fn join_transcripts_lowercases_an_ordinary_word_started_mid_sentence() {
+        assert_eq!(
+            join_transcripts(
+                vec!["along the lines that they".into()],
+                "No longer allow it.",
+                &[]
+            ),
+            "along the lines that they no longer allow it."
+        );
+        assert_eq!(
+            join_transcripts(vec!["let someone know".into()], "In the right place.", &[]),
+            "let someone know in the right place."
+        );
+        assert_eq!(
+            join_transcripts(vec!["the big plan for".into()], "Maybe you should.", &[]),
+            "the big plan for maybe you should."
+        );
+        // The tail decode starts a fresh clip too, so it obeys the same rule.
+        assert_eq!(
+            join_transcripts(vec!["and then he said".into()], "How will that work?", &[]),
+            "and then he said how will that work?"
+        );
+        // Live seams where the chunk after one without punctuation opens a
+        // fresh clip with an ordinary capitalized word.
+        assert_eq!(
+            join_transcripts(vec!["maybe store".into()], "These best practices.", &[]),
+            "maybe store these best practices."
+        );
+        assert_eq!(
+            join_transcripts(
+                vec!["comparing to the phone".into()],
+                "Various other things.",
+                &[]
+            ),
+            "comparing to the phone various other things."
+        );
+        // A contraction and a quoted start still read as words.
+        assert_eq!(
+            join_transcripts(vec!["he told me".into()], "It's fine.", &[]),
+            "he told me it's fine."
+        );
+        assert_eq!(
+            join_transcripts(vec!["he said".into()], "\"Yeah, sure.\"", &[]),
+            "he said \"yeah, sure.\""
+        );
+    }
+
+    #[test]
+    fn join_transcripts_keeps_a_capital_after_a_sentence_ends() {
+        assert_eq!(
+            join_transcripts(vec!["finish the work.".into()], "No longer needed.", &[]),
+            "finish the work. No longer needed."
+        );
+        assert_eq!(
+            join_transcripts(vec!["Is it done?".into()], "No.", &[]),
+            "Is it done? No."
+        );
+        assert_eq!(
+            join_transcripts(vec!["we are done!".into()], "Then we ship.", &[]),
+            "we are done! Then we ship."
+        );
+        assert_eq!(
+            join_transcripts(vec!["he said \"stop.\"".into()], "Then left.", &[]),
+            "he said \"stop.\" Then left."
+        );
+        assert_eq!(
+            join_transcripts(vec!["完成了。".into()], "No.", &[]),
+            "完成了。No."
+        );
+    }
+
+    #[test]
+    fn join_transcripts_keeps_i_acronyms_camel_case_names_and_active_terms() {
+        assert_eq!(
+            join_transcripts(vec!["talk to".into()], "I think so.", &[]),
+            "talk to I think so."
+        );
+        assert_eq!(
+            join_transcripts(vec!["talk to".into()], "I'm sure.", &[]),
+            "talk to I'm sure."
+        );
+        assert_eq!(
+            join_transcripts(vec!["swap the".into()], "API keys.", &[]),
+            "swap the API keys."
+        );
+        assert_eq!(
+            join_transcripts(vec!["open it in".into()], "OpenCode now.", &[]),
+            "open it in OpenCode now."
+        );
+        assert_eq!(
+            join_transcripts(vec!["merge on".into()], "GitHub later.", &[]),
+            "merge on GitHub later."
+        );
+        assert_eq!(
+            join_transcripts(vec!["meet on".into()], "Monday morning.", &[]),
+            "meet on Monday morning."
+        );
+        let terms = vec!["Alice".to_string()];
+        assert_eq!(
+            join_transcripts(vec!["ask".into()], "Alice about it.", &terms),
+            "ask Alice about it."
+        );
+        assert_eq!(
+            join_transcripts(vec!["speak".into()], "English only.", &[]),
+            "speak English only."
+        );
+        assert_eq!(
+            join_transcripts(vec!["write it in".into()], "Rust today.", &[]),
+            "write it in Rust today."
+        );
+        // A saved or on-screen term keeps its capital even when it is a word
+        // the list would otherwise lower.
+        let terms = vec!["Swift".to_string()];
+        assert_eq!(
+            join_transcripts(vec!["ship it in".into()], "Swift soon.", &terms),
+            "ship it in Swift soon."
+        );
+        let terms = vec!["Not".to_string()];
+        assert_eq!(
+            join_transcripts(vec!["and".into()], "Not yet.", &terms),
+            "and Not yet."
+        );
+    }
+
+    #[test]
+    fn join_transcripts_leaves_a_lowercase_or_cjk_start_untouched() {
+        assert_eq!(
+            join_transcripts(vec!["we should".into()], "keep going.", &[]),
+            "we should keep going."
+        );
+        assert_eq!(
+            join_transcripts(vec!["帮我把这个".into()], "测试一下", &[]),
+            "帮我把这个测试一下"
+        );
+        assert_eq!(
+            join_transcripts(vec!["I said".into()], "\"3 items\".", &[]),
+            "I said \"3 items\"."
         );
     }
 
@@ -561,7 +725,7 @@ mod tests {
         assert!(finish.sealed_end < audio.len());
         let prefix = take_usable(&mut cache, &finish, audio.len()).expect("usable");
         assert_eq!(
-            join_transcripts(prefix, "Tail sentence."),
+            join_transcripts(prefix, "Tail sentence.", &[]),
             "Chunk 0. Chunk 1. Tail sentence."
         );
     }
@@ -689,7 +853,10 @@ mod tests {
         assert!(chunks.reusable_for(&selection(), &[], false));
         let finish = chunks.into_finish().expect("sealed chunks");
         let prefix = take_usable(&mut cache, &finish, audio.len()).expect("usable");
-        assert_eq!(join_transcripts(prefix, "Tail."), "Chunk. Chunk. Tail.");
+        assert_eq!(
+            join_transcripts(prefix, "Tail.", &[]),
+            "Chunk. Chunk. Tail."
+        );
     }
 
     thread_local! {
