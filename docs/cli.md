@@ -676,8 +676,10 @@ IDs to a model and a language it supports, for example
 Source IDs are macOS input-source IDs, Windows keyboard layout handles
 (`04190419` for Russian), or X11 XKB layouts (`ru`, `de(neo)`). Omit a source
 for "Don't switch"; Apple Speech can't be mapped. Automatic switches load
-installed models only; they never download them. Enabling or editing the active
-mapping applies it; launching Hex does not reapply it. Wayland has no general
+installed models only; they never download them. A due switch waits while a
+dictation or a meeting records, so a call keeps the model it started with.
+Enabling or editing the active mapping applies it; launching Hex does not
+reapply it. Wayland has no general
 protocol for the active layout, so there Hex keeps the settings but does not
 observe input-source changes or show these controls.
 
@@ -689,7 +691,8 @@ carry `speech`, a model and a language it supports, for example
 for "Don't switch". When the app in front changes, Hex matches the mode by
 application, waits 300 ms, then prepares its choice through the same
 installed-only path as a manual pick; it never downloads a model and a
-recording holds a due switch until it is idle. Matching is by application on
+dictation or meeting recording holds a due switch until it is idle, so a call
+keeps the model it started with. Matching is by application on
 both macOS and Windows, and a mode's website rules are ignored, so a mode
 chosen only by website never switches. Hex's own window, and a moment with no
 app in front, are ignored: they neither schedule nor cancel a switch, so

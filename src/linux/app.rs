@@ -1314,7 +1314,7 @@ impl LinuxDesktopHost {
                 self.supersede_automatic();
             }
         }
-        if let Some(choice) = self.keyboard_switcher.take_due(Instant::now()) {
+        if let Some(choice) = self.keyboard_switcher.take_due_when_idle(Instant::now()) {
             let selection = crate::transcription::models::TranscriptionSelection {
                 language: choice.language,
                 ..self.settings.transcription_for_model(choice.model)

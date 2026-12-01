@@ -498,7 +498,7 @@ impl WindowsDesktopHost {
                 self.supersede_automatic();
             }
         }
-        let Some(choice) = self.keyboard_switcher.take_due(Instant::now()) else {
+        let Some(choice) = self.keyboard_switcher.take_due_when_idle(Instant::now()) else {
             return;
         };
         let selection = crate::transcription::models::TranscriptionSelection {
@@ -532,7 +532,8 @@ impl WindowsDesktopHost {
     /// Hex's own window and a moment with no window in front name no mode,
     /// so they leave the last match and any switch it scheduled alone. The
     /// host cannot see a listener recording, so a due switch is held only
-    /// while the shared engine's dictation streams or finishes run.
+    /// while the shared engine's dictation streams or finishes run, or while
+    /// a meeting records.
     fn switch_with_app(&mut self) {
         if !self.settings.labs.app_model_switching {
             return;
@@ -555,7 +556,7 @@ impl WindowsDesktopHost {
         ) {
             self.supersede_automatic();
         }
-        if crate::transcription::engine::dictation_busy() {
+        if crate::transcription::app_model_switching::automatic_switch_held() {
             return;
         }
         let Some(choice) = self
