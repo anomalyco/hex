@@ -290,6 +290,130 @@ fn a_long_clip_skips_only_chunks_the_detector_hears_no_speech_in() {
     );
 }
 
+fn tone(amplitude: f32, samples: usize) -> Vec<f32> {
+    (0..samples)
+        .map(|index| amplitude * (index as f32 * 0.08).sin())
+        .collect()
+}
+
+fn clicks(samples: usize) -> Vec<f32> {
+    let mut audio = vec![0.0; samples];
+    for start in (0..samples).step_by(4_000) {
+        for sample in &mut audio[start..(start + 48).min(samples)] {
+            *sample = 0.8;
+        }
+    }
+    audio
+}
+
+const QWEN_TERMS: VocabularySlot = VocabularySlot::Terms {
+    max_terms: 24,
+    max_chars: 240,
+};
+
+#[test]
+fn speechless_runs_never_reach_a_term_list_model() {
+    use crate::transcription::speech_detector::override_for_test;
+    let silent = vec![0.0; 16_000];
+    assert!(
+        skips_speechless_terms_run(QWEN_TERMS, RunKind::Transcript, &silent),
+        "a muted microphone is digital silence even without a detector"
+    );
+    {
+        let _silent = override_for_test(Some(true));
+        assert!(
+            skips_speechless_terms_run(QWEN_TERMS, RunKind::Transcript, &silent),
+            "the level gate decides before the detector"
+        );
+    }
+    let _no_speech = override_for_test(Some(false));
+    for (name, audio) in [
+        (
+            "room tone at -75 dBFS",
+            tone(10f32.powf(-75.0 / 20.0), 16_000),
+        ),
+        (
+            "room tone at -65 dBFS",
+            tone(10f32.powf(-65.0 / 20.0), 16_000),
+        ),
+        (
+            "room tone at -58 dBFS",
+            tone(10f32.powf(-58.0 / 20.0), 16_000),
+        ),
+        ("keyboard clicks and transients", clicks(16_000)),
+    ] {
+        assert!(
+            skips_speechless_terms_run(QWEN_TERMS, RunKind::Transcript, &audio),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn short_speech_and_other_vocabulary_slots_still_run() {
+    use crate::transcription::speech_detector::override_for_test;
+    let speech = tone(0.05, 8_000);
+    {
+        let _speech = override_for_test(Some(true));
+        assert!(
+            !skips_speechless_terms_run(QWEN_TERMS, RunKind::Transcript, &speech),
+            "a short utterance the detector hears runs"
+        );
+        assert!(
+            !skips_speechless_terms_run(VocabularySlot::Bias, RunKind::Transcript, &speech),
+            "Parakeet biases instead of prompting and is never skipped"
+        );
+    }
+    {
+        // Without the detector only digital silence is ruled out, so quiet
+        // room tone still reaches the model.
+        let _unavailable = override_for_test(None);
+        let room_tone = tone(10f32.powf(-58.0 / 20.0), 16_000);
+        assert!(!skips_speechless_terms_run(
+            QWEN_TERMS,
+            RunKind::Transcript,
+            &room_tone
+        ));
+    }
+    let silent = vec![0.0; 16_000];
+    assert!(
+        !skips_speechless_terms_run(QWEN_TERMS, RunKind::Warmup, &silent),
+        "a warm-up leaves the term list out, so it has no echo to avoid"
+    );
+}
+
+#[test]
+fn a_multi_term_echo_dump_is_stripped_and_short_dictation_survives() {
+    let vocab: Vec<String> = [
+        "OpenCode",
+        "Cargo.toml",
+        "Qwen3",
+        "Parakeet",
+        "Ottobit",
+        "T3 Code",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+
+    let mut dump = transcript(&["OpenCode, Cargo.toml, Qwen3, Parakeet."]);
+    drop_vocabulary_echo(&mut dump, &vocab);
+    assert_eq!(dump.text, "");
+    assert!(dump.segments.is_empty());
+    assert!(dump.words.is_empty());
+
+    let mut wrapper = transcript(&["Vocabulary: OpenCode Cargo.toml"]);
+    drop_vocabulary_echo(&mut wrapper, &vocab);
+    assert_eq!(wrapper.text, "");
+
+    for spoken in ["OpenCode", "ship it", "Qwen3 is fast"] {
+        let mut dictation = transcript(&[spoken]);
+        let before = dictation.clone();
+        drop_vocabulary_echo(&mut dictation, &vocab);
+        assert_eq!(dictation, before, "{spoken} is speech, not an echo");
+    }
+}
+
 #[test]
 fn gpu_sessions_bound_decoder_threads_and_cpu_sessions_keep_library_default() {
     use transcribe_cpp::DeviceType;
