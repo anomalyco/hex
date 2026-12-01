@@ -110,7 +110,7 @@ pub(in crate::rune_ui::meeting_capsules) fn ready(
                         ),
                 )
                 .children(manifest.duration_ms.map(|duration| {
-                    text(meeting::format_duration(duration))
+                    text(format_elapsed(duration))
                         .key("elapsed")
                         .font(p.tabular(p.meta()))
                         .color(p.muted())
