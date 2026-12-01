@@ -82,7 +82,23 @@ impl SpeakerReader {
         capture: Instant,
         first_audio: Arc<AtomicU64>,
     ) -> Option<Self> {
-        if !crate::labs::meeting_speaker_names() {
+        Self::start_when(
+            directory,
+            application,
+            capture,
+            first_audio,
+            crate::labs::meeting_speaker_names,
+        )
+    }
+
+    fn start_when(
+        directory: &Path,
+        application: Option<&str>,
+        capture: Instant,
+        first_audio: Arc<AtomicU64>,
+        lab_on: fn() -> bool,
+    ) -> Option<Self> {
+        if !lab_on() {
             return None;
         }
         let call = match application {
@@ -93,7 +109,7 @@ impl SpeakerReader {
             capture,
             first_audio,
             stopped,
-            reading: crate::labs::meeting_speaker_names,
+            reading: lab_on,
         };
         let directory = directory.to_path_buf();
         Self::spawn(clock, move |mut clock| {

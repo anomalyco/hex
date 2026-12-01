@@ -78,6 +78,18 @@ const LOOK_MS: u64 = POLL_MS;
 /// lighting, is a reader that cannot see the tile.
 const UNSEEN_TURN_MS: u64 = 2_000;
 const UNSEEN_TURNS: usize = 8;
+/// Live settle horizon covering the 10 s rolling microphone chunk ceiling plus
+/// speaking-mark onset lag so an in-flight local turn never trips `Unhealthy`
+/// before its microphone ASR chunk flushes.
+pub(super) const LIVE_SETTLE_HORIZON_MS: u64 = 12_000;
+
+/// Calibration verdict paired with `(explained_ms, lit_ms)` across settled
+/// turns once enough turns exist, enabling stateful live hysteresis.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct CalibrationReading {
+    pub(super) calibration: Calibration,
+    pub(super) settled_ratio: Option<(u64, u64)>,
+}
 
 /// Judges a call from when the user's tile was marked
 /// ([`local_floor`](super::floor::local_floor)) and when the user's
@@ -90,28 +102,50 @@ const UNSEEN_TURNS: usize = 8;
 /// flickers never outweigh minutes of speech the tile followed, while
 /// someone else's tile, lit through the user's silences, stays unhealthy.
 pub fn calibrate(local_floor: &[Interval], microphone_speech: &[Interval]) -> Calibration {
+    calibrate_settled(local_floor, microphone_speech, None).calibration
+}
+
+/// Horizon-aware calibration used during live rolling refreshes. Any local
+/// tile interval ending after `settled_ms` that does not yet have a flushed
+/// microphone match is held out of the unexplained denominator until settled.
+pub(super) fn calibrate_settled(
+    local_floor: &[Interval],
+    microphone_speech: &[Interval],
+    settled_ms: Option<u64>,
+) -> CalibrationReading {
     let spoke_near = |lit: &Interval| {
         microphone_speech.iter().any(|speech| {
             speech.start_ms() <= lit.end_ms() && speech.end_ms() + LONGEST_LAG_MS >= lit.start_ms()
         })
     };
+    let is_settled_lit =
+        |lit: &&Interval| settled_ms.is_none_or(|cutoff| lit.end_ms() <= cutoff || spoke_near(lit));
+    let settled_floor: Vec<&Interval> = local_floor.iter().filter(is_settled_lit).collect();
+
     // A tile that has never lit near the user's speech, while the user
     // talked at length, cannot see the user: whether it never lit at all,
     // or lit again and again, however briefly, only in the user's silences.
     let unseen = microphone_speech
         .iter()
         .filter(|speech| speech.end_ms() - speech.start_ms() >= UNSEEN_TURN_MS)
+        .filter(|speech| settled_ms.is_none_or(|cutoff| speech.end_ms() <= cutoff))
         .count();
-    let lit_elsewhere = local_floor.len() >= ENOUGH_TURNS && unseen >= ENOUGH_MATCHES;
+    let lit_elsewhere = settled_floor.len() >= ENOUGH_TURNS && unseen >= ENOUGH_MATCHES;
     if !local_floor.iter().any(spoke_near) && (unseen >= UNSEEN_TURNS || lit_elsewhere) {
-        return Calibration::Unhealthy;
+        return CalibrationReading {
+            calibration: Calibration::Unhealthy,
+            settled_ratio: None,
+        };
     }
-    let turns = local_floor
-        .iter()
+    let turns = settled_floor
+        .into_iter()
         .filter(|lit| lit.end_ms() - lit.start_ms() >= SHORTEST_TURN_MS)
         .collect::<Vec<_>>();
     if turns.len() < ENOUGH_TURNS {
-        return Calibration::Unproven;
+        return CalibrationReading {
+            calibration: Calibration::Unproven,
+            settled_ratio: None,
+        };
     }
 
     let (mut lit_ms, mut explained_ms, mut explained) = (0, 0, 0);
@@ -147,19 +181,29 @@ pub fn calibrate(local_floor: &[Interval], microphone_speech: &[Interval]) -> Ca
         tails.extend(stopped.filter(|tail| !still_talking && *tail <= LONGEST_TAIL_MS));
     }
 
+    let settled_ratio = Some((explained_ms, lit_ms));
     if explained_ms * 5 < lit_ms * 4 {
-        return Calibration::Unhealthy;
+        return CalibrationReading {
+            calibration: Calibration::Unhealthy,
+            settled_ratio,
+        };
     }
     if explained < ENOUGH_MATCHES {
-        return Calibration::Unproven;
+        return CalibrationReading {
+            calibration: Calibration::Unproven,
+            settled_ratio,
+        };
     }
     let assumed = Timing::default();
-    Calibration::Healthy(Timing {
-        // The middle lag: a turn begun over someone else lights late.
-        onset_lag_ms: ranked(&mut lags, 1, 2).unwrap_or(assumed.onset_lag_ms),
-        // A long tail: one cut short by the next speaker reads short.
-        release_tail_ms: ranked(&mut tails, 4, 5).unwrap_or(assumed.release_tail_ms),
-    })
+    CalibrationReading {
+        calibration: Calibration::Healthy(Timing {
+            // The middle lag: a turn begun over someone else lights late.
+            onset_lag_ms: ranked(&mut lags, 1, 2).unwrap_or(assumed.onset_lag_ms),
+            // A long tail: one cut short by the next speaker reads short.
+            release_tail_ms: ranked(&mut tails, 4, 5).unwrap_or(assumed.release_tail_ms),
+        }),
+        settled_ratio,
+    }
 }
 
 /// The sample `numerator / denominator` of the way up, once there are
@@ -388,5 +432,33 @@ mod tests {
         let mut floor = tile(&spoken, 600, 1_400);
         floor.extend(flickers(&[140_000, 150_000, 160_000, 170_000], 2_000));
         assert_eq!(calibrate(&floor, &spoken), Calibration::Unproven);
+    }
+
+    #[test]
+    fn settled_horizon_holds_in_flight_local_turns_without_masking_settled_wrong_tiles() {
+        // Five short 2 s healthy turns (10 s explained), followed by an 8 s in-flight
+        // local turn (60_500..68_500) whose microphone chunk has not flushed yet.
+        // Without settled_ms: 10_000 / 18_000 = 55.6% < 80% -> Unhealthy!
+        // With settled_ms = 68_500 - LIVE_SETTLE_HORIZON_MS: stays Healthy!
+        let spoken = long_turns(0, 5, 10_000, 2_000);
+        let mut floor = tile(&spoken, 500, 0);
+        floor.push(Interval::new(60_500, 68_500));
+
+        assert_eq!(calibrate(&floor, &spoken), Calibration::Unhealthy);
+        let settled = calibrate_settled(
+            &floor,
+            &spoken,
+            Some(68_500_u64.saturating_sub(LIVE_SETTLE_HORIZON_MS)),
+        );
+        assert!(matches!(settled.calibration, Calibration::Healthy(_)));
+
+        // Once the horizon advances past the unexplained turn (now = 85_000 -> cutoff 73_000),
+        // a genuinely unexplained turn does count and trips Unhealthy.
+        let expired = calibrate_settled(
+            &floor,
+            &spoken,
+            Some(85_000_u64.saturating_sub(LIVE_SETTLE_HORIZON_MS)),
+        );
+        assert_eq!(expired.calibration, Calibration::Unhealthy);
     }
 }
