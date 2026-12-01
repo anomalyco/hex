@@ -187,6 +187,12 @@
     <string name="swipe_delete_letters_detail">Kaydırmadan sonra Sil tuşu kelimeyi değil tek bir harfi siler</string>
     <string name="space_hold_cursor">İmleci taşımak için boşluk tuşunu basılı tutun</string>
     <string name="space_hold_cursor_detail">İmleci taşımak için boşluk tuşunu basılı tutun, sonra kaydırın. Dili Hex menüsünden değiştirin</string>
+    <string name="hold_delay">Basılı tutma gecikmesi</string>
+    <string name="hold_delay_detail">Bir tuşun vurgu ve simgelerinin ya da boşluk tuşunun basılı tutmasının devreye girme süresi</string>
+    <string name="hold_delay_short">Kısa</string>
+    <string name="hold_delay_default">Varsayılan</string>
+    <string name="hold_delay_long">Uzun</string>
+    <string name="hold_delay_millis">%d ms</string>
     <string name="emoji_search">Emoji arama</string>
     <string name="emoji_search_detail">Emoji paneline bir arama çubuğu ekler: bulmak için “laugh” gibi bir İngilizce kelime yazın</string>
     <string name="imported_words">SwiftKey kelimeleri</string>
