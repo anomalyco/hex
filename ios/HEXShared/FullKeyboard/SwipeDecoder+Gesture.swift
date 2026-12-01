@@ -6,6 +6,7 @@ nonisolated extension SwipeDecoder {
     struct RepeatSite: Equatable, Sendable {
         var point: Vec
         var strength: Double
+        var isLoop = false
     }
 
     struct Gesture {
@@ -15,6 +16,7 @@ nonisolated extension SwipeDecoder {
         var shape: [Vec]
         var evidence: [Evidence] = []
         var repeats: [RepeatSite] = []
+        var kinematics: StrokeKinematics
         var timed = false
 
         init?(_ path: [CGPoint], times: [TimeInterval]?, pitch: Vec, parameters p: Parameters) {
@@ -47,7 +49,7 @@ nonisolated extension SwipeDecoder {
             }
             guard fullRaw.count >= 2 else { return nil }
 
-            let stripped = SwipeDecoder.extractLoops(fullRaw, arrivals: arrivals, departures: departures)
+            let stripped = SwipeDecoder.extractLoops(fullRaw, arrivals: arrivals, departures: departures, maxExtentLimit: p.loopMaxExtent)
             let clean = stripped.clean
             var spans = [Double](repeating: 0, count: max(1, clean.count - 1))
             var totalLength = 0.0
@@ -71,11 +73,15 @@ nonisolated extension SwipeDecoder {
             }
             let duration = (stripped.departures.last ?? 0) - (stripped.arrivals.first ?? 0)
             let isTimed = validTimes != nil && duration > 0.02
+            let strokeKin = SwipeDecoder.computeStrokeKinematics(
+                clean, spans: spans, arrivals: stripped.arrivals, departures: stripped.departures,
+                totalLength: totalLength, timed: isTimed, parameters: p
+            )
             var foundRepeats = stripped.loops
             if isTimed {
                 SwipeDecoder.appendDwellRepeats(
                     clean, arrivals: stripped.arrivals, departures: stripped.departures,
-                    length: totalLength, into: &foundRepeats
+                    medianDt: strokeKin.medianDt, parameters: p, into: &foundRepeats
                 )
             }
             raw = clean
@@ -83,18 +89,20 @@ nonisolated extension SwipeDecoder {
             points = resampled
             shape = SwipeDecoder.normalized(resampled)
             timed = isTimed
+            kinematics = strokeKin
             repeats = foundRepeats
             evidence = SwipeDecoder.evidence(clean, spans: spans, times: isTimed ? stripped.arrivals : nil, length: totalLength, parameters: p)
         }
     }
 
-    /// Collapses single-key micro-loops (diameter <= 0.85 pitches, 2D breadth >= 0.08 pitches,
-    /// cumulative turn >= ~195 degrees) out of raw so they neither stretch length nor warp
-    /// resampled geometry, returning the clean base stroke and a RepeatSite for each loop.
+    /// Collapses single-key micro-loops (diameter <= 0.95 pitches, 2D breadth >= 0.08 pitches,
+    /// cumulative turn >= ~195 degrees, and genuine enclosed area for larger human loops) out of
+    /// raw so they neither stretch length nor warp resampled geometry.
     static func extractLoops(
         _ raw: [Vec],
         arrivals: [Double],
-        departures: [Double]
+        departures: [Double],
+        maxExtentLimit: Double = 0.95
     ) -> (clean: [Vec], arrivals: [Double], departures: [Double], loops: [RepeatSite]) {
         guard raw.count >= 5 else { return (raw, arrivals, departures, []) }
         let hasTimes = arrivals.count == raw.count
@@ -137,24 +145,32 @@ nonisolated extension SwipeDecoder {
                 var minY = raw[i].y, maxY = raw[i].y
                 var sx = raw[i].x, sy = raw[i].y
                 var turnSum = 0.0
+                var shoelace = 0.0
                 for j in (i + 1)..<raw.count {
                     arc += distance(raw[j - 1], raw[j])
-                    if arc > 2.6 { break }
+                    if arc > 3.0 { break }
+                    let prevPt = raw[j - 1]
                     let v = raw[j]
+                    shoelace += (prevPt.x - raw[i].x) * (v.y - raw[i].y) - (v.x - raw[i].x) * (prevPt.y - raw[i].y)
                     minX = min(minX, v.x); maxX = max(maxX, v.x)
                     minY = min(minY, v.y); maxY = max(maxY, v.y)
-                    if max(maxX - minX, maxY - minY) > 0.85 { break }
+                    let maxExtent = max(maxX - minX, maxY - minY)
+                    if maxExtent > maxExtentLimit { break }
                     sx += v.x; sy += v.y
                     if j >= i + 2 {
                         let a = Vec(x: raw[j - 1].x - raw[j - 2].x, y: raw[j - 1].y - raw[j - 2].y)
                         let b = Vec(x: v.x - raw[j - 1].x, y: v.y - raw[j - 1].y)
                         turnSum += atan2(abs(a.x * b.y - a.y * b.x), a.x * b.x + a.y * b.y)
                     }
+                    let enclosedArea = 0.5 * abs(shoelace)
+                    let passesArea = maxExtent <= 0.85 || enclosedArea >= 0.025
+                    let closeRadius = maxExtentLimit > 0.86 ? 0.65 : 0.55
                     if j >= i + 3,
                        min(maxX - minX, maxY - minY) >= 0.08,
                        arc >= 0.45,
                        turnSum >= 3.4,
-                       distance(raw[i], v) <= 0.55 {
+                       passesArea,
+                       distance(raw[i], v) <= closeRadius {
                         bestJ = j
                         bestTurn = turnSum
                         let cnt = Double(j - i + 1)
@@ -165,7 +181,7 @@ nonisolated extension SwipeDecoder {
             }
             if bestJ > i {
                 let strength = min(1.0, max(0.35, (bestTurn - 3.0) / 2.2))
-                loops.append(RepeatSite(point: bestAnchor, strength: strength))
+                loops.append(RepeatSite(point: bestAnchor, strength: strength, isLoop: true))
                 if hasTimes {
                     cleanDep[cleanDep.count - 1] = max(cleanDep[cleanDep.count - 1], departures[bestJ])
                 }
@@ -183,12 +199,13 @@ nonisolated extension SwipeDecoder {
     }
 
     /// Detects deliberate stationary holds at the start key, end key, or geometric corners
-    /// (>= 30 degree bend), leaving straight-through single-letter pauses untouched.
+    /// (>= 30 degree bend), filtering out natural human lift deceleration over the last keycap.
     static func appendDwellRepeats(
         _ raw: [Vec],
         arrivals: [Double],
         departures: [Double],
-        length: Double,
+        medianDt: Double,
+        parameters p: Parameters,
         into repeats: inout [RepeatSite]
     ) {
         guard raw.count >= 2, arrivals.count == raw.count, departures.count == raw.count else { return }
@@ -203,22 +220,23 @@ nonisolated extension SwipeDecoder {
         paces.sort()
         let medianPace = paces[paces.count / 2]
         guard medianPace > 1e-4 else { return }
+        let minExcess = max(p.minHoldSeconds, p.minHoldDtMultiple * medianDt)
 
         func addSite(at point: Vec, excessSeconds: Double) {
             let holdPitches = excessSeconds / medianPace
-            guard excessSeconds >= 0.065, holdPitches >= 1.35 else { return }
+            guard excessSeconds >= minExcess, holdPitches >= p.minHoldPitches else { return }
             guard repeats.allSatisfy({ distance($0.point, point) > 0.65 }) else { return }
             let strength = min(1.0, max(0.35, (holdPitches - 1.15) / 1.0))
-            repeats.append(RepeatSite(point: point, strength: strength))
+            repeats.append(RepeatSite(point: point, strength: strength, isLoop: false))
         }
 
-        // 1. End-key hold before lift.
+        // 1. Stationary end-key hold before lift.
         let endIdx = raw.count - 1
         var loEnd = endIdx
         var endArc = 0.0
         while loEnd > 0 {
             let d = distance(raw[loEnd - 1], raw[endIdx])
-            if d > 0.35 { break }
+            if d > p.endHoldRadius { break }
             endArc += distance(raw[loEnd - 1], raw[loEnd])
             loEnd -= 1
         }
@@ -255,12 +273,13 @@ nonisolated extension SwipeDecoder {
         }
     }
 
-    static func repeatBonus(
+    static func repeatScore(
         _ vertices: UnsafePointer<Vec>,
         count m: Int,
         mask: UInt64,
         repeats: [RepeatSite],
-        bonus: Double
+        bonus: Double,
+        unmatchedLoopCost: Double
     ) -> Double {
         var total = 0.0
         for site in repeats {
@@ -273,8 +292,11 @@ nonisolated extension SwipeDecoder {
                     bestV = v
                 }
             }
-            guard bestV >= 0, bestD2 <= 0.75 * 0.75, (mask & (1 &<< UInt64(bestV))) != 0 else { continue }
-            total += bonus * site.strength * exp(-bestD2 / (2 * 0.42 * 0.42))
+            if bestV >= 0, bestD2 <= 0.75 * 0.75, (mask & (1 &<< UInt64(bestV))) != 0 {
+                total += bonus * site.strength * exp(-bestD2 / (2 * 0.42 * 0.42))
+            } else if site.isLoop, site.strength >= 0.55 {
+                total -= unmatchedLoopCost * site.strength
+            }
         }
         return total
     }
@@ -293,7 +315,7 @@ nonisolated extension SwipeDecoder {
         parameters p: Parameters
     ) -> [Evidence] {
         let count = Int(length / p.evidenceStep) + 1
-        guard count >= 5 else { return [] }
+        guard count >= 6 else { return [] }
         var points = [Vec](repeating: Vec(x: 0, y: 0), count: count)
         raw.withUnsafeBufferPointer { rBuf in
             spans.withUnsafeBufferPointer { sBuf in
@@ -316,7 +338,8 @@ nonisolated extension SwipeDecoder {
                 score[i] = min(1, max(0, (angle - p.turnFrom) / (p.turnFull - p.turnFrom)))
             }
         }
-        let guardCount = Int((p.evidenceGuard / step).rounded(.up))
+        let rawGuard = Int((p.evidenceGuard / step).rounded(.up))
+        let guardCount = p.clampShortEvidenceGuard ? min(rawGuard, max(2, (count - 3) / 2)) : rawGuard
         guard count > 2 * guardCount + 1 else { return [] }
         if let times {
             var at = [Double](repeating: 0, count: count)
@@ -363,8 +386,10 @@ nonisolated extension SwipeDecoder {
 
     static func evidenceCost(
         _ keys: UnsafePointer<Vec>,
+        keyIndices: UnsafePointer<Int>,
         count m: Int,
         gesture: Gesture,
+        keyKinematics: KeyKinematics,
         parameters p: Parameters,
         rowA: inout [Double],
         rowB: inout [Double]
@@ -375,34 +400,77 @@ nonisolated extension SwipeDecoder {
         let reach = p.evidenceReach * p.evidenceReach
         let spread = 2 * p.evidenceSigma * p.evidenceSigma
         let straight = cos(p.straightAngle * .pi / 180)
-        func missing(_ i: Int) -> Double {
-            guard i > 0, i < m - 1 else { return 0 }
-            let a = Vec(x: keys[i].x - keys[i - 1].x, y: keys[i].y - keys[i - 1].y)
-            let b = Vec(x: keys[i + 1].x - keys[i].x, y: keys[i + 1].y - keys[i].y)
-            let la = (a.x * a.x + a.y * a.y).squareRoot(), lb = (b.x * b.x + b.y * b.y).squareRoot()
-            guard la > 1e-6, lb > 1e-6 else { return 0 }
-            let goesStraight = (a.x * b.x + a.y * b.y) / (la * lb) >= straight
-            return goesStraight ? (gesture.timed ? p.straightKeyCost : 0) : p.cornerKeyCost
-        }
-        func accounts(_ i: Int, _ j: Int) -> Double {
-            let d = squared(keys[i], evidence[j].point)
-            return d <= reach ? d / spread : .infinity
-        }
-        func unexplained(_ j: Int) -> Double { p.unexplainedCost * evidence[j].strength }
-        rowA[0] = 0
-        for j in 0..<n { rowA[j + 1] = rowA[j] + min(unexplained(j), accounts(0, j)) }
-        for i in 1..<m {
-            let skip = missing(i)
-            rowB[0] = rowA[0] + skip
-            for j in 0..<n {
-                let near = accounts(i, j)
-                var best = rowA[j + 1] + skip
-                best = min(best, rowA[j] + near)
-                best = min(best, rowB[j] + min(unexplained(j), near))
-                rowB[j + 1] = best
+        var transitPenalty = 0.0
+
+        return evidence.withUnsafeBufferPointer { evBuf in
+            keyKinematics.fastTransit.withUnsafeBufferPointer { trBuf in
+                keyKinematics.minSpeedRatio.withUnsafeBufferPointer { srBuf in
+                    rowA.withUnsafeMutableBufferPointer { aBuf in
+                        rowB.withUnsafeMutableBufferPointer { bBuf in
+                            let evPtr = evBuf.baseAddress
+                            let trPtr = trBuf.baseAddress!
+                            let srPtr = srBuf.baseAddress!
+                            var prev = aBuf.baseAddress!
+                            var curr = bBuf.baseAddress!
+
+                            let _ = srPtr
+                            prev[0] = 0
+                            var j0 = 0
+                            while j0 < n {
+                                let ev = evPtr![j0]
+                                let unexp = p.unexplainedCost * ev.strength
+                                let d = squared(keys[0], ev.point)
+                                let near = d <= reach ? d / spread : .infinity
+                                prev[j0 &+ 1] = prev[j0] + (unexp < near ? unexp : near)
+                                j0 &+= 1
+                            }
+
+                            var i = 1
+                            while i < m {
+                                var skip = 0.0
+                                if i < m &- 1 {
+                                    let ax = keys[i].x - keys[i &- 1].x, ay = keys[i].y - keys[i &- 1].y
+                                    let bx = keys[i &+ 1].x - keys[i].x, by = keys[i &+ 1].y - keys[i].y
+                                    let la = (ax * ax + ay * ay).squareRoot()
+                                    let lb = (bx * bx + by * by).squareRoot()
+                                    if la > 1e-6, lb > 1e-6 {
+                                        let goesStraight = (ax * bx + ay * by) / (la * lb) >= straight
+                                        let keyIdx = keyIndices[i]
+                                        if goesStraight {
+                                            if gesture.timed {
+                                                skip = p.straightKeyCost
+                                            }
+                                        } else {
+                                            skip = p.cornerKeyCost
+                                            if p.transitWeight > 0 {
+                                                transitPenalty += p.transitWeight * trPtr[keyIdx]
+                                            }
+                                        }
+                                    }
+                                }
+                                curr[0] = prev[0] + skip
+                                var j = 0
+                                while j < n {
+                                    let ev = evPtr![j]
+                                    let d = squared(keys[i], ev.point)
+                                    let near = d <= reach ? d / spread : .infinity
+                                    let unexp = p.unexplainedCost * ev.strength
+                                    var best = prev[j &+ 1] + skip
+                                    let diag = prev[j] + near
+                                    if diag < best { best = diag }
+                                    let horiz = curr[j] + (unexp < near ? unexp : near)
+                                    if horiz < best { best = horiz }
+                                    curr[j &+ 1] = best
+                                    j &+= 1
+                                }
+                                swap(&prev, &curr)
+                                i &+= 1
+                            }
+                            return prev[n] + transitPenalty
+                        }
+                    }
+                }
             }
-            swap(&rowA, &rowB)
         }
-        return rowA[n]
     }
 }

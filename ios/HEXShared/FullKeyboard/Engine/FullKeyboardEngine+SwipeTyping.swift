@@ -123,6 +123,14 @@ extension FullKeyboardEngine {
         return AutocorrectEngine.previousWord(SwipeTyping.needsSpace(before: before) ? before + " " : before, token: "")
     }
 
+    /// Whether a swipe going in now begins a sentence, independent of Shift or the field's
+    /// auto-capitalisation mode.
+    var swipeStartsSentence: Bool {
+        let before = textBefore ?? ""
+        let prefix = SwipeTyping.needsSpace(before: before) ? before + " " : before
+        return AutoCapitalization.shouldCapitalize(mode: .sentences, before: prefix, hasText: true)
+    }
+
     /// The strip while swiping (the word so far) and right after (the other readings, the
     /// likeliest in the centre slot); nil otherwise.
     var swipeSuggestions: [KeyboardSuggestion]? {
