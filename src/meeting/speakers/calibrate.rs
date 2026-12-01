@@ -5,8 +5,9 @@
 //! the two gives how long the mark takes to come on after someone starts
 //! talking and how long it lingers after they stop, and it shows whether
 //! the reader is reading the call at all. If the user's tile lights while
-//! the microphone is silent, or never lights while the user talks, nothing
-//! the reader saw is used.
+//! the microphone is silent and never while the user talks, nothing the
+//! reader saw is used; if the user's tile never lights at all, the user may
+//! be muted in the call app and naming stays on the assumed timing.
 
 use super::evidence::Interval;
 use super::floor::POLL_MS;
@@ -74,8 +75,9 @@ const LONGEST_TAIL_MS: u64 = 4_000;
 /// How close the end of speech may be to the mark coming on and still be
 /// what set it off: one look.
 const LOOK_MS: u64 = POLL_MS;
-/// The user talking this long, this many times, with the tile never
-/// lighting, is a reader that cannot see the tile.
+/// The user talking this long, this many times, while a tile that lit for
+/// turns elsewhere never lights for them, is a reader watching the wrong
+/// tile.
 const UNSEEN_TURN_MS: u64 = 2_000;
 const UNSEEN_TURNS: usize = 8;
 /// Live settle horizon covering the 10 s rolling microphone chunk ceiling plus
@@ -122,25 +124,29 @@ pub(super) fn calibrate_settled(
         |lit: &&Interval| settled_ms.is_none_or(|cutoff| lit.end_ms() <= cutoff || spoke_near(lit));
     let settled_floor: Vec<&Interval> = local_floor.iter().filter(is_settled_lit).collect();
 
-    // A tile that has never lit near the user's speech, while the user
-    // talked at length, cannot see the user: whether it never lit at all,
-    // or lit again and again, however briefly, only in the user's silences.
     let unseen = microphone_speech
         .iter()
         .filter(|speech| speech.end_ms() - speech.start_ms() >= UNSEEN_TURN_MS)
         .filter(|speech| settled_ms.is_none_or(|cutoff| speech.end_ms() <= cutoff))
         .count();
     let lit_elsewhere = settled_floor.len() >= ENOUGH_TURNS && unseen >= ENOUGH_MATCHES;
-    if !local_floor.iter().any(spoke_near) && (unseen >= UNSEEN_TURNS || lit_elsewhere) {
+    let turns = settled_floor
+        .into_iter()
+        .filter(|lit| lit.end_ms() - lit.start_ms() >= SHORTEST_TURN_MS)
+        .collect::<Vec<_>>();
+    // An empty local floor means the user may simply be muted in the call app
+    // while speaking into their microphone elsewhere (such as dictating or
+    // talking in the room). Only a tile that actually lights, for turns or
+    // repeatedly in silence, without ever following the user's speech shows
+    // the reader is watching the wrong tile or out of sync.
+    if !local_floor.iter().any(spoke_near)
+        && ((!turns.is_empty() && unseen >= UNSEEN_TURNS) || lit_elsewhere)
+    {
         return CalibrationReading {
             calibration: Calibration::Unhealthy,
             settled_ratio: None,
         };
     }
-    let turns = settled_floor
-        .into_iter()
-        .filter(|lit| lit.end_ms() - lit.start_ms() >= SHORTEST_TURN_MS)
-        .collect::<Vec<_>>();
     if turns.len() < ENOUGH_TURNS {
         return CalibrationReading {
             calibration: Calibration::Unproven,
@@ -321,15 +327,26 @@ mod tests {
     }
 
     #[test]
-    fn a_tile_that_never_lights_while_the_user_talks_is_unhealthy() {
-        assert_eq!(calibrate(&[], &turns(8)), Calibration::Unhealthy);
-        assert_eq!(calibrate(&[], &turns(7)), Calibration::Unproven);
+    fn an_empty_local_tile_stays_unproven_when_the_user_is_muted() {
+        for count in [0, 7, 8, 40] {
+            let calibration = calibrate(&[], &turns(count));
+            assert_eq!(calibration, Calibration::Unproven, "count={count}");
+            assert_eq!(calibration.timing(), Some(Timing::default()));
+        }
         // Short remarks may never take the floor, so they prove nothing.
         let remarks = (0..20)
             .map(|turn| Interval::new(turn * 5_000, turn * 5_000 + 900))
             .collect::<Vec<_>>();
         assert_eq!(calibrate(&[], &remarks), Calibration::Unproven);
-        assert_eq!(calibrate(&[], &[]), Calibration::Unproven);
+        // Once a tile actually lights during user silence and never for the
+        // user's own turns, it is judged unhealthy.
+        let silent_turn = [Interval::new(6_500, 8_500)];
+        assert_eq!(calibrate(&silent_turn, &turns(8)), Calibration::Unhealthy);
+        let silent_flickers = flickers(&[6_500, 16_500, 26_500, 36_500, 46_500], 500);
+        assert_eq!(
+            calibrate(&silent_flickers, &turns(3)),
+            Calibration::Unhealthy
+        );
     }
 
     /// The call app lights the user's tile for `length` ms at `at` with

@@ -587,3 +587,295 @@ fn bug1_live_settled_hysteresis_eliminates_in_flight_mic_flaps_and_requires_sust
 
     fs::remove_dir_all(folder).unwrap();
 }
+
+fn encode_proto_bytes(tag: u8, payload: &[u8], out: &mut Vec<u8>) {
+    out.push(tag);
+    let mut len = payload.len();
+    while len >= 0x80 {
+        out.push((len as u8) | 0x80);
+        len >>= 7;
+    }
+    out.push(len as u8);
+    out.extend_from_slice(payload);
+}
+
+/// Writes a tiny valid ONNX v6 (opset 11) model computing `ReduceMean(Abs(x), axes=[1], keepdims=0)`
+/// over `[1, 200, 80] -> [1, 80]` so unit tests exercise `CampPlus` + `VoiceBank` end-to-end.
+fn write_synthetic_embedder_onnx(path: &std::path::Path) {
+    let tensor_float_type = {
+        let mut tensor = Vec::new();
+        tensor.extend_from_slice(&[0x08, 0x01]); // elem_type = FLOAT (1)
+        let mut tp = Vec::new();
+        encode_proto_bytes(0x0a, &tensor, &mut tp);
+        tp
+    };
+    let value_info = |name: &[u8]| {
+        let mut vi = Vec::new();
+        encode_proto_bytes(0x0a, name, &mut vi);
+        encode_proto_bytes(0x12, &tensor_float_type, &mut vi);
+        vi
+    };
+    let abs_node = {
+        let mut n = Vec::new();
+        encode_proto_bytes(0x0a, b"x", &mut n);
+        encode_proto_bytes(0x12, b"a", &mut n);
+        encode_proto_bytes(0x22, b"Abs", &mut n);
+        n
+    };
+    let reduce_node = {
+        let mut axes_attr = Vec::new();
+        encode_proto_bytes(0x0a, b"axes", &mut axes_attr);
+        axes_attr.extend_from_slice(&[0x40, 0x01, 0xa0, 0x01, 0x07]); // ints=[1], type=INTS(7)
+        let mut keep_attr = Vec::new();
+        encode_proto_bytes(0x0a, b"keepdims", &mut keep_attr);
+        keep_attr.extend_from_slice(&[0x18, 0x00, 0xa0, 0x01, 0x02]); // i=0, type=INT(2)
+        let mut n = Vec::new();
+        encode_proto_bytes(0x0a, b"a", &mut n);
+        encode_proto_bytes(0x12, b"y", &mut n);
+        encode_proto_bytes(0x22, b"ReduceMean", &mut n);
+        encode_proto_bytes(0x2a, &axes_attr, &mut n);
+        encode_proto_bytes(0x2a, &keep_attr, &mut n);
+        n
+    };
+    let mut graph = Vec::new();
+    encode_proto_bytes(0x0a, &abs_node, &mut graph);
+    encode_proto_bytes(0x0a, &reduce_node, &mut graph);
+    encode_proto_bytes(0x12, b"synth_embedder", &mut graph);
+    encode_proto_bytes(0x5a, &value_info(b"x"), &mut graph);
+    encode_proto_bytes(0x62, &value_info(b"y"), &mut graph);
+
+    let mut model = vec![0x08, 0x06]; // ir_version = 6
+    encode_proto_bytes(0x3a, &graph, &mut model);
+    encode_proto_bytes(0x42, &[0x10, 11], &mut model); // opset_import v11
+    fs::write(path, model).unwrap();
+}
+
+/// Writes `system.wav` (16 kHz mono float32) where each `(start_ms, end_ms, who)`
+/// span carries a distinct frequency-modulated harmonic voice signature.
+fn write_synthetic_system_wav(path: &std::path::Path, total_ms: u64, spans: &[(u64, u64, u32)]) {
+    let total_samples = (total_ms as usize) * 16;
+    let mut pcm = vec![0.0_f32; total_samples];
+    for &(start_ms, end_ms, who) in spans {
+        let s_idx = (start_ms as usize * 16).min(total_samples);
+        let e_idx = (end_ms as usize * 16).min(total_samples);
+        let (center_hz, swing_hz, mod_hz) = if who == ALICE {
+            (230.0_f32, 75.0_f32, 5.5_f32)
+        } else {
+            (2_300.0_f32, 550.0_f32, 6.5_f32)
+        };
+        let mut phase = 0.0_f32;
+        for (k, slot) in pcm[s_idx..e_idx].iter_mut().enumerate() {
+            let t = k as f32 / 16_000.0;
+            let inst_hz = center_hz + swing_hz * (2.0 * std::f32::consts::PI * mod_hz * t).sin();
+            phase += 2.0 * std::f32::consts::PI * inst_hz / 16_000.0;
+            *slot = 0.25 * phase.sin() + 0.10 * (2.0 * phase).sin();
+        }
+    }
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 16_000,
+        bits_per_sample: 32,
+        sample_format: hound::SampleFormat::Float,
+    };
+    let mut writer = hound::WavWriter::create(path, spec).unwrap();
+    for sample in pcm {
+        writer.write_sample(sample).unwrap();
+    }
+    writer.finalize().unwrap();
+}
+
+#[test]
+fn muted_user_with_forty_mic_turns_stays_unproven_and_names_remote_speakers_via_floor_and_voiceprints()
+ {
+    let folder = folder("muted-user-voiceprints");
+    let onnx_path = folder.join("synth_campplus.onnx");
+    write_synthetic_embedder_onnx(&onnx_path);
+
+    // 10 remote turns: 4 floor-marked solo turns each for Alice and Bob, plus
+    // 1 unlit zero-ring turn each (rounds 8 and 9) that only voiceprints can name.
+    let remote_turns: Vec<(u64, u64, u32, bool)> = (0..10_u64)
+        .map(|idx| {
+            let base = idx * 6_000 + 1_000;
+            let who = if idx % 2 == 0 { ALICE } else { BOB };
+            let floor_lit = idx < 8;
+            let dur = if floor_lit { 2_400 } else { 1_300 };
+            (base, base + dur, who, floor_lit)
+        })
+        .collect();
+
+    let wav_spans: Vec<(u64, u64, u32)> = remote_turns
+        .iter()
+        .map(|&(s, e, who, _)| (s, e, who))
+        .collect();
+    let end_ms = 260_000_u64;
+    write_synthetic_system_wav(&folder.join("system.wav"), end_ms, &wav_spans);
+
+    let mut entries: Vec<TranscriptEntry> = remote_turns
+        .iter()
+        .map(|&(s, e, _, _)| them(s, e, "Status update on the release branch."))
+        .collect();
+    // Muted user speaks 40 turns >= 2 s into the Mac microphone (e.g. dictating),
+    // while local_floor stays completely empty because the user is muted in Slack.
+    for turn in 0..40_u64 {
+        let s = 65_000 + turn * 4_500;
+        entries.push(you(s, s + 2_500, "Dictated note while muted in huddle."));
+    }
+    entries.sort_by_key(|e| (e.start_ms, e.end_ms));
+
+    let evidence = looks(end_ms, |at_ms| {
+        remote_turns.iter().find_map(|&(s, e, who, floor_lit)| {
+            (floor_lit && at_ms >= s + 500 && at_ms <= e + 1_000).then_some(who)
+        })
+    });
+    assert!(local_floor(&evidence).is_empty());
+
+    // Phase 1 (floor only): stays Unproven and names the 8 floor-marked remote turns.
+    let (p1_named, p1_summary) = derive(&entries, &evidence);
+    assert_eq!(p1_summary.calibration, Calibration::Unproven);
+    assert_eq!((p1_summary.remote_lines, p1_summary.named_lines), (10, 8));
+    for (entry, &(_, _, who, floor_lit)) in p1_named
+        .entries
+        .iter()
+        .filter(|e| e.source == MeetingSource::System)
+        .zip(&remote_turns)
+    {
+        let got = Labels::by_track(&p1_named.speakers).of(entry).as_str();
+        let expected = match (floor_lit, who) {
+            (true, ALICE) => "Alice",
+            (true, BOB) => "Bob",
+            (false, _) => "Them",
+            _ => unreachable!(),
+        };
+        assert_eq!(got, expected);
+    }
+
+    // Full pipeline (floor + voiceprints), both final and live hysteresis passes:
+    let mut cache = super::SessionVoiceCache::default();
+    let (full_named, full_summary) = super::derive_with_voice(
+        Some((&folder, &onnx_path)),
+        &entries,
+        &[],
+        &evidence,
+        &mut cache,
+        None,
+    );
+    assert_eq!(full_summary.calibration, Calibration::Unproven);
+    assert_eq!(
+        (full_summary.remote_lines, full_summary.named_lines),
+        (10, 10)
+    );
+
+    let mut live_hyst = super::CalibrationHysteresis::default();
+    let (live_named, live_summary) = super::derive_with_voice(
+        Some((&folder, &onnx_path)),
+        &entries,
+        &[],
+        &evidence,
+        &mut cache,
+        Some(&mut live_hyst),
+    );
+    assert_eq!(live_summary.calibration, Calibration::Unproven);
+    assert_eq!(
+        (live_summary.remote_lines, live_summary.named_lines),
+        (10, 10)
+    );
+
+    for pass_named in [&full_named, &live_named] {
+        let remote_labels: Vec<&str> = pass_named
+            .entries
+            .iter()
+            .filter(|e| e.source == MeetingSource::System)
+            .map(|e| Labels::by_track(&pass_named.speakers).of(e).as_str())
+            .collect();
+        let expected: Vec<&str> = remote_turns
+            .iter()
+            .map(|&(_, _, who, _)| if who == ALICE { "Alice" } else { "Bob" })
+            .collect();
+        assert_eq!(remote_labels, expected);
+    }
+
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn wrong_local_tile_lit_only_during_user_silence_triggers_unhealthy_with_zero_names() {
+    let folder = folder("wrong-tile-unhealthy");
+    let onnx_path = folder.join("synth_campplus.onnx");
+    write_synthetic_embedder_onnx(&onnx_path);
+
+    let remote_turns: Vec<(u64, u64, u32)> = (0..6_u64)
+        .map(|idx| {
+            let s = idx * 6_000 + 1_000;
+            let who = if idx % 2 == 0 { ALICE } else { BOB };
+            (s, s + 2_400, who)
+        })
+        .collect();
+    let end_ms = 140_000_u64;
+    write_synthetic_system_wav(&folder.join("system.wav"), end_ms, &remote_turns);
+
+    let mut entries: Vec<TranscriptEntry> = remote_turns
+        .iter()
+        .map(|&(s, e, _)| them(s, e, "Remote speaker turn."))
+        .collect();
+    // User speaks 6 turns >= 2 s at 50_000, 62_000, ..., 110_000.
+    for turn in 0..6_u64 {
+        let s = 50_000 + turn * 12_000;
+        entries.push(you(s, s + 3_000, "User speaking on microphone."));
+    }
+    entries.sort_by_key(|e| (e.start_ms, e.end_ms));
+
+    // Check both long silent turns (2 s) and short silent flickers (500 ms)
+    // lighting >= 5 times strictly during user silence (base + 6_000..).
+    for silent_len_ms in [2_000_u64, 500_u64] {
+        let mut evidence = huddle();
+        for step in 0..=end_ms / POLL {
+            let at_ms = step * POLL;
+            let remote_holder = remote_turns
+                .iter()
+                .find_map(|&(s, e, who)| (at_ms >= s + 500 && at_ms <= e + 1_000).then_some(who));
+            let silent_local = (0..6_u64).any(|turn| {
+                let gap_start = 50_000 + turn * 12_000 + 6_000;
+                at_ms >= gap_start && at_ms <= gap_start + silent_len_ms
+            });
+            let holder = match (remote_holder, silent_local) {
+                (Some(who), _) => Some(key(who)),
+                (None, true) => Some(key(CAROL)),
+                (None, false) => None,
+            };
+            evidence.push(Evidence::Floor {
+                at_ms,
+                holder,
+                local_speaking: silent_local,
+                took_ms: 0,
+            });
+        }
+        assert!(local_floor(&evidence).len() >= 5);
+
+        let mut cache = super::SessionVoiceCache::default();
+        let (named, summary) = super::derive_with_voice(
+            Some((&folder, &onnx_path)),
+            &entries,
+            &[],
+            &evidence,
+            &mut cache,
+            None,
+        );
+        assert_eq!(
+            summary.calibration,
+            Calibration::Unhealthy,
+            "silent_len_ms={silent_len_ms}"
+        );
+        assert_eq!(summary.named_lines, 0);
+        assert_eq!(summary.speakers, 0);
+        assert!(named.speakers.is_empty());
+        assert!(
+            named
+                .entries
+                .iter()
+                .filter(|e| e.source == MeetingSource::System)
+                .all(|e| Labels::by_track(&named.speakers).of(e).as_str() == "Them")
+        );
+    }
+
+    fs::remove_dir_all(folder).unwrap();
+}
