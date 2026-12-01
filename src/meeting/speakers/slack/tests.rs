@@ -526,3 +526,97 @@ fn what_the_reader_saves_of_a_huddle_holds_names_and_never_a_slack_id() {
             .all(|line| !matches!(line, Evidence::Untrusted { .. }))
     );
 }
+
+/// A huddle as the Windows reader hands it over: each tile UI Automation
+/// found by its DOM id, with its subtree, under one window. Built from UI
+/// Automation's own attributes, so the test covers how they are taken.
+#[cfg(target_os = "windows")]
+mod through_ui_automation {
+    use windows::Win32::UI::Accessibility::{
+        UIA_DataItemControlTypeId, UIA_GroupControlTypeId, UIA_TextControlTypeId,
+    };
+
+    use super::*;
+    use crate::accessibility::uia::{Attributes, node as uia_node};
+
+    fn element(
+        control_type: i32,
+        name: Option<&str>,
+        classes: &[&str],
+        id: Option<String>,
+    ) -> Node {
+        uia_node(Attributes {
+            control_type,
+            name: name.map(str::to_owned),
+            class_name: Some(classes.join(" ")),
+            automation_id: id,
+        })
+    }
+
+    fn overlay(part: &'static str, speaking: bool, children: Vec<Node>) -> Node {
+        let mut classes = vec![OVERLAY, part];
+        classes.extend(speaking.then_some(SPEAKING));
+        Node {
+            children,
+            ..element(UIA_GroupControlTypeId.0, None, &classes, None)
+        }
+    }
+
+    fn uia_tile(dom_id: String, shown: &str, named: bool, speaking: bool) -> Node {
+        let label = format!("View {shown}'s profile");
+        let text = named.then(|| element(UIA_TextControlTypeId.0, Some(shown), &[], None));
+        Node {
+            children: vec![
+                overlay(MIC_OVERLAY, speaking, Vec::new()),
+                overlay(NAME_OVERLAY, speaking, text.into_iter().collect()),
+            ],
+            ..element(
+                UIA_DataItemControlTypeId.0,
+                Some(&label),
+                &[TILE],
+                Some(dom_id),
+            )
+        }
+    }
+
+    fn huddle(alice: bool, bob: bool, carol: bool) -> Snapshot {
+        snapshot(vec![Node {
+            role: Some("AXWindow".into()),
+            children: vec![
+                uia_tile(format!("{OWN_TILE_ID}U0001SELF"), "Carol", false, carol),
+                uia_tile(format!("{TILE_ID}peer-1_U0002ALICE"), "Alice", true, alice),
+                uia_tile(format!("{TILE_ID}peer-2_U0003BOB"), "Bob", true, bob),
+            ],
+            ..Default::default()
+        }])
+    }
+
+    #[test]
+    fn a_huddle_read_through_ui_automation_names_the_one_remote_speaker() {
+        assert_eq!(
+            Observation::of(&huddle(false, true, false), &ADAPTER),
+            Observation::Active {
+                roster: everyone(),
+                floor: Some(id("U0003BOB")),
+                local_speaking: false,
+            }
+        );
+        let overlap = Observation::of(&huddle(true, true, false), &ADAPTER);
+        assert_eq!(floor(&overlap), None);
+        assert_eq!(roster(overlap), everyone());
+        let own = Observation::of(&huddle(false, false, true), &ADAPTER);
+        assert_eq!(floor(&own), Some(id("U0001SELF")));
+        assert!(local_speaking(&own));
+    }
+
+    #[test]
+    fn a_late_or_cut_ui_automation_look_is_not_believed() {
+        let mut late = huddle(false, true, false);
+        late.cut_short
+            .push(crate::accessibility::tree::Cut::Deadline);
+        assert_eq!(
+            Observation::of(&late, &ADAPTER),
+            Observation::Untrusted(crate::meeting::speakers::evidence::Untrusted::CutShort)
+        );
+    }
+}

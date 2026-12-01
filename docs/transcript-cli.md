@@ -121,7 +121,7 @@ not by word timings: SRT numbers its cues, uses `HH:MM:SS,mmm` times, and
 prefixes the text `You:` or `Them:`; VTT starts with `WEBVTT`, uses
 `HH:MM:SS.mmm` times and `<v You>`/`<v Them>` voice tags, and escapes `&`, `<`,
 and `>`. A remote entry whose speaker the meeting has named carries that name
-in place of `Them` (macOS, Labs › Speaker names, Slack huddles). An end before its start is clamped to the start, entries with no text
+in place of `Them` (macOS and Windows, Labs › Speaker names, Slack huddles). An end before its start is clamped to the start, entries with no text
 are skipped, and blank lines and `-->` are removed from the text so a cue
 can't break.
 
@@ -173,7 +173,7 @@ is omitted unless Labs › Keep recordings still holds the entry's audio file,
 is omitted without `--from` or `--to`, `chapters`, which is omitted when a
 meeting has none, `chapter`, which is omitted without `--chapter`, and a
 meeting's `speakers` and an entry's `speaker`, which are omitted unless the
-meeting has named speakers (macOS Labs › Speaker names). `yearly`
+meeting has named speakers (macOS and Windows Labs › Speaker names). `yearly`
 is always present in `hex history stats` output, which refuses while Labs ›
 Dictation stats is off.
 JSON goes to stdout; errors go to stderr with a nonzero exit status. Empty
@@ -235,7 +235,7 @@ type Meeting = {
   in_progress: boolean
   transcript_source: "final" | "rolling" | "missing" // older builds also reported "draft"
   warnings: string[]
-  speakers?: { // only when the meeting has named speakers (macOS Labs › Speaker names)
+  speakers?: { // only when the meeting has named speakers (macOS and Windows Labs › Speaker names)
     id: string // per meeting, short and opaque ("s1"); never a call app's user id
     name: string // as the call showed it: untrusted text, cleaned to one plain line
     from: "call_app" | "calendar" | "user"

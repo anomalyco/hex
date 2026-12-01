@@ -32,10 +32,23 @@ pub fn adapter_for(app: CallApp<'_>) -> Option<&'static dyn CallAppAdapter> {
     registered(ADAPTERS, app)
 }
 
-/// Optional tile-root predicate enabling 100 ms cached leaf polling for `app`.
+/// Optional tile-root predicate enabling 100 ms cached leaf polling for `app`
+/// (macOS, whose Accessibility client keeps element handles between looks).
+#[cfg(target_os = "macos")]
 pub fn tile_predicate(app: CallApp<'_>) -> Option<fn(&crate::accessibility::tree::Node) -> bool> {
     match app {
         CallApp::Bundle(slack::BUNDLE_ID) => Some(slack::is_tile_node),
+        _ => None,
+    }
+}
+
+/// What the DOM ids of `app`'s call tiles hold, which a Windows look asks
+/// UI Automation to find rather than reading a whole page. Nothing for an
+/// app no Windows look can find tiles in.
+#[cfg(target_os = "windows")]
+pub fn uia_anchor(app: CallApp<'_>) -> Option<&'static str> {
+    match app {
+        CallApp::Bundle(slack::BUNDLE_ID) => Some(slack::TILE_ID),
         _ => None,
     }
 }

@@ -98,8 +98,8 @@ impl ParticipantKey {
     /// The key for someone `evidence` has not met: one past the highest it
     /// holds.
     #[cfg_attr(
-        not(target_os = "macos"),
-        allow(dead_code, reason = "the reader is macOS only")
+        target_os = "linux",
+        allow(dead_code, reason = "the reader is macOS and Windows only")
     )]
     pub fn next(evidence: &[Evidence]) -> Self {
         let highest = evidence.iter().filter_map(|line| match line {
@@ -111,8 +111,8 @@ impl ParticipantKey {
 
     /// The key after this one, for the next person met.
     #[cfg_attr(
-        not(target_os = "macos"),
-        allow(dead_code, reason = "the reader is macOS only")
+        target_os = "linux",
+        allow(dead_code, reason = "the reader is macOS and Windows only")
     )]
     pub fn following(self) -> Self {
         Self(self.0.saturating_add(1))
@@ -282,8 +282,8 @@ pub fn read(directory: &Path) -> Result<Vec<Evidence>> {
 /// Adds what the reader saw to the end of the file, creating it for its
 /// owner only.
 #[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "the reader is macOS only")
+    target_os = "linux",
+    allow(dead_code, reason = "the reader is macOS and Windows only")
 )]
 pub fn append(directory: &Path, evidence: &[Evidence]) -> Result<()> {
     let path = directory.join(FILE);

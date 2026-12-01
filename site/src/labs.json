@@ -1040,7 +1040,8 @@
       "groupTitle": "Meetings",
       "id": "speaker-names",
       "oses": [
-        "macos"
+        "macos",
+        "windows"
       ],
       "summary": "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts",
       "title": "Speaker names"

@@ -33,8 +33,9 @@ const TILE: &str = "p-huddle_peer_tile";
 const NAME_OVERLAY: &str = "p-huddle_peer_tile__name_overlay";
 /// The class an overlay inside a tile carries while its person speaks.
 const SPEAKING: &str = "p-huddle_peer_tile__overlay--active_speaker";
-/// What every tile's DOM id starts with.
-const TILE_ID: &str = "huddle-grid-gridcell-";
+/// What every tile's DOM id starts with, and so what UI Automation is
+/// asked to find on Windows.
+pub(super) const TILE_ID: &str = "huddle-grid-gridcell-";
 /// What the user's own tile's DOM id starts with.
 const OWN_TILE_ID: &str = "huddle-grid-gridcell-self_";
 
