@@ -188,22 +188,53 @@ nonisolated enum TrackpadCursor {
         /// step at the text's start or end), not the text just past it.
         private var lastContext: Context?
         private var contextAtCrossing: Context?
+        private var hasKnownText = false
+        private(set) var detector = TrackpadBoundaryDetector()
 
         struct Context: Equatable {
-            var before: String
-            var after: String
+            var before: String?
+            var after: String?
         }
 
-        init(before: String, after: String, wrapWidth: CGFloat, lineHeight: CGFloat, width: (Character) -> CGFloat) {
-            let head = Array(before)
-            layout = Layout(text: head + Array(after), wrapWidth: wrapWidth, lineHeight: lineHeight, width: width)
+        init(
+            before: String?,
+            after: String?,
+            hasText: Bool? = nil,
+            hapticsEnabled: Bool = false,
+            wrapWidth: CGFloat,
+            lineHeight: CGFloat,
+            width: (Character) -> CGFloat
+        ) {
+            let head = Array(before ?? "")
+            let tail = Array(after ?? "")
+            let combined = head + tail
+            let hiddenNonEmpty = combined.isEmpty && (hasText == true)
+            hasKnownText = hasText ?? !combined.isEmpty
+            layout = Layout(text: combined, wrapWidth: wrapWidth, lineHeight: lineHeight, width: width)
             cursor = head.count
-            // Nothing before the cursor: it's at the text's start.
-            knowsStart = head.isEmpty
-            endsLine = !(after.last?.isWhitespace ?? false)
+            // Nothing before the cursor (and not a nil/hidden proxy): it's at the text's start.
+            knowsStart = before != nil && head.isEmpty && !hiddenNonEmpty
+            endsLine = after != nil && !hiddenNonEmpty && !(tail.last?.isWhitespace ?? false)
             lastContext = Context(before: before, after: after)
             point = .zero
             point = caret
+            detector.seed(
+                cursor: cursor,
+                row: layout.row(of: cursor),
+                hasAfterContext: after != nil && !hiddenNonEmpty,
+                isEnabled: hapticsEnabled
+            )
+        }
+
+        mutating func setBoundaryHapticsEnabled(_ enabled: Bool) {
+            detector.isEnabled = enabled
+            if !enabled {
+                detector.pendingEvents.removeAll()
+            }
+        }
+
+        mutating func drainHapticEvents() -> [TrackpadHapticEvent] {
+            detector.drainEvents()
         }
 
         /// The cursor's UTF-16 offset from the known text's start: while crossing, one before it
@@ -253,10 +284,38 @@ nonisolated enum TrackpadCursor {
             if crossing != nil || waiting {
                 point.x = min(max(0, point.x + delta.dx), layout.wrapWidth)
                 cross(at: time)
-                return position - start
+                let offset = position - start
+                detector.recordMove(
+                    delta: delta,
+                    time: time,
+                    appliedOffset: offset,
+                    layout: layout,
+                    cursor: cursor,
+                    point: point,
+                    knowsStart: knowsStart,
+                    knowsEnd: knowsEnd,
+                    endsLine: endsLine,
+                    crossing: crossing,
+                    waiting: waiting
+                )
+                return offset
             }
             place(dx: delta.dx)
-            return position - start
+            let offset = position - start
+            detector.recordMove(
+                delta: delta,
+                time: time,
+                appliedOffset: offset,
+                layout: layout,
+                cursor: cursor,
+                point: point,
+                knowsStart: knowsStart,
+                knowsEnd: knowsEnd,
+                endsLine: endsLine,
+                crossing: crossing,
+                waiting: waiting
+            )
+            return offset
         }
 
         /// Waiting past the known rows with the host where this copy's cursor is (so no move of
@@ -343,6 +402,7 @@ nonisolated enum TrackpadCursor {
                 point.y = min(max(0, point.y), height - 0.001)
             }
             place(dx: 0)
+            detector.syncAfterSettle(cursor: cursor, row: layout.row(of: cursor))
             return position - start
         }
 
@@ -352,9 +412,14 @@ nonisolated enum TrackpadCursor {
         /// text's edge an empty context is the text's start or a line's end. True when it learned
         /// anything.
         @discardableResult
-        mutating func catchUp(before: String, after: String, width: (Character) -> CGFloat) -> Bool {
+        mutating func catchUp(before: String?, after: String?, width: (Character) -> CGFloat) -> Bool {
             let context = Context(before: before, after: after)
             defer { lastContext = context }
+            guard before != nil || after != nil else { return false }
+            let beforeWasNil = before == nil
+            let afterWasNil = after == nil
+            let beforeStr = before ?? ""
+            let afterStr = after ?? ""
             // The host's context unchanged since the step past the known text: it ignored the
             // step (`expire` takes that as the text's start or end). Read as an answer, the text
             // the cursor left was added again past the known text, over and over (Duo, a long
@@ -362,9 +427,10 @@ nonisolated enum TrackpadCursor {
             // cursor 26,642 characters).
             if crossing != nil, context == contextAtCrossing { return false }
             let text = layout.text
-            var fresh = Array(before) + Array(after)
+            var fresh = Array(beforeStr) + Array(afterStr)
+            if fresh.isEmpty, text.isEmpty, hasKnownText { return false }
             let host = self.host
-            var low = host - before.count
+            var low = host - beforeStr.count
             var high = low + fresh.count
             // The host's context before its cursor starts just after a line break, and after it
             // stops just before one: a gap of one beside this copy is that line break.
@@ -378,6 +444,7 @@ nonisolated enum TrackpadCursor {
             let overlap = (max(low, 0), min(high, text.count))
             hostCaughtUp = false
             guard overlap.0 <= overlap.1 else { return false }
+            guard crossing != nil || text.isEmpty || fresh.isEmpty || overlap.0 < overlap.1 else { return false }
             // Compare near the cursor: a host that hasn't caught up reads as another place.
             var near = (max(overlap.0, host - 48), min(overlap.1, host + 48))
             if near.0 >= near.1 { near = (max(overlap.0, overlap.1 - 48), overlap.1) }
@@ -385,13 +452,16 @@ nonisolated enum TrackpadCursor {
             hostCaughtUp = true
             guard low < 0 || high > text.count else {
                 var learned = false
-                if host == 0, before.isEmpty, !knowsStart {
+                if host == 0, !beforeWasNil, beforeStr.isEmpty, !knowsStart {
                     knowsStart = true
                     learned = true
                 }
-                if host == text.count, after.isEmpty, !endsLine {
+                if host == text.count, !afterWasNil, afterStr.isEmpty, !endsLine {
                     endsLine = true
                     learned = true
+                }
+                if !afterWasNil {
+                    detector.hasAfterContext = true
                 }
                 return learned || waiting
             }
@@ -403,8 +473,10 @@ nonisolated enum TrackpadCursor {
             let keepsPlace = crossing != nil || waiting || row.start == row.end
             let head = low > 0 ? Array(text[..<low]) : []
             let tail = high < text.count ? Array(text[high...]) : []
-            if high > text.count { endsLine = !(after.last?.isWhitespace ?? false) }
-            if low < 0, before.isEmpty { knowsStart = true }
+            if high > text.count {
+                endsLine = !afterWasNil && !(afterStr.last?.isWhitespace ?? false)
+            }
+            if low < 0, !beforeWasNil, beforeStr.isEmpty { knowsStart = true }
             layout = Layout(text: head + fresh + tail, wrapWidth: layout.wrapWidth, lineHeight: layout.lineHeight, width: width)
             cursor = host + shift
             crossing = nil
@@ -414,6 +486,13 @@ nonisolated enum TrackpadCursor {
                 // Elsewhere the point stays beside the cursor, which the host has where it was.
                 point = CGPoint(x: caret.x + offset.dx, y: caret.y + offset.dy)
             }
+            detector.rebase(
+                shift: shift,
+                cursor: cursor,
+                row: layout.row(of: cursor),
+                textCount: layout.text.count,
+                hasAfterContext: detector.hasAfterContext || !afterWasNil
+            )
             return true
         }
 

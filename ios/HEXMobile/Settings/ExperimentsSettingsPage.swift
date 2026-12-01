@@ -320,6 +320,14 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
+                title: String(localized: "Trackpad haptics"),
+                detail: String(localized: "On the space bar trackpad, ticks at words, lines, and edges"),
+                isOn: keyboardBinding(\.trackpadHaptics)
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Delete swiped words letter by letter"),
                 isOn: keyboardBinding(\.deletesSwipedWordsLetterByLetter)
             )
