@@ -798,6 +798,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // macOS's HUD draws Subtle Liquid Glass, wakes from the middle
             // out, and reveals Lock -> Submit on hover while recording.
             rows.push(row(Feature::LiquidGlassHud, Some(&SPARKLES)));
+            // macOS's AppKit URL opener and CoreGraphics pixel scroll wheel
+            // drive silent navigation with a companion HUD echo.
+            rows.push(row(Feature::VoiceRemote, Some(&WAVE)));
             // Hex's session tap takes the shortcut; ScreenCaptureKit shoots.
             #[cfg(hex_capture)]
             rows.push(row(Feature::Screenshots, Some(&CAMERA)));
@@ -1178,6 +1181,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::HideMeetingMenuBarTimer => "lab-hide-meeting-menu-bar-timer",
         Feature::DictationMenu => "lab-dictation-menu",
         Feature::LiquidGlassHud => "lab-liquid-glass-hud",
+        Feature::VoiceRemote => "lab-voice-remote",
     }
 }
 

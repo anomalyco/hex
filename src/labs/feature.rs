@@ -249,6 +249,7 @@ define_features! {
     HideMeetingMenuBarTimer => labs(hide_meeting_menu_bar_timer), "hide-meeting-menu-bar-timer", Meetings, Everyone, MACOS, 20261130;
     DictationMenu => labs(dictation_menu), "dictation-menu", Shortcuts, Everyone, MACOS, 20261130;
     LiquidGlassHud => labs(liquid_glass_hud), "liquid-glass-hud", Dictation, Everyone, MACOS, 20261130;
+    VoiceRemote => labs(voice_remote), "voice-remote", Dictation, Dev, MACOS, 20261201;
 }
 
 impl Feature {

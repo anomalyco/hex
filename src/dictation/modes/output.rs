@@ -146,13 +146,20 @@ pub(crate) fn prepare_transcript(
     if matches!(target, OutputTarget::Service) {
         return PreparedTranscript::Ready(stripped);
     }
-    if stripped.trim().is_empty() {
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() {
         if stop_phrase.is_some() {
             return PreparedTranscript::StopPhraseOnly;
         }
         return PreparedTranscript::Empty;
     }
-    PreparedTranscript::Ready(stripped.trim().to_string())
+    if matches!(target, OutputTarget::Paste | OutputTarget::RawPaste)
+        && crate::labs::voice_remote()
+        && crate::voice_remote::try_dispatch(trimmed)
+    {
+        return PreparedTranscript::StopPhraseOnly;
+    }
+    PreparedTranscript::Ready(trimmed.to_string())
 }
 
 /// Replaces each spoken clipboard phrase with the clipboard's text in quotes

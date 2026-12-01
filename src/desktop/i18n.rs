@@ -49,6 +49,7 @@ mod traditional_chinese;
 mod transcript_edits;
 mod turkish;
 mod voice_isolation;
+mod voice_remote;
 
 pub(crate) use clock::{clock_time, twelve_hour_clock};
 
@@ -439,6 +440,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(screenshots::TRANSLATIONS)
         .chain(routing::TRANSLATIONS)
         .chain(chinese_output::TRANSLATIONS)
+        .chain(voice_remote::TRANSLATIONS)
 }
 
 #[cfg(test)]
@@ -846,6 +848,7 @@ mod tests {
         include_str!("../windows/rune.rs"),
         include_str!("../rune_hud.rs"),
         include_str!("../rune_hud/hover_lock.rs"),
+        include_str!("../voice_remote/hud.rs"),
     ];
 
     /// The string literals passed to `tr`, `tr_fill`, and `tr_named`.

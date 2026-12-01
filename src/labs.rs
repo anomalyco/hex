@@ -707,6 +707,22 @@ mod tests {
     }
 
     #[test]
+    fn the_voice_remote_lab_is_a_dev_macos_dictation_lab_off_by_default() {
+        let feature = Feature::VoiceRemote;
+        assert_eq!(feature.name(), "voice-remote");
+        assert_eq!(feature.settings_key(), "labs.voice_remote");
+        assert_eq!(feature.title(), "Voice remote");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Dev);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261201);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
+        assert_eq!(Feature::from_name("voice-remote"), Some(feature));
+    }
+
+    #[test]
     fn the_meeting_microphone_mute_lab_is_a_macos_meetings_lab_off_by_default() {
         let feature = Feature::MeetingMicrophoneMute;
         assert_eq!(feature.name(), "meeting-microphone-mute");
