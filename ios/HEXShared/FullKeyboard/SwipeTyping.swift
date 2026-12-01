@@ -124,9 +124,11 @@ final class SwipeTyping {
         guard var stroke = pending[id] else { return false }
         stroke.add(point, at: time ?? clock())
         pending[id] = stroke
-        // A touch the keys moved off a letter (row 2 slid onto the space bar) can no longer
-        // become a swipe: forget the stroke rather than read its letters as a word.
-        guard let touch = engine.touches[id], touch.key.character?.first?.isLetter == true else {
+        // A touch the keys moved off a character key (row 2 slid onto the space bar) can no
+        // longer become a swipe: forget the stroke rather than read its letters as a word.
+        // A punctuation mark or digit under the finger is still a character key: a swipe that
+        // crosses one before it has gone a key's pitch keeps its stroke and promotes as before.
+        guard let touch = engine.touches[id], touch.key.character != nil else {
             pending[id] = nil
             return false
         }

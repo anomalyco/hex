@@ -542,6 +542,43 @@ extension FullKeyboardEngineTests {
         XCTAssertEqual(field.text, " ")
     }
 
+    /// Settings › Labs › Dvorak punctuation: p's left neighbour on row 1 is `.`, so a swipe
+    /// to "past" crosses that key's hit frame before it has gone a key's pitch. A punctuation
+    /// mark under the finger is still a character key: the swipe keeps its stroke and promotes,
+    /// rather than being forgotten as a slide onto the space bar is.
+    func testASwipeAcrossDvorakPunctuationStillPromotes() throws {
+        engine.width = 402
+        engine.letterLayout = .dvorak
+        engine.dvorakPunctuation = true
+        XCTAssertTrue(engine.layout.hasDvorakPunctuationRow)
+        let plane = KeyboardKeyPlaneView(engine: engine)
+        plane.swipe = SwipeTyping(engine: engine, model: try XCTUnwrap(TypingDecoderModel.bundled("en")))
+
+        let p = try XCTUnwrap(engine.layout.key(.character("p")))
+        let period = try XCTUnwrap(engine.layout.key(.character(".")))
+        let path = SwipePath.through("past", keys: engine.swipeKeys)
+        let crossing = try XCTUnwrap(path.firstIndex { point in
+            period.hitFrame.contains(point) && !p.hitFrame.insetBy(dx: -4, dy: -4).contains(point)
+        })
+        XCTAssertGreaterThan(crossing, 0)
+        XCTAssertLessThan(hypot(path[crossing].x - path[0].x, path[crossing].y - path[0].y), engine.layout.swipePitch,
+                          "the period sits inside the first pitch")
+
+        plane.began(id: 50, sample: sample(path[0]))
+        for point in path.dropFirst().prefix(crossing) {
+            plane.moved(id: 50, sample: sample(point))
+        }
+        XCTAssertEqual(engine.touches[50]?.key.kind, .character("."), "the finger is over the period")
+        XCTAssertFalse(plane.swipe?.isSwiping == true, "not yet a key's pitch from p")
+
+        for point in path.dropFirst(crossing + 1) {
+            plane.moved(id: 50, sample: sample(point))
+        }
+        XCTAssertTrue(plane.swipe?.isSwiping == true, "the period did not forget the stroke")
+        plane.ended(id: 50, sample: sample(path[path.count - 1]))
+        XCTAssertEqual(target.text, "past")
+    }
+
     /// A quick two-key roll over adjacent letters is not a swipe: it types the letter it began
     /// on rather than a rare reading, while a common two-key word still swipes.
     func testAShortMicroRollTypesItsStartingLetter() throws {
