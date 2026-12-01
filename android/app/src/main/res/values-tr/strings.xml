@@ -185,6 +185,8 @@
     <string name="smart_quotes_detail">\' ve \" yerine ’ ‘ “ ” yazar</string>
     <string name="swipe_delete_letters">Kaydırarak yazılan kelimeleri harf harf sil</string>
     <string name="swipe_delete_letters_detail">Kaydırmadan sonra Sil tuşu kelimeyi değil tek bir harfi siler</string>
+    <string name="emoji_search">Emoji arama</string>
+    <string name="emoji_search_detail">Emoji paneline bir arama çubuğu ekler: bulmak için “laugh” gibi bir İngilizce kelime yazın</string>
     <string name="imported_words">SwiftKey kelimeleri</string>
     <string name="imported_words_detail">SwiftKey\'in sizden öğrendiği kelimeleri, dışa aktarımından alarak önerir. Bu telefonda kalır.</string>
     <string name="imported_words_import">Kelimeleri içe aktar…</string>

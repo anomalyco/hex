@@ -42,6 +42,9 @@
     <string name="keyboard_numbers">Rakamlar ve simgeler</string>
     <string name="keyboard_letters">Harfler</string>
     <string name="keyboard_emoji">Emoji</string>
+    <string name="emoji_search_hint">Emoji ara</string>
+    <string name="emoji_search_none">Emoji yok</string>
+    <string name="emoji_search_close">Aramayı kapat</string>
     <string name="keyboard_tool_paste">Yapıştır</string>
     <string name="keyboard_tool_settings">Klavye ayarları</string>
     <string name="keyboard_tool_undo">Otomatik düzeltmeyi geri al</string>
