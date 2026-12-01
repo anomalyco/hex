@@ -310,6 +310,9 @@ impl Feature {
             Self::DictationMenu => {
                 "Add Start Dictation to the menu bar, which reads Stop Dictation while a dictation records. It does what the dictation shortcut and hex dictation toggle do, into the app that was in front, with the same sounds and indicator (macOS)"
             }
+            Self::LiquidGlassHud => {
+                "Give the dictation HUD a subtle smoked Liquid Glass surround, a center-out phosphor wake when recording starts, and a hover control that locks a held dictation hands-free and finishes it once locked; processing stays stock (macOS)"
+            }
         }
     }
 }

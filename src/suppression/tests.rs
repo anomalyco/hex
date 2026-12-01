@@ -5483,3 +5483,42 @@ fn escape_on_a_long_hands_free_capture_asks_first_with_confirm_long_cancels() {
     );
     assert!(!hotkey.is_recording());
 }
+
+#[test]
+fn lock_active_transitions_hold_to_locked_so_key_release_keeps_recording() {
+    let now = capture_time();
+    let mut hotkey = DictationHotkey::new(now, false, option_binding());
+    assert_eq!(
+        hotkey.process(InputEvent::Flags(OPTION_KEY_MASK), now),
+        Some(HotkeyAction::Start)
+    );
+    assert!(hotkey.is_holding());
+    assert!(!hotkey.is_locked());
+
+    // Clicking Lock on the HUD transitions active hold into Locked hands-free mode.
+    assert!(hotkey.lock_active());
+    assert!(hotkey.is_locked());
+    assert!(!hotkey.is_holding());
+    assert!(hotkey.is_recording());
+
+    // Lifting the finger off Option keeps recording.
+    assert_eq!(
+        hotkey.process(
+            InputEvent::Flags(NO_FLAGS),
+            now + Duration::from_millis(500)
+        ),
+        None
+    );
+    assert!(hotkey.is_locked());
+    assert!(hotkey.is_recording());
+
+    // A subsequent press of Option finishes the hands-free dictation normally.
+    assert_eq!(
+        hotkey.process(
+            InputEvent::Flags(OPTION_KEY_MASK),
+            now + Duration::from_millis(900),
+        ),
+        Some(HotkeyAction::Finish)
+    );
+    assert!(!hotkey.is_recording());
+}

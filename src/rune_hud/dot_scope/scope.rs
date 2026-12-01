@@ -4,7 +4,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use super::{AutoLevel, Processing, Tuning, fixed_level};
+use super::{AutoLevel, Juice, Processing, Tuning, fixed_level, juice};
 use crate::rune_hud::spring::{REDUCED_FADE, Spec, Spring};
 
 const STEP: f32 = 1.0 / 240.0;
@@ -15,6 +15,8 @@ const BASE: [f32; 4] = [0.55, 0.42, 0.3, 0.2];
 const SPATIAL: [f32; 4] = [1.4, 2.4, 3.8, 5.6];
 const START_WIDTH: f32 = 30.0;
 const ENTER: f32 = 0.42;
+/// Long enough for Liquid Coalesce's wake to bloom out and fade.
+const WAKE_SECS: f32 = 0.7;
 const WIPE: f32 = 0.3;
 const PASS_INSET: f32 = 9.0;
 const PHOSPHOR_HEAD: f32 = 0.15;
@@ -423,6 +425,10 @@ pub struct Scope {
     softness: Spring,
     cool: Spring,
     fail: Spring,
+    /// Whether Labs › Liquid Glass HUD enables Liquid Coalesce on recording start.
+    coalesce_start: bool,
+    /// Liquid Coalesce's phosphor charge per dot ([`juice`]).
+    glyph: Vec<f32>,
 }
 
 impl Scope {
@@ -464,6 +470,8 @@ impl Scope {
             softness: Spring::at(HIDDEN_SOFTNESS),
             cool: Spring::at(0.0),
             fail: Spring::at(0.0),
+            coalesce_start: false,
+            glyph: Vec::new(),
         };
         scope.resize();
         scope
@@ -473,8 +481,10 @@ impl Scope {
     /// The auto level remembers the speaker.
     pub fn restart(&mut self, reduce_motion: bool) {
         let auto = self.auto;
+        let coalesce_start = self.coalesce_start;
         *self = Self::new(self.tuning);
         self.auto = auto;
+        self.coalesce_start = coalesce_start;
         if reduce_motion {
             self.scale.jump(1.0);
             self.softness.jump(0.0);
@@ -529,6 +539,15 @@ impl Scope {
         self.tuning
     }
 
+    /// Enables or disables Liquid Coalesce's start wake from Labs › Liquid Glass HUD.
+    pub fn set_coalesce_start(&mut self, coalesce: bool) {
+        self.coalesce_start = coalesce;
+    }
+
+    fn coalesce_active(&self) -> bool {
+        self.coalesce_start || self.tuning.juice == Juice::Coalesce
+    }
+
     /// The 0–1 level the voice follows now, before the gain.
     #[cfg(test)]
     pub fn level(&self) -> f32 {
@@ -573,6 +592,7 @@ impl Scope {
             .collect();
         self.columns = columns;
         self.rows = rows;
+        self.glyph = vec![0.0; columns * rows];
         let samples = (columns - 1) * SAMPLES_PER_COLUMN + 1;
         self.ys = [vec![0.0; samples], vec![0.0; samples]];
         self.brightness = [vec![0.0; samples], vec![0.0; samples]];
@@ -801,6 +821,12 @@ impl Scope {
         match self.stage {
             Stage::Failed => still(1.0),
             _ if self.reduce_motion => still(1.0),
+            // Liquid Coalesce wakes the field itself (`juice`), so the
+            // stock enter's sweep stays out of its way.
+            Stage::Recording if self.coalesce_active() => Scan {
+                grid: juice::wake_grid(e),
+                ..still(1.0)
+            },
             Stage::Recording => Scan {
                 helix: 1.0,
                 decay: 1.0,
@@ -980,6 +1006,24 @@ impl Scope {
                 let power = 1.0 - (1.0 - lit[0].min(1.0)) * (1.0 - lit[1].min(1.0));
                 self.dots[n] = [power.clamp(0.0, 1.0), (now / total.max(1e-4)).min(1.0)];
             }
+        }
+        if self.coalesce_active()
+            && self.stage == Stage::Recording
+            && !self.reduce_motion
+            && self.elapsed <= WAKE_SECS
+        {
+            juice::draw(
+                juice::Field {
+                    glyph: &mut self.glyph,
+                    dots: &mut self.dots,
+                    columns,
+                    rows,
+                    shift: self.shift / pitch,
+                    span: ((width / 2.0 - 3.0) / pitch).max(1.0),
+                },
+                self.elapsed,
+                hb,
+            );
         }
     }
 }

@@ -671,6 +671,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: while a dictation records and processes, the recording indicator sits just below the mouse pointer, or above it near the screen's bottom, and stays inside the screen; Hidden still hides it, and turning it off restores the Top or Bottom position (macOS)",
     ),
     key(
+        "labs.liquid_glass_hud",
+        Kind::Bool,
+        "Labs: give the dictation HUD a subtle Liquid Glass surround, a center-out wake when recording starts, and a hover control that locks a held dictation hands-free and submits it once locked; processing stays stock (macOS)",
+    ),
+    key(
         "labs.skip_pauses",
         Kind::Bool,
         "Labs: a dictation transcribed as a whole clip hears only the start and end of each long pause, so slow computers paste sooner (Linux and Windows)",
