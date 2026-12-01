@@ -257,10 +257,11 @@ fn tagged(
     let joined = cleaned.join("\n");
     let normalized = post::normalize_mixed_dot_emails(&joined);
     let aligned = post::align_email_handles(&normalized);
-    if aligned != joined {
+    let developer = post::normalize_developer_tokens(&aligned);
+    if developer != joined {
         changed = changed.max(1);
     }
-    Ok((aligned, heard, changed, removed))
+    Ok((developer, heard, changed, removed))
 }
 
 #[cfg(test)]

@@ -16,6 +16,16 @@ const MAX_LEARNED: usize = 5;
 const MAX_WORDS: usize = 400;
 /// Most consecutive name-like words one phrase term keeps.
 const MAX_PHRASE_WORDS: usize = 3;
+/// Most replaced tokens one confusion pair records as `misheard`.
+const MAX_MISHEARD_WORDS: usize = 4;
+
+/// One candidate `(term, misheard)` confusion pair extracted from a single
+/// replacement hunk inside the pasted span.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct ConfusionCandidate {
+    pub term: String,
+    pub misheard: String,
+}
 /// The share of the inserted words an edit may replace or delete before it
 /// reads as a rewrite rather than a correction, once more than
 /// [`MIN_CHANGED`] of them changed.
@@ -134,6 +144,95 @@ pub(crate) fn learned_terms(
         }
     }
     terms
+}
+
+/// Candidate `(replacement_term, misheard_removed)` pairs from replacement
+/// hunks inside the pasted span. Unlike [`learned_terms`], a `term` already
+/// saved as a plain vocabulary entry still emits its `misheard` side so a
+/// second identical fix can promote `misheard` into that entry's
+/// `sounds_like` list; only `misheard` spellings already listed in `known`
+/// are skipped.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn learned_confusion_pairs(
+    baseline: &str,
+    inserted: &str,
+    edited: &str,
+    known: &[VocabularyEntry],
+) -> Vec<ConfusionCandidate> {
+    if edited == baseline {
+        return Vec::new();
+    }
+    let inserted = inserted.trim();
+    if inserted.is_empty() {
+        return Vec::new();
+    }
+    let Some(start) = last_whole_word(baseline, inserted) else {
+        return Vec::new();
+    };
+    let baseline_tokens = tokenize(baseline);
+    let edited_tokens = tokenize(edited);
+    if baseline_tokens.len() > MAX_WORDS || edited_tokens.len() > MAX_WORDS {
+        return Vec::new();
+    }
+    let Some(inserted_span) = span(&baseline_tokens, start, start + inserted.len()) else {
+        return Vec::new();
+    };
+    let hunks = hunks(&baseline_tokens, &edited_tokens);
+    let changed: usize = hunks
+        .iter()
+        .filter(|hunk| contained(&hunk.removed, &inserted_span))
+        .map(|hunk| hunk.removed.len())
+        .sum();
+    let allowed = (inserted_span.len() * MAX_CHANGED_PERCENT / 100).max(MIN_CHANGED);
+    if changed > allowed {
+        return Vec::new();
+    }
+
+    let mut pairs = Vec::new();
+    for hunk in &hunks {
+        if hunk.removed.is_empty()
+            || hunk.added.is_empty()
+            || !contained(&hunk.removed, &inserted_span)
+        {
+            continue;
+        }
+        let added_tokens: Vec<&Token<'_>> = edited_tokens[hunk.added.clone()]
+            .iter()
+            .filter(|tok| !tok.word.is_empty())
+            .collect();
+        let removed_words: Vec<&str> = baseline_tokens[hunk.removed.clone()]
+            .iter()
+            .map(|tok| tok.word)
+            .filter(|word| !word.is_empty())
+            .collect();
+        if !(1..=MAX_PHRASE_WORDS).contains(&added_tokens.len())
+            || !(1..=MAX_MISHEARD_WORDS).contains(&removed_words.len())
+            || !added_tokens.iter().all(|tok| name_like(tok))
+        {
+            continue;
+        }
+        let term = added_tokens
+            .iter()
+            .map(|tok| tok.word)
+            .collect::<Vec<_>>()
+            .join(" ");
+        let misheard = removed_words.join(" ");
+        if term.chars().count() > MAX_TERM_CHARS
+            || misheard.chars().count() > MAX_TERM_CHARS
+            || same(&term, &misheard)
+            || known.iter().any(|entry| names(entry, &misheard))
+            || pairs.iter().any(|existing: &ConfusionCandidate| {
+                same(&existing.term, &term) && same(&existing.misheard, &misheard)
+            })
+        {
+            continue;
+        }
+        pairs.push(ConfusionCandidate { term, misheard });
+        if pairs.len() == MAX_LEARNED {
+            break;
+        }
+    }
+    pairs
 }
 
 /// One token of a field: a whitespace-delimited word, or one Han, kana, or

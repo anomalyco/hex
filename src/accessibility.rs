@@ -93,6 +93,35 @@ pub fn focused_window_title(pid: i32) -> Option<String> {
     copy_string(&window, c"AXTitle").filter(|title| !title.is_empty())
 }
 
+/// Sanitized document or file basenames attached to another process's focused
+/// element or window (`AXFilename`, `AXDocument`), with directory components
+/// stripped immediately so local folder paths never leave this reader.
+pub fn focused_document_names(pid: i32) -> Vec<String> {
+    let Some(application) = foreign_application(pid) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for attribute in [c"AXFocusedUIElement", c"AXFocusedWindow", c"AXMainWindow"] {
+        let Some(element) = copy_element(&application, attribute) else {
+            continue;
+        };
+        if is_secure_text_field(&element) {
+            continue;
+        }
+        for field in [c"AXFilename", c"AXDocument"] {
+            if let Some(raw) = copy_url(&element, field)
+                && let Some(base) = crate::dictation::screen_vocabulary::document_basename(&raw)
+                && !names
+                    .iter()
+                    .any(|existing: &String| existing.eq_ignore_ascii_case(&base))
+            {
+                names.push(base);
+            }
+        }
+    }
+    names
+}
+
 /// Identity only at capture, never the window's title or selection: a
 /// capture with two paste commands must not put its summary in a different
 /// field of the same app, even when that field changed without any user
@@ -739,6 +768,7 @@ mod tests {
     #[test]
     fn a_missing_attribute_is_none() {
         assert_eq!(focused_window_title(i32::MAX), None);
+        assert!(focused_document_names(i32::MAX).is_empty());
         assert_eq!(focused_window_text(i32::MAX), None);
         assert_eq!(focused_web_url(i32::MAX), None);
         assert_eq!(char_before_caret(i32::MAX), None);
@@ -753,6 +783,7 @@ mod tests {
         let own_pid = std::process::id() as i32;
         assert!(foreign_application(own_pid).is_none());
         assert_eq!(focused_window_title(own_pid), None);
+        assert!(focused_document_names(own_pid).is_empty());
         assert_eq!(focused_window_text(own_pid), None);
         assert_eq!(focused_web_url(own_pid), None);
         assert_eq!(char_before_caret(own_pid), None);
