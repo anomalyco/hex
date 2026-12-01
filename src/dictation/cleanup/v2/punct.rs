@@ -353,11 +353,28 @@ fn is_clause_reset_starter(out: &[String], next_idx: usize) -> bool {
         .map(|w| clean_norm(w))
         .unwrap_or_default();
     (CLAUSE_RESET_SUBJECTS.contains(&w1.as_str()) && is_finite_verb_word(&w2))
-        || (INVERTED_AUX.contains(&w1.as_str())
-            && matches!(
-                w2.as_str(),
-                "i" | "we" | "you" | "he" | "she" | "they" | "it" | "there"
-            ))
+        || is_inverted_question_start(&w1, &w2)
+}
+
+fn is_inverted_question_start(w1: &str, w2: &str) -> bool {
+    INVERTED_AUX.contains(&w1)
+        && matches!(
+            w2,
+            "i" | "we"
+                | "you"
+                | "he"
+                | "she"
+                | "they"
+                | "it"
+                | "there"
+                | "anyone"
+                | "anybody"
+                | "someone"
+                | "somebody"
+                | "everyone"
+                | "everybody"
+                | "nobody"
+        )
 }
 
 fn is_uncoordinated_independent_clause(out: &[String], next_idx: usize) -> bool {
@@ -371,8 +388,9 @@ fn is_uncoordinated_independent_clause(out: &[String], next_idx: usize) -> bool 
         .get(next_idx + 1)
         .map(|w| clean_norm(w))
         .unwrap_or_default();
-    CLAUSE_RESET_SUBJECTS.contains(&w1.as_str())
-        && (is_finite_verb_word(&w2) || w2.ends_with("n't") || w2.ends_with("ed"))
+    (CLAUSE_RESET_SUBJECTS.contains(&w1.as_str())
+        && (is_finite_verb_word(&w2) || w2.ends_with("n't") || w2.ends_with("ed")))
+        || is_inverted_question_start(&w1, &w2)
 }
 
 fn is_dependent_tail_start(out: &[String], next_idx: usize) -> bool {

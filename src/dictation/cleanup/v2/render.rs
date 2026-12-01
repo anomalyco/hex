@@ -973,4 +973,23 @@ mod tests {
             assert_eq!(keep_all(untouched).0, untouched, "{untouched}");
         }
     }
+
+    #[test]
+    fn runon_punctuation_rescue_promotes_missing_period_before_inverted_questions() {
+        let decode = Decode::default();
+        let words: Vec<&str> = "we checked the open bugs or issues Is anyone watching the queue"
+            .split_whitespace()
+            .collect();
+        let mut tags = vec![Tag::KEEP; words.len()];
+        tags[6].punct = Punct::Comma;
+        tags[6].comma_prob_bps = 5_000;
+        tags[6].terminal_prob_bps = 4_500;
+        let last = words.len() - 1;
+        tags[last].punct = Punct::Question;
+        tags[last].punct_prob_bps = 8_500;
+        assert_eq!(
+            render_v22(&words, &tags, &decode),
+            "we checked the open bugs or issues. Is anyone watching the queue?"
+        );
+    }
 }
