@@ -339,20 +339,28 @@ pub fn read_wav_for_parakeet(path: &Path) -> Result<Vec<f32>> {
 fn read_wav(reader: impl std::io::Read + std::io::Seek) -> Result<Vec<f32>> {
     let mut reader = hound::WavReader::new(reader)?;
     let spec = reader.spec();
+    let channels = usize::from(spec.channels);
+    if channels == 0 {
+        return Err(eyre!("the WAV file has no channels"));
+    }
     let samples = match spec.sample_format {
         hound::SampleFormat::Float => reader
             .samples::<f32>()
             .collect::<std::result::Result<Vec<_>, _>>()?,
-        hound::SampleFormat::Int if spec.bits_per_sample <= 16 => reader
-            .samples::<i16>()
-            .map(|sample| sample.map(|sample| sample as f32 / i16::MAX as f32))
-            .collect::<std::result::Result<Vec<_>, _>>()?,
-        hound::SampleFormat::Int => reader
-            .samples::<i32>()
-            .map(|sample| sample.map(|sample| sample as f32 / i32::MAX as f32))
-            .collect::<std::result::Result<Vec<_>, _>>()?,
+        // hound yields integer PCM at its own depth (8-bit in ±128, 24-bit
+        // in ±2^23), so full scale is 2^(bits - 1), as `pieces` reads it.
+        hound::SampleFormat::Int => {
+            let bits = spec.bits_per_sample;
+            if !(1..=32).contains(&bits) {
+                return Err(eyre!("unsupported WAV bit depth: {bits}"));
+            }
+            let scale = 2_f64.powi(i32::from(bits) - 1);
+            reader
+                .samples::<i32>()
+                .map(|sample| sample.map(|sample| (f64::from(sample) / scale) as f32))
+                .collect::<std::result::Result<Vec<_>, _>>()?
+        }
     };
-    let channels = usize::from(spec.channels);
     let mono = samples
         .chunks(channels)
         .map(|frame| frame.iter().sum::<f32>() / channels as f32)
@@ -1551,5 +1559,38 @@ mod gpu_start_tests {
             assert_eq!(read(&path), marker("2"));
         });
         assert!(!path.exists());
+    }
+}
+
+#[cfg(test)]
+mod read_wav_tests {
+    use super::read_wav;
+
+    fn wav(bits: u16, half_scale: i32) -> Vec<u8> {
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: 16_000,
+            bits_per_sample: bits,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        let mut writer = hound::WavWriter::new(&mut bytes, spec).unwrap();
+        // Stereo frames whose channels average to half scale.
+        for _ in 0..16_000 {
+            writer.write_sample(half_scale + half_scale / 2).unwrap();
+            writer.write_sample(half_scale / 2).unwrap();
+        }
+        writer.finalize().unwrap();
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn every_integer_depth_reads_at_its_own_full_scale() {
+        for bits in [8, 16, 24, 32] {
+            let half_scale = 1_i32 << (bits - 2);
+            let samples = read_wav(std::io::Cursor::new(wav(bits, half_scale))).unwrap();
+            let peak = samples.iter().fold(0_f32, |peak, s| peak.max(s.abs()));
+            assert!((peak - 0.5).abs() < 0.01, "{bits}-bit peak {peak}");
+        }
     }
 }
