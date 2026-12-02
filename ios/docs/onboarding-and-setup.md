@@ -19,7 +19,8 @@ Full Access (Open Settings, Hex's page); a done row shows only its check,
 and the page moves on once both are done. Continue never needs the
 microphone. **Almost ready** shows only while the model downloads, with
 Continue without a model after a failure or 30 s without progress.
-**Your turn** keeps the keyboard up and counts once a dictation arrives or
+**Your turn** keeps the keyboard up (in a wide window its field spans the
+keyboard's width) and counts once a dictation arrives or
 three words are typed with Full Access; an empty dictation says Hex heard
 nothing (the keyboard notes it in the App Group). The keyboard also notes
 when it comes on screen and leaves (`KeyboardPresence`): when Hex's
