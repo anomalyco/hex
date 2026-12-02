@@ -16,6 +16,18 @@ final class SettingsHierarchyTests: XCTestCase {
         defaults.removePersistentDomain(forName: suiteName)
     }
 
+    func testWideWindowsWidenThePageColumnAndThePracticeField() {
+        // An iPhone keeps its column, the practice step included.
+        XCTAssertEqual(HexLayout.column(for: .compact), 500)
+        XCTAssertEqual(HexLayout.practiceColumn(for: .compact), 500)
+        // A wide window's pages take the wider column, and the practice step the whole safe area.
+        XCTAssertEqual(HexLayout.column(for: .regular), 680)
+        XCTAssertNil(HexLayout.practiceColumn(for: .regular))
+        // No size class reads as an iPhone.
+        XCTAssertEqual(HexLayout.column(for: nil), 500)
+        XCTAssertEqual(HexLayout.practiceColumn(for: nil), 500)
+    }
+
     func testLiveDictationModeMapsCleanlyToExistingSettingsKeys() {
         let settings = LiveDictationSettings(defaults: defaults)
         // Default: preview on, typing off -> .preview
