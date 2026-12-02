@@ -149,6 +149,17 @@ fn instance_event_name(custom_root: Option<&std::path::Path>) -> String {
 /// lifetime; a later launch signals it to show the window and exits.
 pub(crate) struct AppInstance(HANDLE);
 
+impl Drop for AppInstance {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: owned event handle not transferred to `forward_launches`.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+}
+
 impl AppInstance {
     /// Returns `None` when a Hex app already runs in this session, after
     /// asking it to show its window unless this launch is a hidden (login)
@@ -191,8 +202,10 @@ impl AppInstance {
     /// Calls `on_launch` whenever a later launch signals the event, until it
     /// returns false. The handle stays open until the process exits, keeping
     /// this process the session's Hex app.
-    pub(crate) fn forward_launches(self, on_launch: impl Fn() -> bool + Send + 'static) {
+    pub(crate) fn forward_launches(mut self, on_launch: impl Fn() -> bool + Send + 'static) {
         let event = self.0 as usize;
+        // Ownership transfers to the long-lived relaunch thread.
+        self.0 = std::ptr::null_mut();
         let spawned = std::thread::Builder::new()
             .name("hex-relaunch".into())
             .spawn(move || {

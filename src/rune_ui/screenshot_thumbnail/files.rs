@@ -83,10 +83,22 @@ pub(crate) fn open_in_preview_command(path: &Path) -> std::process::Command {
 
 /// Spawns Preview / the default viewer on `path`, returning any launch error.
 pub(crate) fn open_in_preview_sync(path: &Path) -> anyhow::Result<()> {
-    open_in_preview_command(path).spawn().map_err(|error| {
-        anyhow::anyhow!("could not open {} in Preview: {error}", path.display())
-    })?;
-    Ok(())
+    #[cfg(target_os = "windows")]
+    {
+        return scrawl_capture::win::shell::open(path).map_err(|error| {
+            anyhow::anyhow!(
+                "could not open {} in default viewer: {error}",
+                path.display()
+            )
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        open_in_preview_command(path).spawn().map_err(|error| {
+            anyhow::anyhow!("could not open {} in Preview: {error}", path.display())
+        })?;
+        Ok(())
+    }
 }
 
 /// Opens `path` in Preview / the default viewer off the main thread.

@@ -643,7 +643,7 @@ impl CapsulePill {
                 origin
             }
         };
-        origin.is_some_and(|origin| on_pill(origin, pill, x, y))
+        origin.is_some_and(|origin| on_pill(origin, pill, pixels_per_point(), x, y))
     }
 }
 
@@ -655,10 +655,12 @@ fn panel_origin(windows: &[scrawl_capture::windows::RawWindow], window: u32) -> 
         .map(|w| [w.bounds[0], w.bounds[1]])
 }
 
-/// Whether global point `(x, y)` is on `pill`, given in the points of a
-/// panel whose top-left is `origin`.
-fn on_pill(origin: [f64; 2], pill: [f32; 4], x: f64, y: f64) -> bool {
-    let [px, py, pw, ph] = pill.map(f64::from);
+/// Whether global point `(x, y)` is on `pill`, given in the logical points of
+/// a panel whose top-left is `origin`. On Windows `origin` and `(x, y)` are in
+/// physical pixels while `pill` is in logical points, so scale `pill` by
+/// `pixels_per_point()`.
+fn on_pill(origin: [f64; 2], pill: [f32; 4], scale: f64, x: f64, y: f64) -> bool {
+    let [px, py, pw, ph] = pill.map(|v| f64::from(v) * scale);
     let (left, top) = (origin[0] + px, origin[1] + py);
     x >= left && x <= left + pw && y >= top && y <= top + ph
 }
@@ -3165,7 +3167,22 @@ mod tests {
         let pill = [160.0, 14.0, 320.0, 44.0];
         let origin = panel_origin(&windows, capsule).unwrap();
         assert_eq!(origin, [544.0, 0.0]);
-        let hex_takes = |x, y| on_pill(origin, pill, x, y) || engine_says_hex(x, y);
+        let hex_takes = |x, y| on_pill(origin, pill, 1.0, x, y) || engine_says_hex(x, y);
+        // At 150% DPI on Windows, origin and pointer are physical pixels while pill is logical points.
+        assert!(on_pill(
+            [100.0, 200.0],
+            [10.0, 20.0, 100.0, 40.0],
+            1.5,
+            250.0,
+            280.0
+        ));
+        assert!(!on_pill(
+            [100.0, 200.0],
+            [10.0, 20.0, 100.0, 40.0],
+            1.5,
+            270.0,
+            280.0
+        ));
 
         assert!(hex_takes(864.0, 36.0), "the pill");
         assert!(!hex_takes(600.0, 300.0), "the panel's empty part");

@@ -45,8 +45,9 @@ pub fn open(target: &Path) -> Result<()> {
     // ShellExecute pumps messages while it starts the handler. On GPUI's thread that runs queued
     // tasks while the calling event still holds the app, and their panic aborts Scrawl.
     let result = std::thread::spawn(move || {
-        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
-        unsafe {
+        let com =
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        let rc = unsafe {
             ShellExecuteW(
                 None,
                 PCWSTR(verb.as_ptr()),
@@ -56,7 +57,13 @@ pub fn open(target: &Path) -> Result<()> {
                 SW_SHOWNORMAL,
             )
         }
-        .0 as isize
+        .0 as isize;
+        if com.is_ok() {
+            unsafe {
+                windows::Win32::System::Com::CoUninitialize();
+            }
+        }
+        rc
     })
     .join()
     .unwrap_or(0);
@@ -80,7 +87,7 @@ pub fn reveal(target: &Path) -> Result<()> {
 
 /// Moves a file or folder to the Recycle Bin.
 pub fn recycle(path: &Path) -> Result<()> {
-    let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     // A double-NUL-terminated list of one path.
     let mut from: Vec<u16> = path.to_string_lossy().encode_utf16().collect();
     from.extend([0, 0]);
@@ -91,6 +98,11 @@ pub fn recycle(path: &Path) -> Result<()> {
         ..Default::default()
     };
     let code = unsafe { SHFileOperationW(&mut op) };
+    if com.is_ok() {
+        unsafe {
+            windows::Win32::System::Com::CoUninitialize();
+        }
+    }
     if code != 0 || op.fAnyOperationsAborted.as_bool() {
         bail!(
             "Could not move {} to the Recycle Bin (error {code})",
@@ -193,10 +205,24 @@ pub fn change_time(path: &Path) -> Option<SystemTime> {
 /// Explorer or the Start menu (`scrawl.exe` is a console program so the CLI works). A console
 /// shared with a terminal it was started from stays, so its log keeps printing there.
 pub fn release_own_console() {
-    use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{
+        CONSOLE_MODE, FreeConsole, GetConsoleMode, GetConsoleProcessList, GetStdHandle,
+        STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+    };
     let mut processes = [0_u32; 2];
     let count = unsafe { GetConsoleProcessList(&mut processes) };
     if count == 1 {
+        // Clear only console-attached std handle slots before FreeConsole() so
+        // Windows never reuses a stale console handle integer for a later file.
+        for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            if let Ok(handle) = unsafe { GetStdHandle(id) } {
+                let mut mode = CONSOLE_MODE(0);
+                if unsafe { GetConsoleMode(handle, &mut mode) }.is_ok() {
+                    let _ = unsafe { SetStdHandle(id, HANDLE::default()) };
+                }
+            }
+        }
         let _ = unsafe { FreeConsole() };
     }
 }

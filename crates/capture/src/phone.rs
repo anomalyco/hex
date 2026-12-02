@@ -1246,7 +1246,13 @@ pub fn discover_default_ingest_urls(port: u16) -> Vec<String> {
         "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
         "tailscale",
     ] {
-        if let Ok(out) = Command::new(bin).args(["ip", "-4"]).output()
+        let mut ts_cmd = Command::new(bin);
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            ts_cmd.creation_flags(0x0800_0000);
+        }
+        if let Ok(out) = ts_cmd.args(["ip", "-4"]).output()
             && out.status.success()
         {
             push_ip(&mut urls, &String::from_utf8_lossy(&out.stdout));
