@@ -217,20 +217,28 @@ fn remove_from_rolling(directory: &Path, keys: &[TranscriptEntryKey]) -> Result<
     }
     let lines = super::read_ndjson::<RollingLine>(&path)?;
     let temporary = directory.join(format!("{ROLLING_FILE}.tmp"));
-    let mut file = BufWriter::new(File::create(&temporary)?);
-    set_owner_only(&temporary, false)?;
-    for line in lines {
-        if let RollingLine::Entry(entry) = &line
-            && keys.iter().any(|key| key.matches(entry))
-        {
-            continue;
+    let written = (|| -> Result<()> {
+        let mut file = BufWriter::new(File::create(&temporary)?);
+        set_owner_only(&temporary, false)?;
+        for line in lines {
+            if let RollingLine::Entry(entry) = &line
+                && keys.iter().any(|key| key.matches(entry))
+            {
+                continue;
+            }
+            serde_json::to_writer(&mut file, &line)?;
+            file.write_all(b"\n")?;
         }
-        serde_json::to_writer(&mut file, &line)?;
-        file.write_all(b"\n")?;
+        file.flush()?;
+        file.get_ref().sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) =
+        written.and_then(|()| crate::durable::rename_atomic(&temporary, &path).map_err(Into::into))
+    {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
     }
-    file.flush()?;
-    file.get_ref().sync_all()?;
-    fs::rename(&temporary, &path)?;
     sync_directory(directory)?;
     Ok(())
 }

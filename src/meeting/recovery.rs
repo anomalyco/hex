@@ -330,11 +330,19 @@ fn write_attempt(directory: &Path) -> Result<()> {
         .min(MAX_RECOVERY_ATTEMPTS);
     let path = attempt_path(directory);
     let temporary = path.with_extension("tmp");
-    let mut file = File::create(&temporary)?;
-    super::set_owner_only(&temporary, false)?;
-    writeln!(file, "{count}")?;
-    file.sync_all()?;
-    fs::rename(&temporary, &path)?;
+    let written = (|| -> Result<()> {
+        let mut file = File::create(&temporary)?;
+        super::set_owner_only(&temporary, false)?;
+        writeln!(file, "{count}")?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) =
+        written.and_then(|()| crate::durable::rename_atomic(&temporary, &path).map_err(Into::into))
+    {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
     crate::durable::sync_directory(directory)?;
     Ok(())
 }

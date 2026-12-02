@@ -279,15 +279,23 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
                 self.coverage_appends = 1;
 
                 let temporary = self.directory.join(format!("{ROLLING_FILE}.tmp"));
-                let mut file = BufWriter::with_capacity(64 * 1024, File::create(&temporary)?);
-                set_owner_only(&temporary, false)?;
-                serde_json::to_writer(&mut file, &RollingLine::Coverage { covered_ms })?;
-                file.write_all(b"\n")?;
-                for line in &self.encoded_lines {
-                    file.write_all(line)?;
+                let written = (|| -> Result<()> {
+                    let mut file = BufWriter::with_capacity(64 * 1024, File::create(&temporary)?);
+                    set_owner_only(&temporary, false)?;
+                    serde_json::to_writer(&mut file, &RollingLine::Coverage { covered_ms })?;
+                    file.write_all(b"\n")?;
+                    for line in &self.encoded_lines {
+                        file.write_all(line)?;
+                    }
+                    file.flush()?;
+                    Ok(())
+                })();
+                if let Err(error) = written.and_then(|()| {
+                    crate::durable::rename_atomic(&temporary, &rolling_path).map_err(Into::into)
+                }) {
+                    let _ = fs::remove_file(&temporary);
+                    return Err(error);
                 }
-                file.flush()?;
-                fs::rename(&temporary, &rolling_path)?;
             }
             #[cfg(test)]
             {

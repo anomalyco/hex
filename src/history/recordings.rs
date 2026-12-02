@@ -119,7 +119,8 @@ pub(super) fn write(directory: &Path, id: u64, recording: &Recording) -> io::Res
         }
         writer.finalize().map_err(io::Error::other)?;
         file.sync_all()?;
-        fs::rename(&temporary, &target)?;
+        drop(file);
+        crate::durable::rename_atomic(&temporary, &target)?;
         Ok(fs::metadata(&target)?.len())
     })();
     if written.is_err() {

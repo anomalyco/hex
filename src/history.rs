@@ -389,6 +389,20 @@ impl HistoryStore {
         if self.unsaved {
             return;
         }
+        self.sync_from_disk();
+    }
+
+    /// Read-only sync for UI polls and queries: while a deferred dictation
+    /// record is queued for the background worker, serve the in-memory state
+    /// without running a synchronous `sync_all` + rename on the UI thread.
+    fn sync_for_read(&mut self) {
+        if self.unsaved {
+            return;
+        }
+        self.sync_from_disk();
+    }
+
+    fn sync_from_disk(&mut self) {
         let current = file_state(&self.path);
         if current == self.file_state {
             return;
@@ -901,13 +915,18 @@ impl HistoryStore {
             fs::create_dir_all(parent)?;
         }
         let temporary = self.path.with_extension("json.tmp");
-        {
+        let written = (|| -> io::Result<()> {
             let mut file = fs::File::create(&temporary)?;
             restrict_to_owner(&file)?;
             file.write_all(&json)?;
-            file.sync_all()?;
+            file.sync_all()
+        })();
+        if let Err(error) =
+            written.and_then(|()| crate::durable::rename_atomic(&temporary, &self.path))
+        {
+            let _ = fs::remove_file(&temporary);
+            return Err(error);
         }
-        fs::rename(&temporary, &self.path)?;
         self.file_state = file_state(&self.path);
         self.unsaved = false;
         self.prune_pending = false;
@@ -1066,31 +1085,31 @@ impl History {
     }
 
     pub fn recording_path(&self, id: u64) -> Option<PathBuf> {
-        self.synced().recording_path(id)
+        self.synced_read().recording_path(id)
     }
 
     /// Labs › Dictation stats' daily rollup, read from disk (the caller
     /// gates it on the lab).
     pub fn usage(&self) -> usage::Usage {
-        self.synced().usage()
+        self.synced_read().usage()
     }
 
     /// Whether a Labs › Dictation stats rollup file exists, even with no
     /// retained entries.
     pub fn has_usage(&self) -> bool {
-        self.synced().has_usage()
+        self.synced_read().has_usage()
     }
 
     /// Entry `id`'s kept recording, when the file is still there
     /// ([`HistoryStore::saved_recording`]).
     pub fn saved_recording(&self, id: u64) -> Option<PathBuf> {
-        self.synced().saved_recording(id)
+        self.synced_read().saved_recording(id)
     }
 
     /// The newest entry's kept recording within `now_ms`'s retention, when
     /// the file is still there ([`HistoryStore::newest_recording`]).
     pub fn newest_recording(&self, now_ms: u64) -> Option<PathBuf> {
-        self.synced().newest_recording(now_ms)
+        self.synced_read().newest_recording(now_ms)
     }
 
     pub fn set_retention(&self, retention: HistoryRetention) -> io::Result<()> {
@@ -1106,13 +1125,13 @@ impl History {
     /// The store's revision ([`HistoryStore::revision`]), after picking up
     /// another process's write.
     pub fn revision(&self) -> u64 {
-        self.synced().revision(now_ms())
+        self.synced_read().revision(now_ms())
     }
 
     /// [`History::search`] with the revision it was read at.
     pub fn search_at(&self, query: &str) -> (u64, Vec<HistoryEntry>) {
         let now = now_ms();
-        let mut store = self.synced();
+        let mut store = self.synced_read();
         let revision = store.revision(now);
         let entries = store.search(query, now).into_iter().cloned().collect();
         (revision, entries)
@@ -1122,7 +1141,7 @@ impl History {
     /// ([`HistoryStore::recent`]).
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn recent(&self, count: usize) -> Vec<HistoryEntry> {
-        self.synced()
+        self.synced_read()
             .recent(count, now_ms())
             .into_iter()
             .cloned()
@@ -1133,7 +1152,7 @@ impl History {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn final_text(&self, id: u64) -> Option<String> {
         let now = now_ms();
-        let store = self.synced();
+        let store = self.synced_read();
         store
             .entries()
             .find(|entry| entry.id == id && store.paste_reuse(entry, now) == PasteReuse::Paste)
@@ -1143,6 +1162,12 @@ impl History {
     fn synced(&self) -> std::sync::MutexGuard<'_, HistoryStore> {
         let mut store = self.store.lock().unwrap_or_else(|error| error.into_inner());
         store.sync();
+        store
+    }
+
+    fn synced_read(&self) -> std::sync::MutexGuard<'_, HistoryStore> {
+        let mut store = self.store.lock().unwrap_or_else(|error| error.into_inner());
+        store.sync_for_read();
         store
     }
 }
@@ -1533,6 +1558,30 @@ mod tests {
             read_snapshot(&path).unwrap().is_empty(),
             "a clear stays cleared"
         );
+    }
+
+    #[test]
+    fn revision_read_does_not_flush_a_deferred_save_on_the_caller_thread() {
+        let path = temp_path("deferred-read");
+        let mut store = HistoryStore::open(path.clone(), HistoryRetention::Forever, 0);
+        store.defer_saves = true;
+        store.record(draft("fresh dictation"), 1_000).unwrap();
+        assert!(
+            store.unsaved,
+            "record should remain deferred for the worker"
+        );
+        assert!(
+            !path.exists(),
+            "deferred record must not have written history.json yet"
+        );
+        store.sync_for_read();
+        assert!(
+            store.unsaved && !path.exists(),
+            "UI read sync must not synchronously persist deferred records"
+        );
+        let revision = store.revision(1_000);
+        assert!(revision > 0);
+        assert!(store.unsaved && !path.exists());
     }
 
     #[test]

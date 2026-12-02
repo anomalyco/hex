@@ -325,22 +325,30 @@ pub fn append(directory: &Path, evidence: &[Evidence]) -> Result<()> {
 pub fn correct(directory: &Path, correction: Correction) -> Result<()> {
     let existing = stored(directory)?;
     let temporary = directory.join(format!("{FILE}.tmp"));
-    let mut file = BufWriter::new(File::create(&temporary)?);
-    set_owner_only(&temporary, false)?;
-    for line in complete_lines(&existing) {
-        if let Ok(Evidence::Correction(earlier)) = serde_json::from_slice(line)
-            && correction.replaces(&earlier)
-        {
-            continue;
+    let written = (|| -> Result<()> {
+        let mut file = BufWriter::new(File::create(&temporary)?);
+        set_owner_only(&temporary, false)?;
+        for line in complete_lines(&existing) {
+            if let Ok(Evidence::Correction(earlier)) = serde_json::from_slice(line)
+                && correction.replaces(&earlier)
+            {
+                continue;
+            }
+            file.write_all(line)?;
+            file.write_all(b"\n")?;
         }
-        file.write_all(line)?;
+        serde_json::to_writer(&mut file, &Evidence::Correction(correction))?;
         file.write_all(b"\n")?;
+        file.flush()?;
+        file.get_ref().sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = written.and_then(|()| {
+        crate::durable::rename_atomic(&temporary, &directory.join(FILE)).map_err(Into::into)
+    }) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
     }
-    serde_json::to_writer(&mut file, &Evidence::Correction(correction))?;
-    file.write_all(b"\n")?;
-    file.flush()?;
-    file.get_ref().sync_all()?;
-    fs::rename(&temporary, directory.join(FILE))?;
     Ok(sync_directory(directory)?)
 }
 
