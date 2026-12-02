@@ -267,6 +267,10 @@
     <string name="key_click_volume">按键音量</string>
     <string name="key_click_volume_detail">按你设定的音量播放按键音，而不是手机的默认音量。仍遵循触摸提示音设置</string>
     <string name="key_click_volume_percent">%1$d%%</string>
+    <string name="key_vibration">按键振动强度</string>
+    <string name="key_vibration_detail">按你设定的强度振动按键，而不是手机的默认强度。仍遵循触感反馈和触摸反馈设置</string>
+    <string name="key_vibration_unsupported">这部手机无法调整振动强度，按键保持默认振动</string>
+    <string name="key_vibration_percent">%1$d%%</string>
     <string name="key_colors">按键颜色</string>
     <string name="key_color">颜色</string>
     <string name="key_color_black">黑色</string>

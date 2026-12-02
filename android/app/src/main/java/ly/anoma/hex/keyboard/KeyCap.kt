@@ -22,7 +22,7 @@ import kotlin.math.roundToInt
 /** One key. The whole view is its touch target; its padding places the drawn keycap (KeyRowLayout sets it). */
 internal class KeyCap(context: Context, fill: Int, private val paints: KeyPaints, description: String,
                       private val haptics: () -> Boolean, private val clickPercent: () -> Int?,
-                      click: () -> Unit) : FrameLayout(context) {
+                      private val vibrationPercent: () -> Int?, click: () -> Unit) : FrameLayout(context) {
     private val slop = ViewConfiguration.get(context).scaledTouchSlop
     var label: TextView? = null
     /** The label's size in dp at Gboard's letter keycap; the drawn size follows this key's keycap ([KeyLabels]). */
@@ -64,7 +64,7 @@ internal class KeyCap(context: Context, fill: Int, private val paints: KeyPaints
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
             downAt = event.eventTime
-            tap(context, haptics(), Tap.Press)
+            tap(context, haptics(), Tap.Press, vibrationPercent())
             KeyClick.play(context, sound, clickPercent())
         }
         if (event.actionMasked == MotionEvent.ACTION_UP) liftAt = event.eventTime
@@ -73,7 +73,7 @@ internal class KeyCap(context: Context, fill: Int, private val paints: KeyPaints
     /** A key that acts as it lifts lifted: Gboard's second, lighter tick, only after a press of
      * [KeyboardMetrics.RELEASE_TICK_MS] or more (Gboard: none at 190 ms, one at 200 ms). */
     fun typedOnLift() {
-        if (liftAt - downAt >= KeyboardMetrics.RELEASE_TICK_MS) tap(context, haptics(), Tap.Release)
+        if (liftAt - downAt >= KeyboardMetrics.RELEASE_TICK_MS) tap(context, haptics(), Tap.Release, vibrationPercent())
     }
     /** Row 1's digit, small in the corner, quiet enough that the key still reads as its letter. */
     fun hint(text: String?) {
@@ -161,7 +161,8 @@ internal class KeyCap(context: Context, fill: Int, private val paints: KeyPaints
 
 /** Builds keys with the keyboard's colours and haptics setting. */
 internal class KeyCaps(private val context: Context, val paints: KeyPaints, private val labelBase: Float,
-                       private val haptics: () -> Boolean, private val clickPercent: () -> Int? = { null }) {
+                       private val haptics: () -> Boolean, private val clickPercent: () -> Int? = { null },
+                       private val vibrationPercent: () -> Int? = { null }) {
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
     val ink = paints.ink
     val key = paints.key
@@ -170,7 +171,7 @@ internal class KeyCaps(private val context: Context, val paints: KeyPaints, priv
     /** Letters are Gboard's size (19.4 dp capitals) on its Pixel 8 keycap; labels such as ?123 are smaller. [size]
      * is in dp at that keycap: the drawn size follows each key's own ([KeyLabels]). */
     fun cap(s: String, desc: String, fill: Int = key, size: Float = 26f, click: () -> Unit): KeyCap {
-        val c = KeyCap(context, fill, paints, desc, haptics, clickPercent, click)
+        val c = KeyCap(context, fill, paints, desc, haptics, clickPercent, vibrationPercent, click)
         c.labelSize = size; c.labelBase = labelBase
         c.label = TextView(context).apply {
             text = s; useInter(if (size >= 20f) 400 else 500)
@@ -181,7 +182,7 @@ internal class KeyCaps(private val context: Context, val paints: KeyPaints, priv
         return c
     }
     fun icon(res: Int, desc: String, fill: Int, click: () -> Unit, tint: Int = ink, size: Int = 24): KeyCap {
-        val c = KeyCap(context, fill, paints, desc, haptics, clickPercent, click)
+        val c = KeyCap(context, fill, paints, desc, haptics, clickPercent, vibrationPercent, click)
         val image = ImageView(context).apply {
             setImageResource(res); imageTintList = ColorStateList.valueOf(tint)
         }

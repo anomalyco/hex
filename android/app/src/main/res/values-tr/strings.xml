@@ -272,6 +272,10 @@
     <string name="key_click_volume">Tuş tıklama ses düzeyi</string>
     <string name="key_click_volume_detail">Tuş tıklamasını telefonunkinin yerine sizin ayarladığınız düzeyde çalar. Dokunma seslerini izler</string>
     <string name="key_click_volume_percent">%%%1$d</string>
+    <string name="key_vibration">Tuşa basma titreşim gücü</string>
+    <string name="key_vibration_detail">Tuşa basmaları telefonunkinin yerine sizin ayarladığınız güçte titreştirir. Dokunsal geri bildirimi ve dokunma geri bildirimini izler</string>
+    <string name="key_vibration_unsupported">Bu telefon titreşim gücünü değiştiremiyor, bu yüzden tuşlar varsayılan titreşimi korur</string>
+    <string name="key_vibration_percent">%%%1$d</string>
     <string name="key_colors">Tuş renkleri</string>
     <string name="key_color">Renk</string>
     <string name="key_color_black">Siyah</string>

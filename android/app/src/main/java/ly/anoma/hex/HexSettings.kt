@@ -731,6 +731,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 // Labs › Keyboard › Key click volume: off, the keys click at the phone's own level.
                                 KeyClickRows(typing, revision)
                                 Rule()
+                                // Labs › Keyboard › Keypress vibration strength: off, typing taps are the phone's usual tap.
+                                KeyVibrationRows(typing, revision)
+                                Rule()
                                 // Labs › Keyboard › Key colors: iPhone Hex's key themes, the keys only. Off, the keys are
                                 // Automatic's whatever Color says; the choice is kept for the next time it is on.
                                 Toggle(stringResource(R.string.key_colors), null, keyColors) { typing.keyColors = it }
