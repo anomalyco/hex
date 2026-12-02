@@ -26,8 +26,9 @@ final class SystemTextChecker: TextChecking {
     }
 
     /// Hex's own words for the language Spatial autocorrect reads (`AutocorrectEngine.useOwnWords`):
-    /// while set, they alone say what is a word, and `UITextChecker`'s guesses and completions
-    /// count only while it is in that language (iOS may have no dictionary for it).
+    /// full `.valid` + `.capitals` bundles (French, Polish) replace `UITextChecker`, whereas a
+    /// compact additive `.valid` sidecar (`capitals == nil`, such as English's `en.valid`) augments
+    /// `UITextChecker` while preserving its proper-noun capitalisation.
     var ownWords: HexOwnWords? {
         didSet {
             validityCache.removeAll(keepingCapacity: true)
@@ -75,13 +76,21 @@ final class SystemTextChecker: TextChecking {
 
     private func computeWordValidity(_ word: String) -> Bool {
         guard let ownWords else { return systemKnows(word) }
-        guard ownWords.knows(word) else { return false }
-        // A word the books capitalise only part of the time ("tom", 94%: also a word) is a name
-        // where this language's own dictionary knows it only capitalised, as without Hex's lists;
-        // never from a dictionary that takes any letters for a word.
-        guard ownWords.mayBeName(word), speaksOwnLanguage, systemIsSound,
-              let first = word.first else { return true }
-        return !(systemKnows(first.uppercased() + word.dropFirst()) && !systemKnows(word))
+        if ownWords.knows(word) {
+            // A word the books capitalise only part of the time ("tom", 94%: also a word), or any
+            // lowercase word when no `.capitals` list is bundled (English's additive `en.valid`),
+            // is a name where this language's own dictionary knows it only capitalised.
+            let checkSystemCapitals = ownWords.capitals == nil
+                ? (word.count >= 2 && !word.contains(where: \.isUppercase))
+                : ownWords.mayBeName(word)
+            guard checkSystemCapitals, speaksOwnLanguage, systemIsSound,
+                  let first = word.first else { return true }
+            return !(systemKnows(first.uppercased() + word.dropFirst()) && !systemKnows(word))
+        }
+        if ownWords.capitals == nil, speaksOwnLanguage, systemIsSound {
+            return systemKnows(word)
+        }
+        return false
     }
 
     /// Whether `UITextChecker`'s dictionary for its language tells words from other letters, once

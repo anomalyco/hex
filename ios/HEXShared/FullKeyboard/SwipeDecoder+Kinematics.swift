@@ -1,7 +1,153 @@
 import CoreGraphics
+import Darwin
 import Foundation
 
 nonisolated extension SwipeDecoder {
+    /// Empirical Bayes per-key 2D touch offset and anisotropic spread in key pitches.
+    struct KeyGaussian: Equatable, Sendable {
+        var muX: Double = 0
+        var muY: Double = 0
+        var sigmaX: Double = 0.29
+        var sigmaY: Double = 0.26
+        var rho: Double = 0
+
+        @inline(__always)
+        func mahalanobisSq(dx: Double, dy: Double, scale: Double = 1.0) -> Double {
+            let sx = max(0.10, sigmaX * scale)
+            let sy = max(0.10, sigmaY * scale)
+            let r = max(-0.85, min(0.85, rho))
+            let zX = dx / sx
+            let zY = dy / sy
+            return (zX * zX - 2.0 * r * zX * zY + zY * zY) / (1.0 - r * r)
+        }
+    }
+
+    /// Read-only memory-mapped 608-byte Empirical Bayes per-key 2D Gaussian table ("HXKG" v1:
+    /// 128-byte header + 40 x 12-byte Q12/Q14 records), costing zero dirty pages.
+    final class KeyGaussians: @unchecked Sendable {
+        static let expectedBytes = 608
+        let byteCount: Int
+        private let base: UnsafeRawPointer
+        private let count: Int
+
+        init?(url: URL) {
+            let fd = open(url.path, O_RDONLY)
+            guard fd >= 0 else { return nil }
+            defer { close(fd) }
+            var info = stat()
+            guard fstat(fd, &info) == 0, info.st_size == Self.expectedBytes else { return nil }
+            let size = Int(info.st_size)
+            guard let mapped = mmap(nil, size, PROT_READ, MAP_PRIVATE, fd, 0), mapped != MAP_FAILED else { return nil }
+            let base = UnsafeRawPointer(mapped)
+            let magic = base.loadUnaligned(as: UInt32.self)
+            let version = base.loadUnaligned(fromByteOffset: 4, as: UInt16.self)
+            let count = Int(base.loadUnaligned(fromByteOffset: 6, as: UInt16.self))
+            guard magic == 0x474B_5848, version == 1, count > 0, count <= 40, 128 + count * 12 <= size else {
+                munmap(mapped, size)
+                return nil
+            }
+            self.base = base
+            self.byteCount = size
+            self.count = count
+        }
+
+        deinit {
+            munmap(UnsafeMutableRawPointer(mutating: base), byteCount)
+        }
+
+        @inline(__always)
+        private func decodeRecord(at index: Int) -> (scalar: UInt16, gaussian: KeyGaussian) {
+            let off = 128 + index * 12
+            let scalar = base.loadUnaligned(fromByteOffset: off, as: UInt16.self)
+            let mx = base.loadUnaligned(fromByteOffset: off + 2, as: Int16.self)
+            let my = base.loadUnaligned(fromByteOffset: off + 4, as: Int16.self)
+            let sx = base.loadUnaligned(fromByteOffset: off + 6, as: UInt16.self)
+            let sy = base.loadUnaligned(fromByteOffset: off + 8, as: UInt16.self)
+            let rho = base.loadUnaligned(fromByteOffset: off + 10, as: Int16.self)
+            return (
+                scalar,
+                KeyGaussian(
+                    muX: Double(mx) / 4096.0,
+                    muY: Double(my) / 4096.0,
+                    sigmaX: Double(sx) / 4096.0,
+                    sigmaY: Double(sy) / 4096.0,
+                    rho: Double(rho) / 16384.0
+                )
+            )
+        }
+
+        func entry(for character: Character) -> KeyGaussian? {
+            guard character.unicodeScalars.count == 1,
+                  let scalar = character.unicodeScalars.first,
+                  scalar.value <= UInt32(UInt16.max) else { return nil }
+            let target = UInt16(scalar.value)
+            if target >= 97, target <= 122 {
+                let idx = Int(target - 97)
+                if idx < count {
+                    let rec = decodeRecord(at: idx)
+                    if rec.scalar == target { return rec.gaussian }
+                }
+            }
+            for idx in 0..<count {
+                let rec = decodeRecord(at: idx)
+                if rec.scalar == target { return rec.gaussian }
+            }
+            return nil
+        }
+
+        private static let english: KeyGaussians? = loadBundled("en")
+
+        static func bundled(_ language: String) -> KeyGaussians? {
+            language == "en" ? english : nil
+        }
+
+        private static func loadBundled(_ language: String) -> KeyGaussians? {
+            var url = Bundle.main.url(forResource: language, withExtension: "hxkg")
+            if url == nil, let plugins = Bundle.main.builtInPlugInsURL,
+               let keyboard = Bundle(url: plugins.appendingPathComponent("HEXKeyboard.appex")) {
+                url = keyboard.url(forResource: language, withExtension: "hxkg")
+            }
+            return url.flatMap { KeyGaussians(url: $0) }
+        }
+    }
+
+    static func isStandardQwerty(_ keys: TypingDecoder.Keys) -> Bool {
+        guard let q = keys.centres["q"], let w = keys.centres["w"], let p = keys.centres["p"],
+              let a = keys.centres["a"], let s = keys.centres["s"], let l = keys.centres["l"],
+              let z = keys.centres["z"], let x = keys.centres["x"], let m = keys.centres["m"] else {
+            return false
+        }
+        let py = keys.pitch.height
+        return q.x < w.x && w.x < p.x && abs(q.y - p.y) <= py * 0.25
+            && a.x < s.x && s.x < l.x && a.y > q.y + py * 0.5
+            && z.x < x.x && x.x < m.x && z.y > a.y + py * 0.5
+    }
+
+    static func applyAnisotropicEndpointCosts(
+        _ scored: inout [(word: Int, firstKey: Int, lastKey: Int, geo: Double, cost: Double)],
+        rawCentres: [Vec],
+        gaussians: [KeyGaussian?],
+        start: Vec,
+        end: Vec,
+        weight: Double
+    ) {
+        guard weight > 0, scored.count >= 2, !gaussians.isEmpty else { return }
+        for i in scored.indices {
+            let fk = scored[i].firstKey
+            let lk = scored[i].lastKey
+            guard let fg = gaussians[fk], let lg = gaussians[lk] else { continue }
+            let dfx = start.x - rawCentres[fk].x - fg.muX
+            let dfy = start.y - rawCentres[fk].y - fg.muY
+            let dlx = end.x - rawCentres[lk].x - lg.muX
+            let dly = end.y - rawCentres[lk].y - lg.muY
+            let mStart = min(12.0, fg.mahalanobisSq(dx: dfx, dy: dfy, scale: 1.35))
+            let mEnd = min(12.0, lg.mahalanobisSq(dx: dlx, dy: dly, scale: 1.45))
+            let isoStart = min(12.0, (dfx * dfx + dfy * dfy) / (0.38 * 0.38))
+            let isoEnd = min(12.0, (dlx * dlx + dly * dly) / (0.42 * 0.42))
+            scored[i].cost += 0.5 * weight * ((mStart - isoStart) + (mEnd - isoEnd))
+        }
+    }
+
     /// Per-gesture raw velocity and launch/lift kinematics extracted before 32-point arc-length
     /// resampling so uniform spatial resampling does not erase where the thumb sped up, slowed,
     /// touched down already in motion, or flicked off the final key.
@@ -317,17 +463,73 @@ nonisolated extension SwipeDecoder {
         return (starts, startCost, endCost, endMask)
     }
 
+    struct KeyGrid {
+        static let skip: Int8 = -1
+        static let missing: Int8 = -2
+        var rawCentres: [Vec] = []
+        var centres: [Vec] = []
+        var gaussians: [KeyGaussian?] = []
+        var distances: [Double] = []
+        var keyOfCode: [Int8]
+        var codesOfKey: [[UInt8]]
+
+        init(
+            _ keys: TypingDecoder.Keys,
+            model: TypingDecoderModel,
+            pitch: Vec,
+            gaussians table: KeyGaussians?,
+            centroidScale: Double
+        ) {
+            var index: [Character: Int] = [:]
+            for (character, point) in keys.centres.sorted(by: { $0.key < $1.key }) {
+                index[character] = centres.count
+                let raw = Vec(x: Double(point.x) / pitch.x, y: Double(point.y) / pitch.y)
+                rawCentres.append(raw)
+                let g = table?.entry(for: character)
+                gaussians.append(g)
+                if let g, centroidScale != 0 {
+                    centres.append(Vec(x: raw.x + g.muX * centroidScale, y: raw.y + g.muY * centroidScale))
+                } else {
+                    centres.append(raw)
+                }
+            }
+            let count = centres.count
+            distances = [Double](repeating: 0, count: count * count)
+            for a in 0..<count {
+                for b in (a + 1)..<count {
+                    let d = SwipeDecoder.distance(centres[a], centres[b])
+                    distances[a * count + b] = d
+                    distances[b * count + a] = d
+                }
+            }
+            keyOfCode = [Int8](repeating: Self.missing, count: model.characters.count)
+            codesOfKey = [[UInt8]](repeating: [], count: count)
+            for code in 1..<model.characters.count {
+                if UInt8(code) == model.apostropheCode {
+                    keyOfCode[code] = Self.skip
+                    continue
+                }
+                let own = index[model.characters[code]]
+                guard let key = own ?? index[model.characters[Int(model.baseCodes[code])]], key < 64 else { continue }
+                keyOfCode[code] = Int8(key)
+                codesOfKey[key].append(UInt8(code))
+            }
+        }
+    }
+
     static func closedReturnStartKey(
         centres: [Vec],
+        rawCentres: [Vec],
         starts: [(Int, Double)],
         start: Vec,
         end: Vec,
         parameters p: Parameters
     ) -> Int {
         guard p.returnSymmetryBonus > 0, squared(start, end) <= 0.45 * 0.45,
-              let bestStart = starts.first?.0,
-              squared(centres[bestStart], start) <= 0.45 * 0.45,
-              squared(centres[bestStart], end) <= 0.45 * 0.45 else { return -1 }
+              let bestStart = starts.first?.0 else { return -1 }
+        let nearStart = min(squared(centres[bestStart], start), squared(rawCentres[bestStart], start))
+        let nearEnd = min(squared(centres[bestStart], end), squared(rawCentres[bestStart], end))
+        guard nearStart <= 0.45 * 0.45, nearEnd <= 0.45 * 0.45 else { return -1 }
         return bestStart
     }
 
@@ -428,7 +630,7 @@ nonisolated extension SwipeDecoder {
     /// Applies two-sided bigram log-likelihood reranking within tight geometric ties and a
     /// sentence-start boost for unambiguous contractions.
     static func rerankWithContext(
-        _ scored: inout [(word: Int, geo: Double, cost: Double)],
+        _ scored: inout [(word: Int, firstKey: Int, lastKey: Int, geo: Double, cost: Double)],
         model: TypingDecoderModel,
         extraWords: ExtraWords,
         previousWord: Int?,

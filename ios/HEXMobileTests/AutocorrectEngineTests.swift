@@ -1442,8 +1442,14 @@ final class AutocorrectEngineTests: XCTestCase {
         XCTAssertTrue(checker.isWordValid("Paris"))
         XCTAssertTrue(checker.isWordValid("marie"), "94%: also an ordinary word")
         XCTAssertEqual(checker.guesses(for: "maisn"), [], "no English guesses for French words")
+        autocorrect.setLanguage(.english, available: ["en_US"])
         autocorrect.decoder = TypingDecoder(model: try XCTUnwrap(TypingDecoderModel.bundled("en")))
-        XCTAssertNil(checker.ownWords, "English ships no list")
+        XCTAssertEqual(checker.ownWords?.language, "en")
+        XCTAssertNil(checker.ownWords?.capitals, "English ships an additive en.valid sidecar without replacing UITextChecker capitals")
+        XCTAssertTrue(checker.isWordValid("worktree"))
+        XCTAssertTrue(checker.isWordValid("orchards"))
+        XCTAssertFalse(checker.isWordValid("paris"))
+        XCTAssertTrue(checker.isWordValid("Paris"))
     }
 
     func testTheGermanTypingModelNeedsItsExperiment() {

@@ -31,38 +31,38 @@ nonisolated struct SwipeDecoder: Sendable {
         /// Keys within these radii (in pitches) of touch-down and lift may start or end a word.
         var startRadius = 1.6
         var endRadius = 2.25
-        var maxStartKeys = 4
-        var maxEndKeys = 8
+        var maxStartKeys = 6
+        var maxEndKeys = 10
         /// Every key of a word passes at most this far from the path (pitches).
-        var nearRadius = 1.5
+        var nearRadius = 1.95
         /// How much shorter or longer than the gesture a word's ideal path may be.
-        var minLengthRatio = 0.4
-        var maxLengthRatio = 1.8
+        var minLengthRatio = 0.34
+        var maxLengthRatio = 1.95
         /// Mixture of tight and stray spreads (in pitches) at the start and end keys.
-        var startSigma = 0.3
+        var startSigma = 0.26
         var endSigma = 0.3
         var startStraySigma = 0.8
         var endStraySigma = 0.9
-        var stray = 0.25
+        var stray = 0.15
         /// Nats per mean squared pitch between paths, and per mean squared unit-box shape distance.
-        var locationWeight = 30.0
-        var shapeWeight = 60.0
+        var locationWeight = 29.0
+        var shapeWeight = 50.0
         /// Weight of -ln P(word) when no previous word is present, and -ln P(word | previous) when present.
         var lmWeight = 1.0
         var sentenceStartLmWeight = 1.18
         var contextLmWeight = 1.45
         /// Best quick-pass words re-scored with DTW alignment and turn/pause evidence.
-        var shortlist = 84
+        var shortlist = 108
         var prefilter = 1500
         /// Fractional DTW Sakoe-Chiba band width.
-        var band = 0.13
+        var band = 0.14
         /// Shortest path read as a swipe (pitches).
         var minimumLength = 0.6
         /// Penalty when a contraction's head word never follows the previous word in bigrams.
         var contractionMissingPair = 3.0
         /// Nats subtracted when a repeated letter in the word matches a double-letter loop or
         /// deliberate hold on that key ("too" vs "to", "off" vs "of", "poll" vs "pool").
-        var repeatBonus = 6.0
+        var repeatBonus = 6.5
         var unmatchedLoopCost = 0.0
 
         // Loop and dwell repeat thresholds (SwipeDecoder+Gesture.swift).
@@ -78,7 +78,7 @@ nonisolated struct SwipeDecoder: Sendable {
         var turnFrom = 35.0
         var turnFull = 120.0
         var dwellWindow = 0.1
-        var dwellFrom = 1.3
+        var dwellFrom = 1.35
         var dwellFull = 4.0
         var evidenceFloor = 0.1
         var evidenceSpacing = 0.8
@@ -90,6 +90,10 @@ nonisolated struct SwipeDecoder: Sendable {
         var straightKeyCost = 2.5
         var cornerKeyCost = 2.0
         var straightAngle = 20.0
+
+        // Empirical Bayes 608 B per-key 2D Gaussian centroid & anisotropic endpoint weights.
+        var keyCentroidScale = 0.90
+        var anisoEndpointWeight = 1.0
 
         // Kinematic launch/lift projection, transit, corner relaxation, and context rerank (SwipeDecoder+Kinematics.swift).
         var shortlistUsesPrevious = true
@@ -200,6 +204,7 @@ nonisolated struct SwipeDecoder: Sendable {
 
     let model: TypingDecoderModel
     var parameters: Parameters
+    var keyGaussians: KeyGaussians?
     private var batchingWordSync = false
     var neverSuggest = TypingDecoder.NeverSuggest() {
         didSet { if !batchingWordSync { rebuildSkipBits() } }
@@ -211,9 +216,10 @@ nonisolated struct SwipeDecoder: Sendable {
     /// by extraWords (~12.5 KB for 100k words), avoiding 60,000 Set hash lookups per swipe.
     private var skipBits: [UInt64] = []
 
-    init(model: TypingDecoderModel, parameters: Parameters = Parameters()) {
+    init(model: TypingDecoderModel, parameters: Parameters = Parameters(), keyGaussians: KeyGaussians? = nil) {
         self.model = model
         self.parameters = parameters
+        self.keyGaussians = keyGaussians ?? KeyGaussians.bundled(model.language)
     }
 
     mutating func configureWords(neverSuggest: TypingDecoder.NeverSuggest, extraWords: ExtraWords) {
@@ -263,7 +269,8 @@ nonisolated struct SwipeDecoder: Sendable {
         let none = Reading(candidates: [], scored: 0)
         let pitch = Vec(x: Double(keys.pitch.width), y: Double(keys.pitch.height))
         guard pitch.x > 0, pitch.y > 0, path.count >= 2, limit > 0, p.samples >= 4 else { return none }
-        let grid = KeyGrid(keys, model: model, pitch: pitch)
+        let activeGaussians = (keyGaussians != nil && Self.isStandardQwerty(keys)) ? keyGaussians : nil
+        let grid = KeyGrid(keys, model: model, pitch: pitch, gaussians: activeGaussians, centroidScale: p.keyCentroidScale)
         let keyCount = grid.centres.count
         guard keyCount >= 2, keyCount <= 64 else { return none }
         guard let gesture = Gesture(path, times: times, pitch: pitch, parameters: p), gesture.length >= p.minimumLength,
@@ -286,7 +293,10 @@ nonisolated struct SwipeDecoder: Sendable {
         let endCost = endpoints.endCost
         let endMask = endpoints.endMask
         guard !starts.isEmpty, endMask != 0 else { return none }
-        let closedReturnKey = Self.closedReturnStartKey(centres: grid.centres, starts: starts, start: start, end: end, parameters: p)
+        let closedReturnKey = Self.closedReturnStartKey(
+            centres: grid.centres, rawCentres: grid.rawCentres,
+            starts: starts, start: start, end: end, parameters: p
+        )
 
         var words: [Int32] = []
         var offsets: [Int32] = [0]
@@ -423,7 +433,7 @@ nonisolated struct SwipeDecoder: Sendable {
         var evA = [Double](repeating: 0, count: gesture.evidence.count + 1)
         var evB = [Double](repeating: 0, count: gesture.evidence.count + 1)
 
-        var scored: [(word: Int, geo: Double, cost: Double)] = []
+        var scored: [(word: Int, firstKey: Int, lastKey: Int, geo: Double, cost: Double)] = []
         let keepCount = max(limit, p.shortlist)
 
         // Hoist all buffer pointer acquisitions outside candidate loops so Debug (-Onone) and
@@ -524,8 +534,11 @@ nonisolated struct SwipeDecoder: Sendable {
                                                                             for (c, _) in topQuick {
                                                                                 let word = Int(words[c])
                                                                                 if word >= 0, neverSuggest.follows(word, after: previousWord) { continue }
+                                                                                let from = Int(offPtr[c]), to = Int(offPtr[c + 1])
+                                                                                let firstKey = Int(seqPtr[from])
+                                                                                let lastKey = Int(seqPtr[to - 1])
                                                                                 let geo = spatial(c, aligned: true)
-                                                                                scored.append((word, geo, geo + activeLmWeight * lmCost(word, after: previousWord)))
+                                                                                scored.append((word, firstKey, lastKey, geo, geo + activeLmWeight * lmCost(word, after: previousWord)))
                                                                             }
                                                                         }
                                                                     }
@@ -545,6 +558,10 @@ nonisolated struct SwipeDecoder: Sendable {
             }
         }
 
+        Self.applyAnisotropicEndpointCosts(
+            &scored, rawCentres: grid.rawCentres, gaussians: grid.gaussians,
+            start: start, end: end, weight: p.anisoEndpointWeight
+        )
         Self.rerankWithContext(
             &scored, model: model, extraWords: extraWords,
             previousWord: previousWord, startsSentence: startsSentence, parameters: p
@@ -563,44 +580,6 @@ nonisolated struct SwipeDecoder: Sendable {
     struct Vec: Equatable, Sendable {
         var x: Double
         var y: Double
-    }
-
-    private struct KeyGrid {
-        static let skip: Int8 = -1
-        static let missing: Int8 = -2
-        var centres: [Vec] = []
-        var distances: [Double] = []
-        var keyOfCode: [Int8]
-        var codesOfKey: [[UInt8]]
-
-        init(_ keys: TypingDecoder.Keys, model: TypingDecoderModel, pitch: Vec) {
-            var index: [Character: Int] = [:]
-            for (character, point) in keys.centres.sorted(by: { $0.key < $1.key }) {
-                index[character] = centres.count
-                centres.append(Vec(x: Double(point.x) / pitch.x, y: Double(point.y) / pitch.y))
-            }
-            let count = centres.count
-            distances = [Double](repeating: 0, count: count * count)
-            for a in 0..<count {
-                for b in (a + 1)..<count {
-                    let d = SwipeDecoder.distance(centres[a], centres[b])
-                    distances[a * count + b] = d
-                    distances[b * count + a] = d
-                }
-            }
-            keyOfCode = [Int8](repeating: Self.missing, count: model.characters.count)
-            codesOfKey = [[UInt8]](repeating: [], count: count)
-            for code in 1..<model.characters.count {
-                if UInt8(code) == model.apostropheCode {
-                    keyOfCode[code] = Self.skip
-                    continue
-                }
-                let own = index[model.characters[code]]
-                guard let key = own ?? index[model.characters[Int(model.baseCodes[code])]], key < 64 else { continue }
-                keyOfCode[code] = Int8(key)
-                codesOfKey[key].append(UInt8(code))
-            }
-        }
     }
 
     @inline(__always) static func distance(_ a: Vec, _ b: Vec) -> Double {

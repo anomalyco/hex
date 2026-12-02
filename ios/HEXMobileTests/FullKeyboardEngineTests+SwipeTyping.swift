@@ -4,15 +4,15 @@ import XCTest
 
 extension FullKeyboardEngineTests {
     /// Hex's vocabulary list reaches Swipe typing: a word no dictionary or model has
-    /// ("kubectl") is swiped once it's in the list.
+    /// ("zephyrterm") is swiped once it's in the list.
     func testSwipeTypesYourVocabularyWords() throws {
         let (before, beforePlane) = try swipeKeyboard()
-        swipe("kubectl", on: beforePlane)
-        XCTAssertNotEqual(before.text, "kubectl", "not a word Swipe typing knows")
+        swipe("zephyrterm", on: beforePlane)
+        XCTAssertNotEqual(before.text, "zephyrterm", "not a word Swipe typing knows")
         let (field, plane) = try swipeKeyboard()
-        plane.engine.autocorrect.setVocabulary(["kubectl"])
-        swipe("kubectl", on: plane)
-        XCTAssertEqual(field.text, "kubectl")
+        plane.engine.autocorrect.setVocabulary(["zephyrterm"])
+        swipe("zephyrterm", on: plane)
+        XCTAssertEqual(field.text, "zephyrterm")
     }
 
     /// Record typing logs: a word of someone's own in capitals took a swiped word's place.
