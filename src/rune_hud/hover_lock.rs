@@ -169,7 +169,7 @@ impl HoverState {
 
     /// Whether live hands-free state changed while hover controls are shown.
     pub(super) fn view_submit_stale(&self, submit: bool) -> bool {
-        self.ui_visible() && self.last_view_submit.load(Ordering::Acquire) != submit
+        self.hovered && self.last_view_submit.load(Ordering::Acquire) != submit
     }
 
     /// Expansion factor (may slightly overshoot 1.0 on spring bounce).
@@ -312,7 +312,14 @@ pub(super) fn view(hud: &Hud, _cx: &mut Cx<Hud>) -> El {
         return root;
     }
 
-    let submit = hud.model.is_hands_free();
+    let can_hover = hud.can_hover_lock();
+    // A wing closing after Submit keeps Submit's glyph: nothing records any
+    // more, and Lock would flash in its place as it goes.
+    let submit = if can_hover {
+        hud.model.is_hands_free()
+    } else {
+        hud.hover.last_view_submit.load(Ordering::Acquire)
+    };
     hud.hover.last_view_submit.store(submit, Ordering::Release);
     hud.hover.ui_built.store(true, Ordering::Release);
 
@@ -325,7 +332,6 @@ pub(super) fn view(hud: &Hud, _cx: &mut Cx<Hud>) -> El {
         hud.hover.hovered,
     );
 
-    let can_hover = hud.can_hover_lock();
     let [hx, hy, hw, hh] = geom.hover_sensor;
     let mut zone = el()
         .key("hud-hover-zone")

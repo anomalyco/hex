@@ -314,7 +314,7 @@ impl Feature {
                 "Add Start Dictation to the menu bar, which reads Stop Dictation while a dictation records. It does what the dictation shortcut and hex dictation toggle do, into the app that was in front, with the same sounds and indicator (macOS)"
             }
             Self::LiquidGlassHud => {
-                "Give the dictation HUD a subtle smoked Liquid Glass surround, a center-out phosphor wake when recording starts, and a hover control that locks a held dictation hands-free and finishes it once locked; processing stays stock (macOS)"
+                "Give the dictation HUD and Hex's other floating panels (the meeting capsules, Annotate's capsule and session list, the Paste Last picker, the screenshot card, and the voice remote echo) one smoked Liquid Glass shell with a hairline edge. The HUD appears at once when recording starts, and a hover control locks a held dictation hands-free and finishes it once locked; processing stays stock (macOS)"
             }
             Self::VoiceRemote => {
                 "Run short standalone spoken commands such as \"scroll down\", \"scroll to bottom\", \"go to <session>\", and \"go back\" silently without touching the clipboard or moving the pointer, with a brief HUD echo (macOS, developer builds)"

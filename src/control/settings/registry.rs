@@ -678,7 +678,7 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "labs.liquid_glass_hud",
         Kind::Bool,
-        "Labs: give the dictation HUD a subtle Liquid Glass surround, a center-out wake when recording starts, and a hover control that locks a held dictation hands-free and submits it once locked; processing stays stock (macOS)",
+        "Labs: give the dictation HUD and Hex's other floating panels one smoked Liquid Glass shell with a hairline edge, show the HUD at once when recording starts, and add a hover control that locks a held dictation hands-free and submits it once locked; processing stays stock (macOS)",
     ),
     key(
         "labs.skip_pauses",

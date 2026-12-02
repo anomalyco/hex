@@ -47,6 +47,7 @@ use rune::{
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 
 use super::controls::{CAPSULE, Paint, PushSize, status_dot};
+use super::glass;
 use crate::app_settings::{MeetingIndicatorCorner, MeetingPolicy, MeetingProviderChoice};
 use crate::calendar::CalendarMeeting;
 use crate::desktop::i18n::{tr, tr_fill};
@@ -1193,10 +1194,10 @@ fn view_body(capsule: &Capsule, cx: &mut Cx<Capsule>) -> El {
         capsule.drawn(),
         Some(State::Recording { .. } | State::Finalizing { .. } | State::Ready { .. })
     ) || cx.system_dark();
-    let p = Paint::new(dark, cx.env().scale);
+    let p = glass::paint(dark, cx.env().scale);
     if let Some(el) = offer_surface::transition(
         capsule,
-        Paint::new(cx.system_dark(), cx.env().scale),
+        glass::paint(cx.system_dark(), cx.env().scale),
         Paint::new(true, cx.env().scale),
     ) {
         return el;
@@ -1413,7 +1414,7 @@ fn pill_body(p: Paint, dot: El, title: &str, subtitle: &str) -> El {
     let c = &p.k.c;
     // A status named by its title, announced when the capsule's title
     // changes; the subtitle stays readable inside it.
-    row()
+    let body = row()
         .key("pill")
         .role("status")
         .label(title)
@@ -1422,31 +1423,32 @@ fn pill_body(p: Paint, dot: El, title: &str, subtitle: &str) -> El {
         .pl(CAPSULE.text_rail())
         .pr(ACTIONS_INSET)
         .center_y()
-        .radius(panel_radius(p))
-        .fill(c.bg_base)
-        .border(p.hair, c.border_base)
-        .child(dot)
-        .child(
-            col()
-                .key("lines")
-                .grow(1.0)
-                .min_w(0.0)
-                .child(
-                    text(title.to_owned())
-                        .key("title")
-                        .truncate()
-                        .font(p.k.ty.ui_medium)
-                        .color(p.text())
-                        .a11y_hidden(),
-                )
-                .children((!subtitle.is_empty()).then(|| {
-                    text(subtitle.to_owned())
-                        .key("subtitle")
-                        .truncate()
-                        .font(p.k.ty.small)
-                        .color(p.faint())
-                })),
-        )
+        .radius(panel_radius(p));
+    glass::dress(body, glass::Lift::Pill, |body| {
+        body.fill(c.bg_base).border(p.hair, c.border_base)
+    })
+    .child(dot)
+    .child(
+        col()
+            .key("lines")
+            .grow(1.0)
+            .min_w(0.0)
+            .child(
+                text(title.to_owned())
+                    .key("title")
+                    .truncate()
+                    .font(p.k.ty.ui_medium)
+                    .color(p.text())
+                    .a11y_hidden(),
+            )
+            .children((!subtitle.is_empty()).then(|| {
+                text(subtitle.to_owned())
+                    .key("subtitle")
+                    .truncate()
+                    .font(p.k.ty.small)
+                    .color(p.faint())
+            })),
+    )
 }
 
 #[cfg(test)]

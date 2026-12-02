@@ -7,6 +7,7 @@ use rune::{Anim, Cursor, El, Spring, Transition, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant};
 
 use super::super::controls::{CAPSULE, Paint, PushSize, status_dot};
+use super::super::glass;
 use super::metrics::{PANEL_PAD, PANEL_RADIUS, PANEL_WIDTH, ROW_GAP, ROW_HEIGHT};
 use super::state::State;
 use super::stay::Stay;
@@ -254,8 +255,6 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
         .padding(PANEL_PAD + 4.0)
         .gap(6.0)
         .radius(PANEL_RADIUS)
-        .fill(p.k.c.bg_base)
-        .border(p.hair, p.k.c.border_base)
         .clip_rounded(PANEL_RADIUS)
         .opacity(opacity)
         .opacity_motion(Anim::INSTANT)
@@ -303,10 +302,13 @@ pub(super) fn card(p: Paint, capsule: &Capsule) -> Option<El> {
             .child(dismiss)
             .child(primary),
     );
-    for shadow in &p.k.elevation.overlay {
-        body = body.box_shadow(*shadow);
-    }
-    Some(body)
+    Some(glass::dress(body, glass::Lift::Card, |mut body| {
+        body = body.fill(p.k.c.bg_base).border(p.hair, p.k.c.border_base);
+        for shadow in &p.k.elevation.overlay {
+            body = body.box_shadow(*shadow);
+        }
+        body
+    }))
 }
 
 #[cfg(all(test, target_os = "macos"))]

@@ -384,8 +384,7 @@ impl IndicatorModel {
                 self.state = HudState::Recording { jobs };
                 self.loudness = SILENT;
                 self.stage = Stage::Recording;
-                self.scope
-                    .set_coalesce_start(crate::labs::liquid_glass_hud());
+                self.scope.set_crisp_start(crate::labs::liquid_glass_hud());
                 self.scope.restart(reduce);
             }
             DictationIndicatorEvent::Meter { average, .. } => {
@@ -458,19 +457,20 @@ impl IndicatorModel {
     /// Advances `dt` seconds to `now` and returns what to draw. Once
     /// everything has settled out of sight, [`Self::active`] turns false.
     pub fn step(&mut self, now: Instant, dt: f32, reduce: bool) -> DotFrame {
-        self.step_with_coalesce(now, dt, reduce, false)
+        self.step_with_start(now, dt, reduce, false)
     }
 
-    /// Advances `dt` seconds to `now`, enabling Liquid Coalesce's start wake
-    /// when `coalesce_start` is true (Labs › Liquid Glass HUD on macOS).
-    pub fn step_with_coalesce(
+    /// Advances `dt` seconds to `now`; a recording starts crisp when
+    /// `crisp_start` is true (Labs › Liquid Glass HUD on macOS), and as
+    /// stock otherwise.
+    pub fn step_with_start(
         &mut self,
         now: Instant,
         dt: f32,
         reduce: bool,
-        coalesce_start: bool,
+        crisp_start: bool,
     ) -> DotFrame {
-        self.scope.set_coalesce_start(coalesce_start);
+        self.scope.set_crisp_start(crisp_start);
         let dt = dt.clamp(1.0 / 240.0, 1.0 / 20.0);
         let ears = self.island.is_some_and(|island| island.ears);
         let completed_duration = if ears {

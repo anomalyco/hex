@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::rune_hud::spring::MORPH;
 
-mod juice;
 mod scope;
 pub use scope::*;
 
@@ -83,46 +82,17 @@ pub struct Tuning {
     /// How far From the notch's island reaches past the notch on each
     /// side, pt. The braid fills the island.
     pub island_spread: f32,
-    /// Liquid Glass surround: the smoked plate's opacity, from clear glass
+    /// Liquid Glass capsule: the smoked body's opacity, from clear glass
     /// (0) to an opaque dark plate (1).
     pub glass_tint: f32,
-    /// Liquid Glass surround: how bright the outer rim is, 0–1 (0.5 is
-    /// Subtle's own).
+    /// Liquid Glass capsule: how strong the hairline of light inside the
+    /// edge and the dark one outside it are, 0–1 (0.5 is the design's own).
     pub glass_rim: f32,
-    /// Liquid Glass surround: the top specular glint and sheen, 0–1.
+    /// Liquid Glass capsule: how much of that light gathers on the top
+    /// edge, 0–1.
     pub glass_glint: f32,
-    /// Liquid Glass surround: the inner bevel shade, 0–1.
-    pub glass_bevel: f32,
-    /// Liquid Glass surround: the contact and ambient shadow, 0–1.
+    /// Liquid Glass capsule: the contact and ambient shadow, 0–1.
     pub glass_shadow: f32,
-    /// How the field wakes in HUD Lab's preview; `Baseline` by default so
-    /// stock Dot scope is unchanged unless Labs › Liquid Glass HUD is on.
-    pub juice: Juice,
-}
-
-/// How Dot scope wakes when a dictation starts. `Baseline` is the stock
-/// field; `Coalesce` treats the field as one phosphor display, its start a
-/// warm front blooming out from a seed in the middle (`juice.rs`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Juice {
-    /// The stock enter: the trace sweeps in across the plate.
-    #[default]
-    Baseline,
-    /// Liquid Coalesce: a seed lights in the middle and a bright, warm front
-    /// blooms out from it, revealing the trace behind it.
-    Coalesce,
-}
-
-impl Juice {
-    pub const ALL: [Self; 2] = [Self::Baseline, Self::Coalesce];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Baseline => "Stock",
-            Self::Coalesce => "Liquid Coalesce",
-        }
-    }
 }
 
 /// How Dot scope says "working" while a dictation transcribes and
@@ -209,12 +179,10 @@ impl Default for Tuning {
             placement: Placement::default(),
             pretend_notch: false,
             island_spread: 28.0,
-            glass_tint: 0.72,
+            glass_tint: 0.97,
             glass_rim: 0.5,
             glass_glint: 0.5,
-            glass_bevel: 0.5,
             glass_shadow: 0.5,
-            juice: Juice::default(),
         }
     }
 }
@@ -257,7 +225,7 @@ const fn whole(index: usize, key: &'static str, label: &'static str, min: f32, m
     }
 }
 
-pub const KNOBS: [Knob; 27] = [
+pub const KNOBS: [Knob; 26] = [
     whole(0, "dot-columns", "Columns", 11.0, MAX_COLUMNS as f32),
     whole(1, "dot-rows", "Rows", 3.0, MAX_ROWS as f32),
     knob(2, "dot-spacing", "Dot spacing", 1.6, 4.0, " pt"),
@@ -304,8 +272,7 @@ pub const KNOBS: [Knob; 27] = [
     knob(22, "glass-tint", "Glass tint", 0.0, 1.0, ""),
     knob(23, "glass-rim", "Rim brightness", 0.0, 1.0, ""),
     knob(24, "glass-glint", "Top specular glint", 0.0, 1.0, ""),
-    knob(25, "glass-bevel", "Inner bevel", 0.0, 1.0, ""),
-    knob(26, "glass-shadow", "Shadow", 0.0, 1.0, ""),
+    knob(25, "glass-shadow", "Shadow", 0.0, 1.0, ""),
 ];
 
 impl Knob {
@@ -371,7 +338,6 @@ impl Tuning {
             22 => &mut self.glass_tint,
             23 => &mut self.glass_rim,
             24 => &mut self.glass_glint,
-            25 => &mut self.glass_bevel,
             _ => &mut self.glass_shadow,
         }
     }

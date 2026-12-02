@@ -1165,68 +1165,125 @@ fn default_off_uniforms_wake_and_hover_gate_match_stock_hud() {
 }
 
 #[test]
-fn liquid_glass_uniforms_and_coalesce_wake_keep_processing_and_island_stock() {
+fn liquid_glass_starts_crisp_and_keeps_processing_and_island_stock() {
     let start = Instant::now();
     let tuning = Tuning::default();
-    assert_eq!(tuning.juice, dot_scope::Juice::Baseline);
+    // A tuning saved by a build that had wake and bevel choices still loads.
+    let saved: Tuning =
+        serde_json::from_str(r#"{"juice":"Coalesce","glass_bevel":0.9,"columns":40.0}"#).unwrap();
+    assert_eq!(
+        saved,
+        Tuning {
+            columns: 40.0,
+            ..tuning
+        }
+    );
 
-    // 1. Liquid Coalesce wakes recording from the middle out, while processing stays identical.
+    // 1. A crisp start lands the capsule sharp within a few frames with its
+    //    whole field live, where stock is still fading in behind a sweep.
     let mut stock = IndicatorModel::new(tuning, start);
-    let mut coalesce = IndicatorModel::new(tuning, start);
+    let mut crisp = IndicatorModel::new(tuning, start);
     stock.handle(HudEvent::Started, start, false);
-    coalesce.handle(HudEvent::Started, start, false);
+    crisp.handle(HudEvent::Started, start, false);
     let t1 = start + Duration::from_millis(60);
-    let f_stock = stock.step_with_coalesce(t1, 0.06, false, false);
-    let f_coal = coalesce.step_with_coalesce(t1, 0.06, false, true);
-    assert_ne!(
-        f_stock.dots, f_coal.dots,
-        "Liquid Coalesce changes the recording start wake"
+    let f_stock = stock.step_with_start(t1, 0.06, false, false);
+    let f_crisp = crisp.step_with_start(t1, 0.06, false, true);
+    assert!(f_crisp.pose.opacity > 0.9 && f_stock.pose.opacity < 0.7);
+    assert!(f_crisp.pose.softness < 0.3 && f_stock.pose.softness > 1.0);
+    assert!(f_crisp.pose.scale > 0.99);
+    assert_eq!(f_crisp.pose.grid, 1.0, "the whole field shows at once");
+    assert!(f_stock.pose.grid < 1.0, "stock sweeps it in");
+    assert_eq!(
+        f_crisp.pose.width, f_stock.pose.width,
+        "and widens as stock"
     );
 
     // Entering Processing directly from rest is bit-for-bit identical whether
-    // coalesce_start is on or off; and after a recording, once the 0.6 s
-    // recording phosphor tail cools, both converge to the exact stock beam.
+    // the start is crisp or not, and so is processing after a recording.
     let mut proc_stock = IndicatorModel::new(tuning, start);
-    let mut proc_coal = IndicatorModel::new(tuning, start);
+    let mut proc_crisp = IndicatorModel::new(tuning, start);
     proc_stock.handle(HudEvent::Submitted { job_id: 1 }, start, false);
-    proc_coal.handle(HudEvent::Submitted { job_id: 1 }, start, false);
+    proc_crisp.handle(HudEvent::Submitted { job_id: 1 }, start, false);
     for n in 1..=30 {
         let now = start + Duration::from_secs_f32(n as f32 / 60.0);
-        let ps = proc_stock.step_with_coalesce(now, 1.0 / 60.0, false, false);
-        let pc = proc_coal.step_with_coalesce(now, 1.0 / 60.0, false, true);
+        let ps = proc_stock.step_with_start(now, 1.0 / 60.0, false, false);
+        let pc = proc_crisp.step_with_start(now, 1.0 / 60.0, false, true);
         assert_eq!(ps.dots, pc.dots, "Processing stays 100% stock monochrome");
         assert_eq!(ps.pose, pc.pose);
     }
     let mut now = t1;
     for _ in 0..360 {
         now += Duration::from_secs_f32(1.0 / 60.0);
-        stock.step_with_coalesce(now, 1.0 / 60.0, false, false);
-        coalesce.step_with_coalesce(now, 1.0 / 60.0, false, true);
+        stock.step_with_start(now, 1.0 / 60.0, false, false);
+        crisp.step_with_start(now, 1.0 / 60.0, false, true);
     }
     stock.handle(HudEvent::Submitted { job_id: 1 }, now, false);
-    coalesce.handle(HudEvent::Submitted { job_id: 1 }, now, false);
-    let ps = stock.step_with_coalesce(now + Duration::from_millis(200), 0.2, false, false);
-    let pc = coalesce.step_with_coalesce(now + Duration::from_millis(200), 0.2, false, true);
-    assert_eq!(ps.pose, pc.pose);
+    crisp.handle(HudEvent::Submitted { job_id: 1 }, now, false);
+    let ps = stock.step_with_start(now + Duration::from_millis(200), 0.2, false, false);
+    let pc = crisp.step_with_start(now + Duration::from_millis(200), 0.2, false, true);
+    // The capsule settled by a different road, so to a float's last bits.
+    let settled = |pose: dot_scope::Pose| dot_scope::Pose {
+        opacity: (pose.opacity * 1e4).round(),
+        scale: (pose.scale * 1e4).round(),
+        softness: (pose.softness * 1e4).round(),
+        reveal: (pose.reveal * 1e4).round(),
+        ..pose
+    };
+    assert_eq!(settled(ps.pose), settled(pc.pose));
     for (a, b) in ps.dots.iter().zip(pc.dots.iter()) {
         assert!(a[0].abs_diff(b[0]) <= 32, "{a:?} vs {b:?}");
     }
 
-    // 2. Subtle Liquid Glass uniforms set smoked tint, glass parameters, and right wing,
-    //    while notch islands keep transparent plate and stock island uniforms.
+    // A cancelled crisp recording still eases out as stock: landing is how
+    // it arrives, never a floor under its opacity.
+    let mut gone_stock = IndicatorModel::new(tuning, start);
+    let mut gone_crisp = IndicatorModel::new(tuning, start);
+    for model in [&mut gone_stock, &mut gone_crisp] {
+        model.handle(HudEvent::Started, start, false);
+    }
+    let mut now = start;
+    for _ in 0..60 {
+        now += Duration::from_secs_f32(1.0 / 60.0);
+        gone_stock.step_with_start(now, 1.0 / 60.0, false, false);
+        gone_crisp.step_with_start(now, 1.0 / 60.0, false, true);
+    }
+    gone_stock.handle(HudEvent::Cancelled, now, false);
+    gone_crisp.handle(HudEvent::Cancelled, now, false);
+    let mut faded = (1.0_f32, 1.0_f32);
+    for _ in 0..6 {
+        now += Duration::from_secs_f32(1.0 / 60.0);
+        faded = (
+            gone_stock
+                .step_with_start(now, 1.0 / 60.0, false, false)
+                .pose
+                .opacity,
+            gone_crisp
+                .step_with_start(now, 1.0 / 60.0, false, true)
+                .pose
+                .opacity,
+        );
+    }
+    assert!(faded.1 < 0.95, "a crisp recording fades out: {faded:?}");
+    assert!((faded.0 - faded.1).abs() < 0.02, "as stock does: {faded:?}");
+
+    // 2. The glass uniforms carry the smoked body, the hairline's knobs, no
+    //    glow, and the right wing, while a notch island keeps its transparent
+    //    plate and stock uniforms.
     let target = Target::whole((640, 256), 2.0);
     let glass = DotUniforms::new_with_hud(
-        &f_coal,
+        &f_crisp,
         Layout::default(),
         target,
         true,
         hover_lock::SINGLE_WING,
     );
     assert_eq!(glass.field[3], 1.0);
-    assert_eq!(glass.glass, [0.5, 0.5, 0.5, 0.5]);
-    assert!((glass.width - (f_coal.pose.width + hover_lock::SINGLE_WING)).abs() < 1e-4);
+    assert_eq!(glass.glass, [0.5, 0.5, 0.0, 0.5]);
+    assert_eq!(glass.glow, 0.0, "glass keeps its body one calm colour");
+    assert_eq!(glass.plate[3], tuning.glass_tint);
+    assert!((glass.width - (f_crisp.pose.width + hover_lock::SINGLE_WING)).abs() < 1e-4);
     assert!((glass.wing[0] + hover_lock::SINGLE_WING * 0.5).abs() < 1e-4);
-    assert!((glass.wing[1] - f_coal.pose.width * 0.5).abs() < 1e-4);
+    assert!((glass.wing[1] - f_crisp.pose.width * 0.5).abs() < 1e-4);
 
     let island_layout = place_on(
         &macbook(),
@@ -1236,7 +1293,7 @@ fn liquid_glass_uniforms_and_coalesce_wake_keep_processing_and_island_stock() {
         },
     )
     .layout;
-    let island_glass = DotUniforms::new_with_hud(&f_coal, island_layout, target, true, 28.0);
+    let island_glass = DotUniforms::new_with_hud(&f_crisp, island_layout, target, true, 28.0);
     assert_eq!(island_glass.plate[3], 0.0, "island plate stays transparent");
 }
 
@@ -1261,7 +1318,7 @@ fn macos_hover_lock_transitions_to_submit_and_guards_double_click() {
     hud.model.handle(HudEvent::Holding(true), start, false);
     for n in 1..=20 {
         let now = start + Duration::from_millis(n * 16);
-        hud.drawn = Some(hud.model.step_with_coalesce(now, 0.016, false, true));
+        hud.drawn = Some(hud.model.step_with_start(now, 0.016, false, true));
     }
     assert!(hud.can_hover_lock());
     assert!(hud.model.is_holding());

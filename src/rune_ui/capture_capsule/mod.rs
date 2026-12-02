@@ -54,6 +54,7 @@ use self::surface::{
 };
 use self::view::*;
 use super::controls::{CAPSULE, Paint};
+use super::glass;
 use crate::desktop::i18n::{tr, tr_fill};
 
 /// Peak blur (pt) of the picker's badge and the list's rows softening in

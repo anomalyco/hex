@@ -15,7 +15,7 @@ use super::controls::{
 use super::lists::{group_label, slider};
 use super::platform::{HudDemo, HudLab, PlatformRequest};
 use crate::desktop::i18n::tr;
-use crate::rune_hud::dot_scope::{self, Juice, KNOBS, Placement, Processing, Tuning};
+use crate::rune_hud::dot_scope::{self, KNOBS, Placement, Processing, Tuning};
 
 const SLIDER_WIDTH: f32 = 360.0;
 
@@ -79,13 +79,7 @@ const DOT_SCOPE_GROUPS: [(&str, &[&str]); 6] = [
     ("Transition", &["dot-transition", "dot-bounce"]),
     (
         "Glass",
-        &[
-            "glass-tint",
-            "glass-rim",
-            "glass-glint",
-            "glass-bevel",
-            "glass-shadow",
-        ],
+        &["glass-tint", "glass-rim", "glass-glint", "glass-shadow"],
     ),
 ];
 
@@ -134,10 +128,6 @@ fn tune(ui: &mut Ui, change: impl FnOnce(&mut Tuning)) {
 /// the voice is levelled.
 fn dot_scope_choices(p: Paint, ui: &Ui, tuning: &Tuning) -> El {
     let hold = ui.platform.hud.hold;
-    let juice = Juice::ALL
-        .iter()
-        .position(|pack| *pack == tuning.juice)
-        .unwrap_or(0);
     let processing = Processing::ALL
         .iter()
         .position(|look| *look == tuning.processing)
@@ -147,19 +137,6 @@ fn dot_scope_choices(p: Paint, ui: &Ui, tuning: &Tuning) -> El {
         .position(|place| *place == tuning.placement)
         .unwrap_or(0);
     let rows = vec![
-        setting_row(
-            p,
-            "dot-juice",
-            "Wake",
-            Some("How the field wakes when you start talking; processing and release stay stock"),
-            segmented(
-                p,
-                "segments",
-                &Juice::ALL.map(Juice::label),
-                juice,
-                |ui, index| tune(ui, |tuning| tuning.juice = Juice::ALL[index]),
-            ),
-        ),
         toggle_row(
             p,
             "hud-live-pill",

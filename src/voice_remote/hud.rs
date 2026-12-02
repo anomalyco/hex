@@ -18,7 +18,8 @@ use crate::desktop::i18n::{tr, tr_fill};
 use crate::rune_ui::live_text::{Place, Spot};
 
 /// Overlay bounds: wide enough for a compact session echo on one line.
-pub(crate) const SIZE: (f32, f32) = (320.0, 40.0);
+/// Tall enough that the glass shell's shadow fades out inside the window.
+pub(crate) const SIZE: (f32, f32) = (320.0, 72.0);
 const PILL_H: f32 = 32.0;
 const PAD: f32 = (SIZE.1 - PILL_H) / 2.0;
 const ECHO_VISIBLE: Duration = Duration::from_millis(900);
@@ -222,7 +223,8 @@ fn hide_expired(deadline: Instant) {
 }
 
 pub(crate) fn view(plate: &EchoPlate, cx: &mut Cx<EchoPlate>) -> El {
-    let kit = rune_theme_opencode::kit(cx.system_dark());
+    let glass = crate::rune_ui::glass::on();
+    let kit = rune_theme_opencode::kit(cx.system_dark() || glass);
     let hair = 1.0 / cx.env().scale;
     let root = row()
         .key("voice-remote-echo")
@@ -242,16 +244,17 @@ pub(crate) fn view(plate: &EchoPlate, cx: &mut Cx<EchoPlate>) -> El {
         .max_w(SIZE.0 - 8.0)
         .px(12.0)
         .center_y()
-        .radius(PILL_H / 2.0)
-        .fill(kit.c.bg_base)
-        .border(hair, kit.c.border_base)
-        .child(
-            text(message.clone())
-                .key("echo-label")
-                .truncate()
-                .font(kit.ty.ui_medium)
-                .color(kit.c.text_base)
-                .a11y_hidden(),
-        );
+        .radius(PILL_H / 2.0);
+    let pill = crate::rune_ui::glass::dress(pill, crate::rune_ui::glass::Lift::Pill, |pill| {
+        pill.fill(kit.c.bg_base).border(hair, kit.c.border_base)
+    });
+    let pill = pill.child(
+        text(message.clone())
+            .key("echo-label")
+            .truncate()
+            .font(kit.ty.ui_medium)
+            .color(kit.c.text_base)
+            .a11y_hidden(),
+    );
     root.child(pill)
 }

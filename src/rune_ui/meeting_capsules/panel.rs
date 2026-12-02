@@ -275,10 +275,12 @@ fn panel_body(p: Paint, title: &str) -> El {
         .label(title)
         .w(PANEL_WIDTH)
         .radius(PANEL_RADIUS)
-        .fill(p.k.c.bg_base)
-        .border(p.hair, p.k.c.border_base)
         .clip_rounded(PANEL_RADIUS)
         .hit();
+    if glass::on() {
+        return glass::shell(body, glass::Lift::Card);
+    }
+    body = body.fill(p.k.c.bg_base).border(p.hair, p.k.c.border_base);
     for shadow in &p.k.elevation.overlay {
         body = body.box_shadow(*shadow);
     }
@@ -325,7 +327,7 @@ pub(super) fn show_anchor(
 /// Meeting radar alert card stacked quietly beside the recording pill.
 fn in_corner(capsule: &Capsule, body: El) -> El {
     let alert = matches!(capsule.drawn(), Some(State::Recording { .. }))
-        .then(|| super::radar::card(Paint::new(true, capsule.scale.get()), capsule))
+        .then(|| super::radar::card(glass::paint(true, capsule.scale.get()), capsule))
         .flatten();
     let column = col()
         .key("capsule")
@@ -1152,8 +1154,6 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
         .role("status")
         .label(format!("{} · {}", tr("Recording"), shown.title))
         .radius(radius)
-        .fill(p.k.c.bg_base)
-        .border(p.hair, p.k.c.border_base)
         .size(width, height)
         .child(veil(capsule, width, height).child(contents).children(foot))
         .clip_rounded(radius)
@@ -1164,8 +1164,13 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
         // window is only as large as what it draws, so the pointer is
         // tracked on the window instead (see below).
         .hit();
-    for shadow in &p.k.elevation.overlay {
-        body = body.box_shadow(*shadow);
+    if glass::on() {
+        body = glass::shell(body, glass::lift_for(height));
+    } else {
+        body = body.fill(p.k.c.bg_base).border(p.hair, p.k.c.border_base);
+        for shadow in &p.k.elevation.overlay {
+            body = body.box_shadow(*shadow);
+        }
     }
     // A recording in its offer's window is larger than the pill it draws, so
     // Windows tracks that window as it always has; one the recording owns is

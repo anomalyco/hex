@@ -12,11 +12,12 @@ use super::{
 };
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::Paint;
+use crate::rune_ui::glass;
 
 static CLOSE: &rune::Icon = &rune_theme_opencode::icons::CLOSE;
 
 pub(crate) fn view(s: &Cards, cx: &mut Cx<Cards>) -> El {
-    let p = Paint::new(cx.system_dark(), cx.env().scale);
+    let p = glass::paint(cx.system_dark(), cx.env().scale);
     let (sw, sh) = s.screen;
     let reduced = cx.is_reduced_motion();
     s.reduced.set(reduced);
@@ -53,19 +54,31 @@ fn entry(p: Paint, card: &Entry, hovered: bool, reduced: bool) -> El {
         } else {
             Anim::INSTANT
         });
-    for shadow in &k.elevation.floating {
-        shell = shell.box_shadow(lifted(*shadow, lift));
+    let glass = glass::on();
+    if glass {
+        // The picture is the card's body; glass gives it the family's
+        // shadow and rim.
+        for shadow in glass::shadows(glass::Lift::Card) {
+            shell = shell.box_shadow(lifted(shadow, lift));
+        }
+    } else {
+        for shadow in &k.elevation.floating {
+            shell = shell.box_shadow(lifted(*shadow, lift));
+        }
     }
+    let edge = el()
+        .absolute(0.0, 0.0)
+        .size(w, h)
+        .radius(mix(0.0, RADIUS, lift));
+    let edge = if glass {
+        glass::rim(edge)
+    } else {
+        edge.border(p.hair, k.c.border_weak)
+    };
     let image = card.sharp.as_ref().unwrap_or(&card.shot.image);
     let shell = shell
         .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
-        .child(
-            el().absolute(0.0, 0.0)
-                .size(w, h)
-                .radius(mix(0.0, RADIUS, lift))
-                .border(p.hair, k.c.border_weak)
-                .opacity(lift),
-        )
+        .child(edge.opacity(lift))
         // Its flight places it each frame; Reduce Motion fades it.
         .motion(Spring::NONE)
         .transition(travel(rect, reduced));
@@ -182,10 +195,14 @@ fn label(p: Paint, text: String) -> El {
         .px(8.0)
         .gap(6.0)
         .center_y()
-        .radius(CLOSE_RADIUS)
-        .fill(k.c.bg_base);
-    for shadow in &k.elevation.floating {
-        pill = pill.box_shadow(*shadow);
+        .radius(CLOSE_RADIUS);
+    if glass::on() {
+        pill = glass::shell(pill, glass::Lift::Pill);
+    } else {
+        pill = pill.fill(k.c.bg_base);
+        for shadow in &k.elevation.floating {
+            pill = pill.box_shadow(*shadow);
+        }
     }
     pill.child(
         rune::text(text)

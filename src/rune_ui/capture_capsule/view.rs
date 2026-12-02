@@ -16,7 +16,7 @@ pub(super) fn tone(cue: Cue) -> crate::feedback::Tone {
 
 pub(super) fn view(s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> El {
     s.reduced.set(cx.is_reduced_motion());
-    let p = Paint::new(cx.system_dark(), cx.env().scale);
+    let p = glass::paint(cx.system_dark(), cx.env().scale);
     let capsule = capsule(p, s, cx);
     if s.backdrop {
         return el()
@@ -160,9 +160,14 @@ pub(super) fn shell(p: Paint, surface: &Surface, meter: &Meter) -> El {
         .absolute(x, y)
         .size(w, h)
         .radius(corner(h));
-    body = body.fill(k.c.bg_base);
-    for shadow in &k.elevation.overlay {
-        body = body.box_shadow(*shadow);
+    let glass = glass::on();
+    if glass {
+        body = glass::shell(body, glass::lift_for(h));
+    } else {
+        body = body.fill(k.c.bg_base);
+        for shadow in &k.elevation.overlay {
+            body = body.box_shadow(*shadow);
+        }
     }
     // The glow inside the edge while the shape morphs, stronger at the top.
     body = body.child(
@@ -180,8 +185,9 @@ pub(super) fn shell(p: Paint, surface: &Surface, meter: &Meter) -> El {
             .live_opacity(&meter.glow)
             .motion(surface.shell_motion),
     );
-    if k.dark {
-        // Dark, a hairline lit from above, as Scrawl's capsule has.
+    if k.dark && !glass {
+        // Dark, a hairline lit from above, as Scrawl's capsule has. Glass
+        // carries its own.
         body = body.child(rim(k, w, h, corner(h)).motion(surface.shell_motion));
     }
     body.opacity(if surface.shell_on { 1.0 } else { 0.0 })
