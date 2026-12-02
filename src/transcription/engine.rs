@@ -8,7 +8,7 @@
 //! order on one thread, because a live stream holds the model's compute lease.
 
 use std::collections::VecDeque;
-mod pause_casing;
+pub(crate) mod pause_casing;
 mod pause_chunks;
 mod slot;
 mod streaming;
