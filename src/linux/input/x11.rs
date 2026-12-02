@@ -207,7 +207,12 @@ impl Backend {
             }
             None => None,
         };
-        let cancel_on_escape = grabs.cancel.is_some_and(|key| key.code == grabs.escape);
+        // Only a bare Escape cancel takes Escape with every modifier; a
+        // chord such as Ctrl+Escape grabs just its own modifiers, so plain
+        // Escape keeps reaching applications while a recording runs.
+        let cancel_on_escape = grabs
+            .cancel
+            .is_some_and(|key| key.code == grabs.escape && u16::from(key.mask) == 0);
         connection.flush()?;
         self.mark_ready(DesktopShortcuts::Registered);
 
@@ -227,19 +232,22 @@ impl Backend {
             if let Some(event) = connection.poll_for_event()? {
                 match event {
                     Event::KeyPress(event) if event.detail == grabs.escape => {
-                        escape_down = true;
                         let mask = u16::from(event.state) & 0xff & !lock_bits;
                         // Drawing takes Escape first; it stops only that.
-                        inputs.push(
-                            if !annotate_drawing() && grabs.cancel_matches(event.detail, mask) {
-                                Input::Cancel
-                            } else {
-                                Input::Escape
-                            },
-                        );
+                        let cancel =
+                            !annotate_drawing() && grabs.cancel_matches(event.detail, mask);
+                        // A modified Escape cancel holds its own grab until
+                        // release; only other presses keep Escape's grab.
+                        if cancel && !cancel_on_escape {
+                            cancel_down = true;
+                        } else {
+                            escape_down = true;
+                        }
+                        inputs.push(if cancel { Input::Cancel } else { Input::Escape });
                     }
                     Event::KeyRelease(event) if event.detail == grabs.escape => {
                         escape_down = false;
+                        cancel_down = false;
                     }
                     Event::KeyPress(event)
                         if !grabs.cancel_grabbed.is_empty()
@@ -528,10 +536,22 @@ impl X11Grabs<'_> {
     }
 
     pub(super) fn release_escape(&mut self) -> Result<()> {
+        let any = self.escape_grabbed.contains(&ModMask::ANY);
         for modifiers in self.escape_grabbed.drain(..) {
             self.connection
                 .ungrab_key(self.escape, self.root, modifiers)?
                 .check()?;
+        }
+        // Ungrabbing Escape with any modifier also drops a held modified
+        // Escape cancel grab (Ctrl+Escape); take it back.
+        if any
+            && self.cancel.is_some_and(|key| key.code == self.escape)
+            && !self.cancel_grabbed.is_empty()
+        {
+            self.cancel_grabbed.clear();
+            if !self.grab_cancel()? {
+                tracing::warn!("another application holds the cancel shortcut");
+            }
         }
         self.connection.flush()?;
         Ok(())
