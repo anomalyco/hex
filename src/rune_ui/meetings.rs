@@ -630,8 +630,13 @@ fn row_meta(pane: &MeetingsPane, meeting: &Meeting, p: Paint) -> (String, Option
 /// The title shown in the list and detail header: drops the trailing
 /// ` — <clock>` from Hex's default title (`"Zoom call — 14:05"` or
 /// `"Meeting — 09:58"`) when it repeats `meeting.clock`, since both the row
-/// and the detail meta already show the time.
+/// and the detail meta already show the time. Hex saves its default and
+/// untitled-event titles in English, so a bare `"Meeting"` is shown in the
+/// interface language.
 fn shown_title(meeting: &Meeting) -> &str {
+    if meeting.title == "Meeting" {
+        return tr("Meeting");
+    }
     let Some(prefix) = meeting
         .title
         .strip_suffix(meeting.clock.as_str())
@@ -639,13 +644,18 @@ fn shown_title(meeting: &Meeting) -> &str {
     else {
         return &meeting.title;
     };
-    let is_default = match meeting.app.as_deref() {
-        Some(app) => prefix
-            .strip_suffix(" call")
-            .is_some_and(|head| head.eq_ignore_ascii_case(app)),
-        None => prefix == "Meeting",
-    };
-    if is_default { prefix } else { &meeting.title }
+    match meeting.app.as_deref() {
+        Some(app) if is_default_call(prefix, app) => prefix,
+        None if prefix == "Meeting" => tr("Meeting"),
+        _ => &meeting.title,
+    }
+}
+
+/// Whether `prefix` is Hex's default `"<app> call"` title for `app`.
+fn is_default_call(prefix: &str, app: &str) -> bool {
+    prefix
+        .strip_suffix(" call")
+        .is_some_and(|head| head.eq_ignore_ascii_case(app))
 }
 
 /// One concise muted line under a failed meeting row's status, falling back
@@ -1113,6 +1123,14 @@ mod tests {
         let mut custom = pane.meeting("preview-notes").unwrap().clone();
         custom.title = "Standup — 11:12".into();
         assert_eq!(shown_title(&custom), "Standup — 11:12");
+        crate::desktop::i18n::apply(Some("hu"));
+        assert_eq!(
+            shown_title(pane.meeting("preview-failed").unwrap()),
+            "Megbeszélés"
+        );
+        custom.title = "Meeting".into();
+        assert_eq!(shown_title(&custom), "Megbeszélés");
+        crate::desktop::i18n::apply(Some("en"));
     }
 
     #[test]

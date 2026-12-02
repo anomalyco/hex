@@ -81,4 +81,5 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Hex can't hear the other participants", ["Hex nie słyszy pozostałych uczestników", "Hex 听不到其他参与者", "Hex には他の参加者の声が聞こえません", "Hex hört die anderen Teilnehmenden nicht", "Hex no oye a los demás participantes", "Hex не чує інших учасників"]),
     ("Only your microphone is recorded until Hex is allowed in Screen & System Audio Recording.", ["Dopóki Hex nie ma zgody w Nagrywaniu ekranu i dźwięku systemu, nagrywany jest tylko Twój mikrofon.", "在“屏幕与系统音频录制”中允许 Hex 之前，只会录制你的麦克风。", "「画面とシステムオーディオの収録」で Hex を許可するまで、マイクだけが録音されます。", "Bis Hex unter Bildschirm- und Systemaudioaufnahme erlaubt ist, wird nur dein Mikrofon aufgenommen.", "Hasta que permitas Hex en Grabación de pantalla y audio del sistema, solo se graba tu micrófono.", "Доки Hex не дозволено в Записуванні системного звуку й екрана, записується лише ваш мікрофон."]),
     ("Rename…", ["Zmień nazwę…", "重命名…", "名前を変更…", "Umbenennen…", "Cambiar nombre…", "Перейменувати…"]),
+    ("Meeting", ["Spotkanie", "会议", "会議", "Besprechung", "Reunión", "Зустріч"]),
 ];
