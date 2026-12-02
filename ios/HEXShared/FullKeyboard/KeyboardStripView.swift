@@ -100,6 +100,10 @@ final class KeyboardStripView: UIView {
     /// Where the bar's middle slot centres, from this view's leading edge: the keyboard's middle,
     /// not this view's, which leaves out the Hex key. Paste and Next keyboard centre on it.
     var barMidX: CGFloat? { didSet { if barMidX != oldValue { setNeedsLayout() } } }
+    /// Where the Full Access hint's two lines may run, in this view's coordinates
+    /// (`KeyboardLayout.stripHintBand`): the strip, and on a split keyboard the whole band above
+    /// the keys, so both lines read whole. Its Open Hex chip keeps the strip's end.
+    var hintBand: CGRect? { didSet { if hintBand != oldValue { setNeedsLayout() } } }
     /// The bar around this view, in its coordinates: from the keyboard's top to the bar's bottom
     /// and across it up to the Hex key's cell. While Paste (or Paste dictation) is the only chip,
     /// a tap anywhere on it pastes; beside Code from Messages each chip keeps its own frame. The
@@ -443,10 +447,14 @@ final class KeyboardStripView: UIView {
         // The hint's two lines and chip centre on the words' line, as everything in the strip.
         let hintHalf = min(midY, bounds.height - midY)
         let hintY = midY - hintHalf
-        let hintFrame = CGRect(x: 12, y: hintY, width: max(0, bounds.width - 24), height: 2 * hintHalf)
+        let noticeFrame = CGRect(x: 12, y: hintY, width: max(0, bounds.width - 24), height: 2 * hintHalf)
+        // The hint's words run across its band, the whole keyboard's on a split one, its chip
+        // still at this strip's end.
+        let band = hintBand ?? CGRect(origin: .zero, size: bounds.size)
+        let hintFrame = CGRect(x: band.minX + 12, y: hintY, width: max(0, band.width - 24), height: 2 * hintHalf)
         if let fullAccessHintView { place(fullAccessHintView, hintFrame) }
         fullAccessHintView?.chipHeight = chipH
-        if let noticeView { place(noticeView, hintFrame) }
+        if let noticeView { place(noticeView, noticeFrame) }
         noticeView?.chipHeight = chipH
         let slots = currentSlotFrames
         for (idx, button) in slotButtons.enumerated() {

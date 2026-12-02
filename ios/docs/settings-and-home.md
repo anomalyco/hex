@@ -27,7 +27,13 @@ keyboard reports Full Access, so a change made with Hex still in front (the keyb
 Paste flag in one of Hex's own fields, a keyboard added from Settings beside Hex in iPad
 Split View) shows within a second; on a Settings page it doesn't run. Home's speech model
 card opens Settings › Dictation at Speech model in keyboard; the page opened from Home's
-list starts at the top. The pages, one file each in `HEXMobile/Settings/`
+list starts at the top.
+
+In a wide window (a regular width: the iPhone Duo unfolded, an iPad) Home is two columns
+from the top: the header, Dictate, its transcript and model cards on the left; the four pages
+and every link below them on the right. The Settings pages keep one column, 680 pt wide,
+each page's title lined up with its cards' leading edge. An iPhone (compact width) keeps its
+500 pt column everywhere. The pages, one file each in `HEXMobile/Settings/`
 (`DictationSettingsPage`, `KeyboardSettingsPage`, `PrivacySettingsPage`,
 `ExperimentsSettingsPage`):
 
