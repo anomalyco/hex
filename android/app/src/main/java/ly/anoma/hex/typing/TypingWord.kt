@@ -53,6 +53,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     // has them ([personalized]); these decide which of its corrections space may make, and every join.
     private val drawn = ArrayList<SpatialDecoder.Tap>()
     private var personalized = false
+    // How fast each of [taps] came (FastTaps.fast), while Labs › Keyboard › Looser fast taps is on.
+    private val speeds = ArrayList<Double>()
     private var decision: SpatialDecoder.Decision? = null
     // The text before the word, the word before it (lowercase, null after punctuation) and
     // whether the word starts a sentence.
@@ -80,10 +82,15 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     var standIn = false
     /** Labs › Keyboard › Adaptive touch while it is on: taps are read on your own key centres once it has them. */
     var adaptive: AdaptiveTouch? = null
+    /** Labs › Keyboard › Looser fast taps while it is on: a fast tap is read with a wider spread. Null reads every tap
+     * as always. */
+    var fastTaps: FastTaps? = null
+    /** How fast the word's taps came on average (0…1), while Looser fast taps is on; 0 without taps. */
+    val speed get() = if (speeds.isEmpty()) 0.0 else speeds.average()
     /** Starts a word after `before`. The word a space just finished stays revisable only when
      * `before` is still the text it left; an empty `before` keeps it for the next call. */
     fun reset(before: String = "") {
-        token = ""; taps.clear(); drawn.clear(); personalized = false; decision = null; literalOnly = false
+        token = ""; taps.clear(); drawn.clear(); speeds.clear(); personalized = false; decision = null; literalOnly = false
         this.before = before
         previousText = previousWord(before).takeIf { it.isNotEmpty() }
         previous = model.context(previousText.orEmpty())
@@ -236,22 +243,29 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
 
     // A candidate cased as the word was typed, with the capital the strip shows for names.
     private fun shown(word: String) = matchCase(token, if (token.firstOrNull()?.isUpperCase() == true) word else displayed(word))
-    fun letter(text: String, x: Double, y: Double, grid: KeyGrid) {
+    /** A letter tapped at (x, y); [fast] is how fast it came after the last key (FastTaps.fast), read only while
+     * Labs › Keyboard › Looser fast taps is on. */
+    fun letter(text: String, x: Double, y: Double, grid: KeyGrid, fast: Double = 0.0) {
         token += text; decision = null
         if (spatial && !literalOnly && taps.size < MAX_LENGTH) {
-            val tap = decoder.score(grid, x, y)
+            val loose = fastTaps?.loosening(fast) ?: 1.0
+            val tap = decoder.score(grid, x, y, loose)
             val personal = adaptive?.personal(grid)
-            taps.add(if (personal != null) decoder.score(personal, x, y) else tap)
+            taps.add(if (personal != null) decoder.score(personal, x, y, loose) else tap)
             drawn.add(tap)
+            if (fastTaps != null) speeds.add(fast)
             if (personal != null) personalized = true
         }
     }
     fun explicit(text: String) {
-        token += text; taps.clear(); drawn.clear(); decision = null; literalOnly = true
+        token += text; taps.clear(); drawn.clear(); speeds.clear(); decision = null; literalOnly = true
     }
     fun pop() {
         if (token.isEmpty()) return
-        if (taps.size == token.length) { taps.removeAt(taps.lastIndex); drawn.removeAt(drawn.lastIndex) }
+        if (taps.size == token.length) {
+            taps.removeAt(taps.lastIndex); drawn.removeAt(drawn.lastIndex)
+            if (speeds.size > taps.size) speeds.removeAt(speeds.lastIndex)
+        }
         token = token.dropLast(1); decision = null
     }
     private fun decision() = decision ?: guarded(decoder.decide(lookup(token.lowercase()), taps, previous, suggestSwearWords))
