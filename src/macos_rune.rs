@@ -186,7 +186,9 @@ impl RuntimeHandle {
     pub(crate) fn meeting(&self, request: MeetingRequest) -> Result<(), String> {
         self.meeting_requests
             .try_send(request)
-            .map_err(|error| format!("could not reach the meeting recorder: {error}"))
+            .map_err(|error| format!("could not reach the meeting recorder: {error}"))?;
+        crate::meeting::watcher::wake();
+        Ok(())
     }
 
     pub(crate) fn recognition(&self, control: RecognitionControl) -> Result<(), String> {
@@ -588,6 +590,7 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     // will-terminate notification finishes there instead.
     DRAIN.set(move || {
         shutdown.store(true, Ordering::Relaxed);
+        crate::meeting::watcher::wake();
         // The staged bundle swap is atomic and touches no meeting files, so
         // it goes first: it must never wait on a slow controller. A recording
         // that was in flight has already stopped accepting new work

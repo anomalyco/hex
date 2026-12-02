@@ -298,6 +298,17 @@ impl WindowsDesktopHost {
         host
     }
 
+    /// True while the listener, model preparation, or automatic switching needs
+    /// the fast runtime tick. When false and the window is closed, the runtime
+    /// thread sleeps on its request channel with minimal wakeups.
+    pub(crate) fn is_active(&self) -> bool {
+        self.is_running()
+            || self.checking
+            || self.listen_after_setup
+            || self.automatic_preparation.is_some()
+            || self.preparation.status().model.is_some()
+    }
+
     /// The host's retained-history store; one store per process.
     pub(crate) fn history(&self) -> Option<History> {
         self.history.clone()
@@ -348,7 +359,8 @@ impl WindowsDesktopHost {
             Request::ReloadSettings => self.reload_settings(),
             Request::CaptureShortcutFor(_)
             | Request::CancelShortcut
-            | Request::SetShortcut { .. } => {}
+            | Request::SetShortcut { .. }
+            | Request::Wake => {}
         }
         false
     }
@@ -977,7 +989,9 @@ impl WindowsDesktopHost {
             self.start();
         }
 
-        self.foreground.track();
+        if self.is_running() {
+            self.foreground.track();
+        }
         self.activity.refresh(&mut self.event_reader);
         self.last_completed_at = last_completed_at(self.event_reader.events().iter());
         if self.awaiting_session_start

@@ -40,9 +40,11 @@ pub use timestamps::Timestamps;
 use transcriptions::transcribe_audio;
 const API_VERSION: &str = "2";
 const LIVE_PROBE_TIMEOUT: Duration = Duration::from_millis(150);
-/// The longest the accept loop sleeps without a connection. Shutdown wakes
-/// it at once ([`wake_acceptor`]); this only bounds a shutdown whose wake
-/// could not connect.
+/// The longest the accept loop sleeps without a connection on Unix. Shutdown
+/// wakes it at once ([`wake_acceptor`]); this only bounds a shutdown whose
+/// wake could not connect. Windows waits on a socket event and a dedicated
+/// shutdown event with no polling timeout.
+#[cfg(any(unix, test))]
 const ACCEPT_WAIT: Duration = Duration::from_secs(1);
 /// The pause after an accept error before the next try.
 const ACCEPT_RETRY: Duration = Duration::from_millis(10);
@@ -69,6 +71,8 @@ type ModelPreparer =
 
 pub struct LocalApi {
     shutdown: Arc<AtomicBool>,
+    #[cfg(windows)]
+    shutdown_event: Option<Arc<WindowsShutdownEvent>>,
     worker: Option<JoinHandle<()>>,
     discovery: Option<DiscoveryLease>,
     document: DiscoveryDocument,
@@ -349,11 +353,21 @@ impl LocalApi {
             timestamps: options.timestamps,
             stream_threads: Mutex::default(),
         };
+        #[cfg(windows)]
+        let shutdown_event = WindowsShutdownEvent::new().map(Arc::new);
+        #[cfg(windows)]
+        let worker_shutdown_event = shutdown_event.clone();
         let (ready, readiness) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("local-api".into())
             .spawn(move || {
-                serve(listener, http_context, ready);
+                serve(
+                    listener,
+                    http_context,
+                    ready,
+                    #[cfg(windows)]
+                    worker_shutdown_event,
+                );
                 if !unexpected_shutdown.load(Ordering::Acquire) {
                     if let Some((path, document)) = worker_discovery {
                         remove_discovery_if_owned(&path, &document);
@@ -367,6 +381,10 @@ impl LocalApi {
             Ok(true) => {}
             Ok(false) | Err(_) => {
                 shutdown.store(true, Ordering::Release);
+                #[cfg(windows)]
+                if let Some(event) = &shutdown_event {
+                    event.signal();
+                }
                 wake_acceptor(document.port);
                 let _ = worker.join();
                 bail!("local API HTTP workers could not start");
@@ -381,6 +399,8 @@ impl LocalApi {
         tracing::info!(port = document.port, "local API started");
         Ok(Self {
             shutdown,
+            #[cfg(windows)]
+            shutdown_event,
             worker: Some(worker),
             discovery,
             document,
@@ -411,6 +431,10 @@ impl LocalApi {
             discovery.remove_if_owned();
         }
         self.shutdown.store(true, Ordering::Release);
+        #[cfg(windows)]
+        if let Some(event) = &self.shutdown_event {
+            event.signal();
+        }
         wake_acceptor(self.document.port);
         if worker.join().is_err() {
             tracing::error!("local API thread panicked during shutdown");
@@ -518,7 +542,12 @@ fn observe_stopped(events: &EventLog, observed: &AtomicBool) {
     }
 }
 
-fn serve(listener: TcpListener, context: HttpContext, ready: mpsc::SyncSender<bool>) {
+fn serve(
+    listener: TcpListener,
+    context: HttpContext,
+    ready: mpsc::SyncSender<bool>,
+    #[cfg(windows)] shutdown_event: Option<Arc<WindowsShutdownEvent>>,
+) {
     let (connections, pending) = mpsc::sync_channel(CONNECTION_QUEUE_CAPACITY);
     let pending = Arc::new(Mutex::new(pending));
     let shutdown = context.shutdown.clone();
@@ -541,6 +570,9 @@ fn serve(listener: TcpListener, context: HttpContext, ready: mpsc::SyncSender<bo
         tracing::error!("local API has no HTTP workers");
         return;
     }
+    #[cfg(windows)]
+    let accept_waiter = WindowsAcceptWaiter::new(&listener, shutdown_event.as_deref());
+
     if ready.send(true).is_err() {
         return;
     }
@@ -558,9 +590,12 @@ fn serve(listener: TcpListener, context: HttpContext, ready: mpsc::SyncSender<bo
             },
             // Waking on the next connection (or shutdown's wake) instead of
             // polling took a loopback request from 12.5 ms to 0.12 ms, and
-            // an idle Hex from 100 wakeups a second to one.
+            // on Windows an event-driven accept wait drops idle wakeups to 0/s.
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                #[cfg(unix)]
                 wait_for_connection(&listener, ACCEPT_WAIT);
+                #[cfg(windows)]
+                wait_for_connection(&listener, accept_waiter.as_ref());
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => {
@@ -589,35 +624,145 @@ fn serve(listener: TcpListener, context: HttpContext, ready: mpsc::SyncSender<bo
     }
 }
 
+#[cfg(unix)]
 /// Sleeps until `listener` has a connection to accept, or `limit` passes.
 fn wait_for_connection(listener: &TcpListener, limit: Duration) {
+    use std::os::fd::AsRawFd;
     let timeout = limit.as_millis() as i32;
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        let mut pfd = libc::pollfd {
-            fd: listener.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `pfd` is one valid pollfd for the listener's fd.
+    let mut pfd = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is one valid pollfd for the listener's fd.
+    unsafe {
+        libc::poll(&raw mut pfd, 1, timeout);
+    }
+}
+
+#[cfg(windows)]
+struct WindowsShutdownEvent(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+// SAFETY: Win32 event handles can be signaled and waited on across threads.
+unsafe impl Send for WindowsShutdownEvent {}
+#[cfg(windows)]
+// SAFETY: Win32 event handles can be signaled and waited on across threads.
+unsafe impl Sync for WindowsShutdownEvent {}
+
+#[cfg(windows)]
+impl WindowsShutdownEvent {
+    fn new() -> Option<Self> {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        // SAFETY: anonymous manual-reset unsignaled event.
+        let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        (!handle.is_null()).then_some(Self(handle))
+    }
+
+    fn signal(&self) {
+        use windows_sys::Win32::System::Threading::SetEvent;
+        // SAFETY: `self.0` is a valid event handle owned by this wrapper.
         unsafe {
-            libc::poll(&raw mut pfd, 1, timeout);
+            SetEvent(self.0);
         }
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawSocket;
-        use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, WSAPOLLFD, WSAPoll};
-        let mut pfd = WSAPOLLFD {
-            fd: listener.as_raw_socket() as usize,
-            events: POLLRDNORM,
-            revents: 0,
-        };
-        // SAFETY: `pfd` is one valid entry for the listener's socket.
+}
+
+#[cfg(windows)]
+impl Drop for WindowsShutdownEvent {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        // SAFETY: `self.0` is owned by this wrapper and closed once.
         unsafe {
-            WSAPoll(&raw mut pfd, 1, timeout);
+            CloseHandle(self.0);
         }
+    }
+}
+
+#[cfg(windows)]
+struct WindowsAcceptWaiter {
+    accept_event: windows_sys::Win32::Networking::WinSock::WSAEVENT,
+    shutdown_event: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl WindowsAcceptWaiter {
+    fn new(listener: &TcpListener, shutdown: Option<&WindowsShutdownEvent>) -> Option<Self> {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{
+            FD_ACCEPT, WSA_INVALID_EVENT, WSACloseEvent, WSACreateEvent, WSAEventSelect,
+        };
+        let shutdown_event = shutdown?.0;
+        // SAFETY: creates a manual-reset Winsock event object.
+        let accept_event = unsafe { WSACreateEvent() };
+        if accept_event == WSA_INVALID_EVENT || accept_event == 0 {
+            return None;
+        }
+        // SAFETY: binds `FD_ACCEPT` notifications on the nonblocking listener socket.
+        let rc = unsafe {
+            WSAEventSelect(
+                listener.as_raw_socket() as usize,
+                accept_event,
+                FD_ACCEPT as i32,
+            )
+        };
+        if rc != 0 {
+            // SAFETY: closes the unused event handle on registration failure.
+            unsafe {
+                WSACloseEvent(accept_event);
+            }
+            return None;
+        }
+        Some(Self {
+            accept_event,
+            shutdown_event,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsAcceptWaiter {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Networking::WinSock::WSACloseEvent;
+        // SAFETY: `accept_event` was created by `WSACreateEvent` and owned here.
+        unsafe {
+            WSACloseEvent(self.accept_event);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_connection(listener: &TcpListener, waiter: Option<&WindowsAcceptWaiter>) {
+    use std::os::windows::io::AsRawSocket;
+    if let Some(waiter) = waiter {
+        use windows_sys::Win32::Networking::WinSock::{
+            WSA_INFINITE, WSAEnumNetworkEvents, WSANETWORKEVENTS, WSAWaitForMultipleEvents,
+        };
+        let events = [
+            waiter.accept_event as windows_sys::Win32::Foundation::HANDLE,
+            waiter.shutdown_event,
+        ];
+        // SAFETY: both handles remain valid for the duration of the wait.
+        unsafe {
+            WSAWaitForMultipleEvents(events.len() as u32, events.as_ptr(), 0, WSA_INFINITE, 0);
+            let mut network_events: WSANETWORKEVENTS = std::mem::zeroed();
+            WSAEnumNetworkEvents(
+                listener.as_raw_socket() as usize,
+                waiter.accept_event,
+                &raw mut network_events,
+            );
+        }
+        return;
+    }
+    use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, WSAPOLLFD, WSAPoll};
+    let mut pfd = WSAPOLLFD {
+        fd: listener.as_raw_socket() as usize,
+        events: POLLRDNORM,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is one valid entry for the listener's socket.
+    unsafe {
+        WSAPoll(&raw mut pfd, 1, 1000);
     }
 }
 
@@ -634,6 +779,17 @@ fn wake_acceptor(port: u16) {
 /// listener's non-blocking mode, under which every read returns `WouldBlock`
 /// at once and the request loops spin instead of waiting.
 fn prepare_connection(stream: &TcpStream) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::WSAEventSelect;
+        // Accepted sockets inherit the listener's `WSAEventSelect` association,
+        // which rejects `ioctlsocket(FIONBIO, 0)` with `WSAEINVAL` until cleared.
+        // SAFETY: clearing the event association on a valid accepted socket.
+        unsafe {
+            WSAEventSelect(stream.as_raw_socket() as usize, 0, 0);
+        }
+    }
     stream.set_nonblocking(false)?;
     let _ = stream.set_nodelay(true);
     stream.set_read_timeout(Some(CONNECTION_TIMEOUT))?;

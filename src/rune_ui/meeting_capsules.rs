@@ -301,7 +301,11 @@ type DisplaysFn = fn(f32) -> Option<screen::Displays>;
 
 impl Capsule {
     fn send(&self, command: ControllerCommand) -> bool {
-        self.commands.try_send(command).is_ok()
+        let sent = self.commands.try_send(command).is_ok();
+        if sent {
+            crate::meeting::watcher::wake();
+        }
+        sent
     }
 
     fn is_shown(&self) -> bool {

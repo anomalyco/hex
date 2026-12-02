@@ -97,7 +97,11 @@ impl Backend {
 
     /// Rune hides the window (`keep_running`) and the runtime keeps
     /// listening; without a tray Rune ends the app instead.
-    pub(super) fn closed(&mut self) {}
+    pub(super) fn closed(&mut self) {
+        if let Some(runtime) = &self.runtime {
+            runtime.set_window_open(false);
+        }
+    }
 
     /// The runtime publishes into shared memory; nothing to pull.
     pub(super) fn refresh(&mut self) {}
