@@ -2,6 +2,7 @@ import { HexError } from "./errors.js"
 import type {
   Capabilities,
   DictationLevel,
+  DictationPartial,
   Health,
   ModelId,
   ModelInfo,
@@ -24,20 +25,20 @@ const MODEL_ID_SET: ReadonlySet<string> = new Set(MODEL_IDS)
 
 const CUSTOM_MODEL_ID = /^custom-[0-9a-f]{16}$/
 
-const isModelId = (value: string): value is ModelId =>
+export const isModelId = (value: string): value is ModelId =>
   MODEL_ID_SET.has(value) || CUSTOM_MODEL_ID.test(value)
 
-const record = (value: unknown): Record<string, unknown> | undefined =>
+export const record = (value: unknown): Record<string, unknown> | undefined =>
   typeof value === "object" && value !== null && !Array.isArray(value)
     ? Object.fromEntries(Object.entries(value))
     : undefined
 
-const string = (value: unknown): string | undefined => typeof value === "string" ? value : undefined
-const boolean = (value: unknown): boolean | undefined => typeof value === "boolean" ? value : undefined
-const number = (value: unknown): number | undefined =>
+export const string = (value: unknown): string | undefined => typeof value === "string" ? value : undefined
+export const boolean = (value: unknown): boolean | undefined => typeof value === "boolean" ? value : undefined
+export const number = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined
 
-const invalid = (description: string): never => {
+export const invalid = (description: string): never => {
   throw new HexError("invalid-response", `HEX returned an invalid ${description}`)
 }
 
@@ -99,27 +100,36 @@ export const decodeHealth = (value: unknown): Health => {
   return { version, apiVersion: "2" }
 }
 
+const optionalBoolean = (input: Record<string, unknown>, key: string): boolean | undefined | null => {
+  const value = input[key]
+  if (value === undefined) return undefined
+  return boolean(value) ?? null
+}
+
 export const decodeCapabilities = (value: unknown): Capabilities => {
   const input = record(value)
-  const outputProcessing = input && (input.outputProcessing === undefined
-    ? undefined
-    : boolean(input.outputProcessing))
   if (
     !Array.isArray(input?.audioFormats)
     || input.audioFormats.length !== 1
     || input.audioFormats[0] !== "audio/wav"
     || input.partialTranscripts !== false
     || typeof input.serviceCapture !== "boolean"
-    || (input.outputProcessing !== undefined && outputProcessing === undefined)
   ) return invalid("capabilities response")
-  return outputProcessing === undefined
-    ? { audioFormats: ["audio/wav"], partialTranscripts: false, serviceCapture: input.serviceCapture }
-    : {
-      audioFormats: ["audio/wav"],
-      partialTranscripts: false,
-      serviceCapture: input.serviceCapture,
-      outputProcessing,
-    }
+  // Each flag is absent from hosts older than it; present, it must be a boolean.
+  const outputProcessing = optionalBoolean(input, "outputProcessing")
+  const dictationPartials = optionalBoolean(input, "dictationPartials")
+  const streams = optionalBoolean(input, "streams")
+  if (outputProcessing === null || dictationPartials === null || streams === null) {
+    return invalid("capabilities response")
+  }
+  return {
+    audioFormats: ["audio/wav"],
+    partialTranscripts: false,
+    serviceCapture: input.serviceCapture,
+    ...(outputProcessing === undefined ? {} : { outputProcessing }),
+    ...(dictationPartials === undefined ? {} : { dictationPartials }),
+    ...(streams === undefined ? {} : { streams }),
+  }
 }
 
 export const decodeDictationStart = (value: unknown): {
@@ -150,6 +160,14 @@ export const decodeDictationLevel = (value: unknown): DictationLevel => {
   const peakDb = input && number(input.peakDb)
   if (rmsDb === undefined || peakDb === undefined) return invalid("dictation level event")
   return { rmsDb, peakDb }
+}
+
+export const decodeDictationPartial = (value: unknown): DictationPartial => {
+  const input = record(value)
+  const stable = input && string(input.stable)
+  const tentative = input && string(input.tentative)
+  if (stable === undefined || tentative === undefined) return invalid("dictation partial event")
+  return { stable, tentative }
 }
 
 export const decodeModels = (value: unknown): readonly ModelInfo[] => {
