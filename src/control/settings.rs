@@ -2095,7 +2095,9 @@ mod tests {
         // either order, whatever this process's own switches say.
         let ultra = r#"{"transcription.model": "parakeet_ultra"}"#;
         assert_eq!(
-            apply_all(&settings, &values(ultra), &rules()).unwrap_err().code,
+            apply_all(&settings, &values(ultra), &rules())
+                .unwrap_err()
+                .code,
             "model-unavailable"
         );
         let change = apply_all(
@@ -2105,7 +2107,10 @@ mod tests {
         )
         .unwrap();
         assert!(change.settings.labs.parakeet_ultra);
-        assert_eq!(change.settings.transcription.model.as_str(), "parakeet_ultra");
+        assert_eq!(
+            change.settings.transcription.model.as_str(),
+            "parakeet_ultra"
+        );
         // Leaving Parakeet Ultra and turning its lab off also go together.
         let change = apply_all(
             &change.settings,

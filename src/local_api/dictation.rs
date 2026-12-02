@@ -232,25 +232,31 @@ pub(in crate::local_api) fn handle(
     let response = match action {
         DictationAction::Levels => match context.dictations.levels.take(id, &owner_token) {
             Some(levels) => {
-                return Some(Box::new(move |stream: &mut TcpStream, context: &HttpContext| {
-                    stream_observations(stream, levels, context, level_event);
-                }));
+                return Some(Box::new(
+                    move |stream: &mut TcpStream, context: &HttpContext| {
+                        stream_observations(stream, levels, context, level_event);
+                    },
+                ));
             }
             None => HttpResponse::code(404, "dictation-not-found"),
         },
         DictationAction::Partials => match context.dictations.partials.take(id, &owner_token) {
             Some(partials) => {
-                return Some(Box::new(move |stream: &mut TcpStream, context: &HttpContext| {
-                    stream_observations(stream, partials, context, partial_event);
-                }));
+                return Some(Box::new(
+                    move |stream: &mut TcpStream, context: &HttpContext| {
+                        stream_observations(stream, partials, context, partial_event);
+                    },
+                ));
             }
             None => HttpResponse::code(404, "dictation-not-found"),
         },
         DictationAction::Audio => match attach_dictation_audio(id, owner_token, controls) {
             Ok(chunks) => {
-                return Some(Box::new(move |stream: &mut TcpStream, context: &HttpContext| {
-                    stream_dictation_audio(stream, chunks, context);
-                }));
+                return Some(Box::new(
+                    move |stream: &mut TcpStream, context: &HttpContext| {
+                        stream_dictation_audio(stream, chunks, context);
+                    },
+                ));
             }
             Err(response) => response,
         },

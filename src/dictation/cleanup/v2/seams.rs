@@ -674,6 +674,119 @@ pub(crate) fn guard_seam_orphan_preposition(
     }
 }
 
+/// Demotes a bare clause-opening subject pronoun left stranded when its own
+/// verb/auxiliary predicate was deleted as a restart or correction right before
+/// a fresh finite repair clause ("I [need you to] you need to" -> "You need to",
+/// never "I you need to"), without touching coordinated subjects ("Tom and I"),
+/// filler-only pauses, or epistemic tags ("I think", "you know").
+pub(crate) fn guard_stranded_subject_pronoun(words: &[&str], actions: &mut [Action]) {
+    const CLAUSE_LEAD_OPENERS: &[&str] = &[
+        "okay", "ok", "alright", "well", "oh", "so", "anyway", "and", "but",
+    ];
+    const PREDICATE_EXTRA: &[&str] = &[
+        "going",
+        "gonna",
+        "wanna",
+        "gotta",
+        "trying",
+        "hoping",
+        "thinking",
+        "wondering",
+        "planning",
+        "meant",
+        "supposed",
+        "about",
+    ];
+    let count = actions.len();
+    let mut start = 0;
+    while start < count {
+        if !actions[start].is_delete() {
+            start += 1;
+            continue;
+        }
+        let (mut end, mut has_restart, mut has_correction, mut deleted_pred, mut boundary) =
+            (start, false, false, false, false);
+        while end < count && actions[end].is_delete() {
+            boundary |= ends_sentence(words[end]) || words[end].ends_with([';', ':']);
+            if matches!(
+                actions[end],
+                Action::DeleteRestart | Action::DeleteCorrection
+            ) {
+                has_restart |= actions[end] == Action::DeleteRestart;
+                has_correction |= actions[end] == Action::DeleteCorrection;
+                let w = norm(words[end]).replace('\u{2019}', "'");
+                deleted_pred |= is_finite_verb_or_aux(&w) || PREDICATE_EXTRA.contains(&w.as_str());
+            }
+            end += 1;
+        }
+        if boundary || !(has_restart || has_correction) || !deleted_pred {
+            start = end;
+            continue;
+        }
+        let Some(p1) = (0..start).rev().find(|&idx| !actions[idx].is_delete()) else {
+            start = end;
+            continue;
+        };
+        let p1_norm = norm(words[p1]).replace('\u{2019}', "'");
+        if actions[p1] != Action::Keep
+            || !plain_word(words[p1])
+            || !SUBJ_PRON.contains(&p1_norm.as_str())
+        {
+            start = end;
+            continue;
+        }
+        // Require `p1` to sit at the start of its sentence/clause (allowing at most
+        // 2 sentence-initial discourse/conjunction openers like "So" or "Okay, so",
+        // never a noun conjunct like "Tom and I").
+        let mut at_clause_open = true;
+        let mut opener_count = 0usize;
+        for idx in (0..p1).rev() {
+            if actions[idx].is_delete() {
+                if ends_sentence(words[idx]) || words[idx].ends_with([';', ':']) {
+                    break;
+                }
+                continue;
+            }
+            if ends_sentence(words[idx]) || words[idx].ends_with([';', ':']) {
+                break;
+            }
+            opener_count += 1;
+            let w = norm(words[idx]).replace('\u{2019}', "'");
+            if opener_count > 2 || !CLAUSE_LEAD_OPENERS.contains(&w.as_str()) {
+                at_clause_open = false;
+                break;
+            }
+        }
+        if !at_clause_open {
+            start = end;
+            continue;
+        }
+        let (r1, r2) = next_two_kept(actions, end);
+        let Some(r1) = r1 else {
+            start = end;
+            continue;
+        };
+        if !opens_repair_clause(words, r1, r2) {
+            start = end;
+            continue;
+        }
+        let r1_norm = norm(words[r1]).replace('\u{2019}', "'");
+        let r2_norm = r2
+            .map(|idx| norm(words[idx]).replace('\u{2019}', "'"))
+            .unwrap_or_default();
+        if is_epistemic_tag(&r1_norm, &r2_norm) {
+            start = end;
+            continue;
+        }
+        actions[p1] = if has_correction {
+            Action::DeleteCorrection
+        } else {
+            Action::DeleteRestart
+        };
+        start = end;
+    }
+}
+
 /// Runs all seam guards in order on the v2.2+ desktop path.
 pub(super) fn guard_all(words: &[&str], tags: &[Tag], actions: &mut [Action]) {
     guard_negation_pivots(words, actions);
@@ -681,6 +794,7 @@ pub(super) fn guard_all(words: &[&str], tags: &[Tag], actions: &mut [Action]) {
     guard_dangling_infinitive_restart(words, Some(tags), actions);
     guard_subject_aux_gap_restart(words, Some(tags), actions);
     guard_seam_orphan_preposition(words, Some(tags), actions);
+    guard_stranded_subject_pronoun(words, actions);
 }
 
 #[cfg(test)]

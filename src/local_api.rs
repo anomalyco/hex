@@ -146,7 +146,7 @@ fn spawn_streaming(
     let thread_context = context.clone();
     match thread::Builder::new()
         .name("local-api-stream".into())
-        .spawn(move || streaming(&mut stream, &*thread_context))
+        .spawn(move || streaming(&mut stream, &thread_context))
     {
         Ok(thread) => {
             threads.push(thread);
@@ -2431,7 +2431,8 @@ mod tests {
                 ),
             );
             assert!(response.starts_with("HTTP/1.1 201"), "{response}");
-            let started = serde_json::from_str::<serde_json::Value>(response_body(&response)).unwrap();
+            let started =
+                serde_json::from_str::<serde_json::Value>(response_body(&response)).unwrap();
             (
                 started["id"].as_u64().unwrap(),
                 started["ownerToken"].as_str().unwrap().to_owned(),

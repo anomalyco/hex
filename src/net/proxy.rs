@@ -461,7 +461,11 @@ mod tests {
         }
         let url = url::Url::parse("https://huggingface.co/x").unwrap();
         assert_eq!(
-            from_environment(&url, "huggingface.co", variables(&[("HTTPS_PROXY", "p:3128")])),
+            from_environment(
+                &url,
+                "huggingface.co",
+                variables(&[("HTTPS_PROXY", "p:3128")])
+            ),
             Some((Source::Environment, Some("http://p:3128".into())))
         );
         assert_eq!(

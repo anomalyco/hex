@@ -49,7 +49,7 @@ pub(crate) const CONTRACTED_SUBJ_AUX: &[&str] = &[
     "they've",
 ];
 /// Subjects a restart may take back with its auxiliaries.
-const RESTART_SUBJECTS: &[&str] = &[
+pub(super) const RESTART_SUBJECTS: &[&str] = &[
     "i", "we", "you", "he", "she", "they", "it", "i'm", "we're", "you're", "he's", "she's",
     "they're", "it's", "that's", "there's", "i'd", "we'd", "you'd", "they'd", "i'll", "we'll",
     "you'll", "they'll", "i've", "we've", "you've", "they've",
@@ -184,6 +184,14 @@ pub(crate) fn is_cue_token_run(words: &[&str]) -> bool {
 /// take something back, say so, and leave its repair and the sentence
 /// around it whole.
 pub(crate) fn guard_corrections(words: &[&str], actions: &mut [Action]) {
+    guard_corrections_with(words, actions, false);
+}
+
+pub(crate) fn guard_corrections_v22(words: &[&str], actions: &mut [Action]) {
+    guard_corrections_with(words, actions, true);
+}
+
+fn guard_corrections_with(words: &[&str], actions: &mut [Action], v22: bool) {
     let count = actions.len();
     let mut cueless = vec![false; count];
     let mut start = 0;
@@ -207,9 +215,20 @@ pub(crate) fn guard_corrections(words: &[&str], actions: &mut [Action]) {
         }
         let norms: Vec<String> = corrections
             .iter()
-            .map(|&index| super::super::itn::norm(words[index]))
+            .map(|&index| {
+                if v22 {
+                    super::v22::norm_v22(words[index])
+                } else {
+                    super::super::itn::norm(words[index])
+                }
+            })
             .collect();
-        let Some(cue_end) = last_cue_end(&norms) else {
+        let cue_end_opt = if v22 {
+            super::v22::last_cue_end(&norms)
+        } else {
+            last_cue_end(&norms)
+        };
+        let Some(cue_end) = cue_end_opt else {
             for &index in &corrections {
                 actions[index] = Action::Keep;
                 cueless[index] = true;
@@ -223,13 +242,21 @@ pub(crate) fn guard_corrections(words: &[&str], actions: &mut [Action]) {
             }
         }
         let taken_back = norms[..=cue_end].iter().any(|word| {
-            !word.is_empty() && !is_cue_word(word) && !DISCOURSE.contains(&word.as_str())
+            let cue = if v22 {
+                super::v22::is_cue_word_v22(word, HESITATIONS)
+            } else {
+                is_cue_word(word)
+            };
+            !word.is_empty() && !cue && !DISCOURSE.contains(&word.as_str())
         });
         let mut last_deleted = start;
         while last_deleted + 1 < end && actions[last_deleted + 1].is_delete() {
             last_deleted += 1;
         }
         let before = (0..start).rev().find(|&index| !actions[index].is_delete());
+        let after = (last_deleted + 1..count)
+            .find(|&index| !actions[index].is_delete())
+            .unwrap_or(count);
         let leaves_open = before.is_some_and(|before| {
             super::super::render::ends_sentence(words[last_deleted])
                 && !super::super::render::ends_sentence(words[before])
@@ -251,7 +278,12 @@ pub(crate) fn guard_corrections(words: &[&str], actions: &mut [Action]) {
                     "yes" | "yeah"
                 ) && (before == 0 || super::super::render::ends_sentence(words[before - 1]))
             });
-        if !taken_back || leaves_open || split || strands_affirmative {
+        let v22_blocked = v22 && {
+            let cue_pos = super::v22::first_cue_start(&norms).unwrap_or(0);
+            super::v22::lacks_sibling_anchor(words, actions, &corrections, &norms, cue_pos, after)
+                || super::v22::crosses_semicolon_or_colon(words, &corrections, cue_pos)
+        };
+        if !taken_back || leaves_open || split || strands_affirmative || v22_blocked {
             for index in corrections {
                 actions[index] = Action::Keep;
             }
@@ -260,9 +292,13 @@ pub(crate) fn guard_corrections(words: &[&str], actions: &mut [Action]) {
     }
 }
 
-fn opens_clause(word: &str) -> bool {
+fn is_restart_aux(word: &str, v22: bool) -> bool {
+    RESTART_AUXILIARIES.contains(&word) || (v22 && super::v22::is_epistemic_restart_aux(word))
+}
+
+fn opens_clause(word: &str, v22: bool) -> bool {
     RESTART_SUBJECTS.contains(&word)
-        || RESTART_AUXILIARIES.contains(&word)
+        || is_restart_aux(word, v22)
         || HESITATIONS.contains(&word)
         || DISCOURSE.contains(&word)
         || RESTART_CLAUSE_OPENERS.contains(&word)
@@ -282,6 +318,14 @@ fn starts_lower(word: &str) -> bool {
 /// clause ("I was going to, let's") or its own repeat ("can you, uh, can
 /// you send") still goes. The reference's `_guard_restart_runs`.
 pub(crate) fn guard_restarts(words: &[&str], actions: &mut [Action]) {
+    guard_restarts_with(words, actions, false);
+}
+
+pub(crate) fn guard_restarts_v22(words: &[&str], actions: &mut [Action]) {
+    guard_restarts_with(words, actions, true);
+}
+
+fn guard_restarts_with(words: &[&str], actions: &mut [Action], v22: bool) {
     let count = actions.len();
     let mut start = 0;
     while start < count {
@@ -299,7 +343,13 @@ pub(crate) fn guard_restarts(words: &[&str], actions: &mut [Action]) {
         }
         let norms: Vec<String> = restarts
             .iter()
-            .map(|&index| super::super::itn::norm(words[index]))
+            .map(|&index| {
+                if v22 {
+                    super::v22::norm_v22(words[index])
+                } else {
+                    super::super::itn::norm(words[index])
+                }
+            })
             .collect();
         if !norms.is_empty()
             && norms
@@ -309,6 +359,12 @@ pub(crate) fn guard_restarts(words: &[&str], actions: &mut [Action]) {
             for index in restarts {
                 actions[index] = Action::Keep;
             }
+            start = end;
+            continue;
+        }
+        if v22 && super::v22::is_emphatic_dont_reduplication(words, actions, &restarts, &norms, end)
+        {
+            actions[restarts[0]] = Action::Keep;
             start = end;
             continue;
         }
@@ -324,7 +380,9 @@ pub(crate) fn guard_restarts(words: &[&str], actions: &mut [Action]) {
             start = end;
             continue;
         }
-        if restarts.len() == 1 {
+        if restarts.len() == 1
+            && !(v22 && super::v22::is_epistemic_matrix(words, actions, &restarts, &norms, end))
+        {
             let index = restarts[0];
             let word = words[index];
             let norm = &norms[0];
@@ -343,7 +401,8 @@ pub(crate) fn guard_restarts(words: &[&str], actions: &mut [Action]) {
                 String::new()
             };
             let is_repeated = !norm.is_empty() && (norm == &next1 || norm == &next2);
-            let is_func = opens_clause(norm) || SINGLE_RESTART_EXTRA_FUNC.contains(&norm.as_str());
+            let is_func =
+                opens_clause(norm, v22) || SINGLE_RESTART_EXTRA_FUNC.contains(&norm.as_str());
             if !at_clause_edge && !has_pause_or_cutoff && !is_repeated && !is_func {
                 actions[index] = Action::Keep;
                 start = end;
@@ -356,7 +415,7 @@ pub(crate) fn guard_restarts(words: &[&str], actions: &mut [Action]) {
             && actions[end] == Action::Keep
             && REDUPLICATIVE_LINKS.contains(&norms[1].as_str())
             && norms[0] == super::super::itn::norm(words[end])
-            && !RESTART_AUXILIARIES.contains(&norms[0].as_str())
+            && !is_restart_aux(&norms[0], v22)
             && !super::super::render::ends_sentence(words[restarts[0]])
             && !super::super::render::ends_sentence(words[restarts[1]])
         {
@@ -366,19 +425,28 @@ pub(crate) fn guard_restarts(words: &[&str], actions: &mut [Action]) {
             start = end;
             continue;
         }
-        let prefix_only = norms.iter().all(|word| {
-            RESTART_SUBJECTS.contains(&word.as_str())
-                || RESTART_AUXILIARIES.contains(&word.as_str())
-        }) && norms.iter().any(|word| {
-            RESTART_AUXILIARIES.contains(&word.as_str())
-                || CONTRACTED_SUBJ_AUX.contains(&word.as_str())
-        });
+        if v22
+            && (super::v22::is_parallel_coordination(words, actions, &restarts, &norms, end)
+                || super::v22::is_epistemic_matrix(words, actions, &restarts, &norms, end))
+        {
+            for index in restarts {
+                actions[index] = Action::Keep;
+            }
+            start = end;
+            continue;
+        }
+        let prefix_only = norms
+            .iter()
+            .all(|word| RESTART_SUBJECTS.contains(&word.as_str()) || is_restart_aux(word, v22))
+            && norms.iter().any(|word| {
+                is_restart_aux(word, v22) || CONTRACTED_SUBJ_AUX.contains(&word.as_str())
+            });
         let bare_verb = end < count && actions[end] == Action::Keep && {
             let next = super::super::itn::norm(words[end]);
             !next.is_empty()
                 && next.chars().all(char::is_alphabetic)
                 && starts_lower(words[end])
-                && !opens_clause(&next)
+                && !opens_clause(&next, v22)
         };
         let last = restarts[restarts.len() - 1];
         if prefix_only && bare_verb && !super::super::render::ends_sentence(words[last]) {

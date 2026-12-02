@@ -287,6 +287,8 @@ mod parity_tests;
 mod real_model_tests;
 #[cfg(test)]
 mod safety_suite_tests;
+#[cfg(test)]
+mod v24_guards_tests;
 
 #[cfg(test)]
 mod tests {
