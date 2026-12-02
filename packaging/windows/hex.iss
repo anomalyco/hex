@@ -155,14 +155,14 @@ function CloseHandle(hObject: THandle): BOOL;
   external 'CloseHandle@kernel32.dll stdcall';
 
 const
-  MOVEFILE_REPLACE_EXISTING = $1;
-  MOVEFILE_WRITE_THROUGH = $8;
-  GENERIC_WRITE = $40000000;
-  FILE_SHARE_READ = $1;
-  FILE_SHARE_WRITE = $2;
-  OPEN_EXISTING = 3;
-  FILE_ATTRIBUTE_NORMAL = $80;
-  INVALID_HANDLE_VALUE = -1;
+  HEX_MOVEFILE_REPLACE_EXISTING = $1;
+  HEX_MOVEFILE_WRITE_THROUGH = $8;
+  HEX_GENERIC_WRITE = $40000000;
+  HEX_FILE_SHARE_READ = $1;
+  HEX_FILE_SHARE_WRITE = $2;
+  HEX_OPEN_EXISTING = 3;
+  HEX_FILE_ATTRIBUTE_NORMAL = $80;
+  HEX_INVALID_HANDLE_VALUE = -1;
 
 { Flushes a newly extracted binary so the first launch does not stall waiting
   for Windows to flush dirty file-cache pages before image mapping. }
@@ -170,9 +170,9 @@ procedure FlushBinary(Path: String);
 var
   Handle: THandle;
 begin
-  Handle := CreateFileW(Path, GENERIC_WRITE, FILE_SHARE_READ or FILE_SHARE_WRITE,
-    0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
-  if Handle <> INVALID_HANDLE_VALUE then
+  Handle := CreateFileW(Path, HEX_GENERIC_WRITE, HEX_FILE_SHARE_READ or HEX_FILE_SHARE_WRITE,
+    0, HEX_OPEN_EXISTING, HEX_FILE_ATTRIBUTE_NORMAL, 0);
+  if Handle <> HEX_INVALID_HANDLE_VALUE then
   begin
     try
       FlushFileBuffers(Handle);
@@ -185,7 +185,7 @@ end;
 { Replaces Path with Partial atomically (never deleting Path before replacing). }
 procedure ReplaceAtomically(Partial, Path: String);
 begin
-  if not MoveFileExW(Partial, Path, MOVEFILE_REPLACE_EXISTING or MOVEFILE_WRITE_THROUGH) then
+  if not MoveFileExW(Partial, Path, HEX_MOVEFILE_REPLACE_EXISTING or HEX_MOVEFILE_WRITE_THROUGH) then
   begin
     DeleteFile(Partial);
     RaiseException('Could not replace ' + Path);
