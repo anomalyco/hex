@@ -18,6 +18,11 @@ protocol AudioSessionControlling: AnyObject {
     /// Records from `microphone`, or from iOS's choice for nil.
     func prefer(_ microphone: Microphone?) throws
     func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws
+    func setAllowHapticsAndSystemSoundsDuringRecording(_ inValue: Bool) throws
+}
+
+extension AudioSessionControlling {
+    func setAllowHapticsAndSystemSoundsDuringRecording(_ inValue: Bool) throws {}
 }
 
 extension AVAudioSession: AudioSessionControlling {

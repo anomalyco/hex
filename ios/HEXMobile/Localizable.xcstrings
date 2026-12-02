@@ -6646,6 +6646,26 @@
           }
         }
       }
+    },
+    "Core Haptics key taps" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Core Haptics 按键触感"
+          }
+        }
+      }
+    },
+    "Uses Core Haptics for key taps while typing fast" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "快速打字时使用 Core Haptics 提供按键触感"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

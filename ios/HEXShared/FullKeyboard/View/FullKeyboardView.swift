@@ -87,10 +87,21 @@ final class FullKeyboardView: UIView {
         didSet {
             guard hapticStrength != oldValue else { return }
             keyTicks = UIImpactFeedbackGenerator(style: Self.keyTickStyle(hapticStrength))
-            if allowsHaptics() { keyTicks.prepare() }
+            if allowsHaptics(), !usesCoreHapticsKeyTicks { keyTicks.prepare() }
         }
     }
     private var keyTicks = UIImpactFeedbackGenerator(style: FullKeyboardView.keyTickStyle(.light))
+    /// Settings › Labs › Core Haptics key taps (off by default): drives key ticks directly
+    /// through `CHHapticEngine` instead of `keyTicks`.
+    private var usesCoreHapticsKeyTicks = false
+    private var coreHapticsTicks: CoreHapticsKeyTickDriver?
+
+    private func activeCoreHapticsTicks() -> CoreHapticsKeyTickDriver {
+        if let existing = coreHapticsTicks { return existing }
+        let created = CoreHapticsKeyTickDriver()
+        coreHapticsTicks = created
+        return created
+    }
 
     /// Apple's key haptic is a crisp tick, so every strength is a rigid impact (the sharpest
     /// style) but Strong, a fuller medium one. Light, the default, is 0.5 of a rigid tap and
@@ -294,6 +305,7 @@ final class FullKeyboardView: UIView {
         engine.showsKeyPopups = FullKeyboardSettings().keyPopups
         engine.trackpadSelectionState.enabled = FullKeyboardSettings().twoThumbSelection
         engine.trackpadSelectionState.hapticsEnabled = FullKeyboardSettings().trackpadHaptics
+        usesCoreHapticsKeyTicks = FullKeyboardSettings().coreHapticsKeyTicks
         engine.deletesSwipedWordsLetterByLetter = FullKeyboardSettings().deletesSwipedWordsLetterByLetter
         engine.quickAccentsEnabled = FullKeyboardSettings().quickAccents
         syncEmojiShortcodes()
@@ -606,6 +618,16 @@ final class FullKeyboardView: UIView {
             applyAppearance()
         }
         hapticStrength = FullKeyboardSettings().hapticStrength
+        let coreTicks = FullKeyboardSettings().coreHapticsKeyTicks
+        if coreTicks != usesCoreHapticsKeyTicks {
+            usesCoreHapticsKeyTicks = coreTicks
+            if !coreTicks {
+                coreHapticsTicks?.tearDown()
+                coreHapticsTicks = nil
+            } else if allowsHaptics() {
+                activeCoreHapticsTicks().prepare()
+            }
+        }
         syncHexPlacement()
         syncNumberRow()
         syncJoinsUnfoldedKeyboard()
@@ -725,7 +747,11 @@ final class FullKeyboardView: UIView {
         refreshStrip()
         dismissStyleMenu()
         if allowsHaptics() {
-            keyTicks.prepare()
+            if usesCoreHapticsKeyTicks {
+                activeCoreHapticsTicks().prepare()
+            } else {
+                keyTicks.prepare()
+            }
             selectionHaptics.prepare()
         }
     }
@@ -741,6 +767,8 @@ final class FullKeyboardView: UIView {
         if !engine.isTrackpadActive {
             trackpadHaptics.tearDown()
         }
+        coreHapticsTicks?.tearDown()
+        coreHapticsTicks = nil
         if emojiPanel == nil {
             emojiLibrary = nil
             EmojiLibrary.evictCached()
@@ -1112,12 +1140,22 @@ final class FullKeyboardView: UIView {
     /// a keyboard may play. Tests count it.
     var playInputClick: () -> Void = { UIDevice.current.playInputClick() }
 
+    /// Releases Core Haptics resources when the keyboard hides or tears down.
+    func tearDownKeyHaptics() {
+        coreHapticsTicks?.tearDown()
+        coreHapticsTicks = nil
+    }
+
     /// A key went down (or delete repeated): its click, and its tick while haptics are allowed.
     func keyFeedback() {
         playInputClick()
         if allowsHaptics() {
-            keyTicks.impactOccurred(intensity: Self.keyTickIntensity(hapticStrength))
-            keyTicks.prepare()
+            if usesCoreHapticsKeyTicks {
+                activeCoreHapticsTicks().tick(strength: hapticStrength)
+            } else {
+                keyTicks.impactOccurred(intensity: Self.keyTickIntensity(hapticStrength))
+                keyTicks.prepare()
+            }
         }
     }
 

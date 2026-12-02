@@ -328,6 +328,14 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
+                title: String(localized: "Core Haptics key taps"),
+                detail: String(localized: "Uses Core Haptics for key taps while typing fast"),
+                isOn: keyboardBinding(\.coreHapticsKeyTicks)
+            )
+
+            SettingsDivider()
+
+            SettingsToggleRow(
                 title: String(localized: "Delete swiped words letter by letter"),
                 isOn: keyboardBinding(\.deletesSwipedWordsLetterByLetter)
             )
