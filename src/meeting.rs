@@ -63,6 +63,7 @@ pub(crate) mod finished_events;
 pub(crate) mod generator;
 #[cfg(target_os = "macos")]
 pub(crate) mod import;
+mod language;
 #[cfg(any(target_os = "windows", test))]
 mod loopback_route;
 mod markdown;
