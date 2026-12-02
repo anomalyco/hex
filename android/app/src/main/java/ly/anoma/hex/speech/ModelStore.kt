@@ -65,7 +65,7 @@ internal class ModelStore private constructor(private val name: String, private 
         data object WaitingForWifi : State
     }
     private class Failure(val problem: Problem) : Exception()
-    private class Deleted : Exception()
+    internal class Deleted : Exception()
     private val progress = MutableStateFlow<State>(State.Available)
     val state = progress.asStateFlow()
     private var running = false
@@ -75,10 +75,13 @@ internal class ModelStore private constructor(private val name: String, private 
     private var stops = 0
     /** Bumped by [delete], so a transfer in progress stops and leaves nothing behind. */
     @Volatile private var generation = 0
+    /** The [generation] of the last transfer started: one stopping after [delete] cleans up only while no newer one began. */
+    private var transferring = -1
     /** The installed file's name, after its SHA-256. */
     internal val fileName get() = "$name-$hash.$extension"
     private fun path(context: Context) = File(context.noBackupFilesDir, fileName)
-    private fun part(context: Context) = File(context.noBackupFilesDir, "$name-$hash.part")
+    private fun part(context: Context) = partIn(context.noBackupFilesDir)
+    private fun partIn(dir: File) = File(dir, "$name-$hash.part")
     fun installed(context: Context) = installedIn(context.noBackupFilesDir)
     internal fun installedIn(dir: File) = File(dir, fileName).takeIf { it.isFile && it.length() == size }
     /** The download's size, said before it starts. */
@@ -103,12 +106,44 @@ internal class ModelStore private constructor(private val name: String, private 
     /** Removes the file and any partial download, stopping a transfer in progress; [state] is Available again. */
     @Synchronized fun delete(context: Context) {
         val app = context.applicationContext
+        deleteIn(app.noBackupFilesDir)
+        forgetMobileData(app)
+    }
+    @Synchronized internal fun deleteIn(dir: File) {
         generation++
+        // The transfer in progress no longer counts: a download asked for now starts at once, and the old one stops at its
+        // next touch of the part file ([owned]), so it never touches the new one's.
+        running = false
         waiting = false
         checked = null
-        path(app).delete(); part(app).delete()
-        forgetMobileData(app)
+        File(dir, fileName).delete(); partIn(dir).delete()
         progress.value = State.Available
+    }
+    /** Whether a transfer of the current generation runs. */
+    internal val downloading: Boolean
+        @Synchronized get() = running
+
+    /** Marks a transfer started, returning the [generation] it belongs to. */
+    @Synchronized internal fun begin(): Int {
+        running = true; waiting = false
+        transferring = generation
+        return generation
+    }
+
+    /** Runs [action] on the part file only while [mine] is still the current download, checked under the same lock as
+     * [delete]: a transfer it stopped throws [Deleted] here instead, so it never deletes, truncates or writes a newer
+     * download's part file. */
+    internal fun <T> owned(mine: Int, action: () -> T): T = synchronized(this) {
+        if (generation != mine) throw Deleted()
+        action()
+    }
+
+    /** Whether a transfer of [mine] that just ended was stopped by [delete]. Its own end frees the store; a stopped one
+     * clears whatever it wrote last, unless a download asked for since owns the files and the state now. */
+    @Synchronized internal fun endedStopped(mine: Int, dir: File): Boolean {
+        if (generation == mine) { running = false; return false }
+        if (transferring == mine && !waiting) { partIn(dir).delete(); File(dir, fileName).delete(); progress.value = State.Available }
+        return true
     }
 
     /** The person's choice to download on mobile data, kept until this file is installed or deleted, so a download that
@@ -178,11 +213,10 @@ internal class ModelStore private constructor(private val name: String, private 
         if (!startsNow(mobileDataChosen(app), unmeteredNetwork(app))) {
             waiting = true; progress.value = State.WaitingForWifi; watchNetwork(app); return
         }
-        running = true; waiting = false
+        val mine = begin()
         val part = part(app)
         progress.value = State.Loading((part.length().coerceIn(0, size) * 100 / size).toInt().coerceAtMost(99))
         val since = stops
-        val mine = generation
         Thread({
             val result = try {
                 val resumed = part.length() > 0
@@ -193,10 +227,10 @@ internal class ModelStore private constructor(private val name: String, private 
             catch (_: IOException) { State.Retry(if (app.noBackupFilesDir.usableSpace < 8_000_000) Problem.Space else Problem.Connection) }
             catch (_: Exception) { State.Retry(Problem.Server) }
             synchronized(this) {
-                running = false
-                if (result == null || generation != mine) {
-                    // Deleted while it ran: whatever the transfer wrote last goes too.
-                    part.delete(); path(app).delete(); progress.value = State.Available
+                if (endedStopped(mine, app.noBackupFilesDir)) {
+                    // Deleted while it ran: a download asked for since says how it goes.
+                } else if (result == null) {
+                    progress.value = State.Available
                 // A Wi-Fi-first download whose Wi-Fi went away waits for it again rather than saying there's no connection.
                 } else if (result == State.Retry(Problem.Connection) && (started == 0 || stops != since ||
                         !startsNow(mobileDataChosen(app), unmeteredNetwork(app)))) {
@@ -209,33 +243,35 @@ internal class ModelStore private constructor(private val name: String, private 
 
     /** Returns false, after deleting the partial file, when the finished file fails the checksum. */
     private fun transfer(app: Context, part: File, mine: Int): Boolean {
-        if (part.length() > size) part.delete()
+        owned(mine) { if (part.length() > size) part.delete() }
         if (app.noBackupFilesDir.usableSpace <= size - part.length() + 8_000_000) throw Failure(Problem.Space)
         val digest = MessageDigest.getInstance("SHA-256")
         var total = part.length()
         if (total > 0) part.inputStream().use { input -> pump(input) { buffer, count -> digest.update(buffer, 0, count) } }
         var http = open(total)
         if (total > 0 && if (http == null) total < size else http.responseCode == 206 && !resumes(http, total)) {
-            http?.disconnect(); part.delete(); total = 0; digest.reset()
+            http?.disconnect(); owned(mine) { part.delete() }; total = 0; digest.reset()
             http = open(0) ?: throw Failure(Problem.Server)
         }
         if (http != null) try {
             if (http.responseCode == 200) { total = 0; digest.reset() }
             http.inputStream.use { input ->
-                FileOutputStream(part, total > 0).use { output ->
+                owned(mine) { FileOutputStream(part, total > 0) }.use { output ->
                     pump(input) { buffer, count ->
-                        if (generation != mine) throw Deleted()
                         total += count
                         if (total > size) throw Failure(Problem.Server)
-                        digest.update(buffer, 0, count); output.write(buffer, 0, count)
-                        progress.value = State.Loading((total * 100 / size).toInt().coerceAtMost(99))
+                        digest.update(buffer, 0, count)
+                        owned(mine) {
+                            output.write(buffer, 0, count)
+                            progress.value = State.Loading((total * 100 / size).toInt().coerceAtMost(99))
+                        }
                     }
                     output.fd.sync()
                 }
             }
         } finally { http.disconnect() }
         if (total < size) throw IOException("Model download ended early")
-        if (digest.digest().joinToString("") { "%02x".format(it) } != hash) { part.delete(); return false }
+        if (digest.digest().joinToString("") { "%02x".format(it) } != hash) { owned(mine) { part.delete() }; return false }
         synchronized(this) {
             if (generation != mine) throw Deleted()
             Files.move(part.toPath(), path(app).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)

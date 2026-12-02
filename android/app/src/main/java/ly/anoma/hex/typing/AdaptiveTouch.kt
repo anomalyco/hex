@@ -241,7 +241,10 @@ internal class AdaptiveTouch(model: AdaptiveTouchModel = AdaptiveTouchModel()) {
             model.contexts[found].lastUsed = model.clock
             return found
         }
+        // A context made here, or one taken from the least recently used plane, starts without that plane's recent gains.
+        val known = model.context(geometry, 0) >= 0
         val c = model.ensureContext(geometry, 0)
+        if (!known) resetGains(c)
         model.contexts[c].learning = true
         return c
     }
@@ -305,6 +308,8 @@ internal class AdaptiveTouch(model: AdaptiveTouchModel = AdaptiveTouchModel()) {
     }
 
     private fun resetGains(c: Int) { gainCount[c] = 0; gainHead[c] = 0 }
+    /** How many recent gains context [c]'s fit check holds (for tests). */
+    internal fun recentGains(c: Int) = gainCount[c]
 
     private fun meanGain(c: Int): Pair<Float, Float> {
         val n = gainCount[c]
