@@ -74,6 +74,19 @@ class KeyboardToolsTest {
         assertFalse(KeyboardTools.showsInEmptyField(enabled = true, before = "") { "rest" })
     }
 
+    @Test fun aSentenceEndKeepsItsLineForTheToolsWithTheLabOn() {
+        assertTrue(KeyboardTools.showsAfterSentence(enabled = true, before = "gewechselt. "))
+        assertTrue(KeyboardTools.showsAfterSentence(enabled = true, before = "Really? "))
+        assertTrue(KeyboardTools.showsAfterSentence(enabled = true, before = "Wow! "))
+        assertTrue(KeyboardTools.showsAfterSentence(enabled = true, before = "first line\n"))
+        assertTrue(KeyboardTools.showsAfterSentence(enabled = true, before = "He said \"no.\" "))
+        assertFalse(KeyboardTools.showsAfterSentence(enabled = false, before = "gewechselt. "))
+        assertFalse(KeyboardTools.showsAfterSentence(enabled = true, before = "angezeigt "))
+        assertFalse(KeyboardTools.showsAfterSentence(enabled = true, before = "gewechselt."))
+        // An empty field is the empty-field rule's, which also asks for no text after the cursor.
+        assertFalse(KeyboardTools.showsAfterSentence(enabled = true, before = ""))
+    }
+
     @Test fun theTextAfterTheCursorIsReadOnlyForAnEmptyField() {
         var asked = 0
         KeyboardTools.showsInEmptyField(enabled = false, before = "") { asked++; "" }

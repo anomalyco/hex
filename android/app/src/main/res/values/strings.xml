@@ -204,6 +204,8 @@
     <string name="local_currency_detail">Uses your region’s currency on the ?123 page and d’s held symbol instead of $</string>
     <string name="keyboard_tools">Keyboard tools</string>
     <string name="keyboard_tools_detail">Emoji, paste, settings and undo in the suggestion strip</string>
+    <string name="tools_between_words">Keyboard tools between words</string>
+    <string name="tools_between_words_detail">With Keyboard tools on, the tools show after a sentence ends instead of words to start the next one, and a key at the start of the strip swaps the next words for the tools. Typing brings the words back.</string>
     <string name="smart_quotes">Smart quotes</string>
     <string name="smart_quotes_detail">Types ’ ‘ “ ” for \' and \"</string>
     <string name="swipe_delete_letters">Delete swiped words letter by letter</string>
