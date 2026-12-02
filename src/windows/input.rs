@@ -441,10 +441,30 @@ pub(crate) fn set_capture_inhibited(inhibited: bool) {
         state.raw_trigger_down = false;
         state.terminal_paste_trigger_down = false;
         state.second_trigger_down = false;
+        // The hook passes every key while inhibited, so a release during the
+        // capture never reaches these flags: left set, the next press would
+        // read as that release and be swallowed (#3253).
+        state.model_switch_down = false;
+        state.cancel_down = false;
+        state.drawing_escape_down = false;
+        state.mask_release = false;
+        if std::mem::take(&mut state.annotate_trigger_down) {
+            send_event(state, HotkeyAction::CaptureUp, now);
+        }
         if let Some(action) = state.capture.cancel() {
             send_event(state, action, now);
         }
     }
+}
+
+/// Whether a dictation shortcut is held down now: a newer capture owns the
+/// modifiers a pending paste waits on.
+pub(crate) fn dictation_held() -> bool {
+    CALLBACK_STATE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()
+        .is_some_and(|state| state.capture.is_down())
 }
 
 /// Whether this app owns the foreground window; chord capture only
@@ -1133,8 +1153,11 @@ fn process_button(
                     && state.mask_release
                     && matches!(vk as u16, VK_LMENU | VK_RMENU | VK_MENU | VK_LWIN | VK_RWIN)
                 {
+                    // Only a swallowed key or a modifier-only shortcut Hex
+                    // kept arms the mask; Labs › Share shortcut leaves the
+                    // latter unarmed, so Alt alone still reaches the app.
                     state.mask_release = false;
-                    mask = !state.share_trigger;
+                    mask = true;
                 }
                 state.modifier_chord(vk, is_down, time);
             }
