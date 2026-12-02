@@ -31,7 +31,10 @@ that chord too (Paste Last's V, say), which brings the mask back. Rebind it in
 Settings if you rely on a bare Alt elsewhere. To let another app use the same
 key, such as a Discord push-to-talk key, turn on **Share dictation shortcut
 with other apps** under Advanced: Hex still reacts to it but passes its
-key-down and key-up on, which can also trigger that binding in other apps. In Hold mode, tap the shortcut twice within
+key-down and key-up on, which can also trigger that binding in other apps. A
+key Hex swallows while Alt or Windows is held (Paste Last, Annotate, the model
+switch, or another dictation shortcut) still masks that release when shared.
+In Hold mode, tap the shortcut twice within
 300 ms to lock recording, then press it again to finish. Paste Last defaults to
 `Ctrl+Alt+V`. Settings changes apply live or through an automatic listener
 restart.
@@ -398,7 +401,9 @@ empty look-alike screens do not count as parity.
 
 The Windows listener preserves physical press/release timestamps, keeps audio
 capture off the transcription and paste worker, and restores the previous
-clipboard only when no newer clipboard change supersedes it.
+clipboard only when no newer clipboard change supersedes it. A paste waits for
+Shift, Alt, and Windows to come up, at most 2 s unless a dictation shortcut is
+still held.
 `check-windows` builds and tests the optimized MSVC release for x64 and ARM64
 in Release's check and stable channels; pull requests only compile x64. The remaining code
 parity slice is the developer-only Meetings surface after the physical matrix

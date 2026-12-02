@@ -471,12 +471,45 @@ fn restore_clipboard_generation(clipboard_restore: &Arc<Mutex<ClipboardRestore>>
 /// presses and releases itself) into a different shortcut. A held Ctrl
 /// is harmless, so the user may keep it down after finishing with a chord.
 fn wait_for_conflicting_modifiers() {
-    while [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
-        .into_iter()
-        .any(key_down)
-    {
-        thread::sleep(Duration::from_millis(10));
+    wait_for_modifiers(
+        MODIFIER_WAIT_LIMIT,
+        || {
+            [VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN]
+                .into_iter()
+                .any(key_down)
+        },
+        crate::windows::input::dictation_held,
+        Duration::from_millis(10),
+    );
+}
+
+/// How long a paste waits for Shift, Alt, or Windows to come up when no
+/// dictation shortcut holds them, as on Linux.
+const MODIFIER_WAIT_LIMIT: Duration = Duration::from_secs(2);
+
+/// Waits while `held` reads a modifier down. A held dictation shortcut
+/// belongs to a newer capture, so the paste waits as long as it is down;
+/// otherwise it goes ahead after `limit`, rather than holding the paste
+/// worker and the clipboard lock for a modifier that never reads as up
+/// (#3253).
+fn wait_for_modifiers(
+    limit: Duration,
+    held: impl Fn() -> bool,
+    shortcut_held: impl Fn() -> bool,
+    poll: Duration,
+) -> bool {
+    let began = Instant::now();
+    while held() {
+        if began.elapsed() >= limit && !shortcut_held() {
+            tracing::warn!(
+                waited_ms = began.elapsed().as_millis() as u64,
+                "modifiers still read as held with no Hex shortcut down; pasting anyway"
+            );
+            return false;
+        }
+        thread::sleep(poll);
     }
+    true
 }
 
 /// Ctrl plus `key` (Ctrl+Shift plus `key` with `shift`), leaving a Ctrl the
@@ -630,6 +663,23 @@ fn keyboard_input(key: u16, scan: u16, flags: u32) -> INPUT {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_modifier_that_never_reads_up_stops_holding_the_paste() {
+        let limit = Duration::from_millis(30);
+        let poll = Duration::from_millis(1);
+        // No dictation shortcut down: the paste goes ahead after the limit.
+        assert!(!wait_for_modifiers(limit, || true, || false, poll));
+        // A newer capture's shortcut holds it until the modifiers come up.
+        let reads = std::cell::Cell::new(0);
+        let held = || {
+            reads.set(reads.get() + 1);
+            reads.get() < 60
+        };
+        assert!(wait_for_modifiers(limit, held, || true, poll));
+        // Modifiers already up never wait.
+        assert!(wait_for_modifiers(limit, || false, || false, poll));
+    }
 
     #[test]
     fn back_to_back_dictations_join_until_input_breaks_the_session() {
