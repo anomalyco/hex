@@ -49,7 +49,8 @@ pub(super) fn proxy(url: &str, host: &str) -> Option<String> {
             }
             return pick_from_list(&manual, scheme);
         }
-        return None;
+        // No user proxy set (the usual case: this call succeeds with every
+        // field empty), so fall back to the machine's WinHTTP proxy.
     }
     machine(scheme, host)
 }
