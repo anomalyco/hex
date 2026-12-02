@@ -48,6 +48,8 @@
     <string name="keyboard_tool_paste">Yapıştır</string>
     <string name="keyboard_tool_settings">Klavye ayarları</string>
     <string name="keyboard_tool_undo">Otomatik düzeltmeyi geri al</string>
+    <string name="keyboard_tools_show">Klavye araçlarını göster</string>
+    <string name="keyboard_tools_hide">Önerileri göster</string>
     <string name="keyboard_next">Sonraki klavye</string>
     <string name="keyboard_hex">Hex dikte</string>
     <string name="keyboard_space">Boşluk</string>

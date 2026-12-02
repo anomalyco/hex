@@ -180,6 +180,8 @@
     <string name="local_currency_detail">在 ?123 页面和长按 d 的符号中用你所在地区的货币符号代替 $</string>
     <string name="keyboard_tools">键盘工具</string>
     <string name="keyboard_tools_detail">在建议栏中显示表情、粘贴、设置和撤销</string>
+    <string name="tools_between_words">词语之间的键盘工具</string>
+    <string name="tools_between_words_detail">开启键盘工具后，句子结束时显示工具而不是下一句的开头词，建议栏开头的按键可在下一个词和工具之间切换。开始输入后词语会回来。</string>
     <string name="smart_quotes">智能引号</string>
     <string name="smart_quotes_detail">用 ’ ‘ “ ” 代替 \' 和 \"</string>
     <string name="swipe_delete_letters">逐个字母删除滑行输入的单词</string>

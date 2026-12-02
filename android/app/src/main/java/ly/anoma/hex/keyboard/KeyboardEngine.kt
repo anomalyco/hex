@@ -253,16 +253,16 @@ internal class KeyboardEngine(
      * reading the bundled list then if it was never read. */
     fun emojiSuggestionsChanged() { word?.let { showSuggestions(it) } }
 
-    /** Labs › Keyboard › Keyboard tools changed: the strip's tools follow at once, and a field with
-     * nothing before the cursor asks for its predictions again because its sentence starters depend
-     * on the lab. A word being typed, a swipe's readings and a word Delete took back own the strip,
-     * so they are left alone. */
+    /** Labs › Keyboard › Keyboard tools (or Keyboard tools between words) changed: the strip's tools follow at once,
+     * and a field with nothing before the cursor or a sentence's end before it asks for its predictions again
+     * because its sentence starters depend on the labs. A word being typed, a swipe's readings and a word Delete
+     * took back own the strip, so they are left alone. */
     fun keyboardToolsChanged() {
         val w = word
         if (w != null && w.token.isEmpty() && !secure && !symbols && !swiping &&
             swiped == null && takenBack == null && selStart == selEnd) {
             val b = before()
-            if (b.isEmpty()) showPredictions(b)
+            if (b.isEmpty() || TypingWord.startsSentence(b)) showPredictions(b)
         }
         surface?.toolsChanged()
     }
@@ -453,11 +453,13 @@ internal class KeyboardEngine(
     }
 
     /** Next words for the text before the cursor, capitalised as shift would be. An empty field with
-     * Keyboard tools on leaves the strip's line to the tools instead of sentence starters. */
+     * Keyboard tools on leaves the strip's line to the tools instead of sentence starters, and so does a
+     * sentence's end with Labs › Keyboard › Keyboard tools between words on too. */
     private fun showPredictions(before: String?) {
         val w = word
         showStrip(if (w != null && before != null && !symbols && canEndWord() &&
-            !KeyboardTools.showsInEmptyField(feedback.keyboardTools, before) { target.after(1) })
+            !KeyboardTools.showsInEmptyField(feedback.keyboardTools, before) { target.after(1) } &&
+            !KeyboardTools.showsAfterSentence(feedback.keyboardTools && feedback.toolsBetweenWords, before))
             w.predictions(before, capitalize = capsWanted()).map { shown(Suggestion(it, Suggestion.Kind.Next)) } else emptyList())
     }
 

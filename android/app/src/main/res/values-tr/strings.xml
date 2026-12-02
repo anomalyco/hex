@@ -181,6 +181,8 @@
     <string name="local_currency_detail">\?123 sayfasında ve d\'nin basılı tutma simgesinde $ yerine bölgenizin para birimini kullanır</string>
     <string name="keyboard_tools">Klavye araçları</string>
     <string name="keyboard_tools_detail">Öneri şeridinde emoji, yapıştırma, ayarlar ve geri alma</string>
+    <string name="tools_between_words">Kelimeler arasında klavye araçları</string>
+    <string name="tools_between_words_detail">Klavye araçları açıkken, bir cümle bittiğinde sonraki cümleyi başlatacak kelimeler yerine araçlar görünür ve şeridin başındaki bir tuş sonraki kelimeleri araçlarla değiştirir. Yazmaya başlayınca kelimeler geri gelir.</string>
     <string name="smart_quotes">Akıllı tırnaklar</string>
     <string name="smart_quotes_detail">\' ve \" yerine ’ ‘ “ ” yazar</string>
     <string name="swipe_delete_letters">Kaydırarak yazılan kelimeleri harf harf sil</string>

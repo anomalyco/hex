@@ -48,6 +48,8 @@
     <string name="keyboard_tool_paste">粘贴</string>
     <string name="keyboard_tool_settings">键盘设置</string>
     <string name="keyboard_tool_undo">撤销自动更正</string>
+    <string name="keyboard_tools_show">显示键盘工具</string>
+    <string name="keyboard_tools_hide">显示建议</string>
     <string name="keyboard_next">下一个键盘</string>
     <string name="keyboard_hex">Hex 听写</string>
     <string name="keyboard_space">空格</string>

@@ -76,6 +76,10 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private val toolSettings = toolButton(R.drawable.ic_settings, R.string.keyboard_tool_settings) { ime.openKeyboardSettings() }
     private val toolUndo = toolButton(R.drawable.ic_undo, R.string.keyboard_tool_undo) { ime.engine.undoAutocorrection() }
     private val clipboard = context.getSystemService(ClipboardManager::class.java)
+    // Labs › Keyboard › Keyboard tools between words: a key at the line's start that swaps the suggestions for the
+    // tools and back. The tools stay until the suggestions change (typing, a pick, another field).
+    private val toolsKey = toolButton(R.drawable.ic_tools, R.string.keyboard_tools_show) { toolsPinned = !toolsPinned; update() }
+    private var toolsPinned = false
     // Undo dictation, in the slots' place after a dictation (iPhone Hex's chip).
     private val undoChip = TextView(context)
     private val undoBox = FrameLayout(context)
@@ -135,6 +139,8 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
             setOnClickListener { if (choosing) host.backInMenu() }
         }
+        toolsKey.visibility = GONE
+        idleRow.addView(toolsKey, LinearLayout.LayoutParams(dp(40), -1))
         idleRow.addView(statusText, LinearLayout.LayoutParams(0, -1, 1f))
         noticeText.apply {
             // Two lines when it must, shrinking from 14 dp down to 10 only as far as it must, as a dictation's note beside
@@ -321,7 +327,10 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         // back in the next field.
         if (slots.any { it?.kind == Suggestion.Kind.Typed } || ime.engine.swiping) notice = null
         val shown = List(Suggestion.SLOTS) { slots.getOrNull(it) }
-        offered = Array(Suggestion.SLOTS) { shown[it]?.text }
+        val next = Array(Suggestion.SLOTS) { shown[it]?.text }
+        // New suggestions (a letter typed, a word picked, another field) bring them back from the tools key's swap.
+        if (!next.contentEquals(offered)) toolsPinned = false
+        offered = next
         var chip = -1
         for (i in 0..2) {
             val slot = shown[i]
@@ -408,7 +417,10 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         // else beside them.
         val chips = idle && !choosing && !spoken && !noted && !undo &&
             (inlineChips.childCount > 0 || inlinePinned.childCount > 0)
-        val show = idle && !choosing && !chips && !undo && !noted && offered.any { it != null }
+        val line = idle && !choosing && !chips && !undo && !noted && offered.any { it != null }
+        val swap = line && ime.feedback.toolsBetweenWords && ime.feedback.keyboardTools && !ime.engine.secure
+        val pinned = swap && toolsPinned
+        val show = line && !pinned
         val busy = !idle || choosing || show || chips || undo || noted || hint != holdHint
         // Suggestions taking the line (typing started) use up the copy it offered, as a tap or its ✕ does.
         if (show) copy?.let { ClipboardHistory.offered(it.copiedAt) }
@@ -448,6 +460,9 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             } else statusText.setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, TypedValue.COMPLEX_UNIT_DIP)
         }
         inlineArea.visibility = if (chips) VISIBLE else GONE
+        toolsKey.visibility = if (swap) VISIBLE else GONE
+        toolsKey.isActivated = pinned
+        toolsKey.contentDescription = context.getString(if (pinned) R.string.keyboard_tools_hide else R.string.keyboard_tools_show)
         slotRow.visibility = if (show) VISIBLE else GONE
         toolsRow.visibility = if (tools.isNotEmpty()) VISIBLE else GONE
         toolEmoji.visibility = if (StripTool.Emoji in tools) VISIBLE else GONE

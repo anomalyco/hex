@@ -66,6 +66,8 @@
     <string name="keyboard_tool_paste">Paste</string>
     <string name="keyboard_tool_settings">Keyboard settings</string>
     <string name="keyboard_tool_undo">Undo autocorrection</string>
+    <string name="keyboard_tools_show">Show keyboard tools</string>
+    <string name="keyboard_tools_hide">Show suggestions</string>
     <string name="keyboard_next">Next keyboard</string>
     <string name="keyboard_hex">Hex dictation</string>
     <string name="keyboard_space">Space</string>
