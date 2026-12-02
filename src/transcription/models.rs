@@ -396,20 +396,22 @@ pub fn validate_saved(selection: &TranscriptionSelection) -> Result<()> {
 }
 
 pub fn validate(selection: &TranscriptionSelection) -> Result<ModelRef> {
-    validate_where(selection, crate::labs::k_quant_models())
+    validate_where(selection, crate::labs::k_quant_models(), crate::labs::parakeet_ultra())
 }
 
-/// [`validate`] against `k_quants` rather than this process's Labs switch, so
-/// a test can run either side of Labs › Smaller model files.
+/// [`validate`] against `k_quants` and `parakeet_ultra` rather than this
+/// process's Labs switches, so a test or `hex settings apply` can decide
+/// them from settings.
 pub(crate) fn validate_where(
     selection: &TranscriptionSelection,
     k_quants: bool,
+    parakeet_ultra: bool,
 ) -> Result<ModelRef> {
     if !is_known_language(&selection.language) {
         bail!("unsupported transcription language: {}", selection.language);
     }
     let model = definition(selection.model);
-    if !model.available_where(k_quants) {
+    if !model.available_where(k_quants, parakeet_ultra) {
         bail!("{} is unavailable", model.name);
     }
     if !model.supports_language(&selection.language) {
