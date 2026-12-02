@@ -8,9 +8,10 @@
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use anyhow::{Context, Result, bail, ensure};
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
 };
@@ -58,7 +59,7 @@ use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
 use windows::core::{GUID, HSTRING, Interface};
 
 use crate::capture::{
@@ -72,14 +73,33 @@ use crate::model::{CaptureMode, RgbaFrame, TargetInfo};
 const MAX_FPS: u32 = 30;
 const FRAME_100NS: i64 = 10_000_000 / MAX_FPS as i64;
 
+/// Per-thread WinRT MTA guard so `RoInitialize` is called at most once per
+/// thread and balanced with `RoUninitialize` on thread exit (no refcount leak).
+struct WinRtThreadGuard(bool);
+
+impl Drop for WinRtThreadGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe {
+                RoUninitialize();
+            }
+        }
+    }
+}
+
+thread_local! {
+    static WINRT_THREAD: WinRtThreadGuard = {
+        let ok = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+        WinRtThreadGuard(ok)
+    };
+}
+
 fn media_startup() {
+    WINRT_THREAD.with(|_| {});
     static STARTED: std::sync::Once = std::sync::Once::new();
     STARTED.call_once(|| unsafe {
-        let _ = RoInitialize(RO_INIT_MULTITHREADED);
         let _ = MFStartup(MF_VERSION, MFSTARTUP_FULL);
     });
-    // Each thread that uses COM joins the multithreaded apartment.
-    let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
 }
 
 fn pack(hi: u32, lo: u32) -> u64 {
@@ -475,6 +495,13 @@ impl Recorder {
             2,
             pool_size,
         )?;
+        // Unpark the sampler thread as soon as WGC delivers a frame instead of
+        // polling with an 8 ms sleep that quantizes to 15.625 ms (~21 fps cap).
+        let sampler_thread = std::thread::current();
+        let _ = pool.FrameArrived(&TypedEventHandler::new(move |_, _| {
+            sampler_thread.unpark();
+            Ok(())
+        }));
         let session = pool.CreateCaptureSession(&source.item)?;
         let _ = session.SetIsCursorCaptureEnabled(true);
         // Windows 11 can drop the yellow capture border.
@@ -714,7 +741,10 @@ pub(crate) fn run_sampler(sampler: Sampler) -> Option<PathBuf> {
                     .push(frame, is_urgent);
             }
         }
-        std::thread::park_timeout(Duration::from_millis(8));
+        let wait = interval.saturating_sub(last_sample.elapsed());
+        if !wait.is_zero() {
+            std::thread::park_timeout(wait);
+        }
     }
     let recorder = recorder?;
     let mut recorder = recorder;

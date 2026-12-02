@@ -26,15 +26,21 @@ use windows::Win32::System::Com::{
 };
 use windows::core::Interface;
 
-/// Block this worker thread until a WinRT async operation completes.
-/// windows-future keeps its blocking `join` behind a private trait, so we
-/// poll the inherent status accessor instead; these are one-shot calls on a
-/// dedicated thread, never the dictation loop.
+/// Block this worker thread until a WinRT async operation completes via its
+/// completion callback, avoiding Windows' 15.6 ms timer quantization from
+/// short `thread::sleep` polling loops.
 fn wait<T: windows::core::RuntimeType>(
     operation: windows_future::IAsyncOperation<T>,
 ) -> windows::core::Result<T> {
-    while operation.Status()? == windows_future::AsyncStatus::Started {
-        std::thread::sleep(std::time::Duration::from_millis(2));
+    if operation.Status()? == windows_future::AsyncStatus::Started {
+        let (tx, rx) = mpsc::sync_channel::<()>(1);
+        operation.SetCompleted(&windows_future::AsyncOperationCompletedHandler::new(
+            move |_, _| {
+                let _ = tx.try_send(());
+                Ok(())
+            },
+        ))?;
+        let _ = rx.recv();
     }
     operation.GetResults()
 }
@@ -409,6 +415,13 @@ mod tests {
         let (ack, done) = mpsc::sync_channel(1);
         requests.send(SessionRequest::Barrier(ack)).unwrap();
         done.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+
+    #[test]
+    fn winrt_wait_completes_via_callback() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let op = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().unwrap();
+        let _manager = wait(op).unwrap();
     }
 
     #[test]
