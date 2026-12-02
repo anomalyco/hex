@@ -94,15 +94,26 @@ impl WavSpanReader {
         (end_ms as usize).saturating_mul(SAMPLE_RATE / 1_000) <= self.total_frames
     }
 
-    /// Reads `[start_ms, end_ms)` mono samples and whether `end_ms` was fully
-    /// covered by the file on disk (false when clamped at a growing WAV tail).
+    /// Maximum audio window read per span (12 s covers CAM++'s three 2.0 s crops).
+    const MAX_READ_SPAN_MS: u64 = 12_000;
+
+    /// Reads `[start_ms, end_ms)` mono samples (capped to a centered 12 s window
+    /// on multi-minute turns) and whether `end_ms` was fully covered on disk.
     pub(super) fn read_range_ms(&mut self, start_ms: u64, end_ms: u64) -> Option<(Vec<f32>, bool)> {
-        let wanted_end = (end_ms as usize) * (SAMPLE_RATE / 1_000);
+        let frames_per_ms = SAMPLE_RATE / 1_000;
+        let wanted_end = (end_ms as usize).saturating_mul(frames_per_ms);
         let complete = wanted_end <= self.total_frames;
-        let s_frame = ((start_ms as usize) * (SAMPLE_RATE / 1_000)).min(self.total_frames);
-        let e_frame = wanted_end.min(self.total_frames);
+        let max_frames = (Self::MAX_READ_SPAN_MS as usize) * frames_per_ms;
+        let mut s_frame =
+            ((start_ms as usize).saturating_mul(frames_per_ms)).min(self.total_frames);
+        let mut e_frame = wanted_end.min(self.total_frames);
         if e_frame <= s_frame {
             return Some((Vec::new(), complete));
+        }
+        if e_frame - s_frame > max_frames {
+            let mid = s_frame + (e_frame - s_frame) / 2;
+            s_frame = mid - max_frames / 2;
+            e_frame = s_frame + max_frames;
         }
         let frames = e_frame - s_frame;
         let bytes_per_sample = match self.sample_kind {
@@ -171,6 +182,38 @@ mod tests {
         assert!((slice[800] - 0.5).abs() < 1e-6);
         let (_, tail_complete) = reader.read_range_ms(50, 150).unwrap();
         assert!(!tail_complete);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn caps_multi_minute_span_reads_to_centered_twelve_second_window() {
+        let dir = std::env::temp_dir().join(format!("hex-wav-cap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("system.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        {
+            let mut w = hound::WavWriter::create(&path, spec).unwrap();
+            // 30 seconds at 16 kHz.
+            for i in 0..(30 * 16_000_usize) {
+                let sec = (i / 16_000) as i16;
+                w.write_sample(sec * 1_000).unwrap();
+            }
+            w.finalize().unwrap();
+        }
+        let mut reader = WavSpanReader::open(&path).unwrap();
+        let (slice, complete) = reader.read_range_ms(0, 30_000).unwrap();
+        assert!(complete);
+        assert_eq!(slice.len(), 12 * 16_000);
+        // Centered window over [0 s, 30 s) starts at 9 s (value 9_000 / 32_768).
+        assert!((slice[0] - 9_000.0 / 32_768.0).abs() < 1e-4);
+        let (_, incomplete_tail) = reader.read_range_ms(0, 35_000).unwrap();
+        assert!(!incomplete_tail);
         let _ = fs::remove_dir_all(&dir);
     }
 }

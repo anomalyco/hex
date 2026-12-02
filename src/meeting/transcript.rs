@@ -324,16 +324,19 @@ impl TrackTranscript {
         if chunk.overlap > 0 {
             if segmented {
                 let seam = chunk_ms + samples_ms(chunk.overlap) / 2;
-                let mut at = 0;
-                self.entries.retain(|entry| {
-                    let keep = entry.start_ms < seam;
-                    if !keep && at < self.entry_words.len() {
-                        self.entry_words.remove(at);
-                    } else {
-                        at += 1;
+                self.entry_words.resize(self.entries.len(), Vec::new());
+                let mut write = 0;
+                for read in 0..self.entries.len() {
+                    if self.entries[read].start_ms < seam {
+                        if write != read {
+                            self.entries.swap(write, read);
+                            self.entry_words.swap(write, read);
+                        }
+                        write += 1;
                     }
-                    keep
-                });
+                }
+                self.entries.truncate(write);
+                self.entry_words.truncate(write);
                 incoming.retain(|entry| entry.start_ms >= seam);
             }
             if let (Some(previous), Some(first)) = (self.entries.last(), incoming.first_mut()) {
@@ -464,23 +467,22 @@ impl TrackTranscript {
 /// punctuation or before a pause.
 fn sentence_groups(words: &[TranscriptSegment]) -> Vec<std::ops::Range<usize>> {
     let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut group_max_end_ms = 0_i64;
     for (index, word) in words.iter().enumerate() {
         match groups.last_mut() {
             Some(group)
                 if !words[group.end - 1]
                     .text
                     .ends_with(['.', '?', '!', '。', '？', '！'])
-                    && word.start_ms.saturating_sub(
-                        words[group.clone()]
-                            .iter()
-                            .map(|word| word.end_ms)
-                            .max()
-                            .unwrap_or_default(),
-                    ) < SENTENCE_PAUSE_MS =>
+                    && word.start_ms.saturating_sub(group_max_end_ms) < SENTENCE_PAUSE_MS =>
             {
                 group.end = index + 1;
+                group_max_end_ms = group_max_end_ms.max(word.end_ms);
             }
-            _ => groups.push(index..index + 1),
+            _ => {
+                group_max_end_ms = word.end_ms;
+                groups.push(index..index + 1);
+            }
         }
     }
     groups
@@ -510,41 +512,98 @@ pub(super) fn suppress_echo(
     (kept, dropped_utterances)
 }
 
-struct IndexedSystemEntry<'a> {
-    entry: &'a TranscriptEntry,
-    max_end_ms: u64,
+#[derive(Clone, Copy)]
+pub(super) struct SystemEchoItem<'a> {
+    pub(super) start_ms: u64,
+    pub(super) end_ms: u64,
+    pub(super) max_end_ms: u64,
+    pub(super) text: &'a str,
+    pub(super) tokens: &'a OnceCell<Vec<String>>,
+}
+
+pub(super) struct CachedSystemEntry {
+    pub(super) start_ms: u64,
+    pub(super) end_ms: u64,
+    pub(super) max_end_ms: u64,
+    text: String,
     tokens: OnceCell<Vec<String>>,
+}
+
+impl CachedSystemEntry {
+    pub(super) fn new(entry: &TranscriptEntry, prev_max_end_ms: u64) -> Self {
+        Self {
+            start_ms: entry.start_ms,
+            end_ms: entry.end_ms,
+            max_end_ms: prev_max_end_ms.max(entry.end_ms),
+            text: entry.text.clone(),
+            tokens: OnceCell::new(),
+        }
+    }
+
+    pub(super) fn as_item(&self) -> SystemEchoItem<'_> {
+        SystemEchoItem {
+            start_ms: self.start_ms,
+            end_ms: self.end_ms,
+            max_end_ms: self.max_end_ms,
+            text: &self.text,
+            tokens: &self.tokens,
+        }
+    }
 }
 
 fn suppress_echo_mask(
     entries: &[TranscriptEntry],
     signal: impl Fn(u64, u64) -> Option<Signal>,
 ) -> (Vec<bool>, u64) {
+    suppress_echo_iter(entries.iter(), entries.len(), signal)
+}
+
+fn suppress_echo_iter<'a>(
+    entries: impl Iterator<Item = &'a TranscriptEntry> + Clone,
+    len: usize,
+    signal: impl Fn(u64, u64) -> Option<Signal>,
+) -> (Vec<bool>, u64) {
     let mut sys_refs = entries
-        .iter()
+        .clone()
         .filter(|entry| entry.source == MeetingSource::System)
         .collect::<Vec<_>>();
     if !sys_refs.windows(2).all(|w| w[0].start_ms <= w[1].start_ms) {
         sys_refs.sort_by_key(|entry| entry.start_ms);
     }
+    let cells: Vec<OnceCell<Vec<String>>> = (0..sys_refs.len()).map(|_| OnceCell::new()).collect();
     let mut running_end = 0_u64;
-    let system: Vec<IndexedSystemEntry<'_>> = sys_refs
+    let system: Vec<SystemEchoItem<'_>> = sys_refs
         .into_iter()
-        .map(|entry| {
+        .zip(&cells)
+        .map(|(entry, tokens)| {
             running_end = running_end.max(entry.end_ms);
-            IndexedSystemEntry {
-                entry,
+            SystemEchoItem {
+                start_ms: entry.start_ms,
+                end_ms: entry.end_ms,
                 max_end_ms: running_end,
-                tokens: OnceCell::new(),
+                text: &entry.text,
+                tokens,
             }
         })
         .collect();
     let mut microphone = entries
-        .iter()
         .enumerate()
         .filter(|(_, entry)| entry.source == MeetingSource::Microphone)
         .collect::<Vec<_>>();
     microphone.sort_by_key(|(_, entry)| entry.start_ms);
+    suppress_microphone_utterances(len, microphone, &system, signal)
+}
+
+pub(super) fn suppress_microphone_utterances(
+    total_len: usize,
+    microphone: Vec<(usize, &TranscriptEntry)>,
+    system: &[SystemEchoItem<'_>],
+    signal: impl Fn(u64, u64) -> Option<Signal>,
+) -> (Vec<bool>, u64) {
+    let mut dropped = vec![false; total_len];
+    if microphone.is_empty() {
+        return (dropped, 0);
+    }
     let mut utterances: Vec<Vec<(usize, &TranscriptEntry)>> = Vec::new();
     for (index, entry) in microphone {
         match utterances.last_mut() {
@@ -564,9 +623,8 @@ fn suppress_echo_mask(
     ) {
         Some(Signal::Bleed) => true,
         Some(Signal::Local) => false,
-        None => judge_words && echo_score(spoken, start_ms, end_ms, &system) >= ECHO_SIMILARITY,
+        None => judge_words && echo_score(spoken, start_ms, end_ms, system) >= ECHO_SIMILARITY,
     };
-    let mut dropped = vec![false; entries.len()];
     let mut dropped_utterances = 0;
     for utterance in utterances {
         let spoken = utterance
@@ -608,18 +666,13 @@ fn suppress_echo_mask(
 }
 
 /// The share of `spoken` that remote speech within the echo window contains.
-fn echo_score(
-    spoken: &[String],
-    start_ms: u64,
-    end_ms: u64,
-    remote: &[IndexedSystemEntry<'_>],
-) -> f32 {
+fn echo_score(spoken: &[String], start_ms: u64, end_ms: u64, remote: &[SystemEchoItem<'_>]) -> f32 {
     if spoken.is_empty() || remote.is_empty() {
         return 0.0;
     }
     let start = start_ms.saturating_sub(ECHO_WINDOW_MS);
     let end = end_ms + ECHO_WINDOW_MS;
-    let upper = remote.partition_point(|item| item.entry.start_ms < end);
+    let upper = remote.partition_point(|item| item.start_ms < end);
     let mut first = upper;
     while first > 0 && remote[first - 1].max_end_ms > start {
         first -= 1;
@@ -632,10 +685,10 @@ fn echo_score(
         .iter()
         .filter(|token| {
             slice.iter().any(|item| {
-                start < item.entry.end_ms
+                start < item.end_ms
                     && item
                         .tokens
-                        .get_or_init(|| tokens(&item.entry.text))
+                        .get_or_init(|| tokens(item.text))
                         .iter()
                         .any(|r| tokens_match(token, r))
             })
@@ -666,11 +719,11 @@ fn join_timed_entries(
     envelope: &EchoEnvelope,
 ) -> (Vec<TranscriptEntry>, Vec<Vec<WordTiming>>, u64) {
     pairs.sort_by_key(|(entry, _)| entry.start_ms);
-    let raw = pairs
-        .iter()
-        .map(|(entry, _)| entry.clone())
-        .collect::<Vec<_>>();
-    let (dropped, count) = suppress_echo_mask(&raw, |start, end| envelope.assess(start, end));
+    let (dropped, count) = suppress_echo_iter(
+        pairs.iter().map(|(entry, _)| entry),
+        pairs.len(),
+        |start, end| envelope.assess(start, end),
+    );
     let mut entries = Vec::new();
     let mut words = Vec::new();
     for ((mut entry, mut entry_words), is_dropped) in pairs.into_iter().zip(dropped) {
@@ -1048,6 +1101,9 @@ impl Rolling {
 }
 
 mod rolling;
+mod rolling_cache;
+#[cfg(test)]
+pub(in crate::meeting) use rolling::bench_four_hour_rolling_with_namer;
 use rolling::run_rolling;
 #[cfg(test)]
 use rolling::{ingest, rolling_view_timed, transcribe_pending};
@@ -1113,42 +1169,159 @@ fn rolling_view(
 #[derive(Default)]
 pub struct TranscriptReader {
     meeting_id: Option<String>,
-    final_entries: Option<Vec<TranscriptEntry>>,
-    rolling_modified: Option<std::time::SystemTime>,
-    rolling: Vec<TranscriptEntry>,
+    final_entries: Option<Arc<[TranscriptEntry]>>,
+    rolling_stamp: Option<(Option<std::time::SystemTime>, u64)>,
+    #[cfg(unix)]
+    rolling_inode: Option<(u64, u64)>,
+    #[cfg(unix)]
+    rolling_offset: u64,
+    rolling_vec: Vec<TranscriptEntry>,
+    rolling: Arc<[TranscriptEntry]>,
 }
 
 impl TranscriptReader {
     pub fn read(&mut self, id: &str) -> Result<Vec<TranscriptEntry>> {
+        Ok(self.read_shared(id)?.0.to_vec())
+    }
+
+    /// Returns the shared transcript slice alongside whether its entries
+    /// changed since the previous call on this reader.
+    pub fn read_shared(&mut self, id: &str) -> Result<(Arc<[TranscriptEntry]>, bool)> {
+        let directory = super::root()?.join(id);
+        self.read_shared_in(id, &directory)
+    }
+
+    pub(super) fn read_shared_in(
+        &mut self,
+        id: &str,
+        directory: &Path,
+    ) -> Result<(Arc<[TranscriptEntry]>, bool)> {
+        let mut id_changed = false;
         if self.meeting_id.as_deref() != Some(id) {
             *self = Self {
                 meeting_id: Some(id.into()),
                 ..Self::default()
             };
+            id_changed = true;
         }
-        let directory = super::root()?.join(id);
-        super::recover_final_publication(&directory)?;
-        if super::final_transcript_exists(&directory) {
-            if self.final_entries.is_none() {
-                self.final_entries =
-                    Some(super::read_ndjson(&directory.join("transcript.ndjson"))?);
+        super::recover_final_publication(directory)?;
+        if super::final_transcript_exists(directory) {
+            if let Some(entries) = &self.final_entries {
+                return Ok((Arc::clone(entries), id_changed));
             }
-            return Ok(self.final_entries.clone().unwrap_or_default());
+            let parsed: Vec<TranscriptEntry> =
+                super::read_ndjson(&directory.join("transcript.ndjson"))?;
+            let changed = id_changed || self.rolling.as_ref() != parsed.as_slice();
+            let shared: Arc<[TranscriptEntry]> = Arc::from(parsed);
+            self.rolling_vec.clear();
+            self.rolling = Arc::default();
+            self.final_entries = Some(Arc::clone(&shared));
+            return Ok((shared, changed));
         }
         let path = directory.join(ROLLING_FILE);
-        let modified = match fs::metadata(&path) {
-            Ok(metadata) => metadata.modified().ok(),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let had_entries = !self.rolling.is_empty();
+                if had_entries || self.rolling_stamp.is_some() {
+                    self.rolling_stamp = None;
+                    #[cfg(unix)]
+                    {
+                        self.rolling_inode = None;
+                        self.rolling_offset = 0;
+                    }
+                    self.rolling_vec.clear();
+                    self.rolling = Arc::default();
+                }
+                return Ok((Arc::clone(&self.rolling), id_changed && had_entries));
+            }
             Err(error) => return Err(error.into()),
         };
-        if modified.is_none() || modified != self.rolling_modified {
-            self.rolling = super::read_ndjson::<RollingLine>(&path)?
-                .into_iter()
-                .collect::<RollingView>()
-                .entries;
-            self.rolling_modified = modified;
+        let stamp = (metadata.modified().ok(), metadata.len());
+        #[cfg(unix)]
+        let inode = {
+            use std::os::unix::fs::MetadataExt;
+            (metadata.dev(), metadata.ino())
+        };
+        let unchanged = stamp.0.is_some() && self.rolling_stamp == Some(stamp) && {
+            #[cfg(unix)]
+            {
+                self.rolling_inode == Some(inode)
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        };
+        if unchanged {
+            return Ok((Arc::clone(&self.rolling), false));
         }
-        Ok(self.rolling.clone())
+
+        #[cfg(unix)]
+        if self.rolling_inode == Some(inode)
+            && self.rolling_offset > 0
+            && metadata.len() >= self.rolling_offset
+        {
+            use std::io::{Read, Seek, SeekFrom};
+            use std::os::unix::fs::MetadataExt;
+            let mut file = File::open(&path)?;
+            let opened = file.metadata()?;
+            if (opened.dev(), opened.ino()) == inode && opened.len() >= self.rolling_offset {
+                file.seek(SeekFrom::Start(self.rolling_offset))?;
+                let mut tail = Vec::new();
+                file.read_to_end(&mut tail)?;
+                if let Some(last_nl) = tail.iter().rposition(|&b| b == b'\n') {
+                    let mut appended = false;
+                    for line in tail[..last_nl]
+                        .split(|&b| b == b'\n')
+                        .filter(|l| !l.is_empty())
+                    {
+                        if let RollingLine::Entry(entry) =
+                            serde_json::from_slice::<RollingLine>(line)?
+                        {
+                            self.rolling_vec.push(entry);
+                            appended = true;
+                        }
+                    }
+                    self.rolling_offset += (last_nl + 1) as u64;
+                    self.rolling_stamp = Some((opened.modified().ok(), self.rolling_offset));
+                    if appended {
+                        self.rolling = Arc::from(self.rolling_vec.as_slice());
+                    }
+                    return Ok((Arc::clone(&self.rolling), appended));
+                }
+                return Ok((Arc::clone(&self.rolling), false));
+            }
+        }
+
+        let mut full_file = File::open(&path)?;
+        let opened = full_file.metadata()?;
+        let mut contents = Vec::with_capacity(opened.len() as usize);
+        std::io::Read::read_to_end(&mut full_file, &mut contents)?;
+        let (view, consumed) = match contents.iter().rposition(|&b| b == b'\n') {
+            Some(last_nl) => {
+                let parsed = contents[..last_nl]
+                    .split(|&b| b == b'\n')
+                    .filter(|l| !l.is_empty())
+                    .map(|l| serde_json::from_slice::<RollingLine>(l).map_err(Into::into))
+                    .collect::<Result<RollingView>>()?;
+                (parsed, (last_nl + 1) as u64)
+            }
+            None => (RollingView::default(), 0),
+        };
+        let changed = id_changed || self.rolling.as_ref() != view.entries.as_slice();
+        self.rolling_vec = view.entries;
+        if changed {
+            self.rolling = Arc::from(self.rolling_vec.as_slice());
+        }
+        self.rolling_stamp = Some((opened.modified().ok(), consumed));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            self.rolling_offset = consumed;
+            self.rolling_inode = Some((opened.dev(), opened.ino()));
+        }
+        Ok((Arc::clone(&self.rolling), changed))
     }
 }
 

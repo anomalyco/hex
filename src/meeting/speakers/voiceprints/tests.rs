@@ -7,7 +7,7 @@ use super::super::campplus::Embedding;
 use super::super::evidence::{Evidence, Interval, Participant, ParticipantKey};
 use super::super::fbank::{FbankExtractor, MEL_BINS, SignalStats};
 use super::super::floor::{Floor, Roster};
-use super::super::resolve::{Attribution, Said, Why, WhyNot};
+use super::super::resolve::{Attribution, CONTINUOUS_GAP_MS, Said, Why, WhyNot};
 use super::bank::VoiceBank;
 use super::{
     LocalOverlapIndex, MAX_CACHED_SPANS, SessionVoiceCache, UtteranceSignals,
@@ -857,6 +857,148 @@ fn merge_voice_attributions_preserves_phase1_and_user_corrections() {
     );
 }
 
+fn reference_merge_voice_attributions(
+    base_attributions: &[Attribution],
+    added: &[(Interval, Said)],
+) -> Vec<Attribution> {
+    let mut current = base_attributions.to_vec();
+    for &(span, voice_said) in added {
+        let (s_start, s_end) = (span.start_ms(), span.end_ms());
+        let mut next = Vec::with_capacity(current.len() + 2);
+        for attr in current {
+            let (a_start, a_end) = (attr.span.start_ms(), attr.span.end_ms());
+            if a_end <= s_start || a_start >= s_end {
+                next.push(attr);
+                continue;
+            }
+            if matches!(attr.said, Said::By(..) | Said::ByNobody(WhyNot::Corrected)) {
+                next.push(attr);
+                continue;
+            }
+            if a_start < s_start {
+                next.push(Attribution {
+                    span: Interval::new(a_start, s_start),
+                    said: attr.said,
+                });
+            }
+            if a_end > s_end {
+                next.push(Attribution {
+                    span: Interval::new(s_end, a_end),
+                    said: attr.said,
+                });
+            }
+        }
+        next.push(Attribution {
+            span,
+            said: voice_said,
+        });
+        next.sort_by_key(|a| (a.span.start_ms(), a.span.end_ms()));
+        current = next;
+    }
+    let mut merged: Vec<Attribution> = Vec::new();
+    for attr in current {
+        match merged.last_mut() {
+            Some(last)
+                if last.said == attr.said
+                    && attr.span.start_ms() < last.span.end_ms() + CONTINUOUS_GAP_MS =>
+            {
+                last.span = Interval::new(
+                    last.span.start_ms(),
+                    last.span.end_ms().max(attr.span.end_ms()),
+                );
+            }
+            _ => merged.push(attr),
+        }
+    }
+    merged
+}
+
+#[test]
+fn merge_voice_attributions_matches_reference_across_randomized_and_4h_spans() {
+    let mut seed = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next_u64 = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+
+    for trial in 0..80_usize {
+        let base_len = 1 + (next_u64() as usize % 60);
+        let mut cursor = 0_u64;
+        let mut base = Vec::with_capacity(base_len);
+        for _ in 0..base_len {
+            let start = cursor + (next_u64() % 450);
+            let dur = 50 + (next_u64() % 2_400);
+            let said = match next_u64() % 6 {
+                0 => Said::By(ParticipantKey::numbered(2), Why::HeldFloor),
+                1 => Said::By(ParticipantKey::numbered(3), Why::Corrected),
+                2 => Said::ByNobody(WhyNot::Corrected),
+                3 => Said::ByNobody(WhyNot::NobodyHeldFloor),
+                4 => Said::ByNobody(WhyNot::FloorChanged),
+                _ => Said::ByNobody(WhyNot::Mixed),
+            };
+            base.push(Attribution {
+                span: Interval::new(start, start + dur),
+                said,
+            });
+            cursor = start + dur;
+        }
+        if trial % 4 == 0 {
+            base.reverse();
+        }
+        let max_t = cursor.max(1_000);
+        let added_len = (next_u64() as usize) % 45;
+        let mut added = Vec::with_capacity(added_len);
+        for _ in 0..added_len {
+            let start = next_u64() % max_t;
+            let dur = 1 + (next_u64() % 1_800);
+            let who = ParticipantKey::numbered(2 + (next_u64() % 3) as u32);
+            added.push((
+                Interval::new(start, start + dur),
+                Said::By(who, Why::HeldFloor),
+            ));
+        }
+        let expected = reference_merge_voice_attributions(&base, &added);
+        let actual = merge_voice_attributions(&[], &base, &added);
+        assert_eq!(actual, expected, "mismatch on trial {trial}");
+    }
+
+    // 4-hour scale check: 6,000 base attributions + 1,000 voiceprint spans.
+    let mut base_4h = Vec::with_capacity(6_000);
+    let mut added_4h = Vec::with_capacity(1_000);
+    for i in 0..6_000_u64 {
+        let s = i * 2_400;
+        let said = if i % 6 == 1 {
+            Said::ByNobody(WhyNot::NobodyHeldFloor)
+        } else {
+            Said::By(ParticipantKey::numbered(2 + (i % 2) as u32), Why::HeldFloor)
+        };
+        base_4h.push(Attribution {
+            span: Interval::new(s, s + 1_900),
+            said,
+        });
+        if i % 6 == 1 {
+            added_4h.push((
+                Interval::new(s + 100, s + 1_750),
+                Said::By(
+                    ParticipantKey::numbered(2 + ((i / 6) % 2) as u32),
+                    Why::HeldFloor,
+                ),
+            ));
+        }
+    }
+    let expected_4h = reference_merge_voice_attributions(&base_4h, &added_4h);
+    let started = std::time::Instant::now();
+    let actual_4h = merge_voice_attributions(&[], &base_4h, &added_4h);
+    let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
+    assert_eq!(actual_4h, expected_4h);
+    assert!(
+        elapsed_ms < 50.0,
+        "6,000-turn merge_voice_attributions took {elapsed_ms:.2} ms"
+    );
+}
+
 #[test]
 fn missing_model_or_wav_falls_back_cleanly_and_writes_zero_files() {
     let dir = std::env::temp_dir().join(format!("hex-vp-fallback-{}", std::process::id()));
@@ -887,4 +1029,130 @@ fn missing_model_or_wav_falls_back_cleanly_and_writes_zero_files() {
     assert_eq!(out_a, attrs);
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn four_hour_rolling_chunk_with_thousand_voiceprints_stays_under_five_milliseconds() {
+    use super::super::Speakers;
+    use super::super::names::name_lines_prepared;
+    use super::super::prepared::PreparedEvidence;
+
+    let evidence = vec![
+        Evidence::Participant(Participant {
+            key: ParticipantKey::numbered(1),
+            name: SpeakerName::parse("Local"),
+            is_local: true,
+            at_ms: 0,
+        }),
+        Evidence::Participant(Participant {
+            key: ParticipantKey::numbered(2),
+            name: SpeakerName::parse("Priya"),
+            is_local: false,
+            at_ms: 0,
+        }),
+        Evidence::Participant(Participant {
+            key: ParticipantKey::numbered(3),
+            name: SpeakerName::parse("Marcus"),
+            is_local: false,
+            at_ms: 0,
+        }),
+    ];
+    let prepared_before = PreparedEvidence::from_slice(&evidence);
+    let prepared_after = PreparedEvidence::from_slice(&evidence);
+
+    // Build the 4-hour (`6,000`-turn, `4,500`-System, `1,000`-voiceprint) attribution state.
+    let mut base_init = Vec::with_capacity(4_510);
+    let mut added_init = Vec::with_capacity(1_010);
+    let mut sys_seen = 0_usize;
+    for turn in 0..6_000_u64 {
+        if turn % 4 == 3 {
+            continue;
+        }
+        let s = turn * 2_400 + 150;
+        let e = s + 1_850;
+        // Exactly 1,000 of the 4,500 remote turns (`sys_seen < 4_000 && sys_seen % 4 == 1`)
+        // are unnamed by Phase 1 and resolved by voiceprints.
+        if sys_seen < 4_000 && sys_seen % 4 == 1 {
+            base_init.push(Attribution {
+                span: Interval::new(s, e),
+                said: Said::ByNobody(WhyNot::NobodyHeldFloor),
+            });
+            let who = ParticipantKey::numbered(if (sys_seen / 4).is_multiple_of(2) {
+                2
+            } else {
+                3
+            });
+            added_init.push((Interval::new(s, e), Said::By(who, Why::HeldFloor)));
+        } else {
+            let who = ParticipantKey::numbered(if sys_seen.is_multiple_of(2) { 2 } else { 3 });
+            base_init.push(Attribution {
+                span: Interval::new(s, e),
+                said: Said::By(who, Why::HeldFloor),
+            });
+        }
+        sys_seen += 1;
+    }
+    assert_eq!(base_init.len(), 4_500);
+    assert_eq!(added_init.len(), 1_000);
+
+    let mut base_before = base_init.clone();
+    let mut added_before = added_init.clone();
+    let mut known_before = Speakers::default();
+
+    let mut base_after = base_init;
+    let mut added_after = added_init;
+    let mut known_after = Speakers::default();
+
+    let extend_tail = |entries: &[TranscriptEntry],
+                       base: &mut Vec<Attribution>,
+                       added: &mut Vec<(Interval, Said)>| {
+        if let Some(last) = entries
+            .iter()
+            .rev()
+            .find(|e| e.source == MeetingSource::System)
+            && base
+                .last()
+                .is_none_or(|b| b.span.start_ms() < last.start_ms)
+        {
+            base.push(Attribution {
+                span: Interval::new(last.start_ms, last.end_ms),
+                said: Said::ByNobody(WhyNot::NobodyHeldFloor),
+            });
+            let who = ParticipantKey::numbered(if added.len().is_multiple_of(2) { 2 } else { 3 });
+            added.push((
+                Interval::new(last.start_ms, last.end_ms),
+                Said::By(who, Why::HeldFloor),
+            ));
+        }
+    };
+
+    let (before_ms, after_ms) = crate::meeting::transcript::bench_four_hour_rolling_with_namer(
+        move |_, entries, _| {
+            extend_tail(&entries, &mut base_before, &mut added_before);
+            let merged = reference_merge_voice_attributions(&base_before, &added_before);
+            name_lines_prepared(&entries, &merged, &prepared_before)
+                .keeping_ids(&mut known_before)
+                .entries
+        },
+        move |_, entries, _| {
+            extend_tail(&entries, &mut base_after, &mut added_after);
+            let merged = merge_voice_attributions(&entries, &base_after, &added_after);
+            name_lines_prepared(&entries, &merged, &prepared_after)
+                .keeping_ids(&mut known_after)
+                .entries
+        },
+    );
+
+    eprintln!(
+        "4h rolling benchmark (6,000 turns, 1,000 voiceprints): before={before_ms:.2} ms/chunk, after={after_ms:.2} ms/chunk"
+    );
+    assert!(
+        after_ms < before_ms * 0.10,
+        "expected >10x speedup at hour 4, got before={before_ms:.2} ms, after={after_ms:.2} ms"
+    );
+    let budget_ms = if cfg!(debug_assertions) { 60.0 } else { 5.0 };
+    assert!(
+        after_ms < budget_ms,
+        "hour-4 rolling chunk exceeded {budget_ms:.1} ms budget: {after_ms:.2} ms"
+    );
 }

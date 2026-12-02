@@ -253,19 +253,12 @@ fn apply_voiceprints(
             continue;
         }
 
-        let fallback_words;
-        let split_target = match entry_words.get(idx).filter(|w| !w.is_empty()) {
-            Some(native) => Some((native.as_slice(), 900_u64)),
-            None if entry.end_ms.saturating_sub(entry.start_ms) >= 2_200 => {
-                fallback_words = super::handoff::proportional_words(entry);
-                (fallback_words.len() >= 4).then_some((fallback_words.as_slice(), 2_200_u64))
-            }
-            None => None,
-        };
-        if let Some((words_slice, min_split_ms)) = split_target
-            && entry.end_ms.saturating_sub(entry.start_ms) >= min_split_ms
-            && let Some([(left_e, left_who), (right_e, right_who)]) =
-                try_voice_split_handoff(entry, words_slice, bank, embedder, wav, cache)
+        let native_words = entry_words
+            .get(idx)
+            .filter(|w| !w.is_empty())
+            .map(Vec::as_slice);
+        if let Some([(left_e, left_who), (right_e, right_who)]) =
+            try_voice_split_handoff(entry, native_words, bank, embedder, wav, cache)
         {
             added_spans.push((
                 Interval::new(left_e.start_ms, left_e.end_ms.max(left_e.start_ms + 1)),
@@ -540,28 +533,50 @@ fn compute_unnamed_entry(
 
 fn try_voice_split_handoff(
     entry: &TranscriptEntry,
-    words: &[WordTiming],
+    native_words: Option<&[WordTiming]>,
     bank: &VoiceBank,
     embedder: &CampPlus,
     wav: &mut WavSpanReader,
     cache: &mut SessionVoiceCache,
 ) -> Option<[(TranscriptEntry, ParticipantKey); 2]> {
     let dur_ms = entry.end_ms.saturating_sub(entry.start_ms);
-    if words.len() < 2 || dur_ms < 900 || bank.profiles.len() < 2 {
+    if bank.profiles.len() < 2 {
         return None;
     }
+    let sig_words: &[WordTiming] = match native_words {
+        Some(words) => {
+            if words.len() < 2 || dur_ms < 900 {
+                return None;
+            }
+            words
+        }
+        None => {
+            if dur_ms < 2_200 || entry.text.split_whitespace().take(4).count() < 4 {
+                return None;
+            }
+            &[]
+        }
+    };
     let split_key =
         (cache.bank_epoch() > 0 && wav.covers_ms(entry.end_ms)).then(|| SplitCacheKey {
             bank_epoch: cache.bank_epoch(),
             start_ms: entry.start_ms,
             end_ms: entry.end_ms,
-            sig_hash: split_signature(entry, words),
+            sig_hash: split_signature(entry, sig_words),
         });
     if let Some(ref key) = split_key
         && let Some(cached) = cache.get_split(key)
     {
         return cached;
     }
+    let fallback_words;
+    let words = match native_words {
+        Some(words) => words,
+        None => {
+            fallback_words = super::handoff::proportional_words(entry);
+            &fallback_words
+        }
+    };
     let out = compute_voice_split_handoff(entry, dur_ms, words, bank, embedder, wav, cache);
     if let Some(key) = split_key {
         cache.insert_split(key, out.clone());
@@ -648,6 +663,10 @@ fn compute_voice_split_handoff(
     Some([(left, first_spk), (right, second_spk)])
 }
 
+fn is_protected_attribution(said: Said) -> bool {
+    matches!(said, Said::By(..) | Said::ByNobody(WhyNot::Corrected))
+}
+
 /// Carves newly resolved voiceprint spans directly into `base_attributions`
 /// without disturbing any Phase 1 named entry or user correction outside `added`.
 fn merge_voice_attributions(
@@ -655,42 +674,103 @@ fn merge_voice_attributions(
     base_attributions: &[Attribution],
     added: &[(Interval, Said)],
 ) -> Vec<Attribution> {
-    let mut current = base_attributions.to_vec();
-    for &(span, voice_said) in added {
-        let (s_start, s_end) = (span.start_ms(), span.end_ms());
-        let mut next = Vec::with_capacity(current.len() + 2);
-        for attr in current {
-            let (a_start, a_end) = (attr.span.start_ms(), attr.span.end_ms());
-            if a_end <= s_start || a_start >= s_end {
-                next.push(attr);
-                continue;
+    if added.is_empty() {
+        return coalesce_attributions(base_attributions.to_vec());
+    }
+
+    let mut raw_cuts: Vec<(u64, u64)> = added
+        .iter()
+        .map(|&(span, _)| (span.start_ms(), span.end_ms()))
+        .collect();
+    raw_cuts.sort_unstable();
+    let mut cuts: Vec<(u64, u64)> = Vec::with_capacity(raw_cuts.len());
+    for (s, e) in raw_cuts {
+        match cuts.last_mut() {
+            Some(last) if s < last.1 || (s == last.1 && s < e && last.0 < last.1) => {
+                last.1 = last.1.max(e);
             }
-            if matches!(attr.said, Said::By(..) | Said::ByNobody(WhyNot::Corrected)) {
-                next.push(attr);
-                continue;
-            }
-            if a_start < s_start {
-                next.push(Attribution {
-                    span: Interval::new(a_start, s_start),
-                    said: attr.said,
-                });
-            }
-            if a_end > s_end {
-                next.push(Attribution {
-                    span: Interval::new(s_end, a_end),
-                    said: attr.said,
-                });
-            }
+            Some(last) if *last == (s, e) => {}
+            _ => cuts.push((s, e)),
         }
-        next.push(Attribution {
+    }
+
+    let base_sorted = base_attributions.windows(2).all(|w| {
+        (w[0].span.start_ms(), w[0].span.end_ms()) <= (w[1].span.start_ms(), w[1].span.end_ms())
+    });
+    let sorted_base;
+    let base = if base_sorted {
+        base_attributions
+    } else {
+        sorted_base = {
+            let mut v = base_attributions.to_vec();
+            v.sort_by_key(|a| (a.span.start_ms(), a.span.end_ms()));
+            v
+        };
+        &sorted_base
+    };
+
+    let mut out = Vec::with_capacity(base.len() + added.len() * 2);
+    let mut cut_cursor = 0usize;
+    for &attr in base {
+        if is_protected_attribution(attr.said) {
+            out.push(attr);
+            continue;
+        }
+        let (mut cur_start, a_end) = (attr.span.start_ms(), attr.span.end_ms());
+        while cut_cursor < cuts.len()
+            && (cuts[cut_cursor].1 < cur_start
+                || (cuts[cut_cursor].1 == cur_start && cuts[cut_cursor].0 < cuts[cut_cursor].1))
+        {
+            cut_cursor += 1;
+        }
+        if cur_start == a_end {
+            let inside = cuts
+                .get(cut_cursor)
+                .is_some_and(|&(cs, ce)| cs < cur_start && cur_start < ce);
+            if !inside {
+                out.push(attr);
+            }
+            continue;
+        }
+        let mut j = cut_cursor;
+        while j < cuts.len() && cuts[j].0 < a_end {
+            let (cs, ce) = cuts[j];
+            if ce <= cur_start {
+                j += 1;
+                continue;
+            }
+            if cur_start < cs {
+                out.push(Attribution {
+                    span: Interval::new(cur_start, cs),
+                    said: attr.said,
+                });
+            }
+            cur_start = cur_start.max(ce);
+            if cur_start >= a_end {
+                break;
+            }
+            j += 1;
+        }
+        if cur_start < a_end {
+            out.push(Attribution {
+                span: Interval::new(cur_start, a_end),
+                said: attr.said,
+            });
+        }
+    }
+
+    for &(span, voice_said) in added {
+        out.push(Attribution {
             span,
             said: voice_said,
         });
-        next.sort_by_key(|a| (a.span.start_ms(), a.span.end_ms()));
-        current = next;
     }
+    out.sort_by_key(|a| (a.span.start_ms(), a.span.end_ms()));
+    coalesce_attributions(out)
+}
 
-    let mut merged: Vec<Attribution> = Vec::new();
+fn coalesce_attributions(current: Vec<Attribution>) -> Vec<Attribution> {
+    let mut merged: Vec<Attribution> = Vec::with_capacity(current.len());
     for attr in current {
         match merged.last_mut() {
             Some(last)
