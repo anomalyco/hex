@@ -25,20 +25,22 @@ internal class PersonalWords(private val model: TypingModel, words: Collection<S
     // Lowercase shortcut -> phrase as stored.
     private val shortcuts = shortcuts.mapKeys { it.key.lowercase() }
 
+    private class Entry(val codes: ByteArray, val text: String, val lower: String)
+
     init {
-        val byCodes = LinkedHashMap<String, Pair<ByteArray, String>>()
+        val byCodes = LinkedHashMap<String, Entry>()
         for (word in words) {
             val lower = word.lowercase()
             if (lower.length !in 2..TypingWord.MAX_LENGTH || lower.any { !it.isLetter() && it != '\'' }) continue
             val encoded = ByteArray(lower.length)
             var ok = true
             for ((i, c) in lower.withIndex()) { val code = model.code(c); if (code == 0) { ok = false; break }; encoded[i] = code.toByte() }
-            if (ok) byCodes.putIfAbsent(lower, encoded to word)
+            if (ok) byCodes.putIfAbsent(lower, Entry(encoded, word, lower))
         }
-        val sorted = byCodes.values.sortedWith { a, b -> compare(a.first, b.first) }
-        codes = Array(sorted.size) { sorted[it].first }
-        texts = Array(sorted.size) { sorted[it].second }
-        lowers = Array(texts.size) { texts[it].lowercase() }
+        val sorted = byCodes.values.sortedWith { a, b -> compare(a.codes, b.codes) }
+        codes = Array(sorted.size) { sorted[it].codes }
+        texts = Array(sorted.size) { sorted[it].text }
+        lowers = Array(sorted.size) { sorted[it].lower }
         for ((i, t) in lowers.withIndex()) lookup[t] = i
     }
 
@@ -63,12 +65,41 @@ internal class PersonalWords(private val model: TypingModel, words: Collection<S
     /** Whether `spelling` is one of your words or a shortcut's phrase, in any case. */
     fun owns(spelling: String) = index(spelling) >= 0 || shortcuts.values.any { it.equals(spelling, ignoreCase = true) }
 
-    /** Your words that start with `prefix` and are longer, in your spelling. */
-    fun completions(prefix: String): List<String> {
+    /** Your words that start with `prefix` and are longer, in your spelling, shortest first. */
+    @JvmOverloads
+    fun completions(prefix: String, limit: Int = 4): List<String> {
+        if (limit <= 0 || texts.isEmpty()) return emptyList()
         val lower = prefix.lowercase()
-        // Imported lists run to tens of thousands of words: compare against the lowercase spellings kept for lookup.
-        return texts.indices.filter { lowers[it].length > lower.length && lowers[it].startsWith(lower) }
-            .map { texts[it] }.sortedBy { it.length }
+        // Binary-search the sorted lowercase spellings to isolate [lo, end) in O(log N), then keep
+        // the shortest `limit` spellings in stable order without boxing or sorting 50,000 matches.
+        var lo = 0; var hi = lowers.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (lowers[mid] < lower) lo = mid + 1 else hi = mid
+        }
+        var a = lo; var end = lowers.size
+        while (a < end) {
+            val mid = (a + end) ushr 1
+            if (lowers[mid].startsWith(lower)) a = mid + 1 else end = mid
+        }
+        if (lo < end && lowers[lo].length <= lower.length) lo++
+        if (lo >= end) return emptyList()
+        val cap = minOf(limit, end - lo)
+        val best = IntArray(cap)
+        var count = 0
+        for (i in lo until end) {
+            if (lowers[i].length <= lower.length) continue
+            val len = texts[i].length
+            if (count == cap && len >= texts[best[count - 1]].length) continue
+            var at = count
+            if (count < cap) count++
+            while (at > 0 && texts[best[at - 1]].length > len) {
+                if (at < cap) best[at] = best[at - 1]
+                at--
+            }
+            best[at] = i
+        }
+        return List(count) { texts[best[it]] }
     }
 
     /** Your phrase for a shortcut typed as [typed], cased as Apple's keyboard writes it (#2153, #2173):

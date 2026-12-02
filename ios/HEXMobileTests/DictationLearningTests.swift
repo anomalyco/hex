@@ -405,9 +405,11 @@ final class TypingJournalLearningTests: XCTestCase {
     func testLearnedFixesReachTheAppAndCanBeSwitchedOffOrDeleted() {
         let journal = TypingJournal(directory: directory, settings: settings)
         journal.recordDictation(fixResult())
+        journal.flush()
         XCTAssertTrue(TypingJournal.storedDictationCorrections(settings: settings, directory: directory).isEmpty)
         journal.recordDictation(fixResult())
         journal.recordDictation(DictationEditResult(outcome: .kept, wordCount: 3))
+        journal.flush()
 
         let expected = [DictationCorrection(heard: "cloud", meant: "Claude")]
         XCTAssertEqual(TypingJournal.storedDictationCorrections(settings: settings, directory: directory), expected)
@@ -438,7 +440,9 @@ final class TypingJournalLearningTests: XCTestCase {
         let app = TypingJournal(directory: directory, settings: settings)
         keyboard.recordDictation(fixResult())
         keyboard.recordDictation(fixResult())
+        keyboard.flush()
         app.record(.retyped, typed: "teh", final: "the")
+        app.flush()
         let stored = TypingJournal.load(from: directory.appendingPathComponent(TypingJournal.fileName))
         XCTAssertEqual(stored.dictationFixes.first?.count, 2, "the app's write keeps the keyboard's dictation fixes")
         XCTAssertEqual(stored.corrections.count, 1)

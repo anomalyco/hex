@@ -1,8 +1,16 @@
 package ly.anoma.hex.keyboard
 
 import android.content.ClipDescription
+import java.io.File
+import java.nio.file.Files
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -162,5 +170,83 @@ class ClipboardHistoryTest {
 
     @Test fun thePanelShowsATextsOwnLinesWithoutBlankOnes() {
         assertEquals("first\nsecond\nthird", ClipboardRules.preview("  first\n\n\n  second\nthird \n"))
+    }
+
+    @Test fun persistenceRunsOffTheCallerThreadCoalescesBurstsAndHonorsDelete() {
+        val dir = Files.createTempDirectory("hex-clipboard-persist").toFile()
+        val executor = Executors.newSingleThreadExecutor { Thread(it, "test-clipboard-writer").apply { isDaemon = true } }
+        try {
+            val target = File(dir, "clipboard-history.json")
+            val firstStarted = CountDownLatch(1)
+            val releaseFirst = CountDownLatch(1)
+            val settled = CountDownLatch(2)
+            val writerThread = AtomicReference<Thread>()
+            val events = Collections.synchronizedList(ArrayList<String>())
+
+            val persistence = ClipboardPersistence<String>(
+                executor = executor,
+                write = { file, snapshot ->
+                    writerThread.set(Thread.currentThread())
+                    if (snapshot == "v1") {
+                        firstStarted.countDown()
+                        assertTrue(releaseFirst.await(5, TimeUnit.SECONDS))
+                    }
+                    file.writeText(snapshot)
+                    events.add("write:$snapshot")
+                    settled.countDown()
+                },
+                remove = { file ->
+                    file.delete()
+                    events.add("delete")
+                },
+            )
+
+            // v1 starts on the background thread; caller returns immediately without blocking on fsync.
+            persistence.save(target, "v1")
+            assertTrue(firstStarted.await(5, TimeUnit.SECONDS))
+            assertNotEquals(Thread.currentThread(), writerThread.get())
+
+            // Rapid intermediate snapshots v2..v19 coalesce into v20 while v1 is in flight.
+            for (i in 2..20) persistence.save(target, "v$i")
+            releaseFirst.countDown()
+            assertTrue(settled.await(5, TimeUnit.SECONDS))
+            executor.submit {}.get(5, TimeUnit.SECONDS)
+
+            assertEquals(listOf("write:v1", "write:v20"), events.toList())
+            assertEquals("v20", target.readText())
+
+            // A delete queued after a write removes the file and never lets an earlier queued write win.
+            val blockWrite = CountDownLatch(1)
+            val writeEntered = CountDownLatch(1)
+            val log = Collections.synchronizedList(ArrayList<String>())
+            val deleting = ClipboardPersistence<String>(
+                executor = executor,
+                write = { file, snapshot ->
+                    if (snapshot == "hold") {
+                        writeEntered.countDown()
+                        assertTrue(blockWrite.await(5, TimeUnit.SECONDS))
+                    }
+                    file.writeText(snapshot)
+                    log.add("write:$snapshot")
+                },
+                remove = { file ->
+                    file.delete()
+                    log.add("delete")
+                },
+            )
+
+            deleting.save(target, "hold")
+            assertTrue(writeEntered.await(5, TimeUnit.SECONDS))
+            deleting.save(target, "superseded")
+            deleting.delete(target)
+            blockWrite.countDown()
+            executor.submit {}.get(5, TimeUnit.SECONDS)
+
+            assertEquals(listOf("write:hold", "delete"), log.toList())
+            assertFalse(target.exists())
+        } finally {
+            executor.shutdownNow()
+            dir.deleteRecursively()
+        }
     }
 }

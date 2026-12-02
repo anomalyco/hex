@@ -61,6 +61,7 @@ final class LanguageLearningTests: XCTestCase {
         XCTAssertEqual(journal.typingLearning(for: .german).typos, ["tihs": "this"], "never-tagged fixes count everywhere")
         XCTAssertEqual(journal.typingLearning(for: .german).rejected, ["and"])
 
+        journal.flush()
         let stored = TypingJournal.load(from: directory.appendingPathComponent(TypingJournal.fileName))
         XCTAssertEqual(stored.corrections.first?.language, "en")
         XCTAssertEqual(
@@ -95,6 +96,7 @@ final class LanguageLearningTests: XCTestCase {
             journal.dictationCorrections(language: "fr"),
             [DictationCorrection(heard: "merci", meant: "Merci!"), DictationCorrection(heard: "tihs", meant: "this")]
         )
+        journal.flush()
         XCTAssertEqual(
             TypingJournal.storedDictationCorrections(settings: settings, directory: directory, language: "en-US"),
             [DictationCorrection(heard: "cloud", meant: "Claude"), DictationCorrection(heard: "tihs", meant: "this")]
@@ -111,6 +113,7 @@ final class LanguageLearningTests: XCTestCase {
 
         journal.recordDictation(fix("cloud", "Claude"), language: "en")
         journal.recordDictation(fix("cloud", "Claude"), language: "fr")
+        journal.flush()
         XCTAssertNil(
             TypingJournal.load(from: directory.appendingPathComponent(TypingJournal.fileName)).dictationFixes.first?.language,
             "made in two languages: it belongs to every one of them"
@@ -215,6 +218,7 @@ final class LanguageLearningTests: XCTestCase {
         journal.recordDictation(fix("cloud", "Claude"), language: "en")
         journal.recordDictation(fix("cloud", "Claud"), language: "fr")
         journal.recordDictation(fix("cloud", "Claud"), language: "fr")
+        journal.flush()
 
         let snapshot = TypingJournal.load(from: directory.appendingPathComponent(TypingJournal.fileName))
         XCTAssertTrue(snapshot.learnedDictationFixes.isEmpty, "one heard word fixed two ways reads as ambiguous across languages")

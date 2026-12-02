@@ -6,6 +6,8 @@ import android.content.Context
 import android.os.PersistableBundle
 import android.util.AtomicFile
 import java.io.File
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -93,19 +95,80 @@ internal fun hexClip(label: CharSequence, text: CharSequence): ClipData = ClipDa
     description.extras = PersistableBundle().apply { putBoolean(ClipboardRules.OWN, true) }
 }
 
+/** Coalesces clipboard-history snapshots and full-wipe deletes onto one background thread so
+ * `AtomicFile.finishWrite` (`fsync`) never blocks the IME main thread, and `deleteAll` always
+ * orders after or supersedes any queued write. */
+internal class ClipboardPersistence<T>(
+    private val executor: Executor,
+    private val write: (File, T) -> Unit,
+    private val remove: (File) -> Unit = { AtomicFile(it).delete() },
+) {
+    private sealed interface Action<out T> {
+        val file: File
+        data class Write<T>(override val file: File, val snapshot: T) : Action<T>
+        data class Delete(override val file: File) : Action<Nothing>
+    }
+
+    private val lock = Any()
+    private var pending: Action<T>? = null
+    private var running = false
+
+    fun save(file: File, snapshot: T) = enqueue(Action.Write(file, snapshot))
+    fun delete(file: File) = enqueue(Action.Delete(file))
+
+    private fun enqueue(action: Action<T>) {
+        val start: Boolean
+        synchronized(lock) {
+            pending = action
+            start = !running
+            if (start) running = true
+        }
+        if (start) executor.execute(::drain)
+    }
+
+    private fun drain() {
+        try {
+            while (true) {
+                val next = synchronized(lock) {
+                    val a = pending ?: run { running = false; return }
+                    pending = null
+                    a
+                }
+                runCatching {
+                    when (next) {
+                        is Action.Write -> write(next.file, next.snapshot)
+                        is Action.Delete -> remove(next.file)
+                    }
+                }
+            }
+        } catch (t: Throwable) {
+            synchronized(lock) { running = false }
+            throw t
+        }
+    }
+}
+
 /** The kept texts on this phone: one small file in noBackupFilesDir, which no backup and no transfer to a new phone
- * copies, read once per process and written on each change. Nothing leaves the phone. */
+ * copies, read once per process and written asynchronously on each change. Nothing leaves the phone. */
 internal object ClipboardHistory {
     private const val FILE = "clipboard-history.json"
+    private data class Snapshot(val seen: Long, val items: List<CopiedText>)
+
     private var loaded: List<CopiedText>? = null
     /** The newest copy already looked at: reopening the keyboard never brings back a deleted text, and turning the lab
      * on keeps only what is copied after. */
     private var seen = 0L
 
+    private val persistence = ClipboardPersistence<Snapshot>(
+        executor = Executors.newSingleThreadExecutor { Thread(it, "Hex clipboard history").apply { isDaemon = true } },
+        write = ::writeSnapshot,
+    )
+
     /** Told after each change, so the keyboard sets its timer for the next expiry again. */
     @Volatile var changed: (() -> Unit)? = null
 
-    private fun file(context: Context) = AtomicFile(File(context.applicationContext.noBackupFilesDir, FILE))
+    private fun targetFile(context: Context) = File(context.applicationContext.noBackupFilesDir, FILE)
+    private fun file(context: Context) = AtomicFile(targetFile(context))
 
     /** Expired texts leave the file now, not when someone next looks; returns when the next one expires, if any. */
     @Synchronized fun purge(context: Context, now: Long = System.currentTimeMillis()): Long? =
@@ -164,7 +227,7 @@ internal object ClipboardHistory {
     /** The lab turned off: every text goes, from memory and from the phone. */
     @Synchronized fun deleteAll(context: Context) {
         loaded = emptyList(); seen = 0L; offered = 0L
-        file(context).delete()
+        persistence.delete(targetFile(context))
         changed?.invoke()
     }
 
@@ -182,11 +245,24 @@ internal object ClipboardHistory {
     }.getOrDefault(emptyList())
 
     private fun write(context: Context) {
-        val json = JSONObject().put("seen", seen).put("items", JSONArray().apply {
-            loaded.orEmpty().forEach { put(JSONObject().put("text", it.text).put("at", it.copiedAt).put("pinned", it.pinned)) }
+        persistence.save(targetFile(context), Snapshot(seen, loaded.orEmpty().toList()))
+    }
+
+    private fun writeSnapshot(target: File, snapshot: Snapshot) {
+        val json = JSONObject().put("seen", snapshot.seen).put("items", JSONArray().apply {
+            snapshot.items.forEach { put(JSONObject().put("text", it.text).put("at", it.copiedAt).put("pinned", it.pinned)) }
         })
-        val f = file(context)
-        val out = f.startWrite()
-        runCatching { out.write(json.toString().toByteArray()); f.finishWrite(out) }.onFailure { f.failWrite(out) }
+        val bytes = json.toString().toByteArray()
+        val f = AtomicFile(target)
+        runCatching {
+            val out = f.startWrite()
+            try {
+                out.write(bytes)
+                f.finishWrite(out)
+            } catch (t: Throwable) {
+                f.failWrite(out)
+                throw t
+            }
+        }
     }
 }

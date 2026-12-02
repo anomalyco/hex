@@ -4,8 +4,12 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Labs › Keyboard › SwiftKey words (#2802): reading SwiftKey's exports and merging them into Hex's list. */
@@ -75,5 +79,112 @@ class ImportedWordsTest {
     @Test fun wordsTheModelHasAreLeftToIt() {
         val model = TypingModel.file(File("src/main/assets/typing/en.hextm"), "en")
         assertEquals(listOf("Zorbex"), PersonalWords.newTo(model, listOf("Zorbex", "hello", "The")))
+    }
+
+    @Test fun personalWordsCompletionsMatchLinearScanAcrossPrefixesAndLimits() {
+        val en = TypingModel.file(File("src/main/assets/typing/en.hextm"), "en")
+        val generated = (0 until 2_500).map { i ->
+            val stem = Integer.toString(i, 26).map { 'a' + Character.digit(it, 26) }.joinToString("")
+            val suffix = "x".repeat((i % 7) + 1)
+            if (i % 5 == 0) (stem + suffix).replaceFirstChar { it.uppercase() } else stem + suffix
+        }
+        val curated = listOf(
+            "Zorbex", "zorb", "zorba", "zorbi", "zorbs", "zorc", "GitHub", "GitLab",
+            "don't", "d'accord", "o'clock", "o'connor", "aa", "aaa", "zzz", "zzzz",
+        )
+        val personal = PersonalWords(en, curated + generated, emptyMap())
+        val stored = personal.words
+        assertEquals(stored.sortedBy { it.lowercase() }, stored)
+
+        fun expected(prefix: String, limit: Int): List<String> {
+            if (limit <= 0) return emptyList()
+            val lower = prefix.lowercase()
+            return stored.filter { it.lowercase().length > lower.length && it.lowercase().startsWith(lower) }
+                .sortedBy { it.length }
+                .take(limit)
+        }
+
+        val prefixes = listOf(
+            "", "a", "aa", "aaa", "aaaa", "z", "zo", "zor", "zorb", "ZOR", "zorbex",
+            "g", "gi", "git", "d'", "o'", "'", "0", "zzzz", "nonexistent",
+        )
+        for (limit in listOf(0, 1, 2, 4, 12, 100)) {
+            for (prefix in prefixes) {
+                assertEquals("prefix=$prefix limit=$limit", expected(prefix, limit), personal.completions(prefix, limit))
+            }
+        }
+
+        val fr = TypingModel.file(File("src/main/assets/typing/fr.hextm"), "fr")
+        val frenchWords = listOf("œuvre", "œuvres", "été", "étincelle", "d'accord", "d'abord", "ça", "çà")
+        val frenchPersonal = PersonalWords(fr, frenchWords, emptyMap())
+        assertEquals(listOf("œuvre", "œuvres"), frenchPersonal.completions("œ", 4))
+        assertEquals(listOf("été", "étincelle"), frenchPersonal.completions("é", 4))
+        assertEquals(listOf("d'abord", "d'accord"), frenchPersonal.completions("d'", 4))
+    }
+
+    @Test fun completingAcrossFiftyThousandSwiftKeyWordsStaysFast() {
+        val model = TypingModel.file(File("src/main/assets/typing/en.hextm"), "en")
+        val words = ArrayList<String>(ImportedWords.LIMIT)
+        for (i in 0 until ImportedWords.LIMIT) {
+            var n = i
+            val chars = CharArray(5 + (i % 8))
+            for (k in chars.indices) {
+                chars[k] = 'a' + (n % 26)
+                n /= 26
+            }
+            words.add(String(chars))
+        }
+        val personal = PersonalWords(model, words, emptyMap())
+        assertEquals(ImportedWords.LIMIT, personal.size)
+
+        // Warm up JIT before timing 1,000 prefix lookups across all 50,000 words.
+        repeat(50) { personal.completions("s") }
+
+        val queries = listOf("a", "s", "m", "t", "ab", "st", "qu", "z", "za", "zz")
+        val startNs = System.nanoTime()
+        var totalReturned = 0
+        repeat(100) {
+            for (q in queries) {
+                val res = personal.completions(q)
+                assertTrue(res.size <= 4)
+                totalReturned += res.size
+            }
+        }
+        val elapsedMs = (System.nanoTime() - startNs) / 1_000_000
+        assertEquals(4_000, totalReturned)
+        assertTrue("1,000 completions over 50k words took ${elapsedMs}ms", elapsedMs < 500)
+    }
+
+    @Test fun readingImportedWordsMemoizesByLastModifiedAndLength() {
+        val dir = Files.createTempDirectory("hex-imported-words").toFile()
+        try {
+            val file = File(dir, "imported-words.txt")
+            assertEquals(emptyList<String>(), ImportedWords.read(file))
+
+            file.writeText("Zorbex\nWellington\n123\n")
+            val first = ImportedWords.read(file)
+            assertEquals(listOf("Zorbex", "Wellington"), first)
+
+            val second = ImportedWords.read(file)
+            assertSame("unchanged (lastModified, length) reuses cached list", first, second)
+
+            // Changing length invalidates the memo even within the same mtime tick.
+            file.writeText("Zorbex\nWellington\nAuckland\n")
+            val third = ImportedWords.read(file)
+            assertNotSame(first, third)
+            assertEquals(listOf("Zorbex", "Wellington", "Auckland"), third)
+
+            // Changing lastModified with identical byte length also invalidates the memo.
+            val previousMtime = file.lastModified()
+            file.writeText("Zorbex\nWellington\nHamilton\n")
+            file.setLastModified(previousMtime + 2_000)
+            val fourth = ImportedWords.read(file)
+            assertEquals(listOf("Zorbex", "Wellington", "Hamilton"), fourth)
+
+            file.delete()
+            assertEquals(emptyList<String>(), ImportedWords.read(file))
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }
