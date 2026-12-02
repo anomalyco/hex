@@ -7,7 +7,7 @@ use cpal::traits::DeviceTrait;
 
 /// How an input connects, as far as resolving it cares.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum Transport {
+pub(crate) enum Transport {
     /// The internal microphone, switched off while a MacBook's lid is
     /// closed. A built-in headphone-jack input is `Other`.
     BuiltIn,

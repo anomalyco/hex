@@ -55,6 +55,16 @@ impl MicrophoneLinger {
         self.window = Some(window);
     }
 
+    /// The configured post-capture window, if any.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn configured_window(&self) -> Option<Duration> {
+        #[cfg(test)]
+        if self.window.is_some() {
+            return self.window;
+        }
+        window()
+    }
+
     /// [`Self::may_close`] with `window` given, so a test drives it without
     /// this process's settings.
     fn may_close_when_idle(&mut self, now: Instant, window: Option<Duration>) -> bool {

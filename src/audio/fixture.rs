@@ -116,6 +116,7 @@ pub(super) fn open(path: &Path) -> Result<AudioInput> {
         device_name: NAME.into(),
         uid: None,
         selection: Selection::InUse,
+        transport: super::transport::Transport::Other,
         voice_path: super::stream::VoicePath::Raw,
         stream_errors,
         watch_service_restarts: false,
