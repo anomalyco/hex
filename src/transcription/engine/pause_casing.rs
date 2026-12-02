@@ -12,7 +12,7 @@
 /// recased. A trailing period after a word that cannot end a sentence is
 /// dropped from `previous`, and an ordinary word starting `next` loses the
 /// capital it only had because it opened a fresh clip.
-pub(super) fn join(previous: &mut String, next: &str, terms: &[String]) -> String {
+pub(crate) fn join(previous: &mut String, next: &str, terms: &[String]) -> String {
     strip_dangling_period(previous, next);
     lower_start(previous, next, terms)
 }

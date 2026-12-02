@@ -28,7 +28,7 @@ use super::{
     samples_ms, set_owner_only, source_index, wait_for_dictation,
 };
 #[cfg(test)]
-use super::{RollingView, join_timed_entries};
+use super::{RollingView, SpokenTranscript, join_timed_entries};
 
 #[cfg(test)]
 type TestNamer =
@@ -498,7 +498,7 @@ fn transcribe_pending_step(
     }
     let started = Instant::now();
     let result = match model.transcribe_chunk(&chunk) {
-        Ok(Chunked::Done(transcript)) => Ok(transcript),
+        Ok(Chunked::Done(spoken)) => Ok(spoken),
         Ok(Chunked::Preempted) => {
             pending.push_front((index, chunk));
             return PendingStep::Preempted;
@@ -524,7 +524,11 @@ fn transcribe_pending_step(
         );
     }
     match result {
-        Ok(transcript) => track.transcript.accept(&chunk, transcript),
+        Ok(spoken) => {
+            track
+                .transcript
+                .accept_bounded(&chunk, spoken.transcript, spoken.speech_bounds);
+        }
         Err(error) => {
             tracing::warn!(%error, "rolling meeting chunk failed");
             persist_error(directory, &error);
@@ -644,15 +648,18 @@ mod tests {
         fn transcribe_chunk(&mut self, chunk: &Chunk) -> Result<Chunked> {
             self.0 += 1;
             let len_ms = samples_ms(chunk.samples.len()) as i64;
-            Ok(Chunked::Done(Transcript {
-                text: format!("Turn {}.", self.0),
-                segments: vec![TranscriptSegment {
-                    start_ms: 100,
-                    end_ms: len_ms.saturating_sub(100).max(200),
+            Ok(Chunked::Done(
+                Transcript {
                     text: format!("Turn {}.", self.0),
-                }],
-                words: Vec::new(),
-            }))
+                    segments: vec![TranscriptSegment {
+                        start_ms: 100,
+                        end_ms: len_ms.saturating_sub(100).max(200),
+                        text: format!("Turn {}.", self.0),
+                    }],
+                    words: Vec::new(),
+                }
+                .into(),
+            ))
         }
     }
 
@@ -1076,7 +1083,7 @@ mod tests {
         struct NoopTranscriber;
         impl ChunkTranscriber for NoopTranscriber {
             fn transcribe_chunk(&mut self, _: &Chunk) -> Result<Chunked> {
-                Ok(Chunked::Done(Transcript::default()))
+                Ok(Chunked::Done(SpokenTranscript::default()))
             }
         }
 
