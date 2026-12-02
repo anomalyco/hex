@@ -1609,10 +1609,18 @@ pub(super) fn export_markdown(
         .file_name()
         .ok_or_else(|| eyre!("{} has no name", path.display()))?;
     let temporary = folder.join(format!(".{}.tmp", name.to_string_lossy()));
-    let mut file = File::create(&temporary)?;
-    file.write_all(super::markdown::render_document(manifest, entries).as_bytes())?;
-    file.sync_all()?;
-    fs::rename(&temporary, &path)?;
+    let written = (|| -> Result<()> {
+        let mut file = File::create(&temporary)?;
+        file.write_all(super::markdown::render_document(manifest, entries).as_bytes())?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) =
+        written.and_then(|()| crate::durable::rename_atomic(&temporary, &path).map_err(Into::into))
+    {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
     sync_directory(folder)?;
     Ok(path)
 }

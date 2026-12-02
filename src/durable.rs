@@ -8,6 +8,44 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(windows)]
+use std::time::Duration;
+
+/// Atomically replaces `to` with `from`.
+///
+/// On Windows, Defender, Search Indexer, or cloud-sync filter drivers can
+/// briefly hold a handle to a freshly written staging file or the target,
+/// causing `fs::rename` to fail with `ERROR_ACCESS_DENIED (5)` or
+/// `ERROR_SHARING_VIOLATION (32)`. Retry briefly before surfacing the error.
+pub(crate) fn rename_atomic(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
+    #[cfg(windows)]
+    {
+        const ERROR_ACCESS_DENIED: i32 = 5;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        const BACKOFFS_MS: [u64; 7] = [5, 10, 15, 20, 30, 40, 50];
+        let mut attempt = 0;
+        loop {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if attempt < BACKOFFS_MS.len()
+                        && matches!(
+                            error.raw_os_error(),
+                            Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+                        ) =>
+                {
+                    std::thread::sleep(Duration::from_millis(BACKOFFS_MS[attempt]));
+                    attempt += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
 
 /// Flushes a finished file's data to disk.
 pub(crate) fn sync_file(path: &Path) -> io::Result<()> {
@@ -68,7 +106,7 @@ fn write_with_mode(path: &Path, contents: &[u8], private: bool) -> io::Result<()
         file.write_all(contents)?;
         file.sync_all()
     })();
-    if let Err(error) = written.and_then(|()| fs::rename(&staging, path)) {
+    if let Err(error) = written.and_then(|()| rename_atomic(&staging, path)) {
         let _ = fs::remove_file(&staging);
         return Err(error);
     }

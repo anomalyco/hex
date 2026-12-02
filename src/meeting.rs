@@ -1045,23 +1045,39 @@ pub(super) fn publish_transcript_files(
     let labels = Labels::by_track(&manifest.speakers);
     let ndjson_temporary = directory.join("transcript.ndjson.tmp");
     let markdown_temporary = directory.join("transcript.md.tmp");
-    let mut ndjson = BufWriter::new(File::create(&ndjson_temporary)?);
-    let mut markdown = BufWriter::new(File::create(&markdown_temporary)?);
-    set_owner_only(&ndjson_temporary, false)?;
-    set_owner_only(&markdown_temporary, false)?;
-    writeln!(markdown, "# {}\n", display_title(manifest))?;
-    for entry in entries {
-        serde_json::to_writer(&mut ndjson, entry)?;
-        ndjson.write_all(b"\n")?;
-        writeln!(markdown, "{}", markdown::folder_line(labels, entry))?;
+    let written = (|| -> Result<()> {
+        let mut ndjson = BufWriter::new(File::create(&ndjson_temporary)?);
+        let mut markdown = BufWriter::new(File::create(&markdown_temporary)?);
+        set_owner_only(&ndjson_temporary, false)?;
+        set_owner_only(&markdown_temporary, false)?;
+        writeln!(markdown, "# {}\n", display_title(manifest))?;
+        for entry in entries {
+            serde_json::to_writer(&mut ndjson, entry)?;
+            ndjson.write_all(b"\n")?;
+            writeln!(markdown, "{}", markdown::folder_line(labels, entry))?;
+        }
+        ndjson.flush()?;
+        markdown.flush()?;
+        ndjson.get_ref().sync_all()?;
+        markdown.get_ref().sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&ndjson_temporary);
+        let _ = fs::remove_file(&markdown_temporary);
+        return Err(error);
     }
-    ndjson.flush()?;
-    markdown.flush()?;
-    ndjson.get_ref().sync_all()?;
-    markdown.get_ref().sync_all()?;
     sync_directory(directory)?;
-    fs::rename(&ndjson_temporary, directory.join("transcript.ndjson"))?;
-    fs::rename(&markdown_temporary, directory.join("transcript.md"))?;
+    if let Err(error) =
+        crate::durable::rename_atomic(&ndjson_temporary, &directory.join("transcript.ndjson"))
+            .and_then(|()| {
+                crate::durable::rename_atomic(&markdown_temporary, &directory.join("transcript.md"))
+            })
+    {
+        let _ = fs::remove_file(&ndjson_temporary);
+        let _ = fs::remove_file(&markdown_temporary);
+        return Err(error.into());
+    }
     sync_directory(directory)?;
     Ok(())
 }
@@ -1433,13 +1449,21 @@ fn read_manifest(directory: &Path) -> Result<MeetingManifest> {
 fn write_manifest(directory: &Path, manifest: &MeetingManifest) -> Result<()> {
     let temporary = directory.join("manifest.json.tmp");
     let final_path = directory.join("manifest.json");
-    let mut file = BufWriter::new(File::create(&temporary)?);
-    set_owner_only(&temporary, false)?;
-    serde_json::to_writer_pretty(&mut file, manifest)?;
-    file.write_all(b"\n")?;
-    file.flush()?;
-    file.get_ref().sync_all()?;
-    fs::rename(&temporary, &final_path)?;
+    let written = (|| -> Result<()> {
+        let mut file = BufWriter::new(File::create(&temporary)?);
+        set_owner_only(&temporary, false)?;
+        serde_json::to_writer_pretty(&mut file, manifest)?;
+        file.write_all(b"\n")?;
+        file.flush()?;
+        file.get_ref().sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = written
+        .and_then(|()| crate::durable::rename_atomic(&temporary, &final_path).map_err(Into::into))
+    {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
     Ok(sync_directory(directory)?)
 }
 
