@@ -118,18 +118,32 @@ fn retention_description(policy: Policy) -> Option<String> {
 }
 
 /// The steps in order, each with its keys where it has any: one key taps
-/// to start and stop and is held to draw; the capsule's pen draws without
-/// it; Esc stops drawing.
+/// to start and stop and is held to draw, as Shift alone is; the capsule's
+/// pen draws without either, and Shift lifts it; Esc stops drawing.
 fn how_it_works_steps(ui: &Ui, p: Paint) -> Vec<El> {
     let shortcut = ui.settings.capture.hotkey.keycaps();
     let keys = |key: &str, parts: &[String]| Some(super::controls::keycaps(p, key, parts));
-    // Wayland tells Hex nothing of Shift outside its own windows.
-    let draw_how = if cfg!(not(target_os = "linux")) {
-        tr(
-            "While it records, hold the shortcut and move the pointer; no click needed. Shift draws too",
+    // Wayland tells Hex nothing of Shift outside its own windows, so there
+    // the shortcut alone draws and nothing lifts the pen.
+    let shift = cfg!(not(target_os = "linux"));
+    let (draw_keys, draw_how, pen_how) = if shift {
+        (
+            vec![crate::app_settings::Modifier::Shift.keycap().to_string()],
+            tr(
+                "While it records, hold Shift and move the pointer; no click needed. Holding the shortcut draws too",
+            ),
+            tr(
+                "Or click the pen on the bar, then drag to draw. Hold Shift to use the pointer; click the pen again or press Esc to stop",
+            ),
         )
     } else {
-        tr("While it records, hold the shortcut and move the pointer; no click needed")
+        (
+            shortcut.clone(),
+            tr("While it records, hold the shortcut and move the pointer; no click needed"),
+            tr(
+                "Or click the pen on the bar, then drag to draw; click it again or press Esc to stop",
+            ),
+        )
     };
     vec![
         step_row(
@@ -145,7 +159,7 @@ fn how_it_works_steps(ui: &Ui, p: Paint) -> Vec<El> {
             "how-draw",
             2,
             tr("Draw"),
-            keys("how-draw-keys", &shortcut),
+            keys("how-draw-keys", &draw_keys),
             draw_how,
         ),
         step_row(
@@ -154,9 +168,7 @@ fn how_it_works_steps(ui: &Ui, p: Paint) -> Vec<El> {
             3,
             tr("Pen"),
             keys("how-pen-keys", &["Esc".to_string()]),
-            tr(
-                "Or click the pen on the bar, then drag to draw; click it again or press Esc to stop",
-            ),
+            pen_how,
         ),
         step_row(
             p,

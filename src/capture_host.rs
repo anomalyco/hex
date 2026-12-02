@@ -95,7 +95,9 @@ use drawing::end_stroke;
 use drawing::ink_points;
 #[cfg(target_os = "linux")]
 pub use drawing::{InkSpace, draw, pen_button};
-pub use drawing::{KeyUp, annotate_key_down, annotate_key_up, drawing, exit_drawing, toggle_pen};
+pub use drawing::{
+    KeyUp, annotate_key_down, annotate_key_up, drawing, exit_drawing, pen_lit, toggle_pen,
+};
 #[cfg(test)]
 use outcomes::Feed;
 #[cfg(target_os = "macos")]
@@ -1834,6 +1836,9 @@ pub fn quit_scrawl() {
 pub enum Tapped {
     /// A pointer, scroll, or modifier event, in global top-left points.
     Pointer(HostInput),
+    /// Hex's own pen at `x`, `y`, laying ink or not: the Linux overlay's
+    /// pointer, and a stroke's end. Never read as the Shift the user holds.
+    Ink { x: f64, y: f64, inking: bool },
     /// A fresh key press (never an autorepeat) and the modifiers held.
     Key { code: u16, flags: u64 },
 }
@@ -2075,6 +2080,11 @@ impl LiveInput {
                 .map_or(0, |since| since.as_millis() as u64);
             let input = match tapped {
                 Tapped::Pointer(input) => input,
+                // Hex's own pen skips the rules that read the user's keys.
+                Tapped::Ink { x, y, inking } => {
+                    target.sink.ink(t_ms, x, y, inking);
+                    continue;
+                }
                 #[cfg(target_os = "macos")]
                 Tapped::Key { code, flags } => HostInput::Key {
                     name: scrawl_capture::hosted_input::key_name(
@@ -4798,6 +4808,129 @@ mod tests {
         drop(sender);
         live.forward(received);
         assert!(lock(&outcomes).snapshot().recording.unwrap().worked);
+    }
+
+    /// A capture attached over a 400 x 300 target, and its engine's sink.
+    fn shift_capture(name: &str, shift_held: bool) -> (LiveInput, InputSink) {
+        let live = LiveInput(Arc::default());
+        let sink = InputSink::default();
+        *sink.telemetry().target_frame.lock().unwrap() = scrawl_capture::model::TargetFrame {
+            x: 0.0,
+            y: 0.0,
+            width: 400.0,
+            height: 300.0,
+            scale: 1.0,
+        };
+        let bundle = PathBuf::from(name);
+        live.recording(Some(&bundle));
+        let outcomes = SharedOutcomes::default();
+        live.attach(&bundle, sink.clone(), t(0), shift_held, &outcomes);
+        (live, sink)
+    }
+
+    /// Runs the tap's `events` through the `capture-input` thread's loop.
+    fn forwarded(live: &LiveInput, events: Vec<Tapped>) {
+        let (sender, received) = mpsc::sync_channel(events.len());
+        for (index, event) in events.into_iter().enumerate() {
+            sender.send((t(10 * (index as u64 + 1)), event)).unwrap();
+        }
+        drop(sender);
+        live.forward(received);
+    }
+
+    fn moved_to(x: f64, shift: bool) -> Tapped {
+        let modifiers = Modifiers {
+            shift,
+            ..Modifiers::default()
+        };
+        Tapped::Pointer(HostInput::Moved {
+            x,
+            y: 20.0,
+            modifiers,
+        })
+    }
+
+    /// Hex's own stroke end (the held key let go, the pen clicked off) is
+    /// not the user's Shift coming up: the chord's Shift, still down, inks
+    /// only after it came up itself.
+    #[test]
+    fn a_strokes_end_leaves_the_chords_shift_waiting_to_come_up() {
+        let (live, sink) = shift_capture("/chord-shift.scrawl", true);
+        let inking = || sink.telemetry().shift_held.load(Ordering::Acquire);
+        forwarded(&live, vec![moved_to(20.0, true)]);
+        assert!(!inking(), "the chord's Shift is not ink");
+        forwarded(
+            &live,
+            vec![
+                Tapped::Ink {
+                    x: 20.0,
+                    y: 20.0,
+                    inking: false,
+                },
+                moved_to(40.0, true),
+            ],
+        );
+        assert!(!inking(), "a stroke's end is not Shift coming up");
+        forwarded(&live, vec![moved_to(40.0, false), moved_to(60.0, true)]);
+        assert!(inking(), "Shift pressed again draws");
+        live.recording(None);
+    }
+
+    /// Shift alone flips the pen for as long as it is held: off, it draws
+    /// and lights the pen without the overlay taking the pointer; on, it
+    /// ends the stroke under way and hands the pointer back.
+    #[test]
+    fn shift_alone_flips_the_pen_while_held() {
+        let (live, sink) = shift_capture("/shift-flips.scrawl", false);
+        let telemetry = sink.telemetry().clone();
+        let inking = || telemetry.shift_held.load(Ordering::Acquire);
+        let strokes = || telemetry.strokes.lock().unwrap().len();
+        let press = |down| {
+            Tapped::Pointer(HostInput::Button {
+                down,
+                right: false,
+                x: 100.0,
+                y: 20.0,
+                modifiers: Modifiers::default(),
+            })
+        };
+
+        // Pen off: Shift draws as the pointer moves, and letting go commits.
+        forwarded(&live, vec![moved_to(20.0, true), moved_to(60.0, true)]);
+        assert!(inking() && pen_lit());
+        assert!(
+            !drawing(),
+            "Shift's ink never takes the pointer or the keys"
+        );
+        forwarded(&live, vec![moved_to(60.0, false)]);
+        assert!(!inking() && !pen_lit());
+        assert_eq!(strokes(), 1);
+        // A Shift tap that goes nowhere, as for a capital letter, is no ink.
+        forwarded(&live, vec![moved_to(60.0, true), moved_to(60.0, false)]);
+        assert_eq!(strokes(), 1);
+
+        // Pen on: a drag draws; Shift down mid-drag ends the stroke there.
+        toggle_pen();
+        forwarded(
+            &live,
+            vec![press(true), moved_to(120.0, false), moved_to(160.0, false)],
+        );
+        assert!(inking() && drawing() && pen_lit());
+        forwarded(&live, vec![moved_to(160.0, true), moved_to(220.0, true)]);
+        assert!(!inking(), "Shift's moves lay no ink while the pen is on");
+        assert!(!drawing() && !pen_lit(), "the pointer is the app's");
+        assert_eq!(strokes(), 2);
+        // Shift up: the pen is back, its button up until the next press.
+        forwarded(
+            &live,
+            vec![press(false), moved_to(220.0, false), moved_to(260.0, false)],
+        );
+        assert!(drawing() && pen_lit());
+        assert!(!inking());
+        forwarded(&live, vec![press(true), moved_to(300.0, false)]);
+        assert!(inking());
+        live.recording(None);
+        assert!(!drawing() && !pen_lit());
     }
 
     #[test]
