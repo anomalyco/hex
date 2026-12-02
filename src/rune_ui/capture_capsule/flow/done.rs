@@ -103,15 +103,84 @@ pub(super) fn hold_until(phase: &Phase) -> Option<f64> {
     }
 }
 
-/// Backspace in the search: deletes the selection, else the character
-/// before the caret. Keys come through Hex's tap, not Rune's key events.
-pub(super) fn backspace(edit: &mut TextEdit) {
-    let (start, end) = edit.range();
-    let back = edit.text[..start].chars().last().map_or(0, char::len_utf8);
-    if start == end {
-        edit.set_selection(start - back, start);
+/// Applies an editing key from Hex's tap or hook to `edit` through Rune's
+/// `TextEdit::key`, returning true when `edit.text` changed.
+pub(super) fn apply_edit(edit: &mut TextEdit, key: crate::capture_host::EditKey) -> bool {
+    use crate::capture_host::{EditKey, TextStep};
+    use rune::{Key, KeyEvent, Mods};
+
+    let mods = |step: TextStep, shift: bool| Mods {
+        shift,
+        alt: step == TextStep::Word,
+        cmd: step == TextStep::Line,
+        ..Default::default()
+    };
+    let ev = match key {
+        EditKey::Backspace(step) => KeyEvent {
+            key: Key::Backspace,
+            mods: mods(step, false),
+        },
+        EditKey::Delete(step) => KeyEvent {
+            key: Key::Delete,
+            mods: mods(step, false),
+        },
+        EditKey::Left { step, shift } => KeyEvent {
+            key: Key::Left,
+            mods: mods(step, shift),
+        },
+        EditKey::Right { step, shift } => KeyEvent {
+            key: Key::Right,
+            mods: mods(step, shift),
+        },
+        EditKey::Home { shift } => KeyEvent {
+            key: Key::Home,
+            mods: Mods {
+                shift,
+                ..Default::default()
+            },
+        },
+        EditKey::End { shift } => KeyEvent {
+            key: Key::End,
+            mods: Mods {
+                shift,
+                ..Default::default()
+            },
+        },
+        EditKey::SelectAll => KeyEvent {
+            key: Key::Command('a'),
+            mods: Mods {
+                cmd: true,
+                ..Default::default()
+            },
+        },
+    };
+    let before = edit.text.clone();
+    edit.set_single_line(true);
+    edit.focused = true;
+    edit.key(&ev, None);
+    edit.text != before
+}
+
+impl Flow {
+    /// The open search field's editor, when the search is up.
+    pub(crate) fn search_edit(&self) -> Option<&TextEdit> {
+        match &self.phase {
+            Phase::Routed(Routed {
+                open: Some(open), ..
+            }) if open.typing => Some(&open.query),
+            _ => None,
+        }
     }
-    edit.insert("");
+
+    /// Mutable access to the open search field's editor for Rune's `.on_edit`.
+    pub(crate) fn search_edit_mut(&mut self) -> Option<&mut TextEdit> {
+        match &mut self.phase {
+            Phase::Routed(Routed {
+                open: Some(open), ..
+            }) if open.typing => Some(&mut open.query),
+            _ => None,
+        }
+    }
 }
 
 /// The list for `route`: its suggestions, then the newest sessions, and
@@ -519,7 +588,12 @@ pub(super) fn routed_done(routed: &Routed, now: f64) -> Done {
             },
             ask: None,
             open: Some((
-                *open.query.clone(),
+                {
+                    let mut query = (*open.query).clone();
+                    query.set_single_line(true);
+                    query.focused = true;
+                    query
+                },
                 list_for(&routed.route, open, routed.queued),
             )),
             ..base

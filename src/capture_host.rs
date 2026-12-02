@@ -2395,7 +2395,9 @@ impl CaptureShortcut {
 }
 
 use capsule_keys::takes;
-pub use capsule_keys::{CapsuleKey, CapsuleKeys};
+pub use capsule_keys::{CapsuleKey, CapsuleKeys, EditKey, TextStep};
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub use capsule_keys::{ListTap, list_key};
 
 type OnCapsuleKey = Arc<dyn Fn(CapsuleKey) + Send + Sync>;
 
@@ -2516,45 +2518,7 @@ pub fn capsule_key(key: CapsuleKey) -> bool {
     on_key.map(|on_key| on_key(key)).is_some()
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-/// What the tap does with a key press while the list is open.
-#[derive(Debug, Eq, PartialEq)]
-pub enum ListTap {
-    /// Not the list's: ⌘ or ⌃ held, or one of Hex's shortcuts.
-    Pass,
-    /// Kept from the app; the list does nothing with it.
-    Swallow,
-    Key(CapsuleKey),
-}
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-/// The list's reading of a key press, `typed` being what it types in the
-/// active layout.
-pub fn list_key(code: u16, flags: u64, typed: &str) -> ListTap {
-    const COMMAND: u64 = 1 << 20;
-    const CONTROL: u64 = 1 << 18;
-    const SHIFT: u64 = 1 << 17;
-    if flags & (COMMAND | CONTROL) != 0 {
-        return ListTap::Pass;
-    }
-    let key = match code {
-        53 => CapsuleKey::Escape,
-        36 | 76 => CapsuleKey::Return {
-            shift: flags & SHIFT != 0,
-        },
-        48 => CapsuleKey::Tab {
-            shift: flags & SHIFT != 0,
-        },
-        126 => CapsuleKey::Up,
-        125 => CapsuleKey::Down,
-        51 => CapsuleKey::Backspace,
-        _ => match typed.chars().next() {
-            Some(_) if !typed.chars().any(char::is_control) => CapsuleKey::Text(typed.into()),
-            _ => return ListTap::Swallow,
-        },
-    };
-    ListTap::Key(key)
-}
+// `ListTap` and `list_key` live in `capsule_keys`.
 
 /// Waits for `thread` until `deadline`, then leaves it running.
 fn join_by(thread: JoinHandle<()>, deadline: Instant, name: &str) {
@@ -5062,7 +5026,12 @@ mod tests {
         assert!(!capsule_key(CapsuleKey::Text(" ".into())));
         for key in [
             CapsuleKey::Escape,
-            CapsuleKey::Backspace,
+            CapsuleKey::Edit(EditKey::Backspace(TextStep::Char)),
+            CapsuleKey::Edit(EditKey::SelectAll),
+            CapsuleKey::Edit(EditKey::Left {
+                step: TextStep::Char,
+                shift: false,
+            }),
             CapsuleKey::Up,
             CapsuleKey::Down,
             CapsuleKey::Return { shift: false },
@@ -5101,7 +5070,9 @@ mod tests {
         }
         assert!(!capsule_key(CapsuleKey::Text("h".into())));
         assert!(!capsule_key(CapsuleKey::Tab { shift: false }));
-        assert!(!capsule_key(CapsuleKey::Backspace));
+        assert!(!capsule_key(CapsuleKey::Edit(EditKey::Backspace(
+            TextStep::Char
+        ))));
         second.set(CapsuleKeys::List);
         assert!(!suggesting());
         assert!(list_open() && !wants_escape());
@@ -5159,15 +5130,64 @@ mod tests {
         assert_eq!(list_key(48, 0, "\t"), key(CapsuleKey::Tab { shift: false }));
         assert_eq!(list_key(126, 0, ""), key(CapsuleKey::Up));
         assert_eq!(list_key(125, 0, ""), key(CapsuleKey::Down));
-        assert_eq!(list_key(51, 0, "\u{7f}"), key(CapsuleKey::Backspace));
+        assert_eq!(
+            list_key(51, 0, "\u{7f}"),
+            key(CapsuleKey::Edit(EditKey::Backspace(TextStep::Char)))
+        );
+        assert_eq!(
+            list_key(51, option, "\u{7f}"),
+            key(CapsuleKey::Edit(EditKey::Backspace(TextStep::Word)))
+        );
+        assert_eq!(
+            list_key(51, command, "\u{7f}"),
+            key(CapsuleKey::Edit(EditKey::Backspace(TextStep::Line)))
+        );
+        assert_eq!(
+            list_key(117, 0, "\u{f728}"),
+            key(CapsuleKey::Edit(EditKey::Delete(TextStep::Char)))
+        );
+        assert_eq!(
+            list_key(123, 0, ""),
+            key(CapsuleKey::Edit(EditKey::Left {
+                step: TextStep::Char,
+                shift: false,
+            }))
+        );
+        assert_eq!(
+            list_key(124, option | shift, ""),
+            key(CapsuleKey::Edit(EditKey::Right {
+                step: TextStep::Word,
+                shift: true,
+            }))
+        );
+        assert_eq!(
+            list_key(123, command, ""),
+            key(CapsuleKey::Edit(EditKey::Left {
+                step: TextStep::Line,
+                shift: false,
+            }))
+        );
+        assert_eq!(
+            list_key(115, 0, ""),
+            key(CapsuleKey::Edit(EditKey::Home { shift: false }))
+        );
+        assert_eq!(
+            list_key(119, shift, ""),
+            key(CapsuleKey::Edit(EditKey::End { shift: true }))
+        );
+        assert_eq!(
+            list_key(0, command, "a"),
+            key(CapsuleKey::Edit(EditKey::SelectAll))
+        );
         // Digits are typed, never picks: session names have numbers.
         assert_eq!(list_key(18, 0, "1"), key(CapsuleKey::Text("1".into())));
         assert_eq!(list_key(19, shift, "@"), key(CapsuleKey::Text("@".into())));
         assert_eq!(list_key(29, 0, "0"), key(CapsuleKey::Text("0".into())));
         assert_eq!(list_key(18, option, "¡"), key(CapsuleKey::Text("¡".into())));
         assert_eq!(list_key(4, shift, "H"), key(CapsuleKey::Text("H".into())));
-        assert_eq!(list_key(123, 0, ""), ListTap::Swallow);
+        assert_eq!(list_key(116, 0, ""), ListTap::Swallow);
         assert_eq!(list_key(9, command, "v"), ListTap::Pass);
+        assert_eq!(list_key(0, command | shift, "a"), ListTap::Pass);
         assert_eq!(list_key(53, control, "\u{1b}"), ListTap::Pass);
     }
 
