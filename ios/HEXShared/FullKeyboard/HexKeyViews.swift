@@ -269,6 +269,9 @@ final class HexKeyRecordingPanel: UIView {
     var metrics = KeyboardMetrics.portrait { didSet { setNeedsLayout() } }
     /// The Hex key sits on the left (Settings › Keyboard › Hex key): ✓ and ✕ lead.
     var hexOnLeading = false { didSet { if hexOnLeading != oldValue { setNeedsLayout() } } }
+    /// The x's a live dictation keeps to on the split keyboard (`KeyboardLayout.liveColumn`):
+    /// the well, ✕ and ✓ stay between them. nil: the keys' own edges.
+    var column: ClosedRange<CGFloat>? { didSet { if column != oldValue { setNeedsLayout() } } }
 
     init(loudness: @escaping () -> Float) {
         var tuning = DotScopeTuning.bar(leadingInset: 0, trailingInset: 0, fade: 24, spacing: 2.7)
@@ -434,8 +437,8 @@ final class HexKeyRecordingPanel: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let innerLeft = horizontalInset + metrics.side
-        let innerRight = bounds.width - horizontalInset - metrics.side
+        let innerLeft = column?.lowerBound ?? horizontalInset + metrics.side
+        let innerRight = column?.upperBound ?? bounds.width - horizontalInset - metrics.side
         // The strip's pill height, as far below its top as its pills are (on the words' line).
         let rowH = metrics.stripPillHeight
         let rowY = metrics.stripInset
