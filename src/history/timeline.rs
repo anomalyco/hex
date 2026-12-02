@@ -68,9 +68,11 @@ impl<I: Ord> Row<I> {
     }
 }
 
+pub(crate) const MAX_MARKED: usize = 500;
+
 pub fn marked(scope: &Scope<'_>, limit: usize, now: u64) -> impl Iterator<Item = Row<Owner>> {
     scope
-        .rows(limit, now)
+        .rows(limit.min(MAX_MARKED), now)
         .into_iter()
         .map(|(id, ready_at, preview)| Row {
             id: Owner::Paste(PasteId::Capture(id)),
@@ -92,7 +94,7 @@ pub(crate) fn snapshot(
         return Vec::new();
     }
     let mut rows = history
-        .paste_rows(usize::MAX, now)
+        .paste_rows(limit.saturating_add(8), now)
         .into_iter()
         .map(|r| Row {
             id: Owner::Paste(PasteId::Dictation(r.id)),
@@ -174,6 +176,51 @@ mod tests {
         );
         history.clear().unwrap();
         assert!(history.resolve_paste(key, now_ms()).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn paste_last_stays_bounded_and_finds_uncancelled_entry_past_eight_cancels() {
+        use crate::history::{HistoryDraft, HistoryKind};
+        let root = std::env::temp_dir().join(format!(
+            "hex-timeline-bound-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let base = now_ms().saturating_sub(10_000);
+        let mut store = HistoryStore::open(root.join("history.json"), HistoryRetention::Day, base);
+        for i in 0..100u64 {
+            store
+                .record(
+                    HistoryDraft {
+                        kind: HistoryKind::Dictation,
+                        raw_text: format!("entry {i}"),
+                        final_text: format!("entry {i}"),
+                        application: None,
+                        processing: None,
+                        audio_ms: 100,
+                        inference_ms: 10,
+                        total_ms: 20,
+                        recording: None,
+                        model: None,
+                    },
+                    base + i,
+                )
+                .unwrap();
+        }
+        let history = History::new(store);
+        for i in 0..8u64 {
+            let epoch = history.cancel_generation().unwrap();
+            history
+                .keep_cancelled_words(epoch, format!("cancel {i}"), 100)
+                .unwrap();
+        }
+        let check = now_ms() + 1_000;
+        let picked = snapshot(&history, None, 1, check);
+        assert_eq!(picked.len(), 1);
+        assert!(!picked[0].cancelled);
+        assert_eq!(picked[0].preview, "entry 99");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

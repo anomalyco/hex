@@ -303,6 +303,7 @@ pub(crate) enum ListenerCommand {
     /// state machine to finish the capture if it is still hands-free. Its
     /// words come back with the finish, so its job strips the right ones.
     FinishPhrase(String),
+    FinishAtLimit,
 }
 
 impl From<ShortcutCommand> for ListenerCommand {
@@ -984,6 +985,10 @@ impl CommandQueue {
     pub(crate) fn finish_hands_free(&self, phrase: String) {
         let _ = self.self_sender.send(ListenerCommand::FinishPhrase(phrase));
     }
+
+    pub(crate) fn finish_at_limit(&self) {
+        let _ = self.self_sender.send(ListenerCommand::FinishAtLimit);
+    }
 }
 
 /// The monitor thread's side: the state machine and its outputs. Backends
@@ -1100,6 +1105,7 @@ impl Dispatcher {
                     self.pending.push(HotkeyEvent::FinishPhrase(phrase));
                 }
             }
+            ListenerCommand::FinishAtLimit => self.pending.extend(self.state.finish_hands_free()),
         }
     }
 
