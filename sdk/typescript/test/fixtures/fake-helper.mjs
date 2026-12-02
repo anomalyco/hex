@@ -26,7 +26,9 @@ if (process.env.HEX_FAKE_MODE === "bad-handshake") {
   const dictations = new Map()
   const ownerToken = "hex_capture_0000000000000000000000000000000000000000000000000000000000000000"
   let finishAttempts = 0
-  const server = http.createServer((request, response) => {
+  const streamToken = "hex_stream_0000000000000000000000000000000000000000000000000000000000000000"
+  const streamAudio = []
+  const server = http.createServer(async (request, response) => {
     if (request.headers.authorization !== `Bearer ${token}`) {
       response.writeHead(401).end()
       return
@@ -44,6 +46,7 @@ if (process.env.HEX_FAKE_MODE === "bad-handshake") {
         partialTranscripts: false,
         serviceCapture: process.env.HEX_FAKE_SERVICE_CAPTURE === "1",
         outputProcessing: false,
+        ...(process.env.HEX_FAKE_STREAMS === "1" ? { dictationPartials: true, streams: true } : {}),
       }))
       return
     }
@@ -122,7 +125,10 @@ if (process.env.HEX_FAKE_MODE === "bad-handshake") {
     }
     if (process.env.HEX_FAKE_SERVICE_CAPTURE === "1" && request.method === "POST" && url.pathname === "/dictations") {
       const id = 1
-      dictations.set(id, {})
+      const chunks = []
+      request.on("data", (chunk) => chunks.push(chunk))
+      await new Promise((resolve) => request.on("end", resolve))
+      dictations.set(id, { partials: JSON.parse(Buffer.concat(chunks).toString()).partials === true })
       response.writeHead(201, { "content-type": "application/json" })
       response.end(JSON.stringify({ id, ownerToken, sampleRate: 48_000 }))
       return
@@ -147,6 +153,67 @@ if (process.env.HEX_FAKE_MODE === "bad-handshake") {
         response.write('data: {"rmsDb":-24.5,"peakDb":-8}\n\n')
       }
       return
+    }
+    if (process.env.HEX_FAKE_SERVICE_CAPTURE === "1" && request.method === "GET" && url.pathname === "/dictations/1/partials") {
+      if (!dictations.get(1)?.partials) {
+        response.writeHead(404, { "content-type": "application/json" })
+        response.end(JSON.stringify({ code: "dictation-not-found" }))
+        return
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" })
+      response.end('data: {"stable":"so the","tentative":" plan"}\n\n')
+      return
+    }
+    if (process.env.HEX_FAKE_STREAMS === "1" && (url.pathname === "/streams" || url.pathname.startsWith("/streams/"))) {
+      const chunks = []
+      request.on("data", (chunk) => chunks.push(chunk))
+      await new Promise((resolve) => request.on("end", resolve))
+      const body = Buffer.concat(chunks)
+      const json = (status, value) => {
+        response.writeHead(status, { "content-type": "application/json" })
+        response.end(JSON.stringify(value))
+      }
+      if (request.method === "POST" && url.pathname === "/streams") {
+        const create = JSON.parse(body.toString())
+        if (create.sampleRate !== 16000 || create.sampleFormat !== "f32le") return json(400, { code: "invalid-request" })
+        if (create.model !== undefined && create.model !== "parakeet_v2") {
+          return json(409, { code: "model-mismatch", model: "parakeet_v2", language: "en" })
+        }
+        return json(201, {
+          id: 7, ownerToken: streamToken, model: "parakeet_v2", language: "en",
+          sampleRate: 16000, sampleFormat: "f32le", partials: true, leaseMs: 10000,
+        })
+      }
+      if (request.headers["x-hex-stream-token"] !== streamToken || !url.pathname.startsWith("/streams/7/")) {
+        return json(404, { code: "stream-not-found" })
+      }
+      const action = url.pathname.slice("/streams/7/".length)
+      if (request.method === "POST" && action === "audio") {
+        if (request.headers["content-type"] !== "application/octet-stream") return json(415, { code: "unsupported-content-type" })
+        if (body.length > 256 * 1024) return json(413, { code: "audio-too-large" })
+        streamAudio.push(...Array.from({ length: body.length / 4 }, (_, index) => body.readFloatLE(index * 4)))
+        response.writeHead(204).end()
+        return
+      }
+      if (request.method === "POST" && (action === "heartbeat" || action === "cancel")) {
+        response.writeHead(204).end()
+        return
+      }
+      const segment = { segment: 0, startMs: 0, endMs: 500, text: "So the plan." }
+      const final = { text: "So the plan.", segments: [segment], durationMs: streamAudio.length / 16 }
+      if (request.method === "GET" && action === "events") {
+        response.writeHead(200, { "content-type": "text/event-stream" })
+        response.write('data: {"type":"ready","id":7,"model":"parakeet_v2","language":"en","sampleFormat":"f32le","partials":true}\n\n')
+        response.write(": keep-alive\n\n")
+        response.write('data: {"type":"partial","segment":0,"stable":"so the","tentative":" plan"}\n\n')
+        response.write(`data: ${JSON.stringify({ type: "segment", ...segment })}\n\n`)
+        response.end(`data: ${JSON.stringify({ type: "final", ...final })}\n\n`)
+        return
+      }
+      if (request.method === "POST" && action === "finish") {
+        return json(200, url.searchParams.get("process") === "global" ? { ...final, processed: "So the plan!" } : final)
+      }
+      return json(404, { code: "not_found" })
     }
     if (process.env.HEX_FAKE_SERVICE_CAPTURE === "1" && request.method === "GET" && url.pathname === "/dictations/1/audio") {
       response.writeHead(200, { "content-type": "application/octet-stream" })

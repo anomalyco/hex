@@ -29,6 +29,13 @@ describe("capabilities decoding", () => {
     expect(() => decodeCapabilities({ ...capabilities, outputProcessing: "yes" }))
       .toThrowError(expect.objectContaining({ code: "invalid-response" }))
   })
+
+  it.each(["dictationPartials", "streams"])("keeps %s optional and typed", (key) => {
+    expect(decodeCapabilities({ ...capabilities, [key]: true })).toEqual({ ...capabilities, [key]: true })
+    expect(decodeCapabilities({ ...capabilities, [key]: false })).toEqual({ ...capabilities, [key]: false })
+    expect(() => decodeCapabilities({ ...capabilities, [key]: 1 }))
+      .toThrowError(expect.objectContaining({ code: "invalid-response" }))
+  })
 })
 
 describe("transcription decoding", () => {

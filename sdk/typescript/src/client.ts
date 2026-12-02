@@ -1,8 +1,10 @@
 import { HexError } from "./errors.js"
 import { consumeSse } from "./sse.js"
+import { makeStreams } from "./streams.js"
 import {
   decodeCapabilities,
   decodeDictationLevel,
+  decodeDictationPartial,
   decodeDictationStart,
   decodeHealth,
   decodeModels,
@@ -13,6 +15,8 @@ import {
 import type {
   HexClient,
   DictationLevel,
+  DictationPartial,
+  DictationStartOptions,
   ListModelsOptions,
   ModelId,
   PrepareModelOptions,
@@ -187,6 +191,7 @@ export const makeClient = (
     bufferSize: number,
     failureMessage: string,
     consume: (push: (value: A) => void, signal: AbortSignal) => Promise<void>,
+    droppable: (value: A) => boolean = () => true,
   ): AsyncIterable<A> => {
     const values: Array<A> = []
     const controller = new AbortController()
@@ -218,7 +223,11 @@ export const makeClient = (
         waiter.resolve({ value, done: false })
         return
       }
-      if (values.length >= bufferSize) values.shift()
+      if (values.length >= bufferSize) {
+        // Drop the oldest value that may be dropped; keep the rest even past the bound.
+        const index = values.findIndex(droppable)
+        if (index >= 0) values.splice(index, 1)
+      }
       values.push(value)
     }
     const start = () => {
@@ -277,6 +286,22 @@ export const makeClient = (
       })
     })
 
+  const partialStream = (id: number, ownerToken: string): AsyncIterable<DictationPartial> =>
+    boundedStream(8, "HEX dictation partial stream failed", async (push, streamSignal) => {
+      const { response, signal } = await request(
+        `/dictations/${id}/partials`,
+        { headers: dictationHeaders(ownerToken) },
+        streamSignal,
+      )
+      await consumeSse(response, signal, "dictation partial", (data) => {
+        if (data !== "") push(decodeDictationPartial(JSON.parse(data)))
+      })
+    })
+
+  const noPartials: AsyncIterable<DictationPartial> = {
+    [Symbol.asyncIterator]: () => ({ next: async () => ({ value: undefined, done: true }) }),
+  }
+
   const audioStream = (id: number, ownerToken: string): AsyncIterable<Float32Array> =>
     boundedStream(8, "HEX dictation audio stream failed", async (push, streamSignal) => {
       const { response, signal } = await request(
@@ -318,14 +343,17 @@ export const makeClient = (
       }
     })
 
-  const startDictation = async (options: { readonly source: string }) => {
+  const startDictation = async (options: DictationStartOptions) => {
     const { id, ownerToken, sampleRate } = decodeDictationStart(await json(await request("/dictations", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ source: options.source }),
+      body: JSON.stringify(options.partials === true
+        ? { source: options.source, partials: true }
+        : { source: options.source }),
     })))
     const levels = levelStream(id, ownerToken)
     const audio = audioStream(id, ownerToken)
+    const partials = options.partials === true ? partialStream(id, ownerToken) : noPartials
     const headers = dictationHeaders(ownerToken)
     let finished: TranscriptionResult | undefined
     let cancelled = false
@@ -352,6 +380,7 @@ export const makeClient = (
       sampleRate,
       levels,
       audio,
+      partials,
       finish: () => {
         if (finished !== undefined) return Promise.resolve(finished)
         if (cancelled) return Promise.reject(new HexError("request-failed", "HEX dictation was cancelled"))
@@ -390,5 +419,12 @@ export const makeClient = (
     }
   }
 
-  return { health, capabilities, models: { list, prepare }, transcribe, dictation: { start: startDictation } }
+  return {
+    health,
+    capabilities,
+    models: { list, prepare },
+    transcribe,
+    dictation: { start: startDictation },
+    streams: makeStreams({ request, json, boundedStream }),
+  }
 }
