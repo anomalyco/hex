@@ -6,6 +6,7 @@
 //! the screenshot canvas with exact drop coordinates.
 
 use std::ffi::CStr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 use objc2::rc::{Retained, autoreleasepool};
@@ -17,7 +18,7 @@ use objc2_foundation::{NSArray, NSPoint, NSString, NSURL};
 use super::EDITOR;
 use super::image_layer::is_image_path;
 
-const FILE_URL: &str = "public.file-url";
+pub(in super::super) const FILE_URL: &str = "public.file-url";
 const IMAGE_TYPES: [&str; 6] = [
     "public.png",
     "public.jpeg",
@@ -45,7 +46,29 @@ pub(super) fn attach(window_number: Option<u32>) {
             return;
         };
         let view_obj: &AnyObject = &view;
-        if !subclass_view(view_obj) {
+        if !subclass_view(view_obj, "HexEditorDrops_", |b| {
+            // SAFETY: selectors and signatures match AppKit's `NSDraggingDestination`.
+            b.add_method(
+                sel!(draggingEntered:),
+                entered as unsafe extern "C" fn(_, _, _) -> _,
+            );
+            b.add_method(
+                sel!(draggingUpdated:),
+                updated as unsafe extern "C" fn(_, _, _) -> _,
+            );
+            b.add_method(
+                sel!(draggingExited:),
+                exited as unsafe extern "C" fn(_, _, _),
+            );
+            b.add_method(
+                sel!(prepareForDragOperation:),
+                prepare as unsafe extern "C" fn(_, _, _) -> _,
+            );
+            b.add_method(
+                sel!(performDragOperation:),
+                perform as unsafe extern "C" fn(_, _, _) -> _,
+            );
+        }) {
             return;
         }
         let types = registered_types();
@@ -77,45 +100,26 @@ unsafe fn kvo_observed(obj: &AnyObject) -> bool {
     name.to_bytes().starts_with(b"NSKVONotifying_")
 }
 
-unsafe fn subclass_view(view: &AnyObject) -> bool {
+pub(in super::super) unsafe fn subclass_view(
+    view: &AnyObject,
+    prefix: &str,
+    register: impl FnOnce(&mut ClassBuilder),
+) -> bool {
     // SAFETY: `view` is a live ObjC content view on the main thread.
-    if unsafe { has_subclass(view, b"HexEditorDrops_") } {
+    if unsafe { has_subclass(view, prefix.as_bytes()) } {
         return true;
     }
     if unsafe { has_subclass(view, b"RuneDrops_") } || unsafe { kvo_observed(view) } {
         return false;
     }
     let base = view.class();
-    let Ok(name) =
-        std::ffi::CString::new(format!("HexEditorDrops_{}", base.name().to_string_lossy()))
+    let Ok(name) = std::ffi::CString::new(format!("{prefix}{}", base.name().to_string_lossy()))
     else {
         return false;
     };
     let class = match ClassBuilder::new(&name, base) {
         Some(mut b) => {
-            // SAFETY: selectors and signatures match AppKit's `NSDraggingDestination`.
-            unsafe {
-                b.add_method(
-                    sel!(draggingEntered:),
-                    entered as unsafe extern "C" fn(_, _, _) -> _,
-                );
-                b.add_method(
-                    sel!(draggingUpdated:),
-                    updated as unsafe extern "C" fn(_, _, _) -> _,
-                );
-                b.add_method(
-                    sel!(draggingExited:),
-                    exited as unsafe extern "C" fn(_, _, _),
-                );
-                b.add_method(
-                    sel!(prepareForDragOperation:),
-                    prepare as unsafe extern "C" fn(_, _, _) -> _,
-                );
-                b.add_method(
-                    sel!(performDragOperation:),
-                    perform as unsafe extern "C" fn(_, _, _) -> _,
-                );
-            }
+            register(&mut b);
             b.register()
         }
         None => match AnyClass::get(&name) {
@@ -128,7 +132,7 @@ unsafe fn subclass_view(view: &AnyObject) -> bool {
     true
 }
 
-fn file_path(url: &NSString) -> Option<PathBuf> {
+pub(in super::super) fn file_path(url: &NSString) -> Option<PathBuf> {
     let url = NSURL::URLWithString(url)?;
     let url = url.filePathURL()?;
     Some(PathBuf::from(url.path()?.to_string()))
@@ -203,7 +207,7 @@ fn image_bytes_from_item(item: &NSPasteboardItem) -> Option<Vec<u8>> {
     None
 }
 
-unsafe fn drag_location(view: &NSView, info: &AnyObject) -> [f32; 2] {
+pub(in super::super) unsafe fn drag_location(view: &NSView, info: &AnyObject) -> [f32; 2] {
     // SAFETY: `info` is a live `NSDraggingInfo` passed by AppKit on the main thread.
     let p: NSPoint = unsafe { msg_send![info, draggingLocation] };
     let p = view.convertPoint_fromView(p, None);
@@ -215,12 +219,12 @@ unsafe fn drag_location(view: &NSView, info: &AnyObject) -> [f32; 2] {
     [p.x as f32, y as f32]
 }
 
-unsafe fn drag_pasteboard(info: &AnyObject) -> Option<Retained<NSPasteboard>> {
+pub(in super::super) unsafe fn drag_pasteboard(info: &AnyObject) -> Option<Retained<NSPasteboard>> {
     // SAFETY: `info` is a live `NSDraggingInfo` passed by AppKit on the main thread.
     unsafe { msg_send![info, draggingPasteboard] }
 }
 
-unsafe fn drag_view(this: &AnyObject) -> &NSView {
+pub(in super::super) unsafe fn drag_view(this: &AnyObject) -> &NSView {
     // SAFETY: this IMP is installed only on an `NSView` subclass.
     unsafe { &*(this as *const AnyObject).cast::<NSView>() }
 }
@@ -236,75 +240,89 @@ fn set_hover(over: bool) {
     }
 }
 
-const NS_DRAG_OPERATION_NONE: usize = 0;
-const NS_DRAG_OPERATION_COPY: usize = 1;
+pub(in super::super) const NS_DRAG_OPERATION_NONE: usize = 0;
+pub(in super::super) const NS_DRAG_OPERATION_COPY: usize = 1;
 
 unsafe extern "C" fn entered(_this: &AnyObject, _sel: Sel, info: &AnyObject) -> usize {
-    autoreleasepool(|_| {
-        // SAFETY: `info` is a live `NSDraggingInfo` on the main thread.
-        let ok = unsafe { drag_pasteboard(info) }.is_some_and(|pb| has_supported_image(&pb));
-        set_hover(ok);
-        if ok {
-            NS_DRAG_OPERATION_COPY
-        } else {
-            NS_DRAG_OPERATION_NONE
-        }
-    })
+    catch_unwind(AssertUnwindSafe(|| {
+        autoreleasepool(|_| {
+            // SAFETY: `info` is a live `NSDraggingInfo` on the main thread.
+            let ok = unsafe { drag_pasteboard(info) }.is_some_and(|pb| has_supported_image(&pb));
+            set_hover(ok);
+            if ok {
+                NS_DRAG_OPERATION_COPY
+            } else {
+                NS_DRAG_OPERATION_NONE
+            }
+        })
+    }))
+    .unwrap_or(NS_DRAG_OPERATION_NONE)
 }
 
 unsafe extern "C" fn updated(_this: &AnyObject, _sel: Sel, info: &AnyObject) -> usize {
-    autoreleasepool(|_| {
-        // SAFETY: `info` is a live `NSDraggingInfo` on the main thread.
-        let ok = unsafe { drag_pasteboard(info) }.is_some_and(|pb| has_supported_image(&pb));
-        set_hover(ok);
-        if ok {
-            NS_DRAG_OPERATION_COPY
-        } else {
-            NS_DRAG_OPERATION_NONE
-        }
-    })
+    catch_unwind(AssertUnwindSafe(|| {
+        autoreleasepool(|_| {
+            // SAFETY: `info` is a live `NSDraggingInfo` on the main thread.
+            let ok = unsafe { drag_pasteboard(info) }.is_some_and(|pb| has_supported_image(&pb));
+            set_hover(ok);
+            if ok {
+                NS_DRAG_OPERATION_COPY
+            } else {
+                NS_DRAG_OPERATION_NONE
+            }
+        })
+    }))
+    .unwrap_or(NS_DRAG_OPERATION_NONE)
 }
 
-unsafe extern "C" fn exited(_this: &AnyObject, _sel: Sel, _info: &AnyObject) {
-    set_hover(false);
+unsafe extern "C" fn exited(_this: &AnyObject, _sel: Sel, _info: *mut AnyObject) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        set_hover(false);
+    }));
 }
 
 unsafe extern "C" fn prepare(_this: &AnyObject, _sel: Sel, info: &AnyObject) -> Bool {
-    autoreleasepool(|_| {
-        // SAFETY: `info` is a live `NSDraggingInfo` on the main thread.
-        let ok = unsafe { drag_pasteboard(info) }.is_some_and(|pb| has_supported_image(&pb));
-        Bool::new(ok)
-    })
+    catch_unwind(AssertUnwindSafe(|| {
+        autoreleasepool(|_| {
+            // SAFETY: `info` is a live `NSDraggingInfo` on the main thread.
+            let ok = unsafe { drag_pasteboard(info) }.is_some_and(|pb| has_supported_image(&pb));
+            Bool::new(ok)
+        })
+    }))
+    .unwrap_or(Bool::NO)
 }
 
 unsafe extern "C" fn perform(this: &AnyObject, _sel: Sel, info: &AnyObject) -> Bool {
-    autoreleasepool(|_| {
-        set_hover(false);
-        // SAFETY: `this` is our subclassed `NSView` and `info` is a live `NSDraggingInfo`.
-        let point = unsafe { drag_location(drag_view(this), info) };
-        let Some(pb) = (unsafe { drag_pasteboard(info) }) else {
-            return Bool::NO;
-        };
-        let payload = read_pasteboard(&pb);
-        let Some(overlay) = EDITOR.get() else {
-            return Bool::NO;
-        };
-        match payload {
-            DragPayload::Files(files) => {
-                overlay.update(move |s, tx| {
-                    let at = s.overlay_point_to_canvas(point);
-                    s.drop_image_files(&files, at, tx);
-                });
-                Bool::YES
+    catch_unwind(AssertUnwindSafe(|| {
+        autoreleasepool(|_| {
+            set_hover(false);
+            // SAFETY: `this` is our subclassed `NSView` and `info` is a live `NSDraggingInfo`.
+            let point = unsafe { drag_location(drag_view(this), info) };
+            let Some(pb) = (unsafe { drag_pasteboard(info) }) else {
+                return Bool::NO;
+            };
+            let payload = read_pasteboard(&pb);
+            let Some(overlay) = EDITOR.get() else {
+                return Bool::NO;
+            };
+            match payload {
+                DragPayload::Files(files) => {
+                    overlay.update(move |s, tx| {
+                        let at = s.overlay_point_to_canvas(point);
+                        s.drop_image_files(&files, at, tx);
+                    });
+                    Bool::YES
+                }
+                DragPayload::Images(images) => {
+                    overlay.update(move |s, tx| {
+                        let at = s.overlay_point_to_canvas(point);
+                        s.spawn_decode_bytes(images, at, tx);
+                    });
+                    Bool::YES
+                }
+                DragPayload::None => Bool::NO,
             }
-            DragPayload::Images(images) => {
-                overlay.update(move |s, tx| {
-                    let at = s.overlay_point_to_canvas(point);
-                    s.spawn_decode_bytes(images, at, tx);
-                });
-                Bool::YES
-            }
-            DragPayload::None => Bool::NO,
-        }
-    })
+        })
+    }))
+    .unwrap_or(Bool::NO)
 }

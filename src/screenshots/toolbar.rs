@@ -224,7 +224,7 @@ fn start(kind: RecordKind, at: Option<[f64; 2]>) {
 }
 
 /// The input devices a recording can open, less Hex Microphone.
-fn microphones() -> Vec<String> {
+pub(super) fn microphones() -> Vec<String> {
     match crate::audio::input_devices() {
         Ok(devices) => devices
             .names

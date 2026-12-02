@@ -325,6 +325,9 @@ impl Feature {
             Self::MeetingShortcut => {
                 "Start a meeting recording when idle, or stop and transcribe the active one, with a keyboard shortcut (meetings.hotkey)"
             }
+            Self::UnifiedCapture => {
+                "With Screenshots on, the screenshot and record shortcuts open one picker with a bar at the bottom of the display: Screenshot or Record, and Area, Window, or Full screen. Nothing dims until you drag. Holding Shift alone closes the picker and starts an Annotate capture of the window under the pointer, drawing at once. Dragging a card from the corner shows a Trash target beside the stack. Off, the picker, the recording toolbar, and the cards work as before (macOS)"
+            }
         }
     }
 }

@@ -50,6 +50,7 @@ mod text_language;
 mod traditional_chinese;
 mod transcript_edits;
 mod turkish;
+mod unified_capture;
 mod voice_isolation;
 mod voice_remote;
 
@@ -442,6 +443,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(menu::TRANSLATIONS)
         .chain(history::TRANSLATIONS)
         .chain(screenshots::TRANSLATIONS)
+        .chain(unified_capture::TRANSLATIONS)
         .chain(routing::TRANSLATIONS)
         .chain(chinese_output::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
@@ -797,6 +799,8 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/card.rs"),
         #[cfg(hex_capture)]
+        include_str!("../rune_ui/screenshot_thumbnail/trash_zone.rs"),
+        #[cfg(hex_capture)]
         include_str!("../rune_ui/captures.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/editor.rs"),
@@ -834,6 +838,8 @@ mod tests {
         include_str!("../rune_ui/capture_capsule/undo_ring.rs"),
         #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/view.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/picker/unified.rs"),
         include_str!("../rune_ui/settings.rs"),
         include_str!("../rune_ui/shortcut_mode.rs"),
         include_str!("../rune_ui/sound_sets.rs"),

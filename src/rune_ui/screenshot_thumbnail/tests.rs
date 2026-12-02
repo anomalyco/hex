@@ -132,7 +132,7 @@ fn thumbnail_goldens() {
     };
     let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
     let mut misses = Vec::new();
-    for name in ["rest", "hover", "recording", "stack"] {
+    for name in ["rest", "hover", "recording", "stack", "trash", "trash-over"] {
         for dark in [false, true] {
             let theme = if dark { "dark" } else { "light" };
             let name_theme = format!("screenshot-thumbnail-{name}-{theme}");
@@ -140,6 +140,19 @@ fn thumbnail_goldens() {
                 "rest" => Cards::one(desktop([1440, 900], 0), false),
                 "hover" => Cards::one(desktop([1440, 900], 0), true),
                 "recording" => Cards::one(recording(desktop([1440, 900], 0)), false),
+                "trash" => {
+                    let mut cards = stack();
+                    let id = cards.cards[2].id;
+                    cards.dragging = Some(id);
+                    cards
+                }
+                "trash-over" => {
+                    let mut cards = stack();
+                    let id = cards.cards[2].id;
+                    cards.dragging = Some(id);
+                    cards.trash_over = true;
+                    cards
+                }
                 _ => stack(),
             };
             let (w, h, pixels) = render(&gpu, cards, dark);
@@ -447,4 +460,105 @@ fn card_drag_out_allows_in_app_drops_onto_the_editor() {
         let cmd = files::open_in_preview_command(std::path::Path::new("/tmp/shot.png"));
         assert_eq!(cmd.get_program(), "/usr/bin/open");
     }
+}
+
+#[test]
+fn trash_zone_sits_left_of_the_stack_without_overlapping_cards() {
+    for screen in [NOMINAL, PREVIEW, STACK_SCREEN] {
+        let [x, y, w, h] = trash_zone::rect(screen);
+        assert_eq!((w, h), (112.0, 96.0));
+        assert!(x >= INSET);
+        assert!(y >= INSET);
+        let stack_left = screen.0 - INSET - CARD_MAX.0;
+        assert!(
+            x + w + GAP <= stack_left + 0.01,
+            "trash rect {:?} overlaps stack at {stack_left} on {screen:?}",
+            [x, y, w, h]
+        );
+        assert_eq!(y + h, screen.1 - INSET);
+    }
+}
+
+#[test]
+fn trash_target_validates_point_and_exact_dragged_card_path() {
+    trash_zone::clear();
+    let rect = trash_zone::rect(NOMINAL);
+    let inside = [rect[0] + rect[2] * 0.5, rect[1] + rect[3] * 0.5];
+    let outside = [rect[0] - 10.0, rect[1] + 10.0];
+    let dragged = PathBuf::from("/tmp/dragged-card.png");
+    let other = PathBuf::from("/tmp/other-file.png");
+
+    assert!(!trash_zone::over(inside, &dragged));
+    trash_zone::publish(42, dragged.clone(), rect);
+
+    assert!(!trash_zone::over(outside, &dragged));
+    assert!(!trash_zone::over(inside, &other));
+    assert!(trash_zone::over(inside, &dragged));
+
+    assert_eq!(trash_zone::take_if_over(outside, &dragged), None);
+    assert_eq!(trash_zone::take_if_over(inside, &other), None);
+    assert_eq!(trash_zone::take_if_over(inside, &dragged), Some(42));
+    // Consumed once.
+    assert_eq!(trash_zone::take_if_over(inside, &dragged), None);
+    assert!(!trash_zone::over(inside, &dragged));
+}
+
+#[test]
+fn card_drag_state_requires_lab_and_blocks_auto_close() {
+    trash_zone::clear();
+    let mut cards = Cards::still(
+        vec![shot([800, 600]), shot([800, 600])],
+        (800.0, 600.0),
+        None,
+    );
+    let mut tx = Tx::default();
+    let (older, newer) = (cards.cards[0].id, cards.cards[1].id);
+    let newer_path = cards.cards[1].shot.path.clone();
+
+    // Lab off: drag_began does nothing.
+    cards.drag_began_with(newer, &mut tx, false);
+    assert_eq!(cards.dragging, None);
+    assert!(!cards.trash_over);
+
+    // Lab on: drag_began tracks the dragged card and publishes the Trash target.
+    cards.drag_began_with(newer, &mut tx, true);
+    assert_eq!(cards.dragging, Some(newer));
+    let rect = trash_zone::rect(cards.screen);
+    let inside = [rect[0] + 20.0, rect[1] + 20.0];
+    assert!(trash_zone::over(inside, &newer_path));
+
+    // Hover state toggles while dragging.
+    cards.trash_hover(true, &mut tx);
+    assert!(cards.trash_over);
+
+    // While dragging, the dragged card does not auto-close, while the other does.
+    step(&mut cards, 0.0, &mut tx, true);
+    step(&mut cards, AUTO_CLOSE_S, &mut tx, true);
+    assert_eq!(cards.cards.len(), 1);
+    assert_eq!(cards.cards[0].id, newer);
+    assert_ne!(cards.cards[0].id, older);
+
+    // Ending the drag clears dragging, trash_over, and the published target.
+    cards.drag_ended(newer, &mut tx);
+    assert_eq!(cards.dragging, None);
+    assert!(!cards.trash_over);
+    assert!(!trash_zone::over(inside, &newer_path));
+
+    // Hovering after drag end stays false.
+    cards.trash_hover(true, &mut tx);
+    assert!(!cards.trash_over);
+
+    // A lent card cannot begin a drag-to-Trash session.
+    cards.cards[0].lent = Lent::Lending;
+    cards.drag_began_with(newer, &mut tx, true);
+    assert_eq!(cards.dragging, None);
+    cards.cards[0].lent = Lent::No;
+
+    // Trash hover deduplication resets on clear/publish so a subsequent drag never desyncs.
+    trash_zone::publish(newer, newer_path.clone(), rect);
+    assert!(trash_zone::set_hover(true));
+    assert!(!trash_zone::set_hover(true));
+    trash_zone::clear();
+    trash_zone::publish(newer, newer_path, rect);
+    assert!(trash_zone::set_hover(true));
 }

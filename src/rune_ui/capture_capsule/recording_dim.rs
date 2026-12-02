@@ -164,7 +164,13 @@ pub(crate) fn view(s: &DimState, cx: &mut Cx<DimState>) -> El {
             .size(w, h)
             .opacity(if s.on { 1.0 } else { 0.0 })
             .opacity_motion(FADE)
-            .child(picker::dim(p, s.kind, [x - dx, y - dy, tw, th], false)),
+            .child(picker::dim(
+                p,
+                s.kind,
+                [x - dx, y - dy, tw, th],
+                false,
+                picker::unified::Look::Classic,
+            )),
     )
 }
 
