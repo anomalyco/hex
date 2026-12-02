@@ -113,6 +113,50 @@ struct HttpContext {
     meeting_events: meeting_events::Source,
     processing: processing::Processing,
     timestamps: timestamps::Timestamps,
+    /// Admitted long-lived responses, each on its own thread; `serve` joins
+    /// them at shutdown.
+    stream_threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// What an admitted long-lived response (server-sent events, audio, model
+/// preparation) does with its connection.
+type Streaming = Box<dyn FnOnce(&mut TcpStream, &HttpContext) + Send>;
+
+/// Runs an admitted long-lived response on its own thread, so open streams
+/// never hold the [`HTTP_WORKERS`] that answer short requests such as
+/// `/health`, `/heartbeat` and `/finish`. Whether the thread started; when
+/// it did not, the connection closes unanswered.
+fn spawn_streaming(
+    context: &Arc<HttpContext>,
+    mut stream: TcpStream,
+    streaming: Streaming,
+) -> bool {
+    let mut threads = context
+        .stream_threads
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    let (finished, running): (Vec<_>, Vec<_>) =
+        threads.drain(..).partition(JoinHandle::is_finished);
+    *threads = running;
+    for thread in finished {
+        if thread.join().is_err() {
+            tracing::error!("local API stream panicked");
+        }
+    }
+    let thread_context = context.clone();
+    match thread::Builder::new()
+        .name("local-api-stream".into())
+        .spawn(move || streaming(&mut stream, &*thread_context))
+    {
+        Ok(thread) => {
+            threads.push(thread);
+            true
+        }
+        Err(error) => {
+            tracing::error!(%error, "could not start a local API stream");
+            false
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -303,6 +347,7 @@ impl LocalApi {
             meeting_events,
             processing: options.processing,
             timestamps: options.timestamps,
+            stream_threads: Mutex::default(),
         };
         let (ready, readiness) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
@@ -530,6 +575,18 @@ fn serve(listener: TcpListener, context: HttpContext, ready: mpsc::SyncSender<bo
             tracing::error!("local API HTTP worker panicked during shutdown");
         }
     }
+    // The workers are gone, so no stream starts after this take.
+    let streams = std::mem::take(
+        &mut *context
+            .stream_threads
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()),
+    );
+    for stream in streams {
+        if stream.join().is_err() {
+            tracing::error!("local API stream panicked during shutdown");
+        }
+    }
 }
 
 /// Sleeps until `listener` has a connection to accept, or `limit` passes.
@@ -572,6 +629,17 @@ fn wake_acceptor(port: u16) {
     let _ = TcpStream::connect_timeout(&address, WAKE_TIMEOUT);
 }
 
+/// Makes an accepted connection block for up to [`CONNECTION_TIMEOUT`].
+/// Windows (and BSD-derived systems) can hand `accept` results the
+/// listener's non-blocking mode, under which every read returns `WouldBlock`
+/// at once and the request loops spin instead of waiting.
+fn prepare_connection(stream: &TcpStream) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    let _ = stream.set_nodelay(true);
+    stream.set_read_timeout(Some(CONNECTION_TIMEOUT))?;
+    stream.set_write_timeout(Some(CONNECTION_TIMEOUT))
+}
+
 fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContext>) {
     loop {
         let stream = pending
@@ -581,13 +649,8 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
         let Ok(mut stream) = stream else {
             return;
         };
-        let _ = stream.set_nodelay(true);
-        if let Err(error) = stream.set_read_timeout(Some(CONNECTION_TIMEOUT)) {
-            tracing::debug!(%error, "could not set local API read timeout");
-            continue;
-        }
-        if let Err(error) = stream.set_write_timeout(Some(CONNECTION_TIMEOUT)) {
-            tracing::debug!(%error, "could not set local API write timeout");
+        if let Err(error) = prepare_connection(&stream) {
+            tracing::debug!(%error, "could not prepare local API connection");
             continue;
         }
         let action = match read_request(&mut stream, &context.shutdown) {
@@ -608,14 +671,23 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
                 }
             }
             RequestAction::Prepare { model, selection } => {
-                stream_model_prepare(
-                    &mut stream,
-                    model,
-                    selection,
-                    context.model_preparing.clone(),
-                    &context.shutdown,
-                    context.transcription.clone(),
+                let started = spawn_streaming(
+                    &context,
+                    stream,
+                    Box::new(move |stream: &mut TcpStream, context: &HttpContext| {
+                        stream_model_prepare(
+                            stream,
+                            model,
+                            selection,
+                            context.model_preparing.clone(),
+                            &context.shutdown,
+                            context.transcription.clone(),
+                        );
+                    }),
                 );
+                if !started {
+                    context.model_preparing.store(false, Ordering::Release);
+                }
             }
             RequestAction::Transcribe {
                 selection,
@@ -678,11 +750,25 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
                 owner_token,
                 action,
             } => {
-                dictation::handle(&mut stream, id, owner_token, action, &context);
+                if let Some(streaming) =
+                    dictation::handle(&mut stream, id, owner_token, action, &context)
+                {
+                    spawn_streaming(&context, stream, streaming);
+                }
             }
-            RequestAction::Stream(action) => streams::handle(&mut stream, action, &context),
+            RequestAction::Stream(action) => {
+                if let Some(streaming) = streams::handle(&mut stream, action, &context) {
+                    spawn_streaming(&context, stream, streaming);
+                }
+            }
             RequestAction::MeetingEvents(subscription) => {
-                meeting_events::stream(&mut stream, subscription, &context);
+                spawn_streaming(
+                    &context,
+                    stream,
+                    Box::new(move |stream: &mut TcpStream, context: &HttpContext| {
+                        meeting_events::stream(stream, subscription, context);
+                    }),
+                );
             }
         }
     }
@@ -1016,22 +1102,25 @@ fn selection_query(path: &str) -> std::result::Result<SelectionQuery, &'static s
     Ok(selection)
 }
 
+/// Whether the client's socket failed. Peeks without blocking, so a quiet
+/// keep-alive client never holds a poll for the read timeout.
 fn client_aborted(stream: &TcpStream) -> bool {
+    if stream.set_nonblocking(true).is_err() {
+        return true;
+    }
     let mut byte = [0_u8; 1];
-    match stream.peek(&mut byte) {
+    let aborted = match stream.peek(&mut byte) {
         // A read-side EOF can be a valid HTTP client half-close; only a socket
         // error proves the client cannot receive the response.
         Ok(_) => false,
-        Err(error)
-            if matches!(
-                error.kind(),
-                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-            ) =>
-        {
-            false
-        }
-        Err(_) => true,
-    }
+        Err(error) => !matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::Interrupted
+        ),
+    };
+    stream.set_nonblocking(false).is_err() || aborted
 }
 
 fn model_prepare_path(path: &str) -> Option<&str> {
@@ -1357,6 +1446,29 @@ mod tests {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
     /// How long a test waits on another thread before failing instead of hanging.
     const TEST_WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn accepted_connections_wait_for_the_read_timeout_instead_of_spinning() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+        // What Windows hands back from a non-blocking listener.
+        stream.set_nonblocking(true).unwrap();
+
+        prepare_connection(&stream).unwrap();
+        let started = Instant::now();
+        let error = stream.read(&mut [0_u8; 1]).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ));
+        assert!(started.elapsed() >= CONNECTION_TIMEOUT / 2);
+
+        let started = Instant::now();
+        assert!(!client_aborted(&stream));
+        assert!(started.elapsed() < CONNECTION_TIMEOUT / 2);
+        drop(client);
+    }
 
     #[test]
     fn authenticated_server_reports_live_health_and_cleans_up_discovery() {
@@ -2091,6 +2203,7 @@ mod tests {
             meeting_events: meeting_events::Source::default(),
             processing: Processing::default(),
             timestamps: Timestamps::default(),
+            stream_threads: Mutex::default(),
         };
         let action = handle_request(
             HttpRequest {
@@ -2228,6 +2341,186 @@ mod tests {
         let second = generate_token().unwrap();
         assert!(valid_token(&first));
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn open_streams_never_hold_the_workers_that_answer_short_requests() {
+        static HUB: crate::meeting::finished_events::Hub =
+            crate::meeting::finished_events::Hub::new();
+        let directory = temp_directory();
+        let events = EventLog::create(&directory.join("events.ndjson")).unwrap();
+        let (sender, controls) = mpsc::sync_channel(8);
+        let mut api = LocalApi::start_with_meeting_events(
+            None,
+            Arc::new(test_health),
+            events,
+            LocalApiOptions {
+                dictation_control: Some(sender),
+                ..Default::default()
+            },
+            None,
+            meeting_events::Source { hub: &HUB },
+        )
+        .unwrap();
+        let port = api.document.port;
+        let token = api.document.token.clone();
+        let (attached, audio_attached) = mpsc::channel();
+        // A capture loop that holds each dictation's levels and audio open
+        // until its finish.
+        let controller = thread::spawn(move || {
+            type Held = (
+                u64,
+                mpsc::SyncSender<crate::dictation::service::DictationLevel>,
+                Option<mpsc::SyncSender<crate::dictation::service::DictationAudioChunk>>,
+            );
+            let mut held: Vec<Held> = Vec::new();
+            let mut next_id = 1_u64;
+            let mut finished = 0;
+            while finished < 2 {
+                match next_dictation_control(&controls) {
+                    DictationControl::Start { levels, reply, .. } => {
+                        reply
+                            .send(Ok(crate::dictation::service::ProgrammaticDictationStart {
+                                id: next_id,
+                                sample_rate: 16_000,
+                            }))
+                            .unwrap();
+                        levels
+                            .send(crate::dictation::service::DictationLevel {
+                                rms_db: -20.0,
+                                peak_db: -6.0,
+                            })
+                            .unwrap();
+                        held.push((next_id, levels, None));
+                        next_id += 1;
+                    }
+                    DictationControl::AttachAudio {
+                        id, audio, reply, ..
+                    } => {
+                        reply.send(Ok(())).unwrap();
+                        let dictation = held
+                            .iter_mut()
+                            .find(|(held_id, _, _)| *held_id == id)
+                            .unwrap();
+                        dictation.2 = Some(audio);
+                        attached.send(id).unwrap();
+                    }
+                    DictationControl::Heartbeat { reply, .. } => reply.send(Ok(())).unwrap(),
+                    DictationControl::Finish { id, reply, .. } => {
+                        held.retain(|(held_id, _, _)| *held_id != id);
+                        reply
+                            .send(Ok(crate::dictation::service::ProgrammaticDictationResult {
+                                transcript: format!("dictation {id}"),
+                                duration_ms: 10,
+                            }))
+                            .unwrap();
+                        finished += 1;
+                    }
+                    DictationControl::Cancel { .. } => panic!("unexpected cancel"),
+                }
+            }
+        });
+
+        let body = r#"{"source":"streams"}"#;
+        let start = || {
+            let response = raw_request(
+                port,
+                &format!(
+                    "POST /dictations HTTP/1.1\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                ),
+            );
+            assert!(response.starts_with("HTTP/1.1 201"), "{response}");
+            let started = serde_json::from_str::<serde_json::Value>(response_body(&response)).unwrap();
+            (
+                started["id"].as_u64().unwrap(),
+                started["ownerToken"].as_str().unwrap().to_owned(),
+            )
+        };
+        let dictations = [start(), start()];
+
+        // Five long-lived responses, more than there are HTTP workers.
+        let mut subscriber = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        subscriber.set_read_timeout(Some(TEST_WAIT)).unwrap();
+        subscriber
+            .write_all(
+                format!(
+                    "GET {} HTTP/1.1\r\nAuthorization: Bearer {token}\r\nConnection: close\r\n\r\n",
+                    meeting_events::PATH
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let mut headers = Vec::new();
+        let mut byte = [0_u8; 1];
+        while !headers.ends_with(b"\r\n\r\n") {
+            assert_eq!(subscriber.read(&mut byte).unwrap(), 1);
+            headers.push(byte[0]);
+        }
+        assert!(headers.starts_with(b"HTTP/1.1 200"));
+
+        let (subscribed, levels_subscribed) = mpsc::channel();
+        let mut streams = Vec::new();
+        for (id, owner_token) in &dictations {
+            let (level_token, level_owner, subscribed) =
+                (token.clone(), owner_token.clone(), subscribed.clone());
+            let id = *id;
+            streams.push(thread::spawn(move || {
+                raw_request_signalling(
+                    port,
+                    &format!(
+                        "GET /dictations/{id}/levels HTTP/1.1\r\nAuthorization: Bearer {level_token}\r\nX-Hex-Dictation-Token: {level_owner}\r\nConnection: close\r\n\r\n"
+                    ),
+                    b"rmsDb",
+                    subscribed,
+                )
+            }));
+            let (audio_token, audio_owner) = (token.clone(), owner_token.clone());
+            streams.push(thread::spawn(move || {
+                request_bytes(
+                    port,
+                    &audio_token,
+                    &audio_owner,
+                    &format!("/dictations/{id}/audio"),
+                )
+            }));
+        }
+        for _ in &dictations {
+            levels_subscribed.recv_timeout(TEST_WAIT).unwrap();
+            audio_attached.recv_timeout(TEST_WAIT).unwrap();
+        }
+
+        let started = Instant::now();
+        let health = request(port, Some(&token), "/health");
+        assert!(health.starts_with("HTTP/1.1 200"), "{health}");
+        let (first_id, first_owner) = &dictations[0];
+        let heartbeat = request_with_dictation_token(
+            port,
+            &token,
+            first_owner,
+            "POST",
+            &format!("/dictations/{first_id}/heartbeat"),
+        );
+        assert!(heartbeat.starts_with("HTTP/1.1 204"), "{heartbeat}");
+        for (id, owner_token) in &dictations {
+            let finish = request_with_dictation_token(
+                port,
+                &token,
+                owner_token,
+                "POST",
+                &format!("/dictations/{id}/finish"),
+            );
+            assert!(finish.starts_with("HTTP/1.1 200"), "{finish}");
+        }
+        assert!(started.elapsed() < Duration::from_secs(2));
+
+        for stream in streams {
+            assert!(stream.join().unwrap().starts_with(b"HTTP/1.1 200"));
+        }
+        drop(subscriber);
+        controller.join().unwrap();
+        api.shutdown();
+        fs::remove_dir_all(directory).unwrap();
     }
 
     fn start_published(discovery_path: PathBuf, events: EventLog) -> Result<LocalApi> {
