@@ -90,6 +90,10 @@ impl WavSpanReader {
         None
     }
 
+    pub(super) fn covers_ms(&self, end_ms: u64) -> bool {
+        (end_ms as usize).saturating_mul(SAMPLE_RATE / 1_000) <= self.total_frames
+    }
+
     /// Reads `[start_ms, end_ms)` mono samples and whether `end_ms` was fully
     /// covered by the file on disk (false when clamped at a growing WAV tail).
     pub(super) fn read_range_ms(&mut self, start_ms: u64, end_ms: u64) -> Option<(Vec<f32>, bool)> {

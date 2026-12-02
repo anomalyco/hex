@@ -12,7 +12,9 @@
 //! reader's pace, taking a look away, or distrusting it, can only turn
 //! stretches unknown.
 
-use super::evidence::{Evidence, Interval, Participant, ParticipantKey, Untrusted};
+#[cfg(test)]
+use super::evidence::Interval;
+use super::evidence::{Evidence, Participant, ParticipantKey, Untrusted};
 
 /// How often the reader looks at the call window.
 pub(super) const POLL_MS: u64 = 500;
@@ -29,9 +31,10 @@ const BREATH_SPAN_MS: u64 = 2 * POLL_MS + POLL_MS / 2;
 
 /// A look whose read took longer than this may carry a stale speaking mark
 /// from a frozen renderer, so it counts as cut short.
-const MAX_LOOK_MS: u64 = 600;
+pub(super) const MAX_LOOK_MS: u64 = 600;
 
 /// Everyone the call app showed on the call.
+#[derive(Clone, Default)]
 pub(super) struct Roster(Vec<Participant>);
 
 impl Roster {
@@ -76,9 +79,17 @@ impl Roster {
         remote.next().is_none().then_some(only.key)
     }
 
-    fn local(&self) -> Option<ParticipantKey> {
+    pub(super) fn local(&self) -> Option<ParticipantKey> {
         let local = self.0.iter().find(|person| person.is_local)?;
         Some(local.key)
+    }
+
+    pub(super) fn named_remotes(&self) -> Vec<ParticipantKey> {
+        self.0
+            .iter()
+            .filter(|person| !person.is_local && person.name.is_some())
+            .map(|person| person.key)
+            .collect()
     }
 }
 
@@ -92,8 +103,8 @@ pub(super) enum Blind {
 }
 
 /// What one look saw.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Look {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Look {
     Holder(ParticipantKey),
     /// Only the local user's tile was lit: nobody remote holds `system.wav`,
     /// and a fresh local turn cuts short the prior remote speaker's mark.
@@ -103,11 +114,11 @@ enum Look {
 }
 
 /// One timed look at the call window.
-#[derive(Clone, Copy)]
-struct Poll {
-    at_ms: u64,
-    look: Look,
-    local_speaking: bool,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Poll {
+    pub(super) at_ms: u64,
+    pub(super) look: Look,
+    pub(super) local_speaking: bool,
 }
 
 /// The floor over one stretch of time.
@@ -168,69 +179,112 @@ impl State {
     }
 }
 
+pub(super) fn remote_poll(line: &Evidence, roster: &Roster) -> Option<Poll> {
+    match line {
+        Evidence::Floor { at_ms, took_ms, .. } if *took_ms > MAX_LOOK_MS => Some(Poll {
+            at_ms: *at_ms,
+            look: Look::Blind(Blind::Untrusted(Untrusted::CutShort)),
+            local_speaking: false,
+        }),
+        Evidence::Floor {
+            at_ms,
+            holder,
+            local_speaking,
+            ..
+        } => Some(Poll {
+            at_ms: *at_ms,
+            // The local user is recorded on the microphone track, never
+            // on `system.wav`, so a lone local speaking mark means no
+            // remote tile is lit rather than a competing remote speaker.
+            look: match holder {
+                Some(holder) if roster.is_remote(*holder) => Look::Holder(*holder),
+                Some(holder) if roster.person(*holder).is_some() => Look::Local,
+                Some(_) => Look::Blind(Blind::Unobserved),
+                None => Look::Nobody,
+            },
+            local_speaking: *local_speaking,
+        }),
+        Evidence::Untrusted { at_ms, reason } => Some(Poll {
+            at_ms: *at_ms,
+            look: Look::Blind(Blind::Untrusted(*reason)),
+            local_speaking: false,
+        }),
+        Evidence::Participant(_) | Evidence::Correction(_) => None,
+    }
+}
+
+pub(super) fn local_poll(line: &Evidence, roster: &Roster, local: ParticipantKey) -> Option<Poll> {
+    match line {
+        Evidence::Floor { at_ms, took_ms, .. } if *took_ms > MAX_LOOK_MS => Some(Poll {
+            at_ms: *at_ms,
+            look: Look::Blind(Blind::Untrusted(Untrusted::CutShort)),
+            local_speaking: false,
+        }),
+        Evidence::Floor {
+            at_ms,
+            holder,
+            local_speaking,
+            ..
+        } => Some(Poll {
+            at_ms: *at_ms,
+            look: if *local_speaking || *holder == Some(local) {
+                Look::Holder(local)
+            } else if holder.is_some_and(|holder| roster.person(holder).is_none()) {
+                Look::Blind(Blind::Unobserved)
+            } else {
+                Look::Nobody
+            },
+            local_speaking: false,
+        }),
+        Evidence::Untrusted { at_ms, reason } => Some(Poll {
+            at_ms: *at_ms,
+            look: Look::Blind(Blind::Untrusted(*reason)),
+            local_speaking: false,
+        }),
+        Evidence::Participant(_) | Evidence::Correction(_) => None,
+    }
+}
+
 /// The floor across a whole recording: each state holds from its time until
 /// the next one's. Times are signed because speech can be placed before the
 /// first look.
-pub(super) struct Floor(Vec<(i64, State, bool)>);
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct Floor(pub(super) Vec<(i64, State, bool)>);
 
 impl Floor {
     /// The floor as the reader saw it, on the call app's own timing. A look
     /// that names someone the call app never showed is no look.
+    #[cfg(test)]
     pub(super) fn seen(evidence: &[Evidence], roster: &Roster) -> Self {
         let mut polls = evidence
             .iter()
-            .filter_map(|line| match line {
-                Evidence::Floor { at_ms, took_ms, .. } if *took_ms > MAX_LOOK_MS => Some(Poll {
-                    at_ms: *at_ms,
-                    look: Look::Blind(Blind::Untrusted(Untrusted::CutShort)),
-                    local_speaking: false,
-                }),
-                Evidence::Floor {
-                    at_ms,
-                    holder,
-                    local_speaking,
-                    ..
-                } => Some(Poll {
-                    at_ms: *at_ms,
-                    // The local user is recorded on the microphone track, never
-                    // on `system.wav`, so a lone local speaking mark means no
-                    // remote tile is lit rather than a competing remote speaker.
-                    look: match holder {
-                        Some(holder) if roster.is_remote(*holder) => Look::Holder(*holder),
-                        Some(holder) if roster.person(*holder).is_some() => Look::Local,
-                        Some(_) => Look::Blind(Blind::Unobserved),
-                        None => Look::Nobody,
-                    },
-                    local_speaking: *local_speaking,
-                }),
-                Evidence::Untrusted { at_ms, reason } => Some(Poll {
-                    at_ms: *at_ms,
-                    look: Look::Blind(Blind::Untrusted(*reason)),
-                    local_speaking: false,
-                }),
-                Evidence::Participant(_) | Evidence::Correction(_) => None,
-            })
+            .filter_map(|line| remote_poll(line, roster))
             .collect::<Vec<_>>();
         polls.sort_by_key(|poll| poll.at_ms);
         bridge_breaths(&mut polls, roster);
         Self::from_polls(&polls, roster)
     }
 
-    fn from_polls(polls: &[Poll], roster: &Roster) -> Self {
+    pub(super) fn from_polls(polls: &[Poll], roster: &Roster) -> Self {
         let mut floor = Self(vec![(i64::MIN, State::Unknown(Blind::Unobserved), false)]);
-        for (index, poll) in polls.iter().enumerate() {
+        floor.extend_from_polls(polls, 0, roster);
+        floor
+    }
+
+    pub(super) fn extend_from_polls(&mut self, polls: &[Poll], from_index: usize, roster: &Roster) {
+        for index in from_index..polls.len() {
+            let poll = polls[index];
             let (state, cut_by_local) = match polls.get(index + 1) {
                 Some(next) if next.at_ms - poll.at_ms <= POLL_REACH_MS => {
                     let cut = matches!(poll.look, Look::Holder(who) if roster.is_remote(who))
                         && !poll.local_speaking
                         && next.look == Look::Local;
-                    (State::between(*poll, *next, roster), cut)
+                    (State::between(poll, *next, roster), cut)
                 }
                 _ => (State::Unknown(Blind::Unobserved), false),
             };
-            floor.push_with_cut(poll.at_ms as i64, state, cut_by_local);
+            self.push_with_cut(poll.at_ms as i64, state, cut_by_local);
         }
-        floor
     }
 
     /// The floor as it bears on what was heard. The call app marks a
@@ -239,10 +293,23 @@ impl Floor {
     /// else, its last `trim_ms` may be the mark lingering, so that much of
     /// it becomes a tail (none when `trim_ms` is no more than `lag_ms`).
     pub(super) fn heard(&self, lag_ms: u64, trim_ms: u64) -> Self {
-        let (lag, trim) = (lag_ms as i64, trim_ms as i64);
         let mut heard = Self(Vec::new());
-        for (index, (start, end, state)) in self.stretches().enumerate() {
-            let start = start.saturating_sub(lag);
+        self.extend_heard_into(&mut heard, 0, lag_ms, trim_ms);
+        heard
+    }
+
+    pub(super) fn extend_heard_into(
+        &self,
+        heard: &mut Self,
+        from_index: usize,
+        lag_ms: u64,
+        trim_ms: u64,
+    ) {
+        let (lag, trim) = (lag_ms as i64, trim_ms as i64);
+        for index in from_index..self.0.len() {
+            let (raw_start, state, _) = self.0[index];
+            let end = self.0.get(index + 1).map_or(i64::MAX, |(next, _, _)| *next);
+            let start = raw_start.saturating_sub(lag);
             heard.push(start, state);
             if let State::Held(who) = state {
                 let passed_on = matches!(
@@ -255,7 +322,6 @@ impl Floor {
                 }
             }
         }
-        heard
     }
 
     /// The floor at one moment.
@@ -264,11 +330,29 @@ impl Floor {
         self.0[after.saturating_sub(1)].1
     }
 
+    /// Every stretch overlapping `[from_ms, to_ms]` (`start <= to && end > from`),
+    /// located in `O(log F + k)` via binary search.
+    pub(super) fn stretches_within(
+        &self,
+        from_ms: u64,
+        to_ms: u64,
+    ) -> impl Iterator<Item = (i64, i64, State)> + '_ {
+        let (from, to) = (from_ms as i64, to_ms as i64);
+        let first = self
+            .0
+            .partition_point(|(start, _, _)| *start <= from)
+            .saturating_sub(1);
+        let end_idx = self.0.partition_point(|(start, _, _)| *start <= to);
+        (first..end_idx).filter_map(move |index| {
+            let (start, state, _) = self.0[index];
+            let end = self.0.get(index + 1).map_or(i64::MAX, |(next, _, _)| *next);
+            (start <= to && end > from).then_some((start, end, state))
+        })
+    }
+
     /// Every state the floor was in between two moments, ends included.
     pub(super) fn within(&self, from_ms: u64, to_ms: u64) -> impl Iterator<Item = State> + '_ {
-        let (from, to) = (from_ms as i64, to_ms as i64);
-        self.stretches()
-            .filter(move |(start, end, _)| *start <= to && *end > from)
+        self.stretches_within(from_ms, to_ms)
             .map(|(_, _, state)| state)
     }
 
@@ -304,7 +388,7 @@ impl Floor {
 /// trusted, across a hole, or longer than a breath stays as it was seen.
 /// So does the user's own tile: calibration measures it against the
 /// microphone as the call app showed it.
-fn bridge_breaths(polls: &mut [Poll], roster: &Roster) {
+pub(super) fn bridge_breaths(polls: &mut [Poll], roster: &Roster) {
     let mut index = 0;
     while index < polls.len() {
         let run = polls[index..]
@@ -338,6 +422,7 @@ fn bridge_breaths(polls: &mut [Poll], roster: &Roster) {
 /// When the user's own tile was marked as speaking, on the call app's
 /// timing: what [`calibrate`](super::calibrate::calibrate) compares with
 /// the microphone.
+#[cfg(test)]
 pub fn local_floor(evidence: &[Evidence]) -> Vec<Interval> {
     let roster = Roster::of(evidence);
     let Some(local) = roster.local() else {
@@ -345,35 +430,7 @@ pub fn local_floor(evidence: &[Evidence]) -> Vec<Interval> {
     };
     let mut polls = evidence
         .iter()
-        .filter_map(|line| match line {
-            Evidence::Floor { at_ms, took_ms, .. } if *took_ms > MAX_LOOK_MS => Some(Poll {
-                at_ms: *at_ms,
-                look: Look::Blind(Blind::Untrusted(Untrusted::CutShort)),
-                local_speaking: false,
-            }),
-            Evidence::Floor {
-                at_ms,
-                holder,
-                local_speaking,
-                ..
-            } => Some(Poll {
-                at_ms: *at_ms,
-                look: if *local_speaking || *holder == Some(local) {
-                    Look::Holder(local)
-                } else if holder.is_some_and(|holder| roster.person(holder).is_none()) {
-                    Look::Blind(Blind::Unobserved)
-                } else {
-                    Look::Nobody
-                },
-                local_speaking: false,
-            }),
-            Evidence::Untrusted { at_ms, reason } => Some(Poll {
-                at_ms: *at_ms,
-                look: Look::Blind(Blind::Untrusted(*reason)),
-                local_speaking: false,
-            }),
-            Evidence::Participant(_) | Evidence::Correction(_) => None,
-        })
+        .filter_map(|line| local_poll(line, &roster, local))
         .collect::<Vec<_>>();
     polls.sort_by_key(|poll| poll.at_ms);
     // Calibration reads the user's own tile as the call app showed it, without

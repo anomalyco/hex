@@ -19,8 +19,11 @@
 use std::ops::Range;
 
 use super::calibrate::{Calibration, Timing};
-use super::evidence::{Correction, Evidence, Interval, ParticipantKey, Untrusted};
+#[cfg(test)]
+use super::evidence::Evidence;
+use super::evidence::{Interval, ParticipantKey, Untrusted};
 use super::floor::{Blind, Floor, POLL_MS, Roster, State};
+use super::prepared::PreparedEvidence;
 
 /// A pause this long in the remote track ends a span. A change of floor
 /// that falls in such a pause is clean: the words either side are kept.
@@ -150,24 +153,31 @@ pub fn resolve(
 }
 
 /// Who said each of `words`, which are in order of their starts.
+#[cfg(test)]
 pub(super) fn each_word(
     words: &[Interval],
     evidence: &[Evidence],
     calibration: Calibration,
     strictness: Strictness,
 ) -> Vec<Said> {
-    let roster = Roster::of(evidence);
-    let mut said = match (calibration.timing(), roster.only_remote()) {
+    let mut prepared = PreparedEvidence::from_slice(evidence);
+    each_word_prepared(words, &mut prepared, calibration, strictness)
+}
+
+pub(super) fn each_word_prepared(
+    words: &[Interval],
+    prepared: &mut PreparedEvidence,
+    calibration: Calibration,
+    strictness: Strictness,
+) -> Vec<Said> {
+    let mut said = match (calibration.timing(), prepared.roster.only_remote()) {
         (None, _) => vec![Said::ByNobody(WhyNot::Unhealthy); words.len()],
         (Some(_), Some(only)) => vec![Said::By(only, Why::OnlyRemoteParticipant); words.len()],
-        (Some(timing), None) => by_floor(words, evidence, &roster, timing, strictness),
+        (Some(timing), None) => by_floor_prepared(words, prepared, timing, strictness),
     };
-    for line in evidence {
-        let Evidence::Correction(Correction::Said { during, by }) = line else {
-            continue;
-        };
+    for &(during, by) in &prepared.said_corrections {
         let corrected = match by {
-            Some(who) => Said::By(*who, Why::Corrected),
+            Some(who) => Said::By(who, Why::Corrected),
             None => Said::ByNobody(WhyNot::Corrected),
         };
         for (word, said) in words.iter().zip(&mut said) {
@@ -179,10 +189,9 @@ pub(super) fn each_word(
     said
 }
 
-fn by_floor(
+fn by_floor_prepared(
     words: &[Interval],
-    evidence: &[Evidence],
-    roster: &Roster,
+    prepared: &mut PreparedEvidence,
     timing: Timing,
     strictness: Strictness,
 ) -> Vec<Said> {
@@ -194,16 +203,15 @@ fn by_floor(
             timing.release_tail_ms.saturating_sub(LOOK_MS)
         }
     };
-    let seen = Floor::seen(evidence, roster);
-    let floor = seen.heard(timing.onset_lag_ms, trim_ms);
-    let raw_floor = seen.heard(timing.onset_lag_ms, 0);
+    let roster = prepared.roster.clone();
+    let (floor, raw_floor, _, _) = prepared.heard_pair(timing.onset_lag_ms, trim_ms);
     let states = words
         .iter()
         .map(|word| floor.at(word.middle_ms()))
         .collect::<Vec<_>>();
     let mut said = states
         .iter()
-        .map(|state| as_seen(*state, roster))
+        .map(|state| as_seen(*state, &roster))
         .collect::<Vec<_>>();
     match strictness {
         Strictness::AsSeen => {}
@@ -224,9 +232,9 @@ fn by_floor(
                     .get(span.end)
                     .map_or(u64::MAX, |next| next.start_ms().saturating_sub(to_ms));
                 steady(
-                    &floor,
-                    &raw_floor,
-                    roster,
+                    floor,
+                    raw_floor,
+                    &roster,
                     span_words,
                     span_states,
                     (silence_before_ms, silence_after_ms),
@@ -241,7 +249,7 @@ fn by_floor(
                 let mut from = segment.start;
                 for index in segment.start + 1..=segment.end {
                     if index == segment.end || part(index) != part(from) {
-                        whole(roster, &states[from..index], &mut said[from..index]);
+                        whole(&roster, &states[from..index], &mut said[from..index]);
                         from = index;
                     }
                 }

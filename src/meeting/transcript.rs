@@ -6,13 +6,14 @@
 //! drops microphone utterances that echo the remote audio, and a Markdown
 //! copy is published to the user's meeting folder.
 
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -509,14 +510,35 @@ pub(super) fn suppress_echo(
     (kept, dropped_utterances)
 }
 
+struct IndexedSystemEntry<'a> {
+    entry: &'a TranscriptEntry,
+    max_end_ms: u64,
+    tokens: OnceCell<Vec<String>>,
+}
+
 fn suppress_echo_mask(
     entries: &[TranscriptEntry],
     signal: impl Fn(u64, u64) -> Option<Signal>,
 ) -> (Vec<bool>, u64) {
-    let system = entries
+    let mut sys_refs = entries
         .iter()
         .filter(|entry| entry.source == MeetingSource::System)
         .collect::<Vec<_>>();
+    if !sys_refs.windows(2).all(|w| w[0].start_ms <= w[1].start_ms) {
+        sys_refs.sort_by_key(|entry| entry.start_ms);
+    }
+    let mut running_end = 0_u64;
+    let system: Vec<IndexedSystemEntry<'_>> = sys_refs
+        .into_iter()
+        .map(|entry| {
+            running_end = running_end.max(entry.end_ms);
+            IndexedSystemEntry {
+                entry,
+                max_end_ms: running_end,
+                tokens: OnceCell::new(),
+            }
+        })
+        .collect();
     let mut microphone = entries
         .iter()
         .enumerate()
@@ -586,20 +608,38 @@ fn suppress_echo_mask(
 }
 
 /// The share of `spoken` that remote speech within the echo window contains.
-fn echo_score(spoken: &[String], start_ms: u64, end_ms: u64, remote: &[&TranscriptEntry]) -> f32 {
+fn echo_score(
+    spoken: &[String],
+    start_ms: u64,
+    end_ms: u64,
+    remote: &[IndexedSystemEntry<'_>],
+) -> f32 {
+    if spoken.is_empty() || remote.is_empty() {
+        return 0.0;
+    }
     let start = start_ms.saturating_sub(ECHO_WINDOW_MS);
     let end = end_ms + ECHO_WINDOW_MS;
-    let remote = remote
-        .iter()
-        .filter(|entry| entry.start_ms < end && start < entry.end_ms)
-        .flat_map(|entry| tokens(&entry.text))
-        .collect::<Vec<_>>();
-    if remote.is_empty() || spoken.is_empty() {
+    let upper = remote.partition_point(|item| item.entry.start_ms < end);
+    let mut first = upper;
+    while first > 0 && remote[first - 1].max_end_ms > start {
+        first -= 1;
+    }
+    let slice = &remote[first..upper];
+    if slice.is_empty() {
         return 0.0;
     }
     let matched = spoken
         .iter()
-        .filter(|token| remote.iter().any(|remote| tokens_match(token, remote)))
+        .filter(|token| {
+            slice.iter().any(|item| {
+                start < item.entry.end_ms
+                    && item
+                        .tokens
+                        .get_or_init(|| tokens(&item.entry.text))
+                        .iter()
+                        .any(|r| tokens_match(token, r))
+            })
+        })
         .count();
     matched as f32 / spoken.len() as f32
 }
@@ -1007,295 +1047,14 @@ impl Rolling {
     }
 }
 
-/// The rolling worker's state between inputs.
-struct RollingWorker<'a, M> {
-    directory: &'a Path,
-    tracks: [Option<RollingTrack>; 2],
-    pending: VecDeque<(usize, Chunk)>,
-    envelope: EchoEnvelope,
-    model: M,
-    model_failed: bool,
-    microphone_shown_ms: u64,
-    names: LiveNames,
-}
-
-impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
-    fn new(directory: &'a Path, model: M, names: LiveNames) -> Self {
-        Self {
-            directory,
-            tracks: [None, None],
-            pending: VecDeque::new(),
-            envelope: EchoEnvelope::default(),
-            model,
-            model_failed: false,
-            microphone_shown_ms: 0,
-            names,
-        }
-    }
-
-    fn ingest(&mut self, incomplete: &[AtomicBool; 2], packet: AudioPacket) {
-        ingest(
-            &mut self.tracks,
-            &mut self.pending,
-            &mut self.envelope,
-            incomplete,
-            packet,
-        );
-    }
-
-    /// Transcribes the oldest pending chunk; `false` when dictation
-    /// preempted it.
-    fn transcribe_next(&mut self) -> bool {
-        transcribe_pending(
-            self.directory,
-            &mut self.tracks,
-            &mut self.pending,
-            &mut self.model,
-            &mut self.model_failed,
-        )
-    }
-
-    fn write_snapshot(&mut self) {
-        write_rolling_snapshot(
-            self.directory,
-            &self.tracks,
-            &mut self.microphone_shown_ms,
-            &self.envelope,
-            &mut self.names,
-        );
-    }
-}
-
-fn run_rolling(
-    directory: &Path,
-    selection: &TranscriptionSelection,
-    receiver: Receiver<AudioPacket>,
-    incomplete: &[AtomicBool; 2],
-    names: LiveNames,
-) -> RollingOutcome {
-    crate::transcription::background_priority::deprioritize_background_thread();
-    let mut worker = RollingWorker::new(directory, ChunkModel::new(selection.clone()), names);
-    loop {
-        let mut disconnected = false;
-        loop {
-            match receiver.try_recv() {
-                Ok(packet) => worker.ingest(incomplete, packet),
-                Err(TryRecvError::Empty) => break,
-                Err(TryRecvError::Disconnected) => {
-                    disconnected = true;
-                    break;
-                }
-            }
-        }
-        if disconnected {
-            break;
-        }
-        // A preempted chunk falls through to the wait below before retrying.
-        if !worker.pending.is_empty()
-            && !worker.model_failed
-            && !crate::desktop::process_exit::quitting()
-            && !crate::transcription::engine::dictation_busy()
-            && worker.transcribe_next()
-        {
-            worker.write_snapshot();
-            continue;
-        }
-        match receiver.recv_timeout(Duration::from_millis(200)) {
-            Ok(packet) => worker.ingest(incomplete, packet),
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
-        }
-    }
-    let RollingWorker {
-        mut tracks,
-        mut pending,
-        mut envelope,
-        mut model,
-        mut model_failed,
-        ..
-    } = worker;
-    for (index, track) in tracks.iter_mut().enumerate() {
-        if let Some(track) = track
-            && !track.failed
-        {
-            track.end(index, &mut envelope, &mut pending);
-        }
-    }
-    while !pending.is_empty() && !model_failed && !crate::desktop::process_exit::quitting() {
-        wait_for_dictation();
-        if !transcribe_pending(
-            directory,
-            &mut tracks,
-            &mut pending,
-            &mut model,
-            &mut model_failed,
-        ) {
-            thread::sleep(PREEMPTED_RETRY);
-        }
-    }
-    for track in tracks.iter_mut().flatten() {
-        track.transcript.finish();
-    }
-    let [system, microphone] = tracks;
-    let complete = |track: Option<RollingTrack>, index: usize| {
-        track
-            .filter(|track| {
-                !track.failed && !model_failed && !incomplete[index].load(Ordering::Relaxed)
-            })
-            .map(|track| track.transcript)
-    };
-    RollingOutcome {
-        tracks: [complete(system, 0), complete(microphone, 1)],
-        envelope,
-        model,
-    }
-}
-
-fn ingest(
-    tracks: &mut [Option<RollingTrack>; 2],
-    pending: &mut VecDeque<(usize, Chunk)>,
-    envelope: &mut EchoEnvelope,
-    incomplete: &[AtomicBool; 2],
-    packet: AudioPacket,
-) {
-    let index = source_index(packet.source);
-    let track = tracks[index].get_or_insert_with(|| {
-        let resampler = StreamingResampler::new(packet.sample_rate)
-            .map_err(|error| tracing::warn!(%error, "meeting audio cannot be resampled"))
-            .ok();
-        RollingTrack {
-            failed: resampler.is_none(),
-            resampler,
-            sample_rate: packet.sample_rate,
-            chunker: Chunker::new(packet.source),
-            base: 0,
-            transcript: TrackTranscript::new(packet.source, packet.arrival_us / 1_000),
-            fed: 0,
-            next_position: packet.position,
-            pending: 0,
-        }
-    });
-    if track.failed {
-        return;
-    }
-    if track.sample_rate != packet.sample_rate || packet.position < track.next_position {
-        tracing::warn!(source = ?packet.source, "rolling meeting transcription lost its timeline");
-        track.failed = true;
-        pending.retain(|(source, _)| *source != index);
-        return;
-    }
-    if packet.position > track.next_position {
-        // Silence padded in the WAV after a capture outage, or a block the
-        // full queue skipped: finish the chunk before the gap and start
-        // again after it, at the same place on the timeline.
-        track.end(index, envelope, pending);
-        track.base =
-            (u128::from(packet.position) * RATE as u128 / u128::from(packet.sample_rate)) as usize;
-        track.fed = track.base;
-        track.resampler = StreamingResampler::new(packet.sample_rate).ok();
-    }
-    track.next_position = packet.position + packet.samples.len() as u64;
-    let Some(resampler) = &mut track.resampler else {
-        track.failed = true;
-        return;
-    };
-    let samples = resampler.push(&packet.samples);
-    track.push(index, &samples, envelope, pending);
-    if track.pending > MAX_PENDING_AUDIO {
-        // Transcription cannot keep up: keep the in-call transcript current
-        // by skipping the oldest audio; the final pass rebuilds the track.
-        if !incomplete[index].swap(true, Ordering::Relaxed) {
-            tracing::warn!(source = ?packet.source, "rolling meeting transcription is behind; skipping audio");
-        }
-        while track.pending > MAX_PENDING_AUDIO / 2 {
-            let Some(position) = pending.iter().position(|(source, _)| *source == index) else {
-                break;
-            };
-            if let Some((_, chunk)) = pending.remove(position) {
-                track.pending = track.pending.saturating_sub(chunk.samples.len());
-            }
-        }
-    }
-}
-
-/// Transcribes the oldest pending chunk. Returns `false`, keeping the chunk,
-/// when dictation preempted it.
-fn transcribe_pending(
-    directory: &Path,
-    tracks: &mut [Option<RollingTrack>; 2],
-    pending: &mut VecDeque<(usize, Chunk)>,
-    model: &mut impl ChunkTranscriber,
-    model_failed: &mut bool,
-) -> bool {
-    let Some((index, chunk)) = pending.pop_front() else {
-        return true;
-    };
-    let Some(track) = tracks[index].as_mut() else {
-        return true;
-    };
-    if track.failed {
-        track.pending = track.pending.saturating_sub(chunk.samples.len());
-        return true;
-    }
-    if chunk.is_silent() {
-        track.pending = track.pending.saturating_sub(chunk.samples.len());
-        track.transcript.accept(&chunk, Transcript::default());
-        return true;
-    }
-    let started = Instant::now();
-    let result = match model.transcribe_chunk(&chunk) {
-        Ok(Chunked::Done(transcript)) => Ok(transcript),
-        Ok(Chunked::Preempted) => {
-            pending.push_front((index, chunk));
-            return false;
-        }
-        Ok(Chunked::Unavailable(_)) if crate::desktop::process_exit::quitting() => {
-            *model_failed = true;
-            return true;
-        }
-        Ok(Chunked::Unavailable(error)) => {
-            tracing::warn!(%error, "rolling meeting transcription could not load the model");
-            persist_error(directory, &error);
-            *model_failed = true;
-            return true;
-        }
-        Err(error) => Err(error),
-    };
-    track.pending = track.pending.saturating_sub(chunk.samples.len());
-    if started.elapsed() > SLOW_CHUNK {
-        tracing::warn!(
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            audio_ms = samples_ms(chunk.samples.len()),
-            "rolling meeting chunk was slow"
-        );
-    }
-    match result {
-        Ok(transcript) => track.transcript.accept(&chunk, transcript),
-        Err(error) => {
-            tracing::warn!(%error, "rolling meeting chunk failed");
-            persist_error(directory, &error);
-            track.failed = true;
-            pending.retain(|(source, _)| *source != index);
-        }
-    }
-    true
-}
+mod rolling;
+use rolling::run_rolling;
+#[cfg(test)]
+use rolling::{ingest, rolling_view_timed, transcribe_pending};
 
 /// Why the in-call transcript stopped, beside the meeting's manifest. The
 /// final transcript is still made from the recording after Stop.
 pub(super) const ERROR_FILE: &str = "transcript.rolling.error.txt";
-
-fn persist_error(directory: &Path, error: &color_eyre::Report) {
-    let path = directory.join(ERROR_FILE);
-    let result = (|| -> Result<()> {
-        fs::write(&path, format!("{error}\n"))?;
-        set_owner_only(&path, false)?;
-        Ok(())
-    })();
-    if let Err(persist_error) = result {
-        tracing::warn!(%persist_error, %error, "could not record why live transcription stopped");
-    }
-}
 
 /// Meeting-timeline milliseconds through which each source's rolling
 /// transcript is final.
@@ -1347,135 +1106,6 @@ fn rolling_view(
     envelope: &EchoEnvelope,
 ) -> RollingView {
     rolling_view_timed(tracks, system_advancing, microphone_shown_ms, envelope).0
-}
-
-fn rolling_view_timed(
-    tracks: [Option<&TrackTranscript>; 2],
-    system_advancing: bool,
-    microphone_shown_ms: u64,
-    envelope: &EchoEnvelope,
-) -> (RollingView, Vec<Vec<WordTiming>>) {
-    let origin_ms = view_origin_ms(tracks);
-    let [system, microphone] = tracks;
-    let system_settled = system.map(|track| track.settled_ms);
-    let microphone_settled = microphone.map(|track| match system_settled {
-        Some(system) if system_advancing => track
-            .settled_ms
-            .min(system)
-            .max(microphone_shown_ms.min(track.settled_ms)),
-        _ => track.settled_ms,
-    });
-    let settled = |track: &TrackTranscript, through: Option<u64>| {
-        let settled = track.settled_ms;
-        track
-            .entries
-            .iter()
-            .enumerate()
-            .filter(move |(_, entry)| {
-                entry.start_ms < settled && through.is_none_or(|through| entry.end_ms <= through)
-            })
-            .map(|(index, entry)| {
-                (
-                    entry.clone(),
-                    track.entry_words.get(index).cloned().unwrap_or_default(),
-                )
-            })
-            .collect::<Vec<_>>()
-    };
-    let pairs = system
-        .map(|track| settled(track, None))
-        .into_iter()
-        .flatten()
-        .chain(
-            microphone
-                .map(|track| settled(track, microphone_settled))
-                .into_iter()
-                .flatten(),
-        )
-        .collect::<Vec<_>>();
-    let (entries, words, _) = join_timed_entries(pairs, origin_ms, envelope);
-    (
-        RollingView {
-            entries,
-            covered_ms: RollingCoverage {
-                system: system_settled.map(|through| through.saturating_sub(origin_ms)),
-                microphone: microphone_settled.map(|through| through.saturating_sub(origin_ms)),
-            },
-        },
-        words,
-    )
-}
-
-/// Where a rolling view's timeline starts: the earliest track's first
-/// capture-clock arrival.
-fn view_origin_ms(tracks: [Option<&TrackTranscript>; 2]) -> u64 {
-    tracks
-        .iter()
-        .flatten()
-        .map(|track| track.origin_ms)
-        .min()
-        .unwrap_or_default()
-}
-
-/// Whether microphone text waits for the system track. A system source in a
-/// capture outage receives nothing; microphone text does not wait for it.
-fn system_advancing(tracks: &[Option<RollingTrack>; 2]) -> bool {
-    let [system, microphone] = tracks;
-    let captured_ms = |track: &RollingTrack| track.transcript.origin_ms + samples_ms(track.fed);
-    system.as_ref().is_some_and(|system| {
-        !system.failed
-            && microphone.as_ref().is_none_or(|microphone| {
-                captured_ms(microphone) <= captured_ms(system) + SYSTEM_STALL_MS
-            })
-    })
-}
-
-/// Atomically replaces the in-call transcript, named by Labs › Speaker names.
-fn write_rolling_snapshot(
-    directory: &Path,
-    tracks: &[Option<RollingTrack>; 2],
-    microphone_shown_ms: &mut u64,
-    envelope: &EchoEnvelope,
-    names: &mut LiveNames,
-) {
-    let result = (|| -> Result<()> {
-        let [system, microphone] = tracks;
-        let (view, entry_words) = rolling_view_timed(
-            [system, microphone].map(|track| track.as_ref().map(|track| &track.transcript)),
-            system_advancing(tracks),
-            *microphone_shown_ms,
-            envelope,
-        );
-        if let (Some(covered), Some(microphone)) = (view.covered_ms.microphone, microphone) {
-            let origin_ms = tracks
-                .iter()
-                .flatten()
-                .map(|track| track.transcript.origin_ms)
-                .min()
-                .unwrap_or(microphone.transcript.origin_ms);
-            *microphone_shown_ms = (*microphone_shown_ms).max(origin_ms + covered);
-        }
-        let temporary = directory.join(format!("{ROLLING_FILE}.tmp"));
-        let mut file = BufWriter::new(File::create(&temporary)?);
-        set_owner_only(&temporary, false)?;
-        serde_json::to_writer(
-            &mut file,
-            &RollingLine::Coverage {
-                covered_ms: view.covered_ms,
-            },
-        )?;
-        file.write_all(b"\n")?;
-        for entry in &names.name_timed(directory, view.entries, &entry_words) {
-            serde_json::to_writer(&mut file, entry)?;
-            file.write_all(b"\n")?;
-        }
-        file.flush()?;
-        fs::rename(&temporary, directory.join(ROLLING_FILE))?;
-        Ok(())
-    })();
-    if let Err(error) = result {
-        tracing::warn!(%error, "could not write rolling meeting transcript");
-    }
 }
 
 /// What the Meetings pane and every copy read: the final transcript once

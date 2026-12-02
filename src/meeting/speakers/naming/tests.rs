@@ -601,7 +601,7 @@ fn encode_proto_bytes(tag: u8, payload: &[u8], out: &mut Vec<u8>) {
 
 /// Writes a tiny valid ONNX v6 (opset 11) model computing `ReduceMean(Abs(x), axes=[1], keepdims=0)`
 /// over `[1, 200, 80] -> [1, 80]` so unit tests exercise `CampPlus` + `VoiceBank` end-to-end.
-fn write_synthetic_embedder_onnx(path: &std::path::Path) {
+pub(super) fn write_synthetic_embedder_onnx(path: &std::path::Path) {
     let tensor_float_type = {
         let mut tensor = Vec::new();
         tensor.extend_from_slice(&[0x08, 0x01]); // elem_type = FLOAT (1)
