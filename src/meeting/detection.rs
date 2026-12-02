@@ -629,10 +629,12 @@ impl BrowserPageMemory {
 }
 
 fn is_browser_application(application_lower: &str) -> bool {
-    // Arc's, Aside's, and Zen's names are too short or too common to match as
-    // a substring: `Citizen`, `Seaside`, and `Zendesk` are not browsers.
+    // Arc's, Aside's, Dia's, and Zen's names are too short or too common to
+    // match as a substring: `Citizen`, `Seaside`, `Media`, and `Zendesk` are
+    // not browsers.
     application_lower == "arc"
         || application_lower == "aside"
+        || application_lower == "dia"
         || application_lower == "zen"
         || application_lower.starts_with("zen ")
         || [
@@ -662,6 +664,7 @@ fn context_matches_browser(
         "com.microsoft.edgemac" => lower.contains("edge"),
         "company.thebrowser.Browser" => lower == "arc",
         "at.studio.AsideBrowser" => lower == "aside",
+        "company.thebrowser.dia" => lower == "dia",
         "com.vivaldi.Vivaldi" => lower.contains("vivaldi"),
         "net.imput.helium" => lower.contains("helium"),
         "com.ardia.browser" => lower.contains("ardia"),
@@ -755,6 +758,7 @@ pub(crate) const BROWSER_TITLE_SUFFIXES: &[&str] = &[
     " - Safari",
     " - Arc",
     " - Aside",
+    " - Dia",
     " - Vivaldi",
     " - Helium",
     " - Ardia",
@@ -1714,6 +1718,15 @@ mod tests {
         .unwrap();
         assert_eq!(aside.title, "Weekly Architecture");
         assert!(aside.named);
+
+        let dia = candidate_from_context(&context(
+            "Dia",
+            Some("https://meet.google.com/abc-defg-hij"),
+            "Meet – Weekly Architecture - Dia",
+        ))
+        .unwrap();
+        assert_eq!(dia.title, "Weekly Architecture");
+        assert!(dia.named);
     }
 
     #[test]
@@ -3145,6 +3158,38 @@ mod tests {
         assert_eq!(meet.source, MeetingSource::GoogleMeet);
         assert_eq!(meet.application.as_deref(), Some("at.studio.AsideBrowser"));
         assert_eq!(meet.application_name.as_deref(), Some("Aside"));
+        assert_eq!(meet.site.as_deref(), Some("meet.google.com"));
+        let always = [choice("meet.google.com", MeetingPolicy::AlwaysRecord)];
+        let mut watch = Watch::new();
+        assert!(watch.run(Some(&meet), &always, 2_000).is_empty());
+        assert_eq!(
+            watch.run(Some(&meet), &always, 500),
+            [(2_000, Detection::Record(meet))]
+        );
+    }
+
+    #[test]
+    fn a_google_meet_call_in_dia_records_after_about_two_seconds() {
+        // Dia, like Arc, is by The Browser Company but has its own bundle
+        // ID; Arc's `company.thebrowser.Browser` does not cover it.
+        let dia = ActiveMicrophoneApplication {
+            pid: 5420,
+            bundle_id: "company.thebrowser.dia".into(),
+            name: "Dia".into(),
+        };
+        assert!(dia.is_browser());
+        let meet = candidate_from_microphone(
+            &dia,
+            &context(
+                "Dia",
+                Some("https://meet.google.com/abc-defg-hij"),
+                "Meet - Design sync",
+            ),
+        )
+        .unwrap();
+        assert_eq!(meet.source, MeetingSource::GoogleMeet);
+        assert_eq!(meet.application.as_deref(), Some("company.thebrowser.dia"));
+        assert_eq!(meet.application_name.as_deref(), Some("Dia"));
         assert_eq!(meet.site.as_deref(), Some("meet.google.com"));
         let always = [choice("meet.google.com", MeetingPolicy::AlwaysRecord)];
         let mut watch = Watch::new();
