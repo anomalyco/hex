@@ -13,14 +13,17 @@ use std::time::{Duration, Instant};
 use color_eyre::eyre::{Result, eyre};
 
 use crate::calendar::{CalendarMeeting, CallProvider, ReminderScheduler, ReminderUpdate};
+#[cfg(test)]
 use crate::dictation::context::ContextSnapshot;
 use crate::meeting::detection::{
-    AutoStop, BrowserPageMemory, CallPresence, CallSwitch, Detection, MeetingCandidate,
-    MeetingDetector, MeetingSource, OfferId, candidate_from_microphone,
+    AutoStop, CallPresence, CallSwitch, Detection, MeetingCandidate, MeetingDetector,
+    MeetingSource, OfferId, candidate_from_microphone,
 };
 use crate::meeting::recovery::PendingFinals;
 use crate::meeting::{self, MeetingRequest, MeetingStart, TrackWarning};
-use crate::microphone_activity::{ActiveMicrophoneApplication, active_microphone_applications};
+#[cfg(test)]
+use crate::microphone_activity::ActiveMicrophoneApplication;
+use crate::microphone_activity::active_microphone_applications;
 
 use call_end::{CallEndStop, CallWatch, icon_application, stops_when_call_ends};
 use call_switch::{
@@ -28,11 +31,18 @@ use call_switch::{
 };
 use import::{ImportWorker, poll_import, start_import};
 
+mod browser_probe;
 mod calendar_sync;
 mod call_end;
 mod call_switch;
 mod import;
 mod publication;
+
+use browser_probe::BrowserWatch;
+#[cfg(test)]
+use browser_probe::{
+    TAB_QUERY_BACKOFF, TAB_QUERY_INTERVAL, TAB_QUERY_MAX_AGE, TAB_QUERY_WATCH, TabProbe,
+};
 
 #[cfg(test)]
 use calendar_sync::calendar_snooze;
@@ -270,7 +280,7 @@ pub(crate) fn controller_loop(
     let mut importing: Option<ImportWorker> = None;
     let mut reminders = Reminders::default();
     let mut observed_microphone_apps = Vec::new();
-    let mut browser = BrowserWatch::new(ContextSnapshot::capture_for_meeting);
+    let mut browser = BrowserWatch::live();
     let mut pending_finals = PendingFinals::new();
     let mut expiry = MeetingExpiry::default();
     tracing::info!("meeting watcher started");
@@ -642,6 +652,9 @@ impl Start {
 /// How often the reminder poll rereads the calendar without a change
 /// notification.
 const CALENDAR_REREAD_MS: i64 = 60_000;
+/// Minimum spacing between `change_count`-triggered EventKit reads so sync
+/// bursts coalesce into a single read without stalling the controller loop.
+const CALENDAR_CHANGE_COOLDOWN_MS: i64 = 15_000;
 
 /// Calendar reminders on the controller thread: a bounded EventKit read on
 /// each store change or once a minute, and a cheap scheduler pass on every
@@ -698,6 +711,15 @@ impl Reminders {
         }
     }
 
+    fn should_read(&self, now_ms: i64, changes: u64) -> bool {
+        let Some(read_at) = self.read_at_ms else {
+            return true;
+        };
+        let elapsed = (now_ms - read_at).abs();
+        elapsed >= CALENDAR_REREAD_MS
+            || (self.change_count != Some(changes) && elapsed >= CALENDAR_CHANGE_COOLDOWN_MS)
+    }
+
     fn poll(&mut self, enabled: bool, recording: bool, events: &SyncSender<ControllerEvent>) {
         let settings = crate::app_settings::calendar_settings();
         // Labs › Upcoming meetings in menu bar lists the same read with
@@ -739,10 +761,7 @@ impl Reminders {
         let now_ms = crate::calendar::wall_clock_ms();
         let changes = crate::calendar::change_count();
         self.prepare_read(reminders, menu);
-        let stale = self
-            .read_at_ms
-            .is_none_or(|read_at| (now_ms - read_at).abs() >= CALENDAR_REREAD_MS);
-        if stale || self.change_count != Some(changes) {
+        if self.should_read(now_ms, changes) {
             self.change_count = Some(changes);
             self.read_at_ms = Some(now_ms);
             match crate::calendar::read_meetings(&settings, now_ms) {
@@ -1184,220 +1203,7 @@ fn call_app_playing(application: &str) -> bool {
     })
 }
 
-/// How often a browser's tabs are queried while it has just started holding
-/// the microphone: enough to find a call's site within the 20 s unknown-page
-/// threshold (`detection::BROWSER_STABLE_FOR`).
-const TAB_QUERY_INTERVAL: Duration = Duration::from_secs(1);
-/// How long that one-second burst lasts after a browser starts holding the
-/// microphone.
-const TAB_QUERY_BURST: Duration = Duration::from_secs(30);
-/// How often they are queried after the burst; `BrowserPageMemory` (60 s)
-/// carries the page between answers.
-const TAB_QUERY_BACKOFF: Duration = Duration::from_secs(30);
-/// How often they are queried while a recording watches its page for another
-/// call (Stop when the call ends): a switched call must be named well
-/// within `detection::CALL_CHANGED_AFTER`, and no answer older than
-/// [`TAB_QUERY_MAX_AGE`] says what the browser shows.
-const TAB_QUERY_WATCH: Duration = Duration::from_secs(2);
-/// A tab query that finished longer ago than this no longer says what the
-/// browser shows.
-const TAB_QUERY_MAX_AGE: Duration = Duration::from_secs(5);
-
-type TabQuery = fn(&str) -> Result<ContextSnapshot>;
-
-/// A page and when its query finished.
-type Answer = Option<(ContextSnapshot, Instant)>;
-
-struct InFlight {
-    bundle_id: String,
-    /// The probe's generation when the query started; a reset since makes
-    /// the answer stale.
-    generation: u64,
-    answer: Receiver<Answer>,
-}
-
-/// Reads a browser's tabs off the controller thread, one query at a time. A
-/// query is an AppleScript round trip that can take seconds (it is killed
-/// after its own timeout), so the loop only starts one and reads the newest
-/// finished answer; it never waits for one.
-struct TabProbe {
-    query: TabQuery,
-    running: Option<InFlight>,
-    generation: u64,
-    started: Option<Instant>,
-    /// The browser this watch began for, and when: its first 30 s ask every
-    /// second, then every 30 s.
-    burst: Option<(String, Instant)>,
-    latest: Option<(String, ContextSnapshot, Instant)>,
-}
-
-impl TabProbe {
-    fn new(query: TabQuery) -> Self {
-        Self {
-            query,
-            running: None,
-            generation: 0,
-            started: None,
-            burst: None,
-            latest: None,
-        }
-    }
-
-    /// The browser's newest answered page, or nothing yet. When `watching` is
-    /// true (a recording watches its page for another call under Stop when the
-    /// call ends), queries run every [`TAB_QUERY_WATCH`] instead of backing off.
-    fn page(&mut self, bundle_id: &str, now: Instant, watching: bool) -> ContextSnapshot {
-        let received = self
-            .running
-            .as_ref()
-            .map(|flight| (flight.generation, flight.answer.try_recv()));
-        match received {
-            Some((generation, Ok(answer))) => {
-                let queried = self.running.take().map(|flight| flight.bundle_id);
-                if generation == self.generation
-                    && let Some(queried) = queried
-                {
-                    self.latest = answer.map(|(page, at)| (queried, page, at));
-                }
-            }
-            Some((_, Err(mpsc::TryRecvError::Disconnected))) => self.running = None,
-            Some((_, Err(mpsc::TryRecvError::Empty))) | None => {}
-        }
-        let interval = self.interval(bundle_id, now, watching);
-        if self.running.is_none()
-            && self
-                .started
-                .is_none_or(|started| now.saturating_duration_since(started) >= interval)
-        {
-            self.started = Some(now);
-            let (sender, receiver) = mpsc::sync_channel(1);
-            let query = self.query;
-            let queried = bundle_id.to_string();
-            let spawned = thread::Builder::new()
-                .name("meeting-browser-tabs".into())
-                .spawn(move || {
-                    let answer = query(&queried)
-                        .map_err(
-                            |error| tracing::debug!(%error, "could not read the browser's tabs"),
-                        )
-                        .ok()
-                        .map(|page| (page, Instant::now()));
-                    let _ = sender.send(answer);
-                });
-            if spawned.is_ok() {
-                self.running = Some(InFlight {
-                    bundle_id: bundle_id.to_string(),
-                    generation: self.generation,
-                    answer: receiver,
-                });
-            }
-        }
-        match &self.latest {
-            Some((bundle, page, at))
-                if bundle == bundle_id
-                    && now.saturating_duration_since(*at) <= TAB_QUERY_MAX_AGE =>
-            {
-                page.clone()
-            }
-            _ => ContextSnapshot::default(),
-        }
-    }
-
-    /// Nothing is watched: an answer, finished or still being read, must not
-    /// outlive the call. A query in flight is not abandoned (it ends by its
-    /// own timeout, and no second one starts beside it); its answer is
-    /// dropped. The next call starts with a fresh one-second burst.
-    fn reset(&mut self) {
-        self.latest = None;
-        self.burst = None;
-        self.generation += 1;
-    }
-
-    /// How far apart this browser's tab queries are: every two seconds while
-    /// a recording watches its page for another call, else one second through
-    /// the first 30 s it holds the microphone, then every 30 s.
-    fn interval(&mut self, bundle_id: &str, now: Instant, watching: bool) -> Duration {
-        if watching {
-            return TAB_QUERY_WATCH;
-        }
-        let bursting = match &self.burst {
-            Some((watching, since)) if watching.as_str() == bundle_id => {
-                now.saturating_duration_since(*since) < TAB_QUERY_BURST
-            }
-            _ => true,
-        };
-        if self
-            .burst
-            .as_ref()
-            .is_none_or(|(watching, _)| watching.as_str() != bundle_id)
-        {
-            self.burst = Some((bundle_id.to_string(), now));
-        }
-        if bursting {
-            TAB_QUERY_INTERVAL
-        } else {
-            TAB_QUERY_BACKOFF
-        }
-    }
-}
-
-/// What the browser holding the microphone shows: the newest tab query, else
-/// a page it showed a moment ago, so a call's site survives a slow or failed
-/// query and a window in front of the browser.
-struct BrowserWatch {
-    probe: TabProbe,
-    memory: BrowserPageMemory,
-}
-
-impl BrowserWatch {
-    fn new(query: TabQuery) -> Self {
-        Self {
-            probe: TabProbe::new(query),
-            memory: BrowserPageMemory::default(),
-        }
-    }
-
-    fn reset(&mut self) {
-        self.probe.reset();
-        self.memory.forget();
-    }
-
-    fn context(
-        &mut self,
-        application: Option<&ActiveMicrophoneApplication>,
-        snoozed: impl Fn(&str) -> bool,
-    ) -> ContextSnapshot {
-        let browser = application.filter(|application| application.is_browser());
-        let Some((application, bundle_id)) =
-            browser.and_then(|application| Some((application, application.canonical_bundle_id()?)))
-        else {
-            self.reset();
-            return ContextSnapshot::default();
-        };
-        if snoozed(bundle_id) {
-            self.reset();
-            return ContextSnapshot::default();
-        }
-        let now = Instant::now();
-        let page = self.probe.page(bundle_id, now, false);
-        self.memory.recall(application, page, now)
-    }
-
-    /// The page while a recording watches it for another call (Stop
-    /// when the call ends): read every couple of seconds rather than backing
-    /// off, so a call switched to in the same browser is named. It is the
-    /// probe's newest answer, never `BrowserPageMemory`'s: a page seen once
-    /// must not name the call for 60 s while the reads fail.
-    fn recording_context(&mut self, application: &ActiveMicrophoneApplication) -> ContextSnapshot {
-        if !application.is_browser() {
-            return ContextSnapshot::default();
-        }
-        let Some(bundle_id) = application.canonical_bundle_id() else {
-            return ContextSnapshot::default();
-        };
-        self.probe.page(bundle_id, Instant::now(), true)
-    }
-}
+// `TabProbe` and `BrowserWatch` live in `watcher/browser_probe.rs`.
 
 /// One detection pass; `Err` when microphone activity could not be read.
 fn detect_meeting(
@@ -2650,5 +2456,64 @@ mod tests {
         assert!(ReadSources::new(false, false, true).meetings);
         assert!(!ReadSources::new(false, false, false).meetings);
         assert!(ReadSources::new(true, false, false).meetings);
+    }
+
+    #[test]
+    fn calendar_change_count_bursts_coalesce_behind_fifteen_second_cooldown() {
+        let mut reminders = Reminders::default();
+        assert!(reminders.should_read(1_000, 1));
+        reminders.change_count = Some(1);
+        reminders.read_at_ms = Some(1_000);
+
+        // Rapid EventKit notifications inside the 15 s cooldown do not re-read,
+        // and keeping `change_count = Some(1)` ensures the burst flushes once at 16_000 ms.
+        for (ms, changes) in [(1_500, 2), (3_000, 5), (10_000, 9), (15_999, 12)] {
+            assert!(!reminders.should_read(ms, changes), "read early at {ms}");
+        }
+        assert!(reminders.should_read(16_000, 12));
+        reminders.change_count = Some(12);
+        reminders.read_at_ms = Some(16_000);
+
+        // Unchanged store waits for the 60 s periodic reread.
+        assert!(!reminders.should_read(40_000, 12));
+        assert!(reminders.should_read(76_000, 12));
+
+        // Forced reads (`prepare_read` clearing `read_at_ms`) still fire immediately.
+        reminders.read_at_ms = None;
+        assert!(reminders.should_read(76_100, 12));
+    }
+
+    #[test]
+    fn tab_probe_reuses_persistent_worker_thread_across_queries() {
+        static THREADS: std::sync::Mutex<Vec<thread::ThreadId>> = std::sync::Mutex::new(Vec::new());
+        fn record_thread(_: &str) -> Result<ContextSnapshot> {
+            THREADS.lock().unwrap().push(thread::current().id());
+            Ok(banshee_tab())
+        }
+        let mut probe = TabProbe::new(record_thread);
+        let base = Instant::now();
+        for step in 0..3_u64 {
+            let at = base + Duration::from_secs(step * 2);
+            probe.page("com.brave.Browser", at, true);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while probe.running.is_some() {
+                assert!(Instant::now() < deadline);
+                probe.page("com.brave.Browser", at, true);
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let ids = THREADS.lock().unwrap().clone();
+        assert_eq!(ids.len(), 3);
+        assert!(ids.iter().all(|id| *id == ids[0]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn compiled_in_process_applescript_executes_and_caches_without_osascript() {
+        let script = "with timeout of 1 second\nreturn \"https://meet.google.com/abc-defg-hij\" & linefeed & \"Meet - Standup\"\nend timeout";
+        let first = browser_probe::run_test_applescript_cached("hex.test.script", script).unwrap();
+        let second = browser_probe::run_test_applescript_cached("hex.test.script", script).unwrap();
+        assert_eq!(first, second);
+        assert!(first.starts_with("https://meet.google.com/abc-defg-hij\nMeet - Standup"));
     }
 }

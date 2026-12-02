@@ -355,15 +355,13 @@ impl RadarDetector {
             return (None, None);
         }
 
-        let max_system_end = entries
-            .iter()
-            .filter(|e| e.source == MeetingSource::System)
-            .map(|e| e.end_ms)
-            .max()
-            .unwrap_or(0);
-
         if !self.initialized {
             self.initialized = true;
+            let max_system_end = entries
+                .iter()
+                .rev()
+                .find(|e| e.source == MeetingSource::System)
+                .map_or(0, |e| e.end_ms);
             // Attaching mid-meeting ignores remote turns older than 15 s while
             // still inspecting fresh speech near the live edge.
             self.cursor_end_ms = max_system_end.saturating_sub(INITIAL_ATTACH_WINDOW_MS);
@@ -371,13 +369,30 @@ impl RadarDetector {
 
         let prev_end = self.cursor_end_ms;
         let prev_tail = self.cursor_tail.clone();
+        let start_cut = entries.partition_point(|entry| entry.start_ms < prev_end);
+        let mut scan_from = start_cut;
+        while scan_from > 0 {
+            let prev = &entries[scan_from - 1];
+            if entries
+                .get(scan_from)
+                .is_some_and(|cur| prev.start_ms > cur.start_ms)
+            {
+                scan_from = 0;
+                break;
+            }
+            if prev.source == MeetingSource::System
+                && prev.end_ms < prev_end
+                && prev_end.saturating_sub(prev.start_ms) > 60_000
+            {
+                break;
+            }
+            scan_from -= 1;
+        }
         let mut fresh_remote = Vec::new();
-        for entry in entries
-            .iter()
-            .filter(|entry| entry.source == MeetingSource::System)
-        {
-            if entry.end_ms > prev_end
-                || (entry.end_ms == prev_end && prev_end > 0 && entry.text != prev_tail)
+        for entry in &entries[scan_from..] {
+            if entry.source == MeetingSource::System
+                && (entry.end_ms > prev_end
+                    || (entry.end_ms == prev_end && prev_end > 0 && entry.text != prev_tail))
             {
                 fresh_remote.push(entry);
             }
@@ -471,6 +486,10 @@ impl RadarDetector {
         })
     }
 
+    fn is_initialized_for(&self, meeting_id: &str) -> bool {
+        self.initialized && self.meeting_id.as_deref() == Some(meeting_id)
+    }
+
     fn advance_cursor(&mut self, entries: &[TranscriptEntry]) {
         if let Some(last) = entries
             .iter()
@@ -504,6 +523,9 @@ pub struct RadarSession {
     manifest_id: Option<String>,
     manifest_modified: Option<SystemTime>,
     speakers: Speakers,
+    last_terms: Vec<String>,
+    checked_named_len: usize,
+    saw_named_speaker: bool,
     in_flight: Arc<AtomicBool>,
     completed: Arc<Mutex<Option<CompletedJev>>>,
 }
@@ -518,6 +540,9 @@ impl RadarSession {
         self.manifest_id = None;
         self.manifest_modified = None;
         self.speakers = Speakers::default();
+        self.last_terms.clear();
+        self.checked_named_len = 0;
+        self.saw_named_speaker = false;
         *self
             .completed
             .lock()
@@ -528,6 +553,7 @@ impl RadarSession {
         &mut self,
         meeting_id: &str,
         entries: &[TranscriptEntry],
+        entries_changed: bool,
     ) -> Option<RadarUpdate> {
         if !crate::labs::meeting_radar() {
             self.reset();
@@ -550,8 +576,16 @@ impl RadarSession {
             return Some(update);
         }
 
-        self.refresh_speakers_if_needed(meeting_id, entries);
         let terms = crate::labs::meeting_radar_terms();
+        if !entries_changed
+            && self.detector.is_initialized_for(meeting_id)
+            && terms == self.last_terms
+        {
+            return None;
+        }
+        self.last_terms.clone_from(&terms);
+
+        self.refresh_speakers_if_needed(meeting_id, entries);
         let locked =
             crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing);
         let (stage1, stage2) =
@@ -593,12 +627,23 @@ impl RadarSession {
             self.manifest_id = Some(meeting_id.to_owned());
             self.manifest_modified = None;
             self.speakers = Speakers::default();
+            self.checked_named_len = 0;
+            self.saw_named_speaker = false;
         }
-        if !entries
-            .iter()
-            .any(|e| e.source == MeetingSource::System && e.speaker.is_some())
-        {
-            return;
+        if !self.saw_named_speaker {
+            let from = if entries.len() >= self.checked_named_len {
+                self.checked_named_len
+            } else {
+                0
+            };
+            self.saw_named_speaker = entries[from..]
+                .iter()
+                .rev()
+                .any(|e| e.source == MeetingSource::System && e.speaker.is_some());
+            self.checked_named_len = entries.len();
+            if !self.saw_named_speaker {
+                return;
+            }
         }
         let Ok(root) = super::root() else {
             return;
@@ -620,3 +665,55 @@ impl RadarSession {
 #[cfg(test)]
 #[path = "radar_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod scale_tests {
+    use super::*;
+
+    #[test]
+    fn detector_binary_searches_live_edge_of_six_thousand_turn_transcript() {
+        let mut detector = RadarDetector::new();
+        let terms = parse_terms_input("Phoenix");
+        let speakers = Speakers::default();
+        let t0 = Instant::now();
+
+        let mut entries: Vec<TranscriptEntry> = (0..6_000_u64)
+            .map(|i| TranscriptEntry {
+                source: if i % 4 == 0 {
+                    MeetingSource::Microphone
+                } else {
+                    MeetingSource::System
+                },
+                start_ms: i * 2_400,
+                end_ms: i * 2_400 + 1_900,
+                text: "Routine status discussion without watched keywords.".into(),
+                speaker: None,
+            })
+            .collect();
+
+        let (initial, _) = detector.step("m-scale", &entries, &terms, &speakers, true, t0);
+        assert_eq!(initial, None);
+
+        entries.push(TranscriptEntry {
+            source: MeetingSource::System,
+            start_ms: 6_000 * 2_400,
+            end_ms: 6_000 * 2_400 + 2_000,
+            text: "Can someone check the Phoenix deployment status?".into(),
+            speaker: None,
+        });
+        let started = Instant::now();
+        let (hit, _) = detector.step(
+            "m-scale",
+            &entries,
+            &terms,
+            &speakers,
+            true,
+            t0 + Duration::from_secs(2),
+        );
+        assert!(started.elapsed() < Duration::from_millis(20));
+        assert!(matches!(
+            hit,
+            Some(RadarUpdate::Triggered(RadarAlert { ref term, .. })) if term == "Phoenix"
+        ));
+    }
+}

@@ -103,12 +103,29 @@ impl Tally {
     }
 }
 
+/// Maximum silence between emitted `Floor` lines when the floor state does not
+/// change during 100 ms leaf polling (stays well within `floor::POLL_REACH_MS`).
+const FLOOR_HEARTBEAT_MS: u64 = 375;
+/// Slow looks above `prepared::MAX_ENROLL_LOOK_MS` are always written so
+/// voiceprint enrollment guards can exclude them.
+const SLOW_FLOOR_LOOK_MS: u64 = 400;
+/// Upper bound on rest backoff after a slow AX/UIA sweep.
+const MAX_SLOW_REST_MS: u64 = 2_000;
+
 /// Someone the reader has met.
 struct Known {
     key: ParticipantKey,
     /// What the evidence last said of them: their name, and whether they
     /// are the user. Nothing while a line for them is still owed.
     written: Option<(Option<SpeakerName>, bool)>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct LastFloor {
+    at_ms: u64,
+    holder: Option<ParticipantKey>,
+    local_speaking: bool,
+    streak: u8,
 }
 
 /// One reader's memory of one recording: who it has met and under which
@@ -119,6 +136,7 @@ pub struct PollState {
     people: HashMap<AppParticipantId, Known>,
     /// What the last look came to, and how many looks running have.
     sight: Option<(Sight, u32)>,
+    last_floor: Option<LastFloor>,
     tally: Tally,
 }
 
@@ -132,6 +150,7 @@ impl PollState {
             next: ParticipantKey::next(evidence),
             people: HashMap::new(),
             sight: None,
+            last_floor: None,
             tally: Tally::default(),
         }
     }
@@ -147,8 +166,12 @@ impl PollState {
     pub fn observe_timed(&mut self, at_ms: u64, took_ms: u64, observation: Observation) -> Step {
         let mut evidence = Vec::new();
         let sight = match observation {
-            Observation::NoCallWindow => Sight::NoCallWindow,
+            Observation::NoCallWindow => {
+                self.last_floor = None;
+                Sight::NoCallWindow
+            }
             Observation::Untrusted(reason) => {
+                self.last_floor = None;
                 evidence.push(Evidence::Untrusted { at_ms, reason });
                 Sight::Untrusted(reason)
             }
@@ -158,16 +181,46 @@ impl PollState {
                 local_speaking,
             } => {
                 evidence.extend(self.meet(at_ms, roster));
+                let introduced = !evidence.is_empty();
                 match floor.map(|holder| self.people.get(&holder)) {
-                    Some(None) => Sight::UnknownHolder,
+                    Some(None) => {
+                        self.last_floor = None;
+                        Sight::UnknownHolder
+                    }
                     holder => {
                         let holder = holder.flatten().map(|known| known.key);
-                        evidence.push(Evidence::Floor {
-                            at_ms,
-                            holder,
-                            local_speaking,
-                            took_ms,
+                        let same = self.last_floor.filter(|prev| {
+                            prev.holder == holder
+                                && prev.local_speaking == local_speaking
+                                && at_ms >= prev.at_ms
                         });
+                        let confirm_hold = same.is_some_and(|prev| {
+                            prev.streak == 1 && (holder.is_some() || local_speaking)
+                        });
+                        let heartbeat_due = same.is_some_and(|prev| {
+                            at_ms.saturating_sub(prev.at_ms) >= FLOOR_HEARTBEAT_MS
+                        });
+                        if same.is_none()
+                            || introduced
+                            || took_ms > SLOW_FLOOR_LOOK_MS
+                            || confirm_hold
+                            || heartbeat_due
+                        {
+                            evidence.push(Evidence::Floor {
+                                at_ms,
+                                holder,
+                                local_speaking,
+                                took_ms,
+                            });
+                            let streak =
+                                same.map_or(1, |prev| prev.streak.saturating_add(1).min(2));
+                            self.last_floor = Some(LastFloor {
+                                at_ms,
+                                holder,
+                                local_speaking,
+                                streak,
+                            });
+                        }
                         Sight::Floor
                     }
                 }
@@ -223,6 +276,7 @@ impl PollState {
     /// waits on a person the file has not met.
     pub fn unsaved(&mut self, lines: usize) {
         self.tally.unsaved += lines;
+        self.last_floor = None;
         for known in self.people.values_mut() {
             known.written = None;
         }
@@ -303,6 +357,9 @@ pub fn run_every(
         }
         let due_ms = at_ms.saturating_add(pace_ms);
         rest_ms = due_ms.saturating_sub(clock.now_ms()).max(min_rest_ms);
+        if took_ms > min_rest_ms {
+            rest_ms = rest_ms.max(took_ms.saturating_mul(2).min(MAX_SLOW_REST_MS));
+        }
     }
     let tally = state.tally();
     tracing::info!(

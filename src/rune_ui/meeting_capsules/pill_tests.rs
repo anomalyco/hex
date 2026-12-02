@@ -606,8 +606,7 @@ fn microphone_is_silent_fits_without_truncation_at_rest_and_after_an_hour() {
             let open_notice = rt
                 .elements()
                 .into_iter()
-                .filter(|e| e.key.as_deref() == Some("notice"))
-                .last()
+                .rfind(|e| e.key.as_deref() == Some("notice"))
                 .unwrap()
                 .rect[2];
             assert!(open_notice >= natural_w - 0.5, "{corner:?} open: {open_notice}");

@@ -219,7 +219,7 @@ enum LiveCopy {
 struct Live {
     /// A swipe within a wide action row is not a click, even on release inside it.
     row_swiped: bool,
-    entries: Vec<TranscriptEntry>,
+    entries: Arc<[TranscriptEntry]>,
     copied: Option<(LiveCopy, Instant)>,
 }
 
@@ -638,19 +638,24 @@ impl Pill {
                 if pill.reconcile().as_ref() != Some(&id) {
                     continue;
                 }
-                let entries = match reader.read(&id) {
-                    Ok(entries) => entries,
+                let (entries, changed) = match reader.read_shared(&id) {
+                    Ok(read) => read,
                     Err(error) => {
                         tracing::debug!(%error, "could not read the in-call transcript");
                         continue;
                     }
                 };
-                let radar_update = radar_session.observe(&id, &entries);
+                let radar_update = radar_session.observe(&id, &entries, changed);
+                if !changed && radar_update.is_none() {
+                    continue;
+                }
                 let id = id.clone();
                 pill.handle.update(move |capsule, tx| {
                     if matches!(&capsule.state, State::Recording { recording: Recording { id: shown, .. }, .. } if *shown == id)
                     {
-                        capsule.live.entries = entries;
+                        if changed {
+                            capsule.live.entries = entries;
+                        }
                         match radar_update {
                             Some(meeting::radar::RadarUpdate::Triggered(alert)) => {
                                 capsule.radar.show(alert);
@@ -1920,7 +1925,7 @@ mod tests {
         })
     }
 
-    fn call() -> Vec<TranscriptEntry> {
+    fn call() -> Arc<[TranscriptEntry]> {
         let entry = |source, start_ms, text: &str| TranscriptEntry {
             source,
             start_ms,
@@ -1928,7 +1933,7 @@ mod tests {
             text: text.into(),
             speaker: None,
         };
-        vec![
+        Arc::from([
             entry(
                 meeting::MeetingSource::System,
                 0,
@@ -1940,7 +1945,7 @@ mod tests {
                 "Two thirty works.",
             ),
             entry(meeting::MeetingSource::System, 6_000, "Then let's ship it."),
-        ]
+        ])
     }
 
     #[test]

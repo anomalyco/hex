@@ -53,7 +53,9 @@ const LOOK: Budgets = Budgets {
     deadline: Duration::from_millis(400),
 };
 
-/// Poll interval when tile handles are cached directly (100 ms leaf reads).
+/// Poll interval when tile handles are cached directly (100 ms leaf reads;
+/// `reader::PollState` deduplicates unchanged `Floor` lines onto a 375 ms
+/// heartbeat and `reader::run_every` backs off up to 2 s on slow sweeps).
 #[cfg(target_os = "macos")]
 const LIVE_LEAF_POLL_MS: u64 = 100;
 /// How often a recording that named no call app looks for one.
