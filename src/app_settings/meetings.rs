@@ -48,6 +48,10 @@ impl MeetingIndicatorCorner {
 #[serde(default)]
 pub struct MeetingSettings {
     pub enabled: bool,
+    /// Optional shortcut for Labs › Meeting shortcut: starts a meeting when
+    /// idle and stops the active one when recording. Unbound by default and
+    /// ignored while Meetings or its Labs toggle is off.
+    pub hotkey: Option<HotkeyBinding>,
     /// Folder for finished Markdown transcripts; `None` uses the default.
     pub output_folder: Option<PathBuf>,
     /// Who titles finished meetings and writes their two-sentence summary.
@@ -401,6 +405,7 @@ impl Default for MeetingSettings {
     fn default() -> Self {
         Self {
             enabled: false,
+            hotkey: None,
             output_folder: None,
             summaries: MeetingSummaries::platform_default(),
             summarize_with_apple_intelligence: None,

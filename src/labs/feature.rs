@@ -251,6 +251,7 @@ define_features! {
     LiquidGlassHud => labs(liquid_glass_hud), "liquid-glass-hud", Dictation, Everyone, MACOS, 20261130;
     VoiceRemote => labs(voice_remote), "voice-remote", Dictation, Dev, MACOS, 20261201;
     MeetingRadar => labs(meeting_radar), "meeting-radar", Meetings, Dev, MACOS, 20261201, extra: ["labs.meeting_radar_terms"];
+    MeetingShortcut => labs(meeting_shortcut), "meeting-shortcut", Meetings, Everyone, EVERY, 20261202, extra: ["meetings.hotkey"];
 }
 
 impl Feature {

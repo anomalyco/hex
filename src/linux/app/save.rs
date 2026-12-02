@@ -49,6 +49,25 @@ pub(super) fn save_with(change: impl FnOnce(&mut AppSettings)) -> Result<AppSett
     base.update(&settings)
 }
 
+pub(super) fn save_shortcut(
+    target: super::ShortcutTarget,
+    binding: crate::app_settings::HotkeyBinding,
+) -> Result<AppSettings> {
+    use super::ShortcutTarget;
+    save_with(|settings| match target {
+        ShortcutTarget::Dictation => settings.dictation_hotkey = binding,
+        ShortcutTarget::PasteLast => settings.paste_last_hotkey = Some(binding),
+        ShortcutTarget::Capture => settings.capture.hotkey = binding,
+        ShortcutTarget::RawDictation => settings.raw_dictation_hotkey = Some(binding),
+        ShortcutTarget::TypedText => settings.typed_text_hotkey = Some(binding),
+        ShortcutTarget::TerminalPaste => settings.terminal_paste_hotkey = Some(binding),
+        ShortcutTarget::SecondDictation => settings.second_dictation_hotkey = Some(binding),
+        ShortcutTarget::ModelSwitch => settings.model_switch_hotkey = Some(binding),
+        ShortcutTarget::Meeting => settings.meetings.hotkey = Some(binding),
+        ShortcutTarget::Cancel => settings.cancel_hotkey = binding,
+    })
+}
+
 #[cfg(not(test))]
 pub(super) fn save_listening(_: &AppSettings, enabled: bool) -> Result<AppSettings> {
     save_with(|settings| settings.enable_on_launch = enabled)

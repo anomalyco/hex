@@ -1296,6 +1296,23 @@ fn model_switch_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<Hot
         .map(|_| HotkeyAction::ModelSwitch)
 }
 
+/// Labs › Meeting shortcut, matched like Paste Last: its press is Hex's and
+/// toggles meeting recording.
+fn meeting_action(input: InputEvent, hotkeys: RuntimeHotkeys) -> Option<HotkeyAction> {
+    let InputEvent::Key {
+        code,
+        down: true,
+        flags,
+    } = input
+    else {
+        return None;
+    };
+    hotkeys
+        .meeting
+        .filter(|binding| binding.matches_key_press(code, flags))
+        .map(|_| HotkeyAction::Meeting)
+}
+
 #[cfg(test)]
 fn paste_action_on(input: InputEvent, paste_key_code: u16) -> Option<HotkeyAction> {
     let mut hotkeys = RuntimeHotkeys::default();

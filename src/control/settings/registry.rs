@@ -977,9 +977,19 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: which source labs.meeting_audio_source records, as \"all\", {\"app\":{id,name}}, or {\"output\":{id,name}}; all by default",
     ),
     key(
+        "labs.meeting_shortcut",
+        Kind::Bool,
+        "Labs: meetings.hotkey starts a meeting recording when idle and stops the active one when recording",
+    ),
+    key(
         "meetings.enabled",
         Kind::Bool,
         "Meetings: call detection, recording, and transcripts",
+    ),
+    optional(
+        "meetings.hotkey",
+        Kind::Shortcut(HotkeySlot::Meeting),
+        "Labs: shortcut to start or stop recording a meeting (with meetings.enabled and labs.meeting_shortcut); none (the default) leaves it unbound",
     ),
     optional(
         "meetings.output_folder",
@@ -1230,6 +1240,7 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("meetings.calendar.", "calendar"),
     ("meetings.", "meetings"),
     ("labs.live_chapters", "meetings"),
+    ("labs.meeting_shortcut", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),
     ("labs.meeting_radar", "meetings"),

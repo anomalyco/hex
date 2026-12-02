@@ -5337,6 +5337,49 @@ fn tap_policy_claims_nothing_during_programmatic_and_combines_escape_with_cancel
 /// so the press cannot strand it: a held capture still finishes on release,
 /// and a locked one still finishes on the next press.
 #[test]
+fn the_meeting_shortcut_matches_only_when_installed_and_withdraws_a_provisional_hold() {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    struct Guard {
+        _lock: std::sync::MutexGuard<'static, ()>,
+    }
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            crate::app_settings::install_test_hotkeys(RuntimeHotkeys::default());
+        }
+    }
+    let _guard = Guard {
+        _lock: LOCK.lock().unwrap_or_else(|error| error.into_inner()),
+    };
+    let code = 46;
+    let now = capture_time();
+    let down = InputEvent::Key {
+        code,
+        down: true,
+        flags: OPTION_KEY_MASK | SHIFT_KEY_MASK,
+    };
+
+    // Uninstalled (lab off / unbound): never emits Meeting.
+    crate::app_settings::install_test_hotkeys(RuntimeHotkeys::default());
+    let mut off = test_hotkey(false, now);
+    assert_eq!(off.process(down, now), None);
+
+    // Installed: fires on key down even after Option started a provisional hold.
+    crate::app_settings::install_test_hotkeys(RuntimeHotkeys {
+        meeting: Some(RuntimeHotkey {
+            modifiers: crate::app_settings::modifiers_from_flags(OPTION_KEY_MASK | SHIFT_KEY_MASK),
+            key_code: Some(code),
+        }),
+        ..RuntimeHotkeys::default()
+    });
+    let mut on = test_hotkey(true, now);
+    assert_eq!(
+        on.process(down, now + Duration::from_millis(50)),
+        Some(HotkeyAction::Meeting)
+    );
+    assert!(!on.is_recording());
+}
+
+#[test]
 fn a_switch_press_never_strands_a_capture() {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     struct Guard {

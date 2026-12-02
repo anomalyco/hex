@@ -1091,6 +1091,19 @@
       ],
       "summary": "Give the dictation HUD and Hex's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation",
       "title": "Liquid Glass HUD"
+    },
+    {
+      "added": "2026-12-02",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-shortcut",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Start or stop recording a meeting with a keyboard shortcut",
+      "title": "Meeting shortcut"
     }
   ]
 }

@@ -318,6 +318,9 @@ pub struct LabsSettings {
     pub meeting_radar: bool,
     /// Watched names or topics for Labs › Meeting radar.
     pub meeting_radar_terms: Vec<String>,
+    /// `meetings.hotkey` starts a meeting recording when idle and stops the
+    /// active one when recording (every OS; Labs › Meeting shortcut).
+    pub meeting_shortcut: bool,
     /// With `labs.annotate_replay` on, keeps a rolling 15 s display buffer via `SCClipBufferingOutput` (macOS 27+).
     pub annotate_replay: bool,
     /// An OpenCode service running in the default WSL distribution is used
@@ -686,6 +689,7 @@ impl Default for LabsSettings {
             meeting_audio_source_choice: crate::meeting::audio_source::SourceChoice::All,
             meeting_radar: false,
             meeting_radar_terms: Vec::new(),
+            meeting_shortcut: false,
             groups: std::collections::BTreeMap::new(),
             stop_when_call_ends: None,
             meeting_descriptive_filenames: None,

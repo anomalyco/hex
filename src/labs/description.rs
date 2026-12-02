@@ -322,6 +322,9 @@ impl Feature {
             Self::MeetingRadar => {
                 "Mute a call's playback to your ears from the recording indicator while Hex keeps recording and transcribing, and show a quiet alert card when remote speakers mention your watched names or topics (labs.meeting_radar_terms, macOS, developer builds)"
             }
+            Self::MeetingShortcut => {
+                "Start a meeting recording when idle, or stop and transcribe the active one, with a keyboard shortcut (meetings.hotkey)"
+            }
         }
     }
 }
