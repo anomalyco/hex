@@ -331,6 +331,11 @@ pub(super) fn summarize_with_calendar(
         super::chapters::vocabulary_line(terms),
         calendar_preamble(calendar)
     );
+    let instructions = super::language::naming(
+        NOTES_INSTRUCTIONS,
+        super::language::spoken_language(entries),
+        "the title and summary",
+    );
     let mut max_chars = max_chars.saturating_sub(preamble.len()).max(1);
     let mut calls = 0;
     loop {
@@ -344,7 +349,7 @@ pub(super) fn summarize_with_calendar(
         }
         calls += 1;
         let prompt = format!("{preamble}Meeting transcript:\n\n{}", excerpt.text);
-        match generate(NOTES_INSTRUCTIONS, &prompt, remaining.min(CALL_TIMEOUT)) {
+        match generate(instructions.as_str(), &prompt, remaining.min(CALL_TIMEOUT)) {
             Ok(notes) => {
                 return Ok(Some(Summary {
                     notes: GeneratedNotes {
@@ -677,8 +682,13 @@ pub(super) fn provisional_title(
         return Err(eyre!("the transcript has no speech yet"));
     }
     let prompt = format!("Meeting transcript so far:\n\n{}", excerpt.text);
-    let title =
-        clean_title(&generate(TITLE_INSTRUCTIONS, &prompt, timeout).map_err(|e| eyre!("{e}"))?);
+    let instructions = super::language::naming(
+        TITLE_INSTRUCTIONS,
+        super::language::spoken_language(entries),
+        "the title",
+    );
+    let title = generate(instructions.as_str(), &prompt, timeout).map_err(|e| eyre!("{e}"))?;
+    let title = clean_title(&title);
     if title.is_empty() {
         return Err(eyre!("the notes writer returned an empty title"));
     }
@@ -1175,7 +1185,8 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(summary.calls, 1);
-        assert_eq!(prompts[0].0, NOTES_INSTRUCTIONS);
+        assert!(prompts[0].0.starts_with(NOTES_INSTRUCTIONS));
+        assert!(prompts[0].0.contains("write the title and summary in English"));
         assert!(
             prompts[0]
                 .1
@@ -1489,7 +1500,8 @@ mod tests {
             5_000,
             Duration::from_secs(5),
             |instructions, prompt, _| {
-                assert_eq!(instructions, TITLE_INSTRUCTIONS);
+                assert!(instructions.starts_with(TITLE_INSTRUCTIONS));
+                assert!(instructions.contains("write the title in English"));
                 assert!(prompt.starts_with("Meeting transcript so far:\n\n[00:00] You: Turn 0"));
                 Ok("**Launch plan.**".into())
             },
