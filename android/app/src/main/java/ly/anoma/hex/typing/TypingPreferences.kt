@@ -156,6 +156,12 @@ internal class TypingPreferences(context: Context) {
         set(value) { prefs.edit().putFloat(FAST_TAPS_GAIN, value.toFloat()).apply() }
     /** Forgets what Looser fast taps tuned: the gain starts again at [FastTaps.START_GAIN], and nothing is kept. */
     fun forgetFastTapsGain() { prefs.edit().remove(FAST_TAPS_GAIN).apply() }
+    /** Labs › Keyboard › Letters over the space bar as spaces: several taps on the bottom row's lower half over the space
+     * bar in one word, and one ending it, read as the spaces the thumb missed ([SpatialDecoder.decide], #3233). Off by
+     * default. */
+    var letterSpaces: Boolean
+        get() = prefs.getBoolean(LETTER_SPACES, false)
+        set(value) { prefs.edit().putBoolean(LETTER_SPACES, value).apply() }
     /** Labs › Keyboard › Clipboard history: the last texts copied, kept on this phone and offered in the Hex menu
      * ([ly.anoma.hex.keyboard.ClipboardHistory]). Off by default; off, the clipboard is never read for it. */
     var clipboardHistory: Boolean
@@ -263,6 +269,7 @@ internal class TypingPreferences(context: Context) {
         const val ADAPTIVE_TOUCH = "adaptiveTouch"
         const val FAST_TAPS = "fastTaps"
         const val FAST_TAPS_GAIN = "fastTapsGain"
+        const val LETTER_SPACES = "letterSpaces"
         const val USE_IMPORTED_WORDS = "importedWords"
         /** A counter [ImportedWords] bumps whenever the imported list changes, so the keyboard reads it again. */
         const val IMPORTED_WORDS = "importedWordsRevision"
