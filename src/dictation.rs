@@ -379,7 +379,6 @@ impl DictationClip {
     /// Whether every sample through the release is exactly zero. A real
     /// microphone always carries some noise, so this is a stream still
     /// running but delivering digital silence (#1122), not a quiet room.
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
     pub fn is_digital_silence(&self) -> bool {
         let released = self.released();
         !released.is_empty() && released.iter().all(|&sample| sample == 0.0)
