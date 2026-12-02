@@ -544,6 +544,10 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
         if Feature::MeetingAudioSource.on(&ui.settings) {
             rows.push(meeting_audio_row(ui, p, layer));
         }
+        // Labs › Meeting radar: watched names or topics for remote turns.
+        if Feature::MeetingRadar.on(&ui.settings) {
+            rows.push(super::meetings::radar_terms::row(ui, p));
+        }
         after.extend(summaries_rows(ui, p, layer));
         after.push(retention_row(ui, p, layer).into());
         after.push(audio_retention_row(ui, p, layer).into());

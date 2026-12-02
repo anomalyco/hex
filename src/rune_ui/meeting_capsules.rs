@@ -64,6 +64,7 @@ mod offer_surface;
 mod panel;
 mod placement;
 mod presence;
+mod radar;
 mod screen;
 mod stage;
 mod state;
@@ -236,6 +237,7 @@ struct Capsule {
     /// The whole surface arriving and leaving, and its lines changing.
     surface: presence::Surface,
     live: Live,
+    radar: radar::CardState,
     waveform: Option<Box<waveform::Listening>>,
     commands: SyncSender<ControllerCommand>,
     hide: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -629,6 +631,7 @@ impl Pill {
         let pill = self.clone();
         std::thread::spawn(move || {
             let mut reader = meeting::TranscriptReader::default();
+            let mut radar_session = meeting::radar::RadarSession::new();
             while pill.records(&id) {
                 std::thread::sleep(Duration::from_secs(1));
                 if pill.reconcile().as_ref() != Some(&id) {
@@ -641,11 +644,28 @@ impl Pill {
                         continue;
                     }
                 };
+                let radar_update = radar_session.observe(&id, &entries);
                 let id = id.clone();
-                pill.handle.update(move |capsule, _| {
+                pill.handle.update(move |capsule, tx| {
                     if matches!(&capsule.state, State::Recording { recording: Recording { id: shown, .. }, .. } if *shown == id)
                     {
                         capsule.live.entries = entries;
+                        match radar_update {
+                            Some(meeting::radar::RadarUpdate::Triggered(alert)) => {
+                                capsule.radar.show(alert);
+                                capsule.stir(tx);
+                            }
+                            Some(meeting::radar::RadarUpdate::PreviewUpdated {
+                                term,
+                                speaker,
+                                context,
+                            }) => {
+                                if capsule.radar.update_preview(&term, speaker, context) {
+                                    capsule.stir(tx);
+                                }
+                            }
+                            None => {}
+                        }
                         // The call's first words make the open panel's foot taller.
                         #[cfg(target_os = "windows")]
                         capsule.fit_recording_window();
@@ -700,6 +720,7 @@ impl MeetingCapsules {
                     stage: Default::default(),
                     surface: Default::default(),
                     live: Live::default(),
+                    radar: Default::default(),
                     waveform: None,
                     commands: commands.clone(),
                     hide: None,
@@ -1131,6 +1152,7 @@ fn poll(capsule: &mut Capsule, now: f64, tx: &mut Tx) -> bool {
     capsule.dock();
     let mut changed = staged;
     changed |= waveform::poll(capsule, now, tx);
+    changed |= radar::poll(capsule, tx);
     // Windows: once the surface has landed, a window kept large for a
     // closing panel can shrink to the pill it now draws. The waveform may
     // still be moving, so this reads the surface alone.
@@ -1524,6 +1546,7 @@ mod tests {
             stage: Default::default(),
             surface: presence::Surface::shown(),
             live: Live::default(),
+            radar: Default::default(),
             waveform: None,
             commands,
             hide: None,

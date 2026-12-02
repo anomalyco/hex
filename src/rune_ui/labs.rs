@@ -690,6 +690,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // macOS's menu bar, capsule, and Meetings pane offer the switch.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingMicrophoneMute, None));
+            rows.push(row(Feature::MeetingRadar, None));
         }
         // macOS's Accessibility client and Windows's UI Automation reader
         // read the call app's window.
@@ -1182,6 +1183,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::DictationMenu => "lab-dictation-menu",
         Feature::LiquidGlassHud => "lab-liquid-glass-hud",
         Feature::VoiceRemote => "lab-voice-remote",
+        Feature::MeetingRadar => "lab-meeting-radar",
     }
 }
 

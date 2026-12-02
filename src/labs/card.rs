@@ -114,6 +114,7 @@ impl Feature {
             Self::DictationMenu => "Dictate from menu bar",
             Self::LiquidGlassHud => "Liquid Glass HUD",
             Self::VoiceRemote => "Voice remote",
+            Self::MeetingRadar => "Meeting radar",
         }
     }
 
@@ -430,6 +431,9 @@ impl Feature {
             }
             Self::VoiceRemote => {
                 "Scroll windows and switch OpenCode sessions silently by voice, with a brief HUD echo and no spoken reply"
+            }
+            Self::MeetingRadar => {
+                "Mute call audio to your ears while Hex keeps transcribing, and tap your shoulder when someone mentions your watched names or topics"
             }
         }
     }

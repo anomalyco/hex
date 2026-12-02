@@ -16,12 +16,12 @@ use std::time::{Duration, Instant};
 use color_eyre::eyre::Result;
 use objc2_core_audio::AudioObjectID;
 
-use super::listeners::{ListenerSignal, RouteListeners};
+use super::listeners::{ListenerKind, ListenerSignal, RouteListeners};
 use super::ring::SampleConsumer;
 use super::tap::{Recorded, Tap};
 use super::tap_state::{
     RefreshDecision, RouteDebounce, RouteEvents, SilenceRefreshGate, StallVerdict, StallWatchdog,
-    combine_output_running,
+    combine_output_running_with_mute,
 };
 use crate::audio::output_route::{
     any_output_device_running, default_output_device_id, default_output_uid,
@@ -82,6 +82,7 @@ enum Listing {
 pub(super) struct ProcessTapSource {
     scope: Scope,
     tap: Option<Tap>,
+    muted_output: bool,
     recorded: Option<Recorded>,
     output_uid: Option<String>,
     consumer: Option<SampleConsumer>,
@@ -116,12 +117,17 @@ impl ProcessTapSource {
             Scope::App(_) => None,
         };
         let signal = ListenerSignal::new();
+        let wake_signal = Arc::clone(&signal);
+        crate::meeting::radar::set_playback_waker(Some(Arc::new(move || {
+            wake_signal.notify(ListenerKind::PlaybackState);
+        })));
         let listeners =
             RouteListeners::new(Arc::clone(&signal), scope == Scope::All, initial_device);
         let mut source = Self {
             output_uid: (scope == Scope::All).then(default_output_uid).flatten(),
             scope,
             tap: None,
+            muted_output: false,
             recorded: None,
             consumer: None,
             drain_buf: Vec::with_capacity(4_096),
@@ -194,13 +200,19 @@ impl ProcessTapSource {
 
     fn open(&mut self, recorded: Recorded) -> Result<()> {
         self.close();
+        let muted = crate::meeting::playback_muted();
         let callbacks = Arc::new(AtomicU64::new(0));
         let format_error = Arc::new(AtomicBool::new(false));
-        let (tap, rate, consumer) =
-            Tap::start(&recorded, Arc::clone(&callbacks), Arc::clone(&format_error))?;
+        let (tap, rate, consumer) = Tap::start(
+            &recorded,
+            muted,
+            Arc::clone(&callbacks),
+            Arc::clone(&format_error),
+        )?;
         let now = Instant::now();
         self.resample = Some(To16k::new(rate)?);
         self.tap = Some(tap);
+        self.muted_output = muted;
         self.consumer = Some(consumer);
         self.callbacks = callbacks;
         self.format_error = format_error;
@@ -215,6 +227,7 @@ impl ProcessTapSource {
 
     fn close(&mut self) {
         self.tap = None;
+        self.muted_output = false;
         self.consumer = None;
         self.recorded = None;
         self.resample = None;
@@ -249,8 +262,13 @@ impl ProcessTapSource {
             .then(default_output_uid)
             .flatten();
         let target_device = self.target_device_id();
-        let (tap, rate, mut consumer) =
-            Tap::start(&recorded, Arc::clone(&callbacks), Arc::clone(&format_error))?;
+        let muted = crate::meeting::playback_muted();
+        let (tap, rate, mut consumer) = Tap::start(
+            &recorded,
+            muted,
+            Arc::clone(&callbacks),
+            Arc::clone(&format_error),
+        )?;
         let resample = To16k::new(rate)?;
         self.flush(sink);
         self.tap = None;
@@ -264,6 +282,7 @@ impl ProcessTapSource {
         self.format_error = format_error;
         self.resample = Some(resample);
         self.tap = Some(tap);
+        self.muted_output = muted;
         self.recorded = Some(recorded);
         self.seen_callbacks = self.callbacks.load(Ordering::Relaxed);
         self.watchdog.reset_for_new_tap(now);
@@ -278,7 +297,7 @@ impl ProcessTapSource {
             Scope::All => {
                 let other_process = crate::microphone_activity::any_other_process_running_output();
                 let device = any_output_device_running(self.tap.as_ref().map(Tap::aggregate_id));
-                combine_output_running(other_process, device)
+                combine_output_running_with_mute(other_process, device, self.muted_output)
             }
             Scope::App(id) => crate::microphone_activity::app_output_running(id).unwrap_or(false),
             Scope::Output(uid) => output_device_running(uid).unwrap_or(false),
@@ -405,10 +424,30 @@ impl ProcessTapSource {
     }
 }
 
+impl Drop for ProcessTapSource {
+    fn drop(&mut self) {
+        crate::meeting::radar::set_playback_waker(None);
+    }
+}
+
 impl LiveSource for ProcessTapSource {
     fn poll(&mut self, sink: &PacketSink) -> std::result::Result<(), String> {
         let now = Instant::now();
         let batch = self.signal.take();
+        let wanted_mute = crate::meeting::playback_muted();
+        if self.tap.is_some()
+            && wanted_mute != self.muted_output
+            && let Some(recorded) = self.recorded.clone()
+        {
+            tracing::info!(
+                muted = wanted_mute,
+                "system audio tap swapping in place for playback mute"
+            );
+            self.swap(recorded, sink).map_err(|error| {
+                self.record_tap_failure();
+                format!("{error:#}")
+            })?;
+        }
         if batch.playback_state_changed {
             self.playback_checked = None;
         }

@@ -195,7 +195,7 @@ impl RecordingEnvironmentController {
     /// A capture session: applies `audio` ("While dictating") until the
     /// session ends. It is not a dictation, so it neither prevents sleep
     /// nor holds back meeting transcription.
-    #[cfg(any(hex_capture, test))]
+    #[cfg(any(target_os = "macos", hex_capture, test))]
     pub fn begin_capture(&self, audio: RecordingAudioBehavior) -> RecordingEnvironmentSession {
         self.begin_as(Hold::capture(audio), None)
     }

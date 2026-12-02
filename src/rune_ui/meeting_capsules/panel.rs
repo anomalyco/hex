@@ -22,6 +22,9 @@ pub(super) enum Notice {
     /// Hex leaves the microphone out of the recording (Labs › Mute the
     /// microphone while recording).
     Muted,
+    /// Call playback is muted to ears while Hex keeps recording (Labs ›
+    /// Meeting radar).
+    CallAudioMuted,
     /// The microphone is digitally silent (#1518).
     Silent,
     /// For its first seconds, an automatic recording says so.
@@ -32,6 +35,7 @@ impl Notice {
     fn text(self) -> &'static str {
         match self {
             Notice::Muted => tr("Microphone muted"),
+            Notice::CallAudioMuted => tr("Call audio muted"),
             Notice::Silent => tr("Microphone is silent"),
             Notice::Automatic => tr("Started automatically"),
         }
@@ -39,7 +43,7 @@ impl Notice {
 
     fn color(self, p: Paint) -> rune::Color {
         match self {
-            Notice::Muted => p.muted(),
+            Notice::Muted | Notice::CallAudioMuted => p.muted(),
             Notice::Silent => p.warning(),
             Notice::Automatic => p.faint(),
         }
@@ -74,6 +78,8 @@ pub(super) fn recording_notice(shown: &Recording) -> Option<Notice> {
     // would otherwise stand in its place while Hex leaves it out.
     if crate::meeting::microphone_muted() {
         Some(Notice::Muted)
+    } else if crate::meeting::playback_muted() {
+        Some(Notice::CallAudioMuted)
     } else if shown.warning.is_some() {
         Some(Notice::Silent)
     } else if shown.automatic && shown.started.elapsed() < AUTOMATIC_LABEL {
@@ -141,7 +147,7 @@ fn copied_hint(p: Paint) -> El {
 
 /// One action across its whole visible row, including the trailing whitespace.
 #[allow(clippy::too_many_arguments)]
-fn panel_row(
+pub(super) fn panel_row(
     p: Paint,
     key: &'static str,
     glyph: &'static Icon,
@@ -315,8 +321,12 @@ pub(super) fn show_anchor(
     saved()
 }
 
-/// Places a capsule's body in its window's corner.
+/// Places a capsule's body in its window's corner, with any active Labs ›
+/// Meeting radar alert card stacked quietly beside the recording pill.
 fn in_corner(capsule: &Capsule, body: El) -> El {
+    let alert = matches!(capsule.drawn(), Some(State::Recording { .. }))
+        .then(|| super::radar::card(Paint::new(true, capsule.scale.get()), capsule))
+        .flatten();
     let column = col()
         .key("capsule")
         .w_full()
@@ -328,11 +338,10 @@ fn in_corner(capsule: &Capsule, body: El) -> El {
         column.items_start()
     };
     if capsule.corner.is_top() {
-        column.justify_start()
+        column.justify_start().gap(8.0).child(body).children(alert)
     } else {
-        column.justify_end()
+        column.justify_end().gap(8.0).children(alert).child(body)
     }
-    .child(body)
 }
 
 pub(super) fn finalizing(p: Paint, capsule: &Capsule, duration_ms: u64) -> El {
@@ -765,9 +774,9 @@ fn rec_dot(p: Paint) -> El {
         .a11y_hidden()
 }
 
-/// The open recording's rows: its header, Stop, any notice and the copies.
+/// The open recording's rows: its header, Stop, any notice, optional Radar mute, and the copies.
 fn rows_height(shown: &Recording) -> f32 {
-    open_height_without_notice() + notice_height(shown)
+    open_height_without_notice() + super::radar::mute_row_height() + notice_height(shown)
 }
 
 /// The open recording's height: its rows and the foot under them.
@@ -1102,19 +1111,24 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
                     .child(notice_text(notice)),
             );
         }
+        let mut action_rows: Vec<El> = super::radar::mute_row(p, capsule, open)
+            .into_iter()
+            .collect();
+        action_rows.extend(copy_rows(p, capsule, true));
+        let rows_box = COPIES_HEIGHT + super::radar::mute_row_height();
         let rows = col()
             .key("rows")
             .absolute(
                 0.0,
                 if top {
-                    panel_height - (COPIES_HEIGHT + PANEL_PAD)
+                    panel_height - (rows_box + PANEL_PAD)
                 } else {
                     PANEL_PAD
                 },
             )
             .w(PANEL_WIDTH)
             .px(PANEL_PAD)
-            .children(copy_rows(p, capsule, true));
+            .children(action_rows);
         // Leaving rows are drawn, not pressed.
         contents = contents.child(if open { rows } else { rows.inert() });
     }
@@ -1332,7 +1346,11 @@ pub(super) fn rest_window(shown: Option<&Recording>) -> (f32, f32) {
 pub(super) fn open_window(shown: Option<&Recording>, foot: f32) -> (f32, f32) {
     (
         RECORDING_WINDOW.0,
-        open_height_without_notice() + foot + 2. * CAPSULE_INSET + shown.map_or(0., notice_height),
+        open_height_without_notice()
+            + super::radar::mute_row_height()
+            + foot
+            + 2. * CAPSULE_INSET
+            + shown.map_or(0., notice_height),
     )
 }
 

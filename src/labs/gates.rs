@@ -51,6 +51,23 @@ pub fn meeting_microphone_mute() -> bool {
     feature_on(Feature::MeetingMicrophoneMute)
 }
 
+/// Labs › Meeting radar: mute call playback to your ears while Hex keeps
+/// recording and transcribing, and show a quiet alert card on the recording
+/// pill when remote speakers mention watched names or topics (macOS developer
+/// builds; read at capture, the recording pill, and the watcher).
+pub fn meeting_radar() -> bool {
+    feature_on(Feature::MeetingRadar)
+}
+
+/// Normalized watch terms for Labs › Meeting radar.
+pub fn meeting_radar_terms() -> Vec<String> {
+    ensure_loaded();
+    MEETING_RADAR_TERMS
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
 /// Labs › Speaker names: while a meeting records a call in an app Hex can
 /// read (Slack huddles), a reader saves who the app shows speaking, and the
 /// transcript's remote lines take those names (macOS and Windows; read

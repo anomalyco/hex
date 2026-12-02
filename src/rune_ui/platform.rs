@@ -641,6 +641,10 @@ pub(super) enum MeetingRequest {
     /// Leave Hex's microphone out of the recording under way, or put it back
     /// (macOS; Labs › Mute the microphone while recording).
     SetMicrophoneMuted(bool),
+    /// Mute call playback to ears while recording continues, or restore it
+    /// (macOS; Labs › Meeting radar).
+    #[allow(dead_code)]
+    SetPlaybackMuted(bool),
     Rename {
         id: String,
         title: String,

@@ -350,6 +350,8 @@ pub(super) fn create_tap_aggregate_at(
 struct ScreenCaptureSource {
     stream: SCStream,
     error: Arc<Mutex<Option<String>>>,
+    mute_controller: Option<crate::audio::recording_environment::RecordingEnvironmentController>,
+    mute_session: Option<crate::audio::recording_environment::RecordingEnvironmentSession>,
 }
 
 impl ScreenCaptureSource {
@@ -422,13 +424,40 @@ impl ScreenCaptureSource {
         stream
             .start_capture()
             .wrap_err("could not start meeting capture")?;
-        Ok(Self { stream, error })
+        let mut source = Self {
+            stream,
+            error,
+            mute_controller: None,
+            mute_session: None,
+        };
+        source.sync_playback_mute();
+        Ok(source)
+    }
+
+    fn sync_playback_mute(&mut self) {
+        if crate::meeting::playback_muted() {
+            if self.mute_session.is_none() {
+                let controller = self
+                    .mute_controller
+                    .get_or_insert_with(
+                        crate::audio::recording_environment::RecordingEnvironmentController::start,
+                    )
+                    .clone();
+                self.mute_session = Some(
+                    controller.begin_capture(crate::app_settings::RecordingAudioBehavior::Mute),
+                );
+            }
+        } else {
+            self.mute_session = None;
+        }
     }
 }
 
 impl LiveSource for ScreenCaptureSource {
     fn poll(&mut self, _sink: &PacketSink) -> std::result::Result<(), String> {
+        self.sync_playback_mute();
         thread::sleep(POLL_INTERVAL);
+        self.sync_playback_mute();
         // Only every-output capture falls back to this; another choice
         // reopens the source into it, even mid-recording.
         if !effective().is_all() {
@@ -452,6 +481,7 @@ impl LiveSource for ScreenCaptureSource {
 
 impl Drop for ScreenCaptureSource {
     fn drop(&mut self) {
+        self.mute_session = None;
         let _ = self.stream.stop_capture();
     }
 }

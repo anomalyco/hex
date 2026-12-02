@@ -89,7 +89,8 @@ pub(super) const TITLE_LINES: usize = 3;
 pub(super) const TITLE_INSET: f32 = (ROW_HEIGHT - 20.) / 2.;
 pub(super) const RESULT_HEADER_MAX: f32 = REST_HEIGHT + TITLE_LINES as f32 * 20. + 2. * TITLE_INSET;
 pub(super) const SUMMARY_LINE: f32 = 19.5;
-/// One transparent window with room for the finished panel's longest summary.
+/// One transparent window with room for the finished panel's longest summary
+/// and a Labs › Meeting radar alert card beside the recording pill.
 pub(super) const RECORDING_WINDOW: (f32, f32) = (
     PANEL_WIDTH + 2.0 * CAPSULE_INSET,
     RESULT_HEADER_MAX
@@ -99,6 +100,7 @@ pub(super) const RECORDING_WINDOW: (f32, f32) = (
         + ROW_GAP
         + COPIES_HEIGHT
         + PANEL_PAD
+        + super::radar::WINDOW_EXTRA
         + 2.0 * CAPSULE_INSET,
 );
 /// The finished meeting's title and summary grow the panel on this.

@@ -76,10 +76,11 @@ impl Tap {
     /// or locks on the real-time Core Audio thread.
     pub(super) fn start(
         recorded: &Recorded,
+        muted: bool,
         callbacks: Arc<AtomicU64>,
         format_error: Arc<AtomicBool>,
     ) -> Result<(Self, u32, SampleConsumer)> {
-        let description = tap_description(recorded);
+        let description = tap_description(recorded, muted);
         let mut tap = Self {
             tap: 0,
             aggregate: 0,
@@ -162,7 +163,7 @@ impl Drop for Tap {
     }
 }
 
-fn tap_description(recorded: &Recorded) -> Retained<CATapDescription> {
+fn tap_description(recorded: &Recorded, muted: bool) -> Retained<CATapDescription> {
     let excluded = || {
         let excluded = own_process_object()
             .map(|object| vec![NSNumber::new_u32(object)])
@@ -195,7 +196,11 @@ fn tap_description(recorded: &Recorded) -> Retained<CATapDescription> {
         };
         description.setName(&NSString::from_str("Hex meeting system audio"));
         description.setPrivate(true);
-        description.setMuteBehavior(CATapMuteBehavior::Unmuted);
+        description.setMuteBehavior(if muted {
+            CATapMuteBehavior::MutedWhenTapped
+        } else {
+            CATapMuteBehavior::Unmuted
+        });
         description
     }
 }

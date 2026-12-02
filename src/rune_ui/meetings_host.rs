@@ -50,6 +50,9 @@ impl LocalMeetings {
             MeetingRequest::SetMicrophoneMuted(muted) => {
                 crate::meeting::runtime::request(Controller::SetMicrophoneMuted(muted))
             }
+            MeetingRequest::SetPlaybackMuted(muted) => {
+                crate::meeting::runtime::request(Controller::SetPlaybackMuted(muted))
+            }
             MeetingRequest::Summarize(id) => {
                 crate::meeting::runtime::request(Controller::Summarize(id))
             }

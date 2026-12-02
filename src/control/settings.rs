@@ -586,6 +586,17 @@ fn parse(key: &Key, raw: &str, shortcuts: &ShortcutRules) -> Result<Value, Contr
             }
             Ok(Value::String(path.to_string_lossy().into_owned()))
         }
+        Kind::Json if name == "labs.meeting_radar_terms" => {
+            let terms = if trimmed.starts_with('[') {
+                let parsed: Vec<String> = serde_json::from_str(trimmed)
+                    .map_err(|error| invalid(name, &error.to_string()))?;
+                crate::meeting::radar::normalize_terms(&parsed)
+            } else {
+                crate::meeting::radar::parse_terms_input(trimmed)
+            };
+            serde_json::to_value(terms)
+                .map_err(|error| ControlError::new("internal", error.to_string()))
+        }
         Kind::Json => serde_json::from_str(raw).map_err(|error| invalid(name, &error.to_string())),
         Kind::Shortcut(_) => {
             let binding =
@@ -1907,6 +1918,48 @@ mod tests {
                 Some("unsupported")
             );
         }
+    }
+
+    #[test]
+    fn meeting_radar_terms_accepts_json_or_comma_list_and_normalizes() {
+        let change = apply(
+            &AppSettings::default(),
+            "labs.meeting_radar_terms",
+            r#"[" Alex ", "Phoenix", "alex"]"#,
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(
+            change.settings.labs.meeting_radar_terms,
+            vec!["Alex", "Phoenix"]
+        );
+
+        let change = apply(
+            &change.settings,
+            "labs.meeting_radar_terms",
+            "Sam,  Phoenix , sam",
+            &rules(),
+        )
+        .unwrap();
+        assert_eq!(
+            change.settings.labs.meeting_radar_terms,
+            vec!["Sam", "Phoenix"]
+        );
+        assert_eq!(
+            get(&change.settings, "labs.meeting_radar_terms").unwrap()[0].value,
+            serde_json::json!(["Sam", "Phoenix"])
+        );
+        assert_eq!(
+            apply(
+                &change.settings,
+                "labs.meeting_radar_terms",
+                "[123]",
+                &rules()
+            )
+            .unwrap_err()
+            .code,
+            "invalid-value"
+        );
     }
 
     #[test]
