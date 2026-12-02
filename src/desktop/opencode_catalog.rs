@@ -137,7 +137,7 @@ pub(crate) fn open_url(url: &str) -> color_eyre::eyre::Result<()> {
                 "open failed for {url}: ShellExecuteW {rc}"
             ));
         }
-        return Ok(());
+        Ok(())
     }
     #[cfg(not(target_os = "windows"))]
     {
