@@ -44,6 +44,8 @@ if [[ $# -eq 0 ]]; then
     cargo clippy --locked "${packages[@]}" --all-targets --features onnx-benchmark -- -D warnings || exit 11
 fi
 
+export HEX_NO_AUDIO=1
+
 if command -v cargo-nextest >/dev/null 2>&1; then
     stage "test (nextest${1:+: $*})"
     cargo nextest run --locked "${packages[@]}" --no-tests=warn "$@" || exit 12
