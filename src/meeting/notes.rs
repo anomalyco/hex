@@ -1186,7 +1186,11 @@ mod tests {
         .unwrap();
         assert_eq!(summary.calls, 1);
         assert!(prompts[0].0.starts_with(NOTES_INSTRUCTIONS));
-        assert!(prompts[0].0.contains("write the title and summary in English"));
+        assert!(
+            prompts[0]
+                .0
+                .contains("write the title and summary in English")
+        );
         assert!(
             prompts[0]
                 .1

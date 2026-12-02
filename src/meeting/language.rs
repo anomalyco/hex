@@ -140,7 +140,12 @@ mod tests {
     use crate::meeting::MeetingSource;
 
     fn spoken(text: &str) -> Option<&'static str> {
-        spoken_language(&[TranscriptEntry::new(MeetingSource::Microphone, 0, 1_000, text)])
+        spoken_language(&[TranscriptEntry::new(
+            MeetingSource::Microphone,
+            0,
+            1_000,
+            text,
+        )])
     }
 
     #[test]

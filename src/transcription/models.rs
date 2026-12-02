@@ -396,7 +396,11 @@ pub fn validate_saved(selection: &TranscriptionSelection) -> Result<()> {
 }
 
 pub fn validate(selection: &TranscriptionSelection) -> Result<ModelRef> {
-    validate_where(selection, crate::labs::k_quant_models(), crate::labs::parakeet_ultra())
+    validate_where(
+        selection,
+        crate::labs::k_quant_models(),
+        crate::labs::parakeet_ultra(),
+    )
 }
 
 /// [`validate`] against `k_quants` and `parakeet_ultra` rather than this

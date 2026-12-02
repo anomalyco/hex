@@ -17,10 +17,11 @@
 //! against the real model's recorded logits by `parity_tests`.
 
 mod guards;
+mod v22;
 
 pub(crate) use guards::{
-    CONTRACTED_SUBJ_AUX, collapse_bridged_stutters, guard_corrections, guard_paired_fillers,
-    guard_restarts, is_cue_token_run, protect,
+    CONTRACTED_SUBJ_AUX, collapse_bridged_stutters, guard_corrections, guard_corrections_v22,
+    guard_paired_fillers, guard_restarts, guard_restarts_v22, is_cue_token_run, protect,
 };
 
 /// What happens to a word.

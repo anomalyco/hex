@@ -257,6 +257,20 @@ pub(super) fn is_tens(word: &str) -> bool {
     lookup(TENS, word).is_some()
 }
 
+pub(super) fn is_scale(word: &str) -> bool {
+    lookup(SCALES, word).is_some()
+}
+
+pub(super) fn is_ordinal(word: &str) -> bool {
+    ORDINALS.iter().any(|(said, _, _)| *said == word)
+}
+
+pub(super) fn is_ordinal_ones(word: &str) -> bool {
+    ORDINALS
+        .iter()
+        .any(|(said, value, _)| *said == word && *value < 10)
+}
+
 fn symbol(word: &str) -> Option<&'static str> {
     lookup(SYMBOLS, word)
 }
