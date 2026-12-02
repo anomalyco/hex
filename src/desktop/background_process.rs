@@ -21,9 +21,10 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
     command
 }
 
-/// Strips only the installer-injected `DetectorsAppHealth` token from
-/// `__COMPAT_LAYER` so child processes do not inherit `apphelp.dll` shims
-/// while preserving any user-configured compatibility layers.
+/// Strips only the installer-injected `DetectorsAppHealth` and `Installer`
+/// tokens from `__COMPAT_LAYER` so child processes do not inherit
+/// `apphelp.dll` shims while preserving any user-configured compatibility
+/// layers.
 #[cfg(windows)]
 pub(crate) fn strip_installer_compat_layer(command: &mut Command) {
     let Some(value) = std::env::var_os("__COMPAT_LAYER") else {
@@ -46,7 +47,10 @@ fn filter_compat_layer(value: &str) -> Option<String> {
     let kept: Vec<&str> = tokens
         .iter()
         .copied()
-        .filter(|token| !token.eq_ignore_ascii_case("DetectorsAppHealth"))
+        .filter(|token| {
+            !token.eq_ignore_ascii_case("DetectorsAppHealth")
+                && !token.eq_ignore_ascii_case("Installer")
+        })
         .collect();
     if kept.len() == tokens.len() {
         None
@@ -68,7 +72,7 @@ mod tests {
             Some(String::new())
         );
         assert_eq!(
-            super::filter_compat_layer("RunAsInvoker DetectorsAppHealth HighDpiAware"),
+            super::filter_compat_layer("RunAsInvoker DetectorsAppHealth Installer HighDpiAware"),
             Some("RunAsInvoker HighDpiAware".into())
         );
         assert_eq!(super::filter_compat_layer("RunAsInvoker"), None);
