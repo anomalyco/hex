@@ -193,6 +193,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val learnWords = remember(revision) { typing.learnWords }
     val adaptiveTouch = remember(revision) { typing.adaptiveTouch }
     val fastTaps = remember(revision) { typing.fastTaps }
+    val letterSpaces = remember(revision) { typing.letterSpaces }
     // Labs › Keyboard › Adaptive touch: how far it has learned (labelled taps on one key plane, and whether any reads your
     // own centres), and whether the phone keeps averages, which Reset touch learning removes even with the lab off.
     val touchStatus = remember(revision, adaptiveTouch) {
@@ -662,6 +663,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 // and what it tuned is forgotten.
                                 Toggle(stringResource(R.string.fast_taps), stringResource(R.string.fast_taps_detail),
                                     fastTaps, noteLines = Int.MAX_VALUE) { typing.fastTaps = it; if (!it) typing.forgetFastTapsGain() }
+                                Rule()
+                                Toggle(stringResource(R.string.letter_spaces), stringResource(R.string.letter_spaces_detail),
+                                    letterSpaces) { typing.letterSpaces = it }
                                 Rule()
                                 // Labs › Keyboard › Adaptive touch: off, the keys read the drawn centres and learn nothing;
                                 // what was learned stays on the phone until Reset touch learning or Delete what Hex learned.
