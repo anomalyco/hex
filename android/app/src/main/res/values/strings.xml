@@ -140,6 +140,7 @@
     <string name="settings_privacy_labs">Some labs keep something on this phone, only once you turn them on, and never send it:</string>
     <string name="settings_privacy_lab_fixes">The word pairs you corrected after dictating. Delete what Hex learned in Labs removes them.</string>
     <string name="settings_privacy_lab_touch">An average of where you tap each key. Delete what Hex learned in Labs removes it.</string>
+    <string name="settings_privacy_lab_fast_taps">One number for how much looser fast taps are read, tuned from the autocorrections you undo and the fixes you pick. Turning it off, or Delete what Hex learned in Labs, resets it.</string>
     <string name="settings_privacy_lab_model">Only how long your recent dictations took to transcribe against how long you spoke, and a few counts, never words or audio. Turning it off deletes them.</string>
     <string name="settings_privacy_lab_clipboard">Reads what you copy and keeps the last 20 texts, each for an hour unless you pin it, skipping text an app marks as sensitive and anything copied while a password field is open. Turning it off deletes them.</string>
     <string name="settings_privacy_lab_words">The words from a file you choose to import. Turning it off stops the suggestions; Remove imported words deletes them.</string>
@@ -264,6 +265,8 @@
     <string name="compact_german_detail">German QWERTZ without the ü, ö and ä keys; hold a, o or u for them</string>
     <string name="learn_words">Learn new words</string>
     <string name="learn_words_detail">A word you keep as typed, when no dictionary knows it, joins your personal dictionary</string>
+    <string name="fast_taps">Looser fast taps</string>
+    <string name="fast_taps_detail">Reads quick taps with more room around each key. Tunes itself from the autocorrections you undo and the fixes you pick, on this phone.</string>
     <string name="adaptive_touch">Adaptive touch</string>
     <string name="adaptive_touch_detail">Learns where you tap each key. Stays on this phone and keeps averages, never what you type.</string>
     <string name="adaptive_touch_learning">Learning: %1$d of %2$d taps</string>

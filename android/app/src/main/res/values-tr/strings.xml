@@ -128,6 +128,7 @@
     <string name="settings_privacy_labs">Bazı Labs özellikleri, yalnızca siz açtığınızda bu telefonda bir şeyler saklar ve bunları asla göndermez:</string>
     <string name="settings_privacy_lab_fixes">Dikte ettikten sonra düzelttiğiniz kelime çiftleri. Labs\'taki “Hex\'in öğrendiklerini sil” bunları kaldırır.</string>
     <string name="settings_privacy_lab_touch">Her tuşa dokunduğunuz yerin ortalaması. Labs\'taki “Hex\'in öğrendiklerini sil” bunu kaldırır.</string>
+    <string name="settings_privacy_lab_fast_taps">Hızlı dokunuşların ne kadar esnek okunacağını belirten tek bir sayı; geri aldığınız otomatik düzeltmelerden ve seçtiğiniz düzeltmelerden ayarlanır. Kapatmak veya Labs\'taki “Hex\'in öğrendiklerini sil” onu sıfırlar.</string>
     <string name="settings_privacy_lab_model">Yalnızca son diktelerinizin yazıya dökülme süresinin konuşma sürenize oranı ve birkaç sayım; asla kelimeler veya ses değil. Kapatmak bunları siler.</string>
     <string name="settings_privacy_lab_clipboard">Kopyaladıklarınızı okur ve son 20 metni, sabitlemediğiniz sürece her birini bir saat tutar; bir uygulamanın hassas olarak işaretlediği metinleri ve bir parola alanı açıkken kopyalanan her şeyi atlar. Kapatmak bunları siler.</string>
     <string name="settings_privacy_lab_words">İçe aktarmayı seçtiğiniz bir dosyadaki kelimeler. Kapatmak önerileri durdurur; “İçe aktarılan kelimeleri kaldır” bunları siler.</string>
@@ -241,6 +242,8 @@
     <string name="compact_german_detail">ü, ö ve ä tuşları olmadan Almanca QWERTZ; bunlar için a, o veya u\'yu basılı tutun</string>
     <string name="learn_words">Yeni kelimeleri öğren</string>
     <string name="learn_words_detail">Hiçbir sözlüğün bilmediği ve yazdığınız gibi bıraktığınız bir kelime kişisel sözlüğünüze eklenir</string>
+    <string name="fast_taps">Hızlı dokunuşlara esneklik</string>
+    <string name="fast_taps_detail">Hızlı dokunuşları her tuşun çevresinde daha geniş bir alanla okur. Geri aldığınız otomatik düzeltmelerden ve seçtiğiniz düzeltmelerden bu telefonda kendini ayarlar.</string>
     <string name="adaptive_touch">Uyarlanabilir dokunma</string>
     <string name="adaptive_touch_detail">Her tuşa nereye dokunduğunuzu öğrenir. Bu telefonda kalır ve yazdıklarınızı değil, yalnızca ortalamaları saklar.</string>
     <string name="adaptive_touch_learning">Öğreniyor: %1$d / %2$d dokunma</string>

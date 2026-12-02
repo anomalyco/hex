@@ -14,6 +14,7 @@ import ly.anoma.hex.speech.Spoken
 import ly.anoma.hex.speech.SpokenText
 import ly.anoma.hex.typing.AdaptiveTouch
 import ly.anoma.hex.typing.Correction
+import ly.anoma.hex.typing.FastTaps
 import ly.anoma.hex.typing.KeyGrid
 import ly.anoma.hex.typing.KeyPoint
 import ly.anoma.hex.typing.LearnedWords
@@ -93,6 +94,8 @@ internal class KeyboardEngine(
     private val learned: ((DictationEdit) -> Unit)? = null,
     /** Labs › Keyboard › Adaptive touch while it is on, else null. */
     private val adaptiveTouch: () -> AdaptiveTouch? = { null },
+    /** Labs › Keyboard › Looser fast taps while it is on, else null. */
+    private val fastTaps: () -> FastTaps? = { null },
     /** Labs › Keyboard › Learn new words: adds a spelling (and its model's language) to Android's personal dictionary. */
     private val learnWord: ((String, String) -> Unit)? = null,
 ) {
@@ -125,7 +128,8 @@ internal class KeyboardEngine(
         private set
     private var prefix = ""
     private var expectedCaret = -1
-    private data class Undo(val language: String, val original: String, val replacement: String)
+    // [speed]: how fast the corrected word was typed (Labs › Keyboard › Looser fast taps).
+    private data class Undo(val language: String, val original: String, val replacement: String, val speed: Double = 0.0)
     private var undo: Undo? = null
     // Labs › Keyboard › Learn new words: the spelling an undone autocorrection put back, the text before it then
     // ([before]) and right after it ([anchor]). It is learned only once that same word ends unchanged (space or a
@@ -197,6 +201,7 @@ internal class KeyboardEngine(
         learnsTyping = field.learns
         resetTyping(); word = null; clearSpaces(); forgetSwipe(); toldSwipe = false
         adaptive = adaptiveTouch(); adaptive?.beginSession()
+        fast = fastTaps()
         pad = Pad.of(attribute.inputType)
         symbols = pad != null
         more = false; shift.reset()
@@ -365,6 +370,18 @@ internal class KeyboardEngine(
         val kept = fix.replacement == token || fix.replacement.endsWith(" $token")
         t.finish(token.ifEmpty { null }, before, if (kept) null else fix.replacement, ' ' in fix.original)
     }
+    // Labs › Keyboard › Looser fast taps while it is on: fast taps read looser, tuned only where Adaptive touch learns.
+    private var fast: FastTaps? = null
+    private val tuner get() = fast?.takeIf {
+        correctingField && learnsTyping && !secure && !keyEventEditor && feedback.autocorrect && feedback.spatial &&
+            word?.standIn == false
+    }
+    /** Labs › Keyboard › Looser fast taps was turned on or off: the next taps read with it, or without it. */
+    fun fastTapsChanged() { fast = fastTaps(); word?.fastTaps = fast }
+    /** Looser fast taps' saved gain changed (reset in Settings, or its own step): the keys read with [saved] now. */
+    fun fastTapsGainChanged(saved: Double) { fast?.retune(saved) }
+    // A key went in now: how fast it came after the last one (0 with Looser fast taps off).
+    private fun keyIn(): Double = fast?.key(clock()) ?: 0.0
     private fun forgetSwipe() { swiped = null; takenBack = null }
     private fun cancelChip() { pendingChip?.let(main::removeCallbacks); pendingChip = null }
     fun configureTyping(keepWord: Boolean = false) {
@@ -391,6 +408,7 @@ internal class KeyboardEngine(
                         it.suggestSwearWords = feedback.suggestSwearWords
                         it.addsCapitals = feedback.autoCapitalize
                         it.adaptive = adaptive
+                        it.fastTaps = fast
                     }
             } catch (_: java.io.IOException) { null } // The editor can still type if its assets cannot be read.
         } else null
@@ -525,6 +543,7 @@ internal class KeyboardEngine(
     fun letter(text: String, x: Double, y: Double, grid: KeyGrid, explicit: Boolean = false, aimed: Boolean = true) {
         if (searched(text)) return
         if (!target.connected) return
+        val speed = keyIn()
         edited(); kept.drop()
         val w = word
         if (w == null || symbols || !text.single().isLetter()) { type(text); return }
@@ -540,7 +559,7 @@ internal class KeyboardEngine(
         expectedCaret = if (start >= 0) start + text.length else -1
         if (target.commit(text)) {
             if (explicit) { w.explicit(text); teacher?.untapped() }
-            else { w.letter(text, x, y, grid); teacher?.typed(text.single(), x, y, grid, aimed) }
+            else { w.letter(text, x, y, grid, speed); teacher?.typed(text.single(), x, y, grid, aimed) }
             showSuggestions(w)
         } else resetTyping()
         inputDone()
@@ -595,6 +614,8 @@ internal class KeyboardEngine(
         val keptBefore = if (old.isNotEmpty() && sameSpelling(text, old)) before().dropLast(old.length) else null
         if (replace(old, (if (lead) " " else "") + (if (holds) committed else "$committed "))) {
             if (keptBefore != null) learn(w, old, keptBefore)
+            // Looser fast taps: a correction picked for a fast word says its taps strayed further than they were read.
+            if (old.isNotEmpty()) tuner?.picked(old, text, w.speed)
             resetTyping()
             val b = before()
             if (holds) heldAnchor = b else pickedAnchor = b
@@ -659,6 +680,7 @@ internal class KeyboardEngine(
     fun space(point: KeyPoint? = null, grid: KeyGrid? = null) {
         if (searched(" ")) return
         if (!target.connected) return
+        keyIn()
         edited()
         val now = clock()
         val b = before()
@@ -691,11 +713,12 @@ internal class KeyboardEngine(
                 teachEnd(b, swap); resetTyping(); afterSpace(now); if (feedback.marksTakeFixSpace) fixedAnchor = spaceAnchor; return
             }
             if (feedback.autocorrect && correctingField && old.isNotEmpty() && endsWith(prefix + old)) {
+                val speed = w.speed
                 val fix = w.finish(' ', point, grid, ::smartWord)
                 if (fix != null && !feedback.blocked(lang, fix.original, fix.replacement) &&
                     replace(fix.original, fix.replacement + " ")) {
                     cancelChip()
-                    undo = Undo(lang, fix.original, fix.replacement)
+                    undo = Undo(lang, fix.original, fix.replacement, speed)
                     if (expectedCaret >= 0) expectedCaret += fix.replacement.length + 1 - fix.original.length
                     teachEnd(b, fix); w.reset(); afterSpace(now); if (feedback.marksTakeFixSpace) fixedAnchor = spaceAnchor; return
                 }
@@ -724,6 +747,7 @@ internal class KeyboardEngine(
     fun type(value: String) {
         if (searched(value)) return
         if (!target.connected) return
+        keyIn()
         edited()
         if (value == " ") { space(); return }
         if (value == SmartQuotes.CLOSING_DOUBLE.toString() && closeQuote(SmartQuotes.CLOSING_DOUBLE)) return
@@ -769,7 +793,7 @@ internal class KeyboardEngine(
     fun delete() {
         emojiQuery?.let { it.delete(); return }
         if (!target.connected) return
-        kept.drop()
+        keyIn(); kept.drop()
         // Hex's own Delete is the person removing text, so a field that then empties was cleared by them.
         tracker.keyboardRemoved()
         // A TYPE_NULL field's text can't be read back, and its editor takes no surrounding-text delete: a
@@ -954,6 +978,8 @@ internal class KeyboardEngine(
         if (learnsTyping) feedback.undo(last.language, last.original, last.replacement)
         // Adaptive touch: the word kept as typed over the fix teaches where its taps meant to go.
         teacher?.undone(last.original)
+        // Looser fast taps: an undone correction of a fast word says its taps were read too loosely.
+        tuner?.undone(last.original, last.replacement, last.speed)
         val typed = last.original.substringAfterLast(' ')
         prefix = before().dropLast(typed.length).takeLast(40); word?.restored(typed, prefix)
         // Labs › Keyboard › Learn new words: kept only once the word ends unchanged ([learnKept]); one of two words a

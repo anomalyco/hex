@@ -41,13 +41,16 @@ internal class SpatialDecoder(val model: TypingModel) {
     // Spanish's many one- and two-letter words ("a", "es", "va") make a letter read as a space too
     // cheap a split ("vaxes" -> "va es"): there, only a tap below the letters is one.
     private val spaceTapCost = if (model.language == "es") Double.POSITIVE_INFINITY else 5.0
-    fun score(grid: KeyGrid, x: Double, y: Double): Tap {
+    /** A tap at (x, y) on [grid]'s keys. [loosening] widens both spreads (Labs › Keyboard › Looser fast taps, [FastTaps]):
+     * 1 reads the tap as always. */
+    fun score(grid: KeyGrid, x: Double, y: Double, loosening: Double = 1.0): Tap {
         val costs = DoubleArray(model.alphabet + 1) { Double.POSITIVE_INFINITY }
-        val sy = grid.verticalSpread
+        val sx = grid.spreadX * loosening
+        val sy = grid.verticalSpread * loosening
         for ((c, p) in grid.centres) {
             val code = model.code(c)
             if (code == 0) continue
-            val dx = (x - p.x) / grid.spreadX
+            val dx = (x - p.x) / sx
             val dy = (y - p.y) / sy
             costs[code] = .5 * (dx * dx + dy * dy)
         }

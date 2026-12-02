@@ -145,6 +145,17 @@ internal class TypingPreferences(context: Context) {
     var adaptiveTouch: Boolean
         get() = prefs.getBoolean(ADAPTIVE_TOUCH, false)
         set(value) { prefs.edit().putBoolean(ADAPTIVE_TOUCH, value).apply() }
+    /** Labs › Keyboard › Looser fast taps: a tap that comes quickly after the last key is read with a wider spread
+     * ([FastTaps], #3232). Off by default. */
+    var fastTaps: Boolean
+        get() = prefs.getBoolean(FAST_TAPS, false)
+        set(value) { prefs.edit().putBoolean(FAST_TAPS, value).apply() }
+    /** How much wider Looser fast taps reads the fastest taps, as it tuned itself on this phone (0…0.8). */
+    var fastTapsGain: Double
+        get() = prefs.getFloat(FAST_TAPS_GAIN, FastTaps.START_GAIN.toFloat()).toDouble()
+        set(value) { prefs.edit().putFloat(FAST_TAPS_GAIN, value.toFloat()).apply() }
+    /** Forgets what Looser fast taps tuned: the gain starts again at [FastTaps.START_GAIN], and nothing is kept. */
+    fun forgetFastTapsGain() { prefs.edit().remove(FAST_TAPS_GAIN).apply() }
     /** Labs › Keyboard › Clipboard history: the last texts copied, kept on this phone and offered in the Hex menu
      * ([ly.anoma.hex.keyboard.ClipboardHistory]). Off by default; off, the clipboard is never read for it. */
     var clipboardHistory: Boolean
@@ -250,6 +261,8 @@ internal class TypingPreferences(context: Context) {
         const val COMPACT_GERMAN = "compactGerman"
         const val LEARN_WORDS = "learnWords"
         const val ADAPTIVE_TOUCH = "adaptiveTouch"
+        const val FAST_TAPS = "fastTaps"
+        const val FAST_TAPS_GAIN = "fastTapsGain"
         const val USE_IMPORTED_WORDS = "importedWords"
         /** A counter [ImportedWords] bumps whenever the imported list changes, so the keyboard reads it again. */
         const val IMPORTED_WORDS = "importedWordsRevision"
