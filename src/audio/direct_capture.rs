@@ -14,7 +14,10 @@ static DIRECT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// A finished dictation on `device` was exactly zero: switch the path its
 /// next open tries first. Returns whether that is now the direct path.
 pub(crate) fn note_digital_silence(device: &str) -> bool {
-    toggle(&mut DIRECT.lock().unwrap_or_else(|error| error.into_inner()), device)
+    toggle(
+        &mut DIRECT.lock().unwrap_or_else(|error| error.into_inner()),
+        device,
+    )
 }
 
 /// Whether `device` opens through the direct WASAPI path before cpal's.

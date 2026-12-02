@@ -100,8 +100,12 @@ use sidebar::{BuildKind, Pane, pane_header, pane_header_rule, sidebar};
 /// How long typing pauses before a text field's edit is saved.
 const DRAFT_DELAY: Duration = Duration::from_millis(250);
 /// How often timed state (draft saves, "Saved" badges, the OpenCode retry,
-/// the setup beat, permission polling) is checked while the window shows.
+/// the setup beat, permission polling) is checked while something in the window
+/// is active.
 const WINDOW_TICK: Duration = Duration::from_millis(250);
+/// Fallback tick when the Settings window is visible on screen at rest (no
+/// active capture, model preparation, pending drafts, or live-polling pane).
+const IDLE_WINDOW_TICK: Duration = Duration::from_secs(2);
 
 /// Runs the Linux window's app on the main thread until Hex quits: the
 /// window side of `linux_app`'s seam. It starts without a window; each
@@ -250,11 +254,49 @@ pub(crate) fn render_app(rune_args: Vec<String>) -> rune::App<Ui> {
 /// The window's compositor: the UI, through the first run's GPU stage or
 /// the practice game's strike and burn while they show.
 #[derive(Default)]
-pub(crate) struct WindowCompositor {
+struct CompositorResources {
     onboarding: Option<onboarding_kit::gpu_stage::OnboardingGpu>,
     game: Option<onboarding_kit::game::fx::GameFx>,
-    /// The device whose backend `process.log` names.
+}
+
+/// Shared handle so `on_close` can drop compositor GPU pipelines immediately
+/// before `release_gpu_when_closed()` drops the device, preventing a stale
+/// `wgpu::RenderPipeline` / `Buffer` from pinning `ID3D12Device` at rest.
+static COMPOSITOR_RESOURCES: std::sync::Mutex<Option<Arc<std::sync::Mutex<CompositorResources>>>> =
+    std::sync::Mutex::new(None);
+
+fn release_compositor_resources() {
+    if let Some(shared) = COMPOSITOR_RESOURCES
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()
+    {
+        let mut resources = shared.lock().unwrap_or_else(|error| error.into_inner());
+        resources.onboarding = None;
+        resources.game = None;
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct WindowCompositor {
+    resources: Arc<std::sync::Mutex<CompositorResources>>,
+    /// The device whose backend `process.log` names (and whose pipelines
+    /// `resources` were built on).
     logged: Option<rune::compose::DeviceKey>,
+    /// Whether the last frame painted custom onboarding/game GPU content.
+    /// Returning `false` from `draws_own` lets Rune skip GPU submissions on
+    /// unchanged idle polls.
+    drew_own: bool,
+}
+
+impl WindowCompositor {
+    fn shared() -> Self {
+        let comp = Self::default();
+        *COMPOSITOR_RESOURCES
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(comp.resources.clone());
+        comp
+    }
 }
 
 impl rune::compose::Compositor<Ui> for WindowCompositor {
@@ -263,30 +305,50 @@ impl rune::compose::Compositor<Ui> for WindowCompositor {
         crate::rune_hud::Painter::FEATURES
     }
 
+    fn draws_own(&self) -> bool {
+        self.drew_own
+    }
+
     fn render(&mut self, f: &mut rune::compose::Frame<'_, Ui>) {
+        let mut resources = self
+            .resources
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         if self.logged != Some(f.device_key()) {
+            // Drop any pipelines/buffers made on a prior device before
+            // rebuilding on the new device.
+            resources.onboarding = None;
+            resources.game = None;
             self.logged = Some(f.device_key());
             tracing::info!(gpu = %rune::describe_gpu(f.device), "window draws");
         }
-        if f.rt
-            .marks
-            .iter()
-            .any(|&m| onboarding_kit::game::fx::is_game_mark(m))
-        {
-            // The game's HUD is onboarding's: its draw hook paints both.
-            let hud = onboarding_kit::gpu_stage::OnboardingGpu::for_frame(&mut self.onboarding, f);
-            self.game
-                .get_or_insert_with(|| onboarding_kit::game::fx::GameFx::new(f.device))
-                .render(f, hud);
-        } else if self.onboarding.is_some()
-            || f.rt
-                .marks
+        let has_game =
+            f.rt.marks
                 .iter()
-                .any(|&m| onboarding_kit::gpu_stage::is_onboard_mark(m))
-        {
+                .any(|&m| onboarding_kit::game::fx::is_game_mark(m));
+        let has_onboard =
+            f.rt.marks
+                .iter()
+                .any(|&m| onboarding_kit::gpu_stage::is_onboard_mark(m));
+        if has_game {
+            // The game's HUD is onboarding's: its draw hook paints both.
+            let CompositorResources { onboarding, game } = &mut *resources;
+            let hud = onboarding_kit::gpu_stage::OnboardingGpu::for_frame(onboarding, f);
+            game.get_or_insert_with(|| onboarding_kit::game::fx::GameFx::new(f.device))
+                .render(f, hud);
+            self.drew_own = true;
+        } else if has_onboard {
+            resources.game = None;
             onboarding_kit::gpu_stage::warm_later_pipelines(f.device, f.format);
-            onboarding_kit::gpu_stage::OnboardingGpu::for_frame(&mut self.onboarding, f).render(f);
+            onboarding_kit::gpu_stage::OnboardingGpu::for_frame(&mut resources.onboarding, f)
+                .render(f);
+            self.drew_own = true;
         } else {
+            // Release onboarding/game GPU resources as soon as normal Settings
+            // panes show so no pipelines linger into idle or window close.
+            resources.onboarding = None;
+            resources.game = None;
+            self.drew_own = false;
             f.draw_ui();
         }
         onboarding_kit::live::frame_drawn();
@@ -297,7 +359,8 @@ fn build(init: impl FnOnce() -> Ui + 'static) -> rune::App<Ui> {
     let app = rune::App::new(spec())
         .init(init)
         .on_close(on_close)
-        .compositor(WindowCompositor::default());
+        .on_visibility(on_visibility)
+        .compositor(WindowCompositor::shared());
     // Linux records shortcuts from the window's keys, so a modifier pressed
     // alone reaches the recorder, which says Linux needs a key with it.
     #[cfg(target_os = "linux")]
@@ -318,7 +381,17 @@ fn build(init: impl FnOnce() -> Ui + 'static) -> rune::App<Ui> {
 
 /// Closing the window saves pending text edits and stops a shortcut
 /// recording, as leaving a pane does. Hex keeps running.
+fn on_visibility(ui: &mut Ui, visible: bool, tx: &mut Tx) {
+    ui.on_screen = visible;
+    if visible {
+        ui.tick_at = 0.0;
+        tx.wake_after(Duration::ZERO);
+    }
+}
+
 fn on_close(ui: &mut Ui, tx: &mut Tx) {
+    ui.on_screen = false;
+    release_compositor_resources();
     find_popover::close(ui);
     ui.flush_drafts();
     settings::cancel_capture(ui);
@@ -571,6 +644,9 @@ pub(crate) struct Ui {
     service: Service,
     /// This window's app, to know whether it shows (`app` sets it).
     window: Option<rune::AppHandle<Ui>>,
+    /// Whether the window is actually visible on screen (not hidden, minimized,
+    /// or fully occluded by another window), updated via `App::on_visibility`.
+    on_screen: bool,
     /// The poll clock when the next timed check is due.
     tick_at: f64,
     view: Option<ServiceView>,
@@ -800,12 +876,40 @@ impl Ui {
             quit_requested: false,
             update_asked: false,
             window: None,
+            on_screen: true,
             tick_at: 0.0,
         }
     }
 
     fn live(&self) -> bool {
         matches!(self.service, Service::Live(_))
+    }
+
+    /// True while the window is shown and not minimized or fully occluded.
+    /// Fixtures (no native window) count as on screen.
+    pub(super) fn is_on_screen(&self) -> bool {
+        self.on_screen && self.window.as_ref().is_none_or(rune::AppHandle::is_visible)
+    }
+
+    /// True while a visible window has active background work, drafts, or a
+    /// live-updating pane that benefits from the 250 ms tick. At rest on static
+    /// panes like General, the window falls back to `IDLE_WINDOW_TICK`.
+    fn needs_fast_tick(&self) -> bool {
+        let live_pane = matches!(
+            self.pane,
+            Pane::History | Pane::Meetings | Pane::Activity | Pane::Modes | Pane::Output
+        );
+        #[cfg(hex_capture)]
+        let live_pane = live_pane || self.pane == Pane::Annotate;
+        self.preparing.is_some()
+            || self.microphones_listing.is_some()
+            || self.platform.login_item.is_none()
+            || !matches!(self.capture, Capture::Idle)
+            || self.draft_since.is_some()
+            || self.tour.is_some()
+            || self.modal.is_some()
+            || self.history.playback.is_some()
+            || live_pane
     }
 
     /// A scene or test: nothing here runs on real time.
@@ -1318,9 +1422,18 @@ fn setup(ui: &mut Ui, waker: Waker) {
 /// capture, model preparation, the OpenCode catalog, history, and setup, and
 /// saves paused text edits. True when anything shown changed.
 fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
-    if clock >= ui.tick_at && ui.window.as_ref().is_some_and(rune::AppHandle::is_visible) {
-        ui.tick_at = clock + WINDOW_TICK.as_secs_f64();
-        tx.wake_after(WINDOW_TICK);
+    let on_screen = ui.is_on_screen();
+    if clock >= ui.tick_at
+        && on_screen
+        && ui.window.as_ref().is_some_and(rune::AppHandle::is_visible)
+    {
+        let tick = if ui.needs_fast_tick() {
+            WINDOW_TICK
+        } else {
+            IDLE_WINDOW_TICK
+        };
+        ui.tick_at = clock + tick.as_secs_f64();
+        tx.wake_after(tick);
     }
     let now = Instant::now();
     let mut changed = ui.save_drafts(now);
@@ -1330,7 +1443,7 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     changed |= ui.models.poll(
         ui.live()
             && (ui.pane == Pane::Modes || platform_settings::summary_model_shown(ui))
-            && ui.window.as_ref().is_some_and(rune::AppHandle::is_visible),
+            && on_screen,
     );
     changed |= history::poll(ui);
     #[cfg(hex_capture)]
@@ -1371,11 +1484,16 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     // General names the input in use; list again when the OS reports an
     // input change. Windows' endpoint watcher reports default changes; the
     // periodic refresh stays as a fallback.
+    #[cfg(target_os = "windows")]
+    let windows_fallback =
+        !crate::audio::watching_endpoints() && clock >= ui.microphones_listed_at + 3.0;
+    #[cfg(not(target_os = "windows"))]
+    let windows_fallback = false;
     if ui.pane == Pane::General
         && ui.live()
-        && ui.window.as_ref().is_some_and(rune::AppHandle::is_visible)
+        && on_screen
         && (ui.microphones_route != Some(crate::audio::input_route_generation())
-            || (cfg!(target_os = "windows") && clock >= ui.microphones_listed_at + 3.0))
+            || windows_fallback)
     {
         settings::refresh_microphones(ui);
         ui.microphones_listed_at = clock;
@@ -1439,13 +1557,12 @@ fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     changed |= onboarding::poll(ui);
     changed |= onboarding_kit::live::poll(ui, tx);
     changed |= general::poll_level(ui, clock, tx);
-    let visible = ui.window.as_ref().is_none_or(rune::AppHandle::is_visible);
-    changed |= explainer::poll(ui, clock, visible, tx);
+    changed |= explainer::poll(ui, clock, on_screen, tx);
     changed |= sound_sets::poll(ui, clock, tx);
-    changed |= calls::poll(ui, clock, visible);
+    changed |= calls::poll(ui, clock, on_screen);
     #[cfg(hex_capture)]
     {
-        changed |= scrawl::routing_rules::poll(ui, clock, visible);
+        changed |= scrawl::routing_rules::poll(ui, clock, on_screen);
     }
     changed | settings::advance_capture(ui, clock, tx)
 }

@@ -67,6 +67,11 @@ pub use routes::{
     audio_service_restart_generation, input_route_generation, output_route_generation,
     set_avoid_bluetooth_microphone,
 };
+
+#[cfg(target_os = "windows")]
+pub(crate) fn watching_endpoints() -> bool {
+    default_endpoint::watching()
+}
 pub(crate) use stream::STREAM_STALL_TIMEOUT;
 pub use stream::{AudioInput, AudioInputEvent, Opened, Selection};
 

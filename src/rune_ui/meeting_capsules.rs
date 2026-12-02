@@ -707,7 +707,10 @@ impl MeetingCapsules {
             .options(rune::OverlayOptions {
                 exclude_from_capture: true,
                 ..Default::default()
-            });
+            })
+            // Hidden meeting capsules hold no GPU surface, swapchain, or HWND
+            // at rest (same as every other Hex overlay).
+            .release_gpu_when_hidden();
             let spec = if recording {
                 spec.compositor(waveform::Ink::default())
             } else {
