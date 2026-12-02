@@ -29,6 +29,7 @@ mod last_session;
 mod meeting_audio_source;
 mod meeting_menu_bar_timer;
 mod meeting_mute;
+mod meeting_radar;
 mod meetings;
 mod menu;
 mod middle_mouse;
@@ -424,6 +425,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(meeting_menu_bar_timer::TRANSLATIONS)
         .chain(dictation_menu::TRANSLATIONS)
         .chain(meeting_mute::TRANSLATIONS)
+        .chain(meeting_radar::TRANSLATIONS)
         .chain(confirm_cancel::TRANSLATIONS)
         .chain(middle_mouse::TRANSLATIONS)
         .chain(shortcut_paste::TRANSLATIONS)
@@ -762,7 +764,10 @@ mod tests {
         include_str!("../rune_ui/macos_host.rs"),
         include_str!("../rune_ui/meeting_capsules.rs"),
         include_str!("../rune_ui/meeting_capsules/call_ended.rs"),
+        include_str!("../rune_ui/meeting_capsules/panel.rs"),
+        include_str!("../rune_ui/meeting_capsules/radar.rs"),
         include_str!("../rune_ui/meetings.rs"),
+        include_str!("../rune_ui/meetings/radar_terms.rs"),
         include_str!("../rune_ui/meetings/selection.rs"),
         include_str!("../rune_ui/meetings/setup.rs"),
         include_str!("../rune_ui/models.rs"),

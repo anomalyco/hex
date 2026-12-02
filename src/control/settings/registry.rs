@@ -781,6 +781,16 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: while a meeting records, Mute microphone leaves Hex's microphone out of the recording and Unmute microphone puts it back; the call's own audio keeps recording and transcribing (macOS)",
     ),
     key(
+        "labs.meeting_radar",
+        Kind::Bool,
+        "Labs: mute call playback to your ears while Hex keeps recording and transcribing, and alert on watched names or topics in remote speech (macOS, developer builds)",
+    ),
+    key(
+        "labs.meeting_radar_terms",
+        Kind::Json,
+        "Labs: watched names or topics for Meeting radar, as a JSON list of strings or comma-separated text (macOS, developer builds)",
+    ),
+    key(
         "labs.meeting_speaker_names",
         Kind::Bool,
         "Labs: while a meeting records a Slack huddle, Hex reads who Slack shows speaking, through Accessibility, and names remote speakers in the transcript, in the call and in the saved copy; what it saw is kept in the meeting's folder (macOS)",
@@ -1222,6 +1232,7 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("labs.live_chapters", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),
+    ("labs.meeting_radar", "meetings"),
     ("labs.meeting_speaker_names", "meetings"),
     ("labs.hide_meeting_menu_bar_timer", "meetings"),
     ("labs.meeting_indicator_display", "meetings"),

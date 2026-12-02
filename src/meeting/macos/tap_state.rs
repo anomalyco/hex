@@ -39,11 +39,25 @@ pub(super) fn next_rebuild_wait(wait: Duration) -> Duration {
 ///   a suspended process still reports a stale flag.
 /// - If one query fails (`None`), trusts the other; if both fail, fails safe
 ///   to `false` so unreadable CoreAudio never starts a teardown loop.
+#[cfg(test)]
 pub(super) fn combine_output_running(
     other_process_running: Option<bool>,
     device_running: Option<bool>,
 ) -> bool {
-    match (other_process_running, device_running) {
+    combine_output_running_with_mute(other_process_running, device_running, false)
+}
+
+/// Like `combine_output_running`, except while `muted_output` holds the tap in
+/// `MutedWhenTapped`: CoreAudio silences the hardware output device even while
+/// the call process actively feeds the tap, so an idle hardware device no
+/// longer vetoes `other_process_running`.
+pub(super) fn combine_output_running_with_mute(
+    other_process_running: Option<bool>,
+    device_running: Option<bool>,
+    muted_output: bool,
+) -> bool {
+    let device = if muted_output { None } else { device_running };
+    match (other_process_running, device) {
         (Some(true), Some(true)) => true,
         (Some(false), _) | (_, Some(false)) => false,
         (Some(true), None) | (None, Some(true)) => true,
@@ -275,6 +289,18 @@ mod tests {
         assert!(combine_output_running(Some(true), None));
         assert!(combine_output_running(None, Some(true)));
         assert!(!combine_output_running(None, None));
+        // When playback is muted-to-ears via MutedWhenTapped, hardware output
+        // legitimately reports false while the call process still streams.
+        assert!(combine_output_running_with_mute(
+            Some(true),
+            Some(false),
+            true
+        ));
+        assert!(!combine_output_running_with_mute(
+            Some(false),
+            Some(false),
+            true
+        ));
     }
 
     #[test]
