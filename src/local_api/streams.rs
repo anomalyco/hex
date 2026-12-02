@@ -127,7 +127,13 @@ pub(super) fn route(
     }
 }
 
-pub(super) fn handle(connection: &mut TcpStream, action: StreamAction, context: &HttpContext) {
+/// Answers a `/streams` request, or returns an admitted event stream's
+/// streaming for its own thread.
+pub(super) fn handle(
+    connection: &mut TcpStream,
+    action: StreamAction,
+    context: &HttpContext,
+) -> Option<super::Streaming> {
     let response = match action {
         StreamAction::Create {
             content_length,
@@ -138,12 +144,19 @@ pub(super) fn handle(connection: &mut TcpStream, action: StreamAction, context: 
             content_length,
             body_prefix,
         } => audio(connection, &stream, content_length, body_prefix, context),
-        StreamAction::Events(stream) => return events(connection, &stream, context),
+        StreamAction::Events(stream) => {
+            return Some(Box::new(
+                move |connection: &mut TcpStream, context: &HttpContext| {
+                    events(connection, &stream, context);
+                },
+            ));
+        }
         StreamAction::Finish { stream, processing } => finish(&stream, processing, context),
     };
     if let Err(error) = write_response(connection, response) {
         tracing::debug!(%error, "stream client disconnected");
     }
+    None
 }
 
 #[derive(Deserialize)]
