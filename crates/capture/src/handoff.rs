@@ -1131,7 +1131,13 @@ pub fn extract_frames_range(
                     fs::remove_file(entry.path())?;
                 }
             }
-            let output = Command::new(ffmpeg)
+            let mut ffmpeg_cmd = Command::new(ffmpeg);
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                ffmpeg_cmd.creation_flags(0x0800_0000);
+            }
+            let output = ffmpeg_cmd
                 .args([
                     "-hide_banner",
                     "-loglevel",

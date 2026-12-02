@@ -137,6 +137,11 @@ pub fn ssh(host: &str) -> Command {
         return command;
     }
     let mut command = Command::new(system_tool("ssh"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
     remote::reuse_connection(&mut command);
     command.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host]);
     command
@@ -165,6 +170,11 @@ pub const SLIM_ZIP_TEMP_SUFFIX: &str = ".slim.zip.tmp";
 /// follows.
 fn light_files_tar(parent: &Path, name: &std::ffi::OsStr) -> Command {
     let mut tar = Command::new(system_tool("tar"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        tar.creation_flags(0x0800_0000);
+    }
     tar.arg("-C")
         .arg(parent)
         .args([
@@ -253,7 +263,13 @@ pub fn sync_bundle_to(host: &str, bundle_dir: &Path) -> Result<()> {
         let _ = fs::write(&sending, host);
         crate::env::spawn(move || {
             let _done = RemoveOnDrop(sending);
-            let Ok(mut bg_tar) = Command::new(system_tool("tar"))
+            let mut bg_tar_cmd = Command::new(system_tool("tar"));
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                bg_tar_cmd.creation_flags(0x0800_0000);
+            }
+            let Ok(mut bg_tar) = bg_tar_cmd
                 .arg("-C")
                 .arg(&parent_owned)
                 .arg("-cf")
