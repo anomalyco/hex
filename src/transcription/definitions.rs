@@ -131,21 +131,20 @@ impl GgufArtifact {
 impl ModelDefinition {
     /// A catalog GGUF model, or an import that is on, present, and unchanged.
     pub fn available(&self) -> bool {
-        self.available_where(crate::labs::k_quant_models())
+        self.available_where(crate::labs::k_quant_models(), crate::labs::parakeet_ultra())
     }
 
-    /// [`available`] against `k_quants` rather than this process's Labs
-    /// switch, so a test can run either side of Labs › Smaller model files.
-    pub(crate) fn available_where(&self, k_quants: bool) -> bool {
+    /// [`available`] against `k_quants` and `parakeet_ultra` rather than this
+    /// process's Labs switches (Smaller model files, Parakeet Ultra), so a
+    /// test or `hex settings apply` can decide them from settings.
+    pub(crate) fn available_where(&self, k_quants: bool, parakeet_ultra: bool) -> bool {
         match (&self.runtime, self.id) {
             (ModelRuntime::AppleSpeech, _) => false,
             (ModelRuntime::Gguf(_), TranscriptionModelId::Custom(id)) => {
                 super::custom_models::usable(id)
                     && (!super::custom_models::uses_k_quants(id) || k_quants)
             }
-            (ModelRuntime::Gguf(_), TranscriptionModelId::ParakeetUltra) => {
-                crate::labs::parakeet_ultra()
-            }
+            (ModelRuntime::Gguf(_), TranscriptionModelId::ParakeetUltra) => parakeet_ultra,
             (ModelRuntime::Gguf(_), _) => true,
         }
     }

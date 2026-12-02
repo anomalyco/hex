@@ -433,18 +433,20 @@ pub fn apply_all(
         .apply(&mut candidate);
     let model = values.get("transcription.model");
     let language = values.get("transcription.language");
-    if model.is_some() || language.is_some() {
-        let text = |name: &str, value: Option<&Value>| match value {
-            None => Ok(None),
-            Some(Value::String(text)) => Ok(Some(text.clone())),
-            Some(_) => Err(invalid(name, "expected text")),
-        };
-        let model = text("transcription.model", model)?
-            .unwrap_or_else(|| candidate.transcription.model.as_str().to_owned());
-        let language = text("transcription.language", language)?;
-        candidate.transcription = super::model_selection(&candidate, &model, language.as_deref())?;
-    }
     let mut pending = Vec::new();
+    if model.is_some() || language.is_some() {
+        for (name, value) in [
+            ("transcription.model", model),
+            ("transcription.language", language),
+        ] {
+            if value.is_some_and(|value| !value.is_string()) {
+                return Err(invalid(name, "expected text"));
+            }
+        }
+        // Chosen first, and again after the rest if a lab it needs turns on
+        // in this payload (Parakeet Ultra, Smaller model files).
+        pending.push((MODEL_SELECTION, String::new()));
+    }
     for (name, value) in values {
         if matches!(
             name.as_str(),
@@ -482,7 +484,12 @@ pub fn apply_all(
         let mut failed = Vec::new();
         let mut first_error = None;
         for (name, raw) in pending.drain(..) {
-            match apply(&candidate, name, &raw, shortcuts) {
+            let applied = if name == MODEL_SELECTION {
+                select_model(&candidate, model, language)
+            } else {
+                apply(&candidate, name, &raw, shortcuts)
+            };
+            match applied {
                 Ok(change) => {
                     candidate = change.settings;
                     effects.extend(change.effects);
@@ -504,6 +511,30 @@ pub fn apply_all(
         settings: candidate,
         effects,
         message: format!("Applied {} settings", values.len()),
+    })
+}
+
+/// `apply_all`'s pending entry for `transcription.model` and
+/// `transcription.language`, which select a model together.
+const MODEL_SELECTION: &str = "transcription.model";
+
+/// `candidate` with the model and language `apply_all` was given selected,
+/// against the Labs `candidate` turns on.
+fn select_model(
+    candidate: &AppSettings,
+    model: Option<&Value>,
+    language: Option<&Value>,
+) -> Result<Change, ControlError> {
+    let model = model
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| candidate.transcription.model.as_str());
+    let language = language.and_then(Value::as_str);
+    let mut settings = candidate.clone();
+    settings.transcription = super::model_selection_in(candidate, model, language)?;
+    Ok(Change {
+        settings,
+        effects: Vec::new(),
+        message: String::new(),
     })
 }
 
@@ -2059,5 +2090,30 @@ mod tests {
         ] {
             assert!(apply_all(&settings, &values(refused), &rules()).is_err());
         }
+
+        // A model's lab turns on in the same payload that chooses it, in
+        // either order, whatever this process's own switches say.
+        let ultra = r#"{"transcription.model": "parakeet_ultra"}"#;
+        assert_eq!(
+            apply_all(&settings, &values(ultra), &rules()).unwrap_err().code,
+            "model-unavailable"
+        );
+        let change = apply_all(
+            &settings,
+            &values(r#"{"transcription.model": "parakeet_ultra", "labs.parakeet_ultra": true}"#),
+            &rules(),
+        )
+        .unwrap();
+        assert!(change.settings.labs.parakeet_ultra);
+        assert_eq!(change.settings.transcription.model.as_str(), "parakeet_ultra");
+        // Leaving Parakeet Ultra and turning its lab off also go together.
+        let change = apply_all(
+            &change.settings,
+            &values(r#"{"transcription.model": "parakeet_v3", "labs.parakeet_ultra": false}"#),
+            &rules(),
+        )
+        .unwrap();
+        assert!(!change.settings.labs.parakeet_ultra);
+        assert_eq!(change.settings.transcription.model.as_str(), "parakeet_v3");
     }
 }
