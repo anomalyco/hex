@@ -338,8 +338,8 @@ impl Io {
                     };
                     let timeout = request
                         .timeout
-                        .filter(|timeout| *timeout > 0.0)
-                        .map(|timeout| Instant::now() + Duration::from_secs_f64(timeout / 1000.0));
+                        .and_then(exec_timeout)
+                        .map(|timeout| Instant::now() + timeout);
                     let sender = self.sender.clone();
                     let tree = process::start(request, &self.workspace, move |result| {
                         PROCESSES.fetch_sub(1, Ordering::AcqRel);
@@ -381,6 +381,13 @@ impl Io {
             tree.terminate();
         }
     }
+}
+
+/// How long a program may run for a script's `timeout` milliseconds: none
+/// unless finite and positive, and at most 1e9 ms, like timers.
+fn exec_timeout(milliseconds: f64) -> Option<Duration> {
+    (milliseconds.is_finite() && milliseconds > 0.0)
+        .then(|| Duration::from_secs_f64(milliseconds.min(1e9) / 1000.0))
 }
 
 /// Takes one of `limit` slots in `counter`, if one is free.
@@ -510,4 +517,19 @@ fn refuse_unless(
             "Hex has not allowed this config to {action}. Allow it in Hex's Output pane; Hex asks again whenever the config changes"
         ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exec_timeouts_that_cannot_be_a_duration_are_clamped_or_ignored() {
+        assert_eq!(exec_timeout(1500.0), Some(Duration::from_millis(1500)));
+        assert_eq!(exec_timeout(1e23), Some(Duration::from_secs(1_000_000)));
+        assert_eq!(exec_timeout(f64::INFINITY), None);
+        assert_eq!(exec_timeout(f64::NAN), None);
+        assert_eq!(exec_timeout(0.0), None);
+        assert_eq!(exec_timeout(-5.0), None);
+    }
 }
