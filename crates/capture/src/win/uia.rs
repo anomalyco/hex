@@ -7,24 +7,71 @@ use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::POINT;
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, UIA_ButtonControlTypeId,
-    UIA_CONTROLTYPE_ID, UIA_CheckBoxControlTypeId, UIA_CustomControlTypeId,
-    UIA_DataItemControlTypeId, UIA_GroupControlTypeId, UIA_HyperlinkControlTypeId,
-    UIA_ImageControlTypeId, UIA_ListItemControlTypeId, UIA_MenuItemControlTypeId,
-    UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId, UIA_TabItemControlTypeId,
-    UIA_TextControlTypeId, UIA_TreeItemControlTypeId,
+    CUIAutomation, CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationCacheRequest,
+    IUIAutomationElement, UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID,
+    UIA_CheckBoxControlTypeId, UIA_ControlTypePropertyId, UIA_CustomControlTypeId,
+    UIA_DataItemControlTypeId, UIA_GroupControlTypeId, UIA_HelpTextPropertyId,
+    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_ListItemControlTypeId,
+    UIA_LocalizedControlTypePropertyId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
+    UIA_ProcessIdPropertyId, UIA_RadioButtonControlTypeId, UIA_SplitButtonControlTypeId,
+    UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TreeItemControlTypeId,
 };
+use windows::core::Interface;
 
 use crate::ax::{Hit, clip};
 
+const PROVIDER_TIMEOUT_MS: u32 = 500;
+
+struct ThreadAutomation {
+    com_initialized: bool,
+    inner: Option<(IUIAutomation, IUIAutomationCacheRequest)>,
+}
+
+impl Drop for ThreadAutomation {
+    fn drop(&mut self) {
+        self.inner = None;
+        if self.com_initialized {
+            unsafe {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
 thread_local! {
-    /// One automation object per thread (COM, multithreaded apartment); `None` if it failed.
-    static AUTOMATION: Option<IUIAutomation> = unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()
+    /// One automation object + cache request per thread (COM MTA, bounded by
+    /// `IUIAutomation2` timeouts and balanced with `CoUninitialize` on exit).
+    static AUTOMATION: ThreadAutomation = unsafe {
+        let com_initialized = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+        let inner = (|| -> Option<(IUIAutomation, IUIAutomationCacheRequest)> {
+            let automation: IUIAutomation =
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                    .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
+                    .ok()?;
+            if let Ok(timeouts) = automation.cast::<IUIAutomation2>() {
+                let _ = timeouts.SetConnectionTimeout(PROVIDER_TIMEOUT_MS);
+                let _ = timeouts.SetTransactionTimeout(PROVIDER_TIMEOUT_MS);
+            }
+            let cache = automation.CreateCacheRequest().ok()?;
+            for property in [
+                UIA_ProcessIdPropertyId,
+                UIA_ControlTypePropertyId,
+                UIA_LocalizedControlTypePropertyId,
+                UIA_NamePropertyId,
+                UIA_HelpTextPropertyId,
+                UIA_AutomationIdPropertyId,
+            ] {
+                cache.AddProperty(property).ok()?;
+            }
+            Some((automation, cache))
+        })();
+        ThreadAutomation {
+            com_initialized,
+            inner,
+        }
     };
 }
 
@@ -68,18 +115,18 @@ fn text(value: windows::core::Result<windows::core::BSTR>) -> Option<String> {
 pub fn hit_test(x: f64, y: f64, budget: Duration) -> Option<Hit> {
     let started = Instant::now();
     let over = || started.elapsed() > budget;
-    AUTOMATION.with(|automation| {
-        let automation = automation.as_ref()?;
+    AUTOMATION.with(|state| {
+        let (automation, cache) = state.inner.as_ref()?;
         let point = POINT {
             x: x.round() as i32,
             y: y.round() as i32,
         };
         let mut element: IUIAutomationElement =
-            unsafe { automation.ElementFromPoint(point) }.ok()?;
-        if unsafe { element.CurrentProcessId() }.ok()? == std::process::id() as i32 {
+            unsafe { automation.ElementFromPointBuildCache(point, cache) }.ok()?;
+        if unsafe { element.CachedProcessId() }.ok()? == std::process::id() as i32 {
             return None;
         }
-        let kind = unsafe { element.CurrentControlType() }.ok()?;
+        let kind = unsafe { element.CachedControlType() }.ok()?;
         // A button's text or icon names the button.
         if is_part(kind)
             && let Ok(walker) = unsafe { automation.ControlViewWalker() }
@@ -89,10 +136,11 @@ pub fn hit_test(x: f64, y: f64, budget: Duration) -> Option<Hit> {
                 if over() {
                     break;
                 }
-                let Ok(parent) = (unsafe { walker.GetParentElement(&current) }) else {
+                let Ok(parent) = (unsafe { walker.GetParentElementBuildCache(&current, cache) })
+                else {
                     break;
                 };
-                let parent_kind = unsafe { parent.CurrentControlType() }.unwrap_or_default();
+                let parent_kind = unsafe { parent.CachedControlType() }.unwrap_or_default();
                 if is_control(parent_kind) {
                     element = parent;
                     break;
@@ -100,7 +148,7 @@ pub fn hit_test(x: f64, y: f64, budget: Duration) -> Option<Hit> {
                 current = parent;
             }
         }
-        let role = text(unsafe { element.CurrentLocalizedControlType() })
+        let role = text(unsafe { element.CachedLocalizedControlType() })
             .and_then(|r| clip(&r))
             .unwrap_or_else(|| "element".into());
         let mut hit = Hit {
@@ -109,12 +157,12 @@ pub fn hit_test(x: f64, y: f64, budget: Duration) -> Option<Hit> {
         };
         // A field's name is its label, not what was typed into it.
         if !over() {
-            hit.label = text(unsafe { element.CurrentName() })
-                .or_else(|| text(unsafe { element.CurrentHelpText() }))
+            hit.label = text(unsafe { element.CachedName() })
+                .or_else(|| text(unsafe { element.CachedHelpText() }))
                 .and_then(|s| clip(&s));
         }
         if !over() {
-            hit.identifier = text(unsafe { element.CurrentAutomationId() })
+            hit.identifier = text(unsafe { element.CachedAutomationId() })
                 // Win32 controls number their ids; only a name helps an agent.
                 .filter(|id| !id.chars().all(|c| c.is_ascii_digit()))
                 .and_then(|s| clip(&s));
