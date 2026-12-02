@@ -295,6 +295,10 @@
     <string name="key_click_volume">Key click volume</string>
     <string name="key_click_volume_detail">Plays the key click at the level you set instead of the phone’s. Follows Touch sounds</string>
     <string name="key_click_volume_percent">%1$d%%</string>
+    <string name="key_vibration">Keypress vibration strength</string>
+    <string name="key_vibration_detail">Vibrates keypresses at the strength you set instead of the phone’s. Follows Haptics and touch feedback</string>
+    <string name="key_vibration_unsupported">This phone can’t change vibration strength, so keys keep the default tap</string>
+    <string name="key_vibration_percent">%1$d%%</string>
     <!-- Labs › Keyboard › Key colors, iPhone Hex's words. -->
     <string name="key_colors">Key colors</string>
     <string name="key_color">Color</string>
