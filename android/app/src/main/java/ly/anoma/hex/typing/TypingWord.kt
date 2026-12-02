@@ -230,7 +230,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             add(matchCase(token, elision))
         // Your own word, completed once two letters match, before the dictionary's: a word you added is
         // likelier what you mean than a reading's runner-up ("zor" offers "Zorbex" beside the fix "or").
-        if (token.length >= 2) decoder.personal?.completions(lookup(token))?.firstOrNull()?.let { add(yours(it)) }
+        val personalCompletions = decoder.personal?.completions(lookup(token)).orEmpty()
+        if (token.length >= 2) personalCompletions.firstOrNull()?.let { add(yours(it)) }
         val short = if (!standIn && token.length <= 3) model.completionsAfter(lower, previous, suggestSwearWords).map { shown(model.text(it)) } else emptyList()
         if (fix == null) short.firstOrNull { s -> pool.none { it.equals(s, ignoreCase = true) } }?.let(::add)
         val readings = nearWords && !standIn && spatial && token.length >= 2 && !protected()
@@ -238,7 +239,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         if (readings && token.length >= 3) for (r in decision().readings) add(reading(r.text))
         for (s in short) add(s)
         // Your own words before the rest of the dictionary's (iOS lists UILexicon terms with them).
-        decoder.personal?.completions(lookup(token))?.forEach { add(yours(it)) }
+        for (w in personalCompletions) add(yours(w))
         if (!standIn) for (w in model.completions(lower, suggestSwearWords, previous)) add(shown(model.text(w)))
         if (readings && token.length < 3) for (r in decision().readings) add(reading(r.text))
         if (pool.isEmpty()) return listOf(typed)

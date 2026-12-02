@@ -100,11 +100,31 @@ internal object ImportedWords {
         return Result(existing + added, added.size, already, chosen.size - added.size)
     }
 
+    private data class Cached(val path: String, val lastModified: Long, val length: Long, val words: List<String>)
+    private var cached: Cached? = null
+
     private fun file(context: Context) = File(context.filesDir, "imported-words.txt")
 
-    /** The imported words, one per line; none when nothing was imported or the file can't be read. */
-    fun read(context: Context): List<String> = try {
-        file(context).takeIf { it.isFile }?.readLines()?.mapNotNull { word(it) }?.take(LIMIT).orEmpty()
+    /** The imported words, one per line; none when nothing was imported or the file can't be read.
+     * Memoized by `(lastModified, length)` so learning a personal word doesn't re-parse 50,000 lines. */
+    fun read(context: Context): List<String> = read(file(context))
+
+    @Synchronized internal fun read(file: File): List<String> = try {
+        if (!file.isFile) {
+            if (cached?.path == file.path) cached = null
+            emptyList()
+        } else {
+            val lastModified = file.lastModified()
+            val length = file.length()
+            val hit = cached
+            if (hit != null && hit.path == file.path && hit.lastModified == lastModified && hit.length == length) {
+                hit.words
+            } else {
+                val words = file.useLines { lines -> lines.mapNotNull(::word).take(LIMIT).toList() }
+                cached = Cached(file.path, lastModified, length, words)
+                words
+            }
+        }
     } catch (_: Exception) { emptyList() }
 
     /** Saves [words] and tells the keyboard, which reads them again. */
@@ -113,10 +133,19 @@ internal object ImportedWords {
         val temp = File(context.filesDir, "imported-words.tmp")
         temp.writeText(words.joinToString("\n"))
         if (!temp.renameTo(target)) { target.delete(); temp.renameTo(target) }
+        val kept = words.mapNotNull(::word).take(LIMIT)
+        synchronized(this) {
+            cached = Cached(target.path, target.lastModified(), target.length(), kept)
+        }
         changed(context, words.size)
     }
 
-    fun clear(context: Context) { file(context).delete(); changed(context, 0) }
+    fun clear(context: Context) {
+        val target = file(context)
+        target.delete()
+        synchronized(this) { if (cached?.path == target.path) cached = null }
+        changed(context, 0)
+    }
 
     /** How many words are kept, as saved with them, so Settings never reads the list to show it. */
     fun count(context: Context) = prefs(context).getInt(TypingPreferences.IMPORTED_WORDS_COUNT, 0)

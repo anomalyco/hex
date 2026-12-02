@@ -252,7 +252,7 @@ final class KeyboardViewController: UIInputViewController {
         autoStartPending = false
         isRetired = false
         if dictationEdits.isTracking { dictationEdits.finish(editContext) }
-        TypingJournal.sharedIfEnabled()?.save()
+        TypingJournal.sharedIfEnabled()?.flush()
         AdaptiveTouch.current?.save()
         isShown = false
         Self.onScreen.disappeared(keyboardID)
@@ -289,6 +289,7 @@ final class KeyboardViewController: UIInputViewController {
         EmojiLibrary.evictCached()
         localDictation.handleMemoryWarning()
         typingLog?.flush()
+        TypingJournal.sharedIfEnabled()?.flush()
     }
 
     override func viewWillLayoutSubviews() {
@@ -616,7 +617,7 @@ final class KeyboardViewController: UIInputViewController {
     private func retireSupersededKeyboard() {
         autoStartPending = false
         if dictationEdits.isTracking { dictationEdits.finish(nil) }
-        TypingJournal.sharedIfEnabled()?.save()
+        TypingJournal.sharedIfEnabled()?.flush()
         AdaptiveTouch.current?.save()
         fullKeyboard?.engine.commitHangulComposition()
         fullKeyboard?.tearDownKeyHaptics()
