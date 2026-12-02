@@ -55,8 +55,8 @@ pub use os::active_microphone_applications;
 pub(crate) use os::application_running_output;
 #[cfg(target_os = "windows")]
 pub(crate) use os::{
-    EndpointSessions, RunningProcess, active_endpoint_sessions, application_pid,
-    capturable_application, process_application, process_canonical_bundle_id, running_processes,
+    EndpointSessions, RunningProcess, active_endpoint_sessions, capturable_application,
+    process_application, process_canonical_bundle_id, resolve_application_pid, running_processes,
 };
 #[cfg(target_os = "linux")]
 pub(crate) use os::{PlayingApplication, playing_applications};

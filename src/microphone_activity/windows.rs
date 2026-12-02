@@ -10,6 +10,7 @@ use windows::Win32::Media::Audio::{
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -27,11 +28,21 @@ pub(crate) struct EndpointSessions {
 /// Every active endpoint of `flow` and the pids with an active
 /// (`AudioSessionStateActive`) session on it, its own pid excluded.
 pub(crate) fn active_endpoint_sessions(flow: EDataFlow) -> Result<Vec<EndpointSessions>> {
-    // SAFETY: Joins this thread to the multithreaded apartment. A thread
-    // already in it gets `S_FALSE` and a thread already in a single-threaded
-    // apartment gets `RPC_E_CHANGED_MODE`; both are fine, because the calls
-    // below need no message pump and do not depend on the apartment.
-    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    // SAFETY: Joins this thread to the multithreaded apartment and balances
+    // `S_OK` / `S_FALSE` with `CoUninitialize` once every COM interface drops
+    // (avoiding unbounded per-poll COM init refcount growth). `RPC_E_CHANGED_MODE`
+    // leaves the caller's STA untouched and skips `CoUninitialize`.
+    struct ComGuard(bool);
+    impl Drop for ComGuard {
+        fn drop(&mut self) {
+            if self.0 {
+                unsafe {
+                    CoUninitialize();
+                }
+            }
+        }
+    }
+    let _com = ComGuard(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok());
     let own_pid = std::process::id();
     let endpoints = (|| -> windows::core::Result<Vec<EndpointSessions>> {
         // SAFETY: Plain COM calls on interfaces this function owns. `GetId`
@@ -258,6 +269,52 @@ fn started_before(parent: Option<u64>, child: Option<u64>) -> bool {
 /// the System and Idle processes), at Hex's own process, at a parent that
 /// has exited, and at a cycle, so it always ends; a pid the list does not
 /// hold answers itself. `own_pid` is Hex's process, which is never the app.
+/// Like [`application_pid`], but lazily populates `started` via
+/// `OpenProcess` + `GetProcessTimes` only for the small handful of PIDs
+/// actually walked on an active audio session's ancestor chain instead of
+/// opening handles to every process on the system.
+pub(crate) fn resolve_application_pid(
+    pid: u32,
+    processes: &mut [RunningProcess],
+    own_pid: u32,
+) -> u32 {
+    if pid == own_pid {
+        return pid;
+    }
+    let mut app = pid;
+    let mut seen = vec![pid];
+    while let Some(child_idx) = processes.iter().position(|p| p.pid == app) {
+        let parent = processes[child_idx].parent;
+        if parent <= 4 || parent == own_pid || seen.contains(&parent) {
+            break;
+        }
+        let Some(parent_idx) = processes.iter().position(|p| p.pid == parent) else {
+            break;
+        };
+        if SYSTEM_EXECUTABLES
+            .iter()
+            .any(|system| processes[parent_idx].name.eq_ignore_ascii_case(system))
+        {
+            break;
+        }
+        if !is_helper_of(&processes[child_idx].name, &processes[parent_idx].name) {
+            break;
+        }
+        if processes[child_idx].started.is_none() {
+            processes[child_idx].started = process_started(app);
+        }
+        if processes[parent_idx].started.is_none() {
+            processes[parent_idx].started = process_started(parent);
+        }
+        if !started_before(processes[parent_idx].started, processes[child_idx].started) {
+            break;
+        }
+        seen.push(parent);
+        app = parent;
+    }
+    app
+}
+
 pub(crate) fn application_pid(pid: u32, processes: &[RunningProcess], own_pid: u32) -> u32 {
     if pid == own_pid {
         return pid;
@@ -490,6 +547,18 @@ mod tests {
 
     /// A name from the snapshot is compared without regard to the case the
     /// executable was saved as.
+    #[test]
+    fn resolve_application_pid_lazily_queries_only_walked_ancestors() {
+        let own = std::process::id();
+        let mut lazy = running_processes(false).unwrap();
+        let _ = resolve_application_pid(own, &mut lazy, 0);
+        let opened = lazy.iter().filter(|p| p.started.is_some()).count();
+        assert!(
+            opened <= 8,
+            "lazy resolution should open only walked ancestors, opened {opened}"
+        );
+    }
+
     #[test]
     fn an_app_id_matches_its_executable_regardless_of_case() {
         let processes = [
