@@ -29,7 +29,7 @@ it pastes.
   Windows (GNOME Wayland needs Labs › Annotate on GNOME)
 - an authenticated local API and the [TypeScript SDK](sdk/typescript/README.md)
   transcribe with the same model, for your own tools
-- Meetings is a macOS lab that records a call and writes the transcript
+- Meetings records a call and writes the transcript on macOS, Windows and Linux (off by default)
 
 Output and History:
 
@@ -59,8 +59,7 @@ Settings' picker offers more, among others:
   Arabic
 - more English models: Parakeet v2 and Underdog Bark 3.0
 
-Add a GGUF model of your own with "Add model file…" in the picker; see
-[your own speech models](docs/features/own-models.md).
+Add a GGUF model of your own with "Add model file…" in the picker.
 
 ## Downloads
 
@@ -90,7 +89,7 @@ Or install with:
 ## Command line
 
 `hex transcribe meeting.m4a` prints a recording's transcript, whether or not
-the app is running. It reads WAV, AIFF, CAF, FLAC, MP3, Ogg, WebM, and
+the app is running. It reads WAV, AIFF, CAF, FLAC, MP3, AAC, Ogg, WebM, MKV, and
 MP4/M4A/MOV, including a video's soundtrack. The same `hex` controls the
 running app (`hex status`, `hex dictation`, `hex settings`); see
 [`docs/cli.md`](docs/cli.md).
@@ -104,11 +103,41 @@ ln -s /Applications/Hex.app/Contents/MacOS/hex ~/.local/bin/hex
 
 Linux and Windows installs put `hex` on your `PATH`.
 
+## MCP server
+
+Hex includes a built-in local Model Context Protocol (MCP) server. `hex mcp`
+speaks MCP over stdio and serves the meetings Hex recorded on this machine,
+read-only. It runs against Hex's local data without launching the app, needs no
+API key, and sends no audio or text anywhere. Its tools are:
+
+- `list_meetings`: recorded meetings, newest first
+- `search_transcripts`: stemmed, fuzzy, BM25-ranked search over transcripts and notes
+- `get_transcript`: a meeting as You/Them turns, optionally one time range or speaker
+- `get_meeting_notes`: the stored title and summary, when there is one
+- `get_chapters`: the topics a meeting moved through, when it has chapters
+
+Each meeting is also a `hex-meeting://<meeting_id>` resource holding its
+metadata, notes, and transcript as Markdown. Point an MCP client at it:
+
+```json
+{
+  "mcpServers": {
+    "hex": { "command": "hex", "args": ["mcp"] }
+  }
+}
+```
+
+The tools share their queries with `hex meetings`; see
+[`docs/transcript-cli.md`](docs/transcript-cli.md) and
+[anoma.ly/hex/mcp](https://anoma.ly/hex/mcp).
+
 More docs are in [`docs/`](docs/README.md).
 
 ## Contributing
 
-We don't take pull requests. [Open an issue](https://github.com/anomalyco/hex/issues)
+We don't take pull requests. [Open an issue](https://github.com/anomalyco/hex/issues/new/choose)
 describing the bug or idea, and our agents usually turn it around fast.
+Diagnoses, redacted logs, or diff snippets are welcome in the issue; if your
+analysis shapes the fix, we credit you in the pull request that lands it.
 
 MIT licensed.

@@ -77,9 +77,7 @@ struct SpeechModelChoiceRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 12) {
-                SettingsRowLabel(title: String(localized: "Model"))
-                Spacer(minLength: 8)
+            SettingsAdaptiveRow(title: String(localized: "Model")) {
                 SettingsSegments(
                     items: SpeechModelChoice.allCases,
                     selected: choice,
@@ -88,12 +86,12 @@ struct SpeechModelChoiceRow: View {
                 )
             }
             Text(choice.detail)
-                .font(.system(size: 13))
+                .font(.subheadline)
                 .foregroundStyle(HexTheme.textMuted)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("speech-model-choice-detail")
             Text("Other languages use Apple's speech recognition. Switching models downloads the new one and removes the old.")
-                .font(.system(size: 12))
+                .font(.footnote)
                 .foregroundStyle(HexTheme.textFaint)
                 .fixedSize(horizontal: false, vertical: true)
         }

@@ -34,6 +34,26 @@ fn rounded_box(point: vec2f, half_size: vec2f, radius: f32) -> f32 {
     return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - radius;
 }
 
+fn rounded_box_normal(point: vec2f, half_size: vec2f, radius: f32) -> vec2f {
+    let eps = 0.25;
+    let dx = rounded_box(point + vec2f(eps, 0.0), half_size, radius)
+        - rounded_box(point - vec2f(eps, 0.0), half_size, radius);
+    let dy = rounded_box(point + vec2f(0.0, eps), half_size, radius)
+        - rounded_box(point - vec2f(0.0, eps), half_size, radius);
+    let g = vec2f(dx, dy);
+    let len = length(g);
+    if (len < 1e-5) {
+        return vec2f(0.0, -1.0);
+    }
+    return g / len;
+}
+
+// A shadow's falloff, 1 inside to 0 far out, over `width` pt. `tanh` of a
+// large argument overflows `exp` on Metal, so the argument is clamped.
+fn falloff(distance: f32, width: f32) -> f32 {
+    return 0.5 - 0.5 * tanh(clamp(distance / width, -8.0, 8.0));
+}
+
 fn coverage(distance: f32, softness: f32) -> f32 {
     return sstep(softness, -softness, distance);
 }
@@ -105,6 +125,12 @@ struct DotUniforms {
     // the plate's middle the dots' middle sits, pt: a field held by one end
     // keeps its dots where they are while the plate widens between columns.
     ears: vec4f,
+    // The Liquid Glass capsule's rim, top glint, a spare, and shadow, 0–1
+    // (Labs › Liquid Glass HUD).
+    glass: vec4f,
+    // Hover Lock -> Submit's widened pill: the dots' own plate middle from the
+    // pill's (pt) and its half width; zero when not widened.
+    wing: vec4f,
 }
 
 // The island grown out of the notch: a box hanging from the screen's top
@@ -276,17 +302,57 @@ fn dot_scope_fragment(in: Varyings) -> @location(0) vec4f {
         }
     }
 
-    let shape = coverage(distance, aa) * island_shape;
+    let glass_hud = !in_island && u.field.w > 0.5;
+    // Glass meets what is behind it a device pixel sharp; stock keeps its
+    // own softer edge.
+    let edge_aa = select(aa, pixel * 0.5 + softness * 0.72, glass_hud);
+    let shape = coverage(distance, edge_aa) * island_shape;
     if (!dots_only) {
-        let shadow_distance = rounded_box(point - vec2f(0.0, 3.0), half_size, radius);
-        composite(&result, u.shadow.rgb, u.shadow.a * (0.5 - 0.5 * tanh(shadow_distance / 6.5)));
-        composite(&result, u.plate.rgb, u.plate.a * shape);
-        composite(&result, u.rim.rgb, u.rim.a * coverage(abs(distance) - 0.3, aa));
+        if (!glass_hud) {
+            let shadow_distance = rounded_box(point - vec2f(0.0, 3.0), half_size, radius);
+            composite(&result, u.shadow.rgb, u.shadow.a * (0.5 - 0.5 * tanh(shadow_distance / 6.5)));
+            composite(&result, u.plate.rgb, u.plate.a * shape);
+            composite(&result, u.rim.rgb, u.rim.a * coverage(abs(distance) - 0.3, aa));
+        } else {
+            // Liquid Glass capsule (Labs › Liquid Glass HUD): the floating
+            // surfaces' razor hairline shell (`rune_ui::glass`), drawn here
+            // so the capsule scales, fades, and widens in the same frame as
+            // the dots. The smoked body is one colour from edge to edge and
+            // only its edge is lit. Nothing reaches past the contact shadow:
+            // no sheen, no fog.
+            let rim_k = 2.0 * clamp(u.glass.x, 0.0, 1.0);
+            let glint_k = 2.0 * clamp(u.glass.y, 0.0, 1.0);
+            let shadow_k = 2.0 * clamp(u.glass.w, 0.0, 1.0);
+            let n = rounded_box_normal(point, half_size, radius);
+            let top = clamp(-n.y, 0.0, 1.0);
+            let bottom = clamp(n.y, 0.0, 1.0);
+
+            // A tight contact shadow over a short ambient one.
+            let contact_d = rounded_box(point - vec2f(0.0, 0.9), half_size, radius);
+            let ambient_d = rounded_box(point - vec2f(0.0, 2.4), half_size, radius);
+            let thrown = 0.34 * falloff(contact_d, 1.3) + 0.10 * falloff(ambient_d, 3.6);
+            composite(&result, u.shadow.rgb, shadow_k * thrown * (1.0 - shape));
+
+            composite(&result, u.plate.rgb, u.plate.a * shape);
+
+            // A dark half-point hairline outside seals the edge on a white page.
+            let seal = coverage(abs(distance - 0.25) - 0.25, edge_aa);
+            composite(&result, vec3f(0.0, 0.0, 0.0), min(1.0, rim_k) * 0.46 * seal);
+
+            // Half a point of light inside the edge, nearly all of it on top.
+            let line = coverage(abs(distance + 0.26) - 0.26, edge_aa);
+            let lit = 0.035 + 0.5 * glint_k * pow(top, 1.7) + 0.02 * bottom;
+            composite(&result, vec3f(0.95, 0.97, 1.0), rim_k * lit * line);
+        }
     }
+
+    // The dots keep their own plate while hover Lock -> Submit widens the pill.
+    let dot_plate = vec2f(u.wing.x, 0.0);
+    let dot_half_size = vec2f(select(half_size.x, u.wing.y, u.wing.y > 0.5), half_size.y);
 
     if (!dots_only && u.glow > 0.01) {
         let reach = 34.0 + 20.0 * u.glow;
-        let t = clamp(length(point) / reach, 0.0, 1.0);
+        let t = clamp(length(point - dot_plate) / reach, 0.0, 1.0);
         let strength = select(0.19, 0.3, dark) * 0.55 * min(1.0, u.glow);
         let middle = mix(u.base.rgb, u.core.rgb, 0.5);
         composite(&result, mix(middle, u.base.rgb, t), strength * (1.0 - t) * shape);
@@ -311,7 +377,7 @@ fn dot_scope_fragment(in: Varyings) -> @location(0) vec4f {
                 continue;
             }
             let center = (vec2f(f32(i), f32(j)) - center_offset) * pitch + shift;
-            let cap = -rounded_box(center, half_size, radius);
+            let cap = -rounded_box(center - dot_plate, dot_half_size, radius);
             let mask = sstep(1.4, 4.6, cap);
             if (mask <= 0.0) {
                 continue;
@@ -330,16 +396,26 @@ fn dot_scope_fragment(in: Varyings) -> @location(0) vec4f {
             let color = mix(u.base.rgb, u.core.rgb, core);
             let from_center = length(point - center);
             if (!dots_only && power > 0.05) {
+                // Glass keeps its body's colour, so a lit dot's halo is a
+                // third of the stock one.
+                let halo = select(0.132, 0.044, glass_hud);
                 composite(
                     &result,
                     color,
-                    0.132 * power * power * mask * shape * coverage(from_center - dot_radius * 2.0, aa));
+                    halo * power * power * mask * shape * coverage(from_center - dot_radius * 2.0, aa));
             }
             composite(&result, color, alpha * mask * shape * coverage(from_center - dot_radius, aa));
         }
     }
 
     result *= u.opacity;
+    // The Liquid Glass capsule never reaches the window's edge: whatever its shadow
+    // or widened plate leaves there fades out over the last 4 pt so the overlay
+    // never shows a faint rectangle.
+    if (glass_hud) {
+        let edge = min(min(position.x, u.resolution.x - position.x), min(position.y, u.resolution.y - position.y));
+        result *= sstep(0.0, 4.0 * u.backing_scale, edge);
+    }
     // The island is part of the notch, solid black however faded the
     // plate's contents are.
     if (in_island) {

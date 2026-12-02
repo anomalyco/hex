@@ -208,6 +208,10 @@ static DICTATION_STYLE_CHOICE: LazyLock<RwLock<DictationStyle>> =
 static MEETING_AUDIO_SOURCE_CHOICE: LazyLock<RwLock<crate::meeting::audio_source::SourceChoice>> =
     LazyLock::new(|| RwLock::new(crate::meeting::audio_source::SourceChoice::All));
 
+/// Normalized watched names or topics for Labs › Meeting radar.
+static MEETING_RADAR_TERMS: LazyLock<RwLock<Vec<String>>> =
+    LazyLock::new(|| RwLock::new(Vec::new()));
+
 pub(super) fn ensure_loaded() {
     if LOADED.load(Ordering::Acquire) {
         return;
@@ -221,7 +225,13 @@ fn load_from_disk() {
     if LOADED.load(Ordering::Acquire) {
         return;
     }
-    let saved = AppSettings::saved_labs();
+    // A test starts from the defaults: this machine's saved switches must
+    // not decide what a test draws or measures.
+    let saved = if cfg!(test) {
+        LabsSettings::default()
+    } else {
+        AppSettings::saved_labs()
+    };
     store_all(&saved);
     LOADED.store(true, Ordering::Release);
 }
@@ -312,6 +322,13 @@ fn store_meeting_audio_source_choice(choice: crate::meeting::audio_source::Sourc
         .unwrap_or_else(|error| error.into_inner()) = choice;
 }
 
+/// Records normalized watch terms for Labs › Meeting radar.
+fn store_meeting_radar_terms(terms: &[String]) {
+    *MEETING_RADAR_TERMS
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = crate::meeting::radar::normalize_terms(terms);
+}
+
 fn store_all(settings: &LabsSettings) {
     let policy = crate::policy::Policy::current();
     let reaches = |feature: Feature| {
@@ -337,6 +354,7 @@ fn store_all(settings: &LabsSettings) {
     store_clipboard_phrase_text(&settings.clipboard_phrase_text);
     store_dictation_style_choice(settings.dictation_style_choice);
     store_meeting_audio_source_choice(settings.meeting_audio_source_choice.clone());
+    store_meeting_radar_terms(&settings.meeting_radar_terms);
     for (slot, word) in BANK.iter().zip(bank.0) {
         slot.store(word, Ordering::Release);
     }
@@ -370,6 +388,8 @@ pub(crate) fn apply(settings: &LabsSettings) {
     // Labs › Clean up what I say and its v2: turning one off frees its
     // loaded model.
     crate::dictation::cleanup::reconcile(cleanup_tagger(), cleanup_tagger_v2());
+    // Labs › Meeting radar: turning it off immediately restores call audio.
+    crate::meeting::radar::reconcile_lab(meeting_radar());
 }
 
 #[cfg(test)]
@@ -613,15 +633,16 @@ mod tests {
     }
 
     #[test]
-    fn the_cleanup_tagger_v2_is_a_macos_dev_output_lab_off_by_default() {
+    fn the_cleanup_tagger_v2_is_a_dev_output_lab_off_by_default() {
         let feature = Feature::CleanupTaggerV2;
         assert_eq!(feature.name(), "clean-up-what-i-say-v2");
         assert_eq!(feature.settings_key(), "labs.cleanup_tagger_v2");
         assert_eq!(feature.group(), Group::Output);
         assert_eq!(feature.audience(), Audience::Dev);
-        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
         assert_eq!(feature.added(), 20261127);
         assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
         assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
         assert_eq!(Feature::from_name("clean-up-what-i-say-v2"), Some(feature));
     }
@@ -640,18 +661,102 @@ mod tests {
     }
 
     #[test]
-    fn the_speaker_names_lab_is_a_macos_meetings_lab_off_by_default() {
+    fn the_speaker_names_lab_is_a_macos_and_windows_meetings_lab_off_by_default() {
         let feature = Feature::MeetingSpeakerNames;
         assert_eq!(feature.name(), "speaker-names");
         assert_eq!(feature.settings_key(), "labs.meeting_speaker_names");
         assert_eq!(feature.title(), "Speaker names");
         assert_eq!(feature.group(), Group::Meetings);
         assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows]);
         assert_eq!(feature.added(), 20261127);
         assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(
+            feature.on_this_os(),
+            cfg!(any(target_os = "macos", target_os = "windows"))
+        );
         assert_eq!(Feature::from_name("speaker-names"), Some(feature));
+    }
+
+    #[test]
+    fn the_hide_meeting_menu_bar_timer_lab_is_a_macos_meetings_lab_off_by_default() {
+        let feature = Feature::HideMeetingMenuBarTimer;
+        assert_eq!(feature.name(), "hide-meeting-menu-bar-timer");
+        assert_eq!(feature.settings_key(), "labs.hide_meeting_menu_bar_timer");
+        assert_eq!(feature.title(), "Hide meeting timer in menu bar");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261130);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(
+            Feature::from_name("hide-meeting-menu-bar-timer"),
+            Some(feature)
+        );
+    }
+
+    #[test]
+    fn the_dictation_menu_is_a_macos_shortcuts_lab_off_by_default() {
+        let feature = Feature::DictationMenu;
+        assert_eq!(feature.name(), "dictation-menu");
+        assert_eq!(feature.settings_key(), "labs.dictation_menu");
+        assert_eq!(feature.title(), "Dictate from menu bar");
+        assert_eq!(feature.group(), Group::Shortcuts);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261130);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(Feature::from_name("dictation-menu"), Some(feature));
+    }
+
+    #[test]
+    fn the_liquid_glass_hud_lab_is_a_macos_dictation_lab_off_by_default() {
+        let feature = Feature::LiquidGlassHud;
+        assert_eq!(feature.name(), "liquid-glass-hud");
+        assert_eq!(feature.settings_key(), "labs.liquid_glass_hud");
+        assert_eq!(feature.title(), "Liquid Glass HUD");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261130);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(Feature::from_name("liquid-glass-hud"), Some(feature));
+    }
+
+    #[test]
+    fn the_meeting_radar_lab_is_a_dev_macos_meetings_lab_off_by_default() {
+        let feature = Feature::MeetingRadar;
+        assert_eq!(feature.name(), "meeting-radar");
+        assert_eq!(feature.settings_key(), "labs.meeting_radar");
+        assert_eq!(feature.extra_settings_keys(), &["labs.meeting_radar_terms"]);
+        assert_eq!(feature.title(), "Meeting radar");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Dev);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261201);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
+        assert_eq!(Feature::from_name("meeting-radar"), Some(feature));
+    }
+
+    #[test]
+    fn the_voice_remote_lab_is_a_dev_macos_dictation_lab_off_by_default() {
+        let feature = Feature::VoiceRemote;
+        assert_eq!(feature.name(), "voice-remote");
+        assert_eq!(feature.settings_key(), "labs.voice_remote");
+        assert_eq!(feature.title(), "Voice remote");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Dev);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261201);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
+        assert_eq!(Feature::from_name("voice-remote"), Some(feature));
     }
 
     #[test]

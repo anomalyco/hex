@@ -451,19 +451,10 @@ pub struct MuxAudio<'a> {
 }
 
 /// `movie`'s video copied into `out` (an `.mp4`) with `audio` mixed into one AAC track,
-/// trimmed to the movie. Runs at utility priority.
+/// trimmed to the movie. Runs at normal priority because the user waits for the recording card.
 pub fn mux(movie: &Path, audio: &[MuxAudio<'_>], out: &Path) -> Result<()> {
-    let helper = path()?;
     let offsets: Vec<String> = audio.iter().map(|a| a.offset_ms.to_string()).collect();
-    let mut args = vec![
-        os("-c"),
-        os("utility"),
-        helper.as_os_str(),
-        os("mux"),
-        movie.as_os_str(),
-        os("--out"),
-        out.as_os_str(),
-    ];
+    let mut args = vec![os("mux"), movie.as_os_str(), os("--out"), out.as_os_str()];
     for (input, offset) in audio.iter().zip(&offsets) {
         args.extend([
             os("--audio"),
@@ -472,11 +463,7 @@ pub fn mux(movie: &Path, audio: &[MuxAudio<'_>], out: &Path) -> Result<()> {
             os(offset),
         ]);
     }
-    let _: serde_json::Value = run_program(
-        Path::new("/usr/sbin/taskpolicy"),
-        &args,
-        Duration::from_secs(600),
-    )?;
+    let _: serde_json::Value = run(&args, Duration::from_secs(600))?;
     Ok(())
 }
 

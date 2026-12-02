@@ -12,6 +12,10 @@ fn dot_uniform_layout_matches_wgsl() {
     assert_eq!(std::mem::offset_of!(DotUniforms, plate_layout), 144);
     assert_eq!(std::mem::offset_of!(DotUniforms, island), 160);
     assert_eq!(std::mem::offset_of!(DotUniforms, field), 176);
+    assert_eq!(std::mem::offset_of!(DotUniforms, ears), 192);
+    assert_eq!(std::mem::offset_of!(DotUniforms, glass), 208);
+    assert_eq!(std::mem::offset_of!(DotUniforms, wing), 224);
+    assert_eq!(std::mem::size_of::<DotUniforms>() % 16, 0);
 }
 
 #[test]
@@ -882,6 +886,7 @@ fn hud(shown: bool) -> Hud {
         presence,
         #[cfg(target_os = "macos")]
         shown: Arc::new(AtomicBool::new(shown)),
+        hover: hover_lock::HoverState::default(),
         reduce: false,
         animating: Arc::new(AtomicBool::new(false)),
         #[cfg(not(target_os = "macos"))]
@@ -1113,4 +1118,245 @@ fn a_frame_drawn_since_the_last_poll_keeps_the_timer_armed() {
     hud.last_drawn = Some(Instant::now() - RESHOW_AFTER - Duration::from_millis(1));
     windows_pacing::poll(&mut hud, 0.0, &mut rune::Tx::default());
     assert!(!hud.armed, "no frame since the last poll, and a stale one");
+}
+
+struct ResetLiquidGlassLab;
+
+impl Drop for ResetLiquidGlassLab {
+    fn drop(&mut self) {
+        crate::labs::apply(&crate::app_settings::LabsSettings::default());
+        hover_lock::set_pointer_over_hud(false);
+    }
+}
+
+#[test]
+fn default_off_uniforms_wake_and_hover_gate_match_stock_hud() {
+    let _reset = ResetLiquidGlassLab;
+    crate::labs::apply(&crate::app_settings::LabsSettings::default());
+    assert!(!crate::labs::liquid_glass_hud());
+
+    let start = Instant::now();
+    let mut hud = hud(true);
+    hud.model = IndicatorModel::new(Tuning::default(), start);
+    hud.model.handle(HudEvent::Started, start, false);
+    hud.model.handle(HudEvent::Holding(true), start, false);
+    let frame = hud
+        .model
+        .step(start + Duration::from_millis(100), 0.1, false);
+    hud.drawn = Some(frame.clone());
+
+    assert!(hud.model.is_holding());
+    assert!(
+        !hud.can_hover_lock(),
+        "hover lock stays off while lab is off"
+    );
+    hud.set_hovered(true);
+    assert!(!hud.hover.hovered);
+    assert!(!pointer_over_hud());
+    assert_eq!(hud.hover.input_mode, rune::OverlayInput::None);
+
+    let target = Target::whole((640, 256), 2.0);
+    let stock = DotUniforms::new(&frame, Layout::default(), target);
+    let off = DotUniforms::new_with_hud(&frame, Layout::default(), target, false, 0.0);
+    assert_eq!(bytes(&stock), bytes(&off));
+    assert_eq!(off.field[3], 0.0);
+    assert_eq!(off.glass, [0.0; 4]);
+    assert_eq!(off.wing, [0.0; 4]);
+}
+
+#[test]
+fn liquid_glass_starts_crisp_and_keeps_processing_and_island_stock() {
+    let start = Instant::now();
+    let tuning = Tuning::default();
+    // A tuning saved by a build that had wake and bevel choices still loads.
+    let saved: Tuning =
+        serde_json::from_str(r#"{"juice":"Coalesce","glass_bevel":0.9,"columns":40.0}"#).unwrap();
+    assert_eq!(
+        saved,
+        Tuning {
+            columns: 40.0,
+            ..tuning
+        }
+    );
+
+    // 1. A crisp start lands the capsule sharp within a few frames with its
+    //    whole field live, where stock is still fading in behind a sweep.
+    let mut stock = IndicatorModel::new(tuning, start);
+    let mut crisp = IndicatorModel::new(tuning, start);
+    stock.handle(HudEvent::Started, start, false);
+    crisp.handle(HudEvent::Started, start, false);
+    let t1 = start + Duration::from_millis(60);
+    let f_stock = stock.step_with_start(t1, 0.06, false, false);
+    let f_crisp = crisp.step_with_start(t1, 0.06, false, true);
+    assert!(f_crisp.pose.opacity > 0.9 && f_stock.pose.opacity < 0.7);
+    assert!(f_crisp.pose.softness < 0.3 && f_stock.pose.softness > 1.0);
+    assert!(f_crisp.pose.scale > 0.99);
+    assert_eq!(f_crisp.pose.grid, 1.0, "the whole field shows at once");
+    assert!(f_stock.pose.grid < 1.0, "stock sweeps it in");
+    assert_eq!(
+        f_crisp.pose.width, f_stock.pose.width,
+        "and widens as stock"
+    );
+
+    // Entering Processing directly from rest is bit-for-bit identical whether
+    // the start is crisp or not, and so is processing after a recording.
+    let mut proc_stock = IndicatorModel::new(tuning, start);
+    let mut proc_crisp = IndicatorModel::new(tuning, start);
+    proc_stock.handle(HudEvent::Submitted { job_id: 1 }, start, false);
+    proc_crisp.handle(HudEvent::Submitted { job_id: 1 }, start, false);
+    for n in 1..=30 {
+        let now = start + Duration::from_secs_f32(n as f32 / 60.0);
+        let ps = proc_stock.step_with_start(now, 1.0 / 60.0, false, false);
+        let pc = proc_crisp.step_with_start(now, 1.0 / 60.0, false, true);
+        assert_eq!(ps.dots, pc.dots, "Processing stays 100% stock monochrome");
+        assert_eq!(ps.pose, pc.pose);
+    }
+    let mut now = t1;
+    for _ in 0..360 {
+        now += Duration::from_secs_f32(1.0 / 60.0);
+        stock.step_with_start(now, 1.0 / 60.0, false, false);
+        crisp.step_with_start(now, 1.0 / 60.0, false, true);
+    }
+    stock.handle(HudEvent::Submitted { job_id: 1 }, now, false);
+    crisp.handle(HudEvent::Submitted { job_id: 1 }, now, false);
+    let ps = stock.step_with_start(now + Duration::from_millis(200), 0.2, false, false);
+    let pc = crisp.step_with_start(now + Duration::from_millis(200), 0.2, false, true);
+    // The capsule settled by a different road, so to a float's last bits.
+    let settled = |pose: dot_scope::Pose| dot_scope::Pose {
+        opacity: (pose.opacity * 1e4).round(),
+        scale: (pose.scale * 1e4).round(),
+        softness: (pose.softness * 1e4).round(),
+        reveal: (pose.reveal * 1e4).round(),
+        ..pose
+    };
+    assert_eq!(settled(ps.pose), settled(pc.pose));
+    for (a, b) in ps.dots.iter().zip(pc.dots.iter()) {
+        assert!(a[0].abs_diff(b[0]) <= 32, "{a:?} vs {b:?}");
+    }
+
+    // A cancelled crisp recording still eases out as stock: landing is how
+    // it arrives, never a floor under its opacity.
+    let mut gone_stock = IndicatorModel::new(tuning, start);
+    let mut gone_crisp = IndicatorModel::new(tuning, start);
+    for model in [&mut gone_stock, &mut gone_crisp] {
+        model.handle(HudEvent::Started, start, false);
+    }
+    let mut now = start;
+    for _ in 0..60 {
+        now += Duration::from_secs_f32(1.0 / 60.0);
+        gone_stock.step_with_start(now, 1.0 / 60.0, false, false);
+        gone_crisp.step_with_start(now, 1.0 / 60.0, false, true);
+    }
+    gone_stock.handle(HudEvent::Cancelled, now, false);
+    gone_crisp.handle(HudEvent::Cancelled, now, false);
+    let mut faded = (1.0_f32, 1.0_f32);
+    for _ in 0..6 {
+        now += Duration::from_secs_f32(1.0 / 60.0);
+        faded = (
+            gone_stock
+                .step_with_start(now, 1.0 / 60.0, false, false)
+                .pose
+                .opacity,
+            gone_crisp
+                .step_with_start(now, 1.0 / 60.0, false, true)
+                .pose
+                .opacity,
+        );
+    }
+    assert!(faded.1 < 0.95, "a crisp recording fades out: {faded:?}");
+    assert!((faded.0 - faded.1).abs() < 0.02, "as stock does: {faded:?}");
+
+    // 2. The glass uniforms carry the smoked body, the hairline's knobs, no
+    //    glow, and the right wing, while a notch island keeps its transparent
+    //    plate and stock uniforms.
+    let target = Target::whole((640, 256), 2.0);
+    let glass = DotUniforms::new_with_hud(
+        &f_crisp,
+        Layout::default(),
+        target,
+        true,
+        hover_lock::SINGLE_WING,
+    );
+    assert_eq!(glass.field[3], 1.0);
+    assert_eq!(glass.glass, [0.5, 0.5, 0.0, 0.5]);
+    assert_eq!(glass.glow, 0.0, "glass keeps its body one calm colour");
+    assert_eq!(glass.plate[3], tuning.glass_tint);
+    assert!((glass.width - (f_crisp.pose.width + hover_lock::SINGLE_WING)).abs() < 1e-4);
+    assert!((glass.wing[0] + hover_lock::SINGLE_WING * 0.5).abs() < 1e-4);
+    assert!((glass.wing[1] - f_crisp.pose.width * 0.5).abs() < 1e-4);
+
+    let island_layout = place_on(
+        &macbook(),
+        Tuning {
+            placement: dot_scope::Placement::Notch,
+            ..tuning
+        },
+    )
+    .layout;
+    let island_glass = DotUniforms::new_with_hud(&f_crisp, island_layout, target, true, 28.0);
+    assert_eq!(island_glass.plate[3], 0.0, "island plate stays transparent");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_hover_lock_transitions_to_submit_and_guards_double_click() {
+    let _reset = ResetLiquidGlassLab;
+    crate::labs::apply(&crate::app_settings::LabsSettings {
+        liquid_glass_hud: true,
+        ..Default::default()
+    });
+    assert!(crate::labs::liquid_glass_hud());
+
+    let start = Instant::now();
+    let mut hud = hud(true);
+    let placed = place_on(&studio_display(), Tuning::default());
+    hud.layout = placed.layout;
+    hud.set_placed(placed);
+    hud.model = IndicatorModel::new(Tuning::default(), start);
+    hud.model.handle(HudEvent::Started, start, false);
+    hud.model.handle(HudEvent::DemoVoice, start, false);
+    hud.model.handle(HudEvent::Holding(true), start, false);
+    for n in 1..=20 {
+        let now = start + Duration::from_millis(n * 16);
+        hud.drawn = Some(hud.model.step_with_start(now, 0.016, false, true));
+    }
+    assert!(hud.can_hover_lock());
+    assert!(hud.model.is_holding());
+
+    // Pointer far from the pill keeps OverlayInput::None.
+    let far = (placed.top_left.0 + 10.0, placed.top_left.1 - 120.0);
+    assert!(!hud.sync_pointer_hover(Some(far)));
+    assert_eq!(hud.hover.input_mode, rune::OverlayInput::None);
+    assert!(!pointer_over_hud());
+
+    // Pointer entering the pill arms OverlayInput::Regions and hover.
+    let over_pill = (
+        placed.top_left.0 + f64::from(WINDOW.0) * 0.5,
+        placed.top_left.1 - f64::from(WINDOW.1) * 0.5 - f64::from(placed.layout.center[1]),
+    );
+    assert!(hud.sync_pointer_hover(Some(over_pill)));
+    assert_eq!(hud.hover.input_mode, rune::OverlayInput::Regions);
+    assert!(hud.hover.hovered);
+    assert!(pointer_over_hud());
+
+    // Clicking Lock flips holding -> hands-free and keeps hover open for Submit.
+    hud.lock_active();
+    assert!(!hud.model.is_holding());
+    assert!(hud.model.is_hands_free());
+    assert!(hud.can_hover_lock());
+
+    // Immediate second click inside SUBMIT_GUARD is ignored so double-click never submits early.
+    hud.submit_active();
+    assert!(
+        hud.model.is_hands_free(),
+        "SUBMIT_GUARD ignores immediate second click"
+    );
+
+    // Once SUBMIT_GUARD elapses, Submit finishes the hands-free demo and disarms hover.
+    hud.hover.locked_at =
+        Some(Instant::now() - hover_lock::SUBMIT_GUARD - Duration::from_millis(10));
+    hud.submit_active();
+    assert!(!hud.hover.hovered);
+    assert_eq!(hud.hover.input_mode, rune::OverlayInput::None);
+    assert!(!pointer_over_hud());
 }

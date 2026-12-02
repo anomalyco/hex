@@ -1,7 +1,7 @@
 <resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
-    <!-- Hex's interface is in English and Simplified Chinese (values-zh-rCN), as iPhone Hex's is. German, Spanish,
-         French, Italian and Norwegian have only the emoji picker's titles, so lint is told not to expect the rest
-         there (MissingTranslation); every string here has a Chinese one. -->
+    <!-- Hex's interface is in English, Simplified Chinese (values-zh-rCN), as iPhone Hex's is, and Turkish
+         (values-tr). German, Spanish, French, Italian and Norwegian have only the emoji picker's titles, so lint is
+         told not to expect the rest there (MissingTranslation); every string here has a Chinese and a Turkish one. -->
     <string name="app_name" translatable="false">Hex</string>
     <string name="full_keyboard">Full keyboard</string>
     <string name="voice_only">Voice only</string>
@@ -140,6 +140,7 @@
     <string name="settings_privacy_labs">Some labs keep something on this phone, only once you turn them on, and never send it:</string>
     <string name="settings_privacy_lab_fixes">The word pairs you corrected after dictating. Delete what Hex learned in Labs removes them.</string>
     <string name="settings_privacy_lab_touch">An average of where you tap each key. Delete what Hex learned in Labs removes it.</string>
+    <string name="settings_privacy_lab_fast_taps">One number for how much looser fast taps are read, tuned from the autocorrections you undo and the fixes you pick. Turning it off, or Delete what Hex learned in Labs, resets it.</string>
     <string name="settings_privacy_lab_model">Only how long your recent dictations took to transcribe against how long you spoke, and a few counts, never words or audio. Turning it off deletes them.</string>
     <string name="settings_privacy_lab_clipboard">Reads what you copy and keeps the last 20 texts, each for an hour unless you pin it, skipping text an app marks as sensitive and anything copied while a password field is open. Turning it off deletes them.</string>
     <string name="settings_privacy_lab_words">The words from a file you choose to import. Turning it off stops the suggestions; Remove imported words deletes them.</string>
@@ -204,10 +205,22 @@
     <string name="local_currency_detail">Uses your region’s currency on the ?123 page and d’s held symbol instead of $</string>
     <string name="keyboard_tools">Keyboard tools</string>
     <string name="keyboard_tools_detail">Emoji, paste, settings and undo in the suggestion strip</string>
+    <string name="tools_between_words">Keyboard tools between words</string>
+    <string name="tools_between_words_detail">With Keyboard tools on, the tools show after a sentence ends instead of words to start the next one, and a key at the start of the strip swaps the next words for the tools. Typing brings the words back.</string>
     <string name="smart_quotes">Smart quotes</string>
     <string name="smart_quotes_detail">Types ’ ‘ “ ” for \' and \"</string>
     <string name="swipe_delete_letters">Delete swiped words letter by letter</string>
     <string name="swipe_delete_letters_detail">Delete after a swipe removes one letter, not the word</string>
+    <string name="space_hold_cursor">Hold space to move the cursor</string>
+    <string name="space_hold_cursor_detail">Hold the space bar, then slide to move the cursor. Change language from the Hex menu</string>
+    <string name="hold_delay">Hold delay</string>
+    <string name="hold_delay_detail">How long to hold a key before its accents and symbols, or the space bar’s hold, kick in</string>
+    <string name="hold_delay_short">Short</string>
+    <string name="hold_delay_default">Default</string>
+    <string name="hold_delay_long">Long</string>
+    <string name="hold_delay_millis">%d ms</string>
+    <string name="emoji_search">Emoji search</string>
+    <string name="emoji_search_detail">Adds a search bar to the emoji panel: type an English word, like “laugh”, to find one</string>
     <string name="imported_words">SwiftKey words</string>
     <string name="imported_words_detail">Suggests the words SwiftKey learned from you, from its export. Stays on this phone.</string>
     <string name="imported_words_import">Import words…</string>
@@ -252,6 +265,10 @@
     <string name="compact_german_detail">German QWERTZ without the ü, ö and ä keys; hold a, o or u for them</string>
     <string name="learn_words">Learn new words</string>
     <string name="learn_words_detail">A word you keep as typed, when no dictionary knows it, joins your personal dictionary</string>
+    <string name="fast_taps">Looser fast taps</string>
+    <string name="fast_taps_detail">Reads quick taps with more room around each key. Tunes itself from the autocorrections you undo and the fixes you pick, on this phone.</string>
+    <string name="letter_spaces">Letters over the space bar as spaces</string>
+    <string name="letter_spaces_detail">A letter tapped just above the space bar can be the space you missed, even several times in one word</string>
     <string name="adaptive_touch">Adaptive touch</string>
     <string name="adaptive_touch_detail">Learns where you tap each key. Stays on this phone and keeps averages, never what you type.</string>
     <string name="adaptive_touch_learning">Learning: %1$d of %2$d taps</string>
@@ -261,6 +278,8 @@
     <string name="adaptive_touch_reset_action">Reset</string>
     <string name="clipboard_history">Clipboard history</string>
     <string name="clipboard_history_detail">Reads what you copy and keeps the last 20 texts on this phone, each for an hour unless you pin it. Skips text an app marks as sensitive. Turning it off deletes them.</string>
+    <string name="offer_copied">Offer what I just copied</string>
+    <string name="offer_copied_detail">With Clipboard history and Keyboard tools on, a text copied in the last 2 minutes shows once in the strip of an empty field. Tap it to type it, or ✕ to hide it.</string>
     <string name="password_manager_suggestions">Password manager suggestions</string>
     <string name="password_manager_suggestions_detail">Show logins, codes and cards from your autofill service in the suggestion strip</string>
     <string name="voice_only_mode">Voice-only mode</string>

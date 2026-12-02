@@ -43,7 +43,6 @@ use rune::{
     Color, Compositor, Cx, El, Frame, LineCap, Live, LiveText, OverlayHandle, Path, Runtime, Shape,
     SpringPair, Transition, Tx, canvas, col, el, row, text,
 };
-use rune_kit::TextInput;
 
 use self::flow::{Action, Cue, Done, Flow, Footer, Input, Lead, List, Mode, Pres};
 use self::list_view::*;
@@ -55,6 +54,7 @@ use self::surface::{
 };
 use self::view::*;
 use super::controls::{CAPSULE, Paint};
+use super::glass;
 use crate::desktop::i18n::{tr, tr_fill};
 
 /// Peak blur (pt) of the picker's badge and the list's rows softening in
@@ -75,6 +75,10 @@ const HINTS_GAP: f32 = 16.0;
 const BAND_H: f32 = 32.0;
 /// The list slides down this far as it fades in.
 const LIST_DROP: f32 = 6.0;
+/// Half-period of the search field's caret blink, and when an idle caret rests
+/// solid so an untouched search schedules no wakeups.
+const CARET_BLINK_S: f64 = 0.53;
+const CARET_REST_S: f64 = 60.0;
 
 // ─── Live values ─────────────────────────────────────────────────────────────
 
@@ -350,8 +354,10 @@ impl Animated {
     }
 
     /// Tells the meter what the surface shows: which loops run, at what
-    /// speed, and when a morph lights the edge.
-    fn sync(&mut self, surface: &Surface) {
+    /// speed, and when a morph lights the edge, and keeps the Undo ring on
+    /// the window it counts. True when the ring changed: the view must
+    /// re-run to bind its new tweens, or it keeps drawing the old ones.
+    fn sync(&mut self, surface: &Surface, now: f64) -> bool {
         let activity = match surface.pres {
             Pres::Recording { .. } => 1,
             Pres::Processing => 2,
@@ -370,6 +376,7 @@ impl Animated {
         if wake {
             self.meter.wake();
         }
+        undo_ring::sync(&mut self.ring, &surface.pres, now, surface.reduced)
     }
 }
 
@@ -460,6 +467,15 @@ pub(crate) struct CapsuleState {
     )>,
     /// Whether the pointer is on each [`Part`].
     hovering: [bool; 2],
+    /// Clock second the open search caret's current blink run started at.
+    caret_since: Option<f64>,
+    /// Last seen `(len, anchor, focus)` of the open search field, so typing or
+    /// moving the caret resets its blink phase to solid.
+    caret_last: Option<(usize, usize, usize)>,
+    /// Whether the search caret is in the lit half of its blink cycle.
+    caret_on: bool,
+    /// Fallback editor while an exiting list unmounts.
+    scratch_edit: rune::TextEdit,
     /// The attached on-screen picker, if any.
     picker: Option<AttachedPicker>,
     /// A still for goldens: it rests, nothing plays.
@@ -489,6 +505,10 @@ impl CapsuleState {
             dock: dock::Docked::default(),
             keys: None,
             hovering: [false; 2],
+            caret_since: None,
+            caret_last: None,
+            caret_on: true,
+            scratch_edit: rune::TextEdit::default(),
             picker: None,
             still: false,
             backdrop: false,
@@ -574,13 +594,16 @@ impl CapsuleState {
         let actions = self.flow.click(id, now);
         self.dispatch(actions);
         self.present(now);
-        self.live.sync(&self.surface);
+        self.live.sync(&self.surface, now);
         tx.wake_after(Duration::ZERO);
     }
 
     /// The pointer came onto `part` of the capsule or left it: chips never
     /// fold under it, and a press there is never a click away.
     fn hover(&mut self, part: Part, on: bool, tx: &mut Tx) {
+        if self.still {
+            return;
+        }
         let was = self.hovering != [false; 2];
         self.hovering[part as usize] = on;
         let on = self.hovering != [false; 2];
@@ -591,7 +614,7 @@ impl CapsuleState {
         let actions = self.flow.hover(on, now);
         self.dispatch(actions);
         self.present(now);
-        self.live.sync(&self.surface);
+        self.live.sync(&self.surface, now);
         tx.wake_after(Duration::ZERO);
     }
 
@@ -599,6 +622,10 @@ impl CapsuleState {
     /// search now, so the tap's keys change at once, and a countdown under
     /// it holds.
     fn pointer_moved(&mut self, tx: &mut Tx) {
+        if self.still {
+            tx.live_only();
+            return;
+        }
         let now = self.now;
         let moved = self.flow.pointer_moved(now);
         if moved.keys {
@@ -607,7 +634,7 @@ impl CapsuleState {
         if moved.held {
             self.dispatch(moved.actions);
             self.present(now);
-            self.live.sync(&self.surface);
+            self.live.sync(&self.surface, now);
         }
         if moved.keys || moved.held {
             tx.wake_after(Duration::ZERO);
@@ -625,7 +652,7 @@ impl CapsuleState {
         }
         let now = self.now;
         self.present(now);
-        self.live.sync(&self.surface);
+        self.live.sync(&self.surface, now);
         tx.wake_after(Duration::ZERO);
     }
 
@@ -640,6 +667,40 @@ impl CapsuleState {
         }
         self.surface.set(pres, now);
         true
+    }
+
+    pub(super) fn caret_visible(&self) -> bool {
+        self.still || self.surface.reduced || self.reduced.get() || self.caret_on
+    }
+
+    pub(super) fn search_edit<'a>(&'a self, fallback: &'a rune::TextEdit) -> &'a rune::TextEdit {
+        if !self.still
+            && let Some(edit) = self.flow.search_edit()
+        {
+            return edit;
+        }
+        fallback
+    }
+
+    pub(super) fn search_edit_mut(&mut self) -> &mut rune::TextEdit {
+        if !self.still
+            && let Some(edit) = self.flow.search_edit_mut()
+        {
+            return edit;
+        }
+        if let Pres::Done(Done {
+            open: Some((typed, list)),
+            ..
+        }) = &mut self.surface.pres
+            && !list.suggesting()
+        {
+            typed.set_single_line(true);
+            typed.focused = true;
+            return typed;
+        }
+        self.scratch_edit.set_single_line(true);
+        self.scratch_edit.focused = true;
+        &mut self.scratch_edit
     }
 
     /// The capture's first frame takes the check's place once decoded; a
@@ -670,14 +731,23 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
     s.surface.reduced = s.reduced.get();
     s.flow
         .set_shortcut_pastes(crate::labs::annotate_shortcut_pastes());
+    s.flow
+        .set_arrow_suggestions(crate::labs::annotate_arrow_suggestions());
     let mut changed = false;
     let mut replaced = false;
+    let mut caret_activity = false;
     for input in std::mem::take(&mut s.inbox) {
         if matches!(
             input,
             Input::Stage(scrawl_capture::capture::Stage::Recording)
         ) {
             replaced = true;
+        }
+        if matches!(
+            input,
+            Input::OpenList | Input::Record | Input::Type(_) | Input::Edit(_) | Input::Move(_)
+        ) {
+            caret_activity = true;
         }
         s.apply(input, now);
         changed = true;
@@ -692,8 +762,44 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
     }
     changed |= s.flow.tick(now);
     s.sound();
+    let caret_state = s
+        .flow
+        .search_edit()
+        .map(|edit| (edit.text.len(), edit.anchor, edit.focus));
+    if caret_state != s.caret_last {
+        s.caret_last = caret_state;
+        caret_activity = true;
+    }
     changed |= s.present(now);
     changed |= s.surface.tick(now);
+    let search_open = matches!(
+        &s.surface.pres,
+        Pres::Done(Done {
+            open: Some((_, list)),
+            ..
+        }) if !list.suggesting()
+    );
+    let caret_wake = if search_open {
+        let since = match s.caret_since {
+            Some(since) if !caret_activity => since,
+            _ => {
+                s.caret_since = Some(now);
+                now
+            }
+        };
+        let (on, next_wake) = caret_blink_at(now, since, s.surface.reduced);
+        if s.caret_on != on {
+            s.caret_on = on;
+            changed = true;
+        }
+        next_wake
+    } else {
+        if s.caret_since.take().is_some() || !s.caret_on {
+            s.caret_on = true;
+            changed = true;
+        }
+        None
+    };
     // Whether the overlay is up this poll: the capsule stays up while it
     // leaves, then hides. Worked out before the place block so a capsule
     // coming back from hidden is placed on the pointer's display before
@@ -743,6 +849,7 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
     };
     let mut wake = s.surface.next_due().map(|due| due - now);
     wake = earliest(wake, s.flow.next_due(now).map(|due| due - now));
+    wake = earliest(wake, caret_wake);
     if let Some(since) = s.recording_since {
         let secs = (now - since).max(0.0);
         let whole = secs as u64;
@@ -750,8 +857,7 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
         changed |= s.live.set_clock(&mut s.surface, &clock, now);
         wake = earliest(wake, Some(whole as f64 + 1.0 - secs));
     }
-    s.live.sync(&s.surface);
-    undo_ring::sync(&mut s.live.ring, &s.surface.pres, now, s.surface.reduced);
+    changed |= s.live.sync(&s.surface, now);
 
     // The overlay stays up while the capsule leaves, then hides; placed
     // above, before Rune is asked to show it.
@@ -854,13 +960,27 @@ fn float_on_xwayland(overlay: &OverlayHandle<CapsuleState>) {
     let _ = overlay;
 }
 
+fn caret_blink_at(now: f64, since: f64, reduced: bool) -> (bool, Option<f64>) {
+    if reduced {
+        return (true, None);
+    }
+    let elapsed = (now - since).max(0.0);
+    if elapsed >= CARET_REST_S {
+        return (true, None);
+    }
+    let phase = (elapsed / CARET_BLINK_S).floor() as u64;
+    let on = phase.is_multiple_of(2);
+    let next = ((phase + 1) as f64 * CARET_BLINK_S - elapsed).max(0.001);
+    (on, Some(next))
+}
+
 fn key_input(key: crate::capture_host::CapsuleKey) -> Input {
     use crate::capture_host::CapsuleKey;
     match key {
         CapsuleKey::Shortcut => Input::Record,
         CapsuleKey::Escape => Input::Escape,
         CapsuleKey::Text(typed) => Input::Type(typed),
-        CapsuleKey::Backspace => Input::Backspace,
+        CapsuleKey::Edit(edit) => Input::Edit(edit),
         CapsuleKey::Up => Input::Move(-1),
         CapsuleKey::Down => Input::Move(1),
         CapsuleKey::Return { shift } => Input::Send { always: shift },

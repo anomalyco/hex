@@ -61,6 +61,9 @@ export function newestFirst(labs: Lab[]): Lab[] {
     .map(({ lab }) => lab)
 }
 
+// The Rust file in a stable release tag that declares every `Feature::name`.
+export const STABLE_SOURCE_PATH = "src/labs/feature.rs"
+
 // The `hex labs …` names a stable version's Rust source knows: its
 // `Feature::name` strings, which every lab id is.
 export function inSource(lab: Lab, source: string): boolean {

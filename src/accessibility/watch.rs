@@ -3,21 +3,41 @@
 //!
 //! The app is found by its bundle id and found again when it quits and
 //! comes back. Each read is one bounded [`tree::snapshot`] of every window
-//! the app lists, in front or not. A Chromium or Electron app shows its page
-//! only once an assistive client asks, so the app is asked once each time it
-//! is found; nothing else is ever written to it.
+//! the app lists, in front or not. When configured with a tile predicate,
+//! resolved call-tile `AXUIElement` handles are polled directly between
+//! periodic full sweeps, cutting IPC volume by an order of magnitude at
+//! 100 ms cadence while falling back immediately to a full sweep whenever a
+//! tile unmounts, a window minimizes, or two seconds pass.
 //!
 //! It only reads: it never clicks, focuses, raises or types. A snapshot
 //! holds other people's names and on-screen text, so nothing here logs one.
 
-use super::tree::{self, Budgets, Snapshot};
+use std::time::{Duration, Instant};
+
+use super::tree::{self, Budgets, Cut, Node, Snapshot};
 use super::{CfObject, foreign_application, live};
+
+/// Budgets for polling cached call-tile subtrees between full window sweeps.
+const LEAF_BUDGETS: Budgets = Budgets {
+    max_nodes: 512,
+    max_depth: 16,
+    deadline: Duration::from_millis(120),
+};
+
+/// Maximum time between full window sweeps so newly joined tiles, second
+/// call windows, and window hides are observed promptly.
+const FULL_SWEEP_EVERY: Duration = Duration::from_secs(2);
+
+/// Upper bound on cached tiles; larger grids fall back to full sweeps.
+const MAX_CACHED_TILES: usize = 32;
 
 /// The windows of the app with one bundle id.
 pub(crate) struct AppWindows {
     bundle_id: String,
     budgets: Budgets,
+    tile_predicate: Option<fn(&Node) -> bool>,
     app: Option<App>,
+    cache: Option<TileCache>,
 }
 
 /// The running app, once found.
@@ -29,6 +49,12 @@ struct App {
     web_tree_owed: bool,
 }
 
+struct TileCache {
+    window: live::ElementId,
+    tiles: Vec<live::ElementId>,
+    swept_at: Instant,
+}
+
 impl AppWindows {
     /// The windows of a Chromium or Electron app, which is asked for its web
     /// accessibility tree. Each read stops at `budgets`.
@@ -36,8 +62,17 @@ impl AppWindows {
         Self {
             bundle_id: bundle_id.to_owned(),
             budgets,
+            tile_predicate: None,
             app: None,
+            cache: None,
         }
+    }
+
+    /// Caches top-level tile handles matching `predicate` from single-call
+    /// full sweeps so intervening 100 ms reads query only those tile subtrees.
+    pub(crate) fn caching_tiles(mut self, predicate: Option<fn(&Node) -> bool>) -> Self {
+        self.tile_predicate = predicate;
+        self
     }
 
     /// The app's windows now. Nothing at all while Hex may not use
@@ -45,13 +80,16 @@ impl AppWindows {
     pub(crate) fn snapshot(&mut self) -> Snapshot {
         if !live::trusted() {
             self.app = None;
+            self.cache = None;
             return Snapshot::default();
         }
         if self.app.as_ref().is_some_and(|app| !running(app.pid)) {
             self.app = None;
+            self.cache = None;
         }
         if self.app.is_none() {
             self.app = self.find();
+            self.cache = None;
         }
         let Some(app) = &mut self.app else {
             return Snapshot::default();
@@ -59,7 +97,66 @@ impl AppWindows {
         if app.web_tree_owed {
             app.web_tree_owed = !live::request_web_accessibility(&app.element);
         }
-        tree::snapshot(live::windows(&app.element, &app.attributes), self.budgets)
+
+        if let (Some(is_tile), Some(cache)) = (self.tile_predicate, self.cache.as_ref())
+            && cache.swept_at.elapsed() < FULL_SWEEP_EVERY
+            && !live::window_unavailable(&cache.window)
+        {
+            let started = Instant::now();
+            let sub = tree::snapshot(live::elements(&cache.tiles, &app.attributes), LEAF_BUDGETS);
+            if started.elapsed() < LEAF_BUDGETS.deadline
+                && sub.cut_short.is_empty()
+                && sub.unreadable == 0
+                && sub.windows.len() == cache.tiles.len()
+                && sub.windows.iter().all(is_tile)
+            {
+                return Snapshot {
+                    windows: vec![Node {
+                        role: Some("AXWindow".into()),
+                        children: sub.windows,
+                        ..Default::default()
+                    }],
+                    nodes: sub.nodes,
+                    unreadable: 0,
+                    cut_short: Vec::new(),
+                };
+            }
+        }
+        self.cache = None;
+
+        let started = Instant::now();
+        let (mut snapshot, collected) = tree::snapshot_collecting(
+            live::windows(&app.element, &app.attributes),
+            self.budgets,
+            self.tile_predicate,
+        );
+        if started.elapsed() >= self.budgets.deadline {
+            snapshot.cut(Cut::Deadline);
+        }
+        if self.tile_predicate.is_some()
+            && snapshot.cut_short.is_empty()
+            && !collected.matched_by_window.is_empty()
+            && collected.matched_by_window.len() <= MAX_CACHED_TILES
+        {
+            let first_win = collected.matched_by_window[0].0;
+            let single_window = collected
+                .matched_by_window
+                .iter()
+                .all(|(win, _)| *win == first_win);
+            if single_window && let Some(window) = collected.root_ids.get(first_win).cloned() {
+                let tiles = collected
+                    .matched_by_window
+                    .into_iter()
+                    .map(|(_, id)| id)
+                    .collect();
+                self.cache = Some(TileCache {
+                    window,
+                    tiles,
+                    swept_at: Instant::now(),
+                });
+            }
+        }
+        snapshot
     }
 
     fn find(&self) -> Option<App> {
@@ -100,10 +197,12 @@ mod tests {
             max_depth: 2,
             deadline: Duration::from_millis(50),
         };
-        let mut windows = AppWindows::of_web_app("invalid.hex.no-such-call-app", budgets);
+        let mut windows = AppWindows::of_web_app("invalid.hex.no-such-call-app", budgets)
+            .caching_tiles(Some(|_| true));
         for _ in 0..2 {
             assert_eq!(windows.snapshot(), Snapshot::default());
             assert!(windows.app.is_none());
+            assert!(windows.cache.is_none());
         }
     }
 

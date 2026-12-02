@@ -75,7 +75,13 @@ impl CallbackState {
                 send_event(self, action, time);
             }
         }
-        if is_down && self.binding.masks_release() && self.holds(&self.binding) {
+        // Labs › Share shortcut passes a modifier-only shortcut on to the app,
+        // its lone Alt or Windows release included.
+        if is_down
+            && !self.share_trigger
+            && self.binding.masks_release()
+            && self.holds(&self.binding)
+        {
             self.mask_release = true;
         }
         if self.dirty && !self.holds_any_required(&self.binding) {

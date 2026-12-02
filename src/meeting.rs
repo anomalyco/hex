@@ -63,6 +63,7 @@ pub(crate) mod finished_events;
 pub(crate) mod generator;
 #[cfg(target_os = "macos")]
 pub(crate) mod import;
+mod language;
 #[cfg(any(target_os = "windows", test))]
 mod loopback_route;
 mod markdown;
@@ -70,6 +71,7 @@ pub(crate) mod mcp;
 mod notes;
 mod notes_file;
 pub mod query;
+pub mod radar;
 mod recording;
 mod recovery;
 mod retention;
@@ -102,6 +104,7 @@ pub use markdown::{
 pub use notes::{MeetingNotes, display_title, notes_in_progress, notes_wanted, spawn_summary};
 #[cfg(all(debug_assertions, target_os = "macos"))]
 pub use notes::{summarize, summarize_file};
+pub use radar::playback_muted;
 pub use recording::recording;
 #[cfg(test)]
 pub use retention::audio_expired;
@@ -202,6 +205,9 @@ pub enum MeetingRequest {
     /// Leave Hex's microphone out of the recording under way, or put it back
     /// (macOS; Labs › Mute the microphone while recording).
     SetMicrophoneMuted(bool),
+    /// Mute call playback to ears while continuing to record and transcribe,
+    /// or restore it (macOS; Labs › Meeting radar).
+    SetPlaybackMuted(bool),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -551,6 +557,7 @@ pub fn record(
             source,
             sender: sender.clone(),
             drops: drops.clone(),
+            delivered: Arc::new(AtomicU64::new(0)),
             clock: capture_clock,
             // The system supervisor fills this in with its own watch.
             system_silence: None,
@@ -584,7 +591,7 @@ pub fn record(
         let started = Instant::now();
         // Labs › Speaker names: reads who the call app shows speaking, for
         // as long as the recording runs.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         let speaker_reader = speakers::SpeakerReader::start(
             &meeting_dir,
             start.application.as_deref(),
@@ -624,7 +631,7 @@ pub fn record(
         drop(microphone_capture);
         drop(sender);
         drop(sleep_prevention);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         drop(speaker_reader);
 
         manifest.ended_at_ms = Some(now_ms());
@@ -976,12 +983,12 @@ fn transcribe(
     selection: &crate::transcription::models::TranscriptionSelection,
     rolling: Option<transcript::RollingOutcome>,
 ) -> Result<()> {
-    let (transcript, echo_suppressed) =
-        transcript::transcribe(directory, manifest, selection, rolling)?;
+    let (transcript, entry_words, echo_suppressed) =
+        transcript::transcribe_timed(directory, manifest, selection, rolling)?;
     manifest.echo_suppressed_utterances = echo_suppressed;
     // Labs › Speaker names: the lines and the manifest's table, from what
     // the speaker reader saved beside the recording.
-    let transcript = speakers::name_transcript(directory, manifest, transcript);
+    let transcript = speakers::name_transcript_timed(directory, manifest, transcript, &entry_words);
     // Transcription takes a while; the headings use a rename made meanwhile.
     keep_rename(directory, manifest);
     publish_transcript_files(directory, manifest, &transcript)?;

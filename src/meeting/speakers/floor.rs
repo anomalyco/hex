@@ -12,7 +12,9 @@
 //! reader's pace, taking a look away, or distrusting it, can only turn
 //! stretches unknown.
 
-use super::evidence::{Evidence, Interval, Participant, ParticipantKey, Untrusted};
+#[cfg(test)]
+use super::evidence::Interval;
+use super::evidence::{Evidence, Participant, ParticipantKey, Untrusted};
 
 /// How often the reader looks at the call window.
 pub(super) const POLL_MS: u64 = 500;
@@ -21,12 +23,18 @@ pub(super) const POLL_MS: u64 = 500;
 /// seconds. Two looks further apart than this have a hole between them.
 pub(super) const POLL_REACH_MS: u64 = POLL_MS + POLL_MS / 2;
 
-/// The most looks in a row showing nobody that can be a breath rather than
-/// the end of a hold: one. The mark blinks off for a look when its owner
-/// pauses mid-sentence, and any more than that is a real silence.
-const BREATH_LOOKS: usize = 1;
+/// The longest span between two looks of the same remote holder across
+/// `Nobody` looks that counts as a mid-sentence breath rather than the end
+/// of a hold: one second (one `Nobody` look at 500 ms polling, or up to nine
+/// at 100 ms leaf polling).
+const BREATH_SPAN_MS: u64 = 2 * POLL_MS + POLL_MS / 2;
+
+/// A look whose read took longer than this may carry a stale speaking mark
+/// from a frozen renderer, so it counts as cut short.
+pub(super) const MAX_LOOK_MS: u64 = 600;
 
 /// Everyone the call app showed on the call.
+#[derive(Clone, Default)]
 pub(super) struct Roster(Vec<Participant>);
 
 impl Roster {
@@ -71,9 +79,17 @@ impl Roster {
         remote.next().is_none().then_some(only.key)
     }
 
-    fn local(&self) -> Option<ParticipantKey> {
+    pub(super) fn local(&self) -> Option<ParticipantKey> {
         let local = self.0.iter().find(|person| person.is_local)?;
         Some(local.key)
+    }
+
+    pub(super) fn named_remotes(&self) -> Vec<ParticipantKey> {
+        self.0
+            .iter()
+            .filter(|person| !person.is_local && person.name.is_some())
+            .map(|person| person.key)
+            .collect()
     }
 }
 
@@ -87,19 +103,22 @@ pub(super) enum Blind {
 }
 
 /// What one look saw.
-#[derive(Clone, Copy, Eq, PartialEq)]
-enum Look {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Look {
     Holder(ParticipantKey),
+    /// Only the local user's tile was lit: nobody remote holds `system.wav`,
+    /// and a fresh local turn cuts short the prior remote speaker's mark.
+    Local,
     Nobody,
     Blind(Blind),
 }
 
 /// One timed look at the call window.
-#[derive(Clone, Copy)]
-struct Poll {
-    at_ms: u64,
-    look: Look,
-    local_speaking: bool,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Poll {
+    pub(super) at_ms: u64,
+    pub(super) look: Look,
+    pub(super) local_speaking: bool,
 }
 
 /// The floor over one stretch of time.
@@ -153,63 +172,119 @@ impl State {
                 Self::Onset(to)
             }
             (Look::Holder(from), Look::Holder(to)) => Self::Handover(from, to),
-            (Look::Holder(from), Look::Nobody) => Self::Tail(from),
-            (Look::Nobody, Look::Holder(to)) => Self::Onset(to),
-            (Look::Nobody, Look::Nobody) => Self::Nobody,
+            (Look::Holder(from), Look::Nobody | Look::Local) => Self::Tail(from),
+            (Look::Nobody | Look::Local, Look::Holder(to)) => Self::Onset(to),
+            (Look::Nobody | Look::Local, Look::Nobody | Look::Local) => Self::Nobody,
         }
+    }
+}
+
+pub(super) fn remote_poll(line: &Evidence, roster: &Roster) -> Option<Poll> {
+    match line {
+        Evidence::Floor { at_ms, took_ms, .. } if *took_ms > MAX_LOOK_MS => Some(Poll {
+            at_ms: *at_ms,
+            look: Look::Blind(Blind::Untrusted(Untrusted::CutShort)),
+            local_speaking: false,
+        }),
+        Evidence::Floor {
+            at_ms,
+            holder,
+            local_speaking,
+            ..
+        } => Some(Poll {
+            at_ms: *at_ms,
+            // The local user is recorded on the microphone track, never
+            // on `system.wav`, so a lone local speaking mark means no
+            // remote tile is lit rather than a competing remote speaker.
+            look: match holder {
+                Some(holder) if roster.is_remote(*holder) => Look::Holder(*holder),
+                Some(holder) if roster.person(*holder).is_some() => Look::Local,
+                Some(_) => Look::Blind(Blind::Unobserved),
+                None => Look::Nobody,
+            },
+            local_speaking: *local_speaking,
+        }),
+        Evidence::Untrusted { at_ms, reason } => Some(Poll {
+            at_ms: *at_ms,
+            look: Look::Blind(Blind::Untrusted(*reason)),
+            local_speaking: false,
+        }),
+        Evidence::Participant(_) | Evidence::Correction(_) => None,
+    }
+}
+
+pub(super) fn local_poll(line: &Evidence, roster: &Roster, local: ParticipantKey) -> Option<Poll> {
+    match line {
+        Evidence::Floor { at_ms, took_ms, .. } if *took_ms > MAX_LOOK_MS => Some(Poll {
+            at_ms: *at_ms,
+            look: Look::Blind(Blind::Untrusted(Untrusted::CutShort)),
+            local_speaking: false,
+        }),
+        Evidence::Floor {
+            at_ms,
+            holder,
+            local_speaking,
+            ..
+        } => Some(Poll {
+            at_ms: *at_ms,
+            look: if *local_speaking || *holder == Some(local) {
+                Look::Holder(local)
+            } else if holder.is_some_and(|holder| roster.person(holder).is_none()) {
+                Look::Blind(Blind::Unobserved)
+            } else {
+                Look::Nobody
+            },
+            local_speaking: false,
+        }),
+        Evidence::Untrusted { at_ms, reason } => Some(Poll {
+            at_ms: *at_ms,
+            look: Look::Blind(Blind::Untrusted(*reason)),
+            local_speaking: false,
+        }),
+        Evidence::Participant(_) | Evidence::Correction(_) => None,
     }
 }
 
 /// The floor across a whole recording: each state holds from its time until
 /// the next one's. Times are signed because speech can be placed before the
 /// first look.
-pub(super) struct Floor(Vec<(i64, State)>);
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct Floor(pub(super) Vec<(i64, State, bool)>);
 
 impl Floor {
     /// The floor as the reader saw it, on the call app's own timing. A look
     /// that names someone the call app never showed is no look.
+    #[cfg(test)]
     pub(super) fn seen(evidence: &[Evidence], roster: &Roster) -> Self {
         let mut polls = evidence
             .iter()
-            .filter_map(|line| match line {
-                Evidence::Floor {
-                    at_ms,
-                    holder,
-                    local_speaking,
-                } => Some(Poll {
-                    at_ms: *at_ms,
-                    look: match holder {
-                        Some(holder) if roster.person(*holder).is_some() => Look::Holder(*holder),
-                        Some(_) => Look::Blind(Blind::Unobserved),
-                        None => Look::Nobody,
-                    },
-                    local_speaking: *local_speaking,
-                }),
-                Evidence::Untrusted { at_ms, reason } => Some(Poll {
-                    at_ms: *at_ms,
-                    look: Look::Blind(Blind::Untrusted(*reason)),
-                    local_speaking: false,
-                }),
-                Evidence::Participant(_) | Evidence::Correction(_) => None,
-            })
+            .filter_map(|line| remote_poll(line, roster))
             .collect::<Vec<_>>();
         polls.sort_by_key(|poll| poll.at_ms);
         bridge_breaths(&mut polls, roster);
         Self::from_polls(&polls, roster)
     }
 
-    fn from_polls(polls: &[Poll], roster: &Roster) -> Self {
-        let mut floor = Self(vec![(i64::MIN, State::Unknown(Blind::Unobserved))]);
-        for (index, poll) in polls.iter().enumerate() {
-            let state = match polls.get(index + 1) {
-                Some(next) if next.at_ms - poll.at_ms <= POLL_REACH_MS => {
-                    State::between(*poll, *next, roster)
-                }
-                _ => State::Unknown(Blind::Unobserved),
-            };
-            floor.push(poll.at_ms as i64, state);
-        }
+    pub(super) fn from_polls(polls: &[Poll], roster: &Roster) -> Self {
+        let mut floor = Self(vec![(i64::MIN, State::Unknown(Blind::Unobserved), false)]);
+        floor.extend_from_polls(polls, 0, roster);
         floor
+    }
+
+    pub(super) fn extend_from_polls(&mut self, polls: &[Poll], from_index: usize, roster: &Roster) {
+        for index in from_index..polls.len() {
+            let poll = polls[index];
+            let (state, cut_by_local) = match polls.get(index + 1) {
+                Some(next) if next.at_ms - poll.at_ms <= POLL_REACH_MS => {
+                    let cut = matches!(poll.look, Look::Holder(who) if roster.is_remote(who))
+                        && !poll.local_speaking
+                        && next.look == Look::Local;
+                    (State::between(poll, *next, roster), cut)
+                }
+                _ => (State::Unknown(Blind::Unobserved), false),
+            };
+            self.push_with_cut(poll.at_ms as i64, state, cut_by_local);
+        }
     }
 
     /// The floor as it bears on what was heard. The call app marks a
@@ -218,48 +293,88 @@ impl Floor {
     /// else, its last `trim_ms` may be the mark lingering, so that much of
     /// it becomes a tail (none when `trim_ms` is no more than `lag_ms`).
     pub(super) fn heard(&self, lag_ms: u64, trim_ms: u64) -> Self {
-        let (lag, trim) = (lag_ms as i64, trim_ms as i64);
         let mut heard = Self(Vec::new());
-        for (index, (start, end, state)) in self.stretches().enumerate() {
-            let start = start.saturating_sub(lag);
+        self.extend_heard_into(&mut heard, 0, lag_ms, trim_ms);
+        heard
+    }
+
+    pub(super) fn extend_heard_into(
+        &self,
+        heard: &mut Self,
+        from_index: usize,
+        lag_ms: u64,
+        trim_ms: u64,
+    ) {
+        let (lag, trim) = (lag_ms as i64, trim_ms as i64);
+        for index in from_index..self.0.len() {
+            let (raw_start, state, _) = self.0[index];
+            let end = self.0.get(index + 1).map_or(i64::MAX, |(next, _, _)| *next);
+            let start = raw_start.saturating_sub(lag);
             heard.push(start, state);
             if let State::Held(who) = state {
-                let passed_on = matches!(self.0.get(index + 1), Some((_, State::Handover(..))));
+                let passed_on = matches!(
+                    self.0.get(index + 1),
+                    Some((_, State::Handover(..), _)) | Some((_, State::Tail(_), true))
+                );
                 let lingers_from = end.saturating_sub(trim.max(lag)).max(start);
                 if !passed_on && lingers_from < end.saturating_sub(lag) {
                     heard.push(lingers_from, State::Tail(who));
                 }
             }
         }
-        heard
     }
 
     /// The floor at one moment.
     pub(super) fn at(&self, ms: u64) -> State {
-        let after = self.0.partition_point(|(start, _)| *start <= ms as i64);
+        let after = self.0.partition_point(|(start, _, _)| *start <= ms as i64);
         self.0[after.saturating_sub(1)].1
+    }
+
+    /// Every stretch overlapping `[from_ms, to_ms]` (`start <= to && end > from`),
+    /// located in `O(log F + k)` via binary search.
+    pub(super) fn stretches_within(
+        &self,
+        from_ms: u64,
+        to_ms: u64,
+    ) -> impl Iterator<Item = (i64, i64, State)> + '_ {
+        let (from, to) = (from_ms as i64, to_ms as i64);
+        let first = self
+            .0
+            .partition_point(|(start, _, _)| *start <= from)
+            .saturating_sub(1);
+        let end_idx = self.0.partition_point(|(start, _, _)| *start <= to);
+        (first..end_idx).filter_map(move |index| {
+            let (start, state, _) = self.0[index];
+            let end = self.0.get(index + 1).map_or(i64::MAX, |(next, _, _)| *next);
+            (start <= to && end > from).then_some((start, end, state))
+        })
     }
 
     /// Every state the floor was in between two moments, ends included.
     pub(super) fn within(&self, from_ms: u64, to_ms: u64) -> impl Iterator<Item = State> + '_ {
-        let (from, to) = (from_ms as i64, to_ms as i64);
-        self.stretches()
-            .filter(move |(start, end, _)| *start <= to && *end > from)
+        self.stretches_within(from_ms, to_ms)
             .map(|(_, _, state)| state)
     }
 
     /// Each stretch with its start and end. One that lasts no time at all
     /// still appears: it is skipped by every question about a moment.
-    fn stretches(&self) -> impl Iterator<Item = (i64, i64, State)> + '_ {
-        self.0.iter().enumerate().map(|(index, (start, state))| {
-            let end = self.0.get(index + 1).map_or(i64::MAX, |(next, _)| *next);
+    pub(super) fn stretches(&self) -> impl Iterator<Item = (i64, i64, State)> + '_ {
+        self.0.iter().enumerate().map(|(index, (start, state, _))| {
+            let end = self.0.get(index + 1).map_or(i64::MAX, |(next, _, _)| *next);
             (*start, end, *state)
         })
     }
 
     fn push(&mut self, start: i64, state: State) {
-        if self.0.last().is_none_or(|(_, last)| *last != state) {
-            self.0.push((start, state));
+        self.push_with_cut(start, state, false);
+    }
+
+    fn push_with_cut(&mut self, start: i64, state: State, cut: bool) {
+        match self.0.last_mut() {
+            Some((_, last, last_cut)) if *last == state => {
+                *last_cut |= cut;
+            }
+            _ => self.0.push((start, state, cut)),
         }
     }
 }
@@ -273,12 +388,12 @@ impl Floor {
 /// trusted, across a hole, or longer than a breath stays as it was seen.
 /// So does the user's own tile: calibration measures it against the
 /// microphone as the call app showed it.
-fn bridge_breaths(polls: &mut [Poll], roster: &Roster) {
+pub(super) fn bridge_breaths(polls: &mut [Poll], roster: &Roster) {
     let mut index = 0;
     while index < polls.len() {
         let run = polls[index..]
             .iter()
-            .take_while(|poll| poll.look == Look::Nobody)
+            .take_while(|poll| matches!(poll.look, Look::Nobody | Look::Local))
             .count();
         if run == 0 {
             index += 1;
@@ -295,7 +410,8 @@ fn bridge_breaths(polls: &mut [Poll], roster: &Roster) {
         let near = polls[before..=end]
             .windows(2)
             .all(|pair| pair[1].at_ms - pair[0].at_ms <= POLL_REACH_MS);
-        if was == is && roster.is_remote(was) && run <= BREATH_LOOKS && near {
+        let span_ms = after.at_ms.saturating_sub(polls[before].at_ms);
+        if was == is && roster.is_remote(was) && span_ms <= BREATH_SPAN_MS && near {
             for poll in &mut polls[start..end] {
                 poll.look = Look::Holder(was);
             }
@@ -306,6 +422,7 @@ fn bridge_breaths(polls: &mut [Poll], roster: &Roster) {
 /// When the user's own tile was marked as speaking, on the call app's
 /// timing: what [`calibrate`](super::calibrate::calibrate) compares with
 /// the microphone.
+#[cfg(test)]
 pub fn local_floor(evidence: &[Evidence]) -> Vec<Interval> {
     let roster = Roster::of(evidence);
     let Some(local) = roster.local() else {
@@ -313,29 +430,7 @@ pub fn local_floor(evidence: &[Evidence]) -> Vec<Interval> {
     };
     let mut polls = evidence
         .iter()
-        .filter_map(|line| match line {
-            Evidence::Floor {
-                at_ms,
-                holder,
-                local_speaking,
-            } => Some(Poll {
-                at_ms: *at_ms,
-                look: if *local_speaking || *holder == Some(local) {
-                    Look::Holder(local)
-                } else if holder.is_some_and(|holder| roster.person(holder).is_none()) {
-                    Look::Blind(Blind::Unobserved)
-                } else {
-                    Look::Nobody
-                },
-                local_speaking: false,
-            }),
-            Evidence::Untrusted { at_ms, reason } => Some(Poll {
-                at_ms: *at_ms,
-                look: Look::Blind(Blind::Untrusted(*reason)),
-                local_speaking: false,
-            }),
-            Evidence::Participant(_) | Evidence::Correction(_) => None,
-        })
+        .filter_map(|line| local_poll(line, &roster, local))
         .collect::<Vec<_>>();
     polls.sort_by_key(|poll| poll.at_ms);
     // Calibration reads the user's own tile as the call app showed it, without
@@ -380,11 +475,13 @@ mod tests {
                 at_ms: *at_ms,
                 holder: None,
                 local_speaking: false,
+                took_ms: 0,
             },
             Some(number) => Evidence::Floor {
                 at_ms: *at_ms,
                 holder: Some(key(*number)),
                 local_speaking: false,
+                took_ms: 0,
             },
             None => Evidence::Untrusted {
                 at_ms: *at_ms,
@@ -400,7 +497,7 @@ mod tests {
     }
 
     fn states(floor: &Floor) -> Vec<State> {
-        floor.0.iter().map(|(_, state)| *state).collect()
+        floor.0.iter().map(|(_, state, _)| *state).collect()
     }
 
     #[test]
@@ -473,9 +570,36 @@ mod tests {
                 "{looks:?}"
             );
         }
-        // The user's own tile, which calibration reads as it was shown.
-        let ana = floor_of(&every_half_second(&[Some(1), Some(1), Some(0), Some(1)]));
-        assert!(states(&ana).contains(&State::Tail(key(1))));
+        // The user's own tile is decoupled from the remote floor (Nobody) and
+        // read without bridging by `local_floor`.
+        let ana_evidence = [
+            shown(1, "Ana", true, 0),
+            Evidence::Floor {
+                at_ms: 0,
+                holder: Some(key(1)),
+                local_speaking: true,
+                took_ms: 0,
+            },
+            Evidence::Floor {
+                at_ms: 500,
+                holder: Some(key(1)),
+                local_speaking: true,
+                took_ms: 0,
+            },
+            Evidence::Floor {
+                at_ms: 1_000,
+                holder: None,
+                local_speaking: false,
+                took_ms: 0,
+            },
+            Evidence::Floor {
+                at_ms: 1_500,
+                holder: Some(key(1)),
+                local_speaking: true,
+                took_ms: 0,
+            },
+        ];
+        assert_eq!(local_floor(&ana_evidence), [Interval::new(0, 500)]);
         // A look missing before the one that showed nobody.
         let hole = floor_of(&[(0, Some(2)), (1_000, Some(0)), (1_500, Some(2))]);
         assert_eq!(
@@ -553,6 +677,7 @@ mod tests {
                     at_ms,
                     holder: holder.map(key),
                     local_speaking,
+                    took_ms: 0,
                 }),
         );
         assert_eq!(
@@ -587,23 +712,24 @@ mod tests {
                     at_ms,
                     holder: holder.map(key),
                     local_speaking,
+                    took_ms: 0,
                 }),
         );
         let roster = Roster::of(&evidence);
         let floor = Floor::seen(&evidence, &roster);
-        let (ana, ben) = (key(1), key(2));
+        let ben = key(2);
         let unobserved = State::Unknown(Blind::Unobserved);
-        // Entering Ben while Ana already speaks is an Onset (not Handover),
-        // and leaving Ben back to Ana is a Tail (not Handover).
+        // Ana is the local user, so she is `Nobody` on the remote floor:
+        // entering Ben is an Onset and leaving Ben back to Ana is a Tail.
         assert_eq!(
             states(&floor),
             [
                 unobserved,
-                State::Held(ana),
+                State::Nobody,
                 State::Onset(ben),
                 State::Held(ben),
                 State::Tail(ben),
-                State::Held(ana),
+                State::Nobody,
                 unobserved,
             ]
         );
@@ -612,5 +738,78 @@ mod tests {
         let heard = floor.heard(500, 1_000);
         assert_eq!(heard.at(1_500), State::Held(ben));
         assert_eq!(heard.at(2_200), State::Tail(ben));
+    }
+
+    #[test]
+    fn local_blink_inside_remote_hold_bridges_and_slow_look_is_cut_short() {
+        // Ben holds the floor while Ana's local tile lights for one poll in the middle.
+        let floor = floor_of(&every_half_second(&[
+            Some(2),
+            Some(2),
+            Some(1),
+            Some(2),
+            Some(2),
+        ]));
+        let unobserved = State::Unknown(Blind::Unobserved);
+        assert_eq!(
+            states(&floor),
+            [unobserved, State::Held(key(2)), unobserved]
+        );
+
+        // A look whose AX read took > MAX_LOOK_MS (600 ms) becomes Untrusted(CutShort).
+        let slow = [
+            shown(1, "Ana", true, 0),
+            shown(2, "Ben", false, 0),
+            Evidence::Floor {
+                at_ms: 0,
+                holder: Some(key(2)),
+                local_speaking: false,
+                took_ms: 50,
+            },
+            Evidence::Floor {
+                at_ms: 500,
+                holder: Some(key(2)),
+                local_speaking: false,
+                took_ms: 750,
+            },
+            Evidence::Floor {
+                at_ms: 1_000,
+                holder: Some(key(2)),
+                local_speaking: false,
+                took_ms: 40,
+            },
+        ];
+        let roster = Roster::of(&slow);
+        let seen = Floor::seen(&slow, &roster);
+        assert!(states(&seen).contains(&State::Unknown(Blind::Untrusted(Untrusted::CutShort))));
+    }
+
+    #[test]
+    fn hundred_millisecond_polls_bridge_subsecond_breath() {
+        let mut evidence = vec![shown(1, "Ana", true, 0), shown(2, "Ben", false, 0)];
+        for step in 0..=20 {
+            let at_ms = step * 100;
+            let holder = if (700..=900).contains(&at_ms) {
+                None
+            } else {
+                Some(key(2))
+            };
+            evidence.push(Evidence::Floor {
+                at_ms,
+                holder,
+                local_speaking: false,
+                took_ms: 4,
+            });
+        }
+        let roster = Roster::of(&evidence);
+        let floor = Floor::seen(&evidence, &roster);
+        assert_eq!(
+            states(&floor),
+            [
+                State::Unknown(Blind::Unobserved),
+                State::Held(key(2)),
+                State::Unknown(Blind::Unobserved),
+            ]
+        );
     }
 }

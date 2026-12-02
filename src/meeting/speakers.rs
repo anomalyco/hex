@@ -17,10 +17,11 @@
 //! and asks [`Labels`].
 //!
 //! A speaker comes from one place: what a call app showed while the
-//! meeting recorded (Labs › Speaker names; macOS, Slack huddles). A reader
-//! beside the recording saves what it sees ([`SpeakerReader`]), and the
-//! names are worked out from that, while the meeting records
-//! ([`LiveNames`]) and again when it is over ([`name_transcript`]). With
+//! meeting recorded (Labs › Speaker names; macOS and Windows, Slack
+//! huddles). A reader beside the recording saves what it sees
+//! ([`SpeakerReader`]), and the names are worked out from that, while the
+//! meeting records ([`LiveNames`]) and again when it is over
+//! ([`name_transcript`]). With
 //! the lab off, or in any other call, every table is empty and every line
 //! is called what it was always called.
 
@@ -33,29 +34,35 @@ use super::{MeetingManifest, MeetingSource, TranscriptEntry};
 
 // Naming speakers from what a call app shows.
 //
-// The reader and what it reads through are macOS only: they take the
-// snapshot Hex's Accessibility client makes, and Windows and Linux Hex have
-// no such client yet. The rules that name a transcript from saved evidence
-// are every OS's.
-#[cfg(target_os = "macos")]
+// The reader and what it reads through are macOS and Windows only: they
+// take the snapshot Hex's Accessibility client (macOS) or UI Automation
+// reader (Windows) makes, and Linux Hex has no such client yet. The rules
+// that name a transcript from saved evidence are every OS's.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod adapter;
 mod calibrate;
+mod campplus;
 mod evidence;
+mod fbank;
 mod floor;
+mod handoff;
+mod model;
 mod names;
 mod naming;
-#[cfg(target_os = "macos")]
+mod prepared;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod reader;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod registry;
 mod resolve;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod slack;
-#[cfg(target_os = "macos")]
+mod voiceprints;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod watch;
 
-pub(super) use naming::{LiveNames, LiveTable, name_transcript};
-#[cfg(target_os = "macos")]
+pub(super) use naming::{LiveNames, LiveTable, name_transcript_timed};
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) use watch::SpeakerReader;
 
 /// The longest name the table keeps, in characters.

@@ -13,7 +13,8 @@ extension FullKeyboardEngine {
     /// finger is, as Apple's does, so letting go types no space (a press held to move the
     /// cursor used to type one beside the space already there).
     func holdSpace(forTouch id: Int) {
-        guard var touch = touches[id], touch.key.kind == .space, !touch.committed, !touch.isTrackpad, !touch.isLanguageSwipe else { return }
+        guard var touch = touches[id], touch.key.kind == .space, !touch.committed, !touch.isTrackpad, !touch.isLanguageSwipe,
+              hypot(touch.point.x - touch.startPoint.x, touch.point.y - touch.startPoint.y) <= Self.trackpadActivationDistance else { return }
         startTrackpad(&touch, id: id, hold: true, time: nil)
     }
 
@@ -37,11 +38,14 @@ extension FullKeyboardEngine {
     private func startTrackpad(_ touch: inout ActiveTouch, id: Int, hold: Bool, time: TimeInterval?) {
         // A held space moves the cursor: the run it would have followed is in the field already.
         commitHangulComposition()
+        let startTime = time ?? clock()
         touch.isTrackpad = true
-        touch.trackpadPath = [TrackpadCursor.Sample(time: time ?? clock(), point: touch.point)]
+        touch.trackpadPath = [TrackpadCursor.Sample(time: startTime, point: touch.point)]
         touch.trackpad = TrackpadCursor.State(
-            before: target.documentContextBeforeInput ?? "",
-            after: target.documentContextAfterInput ?? "",
+            before: target.documentContextBeforeInput,
+            after: target.documentContextAfterInput,
+            hasText: target.hasText,
+            hapticsEnabled: trackpadSelectionState.hapticsEnabled,
             wrapWidth: TrackpadCursor.wrapWidth(forWidth: width),
             lineHeight: Self.trackpadFont().lineHeight,
             width: Self.trackpadWidth
@@ -50,6 +54,7 @@ extension FullKeyboardEngine {
         var fields = [TypingLogField("id", .int(id))]
         if hold { fields.append(TypingLogField("hold", .bool(true))) }
         typingLog?.ui("trackpad_start", fields)
+        trackpadSelectionState.onHaptic?(TrackpadHapticEvent(kind: .latch, timestamp: startTime))
         onChange?()
     }
 
@@ -61,18 +66,29 @@ extension FullKeyboardEngine {
         let sample = TrackpadCursor.Sample(time: time, point: point)
         touch.trackpadPath = time > last.time ? touch.trackpadPath.suffix(7) + [sample] : [sample]
         guard var state = touch.trackpad else { return 0 }
+        state.setBoundaryHapticsEnabled(trackpadSelectionState.hapticsEnabled)
+        var preOffset = 0
+        if state.nearsEdge, catchUp(&state) { preOffset = state.settle(at: time) }
         let gain = TrackpadCursor.gain(speed: TrackpadCursor.speed(along: touch.trackpadPath))
         let dx = point.x - last.point.x, dy = point.y - last.point.y
         let vertical = touch.trackpadPath.count > 1 ? TrackpadCursor.isVertical(touch.trackpadPath) : abs(dy) > abs(dx)
-        var offset = state.move(by: CGVector(dx: dx * gain, dy: dy * gain), at: time, vertical: vertical)
+        var offset = preOffset + state.move(by: CGVector(dx: dx * gain, dy: dy * gain), at: time, vertical: vertical)
         if state.nearsEdge, catchUp(&state) { offset += state.settle(at: time) }
+        let events = state.drainHapticEvents()
         touch.trackpad = state
+        if !events.isEmpty {
+            for event in events {
+                trackpadSelectionState.onHaptic?(event)
+            }
+        } else if trackpadSelectionState.hapticsEnabled, dx != 0 || dy != 0 {
+            trackpadSelectionState.onMovementKeepWarm?(time)
+        }
         return offset
     }
 
     /// Adds what the field shows beyond the trackpad's copy of the text, if it does.
     private func catchUp(_ state: inout TrackpadCursor.State) -> Bool {
-        state.catchUp(before: target.documentContextBeforeInput ?? "", after: target.documentContextAfterInput ?? "", width: Self.trackpadWidth)
+        state.catchUp(before: target.documentContextBeforeInput, after: target.documentContextAfterInput, width: Self.trackpadWidth)
     }
 
     /// The field changed: while the trackpad is on that's mostly the host following its moves.

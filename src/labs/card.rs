@@ -31,6 +31,7 @@ impl Feature {
             Self::FillerWords => "Remove filler words",
             Self::CleanUpWithAppleIntelligence => "Clean up with Apple Intelligence",
             Self::NeutralVoice => "Neutral voice",
+            Self::PromptRewrite => "Rewrite as a prompt",
             Self::CleanupTagger => "Clean up what I say",
             Self::CleanupTaggerV2 => "Clean up what I say v2",
             Self::SecondDictationShortcut => "Second dictation shortcut",
@@ -84,6 +85,7 @@ impl Feature {
             Self::StopPhrase => "Stop phrase",
             Self::HoldThroughKeys => "Hold through other keys",
             Self::ModesEditor => "Modes editor",
+            Self::SkipShortRewrites => "Paste short dictations fast",
             Self::DropTranscribe => "Transcribe dropped audio",
             Self::PasteLastPicker => "Paste Last picker",
             Self::VocabularyFiles => "Vocabulary files",
@@ -91,6 +93,9 @@ impl Feature {
             Self::AnnotateAgentTools => "Agent tools for captures",
             Self::AnnotateAgentInstall => "Install agent skill from Annotate",
             Self::AnnotateShortcutPastes => "Shortcut pastes a capture",
+            Self::AnnotateLastSession => "Suggest the last session",
+            Self::AnnotateRepeatSend => "Repeat the last send",
+            Self::AnnotateArrowSuggestions => "Arrow keys pick a session",
             Self::Signature => "Signature",
             Self::DictationStyle => "Dictation style",
             Self::HudHeight => "HUD height",
@@ -104,6 +109,12 @@ impl Feature {
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
             Self::MeetingSpeakerNames => "Speaker names",
+            Self::ScreenshotAutoClose => "Auto-close screenshot cards",
+            Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
+            Self::DictationMenu => "Dictate from menu bar",
+            Self::LiquidGlassHud => "Liquid Glass HUD",
+            Self::VoiceRemote => "Voice remote",
+            Self::MeetingRadar => "Meeting radar",
         }
     }
 
@@ -169,11 +180,14 @@ impl Feature {
             Self::NeutralVoice => {
                 "Rewrite dictations in chosen modes into plain, neutral wording on this Mac, so your writing style doesn't show"
             }
+            Self::PromptRewrite => {
+                "Turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal first, then constraints, done when, and open questions as lists"
+            }
             Self::CleanupTagger => {
                 "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word"
             }
             Self::CleanupTaggerV2 => {
-                "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this Mac"
+                "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer"
             }
             Self::SecondDictationShortcut => {
                 "Another shortcut that dictates like the main one, such as a key on an external keyboard"
@@ -333,6 +347,9 @@ impl Feature {
             Self::ModesEditor => {
                 "Edit each mode's apps, corrections and OpenCode rewrite in a Modes pane"
             }
+            Self::SkipShortRewrites => {
+                "Short dictations paste without the OpenCode rewrite, under a word count you set per mode"
+            }
             Self::DropTranscribe => {
                 "Drop a WAV, MP3, AAC, M4A, MP4, MOV, AIFF, CAF, FLAC, OGG, Opus, WebM, or MKV file on the Hex window to save its transcript as a text file next to it"
             }
@@ -353,6 +370,15 @@ impl Feature {
             }
             Self::AnnotateShortcutPastes => {
                 "Press the Annotate shortcut again to paste a finished capture when its capsule shows Paste"
+            }
+            Self::AnnotateLastSession => {
+                "Suggests the session your last capture of the same site, terminal folder, or app went to"
+            }
+            Self::AnnotateArrowSuggestions => {
+                "Opens a finished capture's top five sessions so the arrow keys and Return send it"
+            }
+            Self::AnnotateRepeatSend => {
+                "Sends a capture to the session you picked for the same site, terminal folder, or app in the last five minutes"
             }
             Self::Signature => "Add a line to the end of each dictation, such as \"Sent from Hex\"",
             Self::DictationStyle => {
@@ -390,6 +416,24 @@ impl Feature {
             }
             Self::MeetingSpeakerNames => {
                 "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts"
+            }
+            Self::ScreenshotAutoClose => {
+                "Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it"
+            }
+            Self::HideMeetingMenuBarTimer => {
+                "Show only Hex's recording icon in the menu bar while a meeting records, without the elapsed time beside it"
+            }
+            Self::DictationMenu => {
+                "Add Start Dictation to the menu bar, for when the shortcut doesn't reach Hex"
+            }
+            Self::LiquidGlassHud => {
+                "Give the dictation HUD and Hex's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation"
+            }
+            Self::VoiceRemote => {
+                "Scroll windows and switch OpenCode sessions silently by voice, with a brief HUD echo and no spoken reply"
+            }
+            Self::MeetingRadar => {
+                "Mute call audio to your ears while Hex keeps transcribing, and tap your shoulder when someone mentions your watched names or topics"
             }
         }
     }

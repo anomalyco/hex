@@ -195,6 +195,10 @@ pub struct RecoveringAudioInput {
     /// The resolved microphone last installed, kept while the stream is
     /// closed so a reopen on another device can be told apart.
     resolved_device: Option<(String, Option<String>)>,
+    /// Transport of the last resolved or installed microphone, retained across
+    /// idle closes so Bluetooth auto-release stays active while closed.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    last_transport: Option<super::transport::Transport>,
     active_revision: u64,
     recovery: MicrophoneRecovery,
     replacement: Option<PendingReplacement>,
@@ -279,6 +283,7 @@ impl RecoveringAudioInput {
             selected_device: selected_device.map(str::to_owned),
             voice_isolation: VoiceIsolation::from_enabled(crate::labs::voice_isolation()),
             resolved_device: None,
+            last_transport: None,
             active_revision: selection_revision,
             recovery: MicrophoneRecovery::default(),
             replacement: None,
@@ -289,6 +294,36 @@ impl RecoveringAudioInput {
             route_generation_source: input_route_generation,
             outage: Outage::None,
             retry_warning: None,
+        }
+    }
+
+    /// Starts closed because the configured input resolved to Bluetooth.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn closed_for_bluetooth(
+        device_override: Option<&str>,
+        selection_revision: u64,
+        selected_device: Option<&str>,
+    ) -> Self {
+        let mut input = Self::closed(device_override, selection_revision, selected_device);
+        input.last_transport = Some(super::transport::Transport::Bluetooth);
+        input
+    }
+
+    /// Whether the currently open or last-resolved microphone uses Bluetooth.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(crate) fn is_bluetooth(&self) -> bool {
+        let current = self
+            .input
+            .as_ref()
+            .map_or(self.last_transport, |input| Some(input.transport));
+        current == Some(super::transport::Transport::Bluetooth)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_transport_for_test(&mut self, transport: super::transport::Transport) {
+        self.last_transport = Some(transport);
+        if let Some(input) = &mut self.input {
+            input.transport = transport;
         }
     }
 
@@ -428,6 +463,7 @@ impl RecoveringAudioInput {
             }
         });
         self.resolved_device = Some((input.device_name.clone(), input.uid.clone()));
+        self.last_transport = Some(input.transport);
         let had_fallback = self.voice_isolation.is_fallback();
         if device_changed {
             // A different resolved microphone, even one the saved setting

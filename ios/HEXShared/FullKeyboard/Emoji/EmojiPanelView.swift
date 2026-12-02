@@ -38,14 +38,23 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
     /// The delete key is still held: how long, for repeat and word delete.
     var onDeleteRepeat: ((TimeInterval) -> Void)?
     var onLetters: (() -> Void)?
+    /// The label on the return-to-letters key ("한글" on Korean, "ABC" elsewhere).
+    var lettersTitle = "ABC" {
+        didSet {
+            guard lettersTitle != oldValue else { return }
+            if !returnsToBar {
+                lettersKey.title = lettersTitle
+            }
+        }
+    }
     /// On the dictation bar, which has no letter keys, the ABC key goes back to the bar: it
     /// shows the bar's back chevron (More languages' "Back") instead of ABC.
     var returnsToBar = false {
         didSet {
             guard returnsToBar != oldValue else { return }
-            lettersKey.title = returnsToBar ? nil : "ABC"
+            lettersKey.title = returnsToBar ? nil : lettersTitle
             lettersKey.symbol = returnsToBar ? "chevron.left" : nil
-            lettersKey.accessibilityLabel = returnsToBar ? String(localized: "Back") : "Letters"
+            lettersKey.accessibilityLabel = returnsToBar ? String(localized: "Back") : String(localized: "Letters")
         }
     }
     var onSearch: (() -> Void)?
@@ -101,7 +110,7 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
         self.library = library
         self.usage = usage
         grid = UICollectionView(frame: .zero, collectionViewLayout: UICollectionViewFlowLayout())
-        categoryBar = EmojiCategoryBar(items: [("clock", "Frequently used")] + EmojiCategory.allCases.map { ($0.symbol, $0.title) })
+        categoryBar = EmojiCategoryBar(items: [("clock", String(localized: "Frequently used"))] + EmojiCategory.allCases.map { ($0.symbol, $0.title) })
         super.init(frame: .zero)
         // Clear to the eye, but every point of the panel takes touches (`keyboardTouchFill`).
         backgroundColor = .keyboardTouchFill
@@ -111,7 +120,7 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
             UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)),
             for: .normal
         )
-        searchButton.accessibilityLabel = "Search emoji"
+        searchButton.accessibilityLabel = String(localized: "Search emoji")
         searchButton.layer.cornerCurve = .continuous
         searchButton.addTarget(self, action: #selector(searchTapped), for: .touchUpInside)
         addSubview(searchButton)
@@ -146,11 +155,11 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
         categoryBar.onScrubStep = { [weak self] in self?.onSelectionStep?() }
         addSubview(categoryBar)
 
-        lettersKey.title = "ABC"
+        lettersKey.title = lettersTitle
         lettersKey.isPrimary = true
         lettersKey.drawsLikeKeys = true
         lettersKey.isPlain = true
-        lettersKey.accessibilityLabel = "Letters"
+        lettersKey.accessibilityLabel = String(localized: "Letters")
         lettersKey.addTarget(self, action: #selector(lettersTapped), for: .touchUpInside)
         addSubview(lettersKey)
 
@@ -158,7 +167,7 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
         deleteKey.isPrimary = true
         deleteKey.drawsLikeKeys = true
         deleteKey.isPlain = true
-        deleteKey.accessibilityLabel = "Delete"
+        deleteKey.accessibilityLabel = String(localized: "Delete")
         deleteKey.addTarget(self, action: #selector(deleteDown), for: .touchDown)
         deleteKey.addTarget(self, action: #selector(deleteUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
         addSubview(deleteKey)
@@ -200,7 +209,7 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
     func show(suggestions: [Int], frequent: [Int]) {
         self.suggestions = suggestions
         suggestionRow.setItems(suggestions.map { (display(for: $0), library.name(of: $0)) })
-        var sections = [Section(title: "Frequently used", symbol: "clock", entries: frequent)]
+        var sections = [Section(title: String(localized: "Frequently used"), symbol: "clock", entries: frequent)]
         var byCategory = Array(repeating: [Int](), count: EmojiCategory.allCases.count)
         for (index, entry) in library.entries.enumerated() {
             byCategory[entry.category.rawValue].append(index)

@@ -31,9 +31,10 @@ internal class SpatialDecoder(val model: TypingModel) {
     /** Keyboard › Swipe typing's reader for this language, made at the first swipe. */
     val swipe by lazy { SwipeReader(this) }
     /** `spaceCost`: what reading this tap as a space the finger missed costs when it landed on
-     * the bottom row's upper half, or infinity (`spaceTapCost`). */
+     * the bottom row's upper half, or infinity (`spaceTapCost`). `barCost`: the same for a tap on the bottom row's lower
+     * half over the bar, dearer the higher it lands (Labs › Keyboard › Letters over the space bar as spaces). */
     class Tap(val cost: DoubleArray, val choices: IntArray, val belowLetters: Boolean, val missedSpaceCost: Double,
-              val spaceCost: Double = Double.POSITIVE_INFINITY)
+              val spaceCost: Double = Double.POSITIVE_INFINITY, val barCost: Double = Double.POSITIVE_INFINITY)
     data class Reading(val text: String, val cost: Double, val frequency: Int)
     data class Decision(val replace: String?, val readings: List<Reading>)
     // Google Books English has richer word pairs; these are the shared iOS R1 weights.
@@ -41,13 +42,16 @@ internal class SpatialDecoder(val model: TypingModel) {
     // Spanish's many one- and two-letter words ("a", "es", "va") make a letter read as a space too
     // cheap a split ("vaxes" -> "va es"): there, only a tap below the letters is one.
     private val spaceTapCost = if (model.language == "es") Double.POSITIVE_INFINITY else 5.0
-    fun score(grid: KeyGrid, x: Double, y: Double): Tap {
+    /** A tap at (x, y) on [grid]'s keys. [loosening] widens both spreads (Labs › Keyboard › Looser fast taps, [FastTaps]):
+     * 1 reads the tap as always. */
+    fun score(grid: KeyGrid, x: Double, y: Double, loosening: Double = 1.0): Tap {
         val costs = DoubleArray(model.alphabet + 1) { Double.POSITIVE_INFINITY }
-        val sy = grid.verticalSpread
+        val sx = grid.spreadX * loosening
+        val sy = grid.verticalSpread * loosening
         for ((c, p) in grid.centres) {
             val code = model.code(c)
             if (code == 0) continue
-            val dx = (x - p.x) / grid.spreadX
+            val dx = (x - p.x) / sx
             val dy = (y - p.y) / sy
             costs[code] = .5 * (dx * dx + dy * dy)
         }
@@ -61,7 +65,19 @@ internal class SpatialDecoder(val model: TypingModel) {
         }
         for (i in 1 until costs.size) costs[i] -= min
         val choices = (1 until costs.size).filter { costs[it] <= MAX_TAP_COST }.sortedBy { costs[it] }.toIntArray()
-        return Tap(costs, choices, y > grid.bottomY, grid.missedSpaceCost, spaceCost(grid, x, y))
+        return Tap(costs, choices, y > grid.bottomY, grid.missedSpaceCost, spaceCost(grid, x, y), barCost(grid, x, y))
+    }
+
+    // A tap below the bottom letter row's centre, over the space bar, read as a space the thumb missed: the omitted
+    // space's cost, and [BAR_WEIGHT] times how much likelier the row than the bar the tap was on top (none at the bar),
+    // so a tap just under the key's centre stays its letter and one at its lower edge reads as the space.
+    private fun barCost(grid: KeyGrid, x: Double, y: Double): Double {
+        val bar = grid.space ?: return Double.POSITIVE_INFINITY
+        val slack = grid.pitchX / 2
+        if (bar.right <= bar.left || x < bar.left - slack || x > bar.right + slack || y <= grid.bottomY) return Double.POSITIVE_INFINITY
+        val toBar = (y - bar.centreY) / grid.verticalSpread
+        val toRow = (y - grid.bottomY) / grid.verticalSpread
+        return grid.missedSpaceCost + BAR_WEIGHT * maxOf(0.0, .5 * (toBar * toBar - toRow * toRow))
     }
 
     // A tap on the bottom letter row's upper half, above the space bar, read as a space the
@@ -186,7 +202,9 @@ internal class SpatialDecoder(val model: TypingModel) {
         return found.map { Found(it.key, it.value) }
     }
 
-    fun decide(typed: String, taps: List<Tap>, previous: Int, swears: Boolean): Decision {
+    /** [letterSpaces]: Labs › Keyboard › Letters over the space bar as spaces (#3233), which also reads several bottom-row
+     * taps over the bar in one word as spaces, and one ending it ([spaceTapReading]). */
+    fun decide(typed: String, taps: List<Tap>, previous: Int, swears: Boolean, letterSpaces: Boolean = false): Decision {
         val none = Decision(null, emptyList())
         if (typed.length !in 2..32 || taps.size != typed.length || model.neverSuggest.blocks(typed, swears, previous) ||
             typed.any { model.code(it) == 0 || it == '\'' }) return none
@@ -262,6 +280,16 @@ internal class SpatialDecoder(val model: TypingModel) {
         // is lowercase and whose nouns take their capital in the one-word path.
         if (replace == null && !knownLiteral && model.language != "de" && typed.length >= 5) {
             missedSpaceReading(taps, typed, previous, swears, cost)?.let { fallback ->
+                val likeliest = shown.firstOrNull()
+                if (likeliest == null || fallback.cost <= likeliest.cost || likeliest.text.equals(fallback.text, ignoreCase = true)) {
+                    replace = fallback.text
+                    shown.removeAll { it.text.equals(fallback.text, ignoreCase = true) }
+                    shown.add(0, fallback)
+                }
+            }
+        }
+        if (letterSpaces && replace == null && !knownLiteral && typed.length >= 4) {
+            spaceTapReading(taps, typed, previous, swears, cost)?.let { fallback ->
                 val likeliest = shown.firstOrNull()
                 if (likeliest == null || fallback.cost <= likeliest.cost || likeliest.text.equals(fallback.text, ignoreCase = true)) {
                     replace = fallback.text
@@ -367,6 +395,73 @@ internal class SpatialDecoder(val model: TypingModel) {
 
     private fun canStandAlone(word: Int) = model.length(word) > 1 || model.frequencyCost(word) < 56
 
+    // Labs › Keyboard › Letters over the space bar as spaces (#3233): taps on the bottom row's lower half over the bar
+    // read as the spaces the thumb missed (`barCost`), several in one word ("ichbmanchmalb" -> "ich manchmal") and one
+    // ending it before the real space ("hallob" -> "hallo"), each word of four letters or more one slip from a word, a
+    // shorter one spelled as typed (a two-letter one only a common word, never "et" or "al"). At most six words, from the
+    // [SPACE_TAP_CANDIDATES] cheapest such taps, taken only when they cost [SPACE_TAP_MARGIN] less than the spelling as
+    // typed with [SPACE_TAP_WORD] more for each word after the first. The tap ending the word, before the real space, is
+    // an extra tap more than a space: it costs [TRAILING_SPACE_COST] and how far above the bar it landed.
+    private fun spaceTapReading(taps: List<Tap>, typed: String, previous: Int, swears: Boolean, literalCost: Double): Reading? {
+        val n = taps.size
+        if (n > 32) return null
+        val spaces = (1 until n).filter { taps[it].barCost.isFinite() }
+            .sortedBy { taps[it].barCost }.take(SPACE_TAP_CANDIDATES).sorted()
+        if (spaces.isEmpty()) return null
+        val ends = spaces + n
+        val starts = (listOf(0) + spaces.map { it + 1 }).filter { it < n }.distinct()
+        // Each stretch between two candidates and its up to three likeliest readings as one word with one slip; under four
+        // letters, only the word the letters spell ("benji" is never "be hi"), and of two letters only a common one.
+        val words = HashMap<Long, List<Found>>()
+        for (s in starts) for (e in ends) if (e > s && e - s <= 20) {
+            val read = if (e - s >= 4) search(taps, s, e, 1, swears, if (s == 0) previous else -1).sortedWith(spatialOrder).take(3)
+                else exactWord(taps, typed, s, e).filter { e - s > 2 || model.frequencyCost(it.word) <= SHORT_WORD_FREQUENCY }
+            val found = read.filter { canStandAlone(it.word) && !model.neverSuggest.blocks(it.word, swears) }
+            if (found.isNotEmpty()) words[(s.toLong() shl 32) or e.toLong()] = found
+        }
+        // [cost] has the spaces' cost in it; [spaces] is how many taps it read as spaces.
+        class Partial(val words: List<Int>, val cost: Double, val spaces: Int)
+        // Per position, the cheapest path per last word and word count (`key`), so a cheaper path of more words never
+        // displaces one of fewer that the six-word cap would still let go on.
+        val states = HashMap<Int, HashMap<Long, Partial>>()
+        states[0] = hashMapOf(key(-1, 0) to Partial(emptyList(), 0.0, 0))
+        var best: Partial? = null
+        for (s in starts) {
+            val here = states[s] ?: continue
+            for (e in ends) {
+                val found = words[(s.toLong() shl 32) or e.toLong()] ?: continue
+                // Past the stretch: the tap read as a space, the tap ending the word, or the word's end.
+                val space = when (e) {
+                    n -> 0.0
+                    n - 1 -> taps[e].barCost - taps[e].missedSpaceCost + TRAILING_SPACE_COST
+                    else -> taps[e].barCost
+                }
+                for (path in here.values) {
+                    if (path.words.size >= 6) continue
+                    val before = path.words.lastOrNull() ?: previous
+                    for (f in found) {
+                        if (model.neverSuggest.blocksFollowing(f.word, swears, before)) continue
+                        val next = Partial(path.words + f.word, path.cost + f.cost + lmWeight * model.languageCost(before, f.word) + space,
+                            path.spaces + if (e < n) 1 else 0)
+                        val at = e + 1
+                        if (at >= n) {
+                            // At least one tap read as a space: none is the one-word and missed-space readings' job.
+                            if (next.spaces > 0 && (best == null || next.cost < best.cost)) best = next
+                            continue
+                        }
+                        val known = states.getOrPut(at) { HashMap() }
+                        val k = key(f.word, next.words.size)
+                        if ((known[k]?.cost ?: Double.POSITIVE_INFINITY) > next.cost) known[k] = next
+                    }
+                }
+            }
+        }
+        val reading = best ?: return null
+        if (reading.cost > literalCost - SPACE_TAP_MARGIN + lmWeight * SPACE_TAP_WORD * (reading.words.size - 1)) return null
+        if (reading.words.size == 1 && model.text(reading.words[0]).equals(typed, ignoreCase = true)) return null
+        return Reading(reading.words.joinToString(" ") { model.text(it) }, reading.cost, reading.words.sumOf { model.frequencyCost(it) })
+    }
+
     // The first letters as a word and the rest one slip from a word after it, clearing the margin it
     // would need typed after that first word ("specialchsracter" -> "special character"). A rest that
     // is a word already is the ordinary split's; the first word is two letters or more.
@@ -392,6 +487,16 @@ internal class SpatialDecoder(val model: TypingModel) {
             }
         }
         return best
+    }
+
+    // The word taps from..end spell letter for letter, as a search would find it, or none. Unlike decide's own exact(), it
+    // checks neither the never-suggest list nor whether the word can stand alone: spaceTapReading filters both itself.
+    private fun exactWord(taps: List<Tap>, typed: String, from: Int, end: Int): List<Found> {
+        val word = model.index(typed.substring(from, end))
+        if (word < 0) return emptyList()
+        var cost = 0.0
+        for (i in from until end) cost += taps[i].cost[model.code(typed[i])]
+        return listOf(Found(word, cost))
     }
 
     private class Path(val words: List<Int>, val cost: Double)
@@ -452,6 +557,17 @@ internal class SpatialDecoder(val model: TypingModel) {
         // A space tap reads as a letter only within about the bar's top fifth.
         const val MERGE_REACH = 3.0
         const val USER_WORD_COST = 11.0
+        // Labs › Keyboard › Letters over the space bar as spaces: how many taps a word may read as spaces at most, how
+        // much cheaper than the spelling as typed its words must be, and what each word after the first may add (several
+        // words' language costs add up past an unknown spelling's).
+        const val SPACE_TAP_CANDIDATES = 8
+        const val SPACE_TAP_MARGIN = 2.0
+        const val SPACE_TAP_WORD = 10.0
+        // How steeply a tap's cost as a space falls the lower it lands; what the tap ending a word costs as an extra tap
+        // before its space; the commonest a two-letter word between such taps must be.
+        const val BAR_WEIGHT = 3.0
+        const val TRAILING_SPACE_COST = 2.0
+        const val SHORT_WORD_FREQUENCY = 60
     }
     private fun foldAccents(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD).filter { it !in '\u0300'..'\u0308' || it == '\u0303' }
 }

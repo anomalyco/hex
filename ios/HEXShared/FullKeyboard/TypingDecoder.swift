@@ -185,7 +185,7 @@ nonisolated final class TypingDecoderModel: @unchecked Sendable {
     /// bigrams when available. Word indices and each bigram row have the same sort order:
     /// walk only the matching prefix range, creating strings only for contenders.
     func completions(of prefix: String, after previous: String?, allowing: (String) -> Bool) -> [String] {
-        guard let codes = encode(prefix), (1...3).contains(codes.count) else { return [] }
+        guard let codes = encode(prefix), (1...6).contains(codes.count) else { return [] }
         var lo = 0, hi = wordCount
         for (depth, code) in codes.enumerated() {
             (lo, hi) = narrow(lo, hi, depth: depth, byte: Int(code))
@@ -251,11 +251,16 @@ nonisolated final class TypingDecoderModel: @unchecked Sendable {
     /// exp(-cost) for each stored unigram cost byte (cost = byte / 8 nats).
     private static let frequency: [Double] = (0..<256).map { exp(-Double($0) / 8) }
 
-    func index(ofCodes bytes: [UInt8]) -> Int? {
+    func index(ofCodes bytes: some Collection<UInt8>, extra: UInt8? = nil) -> Int? {
         var lo = 0, hi = wordCount
         for (depth, b) in bytes.enumerated() {
             (lo, hi) = narrow(lo, hi, depth: depth, byte: Int(b))
             if lo >= hi { return nil }
+        }
+        if let extra {
+            (lo, hi) = narrow(lo, hi, depth: bytes.count, byte: Int(extra))
+            if lo >= hi { return nil }
+            return length(lo) == bytes.count + 1 ? lo : nil
         }
         return length(lo) == bytes.count ? lo : nil
     }
@@ -410,17 +415,30 @@ nonisolated struct TypingDecoder {
         /// The space bar's keycap as on the unsplit keyboard (both bars on a split one), or
         /// nil when unknown: a bottom-row tap above it may have been meant for space.
         var space: CGRect?
+        /// Optional per-key Gaussian spreads in points; nil keeps stock isotropic spreads.
+        var perKeySpread: [Character: CGSize]?
 
-        init(centres: [Character: CGPoint], pitch: CGSize, bottomRowY: CGFloat, space: CGRect? = nil) {
+        init(
+            centres: [Character: CGPoint],
+            pitch: CGSize,
+            bottomRowY: CGFloat,
+            space: CGRect? = nil,
+            perKeySpread: [Character: CGSize]? = nil
+        ) {
             self.centres = centres
             self.pitch = pitch
             self.bottomRowY = bottomRowY
             self.space = space
+            self.perKeySpread = perKeySpread
         }
 
         /// The letter keys of `layout` (nil off the letters page). `offsets` (in points, by
         /// letter) moves a centre to where you tend to tap it.
-        init?(layout: KeyboardLayout, offsets: [Character: CGVector] = [:]) {
+        init?(
+            layout: KeyboardLayout,
+            offsets: [Character: CGVector] = [:],
+            perKeySpread: [Character: CGSize]? = nil
+        ) {
             guard layout.layer == .letters else { return nil }
             var centres: [Character: CGPoint] = [:]
             var bottom: CGFloat = 0
@@ -442,11 +460,12 @@ nonisolated struct TypingDecoder {
             self.init(
                 centres: centres,
                 pitch: CGSize(
-                    width: layout.isSplit ? SplitGeometry.pitch : layout.letterWidth + m.gap,
+                    width: layout.isSplit ? SplitGeometry.pitch : layout.characterWidth + m.gap,
                     height: m.keyHeight + m.rowGap
                 ),
                 bottomRowY: bottom,
-                space: space
+                space: space,
+                perKeySpread: perKeySpread
             )
         }
     }
@@ -517,8 +536,11 @@ nonisolated struct TypingDecoder {
             guard let c = key.character, c.count == 1, let letter = c.first, letter.isLetter,
                   let s = stats[c], s.count >= 20 else { continue }
             let weight = Double(s.count) / Double(s.count + 20)
+            // A few outlier drags must not swing a key's centre across its neighbours.
             let mean = s.meanOffset
-            out[letter] = CGVector(dx: mean.dx * key.frame.width * weight, dy: mean.dy * key.frame.height * weight)
+            let dx = min(0.25, max(-0.25, mean.dx))
+            let dy = min(0.25, max(-0.25, mean.dy))
+            out[letter] = CGVector(dx: dx * key.frame.width * weight, dy: dy * key.frame.height * weight)
         }
         return out
     }
@@ -534,7 +556,8 @@ nonisolated struct TypingDecoder {
         guard taps.count == typed.count, !typed.isEmpty, let letters = model.encode(typed),
               !letters.contains(where: { $0 == model.apostropheCode }) else { return nil }
         let centres = codeCentres(keys)
-        let costs = taps.map { tapCosts($0, centres: centres, keys: keys) }
+        let spreads = codeSpreads(keys)
+        let costs = taps.map { tapCosts($0, centres: centres, spreads: spreads, keys: keys) }
         let prev = previous.flatMap { model.index(of: $0) }
 
         var literalCost = 0.0
@@ -545,9 +568,9 @@ nonisolated struct TypingDecoder {
         }
         let literalIndex = model.index(ofCodes: letters)
         let literalIsYours = userWords.index(of: letters) != nil
-        var literalLM = literalIndex.map { lmCost($0, after: prev) }
-            ?? (literalIsValid ? parameters.unknownValidCost : parameters.unknownCost)
-        if literalIsYours { literalLM = min(literalLM, parameters.userWordCost) }
+        let literalLM = calibratedLiteralLM(
+            index: literalIndex, letters: letters, valid: literalIsValid, isYours: literalIsYours, prev: prev
+        )
         literalCost += parameters.lmWeight * literalLM
 
         var readings: [Reading] = []
@@ -572,9 +595,14 @@ nonisolated struct TypingDecoder {
 
         var replacement: String?
         if let best = readings.first {
-            var margin = (literalIndex != nil || literalIsValid || literalIsYours) ? parameters.validMargin : parameters.autoMargin
-            if Self.withoutAccents(best.text.lowercased()) == Self.withoutAccents(typed) {
+            let isKnownWord = literalIndex != nil || literalIsValid || literalIsYours
+            let accentOnly = Self.withoutAccents(best.text.lowercased()) == Self.withoutAccents(typed)
+            var margin = isKnownWord ? parameters.validMargin : parameters.autoMargin
+            if accentOnly {
                 margin = min(margin, parameters.accentMargin)
+            } else if isKnownWord, readings.count >= 2, readings[1].cost - best.cost < 0.75 {
+                // Two nearly tied rewrites of an already-valid word need slightly clearer evidence.
+                margin += 0.75
             }
             if literalCost - best.cost >= margin { replacement = best.text }
         }
@@ -613,6 +641,53 @@ nonisolated struct TypingDecoder {
         return min(bigram, backoff)
     }
 
+    /// Language-model cost of what was literally typed. A valid dictionary word of four or more
+    /// letters that happens to sit in the model's rare tail (-ln P up to 31.875) is never
+    /// charged more than `unknownValidCost`, and regular English inflections inherit a floor
+    /// from their stem when commoner.
+    private func calibratedLiteralLM(index: Int?, letters: [UInt8], valid: Bool, isYours: Bool, prev: Int?) -> Double {
+        var lm = index.map { lmCost($0, after: prev) }
+            ?? (valid ? parameters.unknownValidCost : parameters.unknownCost)
+        if valid, letters.count >= 4 {
+            lm = min(lm, parameters.unknownValidCost)
+            if model.language == "en", letters.count >= 5, let stemLM = inflectedStemLM(letters) {
+                lm = min(lm, stemLM)
+            }
+        }
+        if isYours { lm = min(lm, parameters.userWordCost) }
+        return lm
+    }
+
+    private func inflectedStemLM(_ letters: [UInt8]) -> Double? {
+        func code(_ ch: Character) -> UInt8? { model.codes[ch] }
+        guard let s = code("s"), let e = code("e"), let d = code("d"),
+              let i = code("i"), let n = code("n"), let g = code("g"),
+              let l = code("l"), let y = code("y"), let r = code("r") else { return nil }
+        var best: Double?
+        func tryStem(_ stem: ArraySlice<UInt8>, extra: UInt8? = nil, penalty: Double) {
+            guard stem.count + (extra == nil ? 0 : 1) >= 3,
+                  let idx = model.index(ofCodes: stem, extra: extra) else { return }
+            let c = 0.92 + model.unigramCost(idx) + penalty
+            if c < best ?? .infinity { best = c }
+        }
+        if letters.last == s {
+            tryStem(letters.dropLast(1), penalty: 1.4)
+            if letters.count >= 6, letters[letters.count - 2] == e {
+                tryStem(letters.dropLast(2), penalty: 1.6)
+            }
+        } else if letters.count >= 6, letters.suffix(2).elementsEqual([e, d]) {
+            tryStem(letters.dropLast(2), penalty: 1.6)
+            tryStem(letters.dropLast(1), penalty: 1.6)
+        } else if letters.count >= 6, letters.suffix(2).elementsEqual([l, y]) || letters.suffix(2).elementsEqual([e, r]) {
+            tryStem(letters.dropLast(2), penalty: 1.8)
+        } else if letters.count >= 7, letters.suffix(3).elementsEqual([i, n, g]) {
+            let root = letters.dropLast(3)
+            tryStem(root, penalty: 1.8)
+            tryStem(root, extra: e, penalty: 1.8)
+        }
+        return best
+    }
+
     /// Key centres by the model's letter codes; nil for letters without a key.
     private func codeCentres(_ keys: Keys) -> [CGPoint?] {
         var out = [CGPoint?](repeating: nil, count: model.characters.count)
@@ -622,18 +697,47 @@ nonisolated struct TypingDecoder {
         return out
     }
 
+    private func codeSpreads(_ keys: Keys) -> [CGSize?]? {
+        guard let spreads = keys.perKeySpread, !spreads.isEmpty else { return nil }
+        let baseSx = Double(keys.pitch.width) * parameters.sigmaX
+        let baseSy = Double(keys.pitch.height) * parameters.sigmaY
+        var out = [CGSize?](repeating: nil, count: model.characters.count)
+        for (c, s) in spreads {
+            guard let code = model.codes[c] else { continue }
+            out[Int(code)] = CGSize(
+                width: min(1.35 * baseSx, max(0.85 * baseSx, Double(s.width))),
+                height: min(1.35 * baseSy, max(0.85 * baseSy, Double(s.height)))
+            )
+        }
+        return out
+    }
+
     /// Each letter code's cost for one tap, in nats above the likeliest letter's. An accented
     /// letter costs at most its base letter's plus `accentCost` (é on an English or Spanish
     /// layout, ñ typed with n); one with neither key is impossible (infinity).
-    private func tapCosts(_ p: CGPoint, centres: [CGPoint?], keys: Keys) -> [Double] {
+    private func tapCosts(_ p: CGPoint, centres: [CGPoint?], spreads: [CGSize?]? = nil, keys: Keys) -> [Double] {
         let sx = Double(keys.pitch.width) * parameters.sigmaX
         let sy = Double(keys.pitch.height) * parameters.sigmaY
-        var out = centres.map { centre -> Double in
-            guard let c = centre else { return .infinity }
-            let dx = (Double(p.x) - Double(c.x)) / sx
-            let dy = (Double(p.y) - Double(c.y)) / sy
-            return 0.5 * (dx * dx + dy * dy)
+        let outBase: [Double]
+        if let spreads {
+            outBase = centres.indices.map { code -> Double in
+                guard let c = centres[code] else { return .infinity }
+                let sp = spreads[code]
+                let kx = sp.map { Double($0.width) } ?? sx
+                let ky = sp.map { Double($0.height) } ?? sy
+                let dx = (Double(p.x) - Double(c.x)) / kx
+                let dy = (Double(p.y) - Double(c.y)) / ky
+                return 0.5 * (dx * dx + dy * dy) + log(kx / sx) + log(ky / sy)
+            }
+        } else {
+            outBase = centres.map { centre -> Double in
+                guard let c = centre else { return .infinity }
+                let dx = (Double(p.x) - Double(c.x)) / sx
+                let dy = (Double(p.y) - Double(c.y)) / sy
+                return 0.5 * (dx * dx + dy * dy)
+            }
         }
+        var out = outBase
         // Also from its base key even when it has its own (ñ from n on the Spanish layout):
         // whichever is cheaper.
         let raw = out
@@ -820,7 +924,8 @@ nonisolated struct TypingDecoder {
               let reach = rowCost(of: space, keys: keys), reach <= parameters.mergeReach else { return nil }
         let taps = firstTaps + [space] + secondTaps
         let centres = codeCentres(keys)
-        let costs = taps.map { tapCosts($0, centres: centres, keys: keys) }
+        let spreads = codeSpreads(keys)
+        let costs = taps.map { tapCosts($0, centres: centres, spreads: spreads, keys: keys) }
         let prev = previous.flatMap { model.index(of: $0) }
         // The two words as space would leave them: each as typed or its likeliest reading
         // ("i dkdnt" is "I didn't", never "obedient").
@@ -985,7 +1090,8 @@ extension TypingDecoder {
               !letters.contains(where: { $0 == model.apostropheCode }),
               let codes = model.encode(reading.lowercased()) else { return false }
         let centres = codeCentres(keys)
-        let costs = taps.map { tapCosts($0, centres: centres, keys: keys) }
+        let spreads = codeSpreads(keys)
+        let costs = taps.map { tapCosts($0, centres: centres, spreads: spreads, keys: keys) }
         let prev = previous.flatMap { model.index(of: $0) }
         var literalCost = 0.0
         for (i, code) in letters.enumerated() {
@@ -995,9 +1101,9 @@ extension TypingDecoder {
         }
         let literalIndex = model.index(ofCodes: letters)
         let literalIsYours = userWords.index(of: letters) != nil
-        var literalLM = literalIndex.map { lmCost($0, after: prev) }
-            ?? (literalIsValid ? parameters.unknownValidCost : parameters.unknownCost)
-        if literalIsYours { literalLM = min(literalLM, parameters.userWordCost) }
+        let literalLM = calibratedLiteralLM(
+            index: literalIndex, letters: letters, valid: literalIsValid, isYours: literalIsYours, prev: prev
+        )
         literalCost += parameters.lmWeight * literalLM
 
         var readingLM = Double.infinity

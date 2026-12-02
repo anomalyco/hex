@@ -68,6 +68,17 @@ impl<S, M> ClipboardRestore<S, M> {
         self.generation
     }
 
+    /// Whether a restore is still pending for the paste that left `mark` on
+    /// the clipboard. A paste made while it is keeps that restore's original,
+    /// so it need not snapshot Hex's own transcript first.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn holds(&self, mark: &M) -> bool
+    where
+        M: PartialEq,
+    {
+        self.inserted.as_ref() == Some(mark)
+    }
+
     /// Begins a two-phase paste where the clipboard mark is known only after
     /// writing (Linux): advances the generation, keeps the prior paste's
     /// original when the clipboard still holds that paste, and otherwise takes
@@ -183,6 +194,29 @@ mod tests {
             restore.decide_restore(second, |_| true),
             RestoreDecision::NothingToRestore
         );
+    }
+
+    #[test]
+    fn a_pending_restore_holds_only_its_own_paste() {
+        let mut restore = ClipboardRestore::default();
+        assert!(!restore.holds(&11));
+        let first = restore.register(Some("original"), 10, 11);
+        assert!(restore.holds(&11));
+        assert!(!restore.holds(&12), "a user copy moved the mark");
+
+        // A back-to-back paste skips its snapshot and still restores the
+        // original the first paste saved.
+        let second = restore.register(None, 11, 13);
+        assert_ne!(first, second);
+        assert_eq!(
+            restore.decide_restore(second, |&mark| mark == 13),
+            RestoreDecision::Restore("original")
+        );
+        assert!(!restore.holds(&13), "a fired restore holds nothing");
+
+        restore.register(Some("next"), 20, 21);
+        restore.keep();
+        assert!(!restore.holds(&21), "a kept paste holds nothing");
     }
 
     #[test]

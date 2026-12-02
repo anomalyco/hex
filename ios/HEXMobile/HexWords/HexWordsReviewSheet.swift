@@ -30,14 +30,14 @@ struct HexWordsReviewSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text(title)
-                    .font(.system(size: 26, weight: .semibold))
+                    .font(.title.weight(.semibold))
                     .foregroundStyle(HexTheme.textBase)
                     .accessibilityAddTraits(.isHeader)
                     .frame(minHeight: 52, alignment: .leading)
                 content
             }
             .frame(maxWidth: 520, alignment: .leading)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, HexTheme.pageMargin)
             .padding(.top, 12)
             .padding(.bottom, 24)
             .frame(maxWidth: .infinity)
@@ -184,21 +184,21 @@ struct HexWordsReviewSheet: View {
 
     private func note(_ text: String) -> some View {
         Text(verbatim: text)
-            .font(.system(size: 14))
+            .font(.callout)
             .foregroundStyle(HexTheme.textMuted)
             .lineLimit(3)
     }
 
     private func paragraph(_ text: String) -> some View {
         Text(verbatim: text)
-            .font(.system(size: 17))
+            .font(.body)
             .foregroundStyle(HexTheme.textBase)
             .fixedSize(horizontal: false, vertical: true)
     }
 
-    private func line(_ text: String, size: CGFloat = 14, muted: Bool = false) -> some View {
+    private func line(_ text: String, font: Font = .callout, muted: Bool = false) -> some View {
         Text(verbatim: text)
-            .font(.system(size: size))
+            .font(font)
             .foregroundStyle(muted ? HexTheme.textMuted : HexTheme.textBase)
             .lineLimit(3)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -210,7 +210,7 @@ struct HexWordsReviewSheet: View {
     private func rows(_ items: [String]) -> some View {
         ForEach(Array(items.prefix(Self.shownRows).enumerated()), id: \.offset) { _, item in
             SettingsDivider()
-            line(item, size: 16)
+            line(item, font: .body)
         }
         if items.count > Self.shownRows {
             SettingsDivider()
@@ -221,7 +221,7 @@ struct HexWordsReviewSheet: View {
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
-                .font(.system(size: 14))
+                .font(.callout)
                 .foregroundStyle(HexTheme.textMuted)
                 .padding(.leading, 16)
             SettingsCard { content() }
@@ -231,15 +231,15 @@ struct HexWordsReviewSheet: View {
     private func clashRow(_ clash: HexWordsClash) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: HexWordsText.display(clash.heard))
-                .font(.system(size: 16, weight: .medium))
+                .font(.body.weight(.medium))
                 .foregroundStyle(HexTheme.textBase)
                 .lineLimit(2)
             Text(verbatim: String(localized: "Yours: \(HexWordsText.display(clash.yours))"))
-                .font(.system(size: 13))
+                .font(.subheadline)
                 .foregroundStyle(HexTheme.textMuted)
                 .lineLimit(3)
             Text(verbatim: String(localized: "This file: \(HexWordsText.display(clash.theirs))"))
-                .font(.system(size: 13))
+                .font(.subheadline)
                 .foregroundStyle(HexTheme.textMuted)
                 .lineLimit(3)
             SettingsSegments(
@@ -263,7 +263,7 @@ struct HexWordsReviewSheet: View {
             Spacer(minLength: 0)
             if let secondary {
                 Button(secondary, action: onSecondary)
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.body.weight(.medium))
                     .foregroundStyle(HexTheme.textBase)
                     .padding(.horizontal, 16)
                     .frame(minHeight: 48)
@@ -272,7 +272,7 @@ struct HexWordsReviewSheet: View {
             }
             Button(action: onPrimary) {
                 Text(primary)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(HexTheme.textContrast)
                     .padding(.horizontal, 24)
                     .frame(minHeight: 48)

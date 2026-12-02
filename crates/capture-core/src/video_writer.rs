@@ -26,6 +26,8 @@ pub(crate) const STREAM_COLOR_SPACE: &str = "kCGColorSpaceSRGB";
 
 struct State {
     writer: Option<AvWriter>,
+    /// Whether `AVAssetWriter::startWriting` has succeeded.
+    started: bool,
     /// Frames composited before this are left out, as the cursor collector leaves them out.
     attached: Option<HostTime>,
     /// The first written frame's presentation time: the movie's time zero.
@@ -59,6 +61,7 @@ impl VideoWriter {
             events,
             state: Mutex::new(State {
                 writer: Some(writer),
+                started: false,
                 attached: None,
                 first: None,
                 end: None,
@@ -113,16 +116,34 @@ impl VideoWriter {
         let Some(writer) = state.writer.as_ref() else {
             return;
         };
-        if state.first.is_none() {
-            // SAFETY: A valid, positive-timescale time.
-            let start = unsafe { objc2_core_media::CMTime::new(pts.value, pts.timescale) };
-            if let Err(error) = writer.start(start) {
+        if !state.started {
+            if let Err(error) = writer.start_writing() {
                 state.failed = true;
                 let _ = self.events.send(RecordingEvent::Failed(error));
                 return;
             }
-            state.first = Some(pts);
-            let _ = self.events.send(RecordingEvent::Started);
+            state.started = true;
+        }
+        if state.first.is_none() {
+            if !writer.is_video_ready() {
+                state.dropped += 1;
+                return;
+            }
+            // SAFETY: A valid, positive-timescale time.
+            let start = unsafe { objc2_core_media::CMTime::new(pts.value, pts.timescale) };
+            writer.start_session(start);
+            match writer.append_video(native) {
+                Ok(true) => {
+                    state.first = Some(pts);
+                    let _ = self.events.send(RecordingEvent::Started);
+                }
+                Ok(false) => state.dropped += 1,
+                Err(error) => {
+                    state.failed = true;
+                    let _ = self.events.send(RecordingEvent::Failed(error));
+                }
+            }
+            return;
         }
         match writer.append_video(native) {
             Ok(true) => {}
@@ -276,6 +297,7 @@ mod tests {
         unsafe { CFRetained::from_raw(NonNull::new(sample).unwrap()) }
     }
 
+    /// Driven by `python3 perf/run-encoder-memory.py <out.json> <pool:0|1> <label>`.
     #[test]
     #[ignore = "opt-in native memory probe; requires HEX_MEMORY_OUT"]
     fn headless_encoder_memory() {

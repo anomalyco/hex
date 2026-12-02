@@ -252,8 +252,7 @@ nonisolated struct KeyboardParakeetNotice {
 ///   keyboard process, recordings started at 74.7–78.0 MB through the ninth and at 87.9–91.4 MB
 ///   after (56 MB for a first dictation, and with Apple's speech recognition throughout).
 /// - V2's first transcription rose 16 MB above the recording; Ultra's rose 9 MB, so both use
-///   V2's numbers. The first load, compiling, rose 42 MB in an idle probe keyboard
-///   (`~/dev/experiments/2026-11-22-hex-keyboard-asr/native`).
+///   V2's numbers. The first load, compiling, rose 42 MB in an idle probe keyboard.
 /// - FluidAudio reads the whole recording into memory before it transcribes (the 48 kHz file as
 ///   floats, a copy of it and the 16 kHz result, `AudioConverter.resampleAudioFile`): 7.9 MB
 ///   for 18.9 s of audio in Hex's keyboard, about 0.42 MB a second, counted at 0.5.

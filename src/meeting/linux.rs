@@ -863,6 +863,13 @@ fn move_to_trash_in(trash: &Path, path: &Path, now: SystemTime) -> Result<()> {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error.into()),
         };
+        // An entry left in `files/` without its `.trashinfo` still owns the
+        // name: renaming onto it would overwrite a file or fail on a folder.
+        if files.join(&candidate).symlink_metadata().is_ok() {
+            drop(file);
+            let _ = std::fs::remove_file(&info_path);
+            continue;
+        }
         std::io::Write::write_all(
             &mut file,
             format!(
@@ -1258,6 +1265,30 @@ mod tests {
         let info = std::fs::read_to_string(trash.join("info/my meeting.trashinfo")).unwrap();
         assert!(info.contains("/my%20meeting\n"), "{info}");
         assert!(info.contains("DeletionDate="), "{info}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn trashing_skips_a_name_left_in_files_without_its_info() {
+        let root =
+            std::env::temp_dir().join(format!("hex-trash-orphan-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let trash = root.join("Trash");
+        std::fs::create_dir_all(trash.join("files")).unwrap();
+        std::fs::write(trash.join("files/system.wav"), "orphan").unwrap();
+        let track = root.join("system.wav");
+        std::fs::write(&track, "meeting").unwrap();
+        move_to_trash_in(&trash, &track, SystemTime::UNIX_EPOCH).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(trash.join("files/system.wav")).unwrap(),
+            "orphan"
+        );
+        assert!(!trash.join("info/system.wav.trashinfo").exists());
+        assert_eq!(
+            std::fs::read_to_string(trash.join("files/system.wav.1")).unwrap(),
+            "meeting"
+        );
+        assert!(trash.join("info/system.wav.1.trashinfo").exists());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

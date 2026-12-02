@@ -7,14 +7,12 @@ extension FullKeyboardEngineTests {
         type("helo")
         let spaceStart = point(.space)
         engine.touchBegan(id: 1, at: spaceStart)
-        let enterPoint = CGPoint(x: spaceStart.x - 12, y: spaceStart.y)
-        engine.touchMoved(id: 1, to: enterPoint)
-        XCTAssertFalse(engine.isTrackpadActive, "a slide alone doesn't start it")
-        // Held, then dragged left by 16 pt (-2 chars: before "lo").
+        // Held still, then dragged left by 16 pt (-2 chars: before "lo"). A slide before the
+        // hold is a space tap, never the trackpad (testSlidingSpaceNeverStartsTheTrackpad).
         engine.holdSpace(forTouch: 1)
         XCTAssertTrue(engine.isTrackpadActive)
-        engine.touchMoved(id: 1, to: CGPoint(x: enterPoint.x - 16, y: spaceStart.y))
-        engine.touchEnded(id: 1, at: CGPoint(x: enterPoint.x - 16, y: spaceStart.y))
+        engine.touchMoved(id: 1, to: CGPoint(x: spaceStart.x - 16, y: spaceStart.y))
+        engine.touchEnded(id: 1, at: CGPoint(x: spaceStart.x - 16, y: spaceStart.y))
         XCTAssertFalse(engine.isTrackpadActive)
         XCTAssertEqual(target.cursorIndex, 2)
         tap(.character("l"))

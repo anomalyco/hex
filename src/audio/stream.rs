@@ -54,6 +54,9 @@ pub struct AudioInput {
     /// Whether this input stands in for the saved microphone until it can
     /// be opened again.
     pub selection: Selection,
+    /// How this device connects (built in, Bluetooth, USB/other, virtual).
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(crate) transport: super::transport::Transport,
     /// Which capture path was requested and opened (Labs › Voice isolation).
     pub voice_path: VoicePath,
     pub(super) stream_errors: Receiver<StreamError>,
@@ -168,6 +171,7 @@ impl AudioInput {
                 device_name: "Test microphone".into(),
                 uid: None,
                 selection: Selection::InUse,
+                transport: super::transport::Transport::Other,
                 voice_path: VoicePath::Raw,
                 watch_service_restarts: false,
                 restart_generation: audio_service_restart_generation(),
@@ -262,6 +266,7 @@ impl AudioInput {
     ) -> Result<Self> {
         #[cfg(target_os = "macos")]
         watch_input_devices();
+        let transport = super::transport::transport(&device);
         let uid = device.id().ok().map(|id| id.id().to_owned());
         let restart_generation = audio_service_restart_generation();
         // Taken before the stream runs, so CoreAudio's real-time thread reads
@@ -322,6 +327,7 @@ impl AudioInput {
             device_name,
             uid,
             selection: Selection::InUse,
+            transport,
             voice_path,
             stream_errors: started.stream_errors,
             watch_service_restarts: true,

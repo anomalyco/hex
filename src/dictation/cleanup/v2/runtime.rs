@@ -22,9 +22,14 @@ use super::super::stage::Skip;
 use super::bpe::Bpe;
 use super::decode::{ACTIONS, CASES, Decode, PUNCTS, SCHEMA, SPANS, WordLogits};
 
+#[cfg(any(target_os = "macos", test))]
 pub(super) const PACKAGE: &str = "CleanupTaggerV2.mlpackage";
 pub(super) const TOKENIZER: &str = "tokenizer.json";
 pub(super) const RUNTIME: &str = "runtime.json";
+
+/// The words of the run that warms a loaded model.
+pub(super) const WARM_UP: &str =
+    "Um, so I was going to send the notes at two thirty, actually let's meet tomorrow.";
 
 /// `runtime.json`, as the exporter writes it.
 #[derive(Deserialize)]
@@ -107,6 +112,7 @@ pub(super) fn folder() -> color_eyre::eyre::Result<PathBuf> {
 }
 
 /// The compiled model for the package in `folder`, named for its manifest.
+#[cfg(any(target_os = "macos", test))]
 fn compiled_name(folder: &Path) -> Result<String, Skip> {
     let manifest = folder.join(PACKAGE).join("Manifest.json");
     let digest = crate::transcription::models::sha256_hex(&manifest, None)
@@ -118,6 +124,7 @@ fn compiled_name(folder: &Path) -> Result<String, Skip> {
 /// not been: `compile` turns a package into a compiled model at a path
 /// that does not exist yet. A folder without the package or its tokenizer
 /// is not installed.
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn compiled(
     folder: &Path,
     compile: impl FnOnce(&Path, &Path) -> Result<(), String>,
@@ -276,11 +283,6 @@ mod core_ml {
             .collect())
     }
 
-    /// The words of the run that warms a loaded model.
-    #[cfg(not(test))]
-    const WARM_UP: &str =
-        "Um, so I was going to send the notes at two thirty, actually let's meet tomorrow.";
-
     /// The model in the v2 folder, loaded with its tokenizer and decode.
     #[cfg(not(test))]
     #[derive(Clone, Copy)]
@@ -319,7 +321,7 @@ mod core_ml {
             // than the next (about 120 ms here): run it now, behind the
             // person talking, so their dictation gets a warm one.
             let loaded_ms = started.elapsed().as_millis() as u64;
-            let warm_up: Vec<String> = WARM_UP.split(' ').map(str::to_owned).collect();
+            let warm_up: Vec<String> = super::WARM_UP.split(' ').map(str::to_owned).collect();
             if let Err(error) = super::score(&warm, &warm_up, run) {
                 tracing::warn!(%error, "the cleanup v2 model's warm-up run failed");
             }

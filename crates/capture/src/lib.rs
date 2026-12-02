@@ -7,7 +7,6 @@ pub use scrawl_router::{
 pub mod agent_context;
 pub mod audio;
 pub mod autocrop;
-pub mod autocrop_lab;
 // Windows looks elements up through UI Automation (`win/uia.rs`); other systems have no lookup.
 #[cfg_attr(
     not(any(target_os = "macos", target_os = "windows")),
@@ -21,8 +20,6 @@ pub mod handoff;
 #[cfg_attr(target_os = "windows", path = "win/helper.rs")]
 #[cfg_attr(target_os = "linux", path = "linux/helper.rs")]
 pub mod helper;
-#[cfg(feature = "hex-client")]
-pub mod hex;
 pub mod hosted_input;
 pub mod ingest_http;
 pub mod keyframes;

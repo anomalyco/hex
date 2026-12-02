@@ -1995,21 +1995,7 @@ unsafe extern "C" {
     fn mktime(tm: *mut libc::tm) -> libc::time_t;
 }
 
-fn local_tm(milliseconds: u64) -> libc::tm {
-    let seconds = (milliseconds / 1_000) as libc::time_t;
-    // SAFETY: `localtime_r` and `localtime_s` write only into the provided
-    // zeroed `tm`.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    #[cfg(unix)]
-    unsafe {
-        libc::localtime_r(&seconds, &mut tm)
-    };
-    #[cfg(windows)]
-    unsafe {
-        libc::localtime_s(&mut tm, &seconds)
-    };
-    tm
-}
+use super::transcript::local_time::local_tm;
 
 /// Local time with its UTC offset, such as `2026-10-15T14:58:31-07:00`.
 pub fn iso_local(milliseconds: u64) -> String {

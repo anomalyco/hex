@@ -118,17 +118,39 @@ impl AvWriter {
         })
     }
 
-    /// Starts writing with the session beginning at `at`.
-    pub(crate) fn start(&self, at: CMTime) -> Result<(), String> {
+    /// Whether the video input is currently ready to accept a sample buffer.
+    pub(crate) fn is_video_ready(&self) -> bool {
+        let Some(input) = self.screen.as_ref() else {
+            return false;
+        };
+        // SAFETY: The input belongs to this writer and calls are serialized by the owner.
+        self.is_writing() && unsafe { input.isReadyForMoreMediaData() }
+    }
+
+    /// Starts the underlying `AVAssetWriter` without opening a session yet.
+    pub(crate) fn start_writing(&self) -> Result<(), String> {
         objc2::rc::autoreleasepool(|_| {
             // SAFETY: Configuration is complete and writing starts exactly once.
             if !unsafe { self.writer.startWriting() } {
                 return Err(self.message("start writing"));
             }
-            // SAFETY: Writing started; `at` is a numeric time.
-            unsafe { self.writer.startSessionAtSourceTime(at) };
             Ok(())
         })
+    }
+
+    /// Opens the writing session at `at`. Call once after [`Self::start_writing`].
+    pub(crate) fn start_session(&self, at: CMTime) {
+        objc2::rc::autoreleasepool(|_| {
+            // SAFETY: Writing started; `at` is a numeric time.
+            unsafe { self.writer.startSessionAtSourceTime(at) };
+        });
+    }
+
+    /// Starts writing with the session beginning at `at`.
+    pub(crate) fn start(&self, at: CMTime) -> Result<(), String> {
+        self.start_writing()?;
+        self.start_session(at);
+        Ok(())
     }
 
     /// Appends one audio sample buffer. Returns `Ok(false)` when the input was not ready and the
@@ -372,9 +394,11 @@ fn add_hevc_input(
             ],
         )
     };
+    // Prefer VideoToolbox hardware HEVC, while allowing software fallback if hardware encoder
+    // sessions are unavailable (e.g., virtualized or resource-constrained environments).
     let hardware = NSDictionary::from_slices(
         &[&*NSString::from_str(
-            "RequireHardwareAcceleratedVideoEncoder",
+            "EnableHardwareAcceleratedVideoEncoder",
         )],
         &[&*NSNumber::new_bool(true) as &AnyObject],
     );

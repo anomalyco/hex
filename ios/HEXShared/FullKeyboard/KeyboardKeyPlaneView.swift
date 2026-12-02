@@ -577,6 +577,11 @@ final class KeyboardKeyPlaneView: UIView {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches {
             guard let id = id(for: touch, creating: false) else { continue }
+            if let swipe, let coalesced = event?.coalescedTouches(for: touch), coalesced.count > 1 {
+                for intermediate in coalesced.dropLast() {
+                    swipe.recordCoalesced(id: id, point: intermediate.location(in: self), time: intermediate.timestamp)
+                }
+            }
             moved(id: id, sample: TypingLogTouchSample(touch, in: self))
         }
     }
@@ -584,6 +589,11 @@ final class KeyboardKeyPlaneView: UIView {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         for touch in touches.sorted(by: { $0.timestamp < $1.timestamp }) {
             guard let id = touchIDs.removeValue(forKey: ObjectIdentifier(touch)) else { continue }
+            if let swipe, swipe.owns(id), let coalesced = event?.coalescedTouches(for: touch), coalesced.count > 1 {
+                for intermediate in coalesced.dropLast() {
+                    swipe.recordCoalesced(id: id, point: intermediate.location(in: self), time: intermediate.timestamp)
+                }
+            }
             ended(id: id, sample: TypingLogTouchSample(touch, in: self))
         }
     }

@@ -21,9 +21,9 @@ pub enum TrackWarning {
     DigitalSilence,
 }
 
-/// Exact-zero samples that mean the microphone stream is digitally silent
-/// rather than a quiet room.
-const SILENCE_TIMEOUT: Duration = Duration::from_secs(3);
+/// Exact-zero samples from stream open that mean a newly opened microphone
+/// stream is digitally silent (#1518) rather than someone joining quietly.
+const SILENCE_TIMEOUT: Duration = Duration::from_secs(15);
 /// How many times one recording reopens a digitally silent microphone before
 /// keeping the stream open and warning instead.
 const SILENCE_REOPENS: u8 = 2;
@@ -264,6 +264,11 @@ impl SilenceRecovery {
 pub(super) struct SilencePolicy {
     watch: SilenceWatch,
     recovery: Arc<SilenceRecovery>,
+    /// Whether this opened stream has delivered any non-zero sample. Once a
+    /// stream has proven it carries real audio, exact zeros from a hardware
+    /// noise gate or microphone mute never reopen or warn; only switching
+    /// devices (`reset`) starts unverified again.
+    seen_audible: bool,
     /// The live warning is showing; cached so no chunk locks the mutex.
     warning: bool,
     /// This silent episode was already reported as gated by the call app.
@@ -280,16 +285,20 @@ impl SilencePolicy {
         Self {
             watch: SilenceWatch::new(rate),
             recovery,
+            seen_audible: false,
             warning,
             gated: false,
             retrying: false,
         }
     }
 
-    /// Starts a fresh zero count for a newly opened device, keeping the
-    /// warning until audible audio clears it.
+    /// Starts a fresh zero count for a newly opened device, forgetting that
+    /// the previous device delivered audio while keeping any live warning
+    /// until audible audio on the new device clears it.
     pub(super) fn reset(&mut self, rate: u32) {
         self.watch.reset(rate);
+        self.seen_audible = false;
+        self.gated = false;
     }
 
     /// Decides one chunk. The quick reopens and the warning are decided only
@@ -311,19 +320,25 @@ impl SilencePolicy {
         dictation_active: impl Fn() -> bool,
     ) -> SilenceAction {
         self.retrying = false;
-        let silent = self.watch.observe(samples);
-        if !silent {
+        if samples.iter().any(|&sample| sample != 0.0) {
+            self.seen_audible = true;
             self.gated = false;
-            let audible = samples.iter().any(|&sample| sample != 0.0);
-            if audible {
-                self.recovery.recovered();
-                return if self.warning {
-                    SilenceAction::Clear
-                } else {
-                    SilenceAction::Nothing
-                };
-            }
+            self.watch.zeros = 0;
+            self.recovery.recovered();
+            return if self.warning {
+                SilenceAction::Clear
+            } else {
+                SilenceAction::Nothing
+            };
         }
+        if self.seen_audible {
+            return if self.warning {
+                SilenceAction::Clear
+            } else {
+                SilenceAction::Nothing
+            };
+        }
+        let silent = self.watch.observe(samples);
         if !silent {
             return SilenceAction::Nothing;
         }
@@ -433,6 +448,8 @@ pub(super) fn persist_warning(
 mod tests {
     use super::*;
 
+    const SILENT_WINDOW: usize = 1_000 * SILENCE_TIMEOUT.as_secs() as usize;
+
     /// One recording's silence recovery with both quick reopens spent, so its
     /// next silent chunk warns.
     fn spent_recovery() -> Arc<SilenceRecovery> {
@@ -446,7 +463,7 @@ mod tests {
         let recovery = spent_recovery();
         let mut policy = SilencePolicy::new(1_000, recovery.clone(), false);
         assert_eq!(
-            policy.observe(&[0.0; 3_000], true, || false),
+            policy.observe(&[0.0; SILENT_WINDOW], true, || false),
             SilenceAction::Warn
         );
         policy.applied(SilenceAction::Warn);
@@ -457,18 +474,27 @@ mod tests {
     fn a_silence_budget_is_shared_across_reopened_streams() {
         let recovery = Arc::new(SilenceRecovery::default());
         let mut first = SilencePolicy::new(1_000, recovery.clone(), false);
+        // Quietly joining a call for 5–10 s never burns a reopen before speech.
         assert_eq!(
-            first.observe(&[0.0; 3_000], true, || false),
+            first.observe(&[0.0; 10_000], true, || false),
+            SilenceAction::Nothing
+        );
+        assert_eq!(
+            first.observe(&[0.0; 4_999], true, || false),
+            SilenceAction::Nothing
+        );
+        assert_eq!(
+            first.observe(&[0.0; 1], true, || false),
             SilenceAction::Reopen
         );
         let mut second = SilencePolicy::new(1_000, recovery.clone(), false);
         assert_eq!(
-            second.observe(&[0.0; 3_000], true, || false),
+            second.observe(&[0.0; SILENT_WINDOW], true, || false),
             SilenceAction::Reopen
         );
         let mut third = SilencePolicy::new(1_000, recovery.clone(), false);
         assert_eq!(
-            third.observe(&[0.0; 3_000], true, || false),
+            third.observe(&[0.0; SILENT_WINDOW], true, || false),
             SilenceAction::Warn
         );
         // The warning is offered again until the controller has it.
@@ -543,7 +569,7 @@ mod tests {
         let mut replacement = SilencePolicy::new(1_000, recovery.clone(), true);
         recovery.note_release();
         assert_eq!(
-            replacement.observe(&[0.0; 3_000], true, || false),
+            replacement.observe(&[0.0; SILENT_WINDOW], true, || false),
             SilenceAction::Nothing
         );
     }
@@ -561,7 +587,7 @@ mod tests {
         // warning, and needs its own release before another retry.
         let mut second = SilencePolicy::new(1_000, recovery.clone(), true);
         assert_eq!(
-            second.observe(&[0.0; 3_000], true, || false),
+            second.observe(&[0.0; SILENT_WINDOW], true, || false),
             SilenceAction::Nothing
         );
         recovery.note_release();
@@ -581,7 +607,7 @@ mod tests {
         drop(warned);
         let mut reopened = SilencePolicy::new(1_000, recovery, true);
         assert_eq!(
-            reopened.observe(&[0.0; 3_000], true, || false),
+            reopened.observe(&[0.0; SILENT_WINDOW], true, || false),
             SilenceAction::Reopen
         );
         assert!(reopened.retrying());
@@ -591,7 +617,7 @@ mod tests {
     fn a_reopen_waits_while_dictation_is_active() {
         let mut policy = SilencePolicy::new(1_000, Arc::new(SilenceRecovery::default()), false);
         assert_eq!(
-            policy.observe(&[0.0; 3_000], true, || true),
+            policy.observe(&[0.0; SILENT_WINDOW], true, || true),
             SilenceAction::Nothing,
             "a quick reopen must not renegotiate under a dictation"
         );
@@ -605,7 +631,7 @@ mod tests {
     fn a_spent_recording_warns_even_while_dictation_is_active() {
         let mut policy = SilencePolicy::new(1_000, spent_recovery(), false);
         assert_eq!(
-            policy.observe(&[0.0; 3_000], true, || true),
+            policy.observe(&[0.0; SILENT_WINDOW], true, || true),
             SilenceAction::Warn,
             "the warning changes nothing on the device, so dictation does not defer it"
         );
@@ -635,7 +661,7 @@ mod tests {
         // The release was noted while the stream was silent but before the
         // warning: this chunk warns, and the release is kept.
         assert_eq!(
-            policy.observe(&[0.0; 3_000], true, || false),
+            policy.observe(&[0.0; SILENT_WINDOW], true, || false),
             SilenceAction::Warn
         );
         policy.applied(SilenceAction::Warn);
@@ -652,7 +678,7 @@ mod tests {
         recovery.note_release();
         let mut first = SilencePolicy::new(1_000, recovery.clone(), false);
         assert_eq!(
-            first.observe(&[0.0; 3_000], true, || false),
+            first.observe(&[0.0; SILENT_WINDOW], true, || false),
             SilenceAction::Warn
         );
         first.applied(SilenceAction::Warn);
@@ -660,7 +686,7 @@ mod tests {
         // The supervisor reopened the stream before the warning's next chunk.
         let mut second = SilencePolicy::new(1_000, recovery, true);
         assert_eq!(
-            second.observe(&[0.0; 3_000], true, || false),
+            second.observe(&[0.0; SILENT_WINDOW], true, || false),
             SilenceAction::Reopen
         );
         assert!(second.retrying());
@@ -690,9 +716,15 @@ mod tests {
             SilenceAction::Clear
         );
         replacement.applied(SilenceAction::Clear);
-        // The next silent episode warns at once, then gets its own retries.
+        // That healthy stream never warns on silence; a newly switched device
+        // that opens silent warns at once and gets its own retries.
         assert_eq!(
-            replacement.observe(&[0.0; 3_000], true, || false),
+            replacement.observe(&[0.0; SILENT_WINDOW], true, || false),
+            SilenceAction::Nothing
+        );
+        replacement.reset(1_000);
+        assert_eq!(
+            replacement.observe(&[0.0; SILENT_WINDOW], true, || false),
             SilenceAction::Warn
         );
         replacement.applied(SilenceAction::Warn);
@@ -712,7 +744,7 @@ mod tests {
         // Silent but dictation is active: wait, without warning or spending
         // the quick reopen that is still available.
         assert_eq!(
-            policy.observe(&[0.0; 3_000], true, || true),
+            policy.observe(&[0.0; SILENT_WINDOW], true, || true),
             SilenceAction::Nothing
         );
         assert_eq!(recovery.reopens.load(Ordering::Relaxed), 0);
@@ -784,23 +816,100 @@ mod tests {
     #[test]
     fn a_microphone_the_call_app_does_not_hold_is_never_reopened_or_warned() {
         let mut policy = SilencePolicy::new(1_000, Arc::new(SilenceRecovery::default()), false);
-        // Reported once per episode for field logs, never reopened or warned.
+        // Reported once per unverified stream for field logs, never reopened or warned.
         assert_eq!(
-            policy.observe(&[0.0; 3_000], false, || false),
+            policy.observe(&[0.0; SILENT_WINDOW], false, || false),
             SilenceAction::Gated
         );
         assert_eq!(
-            policy.observe(&[0.0; 3_000], false, || false),
+            policy.observe(&[0.0; SILENT_WINDOW], false, || false),
             SilenceAction::Nothing
         );
-        // Audio returning starts a new episode, so a later one is reported.
+        // Once the stream proves audible, silence is normal gating; switching
+        // devices starts a fresh unverified check.
         assert_eq!(
             policy.observe(&[0.25], false, || false),
             SilenceAction::Nothing
         );
         assert_eq!(
-            policy.observe(&[0.0; 3_000], false, || false),
+            policy.observe(&[0.0; SILENT_WINDOW], false, || false),
+            SilenceAction::Nothing
+        );
+        policy.reset(1_000);
+        assert_eq!(
+            policy.observe(&[0.0; SILENT_WINDOW], false, || false),
             SilenceAction::Gated
+        );
+    }
+
+    #[test]
+    fn an_audible_stream_never_warns_or_reopens_on_noise_gate_or_mute_zeros() {
+        let recovery = Arc::new(SilenceRecovery::default());
+        let warnings = TrackWarnings::new(None);
+        let mut policy = SilencePolicy::new(1_000, recovery.clone(), false);
+
+        // Quietly joining for 10 s before speaking does nothing, then one real
+        // sample proves the stream is healthy rather than stuck in #1518.
+        assert_eq!(
+            policy.observe(&[0.0; 10_000], true, || false),
+            SilenceAction::Nothing
+        );
+        assert_eq!(
+            policy.observe(&[0.0, 0.02, 0.0], true, || false),
+            SilenceAction::Nothing
+        );
+
+        // Hardware noise gates or user mutes emitting exact zeros for 15 s,
+        // 60 s, and 300 s never spend a reopen or raise a warning.
+        for seconds in [15usize, 60, 300] {
+            let zeros = vec![0.0; seconds * 1_000];
+            assert_eq!(
+                policy.observe(&zeros, true, || false),
+                SilenceAction::Nothing,
+                "{seconds} s of gated/muted zeros must not reopen or warn"
+            );
+            assert_eq!(
+                policy.observe(&zeros, false, || false),
+                SilenceAction::Nothing
+            );
+        }
+        assert_eq!(recovery.reopens.load(Ordering::Relaxed), 0);
+        assert_eq!(warnings.live(), None);
+        assert_eq!(warnings.persisted(), None);
+    }
+
+    #[test]
+    fn a_device_switch_resets_seen_audible_and_catches_a_silent_new_device() {
+        let recovery = Arc::new(SilenceRecovery::default());
+        let mut policy = SilencePolicy::new(1_000, recovery.clone(), false);
+        assert_eq!(
+            policy.observe(&[0.15], true, || false),
+            SilenceAction::Nothing
+        );
+        assert_eq!(
+            policy.observe(&[0.0; 60_000], true, || false),
+            SilenceAction::Nothing
+        );
+
+        // Switching to a new device resets seen_audible, so if the new device
+        // opens stuck in #1518 zero-only mode it still reopens and warns.
+        policy.reset(2_000);
+        assert_eq!(
+            policy.observe(&[0.0; 29_999], true, || false),
+            SilenceAction::Nothing
+        );
+        assert_eq!(
+            policy.observe(&[0.0; 1], true, || false),
+            SilenceAction::Reopen
+        );
+        assert_eq!(recovery.reopens.load(Ordering::Relaxed), 1);
+
+        // Once both quick reopens are spent, a silent switched device warns.
+        recovery.reopens.store(SILENCE_REOPENS, Ordering::Relaxed);
+        policy.reset(1_000);
+        assert_eq!(
+            policy.observe(&[0.0; SILENT_WINDOW], true, || false),
+            SilenceAction::Warn
         );
     }
 

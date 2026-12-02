@@ -213,6 +213,45 @@ renewal stops. Dropping the handle does not stop the heartbeat: always finish or
 cancel explicitly. Its unguessable `ownerToken` scopes capture operations and
 observations automatically.
 
+Start with `partials: true` to also read the text so far from
+`recording.partials` (`{ stable, tentative }`; `stable` won't be revised,
+`tentative` may still change, and each one replaces the previous). The host
+supports it when `capabilities().dictationPartials` is `true`; otherwise, and
+without `partials: true`, the iterable ends without a value.
+
+### Live streams
+
+`client.streams` transcribes your own audio live on the running app's loaded
+dictation model (`capabilities().streams`; an embedded helper reports `false`
+and answers `engine-unavailable`). Push 16 kHz mono samples as you record them:
+
+```ts
+const stream = await hex.streams.create({ sampleFormat: "f32le" })
+
+void (async () => {
+  for await (const event of stream.events()) {
+    if (event.type === "partial") console.log(event.stable, event.tentative)
+    if (event.type === "segment") console.log(event.text, event.startMs, event.endMs)
+  }
+})()
+
+await stream.pushSamples(float32Chunk) // Float32Array for f32le, Int16Array for s16le
+const { text, segments, durationMs } = await stream.finish()
+```
+
+`pushSamples` also takes raw little-endian bytes of whole samples and splits
+large chunks into requests of at most 256 KiB. Audio renews the stream's lease
+(`leaseMs`, ten seconds); while paused, call `stream.heartbeat()` every few
+seconds or the stream ends with `lease-expired`. The handle sends no
+heartbeats on its own, so finish or cancel explicitly. `events()` starts with
+`ready`, replays every segment so far, and ends after `final`, `error`, or
+`cancelled`; each call replaces the previous subscription, and an unread
+partial is dropped when a newer one arrives. `finish({ process: "global" })`
+adds `processed` as `transcribe()` does. The Effect client exposes the same
+handle with `events()` as a `Stream`. See
+[`docs/streams.md`](https://github.com/anomalyco/hex/blob/dev/docs/streams.md)
+for limits, scheduling, and error codes.
+
 ## Host Boundary
 
 - Use the SDK in Node or Electron main code, not an untrusted renderer. Expose

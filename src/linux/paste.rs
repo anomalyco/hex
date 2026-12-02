@@ -26,13 +26,13 @@ use crate::linux::input::{
 use crate::linux::remote_desktop::RemoteDesktop;
 use crate::linux::session::LinuxSession;
 use crate::paste::clipboard_restore::{CLIPBOARD_RESTORE_DELAY, ClipboardRestore, RestoreDecision};
+use crate::paste::settle::PasteSettleGate;
 
 const XK_A: u32 = 0x61;
 const XK_C: u32 = 0x63;
 const XK_V: u32 = 0x76;
 const XK_RETURN: u32 = 0xff0d;
 const HELPER_TIMEOUT: Duration = Duration::from_secs(3);
-const PASTE_SETTLE: Duration = Duration::from_millis(100);
 const PORTAL_FOCUS_SETTLE: Duration = Duration::from_millis(250);
 /// How long an existing portal session waits after setting the clipboard
 /// before its paste shortcut, so the target has the new selection (#578).
@@ -57,6 +57,18 @@ pub(crate) struct LinuxPaster {
     restore: Arc<Mutex<Restore>>,
     /// The dictation the next one may join.
     continuation: Continuation,
+    /// When the last paste shortcut went: the next clipboard change or
+    /// shortcut waits out what is left of its window, so the target can
+    /// still request the selection.
+    settle: PasteSettleGate,
+}
+
+impl Drop for LinuxPaster {
+    /// On X11 this paster serves the selection: a target still reading the
+    /// last paste gets its window before the owner goes away.
+    fn drop(&mut self) {
+        self.settle.wait();
+    }
 }
 
 /// The clipboard a paste replaced, waiting to come back.
@@ -200,9 +212,22 @@ impl WaylandKeys {
 
 /// Whether this session pastes through the desktop's RemoteDesktop portal,
 /// whose dialog asks once before the first paste: Wayland without `wtype`'s
-/// virtual keyboard (GNOME, KDE).
+/// virtual keyboard (GNOME, KDE). Not where only `wtype` could paste: there is
+/// no portal dialog to ask through, so Settings names `wtype` instead (#3092).
 pub(crate) fn pastes_through_portal() -> bool {
-    LinuxSession::detect().is_wayland() && !wtype_pastes()
+    LinuxSession::detect().is_wayland() && !wtype_pastes() && !only_wtype_pastes()
+}
+
+/// Whether `wtype` is this desktop's only way to paste: the compositor offers
+/// the virtual keyboard but there is no RemoteDesktop portal (wlroots
+/// compositors with only the wlr and GTK portal backends). Probed once;
+/// neither changes within a session.
+fn only_wtype_pastes() -> bool {
+    static ONLY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ONLY.get_or_init(|| {
+        offers_virtual_keyboard()
+            && !crate::linux::portal::offers(crate::linux::remote_desktop::INTERFACE)
+    })
 }
 
 fn wtype_pastes() -> bool {
@@ -266,13 +291,18 @@ const WL_COPY: &str = "wl-copy";
 const WL_COPY_MISSING: &str =
     "wl-copy is not installed. Install the wl-clipboard package, then try again.";
 
+/// What a Wayland session warns with when only `wtype` could paste and it is
+/// missing: Hex copies each transcript and the person presses Ctrl+V.
+const WTYPE_MISSING: &str = "wtype is not installed, so Hex copies your words and you press Ctrl+V. Install the wtype package to paste automatically.";
+
 /// What Settings and `hex status` warn with while this Wayland session can't
-/// copy or paste at all.
+/// copy or paste at all, or can't paste on its own.
 pub(crate) fn missing_wayland_helper() -> Option<&'static str> {
     if !LinuxSession::detect().is_wayland() {
         return None;
     }
-    missing_wl_copy(std::env::var_os("PATH").as_deref())
+    let path = std::env::var_os("PATH");
+    missing_wl_copy(path.as_deref()).or_else(|| missing_wtype(path.as_deref(), only_wtype_pastes))
 }
 
 /// The notice Settings and `hex status` show while one runs.
@@ -287,6 +317,12 @@ pub(crate) fn listener_warning(running: bool) -> Option<String> {
 /// change the process environment.
 fn missing_wl_copy(path: Option<&OsStr>) -> Option<&'static str> {
     (!on_path_in(path, WL_COPY)).then_some(WL_COPY_MISSING)
+}
+
+/// `Some` when `path` has no executable `wtype` and `only_wtype` says nothing
+/// else could paste; asks `only_wtype` only while `wtype` is missing.
+fn missing_wtype(path: Option<&OsStr>, only_wtype: impl FnOnce() -> bool) -> Option<&'static str> {
+    (!on_path_in(path, "wtype") && only_wtype()).then_some(WTYPE_MISSING)
 }
 
 /// Fails before spawning a helper that isn't there, naming what to install.
@@ -380,12 +416,14 @@ impl LinuxPaster {
             selection,
             restore: Arc::default(),
             continuation: Continuation::default(),
+            settle: PasteSettleGate::default(),
         })
     }
 
     /// Puts `text` on the clipboard without pasting it. On X11 the clipboard
     /// is served for as long as this paster lives.
     pub(crate) fn copy(&mut self, text: &str) -> Result<()> {
+        self.settle.wait();
         self.continuation.clear();
         let mut restore = self.restore.lock().unwrap_or_else(PoisonError::into_inner);
         restore.keep();
@@ -411,6 +449,7 @@ impl LinuxPaster {
     /// or agent attaches the file itself (Labs › Copy a capture as one file).
     pub(crate) fn copy_file_uri(&mut self, path: &Path) -> Result<()> {
         let uri = file_uri(path)?;
+        self.settle.wait();
         let mut restore = self.restore.lock().unwrap_or_else(PoisonError::into_inner);
         restore.keep();
         match &mut self.backend {
@@ -449,6 +488,7 @@ impl LinuxPaster {
     /// Empties the clipboard, so a copy that the focused app ignores cannot
     /// leave older text looking like a fresh selection.
     pub(crate) fn clear_clipboard(&self) -> Result<()> {
+        self.settle.wait();
         let selection = self.selection.current();
         // GNOME offers neither data-control protocol, so only wl-copy can
         // clear its clipboard; restoring an empty selection would fail.
@@ -469,6 +509,7 @@ impl LinuxPaster {
     /// there is one, or snapshots the clipboard now. `None` when Hex cannot
     /// read it; the job still runs, and its result stays on the clipboard.
     pub(crate) fn begin_clipboard_job(&mut self) -> Result<Option<Snapshot>> {
+        self.settle.wait();
         let selection = self.selection.current();
         let mut state = self.restore.lock().unwrap_or_else(PoisonError::into_inner);
         // The lock keeps a scheduled restore from putting its original back
@@ -510,6 +551,7 @@ impl LinuxPaster {
 
     /// Puts a [`Self::begin_clipboard_job`] snapshot back.
     pub(crate) fn restore(&self, snapshot: Snapshot) -> Result<()> {
+        self.settle.wait();
         self.selection.current().restore(snapshot)
     }
 
@@ -525,6 +567,9 @@ impl LinuxPaster {
     /// Sends Ctrl+A, Ctrl+C, Ctrl+V, or Return through this session's key
     /// path.
     fn send_chord(&mut self, chord: Chord) -> Result<()> {
+        // Ctrl+A or Ctrl+C right after a paste could reach the target before
+        // it read the paste.
+        self.settle.wait();
         match &mut self.backend {
             Backend::X11(paster) => paster.chord(chord, &self.stop, &self.keys),
             Backend::Wayland(wayland) => {
@@ -604,6 +649,8 @@ impl LinuxPaster {
         // last one; a dictation's own paste records itself afterwards.
         self.continuation.clear();
         let restore = self.restore.clone();
+        // The previous paste keeps the selection until its window ends.
+        self.settle.wait();
         let selection = self.selection.current();
         let mut state = restore.lock().unwrap_or_else(PoisonError::into_inner);
         if keep {
@@ -625,6 +672,10 @@ impl LinuxPaster {
             );
         }
         let result = self.send_paste(mime, bytes, shift);
+        // The target requests the selection after the shortcut, so the next
+        // transcript waits before replacing it. A bounded settling policy,
+        // not an ACK; a lone paste returns at once.
+        self.settle.posted(Instant::now());
         if result.is_err() {
             // A paste that only reached the clipboard leaves the transcript
             // there for Ctrl+V; a typed-text job restores its own original.
@@ -634,9 +685,6 @@ impl LinuxPaster {
             schedule_restore(restore.clone(), generation, selection);
         }
         drop(state);
-        // Give the target time to request the selection before the next queued
-        // transcript replaces it. This is a bounded settling policy, not an ACK.
-        thread::sleep(PASTE_SETTLE);
         result
     }
 
@@ -1119,6 +1167,27 @@ mod tests {
         assert_eq!(
             missing_wl_copy(Some(directory.as_os_str())),
             Some(WL_COPY_MISSING)
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_missing_wtype_is_named_only_where_nothing_else_pastes() {
+        let nowhere = Some(OsStr::new("/hex-test-no-such-directory"));
+        assert_eq!(missing_wtype(nowhere, || true), Some(WTYPE_MISSING));
+        // A RemoteDesktop portal or no virtual keyboard: the portal pastes.
+        assert_eq!(missing_wtype(nowhere, || false), None);
+
+        let directory = std::env::temp_dir().join(format!("hex-wtype-path-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let helper = directory.join("wtype");
+        std::fs::write(&helper, b"").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            missing_wtype(Some(directory.as_os_str()), || unreachable!(
+                "wtype is installed"
+            )),
+            None
         );
         let _ = std::fs::remove_dir_all(directory);
     }

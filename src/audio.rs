@@ -8,6 +8,8 @@ mod call_input;
 #[cfg(target_os = "windows")]
 mod default_endpoint;
 mod devices;
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub(crate) mod direct_capture;
 pub(crate) mod effect_holds;
 mod fixture;
 #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
@@ -31,6 +33,8 @@ pub(crate) mod recording_environment;
 mod recovering;
 mod recovery;
 mod routes;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) mod silent_stream;
 mod stream;
 pub(crate) mod system_idle;
 mod transport;
@@ -51,6 +55,8 @@ pub use devices::{InputDevices, input_devices};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use interruption::capture_idle;
 #[cfg(target_os = "macos")]
+pub(crate) use open::bluetooth_idle_device;
+#[cfg(target_os = "macos")]
 pub use open::open_dictation_input;
 pub use open::open_meeting_input;
 #[cfg(target_os = "macos")]
@@ -65,6 +71,8 @@ pub use routes::{
 };
 pub(crate) use stream::STREAM_STALL_TIMEOUT;
 pub use stream::{AudioInput, AudioInputEvent, Opened, Selection};
+#[cfg(test)]
+pub(crate) use transport::Transport;
 
 pub use instant::{CaptureInstant, duration_for_frames};
 

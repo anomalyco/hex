@@ -8,10 +8,14 @@ pub(crate) mod browse;
 pub(crate) mod capture;
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) mod gesture;
+#[cfg(target_os = "macos")]
+pub(crate) mod pacing;
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) mod recent;
 #[cfg(target_os = "macos")]
 pub(crate) mod return_to_app;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+pub(crate) mod settle;
 
 #[cfg(target_os = "macos")]
 mod macos;

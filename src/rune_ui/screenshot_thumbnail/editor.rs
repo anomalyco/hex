@@ -1075,6 +1075,7 @@ pub(crate) fn open_recording_from(movie: PathBuf, words: Vec<clip::Word>, from: 
                     player.set_muted(false);
                     player.preload();
                     clip.player = Some(player);
+                    clip.live = true;
                 }
                 handle.show();
                 handle.request_keys();

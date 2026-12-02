@@ -70,3 +70,17 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Unmute microphone", "Némítás feloldása"),
     ("Microphone muted", "Mikrofon némítva"),
 ];
+
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    (
+        "Mute the microphone while recording",
+        "Kayıt sırasında mikrofonu sessize al",
+    ),
+    (
+        "Adds a mute button to meeting recordings. Hex keeps recording the call's audio but leaves out your microphone until you unmute.",
+        "Toplantı kayıtlarına bir sessize alma düğmesi ekler. Hex aramanın sesini kaydetmeye devam eder ancak sesi açana kadar mikrofonunuzu dahil etmez.",
+    ),
+    ("Mute microphone", "Mikrofonu sessize al"),
+    ("Unmute microphone", "Mikrofonun sesini aç"),
+    ("Microphone muted", "Mikrofon sessizde"),
+];

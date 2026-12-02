@@ -8,6 +8,16 @@ const VERSION: &str = env!("HEX_BUILD_VERSION");
 
 #[cfg(target_os = "macos")]
 mod accessibility;
+/// Windows reads another app's windows through UI Automation into the same
+/// plain snapshot macOS's Accessibility client fills (Labs › Speaker names).
+#[cfg(target_os = "windows")]
+mod accessibility {
+    // The snapshot and its walk are every OS's; Windows fills the snapshot
+    // from UI Automation's cache instead of walking it, and has no probe.
+    #[allow(dead_code)]
+    pub(crate) mod tree;
+    pub(crate) mod uia;
+}
 /// The Annotate pane's Agents section: the hex-annotate skill in coding
 /// agents' folders and hex on PATH (`capture.agents`).
 #[cfg(hex_capture)]
@@ -83,6 +93,8 @@ mod shortcut_pause;
 mod suppression;
 mod transcription;
 mod updater;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod voice_remote;
 #[cfg(target_os = "windows")]
 mod windows;
 

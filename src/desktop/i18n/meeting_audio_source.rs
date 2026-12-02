@@ -52,3 +52,13 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("All computer audio", "A számítógép teljes hangja"),
     ("not playing now", "most nem játszik"),
 ];
+
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Choose meeting audio", "Toplantı sesini seç"),
+    (
+        "Record one app or one output device in meetings instead of all computer audio",
+        "Toplantılarda tüm bilgisayar sesi yerine tek bir uygulamayı veya tek bir çıkış aygıtını kaydedin",
+    ),
+    ("All computer audio", "Tüm bilgisayar sesi"),
+    ("not playing now", "şu an çalmıyor"),
+];

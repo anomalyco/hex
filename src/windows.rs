@@ -357,7 +357,7 @@ fn stream_bench(wav: &Path, speed: f64, selection: &TranscriptionSelection) -> R
     // The release tail arrives 200 ms after the key goes up.
     std::thread::sleep(Duration::from_secs_f64(0.2 / speed.max(0.01)));
     let streamed = engine
-        .finish(Some(stream), samples)?
+        .finish(Some(stream), None, samples)?
         .wait()
         .map_err(|error| color_eyre::eyre::eyre!(error))?;
 

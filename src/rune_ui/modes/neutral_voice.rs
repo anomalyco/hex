@@ -32,7 +32,14 @@ pub(super) fn row(ui: &Ui, p: Paint) -> Option<El> {
                 return;
             };
             let enabled = !current.neutral_voice;
-            update_mode(ui, |mode| mode.neutral_voice = enabled);
+            update_mode(ui, |mode| {
+                mode.neutral_voice = enabled;
+                // One on-device pass per mode: Neutral voice turns Rewrite
+                // as a prompt off.
+                if enabled {
+                    mode.prompt_rewrite = false;
+                }
+            });
         },
     ))
 }

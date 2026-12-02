@@ -180,7 +180,7 @@ fn save_choices() {
 }
 
 pub(crate) fn view(s: &Toolbar, cx: &mut Cx<Toolbar>) -> El {
-    let p = Paint::new(cx.system_dark(), cx.env().scale);
+    let p = glass::paint(cx.system_dark(), cx.env().scale);
     let (w, h) = SIZE;
     row()
         .key("record-toolbar")
@@ -197,11 +197,14 @@ fn island(p: Paint, s: &Toolbar) -> El {
         .px(ISLAND_PX)
         .gap(2.0)
         .center_y()
-        .radius(ISLAND_RADIUS)
-        .fill(k.c.bg_base)
-        .border(p.hair, k.c.border_weak);
-    for shadow in &k.elevation.overlay {
-        body = body.box_shadow(*shadow);
+        .radius(ISLAND_RADIUS);
+    if glass::on() {
+        body = glass::shell(body, glass::Lift::Pill);
+    } else {
+        body = body.fill(k.c.bg_base).border(p.hair, k.c.border_weak);
+        for shadow in &k.elevation.overlay {
+            body = body.box_shadow(*shadow);
+        }
     }
     body.child(close(p))
         .child(kinds(p, s).mx(GROUP_GAP))

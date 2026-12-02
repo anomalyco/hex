@@ -17,6 +17,7 @@ use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection}
 
 #[cfg(hex_capture)]
 mod capture;
+mod chinese;
 mod dictation_processing;
 mod extra_shortcuts;
 mod hotkeys;
@@ -35,6 +36,7 @@ mod typing_speed;
 
 #[cfg(hex_capture)]
 pub use capture::*;
+pub use chinese::{ChineseScript, chinese_script, cjk_spacing};
 pub use dictation_processing::{
     DictationMode, DictationPostProcessing, DictationProcessingSettings,
 };
@@ -340,6 +342,9 @@ pub struct AppSettings {
     pub terminal_paste_hotkey: Option<HotkeyBinding>,
     pub show_dock_icon: bool,
     pub transcription: TranscriptionSelection,
+    pub chinese_script: ChineseScript,
+    #[serde(default = "chinese::default_cjk_spacing")]
+    pub cjk_spacing: bool,
     /// Where the speech model runs (Linux and Windows).
     pub transcription_device: TranscriptionDevice,
     pub transcription_recents: Vec<TranscriptionSelection>,
@@ -499,6 +504,8 @@ impl Default for AppSettings {
             terminal_paste_hotkey: None,
             show_dock_icon: true,
             transcription: default_transcription(),
+            chinese_script: ChineseScript::default(),
+            cjk_spacing: chinese::default_cjk_spacing(),
             transcription_device: TranscriptionDevice::Auto,
             transcription_recents: Vec::new(),
             keyboard_model_switching: KeyboardModelSwitching::default(),
@@ -921,6 +928,7 @@ impl AppSettings {
             &self.dictation_processing,
             self.labs.voice_prompt,
         );
+        chinese::apply_chinese_output(self.chinese_script, self.cjk_spacing);
         crate::dictation::vocabulary::apply(&self.vocabulary, self.vocabulary_boost);
     }
 

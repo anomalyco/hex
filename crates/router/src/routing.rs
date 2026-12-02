@@ -10,7 +10,7 @@
 //! A `routing.sites` rule covering the tab's URL comes first ([`site_rule`]).
 //!
 //! With `"experiments": {"smartRouting": true}`, [`smart`] decides instead, from clues
-//! [`look`] gathers (`docs/routing.md`); with `jevRouting` too, [`jev`] weighs them instead.
+//! [`look`] gathers; with `jevRouting` too, [`jev`] weighs them instead.
 
 pub mod jev;
 pub mod look;
@@ -270,13 +270,14 @@ pub enum Browser {
 }
 
 pub fn browser_kind(bundle_id: &str) -> Option<Browser> {
-    const CHROMIUM: [&str; 6] = [
+    const CHROMIUM: [&str; 7] = [
         "com.google.chrome",
         "com.brave.browser",
         "company.thebrowser.browser",
         "com.microsoft.edgemac",
         "com.vivaldi.vivaldi",
         "org.chromium.chromium",
+        "net.imput.helium",
     ];
     let id = bundle_id.to_ascii_lowercase();
     if id == "com.apple.safari" || id == "com.apple.safaritechnologypreview" {
@@ -590,13 +591,13 @@ pub fn route_capture(
     ) {
         Ok(dest) => {
             scrawl_log(format!(
-                "routing: {url} → {} ({}) via {}",
-                dest.title, dest.session, dest.via
+                "routing: routed to {} via {}",
+                dest.session, dest.via
             ));
             Some(dest)
         }
         Err(reason) => {
-            scrawl_log(format!("routing: {url} stays on the clipboard: {reason}"));
+            scrawl_log(format!("routing: stays on the clipboard: {reason}"));
             None
         }
     }
@@ -1046,7 +1047,7 @@ mod tests {
                 .is_loopback()
         );
         assert!(
-            !parse_url("http://studio.example.ts.net:5173/")
+            !parse_url("http://devbox.example.ts.net:5173/")
                 .unwrap()
                 .is_loopback()
         );
@@ -1220,7 +1221,7 @@ mod tests {
     }
     fn sdk_directory(_: &str) -> Option<Registration> {
         Some(Registration {
-            origin: "https://studio.ts.net:5173".into(),
+            origin: "https://devbox.ts.net:5173".into(),
             directory: Some("/p/app".into()),
             ..Registration::default()
         })
@@ -1327,7 +1328,7 @@ mod tests {
             sdk: sdk_directory,
             ..hooks
         };
-        let by_dir = route("https://studio.ts.net:5173/", &hooks).unwrap();
+        let by_dir = route("https://devbox.ts.net:5173/", &hooks).unwrap();
         assert_eq!(
             (by_dir.session.as_str(), by_dir.via.as_str()),
             ("ses_app", "sdk")

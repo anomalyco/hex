@@ -1,6 +1,8 @@
 // The Labs pages: what each lab's page links and says, and the index's order.
 import { expect, test } from "bun:test"
-import { cardLine, cardVersion, inSource, type Lab, newestFirst, renderIndex, renderLab } from "./src/labs"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { cardLine, cardVersion, inSource, type Lab, newestFirst, renderIndex, renderLab, STABLE_SOURCE_PATH } from "./src/labs"
 import catalog from "./src/labs.json"
 
 const origin = "https://dev.anoma.ly/hex"
@@ -33,6 +35,8 @@ test("a lab the Mac doesn't have offers no deep link", () => {
 test("the stable release has a lab when its source names it", () => {
   expect(inSource(yolo, 'Self::YoloMode => "yolo-mode",')).toBe(true)
   expect(inSource(yolo, 'Self::Yolo => "yolo",')).toBe(false)
+  const source = readFileSync(join(import.meta.dirname, "..", STABLE_SOURCE_PATH), "utf8")
+  for (const lab of labs) expect(inSource(lab, source)).toBe(true)
 })
 
 test("the index lists every lab, newest first", () => {

@@ -33,6 +33,8 @@ use crate::personal_commands::{HostState, StatusSnapshot, StatusTransformation};
 use transformations::transformations;
 
 mod neutral_voice;
+mod prompt_rewrite;
+mod short_rewrite;
 mod transformations;
 
 const LIST_WIDTH: f32 = 240.0;
@@ -1277,9 +1279,8 @@ fn processing(
             tr("OpenCode transformation"),
         );
         let mut rows = vec![row];
-        if let Some(neutral) = neutral_voice::row(ui, p) {
-            rows.push(neutral);
-        }
+        rows.extend(neutral_voice::row(ui, p));
+        rows.extend(prompt_rewrite::row(ui, p));
         return section(p, "processing", tr("Processing"), rows);
     }
     let enabled = current.post_processing.enabled;
@@ -1306,13 +1307,13 @@ fn processing(
         reason,
         toggle,
     )];
-    // Labs › Neutral voice replaces the rewrite for this mode, so the row sits
-    // beside the rewrite toggle rather than inside it.
-    if let Some(neutral) = neutral_voice::row(ui, p) {
-        rows.push(neutral);
-    }
+    // Labs › Neutral voice and Rewrite as a prompt replace the rewrite for
+    // this mode, so their rows sit beside the rewrite toggle, not inside it.
+    rows.extend(neutral_voice::row(ui, p));
+    rows.extend(prompt_rewrite::row(ui, p));
     if enabled {
         rows.extend(models::rows(ui, p, Target::Mode(selection), layer));
+        rows.extend(short_rewrite::row(ui, p));
         rows.push(setting_row(
             p,
             "deadline",

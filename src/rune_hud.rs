@@ -15,8 +15,14 @@
 mod dock;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod dot_scope;
+mod hover_lock;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use hover_lock::pointer_over_hud;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod hud_placement;
+mod painter;
+pub(crate) use painter::Painter;
+use painter::clear_pass;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -35,10 +41,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rune::compose::{Compositor, Frame};
-use rune::{Cx, El, LiveRegion, OverlayHandle, OverlayOptions, OverlaySpec, ScreenEdge, el};
+use rune::{OverlayHandle, OverlayOptions, OverlaySpec, ScreenEdge};
 
 use crate::app_settings::IndicatorPosition;
-use crate::desktop::i18n::tr;
 use crate::dictation::indicator::{DictationIndicatorEvent, DotFrame, IndicatorModel};
 use crate::rune_hud::dot_scope::MAX_DOTS;
 #[cfg(not(target_os = "macos"))]
@@ -148,6 +153,39 @@ impl HudSender {
             self.overlay
                 .update_if(move |hud, _| windows_pacing::meter_update(hud, event));
             return;
+        }
+        // With Labs › Liquid Glass HUD on (macOS), 100 Hz audio meters and
+        // hold-state flips drive the 120 Hz Metal compositor directly without
+        // dirtying `view()`. With the lab off, run the exact stock path.
+        #[cfg(target_os = "macos")]
+        if crate::labs::liquid_glass_hud() {
+            if matches!(&event, HudEvent::Meter { .. }) {
+                self.overlay.update_if(move |hud, _| {
+                    let was_animating = hud.animating.load(Ordering::Acquire);
+                    hud.handle(event);
+                    !was_animating
+                });
+                return;
+            }
+            if matches!(&event, HudEvent::Holding(_)) {
+                self.overlay.update_if(move |hud, _| {
+                    let had_hover =
+                        hud.hover.hovered || hud.hover.input_mode != rune::OverlayInput::None;
+                    hud.handle(event);
+                    if !had_hover {
+                        false
+                    } else {
+                        // Locked hands-free, the hover stays and Lock becomes
+                        // Submit; a released hold drops it.
+                        if !hud.can_hover_lock() {
+                            hud.hover.disarm(hud.this.as_ref());
+                        }
+                        hud.animating.store(true, Ordering::Release);
+                        true
+                    }
+                });
+                return;
+            }
         }
         self.overlay.update(move |hud, _| hud.handle(event));
     }
@@ -314,6 +352,8 @@ pub(crate) struct Hud {
     /// `panel.isVisible()` for the gap before Rune applies a queued show/hide.
     #[cfg(target_os = "macos")]
     shown: Arc<AtomicBool>,
+    /// Hover Lock -> Submit spring, hover flag, and overlay input mode.
+    hover: hover_lock::HoverState,
     /// Rune's Reduce Motion, as of the last frame.
     reduce: bool,
     /// Whether the HUD still moves. The compositor reads it everywhere but
@@ -389,6 +429,32 @@ fn blocked_show_hides(fresh_start: bool, shown: bool) -> bool {
 impl Hud {
     pub(super) fn is_shown(&self) -> bool {
         matches!(self.presence, HudPresence::Shown { .. })
+    }
+
+    /// Hover controls show only while Labs › Liquid Glass HUD is on and the
+    /// HUD is recording on a non-island pill: Lock while holding, Submit once
+    /// hands-free (never while transcribing, processing, or hidden).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) fn can_hover_lock(&self) -> bool {
+        crate::labs::liquid_glass_hud()
+            && self.is_shown()
+            && (self.model.is_holding() || self.model.is_hands_free())
+            && self.layout.island.is_none()
+            && self.drawn.as_ref().is_some_and(|d| d.pose.opacity > 0.15)
+    }
+
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(super) fn set_hovered(&mut self, inside: bool) {
+        let next = inside && self.can_hover_lock();
+        if self.hover.hovered != next {
+            self.hover.hovered = next;
+            hover_lock::set_pointer_over_hud(next);
+            if !next {
+                self.hover
+                    .set_input(rune::OverlayInput::None, self.this.as_ref());
+            }
+            self.animating.store(true, Ordering::Release);
+        }
     }
 
     fn set_presence(&mut self, presence: HudPresence) {
@@ -474,7 +540,9 @@ impl Hud {
             }
         }
         self.model.handle(event, Instant::now(), self.reduce);
-        self.animating.store(true, Ordering::Release);
+        if !crate::labs::liquid_glass_hud() || self.model.active() || self.hover.animating() {
+            self.animating.store(true, Ordering::Release);
+        }
         // A recording's own events are meters (the listener sends `Started`
         // once, then one per chunk), so a HUD lost after its start has nothing
         // left that would ask for it again. Ask once, after its frames stop:
@@ -638,6 +706,7 @@ impl Hud {
             self.polled_at = None;
             self.stepped_at = None;
         }
+        self.hover.reset(self.this.as_ref());
         let was_shown = self.is_shown();
         self.set_presence(HudPresence::Hidden);
         dock::release();
@@ -751,7 +820,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> HudSender {
         align: rune::Align::Center,
         inset: 0.0,
         interactive: false,
-        view,
+        view: hover_lock::view,
     }
     .options(OverlayOptions {
         // The first press never waits on the window: macOS keeps the
@@ -789,6 +858,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> HudSender {
             presence: HudPresence::Hidden,
             #[cfg(target_os = "macos")]
             shown: shown.clone(),
+            hover: hover_lock::HoverState::default(),
             reduce: false,
             animating: animating.clone(),
             #[cfg(not(target_os = "macos"))]
@@ -855,20 +925,6 @@ fn keeps_primary_display(desktops: Option<&str>, wayland: bool) -> bool {
         })
 }
 
-/// The HUD's one element, which the compositor draws over. Screen readers
-/// read it as a status that announces Recording and Transcribing as they
-/// begin; it takes no input, as the overlay is click-through.
-fn view(hud: &Hud, _: &mut Cx<Hud>) -> El {
-    let status = hud.model.status().map_or("", tr);
-    el().key("hud")
-        .w_full()
-        .h_full()
-        .role("status")
-        .label(status)
-        .description(tr("Dictation"))
-        .live_region(LiveRegion::Polite)
-}
-
 /// `DotUniforms` in `rune_hud.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -899,42 +955,76 @@ pub(crate) struct DotUniforms {
     /// The notch indicator's done and failed, 0 to 1, then how far right
     /// of the plate's middle the dots' middle sits, pt.
     ears: [f32; 4],
+    /// The Liquid Glass capsule's rim, top glint, a spare, and shadow, 0–1
+    /// (Labs › Liquid Glass HUD).
+    glass: [f32; 4],
+    /// A plate widened by hover Lock -> Submit: where the dots' own plate
+    /// sits from the pill's middle (pt) and its half width; zero otherwise.
+    wing: [f32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<DotUniforms>() == 208);
-const DOT_UNIFORM_BYTES: u32 = std::mem::size_of::<DotUniforms>() as u32;
-const DOT_BYTES: u64 = (MAX_DOTS * 4) as u64;
+// A whole number of 16-byte rows, as WGSL lays the struct out.
+const _: () = assert!(std::mem::size_of::<DotUniforms>() == 240);
+pub(super) const DOT_UNIFORM_BYTES: u32 = std::mem::size_of::<DotUniforms>() as u32;
+pub(super) const DOT_BYTES: u64 = (MAX_DOTS * 4) as u64;
 /// How `rune_hud.wgsl` declares `u` as a uniform buffer; with immediates it
 /// is declared `var<immediate>` instead.
-const DOT_UNIFORM_BINDING: &str = "@group(0) @binding(0) var<uniform> u: DotUniforms;";
+pub(super) const DOT_UNIFORM_BINDING: &str = "@group(0) @binding(0) var<uniform> u: DotUniforms;";
 
 impl DotUniforms {
+    #[cfg(test)]
     fn new(frame: &DotFrame, layout: Layout, target: Target) -> Self {
+        Self::new_with_hud(frame, layout, target, false, 0.0)
+    }
+
+    pub(super) fn new_with_hud(
+        frame: &DotFrame,
+        layout: Layout,
+        target: Target,
+        glass_hud: bool,
+        right_ext: f32,
+    ) -> Self {
         let pose = &frame.pose;
+        let tuning = &frame.tuning;
         // The HUD is always a dark surface, including inside a light preview.
-        let mut colors = dot_scope::palette(true, pose, frame.tuning.saturation);
+        let mut colors = dot_scope::palette(true, pose, tuning.saturation);
         if layout.island.is_some() {
             for color in [&mut colors.plate, &mut colors.rim, &mut colors.shadow] {
                 color[3] = 0.0;
             }
+        } else if glass_hud {
+            // The floating surfaces' smoked body (`rune_ui::glass::GLASS`).
+            let [r, g, b] = crate::rune_ui::glass::GLASS.tint;
+            colors.plate = [r, g, b, tuning.glass_tint.clamp(0.0, 1.0)];
         }
+        let widened = glass_hud && right_ext > 1e-3;
+        let pill_dx = if widened { right_ext * 0.5 } else { 0.0 };
+        let scale = pose.scale.max(0.001) * layout.fit.max(0.01);
         let mut center = layout.center;
         if layout.anchor_left {
             center[0] += pose.width * layout.fit / 2.0;
+        }
+        if widened {
+            center[0] += pill_dx * scale;
         }
         let rgba = |c: [f32; 3]| [c[0], c[1], c[2], 1.0];
         Self {
             resolution: [target.viewport[2], target.viewport[3]],
             backing_scale: target.scale,
-            width: pose.width,
+            width: if widened {
+                pose.width + right_ext
+            } else {
+                pose.width
+            },
             height: pose.height,
             opacity: pose.opacity,
             scale: pose.scale,
             softness: pose.softness,
-            pitch: frame.tuning.spacing,
+            pitch: tuning.spacing,
             columns: frame.columns as f32,
             rows: frame.rows as f32,
-            glow: pose.glow,
+            // Glass keeps its body one calm colour: no glow behind the dots.
+            glow: if glass_hud { 0.0 } else { pose.glow },
             grid: pose.grid,
             live: pose.live,
             cool: pose.cool,
@@ -954,12 +1044,29 @@ impl DotUniforms {
                 .island
                 .map_or([0.0; 4], |island| island_shape(island, pose)),
             // The ears draw glyphs, not the field: the notch's half width,
-            // the mode, the voice, and the stage's clock.
+            // the mode, the voice, and the stage's clock. Otherwise carry
+            // the Liquid Glass capsule's gate in `w`, zero when off.
             field: match layout.island {
                 Some(island) if island.ears => [island.notch[0] / 2.0, 1.0, pose.level, pose.clock],
+                _ if glass_hud => [field_radius(layout, pose), 0.0, pose.level, 1.0],
                 _ => [field_radius(layout, pose), 0.0, 0.0, 0.0],
             },
-            ears: [pose.done, pose.fail, pose.shift, 0.0],
+            ears: [pose.done, pose.fail, pose.shift - pill_dx, 0.0],
+            glass: if glass_hud {
+                [
+                    tuning.glass_rim,
+                    tuning.glass_glint,
+                    0.0,
+                    tuning.glass_shadow,
+                ]
+            } else {
+                [0.0; 4]
+            },
+            wing: if widened {
+                [-pill_dx, pose.width * 0.5, 0.0, 0.0]
+            } else {
+                [0.0; 4]
+            },
         }
     }
 }
@@ -1010,13 +1117,13 @@ fn field_radius(layout: Layout, pose: &dot_scope::Pose) -> f32 {
     }
 }
 
-fn bytes<T: Copy>(value: &T) -> &[u8] {
+pub(super) fn bytes<T: Copy>(value: &T) -> &[u8] {
     // SAFETY: `T` is a `repr(C)` struct of `f32`s with no padding, so every
     // byte is initialized.
     unsafe { std::slice::from_raw_parts((value as *const T).cast(), std::mem::size_of::<T>()) }
 }
 
-fn packed_dots(frame: &DotFrame) -> Vec<u8> {
+pub(super) fn packed_dots(frame: &DotFrame) -> Vec<u8> {
     frame
         .dots
         .iter()
@@ -1173,302 +1280,165 @@ impl Compositor<Hud> for HudCompositor {
         }
     }
 
-    /// The view is empty, so Rune's UI pass is skipped: Hex's own pass
-    /// clears the target.
     fn render(&mut self, f: &mut Frame<'_, Hud>) {
         let reduce = f.rt.reduced_motion;
         let target = Target::whole(f.size, f.rt.env.scale);
-        let hud = &mut f.rt.state;
-        hud.reduce = reduce;
-        let now = Instant::now();
-        if hud.model.active() {
-            // Windows paces the HUD with its own timer, and Rune caps the `dt`
-            // it hands a compositor at one resume step, so `f.dt` is not the
-            // real gap there (`wall_dt`).
-            #[cfg(target_os = "windows")]
-            let dt = windows_pacing::wall_dt(hud.stepped_at, now, f.dt as f32);
-            #[cfg(not(target_os = "windows"))]
+
+        #[cfg(target_os = "macos")]
+        {
+            let glass_hud = crate::labs::liquid_glass_hud();
+            if !glass_hud && !f.rt.state.hover.ui_visible() && !f.rt.state.hover.ui_built() {
+                // Exact stock macOS path while Labs › Liquid Glass HUD is off.
+                let hud = &mut f.rt.state;
+                hud.reduce = reduce;
+                let now = Instant::now();
+                if hud.model.active() {
+                    hud.drawn = Some(hud.model.step(now, f.dt as f32, reduce));
+                }
+                let active = hud.model.active();
+                hud.animating.store(active, Ordering::Release);
+                if !active {
+                    hud.fade_out();
+                    drop(clear_pass(f.encoder, f.target));
+                    return;
+                }
+                let (Some(drawn), layout) = (hud.drawn.take(), hud.layout) else {
+                    drop(clear_pass(f.encoder, f.target));
+                    return;
+                };
+                paint(painter(&mut self.gpu, f), f, &drawn, layout, target);
+                f.rt.state.drawn = Some(drawn);
+                return;
+            }
+
+            let hud = &mut f.rt.state;
+            hud.reduce = reduce;
+            let now = Instant::now();
             let dt = f.dt as f32;
-            hud.drawn = Some(hud.model.step(now, dt, reduce));
-            #[cfg(target_os = "windows")]
-            {
-                hud.stepped_at = Some(now);
+            if hud.model.active() {
+                hud.drawn = Some(hud.model.step_with_start(now, dt, reduce, glass_hud));
+            }
+            let can_hover = hud.can_hover_lock();
+            let hover_was_active = hud.hover.ui_visible();
+            let hover_step_changed =
+                hud.hover
+                    .step_spring(can_hover, dt, reduce, hud.this.as_ref());
+            let hover_is_active = hud.hover.ui_visible();
+            let active = hud.model.active() || hud.hover.animating();
+            hud.animating.store(active, Ordering::Release);
+            if !active {
+                let stale_ui = hud.hover.ui_built();
+                hud.fade_out();
+                if stale_ui {
+                    f.rt.invalidate();
+                }
+                drop(clear_pass(f.encoder, f.target));
+                return;
+            }
+            let (Some(drawn), layout, hover_progress, hovered, ui_built) = (
+                hud.drawn.take(),
+                hud.layout,
+                hud.hover.progress(),
+                hud.hover.hovered,
+                hud.hover.ui_built(),
+            ) else {
+                drop(clear_pass(f.encoder, f.target));
+                return;
+            };
+            let submit_stale = hud.hover.view_submit_stale(hud.model.is_hands_free());
+            let geom =
+                hover_lock::WingGeom::compute(&drawn, layout, glass_hud, hover_progress, hovered);
+            let uniforms = {
+                let p = painter(&mut self.gpu, f);
+                p.write_with_hud(
+                    &drawn,
+                    layout,
+                    target,
+                    glass_hud,
+                    geom.right_ext,
+                    |buffer, data| f.write_buffer(buffer, 0, data),
+                )
+            };
+            // Draw the pill (dots and the Liquid Glass capsule, widened for
+            // hover) directly into the drawable, then composite Lock / Submit
+            // over it when present.
+            if let Some((_, p)) = &self.gpu {
+                p.draw(f.encoder, f.target, &uniforms);
+            }
+            if ui_built {
+                f.ui.set_fade_stops(f.rt.fade_stops());
+                f.ui.prepare(
+                    f.device,
+                    f.queue,
+                    &mut f.rt.text.atlas,
+                    &f.rt.instances,
+                    f.size,
+                );
+                f.ui.encode_layers(f.encoder);
+                let count = f.rt.instances.len() as u32;
+                f.ui.draw_target_range_with(
+                    f.encoder,
+                    f.target,
+                    f.format,
+                    wgpu::LoadOp::Load,
+                    0..count,
+                    &mut |_, _| {},
+                );
+            }
+            let view_dirty = hover_step_changed
+                || hover_was_active != hover_is_active
+                || submit_stale
+                || (!glass_hud && ui_built);
+            f.rt.state.drawn = Some(drawn);
+            if view_dirty {
+                f.rt.invalidate();
             }
         }
-        let active = hud.model.active();
-        hud.animating.store(active, Ordering::Release);
+
         #[cfg(not(target_os = "macos"))]
-        if active {
-            hud.follow_pointer(Instant::now());
-        }
-        if !active {
-            hud.fade_out();
-            drop(clear_pass(f.encoder, f.target));
-            return;
-        }
-        let (Some(drawn), layout) = (hud.drawn.take(), hud.layout) else {
-            drop(clear_pass(f.encoder, f.target));
-            return;
-        };
-        // The frame clock a recording's HUD is judged by: see `reshow_due`, and
-        // the reference Windows' `poll` arms its timer from. `wall_dt` measures
-        // from `stepped_at`, which only a stepping frame sets.
-        #[cfg(target_os = "windows")]
         {
-            hud.last_drawn = Some(now);
-        }
-        #[cfg(target_os = "macos")]
-        paint(painter(&mut self.gpu, f), f, &drawn, layout, target);
-        #[cfg(not(target_os = "macos"))]
-        self.draw(f, &drawn, layout, target);
-        f.rt.state.drawn = Some(drawn);
-    }
-}
-
-/// The HUD's shaders, ready to draw into targets of one format.
-pub(crate) struct Painter {
-    pub(crate) format: wgpu::TextureFormat,
-    /// `None` when `DotUniforms` travel as immediates, set in the pass with
-    /// no buffer write.
-    dot_uniforms: Option<wgpu::Buffer>,
-    dots: wgpu::Buffer,
-    bind: wgpu::BindGroup,
-    pipeline: wgpu::RenderPipeline,
-}
-
-impl Painter {
-    /// What a compositor drawing with a `Painter` asks its device for.
-    pub(crate) const FEATURES: wgpu::Features = wgpu::Features::IMMEDIATES;
-
-    pub(crate) fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Painter {
-        Self::with_color_space(device, format, format.is_srgb())
-    }
-
-    /// Rune's isolated layers may be linear float targets rather than sRGB
-    /// textures; the compositor supplies their blend space explicitly.
-    pub(crate) fn with_color_space(
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        linear: bool,
-    ) -> Painter {
-        Self::pipeline(device, format, linear, false)
-    }
-
-    /// A field drawn directly in an existing surface. The dot geometry and
-    /// colour response are the HUD's; nothing paints between the dots.
-    pub(crate) fn dots_only(device: &wgpu::Device, format: wgpu::TextureFormat) -> Painter {
-        Self::pipeline(device, format, format.is_srgb(), true)
-    }
-
-    fn pipeline(
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        linear: bool,
-        dots_only: bool,
-    ) -> Painter {
-        let immediates = device.features().contains(wgpu::Features::IMMEDIATES)
-            && device.limits().max_immediate_size >= DOT_UNIFORM_BYTES;
-        let source = include_str!("rune_hud.wgsl");
-        assert!(source.contains(DOT_UNIFORM_BINDING));
-        let source = if immediates {
-            source.replace(DOT_UNIFORM_BINDING, "var<immediate> u: DotUniforms;")
-        } else {
-            source.to_owned()
-        };
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("hex hud"),
-            source: wgpu::ShaderSource::Wgsl(source.into()),
-        });
-        let buffer = |label, size: u64| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        };
-        let dot_uniforms =
-            (!immediates).then(|| buffer("hex hud dot uniforms", u64::from(DOT_UNIFORM_BYTES)));
-        let dots = buffer("hex hud dots", DOT_BYTES);
-        let entry = |binding| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let mut entries = vec![entry(1)];
-        let mut bindings = vec![wgpu::BindGroupEntry {
-            binding: 1,
-            resource: dots.as_entire_binding(),
-        }];
-        if let Some(buffer) = &dot_uniforms {
-            entries.push(entry(0));
-            bindings.push(wgpu::BindGroupEntry {
-                binding: 0,
-                resource: buffer.as_entire_binding(),
-            });
-        }
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("hex hud"),
-            entries: &entries,
-        });
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("hex hud"),
-            layout: &layout,
-            entries: &bindings,
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("hex hud"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: if immediates { DOT_UNIFORM_BYTES } else { 0 },
-        });
-        // Display values; a linear target decodes them.
-        let constants = [
-            ("linear_target", f64::from(linear)),
-            ("dots_only", f64::from(dots_only)),
-        ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("dot_scope_fragment"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("indicator_vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("dot_scope_fragment"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &constants,
-                    ..Default::default()
-                },
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        Painter {
-            format,
-            dot_uniforms,
-            dots,
-            bind,
-            pipeline,
+            let hud = &mut f.rt.state;
+            hud.reduce = reduce;
+            let now = Instant::now();
+            if hud.model.active() {
+                // Windows paces the HUD with its own timer, and Rune caps the `dt`
+                // it hands a compositor at one resume step, so `f.dt` is not the
+                // real gap there (`wall_dt`).
+                #[cfg(target_os = "windows")]
+                let dt = windows_pacing::wall_dt(hud.stepped_at, now, f.dt as f32);
+                #[cfg(not(target_os = "windows"))]
+                let dt = f.dt as f32;
+                hud.drawn = Some(hud.model.step(now, dt, reduce));
+                #[cfg(target_os = "windows")]
+                {
+                    hud.stepped_at = Some(now);
+                }
+            }
+            let active = hud.model.active();
+            hud.animating.store(active, Ordering::Release);
+            if active {
+                hud.follow_pointer(Instant::now());
+            }
+            if !active {
+                hud.fade_out();
+                drop(clear_pass(f.encoder, f.target));
+                return;
+            }
+            let (Some(drawn), layout) = (hud.drawn.take(), hud.layout) else {
+                drop(clear_pass(f.encoder, f.target));
+                return;
+            };
+            // The frame clock a recording's HUD is judged by: see `reshow_due`, and
+            // the reference Windows' `poll` arms its timer from. `wall_dt` measures
+            // from `stepped_at`, which only a stepping frame sets.
+            #[cfg(target_os = "windows")]
+            {
+                hud.last_drawn = Some(now);
+            }
+            self.draw(f, &drawn, layout, target);
+            f.rt.state.drawn = Some(drawn);
         }
     }
-
-    /// Writes `frame`'s buffers through `write` and returns its uniforms,
-    /// for the draw.
-    pub(crate) fn write(
-        &self,
-        frame: &DotFrame,
-        layout: Layout,
-        target: Target,
-        mut write: impl FnMut(&wgpu::Buffer, &[u8]),
-    ) -> DotUniforms {
-        let uniforms = DotUniforms::new(frame, layout, target);
-        if let Some(buffer) = &self.dot_uniforms {
-            write(buffer, bytes(&uniforms));
-        }
-        write(&self.dots, &packed_dots(frame));
-        uniforms
-    }
-
-    /// Clears `view` and draws Dot scope into it.
-    pub(crate) fn draw(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        uniforms: &DotUniforms,
-    ) {
-        self.draw_in(&mut clear_pass(encoder, view), uniforms);
-    }
-
-    fn draw_in(&self, pass: &mut wgpu::RenderPass<'_>, uniforms: &DotUniforms) {
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &self.bind, &[]);
-        if self.dot_uniforms.is_none() {
-            pass.set_immediates(0, bytes(uniforms));
-        }
-        pass.draw(0..3, 0..1);
-    }
-
-    /// Draws Dot scope over what `view` holds, in `target`'s viewport and
-    /// clip only.
-    pub(crate) fn draw_over(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        view: &wgpu::TextureView,
-        target: Target,
-        uniforms: &DotUniforms,
-    ) {
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("hex hud preview"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        self.draw_slot(&mut pass, target, uniforms);
-    }
-
-    /// Draw inside Rune's effect-slot pass, preserving its painter order and
-    /// the containing layer's opacity.
-    pub(crate) fn draw_slot(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        target: Target,
-        uniforms: &DotUniforms,
-    ) {
-        let [x, y, width, height] = target.viewport;
-        pass.set_viewport(x, y, width, height, 0.0, 1.0);
-        let [cx, cy, cw, ch] = target.clip;
-        pass.set_scissor_rect(cx, cy, cw, ch);
-        self.draw_in(pass, uniforms);
-    }
-}
-
-/// A pass over `view` that starts transparent.
-fn clear_pass<'a>(
-    encoder: &'a mut wgpu::CommandEncoder,
-    view: &wgpu::TextureView,
-) -> wgpu::RenderPass<'a> {
-    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("hex hud"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    })
 }
 
 #[cfg(test)]

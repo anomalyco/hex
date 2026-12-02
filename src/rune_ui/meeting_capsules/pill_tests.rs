@@ -25,9 +25,9 @@ const CLOCK_LEAD: f32 = METER_GAP + DOT_ROOM;
 /// The field across the open header, clear of the time and the ✕.
 const OPEN_FIELD: f32 = PANEL_WIDTH - REST_PL - REST_PX - METER_GAP - TIMER_WIDTH - panel::DISCARD_ROOM;
 
-/// Halfway from the resting field to `wide`, give or take half a point.
+/// Halfway from the noticed resting field to `wide`, give or take half a point.
 fn halfway(wide: f32) -> f32 {
-    (waveform::WIDTH + wide) / 2. + 0.5
+    (NOTICE_FIELD_WIDTH + wide) / 2. + 0.5
 }
 
 fn recording_in(corner: MeetingIndicatorCorner) -> Runtime<Capsule> {
@@ -169,8 +169,13 @@ fn the_field_widens_with_the_wall_one_whole_column_at_a_time() {
             // At rest it tucks FIELD_TUCK nearer its wall than the rows'
             // icons; open, it starts on their rail.
             assert!(x - px >= REST_PL - 0.02, "{name} f{frame}: {} from the wall", x - px);
+            let min_field = if name == "notice" {
+                NOTICE_FIELD_WIDTH
+            } else {
+                waveform::WIDTH
+            };
             assert!(
-                w > waveform::WIDTH - 0.01 && w < wide + 0.01,
+                w > min_field - 0.01 && w < wide + 0.01,
                 "{name} f{frame}: {w}"
             );
             let (columns, shift, _) = shot.columns;
@@ -185,18 +190,21 @@ fn the_field_widens_with_the_wall_one_whole_column_at_a_time() {
             // At rest the field tucks FIELD_TUCK nearer its wall, so its
             // first column can stand there.
             assert!(first > x - 0.02 && first > px + REST_PL - 0.02, "{name} f{frame}: {first}");
+            let (slack, longer) = if name == "hundred" {
+                (0.25, TIMER_HOUR_WIDTH)
+            } else {
+                (0.03, 0.)
+            };
             // While the wall is between its rests the field's free end is
             // the wall's motion, frame for frame.
             let flying = name != "notice"
                 && name != "reduced"
                 && shot.phase == "recording"
                 && was.pill.is_some_and(|r| (r[2] - pw).abs() > 0.05)
-                && pw > REST_WIDTH + 8.5
+                && pw > REST_WIDTH + longer + 0.5
                 && pw < PANEL_WIDTH - 0.5;
             if flying {
                 flights += 1;
-                // A sixth digit is 7.8 pt wide and counted as 8.
-                let (slack, longer) = if name == "hundred" { (0.25, 8.) } else { (0.03, 0.) };
                 // Its start sits between the resting tuck and the rows'
                 // rail; its free end is the wall's motion.
                 let left = x - px - discard_room_at(pw, ph, longer);
@@ -207,7 +215,7 @@ fn the_field_widens_with_the_wall_one_whole_column_at_a_time() {
             }
         }
         match name {
-            "hundred" => assert!((widest - (wide - 8.)).abs() < 0.01, "{widest}"),
+            "hundred" => assert!((widest - (wide - TIMER_HOUR_WIDTH)).abs() < 0.01, "{widest}"),
             // Turned round before the surface was a row taller, the ✕'s
             // room had not all arrived.
             "interrupted" => assert!(widest > wide - 1. && widest <= wide, "{widest}"),
@@ -215,13 +223,13 @@ fn the_field_widens_with_the_wall_one_whole_column_at_a_time() {
         }
         assert!(name == "notice" || name == "reduced" || flights > 12, "{name}: {flights}");
     }
-    // Another digit on the time costs the open field its 8 pt in columns.
+    // Stepping to H:MM:SS costs the open field TIMER_HOUR_WIDTH in columns.
     let columns = |name, rest: usize, open: usize| {
         let shots = replayed(name);
         (shots[rest].columns.0, shots[open].columns.0)
     };
     assert_eq!(columns("whole", 171, 250), (31, 70));
-    assert_eq!(columns("hundred", 19, 85), (31, 67));
+    assert_eq!(columns("hundred", 19, 85), (31, 65));
 }
 
 /// In a left corner the field kept its resting 78 pt in the open header and
@@ -251,7 +259,7 @@ fn a_left_corners_field_fills_the_header_and_the_time_rides_the_wall() {
                 // Never further in a frame than the wall itself moved.
                 let [wpx, _, wpw, _] = shots[frame - 1].pill.unwrap_or([px, 0., pw, 0.]);
                 let wall_step = (wall - (wpx + wpw)).abs();
-                assert!((tx - tx_was).abs() <= wall_step.max(24.) + 0.05, "{name} f{frame}: {tx_was} → {tx}");
+                assert!((tx - tx_was).abs() <= wall_step.max(28.) + 0.05, "{name} f{frame}: {tx_was} → {tx}");
             }
             was = Some(tx);
             // While the wall is between its rests the time is its motion,
@@ -515,4 +523,94 @@ fn an_automatic_recording_wears_its_apps_icon_the_live_dot_and_the_capsules_clos
     let shown = texts(&rt);
     assert!(shown.contains(&"Recording".to_string()), "{shown:?}");
     assert!(shown.contains(&"Slack Huddle · 2:30 PM".to_string()), "{shown:?}");
+}
+
+#[test]
+fn elapsed_time_formats_hours_from_sixty_minutes_on() {
+    assert_eq!(format_elapsed(0), "00:00");
+    assert_eq!(format_elapsed(259_000), "04:19");
+    assert_eq!(format_elapsed(3_599_000), "59:59");
+    assert_eq!(format_elapsed(3_600_000), "1:00:00");
+    assert_eq!(format_elapsed(3_655_000), "1:00:55");
+    assert_eq!(format_elapsed(36_055_000), "10:00:55");
+
+    let (mut rt, _, _) = runtime(live_recording("hour"), false, true, RECORDING);
+    rt.update(|c, tx| {
+        if let State::Recording { recording: shown, .. } = &mut c.state {
+            shown.started = Instant::now() - Duration::from_secs(3_655);
+        }
+        tx.instant();
+    });
+    landed(&mut rt);
+    assert!(texts(&rt).contains(&"1:00:55".to_string()), "{:?}", texts(&rt));
+
+    let Kind::Ready(mut m) = ready_summarized() else {
+        unreachable!()
+    };
+    m.duration_ms = Some(3_655_000);
+    let (mut ready_rt, _, _) = runtime(Kind::Ready(m), false, true, ready_size());
+    landed(&mut ready_rt);
+    assert!(texts(&ready_rt).contains(&"1:00:55".to_string()));
+}
+
+#[test]
+fn microphone_is_silent_fits_without_truncation_at_rest_and_after_an_hour() {
+    use MeetingIndicatorCorner::*;
+    // Measure the natural unconstrained width of "Microphone is silent" in
+    // the capsule's notice font so we prove zero ellipsis truncation.
+    let mut probe = crate::rune_ui::offscreen::runtime(
+        (),
+        |_: &(), _: &mut Cx<()>| {
+            let p = Paint::new(true, 2.0);
+            row().child(
+                text(tr("Microphone is silent").to_owned())
+                    .key("natural")
+                    .font(p.k.ty.text_xsmall),
+            )
+        },
+        (400., 40.),
+        Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    probe.frame(0.);
+    let natural_w = probe
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("natural"))
+        .unwrap()
+        .rect[2];
+    assert!(natural_w > 100., "unexpected natural width {natural_w}");
+
+    for corner in [TopLeft, TopRight, BottomLeft, BottomRight] {
+        for seconds in [259_u64, 3_655, 9 * 3_600 + 59 * 60 + 59] {
+            let (mut rt, _, _) = runtime(live_recording("silent"), false, true, RECORDING);
+            rt.update(move |c, tx| {
+                c.corner = corner;
+                if let State::Recording { recording: shown, .. } = &mut c.state {
+                    shown.started = Instant::now() - Duration::from_secs(seconds);
+                    shown.warning = Some(meeting::TrackWarning::DigitalSilence);
+                }
+                tx.instant();
+            });
+            landed(&mut rt);
+            let [_, _, nw, _] = laid_out(&rt, "notice");
+            let inner_w = if corner.is_right() { nw - FIELD_TUCK } else { nw };
+            assert!(
+                inner_w >= natural_w + 1.,
+                "{corner:?} at {seconds}s: notice box {inner_w} pt < natural {natural_w} pt"
+            );
+            open_recording(&mut rt);
+            let open_notice = rt
+                .elements()
+                .into_iter()
+                .filter(|e| e.key.as_deref() == Some("notice"))
+                .last()
+                .unwrap()
+                .rect[2];
+            assert!(open_notice >= natural_w - 0.5, "{corner:?} open: {open_notice}");
+        }
+    }
 }

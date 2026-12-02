@@ -1,5 +1,7 @@
 package ly.anoma.hex.keyboard
 
+import ly.anoma.hex.typing.TypingWord
+
 /** A button the strip shows in its empty line (Labs › Keyboard › Keyboard tools), left to right. */
 internal enum class StripTool { Emoji, Paste, Clipboard, Settings, Undo }
 
@@ -27,4 +29,10 @@ internal object KeyboardTools {
      * text after the cursor is read only once the lab is on and nothing comes before. */
     fun showsInEmptyField(enabled: Boolean, before: String, after: () -> String?): Boolean =
         enabled && before.isEmpty() && after().isNullOrEmpty()
+
+    /** Whether the line after a sentence's end (". ", "! ", "? " or a new line, quotes and brackets allowed before the
+     * space) goes to the tools instead of sentence starters (Labs › Keyboard › Keyboard tools between words, #3235).
+     * [enabled] is that lab and Keyboard tools both on; an empty field is [showsInEmptyField]'s. */
+    fun showsAfterSentence(enabled: Boolean, before: String): Boolean =
+        enabled && before.isNotEmpty() && TypingWord.startsSentence(before)
 }

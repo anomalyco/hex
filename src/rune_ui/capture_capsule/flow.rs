@@ -253,8 +253,9 @@ pub(crate) enum Input {
     Failed(Failure, Option<String>),
     /// An iPhone was cabled (true) or unplugged.
     Phone(bool),
-    /// Annotate started (true) or stopped drawing: the pen lights.
     Drawing(bool),
+    /// Screenshots video clip (hides Annotate's pen and source switcher).
+    Clip(bool),
     /// The recording got its first click, scroll, or stroke: the chips
     /// fold, once they have been seen.
     Worked,
@@ -265,8 +266,8 @@ pub(crate) enum Input {
     OpenList,
     /// Typed into the open list's field.
     Type(String),
-    /// Backspace in the open list's field.
-    Backspace,
+    /// Editing or moving the caret in the open list's field.
+    Edit(crate::capture_host::EditKey),
     /// Up and Down in the open list.
     Move(i32),
     /// Return (or ⇧Return, `always`) in the open list.
@@ -427,6 +428,9 @@ pub(crate) struct List {
     /// How many of `rows`, from the top, are suggestions; the rest are
     /// recent sessions, under their own header.
     pub(crate) suggested: usize,
+    /// The suggestions take the arrow keys (Labs › Arrow keys pick a
+    /// session): the selected row is highlighted and says ⏎ sends.
+    pub(crate) arrows: bool,
 }
 
 impl List {
@@ -660,10 +664,10 @@ impl Pres {
 /// The recording capsule's pen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pen {
-    /// The pen icon; a click turns drawing on.
+    /// Off, On, or Hidden (Screenshots clip).
     Off,
-    /// Drawing: the pen lit; a click turns it off.
     On,
+    Hidden,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -776,6 +780,9 @@ struct Open {
     /// The row the pointer moved onto, until it leaves the row, a key
     /// moves the highlight, or the rows change under it.
     pointed: Option<usize>,
+    /// Labs › Arrow keys pick a session opened these suggestions: the
+    /// arrows move a highlight over them, Return sends it, Escape folds.
+    arrows: bool,
 }
 
 impl Open {
@@ -787,6 +794,16 @@ impl Open {
             back: false,
             shift: false,
             pointed: None,
+            arrows: false,
+        }
+    }
+
+    /// The suggestions a capture opens with under Labs › Arrow keys pick a
+    /// session, the best one highlighted.
+    fn arrows() -> Self {
+        Self {
+            arrows: true,
+            ..Self::suggesting()
         }
     }
 }
@@ -940,8 +957,13 @@ pub(crate) struct Flow {
     /// The capture shortcut presses Paste while it shows (Labs › Shortcut
     /// pastes a capture).
     shortcut_pastes: bool,
+    /// A finished capture opens its top sessions for the arrow keys (Labs ›
+    /// Arrow keys pick a session).
+    arrow_suggestions: bool,
     /// Annotate draws now.
     drawing: bool,
+    /// The active recording is a Screenshots video clip.
+    clip: bool,
     /// A capture that just finished with no screen asked for the
     /// permission helper: it opens once that capture's capsule folds, and
     /// returns to what asked.
@@ -974,7 +996,9 @@ impl Flow {
             undo: Undo::Idle,
             suggest_on_route: true,
             shortcut_pastes: false,
+            arrow_suggestions: false,
             drawing: false,
+            clip: false,
             helper_next: None,
             rule_match: None,
         }
@@ -1391,7 +1415,11 @@ impl Flow {
                 discard_until,
             } => {
                 let discarding = discard_until.is_some_and(|t| self.hovered || now < t);
-                let pen = if self.drawing { Pen::On } else { Pen::Off };
+                let pen = match (self.clip, self.drawing) {
+                    (true, _) => Pen::Hidden,
+                    (false, true) => Pen::On,
+                    (false, false) => Pen::Off,
+                };
                 Pres::Recording {
                     chips: !discarding && chips_until.is_some_and(|t| self.hovered || now < t),
                     phone: self.phone,
@@ -1600,9 +1628,10 @@ mod tests {
         assert_eq!(flow.keys(), None);
         flow.input(Input::OpenList, 9.0);
         assert_eq!(flow.keys(), Some(CapsuleKeys::List));
+        use crate::capture_host::{EditKey, TextStep};
         flow.input(Input::Type("ho".into()), 9.1);
         flow.input(Input::Type("x".into()), 9.2);
-        flow.input(Input::Backspace, 9.3);
+        flow.input(Input::Edit(EditKey::Backspace(TextStep::Char)), 9.3);
         assert_eq!(done(&flow, 9.3).open.unwrap().0.text, "ho");
         flow.input(Input::SendRow(0), 9.4);
         assert_eq!(flow.keys(), None, "a send takes no keys: Undo is a click");
@@ -1616,12 +1645,15 @@ mod tests {
     /// and the caret follows the text.
     #[test]
     fn the_search_field_edits_at_its_caret() {
+        use crate::capture_host::{EditKey, TextStep};
         let mut flow = Flow::new();
         flow.input(Input::Stage(Stage::Recording), 0.0);
-        flow.input(Input::Routed(rule()), 2.0);
+        flow.input(Input::Routed(guess()), 2.0);
         flow.input(Input::OpenList, 9.0);
         let field = |flow: &Flow| done(flow, 9.5).open.unwrap().0;
+        let selected = |flow: &Flow| done(flow, 9.5).open.unwrap().1.selected;
         assert_eq!(field(&flow).text, "");
+        assert!(field(&flow).focused, "opening search focuses its field");
 
         flow.input(Input::Type("hé".into()), 9.1);
         flow.input(Input::Type("x".into()), 9.2);
@@ -1629,17 +1661,57 @@ mod tests {
         assert_eq!(typed.text, "héx");
         assert_eq!(typed.range(), (4, 4), "the caret sits after what's typed");
 
-        flow.input(Input::Backspace, 9.3);
-        flow.input(Input::Backspace, 9.3);
-        let typed = field(&flow);
-        assert_eq!(typed.text, "h");
-        assert_eq!(typed.range(), (1, 1));
+        // Moving the caret keeps the highlighted session row; typing or
+        // deleting text resets the highlight to the top match.
+        flow.input(Input::Type("".into()), 9.21);
+        flow.input(Input::Edit(EditKey::SelectAll), 9.22);
+        assert_eq!(field(&flow).range(), (0, 4));
+        flow.input(Input::Type("se er".into()), 9.23);
+        assert_eq!(field(&flow).text, "se er");
+        flow.input(Input::Edit(EditKey::Backspace(TextStep::Word)), 9.24);
+        assert_eq!(field(&flow).text, "se ");
+        flow.input(Input::Edit(EditKey::Backspace(TextStep::Line)), 9.25);
+        assert_eq!(field(&flow).text, "");
 
-        flow.input(Input::Backspace, 9.4);
-        flow.input(Input::Backspace, 9.4);
-        let typed = field(&flow);
-        assert_eq!(typed.text, "", "Backspace on an empty field does nothing");
-        assert_eq!(typed.range(), (0, 0));
+        flow.input(Input::Move(1), 9.26);
+        assert_eq!(selected(&flow), 1);
+        flow.input(Input::Type("hx".into()), 9.27);
+        assert_eq!(
+            selected(&flow),
+            0,
+            "typing resets row selection to top match"
+        );
+        flow.input(Input::Edit(EditKey::Backspace(TextStep::Line)), 9.28);
+        flow.input(Input::Type("e".into()), 9.29);
+        // Move caret without changing text while multiple sessions match ("SEER", "HEX", "HOME").
+        flow.input(Input::Move(1), 9.30);
+        assert_eq!(selected(&flow), 1);
+        flow.input(
+            Input::Edit(EditKey::Left {
+                step: TextStep::Char,
+                shift: false,
+            }),
+            9.31,
+        );
+        assert_eq!(field(&flow).range(), (0, 0));
+        assert_eq!(
+            selected(&flow),
+            1,
+            "pure caret movement preserves Up/Down row highlight"
+        );
+        flow.input(Input::Type("s".into()), 9.32);
+        assert_eq!(field(&flow).text, "se");
+        assert_eq!(field(&flow).range(), (1, 1));
+        flow.input(Input::Edit(EditKey::Delete(TextStep::Char)), 9.33);
+        assert_eq!(field(&flow).text, "s");
+        flow.input(Input::Edit(EditKey::Backspace(TextStep::Char)), 9.34);
+        flow.input(Input::Edit(EditKey::Backspace(TextStep::Char)), 9.35);
+        assert_eq!(
+            field(&flow).text,
+            "",
+            "Backspace on an empty field does nothing"
+        );
+        assert_eq!(field(&flow).range(), (0, 0));
     }
 
     #[test]

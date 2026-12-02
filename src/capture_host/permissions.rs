@@ -80,21 +80,24 @@ fn need_state(state: PermissionState) -> Option<NeedState> {
     }
 }
 
-/// The first permission a capture lacks, Screen Recording first and only
-/// when `screen` (an iPhone records no screen). Reads Screen Recording
-/// afresh when the cheap check says no, so a grant made since launch
-/// counts.
+/// The first permission a capture lacks among the requested subset. Plain
+/// Screenshots video recordings skip Microphone when "No microphone" is
+/// chosen and don't require Accessibility (they don't attach Annotate ink).
 #[cfg(target_os = "macos")]
-pub fn missing(screen: bool) -> Option<(CaptureNeed, NeedState)> {
+pub fn missing_for(
+    screen: bool,
+    microphone: bool,
+    accessibility: bool,
+) -> Option<(CaptureNeed, NeedState)> {
     let order = [
-        CaptureNeed::ScreenRecording,
-        CaptureNeed::Microphone,
-        CaptureNeed::Accessibility,
+        (CaptureNeed::ScreenRecording, screen),
+        (CaptureNeed::Microphone, microphone),
+        (CaptureNeed::Accessibility, accessibility),
     ];
     order
         .into_iter()
-        .filter(|need| screen || *need != CaptureNeed::ScreenRecording)
-        .find_map(|need| state_of(need, true).map(|state| (need, state)))
+        .filter(|(_, needed)| *needed)
+        .find_map(|(need, _)| state_of(need, true).map(|state| (need, state)))
 }
 
 /// How `need` stands now: `None` once a capture can use it. Never blocks
@@ -130,7 +133,11 @@ pub fn state_of(need: CaptureNeed, fresh: bool) -> Option<NeedState> {
 
 /// Linux asks nothing of the person before a capture: the portal asks.
 #[cfg(not(target_os = "macos"))]
-pub fn missing(_screen: bool) -> Option<(CaptureNeed, NeedState)> {
+pub fn missing_for(
+    _screen: bool,
+    _microphone: bool,
+    _accessibility: bool,
+) -> Option<(CaptureNeed, NeedState)> {
     None
 }
 

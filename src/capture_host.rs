@@ -1,6 +1,5 @@
 //! Annotate (macOS, Linux, and Windows): Scrawl's capture engine, the
-//! `scrawl-capture` crate, hosted inside Hex (`docs/features/capture.md`,
-//! `docs/hex-annotation.md`). Everything here is shared; what differs
+//! `scrawl-capture` crate, hosted inside Hex (`docs/hex-annotation.md`). Everything here is shared; what differs
 //! by OS is the engine's own platform adapter (ScreenCaptureKit; the portal,
 //! PipeWire and VA-API; or Windows.Graphics.Capture), where the audio
 //! timeline comes from (`DictationAudio` on macOS, the Linux and Windows
@@ -64,11 +63,14 @@ use scrawl_capture::model::WordTiming;
 use scrawl_capture::transcribe::Transcriber;
 
 pub(crate) mod annotate_read;
+mod capsule_keys;
 mod drawing;
 // `hex annotate`'s folder commands; Windows has no control transport for
 // them yet.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 mod library;
+#[cfg(test)]
+mod log_privacy_tests;
 mod microphone;
 mod outcomes;
 mod own_windows;
@@ -423,7 +425,8 @@ impl Sealed for scrawl_capture::capture::SealedCapture {
         tracing::info!(
             bundle = %finished.dir.display(),
             duration_ms = finished.duration_ms,
-            summary = %finished.summary,
+            // Counts only: the summary holds the capture's transcript.
+            summary_chars = finished.summary.chars().count(),
             "capture written"
         );
         Ok(Written {
@@ -476,6 +479,7 @@ fn start_request(
     bundle: PathBuf,
     target: Target,
     movie: MovieQuality,
+    clip: bool,
 ) -> Start {
     // Only a screen goes through the portal's remembered output; a window is
     // picked each time and an iPhone never asks.
@@ -494,10 +498,11 @@ fn start_request(
         target,
         bundle_dir: Some(bundle),
         audio: AudioIn::External,
-        window_log: true,
+        window_log: !clip,
         note: None,
         movie,
         portal_token,
+        clip,
     }
 }
 
@@ -1525,11 +1530,26 @@ impl CaptureHost {
             return Ok(self.report(false, None));
         }
         if let Some(refused) = self.refuse_start() {
+            if clip && !cfg!(test) {
+                tracing::warn!(?refused, "clip start refused");
+                crate::feedback::play(crate::feedback::Tone::Error);
+            }
             return Ok(refused);
         }
+        // A Screenshots recording keeps the microphone it asks for; every
+        // other capture copies the dictation timeline.
+        let screenshots = clip.then(crate::app_settings::screenshot_settings);
+        let choice = match &screenshots {
+            Some(settings) => {
+                microphone::Choice::of(&settings.record_microphone, audio.device_name().as_deref())
+            }
+            None => microphone::Choice::Timeline,
+        };
+        let silent = choice == microphone::Choice::Silent;
         // Never in tests: their engine records no screen.
         if !cfg!(test)
-            && let Some((need, _)) = permissions::missing(target != CaptureTarget::Phone)
+            && let Some((need, _)) =
+                permissions::missing_for(target != CaptureTarget::Phone, !silent, !clip)
         {
             // A Screenshots recording (`clip`) goes back to its picker once
             // the grant is made; any other capture records the screen.
@@ -1540,6 +1560,9 @@ impl CaptureHost {
             ));
         }
         let Some((jobs, _)) = &self.finisher else {
+            if clip && !cfg!(test) {
+                crate::feedback::play(crate::feedback::Tone::Error);
+            }
             return Ok(ControlReply::error("busy", "Hex is stopping"));
         };
         self.ended.retain(|collector| !collector.is_finished());
@@ -1547,20 +1570,15 @@ impl CaptureHost {
             .captures_dir
             .clone()
             .unwrap_or_else(|| crate::app_settings::capture_settings().captures_dir());
-        let bundle = new_bundle_dir(&captures_dir)?;
-        let (sink, chunks) = mpsc::sync_channel(SINK_CAPACITY);
-        // A Screenshots recording keeps the microphone it asks for; every
-        // other capture copies the dictation timeline.
-        let screenshots = clip.then(crate::app_settings::screenshot_settings);
-        let choice = match &screenshots {
-            Some(settings) => {
-                microphone::Choice::of(&settings.record_microphone, audio.device_name().as_deref())
-            }
-            None => microphone::Choice::Timeline,
+        let bundle_parent = if clip {
+            captures_dir.join(".clip-staging")
+        } else {
+            captures_dir
         };
+        let bundle = new_bundle_dir(&bundle_parent)?;
+        let (sink, chunks) = mpsc::sync_channel(SINK_CAPACITY);
         // "While dictating" quiets the computer for a voice over it; a
         // recording of the computer's own sound, or with no voice, keeps it.
-        let silent = choice == microphone::Choice::Silent;
         let quiet = if screenshots
             .as_ref()
             .is_some_and(|settings| !wants_quiet(settings.record_system_audio, &choice))
@@ -1580,7 +1598,9 @@ impl CaptureHost {
         // Unfinished from here until its collector or the finisher settles
         // it, whatever stop or cancel does meanwhile.
         lock(&self.outcomes).start(bundle.clone(), now, target.kind(), clip);
-        self.input.recording(Some(&bundle));
+        if !clip {
+            self.input.recording(Some(&bundle));
+        }
         let (seal, sealed) = mpsc::sync_channel(1);
         let collector = {
             let engine = self.engine.clone();
@@ -1594,10 +1614,10 @@ impl CaptureHost {
                     let movie = movie_for(clip, &crate::app_settings::screenshot_settings());
                     let start = engine
                         .target(target)
-                        .map(|target| start_request(now, recording.clone(), target, movie));
+                        .map(|target| start_request(now, recording.clone(), target, movie, clip));
                     collect(
                         &*engine, start, &recording, chunks, sealed, &jobs, &outcomes, &input,
-                        silent,
+                        silent, clip,
                     );
                 })
                 .inspect_err(|error| {
@@ -2374,52 +2394,10 @@ impl CaptureShortcut {
     }
 }
 
-/// The keys the capsule takes from Hex's tap while it is on screen: it never
-/// takes focus, so these never reach the app in front. Windows hands them over
-/// from its keyboard hook, where the overlay never takes the keyboard either.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CapsuleKeys {
-    /// The picker: the capture shortcut ([`CapsuleKey::Shortcut`]) and Escape.
-    Picker,
-    /// The open list: every key press without ⌘ or ⌃ (Ctrl, Alt or the Windows
-    /// key on Windows) that isn't one of Hex's shortcuts.
-    List,
-    /// A capture's suggestions: the capture shortcut, which opens the
-    /// search ([`CapsuleKey::Shortcut`]), Shift, and a mouse press
-    /// ([`CapsuleKey::Press`]) that may fold them. `cycle`: Return and Tab
-    /// too, for the toast that offers one guess at a time. `search`: the
-    /// pointer moved onto them, so a key that types text
-    /// ([`opens_search`]) starts the search with it.
-    Suggest { cycle: bool, search: bool },
-}
-
-#[cfg_attr(target_os = "linux", allow(dead_code))]
-/// A key the capsule gets from Hex's tap, or from the Windows keyboard hook.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CapsuleKey {
-    /// The capture shortcut: the picker records what it is on, and the
-    /// suggestions open the search.
-    Shortcut,
-    Escape,
-    /// What a key types in the list, in the active layout.
-    Text(String),
-    Backspace,
-    Up,
-    Down,
-    /// Return or Enter, ⇧ for always.
-    Return {
-        shift: bool,
-    },
-    /// Tab, ⇧ for back: the toast's next guess.
-    Tab {
-        shift: bool,
-    },
-    /// Shift went down (true) or up while the list or suggestions show.
-    Shift(bool),
-    /// A mouse button went down anywhere, while the list is open. The click
-    /// still reaches the app under it.
-    Press,
-}
+use capsule_keys::takes;
+pub use capsule_keys::{CapsuleKey, CapsuleKeys, EditKey, TextStep};
+#[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
+pub use capsule_keys::{ListTap, list_key};
 
 type OnCapsuleKey = Arc<dyn Fn(CapsuleKey) + Send + Sync>;
 
@@ -2440,7 +2418,8 @@ fn keys_code(keys: Option<CapsuleKeys>) -> u8 {
         None => 0,
         Some(CapsuleKeys::Picker) => 1,
         Some(CapsuleKeys::List) => 4,
-        Some(CapsuleKeys::Suggest { .. }) => 6,
+        // The tap reads both the same way: [`takes`] tells them apart.
+        Some(CapsuleKeys::Suggest { .. } | CapsuleKeys::Arrows { .. }) => 6,
     }
 }
 
@@ -2525,7 +2504,7 @@ pub fn suggesting() -> bool {
 pub fn takes_text() -> bool {
     grab().as_ref().is_some_and(|grab| match grab.keys {
         CapsuleKeys::List => true,
-        CapsuleKeys::Suggest { search, .. } => search,
+        CapsuleKeys::Suggest { search, .. } | CapsuleKeys::Arrows { search } => search,
         CapsuleKeys::Picker => false,
     })
 }
@@ -2539,71 +2518,7 @@ pub fn capsule_key(key: CapsuleKey) -> bool {
     on_key.map(|on_key| on_key(key)).is_some()
 }
 
-fn takes(keys: CapsuleKeys, key: &CapsuleKey) -> bool {
-    match (keys, key) {
-        (CapsuleKeys::Picker, CapsuleKey::Shortcut | CapsuleKey::Escape) => true,
-        (
-            CapsuleKeys::Suggest { .. },
-            CapsuleKey::Shortcut | CapsuleKey::Press | CapsuleKey::Shift(_),
-        ) => true,
-        (
-            CapsuleKeys::Suggest {
-                cycle: true,
-                search: true,
-            },
-            CapsuleKey::Return { shift: false } | CapsuleKey::Tab { .. },
-        ) => true,
-        (CapsuleKeys::Suggest { search: true, .. }, CapsuleKey::Text(typed)) => opens_search(typed),
-        (CapsuleKeys::List, key) => !matches!(key, CapsuleKey::Shortcut),
-        _ => false,
-    }
-}
-
-/// Whether `typed` over the suggestions starts a search with it: text
-/// that begins with something other than a space.
-pub fn opens_search(typed: &str) -> bool {
-    typed.chars().next().is_some_and(|c| !c.is_whitespace())
-}
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-/// What the tap does with a key press while the list is open.
-#[derive(Debug, Eq, PartialEq)]
-pub enum ListTap {
-    /// Not the list's: ⌘ or ⌃ held, or one of Hex's shortcuts.
-    Pass,
-    /// Kept from the app; the list does nothing with it.
-    Swallow,
-    Key(CapsuleKey),
-}
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-/// The list's reading of a key press, `typed` being what it types in the
-/// active layout.
-pub fn list_key(code: u16, flags: u64, typed: &str) -> ListTap {
-    const COMMAND: u64 = 1 << 20;
-    const CONTROL: u64 = 1 << 18;
-    const SHIFT: u64 = 1 << 17;
-    if flags & (COMMAND | CONTROL) != 0 {
-        return ListTap::Pass;
-    }
-    let key = match code {
-        53 => CapsuleKey::Escape,
-        36 | 76 => CapsuleKey::Return {
-            shift: flags & SHIFT != 0,
-        },
-        48 => CapsuleKey::Tab {
-            shift: flags & SHIFT != 0,
-        },
-        126 => CapsuleKey::Up,
-        125 => CapsuleKey::Down,
-        51 => CapsuleKey::Backspace,
-        _ => match typed.chars().next() {
-            Some(_) if !typed.chars().any(char::is_control) => CapsuleKey::Text(typed.into()),
-            _ => return ListTap::Swallow,
-        },
-    };
-    ListTap::Key(key)
-}
+// `ListTap` and `list_key` live in `capsule_keys`.
 
 /// Waits for `thread` until `deadline`, then leaves it running.
 fn join_by(thread: JoinHandle<()>, deadline: Instant, name: &str) {
@@ -2874,12 +2789,13 @@ fn collect(
     outcomes: &SharedOutcomes,
     input: &LiveInput,
     silent: bool,
+    clip: bool,
 ) {
     let bundle = bundle.to_path_buf();
     let capture = start.and_then(|start| {
         let t0 = CaptureInstant::from_nanos(start.t0_boot_ns);
         let capture = engine.start(start)?;
-        if let Some(sink) = capture.input() {
+        if !clip && let Some(sink) = capture.input() {
             let shift = modifiers(scrawl_capture::capture::modifier_flags()).shift;
             input.attach(&bundle, sink, t0, shift, outcomes);
         }
@@ -2896,7 +2812,11 @@ fn collect(
             return;
         }
     };
-    let mut timeline = Timeline::new(t0, bundle.join("audio.wav"));
+    let mut timeline = if clip && !silent {
+        Timeline::new_for_clip(t0, bundle.join("audio.wav"))
+    } else {
+        Timeline::new(t0, bundle.join("audio.wav"))
+    };
     // A Screenshots recording goes to its card, never the router.
     let routed = !lock(outcomes).is_clip(&bundle);
     let prepared = routed
@@ -3307,15 +3227,15 @@ mod tests {
         assert_eq!(
             movie_for(true, &defaults),
             MovieQuality::Full(MovieSize {
-                one_x: true,
+                one_x: false,
                 long_edge: None,
                 fps: 30,
-                quality: 50,
+                quality: 70,
                 system_audio: false,
             })
         );
         let full = ScreenshotSettings {
-            scale_to_1x: false,
+            scale_to_1x: true,
             max_resolution: MaxResolution::P1080,
             frame_rate: 60,
             quality: RecordingQuality::Low,
@@ -3324,10 +3244,10 @@ mod tests {
         assert_eq!(
             movie_for(true, &full),
             MovieQuality::Full(MovieSize {
-                one_x: false,
+                one_x: true,
                 long_edge: Some(1920),
                 fps: 60,
-                quality: 20,
+                quality: 30,
                 system_audio: false,
             })
         );
@@ -3338,6 +3258,7 @@ mod tests {
             PathBuf::new(),
             Target::ActiveDisplay,
             MovieQuality::Compact,
+            false,
         );
         assert_eq!(start.movie, MovieQuality::Compact);
     }
@@ -5105,7 +5026,12 @@ mod tests {
         assert!(!capsule_key(CapsuleKey::Text(" ".into())));
         for key in [
             CapsuleKey::Escape,
-            CapsuleKey::Backspace,
+            CapsuleKey::Edit(EditKey::Backspace(TextStep::Char)),
+            CapsuleKey::Edit(EditKey::SelectAll),
+            CapsuleKey::Edit(EditKey::Left {
+                step: TextStep::Char,
+                shift: false,
+            }),
             CapsuleKey::Up,
             CapsuleKey::Down,
             CapsuleKey::Return { shift: false },
@@ -5128,6 +5054,25 @@ mod tests {
         assert!(capsule_key(CapsuleKey::Tab { shift: false }));
         assert!(capsule_key(CapsuleKey::Return { shift: false }));
         assert!(!capsule_key(CapsuleKey::Return { shift: true }));
+        // Labs › Arrow keys pick a session: the arrows, Return and Escape
+        // too, but still no typing until the pointer is on them.
+        second.set(CapsuleKeys::Arrows { search: false });
+        assert!(suggesting());
+        for key in [
+            CapsuleKey::Up,
+            CapsuleKey::Down,
+            CapsuleKey::Return { shift: false },
+            CapsuleKey::Return { shift: true },
+            CapsuleKey::Escape,
+            CapsuleKey::Shortcut,
+        ] {
+            assert!(capsule_key(key.clone()), "{key:?}");
+        }
+        assert!(!capsule_key(CapsuleKey::Text("h".into())));
+        assert!(!capsule_key(CapsuleKey::Tab { shift: false }));
+        assert!(!capsule_key(CapsuleKey::Edit(EditKey::Backspace(
+            TextStep::Char
+        ))));
         second.set(CapsuleKeys::List);
         assert!(!suggesting());
         assert!(list_open() && !wants_escape());
@@ -5157,6 +5102,12 @@ mod tests {
                 (2, CapsuleKey::Text("É".into())),
                 (2, CapsuleKey::Tab { shift: false }),
                 (2, CapsuleKey::Return { shift: false }),
+                (2, CapsuleKey::Up),
+                (2, CapsuleKey::Down),
+                (2, CapsuleKey::Return { shift: false }),
+                (2, CapsuleKey::Return { shift: true }),
+                (2, CapsuleKey::Escape),
+                (2, CapsuleKey::Shortcut),
                 (2, CapsuleKey::Text("ho".into())),
                 (2, CapsuleKey::Press),
             ]
@@ -5179,15 +5130,64 @@ mod tests {
         assert_eq!(list_key(48, 0, "\t"), key(CapsuleKey::Tab { shift: false }));
         assert_eq!(list_key(126, 0, ""), key(CapsuleKey::Up));
         assert_eq!(list_key(125, 0, ""), key(CapsuleKey::Down));
-        assert_eq!(list_key(51, 0, "\u{7f}"), key(CapsuleKey::Backspace));
+        assert_eq!(
+            list_key(51, 0, "\u{7f}"),
+            key(CapsuleKey::Edit(EditKey::Backspace(TextStep::Char)))
+        );
+        assert_eq!(
+            list_key(51, option, "\u{7f}"),
+            key(CapsuleKey::Edit(EditKey::Backspace(TextStep::Word)))
+        );
+        assert_eq!(
+            list_key(51, command, "\u{7f}"),
+            key(CapsuleKey::Edit(EditKey::Backspace(TextStep::Line)))
+        );
+        assert_eq!(
+            list_key(117, 0, "\u{f728}"),
+            key(CapsuleKey::Edit(EditKey::Delete(TextStep::Char)))
+        );
+        assert_eq!(
+            list_key(123, 0, ""),
+            key(CapsuleKey::Edit(EditKey::Left {
+                step: TextStep::Char,
+                shift: false,
+            }))
+        );
+        assert_eq!(
+            list_key(124, option | shift, ""),
+            key(CapsuleKey::Edit(EditKey::Right {
+                step: TextStep::Word,
+                shift: true,
+            }))
+        );
+        assert_eq!(
+            list_key(123, command, ""),
+            key(CapsuleKey::Edit(EditKey::Left {
+                step: TextStep::Line,
+                shift: false,
+            }))
+        );
+        assert_eq!(
+            list_key(115, 0, ""),
+            key(CapsuleKey::Edit(EditKey::Home { shift: false }))
+        );
+        assert_eq!(
+            list_key(119, shift, ""),
+            key(CapsuleKey::Edit(EditKey::End { shift: true }))
+        );
+        assert_eq!(
+            list_key(0, command, "a"),
+            key(CapsuleKey::Edit(EditKey::SelectAll))
+        );
         // Digits are typed, never picks: session names have numbers.
         assert_eq!(list_key(18, 0, "1"), key(CapsuleKey::Text("1".into())));
         assert_eq!(list_key(19, shift, "@"), key(CapsuleKey::Text("@".into())));
         assert_eq!(list_key(29, 0, "0"), key(CapsuleKey::Text("0".into())));
         assert_eq!(list_key(18, option, "¡"), key(CapsuleKey::Text("¡".into())));
         assert_eq!(list_key(4, shift, "H"), key(CapsuleKey::Text("H".into())));
-        assert_eq!(list_key(123, 0, ""), ListTap::Swallow);
+        assert_eq!(list_key(116, 0, ""), ListTap::Swallow);
         assert_eq!(list_key(9, command, "v"), ListTap::Pass);
+        assert_eq!(list_key(0, command | shift, "a"), ListTap::Pass);
         assert_eq!(list_key(53, control, "\u{1b}"), ListTap::Pass);
     }
 
@@ -5378,7 +5378,7 @@ mod tests {
                 word_lag(*model),
                 Some(lag),
                 "{} has a new pinned file: measure its word lag again \
-                 (docs/features/capture.md) before keeping the correction",
+                 (docs/hex-annotation.md) before keeping the correction",
                 model.as_str()
             );
         }

@@ -121,7 +121,7 @@ extension KeyboardLayout {
         let landscape = orientation == .landscape
         let small = (landscape ? 1.02 : 1.046) * reference
         let wide = (landscape ? 1.61 : 1.679) * reference
-        let pageKey: (KeyKind, String) = layer == .letters ? (.layerSwitch(.numbers), "123") : (.layerSwitch(.letters), "ABC")
+        let pageKey: (KeyKind, String) = layer == .letters ? (.layerSwitch(.numbers), "123") : (.layerSwitch(.letters), language.lettersKeyLabel)
         var lead: [(KeyKind, CGFloat, String)] = []
         if showsGlobe { lead.append((.globe, small, "globe")) }
         lead.append((pageKey.0, small, pageKey.1))

@@ -79,34 +79,98 @@ fn watches(pasted: bool, copied: bool, sent: bool) -> bool {
     pasted && !copied && !sent
 }
 
-/// `entries` with `terms` added as plain terms, through
-/// [`vocabulary::add`], so `hex vocabulary add`'s rules apply: a term
-/// already listed in any case changes nothing. Returns the list and the terms
-/// actually added.
+/// `entries` with `terms` added as plain terms and `promoted` confusion pairs
+/// attached to their target term's `sounds_like` list through
+/// [`vocabulary::add`]. Returns the updated list, newly added terms, and how
+/// many entries or spellings changed.
+fn with_corrections(
+    entries: &[VocabularyEntry],
+    terms: &[String],
+    promoted: &[crate::dictation::correction_terms::ConfusionCandidate],
+) -> (Vec<VocabularyEntry>, Vec<String>, usize) {
+    let mut list = entries.to_vec();
+    let mut added = Vec::new();
+    let mut changes = 0;
+    for term in terms {
+        if matches!(vocabulary::add(&mut list, term, &[]), Ok(true)) {
+            added.push(term.clone());
+            changes += 1;
+        }
+    }
+    for pair in promoted {
+        if matches!(
+            vocabulary::add(&mut list, &pair.term, std::slice::from_ref(&pair.misheard)),
+            Ok(true)
+        ) {
+            changes += 1;
+        }
+    }
+    (list, added, changes)
+}
+
+#[cfg(test)]
 fn with_terms(
     entries: &[VocabularyEntry],
     terms: &[String],
 ) -> (Vec<VocabularyEntry>, Vec<String>) {
-    let mut list = entries.to_vec();
-    let mut added = Vec::new();
-    for term in terms {
-        if matches!(vocabulary::add(&mut list, term, &[]), Ok(true)) {
-            added.push(term.clone());
-        }
-    }
+    let (list, added, _) = with_corrections(entries, terms, &[]);
     (list, added)
+}
+
+/// Evaluates one finished watch's edit while `lab_enabled` and `stop.learns()`
+/// hold, updating the owner-only bounded confusion-pair store at `pairs_path`
+/// and returning `(updated_vocabulary, changes_made)`.
+#[cfg(test)]
+fn learn_from_edit(
+    lab_enabled: bool,
+    stop: Stop,
+    baseline: &str,
+    inserted: &str,
+    latest: &str,
+    known: &[VocabularyEntry],
+    pairs_path: Option<&std::path::Path>,
+) -> (Vec<VocabularyEntry>, usize) {
+    if !lab_enabled || !stop.learns() {
+        return (known.to_vec(), 0);
+    }
+    let terms =
+        crate::dictation::correction_terms::learned_terms(baseline, inserted, latest, known);
+    let candidates = crate::dictation::correction_terms::learned_confusion_pairs(
+        baseline, inserted, latest, known,
+    );
+    if terms.is_empty() && candidates.is_empty() {
+        return (known.to_vec(), 0);
+    }
+    let promoted = match (pairs_path, candidates.is_empty()) {
+        (Some(path), false) => {
+            let mut store = crate::dictation::correction_pairs::load_from(path);
+            let (promoted, dirty) =
+                crate::dictation::correction_pairs::record_pairs(&mut store, &candidates);
+            if dirty && let Err(error) = crate::dictation::correction_pairs::save_to(path, &store) {
+                tracing::warn!(%error, "could not save learned correction pairs");
+            }
+            promoted
+        }
+        _ => Vec::new(),
+    };
+    let (updated, _, changes) = with_corrections(known, &terms, &promoted);
+    (updated, changes)
 }
 
 /// Starts a watch when a finished output really pasted `inserted` into a
 /// field: not a copy, not a YOLO send, and only while Labs › Learn from
 /// corrections is on. Runs on the ordered output worker, so the field is the
-/// one the paste just reached; the watch thread only reads it.
+/// one the paste just reached; the watch thread only reads it. `generation`
+/// is [`crate::paste::paste_generation`] read right after the paste: a YOLO
+/// paste whose Return never went starts its watch later, and a newer paste in
+/// between must look newer to it.
 #[cfg(target_os = "macos")]
 pub(crate) fn watch_paste(
     inserted: &str,
     target: crate::parakeet::TranscriptionTarget,
     mode: crate::paste::PasteMode,
     sent: bool,
+    generation: u64,
 ) {
     let pasted = matches!(
         target,
@@ -121,10 +185,10 @@ pub(crate) fn watch_paste(
     {
         return;
     }
-    // Before the field is captured: a newer paste landing between the two
-    // must look newer to this watch, never become the paste it believes it
-    // belongs to.
-    let generation = crate::paste::paste_generation();
+    // A newer paste already landed: the field in front is not this one's.
+    if crate::paste::paste_generation() != generation {
+        return;
+    }
     let Some(focus) = crate::dictation::context::frontmost_pid()
         .and_then(crate::accessibility::PasteFocus::capture)
     else {
@@ -232,32 +296,50 @@ fn tick(
     reading(crate::paste::paste_generation() == generation, text)
 }
 
-/// Learns from the field's final text and saves the terms. Returns how many
-/// terms were added.
+/// Learns from the field's final text while Labs › Learn from corrections is
+/// still on, updating the bounded confusion-pair store and saving any new
+/// terms or `>= 2`-hit `sounds_like` promotions. Returns how many vocabulary
+/// updates were saved.
 #[cfg(target_os = "macos")]
 fn finish(stop: Stop, baseline: &str, inserted: &str, latest: &str) -> usize {
-    if !stop.learns() {
+    if !stop.learns() || !crate::labs::learn_from_corrections() {
         return 0;
     }
-    let terms = crate::dictation::correction_terms::learned_terms(
-        baseline,
-        inserted,
-        latest,
-        &vocabulary::entries(),
+    let known = vocabulary::entries();
+    let terms =
+        crate::dictation::correction_terms::learned_terms(baseline, inserted, latest, &known);
+    let candidates = crate::dictation::correction_terms::learned_confusion_pairs(
+        baseline, inserted, latest, &known,
     );
-    if terms.is_empty() {
+    if terms.is_empty() && candidates.is_empty() {
         return 0;
     }
-    save(&terms)
+    let pairs_path = crate::app_paths::correction_pairs_file().ok();
+    let promoted = match pairs_path.as_deref() {
+        Some(path) if !candidates.is_empty() => {
+            let mut store = crate::dictation::correction_pairs::load_from(path);
+            let (promoted, dirty) =
+                crate::dictation::correction_pairs::record_pairs(&mut store, &candidates);
+            if dirty && let Err(error) = crate::dictation::correction_pairs::save_to(path, &store) {
+                tracing::warn!(%error, "could not save learned correction pairs");
+            }
+            promoted
+        }
+        _ => Vec::new(),
+    };
+    if terms.is_empty() && promoted.is_empty() {
+        return 0;
+    }
+    save(&terms, &promoted)
 }
 
-/// Saves `terms` the way `hex vocabulary add` does: read the saved
-/// settings, add each new term through [`vocabulary::add`], and write the
-/// list in one update, which also applies it to this process. The open
-/// window adopts the save through the runtime's own settings reload. Returns
-/// how many terms were added.
+/// Saves `terms` and `>= 2`-hit `promoted` `sounds_like` spellings in one
+/// `AppSettings` update, which also applies the updated list to this process.
 #[cfg(target_os = "macos")]
-fn save(terms: &[String]) -> usize {
+fn save(
+    terms: &[String],
+    promoted: &[crate::dictation::correction_terms::ConfusionCandidate],
+) -> usize {
     let mut settings = match crate::app_settings::AppSettings::load() {
         Ok(settings) => settings,
         Err(error) => {
@@ -266,8 +348,8 @@ fn save(terms: &[String]) -> usize {
         }
     };
     let base = settings.clone();
-    let (entries, added) = with_terms(&settings.vocabulary, terms);
-    if added.is_empty() {
+    let (entries, _, changes) = with_corrections(&settings.vocabulary, terms, promoted);
+    if changes == 0 {
         return 0;
     }
     settings.vocabulary = entries;
@@ -278,7 +360,7 @@ fn save(terms: &[String]) -> usize {
     if let Some(runtime) = crate::macos_rune::runtime() {
         let _ = runtime.send(crate::macos_rune::Request::ReloadSettings);
     }
-    added.len()
+    changes
 }
 
 #[cfg(test)]
@@ -370,5 +452,112 @@ mod tests {
         let (list, added) = with_terms(&full, &["Late term".to_owned()]);
         assert!(added.is_empty());
         assert_eq!(list, full);
+    }
+
+    #[test]
+    fn two_hit_flywheel_promotes_to_sounds_like_only_on_second_edit_and_respects_lab_gate() {
+        let dir =
+            std::env::temp_dir().join(format!("hex-correction-flywheel-{}-1", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pairs_path = dir.join("correction-pairs.json");
+
+        // Lab off: nothing is diffed, stored, or learned.
+        let (vocab, changes) = learn_from_edit(
+            false,
+            Stop::Focus,
+            "please ask rowan ak tomorrow",
+            "ask rowan ak",
+            "please ask Raunak tomorrow",
+            &[],
+            Some(&pairs_path),
+        );
+        assert_eq!(changes, 0);
+        assert!(vocab.is_empty());
+        assert!(!pairs_path.exists());
+
+        // 1st edit with lab on: adds plain term "Raunak", records count=1, does NOT promote sounds_like.
+        let (vocab, changes) = learn_from_edit(
+            true,
+            Stop::Focus,
+            "please ask rowan ak tomorrow",
+            "ask rowan ak",
+            "please ask Raunak tomorrow",
+            &[],
+            Some(&pairs_path),
+        );
+        assert_eq!(changes, 1);
+        assert_eq!(vocab, [entry("Raunak", &[])]);
+
+        let raw_json = std::fs::read_to_string(&pairs_path).unwrap();
+        assert!(
+            !raw_json.contains("please") && !raw_json.contains("tomorrow"),
+            "surrounding sentence text must never be persisted: {raw_json}"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&pairs_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // 2nd identical edit: promotes "rowan ak" into "Raunak"'s sounds_like!
+        let (vocab, changes) = learn_from_edit(
+            true,
+            Stop::Timeout,
+            "we told rowan ak already",
+            "told rowan ak",
+            "we told Raunak already",
+            &vocab,
+            Some(&pairs_path),
+        );
+        assert_eq!(changes, 1);
+        assert_eq!(vocab, [entry("Raunak", &["rowan ak"])]);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stopwords_and_unrelated_edits_never_promote_and_storage_stays_bounded() {
+        use crate::dictation::correction_pairs::{
+            MAX_STORED_PAIRS, load_from, record_pairs, save_to,
+        };
+        use crate::dictation::correction_terms::ConfusionCandidate;
+
+        let dir =
+            std::env::temp_dir().join(format!("hex-correction-flywheel-{}-2", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let pairs_path = dir.join("correction-pairs.json");
+
+        let mut vocab = vec![entry("Raunak", &[])];
+        for _ in 0..4 {
+            // Stopword ("the") and unrelated name ("Bob") must never promote.
+            let (next, _) = learn_from_edit(
+                true,
+                Stop::Focus,
+                "talk to the team and Bob today",
+                "talk to the team and Bob today",
+                "talk to Raunak team and Raunak today",
+                &vocab,
+                Some(&pairs_path),
+            );
+            vocab = next;
+        }
+        assert_eq!(vocab, [entry("Raunak", &[])]);
+
+        let mut store = Vec::new();
+        let bulk: Vec<ConfusionCandidate> = (0..600)
+            .map(|idx| ConfusionCandidate {
+                term: format!("Qdrant{idx}"),
+                misheard: format!("quadrant{idx}"),
+            })
+            .collect();
+        let (promoted, dirty) = record_pairs(&mut store, &bulk);
+        assert!(dirty);
+        assert!(promoted.is_empty());
+        assert_eq!(store.len(), MAX_STORED_PAIRS);
+        save_to(&pairs_path, &store).unwrap();
+        assert_eq!(load_from(&pairs_path).len(), MAX_STORED_PAIRS);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

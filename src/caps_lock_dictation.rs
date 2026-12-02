@@ -171,6 +171,7 @@ impl LedModel {
             | DictationIndicatorEvent::Failed { .. } => self.capture = CaptureState::Idle,
             DictationIndicatorEvent::ConfigureDotScope(_)
             | DictationIndicatorEvent::DemoVoice
+            | DictationIndicatorEvent::Holding(_)
             | DictationIndicatorEvent::Transcribing { .. }
             | DictationIndicatorEvent::Processing { .. } => {}
         }

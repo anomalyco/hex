@@ -650,9 +650,12 @@ pub fn replay(saved: Evidence, bundle: &ScrawlBundle, apps: &[(String, PathBuf)]
             | Source::Terminal
             | Source::Document => true,
             Source::Title => clue.note.starts_with(TERMINAL_TITLE),
-            Source::Named | Source::AppRule | Source::Viewed | Source::App | Source::Speech => {
-                false
-            }
+            Source::Named
+            | Source::AppRule
+            | Source::Viewed
+            | Source::App
+            | Source::Speech
+            | Source::LastPick => false,
         })
         .collect();
     clues.extend(bundle_clues(bundle, &saved.candidates, apps));
@@ -1281,21 +1284,21 @@ mod tests {
         let status = serde_json::json!({
             "TCP": {"4948": {"HTTPS": true}},
             "Web": {
-                "studio.example.ts.net:4948": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:4948"}}},
-                "studio.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}},
-                "studio.example.ts.net:9000": {"Handlers": {"/": {"Proxy": "https://example.com"}}}
+                "devbox.example.ts.net:4948": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:4948"}}},
+                "devbox.example.ts.net:8443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:3000"}}},
+                "devbox.example.ts.net:9000": {"Handlers": {"/": {"Proxy": "https://example.com"}}}
             }
         });
         assert_eq!(
-            serve_target(&status, "studio.example.ts.net", 4948),
+            serve_target(&status, "devbox.example.ts.net", 4948),
             Some(4948)
         );
         assert_eq!(
-            serve_target(&status, "studio.example.ts.net", 8443),
+            serve_target(&status, "devbox.example.ts.net", 8443),
             Some(3000)
         );
-        assert_eq!(serve_target(&status, "studio.example.ts.net", 9000), None);
-        assert_eq!(serve_target(&status, "studio.example.ts.net", 1), None);
+        assert_eq!(serve_target(&status, "devbox.example.ts.net", 9000), None);
+        assert_eq!(serve_target(&status, "devbox.example.ts.net", 1), None);
         assert_eq!(serve_target(&serde_json::json!({}), "x", 1), None);
     }
 
@@ -1328,7 +1331,7 @@ mod tests {
         (port == 4948).then(|| PathBuf::from("/p/board"))
     }
     fn tailnet(url: &WebUrl) -> Option<u16> {
-        (url.host == "studio.example.ts.net").then_some(url.port)
+        (url.host == "devbox.example.ts.net").then_some(url.port)
     }
     fn no_terminal(_: &str, _: Option<i32>) -> Option<Pane> {
         None
@@ -1438,9 +1441,9 @@ mod tests {
                 },
             ),
             (
-                "https://studio.ts.net:5173/",
+                "https://devbox.ts.net:5173/",
                 World {
-                    reg: Some(reg("https://studio.ts.net:5173", None, Some("/p/app"))),
+                    reg: Some(reg("https://devbox.ts.net:5173", None, Some("/p/app"))),
                     ..World::default()
                 },
             ),
@@ -1495,7 +1498,7 @@ mod tests {
             ),
             ("http://localhost:9999/", World::default()),
             (
-                "https://studio.ts.net:4321/",
+                "https://devbox.ts.net:4321/",
                 World {
                     listeners: vec![(4321, "/p/app".into())],
                     ..World::default()
@@ -1825,7 +1828,7 @@ mod tests {
     fn a_look_past_its_deadline_skips_what_it_hadnt_begun() {
         fn slow_tab(_: Option<&str>, _: Option<&str>) -> Option<String> {
             std::thread::sleep(Duration::from_millis(60));
-            Some("https://studio.example.ts.net:4948/".into())
+            Some("https://devbox.example.ts.net:4948/".into())
         }
         fn terminal(_: &str, _: Option<i32>) -> Option<Pane> {
             panic!("the terminal is looked at after the deadline")
@@ -1845,7 +1848,7 @@ mod tests {
         let live = look_live_by(Some("com.brave.Browser"), None, None, deadline, &senses);
         assert_eq!(
             live.url.as_deref(),
-            Some("https://studio.example.ts.net:4948/")
+            Some("https://devbox.example.ts.net:4948/")
         );
         assert!(live.clues.is_empty(), "the tab came too late to look into");
         assert_eq!(
@@ -1868,7 +1871,7 @@ mod tests {
             terminal: no_terminal,
             ..Senses::default()
         };
-        let url = "https://studio.example.ts.net:4948/board";
+        let url = "https://devbox.example.ts.net:4948/board";
         assert!(url_clues(url, &senses, false).is_empty());
         let clues = url_clues(url, &senses, true);
         assert_eq!(clues.len(), 1);
@@ -2308,7 +2311,7 @@ mod tests {
         }
         fn host_rule() -> Vec<(String, PathBuf)> {
             vec![(
-                "https://studio.example.ts.net:8444".into(),
+                "https://devbox.example.ts.net:8444".into(),
                 PathBuf::from("ses_ruled"),
             )]
         }
@@ -2348,7 +2351,7 @@ mod tests {
             writes: |_, _, _| Vec::new(),
             executable: |_| None,
         };
-        let url = "https://studio.example.ts.net:8444/2026-01-02-demo/examples/queue/";
+        let url = "https://devbox.example.ts.net:8444/2026-01-02-demo/examples/queue/";
         let mut clues = url_clues(url, &senses, true);
         assert!(clues.iter().any(|c| c.source == Source::Rule));
         let mut candidates = Vec::new();
@@ -2436,7 +2439,7 @@ mod tests {
         });
         let mut evidence = replay(saved, &bundle, &[]);
         look_at_page(
-            Some("https://studio.example.ts.net:4660/"),
+            Some("https://devbox.example.ts.net:4660/"),
             &mut evidence.clues,
             &mut evidence.candidates,
             &page_senses(),
@@ -2447,7 +2450,7 @@ mod tests {
     }
 
     /// Nine captures of the onboarding story (`:4660`, a server running in
-    /// `~/code/home/artifacts/2026-10-20-onboarding/story`) went to HOME, the newest session in
+    /// `~/projects/workspace/artifacts/onboarding-demo/story`) went to HOME, the newest session in
     /// the repository around it. KNOBS wrote the story; HOME's subagent only added its assets.
     #[test]
     fn a_server_running_inside_artifacts_goes_to_whoever_wrote_it() {

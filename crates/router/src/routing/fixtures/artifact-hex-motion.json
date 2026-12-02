@@ -2,9 +2,9 @@
   "capture": "scrawl-1792524740501-170ef-9.scrawl",
   "savedDecision": "send CANVAS",
   "page": {
-    "url": "https://studio.example.ts.net:8444/raw/2026-10-20-hex-motion/index.html",
-    "served": "https://studio.example.ts.net:8444/raw/",
-    "file": "2026-10-20-hex-motion/index.html",
+    "url": "https://devbox.example.ts.net:8444/raw/hex-motion-demo/index.html",
+    "served": "https://devbox.example.ts.net:8444/raw/",
+    "file": "hex-motion-demo/index.html",
     "modifiedMs": 1792526983885,
     "writes": [
       {
@@ -369,7 +369,7 @@
           "tree": true,
           "repo": "/Users/example/code/open-source/gpu-gallery"
         },
-        "note": "https://studio.example.ts.net:8444 (port 8460 here) is served from /Users/example/code/open-source/gpu-gallery"
+        "note": "https://devbox.example.ts.net:8444 (port 8460 here) is served from /Users/example/code/open-source/gpu-gallery"
       },
       {
         "source": "title",
@@ -477,7 +477,7 @@
       {
         "id": "ses_000000000018Fixture0000024",
         "title": "KIT MOTION",
-        "directory": "/Users/example/code/home/research/2026-10-16-motion-v3",
+        "directory": "/Users/example/code/home/research/motion-study",
         "repo": "/Users/example/code/home",
         "updatedMs": 1792523767105,
         "viewedMs": 1792517287142

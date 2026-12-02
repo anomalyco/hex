@@ -157,9 +157,9 @@ final class TypingJournal {
     private var erasedWord: String?
     private var loadedAt: TimeInterval
     private var fileDate: Date?
-    private var learning: (revision: Int, value: TypingLearning)?
+    private var learning: (revision: Int, disabled: Set<String>, value: TypingLearning)?
     /// `typingLearning(for:)`, one language at a time, for Learn each language separately.
-    private var languageLearning: [String: (revision: Int, value: TypingLearning)] = [:]
+    private var languageLearning: [String: (revision: Int, disabled: Set<String>, value: TypingLearning)] = [:]
     /// Bumped whenever corrections or dictation fixes change.
     private(set) var revision = 0
 
@@ -234,12 +234,15 @@ final class TypingJournal {
         return merged
     }
 
-    /// Typo fixes and rejected autocorrections for the keys, derived once per change.
+    /// Typo fixes, rejected autocorrections, and single-word dictation spellings for the keys,
+    /// derived once per change.
     var typingLearning: TypingLearning {
         refreshFromDisk()
-        if let learning, learning.revision == revision { return learning.value }
-        let value = TypingLearning.derive(from: snapshot.corrections)
-        learning = (revision, value)
+        let disabled = settings.disabledDictationFixes
+        if let learning, learning.revision == revision, learning.disabled == disabled { return learning.value }
+        var value = TypingLearning.derive(from: snapshot.corrections)
+        value.dictationWords = TypingLearning.singleWords(from: snapshot.dictationCorrections(disabled: disabled))
+        learning = (revision, disabled, value)
         return value
     }
 
@@ -250,9 +253,15 @@ final class TypingJournal {
         guard settings.learnsPerLanguage, let language else { return typingLearning }
         refreshFromDisk()
         let code = language.rawValue
-        if let cached = languageLearning[code], cached.revision == revision { return cached.value }
-        let value = TypingLearning.derive(from: snapshot.corrections, language: code)
-        languageLearning[code] = (revision, value)
+        let disabled = settings.disabledDictationFixes
+        if let cached = languageLearning[code], cached.revision == revision, cached.disabled == disabled {
+            return cached.value
+        }
+        var value = TypingLearning.derive(from: snapshot.corrections, language: code)
+        value.dictationWords = TypingLearning.singleWords(
+            from: snapshot.dictationCorrections(disabled: disabled, language: LanguageLearning.dictationCode(code))
+        )
+        languageLearning[code] = (revision, disabled, value)
         return value
     }
 

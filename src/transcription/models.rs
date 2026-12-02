@@ -36,6 +36,7 @@ pub enum TranscriptionModelId {
     FluidSpeechPro,
     WhisperLargeV3Turbo,
     Qwen3Asr06B,
+    Qwen3Asr17B,
     QwenCleoAsr17B,
     IvritWhisperLargeV3Turbo,
     SenseVoiceSmall,
@@ -75,6 +76,7 @@ impl TranscriptionModelId {
             Self::FluidSpeechPro => "fluid_speech_pro",
             Self::WhisperLargeV3Turbo => "whisper_large_v3_turbo",
             Self::Qwen3Asr06B => "qwen3_asr06_b",
+            Self::Qwen3Asr17B => "qwen3_asr_1_7b",
             Self::QwenCleoAsr17B => "qwencleo_asr_1_7b",
             Self::IvritWhisperLargeV3Turbo => "ivrit_whisper_large_v3_turbo",
             Self::SenseVoiceSmall => "sense_voice_small",
@@ -116,6 +118,7 @@ impl FromStr for TranscriptionModelId {
             "fluid_speech_pro" => Ok(Self::FluidSpeechPro),
             "whisper_large_v3_turbo" => Ok(Self::WhisperLargeV3Turbo),
             "qwen3_asr06_b" => Ok(Self::Qwen3Asr06B),
+            "qwen3_asr_1_7b" => Ok(Self::Qwen3Asr17B),
             "qwencleo_asr_1_7b" => Ok(Self::QwenCleoAsr17B),
             "ivrit_whisper_large_v3_turbo" => Ok(Self::IvritWhisperLargeV3Turbo),
             "sense_voice_small" => Ok(Self::SenseVoiceSmall),
@@ -241,7 +244,8 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
     use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
     use TranscriptionModelId::{
         CohereTranscribe, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, NbWhisperMedium,
-        ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, SenseVoiceSmall, WhisperLargeV3Turbo,
+        ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B, SenseVoiceSmall,
+        WhisperLargeV3Turbo,
     };
     let choices: &[(TranscriptionModelId, Recommendation)] = match language {
         AUTO_LANGUAGE => &[(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)],
@@ -253,7 +257,7 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
         "zh" => &[
             (Qwen3Asr06B, Recommended),
             (SenseVoiceSmall, Fastest),
-            (WhisperLargeV3Turbo, Vocabulary),
+            (Qwen3Asr17B, MostAccurate),
         ],
         "yue" | "ko" => &[
             (Qwen3Asr06B, Recommended),
@@ -392,20 +396,26 @@ pub fn validate_saved(selection: &TranscriptionSelection) -> Result<()> {
 }
 
 pub fn validate(selection: &TranscriptionSelection) -> Result<ModelRef> {
-    validate_where(selection, crate::labs::k_quant_models())
+    validate_where(
+        selection,
+        crate::labs::k_quant_models(),
+        crate::labs::parakeet_ultra(),
+    )
 }
 
-/// [`validate`] against `k_quants` rather than this process's Labs switch, so
-/// a test can run either side of Labs › Smaller model files.
+/// [`validate`] against `k_quants` and `parakeet_ultra` rather than this
+/// process's Labs switches, so a test or `hex settings apply` can decide
+/// them from settings.
 pub(crate) fn validate_where(
     selection: &TranscriptionSelection,
     k_quants: bool,
+    parakeet_ultra: bool,
 ) -> Result<ModelRef> {
     if !is_known_language(&selection.language) {
         bail!("unsupported transcription language: {}", selection.language);
     }
     let model = definition(selection.model);
-    if !model.available_where(k_quants) {
+    if !model.available_where(k_quants, parakeet_ultra) {
         bail!("{} is unavailable", model.name);
     }
     if !model.supports_language(&selection.language) {
@@ -1454,6 +1464,7 @@ mod tests {
                 "whisper_large_v3_turbo",
             ),
             (TranscriptionModelId::Qwen3Asr06B, "qwen3_asr06_b"),
+            (TranscriptionModelId::Qwen3Asr17B, "qwen3_asr_1_7b"),
             (TranscriptionModelId::QwenCleoAsr17B, "qwencleo_asr_1_7b"),
             (
                 TranscriptionModelId::IvritWhisperLargeV3Turbo,
@@ -1756,7 +1767,13 @@ mod tests {
         assert_eq!(whisper.runtime_language_hint(AUTO_LANGUAGE), None);
         assert_eq!(whisper.runtime_language_hint("fil"), Some("tl"));
         assert_eq!(qwen.runtime_language_hint(AUTO_LANGUAGE), None);
-        assert_eq!(qwen.runtime_language_hint("zh"), Some("zh"));
+        assert_eq!(qwen.runtime_language_hint("zh"), None);
+        assert_eq!(qwen.runtime_language_hint("yue"), Some("yue"));
+        assert_eq!(qwen.runtime_language_hint("en"), Some("en"));
+        assert_eq!(
+            definition(TranscriptionModelId::Qwen3Asr17B).runtime_language_hint("zh"),
+            None
+        );
     }
 
     #[test]
@@ -1879,6 +1896,7 @@ mod tests {
             [
                 WhisperLargeV3Turbo,
                 Qwen3Asr06B,
+                Qwen3Asr17B,
                 QwenCleoAsr17B,
                 IvritWhisperLargeV3Turbo,
                 NbWhisperMedium,

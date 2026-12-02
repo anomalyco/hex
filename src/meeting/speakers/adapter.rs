@@ -16,8 +16,9 @@
 //! back out of it. The [`reader`](super::reader) gives each one a key of
 //! the meeting's own (`p1`, `p2`) and forgets it when the recording ends.
 //!
-//! macOS only: the snapshot is read by Hex's Accessibility client, and
-//! Windows and Linux Hex have none (UI Automation, AT-SPI) yet.
+//! macOS and Windows only: the snapshot is read by Hex's Accessibility
+//! client on macOS and its UI Automation reader on Windows, and Linux Hex
+//! has none (AT-SPI) yet.
 
 use std::fmt;
 

@@ -54,6 +54,25 @@ pub(crate) fn contains_speech(samples: &[f32]) -> Option<bool> {
     }
 }
 
+/// A clip whose every sample stays under this peak (about -80 dBFS, three
+/// steps of 16-bit audio) is digital silence: a muted or disconnected
+/// microphone. Quiet speech sits tens of decibels above it.
+const DIGITAL_SILENCE_PEAK: f32 = 1.0e-4;
+
+/// Whether 16 kHz mono `samples` are digital silence, which needs no detector
+/// to rule out speech.
+fn digital_silence(samples: &[f32]) -> bool {
+    samples
+        .iter()
+        .all(|sample| sample.abs() < DIGITAL_SILENCE_PEAK)
+}
+
+/// Whether `samples` surely hold no speech: digital silence, or the detector
+/// heard none. Without the detector only digital silence is ruled out.
+pub(crate) fn holds_no_speech(samples: &[f32]) -> bool {
+    digital_silence(samples) || contains_speech(samples) == Some(false)
+}
+
 /// Recovery never starts a download, and fails closed without a detector.
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) fn installed_speech(samples: &[f32]) -> bool {
@@ -280,6 +299,21 @@ mod tests {
             assert_eq!(contains_speech(&[0.0; 16_000]), Some(false));
         }
         assert_eq!(contains_speech(&[0.0; 16_000]), None);
+    }
+
+    #[test]
+    fn digital_silence_holds_no_speech_without_the_detector() {
+        let _unavailable = override_for_test(None);
+        assert!(holds_no_speech(&[0.0; 16_000]), "a muted microphone");
+        let mut one_step = [0.0; 16_000];
+        one_step[8_000] = 1.0 / 32_767.0;
+        assert!(holds_no_speech(&one_step), "one step of 16-bit noise");
+        // A whisper around -60 dBFS is quiet audio, never digital silence.
+        assert!(!holds_no_speech(&[0.001; 16_000]));
+        let _speech = override_for_test(Some(true));
+        assert!(holds_no_speech(&[0.0; 16_000]), "the level decides first");
+        let _silent = override_for_test(Some(false));
+        assert!(holds_no_speech(&[0.25; 16_000]), "the detector heard none");
     }
 
     #[test]

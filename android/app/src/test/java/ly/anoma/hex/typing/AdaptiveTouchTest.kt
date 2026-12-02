@@ -33,16 +33,17 @@ class AdaptiveTouchTest {
     private fun touch() = AdaptiveTouch().also { it.clock = { now } }
     private val words = "the quick brown fox jumps over a lazy dog while people type their words".split(' ')
 
-    private fun AdaptiveTouch.tap(c: Char, dx: Double, dy: Double, aimed: Boolean = true) {
-        val p = grid.centres.getValue(c)
-        typed(c, p.x + dx * capWidth, p.y + dy * capHeight, grid, aimed)
+    private fun AdaptiveTouch.tap(c: Char, dx: Double, dy: Double, aimed: Boolean = true, on: KeyGrid = grid) {
+        val p = on.centres.getValue(c)
+        typed(c, p.x + dx * capWidth, p.y + dy * capHeight, on, aimed)
         now += .2
     }
     // Types [typed] one word after another, each tapped [dx], [dy] keycaps off its keys' centres and left as typed.
-    private fun AdaptiveTouch.type(typed: List<String>, dx: Double = 0.0, dy: Double = 0.0, before: String = ""): String {
+    private fun AdaptiveTouch.type(typed: List<String>, dx: Double = 0.0, dy: Double = 0.0, before: String = "",
+                                   on: KeyGrid = grid): String {
         var text = before
         for (word in typed) {
-            for (c in word) tap(c, dx, dy)
+            for (c in word) tap(c, dx, dy, on = on)
             text += word
             finish(word, text)
             text += " "
@@ -85,6 +86,21 @@ class AdaptiveTouchTest {
         touch.finish("teh", "teh")
         touch.type(listOf("dog"), before = "teh ")
         assertEquals("\"teh\", kept over its fix", 3, touch.strong)
+    }
+
+    @Test fun aTypoLeftInPlaceTeachesNothingButAnUnknownWordKeptOverItsFixStillDoes() {
+        val touch = touch()
+        for (c in "hltten") touch.tap(c, 0.0, 0.0)
+        touch.finish("hltten", "hltten", known = false)
+        touch.type(listOf("wir"), before = "hltten ")
+        assertEquals("no dictionary has \"hltten\": its taps would teach the keys it missed", 0, touch.weak)
+        touch.forget()
+        for (c in "teh") touch.tap(c, 0.0, 0.0)
+        touch.finish("teh", "teh", corrected = "the")
+        touch.undone("teh")
+        touch.finish("teh", "teh", known = false)
+        touch.type(listOf("dog"), before = "teh ")
+        assertEquals("kept over its fix, it still teaches strongly", 3, touch.strong)
     }
 
     @Test fun anErasedTapIsLabelledWithTheNeighbourThatReplacedIt() {
@@ -184,6 +200,26 @@ class AdaptiveTouchTest {
         assertTrue(touch.version > version)
         assertNull(touch.personal(grid))
         assertTrue(touch.model.contexts.all { it.geometry == 0L })
+    }
+
+    // The same keys as [grid], as another keyboard ([name] goes into the plane's key).
+    private fun planeGrid(name: String): KeyGrid {
+        val plane = grid.plane!!
+        val other = TouchPlane(name, plane.letters, plane.caps, plane.cells, plane.rows, plane.pitchX, plane.pitchY)
+        return KeyGrid(grid.centres, grid.pitchX, grid.pitchY, grid.space, other)
+    }
+
+    @Test fun aContextTakenFromTheLeastRecentlyUsedPlaneStartsWithoutItsGains() {
+        val touch = touch()
+        touch.learn(.25)
+        val first = touch.model.contexts.indexOfFirst { it.geometry == grid.plane!!.key }
+        assertTrue("the learned grip has recent gains", touch.recentGains(first) > 0)
+        // Every other context goes to another keyboard; the last one takes the least recently used, the first plane's.
+        for (i in 1..AdaptiveTouchModel.CONTEXTS) touch.type(words.take(4), on = planeGrid("other $i"))
+        val last = planeGrid("other ${AdaptiveTouchModel.CONTEXTS}").plane!!.key
+        val taken = touch.model.contexts.indexOfFirst { it.geometry == last }
+        assertEquals("the first plane's context was taken", first, taken)
+        assertEquals("its fit check starts empty", 0, touch.recentGains(taken))
     }
 
     @Test fun eachKeyPlaneLearnsApart() {

@@ -39,6 +39,8 @@ enum Mux {
     try? FileManager.default.removeItem(at: out)
     let reader = try AVAssetReader(asset: composition)
     let writer = try AVAssetWriter(outputURL: out, fileType: .mp4)
+    let videoTimeScale = try await video.load(.naturalTimeScale)
+    writer.movieTimeScale = videoTimeScale > 0 ? videoTimeScale : duration.timescale
     writer.shouldOptimizeForNetworkUse = true
 
     let videoOut = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
@@ -48,6 +50,7 @@ enum Mux {
     let videoIn = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: hint)
     videoIn.transform = try await video.load(.preferredTransform)
     videoIn.expectsMediaDataInRealTime = false
+    if videoTimeScale > 0 { videoIn.mediaTimeScale = videoTimeScale }
     writer.add(videoIn)
 
     var pairs: [(AVAssetReaderOutput, AVAssetWriterInput)] = [(videoOut, videoIn)]
@@ -61,6 +64,17 @@ enum Mux {
         AVLinearPCMIsBigEndianKey: false,
         AVLinearPCMIsNonInterleaved: false,
       ])
+      if audioTracks.count > 1 {
+        // Leave headroom when summing mic + system audio so peaks don't clip.
+        let mix = AVMutableAudioMix()
+        let gain: Float = 0.72
+        mix.inputParameters = audioTracks.map { track in
+          let params = AVMutableAudioMixInputParameters(track: track)
+          params.setVolume(gain, at: .zero)
+          return params
+        }
+        audioOut.audioMix = mix
+      }
       reader.add(audioOut)
       var layout = AudioChannelLayout()
       layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
@@ -103,9 +117,15 @@ enum Mux {
       writer.cancelWriting()
       throw HelperError(reader.error?.localizedDescription ?? "Could not read the movie")
     }
+    writer.endSession(atSourceTime: duration)
     await writer.finishWriting()
     if writer.status != .completed {
       throw HelperError(writer.error?.localizedDescription ?? "Could not write the movie")
+    }
+    let written = try await AVURLAsset(url: out).load(.duration)
+    guard written.seconds.isFinite && written.seconds > 0 else {
+      try? FileManager.default.removeItem(at: out)
+      throw HelperError("The muxed movie has no duration")
     }
     return ["path": out.path, "audioTracks": audioTracks.count]
   }
