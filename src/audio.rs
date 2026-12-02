@@ -106,6 +106,21 @@ pub(crate) fn default_output_candidates() -> Vec<cpal::Device> {
     devices
 }
 
+fn env_disables_audio_output(value: Option<&std::ffi::OsStr>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    !value.is_empty()
+        && !value
+            .to_str()
+            .is_some_and(|text| text == "0" || text.eq_ignore_ascii_case("false"))
+}
+
+/// Whether live speaker output is disabled (`#[cfg(test)]` or `HEX_NO_AUDIO`).
+pub(crate) fn audio_output_disabled() -> bool {
+    cfg!(test) || env_disables_audio_output(std::env::var_os("HEX_NO_AUDIO").as_deref())
+}
+
 /// Opens the system default output as a rodio sink. Windows tries the
 /// endpoint's listed device and then every other listed output, never cpal's
 /// default handle, whose monitor leaves thread-pool threads STA; every other
@@ -119,6 +134,9 @@ pub(crate) fn default_output_candidates() -> Vec<cpal::Device> {
 /// default buffer size is always within its range.
 pub(crate) fn open_default_output_sink()
 -> std::result::Result<rodio::MixerDeviceSink, rodio::DeviceSinkError> {
+    if audio_output_disabled() {
+        return Err(rodio::DeviceSinkError::NoDevice);
+    }
     #[cfg(target_os = "windows")]
     {
         let mut last_error = None;
@@ -154,4 +172,29 @@ pub fn uses_fixture() -> bool {
 /// through, for diagnosing captures.
 pub fn since_last_stream_glitch() -> Option<Duration> {
     overloads::since_last()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::OsStr;
+
+    use super::*;
+
+    #[test]
+    fn audio_output_is_disabled_in_tests_and_honors_hex_no_audio_values() {
+        assert!(audio_output_disabled());
+        assert!(matches!(
+            open_default_output_sink(),
+            Err(rodio::DeviceSinkError::NoDevice)
+        ));
+
+        assert!(!env_disables_audio_output(None));
+        assert!(!env_disables_audio_output(Some(OsStr::new(""))));
+        assert!(!env_disables_audio_output(Some(OsStr::new("0"))));
+        assert!(!env_disables_audio_output(Some(OsStr::new("false"))));
+        assert!(!env_disables_audio_output(Some(OsStr::new("FALSE"))));
+        assert!(env_disables_audio_output(Some(OsStr::new("1"))));
+        assert!(env_disables_audio_output(Some(OsStr::new("true"))));
+        assert!(env_disables_audio_output(Some(OsStr::new("yes"))));
+    }
 }
