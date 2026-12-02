@@ -51,6 +51,13 @@ pub fn meeting_microphone_mute() -> bool {
     feature_on(Feature::MeetingMicrophoneMute)
 }
 
+/// Labs › Meeting shortcut: start or stop recording a meeting with
+/// `meetings.hotkey` (every OS; read where the shortcut is activated and at
+/// the meeting controller).
+pub fn meeting_shortcut() -> bool {
+    feature_on(Feature::MeetingShortcut)
+}
+
 /// Labs › Meeting radar: mute call playback to your ears while Hex keeps
 /// recording and transcribing, and show a quiet alert card on the recording
 /// pill when remote speakers mention watched names or topics (macOS developer

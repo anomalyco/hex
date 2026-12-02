@@ -990,6 +990,7 @@ pub(super) fn hotkey_key(target: ShortcutTarget) -> &'static str {
         ShortcutTarget::CaptureReplay => "capture-replay-hotkey",
         ShortcutTarget::SecondDictation => "second-dictation-hotkey",
         ShortcutTarget::ModelSwitch => "model-switch-hotkey",
+        ShortcutTarget::Meeting => "meeting-hotkey",
         // Settings keeps at most four rows, so every one has its own key.
         #[cfg(target_os = "macos")]
         ShortcutTarget::ExtraDictation(index) => EXTRA_HOTKEY_KEYS
@@ -1357,6 +1358,39 @@ mod erase_tests {
         assert!(!chord.is_bare_erase());
         record(&mut ui, ShortcutTarget::PasteLast, Ok(chord.clone()));
         assert_eq!(ui.settings.paste_last_hotkey, Some(chord));
+    }
+
+    #[test]
+    fn meeting_shortcut_requires_a_key_saves_and_clears_on_plain_erase() {
+        let mut ui = recording(ShortcutTarget::Meeting);
+        ui.settings.labs.meeting_shortcut = true;
+        record(
+            &mut ui,
+            ShortcutTarget::Meeting,
+            Ok(HotkeyBinding {
+                modifiers: HotkeyModifiers::control_option(),
+                key: None,
+            }),
+        );
+        assert_eq!(ui.settings.meetings.hotkey, None);
+
+        let chord = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: Some(crate::app_settings::HotkeyKey {
+                code: 46,
+                label: "f12".into(),
+            }),
+        };
+        record(&mut ui, ShortcutTarget::Meeting, Ok(chord.clone()));
+        assert_eq!(ui.settings.meetings.hotkey, Some(chord));
+
+        begin_capture(&mut ui, ShortcutTarget::Meeting);
+        record(
+            &mut ui,
+            ShortcutTarget::Meeting,
+            Ok(erase(HotkeyModifiers::default())),
+        );
+        assert_eq!(ui.settings.meetings.hotkey, None);
     }
 }
 

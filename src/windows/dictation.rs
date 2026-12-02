@@ -121,6 +121,8 @@ pub struct WindowsDictationConfig {
     pub second_dictation_hotkey: Option<WindowsHotkey>,
     /// Labs › Model switch shortcut, while the lab is on and it is bound.
     pub model_switch_hotkey: Option<WindowsHotkey>,
+    /// Labs › Meeting shortcut, while Meetings and the lab are on and bound.
+    pub meeting_hotkey: Option<WindowsHotkey>,
     /// The Annotate key, while Annotate is on.
     pub annotate_hotkey: Option<WindowsHotkey>,
     /// Toggle mode's cancel shortcut; none in Hold mode.
@@ -185,6 +187,7 @@ impl WindowsDictationConfig {
             model_switch_hotkey: settings
                 .active_model_switch_hotkey()
                 .map(WindowsHotkey::from),
+            meeting_hotkey: settings.active_meeting_hotkey().map(WindowsHotkey::from),
             annotate_hotkey: settings
                 .capture_on()
                 .then(|| WindowsHotkey::from(&settings.capture.hotkey)),
@@ -845,6 +848,9 @@ pub fn run(
                 // dictation keeps the model it started with.
                 HotkeyAction::ModelSwitch if phase.is_idle() && !service.is_active() => {
                     crate::transcription::other_model::request();
+                }
+                HotkeyAction::Meeting => {
+                    crate::meeting::toggle_from_shortcut();
                 }
                 HotkeyAction::PasteLast if phase.is_idle() => {
                     submit_paste_last(

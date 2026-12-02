@@ -685,6 +685,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::Appearance, Some(&PANEL)));
     if caps.meetings {
         rows.push(row(Feature::LiveChapters, None));
+        rows.push(row(Feature::MeetingShortcut, Some(&KEYBOARD)));
         rows.push(row(Feature::MeetingAudioSource, None));
         rows.push(row(Feature::StopAnyCallRecording, None));
         // macOS's menu bar, capsule, and Meetings pane offer the switch.
@@ -1184,6 +1185,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::LiquidGlassHud => "lab-liquid-glass-hud",
         Feature::VoiceRemote => "lab-voice-remote",
         Feature::MeetingRadar => "lab-meeting-radar",
+        Feature::MeetingShortcut => "lab-meeting-shortcut",
     }
 }
 

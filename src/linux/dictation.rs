@@ -937,6 +937,9 @@ pub(crate) fn run(
                 {
                     crate::transcription::other_model::request();
                 }
+                HotkeyEvent::Meeting => {
+                    crate::meeting::toggle_from_shortcut();
+                }
                 HotkeyEvent::Cancel if capture.is_recording() => {
                     capture.cancel();
                     typing::cancel(&mut active_typing);

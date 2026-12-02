@@ -19,6 +19,8 @@ pub enum HotkeyAction {
     /// Labs › Model switch shortcut: swap the dictation model with the saved
     /// other one. It records nothing and ends no capture.
     ModelSwitch,
+    /// Labs › Meeting shortcut: start or stop recording a meeting.
+    Meeting,
 }
 
 impl HotkeyAction {
@@ -768,7 +770,8 @@ impl DictationHotkey {
                 | HotkeyAction::CancelShortcut
                 | HotkeyAction::Discard(_),
             ) => self.cancel_confirm.ended(),
-            Some(HotkeyAction::PasteLast | HotkeyAction::ModelSwitch) | None => {}
+            Some(HotkeyAction::PasteLast | HotkeyAction::ModelSwitch | HotkeyAction::Meeting)
+            | None => {}
         }
         action
     }
@@ -892,6 +895,12 @@ impl DictationHotkey {
 
         if fresh_key_down
             && let Some(action) = paste_action(event, crate::app_settings::runtime_hotkeys())
+        {
+            self.state = State::Dirty;
+            return Some(action);
+        }
+        if fresh_key_down
+            && let Some(action) = meeting_action(event, crate::app_settings::runtime_hotkeys())
         {
             self.state = State::Dirty;
             return Some(action);

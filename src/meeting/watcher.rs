@@ -45,6 +45,9 @@ pub(crate) enum ControllerCommand {
     /// offered again once its app releases and retakes the microphone.
     OfferTimedOut(OfferId),
     Stop,
+    /// Labs › Meeting shortcut: start a manual meeting when idle, or stop the
+    /// active recording.
+    Toggle,
     /// Discard from the recording capsule's ✕: stop capture, skip the final
     /// transcript, and move the recording to the Trash.
     Discard,
@@ -289,6 +292,7 @@ pub(crate) fn controller_loop(
                     ControllerCommand::Record(MeetingCandidate::manual_titled(title), None)
                 }
                 MeetingRequest::Stop => ControllerCommand::Stop,
+                MeetingRequest::Toggle => ControllerCommand::Toggle,
                 MeetingRequest::Summarize(id) => ControllerCommand::Summarize(id),
                 MeetingRequest::Import(path) => ControllerCommand::Import(path),
                 MeetingRequest::DeleteTranscript { id, entries } => {
@@ -541,6 +545,16 @@ fn handle_command(
                 active.end(detector, events);
             }
         }
+        ControllerCommand::Toggle if !enabled || !crate::labs::meeting_shortcut() => {}
+        ControllerCommand::Toggle => match recording.as_ref() {
+            Some(active) => active.end(detector, events),
+            None => {
+                let candidate = MeetingCandidate::manual_titled(None);
+                tracing::info!("meeting recording started from shortcut");
+                let start = reminders.start_for(&candidate);
+                start_recording(recording, reminders, start, false, None, events);
+            }
+        },
         ControllerCommand::Discard => {
             if let Some(active) = recording.as_ref() {
                 active.throw_away(detector, events);
@@ -1711,6 +1725,96 @@ mod tests {
             "the call switch stop was dropped"
         );
         assert!(!active.stop.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn toggle_command_respects_gates_and_stops_idempotently() {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        struct ResetLab;
+        impl Drop for ResetLab {
+            fn drop(&mut self) {
+                crate::labs::apply(&crate::app_settings::LabsSettings::default());
+            }
+        }
+        let _reset = ResetLab;
+
+        let (events, read) = mpsc::sync_channel(4);
+        let mut recording = None;
+        let mut importing = None;
+        let mut detector = MeetingDetector::default();
+        let mut reminders = Reminders::default();
+
+        // Lab off: Toggle starts nothing even with Meetings on.
+        crate::labs::apply(&crate::app_settings::LabsSettings::default());
+        handle_command(
+            &mut recording,
+            &mut importing,
+            &mut detector,
+            &mut reminders,
+            ControllerCommand::Toggle,
+            true,
+            &events,
+        );
+        assert!(recording.is_none());
+        assert!(read.try_recv().is_err());
+
+        // Meetings off: Toggle starts nothing even with the lab on.
+        let labs_on = crate::app_settings::LabsSettings {
+            meeting_shortcut: true,
+            ..Default::default()
+        };
+        crate::labs::apply(&labs_on);
+        handle_command(
+            &mut recording,
+            &mut importing,
+            &mut detector,
+            &mut reminders,
+            ControllerCommand::Toggle,
+            false,
+            &events,
+        );
+        assert!(recording.is_none());
+        assert!(read.try_recv().is_err());
+
+        // Active recording with both on: first Toggle stops it, and a second
+        // Toggle while stopping/transcribing neither emits again nor restarts.
+        let mut active = active_recording(None, false, None);
+        let (_updates, worker_rx) = mpsc::sync_channel(1);
+        let (finish, wait) = mpsc::channel();
+        active.worker = thread::spawn(move || {
+            wait.recv().unwrap();
+            Err(eyre!("fixture"))
+        });
+        active.updates = worker_rx;
+        recording = Some(active);
+
+        handle_command(
+            &mut recording,
+            &mut importing,
+            &mut detector,
+            &mut reminders,
+            ControllerCommand::Toggle,
+            true,
+            &events,
+        );
+        assert!(recording.as_ref().unwrap().stop.load(Ordering::Relaxed));
+        assert!(matches!(read.try_recv(), Ok(ControllerEvent::Stopping)));
+
+        handle_command(
+            &mut recording,
+            &mut importing,
+            &mut detector,
+            &mut reminders,
+            ControllerCommand::Toggle,
+            true,
+            &events,
+        );
+        assert!(recording.is_some());
+        assert!(read.try_recv().is_err());
+
+        finish.send(()).unwrap();
+        assert!(recording.unwrap().worker.join().unwrap().is_err());
     }
 
     #[test]

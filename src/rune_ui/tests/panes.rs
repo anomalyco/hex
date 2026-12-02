@@ -1530,6 +1530,47 @@ fn meeting_audio_source_lists_all_audio_and_keeps_a_missing_choice_visible() {
 }
 
 #[test]
+fn the_meeting_shortcut_lab_reveals_its_recorder_in_meetings_settings_on_every_os() {
+    for scene in ["mac-settings", "windows-settings", "portal"] {
+        let mut rt = runtime(scene, true, (980.0, 2600.0));
+        rt.state.settings.meetings.enabled = true;
+        rt.state.pane = Pane::Meetings;
+        rt.state.meetings.view = super::super::meetings::View::Settings;
+        refresh(&mut rt);
+        assert!(
+            rt.find("meeting-shortcut").is_none(),
+            "{scene}: hidden while Labs › Meeting shortcut is off"
+        );
+
+        open_labs(&mut rt);
+        assert!(
+            rt.find("lab-meeting-shortcut").is_some(),
+            "{scene}: listed in Labs"
+        );
+        tap(&mut rt, "lab-meeting-shortcut");
+        assert!(rt.state.settings.labs.meeting_shortcut);
+
+        rt.state.labs_open = false;
+        rt.state.pane = Pane::Meetings;
+        rt.state.meetings.view = super::super::meetings::View::Settings;
+        refresh(&mut rt);
+        assert!(
+            rt.find("meeting-shortcut").is_some(),
+            "{scene}: shown once Labs › Meeting shortcut is on"
+        );
+        assert!(
+            rt.find("meeting-hotkey").is_some(),
+            "{scene}: recorder control shown"
+        );
+
+        // Turning Meetings off hides the recorder again.
+        rt.state.settings.meetings.enabled = false;
+        refresh(&mut rt);
+        assert!(rt.find("meeting-shortcut").is_none());
+    }
+}
+
+#[test]
 fn meetings_settings_save_and_ask_for_system_audio() {
     let mut rt = runtime("meetings-settings", true, (980.0, 2400.0));
     rt.state.platform.system_audio = false;

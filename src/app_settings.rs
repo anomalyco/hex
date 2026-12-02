@@ -1140,6 +1140,7 @@ impl AppSettings {
             model_switch: self
                 .active_model_switch_hotkey()
                 .map(HotkeyBinding::runtime),
+            meeting: self.active_meeting_hotkey().map(HotkeyBinding::runtime),
             extra_dictation: std::array::from_fn(|index| {
                 self.active_extra_dictation_hotkey(index)
                     .map(HotkeyBinding::runtime)
@@ -1182,6 +1183,24 @@ impl AppSettings {
             .as_ref()
             .filter(|binding| binding.key.is_some())
             .filter(|binding| !self.hotkey_in_use(HotkeySlot::ModelSwitch, binding))
+    }
+
+    /// Labs › Meeting shortcut's binding while it takes effect: Meetings and
+    /// the lab on (and unlocked), bound with a key, and sharing no key with
+    /// another active shortcut. Otherwise nothing matches, suppresses, or
+    /// registers it.
+    pub fn active_meeting_hotkey(&self) -> Option<&HotkeyBinding> {
+        if !self.meetings.enabled
+            || crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
+            || !crate::labs::Feature::MeetingShortcut.saved_on(self)
+        {
+            return None;
+        }
+        self.meetings
+            .hotkey
+            .as_ref()
+            .filter(|binding| binding.key.is_some())
+            .filter(|binding| !self.hotkey_in_use(HotkeySlot::Meeting, binding))
     }
 
     /// Labs › Transform typed text's binding while it takes effect: Linux,
@@ -2339,6 +2358,66 @@ mod tests {
         ));
         assert_eq!(asked.providers.len(), 2);
         assert_eq!(asked.providers[0].policy, MeetingPolicy::Ask);
+    }
+
+    #[test]
+    fn meeting_hotkey_gates_on_meetings_and_lab_and_round_trips() {
+        let bare: AppSettings = serde_json::from_str(r#"{"meetings":{"enabled":true}}"#).unwrap();
+        assert_eq!(bare.meetings.hotkey, None);
+        assert_eq!(bare.active_meeting_hotkey(), None);
+
+        let chord = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: Some(HotkeyKey {
+                code: 46,
+                label: "M".into(),
+            }),
+        };
+        let mut settings = AppSettings::default();
+        settings.meetings.hotkey = Some(chord.clone());
+        assert_eq!(
+            settings.active_meeting_hotkey(),
+            None,
+            "inactive while Meetings and Labs › Meeting shortcut are off"
+        );
+        assert!(!settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+
+        settings.meetings.enabled = true;
+        assert_eq!(
+            settings.active_meeting_hotkey(),
+            None,
+            "inactive while Labs › Meeting shortcut is off"
+        );
+        assert!(!settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+
+        settings.labs.meeting_shortcut = true;
+        assert_eq!(settings.active_meeting_hotkey(), Some(&chord));
+        assert_eq!(settings.runtime_hotkeys().meeting, Some(chord.runtime()));
+        assert!(settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+
+        settings.meetings.enabled = false;
+        assert_eq!(
+            settings.active_meeting_hotkey(),
+            None,
+            "inactive when Meetings turns off"
+        );
+
+        settings.meetings.enabled = true;
+        settings.meetings.hotkey = Some(HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: None,
+        });
+        assert_eq!(
+            settings.active_meeting_hotkey(),
+            None,
+            "a modifier-only binding never activates"
+        );
+
+        settings.meetings.hotkey = Some(chord.clone());
+        let decoded: AppSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(decoded.meetings.hotkey, Some(chord));
+        assert!(decoded.labs.meeting_shortcut);
     }
 
     #[test]

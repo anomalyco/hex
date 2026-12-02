@@ -74,6 +74,8 @@ pub(crate) enum ShortcutTarget {
     /// Labs › Model switch shortcut: swaps the dictation model with the
     /// saved other one.
     ModelSwitch,
+    /// Labs › Meeting shortcut: starts or stops recording a meeting.
+    Meeting,
     /// Toggle mode's cancel shortcut.
     Cancel,
 }
@@ -1216,26 +1218,7 @@ impl LinuxDesktopHost {
                 if canceled.load(Ordering::Acquire) {
                     return Err(color_eyre::eyre::eyre!("Shortcut edit canceled"));
                 }
-                save_with(|settings| {
-                    let binding = HotkeyBinding::from(&binding);
-                    match target {
-                        ShortcutTarget::Dictation => settings.dictation_hotkey = binding,
-                        ShortcutTarget::PasteLast => settings.paste_last_hotkey = Some(binding),
-                        ShortcutTarget::Capture => settings.capture.hotkey = binding,
-                        ShortcutTarget::RawDictation => {
-                            settings.raw_dictation_hotkey = Some(binding)
-                        }
-                        ShortcutTarget::TypedText => settings.typed_text_hotkey = Some(binding),
-                        ShortcutTarget::TerminalPaste => {
-                            settings.terminal_paste_hotkey = Some(binding)
-                        }
-                        ShortcutTarget::SecondDictation => {
-                            settings.second_dictation_hotkey = Some(binding)
-                        }
-                        ShortcutTarget::ModelSwitch => settings.model_switch_hotkey = Some(binding),
-                        ShortcutTarget::Cancel => settings.cancel_hotkey = binding,
-                    }
-                })
+                save::save_shortcut(target, HotkeyBinding::from(&binding))
             }));
             return;
         }

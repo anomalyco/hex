@@ -42,6 +42,7 @@ pub(super) fn slot_of(target: ShortcutTarget) -> HotkeySlot {
         ShortcutTarget::CaptureReplay => HotkeySlot::CaptureReplay,
         ShortcutTarget::SecondDictation => HotkeySlot::SecondDictation,
         ShortcutTarget::ModelSwitch => HotkeySlot::ModelSwitch,
+        ShortcutTarget::Meeting => HotkeySlot::Meeting,
         #[cfg(target_os = "macos")]
         ShortcutTarget::ExtraDictation(index) => HotkeySlot::ExtraDictation(index),
         #[cfg(any(target_os = "windows", target_os = "linux"))]
@@ -73,6 +74,7 @@ pub(crate) fn shortcut_rule(slot: HotkeySlot, binding: &HotkeyBinding) -> Result
         // OS. Every OS matches it as a key press, so the recorder requires a
         // key on macOS too.
         HotkeySlot::ModelSwitch => ShortcutTarget::ModelSwitch,
+        HotkeySlot::Meeting => ShortcutTarget::Meeting,
         // Labs › More dictation shortcuts (macOS): each row records under its
         // own shortcut's rules where they exist, the dictation shortcut's
         // everywhere else.

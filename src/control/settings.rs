@@ -1297,6 +1297,44 @@ mod tests {
     }
 
     #[test]
+    fn meeting_shortcut_cli_sets_clears_and_refuses_modifier_only_bindings() {
+        let settings = AppSettings::default();
+        assert_eq!(
+            get(&settings, "meetings.hotkey").unwrap()[0].value,
+            Value::Null
+        );
+        let enabled = apply(&settings, "labs.meeting_shortcut", "on", &rules())
+            .unwrap()
+            .settings;
+        assert!(enabled.labs.meeting_shortcut);
+        let bound = apply(&enabled, "meetings.hotkey", "ctrl+shift+m", &rules())
+            .unwrap()
+            .settings;
+        assert!(
+            bound
+                .meetings
+                .hotkey
+                .as_ref()
+                .is_some_and(|b| b.key.is_some())
+        );
+        let cleared = apply(&bound, "meetings.hotkey", "none", &rules())
+            .unwrap()
+            .settings;
+        assert_eq!(cleared.meetings.hotkey, None);
+        let host_rules = ShortcutRules {
+            rule: crate::rune_ui::shortcut_rules().rule,
+            ..rules()
+        };
+        assert_eq!(
+            apply(&enabled, "meetings.hotkey", "ctrl+shift", &host_rules)
+                .unwrap_err()
+                .code,
+            "invalid-value",
+            "modifier-only meeting shortcut is refused"
+        );
+    }
+
+    #[test]
     fn settings_read_by_key_and_prefix() {
         let settings = AppSettings::default();
         let all = list(&settings);

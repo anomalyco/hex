@@ -480,7 +480,7 @@ pub(super) fn meetings_toggle(ui: &Ui, p: Paint) -> El {
 pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<El> {
     use super::general::advanced_toggle;
     let meetings = &ui.settings.meetings;
-    let mut rows = vec![meetings_toggle(ui, p)];
+    let mut rows: Vec<CardRow> = vec![meetings_toggle(ui, p).into()];
     let mut more = Vec::new();
     // Only macOS asks before Hex may hear the other participants.
     if meetings.enabled && ui.platform.caps.permissions {
@@ -521,7 +521,7 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
         if permitted && !ui.platform.asked(PermissionKind::SystemAudio) {
             more.push(system_audio);
         } else {
-            rows.push(system_audio);
+            rows.push(system_audio.into());
         }
     }
     let mut after = Vec::new();
@@ -539,14 +539,27 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                 ui.update(|settings| settings.meetings.show_recording_indicator = show);
             },
         ));
+        // Labs › Meeting shortcut: start or stop recording a meeting with a
+        // keyboard shortcut.
+        if Feature::MeetingShortcut.on(&ui.settings) && ui.records_shortcuts() {
+            rows.extend(super::general::shortcut_rows(
+                ui,
+                p,
+                "meeting-shortcut",
+                &icons::KEYBOARD,
+                tr("Shortcut"),
+                ShortcutTarget::Meeting,
+                Some(tr("Start or stop recording a meeting")),
+            ));
+        }
         // Labs › Choose meeting audio: which app or output the system track
         // records. Off, the row isn't there and every output is recorded.
         if Feature::MeetingAudioSource.on(&ui.settings) {
-            rows.push(meeting_audio_row(ui, p, layer));
+            rows.push(meeting_audio_row(ui, p, layer).into());
         }
         // Labs › Meeting radar: watched names or topics for remote turns.
         if Feature::MeetingRadar.on(&ui.settings) {
-            rows.push(super::meetings::radar_terms::row(ui, p));
+            rows.push(super::meetings::radar_terms::row(ui, p).into());
         }
         after.extend(summaries_rows(ui, p, layer));
         after.push(retention_row(ui, p, layer).into());

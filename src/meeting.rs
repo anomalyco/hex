@@ -173,6 +173,24 @@ pub enum RecordingUpdate {
     Transcribing,
 }
 
+/// Toggles meeting recording from `meetings.hotkey` (Labs › Meeting shortcut):
+/// starts a manual meeting when idle, or stops the active recording. Gated
+/// here as well as at shortcut registration and on the controller thread.
+pub fn toggle_from_shortcut() {
+    if !crate::labs::meeting_shortcut() || !crate::app_settings::meetings_enabled() {
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    let result = crate::macos_rune::runtime()
+        .ok_or_else(|| "Hex's runtime is not running".to_owned())
+        .and_then(|runtime| runtime.meeting(MeetingRequest::Toggle));
+    #[cfg(not(target_os = "macos"))]
+    let result = runtime::request(MeetingRequest::Toggle);
+    if let Err(error) = result {
+        tracing::warn!(%error, "could not toggle meeting recording from shortcut");
+    }
+}
+
 pub fn default_title(app: Option<&str>, created_at_ms: u64) -> String {
     titled(app, &transcript::LocalTime::from_ms(created_at_ms).clock())
 }
@@ -192,6 +210,9 @@ pub enum MeetingRequest {
         title: Option<String>,
     },
     Stop,
+    /// Start a manual meeting when idle, or stop the active recording
+    /// (Labs › Meeting shortcut).
+    Toggle,
     /// Regenerate Apple Intelligence notes for a completed meeting.
     Summarize(String),
     /// Import a local audio file as a meeting (macOS; Labs › Import audio).
