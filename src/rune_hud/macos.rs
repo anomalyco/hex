@@ -213,9 +213,12 @@ impl DictationIndicatorUi {
     }
 
     /// Whether the HUD wants the display's frames: the pump ticks every
-    /// frame only while it does.
+    /// frame only while it is both shown and animating.
     pub(crate) fn animating(&self) -> bool {
-        self.hud.animating.load(Ordering::Acquire)
+        super::wants_frame(
+            self.hud.animating.load(Ordering::Acquire),
+            self.hud.shown.load(Ordering::Acquire),
+        )
     }
 
     /// Keeps a showing HUD on the pointer's screen and the active Space, and
@@ -226,7 +229,9 @@ impl DictationIndicatorUi {
         if !shown {
             // Each show gets a fresh budget.
             self.rehome.hide();
-        } else if let Some(mtm) = MainThreadMarker::new() {
+            return;
+        }
+        if let Some(mtm) = MainThreadMarker::new() {
             self.rehome_on_active_space(mtm);
         }
         if !animating {

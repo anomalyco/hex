@@ -89,10 +89,43 @@ pub(super) struct Chapter {
 
 // Only the macOS host reports the states fixtures do not show.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq)]
 pub(super) enum Transcript {
-    Loaded(Vec<Turn>),
+    Loaded {
+        turns: std::sync::Arc<[Turn]>,
+        /// Lowercased turn texts joined by spaces, built once per loaded transcript.
+        search: std::sync::Arc<str>,
+    },
     Unavailable(String),
+}
+
+impl PartialEq for Transcript {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Loaded { turns: left, .. }, Self::Loaded { turns: right, .. }) => {
+                std::sync::Arc::ptr_eq(left, right) || left == right
+            }
+            (Self::Unavailable(left), Self::Unavailable(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+impl Transcript {
+    pub(super) fn loaded(turns: Vec<Turn>) -> Self {
+        let cap = turns.iter().map(|turn| turn.text.len() + 1).sum();
+        let mut search = String::with_capacity(cap);
+        for (index, turn) in turns.iter().enumerate() {
+            if index > 0 {
+                search.push(' ');
+            }
+            search.extend(turn.text.chars().flat_map(char::to_lowercase));
+        }
+        Self::Loaded {
+            turns: turns.into(),
+            search: search.into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,7 +154,7 @@ pub(super) struct Meeting {
     /// The microphone was digitally silent for part of this recording.
     pub(super) microphone_warning: Option<crate::meeting::TrackWarning>,
     pub(super) transcript: Transcript,
-    pub(super) chapters: Vec<Chapter>,
+    pub(super) chapters: std::sync::Arc<[Chapter]>,
     /// Imported from an audio file (Labs › Import audio): its one track is
     /// labelled Speaker.
     pub(super) imported: bool,
@@ -133,23 +166,27 @@ pub(super) struct Meeting {
 impl Meeting {
     fn turns(&self) -> &[Turn] {
         match &self.transcript {
-            Transcript::Loaded(turns) => turns,
+            Transcript::Loaded { turns, .. } => turns,
             Transcript::Unavailable(_) => &[],
         }
     }
 
-    fn searchable(&self) -> String {
-        let mut text = format!(
+    fn matches_query(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        if let Transcript::Loaded { search, .. } = &self.transcript
+            && search.contains(query)
+        {
+            return true;
+        }
+        let header = format!(
             "{} {} {}",
             self.title,
             self.app.as_deref().unwrap_or_default(),
             self.summary.as_deref().unwrap_or_default()
         );
-        for turn in self.turns() {
-            text.push(' ');
-            text.push_str(&turn.text);
-        }
-        text.to_lowercase()
+        header.to_lowercase().contains(query)
     }
 }
 
@@ -259,7 +296,7 @@ impl MeetingsPane {
         let query = self.search.text.trim().to_lowercase();
         self.meetings
             .iter()
-            .filter(|meeting| query.is_empty() || meeting.searchable().contains(&query))
+            .filter(|meeting| meeting.matches_query(&query))
             .collect()
     }
 

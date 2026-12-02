@@ -302,7 +302,7 @@ impl HudSender {
 /// Whether the HUD wants another frame: it is on screen and something still
 /// moves, its own exit included. A hidden HUD draws nothing, so a timer there
 /// would only turn the loop for nothing.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 fn wants_frame(animating: bool, shown: bool) -> bool {
     animating && shown
 }
@@ -709,6 +709,7 @@ impl Hud {
         self.hover.reset(self.this.as_ref());
         let was_shown = self.is_shown();
         self.set_presence(HudPresence::Hidden);
+        self.animating.store(false, Ordering::Release);
         dock::release();
         if was_shown {
             if let Some(overlay) = &self.this {

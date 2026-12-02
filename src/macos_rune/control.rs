@@ -1003,6 +1003,7 @@ mod tests {
             activity: Default::default(),
             last_completed_at: None,
             started_at: 0,
+            model_menu_cache: Default::default(),
         };
         let selection = TranscriptionSelection {
             model: TranscriptionModelId::WhisperLargeV3Turbo,

@@ -101,6 +101,7 @@ pub(crate) struct Published {
     pub(crate) update_notes: Option<crate::desktop::host::UpdateNotes>,
     pub(crate) settings: AppSettings,
     preparation: crate::transcription::preparation::PreparationStatus,
+    model_menu: Vec<crate::desktop::tray_menu::ModelMenuEntry>,
     /// A dictation records, from the listener's event log; read only by
     /// Labs › Dictate from menu bar's row, so it stays false with that off.
     pub(crate) dictating: bool,
@@ -579,6 +580,7 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
         meeting_state: MeetingMenuState::Idle,
         meeting_menu_at: Instant::now(),
         model_menu_at: Instant::now(),
+        last_transcription_menu: None,
         show_dock_icon: settings.show_dock_icon,
     };
     // Quit ends the loop and finishes below; AppKit's own terminate (the quit
@@ -702,6 +704,10 @@ struct Pump {
     meeting_state: MeetingMenuState,
     meeting_menu_at: Instant,
     model_menu_at: Instant,
+    last_transcription_menu: Option<(
+        Vec<crate::desktop::tray_menu::ModelMenuEntry>,
+        crate::transcription::preparation::PreparationStatus,
+    )>,
     show_dock_icon: bool,
 }
 
@@ -877,6 +883,27 @@ pub(crate) fn open_routing_rules() {
     with_window(|window| show(window, Destination::RoutingRules));
 }
 
+fn spawn_clipboard_copy(
+    what: &'static str,
+    render: impl FnOnce() -> Result<String> + Send + 'static,
+) {
+    let spawned = thread::Builder::new()
+        .name("hex-meeting-copy".into())
+        .spawn(move || {
+            let copied = objc2::rc::autoreleasepool(|_| {
+                let markdown = render()?;
+                arboard::Clipboard::new()?.set_text(markdown)?;
+                Ok::<(), color_eyre::Report>(())
+            });
+            if let Err(error) = copied {
+                tracing::warn!(%error, "could not copy {what}");
+            }
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not spawn worker to copy {what}");
+    }
+}
+
 fn bring_forward(window: &rune::AppHandle<Ui>) {
     // An open window always shows the Dock icon: hiding it
     // would deactivate Hex and drop the window behind other apps.
@@ -946,10 +973,11 @@ impl Pump {
         let now = Instant::now();
         if now >= self.model_menu_at {
             if let Some(published) = self.runtime.published() {
-                crate::macos_rune::status_item::update_transcription(
-                    &published.settings,
-                    &published.preparation,
-                );
+                let next = (published.model_menu.clone(), published.preparation.clone());
+                if self.last_transcription_menu.as_ref() != Some(&next) {
+                    crate::macos_rune::status_item::update_transcription(&next.0, &next.1);
+                    self.last_transcription_menu = Some(next);
+                }
                 crate::macos_rune::status_item::update_annotate(&published.settings);
                 crate::macos_rune::status_item::update_paste_last(&published.settings);
             }
@@ -1116,25 +1144,18 @@ impl Pump {
                 self.meeting_menu_at = Instant::now();
             }
             StatusItemAction::CopyLastMeetingTranscript => {
-                let copied = crate::meeting::latest_transcript_markdown().and_then(|markdown| {
-                    arboard::Clipboard::new()?.set_text(markdown)?;
-                    Ok(())
+                spawn_clipboard_copy("last meeting transcript", || {
+                    crate::meeting::latest_transcript_markdown()
                 });
-                if let Err(error) = copied {
-                    tracing::warn!(%error, "could not copy last meeting transcript");
-                }
             }
             StatusItemAction::CopyChapter(index) => {
                 let MeetingMenuState::Recording { id, .. } = &self.meeting_state else {
                     return;
                 };
-                let copied = crate::meeting::section_for_id(id, index).and_then(|markdown| {
-                    arboard::Clipboard::new()?.set_text(markdown)?;
-                    Ok(())
+                let id = id.clone();
+                spawn_clipboard_copy("a meeting section", move || {
+                    crate::meeting::section_for_id(&id, index)
                 });
-                if let Err(error) = copied {
-                    tracing::warn!(%error, "could not copy a meeting section");
-                }
             }
             StatusItemAction::OpenMeetings => show(&self.window, Destination::Meetings(None)),
             // Labs › Pause from menu bar: only keyboard shortcuts stop; the

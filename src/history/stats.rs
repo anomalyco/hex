@@ -259,23 +259,40 @@ pub fn busiest_hour(hours: &[u64; 24]) -> Option<u8> {
     busiest.map(|(_, hour)| hour)
 }
 
+fn local_day_and_hour(timestamp_ms: u64) -> (i64, usize) {
+    let seconds = (timestamp_ms / 1_000) as libc::time_t;
+    // SAFETY: `localtime_r` and `localtime_s` initialize `tm` without reading it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    #[cfg(unix)]
+    let ok = unsafe { !libc::localtime_r(&seconds, &mut tm).is_null() };
+    #[cfg(windows)]
+    let ok = unsafe { libc::localtime_s(&mut tm, &seconds) == 0 };
+    if !ok {
+        return (
+            (timestamp_ms / 86_400_000) as i64,
+            ((timestamp_ms / 3_600_000) % 24) as usize,
+        );
+    }
+    let day = days_from_civil(
+        i64::from(tm.tm_year) + 1_900,
+        i64::from(tm.tm_mon) + 1,
+        i64::from(tm.tm_mday),
+    );
+    let hour = usize::try_from(tm.tm_hour)
+        .ok()
+        .filter(|hour| *hour < 24)
+        .unwrap_or(((timestamp_ms / 3_600_000) % 24) as usize);
+    (day, hour)
+}
+
 /// The local calendar day of a timestamp, as days since 1970-01-01.
 pub fn local_day(timestamp_ms: u64) -> i64 {
-    let iso = crate::meeting::query::iso_local(timestamp_ms);
-    let field = |range: std::ops::Range<usize>| iso.get(range)?.parse::<i64>().ok();
-    match (field(0..4), field(5..7), field(8..10)) {
-        (Some(year), Some(month), Some(day)) => days_from_civil(year, month, day),
-        _ => (timestamp_ms / 86_400_000) as i64,
-    }
+    local_day_and_hour(timestamp_ms).0
 }
 
 /// The local hour of a timestamp, 0 through 23.
 pub fn local_hour(timestamp_ms: u64) -> usize {
-    let iso = crate::meeting::query::iso_local(timestamp_ms);
-    iso.get(11..13)
-        .and_then(|hour| hour.parse::<usize>().ok())
-        .filter(|hour| *hour < 24)
-        .unwrap_or(((timestamp_ms / 3_600_000) % 24) as usize)
+    local_day_and_hour(timestamp_ms).1
 }
 
 fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
@@ -291,13 +308,24 @@ impl HistoryStore {
     /// Every entry within retention, not just a search's first results.
     pub fn stats(&self, now_ms: u64, typing_wpm: u32) -> HistoryStats {
         let cutoff = self.retention.cutoff(now_ms);
+        let memo = std::cell::Cell::new((u64::MAX, 0_i64, 0_usize));
+        let lookup = |timestamp_ms: u64| {
+            let sec = timestamp_ms / 1_000;
+            let (cached_sec, day, hour) = memo.get();
+            if cached_sec == sec {
+                return (day, hour);
+            }
+            let (day, hour) = local_day_and_hour(timestamp_ms);
+            memo.set((sec, day, hour));
+            (day, hour)
+        };
         summarize(
             self.entries
                 .iter()
                 .filter(|entry| cutoff.is_none_or(|cutoff| entry.timestamp_ms >= cutoff)),
             local_day(now_ms),
-            local_day,
-            local_hour,
+            |ts| lookup(ts).0,
+            |ts| lookup(ts).1,
             typing_wpm,
         )
     }
@@ -687,5 +715,23 @@ mod tests {
         assert_eq!(days_from_civil(1970, 1, 1), 0);
         assert_eq!(days_from_civil(1970, 1, 2), 1);
         assert_eq!(days_from_civil(2000, 3, 1), 11_017);
+    }
+
+    #[test]
+    fn arithmetic_local_day_and_hour_match_iso_local() {
+        for sample in [
+            0_u64,
+            1_700_000_000_000,
+            1_780_123_456_000,
+            1_796_200_000_000,
+        ] {
+            let iso = crate::meeting::query::iso_local(sample);
+            let y: i64 = iso[0..4].parse().unwrap();
+            let m: i64 = iso[5..7].parse().unwrap();
+            let d: i64 = iso[8..10].parse().unwrap();
+            let h: usize = iso[11..13].parse().unwrap();
+            assert_eq!(local_day(sample), days_from_civil(y, m, d));
+            assert_eq!(local_hour(sample), h);
+        }
     }
 }

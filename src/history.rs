@@ -383,10 +383,10 @@ impl HistoryStore {
     /// Rereads the file if another process wrote it since this store last
     /// read or wrote it. An unreadable file keeps the entries in memory.
     pub fn sync(&mut self) {
-        // A deferred record is saved before anything rereads the file, so a
-        // reread can never drop it.
-        if let Err(error) = self.save_unsaved() {
-            tracing::debug!(%error, "could not save history; keeping it in memory");
+        // A deferred record stays in memory until the background worker writes
+        // it, so reads never serialize or fsync on the UI thread and a reread
+        // never drops an unsaved record.
+        if self.unsaved {
             return;
         }
         let current = file_state(&self.path);
@@ -568,10 +568,11 @@ impl HistoryStore {
     /// unknown ids are ignored. A failed save restores every removed entry
     /// where it was, so the deletion can be retried.
     pub fn delete_many(&mut self, ids: &[u64]) -> io::Result<usize> {
+        let drop_ids: std::collections::HashSet<u64> = ids.iter().copied().collect();
         let mut removed = Vec::new();
         let mut kept = Vec::with_capacity(self.entries.len());
         for (index, entry) in std::mem::take(&mut self.entries).into_iter().enumerate() {
-            if ids.contains(&entry.id) {
+            if drop_ids.contains(&entry.id) {
                 removed.push((index, entry));
             } else {
                 kept.push(entry);
@@ -790,6 +791,7 @@ impl HistoryStore {
     /// The idle worker's expiry: reread whatever another process wrote first,
     /// so pruning never writes a stale copy over its records or deletions.
     fn expire_shared(&mut self, now_ms: u64) {
+        let _ = self.save_unsaved();
         self.sync();
         self.expire(now_ms);
     }
@@ -871,10 +873,11 @@ impl HistoryStore {
         Ok(())
     }
 
-    /// Saves a deferred record, if one waits.
+    /// Saves a deferred record, if one waits (`save_record` already moved
+    /// `revision` when the entry entered memory).
     pub fn save_unsaved(&mut self) -> io::Result<()> {
         if self.unsaved {
-            self.persist()?;
+            self.write_entries()?;
         }
         Ok(())
     }
@@ -884,6 +887,10 @@ impl HistoryStore {
     /// keep the change, as a record does, or roll it back).
     fn persist(&mut self) -> io::Result<()> {
         self.touch();
+        self.write_entries()
+    }
+
+    fn write_entries(&mut self) -> io::Result<()> {
         let saved = SavedHistory {
             version: VERSION,
             next_id: self.next_id,
@@ -906,12 +913,13 @@ impl HistoryStore {
         self.prune_pending = false;
         self.prune_error_reported = false;
         // Whatever left History, or lost its audio, loses its file.
-        let entries = &self.entries;
-        recordings::sweep(&self.recordings, self.next_id, |id| {
-            entries
-                .iter()
-                .any(|entry| entry.id == id && entry.has_recording())
-        });
+        let kept: std::collections::HashSet<u64> = self
+            .entries
+            .iter()
+            .filter(|entry| entry.has_recording())
+            .map(|entry| entry.id)
+            .collect();
+        recordings::sweep(&self.recordings, self.next_id, |id| kept.contains(&id));
         Ok(())
     }
 
@@ -950,16 +958,40 @@ impl History {
         let spawned = thread::Builder::new()
             .name("history-retention".into())
             .spawn(move || {
+                use std::time::Instant;
+                let mut backoff: Option<(Duration, Instant)> = None;
+                let mut next_prune = Instant::now() + interval;
                 loop {
-                    match requests.recv_timeout(interval) {
-                        Ok(()) => save_unsaved(&worker_store),
+                    let now = Instant::now();
+                    let mut wait = next_prune.saturating_duration_since(now);
+                    if let Some((_, retry_at)) = backoff {
+                        wait = wait.min(retry_at.saturating_duration_since(now));
+                    }
+                    match requests.recv_timeout(wait) {
+                        Ok(()) => {
+                            while requests.try_recv().is_ok() {}
+                            if backoff.is_none_or(|(_, retry_at)| Instant::now() >= retry_at) {
+                                step_save_backoff(&worker_store, interval, &mut backoff);
+                            }
+                        }
                         Err(mpsc::RecvTimeoutError::Timeout) => {
-                            let mut store = match worker_store.try_lock() {
-                                Ok(store) => store,
-                                Err(TryLockError::WouldBlock) => continue,
-                                Err(TryLockError::Poisoned(error)) => error.into_inner(),
-                            };
-                            store.expire_shared(clock());
+                            let now = Instant::now();
+                            if backoff.is_some_and(|(_, retry_at)| now >= retry_at) {
+                                step_save_backoff(&worker_store, interval, &mut backoff);
+                            }
+                            if now >= next_prune {
+                                next_prune = now + interval;
+                                let mut store = match worker_store.try_lock() {
+                                    Ok(store) => store,
+                                    Err(TryLockError::WouldBlock) => continue,
+                                    Err(TryLockError::Poisoned(error)) => error.into_inner(),
+                                };
+                                if backoff.is_none() {
+                                    store.expire_shared(clock());
+                                } else {
+                                    store.expire(clock());
+                                }
+                            }
                         }
                         Err(mpsc::RecvTimeoutError::Disconnected) => {
                             save_unsaved(&worker_store);
@@ -1128,17 +1160,40 @@ impl Drop for History {
 }
 
 /// Saves `store`'s deferred record, logging a failure: the entry stays in
-/// memory and the next save writes it.
-fn save_unsaved(store: &Mutex<HistoryStore>) {
+/// memory and the next save writes it. Returns whether the store is clean.
+fn save_unsaved(store: &Mutex<HistoryStore>) -> bool {
     let mut store = store.lock().unwrap_or_else(|error| error.into_inner());
     let started = std::time::Instant::now();
     match store.save_unsaved() {
-        Ok(()) => tracing::trace!(
-            history_save_ms = started.elapsed().as_millis(),
-            "saved history"
-        ),
-        Err(error) => tracing::warn!(%error, "could not save history; will retry"),
+        Ok(()) => {
+            tracing::trace!(
+                history_save_ms = started.elapsed().as_millis(),
+                "saved history"
+            );
+            true
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not save history; will retry");
+            false
+        }
     }
+}
+
+fn step_save_backoff(
+    store: &Mutex<HistoryStore>,
+    interval: Duration,
+    backoff: &mut Option<(Duration, std::time::Instant)>,
+) {
+    if save_unsaved(store) {
+        *backoff = None;
+        return;
+    }
+    let initial = Duration::from_millis(500)
+        .min(interval)
+        .max(Duration::from_millis(5));
+    let cap = Duration::from_secs(60).min(interval.max(initial));
+    let delay = backoff.map_or(initial, |(prev, _)| prev.saturating_mul(2).min(cap));
+    *backoff = Some((delay, std::time::Instant::now() + delay));
 }
 
 pub use crate::desktop::events::now_ms;
@@ -2171,6 +2226,49 @@ mod tests {
 
         let mode = fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn sync_does_not_flush_deferred_records_on_ui_reads_and_worker_backs_off_write_errors() {
+        let path = temp_path("sync-deferred");
+        let mut raw = HistoryStore::open(path.clone(), HistoryRetention::Week, 0);
+        raw.defer_saves = true;
+        raw.record(draft("deferred"), 1_000).unwrap();
+        assert!(raw.unsaved);
+
+        // UI-side sync() must never write or fsync a deferred record.
+        raw.sync();
+        assert!(raw.unsaved);
+        assert!(
+            !path.exists(),
+            "sync() must not write history.json synchronously"
+        );
+
+        // Block writes with a directory at .json.tmp and ensure repeated reads
+        // never clear or drop the deferred record, then recover via worker.
+        raw.defer_saves = false;
+        let store = HistoryStore::open(path.clone(), HistoryRetention::Week, 0);
+        let temporary = path.with_extension("json.tmp");
+        fs::create_dir_all(&temporary).unwrap();
+        let history = History::with_clock(store, Duration::from_millis(40), || 2_000);
+        history.record(draft("first")).unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        // Repeated UI reads while write fails stay O(1) and preserve the entry.
+        for _ in 0..5 {
+            assert_eq!(history.search("").len(), 1);
+        }
+        assert!(!path.exists());
+
+        // Once disk recovers, the backoff timer flushes the record without new writes.
+        fs::remove_dir_all(&temporary).unwrap();
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !path.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(path.exists(), "background worker flushed after backoff");
+        let saved: LoadedHistory = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved.entries.len(), 1);
+        assert_eq!(saved.entries[0].final_text, "first");
     }
 
     #[test]

@@ -256,13 +256,14 @@ impl HistoryPane {
         let Some(store) = self.store.as_ref().filter(|_| visible) else {
             return answered || played || copied || changed;
         };
-        let stale = self.search.text != self.searched || self.revision != Some(store.revision());
-        if stale {
+        let revision_changed = self.revision != Some(store.revision());
+        if self.search.text != self.searched || revision_changed {
             let previous = std::mem::take(&mut self.entries);
             self.reload_entries();
             changed |= self.entries != previous;
         }
-        if changed || self.stats.is_some() != stats_on || self.usage.is_some() != stats_on {
+        if revision_changed || self.stats.is_some() != stats_on || self.usage.is_some() != stats_on
+        {
             self.reload_stats(stats_on);
             return true;
         }
@@ -1485,4 +1486,79 @@ fn versions_section(ui: &Ui, p: Paint, entry: &HistoryEntry) -> El {
         );
     }
     section
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::{HistoryDraft, HistoryStore};
+
+    #[test]
+    fn search_keystrokes_filter_entries_without_recomputing_store_stats() {
+        let dir = std::env::temp_dir().join(format!(
+            "hex-ui-history-search-stats-{}-{}",
+            std::process::id(),
+            crate::history::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = History::new(HistoryStore::open(
+            dir.join("history.json"),
+            HistoryRetention::Week,
+            crate::history::now_ms(),
+        ));
+        for text in ["alpha note", "bravo note"] {
+            store
+                .record(HistoryDraft {
+                    kind: HistoryKind::Dictation,
+                    raw_text: text.into(),
+                    final_text: text.into(),
+                    application: None,
+                    processing: None,
+                    audio_ms: 1_000,
+                    inference_ms: 0,
+                    total_ms: 0,
+                    recording: None,
+                    model: None,
+                })
+                .unwrap();
+        }
+        let mut pane = HistoryPane::shared(Some(store.clone()));
+        assert!(pane.poll(true, false, true, 40));
+        assert_eq!(pane.entries.len(), 2);
+        assert_eq!(pane.stats.as_ref().unwrap().dictations, 2);
+
+        // Place a sentinel on `pane.stats`: search typing must keep it untouched.
+        pane.stats.as_mut().unwrap().dictations = 99;
+        pane.search = TextEdit::new("alpha");
+        assert!(pane.poll(true, false, true, 40));
+        assert_eq!(pane.entries.len(), 1);
+        assert_eq!(
+            pane.stats.as_ref().unwrap().dictations,
+            99,
+            "typing in search must not rerun reload_stats"
+        );
+
+        // A new dictation advances store revision and refreshes stats.
+        store
+            .record(HistoryDraft {
+                kind: HistoryKind::Dictation,
+                raw_text: "alpha second".into(),
+                final_text: "alpha second".into(),
+                application: None,
+                processing: None,
+                audio_ms: 1_000,
+                inference_ms: 0,
+                total_ms: 0,
+                recording: None,
+                model: None,
+            })
+            .unwrap();
+        assert!(pane.poll(true, false, true, 40));
+        assert_eq!(pane.entries.len(), 2);
+        assert_eq!(pane.stats.as_ref().unwrap().dictations, 3);
+        drop(pane);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
