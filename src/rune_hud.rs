@@ -955,7 +955,8 @@ pub(crate) struct DotUniforms {
     /// The notch indicator's done and failed, 0 to 1, then how far right
     /// of the plate's middle the dots' middle sits, pt.
     ears: [f32; 4],
-    /// Subtle Liquid Glass's rim, glint, bevel and shadow, 0–1 (Labs › Liquid Glass HUD).
+    /// The Liquid Glass capsule's rim, top glint, a spare, and shadow, 0–1
+    /// (Labs › Liquid Glass HUD).
     glass: [f32; 4],
     /// A plate widened by hover Lock -> Submit: where the dots' own plate
     /// sits from the pill's middle (pt) and its half width; zero otherwise.
@@ -992,8 +993,9 @@ impl DotUniforms {
                 color[3] = 0.0;
             }
         } else if glass_hud {
-            let alpha = tuning.glass_tint.clamp(0.0, 1.0);
-            colors.plate = [13.0 / 255.0, 14.0 / 255.0, 18.0 / 255.0, alpha];
+            // The floating surfaces' smoked body (`rune_ui::glass::GLASS`).
+            let [r, g, b] = crate::rune_ui::glass::GLASS.tint;
+            colors.plate = [r, g, b, tuning.glass_tint.clamp(0.0, 1.0)];
         }
         let widened = glass_hud && right_ext > 1e-3;
         let pill_dx = if widened { right_ext * 0.5 } else { 0.0 };
@@ -1021,7 +1023,8 @@ impl DotUniforms {
             pitch: tuning.spacing,
             columns: frame.columns as f32,
             rows: frame.rows as f32,
-            glow: pose.glow,
+            // Glass keeps its body one calm colour: no glow behind the dots.
+            glow: if glass_hud { 0.0 } else { pose.glow },
             grid: pose.grid,
             live: pose.live,
             cool: pose.cool,
@@ -1042,7 +1045,7 @@ impl DotUniforms {
                 .map_or([0.0; 4], |island| island_shape(island, pose)),
             // The ears draw glyphs, not the field: the notch's half width,
             // the mode, the voice, and the stage's clock. Otherwise carry
-            // Subtle Liquid Glass's gate in `w` while kept zero when off.
+            // the Liquid Glass capsule's gate in `w`, zero when off.
             field: match layout.island {
                 Some(island) if island.ears => [island.notch[0] / 2.0, 1.0, pose.level, pose.clock],
                 _ if glass_hud => [field_radius(layout, pose), 0.0, pose.level, 1.0],
@@ -1053,7 +1056,7 @@ impl DotUniforms {
                 [
                     tuning.glass_rim,
                     tuning.glass_glint,
-                    tuning.glass_bevel,
+                    0.0,
                     tuning.glass_shadow,
                 ]
             } else {
@@ -1313,7 +1316,7 @@ impl Compositor<Hud> for HudCompositor {
             let now = Instant::now();
             let dt = f.dt as f32;
             if hud.model.active() {
-                hud.drawn = Some(hud.model.step_with_coalesce(now, dt, reduce, glass_hud));
+                hud.drawn = Some(hud.model.step_with_start(now, dt, reduce, glass_hud));
             }
             let can_hover = hud.can_hover_lock();
             let hover_was_active = hud.hover.ui_visible();
@@ -1356,7 +1359,7 @@ impl Compositor<Hud> for HudCompositor {
                     |buffer, data| f.write_buffer(buffer, 0, data),
                 )
             };
-            // Draw the pill (dots and Subtle Liquid Glass surround, widened for
+            // Draw the pill (dots and the Liquid Glass capsule, widened for
             // hover) directly into the drawable, then composite Lock / Submit
             // over it when present.
             if let Some((_, p)) = &self.gpu {

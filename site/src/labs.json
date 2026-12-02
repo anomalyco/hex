@@ -1089,7 +1089,7 @@
       "oses": [
         "macos"
       ],
-      "summary": "Give the dictation HUD a subtle Liquid Glass capsule, a center-out wake, and a hover button to lock or finish",
+      "summary": "Give the dictation HUD and Hex's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation",
       "title": "Liquid Glass HUD"
     }
   ]

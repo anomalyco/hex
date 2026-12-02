@@ -796,8 +796,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
             rows.push(row(Feature::HudHeight, Some(&PANEL)));
             // macOS's HUD reads the pointer from NSEvent as it places itself.
             rows.push(row(Feature::IndicatorFollowsMouse, Some(&WAVE)));
-            // macOS's HUD draws Subtle Liquid Glass, wakes from the middle
-            // out, and reveals Lock -> Submit on hover while recording.
+            // macOS's HUD and floating surfaces draw the glass shell, and
+            // the HUD reveals Lock -> Submit on hover while recording.
             rows.push(row(Feature::LiquidGlassHud, Some(&SPARKLES)));
             // macOS's AppKit URL opener and CoreGraphics pixel scroll wheel
             // drive silent navigation with a companion HUD echo.

@@ -424,9 +424,10 @@ pub fn indicator_follows_mouse() -> bool {
     feature_on(Feature::IndicatorFollowsMouse)
 }
 
-/// Labs › Liquid Glass HUD: Subtle Liquid Glass surround, Liquid Coalesce
-/// center-out wake on recording start, and hover Lock -> Submit on the
-/// dictation HUD (macOS; read at the listener, pointer sync, and compositor).
+/// Labs › Liquid Glass HUD: the smoked glass shell on the dictation HUD and
+/// every floating surface (`rune_ui::glass`), a crisp recording start, and
+/// hover Lock -> Submit on the dictation HUD (macOS; read at the listener,
+/// pointer sync, compositor, and each surface's view).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn liquid_glass_hud() -> bool {
     feature_on(Feature::LiquidGlassHud)

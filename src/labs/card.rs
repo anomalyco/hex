@@ -427,7 +427,7 @@ impl Feature {
                 "Add Start Dictation to the menu bar, for when the shortcut doesn't reach Hex"
             }
             Self::LiquidGlassHud => {
-                "Give the dictation HUD a subtle Liquid Glass capsule, a center-out wake, and a hover button to lock or finish"
+                "Give the dictation HUD and Hex's floating panels a smoked Liquid Glass shell, and a hover button to lock or finish dictation"
             }
             Self::VoiceRemote => {
                 "Scroll windows and switch OpenCode sessions silently by voice, with a brief HUD echo and no spoken reply"

@@ -225,7 +225,13 @@ fn load_from_disk() {
     if LOADED.load(Ordering::Acquire) {
         return;
     }
-    let saved = AppSettings::saved_labs();
+    // A test starts from the defaults: this machine's saved switches must
+    // not decide what a test draws or measures.
+    let saved = if cfg!(test) {
+        LabsSettings::default()
+    } else {
+        AppSettings::saved_labs()
+    };
     store_all(&saved);
     LOADED.store(true, Ordering::Release);
 }

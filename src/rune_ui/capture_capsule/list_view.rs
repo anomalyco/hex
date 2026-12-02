@@ -488,10 +488,15 @@ pub(super) fn list_panel(
         .trace_name("list")
         .absolute(x, LIST_Y)
         .size(w, h)
-        .radius(LIST_RADIUS)
-        .fill(k.c.bg_base);
-    for shadow in &k.elevation.overlay {
-        panel = panel.box_shadow(*shadow);
+        .radius(LIST_RADIUS);
+    let glass = glass::on();
+    if glass {
+        panel = glass::shell(panel, glass::Lift::Card);
+    } else {
+        panel = panel.fill(k.c.bg_base);
+        for shadow in &k.elevation.overlay {
+            panel = panel.box_shadow(*shadow);
+        }
     }
     // The clip is on an inner box: clipping the panel itself would cut off
     // its own ring and shadow.
@@ -503,7 +508,7 @@ pub(super) fn list_panel(
             .child(body)
             .children(hints.map(|hints| footer_box(p, hints, w, h))),
     );
-    if k.dark {
+    if k.dark && !glass {
         panel = panel.child(rim(k, w, h, LIST_RADIUS));
     }
     panel
