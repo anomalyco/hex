@@ -2,12 +2,16 @@
 //! capture's target that draws what the pointer marks, as Scrawl's Metal
 //! overlay does. Shift-drawn ink holds 650 ms after it lifts, then fades;
 //! the laser trails a 0.42 s tapering tail with a soft glow and a hot core;
-//! a dot marks the pointer while Shift is held;
+//! a ring round the pointer's tip shows Shift alone drawing;
 //! and a full-screen capture's edges glow red for its first second.
 //!
 //! While Annotate draws (`capture_host::drawing`: its key held, or the
 //! capsule's pen on), the overlay takes the pointer so clicks never reach
 //! the app, and shows a pen cursor; the capsule stays clickable above it.
+//! Shift alone never gives the overlay the pointer or the keys: held with
+//! the pen off it draws under the system's pointer, so typing a capital
+//! goes on undisturbed, and held with the pen on it hands the pointer back
+//! to the app until it comes up.
 //! On Linux the overlay covers the screen and leaves a hole where the
 //! capsule's pill is, and its pointer moves are the strokes
 //! (`capture_host::draw`); on the Mac the tap draws them, and on Windows
@@ -36,6 +40,16 @@ const GLOW_RISE_MS: f32 = 120.0;
 const GLOW_FALL_MS: [f32; 2] = [350.0, 1100.0];
 /// While a capture records, the overlay looks for new strokes this often.
 const FRAME: Duration = Duration::from_micros(16_667);
+/// The ink's own point, drawn at the pointer's tip while it lays ink.
+const TIP_DOT: f32 = 4.0;
+/// The ring round the tip while Shift alone draws: wide enough to show past
+/// the system's arrow, whose tip it is centred on, at 1x and on Retina.
+const TIP_RING: f32 = 24.0;
+const TIP_RING_LINE: f32 = 1.5;
+/// The ring's soft glow: a wider line, blurred and dimmed.
+const TIP_GLOW_LINE: f32 = 4.0;
+const TIP_GLOW_BLUR: f32 = 3.0;
+const TIP_GLOW_OPACITY: f32 = 0.45;
 /// The key of the overlay's root element, which fills its viewport: reading
 /// its laid-out size (`Cx::layout_size`) is the overlay's own size in points,
 /// the space its pointer moves and its strokes are drawn in.
@@ -67,15 +81,18 @@ pub(crate) struct Scene {
     ink: Vec<(Points, f32)>,
     /// Each laser tail's points with their weight, 0 at the tail.
     laser: Vec<Points>,
-    /// The pointer while Shift is held.
+    /// The pointer while it lays ink.
     tip: Option<[f32; 2]>,
+    /// The ink is Shift's alone, laid under the system's pointer, so a ring
+    /// shows where: a scene's own tip is, until [`poll`] knows better.
+    ringed: bool,
     /// The start glow's strength, 0 to 1.
     glow: f32,
 }
 
 impl Scene {
     /// What shows `now_ms` into a capture with `ink`; `tip` is the pointer
-    /// in global points while Shift is held.
+    /// in global points while it lays ink.
     pub(crate) fn at(ink: &InkSnapshot, now_ms: u64, tip: Option<[f32; 2]>) -> Self {
         let frame = ink.target;
         let (x, y) = (frame.x as f32, frame.y as f32);
@@ -87,6 +104,7 @@ impl Scene {
         let mut scene = Scene {
             size: [w, h],
             tip: tip.map(|[px, py]| [px - x, py - y]),
+            ringed: tip.is_some(),
             ..Scene::default()
         };
         let strokes = ink
@@ -189,6 +207,9 @@ pub(crate) struct InkState {
     shown: bool,
     /// The overlay takes the pointer to draw.
     drawing: bool,
+    /// The capsule's pen is lit (`capture_host::pen_lit`): drawing, or Shift
+    /// alone drawing with the pen off.
+    lit: bool,
     /// Where the pointer last was on the overlay, and where the pen went
     /// down (Linux).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -229,6 +250,7 @@ impl InkState {
             overlay: None,
             shown: true,
             drawing: false,
+            lit: false,
             pointer: [0.0; 2],
             pressed_at: [0.0; 2],
             #[cfg(target_os = "linux")]
@@ -248,6 +270,8 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
     #[cfg(target_os = "linux")]
     place_pen(s);
     let Some(source) = &s.source else {
+        // The next capture's pen starts unlit, as its capsule does.
+        s.lit = false;
         if s.shown {
             s.shown = false;
             s.placed = None;
@@ -268,10 +292,13 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
             .unwrap_or_else(|error| error.into_inner())
     });
     let scale = crate::capture_host::pixels_per_point() as f32;
-    #[cfg(target_os = "linux")]
     let mut scene = Scene::at(&ink, source.now_ms(), tip).in_points(scale);
-    #[cfg(not(target_os = "linux"))]
-    let scene = Scene::at(&ink, source.now_ms(), tip).in_points(scale);
+    let drawing = crate::capture_host::drawing();
+    // The pen lights for Shift's ink too, which leaves `drawing` off so the
+    // overlay never takes the pointer or the keys from what is typed.
+    let lit = crate::capture_host::pen_lit();
+    // While the overlay takes the pointer, its pen cursor marks the tip.
+    scene.ringed &= lit && !drawing;
     // Linux learns the screen's size from the first stroke, so the start
     // glow would be drawn at a guess.
     #[cfg(target_os = "linux")]
@@ -285,7 +312,6 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
         scene.size[0],
         scene.size[1],
     ];
-    let drawing = crate::capture_host::drawing();
     // The drawing surface's hit regions come from the view, so a change
     // must lay it out again even when no ink changed: without it, the
     // overlay asked for its regions while it had none, and every click went
@@ -315,8 +341,11 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
                 overlay.request_keys();
             }
         }
+    }
+    if lit != s.lit {
+        s.lit = lit;
         if let Some(changed) = ON_DRAWING.get() {
-            changed(drawing);
+            changed(lit);
         }
     }
     if let Some(overlay) = &s.overlay {
@@ -393,7 +422,9 @@ fn place_pen(s: &mut InkState) {
     s.recorded_output = recorded;
 }
 
-/// Told when drawing starts or stops (the capsule lights its pen).
+/// Told when Annotate starts or stops drawing, by the pen, the held key, or
+/// Shift alone (the capsule lights its pen); not while Shift holds the pen
+/// up.
 static ON_DRAWING: std::sync::OnceLock<Box<dyn Fn(bool) + Send + Sync>> =
     std::sync::OnceLock::new();
 
@@ -588,14 +619,33 @@ pub(crate) fn view(s: &InkState, cx: &mut rune::Cx<InkState>) -> El {
         root = root.child(core.opacity(0.95));
     }
     if let Some([x, y]) = scene.tip {
+        // Shift alone draws under the system's pointer, whose arrow hides a
+        // dot at its tip: a ring round it shows where the ink lands.
+        if scene.ringed {
+            root = root
+                .child(
+                    tip_ring(x, y, TIP_GLOW_LINE)
+                        .blur(TIP_GLOW_BLUR)
+                        .opacity(TIP_GLOW_OPACITY),
+                )
+                .child(tip_ring(x, y, TIP_RING_LINE).key("tip-ring"));
+        }
         root = root.child(
-            el().absolute(x - 2.0, y - 2.0)
-                .size(4.0, 4.0)
-                .radius(2.0)
+            el().absolute(x - TIP_DOT * 0.5, y - TIP_DOT * 0.5)
+                .size(TIP_DOT, TIP_DOT)
+                .radius(TIP_DOT * 0.5)
                 .fill(ink_red()),
         );
     }
     root
+}
+
+/// A ring `line` wide round the pointer's tip at `x`, `y`.
+fn tip_ring(x: f32, y: f32, line: f32) -> El {
+    el().absolute(x - TIP_RING * 0.5, y - TIP_RING * 0.5)
+        .size(TIP_RING, TIP_RING)
+        .radius(TIP_RING * 0.5)
+        .border(line, ink_red())
 }
 
 /// Escape on the overlay, where the desktop gives it the keyboard, stops
@@ -818,6 +868,32 @@ pub(crate) mod tests {
         assert_eq!(Scene::at(&ink, 0, None).glow, 0.0);
         assert!(Scene::at(&ink, 200, None).glow > 0.9);
         assert!(Scene::at(&ink, 1_100, None).is_empty());
+    }
+
+    /// Shift alone draws under the system's arrow, so a ring shows where;
+    /// the pen cursor the overlay shows while it takes the pointer needs
+    /// none.
+    #[test]
+    fn shift_alone_rings_the_tip_and_the_pen_cursor_does_not() {
+        let ringed = |tip: Option<[f32; 2]>, shift_alone: bool| {
+            let mut scene = Scene::at(&snapshot(vec![], None, false), 0, tip);
+            scene.ringed &= shift_alone;
+            let text = rune::text::TextSystem::new(
+                rune_theme_opencode::FONTS,
+                rune_theme_opencode::FAMILIES,
+            );
+            let env = rune::Env {
+                system_dark: true,
+                scale: 2.0,
+            };
+            let state = InkState::still(scene);
+            let mut rt = rune::Runtime::with_text(state, view, (560.0, 320.0), env, text);
+            rt.frame(0.0);
+            rt.find("tip-ring").is_some()
+        };
+        assert!(ringed(Some([200.0, 120.0]), true));
+        assert!(!ringed(Some([200.0, 120.0]), false));
+        assert!(!ringed(None, true));
     }
 
     #[test]

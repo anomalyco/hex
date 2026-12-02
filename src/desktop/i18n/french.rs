@@ -308,7 +308,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Annotate", "Annotate"),
     ("Tap the shortcut to start recording; talk as you go", "Appuyez sur le raccourci pour lancer l'enregistrement ; parlez au fur et à mesure"),
     ("While it records, hold the shortcut and move the pointer; no click needed", "Pendant l'enregistrement, maintenez le raccourci et déplacez le pointeur ; pas besoin de cliquer"),
-    ("While it records, hold the shortcut and move the pointer; no click needed. Shift draws too", "Pendant l'enregistrement, maintenez le raccourci et déplacez le pointeur ; pas besoin de cliquer. Maj dessine aussi"),
     ("Pen", "Stylo"),
     ("Arrow", "Flèche"),
     ("Box", "Cadre"),

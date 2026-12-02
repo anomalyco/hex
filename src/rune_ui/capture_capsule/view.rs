@@ -239,12 +239,21 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
             let ink = if lit { c.bg_base } else { p.muted() };
             let button = icon_button(p, mark(id, 16.0, ink));
             let button = if lit { button.fill(p.accent()) } else { button };
+            // Shift alone flips drawing while held; Wayland tells Hex
+            // nothing of Shift outside its own windows.
+            let help = if cfg!(target_os = "linux") {
+                tr("Draw")
+            } else if lit {
+                tr("Stop drawing · Hold Shift to use the pointer")
+            } else {
+                tr("Draw · Hold Shift to draw")
+            };
             base.child(
                 button
                     .role("button")
                     .label(tr("Draw"))
                     .checked(lit)
-                    .help(tr("Draw"))
+                    .help(help)
                     .hit()
                     .on_press_tx(press(id)),
             )
