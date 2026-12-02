@@ -6,8 +6,13 @@
 //! so running it again after a correction, or under another rule, replaces
 //! every name at once and can leave no half-renamed meeting behind.
 
-use super::evidence::{Correction, Evidence, ParticipantKey};
+use std::collections::HashMap;
+
+use super::evidence::ParticipantKey;
+#[cfg(test)]
+use super::evidence::{Correction, Evidence};
 use super::floor::Roster;
+use super::prepared::PreparedEvidence;
 use super::resolve::{Attribution, Said};
 use super::{NameSource, Speaker, SpeakerId, SpeakerName, Speakers};
 use crate::meeting::{MeetingSource, TranscriptEntry};
@@ -81,22 +86,40 @@ impl Named {
 /// microphone line never takes one. The table lists the people who ended
 /// up on a line, in the order they first speak, each under the name the
 /// user gave them in this meeting or else the name the call app showed.
+#[cfg(test)]
 pub fn name_lines(
     entries: &[TranscriptEntry],
     attributions: &[Attribution],
     evidence: &[Evidence],
 ) -> Named {
     let roster = Roster::of(evidence);
-    let renamed = |who: ParticipantKey| {
-        let mut renames = evidence.iter().filter_map(|line| match line {
-            Evidence::Correction(Correction::Named { key, name }) if *key == who => Some(name),
-            _ => None,
-        });
-        renames.next_back()
-    };
+    let mut renames = HashMap::new();
+    for line in evidence {
+        if let Evidence::Correction(Correction::Named { key, name }) = line {
+            renames.insert(*key, name.clone());
+        }
+    }
+    name_lines_with(entries, attributions, &roster, &renames)
+}
+
+pub(super) fn name_lines_prepared(
+    entries: &[TranscriptEntry],
+    attributions: &[Attribution],
+    prepared: &PreparedEvidence,
+) -> Named {
+    name_lines_with(entries, attributions, &prepared.roster, &prepared.renames)
+}
+
+fn name_lines_with(
+    entries: &[TranscriptEntry],
+    attributions: &[Attribution],
+    roster: &Roster,
+    renames: &HashMap<ParticipantKey, SpeakerName>,
+) -> Named {
+    let index = AttributionIndex::new(attributions);
     let shown = |who: ParticipantKey| -> Option<(SpeakerName, NameSource)> {
         let person = roster.person(who).filter(|person| !person.is_local)?;
-        match renamed(who) {
+        match renames.get(&who) {
             Some(name) => Some((name.clone(), NameSource::User)),
             None => Some((person.name.clone()?, NameSource::CallApp)),
         }
@@ -108,7 +131,7 @@ pub fn name_lines(
         .iter()
         .map(|entry| {
             let who = (entry.source == MeetingSource::System)
-                .then(|| said_by(entry, attributions))
+                .then(|| index.said_by(entry))
                 .flatten();
             let speaker = who.and_then(|who| {
                 if let Some((_, id)) = ids.iter().find(|(known, _)| *known == who) {
@@ -127,20 +150,89 @@ pub fn name_lines(
     Named { speakers, entries }
 }
 
-/// The one person who said everything `entry` overlaps, if there is one.
-fn said_by(entry: &TranscriptEntry, attributions: &[Attribution]) -> Option<ParticipantKey> {
-    // A line or a stretch with no length still occupies its moment.
-    let entry_end = entry.end_ms.max(entry.start_ms + 1);
-    let mut overlapping = attributions.iter().filter(|attribution| {
-        let span = attribution.span;
-        span.start_ms() < entry_end && entry.start_ms < span.end_ms().max(span.start_ms() + 1)
-    });
-    let Said::By(who, _) = overlapping.next()?.said else {
-        return None;
-    };
-    overlapping
-        .all(|attribution| matches!(attribution.said, Said::By(other, _) if other == who))
-        .then_some(who)
+pub(super) struct AttributionIndex<'a> {
+    sorted_buf: Vec<Attribution>,
+    items: &'a [Attribution],
+    prefix_max_end: Vec<u64>,
+}
+
+impl<'a> AttributionIndex<'a> {
+    pub(super) fn new(attributions: &'a [Attribution]) -> Self {
+        let is_sorted = attributions
+            .windows(2)
+            .all(|w| w[0].span.start_ms() <= w[1].span.start_ms());
+        let sorted_buf = if is_sorted {
+            Vec::new()
+        } else {
+            let mut v = attributions.to_vec();
+            v.sort_by_key(|a| (a.span.start_ms(), a.span.end_ms()));
+            v
+        };
+        let slice = if is_sorted { attributions } else { &[] };
+        let active = if is_sorted { slice } else { &sorted_buf };
+        let mut prefix_max_end = Vec::with_capacity(active.len());
+        let mut running = 0_u64;
+        for attr in active {
+            let end = attr.span.end_ms().max(attr.span.start_ms() + 1);
+            running = running.max(end);
+            prefix_max_end.push(running);
+        }
+        Self {
+            sorted_buf,
+            items: slice,
+            prefix_max_end,
+        }
+    }
+
+    fn slice(&self) -> &[Attribution] {
+        if self.sorted_buf.is_empty() {
+            self.items
+        } else {
+            &self.sorted_buf
+        }
+    }
+
+    pub(super) fn first_speaker_in(&self, start_ms: u64, end_ms: u64) -> Option<ParticipantKey> {
+        let items = self.slice();
+        let entry_end = end_ms.max(start_ms);
+        let upper = items.partition_point(|a| a.span.start_ms() < entry_end);
+        let mut first = upper;
+        while first > 0 && self.prefix_max_end[first - 1] > start_ms {
+            first -= 1;
+        }
+        for attr in &items[first..upper] {
+            if attr.span.start_ms() < entry_end
+                && start_ms < attr.span.end_ms()
+                && let Said::By(who, _) = attr.said
+            {
+                return Some(who);
+            }
+        }
+        None
+    }
+
+    /// The one person who said everything `entry` overlaps, if there is one.
+    fn said_by(&self, entry: &TranscriptEntry) -> Option<ParticipantKey> {
+        let items = self.slice();
+        let entry_end = entry.end_ms.max(entry.start_ms + 1);
+        let upper = items.partition_point(|a| a.span.start_ms() < entry_end);
+        let mut idx = upper;
+        let mut who: Option<ParticipantKey> = None;
+        while idx > 0 && self.prefix_max_end[idx - 1] > entry.start_ms {
+            idx -= 1;
+            let attr = &items[idx];
+            let end = attr.span.end_ms().max(attr.span.start_ms() + 1);
+            if entry.start_ms >= end {
+                continue;
+            }
+            match (attr.said, who) {
+                (Said::By(speaker, _), None) => who = Some(speaker),
+                (Said::By(speaker, _), Some(prev)) if speaker == prev => {}
+                _ => return None,
+            }
+        }
+        who
+    }
 }
 
 #[cfg(test)]

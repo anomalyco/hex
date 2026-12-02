@@ -49,6 +49,7 @@ mod handoff;
 mod model;
 mod names;
 mod naming;
+mod prepared;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod reader;
 #[cfg(any(target_os = "macos", target_os = "windows"))]

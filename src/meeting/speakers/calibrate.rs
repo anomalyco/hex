@@ -115,16 +115,43 @@ pub(super) fn calibrate_settled(
     microphone_speech: &[Interval],
     settled_ms: Option<u64>,
 ) -> CalibrationReading {
+    let mut sorted_buf;
+    let mic: &[Interval] = if microphone_speech
+        .windows(2)
+        .all(|w| w[0].start_ms() <= w[1].start_ms())
+    {
+        microphone_speech
+    } else {
+        sorted_buf = microphone_speech.to_vec();
+        sorted_buf.sort_by_key(|iv| (iv.start_ms(), iv.end_ms()));
+        &sorted_buf
+    };
+    let mut max_end = Vec::with_capacity(mic.len());
+    let mut running_end = 0_u64;
+    for iv in mic {
+        running_end = running_end.max(iv.end_ms());
+        max_end.push(running_end);
+    }
+    let overlapping = |max_start: u64, min_end_plus: u64, plus: u64| {
+        let upper = mic.partition_point(|s| s.start_ms() <= max_start);
+        let mut idx = upper;
+        let mut out_first = upper;
+        while idx > 0 && max_end[idx - 1].saturating_add(plus) >= min_end_plus {
+            idx -= 1;
+            out_first = idx;
+        }
+        &mic[out_first..upper]
+    };
     let spoke_near = |lit: &Interval| {
-        microphone_speech.iter().any(|speech| {
-            speech.start_ms() <= lit.end_ms() && speech.end_ms() + LONGEST_LAG_MS >= lit.start_ms()
-        })
+        overlapping(lit.end_ms(), lit.start_ms(), LONGEST_LAG_MS)
+            .iter()
+            .any(|s| s.end_ms().saturating_add(LONGEST_LAG_MS) >= lit.start_ms())
     };
     let is_settled_lit =
         |lit: &&Interval| settled_ms.is_none_or(|cutoff| lit.end_ms() <= cutoff || spoke_near(lit));
     let settled_floor: Vec<&Interval> = local_floor.iter().filter(is_settled_lit).collect();
 
-    let unseen = microphone_speech
+    let unseen = mic
         .iter()
         .filter(|speech| speech.end_ms() - speech.start_ms() >= UNSEEN_TURN_MS)
         .filter(|speech| settled_ms.is_none_or(|cutoff| speech.end_ms() <= cutoff))
@@ -166,20 +193,19 @@ pub(super) fn calibrate_settled(
         explained += 1;
         explained_ms += length;
         // The speech under way when the mark came on set it off.
-        let started = microphone_speech
+        let started = overlapping(lit.start_ms(), lit.start_ms(), LOOK_MS)
             .iter()
-            .filter(|speech| {
-                speech.start_ms() <= lit.start_ms() && speech.end_ms() + LOOK_MS >= lit.start_ms()
-            })
+            .filter(|speech| speech.end_ms() + LOOK_MS >= lit.start_ms())
             .map(|speech| lit.start_ms() - speech.start_ms())
             .min();
         lags.extend(started.filter(|lag| *lag <= LONGEST_LAG_MS));
         // The last speech to end under the mark is what it outlasted,
         // unless the user was still talking when it went.
-        let still_talking = microphone_speech
+        let near_end = overlapping(lit.end_ms(), lit.start_ms(), 0);
+        let still_talking = near_end
             .iter()
             .any(|speech| speech.contains(lit.end_ms()) && speech.end_ms() > lit.end_ms());
-        let stopped = microphone_speech
+        let stopped = near_end
             .iter()
             .filter(|speech| lit.contains(speech.end_ms()))
             .map(|speech| lit.end_ms() - speech.end_ms())

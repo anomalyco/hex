@@ -1,8 +1,12 @@
 //! Ring-first speaker attribution gates, local-microphone floor overlap index,
 //! release-tail carryover guards, and smooth duration-conditioned curves.
 
-use super::super::evidence::{Evidence, ParticipantKey};
-use super::super::floor::{Floor, Roster, State};
+#[cfg(test)]
+use super::super::evidence::Evidence;
+use super::super::evidence::ParticipantKey;
+#[cfg(test)]
+use super::super::floor::Roster;
+use super::super::floor::{Floor, State};
 use super::Embedding;
 use super::bank::VoiceBank;
 use super::{
@@ -11,10 +15,12 @@ use super::{
 
 /// Pre-indexed trusted floor polls distinguishing clean local-microphone floor
 /// overlaps (`holder == Some(local)`) from multi-remote `holder == None` polls.
+#[cfg(test)]
 pub(super) struct LocalOverlapIndex {
     polls: Vec<(u64, bool, bool)>,
 }
 
+#[cfg(test)]
 impl LocalOverlapIndex {
     pub(super) fn from_evidence(evidence: &[Evidence], roster: &Roster) -> Self {
         let mut polls = Vec::new();

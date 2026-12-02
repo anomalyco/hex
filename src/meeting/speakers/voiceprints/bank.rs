@@ -11,8 +11,11 @@ use zeroize::Zeroize;
 
 use super::super::SpeakerId;
 use super::super::campplus::{CampPlus, Embedding};
-use super::super::evidence::{Evidence, Interval, ParticipantKey};
+#[cfg(test)]
+use super::super::evidence::Evidence;
+use super::super::evidence::{Interval, ParticipantKey};
 use super::super::floor::{Floor, POLL_MS, State};
+use super::super::prepared::PreparedEvidence;
 use super::wav::WavSpanReader;
 use super::{SessionVoiceCache, overlaps_span};
 use crate::meeting::{MeetingSource, TranscriptEntry};
@@ -20,9 +23,7 @@ use crate::meeting::{MeetingSource, TranscriptEntry};
 /// Minimum clean solo turn duration eligible to enroll a speaker's centroid.
 const MIN_ENROLL_MS: u64 = 1_150;
 /// Minimum total enrolled solo speech before a speaker's profile activates.
-const MIN_ACTIVE_SOLO_MS: u64 = 1_500;
-/// Maximum AX poll duration tolerated on an enrollment turn.
-const MAX_ENROLL_LOOK_MS: u64 = 400;
+pub(super) const MIN_ACTIVE_SOLO_MS: u64 = 1_500;
 /// Guard margin around `State::Handover` spans excluded from enrollment.
 const HANDOVER_ENROLL_GUARD_MS: u64 = 300;
 /// Window around an utterance within which an unenrolled speaker's AX ring
@@ -114,10 +115,20 @@ impl VoiceBank {
         Self::from_candidates_with_evidence(remote_keys, candidates, &[])
     }
 
+    #[cfg(test)]
     pub(super) fn from_candidates_with_evidence(
         remote_keys: &[ParticipantKey],
         candidates: &HashMap<ParticipantKey, Vec<(u64, Embedding)>>,
         evidence: &[Evidence],
+    ) -> Self {
+        let prepared = PreparedEvidence::from_slice(evidence);
+        Self::from_candidates_prepared(remote_keys, candidates, &prepared)
+    }
+
+    pub(super) fn from_candidates_prepared(
+        remote_keys: &[ParticipantKey],
+        candidates: &HashMap<ParticipantKey, Vec<(u64, Embedding)>>,
+        prepared: &PreparedEvidence,
     ) -> Self {
         let mut profiles = Vec::new();
         for &key in remote_keys {
@@ -206,27 +217,8 @@ impl VoiceBank {
 
         let enrolled_keys: Vec<ParticipantKey> = profiles.iter().map(|p| p.key).collect();
         let has_unenrolled = enrolled_keys.len() < remote_keys.len();
-        let mut any_remote_ring_seen = false;
-        let mut unenrolled_ring_ms = Vec::new();
-        for ev in evidence {
-            if let Evidence::Floor {
-                at_ms,
-                holder: Some(holder),
-                took_ms,
-                ..
-            } = ev
-                && *took_ms <= 600
-                && remote_keys.contains(holder)
-            {
-                any_remote_ring_seen = true;
-                if !enrolled_keys.contains(holder) {
-                    unenrolled_ring_ms.push(*at_ms);
-                }
-            }
-        }
-        unenrolled_ring_ms.sort_unstable();
-        unenrolled_ring_ms.dedup();
-        let unenrolled_always_active = has_unenrolled && !any_remote_ring_seen;
+        let unenrolled_ring_ms = prepared.unenrolled_ring_ms(remote_keys, &enrolled_keys);
+        let unenrolled_always_active = has_unenrolled && !prepared.any_remote_ring_seen;
 
         Self {
             profiles,
@@ -355,22 +347,14 @@ pub(super) fn enroll_bank(
     named_entries: &[TranscriptEntry],
     key_by_id: &HashMap<SpeakerId, ParticipantKey>,
     corrected: &[Interval],
-    evidence: &[Evidence],
+    prepared: &PreparedEvidence,
     heard: &Floor,
     embedder: &CampPlus,
     wav: &mut WavSpanReader,
     cache: &mut SessionVoiceCache,
+    live_pass: bool,
 ) -> VoiceBank {
-    let mut remote_keys = Vec::new();
-    for ev in evidence {
-        if let Evidence::Participant(p) = ev
-            && !p.is_local
-            && p.name.is_some()
-            && !remote_keys.contains(&p.key)
-        {
-            remote_keys.push(p.key);
-        }
-    }
+    let remote_keys = prepared.roster.named_remotes();
 
     let mut eligible: HashMap<ParticipantKey, Vec<(u64, u64)>> = HashMap::new();
     for (entry, named) in entries.iter().zip(named_entries) {
@@ -388,7 +372,7 @@ pub(super) fn enroll_bank(
             continue;
         };
         if overlaps_span(entry.start_ms, entry.end_ms, corrected)
-            || has_slow_look(evidence, entry.start_ms, entry.end_ms)
+            || prepared.has_slow_look(entry.start_ms, entry.end_ms)
             || heard
                 .within(
                     entry.start_ms.saturating_sub(POLL_MS),
@@ -408,6 +392,10 @@ pub(super) fn enroll_bank(
             .entry(who)
             .or_default()
             .push((entry.start_ms, entry.end_ms));
+    }
+
+    if live_pass && let Some(reused) = cache.reusable_live_bank(&remote_keys, &eligible, prepared) {
+        return reused;
     }
 
     let mut candidates: HashMap<ParticipantKey, Vec<(u64, Embedding)>> = HashMap::new();
@@ -454,7 +442,22 @@ pub(super) fn enroll_bank(
         }
     }
 
-    VoiceBank::from_candidates_with_evidence(&remote_keys, &candidates, evidence)
+    let fresh = VoiceBank::from_candidates_prepared(&remote_keys, &candidates, prepared);
+    if !fresh.profiles.is_empty() {
+        let counts: Vec<(ParticipantKey, usize)> = remote_keys
+            .iter()
+            .copied()
+            .filter_map(|k| {
+                let spans = eligible.get(&k)?;
+                let solo_ms: u64 = spans.iter().map(|(s, e)| e.saturating_sub(*s)).sum();
+                (solo_ms >= MIN_ACTIVE_SOLO_MS).then_some((k, spans.len()))
+            })
+            .collect();
+        let enrolled_keys: Vec<ParticipantKey> = fresh.profiles.iter().map(|p| p.key).collect();
+        let unenrolled_rings = prepared.unenrolled_ring_count(&remote_keys, &enrolled_keys);
+        cache.store_bank(fresh.clone(), counts, unenrolled_rings);
+    }
+    fresh
 }
 
 fn weighted_centroid(turns: &[(u64, Embedding)]) -> Option<Embedding> {
@@ -604,18 +607,6 @@ fn fit_spherical_kmeans(
     }
 
     Some(centers)
-}
-
-fn has_slow_look(evidence: &[Evidence], start_ms: u64, end_ms: u64) -> bool {
-    evidence.iter().any(|ev| {
-        matches!(
-            ev,
-            Evidence::Floor { at_ms, took_ms, .. }
-                if *at_ms >= start_ms.saturating_sub(POLL_MS)
-                    && *at_ms <= end_ms + POLL_MS
-                    && *took_ms > MAX_ENROLL_LOOK_MS
-        )
-    })
 }
 
 fn compute_channel_axis(profiles: &[SpeakerProfile]) -> Option<(Embedding, f32)> {
