@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use color_eyre::eyre::{Result, eyre};
 
 use crate::audio::linger::MicrophoneLinger;
+use crate::audio::silent_stream::reopen_silent_stream;
 use crate::audio::{CaptureInstant, RecoveringAudioInput, RecoveringAudioInputEvent};
 use crate::continuation::InputActivity;
 use crate::control::{CaptureAction, PrintReply, PrintedTranscript};
@@ -548,6 +549,20 @@ pub fn run(
                 stop_phrase,
                 return_to,
             )?;
+            if submitted.digital_silence
+                && reopen_silent_stream(
+                    &mut input,
+                    release_while_idle,
+                    &mut linger,
+                    crate::audio::linger::window(),
+                )
+            {
+                // Recovery blocks audio until a reopened stream arrives, so a
+                // press waits for it rather than start on the dead stream.
+                timeline.restart();
+                audio_ready = false;
+            }
+            let submitted = submitted.job;
             if submitted {
                 next_job_id += 1;
                 job_ids.push_back(next_job_id);

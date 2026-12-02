@@ -10,6 +10,7 @@ use color_eyre::eyre::eyre;
 
 use crate::app_settings::AppSettings;
 use crate::audio::linger::MicrophoneLinger;
+use crate::audio::silent_stream::reopen_silent_stream;
 use crate::audio::{CaptureInstant, RecoveringAudioInput, RecoveringAudioInputEvent};
 use crate::control::{PrintReply, PrintedTranscript};
 use crate::desktop::events::{
@@ -33,13 +34,11 @@ const UPDATE_INTERVAL: Duration = Duration::from_millis(20);
 mod gap;
 mod output;
 mod shortcuts;
-mod silence;
 mod typing;
 
 use gap::{ChunkStep, StreamClock, chunk_step};
 pub(crate) use output::DictationOutput;
 use shortcuts::{reregister, shortcuts};
-use silence::reopen_silent_stream;
 use typing::CaptureTyping;
 
 struct Job {
