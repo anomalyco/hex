@@ -51,6 +51,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Hex can't hear the other participants", "Hex n'entend pas les autres participants"),
     ("Only your microphone is recorded until Hex is allowed in Screen & System Audio Recording.", "Seul votre micro est enregistré tant que Hex n'est pas autorisé dans Enregistrement de l'écran et de l'audio du système."),
     ("Rename…", "Renommer…"),
+    ("Meeting", "Réunion"),
 ];
 
 #[rustfmt::skip]
@@ -100,6 +101,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Hex can't hear the other participants", "O Hex não ouve os outros participantes"),
     ("Only your microphone is recorded until Hex is allowed in Screen & System Audio Recording.", "Só o seu microfone é gravado até o Hex ser permitido em Gravação de tela e áudio do sistema."),
     ("Rename…", "Renomear…"),
+    ("Meeting", "Reunião"),
 ];
 
 #[rustfmt::skip]
@@ -149,6 +151,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Hex can't hear the other participants", "Hex не слышит других участников"),
     ("Only your microphone is recorded until Hex is allowed in Screen & System Audio Recording.", "Записывается только ваш микрофон, пока Hex не разрешён в разделе «Запись экрана и системного звука»."),
     ("Rename…", "Переименовать…"),
+    ("Meeting", "Встреча"),
 ];
 
 /// Hungarian, for the strings above.
@@ -199,6 +202,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Hex can't hear the other participants", "A Hex nem hallja a többi résztvevőt"),
     ("Only your microphone is recorded until Hex is allowed in Screen & System Audio Recording.", "Amíg a Hex nincs engedélyezve a Képernyő- és rendszerhangfelvételben, csak a mikrofonja kerül rögzítésre."),
     ("Rename…", "Átnevezés…"),
+    ("Meeting", "Megbeszélés"),
 ];
 
 #[rustfmt::skip]
@@ -248,4 +252,5 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Hex can't hear the other participants", "Hex diğer katılımcıları duyamıyor"),
     ("Only your microphone is recorded until Hex is allowed in Screen & System Audio Recording.", "Hex'e Ekran ve Sistem Sesi Kaydı izni verilene kadar yalnızca mikrofonunuz kaydedilir."),
     ("Rename…", "Yeniden adlandır…"),
+    ("Meeting", "Toplantı"),
 ];
