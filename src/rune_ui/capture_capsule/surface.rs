@@ -645,8 +645,10 @@ pub(crate) fn layout_at(pres: &Pres, clock: &str, metered: bool) -> ([f32; 4], V
                 // toolbar (the pen, lit while drawing, and the source that
                 // opens Area / Window / Screen / iPhone), then stop and
                 // cancel, parted by space, with no divider.
-                raw.push((Id::Pen, String::new(), CHIP_H, *pen == Pen::On));
-                raw.push((Id::Source, String::new(), CHIP_H, false));
+                if *pen != Pen::Hidden {
+                    raw.push((Id::Pen, String::new(), CHIP_H, *pen == Pen::On));
+                    raw.push((Id::Source, String::new(), CHIP_H, false));
+                }
                 raw.push((Id::Finish, String::new(), CHIP_H, false));
                 raw.push((Id::Cancel, String::new(), CHIP_H, false));
             }

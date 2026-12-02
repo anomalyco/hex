@@ -27,6 +27,8 @@ enum HexTheme {
 
     static let cardRadius: CGFloat = 18
     static let controlRadius: CGFloat = 8.5
+    /// The horizontal inset of every full-screen page and sheet in the app.
+    static let pageMargin: CGFloat = 16
 
     static func formatClock(_ seconds: TimeInterval) -> String {
         let clamped = max(0, Int(seconds))

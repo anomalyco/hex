@@ -13,6 +13,7 @@ pub(super) fn list_view(
     p: Paint,
     list: &List,
     typed: &rune::TextEdit,
+    caret_on: bool,
     x: f32,
     w: f32,
     reduced: bool,
@@ -32,7 +33,7 @@ pub(super) fn list_view(
     let suggesting = list.suggesting();
     let saving = list.always.as_ref().is_some_and(|(_, shift)| *shift);
     if !suggesting {
-        body = body.child(search_field(p, typed).mb(FIELD_GAP));
+        body = body.child(search_field(p, typed, caret_on).mb(FIELD_GAP));
     }
     let split = list.suggested.min(list.rows.len());
     let sections = [
@@ -165,39 +166,73 @@ fn send_hint_width() -> f32 {
     measure(tr("Send"), small()) + HINT_GAP + super::super::controls::KeySize::Small.min_width()
 }
 
-/// The search field at the top of the open list: the kit's plain search
-/// input in a calm recessed well, a 32 pt row whose corners match the rows'.
-/// It is always typed into, so it never wears a focus ring: the caret says
-/// it. It takes its own clicks, so a click in it never reaches the app
-/// behind.
-fn search_field(p: Paint, typed: &rune::TextEdit) -> El {
+/// The search field at the top of the open list: a focused single-line input
+/// in a recessed well with the theme's active focus border, blinking caret and
+/// I-beam cursor. Hex's tap or hook feeds it without stealing OS window focus.
+fn search_field(p: Paint, typed: &rune::TextEdit, caret_on: bool) -> El {
     let c = &p.k.c;
     let mut edit = typed.clone();
+    edit.set_single_line(true);
     edit.focused = true;
-    let input = TextInput::new(&edit)
-        .placeholder(tr("Search sessions…"))
+    let caret = p.k.alpha(c.text_base, if caret_on { 1.0 } else { 0.0 });
+    let input = rune::text_input(&edit, p.k.ty.ui_compact)
+        .single_line()
+        .key("input")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .color(c.text_base)
+        .placeholder(tr("Search sessions…"), c.text_faint)
+        .caret(caret, p.k.selection())
         .label(tr("Send to"))
-        .leading_icon(p.k.glyph.search)
-        .plain()
-        .width(None)
-        .height(ROW_H)
-        .build(p.k);
+        .on_edit(CapsuleState::search_edit_mut);
+    let value = row()
+        .key("value")
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .gap(BADGE_GAP)
+        .center_y()
+        .clip_rounded(0.0)
+        .child(
+            el().key("leading")
+                .pl(ROW_PX)
+                .center()
+                .child(rune::icon(p.k.glyph.search, 16.0).color(p.muted()))
+                .a11y_hidden(),
+        )
+        .child(input);
     row()
         .key("field")
         .trace_name("field")
+        .role("textbox")
+        .cursor(rune::Cursor::Text)
         .h(ROW_H)
         .w_full()
+        .pr(ROW_PX)
+        .center_y()
         .radius(ROW_RADIUS)
-        .fill(c.bg_deep)
-        .border(p.hair * 2.0, c.border_weak)
+        .fill(if p.k.dark {
+            c.bg_deep
+        } else {
+            c.surface_raised_base
+        })
+        .border(1.0, c.border_focus)
+        .box_shadow(rune::Shadow {
+            spread: 2.0,
+            color: p
+                .k
+                .alpha(c.border_focus, if p.k.dark { 0.22 } else { 0.24 }),
+            ..Default::default()
+        })
         .box_shadow(rune::Shadow {
             y: 1.0,
             blur: 2.0,
-            color: p.k.alpha(c.black, if p.k.dark { 0.35 } else { 0.06 }),
+            color: p.k.alpha(c.black, if p.k.dark { 0.40 } else { 0.08 }),
             inset: true,
             ..Default::default()
         })
-        .child(input.grow(1.0))
+        .child(value)
         .hit()
 }
 
@@ -453,10 +488,15 @@ pub(super) fn list_panel(
         .trace_name("list")
         .absolute(x, LIST_Y)
         .size(w, h)
-        .radius(LIST_RADIUS)
-        .fill(k.c.bg_base);
-    for shadow in &k.elevation.overlay {
-        panel = panel.box_shadow(*shadow);
+        .radius(LIST_RADIUS);
+    let glass = glass::on();
+    if glass {
+        panel = glass::shell(panel, glass::Lift::Card);
+    } else {
+        panel = panel.fill(k.c.bg_base);
+        for shadow in &k.elevation.overlay {
+            panel = panel.box_shadow(*shadow);
+        }
     }
     // The clip is on an inner box: clipping the panel itself would cut off
     // its own ring and shadow.
@@ -468,13 +508,14 @@ pub(super) fn list_panel(
             .child(body)
             .children(hints.map(|hints| footer_box(p, hints, w, h))),
     );
-    if k.dark {
+    if k.dark && !glass {
         panel = panel.child(rim(k, w, h, LIST_RADIUS));
     }
     panel
         .motion(tuning::get().island)
         .role("list")
         .label(tr("Send to"))
+        .preserve_focus_on_press(true)
         .hit()
         // Hex's tap reports a press on the list before the list hears it:
         // the pointer being here keeps it from reading as a click away.

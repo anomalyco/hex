@@ -108,7 +108,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
 }
 
 fn panel(s: &Panel, cx: &mut rune::Cx<Panel>) -> El {
-    let p = Paint::new(cx.system_dark(), cx.env().scale);
+    let p = super::glass::paint(cx.system_dark(), cx.env().scale);
     let epoch = s.view.epoch;
     let trigger = crate::app_settings::paste_last_keycaps();
     view::stage(
@@ -217,6 +217,8 @@ pub(super) fn preview(ui: &super::Ui, p: Paint) -> Option<El> {
     if !preview.shown {
         return None;
     }
+    // Glass is dark whatever the window's appearance.
+    let p = super::glass::paint(p.k.dark, 1.0 / p.hair);
     let rows = fixture::rows().into();
     let trigger = ["⌥", "⇧", "V"].map(str::to_owned);
     Some(

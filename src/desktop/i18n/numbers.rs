@@ -2,12 +2,13 @@
 //! separator and its thousands separator.
 
 use super::{
-    FRENCH_COLUMN, HUNGARIAN_COLUMN, PORTUGUESE_COLUMN, RUSSIAN_COLUMN, column_for_code, current,
+    FRENCH_COLUMN, HUNGARIAN_COLUMN, PORTUGUESE_COLUMN, RUSSIAN_COLUMN, TURKISH_COLUMN,
+    column_for_code, current,
 };
 
 /// Whether the active language writes a decimal fraction with a comma:
-/// German, Spanish, French, Hungarian, Polish, Portuguese, Russian, and
-/// Ukrainian.
+/// German, Spanish, French, Hungarian, Polish, Portuguese, Russian,
+/// Turkish, and Ukrainian.
 pub(crate) fn decimal_comma() -> bool {
     let column = current();
     column == column_for_code("de")
@@ -18,11 +19,12 @@ pub(crate) fn decimal_comma() -> bool {
         || column == HUNGARIAN_COLUMN
         || column == PORTUGUESE_COLUMN
         || column == RUSSIAN_COLUMN
+        || column == TURKISH_COLUMN
 }
 
 /// A count with its thousands grouped for the active language: `1,284` in
-/// English and Chinese or Japanese, `1.284` in German, Spanish, and
-/// Portuguese, and `1 284` with a narrow no-break space in French,
+/// English and Chinese or Japanese, `1.284` in German, Spanish,
+/// Portuguese, and Turkish, and `1 284` with a narrow no-break space in French,
 /// Hungarian, Polish, Russian, and Ukrainian.
 pub(crate) fn grouped(value: u64) -> String {
     let separator = thousands_separator();
@@ -42,6 +44,7 @@ fn thousands_separator() -> &'static str {
     if column == column_for_code("de")
         || column == column_for_code("es")
         || column == PORTUGUESE_COLUMN
+        || column == TURKISH_COLUMN
     {
         "."
     } else if column == column_for_code("pl")
@@ -78,6 +81,7 @@ mod tests {
             ("hu", true),
             ("pl", true),
             ("pt", true),
+            ("tr", true),
             ("ru", true),
             ("uk", true),
             ("en", false),
@@ -99,6 +103,7 @@ mod tests {
             ("de", "1.284"),
             ("es", "1.284"),
             ("pt", "1.284"),
+            ("tr", "1.284"),
             ("fr", "1\u{202f}284"),
             ("hu", "1\u{202f}284"),
             ("pl", "1\u{202f}284"),

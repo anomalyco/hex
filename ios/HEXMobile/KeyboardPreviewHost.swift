@@ -21,11 +21,11 @@ struct KeyboardSnapshotStage: View {
 
             VStack(alignment: .leading, spacing: 10) {
                 Text("Messages")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(HexTheme.textMuted)
 
                 Text(composerText)
-                    .font(.system(size: 15))
+                    .font(.body)
                     .foregroundStyle(composerTextIsPlaceholder ? HexTheme.textFaint : HexTheme.textBase)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
@@ -283,7 +283,7 @@ struct HostedKeyboardConversationStage: View {
             // Conversation header
             HStack {
                 Image(systemName: "chevron.left")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(outgoingFill)
                 Spacer()
                 VStack(spacing: 2) {
@@ -292,16 +292,16 @@ struct HostedKeyboardConversationStage: View {
                         .frame(width: 30, height: 30)
                         .overlay(
                             Text("A")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(primaryInk)
                         )
                     Text("Alex")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(primaryInk)
                 }
                 Spacer()
                 Image(systemName: "video")
-                    .font(.system(size: 16, weight: .medium))
+                    .font(.body.weight(.medium))
                     .foregroundStyle(outgoingFill)
             }
             .padding(.horizontal, 18)
@@ -317,7 +317,7 @@ struct HostedKeyboardConversationStage: View {
             VStack(spacing: 10) {
                 HStack {
                     Text("When are we reviewing the updated iOS keyboard build?")
-                        .font(.system(size: 15))
+                        .font(.body)
                         .foregroundStyle(primaryInk)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -328,7 +328,7 @@ struct HostedKeyboardConversationStage: View {
                 HStack {
                     Spacer(minLength: 56)
                     Text("Testing the full-width Dot Scope bar right now.")
-                        .font(.system(size: 15))
+                        .font(.body)
                         .foregroundStyle(Color.white)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -337,7 +337,7 @@ struct HostedKeyboardConversationStage: View {
 
                 HStack {
                     Text("Nice — send the time once it's ready.")
-                        .font(.system(size: 15))
+                        .font(.body)
                         .foregroundStyle(primaryInk)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 10)
@@ -351,7 +351,7 @@ struct HostedKeyboardConversationStage: View {
             // Real UITextField composer bar above the docked UIInputViewController keyboard
             HStack(spacing: 10) {
                 Image(systemName: "plus")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.body.weight(.semibold))
                     .foregroundStyle(secondaryInk)
                     .frame(width: 32, height: 32)
                     .background(incomingFill, in: Circle())
@@ -464,7 +464,8 @@ private struct PlainKeyboardHostTextField: UIViewRepresentable {
             action: #selector(Coordinator.editingChanged(_:)),
             for: .editingChanged
         )
-        tf.font = .systemFont(ofSize: 15)
+        tf.font = .preferredFont(forTextStyle: .body)
+        tf.adjustsFontForContentSizeCategory = true
         tf.autocorrectionType = .default
         tf.spellCheckingType = .no
         tf.smartInsertDeleteType = .no

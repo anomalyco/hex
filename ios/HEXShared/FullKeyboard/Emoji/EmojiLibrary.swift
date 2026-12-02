@@ -14,14 +14,14 @@ nonisolated enum EmojiCategory: Int, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .smileysPeople: "Smileys and people"
-        case .animalsNature: "Animals and nature"
-        case .foodDrink: "Food and drink"
-        case .activity: "Activity"
-        case .travelPlaces: "Travel and places"
-        case .objects: "Objects"
-        case .symbols: "Symbols"
-        case .flags: "Flags"
+        case .smileysPeople: String(localized: "Smileys and people")
+        case .animalsNature: String(localized: "Animals and nature")
+        case .foodDrink: String(localized: "Food and drink")
+        case .activity: String(localized: "Activity")
+        case .travelPlaces: String(localized: "Travel and places")
+        case .objects: String(localized: "Objects")
+        case .symbols: String(localized: "Symbols")
+        case .flags: String(localized: "Flags")
         }
     }
 

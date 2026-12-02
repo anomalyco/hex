@@ -13,15 +13,19 @@ extension FullKeyboardEngineTests {
         touch.model.contexts.reduce((0, 0, 0)) { ($0.0 + Int($1.weak), $0.1 + Int($1.picked), $0.2 + Int($1.strong)) }
     }
 
-    /// Admits `taps` labelled taps landing `dx` keycaps right of each key's centre, over
-    /// `sessions` keyboard sessions.
-    private func teach(_ touch: AdaptiveTouch, dx: CGFloat, taps: Int = 420, sessions: Int = 4) throws {
+    /// Admits `taps` labelled taps landing `dx` key pitches right of each key's stock centre,
+    /// over `sessions` keyboard sessions.
+    private func teach(_ touch: AdaptiveTouch, dx: CGFloat, dy: CGFloat = 0, taps: Int = 240, sessions: Int = 3) throws {
         let geometry = try XCTUnwrap(touch.geometry)
         for n in 0..<taps {
             if n % max(1, taps / sessions) == 0 { touch.beginSession() }
             let s = n % geometry.letters.count
             let f = geometry.frames[s]
-            touch.admit(slot: s, point: CGPoint(x: f.midX + dx * f.width, y: f.midY), quality: AdaptiveTouch.weakQuality)
+            let p = CGPoint(
+                x: f.midX + dx * geometry.pitch.width,
+                y: f.midY + dy * geometry.pitch.height
+            )
+            touch.admit(slot: s, point: p, quality: AdaptiveTouch.weakQuality)
         }
     }
 
@@ -37,48 +41,81 @@ extension FullKeyboardEngineTests {
         XCTAssertEqual(learned(touch).weak, 5, "the host changed the text: \"world\" teaches nothing")
     }
 
-    func testAdaptiveTouchLearnsNothingFromAnAutocorrectionButKeepsWhatYouUndidItTo() {
+    func testAdaptiveTouchStagingRollbackDropsEditedPreviousWordWithZeroContamination() {
+        let touch = adaptive()
+        type("car ")
+        XCTAssertEqual(learned(touch).weak, 0)
+        // Backspace withdraws "car" from pending; second Backspace removes "r".
+        engine.deleteBackward()
+        engine.deleteBackward()
+        type("t ")
+        XCTAssertEqual(target.text, "cat ")
+        XCTAssertEqual(learned(touch).weak, 0, "still staged until the following word completes")
+        type("is ")
+        XCTAssertEqual(target.text, "cat is ")
+        XCTAssertEqual(learned(touch).weak, 3, "only cat's three clean taps commit")
+        XCTAssertEqual(learned(touch).strong, 0, "dead-center cognitive typo on r (1.0 pitch) causes zero contamination")
+    }
+
+    func testAdaptiveTouchNeverLearnsFromAutocorrectedRevertedOrOOVWords() {
         let touch = adaptive()
         type("teh ")
         XCTAssertEqual(target.text, "the ")
         type("cat ")
-        XCTAssertEqual(learned(touch).weak, 0, "an autocorrection left in place can't confirm itself")
+        XCTAssertEqual(learned(touch).weak, 0, "an autocorrection left in place never confirms itself")
+
+        // Reverting an autocorrected typo via Backspace + .revert never contaminates the bias store.
         type("teh ")
         engine.deleteBackward()
         XCTAssertEqual(engine.suggestions.first?.kind, .revert)
         engine.acceptSuggestion(engine.suggestions[0])
-        type(" dog it ")
-        XCTAssertEqual(target.text, "the cat teh dog it ")
-        XCTAssertEqual(learned(touch).weak, 3 + 3, "cat and dog, as typed")
-        XCTAssertEqual(learned(touch).strong, 3, "\"teh\", kept over its fix")
+        type(" dog ")
+        XCTAssertEqual(target.text, "the cat teh dog ")
+        XCTAssertEqual(learned(touch).strong, 0, "reverted typo teaches nothing")
+
+        // An OOV key-mash that autocorrect could not replace also teaches nothing.
+        type("qxjkl ")
+        type("it ")
+        XCTAssertEqual(learned(touch).weak, 3 + 3, "only \"cat\" and \"dog\" taught; reverted \"teh\" and OOV \"qxjkl\" taught 0")
     }
 
-    func testAdaptiveTouchLabelsAnErasedTapWithTheNeighbourThatReplacedIt() {
+    func testAdaptiveTouchAdmitsBorderSlipEraseRetypeWithinGateAndRejectsFarMisses() throws {
         let touch = adaptive()
-        type("car")
+        let geometry = try XCTUnwrap(touch.geometry)
+        let tKey = try XCTUnwrap(engine.layout.key(.character("t")))
+        type("ca")
+        // Border slip inside 'r' just left of 't' (0.62 pitch from 't' <= 0.85 gate).
+        let borderSlip = CGPoint(x: tKey.frame.midX - 0.62 * geometry.pitch.width, y: tKey.frame.midY)
+        tapAt(borderSlip)
+        XCTAssertEqual(target.text, "car")
         engine.deleteBackward()
         type("t is it ")
         XCTAssertEqual(target.text, "cat is it ")
-        XCTAssertEqual(learned(touch).strong, 1, "the r tap meant t")
+        XCTAssertEqual(learned(touch).strong, 1, "border slip on r within 0.85 pitch teaches t")
         XCTAssertEqual(learned(touch).weak, 3 + 2)
 
-        // A different word, not a slip: p is no neighbour of t.
+        // Far cognitive slip ('p' is ~5 pitches from 't'): rejected by the 0.85-pitch gate.
         type("cat")
         engine.deleteBackward()
         type("p it is ")
         XCTAssertEqual(learned(touch).strong, 1)
     }
 
-    func testAdaptiveTouchLearnsFromAPickedSuggestionOfTheSameLength() {
+    func testAdaptiveTouchLearnsFromAPickedSuggestionWithinGate() throws {
         let touch = adaptive()
-        type("thw")
+        let geometry = try XCTUnwrap(touch.geometry)
+        let eKey = try XCTUnwrap(engine.layout.key(.character("e")))
+        type("th")
+        let borderW = CGPoint(x: eKey.frame.midX - 0.62 * geometry.pitch.width, y: eKey.frame.midY)
+        tapAt(borderW)
+        XCTAssertEqual(target.text, "thw")
         engine.acceptSuggestion(KeyboardSuggestion(displayText: "the", replacement: "the", kind: .secondary))
         type("hel")
         engine.acceptSuggestion(KeyboardSuggestion(displayText: "hello", replacement: "hello", kind: .secondary))
         type("is it ")
         XCTAssertEqual(target.text, "the hello is it ")
-        XCTAssertEqual(learned(touch).picked, 3, "the w tap meant e")
-        XCTAssertEqual(learned(touch).weak, 2, "a completion teaches nothing; \"is\" as typed")
+        XCTAssertEqual(learned(touch).picked, 3, "t, h, and border-slipped w->e all within 0.85 pitch")
+        XCTAssertEqual(learned(touch).weak, 2, "prefix completion teaches nothing; \"is\" as typed")
     }
 
     func testAdaptiveTouchKeepsClaimedAndStripTouchesOutOfItsLabels() throws {
@@ -147,6 +184,7 @@ extension FullKeyboardEngineTests {
         let stockCentres = try XCTUnwrap(engine.autocorrect.decoderKeys)
 
         let touch = adaptive()
+        let pitch = try XCTUnwrap(touch.geometry?.pitch)
         XCTAssertEqual(engine.autocorrect.decoderKeys, stockCentres, "nothing learned yet: the stock centres")
         XCTAssertNil(engine.autocorrect.decoderBaselineKeys)
         try teach(touch, dx: 0.2)
@@ -156,14 +194,56 @@ extension FullKeyboardEngineTests {
         let e = engine.layout.key(.character("e"))!.frame
         let personal = try XCTUnwrap(engine.autocorrect.decoderKeys?.centres["e"])
         XCTAssertEqual(personal.y, e.midY, accuracy: 0.01)
-        XCTAssertGreaterThan(personal.x - e.midX, 0.12 * e.width)
-        XCTAssertLessThanOrEqual(personal.x - e.midX, CGFloat(AdaptiveTouchModel.bound) * e.width + 0.01)
+        XCTAssertGreaterThan(personal.x - e.midX, 0.14 * pitch.width)
+        XCTAssertLessThanOrEqual(personal.x - e.midX, CGFloat(AdaptiveTouchModel.boundX) * pitch.width + 0.01)
         XCTAssertEqual(engine.autocorrect.decoderBaselineKeys, stockCentres, "beside them, the stock centres")
         XCTAssertEqual(engine.swipeKeys.centres["e"]?.x, e.midX, "Swipe typing reads the drawn keys")
     }
 
-    /// With Adaptive touch on, Learn how I type's per-letter offsets no longer move the centres
-    /// the decoder reads (no stacking), but stay the baseline a correction must also clear.
+    func testAdaptiveTouchSeparatesLeftAndRightThumbZonesAndGuardsSeamCompression() throws {
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        engine.autocorrect.decoder = TypingDecoder(model: model)
+        let touch = adaptive()
+        let geometry = try XCTUnwrap(touch.geometry)
+        // Opposing inward pinch: left thumb +0.22 pitch right, right thumb -0.22 pitch left.
+        for n in 0..<300 {
+            if n % 100 == 0 { touch.beginSession() }
+            let s = n % geometry.letters.count
+            let f = geometry.frames[s]
+            let dx: CGFloat = geometry.isRightZone[s] ? -0.22 : 0.22
+            touch.admit(
+                slot: s,
+                point: CGPoint(x: f.midX + dx * geometry.pitch.width, y: f.midY),
+                quality: AdaptiveTouch.weakQuality
+            )
+        }
+        XCTAssertTrue(touch.isActive)
+        let eFrame = engine.layout.key(.character("e"))!.frame
+        let iFrame = engine.layout.key(.character("i"))!.frame
+        let personal = try XCTUnwrap(engine.autocorrect.decoderKeys)
+        XCTAssertGreaterThan(personal.centres["e"]!.x - eFrame.midX, 0.12 * geometry.pitch.width)
+        XCTAssertLessThan(personal.centres["i"]!.x - iFrame.midX, -0.12 * geometry.pitch.width)
+
+        // Neighbor anti-compression across T/Y, G/H, V/B seams: o_right - o_left >= -0.25 pitch.
+        for (leftCh, rightCh) in [("t", "y"), ("g", "h"), ("v", "b")] as [(Character, Character)] {
+            let lf = engine.layout.key(.character(String(leftCh)))!.frame
+            let rf = engine.layout.key(.character(String(rightCh)))!.frame
+            let oxL = (personal.centres[leftCh]!.x - lf.midX) / geometry.pitch.width
+            let oxR = (personal.centres[rightCh]!.x - rf.midX) / geometry.pitch.width
+            XCTAssertGreaterThanOrEqual(oxR - oxL, -0.2501, "\(leftCh)/\(rightCh) seam anti-compression")
+        }
+    }
+
+    func testAdaptiveTouchUnifiesElevenColumnPitchWithTypingDecoder() throws {
+        engine.width = 402
+        engine.language = .german
+        engine.configureForField()
+        let geo = try XCTUnwrap(AdaptiveTouchGeometry(layout: engine.layout))
+        let keys = try XCTUnwrap(TypingDecoder.Keys(layout: engine.layout))
+        XCTAssertEqual(geo.pitch.width, keys.pitch.width, accuracy: 0.0001)
+        XCTAssertEqual(geo.pitch.height, keys.pitch.height, accuracy: 0.0001)
+    }
+
     func testAdaptiveTouchReplacesLearnHowITypesOffsetsButKeepsThemAsTheBaseline() throws {
         let e = engine.layout.key(.character("e"))!.frame
         engine.tapOffsets = ["e": CGVector(dx: -4, dy: 2)]
@@ -179,8 +259,9 @@ extension FullKeyboardEngineTests {
         XCTAssertNil(engine.autocorrect.decoderBaselineKeys)
     }
 
-    func testAdaptiveTouchKeepsEachKeyboardSizeAndHexKeySideApart() throws {
+    func testAdaptiveTouchKeepsEachKeyboardSizeOrientationInsetAndHexKeySideApart() throws {
         let touch = adaptive()
+        let initialPitch = try XCTUnwrap(touch.geometry?.pitch)
         try teach(touch, dx: 0.2)
         let e = engine.layout.key(.character("e"))!.frame
         let shift = try XCTUnwrap(engine.autocorrect.decoderKeys?.centres["e"]).x - e.midX
@@ -189,20 +270,23 @@ extension FullKeyboardEngineTests {
         XCTAssertEqual(engine.autocorrect.decoderKeys, TypingDecoder.Keys(layout: engine.layout))
         engine.orientation = .portrait
         XCTAssertTrue(touch.isActive)
+        engine.horizontalInset = 32
+        XCTAssertFalse(touch.isActive, "one-handed / inset plane keeps its own bucket")
+        engine.horizontalInset = 0
+        XCTAssertTrue(touch.isActive)
         engine.hexPlacement = .stripLeading
         XCTAssertFalse(touch.isActive, "the Hex key on the other side is another grip")
         engine.hexPlacement = .stripTrailing
         engine.width = 440
         XCTAssertFalse(touch.isActive, "another iPhone's width")
         engine.width = 390
-        XCTAssertTrue(touch.isActive, "the same size, a slightly different key plane")
+        XCTAssertTrue(touch.isActive, "the same size bucket, scaled by pitch")
         let narrower = engine.layout.key(.character("e"))!.frame
+        let narrowerPitch = try XCTUnwrap(touch.geometry?.pitch)
         let moved = try XCTUnwrap(engine.autocorrect.decoderKeys?.centres["e"]).x - narrower.midX
-        XCTAssertEqual(moved / narrower.width, shift / e.width, accuracy: 0.001, "offsets are in keycaps")
+        XCTAssertEqual(moved / narrowerPitch.width, shift / initialPitch.width, accuracy: 0.001, "offsets scale in key pitches")
     }
 
-    /// Another arrangement of the letters is another key plane: what was learned on QWERTY
-    /// never moves QWERTZ's centres, and comes back with QWERTY.
     func testAdaptiveTouchKeepsEachLetterLayoutApart() throws {
         let touch = adaptive()
         try teach(touch, dx: 0.2)
@@ -227,7 +311,7 @@ extension FullKeyboardEngineTests {
         XCTAssertFalse(touch.isActive, "the profile fits worse than the stock centres: stock at once")
         XCTAssertEqual(engine.autocorrect.decoderKeys, TypingDecoder.Keys(layout: engine.layout))
         XCTAssertNil(engine.autocorrect.decoderBaselineKeys)
-        try teach(touch, dx: -0.2, taps: 420, sessions: 4)
+        try teach(touch, dx: -0.2, taps: 240, sessions: 3)
         XCTAssertTrue(touch.isActive, "the new grip learned its own profile")
         XCTAssertLessThan(try XCTUnwrap(engine.autocorrect.decoderKeys?.centres["e"]).x, e.midX)
         try teach(touch, dx: 0.2, taps: 40, sessions: 1)
@@ -238,13 +322,13 @@ extension FullKeyboardEngineTests {
 
     func testAdaptiveTouchNeedsEvidenceFromSeveralSessionsBeforeTheDecoderUsesIt() throws {
         let touch = adaptive()
-        try teach(touch, dx: 0.2, taps: 399, sessions: 4)
-        XCTAssertFalse(touch.isActive, "399 taps")
+        try teach(touch, dx: 0.2, taps: AdaptiveTouchModel.activeTaps - 1, sessions: 3)
+        XCTAssertFalse(touch.isActive, "below activeTaps")
         let other = adaptive()
-        try teach(other, dx: 0.2, taps: 800, sessions: 1)
+        try teach(other, dx: 0.2, taps: 400, sessions: 1)
         XCTAssertFalse(other.isActive, "one session")
         let accurate = adaptive()
-        try teach(accurate, dx: 0, taps: 800, sessions: 4)
+        try teach(accurate, dx: 0, taps: 400, sessions: 3)
         XCTAssertFalse(accurate.isActive, "taps on the centres: the stock centres already fit")
     }
 
@@ -271,8 +355,6 @@ extension FullKeyboardEngineTests {
                 keys.touchBegan(id: 1, at: p)
                 keys.touchEnded(id: 1, at: p)
                 if ch == "x" { keys.deleteBackward() }
-                // The decoder reads exactly what it reads with the experiment off. (Suggestions
-                // that tie can swap between runs: Swift seeds each dictionary's order.)
                 XCTAssertEqual(keys.autocorrect.decoderKeys, TypingDecoder.Keys(layout: keys.layout))
                 XCTAssertNil(keys.autocorrect.decoderBaselineKeys)
                 out.append(field.text)
@@ -282,7 +364,7 @@ extension FullKeyboardEngineTests {
         XCTAssertEqual(typing(adaptive: true), typing(adaptive: false))
     }
 
-    func testAdaptiveTouchFileIsSmallProtectedFromBackupAndReset() throws {
+    func testAdaptiveTouchFileIsFixed1728BytesProtectedFromBackupAndReset() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("AdaptiveTouchTests-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent(AdaptiveTouch.fileName)
@@ -293,13 +375,23 @@ extension FullKeyboardEngineTests {
         touch.save()
         AdaptiveTouch.waitForWrites()
         let data = try Data(contentsOf: url)
-        XCTAssertEqual(data.count, AdaptiveTouchModel.byteCount)
-        XCTAssertLessThanOrEqual(data.count, 27_712, "averages only, the same size whatever was learned")
+        XCTAssertEqual(AdaptiveTouchModel.byteCount, 1_728)
+        XCTAssertEqual(data.count, 1_728)
+        XCTAssertLessThanOrEqual(data.count, 2_048, "strict <= 2 KB Jetsam/disk budget")
         XCTAssertEqual(try url.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup, true)
         XCTAssertEqual(settings.summary?.active, true)
         XCTAssertEqual(AdaptiveTouchStatus.current(settings: settings, fullAccessConfirmed: true), .active)
         XCTAssertEqual(AdaptiveTouchStatus.current(settings: settings, fullAccessConfirmed: false), .sessionOnly)
-        XCTAssertEqual(AdaptiveTouch(storage: .file(url), settings: settings).model, touch.model, "the next keyboard process reads it")
+
+        let reloaded = AdaptiveTouch(storage: .file(url), settings: settings)
+        XCTAssertEqual(reloaded.model.serialized(), data, "idempotent fixed-point round-trip")
+        let liveOffsets = touch.offsets(for: engine.layout)
+        let diskOffsets = reloaded.offsets(for: engine.layout)
+        XCTAssertEqual(diskOffsets.keys.sorted(), liveOffsets.keys.sorted())
+        for (ch, vec) in liveOffsets {
+            XCTAssertEqual(diskOffsets[ch]?.dx ?? 0, vec.dx, accuracy: 0.15)
+            XCTAssertEqual(diskOffsets[ch]?.dy ?? 0, vec.dy, accuracy: 0.15)
+        }
 
         var damaged = data
         damaged[200] ^= 0xFF
@@ -307,8 +399,6 @@ extension FullKeyboardEngineTests {
         XCTAssertTrue(AdaptiveTouch(storage: .file(url), settings: settings).model.contexts.allSatisfy { $0.geometry == 0 })
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path), "a damaged file is dropped")
 
-        // Reset touch learning: the running keyboard forgets at once; a file written before
-        // can't come back.
         try data.write(to: url)
         settings.requestReset()
         XCTAssertNil(settings.summary)
@@ -330,10 +420,10 @@ extension FullKeyboardEngineTests {
         XCTAssertEqual(AdaptiveTouch.sharedIfEnabled(settings: settings, persistent: false)?.storage, .memory)
         settings.isEnabled = false
         XCTAssertNil(AdaptiveTouch.sharedIfEnabled(settings: settings, persistent: false))
-        settings.summary = (240, false)
-        XCTAssertEqual(AdaptiveTouchStatus.current(settings: settings, fullAccessConfirmed: true), .learning(taps: 240))
+        settings.summary = (90, false)
+        XCTAssertEqual(AdaptiveTouchStatus.current(settings: settings, fullAccessConfirmed: true), .learning(taps: 90))
         settings.summary = (900, false)
-        XCTAssertEqual(AdaptiveTouchStatus.current(settings: settings, fullAccessConfirmed: true), .learning(taps: 400))
+        XCTAssertEqual(AdaptiveTouchStatus.current(settings: settings, fullAccessConfirmed: true), .learning(taps: AdaptiveTouchModel.activeTaps))
     }
 }
 

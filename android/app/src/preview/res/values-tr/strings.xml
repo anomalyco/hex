@@ -1,0 +1,22 @@
+<resources xmlns:tools="http://schemas.android.com/tools" tools:ignore="MissingTranslation">
+    <string name="setup_keyboard">Hex Preview klavyesi</string>
+    <string name="setup_keyboard_enabled">Listeden Hex Preview\'u seçin</string>
+    <string name="setup_choose_hex">Hex Preview klavyesini seçin</string>
+    <string name="keyboard_hint_microphone">Hex Preview\'da mikrofona izin verin</string>
+    <!-- The Privacy page's last paragraph: the update check Play builds don't have (main's settings_privacy_updates is empty). -->
+    <string name="settings_privacy_updates">Güncellemeleri bulmak için Hex Preview, onu açtığınızda ve klavyeden günde en fazla bir kez GitHub\'a en son sürümünü sorar. Bu istek sizinle veya yazdıklarınızla ilgili hiçbir şey taşımaz; ancak her web sitesinde olduğu gibi GitHub internet adresinizi görür. “Güncellemeleri otomatik olarak denetle” ile kapatabilirsiniz.</string>
+    <string name="updates_available">Hex Preview %1$s (derleme %2$d) kullanılabilir</string>
+    <string name="updates_update">Güncellemeyi indir</string>
+    <string name="updates_browser_note">Tarayıcınız onu GitHub\'dan indirir. İndirilen dosyayı açın ve Android sorduğunda Güncelle\'ye dokunun. İlk seferde Android, tarayıcınızın uygulama yüklemesine izin vermenizi ister. İzin verin, geri dönün ve indirilen dosyaya yeniden dokunun.</string>
+    <string name="updates_keyboard_note">Güncelleme, klavyeyi bir anlığına kapatır. Geri getirmek için bir metin alanına dokunun.</string>
+    <string name="updates_auto">Güncellemeleri otomatik olarak denetle</string>
+    <string name="updates_auto_detail">Hex Preview\'u açtığınızda ve klavyeden günde bir kez</string>
+    <string name="updates_check_now">Şimdi denetle</string>
+    <string name="updates_installed">Sürüm %1$s, derleme %2$d</string>
+    <string name="updates_checking">Denetleniyor…</string>
+    <string name="updates_current">Güncel</string>
+    <string name="updates_check_failed">Denetlenemedi</string>
+    <string name="updates_ready">Güncelleme var</string>
+    <string name="updates_strip">Hex Preview güncellemesi var</string>
+    <string name="updates_strip_dismiss">Kapat</string>
+</resources>

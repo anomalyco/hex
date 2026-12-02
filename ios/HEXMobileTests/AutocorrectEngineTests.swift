@@ -287,7 +287,9 @@ final class AutocorrectEngineTests: XCTestCase {
             ("as well as ", "as well as "),
             ("till hell freezes over ", "till hell freezes over "),
             ("hell be here ", "he'll be here "),
-            ("were going home ", "were going home "),
+            ("were going home ", "we're going home "),
+            ("they were going home ", "they were going home "),
+            ("were you there ", "were you there "),
         ]
         for (typed, expected) in cases {
             XCTAssertEqual(try typedWithContext(typed), expected, typed)
@@ -331,17 +333,13 @@ final class AutocorrectEngineTests: XCTestCase {
     /// delete takes only the space and the strip offers both words as typed; tapping it puts
     /// them back, and the words you kept stay.
     func testDeleteAfterARevisionOffersBothWordsBack() throws {
+        let revert = KeyboardSuggestion(displayText: "well see", replacement: "well see", kind: .revert)
         let text = try typedWithContext("well see ") { keys in
             XCTAssertEqual(keys.target.documentContextBeforeInput, "we'll see ")
-            keys.deleteBackward()
-            XCTAssertEqual(keys.target.documentContextBeforeInput, "we'll see")
-            let revert = KeyboardSuggestion(displayText: "well see", replacement: "well see", kind: .revert)
             XCTAssertEqual(keys.suggestions.first, revert)
-            keys.acceptSuggestion(revert)
-            XCTAssertEqual(keys.target.documentContextBeforeInput, "well see")
-            let space = keys.layout.key(.space)!.frame
-            keys.touchBegan(id: 1, at: CGPoint(x: space.midX, y: space.midY))
-            keys.touchEnded(id: 1, at: CGPoint(x: space.midX, y: space.midY))
+            keys.deleteBackward()
+            XCTAssertEqual(keys.target.documentContextBeforeInput, "well see ")
+            XCTAssertTrue(keys.suggestions.contains { $0.kind == .secondary && $0.replacement == "we'll see" })
         }
         XCTAssertEqual(text, "well see ")
     }
@@ -1444,8 +1442,14 @@ final class AutocorrectEngineTests: XCTestCase {
         XCTAssertTrue(checker.isWordValid("Paris"))
         XCTAssertTrue(checker.isWordValid("marie"), "94%: also an ordinary word")
         XCTAssertEqual(checker.guesses(for: "maisn"), [], "no English guesses for French words")
+        autocorrect.setLanguage(.english, available: ["en_US"])
         autocorrect.decoder = TypingDecoder(model: try XCTUnwrap(TypingDecoderModel.bundled("en")))
-        XCTAssertNil(checker.ownWords, "English ships no list")
+        XCTAssertEqual(checker.ownWords?.language, "en")
+        XCTAssertNil(checker.ownWords?.capitals, "English ships an additive en.valid sidecar without replacing UITextChecker capitals")
+        XCTAssertTrue(checker.isWordValid("worktree"))
+        XCTAssertTrue(checker.isWordValid("orchards"))
+        XCTAssertFalse(checker.isWordValid("paris"))
+        XCTAssertTrue(checker.isWordValid("Paris"))
     }
 
     func testTheGermanTypingModelNeedsItsExperiment() {
@@ -2256,6 +2260,24 @@ extension AutocorrectEngineTests {
         }
         XCTAssertEqual(try typed(profile: false), "the delicate ")
         XCTAssertEqual(try typed(profile: true), "the delicate ")
+    }
+
+    /// Return finishes the word before it as space does: a typo and a missing-apostrophe
+    /// contraction are corrected before the new line goes in.
+    func testReturnFinishesTheWordBeforeTheNewLine() {
+        typeWord("im")
+        tap(.returnKey)
+        XCTAssertEqual(target.text, "I'm\n")
+
+        typeWord("teh")
+        tap(.returnKey)
+        XCTAssertEqual(target.text, "I'm\nthe\n")
+    }
+
+    /// "shed" keeps itself and offers "she'd".
+    func testShedOffersItsContraction() {
+        typeWord("shed")
+        XCTAssertTrue(engine.suggestions.contains { $0.replacement == "she'd" }, "shed offers she'd")
     }
 
     /// Every key's personal centre at the bound, a third of a key to the right, in use.

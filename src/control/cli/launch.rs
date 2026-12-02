@@ -134,13 +134,6 @@ fn start_reply() -> ControlReply {
         .stderr(std::process::Stdio::null());
     #[cfg(target_os = "linux")]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: no console, and
-        // Ctrl-C in this terminal doesn't reach it.
-        command.creation_flags(0x0000_0008 | 0x0000_0200);
-    }
     // A Windows `hex app` from a 2.3.1 install's layout starts the managed
     // copy and exits instead of becoming Hex, so its exit is a start in
     // progress. Asked before the spawn, because that is the launch it
@@ -149,7 +142,13 @@ fn start_reply() -> ControlReply {
     let legacy_handoff = crate::updater::legacy::will_take_over();
     #[cfg(not(target_os = "windows"))]
     let legacy_handoff = false;
-    let mut child = match command.spawn() {
+    #[cfg(target_os = "windows")]
+    keep_standard_handles_from_hex();
+    #[cfg(target_os = "windows")]
+    let spawned = spawn_outside_job(&mut command);
+    #[cfg(not(target_os = "windows"))]
+    let spawned = command.spawn();
+    let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {
             return ControlReply::error("failed", format!("couldn't start Hex: {error}"));
@@ -203,6 +202,56 @@ fn start_reply() -> ControlReply {
             ),
         ),
         None => ControlReply::done(STILL_STARTING),
+    }
+}
+
+/// Windows hands a child every inheritable handle its parent holds, not only
+/// the standard ones it was given. This `hex`'s standard handles are
+/// inheritable when a shell started `hex.exe` with a pipe, or are the
+/// inheritable copies `hex.com` gives it (`hex.com` keeps its own originals
+/// from crossing over). Left so, the resident Hex would hold the caller's
+/// pipe open for as long as it runs, and a shell, `| head`, or `timeout`
+/// reading it would wait for Hex to quit. Hex gets NUL for all three, so
+/// none of them is needed past this process.
+#[cfg(target_os = "windows")]
+fn keep_standard_handles_from_hex() {
+    use windows_sys::Win32::Foundation::{
+        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
+    };
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: reads this process's standard handle and clears only its
+        // inherit flag; the handle stays open and usable here.
+        unsafe {
+            let handle = GetStdHandle(id);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
+
+/// Spawns Hex outside the caller's job, so a terminal or `timeout` that ends
+/// its job when it closes doesn't take the resident Hex with it. A job that
+/// forbids breaking away refuses the spawn; Hex then starts inside it.
+#[cfg(target_os = "windows")]
+fn spawn_outside_job(command: &mut std::process::Command) -> std::io::Result<std::process::Child> {
+    use std::os::windows::process::CommandExt;
+    // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP: no console, and Ctrl-C
+    // in this terminal doesn't reach it.
+    const DETACHED: u32 = 0x0000_0008 | 0x0000_0200;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    // What CreateProcess fails with in a job that forbids breaking away.
+    const ERROR_ACCESS_DENIED: i32 = 5;
+    command.creation_flags(DETACHED | CREATE_BREAKAWAY_FROM_JOB);
+    match command.spawn() {
+        Err(error) if error.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+            command.creation_flags(DETACHED);
+            command.spawn()
+        }
+        spawned => spawned,
     }
 }
 

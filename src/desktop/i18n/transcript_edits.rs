@@ -65,3 +65,18 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Its summary and chapters will be removed. Summarize again for a fresh one.", "Az összefoglalója és a fejezetei törlődnek. Új összefoglalóhoz futtassa újra az összegzést."),
     ("Lines could not be deleted.", "A sorokat nem sikerült törölni."),
 ];
+
+#[rustfmt::skip]
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Delete transcript lines", "Döküm satırlarını sil"),
+    ("Select lines in a saved meeting transcript and delete them. Summaries, copies, and the Markdown file use what's left", "Kaydedilmiş bir toplantı dökümünde satırları seçip silin. Özetler, kopyalar ve Markdown dosyası kalan kısmı kullanır"),
+    ("Select lines", "Satırları seç"),
+    ("{} lines selected", "{} satır seçildi"),
+    ("1 line selected", "1 satır seçildi"),
+    ("Delete lines…", "Satırları sil…"),
+    ("Delete {} lines", "{} satırı sil"),
+    ("Delete 1 line", "1 satırı sil"),
+    ("Select the lines to delete.", "Silinecek satırları seçin."),
+    ("Its summary and chapters will be removed. Summarize again for a fresh one.", "Özeti ve bölümleri kaldırılacak. Yenisi için tekrar özetleyin."),
+    ("Lines could not be deleted.", "Satırlar silinemedi."),
+];

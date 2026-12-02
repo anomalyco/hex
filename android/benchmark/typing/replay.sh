@@ -1,7 +1,7 @@
 #!/bin/sh
-# Run in the Android project on the Studio. The debug APK is already installed.
+# Run in the Android project on the build host. The debug APK is already installed.
 set -eu
-: "${ANDROID_HOME:?}" "${JAVA_HOME:?}" "${T:?Studio phase scratch}" "${ANDROID_SERIAL:?}"
+: "${ANDROID_HOME:?}" "${JAVA_HOME:?}" "${T:?scratch directory}" "${ANDROID_SERIAL:?}"
 cd "$(dirname "$0")/../.."
 lib="$ANDROID_HOME/platforms/android-35/android.jar"
 bt="$ANDROID_HOME/build-tools/35.0.0"

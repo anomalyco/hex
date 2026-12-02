@@ -23,6 +23,7 @@ impl Feature {
                     | Self::AnnotateLastSession
                     | Self::AnnotateRepeatSend
                     | Self::AnnotateArrowSuggestions
+                    | Self::ScreenshotAutoClose
             )
     }
 
@@ -126,6 +127,8 @@ mod tests {
         assert!(Feature::YoloMode.on_the_web());
         for feature in [
             Feature::VoiceFilter,
+            Feature::VoiceRemote,
+            Feature::MeetingRadar,
             Feature::Screenshots,
             Feature::AnnotateReplay,
             Feature::AnnotatePointerScreen,
@@ -136,6 +139,7 @@ mod tests {
             Feature::AnnotateLastSession,
             Feature::AnnotateRepeatSend,
             Feature::AnnotateArrowSuggestions,
+            Feature::ScreenshotAutoClose,
         ] {
             assert!(!feature.on_the_web(), "{}", feature.name());
         }

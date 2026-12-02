@@ -130,7 +130,12 @@ pub(crate) fn stage(
         return (text.to_owned(), None);
     }
     match model {
-        Some(Model::V2) => super::v2::clean(text, dictation.vocabulary, dictation.screen_terms),
+        Some(Model::V2) => super::v2::clean(
+            text,
+            dictation.style,
+            dictation.vocabulary,
+            dictation.screen_terms,
+        ),
         _ => clean(text, dictation.vocabulary),
     }
 }
@@ -138,9 +143,8 @@ pub(crate) fn stage(
 /// As a capture starts: while a lab is on, its model installs if it is
 /// missing and loads, behind the person talking. With both labs off nothing
 /// is fetched or loaded. No test fetches or loads the real model.
-#[cfg(target_os = "macos")]
 pub(crate) fn prepare() {
-    #[cfg(not(test))]
+    #[cfg(all(target_os = "macos", not(test)))]
     match Model::chosen(
         crate::labs::cleanup_tagger(),
         crate::labs::cleanup_tagger_v2(),
@@ -148,6 +152,10 @@ pub(crate) fn prepare() {
         Some(Model::V2) => super::v2::warm(),
         Some(Model::V1) => TAGGER.warm(),
         None => {}
+    }
+    #[cfg(all(not(target_os = "macos"), not(test)))]
+    if crate::labs::cleanup_tagger_v2() {
+        super::v2::warm();
     }
 }
 

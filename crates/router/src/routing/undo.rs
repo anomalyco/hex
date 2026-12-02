@@ -15,7 +15,7 @@
 //!   it can be tried again.
 //!
 //! The undo is logged as a correction (`event: "undo"`) and takes back any rule-offer pick the
-//! send counted. See `docs/routing.md`.
+//! send counted.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};

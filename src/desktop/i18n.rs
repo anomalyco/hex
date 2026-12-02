@@ -13,10 +13,12 @@ use strings::TRANSLATIONS;
 
 mod agents;
 mod calls;
+mod chinese_output;
 mod cleanup;
 mod clipboard_phrase;
 mod clock;
 mod confirm_cancel;
+mod dictation_menu;
 mod failures;
 mod french;
 mod history;
@@ -25,7 +27,9 @@ mod hungarian;
 mod labs;
 mod last_session;
 mod meeting_audio_source;
+mod meeting_menu_bar_timer;
 mod meeting_mute;
+mod meeting_radar;
 mod meetings;
 mod menu;
 mod middle_mouse;
@@ -44,7 +48,9 @@ mod style;
 mod text_language;
 mod traditional_chinese;
 mod transcript_edits;
+mod turkish;
 mod voice_isolation;
+mod voice_remote;
 
 pub(crate) use clock::{clock_time, twelve_hour_clock};
 
@@ -54,8 +60,8 @@ pub(crate) type LanguageChoice = (Option<&'static str>, &'static str);
 
 /// The selectable interface languages: persisted code and native name. The
 /// leading `None` entry follows the system display language. Português
-/// (Brasil), Français, 繁體中文, Русский, and Magyar have not had a native
-/// speaker's review yet.
+/// (Brasil), Français, 繁體中文, Русский, Magyar, and Türkçe have not had a
+/// native speaker's review yet.
 pub(crate) const LANGUAGE_CHOICES: &[LanguageChoice] = &[
     (None, "System"),
     (Some("en"), "English"),
@@ -70,6 +76,7 @@ pub(crate) const LANGUAGE_CHOICES: &[LanguageChoice] = &[
     (Some("fr"), "Français"),
     (Some("ru"), "Русский"),
     (Some("hu"), "Magyar"),
+    (Some("tr"), "Türkçe"),
 ];
 
 /// [`LANGUAGE_CHOICES`] in the order the select offers them: System first,
@@ -123,10 +130,12 @@ const TRADITIONAL_CHINESE_COLUMN: u8 = 8;
 const RUSSIAN_COLUMN: u8 = 9;
 /// Hungarian, kept in its own table ([`hungarian::TRANSLATIONS`]).
 const HUNGARIAN_COLUMN: u8 = 10;
+/// Turkish, kept in its own table ([`turkish::TRANSLATIONS`]).
+const TURKISH_COLUMN: u8 = 11;
 
 /// The column for a persisted code; `pt` (any Portuguese system language)
-/// is Brazilian Portuguese, `fr` any French one, `ru` any Russian one, and
-/// `hu` any Hungarian one.
+/// is Brazilian Portuguese, `fr` any French one, `ru` any Russian one, `hu`
+/// any Hungarian one, and `tr` any Turkish one.
 fn column_for_code(code: &str) -> u8 {
     match code {
         "pl" => 0,
@@ -140,6 +149,7 @@ fn column_for_code(code: &str) -> u8 {
         "fr" => FRENCH_COLUMN,
         "ru" => RUSSIAN_COLUMN,
         "hu" => HUNGARIAN_COLUMN,
+        "tr" => TURKISH_COLUMN,
         _ => ENGLISH,
     }
 }
@@ -339,6 +349,7 @@ pub(crate) fn tr(english: &str) -> &str {
         FRENCH_COLUMN => french::table(),
         RUSSIAN_COLUMN => russian::table(),
         HUNGARIAN_COLUMN => hungarian::table(),
+        TURKISH_COLUMN => turkish::table(),
         _ => &tables()[column as usize],
     };
     table.get(english).copied().unwrap_or(english)
@@ -411,7 +422,10 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(meetings::TRANSLATIONS)
         .chain(labs::TRANSLATIONS)
         .chain(meeting_audio_source::TRANSLATIONS)
+        .chain(meeting_menu_bar_timer::TRANSLATIONS)
+        .chain(dictation_menu::TRANSLATIONS)
         .chain(meeting_mute::TRANSLATIONS)
+        .chain(meeting_radar::TRANSLATIONS)
         .chain(confirm_cancel::TRANSLATIONS)
         .chain(middle_mouse::TRANSLATIONS)
         .chain(shortcut_paste::TRANSLATIONS)
@@ -427,6 +441,8 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(history::TRANSLATIONS)
         .chain(screenshots::TRANSLATIONS)
         .chain(routing::TRANSLATIONS)
+        .chain(chinese_output::TRANSLATIONS)
+        .chain(voice_remote::TRANSLATIONS)
 }
 
 #[cfg(test)]
@@ -465,6 +481,13 @@ mod tests {
         );
         assert_eq!(column_for_code("hu"), super::HUNGARIAN_COLUMN);
         assert!(LANGUAGE_CHOICES.contains(&(Some("hu"), "Magyar")));
+        assert_eq!(column_for_language_tag("tr-TR"), super::TURKISH_COLUMN);
+        assert_eq!(
+            column_for_language_tag("tr_TR.UTF-8"),
+            super::TURKISH_COLUMN
+        );
+        assert_eq!(column_for_code("tr"), super::TURKISH_COLUMN);
+        assert!(LANGUAGE_CHOICES.contains(&(Some("tr"), "Türkçe")));
     }
 
     #[test]
@@ -564,6 +587,15 @@ mod tests {
     }
 
     #[test]
+    fn turkish_translates_with_its_column() {
+        super::set_current(super::TURKISH_COLUMN);
+        assert_eq!(super::tr("Don't switch"), "Değiştirme");
+        assert_eq!(super::tr_fill("Remove {}?", "x"), "x kaldırılsın mı?");
+        super::set_current(super::ENGLISH);
+        assert_eq!(super::tr("Don't switch"), "Don't switch");
+    }
+
+    #[test]
     fn portuguese_translates_with_its_column() {
         super::set_current(super::PORTUGUESE_COLUMN);
         assert_eq!(super::tr("Labs"), "Labs");
@@ -615,27 +647,29 @@ mod tests {
     fn extra_language_tables() -> [(
         &'static str,
         &'static std::collections::HashMap<&'static str, &'static str>,
-    ); 4] {
+    ); 5] {
         [
             ("French", super::french::table()),
             ("Portuguese", super::portuguese::table()),
             ("Russian", super::russian::table()),
             ("Hungarian", super::hungarian::table()),
+            ("Turkish", super::turkish::table()),
         ]
     }
 
-    fn extra_language_entries() -> [(&'static str, Vec<(&'static str, &'static str)>); 4] {
+    fn extra_language_entries() -> [(&'static str, Vec<(&'static str, &'static str)>); 5] {
         [
             ("French", super::french::entries().collect()),
             ("Portuguese", super::portuguese::entries().collect()),
             ("Russian", super::russian::entries().collect()),
             ("Hungarian", super::hungarian::entries().collect()),
+            ("Turkish", super::turkish::entries().collect()),
         ]
     }
 
     /// Asserts that `english` has a non-empty translation in every supported
     /// non-English language: the 6-column table, French, Portuguese, Russian,
-    /// Hungarian, and Traditional Chinese.
+    /// Hungarian, Turkish, and Traditional Chinese.
     fn assert_every_language(
         six_column: &std::collections::HashMap<&'static str, [&'static str; 6]>,
         english: &str,
@@ -705,6 +739,7 @@ mod tests {
         include_str!("../rune_ui/explainer.rs"),
         include_str!("../rune_ui/fun.rs"),
         include_str!("../rune_ui/general.rs"),
+        include_str!("../rune_ui/general/chinese.rs"),
         include_str!("../rune_ui/general/extra_shortcuts.rs"),
         include_str!("../rune_ui/general/page.rs"),
         include_str!("../rune_ui/find_popover.rs"),
@@ -729,7 +764,10 @@ mod tests {
         include_str!("../rune_ui/macos_host.rs"),
         include_str!("../rune_ui/meeting_capsules.rs"),
         include_str!("../rune_ui/meeting_capsules/call_ended.rs"),
+        include_str!("../rune_ui/meeting_capsules/panel.rs"),
+        include_str!("../rune_ui/meeting_capsules/radar.rs"),
         include_str!("../rune_ui/meetings.rs"),
+        include_str!("../rune_ui/meetings/radar_terms.rs"),
         include_str!("../rune_ui/meetings/selection.rs"),
         include_str!("../rune_ui/meetings/setup.rs"),
         include_str!("../rune_ui/models.rs"),
@@ -739,6 +777,8 @@ mod tests {
         include_str!("../rune_ui/model_import.rs"),
         include_str!("../rune_ui/modes.rs"),
         include_str!("../rune_ui/modes/neutral_voice.rs"),
+        include_str!("../rune_ui/modes/prompt_rewrite.rs"),
+        include_str!("../rune_ui/modes/short_rewrite.rs"),
         include_str!("../rune_ui/onboarding_kit/first_run.rs"),
         include_str!("../rune_ui/onboarding_kit/flows.rs"),
         include_str!("../rune_ui/onboarding_kit/game.rs"),
@@ -812,6 +852,8 @@ mod tests {
         include_str!("../windows/app.rs"),
         include_str!("../windows/rune.rs"),
         include_str!("../rune_hud.rs"),
+        include_str!("../rune_hud/hover_lock.rs"),
+        include_str!("../voice_remote/hud.rs"),
     ];
 
     /// The string literals passed to `tr`, `tr_fill`, and `tr_named`.

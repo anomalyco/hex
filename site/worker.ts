@@ -55,7 +55,10 @@ async function respond(request: Request, env: Env): Promise<Response> {
     return Response.redirect(url.toString(), 301)
   }
   if (url.pathname === IOS_PATH || url.pathname === `${IOS_PATH}/`) return Response.redirect(APP_STORE_URL, 302)
-  if (url.pathname.startsWith(`${FILES_PATH}/`)) return file(request, env, decodeURIComponent(url.pathname.slice(FILES_PATH.length + 1)))
+  if (url.pathname.startsWith(`${FILES_PATH}/`)) {
+    const key = decodedPath(url.pathname.slice(FILES_PATH.length + 1))
+    return key === undefined ? new Response("Bad request", { status: 400 }) : file(request, env, key)
+  }
   if (url.pathname === DEV_DOWNLOAD_PATH) return devDownload(request)
   if (url.pathname === ANDROID_DOWNLOAD_PATH) return androidDownload(request)
   if (url.pathname === DEV_NOTES_PATH || url.pathname === `${DEV_NOTES_PATH}/`) return devNotes(request, env)
@@ -317,6 +320,15 @@ async function devNotesFile(request: Request, env: Env): Promise<Response> {
   const etag = response.headers.get("ETag")
   if (etag) headers.set("ETag", etag)
   return new Response(request.method === "HEAD" ? null : response.body, { headers })
+}
+
+// A malformed percent-escape names no file; answer it instead of throwing.
+function decodedPath(path: string): string | undefined {
+  try {
+    return decodeURIComponent(path)
+  } catch {
+    return undefined
+  }
 }
 
 // Serves one bucket object with its stored Content-Type, Cache-Control, and

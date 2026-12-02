@@ -1212,5 +1212,99 @@ fn capture_capsule_snapshots() {
     }
 }
 
+fn search_caret_x(rt: &Runtime<CapsuleState>) -> Option<f32> {
+    let input = rt
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some("input"))?;
+    let s = rt.env.scale;
+    let [ix, iy, iw, ih] = input.rect.map(|v| v * s);
+    rt.instances
+        .iter()
+        .find(|inst| {
+            inst.params[1] == 0.0
+                && inst.fill[3] > 0.5
+                && (inst.rect[2] - 1.5 * s).abs() <= 1.5
+                && inst.rect[3] >= 8.0 * s
+                && inst.rect[0] >= ix - 2.0 * s
+                && inst.rect[0] <= ix + iw + 2.0 * s
+                && inst.rect[1] >= iy
+                && inst.rect[1] + inst.rect[3] <= iy + ih
+        })
+        .map(|inst| inst.rect[0] / s)
+}
+
+#[test]
+fn the_search_field_draws_a_caret_advances_with_edits_and_shows_ibeam_cursor() {
+    use crate::capture_host::{EditKey, TextStep};
+
+    let all = stills();
+    let empty_pres = all
+        .iter()
+        .find(|(n, _)| *n == "list-guess")
+        .unwrap()
+        .1
+        .clone();
+    let typed_pres = all
+        .iter()
+        .find(|(n, _)| *n == "list-typed")
+        .unwrap()
+        .1
+        .clone();
+    let moved_pres = {
+        let mut beats = vec![
+            processing(),
+            In(Input::Written {
+                bundle: "example.scrawl".into(),
+                routing: true,
+            }),
+            In(Input::Routed(guess())),
+            In(Input::OpenList),
+            In(Input::Type("he".into())),
+            In(Input::Edit(EditKey::Left {
+                step: TextStep::Char,
+                shift: false,
+            })),
+        ];
+        let _ = &mut beats;
+        after(&beats)
+    };
+
+    for dark in [true, false] {
+        let mut rt_empty = runtime(empty_pres.clone(), dark);
+        let x0 = search_caret_x(&rt_empty).expect("empty search field draws a visible caret");
+
+        let rt_typed = runtime(typed_pres.clone(), dark);
+        let x2 = search_caret_x(&rt_typed).expect("typed search field draws a visible caret");
+        assert!(
+            x2 > x0 + 8.0,
+            "typing 'he' advances the caret ({x0} -> {x2}, dark={dark})"
+        );
+
+        let rt_moved = runtime(moved_pres.clone(), dark);
+        let x1 = search_caret_x(&rt_moved).expect("caret stays visible after Left arrow");
+        assert!(
+            x1 > x0 + 2.0 && x1 < x2 - 2.0,
+            "Left arrow moves caret between 'h' and 'e' ({x0} < {x1} < {x2}, dark={dark})"
+        );
+
+        let field = rt_empty
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("field"))
+            .expect("search field mounted");
+        let [fx, fy, fw, fh] = field.rect;
+        for sample_x in [fx + 8.0, fx + fw * 0.5, fx + fw - 8.0] {
+            rt_empty.pointer_move(sample_x, fy + fh * 0.5);
+            rt_empty.frame(0.0);
+            assert_eq!(
+                rt_empty.cursor(),
+                rune::Cursor::Text,
+                "hovering search field at x={sample_x} shows I-beam cursor (dark={dark})"
+            );
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 include!("tests/motion.rs");

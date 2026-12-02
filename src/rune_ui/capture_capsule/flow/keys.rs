@@ -202,7 +202,8 @@ mod tests {
             );
         };
         let no_routing = |_: &mut Flow| {};
-        let cases: [(&dyn Fn(&mut Flow), bool); 4] = [
+        type Step = dyn Fn(&mut Flow);
+        let cases: [(&Step, bool); 4] = [
             (&no_routing, false),
             (&clipboard_only, true),
             (&with_recent, true),

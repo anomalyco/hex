@@ -1,6 +1,5 @@
 //! Pages a server on this Mac serves from outside its own project, such as a shared artifact
-//! gallery: which file the tab shows, and which session published it (`docs/routing.md`, "Pages
-//! from a file server"). The server's folder says nothing about who owns such a page.
+//! gallery: which file the tab shows, and which session published it. The server's folder says nothing about who owns such a page.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,7 +24,7 @@ pub enum Served {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Page {
     pub file: PathBuf,
-    /// The folder the URL's path was found under (`~/code/home/artifacts`).
+    /// The folder the URL's path was found under (`~/projects/workspace/artifacts`).
     pub root: PathBuf,
 }
 
@@ -195,7 +194,7 @@ fn find(segments: &[String], roots: &[PathBuf]) -> Option<Page> {
 }
 
 /// The folder sessions publish into, when a server runs inside it rather than in a project of
-/// its own (`~/code/home/artifacts/2026-10-20-onboarding/story`): a `routing.servers` folder or
+/// its own (`~/projects/workspace/artifacts/onboarding-demo/story`): a `routing.servers` folder or
 /// a folder named `artifacts` above `dir`, else the folder above the nearest one holding an
 /// `.opencode-session`, within `dir`'s project.
 pub fn content_root(dir: &Path, servers: &[(String, PathBuf)]) -> Option<PathBuf> {
@@ -592,10 +591,10 @@ mod tests {
     fn a_urls_file_path_is_its_decoded_segments() {
         let path = |url: &str| file_path(url);
         assert_eq!(
-            path("https://h:8444/raw/2026-10-19-hex-shout2/index.html?x=1#y"),
+            path("https://h:8444/raw/hex-shout-demo/index.html?x=1#y"),
             Some(vec![
                 "raw".into(),
-                "2026-10-19-hex-shout2".into(),
+                "hex-shout-demo".into(),
                 "index.html".into()
             ])
         );
@@ -769,10 +768,10 @@ mod tests {
     #[test]
     fn the_call_running_when_the_file_changed_wrote_it() {
         let page = Page {
-            file: PathBuf::from("/a/lot-2026-10-20/iteration-2.jpg"),
+            file: PathBuf::from("/a/lot-demo/iteration-2.jpg"),
             root: PathBuf::from("/a"),
         };
-        assert_eq!(page.needle().as_deref(), Some("lot-2026-10-20"));
+        assert_eq!(page.needle().as_deref(), Some("lot-demo"));
         let call = |session: &str, root: &str, tool: &str, ran: u64, done: u64| Write {
             session: session.into(),
             root: Some(root.into()),
@@ -852,7 +851,7 @@ mod tests {
     fn a_server_inside_a_publishing_folder_is_content() {
         let base = temp("content");
         std::fs::create_dir_all(base.join("home/.git")).unwrap();
-        let story = base.join("home/artifacts/2026-10-20-onboarding/story");
+        let story = base.join("home/artifacts/onboarding-demo/story");
         std::fs::create_dir_all(&story).unwrap();
         assert_eq!(content_root(&story, &[]), Some(base.join("home/artifacts")));
         // The publishing folder itself is a gallery, not content.

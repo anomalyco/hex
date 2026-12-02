@@ -31,7 +31,10 @@ that chord too (Paste Last's V, say), which brings the mask back. Rebind it in
 Settings if you rely on a bare Alt elsewhere. To let another app use the same
 key, such as a Discord push-to-talk key, turn on **Share dictation shortcut
 with other apps** under Advanced: Hex still reacts to it but passes its
-key-down and key-up on, which can also trigger that binding in other apps. In Hold mode, tap the shortcut twice within
+key-down and key-up on, which can also trigger that binding in other apps. A
+key Hex swallows while Alt or Windows is held (Paste Last, Annotate, the model
+switch, or another dictation shortcut) still masks that release when shared.
+In Hold mode, tap the shortcut twice within
 300 ms to lock recording, then press it again to finish. Paste Last defaults to
 `Ctrl+Alt+V`. Settings changes apply live or through an automatic listener
 restart.
@@ -47,9 +50,6 @@ Download and run the installer for your PC:
 
 - x64: [`HexSetup.exe`](https://anoma.ly/hex/download/windows-x64-setup)
 - ARM64: [`HexSetup.exe`](https://anoma.ly/hex/download/windows-arm64-setup)
-
-Until Hex's first stable release these are the newest dev build, which keeps
-updating itself from the Dev channel; afterwards, the stable release.
 
 [anoma.ly/hex](https://anoma.ly/hex/) picks the right one. The
 installer needs no administrator rights: it installs for the current user,
@@ -111,8 +111,7 @@ same engine streams on macOS (Metal) and Linux (Vulkan). Each dictation logs
 `source=stream` or `source=fallback` in `logs\process.log`; a stream that fails,
 stalls past its deadline, or returns nothing falls back to transcribing the
 whole clip. CPU devices (including ARM64) always use the whole-clip path. Set
-`HEX_STREAMING=0` to force the whole-clip path. See
-[dictation](features/dictation.md#streaming-finish).
+`HEX_STREAMING=0` to force the whole-clip path.
 
 ## Requirements For Source Builds
 
@@ -305,11 +304,9 @@ hex app
   itself when the window is destroyed.
 - Without a tray (creation failed) closing the window quits Hex.
 
-**This app has never run on Windows.** Earlier releases shipped a GPUI app
-that a person did run; that app is gone, and the Rune app replaces it in the
-next release, so a person must run it on Windows (x64 and ARM64) before that
-release. It is type-checked by cross-compiling on Linux with
-[cargo-xwin](https://github.com/rust-cross/cargo-xwin):
+Automated checks do not replace physical smoke checks on native x64 and ARM64
+Windows hardware before stable releases. To cross-check Windows targets from
+Linux without a Windows host, use [cargo-xwin](https://github.com/rust-cross/cargo-xwin):
 
 ```sh
 rustup target add x86_64-pc-windows-msvc && cargo install cargo-xwin
@@ -358,15 +355,17 @@ current-user startup registry, UI Automation, and Windows capture APIs.
 | History retention, list, detail, search, copy, delete, and clear | Implemented |
 | Text replacements | Implemented in the Windows Modes pane using the shared phrase-boundary replacement engine |
 | Application picker in Modes | Implemented; lists Start menu shortcuts, App Paths, and apps with an open window, with each executable's icon; "Choose a file…" opens the native dialog through `rune::FileDialogs` |
-| Interface language | Implemented on every OS; English, Polish, Simplified and Traditional Chinese, Japanese, German, Spanish, Ukrainian, Portuguese (Brazil), French, Russian, and Hungarian |
+| Interface language | Implemented on every OS; English, Polish, Simplified and Traditional Chinese, Japanese, German, Spanish, Ukrainian, Portuguese (Brazil), French, Russian, Hungarian, and Turkish |
 | Resident tray and Launch at login | Implemented; the tray menu (shared with Linux) has Paste last dictation, the speech-model picker, and the recording state |
 | Application modes with per-mode corrections, OpenCode rewriting, and transformations | Implemented on the shared ordered processing policy; global and contextual profiles persist their own corrections, model, reasoning variant, deadline, and ordered built-in/TypeScript transformations, while modes match by application name — physical end-to-end paste/UI validation remains |
 | Vocabulary as Whisper and Qwen3-ASR's context prompt | Implemented |
 | Release microphone while idle | Implemented; mutually exclusive with audio pre-roll, as documented in Settings |
+| Digital-silence recovery | Implemented; a dictation whose every sample is zero reopens the microphone, and that device's next opens try the other capture path (cpal's default format, or the direct WASAPI mix-format path) for the rest of the session (#3228) |
 | While-dictating audio control (mute other apps or pause media) | Implemented via WASAPI session volumes and GSMTC |
 | Signed automatic self-update for managed installs | Implemented for x64 and ARM64; the same ed25519 key and `https://anoma.ly/hex/files` origin as Linux, one feed per architecture, activating into a user-local versions directory. Checks 10 s after launch and every 6 h (or Check for updates); a staged update shows Restart to update in the tray menu and the window's sidebar footer, and the tray tooltip says an update is available. Source builds keep the GitHub release link (Download update); CI test builds never check |
 | Web-domain mode rules and browser context via UI Automation | Implemented; the page URL comes from the browser's UIA document element, bounded so a hung provider degrades to application-only context. Meeting detection reads the microphone-holding browser's own windows the same way (titles first, then document addresses, one read in flight within a 2 s deadline, never searching a page's content), so a Meet or Teams page is named by its site |
 | Meeting call detection and call site names | Implemented on the shared detector: Windows audio sessions and executables map to the macOS keys, and a browser's call page is read from its windows through UI Automation, with whole-window titles reduced to the page's (Edge's profile and other-tab count removed); not observed on a real Windows call |
+| Labs › Speaker names (Slack huddles) | Implemented, off by default: while a meeting records a Slack desktop huddle, a helper thread searches Slack's windows (shown, minimized or hidden) through UI Automation for the huddle's tiles every half second, each window asked once through MSAA for its web tree, every look bounded to 400 ms and one look in flight; a late look is recorded as untrusted and names nothing. The tiles feed the shared Slack adapter and naming rules. With the lab off no reader starts and Slack is never asked for its tree; not yet observed on a real Windows huddle |
 | Managed installer with Start Menu integration and clean uninstall | Implemented as `.github/release/install-windows.ps1`; it creates the self-updating versions layout, and updates retarget the managed shortcut, Desktop shortcuts and taskbar pins pointed at an old `versions\<version>\hex.exe` (and an icon from that version), and the Launch-at-login entry |
 | First-run onboarding | Implemented; a fresh install picks a dictation language, downloads its recommended model with live progress, and starts listening only once setup is recorded — the shared first-run story, with a Microphone page only while the privacy switch is off and the practice game on the real shortcut |
 | Activity pane with the live session and recent dictations | Implemented in developer builds; the shared read-only pane (phases and timing; the event log keeps no dictated text) |
@@ -402,7 +401,9 @@ empty look-alike screens do not count as parity.
 
 The Windows listener preserves physical press/release timestamps, keeps audio
 capture off the transcription and paste worker, and restores the previous
-clipboard only when no newer clipboard change supersedes it.
+clipboard only when no newer clipboard change supersedes it. A paste waits for
+Shift, Alt, and Windows to come up, at most 2 s unless a dictation shortcut is
+still held.
 `check-windows` builds and tests the optimized MSVC release for x64 and ARM64
 in Release's check and stable channels; pull requests only compile x64. The remaining code
 parity slice is the developer-only Meetings surface after the physical matrix

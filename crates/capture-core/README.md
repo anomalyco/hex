@@ -6,7 +6,7 @@ it writes on one clock (Mach host time in nanoseconds), and describes the result
 `capture.json` manifest.
 
 The crate compiles only on macOS. In this repository it sits outside the workspace and is built
-only through the `capture` feature (`scripts/check` lints and tests it as `-p capture-core`).
+when `build.rs` enables `cfg(hex_capture)` (`scripts/check` lints and tests it as `-p capture-core`).
 Linux, Windows, Nix and release builds never compile it.
 
 ## API
@@ -186,7 +186,7 @@ any window title, and `error` is set when it did not finish cleanly. `Manifest::
 `scripts/check` runs them with everything else. For this crate alone:
 
 ```sh
-cargo nextest run -p "$(cargo pkgid)" -p capture-core --features capture -E 'not package(hex)'
+cargo nextest run --locked --manifest-path crates/capture-core/Cargo.toml
 ```
 
 The final-frame tests write their fixtures with AVAssetWriter and `ffmpeg`, and check them with

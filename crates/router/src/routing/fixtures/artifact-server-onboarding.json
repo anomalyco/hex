@@ -2,9 +2,9 @@
   "capture": "scrawl-1792523507390-170ef.scrawl",
   "savedDecision": "send HOME",
   "server": {
-    "note": "The story folder and the tool calls as they were when this was replayed (2026-10-20, 15:3x PDT), minus the calls of the session that investigated it.",
+    "note": "The story folder and the tool calls as they were when this was replayed, minus the calls of the session that investigated it.",
     "repo": "/Users/example/code/home",
-    "folder": "artifacts/2026-10-20-onboarding/story",
+    "folder": "artifacts/onboarding-demo/story",
     "entries": [
       {
         "name": "dist",
@@ -1386,8 +1386,8 @@
           0.7759
         ],
         "shape": "circle",
-        "on": "scroll area in studio.example.ts.net:4660",
-        "description": "circled region x 0.25–0.87, y 0.27–0.78 over “scroll area in studio.example.ts.net:4660”",
+        "on": "scroll area in devbox.example.ts.net:4660",
+        "description": "circled region x 0.25–0.87, y 0.27–0.78 over “scroll area in devbox.example.ts.net:4660”",
         "frame": "frames/frame-01.png"
       },
       {
@@ -1405,8 +1405,8 @@
           0.976
         ],
         "shape": "mark",
-        "on": "scroll area in studio.example.ts.net:4660",
-        "description": "marked region x 0.27–0.86, y 0.92–0.98 (2 strokes) over “scroll area in studio.example.ts.net:4660”",
+        "on": "scroll area in devbox.example.ts.net:4660",
+        "description": "marked region x 0.27–0.86, y 0.92–0.98 (2 strokes) over “scroll area in devbox.example.ts.net:4660”",
         "frame": "frames/frame-02.png"
       },
       {
@@ -1423,8 +1423,8 @@
           0.9434
         ],
         "shape": "underline",
-        "on": "scroll area in studio.example.ts.net:4660",
-        "description": "underlined x 0.56–0.61 at y 0.94 over “scroll area in studio.example.ts.net:4660”",
+        "on": "scroll area in devbox.example.ts.net:4660",
+        "description": "underlined x 0.56–0.61 at y 0.94 over “scroll area in devbox.example.ts.net:4660”",
         "frame": "frames/frame-03.png"
       },
       {
@@ -1442,8 +1442,8 @@
           0.2733
         ],
         "shape": "mark",
-        "on": "scroll area in studio.example.ts.net:4660",
-        "description": "marked region x 0.03–0.91, y 0.16–0.27 (2 strokes) over “scroll area in studio.example.ts.net:4660”",
+        "on": "scroll area in devbox.example.ts.net:4660",
+        "description": "marked region x 0.03–0.91, y 0.16–0.27 (2 strokes) over “scroll area in devbox.example.ts.net:4660”",
         "frame": "frames/frame-04.png"
       },
       {
@@ -1460,8 +1460,8 @@
           0.483
         ],
         "shape": "mark",
-        "on": "scroll area in studio.example.ts.net:4660",
-        "description": "marked region x 0.36–0.69, y 0.17–0.48 over “scroll area in studio.example.ts.net:4660”",
+        "on": "scroll area in devbox.example.ts.net:4660",
+        "description": "marked region x 0.36–0.69, y 0.17–0.48 over “scroll area in devbox.example.ts.net:4660”",
         "frame": "frames/frame-05.png"
       },
       {
@@ -1478,8 +1478,8 @@
           0.5611
         ],
         "shape": "mark",
-        "on": "scroll area in studio.example.ts.net:4660",
-        "description": "marked region x 0.44–0.59, y 0.51–0.56 over “scroll area in studio.example.ts.net:4660”",
+        "on": "scroll area in devbox.example.ts.net:4660",
+        "description": "marked region x 0.44–0.59, y 0.51–0.56 over “scroll area in devbox.example.ts.net:4660”",
         "frame": "frames/frame-06.png"
       },
       {
@@ -1496,8 +1496,8 @@
           0.2626
         ],
         "shape": "underline",
-        "on": "scroll area in studio.example.ts.net:4660",
-        "description": "underlined x 0.34–0.50 at y 0.25 over “scroll area in studio.example.ts.net:4660”",
+        "on": "scroll area in devbox.example.ts.net:4660",
+        "description": "underlined x 0.34–0.50 at y 0.25 over “scroll area in devbox.example.ts.net:4660”",
         "frame": "frames/frame-07.png"
       },
       {
@@ -1516,8 +1516,8 @@
           0.4649
         ],
         "shape": "mark",
-        "on": "scroll area in studio.example.ts.net:4660",
-        "description": "marked region x 0.53–0.76, y 0.37–0.46 (3 strokes) over “scroll area in studio.example.ts.net:4660”",
+        "on": "scroll area in devbox.example.ts.net:4660",
+        "description": "marked region x 0.53–0.76, y 0.37–0.46 (3 strokes) over “scroll area in devbox.example.ts.net:4660”",
         "frame": "frames/frame-07.png"
       }
     ],
@@ -1968,7 +1968,7 @@
         "x": 0.37898406,
         "y": 0.57441133,
         "button": "left",
-        "label": "in studio.example.ts.net:4660",
+        "label": "in devbox.example.ts.net:4660",
         "role": "scroll area"
       },
       {
@@ -1977,7 +1977,7 @@
         "x": 0.3985916,
         "y": 0.4645128,
         "button": "left",
-        "label": "in studio.example.ts.net:4660",
+        "label": "in devbox.example.ts.net:4660",
         "role": "scroll area"
       },
       {
@@ -2026,7 +2026,7 @@
         "x": 0.47766417,
         "y": 0.4687256,
         "button": "left",
-        "label": "in studio.example.ts.net:4660",
+        "label": "in devbox.example.ts.net:4660",
         "role": "scroll area"
       },
       {
@@ -2437,7 +2437,7 @@
         "y0": 0.65169,
         "x1": 0.30321962,
         "y1": 0.6371392,
-        "label": "scroll area in studio.example.ts.net:4660"
+        "label": "scroll area in devbox.example.ts.net:4660"
       },
       {
         "kind": "click",
@@ -2445,7 +2445,7 @@
         "x": 0.29060823,
         "y": 0.3204156,
         "button": "left",
-        "label": "in studio.example.ts.net:4660",
+        "label": "in devbox.example.ts.net:4660",
         "role": "scroll area"
       },
       {
@@ -2454,7 +2454,7 @@
         "x": 0.31294402,
         "y": 0.32791883,
         "button": "left",
-        "label": "in studio.example.ts.net:4660",
+        "label": "in devbox.example.ts.net:4660",
         "role": "scroll area"
       },
       {
@@ -2463,7 +2463,7 @@
         "x": 0.31757203,
         "y": 0.32819825,
         "button": "left",
-        "label": "in studio.example.ts.net:4660",
+        "label": "in devbox.example.ts.net:4660",
         "role": "scroll area"
       },
       {
@@ -2472,7 +2472,7 @@
         "x": 0.29341888,
         "y": 0.32495117,
         "button": "left",
-        "label": "in studio.example.ts.net:4660",
+        "label": "in devbox.example.ts.net:4660",
         "role": "scroll area"
       },
       {
@@ -2481,7 +2481,7 @@
         "x": 0.3220047,
         "y": 0.31978896,
         "button": "left",
-        "label": "in studio.example.ts.net:4660",
+        "label": "in devbox.example.ts.net:4660",
         "role": "scroll area"
       },
       {
@@ -2750,12 +2750,12 @@
         "source": "port",
         "pointer": {
           "kind": "folder",
-          "path": "/Users/example/code/home/artifacts/2026-10-20-onboarding/story",
+          "path": "/Users/example/code/home/artifacts/onboarding-demo/story",
           "root": "/Users/example/code/home",
           "tree": true,
           "repo": "/Users/example/code/home"
         },
-        "note": "port 4660 is served from /Users/example/code/home/artifacts/2026-10-20-onboarding/story"
+        "note": "port 4660 is served from /Users/example/code/home/artifacts/onboarding-demo/story"
       },
       {
         "source": "title",
@@ -2881,7 +2881,7 @@
       {
         "id": "ses_000000000018Fixture0000024",
         "title": "KIT MOTION",
-        "directory": "/Users/example/code/home/research/2026-10-16-motion-v3",
+        "directory": "/Users/example/code/home/research/motion-study",
         "repo": "/Users/example/code/home",
         "updatedMs": 1792520889119,
         "viewedMs": 1792517287142

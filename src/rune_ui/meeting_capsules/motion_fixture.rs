@@ -738,7 +738,7 @@ fn a_long_recording_keeps_its_timer_and_stop_inside_each_corner() {
     for corner in [TopLeft, TopRight, BottomLeft, BottomRight] {
         for (sec, warning, width) in [
             (258, false, REST_WIDTH),
-            (123 * 60 + 45, false, REST_WIDTH + 8.),
+            (123 * 60 + 45, false, REST_WIDTH + TIMER_HOUR_WIDTH),
             (123 * 60 + 45, true, PANEL_WIDTH),
         ] {
             let (mut rt, received, _) = runtime(live_recording("fixture"), false, true, RECORDING);

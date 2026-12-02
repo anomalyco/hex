@@ -7,7 +7,7 @@ private struct AppRecordingClockLabel: View {
 
     var body: some View {
         Text(HexTheme.formatClock(TimeInterval(dictation.recordingWholeSeconds)))
-            .font(.system(size: 13, weight: .medium))
+            .font(.subheadline.weight(.medium))
             .monospacedDigit()
             .foregroundStyle(HexTheme.textBase)
     }
@@ -18,7 +18,7 @@ private struct AppWarmRemainingLabel: View {
 
     var body: some View {
         Text(dictation.keyboardSessionDisplayRemaining)
-            .font(.system(size: 13, weight: .medium))
+            .font(.subheadline.weight(.medium))
             .monospacedDigit()
             .foregroundStyle(HexTheme.textMuted)
     }
@@ -59,11 +59,14 @@ struct ContentView: View {
     /// Whether Hex went to the background, so only a real return starts the keyboard's check over.
     @State private var keyboardCheckWasInBackground = false
 
-    private static let stageWellHeight: CGFloat = 48
-    private static let stageControlHeight: CGFloat = 36
+    @ScaledMetric(relativeTo: .title3) private var headerMarkSize: CGFloat = 22
+    @ScaledMetric(relativeTo: .body) private var stageWellHeight: CGFloat = 52
+    @ScaledMetric(relativeTo: .body) private var stageControlHeight: CGFloat = 40
     private static let stageInset: CGFloat = 6
-    private static let stageCancelWidth: CGFloat = 36
-    private static let stageDoneWidth: CGFloat = 70
+    @ScaledMetric(relativeTo: .body) private var stageCancelWidth: CGFloat = 40
+    @ScaledMetric(relativeTo: .body) private var stageDoneWidth: CGFloat = 78
+    @ScaledMetric(relativeTo: .body) private var stageIdleWidth: CGFloat = 108
+    @ScaledMetric(relativeTo: .body) private var stageSetupWidth: CGFloat = 102
 
     private static var simulatesHomeButtonDevice: Bool {
         let args = ProcessInfo.processInfo.arguments
@@ -277,13 +280,13 @@ struct ContentView: View {
         scenePhase == .active && (settingsPath.isEmpty || showSetup)
     }
 
-    /// Fits one screen: the header and its status line, Dictate, and the four pages. A wide
+    /// Fits one screen: the header (with its status), Dictate, and the four pages. A wide
     /// window puts dictation on the left and the pages on the right.
     private var homeView: some View {
         ScrollView {
             Group {
                 if sizeClass == .regular {
-                    HStack(alignment: .top, spacing: 20) {
+                    HStack(alignment: .top, spacing: HexTheme.pageMargin) {
                         homeDictationColumn
                             .frame(maxWidth: .infinity, alignment: .leading)
                         homeLinksColumn
@@ -298,7 +301,7 @@ struct ContentView: View {
                     .frame(maxWidth: HexLayout.compactColumn)
                 }
             }
-            .padding(.horizontal, HexLayout.margin)
+            .padding(.horizontal, HexTheme.pageMargin)
             .padding(.top, 14)
             .padding(.bottom, 28)
             .frame(maxWidth: .infinity)
@@ -314,16 +317,11 @@ struct ContentView: View {
         .background(HexTheme.bgDeep.ignoresSafeArea())
     }
 
-    /// Home's dictation column: the header and its status line, Dictate, then the transcript,
+    /// Home's dictation column: the header and its status, Dictate, then the transcript,
     /// notices and the speech model's cards.
     private var homeDictationColumn: some View {
         VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 2) {
-                headerRow
-                SetupStatusRow(stepsLeft: setupStepsLeft) {
-                    showSetup = true
-                }
-            }
+            headerRow
 
             stageBar
 
@@ -451,6 +449,17 @@ struct ContentView: View {
 
                 SettingsDivider(leading: 50)
 
+                // Desktop Hex, beside the App Store row, so iPhone users find the Mac,
+                // Windows and Linux app and its Meetings.
+                Button {
+                    openURL(HexLinks.site)
+                } label: {
+                    SettingsLinkLabel(title: String(localized: "Hex for Mac, Windows & Linux"), icon: "desktopcomputer", trailingIcon: "arrow.up.right")
+                }
+                .buttonStyle(.plain)
+
+                SettingsDivider(leading: 50)
+
                 Button {
                     showAcknowledgements = true
                 } label: {
@@ -487,27 +496,34 @@ struct ContentView: View {
         let showWarmPill = appStageMode != .recording
             && appStageMode != .transcribing
             && dictation.keyboardSessionEnabled
+        let showSetupStatus = !showRecordingPill && !showWarmPill
 
         return HStack(alignment: .center, spacing: 9) {
             HexMarkView(
-                size: 20,
+                size: headerMarkSize,
                 color: showRecordingPill ? HexTheme.warmPearl : HexTheme.textBase
             )
 
             Text("Hex")
-                .font(.system(size: 17, weight: .semibold))
+                .font(.title3.weight(.semibold))
                 .tracking(-0.2)
                 .foregroundStyle(HexTheme.textBase)
 
             Spacer()
 
             ZStack(alignment: .trailing) {
+                SetupStatusRow(stepsLeft: setupStepsLeft) {
+                    showSetup = true
+                }
+                .hexTrayReveal(showSetupStatus, reduceMotion: reduceMotion, offsetY: 2)
+
                 HStack(spacing: 6) {
                     HexStatusDot(color: HexTheme.danger, size: 6.5)
                     AppRecordingClockLabel(dictation: dictation)
                 }
                 .padding(.horizontal, 10)
-                .frame(height: 28)
+                .padding(.vertical, 4)
+                .frame(minHeight: 28)
                 .background(Color.white.opacity(0.07), in: Capsule())
                 .hexTrayReveal(showRecordingPill, reduceMotion: reduceMotion, offsetY: 2)
 
@@ -521,7 +537,8 @@ struct ContentView: View {
                         AppWarmRemainingLabel(dictation: dictation)
                     }
                     .padding(.horizontal, 10)
-                    .frame(height: 28)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: 28)
                     .background(Color.white.opacity(0.07), in: Capsule())
                 }
                 .buttonStyle(.plain)
@@ -529,7 +546,7 @@ struct ContentView: View {
                 .hexTrayReveal(showWarmPill, reduceMotion: reduceMotion, offsetY: 2)
             }
         }
-        .frame(height: 30)
+        .frame(minHeight: 32)
     }
 
     private var stageBar: some View {
@@ -539,13 +556,13 @@ struct ContentView: View {
         let showIdleTrigger = mode == .idle || mode == .failed
         let showPreparing = mode == .preparing
         let showPermission = mode == .permission
-        let idleWidth: CGFloat = (dictation.phase == .modelRequired || mode == .failed) ? 90 : 96
+        let idleWidth: CGFloat = (dictation.phase == .modelRequired || mode == .failed) ? stageSetupWidth : stageIdleWidth
 
         let leadInset: Float = showRecordingControls
-            ? Float(Self.stageInset + Self.stageCancelWidth + 6)
+            ? Float(Self.stageInset + stageCancelWidth + 6)
             : 0.0
         let trailInset: Float = if showRecordingControls {
-            Float(Self.stageInset + Self.stageDoneWidth + 6)
+            Float(Self.stageInset + stageDoneWidth + 6)
         } else if showIdleTrigger {
             Float(Self.stageInset + idleWidth + 6)
         } else {
@@ -573,11 +590,11 @@ struct ContentView: View {
                     }
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(HexTheme.textMuted)
-                        .frame(width: Self.stageCancelWidth, height: Self.stageControlHeight)
+                        .frame(width: stageCancelWidth, height: stageControlHeight)
                         .background(Color.white.opacity(0.085), in: Circle())
-                        .frame(minWidth: 44, minHeight: Self.stageWellHeight, alignment: .leading)
+                        .frame(minWidth: 44, minHeight: stageWellHeight, alignment: .leading)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -598,11 +615,13 @@ struct ContentView: View {
                     }
                 } label: {
                     Text("Done")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.body.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
                         .foregroundStyle(HexTheme.textBase)
-                        .frame(width: Self.stageDoneWidth, height: Self.stageControlHeight)
+                        .frame(width: stageDoneWidth, height: stageControlHeight)
                         .background(Color.white.opacity(0.15), in: Capsule())
-                        .frame(minHeight: Self.stageWellHeight, alignment: .trailing)
+                        .frame(minHeight: stageWellHeight, alignment: .trailing)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -618,7 +637,7 @@ struct ContentView: View {
 
             HStack(spacing: 12) {
                 Text(dictation.modelPreparation.detail)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.subheadline.weight(.medium))
                     .foregroundStyle(HexTheme.textMuted)
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
@@ -630,7 +649,7 @@ struct ContentView: View {
             .hexControlReveal(showPreparing, reduceMotion: reduceMotion, scale: 0.96, blur: 2.0)
 
             Text("Allow microphone access…")
-                .font(.system(size: 13, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(HexTheme.textMuted)
                 .hexControlReveal(showPermission, reduceMotion: reduceMotion, scale: 0.96, blur: 2.0)
 
@@ -643,13 +662,17 @@ struct ContentView: View {
                     Spacer(minLength: 0)
                     HStack(spacing: 6) {
                         Image(systemName: primaryActionIcon)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.subheadline.weight(.medium))
                             .foregroundStyle(HexTheme.textMuted)
                         Text(primaryActionLabel)
-                            .font(.system(size: 15, weight: .medium))
+                            .font(.body.weight(.medium))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
                             .foregroundStyle(HexTheme.textBase)
                     }
-                    .frame(width: idleWidth, height: Self.stageControlHeight)
+                    .padding(.horizontal, 12)
+                    .frame(minWidth: idleWidth)
+                    .frame(height: stageControlHeight)
                     .background(Color.white.opacity(0.09), in: Capsule())
                 }
                 .padding(.horizontal, Self.stageInset)
@@ -665,14 +688,14 @@ struct ContentView: View {
                 anchor: .trailing
             )
         }
-        .frame(height: Self.stageWellHeight)
+        .frame(height: stageWellHeight)
         .clipShape(Capsule())
     }
 
     private var transcriptCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(dictation.transcript)
-                .font(.system(size: 17))
+                .font(.body)
                 .lineSpacing(3)
                 .foregroundStyle(HexTheme.textBase)
                 .textSelection(.enabled)
@@ -684,10 +707,11 @@ struct ContentView: View {
                 Button(dictation.copied ? String(localized: "Copied") : String(localized: "Copy")) {
                     dictation.copyTranscript()
                 }
-                .font(.system(size: 13, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(dictation.copied ? HexTheme.success : HexTheme.textBase)
                 .padding(.horizontal, 12)
-                .frame(height: 28)
+                .padding(.vertical, 4)
+                .frame(minHeight: 30)
                 .background(Color.white.opacity(0.09), in: Capsule())
 
                 Button("Clear") {
@@ -695,10 +719,11 @@ struct ContentView: View {
                         dictation.clearTranscript()
                     }
                 }
-                .font(.system(size: 13, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(HexTheme.textMuted)
                 .padding(.horizontal, 12)
-                .frame(height: 28)
+                .padding(.vertical, 4)
+                .frame(minHeight: 30)
                 .background(Color.white.opacity(0.055), in: Capsule())
             }
             .buttonStyle(.plain)
@@ -741,12 +766,12 @@ struct ContentView: View {
                 VStack(spacing: 0) {
                     HStack(alignment: .center, spacing: 9) {
                         HexMarkView(
-                            size: 20,
+                            size: headerMarkSize,
                             color: showRecordingControls ? HexTheme.warmPearl : HexTheme.textBase
                         )
 
                         Text("Hex")
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.title3.weight(.semibold))
                             .tracking(-0.2)
                             .foregroundStyle(HexTheme.textBase)
 
@@ -755,10 +780,11 @@ struct ContentView: View {
                         Button("Settings") {
                             openedFromKeyboard = false
                         }
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.subheadline.weight(.medium))
                         .foregroundStyle(HexTheme.textMuted)
                         .padding(.horizontal, 12)
-                        .frame(height: 30)
+                        .padding(.vertical, 4)
+                        .frame(minHeight: 30)
                         .background(Color.white.opacity(0.07), in: Capsule())
                         .buttonStyle(.plain)
                     }
@@ -773,12 +799,13 @@ struct ContentView: View {
                                 AppRecordingClockLabel(dictation: dictation)
                             }
                             .padding(.horizontal, 11)
-                            .frame(height: 26)
+                            .padding(.vertical, 4)
+                            .frame(minHeight: 28)
                             .background(Color.white.opacity(0.06), in: Capsule())
                             .hexTrayReveal(showRecordingControls, reduceMotion: reduceMotion, offsetY: 2)
 
                             Text(status ?? " ")
-                                .font(.system(size: 15, weight: .medium))
+                                .font(.body.weight(.medium))
                                 .foregroundStyle(HexTheme.textMuted)
                                 .multilineTextAlignment(.center)
                                 .lineLimit(2)
@@ -806,7 +833,7 @@ struct ContentView: View {
                                         }
                                     } label: {
                                         Image(systemName: "xmark")
-                                            .font(.system(size: 13, weight: .semibold))
+                                            .font(.subheadline.weight(.semibold))
                                             .foregroundStyle(HexTheme.textMuted)
                                             .frame(width: handoffCancelWidth, height: handoffControlHeight)
                                             .background(Color.white.opacity(0.085), in: Circle())
@@ -831,7 +858,9 @@ struct ContentView: View {
                                         }
                                     } label: {
                                         Text("Done")
-                                            .font(.system(size: 15, weight: .semibold))
+                                            .font(.body.weight(.semibold))
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.85)
                                             .foregroundStyle(HexTheme.textBase)
                                             .frame(width: handoffDoneWidth, height: handoffControlHeight)
                                             .background(Color.white.opacity(0.15), in: Capsule())
@@ -865,10 +894,11 @@ struct ContentView: View {
                                         dictation.prepareModel()
                                     }
                                 }
-                                .font(.system(size: 15, weight: .semibold))
+                                .font(.body.weight(.semibold))
                                 .foregroundStyle(HexTheme.textBase)
                                 .padding(.horizontal, 18)
-                                .frame(height: 36)
+                                .padding(.vertical, 6)
+                                .frame(minHeight: 38)
                                 .background(Color.white.opacity(0.15), in: Capsule())
                                 .buttonStyle(.plain)
                                 .hexControlReveal(showFailedRetry, reduceMotion: reduceMotion, scale: 0.94, blur: 2.5)
@@ -882,7 +912,7 @@ struct ContentView: View {
                     Spacer()
                 }
                 .frame(maxWidth: 500)
-                .padding(.horizontal, 20)
+                .padding(.horizontal, HexTheme.pageMargin)
                 .padding(.top, 14)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -891,7 +921,7 @@ struct ContentView: View {
                 if hasHomeIndicator {
                     VStack(spacing: 3) {
                         Text("Swipe bar to return")
-                            .font(.system(size: 11.5, weight: .medium))
+                            .font(.caption.weight(.medium))
                             .tracking(0.1)
                             .foregroundStyle(HexTheme.textFaint)
                             .opacity(showHomeSwipeCue ? 1 : 0)
@@ -915,20 +945,21 @@ struct ContentView: View {
     private func errorBanner(_ message: String, offer: String? = nil) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.circle.fill")
-                .font(.system(size: 15))
+                .font(.body)
                 .foregroundStyle(HexTheme.danger)
             Text(message)
-                .font(.system(size: 13))
+                .font(.subheadline)
                 .foregroundStyle(HexTheme.textBase)
             Spacer(minLength: 0)
             if let offer {
                 Button("Use \(SpeechModelUnavailable.interfaceName(offer))") {
                     dictation.useOfferedLanguage()
                 }
-                .font(.system(size: 13, weight: .medium))
+                .font(.subheadline.weight(.medium))
                 .foregroundStyle(HexTheme.textBase)
                 .padding(.horizontal, 12)
-                .frame(height: 28)
+                .padding(.vertical, 4)
+                .frame(minHeight: 30)
                 .background(Color.white.opacity(0.09), in: Capsule())
                 .buttonStyle(.plain)
                 .fixedSize()
@@ -944,10 +975,10 @@ struct ContentView: View {
     private func noticeBanner(_ message: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "info.circle.fill")
-                .font(.system(size: 15))
+                .font(.body)
                 .foregroundStyle(HexTheme.textMuted)
             Text(message)
-                .font(.system(size: 13))
+                .font(.subheadline)
                 .foregroundStyle(HexTheme.textBase)
             Spacer(minLength: 0)
         }

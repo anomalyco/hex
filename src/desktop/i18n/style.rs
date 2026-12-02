@@ -106,3 +106,19 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Style", "Stílus"),
     ("After the rewrite", "Az átfogalmazás után"),
 ];
+
+#[rustfmt::skip]
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Dictation style", "Dikte stili"),
+    ("Format every dictation as Polished, Casual, Notes, or Verbatim, like the iPhone app, without an AI model", "iPhone uygulamasındaki gibi, yapay zekâ modeli olmadan her dikteyi Düzenli, Gündelik, Notlar veya Birebir olarak biçimlendirin"),
+    ("Polished", "Düzenli"),
+    ("Casual", "Gündelik"),
+    ("Notes", "Notlar"),
+    ("Verbatim", "Birebir"),
+    ("Full sentences, fillers trimmed", "Tam cümleler, dolgu sözcükleri ayıklanmış"),
+    ("Texting: lowercase start, no final period", "Mesajlaşma: küçük harfle başlar, sonda nokta yok"),
+    ("Short lines, a list for several items", "Kısa satırlar, birden çok öğe için liste"),
+    ("Exact words from the model", "Modelden gelen kelimeler aynen"),
+    ("Style", "Stil"),
+    ("After the rewrite", "Yeniden yazmadan sonra"),
+];

@@ -14,11 +14,10 @@ use crate::rune_hud::hud_placement::Island;
 
 /// The loudness before any meter arrives, dBFS.
 const SILENT: f32 = -120.0;
-/// The shortest processing look: a fast transcription still shows the field
-/// turning blue before done clears it.
-const PROCESSING_MIN_DURATION: Duration = Duration::from_millis(200);
 /// How long done shows before the HUD collapses: a third into done's
-/// 0.3 s wipe, so the collapse and the wipe end together.
+/// 0.3 s wipe, so the collapse and the wipe end together. Done starts as
+/// the job completes, so the HUD leaves with the pasted text rather than
+/// holding a processing look after it.
 const COMPLETED_VISIBLE_DURATION: Duration = Duration::from_millis(100);
 /// How long the notch indicator holds its checkmark before folding back,
 /// as long as a system confirmation stays up.
@@ -34,6 +33,9 @@ pub enum DictationIndicatorEvent {
     /// HUD Lab: Dot scope follows a synthetic voice instead of the meter
     /// until the next `Reset`.
     DemoVoice,
+    /// Whether the active dictation is currently held (finger down in Hold
+    /// mode) rather than hands-free locked/toggle.
+    Holding(bool),
     Started,
     Meter {
         average: f32,
@@ -139,13 +141,7 @@ enum HudState {
     Recording { jobs: BTreeSet<u64> },
     /// No active capture, with at least one transcription/processing job in
     /// flight.
-    Transcribing {
-        jobs: BTreeSet<u64>,
-        working_since: Instant,
-    },
-    /// The last job completed before [`PROCESSING_MIN_DURATION`] elapsed; holds
-    /// the processing look until then before entering [`Self::Completed`].
-    Completing { working_since: Instant },
+    Transcribing { jobs: BTreeSet<u64> },
     /// Showing the done look until its visible duration elapses, then hidden.
     Completed { started: Instant },
     /// Showing the failed look until [`FAILED_VISIBLE_DURATION`] elapses, then
@@ -163,18 +159,15 @@ enum JobOutcome {
 impl HudState {
     fn take_jobs(&mut self) -> BTreeSet<u64> {
         match self {
-            Self::Recording { jobs } | Self::Transcribing { jobs, .. } => std::mem::take(jobs),
-            Self::Hidden
-            | Self::Completing { .. }
-            | Self::Completed { .. }
-            | Self::Failed { .. } => BTreeSet::new(),
+            Self::Recording { jobs } | Self::Transcribing { jobs } => std::mem::take(jobs),
+            Self::Hidden | Self::Completed { .. } | Self::Failed { .. } => BTreeSet::new(),
         }
     }
 
     fn status(&self) -> Option<&'static str> {
         match self {
             Self::Recording { .. } => Some("Recording"),
-            Self::Transcribing { .. } | Self::Completing { .. } => Some("Transcribing"),
+            Self::Transcribing { .. } => Some("Transcribing"),
             Self::Failed { .. } => Some("Failed"),
             Self::Hidden | Self::Completed { .. } => None,
         }
@@ -184,7 +177,7 @@ impl HudState {
     fn stage(&self) -> Option<Stage> {
         match self {
             Self::Recording { .. } => Some(Stage::Recording),
-            Self::Transcribing { .. } | Self::Completing { .. } => Some(Stage::Processing),
+            Self::Transcribing { .. } => Some(Stage::Processing),
             Self::Completed { .. } => Some(Stage::Done),
             Self::Failed { .. } => Some(Stage::Failed),
             Self::Hidden => None,
@@ -252,6 +245,8 @@ pub struct IndicatorModel {
     loudness: f32,
     /// HUD Lab's synthetic voice and how far into it Dot scope is.
     demo_voice: Option<f32>,
+    /// Whether the current recording is actively held (finger down, not locked).
+    holding: bool,
     /// Since an event, until a step finds everything settled out of sight.
     active: bool,
 }
@@ -266,8 +261,31 @@ impl IndicatorModel {
             island: None,
             loudness: SILENT,
             demo_voice: None,
+            holding: false,
             active: false,
         }
+    }
+
+    /// Whether the HUD is actively recording and the user is holding the key
+    /// (not locked/toggle).
+    pub fn is_holding(&self) -> bool {
+        self.holding && matches!(self.state, HudState::Recording { .. })
+    }
+
+    /// Whether the HUD is recording hands-free (locked from the HUD, a double
+    /// tap, or `hex dictation start`): its hover control is Submit.
+    pub fn is_hands_free(&self) -> bool {
+        !self.holding && matches!(self.state, HudState::Recording { .. })
+    }
+
+    /// Whether this is HUD Lab's demo rather than a live dictation.
+    pub fn is_demo(&self) -> bool {
+        self.demo_voice.is_some()
+    }
+
+    /// Updates holding state immediately (for example when Lock is clicked on the HUD).
+    pub fn set_holding(&mut self, holding: bool) {
+        self.holding = holding;
     }
 
     /// Whether the HUD wants frames: from an event until a step finds it
@@ -336,12 +354,21 @@ impl IndicatorModel {
     }
 
     pub fn handle(&mut self, event: DictationIndicatorEvent, now: Instant, reduce: bool) {
+        if let DictationIndicatorEvent::Holding(holding) = event {
+            self.holding = holding;
+            if matches!(self.state, HudState::Recording { .. }) {
+                self.active = true;
+            }
+            return;
+        }
         self.active = true;
         match event {
+            DictationIndicatorEvent::Holding(_) => unreachable!(),
             DictationIndicatorEvent::Reset => {
                 self.state = HudState::Hidden;
                 self.loudness = SILENT;
                 self.demo_voice = None;
+                self.holding = false;
             }
             DictationIndicatorEvent::ConfigureDotScope(tuning) => {
                 self.tuning = tuning;
@@ -357,23 +384,17 @@ impl IndicatorModel {
                 self.state = HudState::Recording { jobs };
                 self.loudness = SILENT;
                 self.stage = Stage::Recording;
+                self.scope.set_crisp_start(crate::labs::liquid_glass_hud());
                 self.scope.restart(reduce);
             }
             DictationIndicatorEvent::Meter { average, .. } => {
                 self.loudness = dot_scope::loudness(average);
             }
             DictationIndicatorEvent::Submitted { job_id } => {
-                let working_since = match self.state {
-                    HudState::Transcribing { working_since, .. }
-                    | HudState::Completing { working_since } => working_since,
-                    _ => now,
-                };
+                self.holding = false;
                 let mut jobs = self.state.take_jobs();
                 jobs.insert(job_id);
-                self.state = HudState::Transcribing {
-                    jobs,
-                    working_since,
-                };
+                self.state = HudState::Transcribing { jobs };
             }
             DictationIndicatorEvent::Transcribing { .. }
             | DictationIndicatorEvent::Processing { .. } => {}
@@ -396,21 +417,13 @@ impl IndicatorModel {
     }
 
     fn finish_capture(&mut self, now: Instant, failed: bool) {
+        self.holding = false;
         match std::mem::replace(&mut self.state, HudState::Hidden) {
             HudState::Recording { jobs } if !jobs.is_empty() => {
-                self.state = HudState::Transcribing {
-                    jobs,
-                    working_since: now,
-                };
+                self.state = HudState::Transcribing { jobs };
             }
-            HudState::Transcribing {
-                jobs,
-                working_since,
-            } => {
-                self.state = HudState::Transcribing {
-                    jobs,
-                    working_since,
-                };
+            HudState::Transcribing { jobs } => {
+                self.state = HudState::Transcribing { jobs };
             }
             _ => {
                 self.state = if failed {
@@ -427,30 +440,37 @@ impl IndicatorModel {
             HudState::Recording { jobs } => {
                 jobs.remove(&job_id);
             }
-            HudState::Transcribing {
-                jobs,
-                working_since,
-            } => {
+            HudState::Transcribing { jobs } => {
                 if !jobs.remove(&job_id) || !jobs.is_empty() {
                     return;
                 }
-                let working_since = *working_since;
                 self.state = match outcome {
-                    JobOutcome::Completed => HudState::Completing { working_since },
+                    JobOutcome::Completed => HudState::Completed { started: now },
                     JobOutcome::Cancelled => HudState::Hidden,
                     JobOutcome::Failed => HudState::Failed { started: now },
                 };
             }
-            HudState::Hidden
-            | HudState::Completing { .. }
-            | HudState::Completed { .. }
-            | HudState::Failed { .. } => {}
+            HudState::Hidden | HudState::Completed { .. } | HudState::Failed { .. } => {}
         }
     }
 
     /// Advances `dt` seconds to `now` and returns what to draw. Once
     /// everything has settled out of sight, [`Self::active`] turns false.
     pub fn step(&mut self, now: Instant, dt: f32, reduce: bool) -> DotFrame {
+        self.step_with_start(now, dt, reduce, false)
+    }
+
+    /// Advances `dt` seconds to `now`; a recording starts crisp when
+    /// `crisp_start` is true (Labs › Liquid Glass HUD on macOS), and as
+    /// stock otherwise.
+    pub fn step_with_start(
+        &mut self,
+        now: Instant,
+        dt: f32,
+        reduce: bool,
+        crisp_start: bool,
+    ) -> DotFrame {
+        self.scope.set_crisp_start(crisp_start);
         let dt = dt.clamp(1.0 / 240.0, 1.0 / 20.0);
         let ears = self.island.is_some_and(|island| island.ears);
         let completed_duration = if ears {
@@ -459,11 +479,6 @@ impl IndicatorModel {
             COMPLETED_VISIBLE_DURATION
         };
         match self.state {
-            HudState::Completing { working_since }
-                if now.saturating_duration_since(working_since) >= PROCESSING_MIN_DURATION =>
-            {
-                self.state = HudState::Completed { started: now };
-            }
             HudState::Completed { started }
                 if now.saturating_duration_since(started) >= completed_duration =>
             {
@@ -718,12 +733,43 @@ mod tests {
             at(start, 1.0),
             false,
         );
-        run(&mut model, start, 1.0, 0.15);
-        assert_eq!(model.stage, Stage::Processing, "processing shows briefly");
-        run(&mut model, start, 1.15, 0.1);
-        assert_eq!(model.stage, Stage::Done);
-        run(&mut model, start, 1.25, 2.0);
+        run(&mut model, start, 1.0, 1.0 / 60.0);
+        assert_eq!(model.stage, Stage::Done, "done shows with the pasted text");
+        run(&mut model, start, 1.0, 2.0);
         assert!(!model.active(), "settled out of sight");
+    }
+
+    /// The HUD leaves with the pasted text: a job that lands 84 ms after
+    /// the release (a warm model's whole dictation) shows done at once and
+    /// is mostly gone 200 ms after it lands, where a 200 ms processing floor
+    /// held it fully shown until 216 ms after the paste.
+    #[test]
+    fn the_hud_leaves_with_the_pasted_text() {
+        let start = Instant::now();
+        let mut model = IndicatorModel::new(Tuning::default(), start);
+        model.handle(DictationIndicatorEvent::Started, start, false);
+        run(&mut model, start, 0.0, 1.0);
+        model.handle(
+            DictationIndicatorEvent::Submitted { job_id: 1 },
+            at(start, 1.0),
+            false,
+        );
+        run(&mut model, start, 1.0, 0.084);
+        assert_eq!(model.stage, Stage::Processing);
+        let pasted = 1.084;
+        model.handle(
+            DictationIndicatorEvent::JobCompleted { job_id: 1 },
+            at(start, pasted),
+            false,
+        );
+        let landed = model.step(at(start, pasted + 1.0 / 60.0), 1.0 / 60.0, false);
+        assert_eq!(landed.pose.done, 1.0, "done the frame the text lands");
+        let after = run(&mut model, start, pasted + 2.0 / 60.0, 0.2);
+        let opacity = after.last().unwrap().pose.opacity;
+        assert!(
+            opacity < 0.5,
+            "mostly gone 200 ms after the paste: {opacity}"
+        );
     }
 
     #[test]
@@ -761,8 +807,7 @@ mod tests {
             ] {
                 model.handle(event, at(start, 0.5), false);
             }
-            // Processing shows for its 0.2 s minimum first.
-            let frames = run(&mut model, start, 0.5, 0.2 + seconds);
+            let frames = run(&mut model, start, 0.5, seconds);
             let pose = frames.last().unwrap().pose;
             assert_eq!(pose.done, 1.0);
             pose.opacity

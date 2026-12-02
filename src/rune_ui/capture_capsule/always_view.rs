@@ -14,6 +14,7 @@ use super::{CapsuleState, LIST_DROP, PRESENCE_BLUR, Part, tuning};
 use crate::capture_host::RuleMatch;
 use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::{CAPSULE, Paint};
+use crate::rune_ui::glass;
 use crate::rune_ui::icons;
 
 /// The least the configurator is wide. Its capsule is never narrower while
@@ -270,13 +271,18 @@ pub(super) fn always_view(p: Paint, config: &AlwaysConfig, x: f32, w: f32, reduc
         .trace_name("always-popover")
         .absolute(x, LIST_Y)
         .size(w, h)
-        .radius(POP_RADIUS)
-        .fill(c.bg_base);
-    for shadow in &k.elevation.overlay {
-        panel = panel.box_shadow(*shadow);
+        .radius(POP_RADIUS);
+    let glass = glass::on();
+    if glass {
+        panel = glass::shell(panel, glass::Lift::Card);
+    } else {
+        panel = panel.fill(c.bg_base);
+        for shadow in &k.elevation.overlay {
+            panel = panel.box_shadow(*shadow);
+        }
     }
     panel = panel.child(body).child(line).child(footer);
-    if k.dark {
+    if k.dark && !glass {
         panel = panel.child(rim(k, w, h, POP_RADIUS));
     }
     panel

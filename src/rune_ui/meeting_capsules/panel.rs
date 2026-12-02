@@ -22,6 +22,9 @@ pub(super) enum Notice {
     /// Hex leaves the microphone out of the recording (Labs › Mute the
     /// microphone while recording).
     Muted,
+    /// Call playback is muted to ears while Hex keeps recording (Labs ›
+    /// Meeting radar).
+    CallAudioMuted,
     /// The microphone is digitally silent (#1518).
     Silent,
     /// For its first seconds, an automatic recording says so.
@@ -32,6 +35,7 @@ impl Notice {
     fn text(self) -> &'static str {
         match self {
             Notice::Muted => tr("Microphone muted"),
+            Notice::CallAudioMuted => tr("Call audio muted"),
             Notice::Silent => tr("Microphone is silent"),
             Notice::Automatic => tr("Started automatically"),
         }
@@ -39,10 +43,17 @@ impl Notice {
 
     fn color(self, p: Paint) -> rune::Color {
         match self {
-            Notice::Muted => p.muted(),
+            Notice::Muted | Notice::CallAudioMuted => p.muted(),
             Notice::Silent => p.warning(),
             Notice::Automatic => p.faint(),
         }
+    }
+
+    /// Whether the resting pill says it beside the meter. The microphone's
+    /// state does; "Started automatically" waits for the open panel, where
+    /// it fits, so the pill is never widened for a line it would cut.
+    fn rests_in_pill(self) -> bool {
+        !matches!(self, Notice::Automatic)
     }
 }
 
@@ -67,6 +78,8 @@ pub(super) fn recording_notice(shown: &Recording) -> Option<Notice> {
     // would otherwise stand in its place while Hex leaves it out.
     if crate::meeting::microphone_muted() {
         Some(Notice::Muted)
+    } else if crate::meeting::playback_muted() {
+        Some(Notice::CallAudioMuted)
     } else if shown.warning.is_some() {
         Some(Notice::Silent)
     } else if shown.automatic && shown.started.elapsed() < AUTOMATIC_LABEL {
@@ -74,6 +87,11 @@ pub(super) fn recording_notice(shown: &Recording) -> Option<Notice> {
     } else {
         None
     }
+}
+
+/// The notice the resting pill's header says beside the meter, if any.
+fn pill_notice(shown: &Recording) -> Option<Notice> {
+    recording_notice(shown).filter(|notice| notice.rests_in_pill())
 }
 
 /// Whether Apple Intelligence writes meeting notes on this computer, which
@@ -129,7 +147,7 @@ fn copied_hint(p: Paint) -> El {
 
 /// One action across its whole visible row, including the trailing whitespace.
 #[allow(clippy::too_many_arguments)]
-fn panel_row(
+pub(super) fn panel_row(
     p: Paint,
     key: &'static str,
     glyph: &'static Icon,
@@ -257,10 +275,12 @@ fn panel_body(p: Paint, title: &str) -> El {
         .label(title)
         .w(PANEL_WIDTH)
         .radius(PANEL_RADIUS)
-        .fill(p.k.c.bg_base)
-        .border(p.hair, p.k.c.border_base)
         .clip_rounded(PANEL_RADIUS)
         .hit();
+    if glass::on() {
+        return glass::shell(body, glass::Lift::Card);
+    }
+    body = body.fill(p.k.c.bg_base).border(p.hair, p.k.c.border_base);
     for shadow in &p.k.elevation.overlay {
         body = body.box_shadow(*shadow);
     }
@@ -303,8 +323,12 @@ pub(super) fn show_anchor(
     saved()
 }
 
-/// Places a capsule's body in its window's corner.
+/// Places a capsule's body in its window's corner, with any active Labs ›
+/// Meeting radar alert card stacked quietly beside the recording pill.
 fn in_corner(capsule: &Capsule, body: El) -> El {
+    let alert = matches!(capsule.drawn(), Some(State::Recording { .. }))
+        .then(|| super::radar::card(glass::paint(true, capsule.scale.get()), capsule))
+        .flatten();
     let column = col()
         .key("capsule")
         .w_full()
@@ -316,11 +340,10 @@ fn in_corner(capsule: &Capsule, body: El) -> El {
         column.items_start()
     };
     if capsule.corner.is_top() {
-        column.justify_start()
+        column.justify_start().gap(8.0).child(body).children(alert)
     } else {
-        column.justify_end()
+        column.justify_end().gap(8.0).children(alert).child(body)
     }
-    .child(body)
 }
 
 pub(super) fn finalizing(p: Paint, capsule: &Capsule, duration_ms: u64) -> El {
@@ -379,9 +402,9 @@ fn result(
                     .center_y()
                     .children(SHOWS_REC_DOT.then(|| rec_dot(p).opacity(0.)))
                     .child(
-                        text(meeting::format_duration(duration))
+                        text(format_elapsed(duration))
                             .key("elapsed")
-                            .w(timer_text_width(duration / 60_000))
+                            .w(timer_text_width(duration / 1_000))
                             .align(Align::End)
                             .font(p.clock())
                             .color(p.muted()),
@@ -583,44 +606,69 @@ fn bands(top: bool, meta: El, action: Option<El>) -> El {
     }
 }
 
-/// Width reserved for the timer's digits after `minutes`: `TIMER_TEXT_WIDTH`
-/// for five characters (`00:00`), plus 8 pt for each extra minute digit.
-fn timer_text_width(minutes: u64) -> f32 {
-    let extra = minutes.max(1).ilog10().saturating_sub(1);
-    TIMER_TEXT_WIDTH + extra as f32 * 8.
+/// Width reserved for the timer's text at `seconds`: `TIMER_TEXT_WIDTH` for
+/// `MM:SS`, plus `TIMER_HOUR_WIDTH` once `H:MM:SS` begins and 8 pt per extra
+/// hour digit (`10:00:00`).
+fn timer_text_width(seconds: u64) -> f32 {
+    let hours = seconds / 3_600;
+    if hours == 0 {
+        TIMER_TEXT_WIDTH
+    } else {
+        TIMER_TEXT_WIDTH + TIMER_HOUR_WIDTH + hours.ilog10() as f32 * 8.
+    }
 }
 
-/// The time's width after `minutes`, dot and gap included.
-fn timer_width(minutes: u64) -> f32 {
-    timer_text_width(minutes) + DOT_ROOM
+/// The time's width at `seconds`, dot and gap included.
+fn timer_width(seconds: u64) -> f32 {
+    timer_text_width(seconds) + DOT_ROOM
 }
 
-/// Only grow the compact header for a notice or another minute digit.
+/// Only grow the compact header for a notice or an hour clock.
 pub(super) fn rest_width(shown: &Recording) -> f32 {
-    if recording_notice(shown).is_some() {
+    if pill_notice(shown).is_some() {
         return PANEL_WIDTH;
     }
-    let minutes = shown.started.elapsed().as_secs() / 60;
-    (REST_WIDTH - TIMER_WIDTH + timer_width(minutes)).min(PANEL_WIDTH)
+    let seconds = shown.started.elapsed().as_secs();
+    (REST_WIDTH - TIMER_WIDTH + timer_width(seconds)).min(PANEL_WIDTH)
 }
 
-/// The minutes on the time the capsule draws.
-fn minutes_shown(capsule: &Capsule) -> u64 {
+/// The seconds on the time the capsule draws.
+fn seconds_shown(capsule: &Capsule) -> u64 {
     match capsule.drawn() {
         Some(State::Recording {
             recording: shown, ..
-        }) => shown.started.elapsed().as_secs() / 60,
-        Some(State::Finalizing { duration_ms, .. }) => duration_ms / 60_000,
-        Some(State::Ready { manifest, .. }) => manifest.duration_ms.unwrap_or(0) / 60_000,
+        }) => capsule
+            .surface
+            .clock()
+            .saturating_duration_since(shown.started)
+            .as_secs(),
+        Some(State::Finalizing { duration_ms, .. }) => duration_ms / 1_000,
+        Some(State::Ready { manifest, .. }) => manifest.duration_ms.unwrap_or(0) / 1_000,
         _ => 0,
     }
 }
 
+/// How wide the resting field is: narrower beside a pill notice so
+/// `"Microphone is silent"` fits whole without truncating.
+fn rest_field_width(shown: Option<&Recording>) -> f32 {
+    if shown.and_then(pill_notice).is_some() {
+        NOTICE_FIELD_WIDTH
+    } else {
+        waveform::WIDTH
+    }
+}
+
 /// The header's room for the field in a surface `width` wide: from the
-/// rows' inset to the time. Another digit on the time takes three columns.
+/// rows' inset to the time.
 fn field_room(capsule: &Capsule, width: f32) -> f32 {
-    let room = width - REST_PL - REST_PX - METER_GAP - timer_width(minutes_shown(capsule));
-    room - discard_room(capsule).min((room - waveform::WIDTH).max(0.))
+    let rest = match capsule.drawn() {
+        Some(State::Recording {
+            recording: shown, ..
+        }) => rest_field_width(Some(shown)),
+        _ => waveform::WIDTH,
+    };
+    let room = width - REST_PL - REST_PX - METER_GAP - timer_width(seconds_shown(capsule));
+    room - discard_room(capsule).min((room - rest).max(0.))
 }
 
 /// The room the discard ✕ holds in the header this frame: none at rest, all
@@ -648,25 +696,25 @@ fn discard_room(capsule: &Capsule) -> f32 {
 const NOTICE_WIPE: f32 = 12.0;
 const NOTICE_GONE: f32 = 0.5;
 
-/// The fewest points the field is ever drawn across.
-const FIELD_LEAST: f32 = 40.0;
-
 /// How wide the listening field wants to be: its resting width, and the
 /// whole header once the panel is open.
 pub(super) fn field_wanted(capsule: &Capsule) -> f32 {
-    let open = match capsule.drawn() {
+    let (open, rest) = match capsule.drawn() {
         Some(State::Recording {
-            hovered, stopping, ..
-        }) => *hovered || *stopping,
-        Some(State::Finalizing { .. } | State::Ready { .. }) => true,
-        _ => false,
+            recording: shown,
+            hovered,
+            stopping,
+            ..
+        }) => (*hovered || *stopping, rest_field_width(Some(shown))),
+        Some(State::Finalizing { .. } | State::Ready { .. }) => (true, waveform::WIDTH),
+        _ => (false, waveform::WIDTH),
     };
     if open {
         let room =
-            PANEL_WIDTH - REST_PL - REST_PX - METER_GAP - timer_width(minutes_shown(capsule));
-        (room - DISCARD_ROOM).max(waveform::WIDTH)
+            PANEL_WIDTH - REST_PL - REST_PX - METER_GAP - timer_width(seconds_shown(capsule));
+        (room - DISCARD_ROOM).max(rest)
     } else {
-        waveform::WIDTH
+        rest
     }
 }
 
@@ -682,7 +730,7 @@ pub(super) fn field_width(capsule: &Capsule) -> f32 {
     // pill has grown for it: the field gives up columns, never the inset.
     stage::grid(capsule.stage.field())
         .min(field_room(capsule, stage::grid(outline.w)))
-        .max(FIELD_LEAST)
+        .max(NOTICE_FIELD_WIDTH)
 }
 
 /// The recording's meter: the field and the time it has run.
@@ -692,8 +740,8 @@ pub(super) fn meter(p: Paint, capsule: &Capsule, shown: &Recording) -> El {
         .surface
         .clock()
         .saturating_duration_since(shown.started);
-    let elapsed = meeting::format_duration(run.as_millis() as u64);
-    let minutes = run.as_secs() / 60;
+    let elapsed = format_elapsed(run.as_millis() as u64);
+    let seconds = run.as_secs();
     row()
         .key("meter")
         .h(REST_HEIGHT)
@@ -711,7 +759,7 @@ pub(super) fn meter(p: Paint, capsule: &Capsule, shown: &Recording) -> El {
                 .child(
                     text(elapsed)
                         .key("elapsed")
-                        .w(timer_text_width(minutes))
+                        .w(timer_text_width(seconds))
                         .align(Align::End)
                         .font(p.clock())
                         .color(p.muted()),
@@ -728,9 +776,9 @@ fn rec_dot(p: Paint) -> El {
         .a11y_hidden()
 }
 
-/// The open recording's rows: its header, Stop, any notice and the copies.
+/// The open recording's rows: its header, Stop, any notice, optional Radar mute, and the copies.
 fn rows_height(shown: &Recording) -> f32 {
-    open_height_without_notice() + notice_height(shown)
+    open_height_without_notice() + super::radar::mute_row_height() + notice_height(shown)
 }
 
 /// The open recording's height: its rows and the foot under them.
@@ -912,28 +960,30 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
     // nothing is drawn on one.
     // The notice is measured against the resting header, so the ✕ arriving
     // never recuts it; it has gone once the field is as wide as it opens.
+    let rest_field = rest_field_width(Some(shown));
     let field = field_width(capsule);
-    let wide = PANEL_WIDTH - REST_PL - REST_PX - METER_GAP - timer_width(minutes_shown(capsule));
+    let wide = PANEL_WIDTH - REST_PL - REST_PX - METER_GAP - timer_width(seconds_shown(capsule));
     let widest = wide - DISCARD_ROOM;
-    let covered = if widest > waveform::WIDTH {
-        ((field - waveform::WIDTH) / (widest - waveform::WIDTH)).clamp(0., 1.)
+    let covered = if widest > rest_field {
+        ((field - rest_field) / (widest - rest_field)).clamp(0., 1.)
     } else {
         f32::from(u8::from(open))
     };
-    let accessory = notice.filter(|_| covered < 1.).map(|notice| {
+    let accessory = pill_notice(shown).filter(|_| covered < 1.).map(|notice| {
         let gone = (covered / NOTICE_GONE).min(1.);
-        let wipe = (field - waveform::WIDTH).min(NOTICE_WIPE);
+        let wipe = (field - rest_field).min(NOTICE_WIPE);
         let lane = row()
             .key("notice-lane")
             .size(wide - field, REST_HEIGHT)
             .center_y()
             .transition(Transition::none());
         let words = notice_text(notice)
-            .w(wide - waveform::WIDTH)
-            .min_w(wide - waveform::WIDTH);
-        // In a left corner the words end at the inset, away from the time.
+            .w(wide - rest_field)
+            .min_w(wide - rest_field);
+        // In a left corner the words end at the inset; in a right corner
+        // they start on the rows' text rail.
         let (lane, words) = if right {
-            (lane.clip_fade(0., 0., wipe, 0.), words)
+            (lane.clip_fade(0., 0., wipe, 0.), words.pl(FIELD_TUCK))
         } else {
             (
                 lane.justify_end().clip_fade(wipe, 0., 0., 0.),
@@ -1063,19 +1113,24 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
                     .child(notice_text(notice)),
             );
         }
+        let mut action_rows: Vec<El> = super::radar::mute_row(p, capsule, open)
+            .into_iter()
+            .collect();
+        action_rows.extend(copy_rows(p, capsule, true));
+        let rows_box = COPIES_HEIGHT + super::radar::mute_row_height();
         let rows = col()
             .key("rows")
             .absolute(
                 0.0,
                 if top {
-                    panel_height - (COPIES_HEIGHT + PANEL_PAD)
+                    panel_height - (rows_box + PANEL_PAD)
                 } else {
                     PANEL_PAD
                 },
             )
             .w(PANEL_WIDTH)
             .px(PANEL_PAD)
-            .children(copy_rows(p, capsule, true));
+            .children(action_rows);
         // Leaving rows are drawn, not pressed.
         contents = contents.child(if open { rows } else { rows.inert() });
     }
@@ -1099,8 +1154,6 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
         .role("status")
         .label(format!("{} · {}", tr("Recording"), shown.title))
         .radius(radius)
-        .fill(p.k.c.bg_base)
-        .border(p.hair, p.k.c.border_base)
         .size(width, height)
         .child(veil(capsule, width, height).child(contents).children(foot))
         .clip_rounded(radius)
@@ -1111,8 +1164,13 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
         // window is only as large as what it draws, so the pointer is
         // tracked on the window instead (see below).
         .hit();
-    for shadow in &p.k.elevation.overlay {
-        body = body.box_shadow(*shadow);
+    if glass::on() {
+        body = glass::shell(body, glass::lift_for(height));
+    } else {
+        body = body.fill(p.k.c.bg_base).border(p.hair, p.k.c.border_base);
+        for shadow in &p.k.elevation.overlay {
+            body = body.box_shadow(*shadow);
+        }
     }
     // A recording in its offer's window is larger than the pill it draws, so
     // Windows tracks that window as it always has; one the recording owns is
@@ -1293,7 +1351,11 @@ pub(super) fn rest_window(shown: Option<&Recording>) -> (f32, f32) {
 pub(super) fn open_window(shown: Option<&Recording>, foot: f32) -> (f32, f32) {
     (
         RECORDING_WINDOW.0,
-        open_height_without_notice() + foot + 2. * CAPSULE_INSET + shown.map_or(0., notice_height),
+        open_height_without_notice()
+            + super::radar::mute_row_height()
+            + foot
+            + 2. * CAPSULE_INSET
+            + shown.map_or(0., notice_height),
     )
 }
 
@@ -1466,10 +1528,10 @@ mod tests {
         assert_eq!(open_window(None, peek::PEEK_FOOT), (260., 216.));
         // The discard question fits inside the open window.
         assert!(CONFIRM_HEIGHT + 2. * CAPSULE_INSET <= open().1);
-        // A notice widens the resting pill to the panel, and adds its line
-        // to the open one.
+        // "Started automatically" waits for the open panel: the resting pill
+        // keeps its width, and the open one adds the notice's line.
         let noticed = noticed();
-        assert_eq!(rest_window(Some(&noticed)), (260., 44.));
+        assert_eq!(rest_window(Some(&noticed)), rest());
         assert_eq!(open_window(Some(&noticed), peek::LINK_FOOT), (260., 204.));
     }
 

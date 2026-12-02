@@ -127,7 +127,13 @@ pub(super) fn route(
     }
 }
 
-pub(super) fn handle(connection: &mut TcpStream, action: StreamAction, context: &HttpContext) {
+/// Answers a `/streams` request, or returns an admitted event stream's
+/// streaming for its own thread.
+pub(super) fn handle(
+    connection: &mut TcpStream,
+    action: StreamAction,
+    context: &HttpContext,
+) -> Option<super::Streaming> {
     let response = match action {
         StreamAction::Create {
             content_length,
@@ -138,12 +144,19 @@ pub(super) fn handle(connection: &mut TcpStream, action: StreamAction, context: 
             content_length,
             body_prefix,
         } => audio(connection, &stream, content_length, body_prefix, context),
-        StreamAction::Events(stream) => return events(connection, &stream, context),
+        StreamAction::Events(stream) => {
+            return Some(Box::new(
+                move |connection: &mut TcpStream, context: &HttpContext| {
+                    events(connection, &stream, context);
+                },
+            ));
+        }
         StreamAction::Finish { stream, processing } => finish(&stream, processing, context),
     };
     if let Err(error) = write_response(connection, response) {
         tracing::debug!(%error, "stream client disconnected");
     }
+    None
 }
 
 #[derive(Deserialize)]
@@ -478,6 +491,39 @@ mod tests {
             (status, body.as_str()),
             (503, r#"{"code":"engine-unavailable"}"#)
         );
+    }
+
+    fn streams_capability(api: &LocalApi) -> serde_json::Value {
+        let (status, body) = send(
+            api,
+            &format!(
+                "GET /capabilities HTTP/1.1\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+                api.document.token
+            ),
+            &[],
+        );
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str::<serde_json::Value>(&body).unwrap()["streams"].clone()
+    }
+
+    #[test]
+    fn a_service_without_the_apps_engine_reports_no_streams_and_refuses_them() {
+        let directory = std::env::temp_dir().join(format!(
+            "hex-streams-{}-{}",
+            std::process::id(),
+            NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let events = EventLog::create(&directory.join("events.ndjson")).unwrap();
+        let service = LocalApi::start_embedded(events).unwrap();
+        assert_eq!(streams_capability(&service), false);
+        let (status, body) = post_json(&service, "/streams", CREATE);
+        assert_eq!(
+            (status, body.as_str()),
+            (503, r#"{"code":"engine-unavailable"}"#)
+        );
+        let app = start(Some(crate::transcription::stream::tests::fake_source()));
+        assert_eq!(streams_capability(&app), true);
     }
 
     #[test]

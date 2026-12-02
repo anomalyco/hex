@@ -60,8 +60,8 @@ pub(super) fn capture_boundary(input: &DictationAudio, pressed_cold: bool) -> Ca
 }
 
 /// Whether a press sees a released microphone now. While the microphone is
-/// being opened again the previous state stands: the stream's timeline starts
-/// at its open, so a press must not anchor to the closed one's zero instant.
+/// being opened again (or when Bluetooth auto-released while idle) a closed
+/// input has no timeline yet, so a press anchors to wall-clock time instead.
 pub(super) fn release_for_press(
     release_microphone: bool,
     previous: bool,
@@ -98,9 +98,9 @@ impl Release {
     }
 
     /// This pass's press latch, keeping the recording capture's own record.
-    fn observed(self, released: bool, input_open: bool) -> Self {
+    fn observed(self, released: bool, bluetooth: bool, input_open: bool) -> Self {
         Self {
-            press: release_for_press(released, self.press, input_open),
+            press: release_for_press(released, self.press || bluetooth, input_open),
             capture: self.capture,
         }
     }
@@ -143,7 +143,7 @@ impl WarmRelease {
             input.set_away(away);
             self.forward_away = away;
         }
-        release.observed(released, input.is_open())
+        release.observed(released, input.is_bluetooth(), input.is_open())
     }
 }
 
@@ -161,7 +161,7 @@ mod tests {
         assert!(release.press && release.capture);
 
         // The stream is back: the next press is warm...
-        release = release.observed(false, true);
+        release = release.observed(false, false, true);
         assert!(!release.press);
         // ...but the capture started cold still owes its tone.
         assert!(release.capture);
@@ -169,5 +169,23 @@ mod tests {
         // A press started warm never owed one.
         release.begin();
         assert!(!release.press && !release.capture);
+    }
+
+    #[test]
+    fn non_bluetooth_observed_is_unchanged_and_bluetooth_follows_open_state() {
+        for released in [false, true] {
+            for previous in [false, true] {
+                for open in [false, true] {
+                    assert_eq!(
+                        Release::new(previous).observed(released, false, open).press,
+                        release_for_press(released, previous, open)
+                    );
+                }
+            }
+        }
+        // Bluetooth while closed treats a press as cold even with release_while_idle off.
+        assert!(Release::new(false).observed(false, true, false).press);
+        // Bluetooth inside its 20 s burst window (open) treats the next press as warm.
+        assert!(!Release::new(true).observed(false, true, true).press);
     }
 }

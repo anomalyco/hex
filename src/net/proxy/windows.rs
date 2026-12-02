@@ -15,9 +15,10 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpGetProxyForUrl, WinHttpOpen,
 };
 
-use super::{bypass_matches, pick_from_list};
+use super::{Source, bypass_matches, pick_from_list};
 
-pub(super) fn proxy(url: &str, host: &str) -> Option<String> {
+/// The proxy for `url`, and which Windows setting chose it.
+pub(super) fn proxy(url: &str, host: &str) -> (Source, Option<String>) {
     let scheme = url.split_once("://").map_or("https", |(scheme, _)| scheme);
     let mut user = WINHTTP_CURRENT_USER_IE_PROXY_CONFIG {
         fAutoDetect: 0,
@@ -34,8 +35,10 @@ pub(super) fn proxy(url: &str, host: &str) -> Option<String> {
         let bypass = take(user.lpszProxyBypass);
         if user.fAutoDetect != 0 || auto_config.is_some() {
             match automatic(url, auto_config.as_deref(), user.fAutoDetect != 0) {
-                Automatic::Proxy(proxy) => return pick_from_list(&proxy, scheme),
-                Automatic::Direct => return None,
+                Automatic::Proxy(proxy) => {
+                    return (Source::WindowsPac, pick_from_list(&proxy, scheme));
+                }
+                Automatic::Direct => return (Source::WindowsPac, None),
                 // No PAC file answered: fall through to the manual proxy.
                 Automatic::Unavailable => {}
             }
@@ -45,11 +48,12 @@ pub(super) fn proxy(url: &str, host: &str) -> Option<String> {
                 .as_deref()
                 .is_some_and(|list| bypass_matches(list, host))
             {
-                return None;
+                return (Source::WindowsUser, None);
             }
-            return pick_from_list(&manual, scheme);
+            return (Source::WindowsUser, pick_from_list(&manual, scheme));
         }
-        return None;
+        // No user proxy set (the usual case: this call succeeds with every
+        // field empty), so fall back to the machine's WinHTTP proxy.
     }
     machine(scheme, host)
 }
@@ -115,8 +119,10 @@ fn automatic(url: &str, script: Option<&str>, detect: bool) -> Automatic {
     }
 }
 
-/// The machine-wide WinHTTP proxy, which services and some managed setups use.
-fn machine(scheme: &str, host: &str) -> Option<String> {
+/// The machine-wide WinHTTP proxy, which services and some managed setups
+/// use: `WindowsMachine` when one is named (picked or bypassed), else
+/// `NoSettings`.
+fn machine(scheme: &str, host: &str) -> (Source, Option<String>) {
     let mut info = WINHTTP_PROXY_INFO {
         dwAccessType: 0,
         lpszProxy: null_mut(),
@@ -124,18 +130,21 @@ fn machine(scheme: &str, host: &str) -> Option<String> {
     };
     // SAFETY: `info` is a valid out-parameter; its strings are freed below.
     if unsafe { WinHttpGetDefaultProxyConfiguration(&mut info) } == 0 {
-        return None;
+        return (Source::NoSettings, None);
     }
     let proxy = take(info.lpszProxy);
     let bypass = take(info.lpszProxyBypass);
-    if info.dwAccessType != WINHTTP_ACCESS_TYPE_NAMED_PROXY
-        || bypass
-            .as_deref()
-            .is_some_and(|list| bypass_matches(list, host))
+    let named = info.dwAccessType == WINHTTP_ACCESS_TYPE_NAMED_PROXY;
+    let Some(proxy) = proxy.filter(|_| named) else {
+        return (Source::NoSettings, None);
+    };
+    if bypass
+        .as_deref()
+        .is_some_and(|list| bypass_matches(list, host))
     {
-        return None;
+        return (Source::WindowsMachine, None);
     }
-    pick_from_list(&proxy?, scheme)
+    (Source::WindowsMachine, pick_from_list(&proxy, scheme))
 }
 
 fn wide(text: &str) -> Vec<u16> {

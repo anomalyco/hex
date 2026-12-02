@@ -11,16 +11,17 @@ struct AcknowledgementsView: View {
                     ForEach(Self.shown, id: \.title) { entry in
                         VStack(alignment: .leading, spacing: 6) {
                             Text(entry.title)
-                                .font(.system(size: 15, weight: .medium))
+                                .font(.body.weight(.medium))
                                 .foregroundStyle(HexTheme.textBase)
                             Text(entry.body)
-                                .font(.system(size: 13))
+                                .font(.subheadline)
                                 .foregroundStyle(HexTheme.textMuted)
                                 .textSelection(.enabled)
                         }
                     }
                 }
-                .padding(20)
+                .padding(.horizontal, HexTheme.pageMargin)
+                .padding(.vertical, 20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(HexTheme.bgBase)

@@ -28,11 +28,16 @@ pub(super) struct WavFile {
 }
 
 impl WavFile {
-    /// Makes the file owner-only and writes its header; no samples yet.
+    /// Makes the file owner-only and writes its header at 16 kHz; no samples yet.
     pub(super) fn create(path: &Path) -> io::Result<Self> {
+        Self::create_with_rate(path, SAMPLE_RATE)
+    }
+
+    /// Makes the file owner-only and writes its header at `sample_rate` Hz; no samples yet.
+    pub(super) fn create_with_rate(path: &Path, sample_rate: u32) -> io::Result<Self> {
         let spec = hound::WavSpec {
             channels: 1,
-            sample_rate: SAMPLE_RATE,
+            sample_rate,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         };

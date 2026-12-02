@@ -170,16 +170,15 @@ impl<V: Volume> Ramp<V> {
         if self.finished {
             return;
         }
-        if self.settled
-            && !self
-                .output
-                .read()
-                .is_some_and(|v| close(&v, &self.accepted))
-        {
-            self.finished = true; // Respect manual changes after the hardware has settled.
+        let current = self.output.read();
+        // Respect manual changes after the hardware has settled. An output
+        // that cannot be read right now is not a manual change: restoring
+        // still has to bring back whatever is left.
+        if self.settled && current.as_ref().is_some_and(|v| !close(v, &self.accepted)) {
+            self.finished = true;
             return;
         }
-        self.from = self.output.read().unwrap_or_else(|| self.accepted.clone());
+        self.from = current.unwrap_or_else(|| self.accepted.clone());
         self.target = self
             .original
             .iter()
@@ -241,10 +240,11 @@ mod tests {
     struct Fake {
         values: Vec<f32>,
         fail: bool,
+        unreadable: bool,
     }
     impl Volume for Fake {
         fn read(&self) -> Option<Vec<f32>> {
-            Some(self.values.clone())
+            (!self.unreadable).then(|| self.values.clone())
         }
         fn write(&mut self, values: &[f32]) -> bool {
             self.values[0] = values[0];
@@ -262,6 +262,7 @@ mod tests {
         Ramp::new(Fake {
             values: values.to_vec(),
             fail: false,
+            unreadable: false,
         })
         .unwrap()
     }
@@ -323,6 +324,20 @@ mod tests {
         assert!(close(&r.output.values, &[0.3, 0.8]));
     }
     #[test]
+    fn an_unreadable_output_after_lowering_still_restores() {
+        let mut r = ramp(&[0.3, 0.8]);
+        r.retarget(Some(0.2));
+        r.tick(LOWER.as_secs_f32());
+        assert!(r.settled);
+        r.output.unreadable = true;
+        r.retarget(None);
+        assert!(!r.finished);
+        r.output.unreadable = false;
+        r.tick(RESTORE.as_secs_f32());
+        assert!(close(&r.output.values, &[0.3, 0.8]));
+        assert!(r.finished);
+    }
+    #[test]
     fn ducking_rolls_back_every_channel_on_partial_failure() {
         let mut r = ramp(&[0.3, 0.8]);
         r.output.fail = true;
@@ -366,6 +381,7 @@ mod tests {
                 Some(Fake {
                     values: vec![0.0],
                     fail: false,
+                    unreadable: false,
                 })
             },
             Some(report),

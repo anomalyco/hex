@@ -1,7 +1,7 @@
 // Hex for Windows at /hex/windows: this build's installers and install
 // command (src/release.ts, passed in by scripts/pages.ts), where speech runs,
 // the shortcut, Meetings on WASAPI, and OpenCode in WSL. Every claim is checked
-// against docs/windows.md and docs/features/meetings.md.
+// against docs/windows.md.
 import { withBase } from "./base"
 import { about, breadcrumbs, download, faqPage, hexApp, questions, STYLE, type Question } from "./intent"
 import { escape, shell } from "./labs"

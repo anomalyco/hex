@@ -107,6 +107,12 @@ final class FullKeyboardView: UIView {
         }
     }
     private let selectionHaptics = UISelectionFeedbackGenerator()
+    private(set) lazy var trackpadHaptics: TrackpadHapticFeedback = {
+        let feedback = TrackpadHapticFeedback(driver: UIKitTrackpadHapticDriver(selectionGenerator: selectionHaptics))
+        feedback.allowsHaptics = { [weak self] in self?.allowsHaptics() ?? false }
+        feedback.boundaryHapticsEnabled = { [weak self] in self?.engine.trackpadSelectionState.hapticsEnabled ?? false }
+        return feedback
+    }()
     let clipboard = KeyboardClipboardTracker()
     /// What the strip's Paste chip offers now.
     var stripOffer: KeyboardClipboardOffer?
@@ -219,7 +225,7 @@ final class FullKeyboardView: UIView {
         }
         selectionStrip.onAction = { [weak self] action in self?.selectionAction(action) }
 
-        globeButton.accessibilityLabel = "Next keyboard"
+        globeButton.accessibilityLabel = String(localized: "Next keyboard")
         globeButton.isAccessibilityElement = true
         globeButton.addTarget(self, action: #selector(globeTapped), for: .touchUpInside)
 
@@ -244,6 +250,8 @@ final class FullKeyboardView: UIView {
         plane.onKeyDown = { [weak self] _ in self?.keyFeedback() }
         plane.onAccentMenuOpened = { [weak self] in self?.selectionFeedback() }
         engine.onSelectionStep = { [weak self] in self?.selectionFeedback() }
+        engine.trackpadSelectionState.onHaptic = { [weak self] event in self?.trackpadHaptics.handle(event) }
+        engine.trackpadSelectionState.onMovementKeepWarm = { [weak self] time in self?.trackpadHaptics.keepWarmDuringMovement(at: time) }
         engine.onChange = { [weak self] in self?.engineChanged() }
         engine.onEdit = { [weak self] in
             guard let self else { return }
@@ -285,6 +293,7 @@ final class FullKeyboardView: UIView {
         engine.autoCapitalizes = FullKeyboardSettings().autoCapitalization
         engine.showsKeyPopups = FullKeyboardSettings().keyPopups
         engine.trackpadSelectionState.enabled = FullKeyboardSettings().twoThumbSelection
+        engine.trackpadSelectionState.hapticsEnabled = FullKeyboardSettings().trackpadHaptics
         engine.deletesSwipedWordsLetterByLetter = FullKeyboardSettings().deletesSwipedWordsLetterByLetter
         engine.quickAccentsEnabled = FullKeyboardSettings().quickAccents
         syncEmojiShortcodes()
@@ -581,6 +590,7 @@ final class FullKeyboardView: UIView {
         syncEmojiShortcodes()
         let selectionEnabled = FullKeyboardSettings().twoThumbSelection
         engine.trackpadSelectionState.enabled = selectionEnabled
+        engine.trackpadSelectionState.hapticsEnabled = FullKeyboardSettings().trackpadHaptics
         // Turned off mid-selection: end it now rather than let a thumb keep picking.
         if !selectionEnabled, engine.isSelectionActive {
             plane.cancelAllTouches()
@@ -708,6 +718,7 @@ final class FullKeyboardView: UIView {
         refreshLanguageSignals()
         syncSettings()
         plane.cancelAllTouches()
+        trackpadHaptics.tearDown()
         engine.configureForField()
         refreshReturnKey()
         applyAppearance()
@@ -727,6 +738,9 @@ final class FullKeyboardView: UIView {
     /// Frees non-essential UI and Metal drawables when the extension approaches its memory ceiling.
     func handleMemoryWarning() {
         dismissStyleMenu()
+        if !engine.isTrackpadActive {
+            trackpadHaptics.tearDown()
+        }
         if emojiPanel == nil {
             emojiLibrary = nil
             EmojiLibrary.evictCached()
@@ -1036,6 +1050,9 @@ final class FullKeyboardView: UIView {
     }
 
     private func engineChanged() {
+        if !engine.isTrackpadActive {
+            trackpadHaptics.tearDown()
+        }
         // A new selection replaces any Dictate still waiting on its words.
         if engine.isSelectionActive { engine.clearPendingSelectionDictation() }
         plane.setNeedsDisplay()

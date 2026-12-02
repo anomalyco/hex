@@ -169,6 +169,7 @@ impl Capsule {
         self.recording_window.reset();
         self.arm_offer_timeout();
         self.live = Live::default();
+        self.radar.clear();
         self.waveform = None;
         self.corner = anchor.corner;
         self.display = anchor.display;

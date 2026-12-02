@@ -102,9 +102,16 @@ impl Attributes {
 }
 
 /// Core Foundation identity of a live Accessibility element (`CFEqual` and
-/// `CFHash`), retained for the duration of a walk so cycles are skipped in
-/// O(1).
+/// `CFHash`), retained for the duration of a walk or tile cache so cycles
+/// are skipped in O(1) and cached tile handles stay alive across leaf polls.
 pub(super) struct ElementId(CfObject);
+
+impl Clone for ElementId {
+    fn clone(&self) -> Self {
+        // SAFETY: `self.0.0` is a live Core Foundation object.
+        Self(CfObject(unsafe { CFRetain(self.0.0) }))
+    }
+}
 
 impl PartialEq for ElementId {
     fn eq(&self, other: &Self) -> bool {
@@ -271,6 +278,28 @@ fn filter_window_candidates(
         windows.push(window);
     }
     windows
+}
+
+/// Rebuilds `Live` elements from retained `ElementId` handles for cached leaf
+/// polling.
+pub(super) fn elements<'a>(
+    ids: &'a [ElementId],
+    attributes: &'a Attributes,
+) -> impl Iterator<Item = Live<'a>> {
+    ids.iter().map(move |id| {
+        // SAFETY: `id.0.0` is a live retained AXUIElement with messaging timeout set.
+        Live::new(CfObject(unsafe { CFRetain(id.0.0) }), attributes)
+    })
+}
+
+/// Whether a cached window element is minimized or no longer answers `AXRole`.
+pub(super) fn window_unavailable(window: &ElementId) -> bool {
+    if copy_string(&window.0, c"AXRole").is_none() {
+        return true;
+    }
+    copy_attribute(&window.0, c"AXMinimized")
+        .and_then(|value| boolean(value.0))
+        .unwrap_or(false)
 }
 
 /// Whether the app is the one in front, when it says.

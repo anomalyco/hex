@@ -10,7 +10,8 @@ internal data class TouchTap(val x: Float, val y: Float, val letter: Char, val u
  * (the cursor moved, the text changed elsewhere, a swipe, another key plane, [TIMEOUT]) is forgotten, and a tap
  * teaches only with evidence of the letter you meant:
  *
- * - a word left as typed (weak), and only letters the key under the finger typed;
+ * - a word left as typed (weak) that a dictionary knows, and only letters the key under the finger typed: a typo left
+ *   in place would teach its taps toward the keys it missed;
  * - a suggestion of the same length picked in its place, changing at most two letters;
  * - a word kept as typed over an autocorrection, by undoing it or tapping it, and a letter erased and retyped at the
  *   same place (strong): the erased tap is labelled with the letter that replaced it.
@@ -28,10 +29,11 @@ internal class AdaptiveTouchSpans {
         Corrected,
     }
 
-    /** A finished word: its taps, the letters it ended as (none when corrected), and whether it was erased and retyped
-     * back to its length, changing at most two letters. */
+    /** A finished word: its taps, the letters it ended as (none when corrected), whether it was erased and retyped
+     * back to its length, changing at most two letters, and whether a dictionary knows it ([known]; a word left as
+     * typed teaches weak labels only then). */
     class Span(val taps: List<TouchTap>, val labels: CharArray, val outcome: Outcome, val geometry: Long, val at: Double,
-               val retyped: Boolean)
+               val retyped: Boolean, val known: Boolean = true)
 
     private val word = ArrayList<TouchTap>(WORD_LIMIT)
     private val pending = ArrayList<Span>(1)
@@ -110,16 +112,16 @@ internal class AdaptiveTouchSpans {
 
     /** The word being typed ended as [token] (what the field shows; null when it isn't a word) and, when autocorrect
      * replaced it, [corrected]; or, with [picked], a suggestion went in its place ([overCorrection]: it is what was
-     * typed, over the fix space would make). Returns the word before, if this one shows it stood: [before], the text
-     * before the cursor still ending in this word, has it just before; none when autocorrect is revising it
-     * ([previousRevised], "well" to "we'll"). */
+     * typed, over the fix space would make); [known] when a dictionary has [token]. Returns the word before, if this
+     * one shows it stood: [before], the text before the cursor still ending in this word, has it just before; none
+     * when autocorrect is revising it ([previousRevised], "well" to "we'll"). */
     fun finish(token: String?, corrected: String?, picked: String?, overCorrection: Boolean, previousRevised: Boolean,
-               before: String?, now: Double): List<Span> {
+               before: String?, now: Double, known: Boolean = true): List<Span> {
         if (word.isEmpty()) return emptyList()
         val previous = withoutLastWord(before.orEmpty())
         val stood = pending.filter { !previousRevised && now - it.at <= TIMEOUT && endsWithWord(previous, it.labels) }
         pending.clear()
-        span(token, corrected, picked, overCorrection, now)?.let(pending::add)
+        span(token, corrected, picked, overCorrection, now, known)?.let(pending::add)
         word.clear(); erased.clear(); resetWord()
         return stood
     }
@@ -134,7 +136,8 @@ internal class AdaptiveTouchSpans {
         }
     }
 
-    private fun span(token: String?, corrected: String?, picked: String?, overCorrection: Boolean, now: Double): Span? {
+    private fun span(token: String?, corrected: String?, picked: String?, overCorrection: Boolean, now: Double,
+                     known: Boolean): Span? {
         if (wordBroken || token == null || !matches(word, token)) return null
         val typed = CharArray(word.size) { word[it].letter }
         var outcome = if (wordKept) Outcome.Kept else Outcome.Typed
@@ -155,7 +158,7 @@ internal class AdaptiveTouchSpans {
         }
         val changes = word.count { it.erasedLetter != null && it.erasedLetter != it.letter }
         val retyped = eraseBase == word.size && changes <= CHANGED_LETTER_LIMIT
-        return Span(ArrayList(word), labels, outcome, wordGeometry, now, retyped)
+        return Span(ArrayList(word), labels, outcome, wordGeometry, now, retyped, known || picked != null)
     }
 
     companion object {

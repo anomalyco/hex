@@ -89,6 +89,33 @@ pub(super) fn start_stream_with_fallback(
     }
     #[cfg(not(target_os = "macos"))]
     let _ = renegotiate_rate;
+    // A Windows device can open cpal's stream in its default format and
+    // deliver only zeros while its mix format captures (#3228). One whose
+    // dictation came back silent through cpal opens through Hex's direct
+    // WASAPI path first, since reopening cpal's stream as it was would only
+    // bring the zeros back.
+    #[cfg(target_os = "windows")]
+    let mut wasapi_error = None;
+    #[cfg(target_os = "windows")]
+    if super::direct_capture::prefers_direct(device_name) {
+        match super::wasapi_capture::start(device, device_name) {
+            Ok(started) => {
+                tracing::info!(
+                    device = %device_name,
+                    "opened the microphone through direct wasapi after digital silence"
+                );
+                return Ok(started);
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error = format!("{error:#}"),
+                    device = %device_name,
+                    "the silent microphone refused every direct wasapi path; using its formats"
+                );
+                wasapi_error = Some(error);
+            }
+        }
+    }
     // ALSA's default period, PipeWire's included, can be large: about a
     // second of audio per chunk put speech from before the press into the
     // pre-roll (#1309). Ask for about 20 ms first.
@@ -124,18 +151,20 @@ pub(super) fn start_stream_with_fallback(
     // Intel Smart Sound refused every stream cpal built, at any format and
     // buffer, so Hex tries its own WASAPI paths next (#988).
     #[cfg(target_os = "windows")]
-    let wasapi_error = match super::wasapi_capture::start(device, device_name) {
-        Ok(started) => return Ok(started),
-        Err(wasapi_error) => {
-            tracing::warn!(
-                error = format!("{wasapi_error:#}"),
-                device = %device_name,
-                cpal_thread_apartment = %super::wasapi_capture::apartment(),
-                "the microphone refused every direct wasapi path; trying the formats it lists"
-            );
-            Some(wasapi_error)
+    if wasapi_error.is_none() {
+        match super::wasapi_capture::start(device, device_name) {
+            Ok(started) => return Ok(started),
+            Err(error) => {
+                tracing::warn!(
+                    error = format!("{error:#}"),
+                    device = %device_name,
+                    cpal_thread_apartment = %super::wasapi_capture::apartment(),
+                    "the microphone refused every direct wasapi path; trying the formats it lists"
+                );
+                wasapi_error = Some(error);
+            }
         }
-    };
+    }
     // Some drivers refuse every format with the backend's default buffer
     // (Intel Smart Sound answered E_INVALIDARG for each, #988) yet accept
     // the same format with an explicit buffer duration, so each format is

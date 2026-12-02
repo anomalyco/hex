@@ -98,8 +98,8 @@ impl ParticipantKey {
     /// The key for someone `evidence` has not met: one past the highest it
     /// holds.
     #[cfg_attr(
-        not(target_os = "macos"),
-        allow(dead_code, reason = "the reader is macOS only")
+        target_os = "linux",
+        allow(dead_code, reason = "the reader is macOS and Windows only")
     )]
     pub fn next(evidence: &[Evidence]) -> Self {
         let highest = evidence.iter().filter_map(|line| match line {
@@ -111,8 +111,8 @@ impl ParticipantKey {
 
     /// The key after this one, for the next person met.
     #[cfg_attr(
-        not(target_os = "macos"),
-        allow(dead_code, reason = "the reader is macOS only")
+        target_os = "linux",
+        allow(dead_code, reason = "the reader is macOS and Windows only")
     )]
     pub fn following(self) -> Self {
         Self(self.0.saturating_add(1))
@@ -236,6 +236,10 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 /// One line of the evidence.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -253,6 +257,10 @@ pub enum Evidence {
         /// looks keep their existing shape.
         #[serde(default, skip_serializing_if = "is_false")]
         local_speaking: bool,
+        /// How long the look took to read, in milliseconds. Omitted when zero
+        /// so instant looks and older evidence files keep their existing shape.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        took_ms: u64,
     },
     /// One look that could not be trusted. It counts as no look at all.
     Untrusted {
@@ -274,8 +282,8 @@ pub fn read(directory: &Path) -> Result<Vec<Evidence>> {
 /// Adds what the reader saw to the end of the file, creating it for its
 /// owner only.
 #[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "the reader is macOS only")
+    target_os = "linux",
+    allow(dead_code, reason = "the reader is macOS and Windows only")
 )]
 pub fn append(directory: &Path, evidence: &[Evidence]) -> Result<()> {
     let path = directory.join(FILE);
@@ -355,6 +363,235 @@ fn complete_lines(contents: &[u8]) -> impl Iterator<Item = &[u8]> {
         .filter(|line| !line.is_empty())
 }
 
+const SAMPLE_BYTES: usize = 128;
+
+/// How a meeting's evidence file changed since the previous incremental read.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EvidenceUpdate {
+    Unchanged,
+    Appended { from_index: usize },
+    Reset,
+}
+
+/// Incremental tail reader for `speakers.ndjson` so live rolling snapshots
+/// read only newly appended bytes instead of re-parsing megabytes from zero.
+#[derive(Default)]
+pub struct EvidenceReader {
+    directory: Option<std::path::PathBuf>,
+    #[cfg(unix)]
+    file_id: Option<(u64, u64)>,
+    head_sample: Vec<u8>,
+    tail_sample: Vec<u8>,
+    offset: u64,
+    evidence: Vec<Evidence>,
+}
+
+impl EvidenceReader {
+    pub fn as_slice(&self) -> &[Evidence] {
+        &self.evidence
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Cheap check for whether `refresh` could observe a change in `directory`.
+    pub fn has_pending_changes(&self, directory: &Path) -> bool {
+        if self.directory.as_deref() != Some(directory) {
+            return directory.join(FILE).exists() || !self.evidence.is_empty() || self.offset > 0;
+        }
+        let path = directory.join(FILE);
+        let meta = match fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return self.offset > 0 || !self.evidence.is_empty();
+            }
+            Err(_) => return true,
+        };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            self.file_id != Some((meta.dev(), meta.ino())) || meta.len() != self.offset
+        }
+        #[cfg(not(unix))]
+        {
+            if meta.len() != self.offset {
+                return true;
+            }
+            File::open(&path)
+                .ok()
+                .is_none_or(|mut file| !self.prefix_matches(&mut file).unwrap_or(false))
+        }
+    }
+
+    pub fn refresh(&mut self, directory: &Path) -> Result<EvidenceUpdate> {
+        if self.directory.as_deref() != Some(directory) {
+            let had_any = !self.evidence.is_empty() || self.offset > 0;
+            *self = Self {
+                directory: Some(directory.to_path_buf()),
+                ..Self::default()
+            };
+            let existed = self.read_from_zero(&directory.join(FILE))?;
+            return Ok(if existed || had_any {
+                EvidenceUpdate::Reset
+            } else {
+                EvidenceUpdate::Unchanged
+            });
+        }
+        let path = directory.join(FILE);
+        let meta = match fs::metadata(&path) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if self.offset == 0 && self.evidence.is_empty() {
+                    return Ok(EvidenceUpdate::Unchanged);
+                }
+                *self = Self {
+                    directory: Some(directory.to_path_buf()),
+                    ..Self::default()
+                };
+                return Ok(EvidenceUpdate::Reset);
+            }
+            Err(error) => return Err(error.into()),
+        };
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let same_inode = self.file_id == Some((meta.dev(), meta.ino()));
+            if same_inode && meta.len() == self.offset {
+                return Ok(EvidenceUpdate::Unchanged);
+            }
+            if !same_inode || meta.len() < self.offset {
+                self.read_from_zero(&path)?;
+                return Ok(EvidenceUpdate::Reset);
+            }
+        }
+
+        let mut file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if self.offset == 0 && self.evidence.is_empty() {
+                    return Ok(EvidenceUpdate::Unchanged);
+                }
+                *self = Self {
+                    directory: Some(directory.to_path_buf()),
+                    ..Self::default()
+                };
+                return Ok(EvidenceUpdate::Reset);
+            }
+            Err(error) => return Err(error.into()),
+        };
+
+        if meta.len() < self.offset || !self.prefix_matches(&mut file)? {
+            drop(file);
+            self.read_from_zero(&path)?;
+            return Ok(EvidenceUpdate::Reset);
+        }
+        if meta.len() == self.offset {
+            return Ok(EvidenceUpdate::Unchanged);
+        }
+
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut delta = Vec::with_capacity((meta.len() - self.offset) as usize);
+        file.read_to_end(&mut delta)?;
+        let Some(last_nl) = delta.iter().rposition(|&byte| byte == b'\n') else {
+            return Ok(EvidenceUpdate::Unchanged);
+        };
+        let consumed = &delta[..=last_nl];
+        let from_index = self.evidence.len();
+        for line in consumed[..last_nl]
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+        {
+            if let Ok(item) = serde_json::from_slice(line) {
+                self.evidence.push(item);
+            }
+        }
+        self.offset += consumed.len() as u64;
+        if self.head_sample.len() < SAMPLE_BYTES {
+            let need = SAMPLE_BYTES - self.head_sample.len();
+            self.head_sample
+                .extend_from_slice(&consumed[..consumed.len().min(need)]);
+        }
+        if consumed.len() >= SAMPLE_BYTES {
+            self.tail_sample.clear();
+            self.tail_sample
+                .extend_from_slice(&consumed[consumed.len() - SAMPLE_BYTES..]);
+        } else {
+            let total = self.tail_sample.len() + consumed.len();
+            if total > SAMPLE_BYTES {
+                self.tail_sample.drain(..total - SAMPLE_BYTES);
+            }
+            self.tail_sample.extend_from_slice(consumed);
+        }
+        Ok(if self.evidence.len() > from_index {
+            EvidenceUpdate::Appended { from_index }
+        } else {
+            EvidenceUpdate::Unchanged
+        })
+    }
+
+    fn prefix_matches(&self, file: &mut File) -> Result<bool> {
+        if self.offset == 0 {
+            return Ok(true);
+        }
+        if !self.head_sample.is_empty() {
+            file.seek(SeekFrom::Start(0))?;
+            let mut buf = vec![0_u8; self.head_sample.len()];
+            if file.read_exact(&mut buf).is_err() || buf != self.head_sample {
+                return Ok(false);
+            }
+        }
+        if !self.tail_sample.is_empty() {
+            let tail_pos = self.offset.saturating_sub(self.tail_sample.len() as u64);
+            file.seek(SeekFrom::Start(tail_pos))?;
+            let mut buf = vec![0_u8; self.tail_sample.len()];
+            if file.read_exact(&mut buf).is_err() || buf != self.tail_sample {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn read_from_zero(&mut self, path: &Path) -> Result<bool> {
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                #[cfg(unix)]
+                {
+                    self.file_id = None;
+                }
+                self.head_sample.clear();
+                self.tail_sample.clear();
+                self.offset = 0;
+                self.evidence.clear();
+                return Ok(false);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let meta = file.metadata()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            self.file_id = Some((meta.dev(), meta.ino()));
+        }
+        let mut contents = Vec::with_capacity(meta.len() as usize);
+        file.read_to_end(&mut contents)?;
+        let complete_len = contents
+            .iter()
+            .rposition(|&byte| byte == b'\n')
+            .map_or(0, |nl| nl + 1);
+        let prefix = &contents[..complete_len];
+        self.offset = complete_len as u64;
+        self.head_sample = prefix[..prefix.len().min(SAMPLE_BYTES)].to_vec();
+        self.tail_sample = prefix[prefix.len().saturating_sub(SAMPLE_BYTES)..].to_vec();
+        self.evidence = complete_lines(prefix)
+            .filter_map(|line| serde_json::from_slice(line).ok())
+            .collect();
+        Ok(true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -397,11 +634,13 @@ mod tests {
                 at_ms: 500,
                 holder: Some(key(2)),
                 local_speaking: false,
+                took_ms: 0,
             },
             Evidence::Floor {
                 at_ms: 1_000,
                 holder: None,
                 local_speaking: false,
+                took_ms: 0,
             },
             Evidence::Untrusted {
                 at_ms: 1_500,
@@ -502,6 +741,7 @@ mod tests {
             at_ms: 500,
             holder: None,
             local_speaking: false,
+            took_ms: 0,
         };
         assert_eq!(read(&folder).unwrap(), std::slice::from_ref(&floor));
 
@@ -621,6 +861,7 @@ mod tests {
                 at_ms: 500,
                 holder: Some(key(2)),
                 local_speaking: false,
+                took_ms: 0,
             }
         );
         assert_eq!(serde_json::to_string(&parsed).unwrap(), legacy);
@@ -629,6 +870,7 @@ mod tests {
             at_ms: 500,
             holder: Some(key(2)),
             local_speaking: true,
+            took_ms: 0,
         };
         let encoded = serde_json::to_string(&overlap).unwrap();
         assert_eq!(
@@ -636,5 +878,98 @@ mod tests {
             r#"{"kind":"floor","at_ms":500,"holder":"p2","local_speaking":true}"#
         );
         assert_eq!(serde_json::from_str::<Evidence>(&encoded).unwrap(), overlap);
+    }
+
+    #[test]
+    fn incremental_reader_reads_tail_appends_waits_for_newlines_and_resets_on_correction() {
+        let dir = folder("incremental-reader");
+        let mut reader = EvidenceReader::default();
+        assert!(!reader.has_pending_changes(&dir));
+        assert_eq!(reader.refresh(&dir).unwrap(), EvidenceUpdate::Unchanged);
+        assert!(reader.as_slice().is_empty());
+
+        let head = vec![
+            person(1, "Carol", true),
+            person(2, "Alice", false),
+            Evidence::Floor {
+                at_ms: 500,
+                holder: Some(key(2)),
+                local_speaking: false,
+                took_ms: 4,
+            },
+        ];
+        append(&dir, &head).unwrap();
+        assert!(reader.has_pending_changes(&dir));
+        assert_eq!(reader.refresh(&dir).unwrap(), EvidenceUpdate::Reset);
+        assert_eq!(reader.as_slice(), head.as_slice());
+        assert!(!reader.has_pending_changes(&dir));
+        assert_eq!(reader.refresh(&dir).unwrap(), EvidenceUpdate::Unchanged);
+
+        let more = vec![
+            Evidence::Floor {
+                at_ms: 1_000,
+                holder: Some(key(2)),
+                local_speaking: false,
+                took_ms: 5,
+            },
+            Evidence::Floor {
+                at_ms: 1_500,
+                holder: None,
+                local_speaking: false,
+                took_ms: 5,
+            },
+        ];
+        append(&dir, &more).unwrap();
+        assert!(reader.has_pending_changes(&dir));
+        assert_eq!(
+            reader.refresh(&dir).unwrap(),
+            EvidenceUpdate::Appended { from_index: 3 }
+        );
+        assert_eq!(reader.as_slice().len(), 5);
+        assert_eq!(reader.as_slice(), read(&dir).unwrap().as_slice());
+
+        // A half-written line with no trailing newline does not advance the cursor
+        // until the writer finishes or `append` closes it.
+        {
+            let mut raw = OpenOptions::new()
+                .append(true)
+                .open(dir.join(FILE))
+                .unwrap();
+            raw.write_all(br#"{"kind":"floor","at_ms":2000"#).unwrap();
+        }
+        assert_eq!(reader.refresh(&dir).unwrap(), EvidenceUpdate::Unchanged);
+        assert_eq!(reader.as_slice().len(), 5);
+
+        append(
+            &dir,
+            &[Evidence::Floor {
+                at_ms: 2_500,
+                holder: Some(key(2)),
+                local_speaking: false,
+                took_ms: 4,
+            }],
+        )
+        .unwrap();
+        assert_eq!(
+            reader.refresh(&dir).unwrap(),
+            EvidenceUpdate::Appended { from_index: 5 }
+        );
+        assert_eq!(reader.as_slice().len(), 6);
+        assert_eq!(reader.as_slice(), read(&dir).unwrap().as_slice());
+
+        // Atomic file replacement via `correct` triggers `EvidenceUpdate::Reset`.
+        correct(
+            &dir,
+            Correction::Named {
+                key: key(2),
+                name: SpeakerName::parse("Alicia").unwrap(),
+            },
+        )
+        .unwrap();
+        assert!(reader.has_pending_changes(&dir));
+        assert_eq!(reader.refresh(&dir).unwrap(), EvidenceUpdate::Reset);
+        assert_eq!(reader.as_slice(), read(&dir).unwrap().as_slice());
+
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -2,89 +2,60 @@
 //! output minus Hex's own sounds (the default), one app's processes, or one
 //! output device (Labs › Choose meeting audio).
 //!
-//! A chosen app or output is looked for on the same 2 s route check the
-//! default output uses. While it isn't present the source records nothing —
-//! it never carries audio, and the track writer pads the gap once it returns
-//! — and it is never widened to every output. A chosen source never falls
-//! back to ScreenCaptureKit either, which records the whole display's audio;
-//! only every-output capture has that fallback, in `open_system_audio`. The
-//! route check also rereads the choice: another one reopens the source, so a
-//! choice applies mid-recording.
-//!
-//! Every tap is a private aggregate device with no display dependency. An
-//! output tap names its device as the aggregate's main and clock device, so
-//! the tap is clocked by the device it records instead of the default output.
+//! Route and device changes are driven by native Core Audio property
+//! listeners (`listeners.rs`) feeding a 150 ms debounced in-place tap swap,
+//! avoiding both the old 2 s poll latency and the supervisor's 500 ms retry
+//! sleep. Audio crosses from Core Audio's real-time IOProc thread via a
+//! pre-allocated lock-free SPSC sample ring (`ring.rs`) with zero heap
+//! allocations, locks, or logging on the audio thread.
 
-use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::thread;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use block2::RcBlock;
-use color_eyre::eyre::{Result, eyre};
-use objc2::AnyThread;
-use objc2::rc::Retained;
-use objc2_core_audio::{
-    AudioDeviceCreateIOProcIDWithBlock, AudioDeviceDestroyIOProcID, AudioDeviceIOProcID,
-    AudioDeviceStart, AudioDeviceStop, AudioHardwareCreateProcessTap,
-    AudioHardwareDestroyAggregateDevice, AudioHardwareDestroyProcessTap,
-    AudioObjectGetPropertyData, AudioObjectID, AudioObjectPropertyAddress, CATapDescription,
-    CATapMuteBehavior, kAudioHardwarePropertyTranslatePIDToProcessObject,
-    kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectSystemObject,
-    kAudioTapPropertyFormat,
-};
-use objc2_core_audio_types::{
-    AudioBuffer, AudioBufferList, AudioStreamBasicDescription, AudioTimeStamp,
-    kAudioFormatFlagIsFloat, kAudioFormatFlagIsNonInterleaved,
-};
-use objc2_foundation::{NSArray, NSNumber, NSString};
+use color_eyre::eyre::Result;
+use objc2_core_audio::AudioObjectID;
 
-use super::check;
-use crate::audio::output_route::default_output_uid;
+use super::listeners::{ListenerKind, ListenerSignal, RouteListeners};
+use super::ring::SampleConsumer;
+use super::tap::{Recorded, Tap};
+use super::tap_state::{
+    RefreshDecision, RouteDebounce, RouteEvents, SilenceRefreshGate, StallVerdict, StallWatchdog,
+    combine_output_running_with_mute,
+};
+use crate::audio::output_route::{
+    any_output_device_running, default_output_device_id, default_output_uid,
+    output_device_id_for_uid, output_device_listed, output_device_running,
+};
 use crate::meeting::SAMPLE_RATE;
 use crate::meeting::audio_source::{SourceChoice, effective};
 use crate::meeting::capture::{
-    LiveSource, POLL_INTERVAL, PacketSink, STALL_TIMEOUT, To16k, output_changed,
+    LiveSource, POLL_INTERVAL, PacketSink, RefreshOutcome, To16k, output_changed,
 };
 
-/// How often a tap re-reads what it records: the default output for every
-/// output, the chosen app's processes, or whether the chosen output device is
-/// listed. A global tap's aggregate names no output, so it keeps the device
-/// it was created on and is reopened when that changes.
+/// Fallback cadence for checking Labs › Choose meeting audio changes and
+/// chosen-app process sets (which have no Core Audio device listener).
 const ROUTE_CHECK: Duration = Duration::from_secs(2);
-const TAP_QUEUE_CAPACITY: usize = 512;
-/// How long a chosen tap that never delivered an IO cycle waits before it is
-/// rebuilt: an idle app or output may legitimately deliver nothing, so this
-/// is a bounded repair rather than a stall. Each rebuild that still delivers
-/// nothing doubles the wait up to [`NEVER_DELIVERED_REBUILD_MAX`], so a tap
-/// that cannot work never reopens in a tight loop.
-const NEVER_DELIVERED_REBUILD: Duration = Duration::from_secs(30);
-const NEVER_DELIVERED_REBUILD_MAX: Duration = Duration::from_secs(300);
-
-/// The wait before the next rebuild of a tap that still never delivered:
-/// doubled, capped.
-fn next_rebuild_wait(wait: Duration) -> Duration {
-    (wait * 2).clamp(NEVER_DELIVERED_REBUILD, NEVER_DELIVERED_REBUILD_MAX)
-}
+/// How often the supervisor drains the lock-free SPSC ring while streaming
+/// so the real-time IOProc thread never touches a mutex or condvar.
+const STREAM_DRAIN_INTERVAL: Duration = Duration::from_millis(25);
+/// Minimum interval between Core Audio active-output queries while callbacks
+/// are absent (bypassed immediately when a `PlaybackState` listener fires).
+const PLAYBACK_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The scope a meeting's system track records, read from Labs › Choose
 /// meeting audio as the source opens.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Scope {
-    /// Every output, minus Hex's own sounds: the default, and the shape
-    /// meetings recorded before the lab existed.
+    /// Every output, minus Hex's own sounds.
     All,
-    /// One app's processes, by the canonical bundle id the Meetings pane
-    /// lists.
+    /// One app's processes, by canonical bundle id.
     App(String),
-    /// One output device, by the Core Audio UID the pane lists.
+    /// One output device, by Core Audio UID.
     Output(String),
 }
 
 impl Scope {
-    /// The scope a saved choice names.
     pub(super) fn of(choice: &SourceChoice) -> Self {
         match (choice.app_id(), choice.output_id()) {
             (Some(id), _) => Self::App(id.to_owned()),
@@ -94,308 +65,85 @@ impl Scope {
     }
 }
 
-/// What an open tap records, so a re-listing can tell when it changed.
-#[derive(Clone, Debug)]
-enum Recorded {
-    /// Every output.
-    Everything,
-    /// One app's process objects, whether they play now or not.
-    Processes(Vec<u32>),
-    /// One output device, by Core Audio UID.
-    Device(String),
-}
-
-impl Recorded {
-    /// Whether `other` records the same source: an app's processes compare as
-    /// a set, so the order Core Audio listed them in is not a change.
-    fn same(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Everything, Self::Everything) => true,
-            (Self::Device(left), Self::Device(right)) => left == right,
-            (Self::Processes(left), Self::Processes(right)) => {
-                let objects = |objects: &Vec<u32>| {
-                    let mut objects = objects.clone();
-                    objects.sort_unstable();
-                    objects.dedup();
-                    objects
-                };
-                objects(left) == objects(right)
-            }
-            _ => false,
-        }
-    }
-}
-
-/// Whether a tap holding `open` must be rebuilt to record `listed`: nothing
-/// open always starts one, and a different app process set or another device
-/// replaces the tap that records the old one.
+/// Whether a tap holding `open` must be rebuilt to record `listed`.
 fn must_rebuild(open: Option<&Recorded>, listed: &Recorded) -> bool {
     open.is_none_or(|open| !open.same(listed))
 }
 
 /// What Core Audio reports for a scope on one route check.
 enum Listing {
-    /// The scope records this now.
     Present(Recorded),
-    /// The chosen app isn't running or the chosen device isn't listed, so the
-    /// track records nothing until it returns.
     Absent,
-    /// The read failed, which says nothing about what is there.
     Unreadable,
 }
 
-/// One live tap on a private aggregate device, torn down with it.
-struct Tap {
-    tap: AudioObjectID,
-    aggregate: AudioObjectID,
-    io_proc: AudioDeviceIOProcID,
-}
-
-impl Tap {
-    /// Starts a tap that records `recorded` and sends each IO cycle's mono
-    /// samples, returning it with the tap's sample rate.
-    fn start(
-        recorded: &Recorded,
-        sender: SyncSender<Vec<f32>>,
-        callbacks: Arc<AtomicU64>,
-        format_error: Arc<AtomicBool>,
-    ) -> Result<(Self, u32)> {
-        let description = tap_description(recorded);
-        let mut tap = Self {
-            tap: 0,
-            aggregate: 0,
-            io_proc: None,
-        };
-        // SAFETY: `description` is a valid tap description; `tap.tap` is
-        // writable.
-        check(
-            unsafe { AudioHardwareCreateProcessTap(Some(&description), &mut tap.tap) },
-            "could not create the system audio tap",
-        )?;
-        let format = tap_format(tap.tap)?;
-        if format.mFormatFlags & kAudioFormatFlagIsFloat == 0 || format.mBitsPerChannel != 32 {
-            return Err(eyre!(
-                "unsupported system audio tap format (flags {:#x}, {} bits)",
-                format.mFormatFlags,
-                format.mBitsPerChannel
-            ));
-        }
-        let rate = format.mSampleRate.round() as u32;
-        // SAFETY: Reading the UUID of a live description.
-        let tap_uid = unsafe { description.UUID() }.UUIDString();
-        tap.aggregate = create_aggregate(&tap_uid, recorded)?;
-
-        let channels = format.mChannelsPerFrame.max(1) as usize;
-        let non_interleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0;
-        let block = RcBlock::new(
-            move |_now: NonNull<AudioTimeStamp>,
-                  input: NonNull<AudioBufferList>,
-                  _input_time: NonNull<AudioTimeStamp>,
-                  _output: NonNull<AudioBufferList>,
-                  _output_time: NonNull<AudioTimeStamp>| {
-                callbacks.fetch_add(1, Ordering::Relaxed);
-                // SAFETY: Core Audio passes a valid buffer list for this cycle.
-                match unsafe { mono_samples(input, channels, non_interleaved) } {
-                    Some(samples) => {
-                        let _ = sender.try_send(samples);
-                    }
-                    None => format_error.store(true, Ordering::Relaxed),
-                }
-            },
-        );
-        let mut io_proc: AudioDeviceIOProcID = None;
-        // SAFETY: The aggregate exists; Core Audio copies the block.
-        check(
-            unsafe {
-                AudioDeviceCreateIOProcIDWithBlock(
-                    NonNull::from(&mut io_proc),
-                    tap.aggregate,
-                    None,
-                    RcBlock::as_ptr(&block),
-                )
-            },
-            "could not attach to the system audio tap",
-        )?;
-        tap.io_proc = io_proc;
-        // SAFETY: Starting the IOProc created above.
-        check(
-            unsafe { AudioDeviceStart(tap.aggregate, tap.io_proc) },
-            "could not start the system audio tap",
-        )?;
-        Ok((tap, rate))
-    }
-}
-
-impl Drop for Tap {
-    fn drop(&mut self) {
-        // SAFETY: Each identifier was created by this tap and is torn down
-        // once, in reverse order of creation.
-        unsafe {
-            if self.aggregate != 0 {
-                if self.io_proc.is_some() {
-                    AudioDeviceStop(self.aggregate, self.io_proc);
-                    AudioDeviceDestroyIOProcID(self.aggregate, self.io_proc);
-                }
-                AudioHardwareDestroyAggregateDevice(self.aggregate);
-            }
-            if self.tap != 0 {
-                AudioHardwareDestroyProcessTap(self.tap);
-            }
-        }
-    }
-}
-
-/// The tap description for what a meeting records: every output minus Hex,
-/// one app's process objects, or one output device's stream 0 minus Hex. Hex
-/// is never among an app's objects (`app_process_objects` leaves it out),
-/// and never heard through a device tap.
-fn tap_description(recorded: &Recorded) -> Retained<CATapDescription> {
-    let excluded = || {
-        let excluded = own_process_object()
-            .map(|object| vec![NSNumber::new_u32(object)])
-            .unwrap_or_default();
-        NSArray::from_retained_slice(&excluded)
-    };
-    // SAFETY: Standard CATapDescription initialization and setters.
-    unsafe {
-        let description = match recorded {
-            Recorded::Everything => CATapDescription::initMonoGlobalTapButExcludeProcesses(
-                CATapDescription::alloc(),
-                &excluded(),
-            ),
-            Recorded::Processes(objects) => {
-                let objects = objects
-                    .iter()
-                    .map(|object| NSNumber::new_u32(*object))
-                    .collect::<Vec<_>>();
-                let objects = NSArray::from_retained_slice(&objects);
-                CATapDescription::initMonoMixdownOfProcesses(CATapDescription::alloc(), &objects)
-            }
-            Recorded::Device(uid) => {
-                CATapDescription::initExcludingProcesses_andDeviceUID_withStream(
-                    CATapDescription::alloc(),
-                    &excluded(),
-                    &NSString::from_str(uid),
-                    0,
-                )
-            }
-        };
-        description.setName(&NSString::from_str("Hex meeting system audio"));
-        description.setPrivate(true);
-        description.setMuteBehavior(CATapMuteBehavior::Unmuted);
-        description
-    }
-}
-
-/// A private aggregate that reads one tap. An output tap names its device as
-/// the aggregate's main and clock device, so the tap is clocked by the device
-/// it records; the device is not a sub-device, which made USB interfaces stop
-/// delivering to the IOProc. A tap-only aggregate is used if that is refused,
-/// since the tap itself is already pinned to the device.
-fn create_aggregate(tap_uid: &NSString, recorded: &Recorded) -> Result<AudioObjectID> {
-    let name = "Hex Meeting System Audio";
-    match recorded {
-        Recorded::Device(device_uid) => {
-            let device_uid = NSString::from_str(device_uid);
-            let at_device = super::create_tap_aggregate_at(
-                tap_uid,
-                Some(&*device_uid),
-                name,
-                &next_aggregate_uid(),
-            );
-            match at_device {
-                Ok(aggregate) => Ok(aggregate),
-                Err(error) => {
-                    tracing::warn!(
-                        %error,
-                        "could not clock the system audio tap by its chosen output; using the tap alone"
-                    );
-                    super::create_tap_aggregate(tap_uid, name, &next_aggregate_uid())
-                }
-            }
-        }
-        Recorded::Everything | Recorded::Processes(_) => {
-            super::create_tap_aggregate(tap_uid, name, &next_aggregate_uid())
-        }
-    }
-}
-
-/// A fresh aggregate UID: a rebuilt tap must not reuse the one it replaced.
-fn next_aggregate_uid() -> String {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    format!(
-        "anomaly.hex.meeting-tap.{}.{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
-/// A meeting's system track: a tap of `scope`, rebuilt when what it records
-/// changes, and nothing at all while a chosen source isn't present.
+/// A meeting's system track: a tap of `scope`, swapped in place on Core Audio
+/// route or device changes and quiet when nothing plays.
 pub(super) struct ProcessTapSource {
     scope: Scope,
-    /// The open tap, or `None` while the chosen app or output isn't present
-    /// and the track records nothing.
     tap: Option<Tap>,
-    /// What the open tap records.
+    muted_output: bool,
     recorded: Option<Recorded>,
-    /// The default output's UID when a global tap was created; a different
-    /// one means the tap must be rebuilt.
     output_uid: Option<String>,
-    sender: SyncSender<Vec<f32>>,
-    buffers: Receiver<Vec<f32>>,
+    consumer: Option<SampleConsumer>,
+    drain_buf: Vec<f32>,
     callbacks: Arc<AtomicU64>,
     format_error: Arc<AtomicBool>,
     seen_callbacks: u64,
-    last_callback: Instant,
-    /// Whether the open tap delivered any IO cycle at all: one that hasn't is
-    /// a quiet source, not a stopped tap.
-    delivered: bool,
-    /// When the open tap was created, so a tap that never delivers an IO
-    /// cycle is rebuilt on a bounded schedule.
-    opened: Instant,
-    /// How long the next never-delivered rebuild waits: doubled by each
-    /// rebuild that still delivers nothing, and reset once a tap delivers.
-    rebuild_wait: Duration,
-    /// What the chosen app or output was last seen doing, read at most once
-    /// per stall window so a stalled tap does not hammer Core Audio.
-    playback_checked: Instant,
+    watchdog: StallWatchdog,
+    silence_gate: SilenceRefreshGate,
+    signal: Arc<ListenerSignal>,
+    listeners: RouteListeners,
+    route_debounce: RouteDebounce,
+    playback_checked: Option<Instant>,
     playback_running: bool,
     route_checked: Instant,
-    /// The open tap's resampler, at its own rate.
     resample: Option<To16k>,
+    tap_failures: Arc<AtomicU32>,
 }
 
-// SAFETY: The Core Audio object IDs and IOProc handle are plain identifiers
-// used only from the owning supervisor thread.
+// SAFETY: The Core Audio object IDs, IOProc handle, and listener blocks are
+// owned and mutated only from the single owning supervisor thread.
 unsafe impl Send for ProcessTapSource {}
 
 impl ProcessTapSource {
     /// Opens the source for `scope`. A chosen app or output that isn't
-    /// present opens no tap and records nothing; the route check picks it up
-    /// when it appears.
-    pub(super) fn start(scope: Scope) -> Result<Self> {
-        let (sender, buffers) = mpsc::sync_channel(TAP_QUEUE_CAPACITY);
+    /// present opens no tap and records nothing until it appears.
+    pub(super) fn start(scope: Scope, tap_failures: Arc<AtomicU32>) -> Result<Self> {
+        let now = Instant::now();
+        let initial_device = match &scope {
+            Scope::All => default_output_device_id(),
+            Scope::Output(uid) => output_device_id_for_uid(uid),
+            Scope::App(_) => None,
+        };
+        let signal = ListenerSignal::new();
+        let wake_signal = Arc::clone(&signal);
+        crate::meeting::radar::set_playback_waker(Some(Arc::new(move || {
+            wake_signal.notify(ListenerKind::PlaybackState);
+        })));
+        let listeners =
+            RouteListeners::new(Arc::clone(&signal), scope == Scope::All, initial_device);
         let mut source = Self {
-            // The tap hears the output that is default when it is created, so
-            // the baseline is read first; a change after this reopens the tap.
             output_uid: (scope == Scope::All).then(default_output_uid).flatten(),
             scope,
             tap: None,
+            muted_output: false,
             recorded: None,
-            sender,
-            buffers,
+            consumer: None,
+            drain_buf: Vec::with_capacity(4_096),
             callbacks: Arc::new(AtomicU64::new(0)),
             format_error: Arc::new(AtomicBool::new(false)),
             seen_callbacks: 0,
-            last_callback: Instant::now(),
-            delivered: false,
-            opened: Instant::now(),
-            rebuild_wait: NEVER_DELIVERED_REBUILD,
-            playback_checked: Instant::now(),
+            watchdog: StallWatchdog::new(now),
+            silence_gate: SilenceRefreshGate::default(),
+            signal,
+            listeners,
+            route_debounce: RouteDebounce::default(),
+            playback_checked: None,
             playback_running: false,
-            route_checked: Instant::now(),
+            route_checked: now,
             resample: None,
+            tap_failures,
         };
         match source.list() {
             Listing::Present(recorded) => source.open(recorded)?,
@@ -411,7 +159,20 @@ impl ProcessTapSource {
         Ok(source)
     }
 
-    /// What Core Audio reports the scope records now.
+    fn record_tap_failure(&self) {
+        if self.scope == Scope::All {
+            self.tap_failures.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn target_device_id(&self) -> Option<AudioObjectID> {
+        match &self.scope {
+            Scope::All => default_output_device_id(),
+            Scope::Output(uid) => output_device_id_for_uid(uid),
+            Scope::App(_) => None,
+        }
+    }
+
     fn list(&self) -> Listing {
         match &self.scope {
             Scope::All => Listing::Present(Recorded::Everything),
@@ -429,7 +190,7 @@ impl ProcessTapSource {
                     Listing::Unreadable
                 }
             },
-            Scope::Output(uid) => match crate::audio::output_route::output_device_listed(uid) {
+            Scope::Output(uid) => match output_device_listed(uid) {
                 Some(true) => Listing::Present(Recorded::Device(uid.clone())),
                 Some(false) => Listing::Absent,
                 None => Listing::Unreadable,
@@ -437,157 +198,169 @@ impl ProcessTapSource {
         }
     }
 
-    /// Starts a tap that records `recorded`, replacing any open one.
     fn open(&mut self, recorded: Recorded) -> Result<()> {
         self.close();
-        self.format_error.store(false, Ordering::Relaxed);
-        let (tap, rate) = Tap::start(
+        let muted = crate::meeting::playback_muted();
+        let callbacks = Arc::new(AtomicU64::new(0));
+        let format_error = Arc::new(AtomicBool::new(false));
+        let (tap, rate, consumer) = Tap::start(
             &recorded,
-            self.sender.clone(),
-            self.callbacks.clone(),
-            self.format_error.clone(),
+            muted,
+            Arc::clone(&callbacks),
+            Arc::clone(&format_error),
         )?;
+        let now = Instant::now();
         self.resample = Some(To16k::new(rate)?);
         self.tap = Some(tap);
+        self.muted_output = muted;
+        self.consumer = Some(consumer);
+        self.callbacks = callbacks;
+        self.format_error = format_error;
         self.recorded = Some(recorded);
-        self.seen_callbacks = self.callbacks.load(Ordering::Relaxed);
-        self.last_callback = Instant::now();
-        self.delivered = false;
-        self.opened = Instant::now();
+        self.seen_callbacks = 0;
+        self.watchdog.reset_for_new_tap(now);
+        self.playback_checked = None;
+        self.listeners.watch_device(self.target_device_id());
         tracing::info!(scope = ?self.scope, rate, "system audio tap started");
         Ok(())
     }
 
-    /// Drops the open tap, so the track records nothing until one opens
-    /// again.
     fn close(&mut self) {
         self.tap = None;
+        self.muted_output = false;
+        self.consumer = None;
         self.recorded = None;
         self.resample = None;
-        // A dropped tap may have left audio in the queue; it belongs to the
-        // source that just stopped and never replays after it.
-        while self.buffers.try_recv().is_ok() {}
     }
 
-    /// Forwards the audio the open tap already queued, resampled by that same
-    /// tap, before it is replaced: a rebuild loses nothing it recorded.
     fn flush(&mut self, sink: &PacketSink) {
-        let mut samples = Vec::new();
-        while let Ok(next) = self.buffers.try_recv() {
-            samples.extend(next);
-        }
-        if samples.is_empty() {
+        let Some(consumer) = self.consumer.as_mut() else {
+            return;
+        };
+        self.drain_buf.clear();
+        if consumer.drain_into(&mut self.drain_buf) == 0 {
             return;
         }
         let Some(resample) = self.resample.as_mut() else {
             return;
         };
-        sink.send(SAMPLE_RATE, resample.push(&samples), None);
+        sink.send(SAMPLE_RATE, resample.push(&self.drain_buf), None);
     }
 
-    /// Replaces the open tap with one that records `recorded`, keeping what
-    /// the old one already recorded.
     fn rebuild(&mut self, recorded: Recorded, sink: &PacketSink) -> Result<()> {
         self.flush(sink);
         self.open(recorded)
     }
 
-    /// Starts a replacement tap for `recorded` before dropping the old one,
-    /// flushes the old tap's queued audio, drops the old tap, and discards any
-    /// pre-swap overlap from the new tap so a false-positive digital-silence
-    /// refresh drops no audio.
+    /// Starts a replacement tap before dropping the old one, flushes the old
+    /// ring before and after stopping the old tap, and discards overlap from
+    /// the new ring.
     fn swap(&mut self, recorded: Recorded, sink: &PacketSink) -> Result<()> {
-        let (sender, buffers) = mpsc::sync_channel(TAP_QUEUE_CAPACITY);
         let callbacks = Arc::new(AtomicU64::new(0));
         let format_error = Arc::new(AtomicBool::new(false));
         let output_uid = (self.scope == Scope::All)
             .then(default_output_uid)
             .flatten();
-        let (tap, rate) = Tap::start(
+        let target_device = self.target_device_id();
+        let muted = crate::meeting::playback_muted();
+        let (tap, rate, mut consumer) = Tap::start(
             &recorded,
-            sender.clone(),
-            callbacks.clone(),
-            format_error.clone(),
+            muted,
+            Arc::clone(&callbacks),
+            Arc::clone(&format_error),
         )?;
         let resample = To16k::new(rate)?;
         self.flush(sink);
+        self.tap = None;
+        self.flush(sink);
         self.close();
-        // Drop buffers the new tap queued before the old tap stopped so the
-        // WAV timeline has neither a gap nor duplicate overlap.
-        while buffers.try_recv().is_ok() {}
+        consumer.clear();
+        let now = Instant::now();
         self.output_uid = output_uid;
-        self.sender = sender;
-        self.buffers = buffers;
+        self.consumer = Some(consumer);
         self.callbacks = callbacks;
         self.format_error = format_error;
         self.resample = Some(resample);
         self.tap = Some(tap);
+        self.muted_output = muted;
         self.recorded = Some(recorded);
         self.seen_callbacks = self.callbacks.load(Ordering::Relaxed);
-        self.last_callback = Instant::now();
-        self.delivered = false;
-        self.opened = Instant::now();
+        self.watchdog.reset_for_new_tap(now);
+        self.playback_checked = None;
+        self.listeners.watch_device(target_device);
         tracing::info!(scope = ?self.scope, rate, "system audio tap refreshed");
         Ok(())
     }
 
-    /// Whether silence past [`STALL_TIMEOUT`] means this tap stopped: every
-    /// output runs while Hex records, so its silence is a stall, while a
-    /// chosen app's or output's tap may sit quiet from the moment it opens (an
-    /// app that isn't playing, an output nothing plays to) until its first
-    /// IO cycle.
-    fn silence_is_a_stall(&self) -> bool {
-        self.scope == Scope::All || self.delivered
+    fn query_output_running(&self) -> bool {
+        match &self.scope {
+            Scope::All => {
+                let other_process = crate::microphone_activity::any_other_process_running_output();
+                let device = any_output_device_running(self.tap.as_ref().map(Tap::aggregate_id));
+                combine_output_running_with_mute(other_process, device, self.muted_output)
+            }
+            Scope::App(id) => crate::microphone_activity::app_output_running(id).unwrap_or(false),
+            Scope::Output(uid) => output_device_running(uid).unwrap_or(false),
+        }
     }
 
-    /// Whether the chosen source should be producing audio now: an app any of
-    /// whose processes runs output, or an output device that is running
-    /// somewhere. A chosen tap that should play but never delivers an IO cycle
-    /// is stalled. Read at most once per stall window, so a stalled tap never
-    /// hammers Core Audio.
-    fn playing_now(&mut self) -> bool {
-        if self.playback_checked.elapsed() < STALL_TIMEOUT {
+    fn playing_now(&mut self, now: Instant) -> bool {
+        if self
+            .playback_checked
+            .is_some_and(|at| now.saturating_duration_since(at) < PLAYBACK_CHECK_INTERVAL)
+        {
             return self.playback_running;
         }
-        self.playback_checked = Instant::now();
-        self.playback_running = match &self.scope {
-            Scope::All => true,
-            Scope::App(id) => crate::microphone_activity::app_output_running(id).unwrap_or(false),
-            Scope::Output(uid) => {
-                crate::audio::output_route::output_device_running(uid).unwrap_or(false)
-            }
-        };
+        self.playback_checked = Some(now);
+        self.playback_running = self.query_output_running();
         self.playback_running
     }
 
-    /// Applies one route check. Every output still reopens the whole source
-    /// when the default output changes, as it always has; a chosen app's
-    /// processes or a chosen device's presence is answered here, so the tap
-    /// is rebuilt without waiting for the supervisor. Another choice reopens
-    /// the source, which applies it mid-recording.
-    fn check_route(&mut self, sink: &PacketSink) -> std::result::Result<(), String> {
-        // With the lab off the choice is every output, so this never fires
-        // for a source that opened on every output.
-        if Scope::of(&effective()) != self.scope {
-            return Err("the meeting audio choice changed".into());
-        }
-        if self.scope == Scope::All {
-            let current = default_output_uid();
-            if self.output_uid.is_none() {
-                // A read that failed when the tap was created adopts the
-                // first that works, instead of never checking this stream.
-                self.output_uid = current;
-            } else if output_changed(self.output_uid.as_deref(), current.as_deref()) {
-                return Err(format!(
-                    "the default output changed from {} to {}",
-                    self.output_uid.as_deref().unwrap_or("unknown"),
-                    current.as_deref().unwrap_or("unknown"),
-                ));
+    fn apply_route_events(
+        &mut self,
+        events: RouteEvents,
+        sink: &PacketSink,
+    ) -> std::result::Result<(), String> {
+        match &self.scope {
+            Scope::All => {
+                let current_uid = default_output_uid();
+                let current_device = default_output_device_id();
+                if self.output_uid.is_none() {
+                    self.output_uid = current_uid.clone();
+                }
+                let uid_changed =
+                    output_changed(self.output_uid.as_deref(), current_uid.as_deref());
+                let device_id_changed = self.listeners.watched_device().is_some()
+                    && current_device.is_some()
+                    && self.listeners.watched_device() != current_device;
+                if uid_changed || device_id_changed || events.device_changed {
+                    tracing::info!(
+                        from = self.output_uid.as_deref().unwrap_or("unknown"),
+                        to = current_uid.as_deref().unwrap_or("unknown"),
+                        device_changed = events.device_changed,
+                        "system audio tap swapping in place after route change"
+                    );
+                    self.swap(Recorded::Everything, sink).map_err(|error| {
+                        self.record_tap_failure();
+                        format!("{error:#}")
+                    })?;
+                } else {
+                    self.listeners.watch_device(current_device);
+                }
+                Ok(())
             }
-            return Ok(());
+            Scope::Output(_) => self.sync_chosen_source(sink, events.device_changed),
+            Scope::App(_) => self.sync_chosen_source(sink, false),
         }
+    }
+
+    fn sync_chosen_source(
+        &mut self,
+        sink: &PacketSink,
+        force_swap: bool,
+    ) -> std::result::Result<(), String> {
         match self.list() {
-            Listing::Unreadable => {}
+            Listing::Unreadable => Ok(()),
             Listing::Absent => {
                 if self.tap.is_some() {
                     tracing::info!(
@@ -596,204 +369,189 @@ impl ProcessTapSource {
                     );
                     self.close();
                 }
+                self.listeners.watch_device(None);
+                Ok(())
             }
             Listing::Present(recorded) => {
-                if must_rebuild(self.recorded.as_ref(), &recorded) {
+                if self.tap.is_none() {
+                    self.open(recorded).map_err(|error| format!("{error:#}"))
+                } else if must_rebuild(self.recorded.as_ref(), &recorded) {
                     self.rebuild(recorded, sink)
-                        .map_err(|error| format!("{error:#}"))?;
+                        .map_err(|error| format!("{error:#}"))
+                } else if force_swap {
+                    self.swap(recorded, sink)
+                        .map_err(|error| format!("{error:#}"))
+                } else {
+                    Ok(())
                 }
             }
         }
-        Ok(())
+    }
+
+    fn check_route(&mut self, sink: &PacketSink) -> std::result::Result<(), String> {
+        if Scope::of(&effective()) != self.scope {
+            return Err("the meeting audio choice changed".into());
+        }
+        if self.scope == Scope::All {
+            let current = default_output_uid();
+            if self.output_uid.is_none() {
+                self.output_uid = current;
+            } else if output_changed(self.output_uid.as_deref(), current.as_deref()) {
+                tracing::info!(
+                    from = self.output_uid.as_deref().unwrap_or("unknown"),
+                    to = current.as_deref().unwrap_or("unknown"),
+                    "system audio tap swapping in place after route check"
+                );
+                self.swap(Recorded::Everything, sink).map_err(|error| {
+                    self.record_tap_failure();
+                    format!("{error:#}")
+                })?;
+            }
+            return Ok(());
+        }
+        self.sync_chosen_source(sink, false)
+    }
+
+    fn poll_wait_duration(&self, now: Instant) -> Duration {
+        let base = if self.tap.is_some() && self.watchdog.delivered() {
+            STREAM_DRAIN_INTERVAL
+        } else {
+            POLL_INTERVAL
+        };
+        self.route_debounce
+            .remaining(now)
+            .map_or(base, |remaining| base.min(remaining))
+    }
+}
+
+impl Drop for ProcessTapSource {
+    fn drop(&mut self) {
+        crate::meeting::radar::set_playback_waker(None);
     }
 }
 
 impl LiveSource for ProcessTapSource {
     fn poll(&mut self, sink: &PacketSink) -> std::result::Result<(), String> {
-        if self.route_checked.elapsed() >= ROUTE_CHECK {
-            self.route_checked = Instant::now();
+        let now = Instant::now();
+        let batch = self.signal.take();
+        let wanted_mute = crate::meeting::playback_muted();
+        if self.tap.is_some()
+            && wanted_mute != self.muted_output
+            && let Some(recorded) = self.recorded.clone()
+        {
+            tracing::info!(
+                muted = wanted_mute,
+                "system audio tap swapping in place for playback mute"
+            );
+            self.swap(recorded, sink).map_err(|error| {
+                self.record_tap_failure();
+                format!("{error:#}")
+            })?;
+        }
+        if batch.playback_state_changed {
+            self.playback_checked = None;
+        }
+        if batch.route.any() {
+            self.route_debounce.record(now, batch.route);
+        }
+        if let Some(due) = self.route_debounce.take_due(now) {
+            self.apply_route_events(due, sink)?;
+        }
+        if now.saturating_duration_since(self.route_checked) >= ROUTE_CHECK {
+            self.route_checked = now;
             self.check_route(sink)?;
         }
-        // A chosen source that isn't present records nothing: the track
-        // writer pads the gap once it returns, so the system track keeps its
-        // place on the meeting's timeline.
         if self.tap.is_none() {
-            thread::sleep(POLL_INTERVAL);
+            self.signal.wait_timeout(self.poll_wait_duration(now));
             return Ok(());
         }
-        let mut samples = Vec::new();
-        // The source holds its own sender, so the queue only ever times out
-        // with nothing new; the tap's stall check below covers a stopped one.
-        if let Ok(first) = self.buffers.recv_timeout(POLL_INTERVAL) {
-            samples.extend(first);
-            while let Ok(next) = self.buffers.try_recv() {
-                samples.extend(next);
+        if self.consumer.as_ref().is_none_or(SampleConsumer::is_empty) {
+            self.signal.wait_timeout(self.poll_wait_duration(now));
+        }
+        if let Some(consumer) = self.consumer.as_mut() {
+            self.drain_buf.clear();
+            if consumer.drain_into(&mut self.drain_buf) > 0 {
+                let Some(resample) = self.resample.as_mut() else {
+                    return Err("system audio tap has no resampler".into());
+                };
+                sink.send(SAMPLE_RATE, resample.push(&self.drain_buf), None);
             }
         }
-        if !samples.is_empty() {
-            let Some(resample) = self.resample.as_mut() else {
-                return Err("system audio tap has no resampler".into());
-            };
-            sink.send(SAMPLE_RATE, resample.push(&samples), None);
-        }
         if self.format_error.load(Ordering::Relaxed) {
+            self.record_tap_failure();
             return Err("system audio tap delivered an unsupported buffer".into());
         }
+        let after = Instant::now();
         let callbacks = self.callbacks.load(Ordering::Relaxed);
         if callbacks != self.seen_callbacks {
             self.seen_callbacks = callbacks;
-            self.delivered = true;
-            self.last_callback = Instant::now();
-            // A tap that delivers is healthy again: a later tap that never
-            // does starts its rebuilds over at the first wait.
-            self.rebuild_wait = NEVER_DELIVERED_REBUILD;
-        } else if self.last_callback.elapsed() > STALL_TIMEOUT {
-            // A chosen tap that should be playing and never delivers is as
-            // stopped as one that went quiet, so both reopen the source.
-            if self.silence_is_a_stall() || self.playing_now() {
-                return Err("system audio tap stopped delivering audio".into());
-            }
-            // Otherwise the app or output is simply idle. A tap that has
-            // never delivered at all may still be wedged, so it is rebuilt on
-            // a schedule that backs off while it still delivers nothing.
-            if !self.delivered && self.opened.elapsed() >= self.rebuild_wait {
-                tracing::info!(
-                    scope = ?self.scope,
-                    wait = ?self.rebuild_wait,
-                    "the system audio tap never delivered an IO cycle; rebuilding it"
-                );
-                if let Some(recorded) = self.recorded.clone() {
-                    self.rebuild(recorded, sink)
-                        .map_err(|error| format!("{error:#}"))?;
-                    self.rebuild_wait = next_rebuild_wait(self.rebuild_wait);
+            self.watchdog.note_callback(after);
+            self.tap_failures.store(0, Ordering::Relaxed);
+        } else if self.watchdog.needs_activity_check(after) {
+            let output_running = self.playing_now(after);
+            match self
+                .watchdog
+                .check_silence(after, output_running, self.scope == Scope::All)
+            {
+                StallVerdict::Healthy => {}
+                StallVerdict::Stalled => {
+                    self.record_tap_failure();
+                    return Err("system audio tap stopped delivering audio".into());
+                }
+                StallVerdict::RebuildIdleChosen => {
+                    tracing::info!(
+                        scope = ?self.scope,
+                        wait = ?self.watchdog.rebuild_wait(),
+                        "the system audio tap never delivered an IO cycle; rebuilding it"
+                    );
+                    if let Some(recorded) = self.recorded.clone() {
+                        self.rebuild(recorded, sink)
+                            .map_err(|error| format!("{error:#}"))?;
+                        self.watchdog.note_idle_rebuild(Instant::now());
+                    }
                 }
             }
         }
         Ok(())
     }
 
-    fn refresh_in_place(&mut self, sink: &PacketSink) -> Option<std::result::Result<(), String>> {
+    fn refresh_in_place(
+        &mut self,
+        sink: &PacketSink,
+    ) -> Option<std::result::Result<RefreshOutcome, String>> {
         let recorded = self.recorded.clone()?;
-        Some(
-            self.swap(recorded, sink)
-                .map_err(|error| format!("{error:#}")),
-        )
+        let now = Instant::now();
+        let active = self.query_output_running();
+        self.playback_checked = Some(now);
+        self.playback_running = active;
+        match self.silence_gate.decide(now, active) {
+            RefreshDecision::SkipIdle => {
+                tracing::debug!(
+                    scope = ?self.scope,
+                    "system audio digital silence verified idle; keeping tap without refresh"
+                );
+                Some(Ok(RefreshOutcome::Deferred))
+            }
+            RefreshDecision::SkipCooldown => {
+                tracing::debug!(
+                    scope = ?self.scope,
+                    "system audio digital silence inside refresh cooldown; skipping swap"
+                );
+                Some(Ok(RefreshOutcome::Deferred))
+            }
+            RefreshDecision::Swap => Some(
+                self.swap(recorded, sink)
+                    .map(|()| RefreshOutcome::Refreshed)
+                    .map_err(|error| {
+                        self.record_tap_failure();
+                        format!("{error:#}")
+                    }),
+            ),
+        }
     }
 
     fn describe(&self) -> &'static str {
         "core-audio-tap"
-    }
-}
-
-/// Hex's own Core Audio process object, so a tap never records Hex's sounds.
-fn own_process_object() -> Option<AudioObjectID> {
-    let pid = std::process::id() as i32;
-    let mut object: AudioObjectID = 0;
-    let mut size = size_of::<AudioObjectID>() as u32;
-    let address = AudioObjectPropertyAddress {
-        mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain,
-    };
-    // SAFETY: The qualifier is a pid and the output is one AudioObjectID.
-    let status = unsafe {
-        AudioObjectGetPropertyData(
-            kAudioObjectSystemObject as AudioObjectID,
-            NonNull::from(&address),
-            size_of::<i32>() as u32,
-            (&pid as *const i32).cast(),
-            NonNull::from(&mut size),
-            NonNull::from(&mut object).cast(),
-        )
-    };
-    (status == 0 && object != 0).then_some(object)
-}
-
-fn tap_format(tap: AudioObjectID) -> Result<AudioStreamBasicDescription> {
-    let mut format = AudioStreamBasicDescription {
-        mSampleRate: 0.0,
-        mFormatID: 0,
-        mFormatFlags: 0,
-        mBytesPerPacket: 0,
-        mFramesPerPacket: 0,
-        mBytesPerFrame: 0,
-        mChannelsPerFrame: 0,
-        mBitsPerChannel: 0,
-        mReserved: 0,
-    };
-    let mut size = size_of::<AudioStreamBasicDescription>() as u32;
-    let address = AudioObjectPropertyAddress {
-        mSelector: kAudioTapPropertyFormat,
-        mScope: kAudioObjectPropertyScopeGlobal,
-        mElement: kAudioObjectPropertyElementMain,
-    };
-    // SAFETY: The output buffer is one AudioStreamBasicDescription.
-    check(
-        unsafe {
-            AudioObjectGetPropertyData(
-                tap,
-                NonNull::from(&address),
-                0,
-                std::ptr::null(),
-                NonNull::from(&mut size),
-                NonNull::from(&mut format).cast(),
-            )
-        },
-        "could not read the system audio tap format",
-    )?;
-    if format.mSampleRate <= 0.0 {
-        return Err(eyre!("system audio tap reported no sample rate"));
-    }
-    Ok(format)
-}
-
-/// Mixes one IO cycle's float buffers to mono.
-///
-/// # Safety
-/// `list` must point at a valid `AudioBufferList` of 32-bit float samples.
-unsafe fn mono_samples(
-    list: NonNull<AudioBufferList>,
-    channels: usize,
-    non_interleaved: bool,
-) -> Option<Vec<f32>> {
-    let list = unsafe { list.as_ref() };
-    let count = list.mNumberBuffers as usize;
-    let buffers: &[AudioBuffer] =
-        unsafe { std::slice::from_raw_parts(list.mBuffers.as_ptr(), count) };
-    let float_slice = |buffer: &AudioBuffer| -> Option<&[f32]> {
-        if buffer.mData.is_null() {
-            return Some(&[]);
-        }
-        let len = buffer.mDataByteSize as usize / size_of::<f32>();
-        Some(unsafe { std::slice::from_raw_parts(buffer.mData.cast::<f32>(), len) })
-    };
-    match buffers {
-        [] => Some(Vec::new()),
-        [buffer] => {
-            let interleaved = (buffer.mNumberChannels as usize).max(1);
-            let samples = float_slice(buffer)?;
-            if interleaved == 1 {
-                return Some(samples.to_vec());
-            }
-            Some(
-                samples
-                    .chunks_exact(interleaved)
-                    .map(|frame| frame.iter().sum::<f32>() / interleaved as f32)
-                    .collect(),
-            )
-        }
-        many if non_interleaved || many.len() == channels => {
-            let planes: Vec<&[f32]> = many.iter().map(float_slice).collect::<Option<_>>()?;
-            let frames = planes.iter().map(|plane| plane.len()).min().unwrap_or(0);
-            Some(
-                (0..frames)
-                    .map(|frame| {
-                        planes.iter().map(|plane| plane[frame]).sum::<f32>() / planes.len() as f32
-                    })
-                    .collect(),
-            )
-        }
-        _ => None,
     }
 }
 
@@ -820,23 +578,8 @@ mod tests {
         );
     }
 
-    /// A tap that never delivers is rebuilt less and less often, so a tap
-    /// that cannot work never reopens in a tight loop.
-    #[test]
-    fn a_never_delivered_tap_backs_off_its_rebuild() {
-        let mut waits = Vec::new();
-        let mut wait = NEVER_DELIVERED_REBUILD;
-        for _ in 0..6 {
-            waits.push(wait);
-            wait = next_rebuild_wait(wait);
-        }
-        assert_eq!(waits, [30, 60, 120, 240, 300, 300].map(Duration::from_secs));
-        assert_eq!(next_rebuild_wait(Duration::ZERO), NEVER_DELIVERED_REBUILD);
-    }
-
     #[test]
     fn a_tap_is_rebuilt_only_for_a_different_source() {
-        // The same app, listed in another order, is the same tap.
         assert!(!must_rebuild(
             Some(&Recorded::Processes(vec![7, 9])),
             &Recorded::Processes(vec![9, 7])
@@ -849,7 +592,6 @@ mod tests {
             Some(&Recorded::Everything),
             &Recorded::Everything
         ));
-        // A helper that opened or closed, or another device, rebuilds it.
         assert!(must_rebuild(
             Some(&Recorded::Processes(vec![7])),
             &Recorded::Processes(vec![7, 9])
@@ -858,7 +600,6 @@ mod tests {
             Some(&Recorded::Device("BuiltInSpeakerDevice".into())),
             &Recorded::Device("USB Audio".into())
         ));
-        // Nothing open records as soon as the chosen source appears.
         assert!(must_rebuild(None, &Recorded::Processes(vec![7])));
         assert!(must_rebuild(None, &Recorded::Device("USB Audio".into())));
     }

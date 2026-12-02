@@ -81,7 +81,17 @@ struct Rig {
 
 impl Rig {
     fn keyless(binding: WindowsHotkey, paste_last: Option<WindowsHotkey>, toggle: bool) -> Self {
-        let (mut state, events) = callback_state_value(binding, false);
+        Self::keyless_shared(binding, paste_last, toggle, false)
+    }
+
+    /// [`Rig::keyless`] with Labs › Share shortcut set as `share`.
+    fn keyless_shared(
+        binding: WindowsHotkey,
+        paste_last: Option<WindowsHotkey>,
+        toggle: bool,
+        share: bool,
+    ) -> Self {
+        let (mut state, events) = callback_state_value(binding, share);
         // A modifier-only binding has no key for the hook to watch.
         state.trigger_vk = None;
         if let Some(paste) = &paste_last {
@@ -258,4 +268,84 @@ fn modifiers_the_chord_names_never_cancel_it() {
     assert_eq!(rig.next(), Some(HotkeyAction::Start));
     rig.up(VK_LCONTROL);
     assert_eq!(rig.next(), Some(HotkeyAction::Finish));
+}
+
+/// Labs › Share shortcut passes a modifier-only shortcut's lone Alt release
+/// on to the app, but a key Hex swallowed in the chord (Paste Last's V) still
+/// masks it, or the release would open the app's menu bar (#3253).
+#[test]
+fn a_shared_shortcut_still_masks_alt_after_a_swallowed_key() {
+    let _state = state_lock();
+    let paste = WindowsHotkey {
+        alt: Some(ModifierSide::Either),
+        key: Some("v".into()),
+        ..WindowsHotkey::default()
+    };
+    let mut rig = Rig::keyless_shared(WindowsHotkey::default(), Some(paste), false, true);
+    assert_eq!(rig.down(VK_LMENU), Disposition::Pass);
+    assert_eq!(rig.next(), Some(HotkeyAction::Start));
+    assert_eq!(
+        rig.up(VK_LMENU),
+        Disposition::Pass,
+        "a shared modifier-only release reaches the app"
+    );
+    assert_eq!(rig.next(), Some(HotkeyAction::Finish));
+
+    rig.keys.set(VK_LMENU, true);
+    let v = u16::try_from(virtual_key("v").unwrap()).unwrap();
+    assert_eq!(rig.down(v), Disposition::Suppress, "Hex's paste key");
+    assert_eq!(rig.next(), Some(HotkeyAction::PasteLast));
+    rig.up(v);
+    assert_eq!(rig.up(VK_LMENU), Disposition::Mask);
+}
+
+/// A key released while a settings chord capture inhibits the hook never
+/// reaches its flag, so entering the capture clears them all: the next press
+/// is a press again, not a swallowed release (#3253).
+#[test]
+fn inhibiting_shortcuts_forgets_every_held_key() {
+    let _state = state_lock();
+    let mut rig = Rig::keyless(WindowsHotkey::default(), None, false);
+    let a = u16::try_from(virtual_key("a").unwrap()).unwrap();
+    if let Some(state) = CALLBACK_STATE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_mut()
+    {
+        state.annotate = Some(WindowsHotkey {
+            control: Some(ModifierSide::Either),
+            alt: None,
+            key: Some("a".into()),
+            ..WindowsHotkey::default()
+        });
+        state.annotate_trigger_vk = Some(u32::from(a));
+    }
+    rig.keys.set(VK_LCONTROL, true);
+    assert_eq!(rig.down(a), Disposition::Suppress);
+    assert_eq!(rig.next(), Some(HotkeyAction::Capture));
+
+    super::super::set_capture_inhibited(true);
+    assert_eq!(rig.next(), Some(HotkeyAction::CaptureUp));
+    assert_eq!(rig.up(a), Disposition::Pass, "the capture sees every key");
+    super::super::set_capture_inhibited(false);
+    {
+        let guard = CALLBACK_STATE
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let state = guard.as_ref().expect("installed");
+        assert!(
+            !state.annotate_trigger_down
+                && !state.cancel_down
+                && !state.model_switch_down
+                && !state.drawing_escape_down
+                && !state.mask_release
+        );
+    }
+
+    assert_eq!(rig.down(a), Disposition::Suppress);
+    assert_eq!(
+        rig.next(),
+        Some(HotkeyAction::Capture),
+        "the next press fires again"
+    );
 }

@@ -446,6 +446,13 @@ impl DictationWorker {
         let screen_terms = context.screen_terms.clone();
         let keeps_stream = screen_terms.is_empty() || !crate::dictation::vocabulary::uses_terms();
         let stream = clip.take_stream().filter(|_| keeps_stream);
+        // Pause chunks decoded during the hold heard the terms the window
+        // read had found by then: they stand in for the clip's start when
+        // those are this capture's terms.
+        let uses_terms = crate::dictation::vocabulary::uses_terms();
+        let pause_chunks = clip
+            .take_pause_chunks()
+            .filter(|chunks| chunks.reusable_for(&selection, &screen_terms, uses_terms));
         let _capture = clip.take_capture_marker();
         let samples = clip.into_transcription_samples();
         crate::dictation::diagnostics::persist(&samples);
@@ -465,7 +472,7 @@ impl DictationWorker {
             .map_err(|error| error.to_string())
         });
         let transcript = engine
-            .finish_with(stream, samples, offline)
+            .finish_with_chunks(stream, pause_chunks, samples, offline)
             .map_err(|_| "dictation worker is unavailable")?;
         let ticket = OutputTicket::new(
             job_id.0,
@@ -655,7 +662,31 @@ fn run_output_worker(
     let mut paster = Paster::new(activity);
     let mut last_transcript = None;
     let mut ordered = OrderedOutputs::default();
-    while let Ok(job) = jobs.recv() {
+    let mut pending = PendingSend::default();
+    'jobs: loop {
+        // A YOLO Return waits out its window here, not in a sleep: the worker
+        // keeps taking jobs, and wakes when Return is due.
+        let job = match pending.deadline() {
+            None => jobs
+                .recv()
+                .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+            Some(due) => jobs.recv_timeout(due.saturating_duration_since(Instant::now())),
+        };
+        let job = match job {
+            Ok(job) => job,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                pending.resolve(
+                    crate::dictation::context::frontmost_pid(),
+                    &mut |text, mode| paster.paste(text, mode),
+                    history.as_ref(),
+                );
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        // Any job (a new dictation starting, a paste, a cancel) means the
+        // person moved on before Return went.
+        pending.cancel(history.as_ref());
         if matches!(job, OutputJob::PreparePaste) {
             paster.prepare();
             continue;
@@ -688,12 +719,23 @@ fn run_output_worker(
                     &mut |text, mode| paster.paste(text, mode),
                     &mut last_transcript,
                     history.as_ref(),
+                    &mut pending,
                 ),
             };
             if events.send(event).is_err() {
-                return;
+                break 'jobs;
             }
         }
+    }
+    // Stopping: a waiting Return still gets its window, and History saves
+    // what its worker hasn't yet.
+    pending.drain(
+        crate::dictation::context::frontmost_pid,
+        &mut |text, mode| paster.paste(text, mode),
+        history.as_ref(),
+    );
+    if let Some(history) = &history {
+        history.flush();
     }
 }
 
@@ -988,6 +1030,7 @@ fn finish_output(
     paste: &mut impl FnMut(&str, PasteMode) -> Result<String>,
     last_transcript: &mut Option<LastDictation>,
     history: Option<&History>,
+    pending: &mut PendingSend,
 ) -> WorkerEvent {
     match job {
         OutputJob::PreparePaste => unreachable!("paste preparation bypasses ordered output"),
@@ -1013,6 +1056,7 @@ fn finish_output(
                     paste,
                     last_transcript,
                     history,
+                    pending,
                 )
             });
             if target.is_print() {
@@ -1048,7 +1092,9 @@ fn finish_output(
 
 mod output_history;
 #[cfg(test)]
-use output_history::{record_history, send_unless_escaped};
+use output_history::record_history;
+mod pending_return;
+use pending_return::PendingSend;
 
 pub(crate) fn default_model_path() -> Result<std::path::PathBuf> {
     model_path(&crate::transcription::models::definition(
@@ -1090,6 +1136,11 @@ impl Parakeet {
 
     pub(crate) fn stream_options(&self) -> Option<&transcribe_cpp::StreamOptions> {
         self.session.stream_options()
+    }
+
+    /// Whether this model's family can stream on some device.
+    pub(crate) fn supports_streaming(&self) -> bool {
+        self.session.supports_streaming()
     }
 
     /// Whether this model streams with Parakeet's buffered chunk menus, whose
@@ -1418,6 +1469,18 @@ mod tests {
 
         let deliver = |text: Result<&str, &str>, app: &str, paste_succeeds: bool| {
             let mut calls = Vec::new();
+            let mut paste = |text: &str, mode| {
+                calls.push(match mode {
+                    PasteMode::Return => "Return".into(),
+                    PasteMode::CopyOnly => format!("copy {text}"),
+                    _ => format!("paste {text}"),
+                });
+                if !paste_succeeds {
+                    return Err(eyre!("failed insertion"));
+                }
+                Ok(text.to_owned())
+            };
+            let mut pending = PendingSend::default();
             let result = text
                 .map(|text| CompletedTranscript {
                     raw: "yep".into(),
@@ -1443,20 +1506,13 @@ mod tests {
                     target: TranscriptionTarget::Paste,
                     result: Box::new(result),
                 },
-                &mut |text, mode| {
-                    calls.push(match mode {
-                        PasteMode::Return => "Return".into(),
-                        PasteMode::CopyOnly => format!("copy {text}"),
-                        _ => format!("paste {text}"),
-                    });
-                    if !paste_succeeds {
-                        return Err(eyre!("failed insertion"));
-                    }
-                    Ok(text.to_owned())
-                },
+                &mut paste,
                 &mut Some(LastDictation::new("older dictation".to_owned(), false)),
                 None,
+                &mut pending,
             );
+            // Return waits on the worker's loop, never inside the delivery.
+            pending.resolve(crate::dictation::context::frontmost_pid(), &mut paste, None);
             calls
         };
         assert_eq!(
@@ -1512,6 +1568,7 @@ mod tests {
             &mut |_, _| Err(eyre!("clipboard changed while Hex was preserving it")),
             &mut last_transcript,
             None,
+            &mut PendingSend::default(),
         );
 
         assert!(matches!(
@@ -1548,6 +1605,7 @@ mod tests {
                 },
                 &mut last_transcript,
                 None,
+                &mut PendingSend::default(),
             );
 
             assert!(matches!(event, WorkerEvent::Pasted { result: Ok(_), .. }));
@@ -1608,6 +1666,7 @@ mod tests {
                 },
                 &mut last_transcript,
                 Some(&history),
+                &mut PendingSend::default(),
             );
 
             assert!(matches!(
@@ -1640,32 +1699,9 @@ mod tests {
     /// the Return, so History records a dictation rather than a send.
     #[test]
     fn escape_after_release_pastes_a_yolo_dictation_without_return() {
-        use crate::dictation::yolo_mode::{ESCAPE_WINDOW, SendGate};
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static ESCAPES: AtomicU64 = AtomicU64::new(0);
-        let submitted = Instant::now() - ESCAPE_WINDOW;
-        let presses = std::cell::RefCell::new(Vec::new());
-        let mut paste = |text: &str, mode| {
-            presses
-                .borrow_mut()
-                .push((text.to_owned(), matches!(mode, PasteMode::Return)));
-            Ok(text.to_owned())
-        };
-
-        let gate = SendGate::on(&ESCAPES, submitted);
-        ESCAPES.fetch_add(1, Ordering::AcqRel);
-        assert!(!send_unless_escaped(gate, submitted, &mut paste));
-        assert!(presses.borrow().is_empty(), "no Return after an Escape");
-
-        let gate = SendGate::on(&ESCAPES, submitted);
-        assert!(send_unless_escaped(gate, submitted, &mut paste));
-        assert_eq!(*presses.borrow(), [(String::new(), true)]);
-
-        let failing = SendGate::on(&ESCAPES, submitted);
-        assert!(!send_unless_escaped(failing, submitted, &mut |_, _| Err(
-            eyre!("Return failed")
-        )));
-
+        use crate::dictation::yolo_mode::SendGate;
+        // Escape, a moved app, and a cancel are `pending_return`'s tests;
+        // here History tells a send from a dictation.
         let directory =
             std::env::temp_dir().join(format!("hex-parakeet-yolo-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&directory);
@@ -1951,6 +1987,215 @@ mod tests {
             }
             assert!(differences * 20 <= reference.len().max(20));
         }
+    }
+
+    /// Opt-in benchmark against the real Unified English GGUF model on a ~60 s
+    /// multi-sentence speech fixture built from `tests/fixtures/vocabulary/audio/`.
+    /// Measures before (whole-clip offline) vs after (background pause-chunking)
+    /// post-release latency, verifies exact parity against synchronous pause-split
+    /// offline decoding, and confirms short clips stay on the untouched offline path.
+    #[test]
+    #[ignore = "requires HEX_STREAM_MODEL pointing to parakeet-unified-en-0.6b-Q8_0.gguf"]
+    fn pause_chunks_cut_long_dictation_release_latency() {
+        use crate::transcription::engine::{Offline, Source, TranscriptionEngine};
+        use crate::transcription::pause_segmenter::PauseSegmenter;
+        use crate::transcription::{Transcriber, WarmTranscriber};
+
+        let selection = TranscriptionSelection::default();
+        let path = PathBuf::from(std::env::var("HEX_STREAM_MODEL").unwrap());
+        let mut model = Parakeet::load_from(&path, false, Some(&selection)).unwrap();
+        model
+            .session
+            .probe_stream(&model.stream_run_options(), &path);
+        let engine = TranscriptionEngine::start(WarmTranscriber::serving(Transcriber::Gguf(
+            Box::new(model),
+        )))
+        .unwrap();
+
+        let offline = || -> Offline {
+            let selection = selection.clone();
+            Box::new(move |model, samples| {
+                model
+                    .activate(&selection)
+                    .and_then(|model| model.transcribe(samples))
+                    .map_err(|error| error.to_string())
+            })
+        };
+
+        // Load real 16 kHz speech clips from tests/fixtures/vocabulary/audio/
+        // and stitch ~60 s of natural multi-sentence speech with 650 ms pauses
+        // every 4 utterances (~11-12 s) and a short ~5 s final tail.
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/vocabulary/audio");
+        let mut wavs: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| {
+                let path = entry.ok()?.path();
+                path.extension()
+                    .is_some_and(|ext| ext == "wav")
+                    .then_some(path)
+            })
+            .collect();
+        wavs.sort();
+        let mut long_clip = Vec::new();
+        let mut short_clip = Vec::new();
+        for (index, wav) in wavs.iter().take(22).enumerate() {
+            let mut reader = WavReader::open(wav).unwrap();
+            assert_eq!(reader.spec().sample_rate, 16_000);
+            let samples: Vec<f32> = reader
+                .samples::<i16>()
+                .map(|sample| f32::from(sample.unwrap()) / 32_768.0)
+                .collect();
+            if index < 3 {
+                short_clip.extend_from_slice(&samples);
+                short_clip.extend(std::iter::repeat_n(0.0_f32, 3_200));
+            }
+            long_clip.extend_from_slice(&samples);
+            // Every 4th utterance (~10-12 s), leave a clean 650 ms natural pause;
+            // otherwise a short 180 ms inter-sentence gap.
+            let gap = if (index + 1) % 4 == 0 && index + 1 < 22 {
+                10_400
+            } else {
+                2_880
+            };
+            long_clip.extend(std::iter::repeat_n(0.0_f32, gap));
+        }
+
+        // Warm the Metal graph on the same audio sizes.
+        let _ = engine
+            .finish_with(None, long_clip.clone(), offline())
+            .unwrap()
+            .wait()
+            .unwrap();
+
+        // 1. BEFORE: whole-clip offline decode (3 runs, median).
+        let mut before_runs = Vec::new();
+        let mut whole_text = String::new();
+        for _ in 0..3 {
+            let result = engine
+                .finish_with(None, long_clip.clone(), offline())
+                .unwrap()
+                .wait()
+                .unwrap();
+            assert_eq!(result.source, Source::Offline);
+            before_runs.push(result.finish_ms);
+            whole_text = result.text;
+        }
+        before_runs.sort();
+
+        // 2. Synchronous pause-split reference (exact cuts PauseSegmenter makes).
+        let mut segmenter = PauseSegmenter::for_dictation();
+        let mut cuts = Vec::new();
+        for block in long_clip.chunks(320) {
+            if let Some(cut) = segmenter.push(block) {
+                cuts.push(cut);
+            }
+        }
+        let mut sync_parts = Vec::new();
+        let mut start = 0;
+        for &cut in &cuts {
+            let chunk =
+                crate::transcription::engine::trim_leading_silence(long_clip[start..cut].to_vec());
+            let part = engine
+                .finish_with(None, chunk, offline())
+                .unwrap()
+                .wait()
+                .unwrap();
+            if !part.text.trim().is_empty() {
+                sync_parts.push(part.text.trim().to_string());
+            }
+            start = cut;
+        }
+        let tail_chunk =
+            crate::transcription::engine::trim_leading_silence(long_clip[start..].to_vec());
+        let tail_ref = engine
+            .finish_with(None, tail_chunk, offline())
+            .unwrap()
+            .wait()
+            .unwrap();
+        if !tail_ref.text.trim().is_empty() {
+            sync_parts.push(tail_ref.text.trim().to_string());
+        }
+        let sync_text = sync_parts.join(" ");
+
+        // 3. AFTER: background pause-chunking during capture (Live Text OFF).
+        let mut after_runs = Vec::new();
+        let mut chunked_text = String::new();
+        for _ in 0..3 {
+            assert!(
+                engine.begin().is_none(),
+                "Unified English skips live stream"
+            );
+            let mut chunks = engine.begin_pause_chunks().expect("pause chunks enabled");
+            let held = long_clip.len().saturating_sub(3_200);
+            let mut prev_submitted = 0;
+            for end in (2_560..=held).step_by(2_560) {
+                chunks.observe(&long_clip[..end]);
+                if chunks.submitted_chunks() > prev_submitted {
+                    prev_submitted = chunks.submitted_chunks();
+                    // Simulate speaker continuing to talk while chunk decodes in background.
+                    thread::sleep(std::time::Duration::from_millis(250));
+                }
+            }
+            chunks.observe(&long_clip[..held]);
+            thread::sleep(std::time::Duration::from_millis(250));
+            let result = engine
+                .finish_with_chunks(None, Some(chunks), long_clip.clone(), offline())
+                .unwrap()
+                .wait()
+                .unwrap();
+            assert_eq!(result.source, Source::Chunked);
+            after_runs.push(result.finish_ms);
+            chunked_text = result.text;
+        }
+        after_runs.sort();
+
+        // 4. Short clip (~6 s): ZERO background chunks, stays Source::Offline.
+        let mut short_chunks = engine.begin_pause_chunks().expect("pause chunks enabled");
+        short_chunks.observe(&short_clip);
+        assert_eq!(short_chunks.submitted_chunks(), 0);
+        let short_result = engine
+            .finish_with_chunks(None, Some(short_chunks), short_clip.clone(), offline())
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert_eq!(short_result.source, Source::Offline);
+
+        println!(
+            "LONG CLIP ({:.1}s, {} cuts, tail={:.1}s): BEFORE whole-clip={:?}ms (median={}ms) -> AFTER pause-chunks={:?}ms (median={}ms)",
+            long_clip.len() as f64 / 16_000.0,
+            cuts.len(),
+            (long_clip.len() - start) as f64 / 16_000.0,
+            before_runs,
+            before_runs[1],
+            after_runs,
+            after_runs[1],
+        );
+        println!(
+            "SHORT CLIP ({:.1}s): source={} finish_ms={}",
+            short_clip.len() as f64 / 16_000.0,
+            short_result.source.label(),
+            short_result.finish_ms,
+        );
+        println!("WHOLE:   {whole_text}");
+        println!("SYNC:    {sync_text}");
+        println!("CHUNKED: {chunked_text}");
+
+        // Exact string parity with synchronous pause-split offline decoding!
+        assert_eq!(chunked_text, sync_text);
+        // Closing punctuation preserved!
+        assert!(
+            chunked_text.ends_with('.')
+                || chunked_text.ends_with('?')
+                || chunked_text.ends_with('!'),
+            "missing closing punctuation: {chunked_text}"
+        );
+        // Significant post-release latency reduction!
+        assert!(
+            after_runs[1] < before_runs[1] / 2,
+            "expected >2x release speedup: before={}ms after={}ms",
+            before_runs[1],
+            after_runs[1]
+        );
     }
 
     #[cfg(hex_capture)]

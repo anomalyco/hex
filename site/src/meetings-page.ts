@@ -3,7 +3,7 @@
 // the build (scripts/meetings/build.ts) adds this below it: how Hex records a
 // meeting, where it runs, the CLI and MCP, and the questions, with a title,
 // description, and structured data that say the same. Checked against
-// docs/features/meetings.md: macOS, Windows, and Linux all ship it, and titles
+// docs: macOS, Windows, and Linux all ship it, and titles
 // and summaries come from Apple Intelligence on a Mac and from OpenCode, only
 // when turned on, elsewhere.
 import { withBase } from "./base"

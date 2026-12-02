@@ -56,3 +56,9 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
         "Mondja azt, hogy „my clipboard” diktálás közben, és a Hex idézőjelben oda illeszti, amit kimásolt",
     ),
 ];
+
+#[rustfmt::skip]
+pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Clipboard phrase", "Pano ifadesi"),
+    ("Say \"my clipboard\" while dictating and Hex pastes what you copied there, in quotes", "Dikte ederken “my clipboard” deyin, Hex kopyaladığınız şeyi oraya tırnak içinde yapıştırsın"),
+];

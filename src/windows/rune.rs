@@ -709,24 +709,37 @@ fn tray_view_for(published: &Published, dictation_audio: Option<bool>) -> TrayVi
 /// build.rs) for the taskbar, Alt-Tab, and the caption, so they match the
 /// exe in Explorer and Task Manager. Windows picks the frame that fits each
 /// size and DPI.
+///
+/// Closing the settings window destroys the native window and the next open
+/// makes another, but a window never frees the icons it was given. Load each
+/// size once and hand the same icons to every window, so reopening does not
+/// leak handles. Not `LR_SHARED`: a shared icon is cached by name alone and
+/// would come back at whichever size was loaded first.
 fn apply_window_icon(hwnd: HWND) {
     const APP_ICON: u16 = 1;
+    thread_local! {
+        /// The small and big icons, loaded on the first window. UI-thread only.
+        static ICONS: std::cell::OnceCell<[isize; 2]> = const { std::cell::OnceCell::new() };
+    }
     unsafe {
         let module = GetWindowLongPtrW(hwnd, GWLP_HINSTANCE) as HINSTANCE;
-        for (kind, width, height) in [
-            (ICON_SMALL, SM_CXSMICON, SM_CYSMICON),
-            (ICON_BIG, SM_CXICON, SM_CYICON),
-        ] {
-            let icon = LoadImageW(
-                module,
-                APP_ICON as usize as *const u16,
-                IMAGE_ICON,
-                GetSystemMetrics(width),
-                GetSystemMetrics(height),
-                LR_DEFAULTCOLOR,
-            );
-            if !icon.is_null() {
-                SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+        let icons = ICONS.with(|icons| {
+            *icons.get_or_init(|| {
+                [(SM_CXSMICON, SM_CYSMICON), (SM_CXICON, SM_CYICON)].map(|(width, height)| {
+                    LoadImageW(
+                        module,
+                        APP_ICON as usize as *const u16,
+                        IMAGE_ICON,
+                        GetSystemMetrics(width),
+                        GetSystemMetrics(height),
+                        LR_DEFAULTCOLOR,
+                    ) as isize
+                })
+            })
+        });
+        for (kind, icon) in [ICON_SMALL, ICON_BIG].into_iter().zip(icons) {
+            if icon != 0 {
+                SendMessageW(hwnd, WM_SETICON, kind as usize, icon);
             }
         }
     }

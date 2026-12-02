@@ -47,6 +47,7 @@ use rune::{
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant};
 
 use super::controls::{CAPSULE, Paint, PushSize, status_dot};
+use super::glass;
 use crate::app_settings::{MeetingIndicatorCorner, MeetingPolicy, MeetingProviderChoice};
 use crate::calendar::CalendarMeeting;
 use crate::desktop::i18n::{tr, tr_fill};
@@ -64,6 +65,7 @@ mod offer_surface;
 mod panel;
 mod placement;
 mod presence;
+mod radar;
 mod screen;
 mod stage;
 mod state;
@@ -236,6 +238,7 @@ struct Capsule {
     /// The whole surface arriving and leaving, and its lines changing.
     surface: presence::Surface,
     live: Live,
+    radar: radar::CardState,
     waveform: Option<Box<waveform::Listening>>,
     commands: SyncSender<ControllerCommand>,
     hide: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -629,6 +632,7 @@ impl Pill {
         let pill = self.clone();
         std::thread::spawn(move || {
             let mut reader = meeting::TranscriptReader::default();
+            let mut radar_session = meeting::radar::RadarSession::new();
             while pill.records(&id) {
                 std::thread::sleep(Duration::from_secs(1));
                 if pill.reconcile().as_ref() != Some(&id) {
@@ -641,11 +645,28 @@ impl Pill {
                         continue;
                     }
                 };
+                let radar_update = radar_session.observe(&id, &entries);
                 let id = id.clone();
-                pill.handle.update(move |capsule, _| {
+                pill.handle.update(move |capsule, tx| {
                     if matches!(&capsule.state, State::Recording { recording: Recording { id: shown, .. }, .. } if *shown == id)
                     {
                         capsule.live.entries = entries;
+                        match radar_update {
+                            Some(meeting::radar::RadarUpdate::Triggered(alert)) => {
+                                capsule.radar.show(alert);
+                                capsule.stir(tx);
+                            }
+                            Some(meeting::radar::RadarUpdate::PreviewUpdated {
+                                term,
+                                speaker,
+                                context,
+                            }) => {
+                                if capsule.radar.update_preview(&term, speaker, context) {
+                                    capsule.stir(tx);
+                                }
+                            }
+                            None => {}
+                        }
                         // The call's first words make the open panel's foot taller.
                         #[cfg(target_os = "windows")]
                         capsule.fit_recording_window();
@@ -700,6 +721,7 @@ impl MeetingCapsules {
                     stage: Default::default(),
                     surface: Default::default(),
                     live: Live::default(),
+                    radar: Default::default(),
                     waveform: None,
                     commands: commands.clone(),
                     hide: None,
@@ -1131,6 +1153,7 @@ fn poll(capsule: &mut Capsule, now: f64, tx: &mut Tx) -> bool {
     capsule.dock();
     let mut changed = staged;
     changed |= waveform::poll(capsule, now, tx);
+    changed |= radar::poll(capsule, tx);
     // Windows: once the surface has landed, a window kept large for a
     // closing panel can shrink to the pill it now draws. The waveform may
     // still be moving, so this reads the surface alone.
@@ -1171,10 +1194,10 @@ fn view_body(capsule: &Capsule, cx: &mut Cx<Capsule>) -> El {
         capsule.drawn(),
         Some(State::Recording { .. } | State::Finalizing { .. } | State::Ready { .. })
     ) || cx.system_dark();
-    let p = Paint::new(dark, cx.env().scale);
+    let p = glass::paint(dark, cx.env().scale);
     if let Some(el) = offer_surface::transition(
         capsule,
-        Paint::new(cx.system_dark(), cx.env().scale),
+        glass::paint(cx.system_dark(), cx.env().scale),
         Paint::new(true, cx.env().scale),
     ) {
         return el;
@@ -1391,7 +1414,7 @@ fn pill_body(p: Paint, dot: El, title: &str, subtitle: &str) -> El {
     let c = &p.k.c;
     // A status named by its title, announced when the capsule's title
     // changes; the subtitle stays readable inside it.
-    row()
+    let body = row()
         .key("pill")
         .role("status")
         .label(title)
@@ -1400,31 +1423,32 @@ fn pill_body(p: Paint, dot: El, title: &str, subtitle: &str) -> El {
         .pl(CAPSULE.text_rail())
         .pr(ACTIONS_INSET)
         .center_y()
-        .radius(panel_radius(p))
-        .fill(c.bg_base)
-        .border(p.hair, c.border_base)
-        .child(dot)
-        .child(
-            col()
-                .key("lines")
-                .grow(1.0)
-                .min_w(0.0)
-                .child(
-                    text(title.to_owned())
-                        .key("title")
-                        .truncate()
-                        .font(p.k.ty.ui_medium)
-                        .color(p.text())
-                        .a11y_hidden(),
-                )
-                .children((!subtitle.is_empty()).then(|| {
-                    text(subtitle.to_owned())
-                        .key("subtitle")
-                        .truncate()
-                        .font(p.k.ty.small)
-                        .color(p.faint())
-                })),
-        )
+        .radius(panel_radius(p));
+    glass::dress(body, glass::Lift::Pill, |body| {
+        body.fill(c.bg_base).border(p.hair, c.border_base)
+    })
+    .child(dot)
+    .child(
+        col()
+            .key("lines")
+            .grow(1.0)
+            .min_w(0.0)
+            .child(
+                text(title.to_owned())
+                    .key("title")
+                    .truncate()
+                    .font(p.k.ty.ui_medium)
+                    .color(p.text())
+                    .a11y_hidden(),
+            )
+            .children((!subtitle.is_empty()).then(|| {
+                text(subtitle.to_owned())
+                    .key("subtitle")
+                    .truncate()
+                    .font(p.k.ty.small)
+                    .color(p.faint())
+            })),
+    )
 }
 
 #[cfg(test)]
@@ -1524,6 +1548,7 @@ mod tests {
             stage: Default::default(),
             surface: presence::Surface::shown(),
             live: Live::default(),
+            radar: Default::default(),
             waveform: None,
             commands,
             hide: None,
@@ -1756,7 +1781,7 @@ mod tests {
     }
 
     #[test]
-    fn an_automatic_recording_says_so_at_first() {
+    fn an_automatic_recording_says_so_in_the_open_panel_at_first() {
         let recording = |started| {
             Kind::Recording(Recording {
                 id: "m".into(),
@@ -1767,10 +1792,13 @@ mod tests {
             })
         };
         let (mut rt, _, _) = runtime(recording(Instant::now()), false, true, RECORDING);
-        assert!(texts(&rt).contains(&"Started automatically".to_string()));
-        // Open, it says so under the header.
+        // At rest the pill is the meter and the time: no line it would cut.
+        assert!(rt.find("notice").is_none());
+        assert!(!texts(&rt).iter().any(|text| text.contains("automatically")));
+        // Open, it says so under the header, where it fits.
         open_recording(&mut rt);
         assert!(rt.find("notice-line").is_some());
+        assert!(texts(&rt).contains(&"Started automatically".to_string()));
         let earlier = Instant::now() - AUTOMATIC_LABEL - Duration::from_secs(1);
         let (rt, _, _) = runtime(recording(earlier), false, true, RECORDING);
         assert!(!texts(&rt).iter().any(|text| text.contains("automatically")));
@@ -1789,6 +1817,8 @@ mod tests {
             "{:?}",
             texts(&rt)
         );
+        // The warning stays on the resting pill, beside the meter.
+        assert!(rt.find("notice-lane").is_some());
     }
 
     #[test]

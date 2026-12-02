@@ -1009,13 +1009,13 @@ pub(crate) mod tests {
     fn a_wsl_service_maps_a_capture_folder_into_its_distribution() {
         let root = state_root("wsl-directory");
         let service = Service {
-            wsl: Some(WslHome::for_test(root.join("home"), "/home/dax")),
+            wsl: Some(WslHome::for_test(root.join("home"), "/home/user")),
             ..fixture("http://127.0.0.1:1/")
         };
         assert!(service.is_wsl());
         assert_eq!(
-            service.wsl_directory(Path::new(r"C:\Users\dax\captures\a.scrawl")),
-            Some("/mnt/c/Users/dax/captures/a.scrawl".into())
+            service.wsl_directory(Path::new(r"C:\Users\user\captures\a.scrawl")),
+            Some("/mnt/c/Users/user/captures/a.scrawl".into())
         );
         assert_eq!(service.wsl_directory(Path::new(r"\\server\share\a")), None);
         let windows = fixture("http://127.0.0.1:1/");
@@ -1029,7 +1029,7 @@ pub(crate) mod tests {
         let root = state_root("wsl-workspace");
         let (url, server) = serve(vec![("GET /api/model".into(), 200, "{}".into())]);
         let service = Service {
-            wsl: Some(WslHome::for_test(root.join("home"), "/home/dax")),
+            wsl: Some(WslHome::for_test(root.join("home"), "/home/user")),
             ..fixture(&url)
         };
         let windows = root.join("windows");
@@ -1044,7 +1044,7 @@ pub(crate) mod tests {
             )
             .unwrap();
         let (headers, _) = server.join().unwrap().remove(0);
-        let linux = "/home/dax/.local/share/hex/opencode";
+        let linux = "/home/user/.local/share/hex/opencode";
         assert!(headers.contains(&format!(
             "x-opencode-directory: {}\r\n",
             encode_uri_component(linux)
@@ -1062,7 +1062,7 @@ pub(crate) mod tests {
         let url = format!("http://{}/", closed.local_addr().unwrap());
         drop(closed);
         let service = Service {
-            wsl: Some(WslHome::for_test(root.join("home"), "/home/dax")),
+            wsl: Some(WslHome::for_test(root.join("home"), "/home/user")),
             ..fixture(&url)
         };
         let windows = root.join("windows");
@@ -1096,7 +1096,7 @@ pub(crate) mod tests {
             ("GET /api/model".into(), 404, "{}".into()),
         ]);
         let service = Service {
-            wsl: Some(WslHome::for_test(root.join("home"), "/home/dax")),
+            wsl: Some(WslHome::for_test(root.join("home"), "/home/user")),
             ..fixture(&url)
         };
         let windows = root.join("windows");
@@ -1128,8 +1128,8 @@ pub(crate) mod tests {
         let service = fixture("http://127.0.0.1:1/");
         let wsl = || Service {
             wsl: Some(WslHome::for_test(
-                PathBuf::from(r"\\wsl.localhost\Ubuntu\home\dax"),
-                "/home/dax",
+                PathBuf::from(r"\\wsl.localhost\Ubuntu\home\user"),
+                "/home/user",
             )),
             ..service.clone()
         };

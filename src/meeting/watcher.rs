@@ -59,6 +59,9 @@ pub(crate) enum ControllerCommand {
     /// Leave Hex's microphone out of the recording under way, or put it
     /// back (Labs › Mute the microphone while recording, macOS).
     SetMicrophoneMuted(bool),
+    /// Silence call playback to ears while Hex keeps recording and
+    /// transcribing, or restore it (Labs › Meeting radar, macOS).
+    SetPlaybackMuted(bool),
     Summarize(String),
     /// Record a calendar meeting from its reminder, first opening its call
     /// link when `join`.
@@ -187,6 +190,7 @@ struct ActiveRecording {
 impl ActiveRecording {
     /// Request a stop and end the snooze; the worker confirms when capture ends.
     fn end(&self, detector: &mut MeetingDetector, events: &SyncSender<ControllerEvent>) {
+        crate::meeting::radar::set_playback_muted(false);
         if !self.stop.swap(true, Ordering::Relaxed) {
             detector.recording_stopped();
             let _ = events.send(ControllerEvent::Stopping);
@@ -275,6 +279,7 @@ pub(crate) fn controller_loop(
         // recording does not silently mute it again. The sink reads the same
         // gate with each packet, so audio is already back by then.
         crate::meeting::capture::reconcile_microphone_mute(crate::labs::meeting_microphone_mute());
+        crate::meeting::radar::reconcile_lab(crate::labs::meeting_radar());
         poll_import(&mut importing, &events);
         let requested_commands = meeting_requests
             .try_iter()
@@ -291,6 +296,9 @@ pub(crate) fn controller_loop(
                 }
                 MeetingRequest::SetMicrophoneMuted(muted) => {
                     ControllerCommand::SetMicrophoneMuted(muted)
+                }
+                MeetingRequest::SetPlaybackMuted(muted) => {
+                    ControllerCommand::SetPlaybackMuted(muted)
                 }
             });
         for command in commands.try_iter().take(8).chain(requested_commands) {
@@ -560,6 +568,15 @@ fn handle_command(
                 muted,
             ) {
                 tracing::info!(muted, "meeting microphone mute set");
+            }
+        }
+        ControllerCommand::SetPlaybackMuted(muted) => {
+            if crate::meeting::radar::request_playback_mute(
+                recording.is_some(),
+                crate::labs::meeting_radar(),
+                muted,
+            ) {
+                tracing::info!(muted, "meeting playback mute set");
             }
         }
         ControllerCommand::Summarize(id) => start_notes(id, events),
@@ -847,6 +864,7 @@ fn start_recording(
     // recording. Every recording begins with the microphone in.
     reminders.scheduler.clear();
     crate::meeting::capture::set_microphone_muted(false);
+    crate::meeting::radar::set_playback_muted(false);
     if automatic {
         tracing::info!(
             source = start.app_label,
@@ -945,6 +963,7 @@ fn poll_recording(
             .ok_or_else(|| eyre!("recording disappeared"))?;
         // Labs › Mute the microphone while recording ends with its recording.
         crate::meeting::capture::set_microphone_muted(false);
+        crate::meeting::radar::set_playback_muted(false);
         match active
             .worker
             .join()

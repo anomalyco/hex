@@ -15,6 +15,9 @@ const BASE: [f32; 4] = [0.55, 0.42, 0.3, 0.2];
 const SPATIAL: [f32; 4] = [1.4, 2.4, 3.8, 5.6];
 const START_WIDTH: f32 = 30.0;
 const ENTER: f32 = 0.42;
+/// A crisp start's arrival (Labs › Liquid Glass HUD): the capsule is there,
+/// sharp and whole, within a few frames.
+const LAND: Spec = Spec::new(0.08, 0.0);
 const WIPE: f32 = 0.3;
 const PASS_INSET: f32 = 9.0;
 const PHOSPHOR_HEAD: f32 = 0.15;
@@ -423,6 +426,10 @@ pub struct Scope {
     softness: Spring,
     cool: Spring,
     fail: Spring,
+    /// Whether a recording starts crisp (Labs › Liquid Glass HUD): the
+    /// capsule lands at once and the field is live from its first frame,
+    /// with no sweep to wait for.
+    crisp_start: bool,
 }
 
 impl Scope {
@@ -464,6 +471,7 @@ impl Scope {
             softness: Spring::at(HIDDEN_SOFTNESS),
             cool: Spring::at(0.0),
             fail: Spring::at(0.0),
+            crisp_start: false,
         };
         scope.resize();
         scope
@@ -473,8 +481,10 @@ impl Scope {
     /// The auto level remembers the speaker.
     pub fn restart(&mut self, reduce_motion: bool) {
         let auto = self.auto;
+        let crisp_start = self.crisp_start;
         *self = Self::new(self.tuning);
         self.auto = auto;
+        self.crisp_start = crisp_start;
         if reduce_motion {
             self.scale.jump(1.0);
             self.softness.jump(0.0);
@@ -527,6 +537,11 @@ impl Scope {
 
     pub fn tuning(&self) -> Tuning {
         self.tuning
+    }
+
+    /// Makes a recording's start crisp, or stock (Labs › Liquid Glass HUD).
+    pub fn set_crisp_start(&mut self, crisp: bool) {
+        self.crisp_start = crisp;
     }
 
     /// The 0–1 level the voice follows now, before the gain.
@@ -706,12 +721,16 @@ impl Scope {
             self.cool.step_to(cool, REDUCED_FADE, h);
             self.fail.step_to(fail, REDUCED_FADE, h);
         } else {
+            // A crisp recording's capsule lands; everything else, and its
+            // leaving, eases as stock.
+            let lands = self.crisp_start && frame.visible && self.stage == Stage::Recording;
+            let (arrive, settle) = if lands { (LAND, LAND) } else { (fade, bouncy) };
             self.width.step_to(width, bouncy, h);
-            self.opacity.step_to(shown, fade, h);
+            self.opacity.step_to(shown, arrive, h);
             self.scale
-                .step_to(if frame.visible { 1.0 } else { HIDDEN_SCALE }, bouncy, h);
+                .step_to(if frame.visible { 1.0 } else { HIDDEN_SCALE }, settle, h);
             self.softness
-                .step_to(if frame.visible { 0.0 } else { HIDDEN_SOFTNESS }, fade, h);
+                .step_to(if frame.visible { 0.0 } else { HIDDEN_SOFTNESS }, arrive, h);
             self.cool.step_to(cool, fade, h);
             self.fail.step_to(fail, fade, h);
         }
@@ -801,6 +820,8 @@ impl Scope {
         match self.stage {
             Stage::Failed => still(1.0),
             _ if self.reduce_motion => still(1.0),
+            // A crisp start shows the whole field at once: no sweep.
+            Stage::Recording if self.crisp_start => still(1.0),
             Stage::Recording => Scan {
                 helix: 1.0,
                 decay: 1.0,

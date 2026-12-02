@@ -33,8 +33,9 @@ const TILE: &str = "p-huddle_peer_tile";
 const NAME_OVERLAY: &str = "p-huddle_peer_tile__name_overlay";
 /// The class an overlay inside a tile carries while its person speaks.
 const SPEAKING: &str = "p-huddle_peer_tile__overlay--active_speaker";
-/// What every tile's DOM id starts with.
-const TILE_ID: &str = "huddle-grid-gridcell-";
+/// What every tile's DOM id starts with, and so what UI Automation is
+/// asked to find on Windows.
+pub(super) const TILE_ID: &str = "huddle-grid-gridcell-";
 /// What the user's own tile's DOM id starts with.
 const OWN_TILE_ID: &str = "huddle-grid-gridcell-self_";
 
@@ -168,13 +169,18 @@ fn profile_name(label: &str) -> Option<&str> {
         .find_map(|ending| name.strip_suffix(ending))
 }
 
+/// Whether `node` is the root Accessibility element of a Slack huddle tile.
+pub(super) fn is_tile_node(node: &Node) -> bool {
+    node.role.as_deref() == Some("AXCell") && has_class(node, TILE)
+}
+
 /// The tiles in one window, in the order the page has them. A tile is not
 /// looked into for more tiles.
 fn tiles(window: &Node) -> Vec<&Node> {
     let mut found = Vec::new();
     let mut stack = vec![window];
     while let Some(node) = stack.pop() {
-        if node.role.as_deref() == Some("AXCell") && has_class(node, TILE) {
+        if is_tile_node(node) {
             found.push(node);
         } else {
             stack.extend(node.children.iter().rev());

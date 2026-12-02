@@ -389,6 +389,9 @@ pub(super) enum HudDemo {
 pub(super) struct HudLab {
     pub(super) tuning: crate::rune_hud::dot_scope::Tuning,
     pub(super) demo: HudDemo,
+    /// The Recording demo acts as if the shortcut is held, so hovering the
+    /// HUD shows Lock -> Submit while Labs › Liquid Glass HUD is on.
+    pub(super) hold: bool,
 }
 
 /// The Voice Filter pane's demo controls (`hex_microphone`'s demo functions).
@@ -638,6 +641,10 @@ pub(super) enum MeetingRequest {
     /// Leave Hex's microphone out of the recording under way, or put it back
     /// (macOS; Labs › Mute the microphone while recording).
     SetMicrophoneMuted(bool),
+    /// Mute call playback to ears while recording continues, or restore it
+    /// (macOS; Labs › Meeting radar).
+    #[allow(dead_code)]
+    SetPlaybackMuted(bool),
     Rename {
         id: String,
         title: String,

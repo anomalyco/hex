@@ -9,6 +9,11 @@ import type {
   ModelId,
   ModelInfo,
   ModelProgress,
+  StreamCreateOptions as PromiseStreamCreateOptions,
+  StreamEvent,
+  StreamHandle as PromiseStreamHandle,
+  StreamResult,
+  StreamSamples,
   TranscriptionRequest,
   TranscriptionResult,
   TranscriberOptions as PromiseTranscriberOptions,
@@ -78,6 +83,24 @@ export interface ListModelsOptions {
   readonly language?: string
 }
 
+export type StreamCreateOptions = Omit<PromiseStreamCreateOptions, "signal">
+
+export interface StreamFinishOptions {
+  readonly process?: "global"
+}
+
+export interface StreamHandle extends Omit<
+  PromiseStreamHandle,
+  "events" | "pushSamples" | "heartbeat" | "finish" | "cancel"
+> {
+  /** A new subscription replacing the previous one; ends after `final`, `error`, or `cancelled`. */
+  readonly events: () => Stream.Stream<StreamEvent, HexError>
+  readonly pushSamples: (samples: StreamSamples) => Effect.Effect<void, HexError>
+  readonly heartbeat: () => Effect.Effect<void, HexError>
+  readonly finish: (options?: StreamFinishOptions) => Effect.Effect<StreamResult, HexError>
+  readonly cancel: () => Effect.Effect<void, HexError>
+}
+
 export interface Interface {
   readonly health: () => Effect.Effect<Health, HexError>
   readonly capabilities: () => Effect.Effect<Capabilities, HexError>
@@ -88,6 +111,9 @@ export interface Interface {
   readonly transcribe: (
     request: Omit<TranscriptionRequest, "signal">,
   ) => Effect.Effect<TranscriptionResult, HexError>
+  readonly streams: {
+    readonly create: (options: StreamCreateOptions) => Effect.Effect<StreamHandle, HexError>
+  }
 }
 
 export interface Host {
@@ -133,6 +159,30 @@ const fromPromise = <A>(
   operation: (signal: AbortSignal) => Promise<A>,
 ): Effect.Effect<A, HexError> => Effect.tryPromise({ try: operation, catch: toHexError })
 
+const makeStreamHandle = (stream: PromiseStreamHandle): StreamHandle => ({
+  id: stream.id,
+  ownerToken: stream.ownerToken,
+  model: stream.model,
+  language: stream.language,
+  sampleRate: stream.sampleRate,
+  sampleFormat: stream.sampleFormat,
+  partials: stream.partials,
+  leaseMs: stream.leaseMs,
+  events: () => Stream.fromAsyncIterable(stream.events(), toHexError),
+  pushSamples: Effect.fn("Hex.streams.pushSamples")(function* (samples) {
+    return yield* fromPromise((signal) => stream.pushSamples(samples, { signal }))
+  }),
+  heartbeat: Effect.fn("Hex.streams.heartbeat")(function* () {
+    return yield* fromPromise((signal) => stream.heartbeat({ signal }))
+  }),
+  finish: Effect.fn("Hex.streams.finish")(function* (options) {
+    return yield* fromPromise((signal) => stream.finish({ ...options, signal }))
+  }),
+  cancel: Effect.fn("Hex.streams.cancel")(function* () {
+    return yield* fromPromise((signal) => stream.cancel({ signal }))
+  }),
+})
+
 const makeClient = (client: Awaited<ReturnType<typeof createPromiseHost>>["client"]): Interface => ({
   health: Effect.fn("Hex.health")(function* () {
     return yield* fromPromise((signal) => client.health({ signal }))
@@ -162,6 +212,12 @@ const makeClient = (client: Awaited<ReturnType<typeof createPromiseHost>>["clien
   transcribe: Effect.fn("Hex.transcribe")(function* (request) {
     return yield* fromPromise((signal) => client.transcribe({ ...request, signal }))
   }),
+  streams: {
+    create: Effect.fn("Hex.streams.create")(function* (options) {
+      const stream = yield* fromPromise((signal) => client.streams.create({ ...options, signal }))
+      return makeStreamHandle(stream)
+    }),
+  },
 })
 
 export function create(options: TranscriberOptions): Effect.Effect<Transcriber, HexError, Scope.Scope>

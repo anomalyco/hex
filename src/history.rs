@@ -315,6 +315,11 @@ pub struct HistoryStore {
     /// record, delete, edit, clear, prune, retention change, or a reread of
     /// another process's write. The History pane searches again only then.
     revision: u64,
+    /// Whether a record waits for the history worker to save it, so a paste
+    /// never waits on the file ([`History`] sets it once its worker runs).
+    defer_saves: bool,
+    /// A deferred record not yet on disk.
+    unsaved: bool,
 }
 
 fn file_state(path: &std::path::Path) -> Option<(SystemTime, u64)> {
@@ -343,6 +348,8 @@ impl HistoryStore {
             prune_error_reported: false,
             file_state: None,
             revision: 0,
+            defer_saves: false,
+            unsaved: false,
         };
         store.file_state = file_state(&store.path);
         match fs::read(&store.path) {
@@ -376,6 +383,12 @@ impl HistoryStore {
     /// Rereads the file if another process wrote it since this store last
     /// read or wrote it. An unreadable file keeps the entries in memory.
     pub fn sync(&mut self) {
+        // A deferred record is saved before anything rereads the file, so a
+        // reread can never drop it.
+        if let Err(error) = self.save_unsaved() {
+            tracing::debug!(%error, "could not save history; keeping it in memory");
+            return;
+        }
         let current = file_state(&self.path);
         if current == self.file_state {
             return;
@@ -486,7 +499,7 @@ impl HistoryStore {
             versions: Vec::new(),
         });
         self.prune(now_ms);
-        self.persist()?;
+        self.save_record()?;
         // Labs › Dictation stats: a daily rollup that outlives retention. It
         // holds no text or applications, and never fails a record: capture
         // and paste never wait on this file.
@@ -831,6 +844,41 @@ impl HistoryStore {
         changed
     }
 
+    /// Labs › YOLO mode: a send whose Return never went (Escape, another app
+    /// in front, or a newer dictation) is recorded as a dictation.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn mark_unsent(&mut self, id: u64) -> io::Result<bool> {
+        let Some(entry) = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.id == id && entry.kind == HistoryKind::Send)
+        else {
+            return Ok(false);
+        };
+        entry.kind = HistoryKind::Dictation;
+        self.save_record()?;
+        Ok(true)
+    }
+
+    /// A record's save: left for the history worker while one runs, so the
+    /// paste that recorded it never waits on the file; saved now otherwise.
+    fn save_record(&mut self) -> io::Result<()> {
+        if !self.defer_saves {
+            return self.persist();
+        }
+        self.touch();
+        self.unsaved = true;
+        Ok(())
+    }
+
+    /// Saves a deferred record, if one waits.
+    pub fn save_unsaved(&mut self) -> io::Result<()> {
+        if self.unsaved {
+            self.persist()?;
+        }
+        Ok(())
+    }
+
     /// Saves the entries. Every change to them goes through here, so it
     /// moves the revision whether or not the save works (a failed save may
     /// keep the change, as a record does, or roll it back).
@@ -854,6 +902,7 @@ impl HistoryStore {
         }
         fs::rename(&temporary, &self.path)?;
         self.file_state = file_state(&self.path);
+        self.unsaved = false;
         self.prune_pending = false;
         self.prune_error_reported = false;
         // Whatever left History, or lost its audio, loses its file.
@@ -874,12 +923,15 @@ impl HistoryStore {
     }
 }
 
-/// Thread-safe shared handle over one history store.
+/// Thread-safe shared handle over one history store. Its worker prunes
+/// expired entries and saves records in the background, coalescing a burst
+/// into one write.
 #[derive(Clone)]
 pub struct History {
     store: Arc<Mutex<HistoryStore>>,
-    // Only handles own senders: dropping the last clone wakes and stops the worker.
-    _shutdown: mpsc::Sender<()>,
+    /// Asks the worker to save a deferred record. Only handles own senders:
+    /// dropping the last clone saves what is left and stops the worker.
+    saves: mpsc::Sender<()>,
 }
 
 impl History {
@@ -893,27 +945,39 @@ impl History {
         clock: impl Fn() -> u64 + Send + 'static,
     ) -> Self {
         let store = Arc::new(Mutex::new(store));
-        let (shutdown, stopped) = mpsc::channel();
+        let (saves, requests) = mpsc::channel();
         let worker_store = Arc::clone(&store);
-        if let Err(error) = thread::Builder::new()
+        let spawned = thread::Builder::new()
             .name("history-retention".into())
             .spawn(move || {
-                while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(interval) {
-                    let mut store = match worker_store.try_lock() {
-                        Ok(store) => store,
-                        Err(TryLockError::WouldBlock) => continue,
-                        Err(TryLockError::Poisoned(error)) => error.into_inner(),
-                    };
-                    store.expire_shared(clock());
+                loop {
+                    match requests.recv_timeout(interval) {
+                        Ok(()) => save_unsaved(&worker_store),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            let mut store = match worker_store.try_lock() {
+                                Ok(store) => store,
+                                Err(TryLockError::WouldBlock) => continue,
+                                Err(TryLockError::Poisoned(error)) => error.into_inner(),
+                            };
+                            store.expire_shared(clock());
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            save_unsaved(&worker_store);
+                            return;
+                        }
+                    }
                 }
-            })
-        {
-            tracing::warn!(%error, "could not start history retention worker");
+            });
+        match spawned {
+            Ok(_) => {
+                store
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .defer_saves = true;
+            }
+            Err(error) => tracing::warn!(%error, "could not start history retention worker"),
         }
-        Self {
-            store,
-            _shutdown: shutdown,
-        }
+        Self { store, saves }
     }
 
     /// Open the default store in Application Support.
@@ -922,8 +986,30 @@ impl History {
         Ok(Self::new(HistoryStore::open(path, retention, now_ms())))
     }
 
+    /// Records `draft` in memory at once; the worker saves it right after.
     pub fn record(&self, draft: HistoryDraft) -> io::Result<Option<u64>> {
-        self.synced().record(draft, now_ms())
+        let recorded = self.synced().record(draft, now_ms());
+        let _ = self.saves.send(());
+        recorded
+    }
+
+    /// Labs › YOLO mode: entry `id` was a send whose Return never went.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn mark_unsent(&self, id: u64) {
+        match self.synced().mark_unsent(id) {
+            Ok(true) => {
+                let _ = self.saves.send(());
+            }
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "could not record an unsent YOLO dictation"),
+        }
+    }
+
+    /// Saves a record still waiting for the worker: before the process ends,
+    /// so quitting never loses one.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn flush(&self) {
+        save_unsaved(&self.store);
     }
 
     pub fn delete(&self, id: u64) -> io::Result<bool> {
@@ -1026,6 +1112,32 @@ impl History {
         let mut store = self.store.lock().unwrap_or_else(|error| error.into_inner());
         store.sync();
         store
+    }
+}
+
+impl Drop for History {
+    /// The last handle saves what the worker hasn't yet, on every OS: a
+    /// process that ends right after a record never loses it. Earlier clones
+    /// leave it to the worker.
+    fn drop(&mut self) {
+        // This handle and the worker's.
+        if Arc::strong_count(&self.store) <= 2 {
+            save_unsaved(&self.store);
+        }
+    }
+}
+
+/// Saves `store`'s deferred record, logging a failure: the entry stays in
+/// memory and the next save writes it.
+fn save_unsaved(store: &Mutex<HistoryStore>) {
+    let mut store = store.lock().unwrap_or_else(|error| error.into_inner());
+    let started = std::time::Instant::now();
+    match store.save_unsaved() {
+        Ok(()) => tracing::trace!(
+            history_save_ms = started.elapsed().as_millis(),
+            "saved history"
+        ),
+        Err(error) => tracing::warn!(%error, "could not save history; will retry"),
     }
 }
 

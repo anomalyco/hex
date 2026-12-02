@@ -23,6 +23,7 @@ mod found;
 mod found_choice;
 mod fun;
 mod general;
+pub(crate) mod glass;
 mod history;
 #[cfg_attr(target_os = "linux", path = "rune_ui/linux_host.rs")]
 #[cfg_attr(target_os = "windows", path = "rune_ui/windows_host.rs")]
@@ -732,6 +733,10 @@ impl Ui {
     fn with(settings: AppSettings, service: Service) -> Self {
         let modes = modes::ModesPane::new(&settings);
         let vocabulary = vocabulary::VocabularyEditor::new(&settings.vocabulary);
+        let mut meetings = meetings::MeetingsPane::default();
+        meetings
+            .radar_terms
+            .sync(&settings.labs.meeting_radar_terms);
         Self {
             settings,
             #[cfg(test)]
@@ -787,7 +792,7 @@ impl Ui {
             first_run: None,
             platform: platform::PlatformState::new(platform::Capabilities::current()),
             host: platform::PlatformHost::Local(Default::default()),
-            meetings: meetings::MeetingsPane::default(),
+            meetings,
             activity: activity::ActivityPane::default(),
             hud_copied: false,
             hud_saved: false,
@@ -856,6 +861,10 @@ impl Ui {
             self.vocabulary.reload(&candidate.vocabulary);
         }
         self.lab_store.rebase_labs(&submitted.labs, &candidate.labs);
+        self.meetings.radar_terms.rebase(
+            &submitted.labs.meeting_radar_terms,
+            &candidate.labs.meeting_radar_terms,
+        );
         self.settings = candidate;
         self.modes.committed(&self.settings);
         self.draft_since = None;
@@ -877,6 +886,9 @@ impl Ui {
         self.modes.project(&mut candidate);
         candidate.vocabulary = self.vocabulary.project();
         self.lab_store.project(&mut candidate);
+        if let Some(terms) = self.meetings.radar_terms.project() {
+            candidate.labs.meeting_radar_terms = terms;
+        }
         candidate
     }
 
@@ -1079,6 +1091,16 @@ impl Ui {
             // elsewhere resyncs it, dropping a stale draft.
             self.lab_store
                 .follow_saved(&self.settings.labs, &service.labs, drafts.labs);
+            if !self
+                .meetings
+                .radar_terms
+                .dirty(&self.settings.labs.meeting_radar_terms)
+                && service.labs.meeting_radar_terms != self.settings.labs.meeting_radar_terms
+            {
+                self.meetings
+                    .radar_terms
+                    .sync(&service.labs.meeting_radar_terms);
+            }
             self.settings = service.clone();
             self.settings_changed();
         }
@@ -1224,7 +1246,8 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
     }
     if let Some(modal) = ui.modal {
         // A row's open menu inside Calls or Auto-send rules closes before the sheet itself.
-        let inner_menu = modal == Modal::Calls && matches!(ui.open, Some(Menu::Call(_)));
+        let inner_menu = (modal == Modal::Calls && matches!(ui.open, Some(Menu::Call(_))))
+            || (modal == Modal::Picker && ui.open == Some(Menu::Pick("picker-language")));
         #[cfg(hex_capture)]
         let inner_menu = inner_menu
             || (modal == Modal::RoutingRules && scrawl::routing_rules::is_routing_menu(ui.open));

@@ -7,6 +7,7 @@
 //! loop never blocks on audio plumbing; failures are logged and dictation
 //! proceeds unaffected.
 
+use std::cell::Cell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -268,7 +269,7 @@ fn duck_other_sessions() -> Option<Suppressed> {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
         match other_sessions() {
-            Ok(sessions) => Some(Sessions(sessions)),
+            Ok(sessions) => Some(Sessions::new(sessions)),
             Err(error) => {
                 tracing::warn!(%error, "could not lower other audio sessions");
                 None
@@ -278,26 +279,68 @@ fn duck_other_sessions() -> Option<Suppressed> {
     .map(Suppressed::Ducked)
 }
 
-/// Other apps' session volumes, lowered and restored together.
-struct Sessions(Vec<ISimpleAudioVolume>);
+/// Other apps' session volumes, lowered and restored together. A session
+/// that stops answering (its app or tab closed mid-dictation) is dropped
+/// on its own, keeping its last known volume, so the rest still restore.
+struct Sessions(Vec<Session>);
+
+struct Session {
+    volume: ISimpleAudioVolume,
+    last: Cell<f32>,
+    gone: Cell<bool>,
+}
+
+impl Sessions {
+    fn new(volumes: Vec<ISimpleAudioVolume>) -> Self {
+        Self(
+            volumes
+                .into_iter()
+                .filter_map(|volume| {
+                    let last = unsafe { volume.GetMasterVolume() }.ok()?;
+                    Some(Session {
+                        volume,
+                        last: Cell::new(last),
+                        gone: Cell::new(false),
+                    })
+                })
+                .collect(),
+        )
+    }
+
+    fn all_gone(&self) -> bool {
+        self.0.iter().all(|session| session.gone.get())
+    }
+}
 
 impl output_ducking::Volume for Sessions {
     fn read(&self) -> Option<Vec<f32>> {
-        self.0
+        let values = self
+            .0
             .iter()
-            .map(|volume| unsafe { volume.GetMasterVolume() }.ok())
-            .collect()
+            .map(|session| {
+                if !session.gone.get() {
+                    match unsafe { session.volume.GetMasterVolume() } {
+                        Ok(value) => session.last.set(value),
+                        Err(_) => session.gone.set(true),
+                    }
+                }
+                session.last.get()
+            })
+            .collect();
+        (!self.all_gone()).then_some(values)
     }
 
     fn write(&mut self, values: &[f32]) -> bool {
-        self.0
-            .iter()
-            .zip(values)
-            .fold(true, |written, (volume, &value)| {
-                written
-                    & unsafe { volume.SetMasterVolume(value.clamp(0.0, 1.0), std::ptr::null()) }
-                        .is_ok()
-            })
+        for (session, &value) in self.0.iter().zip(values) {
+            if session.gone.get() {
+                continue;
+            }
+            let value = value.clamp(0.0, 1.0);
+            if unsafe { session.volume.SetMasterVolume(value, std::ptr::null()) }.is_err() {
+                session.gone.set(true);
+            }
+        }
+        !self.all_gone()
     }
 }
 

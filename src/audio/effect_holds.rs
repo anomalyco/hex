@@ -131,6 +131,11 @@ impl<H> EffectHolds<H> {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn held_effect(&self, effect: Effect) -> Option<&H> {
+        self.held[effect.index()].as_ref()
+    }
+
     #[cfg(any(not(target_os = "macos"), test))]
     pub(crate) fn release_all(&mut self) {
         for effect in Effect::ALL {

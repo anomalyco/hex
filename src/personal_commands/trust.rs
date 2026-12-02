@@ -47,7 +47,8 @@ impl Permissions {
     }
 }
 
-static FETCH_CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfetch\s*\(").unwrap());
+/// Any mention of `fetch`, so `const get = fetch` still asks for it.
+static FETCH_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bfetch\b").unwrap());
 static FETCH_LITERAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"\bfetch\s*\(\s*["'`]([a-zA-Z][a-zA-Z0-9+.-]*://[^/"'`\s?#$]+)"#).unwrap()
 });
@@ -55,8 +56,9 @@ static EXEC_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bexec(?:File)
 static EXEC_LITERAL: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"\bexec(?:File)?\s*\(\s*["'`]([^"'`$\r\n]+)["'`]"#).unwrap());
 static CHILD_PROCESS_IMPORT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"import\s*\{[^}]*\}\s*from\s*["'](?:node:)?child_process["']"#).unwrap()
+    Regex::new(r#"import\s*\{([^}]*)\}\s*from\s*["'](?:node:)?child_process["']"#).unwrap()
 });
+static IMPORT_ALIAS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bas\b").unwrap());
 
 /// Reads what `sources` (each loaded module's name and text) can reach.
 /// `exec` is whether one imported `node:child_process`.
@@ -71,7 +73,7 @@ pub fn scan(sources: &[(String, String)], exec: bool) -> Permissions {
         hasher.update([0]);
         hasher.update(source.as_bytes());
         hasher.update([0]);
-        let calls = FETCH_CALL.find_iter(source).count();
+        let calls = FETCH_NAME.find_iter(source).count();
         let literals = FETCH_LITERAL.captures_iter(source).collect::<Vec<_>>();
         fetch |= calls > 0;
         partial |= literals.len() < calls;
@@ -81,6 +83,10 @@ pub fn scan(sources: &[(String, String)], exec: bool) -> Permissions {
                 .and_then(|url| url.host_str().map(str::to_owned))
         }));
         if exec {
+            // A renamed import (`execFile as run`) hides its calls.
+            partial |= CHILD_PROCESS_IMPORT
+                .captures_iter(source)
+                .any(|import| IMPORT_ALIAS.is_match(&import[1]));
             let code = CHILD_PROCESS_IMPORT.replace_all(source, "");
             let names = EXEC_NAME.find_iter(&code).count();
             let literals = EXEC_LITERAL.captures_iter(&code).collect::<Vec<_>>();
@@ -198,6 +204,22 @@ await run("git", ["status"])
             true,
         );
         assert!(promised.exec && promised.partial);
+
+        let aliased = scan(
+            &sources(
+                r#"import { execFile as run } from "node:child_process"
+run("git", ["status"])
+"#,
+            ),
+            true,
+        );
+        assert!(aliased.exec && aliased.partial && aliased.programs.is_empty());
+
+        let named = scan(
+            &sources("const get = fetch\nawait get(\"https://a.example\")\n"),
+            false,
+        );
+        assert!(named.fetch && named.partial);
 
         let pure = scan(&sources("export default { transformations: {} }\n"), false);
         assert!(!pure.capabilities().any());

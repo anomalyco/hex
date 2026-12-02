@@ -98,8 +98,12 @@ impl Follow {
                 self.route = None;
                 self.worked = recording.worked;
                 self.began = recording.screen;
+                let prev_clip = self.clip;
                 self.clip = recording.clip;
                 self.uncopied = false;
+                if self.clip != prev_clip {
+                    inputs.push(Input::Clip(self.clip));
+                }
                 // No target chips: Annotate records the screen, and the
                 // capsule's toolbar (the pen) takes their place.
                 inputs.push(Input::Stage(Stage::Recording));
@@ -110,22 +114,19 @@ impl Follow {
             self.began |= recording.screen;
             return inputs;
         }
-        // A stopped recording folds unless it failed, which still shows.
-        // A failed clip keeps `clip` until the failure is handled, so its
-        // helper returns to the picker.
-        if self.clip
-            && let Some((bundle, Stage::Recording)) = &self.shown
-            && !snapshot
-                .last
-                .as_ref()
-                .is_some_and(|last| last.bundle == *bundle && last.stage == Stage::Failed)
-        {
+        let stage = self.stage(snapshot);
+        // A Screenshots recording shows "Processing…" while finishing so
+        // post-stop failures still surface; once written, its card takes over
+        // and the capsule folds cleanly.
+        if self.clip && matches!(stage, Some(Input::Written { .. })) {
             self.clip = false;
             self.shown = None;
             inputs.push(Input::Gone);
             return inputs;
         }
-        let stage = self.stage(snapshot);
+        if self.clip && matches!(stage, Some(Input::Stage(Stage::Cancelled) | Input::Gone)) {
+            self.clip = false;
+        }
         if matches!(stage, Some(Input::Written { .. })) {
             if heard_nothing(snapshot, self.shown.as_ref()) {
                 inputs.push(Input::NothingHeard);
@@ -793,21 +794,28 @@ mod tests {
     }
 
     #[test]
-    fn a_stopped_screenshot_recording_folds_the_capsule() {
+    fn a_stopped_screenshot_recording_shows_processing_then_folds_when_done() {
         let mut follow = Follow::default();
         let mut clip = recording("a");
         clip.recording.as_mut().unwrap().clip = true;
-        assert_eq!(follow.next(&clip), [Input::Stage(Stage::Recording)]);
+        assert_eq!(
+            follow.next(&clip),
+            [Input::Clip(true), Input::Stage(Stage::Recording)]
+        );
         assert_eq!(
             follow.next(&finishing("a", Stage::Stopping, false)),
-            [Input::Gone]
+            [Input::Stage(Stage::Stopping)]
         );
-        assert_eq!(follow.next(&finishing("a", Stage::Writing, false)), []);
-        assert_eq!(follow.next(&settled("a", Stage::Done)), []);
+        assert_eq!(
+            follow.next(&finishing("a", Stage::Writing, false)),
+            [Input::Stage(Stage::Writing)]
+        );
+        assert_eq!(follow.next(&settled("a", Stage::Done)), [Input::Gone]);
     }
 
-    /// A Screenshots recording that fails keeps its picker origin until the
-    /// helper is shown; one that folds normally leaves nothing behind.
+    /// A Screenshots recording that fails (whether immediately or after
+    /// finishing begins) keeps its picker origin until the helper is shown;
+    /// one that finishes cleanly folds and leaves nothing behind.
     #[test]
     fn a_failed_screenshots_recording_asks_for_its_picker() {
         let mut follow = Follow::default();
@@ -815,6 +823,7 @@ mod tests {
         clip.recording.as_mut().unwrap().clip = true;
         follow.next(&clip);
         assert_eq!(follow.asked_by(), AskedBy::Screenshots { record: true });
+        follow.next(&finishing("a", Stage::Stopping, false));
         let mut failed = settled("a", Stage::Failed);
         failed.last.as_mut().unwrap().error = Some("screen recording stopped".into());
         assert_eq!(
@@ -835,6 +844,7 @@ mod tests {
         clip.recording.as_mut().unwrap().clip = true;
         follow.next(&clip);
         follow.next(&finishing("a", Stage::Stopping, false));
+        follow.next(&settled("a", Stage::Done));
         assert_eq!(
             follow.asked_by(),
             AskedBy::Capture,

@@ -65,7 +65,10 @@ extension FullKeyboardEngine {
     /// Types the held space before a pick from the strip, which then offers the next word:
     /// the pick goes in after it, as after a typed space, never in the finished word's place.
     func typeHeldSpace(before suggestion: KeyboardSuggestion) {
-        guard spacePending, suggestion.kind != .revert, suggestions.contains(suggestion) else { return }
+        guard spacePending,
+              suggestion.kind != .revert,
+              !isRetroactiveReapplySuggestion(suggestion),
+              suggestions.contains(suggestion) else { return }
         suggestionSpaceBefore = nil
         typingLog?.edit("insert", [
             TypingLogField("inserted", .string(" ")),
@@ -78,6 +81,7 @@ extension FullKeyboardEngine {
     /// Types a picked suggestion's word and the space after it, held where the text after the
     /// cursor separates it already (`textAfterSeparates`).
     func insertPicked(_ word: String) {
+        retroactiveRepair.clearTransient()
         let holds = textAfterSeparates
         insert(holds ? word : word + " ", source: nil)
         if holds {
@@ -94,6 +98,7 @@ extension FullKeyboardEngine {
         guard spacePending, let first = text.first, !Self.swipeJoiners.contains(first) else {
             return spaceAfterSwipedWord(before: text)
         }
+        retroactiveRepair.clearTransient()
         suggestionSpaceBefore = nil
         typingLog?.edit("insert", [
             TypingLogField("inserted", .string(" ")),
@@ -107,6 +112,7 @@ extension FullKeyboardEngine {
     /// Delete right after a held space takes it back and deletes nothing. True when it did.
     func dropsHeldSpace() -> Bool {
         guard spacePending else { return false }
+        retroactiveRepair.clearTransient()
         suggestionSpaceBefore = nil
         typingLog?.edit("delete", [
             TypingLogField("deletedCount", .int(0)),

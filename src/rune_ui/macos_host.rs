@@ -632,6 +632,9 @@ impl MacHost {
             MeetingRequest::SetMicrophoneMuted(muted) => self
                 .runtime()?
                 .meeting(crate::meeting::MeetingRequest::SetMicrophoneMuted(muted)),
+            MeetingRequest::SetPlaybackMuted(muted) => self
+                .runtime()?
+                .meeting(crate::meeting::MeetingRequest::SetPlaybackMuted(muted)),
             MeetingRequest::Summarize(id) => self
                 .runtime()?
                 .meeting(crate::meeting::MeetingRequest::Summarize(id)),
@@ -1409,6 +1412,7 @@ fn configure_hud(runtime: &RuntimeHandle, lab: HudLab) {
         HudDemo::Recording => {
             runtime.indicator(Event::Started);
             runtime.indicator(Event::DemoVoice);
+            runtime.indicator(Event::Holding(lab.hold));
         }
         HudDemo::Transcribing | HudDemo::Processing => {
             runtime.indicator(Event::Submitted { job_id: 0 });

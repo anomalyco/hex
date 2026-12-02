@@ -17,6 +17,7 @@ use rune::color::{srgb_decode, srgb_encode};
 use rune::{Color, Cursor, El, LineCap, Live, Shape, Tween, canvas, col, el, row, text};
 
 use super::super::controls::{CAPSULE, Paint};
+use super::super::glass;
 use super::{ACTIONS_INSET, CAPSULE_INSET, Capsule, button, panel_radius, presence};
 use crate::calendar::CallProvider;
 use crate::desktop::i18n::{tr, tr_fill};
@@ -193,9 +194,11 @@ pub(super) fn view(
         .pl(body_pl)
         .pr(ACTIONS_INSET)
         .gap(BODY_GAP)
-        .radius(panel_radius(p))
-        .fill(c.bg_base)
-        .border(p.hair, c.border_base)
+        .radius(panel_radius(p));
+    let body = glass::dress(body, glass::Lift::Pill, |body| {
+        body.fill(c.bg_base).border(p.hair, c.border_base)
+    });
+    let body = body
         .child(badge)
         .child(lines)
         .child(actions)

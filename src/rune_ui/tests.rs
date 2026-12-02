@@ -845,6 +845,38 @@ fn every_scene_stops_asking_for_frames() {
 }
 
 #[test]
+fn chinese_output_controls_mount_only_for_chinese_and_persist_script_and_spacing() {
+    let mut english = runtime("mac-settings", true, GOLDEN_SIZE);
+    assert!(english.find("chinese-script").is_none());
+    assert!(english.find("cjk-spacing").is_none());
+    tap(&mut english, "nav-output");
+    assert!(english.find("cjk-spacing").is_none());
+
+    let mut zh = runtime("chinese-dictation", true, GOLDEN_SIZE);
+    assert!(zh.find("chinese-script").is_some());
+    assert!(zh.find("cjk-spacing").is_none());
+    assert_eq!(
+        a11y_value(&zh, "chinese-script-control-trigger").as_deref(),
+        Some("Simplified")
+    );
+    pick(&mut zh, "chinese-script", 1);
+    assert_eq!(
+        zh.state.settings.chinese_script,
+        crate::app_settings::ChineseScript::TraditionalTw
+    );
+    assert_eq!(
+        a11y_value(&zh, "chinese-script-control-trigger").as_deref(),
+        Some("Traditional (Taiwan)")
+    );
+    tap(&mut zh, "nav-output");
+    assert!(zh.find("cjk-spacing").is_some());
+    assert!(zh.state.settings.cjk_spacing);
+    tap(&mut zh, "cjk-spacing");
+    assert!(!zh.state.settings.cjk_spacing);
+    assert_eq!(saved(&zh), 2);
+}
+
+#[test]
 fn the_sidebar_always_shows_output() {
     for scene in ["portal", "mac-settings", "mac-production"] {
         let rt = runtime(scene, true, PANE_SIZE);
@@ -937,6 +969,74 @@ fn neutral_voice_shows_in_modes_only_with_its_lab_and_toggles_the_mode() {
             .default_mode
             .neutral_voice
     );
+}
+
+/// Labs › Paste short dictations fast's Modes row shows only with
+/// its lab and the mode's rewrite on, and sets the mode's cutoff (#3206).
+#[test]
+fn short_dictation_cutoff_shows_in_modes_only_with_its_lab() {
+    let mut rt = runtime("mac-labs", true, (980.0, 2000.0));
+    crate::labs::Feature::ModesEditor.set(&mut rt.state.settings, true);
+    rt.state
+        .settings
+        .dictation_processing
+        .default_mode
+        .post_processing
+        .enabled = true;
+    rt.invalidate();
+    settle(&mut rt);
+    tap(&mut rt, "nav-modes");
+    settle(&mut rt);
+    assert!(rt.find("skip-short-rewrites").is_none(), "off, no row");
+
+    crate::labs::Feature::SkipShortRewrites.set(&mut rt.state.settings, true);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(
+        rt.find("skip-short-rewrites").is_some(),
+        "on, the row shows"
+    );
+    tap(&mut rt, "skip-short-rewrites/cutoff/segment3");
+    let cutoff = |rt: &Runtime<Ui>| {
+        rt.state
+            .settings
+            .dictation_processing
+            .default_mode
+            .post_processing
+            .skip_under_words
+    };
+    assert_eq!(cutoff(&rt), 30);
+    tap(&mut rt, "skip-short-rewrites/cutoff/segment0");
+    assert_eq!(cutoff(&rt), 0, "Off always rewrites");
+}
+
+/// Labs › Rewrite as a prompt's Modes row shows only with its lab, toggles
+/// the selected mode, and turns that mode's Neutral voice off.
+#[cfg(target_os = "macos")]
+#[test]
+fn prompt_rewrite_shows_in_modes_only_with_its_lab_and_replaces_neutral_voice() {
+    let mut rt = runtime("mac-labs", true, (980.0, 2000.0));
+    crate::labs::Feature::ModesEditor.set(&mut rt.state.settings, true);
+    crate::labs::Feature::NeutralVoice.set(&mut rt.state.settings, true);
+    rt.invalidate();
+    settle(&mut rt);
+    tap(&mut rt, "nav-modes");
+    settle(&mut rt);
+    assert!(rt.find("prompt-rewrite").is_none(), "off, no row");
+
+    crate::labs::Feature::PromptRewrite.set(&mut rt.state.settings, true);
+    rt.invalidate();
+    settle(&mut rt);
+    assert!(rt.find("prompt-rewrite").is_some(), "on, the row shows");
+    tap(&mut rt, "neutral-voice");
+    tap(&mut rt, "prompt-rewrite");
+    let mode = &rt.state.settings.dictation_processing.default_mode;
+    assert!(mode.prompt_rewrite);
+    assert!(!mode.neutral_voice, "one on-device pass per mode");
+    tap(&mut rt, "neutral-voice");
+    let mode = &rt.state.settings.dictation_processing.default_mode;
+    assert!(mode.neutral_voice);
+    assert!(!mode.prompt_rewrite);
 }
 
 #[test]
@@ -3080,19 +3180,100 @@ fn a_model_without_the_saved_language_falls_back_to_its_own_visibly() {
         ),
         "{shown:?}"
     );
-    assert!(rt.find("transcription-language-control-item0").is_none());
-    tap(&mut rt, "transcription-language-control");
-    assert_eq!(rt.state.open, None, "a single language opens no menu");
+    tap(&mut rt, "transcription-language-control-trigger");
+    assert_eq!(
+        rt.state.open,
+        Some(Menu::Pick("transcription-language")),
+        "a single-language model still offers every language"
+    );
 }
 
 #[test]
-fn single_language_models_hide_the_language_row_without_a_fallback() {
-    let single = runtime("mac-settings", true, PANE_SIZE);
-    assert!(single.find("transcription-language").is_none());
-    let multi = runtime("language-menu", true, PANE_SIZE);
-    assert!(multi.find("transcription-language").is_some());
-    let fallback = runtime("language-fallback", true, PANE_SIZE);
-    assert!(fallback.find("transcription-language").is_some());
+fn language_always_sits_above_speech_model_and_switches_or_opens_the_picker() {
+    let mut rt = runtime("mac-settings", true, GOLDEN_SIZE);
+    let lang_rect = element(&rt, "transcription-language").rect;
+    let model_rect = element(&rt, "transcription").rect;
+    assert!(
+        lang_rect[1] < model_rect[1],
+        "Language {lang_rect:?} sits above Speech model {model_rect:?}"
+    );
+    let mandarin = picker::language_choices(&rt.state)
+        .iter()
+        .position(|code| *code == "zh")
+        .unwrap();
+
+    // No Mandarin model installed: picking Mandarin opens the Mandarin picker
+    // with Qwen3-ASR 0.6B, SenseVoice Small, and Qwen3-ASR 1.7B ready to download.
+    pick(&mut rt, "transcription-language", mandarin);
+    assert!(rt.state.is_modal(Modal::Picker));
+    assert_eq!(
+        a11y_value(&rt, "picker-language-trigger").as_deref(),
+        Some("Mandarin Chinese")
+    );
+    let shown = texts(&rt);
+    for expected in ["Qwen3-ASR 0.6B", "SenseVoice Small", "Qwen3-ASR 1.7B"] {
+        assert!(
+            shown.iter().any(|text| text == expected),
+            "missing {expected} in {shown:?}"
+        );
+    }
+    tap(&mut rt, "model0/action/cell/slot/choose-model");
+    assert_eq!(
+        sent(&rt),
+        [Request::ChooseModel {
+            model: TranscriptionModelId::Qwen3Asr06B,
+            language: "zh".into(),
+        }]
+    );
+
+    // An installed model speaks Mandarin: picking Mandarin switches at once.
+    let mut installed = runtime("mac-settings", true, GOLDEN_SIZE);
+    installed.state.picker.installed = Some(vec![
+        TranscriptionModelId::ParakeetUnifiedEnglish,
+        TranscriptionModelId::Qwen3Asr06B,
+    ]);
+    installed.invalidate();
+    settle(&mut installed);
+    pick(&mut installed, "transcription-language", mandarin);
+    assert!(!installed.state.is_modal(Modal::Picker));
+    assert_eq!(
+        sent(&installed),
+        [Request::ChooseModel {
+            model: TranscriptionModelId::Qwen3Asr06B,
+            language: "zh".into(),
+        }]
+    );
+}
+
+#[test]
+fn the_picker_header_switches_languages_in_place() {
+    let mut rt = runtime("picker", true, PANE_SIZE);
+    assert_eq!(
+        a11y_value(&rt, "picker-language-trigger").as_deref(),
+        Some("English")
+    );
+    tap(&mut rt, "picker-language-trigger");
+    assert_eq!(rt.state.open, Some(Menu::Pick("picker-language")));
+    key(&mut rt, Key::Escape, Mods::default());
+    assert_eq!(rt.state.open, None);
+    assert!(
+        rt.state.is_modal(Modal::Picker),
+        "Escape closes the menu first"
+    );
+
+    let mandarin = picker::language_choices(&rt.state)
+        .iter()
+        .position(|code| *code == "zh")
+        .unwrap();
+    tap(&mut rt, "picker-language-trigger");
+    tap_option(&mut rt, mandarin);
+    assert_eq!(
+        a11y_value(&rt, "picker-language-trigger").as_deref(),
+        Some("Mandarin Chinese")
+    );
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|text| text == "Qwen3-ASR 0.6B"));
+    assert!(shown.iter().any(|text| text == "Qwen3-ASR 1.7B"));
 }
 
 #[test]
@@ -3365,6 +3546,7 @@ fn the_vocabulary_row_says_when_the_model_ignores_the_list() {
     for model in [
         TranscriptionModelId::UnderdogBark3Pro,
         TranscriptionModelId::WhisperLargeV3Turbo,
+        TranscriptionModelId::Qwen3Asr17B,
         TranscriptionModelId::QwenCleoAsr17B,
     ] {
         rt.state.settings.transcription.model = model;

@@ -10,6 +10,7 @@ use std::ffi::OsString;
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -135,6 +136,9 @@ pub fn start(
     let waiter = tree.clone();
     let limit = request.max_buffer();
     let input = request.input;
+    // Shared so `done` still runs when the waiter thread cannot start.
+    let done = Arc::new(Mutex::new(Some(done)));
+    let finish = done.clone();
     let spawned = thread::Builder::new()
         .name("hex-config-exec".into())
         .spawn(move || {
@@ -150,11 +154,19 @@ pub fn start(
                 stderr_bytes = result.stderr.len(),
                 "exec"
             );
-            done(result);
+            if let Some(done) = finish.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                done(result);
+            }
         });
     if let Err(error) = spawned {
         tree.kill();
         tracing::warn!(target: "hex_config", error = %error, "exec could not start its waiter");
+        if let Some(done) = done.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            done(ExecResult {
+                spawn_error: Some(error_code(&error).into()),
+                ..ExecResult::default()
+            });
+        }
         return None;
     }
     Some(tree)

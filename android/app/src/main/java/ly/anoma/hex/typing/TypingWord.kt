@@ -53,6 +53,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     // has them ([personalized]); these decide which of its corrections space may make, and every join.
     private val drawn = ArrayList<SpatialDecoder.Tap>()
     private var personalized = false
+    // How fast each of [taps] came (FastTaps.fast), while Labs › Keyboard › Looser fast taps is on.
+    private val speeds = ArrayList<Double>()
     private var decision: SpatialDecoder.Decision? = null
     // The text before the word, the word before it (lowercase, null after punctuation) and
     // whether the word starts a sentence.
@@ -69,6 +71,12 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         set(value) {
             if (value != field) { field = value; decision = null }
         }
+    /** Labs › Keyboard › Letters over the space bar as spaces (#3233): several bottom-row taps over the space bar in one
+     * word, and one ending it, read as the spaces the thumb missed. */
+    var letterSpaces = false
+        set(value) {
+            if (value != field) { field = value; decision = null }
+        }
     /** Settings › Keyboard › Auto-capitalisation (iOS AutocorrectEngine.addsCapitals). Off, nothing adds a
      * capital you didn't type: "i" stays "i", "monday" "monday", German nouns as typed, the strip and its
      * predictions lowercase; your own words and shortcuts keep theirs. */
@@ -80,10 +88,15 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     var standIn = false
     /** Labs › Keyboard › Adaptive touch while it is on: taps are read on your own key centres once it has them. */
     var adaptive: AdaptiveTouch? = null
+    /** Labs › Keyboard › Looser fast taps while it is on: a fast tap is read with a wider spread. Null reads every tap
+     * as always. */
+    var fastTaps: FastTaps? = null
+    /** How fast the word's taps came on average (0…1), while Looser fast taps is on; 0 without taps. */
+    val speed get() = if (speeds.isEmpty()) 0.0 else speeds.average()
     /** Starts a word after `before`. The word a space just finished stays revisable only when
      * `before` is still the text it left; an empty `before` keeps it for the next call. */
     fun reset(before: String = "") {
-        token = ""; taps.clear(); drawn.clear(); personalized = false; decision = null; literalOnly = false
+        token = ""; taps.clear(); drawn.clear(); speeds.clear(); personalized = false; decision = null; literalOnly = false
         this.before = before
         previousText = previousWord(before).takeIf { it.isNotEmpty() }
         previous = model.context(previousText.orEmpty())
@@ -236,25 +249,32 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
 
     // A candidate cased as the word was typed, with the capital the strip shows for names.
     private fun shown(word: String) = matchCase(token, if (token.firstOrNull()?.isUpperCase() == true) word else displayed(word))
-    fun letter(text: String, x: Double, y: Double, grid: KeyGrid) {
+    /** A letter tapped at (x, y); [fast] is how fast it came after the last key (FastTaps.fast), read only while
+     * Labs › Keyboard › Looser fast taps is on. */
+    fun letter(text: String, x: Double, y: Double, grid: KeyGrid, fast: Double = 0.0) {
         token += text; decision = null
         if (spatial && !literalOnly && taps.size < MAX_LENGTH) {
-            val tap = decoder.score(grid, x, y)
+            val loose = fastTaps?.loosening(fast) ?: 1.0
+            val tap = decoder.score(grid, x, y, loose)
             val personal = adaptive?.personal(grid)
-            taps.add(if (personal != null) decoder.score(personal, x, y) else tap)
+            taps.add(if (personal != null) decoder.score(personal, x, y, loose) else tap)
             drawn.add(tap)
+            if (fastTaps != null) speeds.add(fast)
             if (personal != null) personalized = true
         }
     }
     fun explicit(text: String) {
-        token += text; taps.clear(); drawn.clear(); decision = null; literalOnly = true
+        token += text; taps.clear(); drawn.clear(); speeds.clear(); decision = null; literalOnly = true
     }
     fun pop() {
         if (token.isEmpty()) return
-        if (taps.size == token.length) { taps.removeAt(taps.lastIndex); drawn.removeAt(drawn.lastIndex) }
+        if (taps.size == token.length) {
+            taps.removeAt(taps.lastIndex); drawn.removeAt(drawn.lastIndex)
+            if (speeds.size > taps.size) speeds.removeAt(speeds.lastIndex)
+        }
         token = token.dropLast(1); decision = null
     }
-    private fun decision() = decision ?: guarded(decoder.decide(lookup(token.lowercase()), taps, previous, suggestSwearWords))
+    private fun decision() = decision ?: guarded(decoder.decide(lookup(token.lowercase()), taps, previous, suggestSwearWords, letterSpaces))
         .also { decision = it }
     // Adaptive touch's centres rank the readings, but space corrects a word only when the drawn centres would correct it
     // too, and puts in their reading unless yours also clears their margin: never a correction the keyboard wouldn't make
@@ -264,7 +284,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val replace = personal.replace
         if (!personalized || replace == null || adaptive?.guards == false) return personal
         val typed = lookup(token.lowercase())
-        val own = decoder.decide(typed, drawn, previous, suggestSwearWords).replace
+        val own = decoder.decide(typed, drawn, previous, suggestSwearWords, letterSpaces).replace
         val kept = when {
             own == null -> null
             own.equals(replace, ignoreCase = true) -> replace
@@ -369,6 +389,13 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val fix = decision().replace?.let { if (decoder.personal?.owns(it) == true) yours(it) else cased(it) } ?: return capitalised(token)
         // A missed space after English "i" ("iwant") gives "I want", as "i" alone does.
         if (model.language == "en" && ' ' in fix) return fix.split(' ').joinToString(" ") { if (it == "i") "I" else it }
+        // With Letters over the space bar as spaces, a German noun among the words a missed space split takes its
+        // capital too ("das auto" -> "das Auto"), each after the word before it.
+        if (letterSpaces && model.language == "de" && ' ' in fix) {
+            val words = fix.split(' ')
+            return words.mapIndexed { i, w -> capitalised(w, if (i == 0) previousText else words[i - 1].lowercase()) ?: w }
+                .joinToString(" ")
+        }
         // The German and English models are lowercase: a name or German noun they correct to takes its
         // capital ("mray" -> "Mary", "hsus" -> "Haus"), a word with a spelling its spelling.
         return if ((model.language == "de" || model.language == "en") && ' ' !in fix) capitalised(fix) ?: fix else fix
@@ -404,11 +431,11 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     // `word` with its capital when it is all lowercase and the books nearly always write it with one
     // (95%), or, in German, half the time after an article or determiner ("das leben"); its own spelling
     // when it has one ("chatgpt" -> "ChatGPT"); else null.
-    private fun capitalised(word: String): String? {
+    private fun capitalised(word: String, before: String? = previousText): String? {
         if (word.length < 2 || word != word.lowercase()) return null
         model.spellings?.of(word)?.let { return it }
         val share = model.capitals?.percent(word) ?: return null
-        if (share < 95 && !(model.language == "de" && share >= 50 && previousText in germanDeterminers)) return null
+        if (share < 95 && !(model.language == "de" && share >= 50 && before in germanDeterminers)) return null
         val first = word.first().uppercase()
         return if (first.length == 1) first + word.drop(1) else null
     }

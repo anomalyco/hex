@@ -1,5 +1,5 @@
 //! The window as screen readers and automation read it: the accessibility
-//! tree Rune builds from the panes (`docs/features/accessibility.md`).
+//! tree Rune builds from the panes.
 //! Every control a person can reach has a name, switches say whether they
 //! are on, choices say what they choose and their value, the sidebar says
 //! which pane shows, and lists say how long they are.
@@ -377,4 +377,36 @@ fn settings_reopened_sends_its_whole_tree_to_the_new_adapter() {
             .any(|(_, node)| node.author_id() == Some("transcription-control")),
         "the reopened window shows Settings"
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn liquid_glass_hud_lab_switch_is_off_by_default_and_flips_through_accessibility() {
+    let mut rt = runtime("mac-labs");
+    assert!(!rt.state.settings.labs.liquid_glass_hud);
+    let row = node(&rt, "lab-liquid-glass-hud");
+    assert_eq!(row["role"], "switch");
+    assert_eq!(name(&row), "Liquid Glass HUD");
+    assert!(!states(&row).contains(&"checked"));
+
+    assert!(rt.accessibility_action("lab-liquid-glass-hud", Action::Click, None));
+    settle(&mut rt);
+    assert!(rt.state.settings.labs.liquid_glass_hud);
+    assert!(states(&node(&rt, "lab-liquid-glass-hud")).contains(&"checked"));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn voice_remote_lab_switch_is_off_by_default_and_flips_through_accessibility() {
+    let mut rt = runtime("mac-labs");
+    assert!(!rt.state.settings.labs.voice_remote);
+    let row = node(&rt, "lab-voice-remote");
+    assert_eq!(row["role"], "switch");
+    assert_eq!(name(&row), "Voice remote");
+    assert!(!states(&row).contains(&"checked"));
+
+    assert!(rt.accessibility_action("lab-voice-remote", Action::Click, None));
+    settle(&mut rt);
+    assert!(rt.state.settings.labs.voice_remote);
+    assert!(states(&node(&rt, "lab-voice-remote")).contains(&"checked"));
 }

@@ -101,6 +101,9 @@ pub(crate) struct Published {
     pub(crate) update_notes: Option<crate::desktop::host::UpdateNotes>,
     pub(crate) settings: AppSettings,
     preparation: crate::transcription::preparation::PreparationStatus,
+    /// A dictation records, from the listener's event log; read only by
+    /// Labs › Dictate from menu bar's row, so it stays false with that off.
+    pub(crate) dictating: bool,
 }
 
 type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -529,6 +532,7 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     };
     let hud = crate::rune_hud::install(&mut app);
     crate::rune_ui::live_text::install(&mut app, crate::rune_hud::live_text_place);
+    crate::voice_remote::hud::install(&mut app, crate::rune_hud::live_text_place);
     #[cfg(hex_capture)]
     crate::rune_ui::paste_picker::install(&mut app);
     // The capture capsule, picker, and ink.
@@ -985,6 +989,24 @@ impl Pump {
                     return;
                 }
                 show_vocabulary(&self.window, false);
+            }
+            // Labs › Dictate from menu bar: what the dictation shortcut and
+            // `hex dictation toggle` do, into the app in front.
+            StatusItemAction::ToggleDictation => {
+                let ready = self
+                    .runtime
+                    .published()
+                    .is_some_and(|published| published.listener.running);
+                if !crate::labs::dictation_menu() || !ready {
+                    return;
+                }
+                let (reply, _) = std::sync::mpsc::sync_channel(1);
+                let _ = self.runtime.recognition(RecognitionControl::Capture {
+                    action: crate::control::CaptureAction::Toggle,
+                    print: None,
+                    raw: false,
+                    reply,
+                });
             }
             StatusItemAction::SelectModel(model) => {
                 let _ = self.runtime.send(Request::SelectInstalledModel(model));

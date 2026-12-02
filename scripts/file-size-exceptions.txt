@@ -1,14 +1,14 @@
 # <path> <ceiling>: non-test line ceilings for files above 1500. Ceilings only go down.
 # Refresh with python3 scripts/code-shape.py --update-exceptions.
 crates/capture/src/autocrop.rs 1902
-crates/capture/src/capture.rs 3193
-crates/capture/src/capture/macos.rs 2100
+crates/capture/src/capture.rs 3156
+crates/capture/src/capture/macos.rs 1977
 crates/capture/src/phone.rs 2394
 crates/capture/src/render.rs 1764
 crates/router/src/routing/jev.rs 2211
-crates/router/src/routing/router.rs 2346
+crates/router/src/routing/router.rs 2345
 ios/HEXShared/DotScope.swift 1750
-src/capture_host.rs 2332
-src/meeting/query.rs 2379
-src/meeting/transcript.rs 1928
+src/capture_host.rs 2271
+src/meeting/query.rs 2365
+src/meeting/transcript.rs 1795
 src/rune_ui/onboarding_kit/game.rs 2080

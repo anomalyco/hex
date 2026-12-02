@@ -8,6 +8,8 @@ protocol AudioSessionControlling: AnyObject {
     var categoryOptions: AVAudioSession.CategoryOptions { get }
     /// The inputs the current category offers.
     var microphones: [Microphone] { get }
+    /// The inputs currently active on the audio route.
+    var currentInputs: [Microphone] { get }
     func setCategory(
         _ category: AVAudioSession.Category,
         mode: AVAudioSession.Mode,
@@ -21,6 +23,10 @@ protocol AudioSessionControlling: AnyObject {
 extension AVAudioSession: AudioSessionControlling {
     var microphones: [Microphone] {
         (availableInputs ?? []).map(Microphone.init)
+    }
+
+    var currentInputs: [Microphone] {
+        currentRoute.inputs.map(Microphone.init)
     }
 
     func prefer(_ microphone: Microphone?) throws {
