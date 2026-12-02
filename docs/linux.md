@@ -587,7 +587,8 @@ stop finishes. A shortcut press also finishes a recording a command started.
 In **Tap** mode, a **Cancel** shortcut (Escape by default) throws away the
 recording: nothing is pasted or saved, and dictations already transcribing
 still finish. On X11, Hex grabs that key only while a recording runs, so it
-works normally everywhere else. On Wayland a desktop shortcut would hold the
+works normally everywhere else; a modified Escape such as Ctrl+Escape grabs
+only that chord, so plain Escape still reaches the focused app. On Wayland a desktop shortcut would hold the
 key all the time, so Hex binds nothing; bind `hex dictation cancel` to a key in
 your desktop's keyboard shortcuts instead. `hex dictation cancel` works in any
 mode. In the Hold modes there is no cancel: every dictation finishes and pastes.
