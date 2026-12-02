@@ -84,7 +84,14 @@ managed network:
   trusted".
 - Failures: one line naming the host, the proxy, and the cause ("Couldn't
   reach huggingface.co through the proxy proxy.corp:8080: …"), then what to
-  try. Downloads go in 8 MB ranged pieces with a 5 minute bound each, so a
+  try. Hex's log names each host's proxy (without its user name or password)
+  and the setting it came from: the environment (or `NO_PROXY`), the Windows
+  user's PAC file or WPAD, the Windows user's settings, the machine's WinHTTP
+  proxy, or macOS' network settings. When `NO_PROXY`, a Windows PAC answer, or
+  a Windows bypass list sends a host direct, the log says so and names the
+  setting. Otherwise a host Hex reaches without a proxy isn't logged (on macOS
+  that includes the network's exceptions list and PAC-only networks).
+  Downloads go in 8 MB ranged pieces with a 5 minute bound each, so a
   stalled connection fails instead of hanging, and resume where they stopped.
 
 Observed on Linux: the speech detector, the update
