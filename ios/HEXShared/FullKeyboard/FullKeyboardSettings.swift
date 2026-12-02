@@ -298,7 +298,7 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.trackpadHaptics) }
     }
 
-    /// Settings › Labs › Core Haptics key taps: drives key-down ticks through `CHHapticEngine`
+    /// Settings › Labs › Steadier key haptics: drives key-down ticks through `CHHapticEngine`
     /// with prebuilt transient players instead of `UIImpactFeedbackGenerator`. Off by default;
     /// follows Allow Full Access, Haptics, and Strength as the UIKit path does. Stored as
     /// `experiments.coreHapticsKeyTicks`.

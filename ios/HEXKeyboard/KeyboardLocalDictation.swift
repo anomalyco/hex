@@ -222,9 +222,10 @@ final class KeyboardLocalDictation {
     private static let audioSessionQueue = DispatchQueue(label: "anomaly.hex.keyboard.audio-session", qos: .userInitiated)
 
     /// Keyboard dictation sets this process's audio session to record (WebKit captures for
-    /// it), and iOS mutes a recording session's haptics by default: key haptics stay on. Set
-    /// once per process on the audio session's queue: it waits on the audio server, which the
-    /// keyboard's main thread must not do while iOS waits for its first frame.
+    /// it), and iOS mutes a recording session's haptics by default: key haptics stay on. Runs
+    /// asynchronously on `audioSessionQueue` whenever called (and `microphone(for:)` re-applies
+    /// it after setting `.playAndRecord`) so it never blocks the main thread while iOS waits
+    /// for the first frame.
     static func allowHapticsWhileRecording() {
         audioSessionQueue.async {
             try? AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)

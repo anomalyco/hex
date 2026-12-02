@@ -2,7 +2,7 @@ import CoreHaptics
 import Foundation
 
 /// Key-tap haptic driver backed directly by Core Haptics (`CHHapticEngine`), behind
-/// Settings › Labs › Core Haptics key taps (`experiments.coreHapticsKeyTicks`, off by default).
+/// Settings › Labs › Steadier key haptics (`experiments.coreHapticsKeyTicks`, off by default).
 ///
 /// Prebuilds one crisp transient `CHHapticPatternPlayer` per `KeyHapticStrength`, sets
 /// `playsHapticsOnly = true` (no audio graph overhead or key-click interference) and

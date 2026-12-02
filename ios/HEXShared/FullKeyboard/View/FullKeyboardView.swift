@@ -91,7 +91,7 @@ final class FullKeyboardView: UIView {
         }
     }
     private var keyTicks = UIImpactFeedbackGenerator(style: FullKeyboardView.keyTickStyle(.light))
-    /// Settings › Labs › Core Haptics key taps (off by default): drives key ticks directly
+    /// Settings › Labs › Steadier key haptics (off by default): drives key ticks directly
     /// through `CHHapticEngine` instead of `keyTicks`.
     private var usesCoreHapticsKeyTicks = false
     private var coreHapticsTicks: CoreHapticsKeyTickDriver?

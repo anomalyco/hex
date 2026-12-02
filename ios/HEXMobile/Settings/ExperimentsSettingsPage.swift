@@ -328,8 +328,8 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
-                title: String(localized: "Core Haptics key taps"),
-                detail: String(localized: "Uses Core Haptics for key taps while typing fast"),
+                title: String(localized: "Steadier key haptics"),
+                detail: String(localized: "A different way to play key taps. Try it if taps drop while you type fast."),
                 isOn: keyboardBinding(\.coreHapticsKeyTicks)
             )
 

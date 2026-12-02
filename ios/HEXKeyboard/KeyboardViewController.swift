@@ -84,7 +84,7 @@ final class KeyboardViewController: UIInputViewController {
     /// The dictation bar's key haptic; the full keyboard has its own generator.
     private lazy var barHaptics = UIImpactFeedbackGenerator(style: FullKeyboardView.keyTickStyle(hapticStrength))
     private var barCoreHaptics: CoreHapticsKeyTickDriver?
-    /// Settings › Labs › Core Haptics key taps as of the last bridge sync.
+    /// Settings › Labs › Steadier key haptics as of the last bridge sync.
     private var usesCoreHapticsKeyTicks = false
     /// Settings › Keyboard › Strength as of the last bridge sync.
     private var hapticStrength = KeyHapticStrength.light {
