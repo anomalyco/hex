@@ -26,6 +26,16 @@ const MIN_ENROLL_MS: u64 = 1_150;
 pub(super) const MIN_ACTIVE_SOLO_MS: u64 = 1_500;
 /// Guard margin around `State::Handover` spans excluded from enrollment.
 const HANDOVER_ENROLL_GUARD_MS: u64 = 300;
+/// Minimum dominant turn duration eligible for central `3.0 s` core enrollment.
+const CORE_ENROLL_MIN_TURN_MS: u64 = 4_000;
+/// Central core span length cropped away from turn edges during enrollment.
+const CORE_ENROLL_MS: u64 = 3_000;
+/// Guard margin around the central `3.0 s` core requiring pure `State::Held(who)`.
+const CORE_ENROLL_GUARD_MS: u64 = 150;
+/// Minimum floor share across the full turn for central-core enrollment.
+const CORE_DOMINANT_SHARE_PCT: u64 = 80;
+/// Maximum minority floor blip across the full turn for central-core enrollment.
+const CORE_MAX_MINORITY_MS: u64 = 1_000;
 /// Window around an utterance within which an unenrolled speaker's AX ring
 /// raises the impostor cosine floor.
 const ACTIVE_UNENROLLED_WINDOW_MS: u64 = 30_000;
@@ -188,6 +198,18 @@ impl VoiceBank {
             });
         }
 
+        Self::finalize_profiles(profiles, remote_keys, prepared)
+    }
+
+    fn finalize_profiles(
+        mut profiles: Vec<SpeakerProfile>,
+        remote_keys: &[ParticipantKey],
+        prepared: &PreparedEvidence,
+    ) -> Self {
+        for p in &mut profiles {
+            p.centroid = p.raw_centroid.clone();
+            p.sub_centroids = p.raw_sub_centroids.clone();
+        }
         let channel_axis = compute_channel_axis(&profiles);
         if let Some((ref axis, gamma)) = channel_axis {
             for p in &mut profiles {
@@ -226,6 +248,30 @@ impl VoiceBank {
             unenrolled_ring_ms,
             unenrolled_always_active,
         }
+    }
+
+    /// Preserves healthy speaker profiles from `carried` for any named remote
+    /// speaker whose solo enrollment turns were lost during finalize re-chunking.
+    pub(super) fn merge_carried_profiles(
+        &mut self,
+        carried: &Self,
+        remote_keys: &[ParticipantKey],
+        prepared: &PreparedEvidence,
+    ) {
+        let missing: Vec<SpeakerProfile> = carried
+            .profiles
+            .iter()
+            .filter(|prof| {
+                remote_keys.contains(&prof.key) && !self.profiles.iter().any(|p| p.key == prof.key)
+            })
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let mut merged = std::mem::take(&mut self.profiles);
+        merged.extend(missing);
+        *self = Self::finalize_profiles(merged, remote_keys, prepared);
     }
 
     pub(super) fn has_channel_axis(&self) -> bool {
@@ -341,6 +387,52 @@ fn shrunk_cohort_stats(scores: &[f32]) -> (f32, f32) {
     (mean, var.sqrt().max(MIN_COHORT_STD))
 }
 
+fn dominant_core_enrollment(
+    entry: &TranscriptEntry,
+    hinted_who: Option<ParticipantKey>,
+    remote_keys: &[ParticipantKey],
+    prepared: &PreparedEvidence,
+    heard: &Floor,
+    raw_heard: &Floor,
+) -> Option<(ParticipantKey, u64, u64)> {
+    let dur_ms = entry.end_ms.saturating_sub(entry.start_ms);
+    if dur_ms < CORE_ENROLL_MIN_TURN_MS {
+        return None;
+    }
+    let mid = entry.start_ms + dur_ms / 2;
+    let (core_s, core_e) = (mid - CORE_ENROLL_MS / 2, mid + CORE_ENROLL_MS / 2);
+    if prepared.has_slow_look(core_s, core_e) {
+        return None;
+    }
+    let State::Held(who) = heard.at(mid) else {
+        return None;
+    };
+    if hinted_who.is_some_and(|h| h != who) || !remote_keys.contains(&who) {
+        return None;
+    }
+    if !heard
+        .within(
+            core_s.saturating_sub(CORE_ENROLL_GUARD_MS),
+            core_e + CORE_ENROLL_GUARD_MS,
+        )
+        .all(|st| st == State::Held(who))
+    {
+        return None;
+    }
+    let totals = super::gates::floor_speaker_durations((entry.start_ms, entry.end_ms), raw_heard);
+    let who_ms = totals
+        .iter()
+        .find(|&&(k, _)| k == who)
+        .map_or(0, |&(_, ms)| ms);
+    let minority_ms: u64 = totals
+        .iter()
+        .filter(|&&(k, _)| k != who)
+        .map(|&(_, ms)| ms)
+        .sum();
+    (who_ms * 100 >= dur_ms * CORE_DOMINANT_SHARE_PCT && minority_ms < CORE_MAX_MINORITY_MS)
+        .then_some((who, core_s, core_e))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn enroll_bank(
     entries: &[TranscriptEntry],
@@ -348,13 +440,14 @@ pub(super) fn enroll_bank(
     key_by_id: &HashMap<SpeakerId, ParticipantKey>,
     corrected: &[Interval],
     prepared: &PreparedEvidence,
-    heard: &Floor,
+    (heard, raw_heard): (&Floor, &Floor),
     embedder: &CampPlus,
     wav: &mut WavSpanReader,
     cache: &mut SessionVoiceCache,
     live_pass: bool,
 ) -> VoiceBank {
     let remote_keys = prepared.roster.named_remotes();
+    let prior_bank = (!live_pass).then(|| cache.last_bank.clone()).flatten();
 
     let mut eligible: HashMap<ParticipantKey, Vec<(u64, u64)>> = HashMap::new();
     for (entry, named) in entries.iter().zip(named_entries) {
@@ -362,36 +455,40 @@ pub(super) fn enroll_bank(
             continue;
         }
         let dur_ms = entry.end_ms.saturating_sub(entry.start_ms);
-        if dur_ms < MIN_ENROLL_MS {
+        if dur_ms < MIN_ENROLL_MS || overlaps_span(entry.start_ms, entry.end_ms, corrected) {
             continue;
         }
-        let Some(ref sid) = named.speaker else {
-            continue;
-        };
-        let Some(&who) = key_by_id.get(sid) else {
-            continue;
-        };
-        if overlaps_span(entry.start_ms, entry.end_ms, corrected)
-            || prepared.has_slow_look(entry.start_ms, entry.end_ms)
-            || heard
+        let hinted_who = named
+            .speaker
+            .as_ref()
+            .and_then(|sid| key_by_id.get(sid))
+            .copied();
+        if let Some(who) = hinted_who
+            && !prepared.has_slow_look(entry.start_ms, entry.end_ms)
+            && !heard
                 .within(
                     entry.start_ms.saturating_sub(POLL_MS),
                     entry.end_ms + POLL_MS,
                 )
                 .any(|st| st.against(who))
-            || heard
+            && !heard
                 .within(
                     entry.start_ms.saturating_sub(HANDOVER_ENROLL_GUARD_MS),
                     entry.end_ms + HANDOVER_ENROLL_GUARD_MS,
                 )
                 .any(|st| matches!(st, State::Handover(..)))
         {
+            eligible
+                .entry(who)
+                .or_default()
+                .push((entry.start_ms, entry.end_ms));
             continue;
         }
-        eligible
-            .entry(who)
-            .or_default()
-            .push((entry.start_ms, entry.end_ms));
+        if let Some((who, core_s, core_e)) =
+            dominant_core_enrollment(entry, hinted_who, &remote_keys, prepared, heard, raw_heard)
+        {
+            eligible.entry(who).or_default().push((core_s, core_e));
+        }
     }
 
     if live_pass && let Some(reused) = cache.reusable_live_bank(&remote_keys, &eligible, prepared) {
@@ -442,7 +539,10 @@ pub(super) fn enroll_bank(
         }
     }
 
-    let fresh = VoiceBank::from_candidates_prepared(&remote_keys, &candidates, prepared);
+    let mut fresh = VoiceBank::from_candidates_prepared(&remote_keys, &candidates, prepared);
+    if let Some(ref carried) = prior_bank {
+        fresh.merge_carried_profiles(carried, &remote_keys, prepared);
+    }
     if !fresh.profiles.is_empty() {
         let counts: Vec<(ParticipantKey, usize)> = remote_keys
             .iter()

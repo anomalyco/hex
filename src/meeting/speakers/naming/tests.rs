@@ -879,3 +879,117 @@ fn wrong_local_tile_lit_only_during_user_silence_triggers_unhealthy_with_zero_na
 
     fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn live_to_finalize_carries_healthy_voicebank_and_timing_without_wipeout() {
+    let folder = folder("live-to-final-carryover");
+    let onnx_path = folder.join("synth_campplus.onnx");
+    write_synthetic_embedder_onnx(&onnx_path);
+
+    // 6 live rounds (0..60 s) at 1_000 ms lag + unlit zero-ring turns for Alice and Bob.
+    let mut wav_spans = Vec::new();
+    let mut live_entries = Vec::new();
+    for round in 0..6_u64 {
+        let base = round * 10_000;
+        let who = if round % 2 == 0 { ALICE } else { BOB };
+        wav_spans.push((base + 6_500, base + 8_700, who));
+        live_entries.push(you(base, base + 4_000, "Walking through the spec."));
+        live_entries.push(them(base + 6_500, base + 8_700, "Solo remote turn."));
+    }
+    wav_spans.push((62_000, 63_500, ALICE));
+    wav_spans.push((65_000, 66_500, BOB));
+    live_entries.push(them(62_000, 63_500, "Alice zero-ring follow-up."));
+    live_entries.push(them(65_000, 66_500, "Bob zero-ring follow-up."));
+    write_synthetic_system_wav(&folder.join("system.wav"), 90_000, &wav_spans);
+
+    let live_evidence = looks(70_000, |at_ms| {
+        if at_ms < 60_000 {
+            let round = at_ms / 10_000;
+            let within = at_ms % 10_000;
+            if (1_000..=5_000).contains(&within) {
+                return Some(CAROL);
+            }
+            if (7_500..=9_500).contains(&within) {
+                return Some(if round.is_multiple_of(2) { ALICE } else { BOB });
+            }
+        }
+        None
+    });
+    evidence::append(&folder, &live_evidence).unwrap();
+
+    let table = LiveTable::default();
+    let mut live = LiveNames::handing_to(table.clone());
+    let live_named =
+        live.name_timed_with_model(&folder, live_entries.clone(), &[], Some(&onnx_path));
+    let mut manifest = manifest("live-to-final-carryover");
+    manifest.speakers = table.take().unwrap();
+    let live_remote: Vec<&str> = live_named
+        .iter()
+        .filter(|e| e.source == MeetingSource::System)
+        .map(|e| Labels::by_track(&manifest.speakers).of(e).as_str())
+        .collect();
+    assert_eq!(
+        live_remote,
+        [
+            "Alice", "Bob", "Alice", "Bob", "Alice", "Bob", "Alice", "Bob"
+        ]
+    );
+
+    // At Stop, tail local polls push stateless calibration < 80% and re-chunking drops Bob's solo turns.
+    let tail_polls: Vec<Evidence> = (141..=164)
+        .map(|step| Evidence::Floor {
+            at_ms: step * POLL,
+            holder: if (72_000..=80_000).contains(&(step * POLL)) {
+                Some(key(CAROL))
+            } else {
+                None
+            },
+            local_speaking: (72_000..=80_000).contains(&(step * POLL)),
+            took_ms: 4,
+        })
+        .collect();
+    evidence::append(&folder, &tail_polls).unwrap();
+
+    let final_entries: Vec<TranscriptEntry> = live_entries
+        .iter()
+        .filter(|e| {
+            // Drop Bob's 3 solo turns (odd rounds: 16_500, 36_500, 56_500) to simulate
+            // finalize re-chunking where Bob no longer has solo turns to re-enroll from.
+            !matches!(e.start_ms, 16_500 | 36_500 | 56_500)
+        })
+        .cloned()
+        .collect();
+
+    // Confirm a cold stateless run WITHOUT `LiveNames` carryover wipes to `Unhealthy` (0 names):
+    let all_ev = evidence::read(&folder).unwrap();
+    let mut cold_cache = SessionVoiceCache::default();
+    let (cold_named, cold_summary) = super::derive_with_voice(
+        Some((&folder, &onnx_path)),
+        &final_entries,
+        &[],
+        &all_ev,
+        &mut cold_cache,
+        None,
+    );
+    assert_eq!(cold_summary.calibration, Calibration::Unhealthy);
+    assert_eq!(cold_named.speakers.0.len(), 0);
+
+    // Now run `name_transcript_timed_with_model`: carries over `LiveNames`'s healthy `Timing`
+    // (`1_000 ms` lag) AND `VoiceBank` (preserving Bob's enrollment for `65_000..66_500`)!
+    drop(live);
+    let finalized = super::name_transcript_timed_with_model(
+        &folder,
+        &mut manifest,
+        final_entries,
+        &[],
+        Some(&onnx_path),
+    );
+    let final_remote: Vec<&str> = finalized
+        .iter()
+        .filter(|e| e.source == MeetingSource::System)
+        .map(|e| Labels::by_track(&manifest.speakers).of(e).as_str())
+        .collect();
+    assert_eq!(final_remote, ["Alice", "Alice", "Alice", "Alice", "Bob"]);
+
+    fs::remove_dir_all(folder).unwrap();
+}
