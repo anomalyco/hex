@@ -169,6 +169,7 @@ enum Request {
     ProvisionalStart,
     RetractStart,
     Prepare,
+    Refresh,
 }
 
 static DICTATION_PLAYER: OnceLock<SyncSender<Request>> = OnceLock::new();
@@ -179,10 +180,17 @@ static VOLUME: AtomicU32 = AtomicU32::new(DEFAULT_VOLUME.to_bits());
 
 pub fn set_enabled(enabled: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
+    if !enabled {
+        enqueue(DICTATION_PLAYER.get(), Request::Refresh);
+    }
 }
 
 pub fn set_volume(volume: f32) {
-    VOLUME.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    let clamped = volume.clamp(0.0, 1.0);
+    VOLUME.store(clamped.to_bits(), Ordering::Relaxed);
+    if clamped == 0.0 {
+        enqueue(DICTATION_PLAYER.get(), Request::Refresh);
+    }
 }
 
 fn volume() -> f32 {
@@ -303,6 +311,16 @@ impl<S> FeedbackOutput<S> {
         }
     }
 
+    /// When an open output should be checked for idle release; `None` once
+    /// no output stream is held, so the worker can sleep until the next tone.
+    fn idle_deadline(&self, now: Instant) -> Option<Instant> {
+        self.sink.as_ref()?;
+        Some(
+            self.playing_until
+                .map_or(now, |until| until + IDLE_RELEASE_GRACE),
+        )
+    }
+
     /// Releases the device when sounds are off or nothing has played within the
     /// idle grace. A released device reopens immediately for the next tone.
     fn release_when_idle(&mut self, enabled: bool, now: Instant) {
@@ -373,12 +391,18 @@ pub fn preload() -> Result<()> {
             let mut start_tone = ProvisionalStart::default();
             let mut audition = Auditioning::default();
             loop {
-                let timeout = start_tone.wait(Instant::now(), OBSERVATION_INTERVAL);
-                let request = match receiver.recv_timeout(timeout) {
-                    Ok(request) => Some(request),
-                    Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
+                let request =
+                    match next_feedback_wait(Instant::now(), &start_tone, &output, &audition) {
+                        Some(timeout) => match receiver.recv_timeout(timeout) {
+                            Ok(request) => Some(request),
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        },
+                        None => match receiver.recv() {
+                            Ok(request) => Some(request),
+                            Err(mpsc::RecvError) => break,
+                        },
+                    };
                 let received_at = Instant::now();
                 let timed_out = request.is_none();
                 let level = feedback_volume();
@@ -421,7 +445,7 @@ pub fn preload() -> Result<()> {
                         output.prepare(received_at);
                         None
                     }
-                    None => None,
+                    Some(Request::Refresh) | None => None,
                 };
                 if let Some((tone, percent)) = tone {
                     if let Some(sound) = sounds.get(sound_set(), tone) {
@@ -750,6 +774,10 @@ impl Auditioning {
         }
     }
 
+    fn release_deadline(&self) -> Option<Instant> {
+        self.while_off_until
+    }
+
     fn keep_output(&mut self, enabled: bool, now: Instant) -> bool {
         if enabled {
             self.while_off_until = None;
@@ -1005,6 +1033,7 @@ fn enqueue(player: Option<&SyncSender<Request>>, request: Request) {
 pub(crate) const CHORD_GRACE: Duration = Duration::from_millis(40);
 /// How quickly a retracted start tone fades out instead of clicking off.
 const RETRACT_FADE: Duration = Duration::from_millis(20);
+#[cfg(test)]
 const OBSERVATION_INTERVAL: Duration = Duration::from_millis(250);
 /// The output buffer, about 10 ms at 48 kHz. Rodio's default 50 ms buffer adds
 /// that much again to every tone.
@@ -1018,13 +1047,40 @@ struct ProvisionalStart {
     sounding: Option<Arc<AtomicBool>>,
 }
 
+/// Earliest wait before the feedback worker needs to wake on its own.
+/// Returns `None` when no provisional tone, audition, or open audio stream is
+/// active, so the thread blocks in `recv()` with zero idle wakeups.
+fn next_feedback_wait<S>(
+    now: Instant,
+    start_tone: &ProvisionalStart,
+    output: &FeedbackOutput<S>,
+    audition: &Auditioning,
+) -> Option<Duration> {
+    let earliest = [
+        start_tone.due(),
+        output.idle_deadline(now),
+        audition.release_deadline(),
+    ]
+    .into_iter()
+    .flatten()
+    .min()?;
+    Some(earliest.saturating_duration_since(now))
+}
+
 impl ProvisionalStart {
     fn request(&mut self, at: Instant) {
         self.retract();
         self.due = Some(at + CHORD_GRACE);
     }
 
-    /// How long the worker may block before the pending tone is due.
+    /// Earliest deadline at which the worker must wake for a pending tone,
+    /// audition release, or open output idle grace; `None` at rest so the
+    /// thread blocks with zero wakeups.
+    fn due(&self) -> Option<Instant> {
+        self.due
+    }
+
+    #[cfg(test)]
     fn wait(&self, now: Instant, observation: Duration) -> Duration {
         self.due
             .map_or(observation, |due| due.saturating_duration_since(now))

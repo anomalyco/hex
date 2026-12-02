@@ -4,9 +4,9 @@
 //! menu bar and the meeting capsules show its events.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -372,7 +372,12 @@ pub(crate) fn controller_loop(
             detector.withdraw_offer();
         }
         flush_withdrawn_offers(&mut detector, &events);
-        thread::sleep(Duration::from_millis(500));
+        let wait = if enabled || recording.is_some() || importing.is_some() {
+            Duration::from_millis(500)
+        } else {
+            expiry.next_due()
+        };
+        wait_for_tick(wait, shutdown);
     }
 
     // The app is quitting: a recording keeps its audio, and its transcript
@@ -419,6 +424,34 @@ const EXPIRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// what was recorded, since kept meetings are a liability. A separate audio
 /// retention runs after the whole-meeting pass, and only while its Labs
 /// feature is on.
+/// Wakes the meeting watcher when settings, commands, or shutdown change its
+/// state so it can sleep with zero idle wakeups while Meetings is off.
+static WATCHER_WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+pub(crate) fn wake() {
+    let (lock, condvar) = &WATCHER_WAKE;
+    *lock.lock().unwrap_or_else(|error| error.into_inner()) = true;
+    condvar.notify_all();
+}
+
+fn wait_for_tick(duration: Duration, shutdown: &AtomicBool) {
+    if shutdown.load(Ordering::Relaxed) || duration.is_zero() {
+        return;
+    }
+    let (lock, condvar) = &WATCHER_WAKE;
+    let mut woken = lock.lock().unwrap_or_else(|error| error.into_inner());
+    if *woken {
+        *woken = false;
+        return;
+    }
+    let (mut woken, _) = condvar
+        .wait_timeout_while(woken, duration, |woken| {
+            !*woken && !shutdown.load(Ordering::Relaxed)
+        })
+        .unwrap_or_else(|error| error.into_inner());
+    *woken = false;
+}
+
 #[derive(Default)]
 struct MeetingExpiry {
     last: Option<(
@@ -429,6 +462,12 @@ struct MeetingExpiry {
 }
 
 impl MeetingExpiry {
+    fn next_due(&self) -> Duration {
+        self.last.map_or(EXPIRY_INTERVAL, |(at, _, _)| {
+            EXPIRY_INTERVAL.saturating_sub(at.elapsed())
+        })
+    }
+
     fn poll(&mut self) {
         let retention = crate::app_settings::meeting_retention();
         let audio = crate::app_settings::meeting_audio_retention();

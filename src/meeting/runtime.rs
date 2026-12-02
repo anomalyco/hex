@@ -96,6 +96,7 @@ impl Meetings {
     /// recording keeps its audio and finishes its transcript at the next
     /// launch.
     pub(crate) fn join(self) {
+        crate::meeting::watcher::wake();
         if self.controller.join().is_err() {
             tracing::error!("meeting controller panicked");
         }
@@ -112,7 +113,9 @@ pub(crate) fn request(request: MeetingRequest) -> Result<(), String> {
         .get()
         .ok_or("meetings are not running")?
         .try_send(request)
-        .map_err(|error| format!("could not reach the meeting recorder: {error}"))
+        .map_err(|error| format!("could not reach the meeting recorder: {error}"))?;
+    crate::meeting::watcher::wake();
+    Ok(())
 }
 
 /// The recording state the tray shows.

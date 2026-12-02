@@ -203,6 +203,32 @@ pub struct EventReader {
     head: Vec<u8>,
     #[cfg(unix)]
     file_id: Option<(u64, u64)>,
+    last_stat: Option<EventFileStamp>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct EventFileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(windows)]
+    created: u64,
+    #[cfg(unix)]
+    file_id: (u64, u64),
+}
+
+impl EventFileStamp {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
+        Self {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            #[cfg(windows)]
+            created: metadata.creation_time(),
+            #[cfg(unix)]
+            file_id: (metadata.dev(), metadata.ino()),
+        }
+    }
 }
 
 const EVENT_RETENTION: usize = 1_024;
@@ -462,10 +488,23 @@ impl EventReader {
             head: Vec::new(),
             #[cfg(unix)]
             file_id: None,
+            last_stat: None,
         }
     }
 
     pub fn refresh(&mut self) -> io::Result<()> {
+        let stat = match fs::metadata(&self.path) {
+            Ok(metadata) => EventFileStamp::from_metadata(&metadata),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.reset();
+                self.last_stat = None;
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        if stat.len == self.offset && self.last_stat == Some(stat) {
+            return Ok(());
+        }
         let mut file = match File::open(&self.path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -507,6 +546,7 @@ impl EventReader {
             self.offset += count as u64;
             self.read_records(&buffer[..count]);
         }
+        self.last_stat = Some(EventFileStamp::from_metadata(&metadata));
         Ok(())
     }
 
