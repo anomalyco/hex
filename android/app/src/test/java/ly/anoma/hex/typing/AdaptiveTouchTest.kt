@@ -87,6 +87,21 @@ class AdaptiveTouchTest {
         assertEquals("\"teh\", kept over its fix", 3, touch.strong)
     }
 
+    @Test fun aTypoLeftInPlaceTeachesNothingButAnUnknownWordKeptOverItsFixStillDoes() {
+        val touch = touch()
+        for (c in "hltten") touch.tap(c, 0.0, 0.0)
+        touch.finish("hltten", "hltten", known = false)
+        touch.type(listOf("wir"), before = "hltten ")
+        assertEquals("no dictionary has \"hltten\": its taps would teach the keys it missed", 0, touch.weak)
+        touch.forget()
+        for (c in "teh") touch.tap(c, 0.0, 0.0)
+        touch.finish("teh", "teh", corrected = "the")
+        touch.undone("teh")
+        touch.finish("teh", "teh", known = false)
+        touch.type(listOf("dog"), before = "teh ")
+        assertEquals("kept over its fix, it still teaches strongly", 3, touch.strong)
+    }
+
     @Test fun anErasedTapIsLabelledWithTheNeighbourThatReplacedIt() {
         val touch = touch()
         touch.tap('c', 0.0, 0.0); touch.tap('a', 0.0, 0.0); touch.tap('r', .3, 0.0)

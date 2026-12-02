@@ -138,10 +138,11 @@ internal class AdaptiveTouch(model: AdaptiveTouchModel = AdaptiveTouchModel()) {
     }
 
     /** The word being typed ended (a space, a mark): [token] as the field shows it, [corrected] when autocorrect replaced
-     * it, [previousRevised] when it changed the word before too. Words before it that stood teach now; this one waits
+     * it, [previousRevised] when it changed the word before too; [known] when a dictionary (the model's words or your
+     * own) has [token]: a word left as typed teaches only then. Words before it that stood teach now; this one waits
      * for the next. */
-    fun finish(token: String?, before: String?, corrected: String? = null, previousRevised: Boolean = false) =
-        admit(spans.finish(token, corrected, null, false, previousRevised, before, clock()))
+    fun finish(token: String?, before: String?, corrected: String? = null, previousRevised: Boolean = false, known: Boolean = true) =
+        admit(spans.finish(token, corrected, null, false, previousRevised, before, clock(), known))
 
     /** A suggestion is about to replace [token], the word being typed; [overCorrection] when it is what was typed, over
      * the fix space would make. */
@@ -171,8 +172,9 @@ internal class AdaptiveTouch(model: AdaptiveTouchModel = AdaptiveTouchModel()) {
                 when (span.outcome) {
                     // Only what the key under the finger typed: never a letter the likelier next letter claimed from
                     // a neighbour, whose label would be the keyboard's own guess.
+                    // Nor from a word no dictionary has: a typo left in place labels its taps with the keys it missed.
                     AdaptiveTouchSpans.Outcome.Typed -> {
-                        if (plane.slotAt(x, y) != slot || weak >= WEAK_PER_WORD) continue
+                        if (!span.known || plane.slotAt(x, y) != slot || weak >= WEAK_PER_WORD) continue
                         weak++
                         admit(slot, x, y, WEAK)
                     }
