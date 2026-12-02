@@ -11,7 +11,16 @@
 //! device instead (the upstream fix, RustAudio/cpal#1413, is unmerged).
 
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
+
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
+/// Whether the COM `IMMNotificationClient` callback is registered to bump the
+/// route generations on device add/remove/state/default changes.
+pub(crate) fn watching() -> bool {
+    WATCHING.load(Ordering::Acquire)
+}
 use std::time::Duration;
 
 use cpal::traits::{DeviceTrait, HostTrait};
@@ -121,6 +130,7 @@ fn run(requests: Receiver<Request>) {
     // The registration does not keep its client alive, so this thread holds
     // both the enumerator and the client for as long as it answers requests.
     let _notifications = watch_default(&enumerator);
+    WATCHING.store(_notifications.is_some(), Ordering::Release);
     for Request { flow, reply } in requests {
         let _ = reply.send(endpoint_id_on(&enumerator, flow));
     }

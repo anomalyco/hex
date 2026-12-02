@@ -845,7 +845,7 @@ pub(super) fn poll_input_sources(ui: &mut Ui, clock: f64) -> bool {
     }
     if ui.pane != super::Pane::General
         || !ui.live()
-        || !ui.window.as_ref().is_some_and(rune::AppHandle::is_visible)
+        || !ui.is_on_screen()
         || clock < ui.input_sources_listed_at + 2.0
     {
         return false;
