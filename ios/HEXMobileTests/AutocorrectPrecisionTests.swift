@@ -44,10 +44,10 @@ final class AutocorrectPrecisionTests: XCTestCase {
             for ch in s { tap(ch == " " ? .space : .character(String(ch))) }
         }
 
-        // 1. Typing "backpressure " initially splits into "back pressure ".
+        // 1. Typing unlisted run-together "backwindow " initially splits into "back window ".
         typeWord("open ")
-        typeWord("backpressure ")
-        XCTAssertEqual(target.text, "open back pressure ")
+        typeWord("backwindow ")
+        XCTAssertEqual(target.text, "open back window ")
 
         let journalDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("hex-retype-journal-\(UUID().uuidString)", isDirectory: true)
@@ -58,20 +58,20 @@ final class AutocorrectPrecisionTests: XCTestCase {
         let journal = TypingJournal(directory: journalDir, settings: journalSettings)
         engine.journal = journal
 
-        // 2. Deleting all of "back pressure " with Backspace and retyping "backpressure" (even
+        // 2. Deleting all of "back window " with Backspace and retyping "backwindow" (even
         //    fixing a one-letter slip mid-retype) shows no auto-replace highlight and keeps it.
         while target.text != "open " { tap(.delete) }
-        typeWord("backpresd")
+        typeWord("backwindoe")
         tap(.delete)
-        typeWord("sure")
+        typeWord("w")
         XCTAssertFalse(engine.suggestions.contains(where: \.willAutoReplace), "strip must not claim Space will re-apply the dismantled fix")
         tap(.space)
-        XCTAssertEqual(target.text, "open backpressure ")
-        XCTAssertEqual(journal.current.corrections.filter { $0.kind == .undone && $0.final == "backpressure" }.count, 1)
+        XCTAssertEqual(target.text, "open backwindow ")
+        XCTAssertEqual(journal.current.corrections.filter { $0.kind == .undone && $0.final == "backwindow" }.count, 1)
 
         // 3. Typing it again later in the same session stays suppressed too.
-        typeWord("and backpressure ")
-        XCTAssertEqual(target.text, "open backpressure and backpressure ")
+        typeWord("and backwindow ")
+        XCTAssertEqual(target.text, "open backwindow and backwindow ")
     }
 
     func testBackspaceRetypeUndoHandlesTwoWordRevisionsLongEmojiPrefixesAndNeverLeaksAcrossSendsOrFields() throws {
@@ -107,18 +107,18 @@ final class AutocorrectPrecisionTests: XCTestCase {
         typeWord("well see ")
         XCTAssertEqual(SmartPunctuation.plain(target.text), "well see ")
 
-        // 2. Long (>64 char) prefix with emoji + punctuation ending ("backpressure,").
+        // 2. Long (>64 char) prefix with emoji + punctuation ending ("backwindow,").
         while target.hasText { target.deleteBackward() }
         let longPrefix = "🔥 " + String(repeating: "notes and open ", count: 5)
         target.insertText(longPrefix)
         engine.configureForField()
-        typeWord("backpressure ")
-        XCTAssertEqual(target.text, longPrefix + "back pressure ")
+        typeWord("backwindow ")
+        XCTAssertEqual(target.text, longPrefix + "back window ")
         while target.text != longPrefix { tap(.delete) }
-        typeWord("backpressure")
+        typeWord("backwindow")
         tap(.layerSwitch(.numbers))
         tap(.character(","))
-        XCTAssertEqual(target.text, longPrefix + "backpressure,")
+        XCTAssertEqual(target.text, longPrefix + "backwindow,")
 
         // 3. Erasing an initial correction at index 0, typing something else, and clearing the
         //    field on Send (textDidChange) must NOT leak dismantled state into the next message.
