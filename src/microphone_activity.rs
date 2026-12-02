@@ -1285,6 +1285,7 @@ mod tests {
         assert!(browser_bundle("net.imput.helium.helper", None));
         assert!(browser_bundle("com.ardia.browser.helper", None));
         assert!(browser_bundle("at.studio.AsideBrowser.helper", None));
+        assert!(browser_bundle("company.thebrowser.dia.helper", None));
         assert!(browser_bundle("app.zen-browser.zen", None));
         assert!(browser_bundle("app.zen-browser.plugincontainer", None));
         assert!(browser_bundle(
@@ -1358,7 +1359,18 @@ mod tests {
                 Some("company.thebrowser.Browser"),
                 true,
             ),
-            ("company.thebrowser.dia", "Dia", None, false),
+            (
+                "company.thebrowser.dia",
+                "Dia",
+                Some("company.thebrowser.dia"),
+                true,
+            ),
+            (
+                "company.thebrowser.dia.helper",
+                "Dia Helper",
+                Some("company.thebrowser.dia"),
+                true,
+            ),
             (
                 "at.studio.AsideBrowser",
                 "Aside",

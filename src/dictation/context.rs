@@ -671,6 +671,7 @@ const SCRIPTABLE_BROWSERS: &[ScriptableBrowser] = browsers![
     ("com.operasoftware.Opera", "Opera", Chromium),
     ("com.vivaldi.Vivaldi", "Vivaldi", Chromium),
     ("company.thebrowser.Browser", "Arc", Chromium),
+    ("company.thebrowser.dia", "Dia", Chromium),
     ("net.imput.helium", "Helium", Chromium),
     ("org.chromium.Chromium", "Chromium", Chromium),
 ];
@@ -1108,6 +1109,10 @@ mod tests {
         assert_eq!(
             ScriptableBrowser::from_bundle_id("at.studio.AsideBrowser").map(|browser| browser.name),
             Some("Aside")
+        );
+        assert_eq!(
+            ScriptableBrowser::from_bundle_id("company.thebrowser.dia").map(|browser| browser.name),
+            Some("Dia")
         );
         assert_eq!(
             ScriptableBrowser::from_bundle_id("com.google.Chrome").map(|browser| browser.name),

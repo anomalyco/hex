@@ -12,6 +12,7 @@ pub(crate) fn is_browser_id(canonical_bundle_id: Option<&str>) -> bool {
                 | "org.mozilla.firefox"
                 | "com.microsoft.edgemac"
                 | "company.thebrowser.Browser"
+                | "company.thebrowser.dia"
                 | "com.vivaldi.Vivaldi"
                 | "net.imput.helium"
                 | "com.ardia.browser"
@@ -218,6 +219,8 @@ pub(crate) fn canonical_bundle_id_for(bundle_id: &str, name: Option<&str>) -> Op
         ("org.mozilla.plugincontainer", "org.mozilla.firefox"),
         ("com.microsoft.edgemac", "com.microsoft.edgemac"),
         ("company.thebrowser.browser", "company.thebrowser.Browser"),
+        // Dia, also by The Browser Company; Arc's prefix does not cover it.
+        ("company.thebrowser.dia", "company.thebrowser.dia"),
         ("com.vivaldi.vivaldi", "com.vivaldi.Vivaldi"),
         ("net.imput.helium", "net.imput.helium"),
         // Ardia's Chromium audio service reports `com.ardia.browser.helper`.
@@ -277,6 +280,7 @@ pub(crate) fn canonical_application_name(canonical_bundle_id: &str) -> Option<&'
         "org.mozilla.firefox" => Some("Firefox"),
         "com.microsoft.edgemac" => Some("Microsoft Edge"),
         "company.thebrowser.Browser" => Some("Arc"),
+        "company.thebrowser.dia" => Some("Dia"),
         "com.vivaldi.Vivaldi" => Some("Vivaldi"),
         "net.imput.helium" => Some("Helium"),
         "com.ardia.browser" => Some("Ardia"),
