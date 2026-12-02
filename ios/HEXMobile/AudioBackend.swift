@@ -198,6 +198,7 @@ final class SystemAudioManager: AudioManaging {
         engine.prepare()
         do {
             try engine.start()
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         } catch {
             // Leave nothing half-installed: no tap on an engine that never ran.
             stopKeepalive()
@@ -293,6 +294,7 @@ final class SystemAudioManager: AudioManaging {
             try session.setCategory(.playAndRecord, mode: mode, options: options)
         }
         try session.setActive(true, options: [])
+        try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         let inputs = session.microphones
         let input = choice.map { MicrophoneRoute.capture($0, from: inputs) } ?? MicrophoneRoute.keepalive(from: inputs)
         try? session.prefer(input)

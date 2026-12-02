@@ -6646,6 +6646,26 @@
           }
         }
       }
+    },
+    "Steadier key haptics" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更稳定的按键触感"
+          }
+        }
+      }
+    },
+    "A different way to play key taps. Try it if taps drop while you type fast." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用另一种方式播放按键触感。如果快速打字时触感丢失，可以试试。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
