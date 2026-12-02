@@ -55,6 +55,8 @@ pub use devices::{InputDevices, input_devices};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use interruption::capture_idle;
 #[cfg(target_os = "macos")]
+pub(crate) use open::bluetooth_idle_device;
+#[cfg(target_os = "macos")]
 pub use open::open_dictation_input;
 pub use open::open_meeting_input;
 #[cfg(target_os = "macos")]
@@ -69,6 +71,8 @@ pub use routes::{
 };
 pub(crate) use stream::STREAM_STALL_TIMEOUT;
 pub use stream::{AudioInput, AudioInputEvent, Opened, Selection};
+#[cfg(test)]
+pub(crate) use transport::Transport;
 
 pub use instant::{CaptureInstant, duration_for_frames};
 

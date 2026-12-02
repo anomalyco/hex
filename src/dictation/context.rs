@@ -105,6 +105,7 @@ pub struct ContextMonitor {
     /// Wakes the worker for a refresh; one pending request is enough.
     refreshes: SyncSender<()>,
     requested: Arc<AtomicU64>,
+    #[cfg(test)]
     completed: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
 }
@@ -181,8 +182,30 @@ impl ContextMonitor {
     /// Whether the refresh `ticket` completed: its snapshot is queued or was
     /// already delivered. A refresh whose snapshot the one-slot channel
     /// held back isn't complete until it is delivered.
+    #[cfg(test)]
     pub fn refreshed_since(&self, ticket: u64) -> bool {
         self.completed.load(Ordering::Acquire) >= ticket
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scripted_for_test(
+        application: &'static str,
+        pid: i32,
+        mut page: impl FnMut() -> Option<Url> + Send + 'static,
+        poll_interval: Duration,
+    ) -> Self {
+        Self::start_with_capture(
+            move || {
+                Ok(Frontmost {
+                    application: Some(application.into()),
+                    pid,
+                    scripted: true,
+                    ..Frontmost::default()
+                })
+            },
+            move |_| page(),
+            poll_interval,
+        )
     }
 
     /// Starts the polling thread over an injected cheap frontmost read and
@@ -276,6 +299,7 @@ impl ContextMonitor {
             updates,
             refreshes,
             requested,
+            #[cfg(test)]
             completed,
             stop,
         }

@@ -394,6 +394,65 @@ pub(super) fn open_configured_input(request: &OpenRequest) -> Result<Opened> {
     )
 }
 
+/// Returns the resolved device's name when dictation's configured input
+/// lands on [`Transport::Bluetooth`], without opening any audio stream.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(super) fn resolved_bluetooth_device(
+    device_override: Option<&str>,
+    selected: Option<&str>,
+    names: &[String],
+    default: Option<(&str, Transport)>,
+    transport: impl Fn(usize) -> Transport,
+    route: Route,
+) -> Option<String> {
+    let default_name = default.map(|(name, _)| name);
+    let plan = resolve_input(
+        device_override,
+        selected,
+        names,
+        default_name,
+        &transport,
+        route,
+    )
+    .ok()?;
+    match plan.target {
+        InputTarget::Named(index) | InputTarget::StandIn(index) => {
+            (transport(index) == Transport::Bluetooth).then(|| names[index].clone())
+        }
+        InputTarget::SystemDefault => default
+            .filter(|(_, kind)| *kind == Transport::Bluetooth)
+            .map(|(name, _)| name.to_owned()),
+    }
+}
+
+/// When dictation's configured input resolves to a Bluetooth microphone,
+/// returns its name without opening a CoreAudio stream so idle startup and
+/// selection checks never flip a headset into call audio.
+#[cfg(target_os = "macos")]
+pub(crate) fn bluetooth_idle_device(
+    device_override: Option<&str>,
+    selected_device: Option<&str>,
+) -> Option<String> {
+    if fixture::path().is_some() {
+        return None;
+    }
+    let host = cpal::default_host();
+    let (devices, names) = input_devices_of(&host).ok()?;
+    let default = default_input_of(&host);
+    let transports = devices.iter().map(transport).collect::<Vec<_>>();
+    let default_info = default
+        .as_ref()
+        .map(|(device, name)| (name.as_str(), transport(device)));
+    resolved_bluetooth_device(
+        device_override,
+        selected_device,
+        &names,
+        default_info,
+        |index| transports[index],
+        current_route(),
+    )
+}
+
 /// Opens `device` alone, or fails: never the system default or another
 /// input in its place, so nothing else is opened on the way.
 #[cfg(target_os = "macos")]
