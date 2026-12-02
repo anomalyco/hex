@@ -194,14 +194,15 @@ public final class Replay {
         return out;
     }
     // What a space tells Adaptive touch, as the keyboard does: the word as typed, whether autocorrect replaced it or
-    // revised the word before, and nothing at all from two words joined.
-    static void finishWord(AdaptiveTouch adaptive, String token, String before, Correction fix) {
+    // revised the word before, whether a dictionary has it, and nothing at all from two words joined.
+    static void finishWord(AdaptiveTouch adaptive, TypingWord state, String token, String before, Correction fix) {
         String typed=token.isEmpty() ? null : token;
-        if(fix==null) { adaptive.finish(typed, before, null, false); return; }
+        boolean known=!token.isEmpty() && state.knows(token);
+        if(fix==null) { adaptive.finish(typed, before, null, false, known); return; }
         String original=fix.getOriginal(), replacement=fix.getReplacement();
         if(original.contains(" ") && !replacement.contains(" ")) { adaptive.forget(); return; }
         boolean kept=replacement.equals(token) || replacement.endsWith(" "+token);
-        adaptive.finish(typed, before, kept ? null : replacement, original.contains(" "));
+        adaptive.finish(typed, before, kept ? null : replacement, original.contains(" "), known);
     }
     // On stderr, so the gate's lines stay one per sentence: when the personal centres came into use, and each context.
     static int inUse(AdaptiveTouch adaptive) {
@@ -332,7 +333,7 @@ public final class Replay {
                     // the likelier neighbour when it is near enough (the engine leaves a word it isn't reading alone).
                     if(!explicit && (Character.isLetter(key)||(key=='\''&&apostropheOnLetters))) key=likelierKey(state,out.toString(),key,x,y,grid);
                     if(key!=' '&&!Character.isLetter(key)) {
-                        if(adaptive!=null) adaptive.finish(state.getToken().isEmpty() ? null : state.getToken(), out.toString(), null, false);
+                        if(adaptive!=null) { String token=state.getToken(); adaptive.finish(token.isEmpty() ? null : token, out.toString(), null, false, !token.isEmpty() && state.knows(token)); }
                         out.append(key); state.reset(out.toString()); tracked=false; shown=Collections.emptyList();
                     } else if(key==' '&&!tracked) {
                         if(adaptive!=null) adaptive.forget();
@@ -347,7 +348,7 @@ public final class Replay {
                             if(!out.toString().endsWith(fix.getOriginal())) throw new IllegalStateException("Correction off the text");
                             out.replace(out.length()-fix.getOriginal().length(),out.length(),fix.getReplacement());
                         }
-                        if(adaptive!=null) finishWord(adaptive, token, before, fix);
+                        if(adaptive!=null) finishWord(adaptive, state, token, before, fix);
                         out.append(' '); before=out.toString(); state.reset(before); if(!gate) shown=predictions(state,before);
                     } else {
                         tracked=true;

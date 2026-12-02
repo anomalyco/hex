@@ -360,15 +360,17 @@ internal class KeyboardEngine(
     }
     // What a space, mark or Return tells Adaptive touch about the word it ends, [before] the text still ending in it: the
     // word as typed, or what autocorrect made of it ([fix]). Two words joined teach nothing, and neither does a word the
-    // keys lost track of.
+    // keys lost track of or, left as typed, one no dictionary has.
     private fun teachEnd(before: String, fix: Correction? = null) {
         val t = teacher ?: return
         val token = word?.token.orEmpty()
         if (token.isNotEmpty() && !before.endsWith(token)) return t.forget()
-        if (fix == null) return t.finish(token.ifEmpty { null }, before)
+        // A word left as typed teaches only when a dictionary has it: a typo left in place would teach its misses.
+        val known = token.isNotEmpty() && word?.knows(token) == true
+        if (fix == null) return t.finish(token.ifEmpty { null }, before, known = known)
         if (' ' in fix.original && ' ' !in fix.replacement) return t.forget()
         val kept = fix.replacement == token || fix.replacement.endsWith(" $token")
-        t.finish(token.ifEmpty { null }, before, if (kept) null else fix.replacement, ' ' in fix.original)
+        t.finish(token.ifEmpty { null }, before, if (kept) null else fix.replacement, ' ' in fix.original, known)
     }
     // Labs › Keyboard › Looser fast taps while it is on: fast taps read looser, tuned only where Adaptive touch learns.
     private var fast: FastTaps? = null
