@@ -103,13 +103,14 @@ if ($arm64) {
 
 Invoke-Rustup -Arguments @("toolchain", "install", "stable", "--profile", "minimal")
 Invoke-Rustup -Arguments @("default", "stable")
-Invoke-Rustup -Arguments @("target", "add", "x86_64-pc-windows-msvc")
+$rustTarget = if ($arm64) { "aarch64-pc-windows-msvc" } else { "x86_64-pc-windows-msvc" }
+Invoke-Rustup -Arguments @("target", "add", $rustTarget)
 Invoke-Rustup -Arguments @("component", "add", "rustfmt", "clippy", "rust-analyzer")
 
 $repository = Split-Path -Parent $PSScriptRoot
 Push-Location $repository
 try {
-    cargo fetch --target x86_64-pc-windows-msvc
+    cargo fetch --target $rustTarget
     if (-not $SkipCheck) {
         cargo check --all-targets
     }
