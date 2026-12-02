@@ -51,11 +51,19 @@ struct Status {
     failed: bool,
 }
 
+struct CachedProjection {
+    inputs: Vec<(String, String)>,
+    entries: Vec<VocabularyEntry>,
+    clamped: bool,
+}
+
 /// The term rows and the file dialogs the sheet's footer asked for.
 #[derive(Default)]
 pub(super) struct VocabularyEditor {
     rows: Vec<TermRow>,
     next_id: u64,
+    pub(super) drafts_dirty: bool,
+    cache: std::cell::RefCell<Option<CachedProjection>>,
     /// What an edit for a row that is gone lands in; never saved.
     detached: TextEdit,
     /// The row Add term made last while the sheet is open: only it arrives
@@ -81,17 +89,29 @@ impl VocabularyEditor {
         self.rows.clear();
         self.added = None;
         for entry in entries {
-            self.push(
-                TextEdit::new(entry.term.clone()),
-                TextEdit::new(entry.sounds_like.join(", ")),
-            );
+            let id = self.next_id;
+            self.next_id += 1;
+            self.rows.push(TermRow {
+                id,
+                term: TextEdit::new(entry.term.clone()),
+                sounds_like: TextEdit::new(entry.sounds_like.join(", ")),
+            });
         }
+        self.drafts_dirty = false;
+        *self.cache.borrow_mut() = None;
+    }
+
+    pub(super) fn committed(&mut self) {
+        self.drafts_dirty = false;
     }
 
     /// Adds a row at the end and returns its identity.
     pub(super) fn push(&mut self, term: TextEdit, sounds_like: TextEdit) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
+        if !term.text.trim().is_empty() || !sounds_like.text.trim().is_empty() {
+            self.drafts_dirty = true;
+        }
         self.rows.push(TermRow {
             id,
             term,
@@ -105,8 +125,14 @@ impl VocabularyEditor {
     /// or focus change for it touches nothing that is saved.
     fn field(&mut self, id: u64, sounds_like: bool) -> &mut TextEdit {
         match self.rows.iter_mut().find(|row| row.id == id) {
-            Some(row) if sounds_like => &mut row.sounds_like,
-            Some(row) => &mut row.term,
+            Some(row) => {
+                self.drafts_dirty = true;
+                if sounds_like {
+                    &mut row.sounds_like
+                } else {
+                    &mut row.term
+                }
+            }
             None => {
                 self.detached = TextEdit::default();
                 &mut self.detached
@@ -122,23 +148,99 @@ impl VocabularyEditor {
     /// The rows as saved entries: blank terms are left out and repeated
     /// terms merge, as `hex vocabulary add` does.
     pub(super) fn project(&self) -> Vec<VocabularyEntry> {
-        self.projection().0
+        self.with_projection(|entries, _| entries.to_vec())
+    }
+
+    pub(super) fn matches_saved(&self, saved: &[VocabularyEntry]) -> bool {
+        self.with_projection(|entries, _| entries == saved)
     }
 
     /// Whether saving cuts or leaves out text that doesn't fit the limits.
     fn clamped(&self) -> bool {
-        self.projection().1
+        self.with_projection(|_, clamped| clamped)
     }
 
-    fn projection(&self) -> (Vec<VocabularyEntry>, bool) {
-        let mut entries = Vec::new();
+    fn with_projection<R>(&self, read: impl FnOnce(&[VocabularyEntry], bool) -> R) -> R {
+        let fresh = self.cache.borrow().as_ref().is_some_and(|cached| {
+            cached.inputs.len() == self.rows.len()
+                && cached
+                    .inputs
+                    .iter()
+                    .zip(&self.rows)
+                    .all(|((t, s), row)| *t == row.term.text && *s == row.sounds_like.text)
+        });
+        if !fresh {
+            let (entries, clamped) = self.compute_projection();
+            let inputs = self
+                .rows
+                .iter()
+                .map(|row| (row.term.text.clone(), row.sounds_like.text.clone()))
+                .collect();
+            *self.cache.borrow_mut() = Some(CachedProjection {
+                inputs,
+                entries,
+                clamped,
+            });
+        }
+        let borrow = self.cache.borrow();
+        let cached = borrow.as_ref().expect("projection cached");
+        read(&cached.entries, cached.clamped)
+    }
+
+    fn compute_projection(&self) -> (Vec<VocabularyEntry>, bool) {
+        use std::collections::{HashMap, HashSet};
+        let mut entries: Vec<VocabularyEntry> = Vec::with_capacity(self.rows.len());
+        let mut by_term: HashMap<String, (usize, HashSet<String>)> =
+            HashMap::with_capacity(self.rows.len());
         let mut clamped = false;
         for row in &self.rows {
-            clamped |= vocabulary::add_clamped(
-                &mut entries,
-                &row.term.text,
-                &vocabulary::parse_sounds_like(&row.sounds_like.text),
-            );
+            let mut term = vocabulary::clean(&row.term.text);
+            if term.chars().count() > vocabulary::MAX_TERM_CHARS {
+                term = vocabulary::clean(
+                    &term
+                        .chars()
+                        .take(vocabulary::MAX_TERM_CHARS)
+                        .collect::<String>(),
+                );
+                clamped = true;
+            }
+            if term.is_empty() {
+                continue;
+            }
+            let term_lower = term.to_lowercase();
+            let index = match by_term.get(&term_lower) {
+                Some(&(index, _)) => index,
+                None if entries.len() >= vocabulary::MAX_ENTRIES => {
+                    clamped = true;
+                    continue;
+                }
+                None => {
+                    let index = entries.len();
+                    entries.push(VocabularyEntry {
+                        term,
+                        sounds_like: Vec::new(),
+                    });
+                    by_term.insert(term_lower.clone(), (index, HashSet::new()));
+                    index
+                }
+            };
+            let (_, seen) = by_term.get_mut(&term_lower).expect("inserted above");
+            for spelling in vocabulary::parse_sounds_like(&row.sounds_like.text) {
+                if spelling.chars().count() > vocabulary::MAX_TERM_CHARS {
+                    clamped = true;
+                    continue;
+                }
+                let lower = spelling.to_lowercase();
+                if lower == term_lower || seen.contains(&lower) {
+                    continue;
+                }
+                if entries[index].sounds_like.len() >= vocabulary::MAX_SOUNDS_LIKE {
+                    clamped = true;
+                    continue;
+                }
+                seen.insert(lower);
+                entries[index].sounds_like.push(spelling);
+            }
         }
         (entries, clamped)
     }
@@ -170,17 +272,18 @@ pub(super) fn unused_note(ui: &Ui) -> Option<String> {
 /// list holds: Parakeet's bias cap, or Whisper's and Qwen3-ASR's prompt
 /// budget, as transcription applies them.
 fn budget_note(ui: &Ui) -> Option<String> {
-    let entries = ui.vocabulary.project();
-    let read = crate::transcription::models::definition(ui.settings.transcription.model)
-        .vocabulary_terms_read(&entries);
-    (read < entries.len()).then(|| {
-        tr_named(
-            "This model reads the first {read} of {total} terms",
-            &[
-                ("read", &read.to_string()),
-                ("total", &entries.len().to_string()),
-            ],
-        )
+    ui.vocabulary.with_projection(|entries, _| {
+        let read = crate::transcription::models::definition(ui.settings.transcription.model)
+            .vocabulary_terms_read(entries);
+        (read < entries.len()).then(|| {
+            tr_named(
+                "This model reads the first {read} of {total} terms",
+                &[
+                    ("read", &read.to_string()),
+                    ("total", &entries.len().to_string()),
+                ],
+            )
+        })
     })
 }
 
@@ -262,6 +365,7 @@ fn arrival() -> Transition {
 fn remove_row(ui: &mut Ui, id: u64) {
     if let Some(index) = ui.vocabulary.rows.iter().position(|row| row.id == id) {
         ui.vocabulary.rows.remove(index);
+        ui.vocabulary.drafts_dirty = true;
         ui.flush_drafts();
     }
 }
@@ -423,6 +527,7 @@ fn apply_import(ui: &mut Ui, path: &Path) -> Result<String, csv::ImportError> {
     let mut entries = ui.vocabulary.project();
     let summary = csv::merge(&mut entries, &imported);
     ui.vocabulary.reload(&entries);
+    ui.vocabulary.drafts_dirty = true;
     if !ui.flush_drafts() {
         return Err(csv::ImportError::NotSaved(
             ui.error.clone().unwrap_or_default(),
@@ -1168,5 +1273,51 @@ mod tests {
         }]);
         ui.vocabulary.field(ids[0], false).text = "late".into();
         assert_eq!(terms(&ui), ["Rune"]);
+    }
+
+    #[test]
+    fn linear_memoized_projection_matches_add_clamped_and_skips_clean_save_drafts() {
+        let mut editor = VocabularyEditor::default();
+        let long = "x".repeat(vocabulary::MAX_TERM_CHARS + 5);
+        let many_spellings = (0..20)
+            .map(|i| format!("s{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let cases = [
+            ("OpenCode", "open code, opencode, OPEN CODE"),
+            ("opencode", "open coat, open code"),
+            ("   ", "ignored"),
+            (long.as_str(), "short"),
+            ("Many", many_spellings.as_str()),
+            ("TooLongSpelling", long.as_str()),
+        ];
+        let mut expected = Vec::new();
+        let mut expected_clamped = false;
+        for (term, sounds) in cases {
+            editor.push(TextEdit::new(term), TextEdit::new(sounds));
+            expected_clamped |= vocabulary::add_clamped(
+                &mut expected,
+                term,
+                &vocabulary::parse_sounds_like(sounds),
+            );
+        }
+        assert_eq!(editor.project(), expected);
+        assert_eq!(editor.clamped(), expected_clamped);
+
+        // Reloading 500 terms leaves drafts_dirty false so save_drafts is O(1).
+        let mut ui = ui();
+        ui.settings.vocabulary = (0..500)
+            .map(|i| VocabularyEntry {
+                term: format!("Term{i}"),
+                sounds_like: vec![format!("sound {i}")],
+            })
+            .collect();
+        ui.vocabulary.reload(&ui.settings.vocabulary);
+        assert!(!ui.vocabulary.drafts_dirty);
+        assert!(!ui.save_drafts(std::time::Instant::now()));
+        assert!(
+            ui.vocabulary.cache.borrow().is_none(),
+            "idle save_drafts skips vocabulary projection entirely when !drafts_dirty"
+        );
     }
 }

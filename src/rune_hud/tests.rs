@@ -1360,3 +1360,22 @@ fn macos_hover_lock_transitions_to_submit_and_guards_double_click() {
     assert_eq!(hud.hover.input_mode, rune::OverlayInput::None);
     assert!(!pointer_over_hud());
 }
+
+#[test]
+fn dismiss_clears_animating_and_hidden_hud_never_requests_frames() {
+    let mut h = hud(false);
+    h.animating.store(true, Ordering::Release);
+    h.set_presence(HudPresence::shown());
+    assert!(wants_frame(
+        h.animating.load(Ordering::Acquire),
+        h.is_shown()
+    ));
+
+    h.hide();
+    assert!(!h.is_shown());
+    assert!(
+        !h.animating.load(Ordering::Acquire),
+        "dismiss must clear animating so an off/hidden HUD never pins the 16 ms pump"
+    );
+    assert!(!wants_frame(true, false));
+}

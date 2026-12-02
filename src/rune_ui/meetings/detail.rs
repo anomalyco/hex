@@ -448,7 +448,7 @@ pub(super) fn transcript(
                 Tone::Danger,
             );
         }
-        Transcript::Loaded(turns) => turns,
+        Transcript::Loaded { turns, .. } => turns,
     };
     if turns.is_empty() {
         return empty(match meeting.status {
@@ -463,29 +463,60 @@ pub(super) fn transcript(
             Status::Interrupted | Status::Failed => tr("No recoverable transcript is available."),
         });
     }
-    let mut lines = col().key("turns").gap(16.0);
-    for (index, turn) in turns.iter().enumerate() {
-        if selecting {
-            lines = lines.child(selection::turn_row(
-                p,
-                index,
-                turn,
-                meeting.imported,
-                ui.meetings.selection.contains(turn),
-            ));
-        } else {
-            lines = lines.children(turn_line(p, index, turn, meeting.imported));
-        }
-    }
-    if meeting.status == Status::Recording && !stop_pending {
-        lines = lines.child(
-            text(tr("Listening…"))
-                .key("listening")
-                .font(p.k.ty.small)
-                .color(p.faint()),
-        );
-    }
-    lines
+    let _ = ui;
+    let listening = meeting.status == Status::Recording && !stop_pending;
+    let turn_count = turns.len();
+    let row_count = turn_count + usize::from(listening);
+    let imported = meeting.imported;
+    let turns = std::sync::Arc::clone(turns);
+    let key_turns = std::sync::Arc::clone(&turns);
+    col()
+        .key("turns")
+        .gap(16.0)
+        .growth(rune::GrowthSpec::default())
+        .virtual_rows(
+            row_count,
+            56.0,
+            move |_: &Ui, index| {
+                if index == turn_count {
+                    std::borrow::Cow::Borrowed("listening")
+                } else if selecting {
+                    std::borrow::Cow::Owned(format!("select-turn{index}"))
+                } else if key_turns[index].pause_before_ms.is_some() {
+                    std::borrow::Cow::Owned(format!("turn-row{index}"))
+                } else {
+                    std::borrow::Cow::Owned(format!("turn{index}"))
+                }
+            },
+            move |ui: &Ui, index| {
+                if index == turn_count {
+                    return text(tr("Listening…"))
+                        .key("listening")
+                        .font(p.k.ty.small)
+                        .color(p.faint());
+                }
+                let turn = &turns[index];
+                if selecting {
+                    selection::turn_row(
+                        p,
+                        index,
+                        turn,
+                        imported,
+                        ui.meetings.selection.contains(turn),
+                    )
+                } else if turn.pause_before_ms.is_some() {
+                    col()
+                        .key(format!("turn-row{index}"))
+                        .gap(16.0)
+                        .children(turn_line(p, index, turn, imported))
+                } else {
+                    turn_line(p, index, turn, imported)
+                        .pop()
+                        .unwrap_or_else(rune::el)
+                }
+            },
+        )
+        .virtual_rows_version((&meeting.id, selecting, listening))
 }
 
 /// A section of the detail's body (Summary, Chapters, Transcript): a muted
@@ -570,4 +601,53 @@ pub(super) fn turn_line(p: Paint, index: usize, turn: &Turn, imported: bool) -> 
             ),
     );
     els
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rune_ui::{Pane, offscreen, scenes::portal_fixture, view};
+    use rune::Env;
+    use rune::text::TextSystem;
+
+    #[test]
+    fn long_meeting_transcript_virtualizes_turns_in_viewport() {
+        let mut ui = portal_fixture();
+        ui.settings.meetings.enabled = true;
+        ui.pane = Pane::Meetings;
+        let mut pane = MeetingsPane::fixture();
+        let turns: Vec<Turn> = (0..1_500)
+            .map(|i| Turn {
+                mine: i % 2 == 0,
+                name: None,
+                start_ms: i as u64 * 2_000,
+                text: format!("Turn number {i} discussing rollout metrics."),
+                pause_before_ms: (i == 4).then_some(45_000),
+                entries: vec![crate::meeting::TranscriptEntryKey {
+                    source: if i % 2 == 0 {
+                        MeetingSource::Microphone
+                    } else {
+                        MeetingSource::System
+                    },
+                    start_ms: i as u64 * 2_000,
+                    end_ms: i as u64 * 2_000 + 1_000,
+                }],
+            })
+            .collect();
+        pane.meetings[1].transcript = Transcript::loaded(turns);
+        pane.selected = Some(pane.meetings[1].id.clone());
+        ui.meetings = pane;
+
+        let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+        let mut rt = offscreen::runtime(ui, view, (980.0, 760.0), Env::new(true, 2.0), text);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(rt.find("turn0").is_some(), "top turn is mounted");
+        assert!(rt.find("pause4").is_some(), "pause marker is preserved");
+        assert!(
+            rt.find("turn1499").is_none(),
+            "far offscreen turns are not built into the element tree"
+        );
+    }
 }

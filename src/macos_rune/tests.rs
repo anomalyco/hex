@@ -119,6 +119,7 @@ impl Fixture {
                 activity: crate::desktop::activity::DesktopActivity::default(),
                 last_completed_at: None,
                 started_at: 0,
+                model_menu_cache: Default::default(),
             },
             started,
             release,
@@ -437,4 +438,38 @@ fn a_due_source_choice_supersedes_manual_preparation_even_for_the_current_model(
             fixture.release();
         }
     }
+}
+
+#[test]
+fn runtime_model_menu_cache_reuses_entries_until_state_or_ttl_changes() {
+    use std::cell::Cell;
+    let cache = super::runtime::ModelMenuCache::default();
+    let mut settings = AppSettings::default();
+    let start = Instant::now();
+    let probes = Cell::new(0_usize);
+    let installed = |model: &crate::transcription::models::ModelDefinition, _: &str| {
+        probes.set(probes.get() + 1);
+        model.id == TranscriptionModelId::ParakeetUnifiedEnglish
+    };
+
+    let first = cache.get_with(&settings, false, start, installed);
+    let initial_probes = probes.get();
+    assert!(initial_probes > 0);
+    assert_eq!(first.len(), 1);
+
+    // Repeated runtime ticks inside TTL with unchanged settings do zero probes.
+    let second = cache.get_with(&settings, false, start + Duration::from_secs(1), installed);
+    assert_eq!(second, first);
+    assert_eq!(probes.get(), initial_probes);
+
+    // Entering preparation recomputes immediately so enabled states flip.
+    let preparing = cache.get_with(&settings, true, start + Duration::from_secs(1), installed);
+    assert!(probes.get() > initial_probes);
+    assert!(preparing.iter().all(|entry| !entry.enabled));
+
+    // Advancing past TTL refreshes installed state.
+    let before_ttl = probes.get();
+    settings.source.revision += 0;
+    let _ = cache.get_with(&settings, true, start + Duration::from_secs(7), installed);
+    assert!(probes.get() > before_ttl);
 }

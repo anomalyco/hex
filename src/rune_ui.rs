@@ -867,6 +867,7 @@ impl Ui {
         );
         self.settings = candidate;
         self.modes.committed(&self.settings);
+        self.vocabulary.committed();
         self.draft_since = None;
         self.settings_changed();
         true
@@ -882,9 +883,17 @@ impl Ui {
 
     /// The settings with every text field's current text applied.
     fn drafted(&self) -> AppSettings {
+        self.drafted_inner(true)
+    }
+
+    fn drafted_inner(&self, check_all: bool) -> AppSettings {
         let mut candidate = self.settings.clone();
         self.modes.project(&mut candidate);
-        candidate.vocabulary = self.vocabulary.project();
+        if (check_all || self.vocabulary.drafts_dirty)
+            && !self.vocabulary.matches_saved(&self.settings.vocabulary)
+        {
+            candidate.vocabulary = self.vocabulary.project();
+        }
         self.lab_store.project(&mut candidate);
         if let Some(terms) = self.meetings.radar_terms.project() {
             candidate.labs.meeting_radar_terms = terms;
@@ -899,14 +908,15 @@ impl Ui {
         self.modes.project(&mut modes);
         Drafts {
             modes: modes.dictation_processing != settings.dictation_processing,
-            vocabulary: self.vocabulary.project() != settings.vocabulary,
+            vocabulary: self.vocabulary.drafts_dirty
+                && !self.vocabulary.matches_saved(&settings.vocabulary),
             labs: self.lab_store.drafts(settings),
         }
     }
 
     /// Saves text-field edits once typing pauses for [`DRAFT_DELAY`].
     fn save_drafts(&mut self, now: Instant) -> bool {
-        let candidate = self.drafted();
+        let candidate = self.drafted_inner(false);
         if candidate == self.settings {
             self.draft_since = None;
             return false;
@@ -921,7 +931,7 @@ impl Ui {
     /// Saves pending text-field edits now (leaving a pane or a mode). False
     /// when a save failed, with `error` saying why.
     fn flush_drafts(&mut self) -> bool {
-        let candidate = self.drafted();
+        let candidate = self.drafted_inner(true);
         candidate == self.settings || self.commit(candidate)
     }
 

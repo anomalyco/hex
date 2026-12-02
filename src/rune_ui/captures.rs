@@ -41,6 +41,32 @@ const MAX_THUMBS: usize = 240;
 /// The row whose copy just reached the clipboard, set by the copying thread.
 static COPIED: Mutex<Option<u64>> = Mutex::new(None);
 
+#[derive(Default)]
+struct ThumbCache {
+    entries: HashMap<u64, (u64, rune::Image)>,
+    clock: u64,
+}
+
+impl ThumbCache {
+    fn get(&mut self, id: u64) -> Option<&rune::Image> {
+        let slot = self.entries.get_mut(&id)?;
+        self.clock = self.clock.wrapping_add(1);
+        slot.0 = self.clock;
+        Some(&slot.1)
+    }
+
+    fn insert(&mut self, id: u64, image: rune::Image) {
+        if !self.entries.contains_key(&id)
+            && self.entries.len() >= MAX_THUMBS
+            && let Some((&oldest, _)) = self.entries.iter().min_by_key(|(_, (used, _))| *used)
+        {
+            self.entries.remove(&oldest);
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(id, (self.clock, image));
+    }
+}
+
 /// One row: a shot or recording the Lab saved, or an Annotate capture.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) enum Listed {
@@ -112,7 +138,7 @@ pub(super) struct CapturesPane {
     revision: Option<(u64, u64)>,
     /// Decodes the thumbnails off the window's thread; the window sets it.
     cache: Option<rune::ImageCache>,
-    thumbs: RefCell<HashMap<u64, rune::Image>>,
+    thumbs: RefCell<ThumbCache>,
     /// Larger pictures for the unified History's detail, decoded from the
     /// same files; a fixture fills them directly.
     #[cfg(all(target_os = "macos", hex_capture))]
@@ -183,18 +209,15 @@ impl CapturesPane {
     fn thumbnail(&self, entry: &Listed) -> Option<rune::Pixels> {
         let id = entry.id();
         let mut thumbs = self.thumbs.borrow_mut();
-        if !thumbs.contains_key(&id) {
+        if thumbs.get(id).is_none() {
             let cache = self.cache.as_ref()?;
             let path = match entry {
                 Listed::Saved(_) => captures::thumbnail(id)?,
                 Listed::Annotated(annotation) => annotation.picture.clone()?,
             };
-            if thumbs.len() >= MAX_THUMBS {
-                thumbs.clear();
-            }
             thumbs.insert(id, cache.file(path, THUMB.0, 2.0));
         }
-        let image = &thumbs[&id];
+        let image = thumbs.get(id)?;
         (image.is_ready() && image.error().is_none()).then(|| image.pixels().clone())
     }
 
@@ -541,28 +564,44 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> El {
         };
         return ld::empty_state(p, "captures-empty", icon, title, Some(detail));
     }
-    let mut list = col().key("captures-list").label(if screenshots {
+    let label = if screenshots {
         tr("Captures")
     } else {
         tr("Annotations")
-    });
+    };
     let count = pane.entries.len();
-    for (index, entry) in pane.entries.iter().enumerate() {
-        list = list.child(item(ui, p, entry).position_in_set(index + 1, count));
-    }
-    if pane.entries.is_empty() {
-        list = list.child(ld::empty_state(
-            p,
-            "captures-empty",
-            ld::SEARCH_ICON,
-            if screenshots {
-                tr("No captures match.")
-            } else {
-                tr("No annotations match.")
-            },
-            None,
-        ));
-    }
+    let list = if pane.entries.is_empty() {
+        col()
+            .key("captures-list")
+            .label(label)
+            .child(ld::empty_state(
+                p,
+                "captures-empty",
+                ld::SEARCH_ICON,
+                if screenshots {
+                    tr("No captures match.")
+                } else {
+                    tr("No annotations match.")
+                },
+                None,
+            ))
+    } else {
+        col()
+            .key("captures-list")
+            .label(label)
+            .growth(rune::GrowthSpec::default())
+            .virtual_rows(
+                count,
+                THUMB.1 + 16.0,
+                |ui: &Ui, index| {
+                    std::borrow::Cow::Owned(format!("capture{}", ui.captures.entries[index].id()))
+                },
+                move |ui: &Ui, index| {
+                    let count = ui.captures.entries.len();
+                    item(ui, p, &ui.captures.entries[index]).position_in_set(index + 1, count)
+                },
+            )
+    };
     let search = TextInput::new(&pane.search)
         .placeholder(if screenshots {
             tr("Search captures")
@@ -814,5 +853,63 @@ mod tests {
         trash(&mut ui, id);
         assert_eq!(ui.captures.entries.len(), before - 1);
         assert!(ui.captures.confirm_trash.is_none());
+    }
+
+    #[test]
+    fn thumb_cache_evicts_least_recently_used_without_clearing_map() {
+        let cache = rune::ImageCache::new(std::sync::Arc::new(|| {}));
+        let mut thumbs = ThumbCache::default();
+        for id in 0..MAX_THUMBS as u64 {
+            thumbs.insert(id, cache.rgba(2, 2, vec![255; 16]));
+        }
+        // Touch entry 0 so entry 1 becomes the least recently used.
+        assert!(thumbs.get(0).is_some());
+        thumbs.insert(MAX_THUMBS as u64, cache.rgba(2, 2, vec![255; 16]));
+        assert_eq!(thumbs.entries.len(), MAX_THUMBS);
+        assert!(thumbs.get(0).is_some(), "recently used entry survives");
+        assert!(thumbs.get(1).is_none(), "oldest untouched entry is evicted");
+        assert!(thumbs.get(MAX_THUMBS as u64).is_some());
+    }
+
+    #[cfg(hex_capture)]
+    #[test]
+    fn large_captures_list_virtualizes_rows_outside_viewport() {
+        use crate::rune_ui::{Pane, offscreen, scenes::portal_fixture, view};
+        use rune::Env;
+        use rune::text::TextSystem;
+
+        let mut ui = portal_fixture();
+        ui.settings.capture.enabled = true;
+        ui.settings.labs.screenshots = true;
+        ui.platform.scrawl = Some(crate::rune_ui::platform::ScrawlView::preview());
+        let mut pane = CapturesPane::fixture();
+        let now = crate::history::now_ms();
+        pane.entries = (0..400_u64)
+            .map(|i| {
+                Listed::Saved(CaptureEntry {
+                    id: i + 1,
+                    at_ms: now.saturating_sub(i * 1_000),
+                    kind: CaptureKind::Shot,
+                    file: PathBuf::from(format!("/tmp/shot-{i}.png")),
+                    size: [1920, 1080],
+                    duration_ms: 0,
+                    words: format!("Capture note {i}"),
+                    timed: Vec::new(),
+                })
+            })
+            .collect();
+        ui.captures = pane;
+        ui.pane = Pane::Annotate;
+
+        let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
+        let mut rt = offscreen::runtime(ui, view, (980.0, 760.0), Env::new(true, 2.0), text);
+        rt.settle_all();
+        rt.frame(0.0);
+
+        assert!(rt.find("capture1").is_some(), "top capture row is mounted");
+        assert!(
+            rt.find("capture400").is_none(),
+            "far offscreen capture rows are not built"
+        );
     }
 }

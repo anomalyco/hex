@@ -106,29 +106,34 @@ impl LocalMeetings {
 }
 
 /// The Meetings pane's listing from the read-only store query, rescanned at
-/// most once a second; unchanged meeting folders come from its cache.
+/// most once a second on a background worker thread; unchanged meeting folders
+/// reuse their cached turns, chapters, and lowercased search blobs.
 #[derive(Default)]
 pub(super) struct MeetingFeed {
-    library: Option<crate::meeting::query::Library>,
+    worker: Option<FeedWorker>,
     scan_at: Option<Instant>,
+    in_flight: bool,
     shown: Option<Result<Vec<Meeting>, String>>,
 }
 
-impl MeetingFeed {
-    pub(super) fn poll(&mut self) -> Option<Result<Vec<Meeting>, String>> {
-        let now = Instant::now();
-        if self.scan_at.is_some_and(|at| now < at) {
-            return None;
-        }
-        self.scan_at = Some(now + RESCAN);
-        let listed = self.scan();
-        if self.shown.as_ref() == Some(&listed) {
-            return None;
-        }
-        self.shown = Some(listed.clone());
-        Some(listed)
-    }
+struct FeedWorker {
+    requests: std::sync::mpsc::SyncSender<()>,
+    results: std::sync::mpsc::Receiver<Result<Vec<Meeting>, String>>,
+}
 
+struct CachedMeeting {
+    source: std::sync::Arc<crate::meeting::query::Meeting>,
+    transcript: Transcript,
+    chapters: std::sync::Arc<[Chapter]>,
+}
+
+#[derive(Default)]
+struct MeetingScanner {
+    library: Option<crate::meeting::query::Library>,
+    cached: std::collections::HashMap<String, CachedMeeting>,
+}
+
+impl MeetingScanner {
     fn scan(&mut self) -> Result<Vec<Meeting>, String> {
         let library = match &self.library {
             Some(library) => library,
@@ -139,29 +144,141 @@ impl MeetingFeed {
             }
         };
         let scan = library.scan().map_err(|error| format!("{error:#}"))?;
-        let now_ms = crate::desktop::events::now_ms();
+        let now_ms = (crate::desktop::events::now_ms() / 1_000) * 1_000;
         let root = library.root();
+        let seen: std::collections::HashSet<&str> = scan
+            .meetings
+            .iter()
+            .map(|meeting| meeting.id.as_str())
+            .collect();
+        self.cached.retain(|id, _| seen.contains(id.as_str()));
         Ok(scan
             .meetings
             .iter()
-            .map(|meeting| pane_meeting(meeting, root, now_ms))
+            .map(|meeting| {
+                let (transcript, chapters) = match self.cached.get(&meeting.id) {
+                    Some(hit) if std::sync::Arc::ptr_eq(&hit.source, meeting) => {
+                        (hit.transcript.clone(), std::sync::Arc::clone(&hit.chapters))
+                    }
+                    _ => {
+                        let (transcript, chapters) = pane_content(meeting, now_ms);
+                        self.cached.insert(
+                            meeting.id.clone(),
+                            CachedMeeting {
+                                source: std::sync::Arc::clone(meeting),
+                                transcript: transcript.clone(),
+                                chapters: std::sync::Arc::clone(&chapters),
+                            },
+                        );
+                        (transcript, chapters)
+                    }
+                };
+                pane_meeting_with(meeting, root, now_ms, transcript, chapters)
+            })
             .collect())
     }
 }
 
+fn spawn_feed_worker(mut scanner: MeetingScanner) -> Option<FeedWorker> {
+    let (requests, request_rx) = std::sync::mpsc::sync_channel(1);
+    let (result_tx, results) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("hex-meetings-feed".into())
+        .spawn(move || {
+            while request_rx.recv().is_ok() {
+                if result_tx.send(scanner.scan()).is_err() {
+                    break;
+                }
+            }
+        })
+        .ok()?;
+    Some(FeedWorker { requests, results })
+}
+
+impl MeetingFeed {
+    #[cfg(test)]
+    fn with_library(library: crate::meeting::query::Library) -> Self {
+        Self {
+            worker: spawn_feed_worker(MeetingScanner {
+                library: Some(library),
+                cached: std::collections::HashMap::new(),
+            }),
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn poll(&mut self) -> Option<Result<Vec<Meeting>, String>> {
+        let mut latest = None;
+        if let Some(worker) = &self.worker {
+            while let Ok(listed) = worker.results.try_recv() {
+                self.in_flight = false;
+                latest = Some(listed);
+            }
+        }
+        let now = Instant::now();
+        if !self.in_flight && self.scan_at.is_none_or(|at| now >= at) {
+            if self.worker.is_none() {
+                self.worker = spawn_feed_worker(MeetingScanner::default());
+            }
+            self.scan_at = Some(now + RESCAN);
+            if let Some(worker) = &self.worker
+                && worker.requests.try_send(()).is_ok()
+            {
+                self.in_flight = true;
+            }
+        }
+        let listed = latest?;
+        if self.shown.as_ref() == Some(&listed) {
+            return None;
+        }
+        self.shown = Some(listed.clone());
+        Some(listed)
+    }
+}
+
+fn pane_content(
+    meeting: &crate::meeting::query::Meeting,
+    now_ms: u64,
+) -> (Transcript, std::sync::Arc<[Chapter]>) {
+    let transcript = if meeting.entries.is_empty() && !meeting.warnings.is_empty() {
+        Transcript::Unavailable(meeting.warnings.join("\n"))
+    } else {
+        Transcript::loaded(turns(&meeting.entries, meeting.manifest.labels()))
+    };
+    let chapters = meeting
+        .chapter_views(now_ms)
+        .iter()
+        .map(|view| Chapter {
+            title: view.chapter.title.clone(),
+            summary: view.chapter.summary.clone(),
+            start_ms: view.chapter.start_ms,
+            markdown: view.markdown(),
+        })
+        .collect::<Vec<_>>()
+        .into();
+    (transcript, chapters)
+}
+
 /// A stored meeting as the pane shows it.
+#[cfg(test)]
 fn pane_meeting(
     meeting: &crate::meeting::query::Meeting,
     root: &std::path::Path,
     now_ms: u64,
 ) -> Meeting {
+    let (transcript, chapters) = pane_content(meeting, now_ms);
+    pane_meeting_with(meeting, root, now_ms, transcript, chapters)
+}
+
+fn pane_meeting_with(
+    meeting: &crate::meeting::query::Meeting,
+    root: &std::path::Path,
+    now_ms: u64,
+    transcript: Transcript,
+    chapters: std::sync::Arc<[Chapter]>,
+) -> Meeting {
     use crate::meeting::MeetingStatus;
     let manifest = &meeting.manifest;
-    let transcript = if meeting.entries.is_empty() && !meeting.warnings.is_empty() {
-        Transcript::Unavailable(meeting.warnings.join("\n"))
-    } else {
-        Transcript::Loaded(turns(&meeting.entries, meeting.manifest.labels()))
-    };
     let folder = root.join(&meeting.id);
     Meeting {
         id: meeting.id.clone(),
@@ -201,16 +318,7 @@ fn pane_meeting(
             })
             .filter(|retention| retention.max_age_ms().is_some())
             .map(crate::app_settings::MeetingRetention::label),
-        chapters: meeting
-            .chapter_views(now_ms)
-            .iter()
-            .map(|view| Chapter {
-                title: view.chapter.title.clone(),
-                summary: view.chapter.summary.clone(),
-                start_ms: view.chapter.start_ms,
-                markdown: view.markdown(),
-            })
-            .collect(),
+        chapters,
     }
 }
 
@@ -333,14 +441,26 @@ mod tests {
         assert_eq!(turns[1].name, None);
     }
 
+    fn wait_for_poll(feed: &mut MeetingFeed) -> Option<Result<Vec<Meeting>, String>> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(listed) = feed.poll() {
+                return Some(listed);
+            }
+            if !feed.in_flight || Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     #[test]
     fn the_meeting_feed_lists_stored_meetings_once_until_they_change() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/meetings");
-        let mut feed = MeetingFeed {
-            library: Some(crate::meeting::query::Library::new(root)),
-            ..MeetingFeed::default()
-        };
-        let meetings = feed.poll().expect("the first poll lists").unwrap();
+        let mut feed = MeetingFeed::with_library(crate::meeting::query::Library::new(root));
+        let meetings = wait_for_poll(&mut feed)
+            .expect("the first background scan lists")
+            .unwrap();
         let ids: Vec<_> = meetings.iter().map(|meeting| meeting.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -355,16 +475,46 @@ mod tests {
         assert_eq!(standup.status, Status::Interrupted, "an unlocked recording");
         let review = &meetings[1];
         assert_eq!(review.title, "Roadmap review");
-        let Transcript::Loaded(turns) = &review.transcript else {
+        let Transcript::Loaded { turns, search } = &review.transcript else {
             panic!("the roadmap review has a transcript");
         };
         assert!(!turns[0].mine && turns[1].mine);
         assert_eq!(turns.last().unwrap().pause_before_ms, Some(42_000));
+        assert!(!search.is_empty() && search.chars().all(|c| !c.is_uppercase()));
         feed.scan_at = None;
         assert!(
-            feed.poll().is_none(),
+            wait_for_poll(&mut feed).is_none(),
             "an unchanged listing is not sent again"
         );
+    }
+
+    #[test]
+    fn scanner_reuses_cached_turn_and_chapter_arcs_for_unchanged_meetings() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/meetings");
+        let mut scanner = MeetingScanner {
+            library: Some(crate::meeting::query::Library::new(root)),
+            cached: std::collections::HashMap::new(),
+        };
+        let first = scanner.scan().unwrap();
+        let second = scanner.scan().unwrap();
+        assert_eq!(first.len(), second.len());
+        for (left, right) in first.iter().zip(&second) {
+            if let (
+                Transcript::Loaded {
+                    turns: lt,
+                    search: ls,
+                },
+                Transcript::Loaded {
+                    turns: rt,
+                    search: rs,
+                },
+            ) = (&left.transcript, &right.transcript)
+            {
+                assert!(std::sync::Arc::ptr_eq(lt, rt));
+                assert!(std::sync::Arc::ptr_eq(ls, rs));
+            }
+            assert!(std::sync::Arc::ptr_eq(&left.chapters, &right.chapters));
+        }
     }
 
     #[test]
