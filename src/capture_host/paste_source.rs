@@ -1,12 +1,13 @@
 //! Only an Annotate writer can publish a ready result. Never adopt old
 //! folders from a shared library by name, transcript source or age.
 
-use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use scrawl_capture::bundle::{MANIFEST, manifest_name, read_manifest_bounded};
 use scrawl_capture::model::ScrawlBundle;
@@ -134,7 +135,182 @@ pub(crate) fn mark_ready(dir: &Path, ready_at: u64) -> io::Result<()> {
         .create_new(true)
         .mode(0o600)
         .open(dir.join(READY))?
-        .write_all(&stamp)
+        .write_all(&stamp)?;
+    if let Some(parent) = canonical.parent() {
+        CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .roots
+            .remove(parent);
+    }
+    Ok(())
+}
+
+const MAX_CACHED_ROOTS: usize = 16;
+const MAX_CACHED_MANIFESTS: usize = 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl FileStamp {
+    fn from_meta(meta: &fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            mtime: (meta.mtime(), meta.mtime_nsec()),
+            ctime: (meta.ctime(), meta.ctime_nsec()),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct StampedEntry {
+    name: OsString,
+    is_hex: bool,
+    stamp: Stamp,
+}
+
+#[derive(Clone)]
+struct RootCache {
+    root_stamp: FileStamp,
+    stamped: Vec<StampedEntry>,
+    unstamped: Vec<(OsString, FileStamp)>,
+}
+
+#[derive(Default)]
+struct SourceCache {
+    roots: HashMap<PathBuf, RootCache>,
+    stamps: HashMap<PathBuf, (FileStamp, Stamp)>,
+    manifests: HashMap<PathBuf, (FileStamp, Arc<ScrawlBundle>)>,
+}
+
+static CACHE: LazyLock<Mutex<SourceCache>> = LazyLock::new(|| Mutex::new(SourceCache::default()));
+
+fn read_stamp_cached(dir: &Path) -> Option<Stamp> {
+    let path = dir.join(READY);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 512 {
+        return None;
+    }
+    let fstamp = FileStamp::from_meta(&meta);
+    if let Some((at, stamp)) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .stamps
+        .get(&path)
+        && *at == fstamp
+    {
+        return Some(stamp.clone());
+    }
+    let stamp: Stamp = serde_json::from_slice(&read_regular(&path, 512)?).ok()?;
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.stamps.len() >= MAX_CACHED_MANIFESTS * 2 {
+        cache.stamps.clear();
+    }
+    cache.stamps.insert(path, (fstamp, stamp.clone()));
+    Some(stamp)
+}
+
+fn read_manifest_cached(dir: &Path) -> Option<ScrawlBundle> {
+    let name = manifest_name(dir)?;
+    let path = dir.join(name);
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_MANIFEST {
+        return None;
+    }
+    let fstamp = FileStamp::from_meta(&meta);
+    if let Some((at, bundle)) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .manifests
+        .get(&path)
+        && *at == fstamp
+    {
+        return Some((**bundle).clone());
+    }
+    let bundle = read_manifest_bounded(dir, MAX_MANIFEST).ok()?;
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.manifests.len() >= MAX_CACHED_MANIFESTS {
+        cache.manifests.clear();
+    }
+    cache
+        .manifests
+        .insert(path, (fstamp, Arc::new(bundle.clone())));
+    Some(bundle)
+}
+
+fn scan_root(raw_root: &Path, canonical_root: &Path) -> Vec<StampedEntry> {
+    let Ok(root_meta) = fs::symlink_metadata(canonical_root) else {
+        return Vec::new();
+    };
+    if !root_meta.is_dir() {
+        return Vec::new();
+    }
+    let root_stamp = FileStamp::from_meta(&root_meta);
+    let prior = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .roots
+        .get(canonical_root)
+        .cloned();
+    if let Some(prev) = &prior
+        && prev.root_stamp == root_stamp
+        && prev.unstamped.iter().all(|(name, ustamp)| {
+            fs::symlink_metadata(canonical_root.join(name))
+                .ok()
+                .is_some_and(|m| FileStamp::from_meta(&m) == *ustamp)
+        })
+    {
+        return prev.stamped.clone();
+    }
+    let Ok(entries) = raw_root.read_dir() else {
+        return Vec::new();
+    };
+    let mut stamped = Vec::new();
+    let mut unstamped = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let child_canon = canonical_root.join(&name);
+        let Ok(dir_meta) = fs::symlink_metadata(&child_canon) else {
+            continue;
+        };
+        if !dir_meta.is_dir() {
+            continue;
+        }
+        let Some(mname) = manifest_name(&child_canon) else {
+            unstamped.push((name, FileStamp::from_meta(&dir_meta)));
+            continue;
+        };
+        let is_hex = mname == MANIFEST;
+        match read_stamp_cached(&child_canon) {
+            Some(stamp) => stamped.push(StampedEntry {
+                name,
+                is_hex,
+                stamp,
+            }),
+            None => unstamped.push((name, FileStamp::from_meta(&dir_meta))),
+        }
+    }
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.roots.len() >= MAX_CACHED_ROOTS && !cache.roots.contains_key(canonical_root) {
+        cache.roots.clear();
+    }
+    cache.roots.insert(
+        canonical_root.to_path_buf(),
+        RootCache {
+            root_stamp,
+            stamped: stamped.clone(),
+            unstamped,
+        },
+    );
+    stamped
 }
 
 pub(crate) fn read_regular(path: &Path, max: u64) -> Option<Vec<u8>> {
@@ -181,12 +357,15 @@ impl<'a> Scope<'a> {
         }
     }
 
-    fn for_each_root(&self, mut f: impl FnMut(&Path)) {
+    fn canonical_roots(&self) -> Vec<(PathBuf, PathBuf)> {
         let mut seen = HashSet::new();
+        let mut out = Vec::new();
         let mut visit = |root: &Path| {
-            let key = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-            if seen.insert(key) {
-                f(root);
+            let Ok(canonical) = root.canonicalize() else {
+                return;
+            };
+            if seen.insert(canonical.clone()) {
+                out.push((root.to_path_buf(), canonical));
             }
         };
         match self.roots {
@@ -198,69 +377,47 @@ impl<'a> Scope<'a> {
                 }
             }
         }
+        out
     }
 
-    fn allows_parent(&self, canonical_dir: &Path) -> bool {
-        let Some(parent) = canonical_dir.parent() else {
-            return false;
-        };
-        let mut allowed = false;
-        self.for_each_root(|root| {
-            if !allowed && root.canonicalize().ok().as_deref() == Some(parent) {
-                allowed = true;
-            }
-        });
-        allowed
-    }
-
-    fn identity(&self, dir: &Path, now: u64) -> Option<Id> {
-        manifest_name(dir)?;
-        if !fs::symlink_metadata(dir).ok()?.is_dir() {
-            return None;
-        }
-        let canonical = dir.canonicalize().ok()?;
-        if !self.allows_parent(&canonical) {
-            return None;
-        }
-        let stamp: Stamp = serde_json::from_slice(&read_regular(&dir.join(READY), 512)?).ok()?;
-        if self
+    fn within_window(&self, ready_at: u64, now: u64) -> bool {
+        !self
             .days
-            .is_some_and(|d| now.saturating_sub(stamp.ready_at) >= u64::from(d.max(1)) * DAY_MS)
-        {
-            return None;
-        }
-        Some(Id {
-            dir: dir.to_owned(),
-            stamp,
-        })
+            .is_some_and(|d| now.saturating_sub(ready_at) >= u64::from(d.max(1)) * DAY_MS)
     }
 
     pub(crate) fn rows(&self, limit: usize, now: u64) -> Vec<(Id, u64, String)> {
-        let mut ids = Vec::new();
-        self.for_each_root(|root| {
-            let Ok(entries) = root.read_dir() else {
-                return;
-            };
-            ids.extend(
-                entries
-                    .flatten()
-                    .filter_map(|e| self.identity(&e.path(), now)),
-            );
-        });
-        ids.sort_unstable_by(|a, b| {
+        if limit == 0 {
+            return Vec::new();
+        }
+        let roots = self.canonical_roots();
+        let allowed: HashSet<PathBuf> = roots.iter().map(|(_, c)| c.clone()).collect();
+        let mut candidates = Vec::new();
+        for (raw_root, canon_root) in &roots {
+            for entry in scan_root(raw_root, canon_root) {
+                if self.within_window(entry.stamp.ready_at, now) {
+                    candidates.push((
+                        entry.is_hex,
+                        Id {
+                            dir: raw_root.join(entry.name),
+                            stamp: entry.stamp,
+                        },
+                    ));
+                }
+            }
+        }
+        candidates.sort_unstable_by(|(a_hex, a), (b_hex, b)| {
             b.stamp
                 .ready_at
                 .cmp(&a.stamp.ready_at)
-                .then_with(|| {
-                    (manifest_name(&a.dir) != Some(MANIFEST))
-                        .cmp(&(manifest_name(&b.dir) != Some(MANIFEST)))
-                })
+                .then_with(|| (!a_hex).cmp(&(!b_hex)))
                 .then_with(|| b.cmp(a))
         });
         let mut seen_manifest_ids = HashSet::new();
-        ids.into_iter()
-            .filter_map(|id| {
-                let (_, manifest) = self.resolve(&id, now)?;
+        candidates
+            .into_iter()
+            .filter_map(|(_, id)| {
+                let (_, manifest) = self.resolve_in_roots(&id, now, &allowed)?;
                 if !seen_manifest_ids.insert(manifest.id.clone()) {
                     return None;
                 }
@@ -305,15 +462,36 @@ impl<'a> Scope<'a> {
     }
 
     pub(crate) fn resolve(&self, id: &Id, now: u64) -> Option<(PathBuf, ScrawlBundle)> {
-        if &self.identity(&id.dir, now)? != id {
+        let allowed: HashSet<PathBuf> =
+            self.canonical_roots().into_iter().map(|(_, c)| c).collect();
+        self.resolve_in_roots(id, now, &allowed)
+    }
+
+    fn resolve_in_roots(
+        &self,
+        id: &Id,
+        now: u64,
+        allowed_roots: &HashSet<PathBuf>,
+    ) -> Option<(PathBuf, ScrawlBundle)> {
+        if !self.within_window(id.stamp.ready_at, now) {
             return None;
         }
+        manifest_name(&id.dir)?;
         let dir_meta = fs::symlink_metadata(&id.dir).ok()?;
         if !dir_meta.is_dir() {
             return None;
         }
         let canonical = id.dir.canonicalize().ok()?;
-        let bundle = read_manifest_bounded(&id.dir, MAX_MANIFEST).ok()?;
+        if !canonical
+            .parent()
+            .is_some_and(|p| allowed_roots.contains(p))
+        {
+            return None;
+        }
+        if read_stamp_cached(&id.dir).as_ref() != Some(&id.stamp) {
+            return None;
+        }
+        let bundle = read_manifest_cached(&id.dir)?;
         match &id.stamp.binding {
             Some(expected) => {
                 let actual = compute_binding(
@@ -354,5 +532,78 @@ impl<'a> Scope<'a> {
             return None;
         }
         Some((id.dir.clone(), bundle))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_sorts_ready_stamps_before_resolving_and_caches_root_scans() {
+        let root = std::env::temp_dir().join(format!(
+            "hex-paste-source-scale-{}-{}",
+            std::process::id(),
+            crate::history::now_ms()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let make_bundle = |id: &str, at: u64, text: &str| -> ScrawlBundle {
+            serde_json::from_value(serde_json::json!({
+                "version": 1,
+                "id": id,
+                "createdAtMs": at,
+                "durationMs": 1000,
+                "target": {
+                    "mode": "display",
+                    "displayId": 1,
+                    "frame": { "x": 0, "y": 0, "width": 40, "height": 30, "scale": 1 }
+                },
+                "transcript": { "source": "hex", "text": text, "segments": [], "words": [] },
+                "strokes": [],
+                "marks": [],
+                "events": [],
+                "keyframes": [],
+                "contactSheet": "contact-sheet.png"
+            }))
+            .unwrap()
+        };
+        for i in 0..100u64 {
+            let dir = root.join(format!("old-{i}.hexannotation"));
+            fs::create_dir_all(&dir).unwrap();
+            let b = make_bundle(&format!("old-{i}"), 1_000 + i, &format!("old {i}"));
+            scrawl_capture::bundle::publish(&dir, &b).unwrap();
+            mark_ready(&dir, 1_000 + i).unwrap();
+        }
+        let newest = root.join("newest.hexannotation");
+        fs::create_dir_all(&newest).unwrap();
+        let b_newest = make_bundle("newest", 5_000, "latest ready capture");
+        scrawl_capture::bundle::publish(&newest, &b_newest).unwrap();
+        mark_ready(&newest, 5_000).unwrap();
+
+        let scope = Scope::new(&root, Some(7));
+        let first = scope.rows(1, 6_000);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].2, "latest ready capture");
+        // Only the single newest bundle's manifest was parsed into the manifest cache.
+        let canon_root = root.canonicalize().unwrap();
+        let cached_for_root = CACHE
+            .lock()
+            .unwrap()
+            .manifests
+            .keys()
+            .filter(|k| k.starts_with(&root) || k.starts_with(&canon_root))
+            .count();
+        assert_eq!(
+            cached_for_root, 1,
+            "sorting READY stamps before resolve() must parse only the top `limit` manifests"
+        );
+
+        // A second Paste Last call hits the root stamp cache and still returns the newest item.
+        let second = scope.rows(1, 6_000);
+        assert_eq!(second, first);
+
+        fs::remove_dir_all(root).unwrap();
     }
 }

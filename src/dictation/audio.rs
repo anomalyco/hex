@@ -85,6 +85,9 @@ pub enum DictationAudioEvent {
         capture_generation: u64,
         phrase: String,
     },
+    MaxDuration {
+        capture_generation: u64,
+    },
 }
 
 /// A capture the microphone ended before its finish reached the owner.
@@ -587,7 +590,10 @@ impl DictationAudio {
                 }
                 | DictationAudioEvent::StopPhrase {
                     capture_generation, ..
-                } => Some(*capture_generation),
+                }
+                | DictationAudioEvent::MaxDuration { capture_generation } => {
+                    Some(*capture_generation)
+                }
                 _ => None,
             };
             // Only accepted synchronous starts advance this generation. Finish/Cancel retain
@@ -1179,6 +1185,17 @@ impl Owner {
                             phrase,
                         });
                     }
+                }
+                if matches!(
+                    self.slot,
+                    CaptureSlot::Recording {
+                        kind: CaptureKind::Hotkey
+                    }
+                ) && self.capture.take_limit_reached()
+                {
+                    let _ = self.events.send(DictationAudioEvent::MaxDuration {
+                        capture_generation: self.state.capture_generation.load(Ordering::Acquire),
+                    });
                 }
                 #[cfg(hex_capture)]
                 {

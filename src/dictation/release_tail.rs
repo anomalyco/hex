@@ -221,6 +221,9 @@ impl DictationCapture {
         let Some(recording) = &self.recording else {
             return ReleaseTail::Through(POST_RELEASE_TAIL);
         };
+        if recording.limit_reached {
+            return ReleaseTail::Through(Duration::ZERO);
+        }
         let through = recording.recorded_through.unwrap_or(ended_at);
         if let Some(tail) = recording.quiet_release_tail(ended_at, through) {
             return ReleaseTail::Through(tail);

@@ -115,14 +115,36 @@ pub(crate) fn from_manifest(
     }
 }
 
+#[derive(Clone)]
+struct Cached {
+    modified: SystemTime,
+    is_hex: bool,
+    movie_path: Option<PathBuf>,
+    annotation: Option<Annotation>,
+}
+
+fn read_cached(bundle: &Path, is_hex: bool, modified: SystemTime) -> Cached {
+    let Ok(manifest) = read_manifest(bundle) else {
+        return Cached {
+            modified,
+            is_hex,
+            movie_path: None,
+            annotation: None,
+        };
+    };
+    let movie_path = manifest.video.as_ref().map(|v| bundle.join(v));
+    Cached {
+        modified,
+        is_hex,
+        movie_path,
+        annotation: Some(from_manifest(bundle, manifest)),
+    }
+}
+
 /// The bundles in `folder` from the window before `now_ms`, newest first,
 /// reusing `cache`'s reads of unchanged `scrawl.json` files. `cache` keeps
 /// only what's still listed.
-fn scan(
-    folders: &[PathBuf],
-    now_ms: u64,
-    cache: &mut HashMap<PathBuf, (SystemTime, Option<Annotation>)>,
-) -> Vec<Annotation> {
+fn scan(folders: &[PathBuf], now_ms: u64, cache: &mut HashMap<PathBuf, Cached>) -> Vec<Annotation> {
     let mut seen = HashMap::new();
     for entry in folders
         .iter()
@@ -134,32 +156,40 @@ fn scan(
         let Some(name) = manifest_name(&path) else {
             continue;
         };
+        let is_hex = name == MANIFEST;
         let Ok(modified) = fs::symlink_metadata(path.join(name)).and_then(|meta| meta.modified())
         else {
             continue;
         };
-        let read = match cache.remove(&path) {
-            Some((at, read))
-                if at == modified
-                    && !read.as_ref().is_some_and(|a| {
-                        a.movie.as_ref().is_some_and(|p| !p.is_file()) || a.expired
-                    }) =>
-            {
-                read
+        let entry = match cache.remove(&path) {
+            Some(mut cached) if cached.modified == modified && cached.is_hex == is_hex => {
+                if let (Some(movie), Some(a)) = (&cached.movie_path, &mut cached.annotation) {
+                    let present = movie.is_file();
+                    a.movie = present.then(|| movie.clone());
+                    a.expired = !present;
+                }
+                cached
             }
-            _ => read(&path),
+            _ => read_cached(&path, is_hex, modified),
         };
-        seen.insert(path, (modified, read));
+        seen.insert(path, entry);
     }
     *cache = seen;
-    let mut found: Vec<Annotation> = cache
+    let mut cached: Vec<(bool, Annotation)> = cache
         .values()
-        .filter_map(|(_, read)| read.clone())
-        .filter(|a| now_ms.saturating_sub(a.at_ms) < WINDOW_MS)
+        .filter_map(|c| c.annotation.clone().map(|a| (c.is_hex, a)))
+        .filter(|(_, a)| now_ms.saturating_sub(a.at_ms) < WINDOW_MS)
         .collect();
-    found.sort_by_key(|a| (manifest_name(&a.bundle) != Some(MANIFEST), a.bundle.clone()));
+    cached.sort_by(|(a_hex, a), (b_hex, b)| {
+        (!a_hex)
+            .cmp(&(!b_hex))
+            .then_with(|| a.bundle.cmp(&b.bundle))
+    });
     let mut ids = std::collections::HashSet::new();
-    found.retain(|a| ids.insert(a.manifest_id.clone()));
+    let mut found: Vec<Annotation> = cached
+        .into_iter()
+        .filter_map(|(_, a)| ids.insert(a.manifest_id.clone()).then_some(a))
+        .collect();
     found.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| a.bundle.cmp(&b.bundle)));
     found
 }
@@ -168,13 +198,26 @@ fn scan(
 /// mixed History reader off the window thread. Presence here never authorizes paste.
 #[cfg(all(target_os = "macos", hex_capture))]
 pub(crate) fn in_folders(folders: &[PathBuf], now: u64) -> Vec<Annotation> {
-    scan(folders, now, &mut HashMap::new())
+    let mut cache = shared()
+        .as_mut()
+        .map(|s| std::mem::take(&mut s.folder_cache))
+        .unwrap_or_default();
+    let listed = scan(folders, now, &mut cache);
+    let mut guard = shared();
+    let s = guard.get_or_insert_with(Shared::default);
+    if s.folder_cache.is_empty() {
+        s.folder_cache = cache;
+    } else {
+        s.folder_cache.extend(cache);
+    }
+    listed
 }
 
 #[derive(Default)]
 struct Shared {
     listed: Vec<Annotation>,
-    cache: HashMap<PathBuf, (SystemTime, Option<Annotation>)>,
+    cache: HashMap<PathBuf, Cached>,
+    folder_cache: HashMap<PathBuf, Cached>,
     scanned: Option<Instant>,
     scanning: bool,
 }
@@ -255,6 +298,7 @@ pub fn forget(bundle: &Path) {
             .listed
             .retain(|annotation| annotation.bundle != bundle);
         shared.cache.remove(bundle);
+        shared.folder_cache.remove(bundle);
         REVISION.fetch_add(1, Ordering::AcqRel);
     }
 }
@@ -377,6 +421,49 @@ mod tests {
             1,
             "read-only discovery"
         );
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[cfg(all(target_os = "macos", hex_capture))]
+    #[test]
+    fn in_folders_persists_its_mtime_cache_across_expired_and_live_bundles() {
+        let tmp = folder("cached");
+        let now = 1_800_000_000_000;
+        let expired = write(
+            &tmp,
+            "expired.scrawl",
+            now - 5_000,
+            r#","video":"recording.mp4""#,
+        );
+        let roots = std::slice::from_ref(&tmp);
+        let first = in_folders(roots, now);
+        assert_eq!(first.len(), 1);
+        assert!(first[0].expired);
+        assert_eq!(first[0].words, "make it blue");
+
+        let manifest = expired.join("scrawl.json");
+        let mtime = fs::symlink_metadata(&manifest).unwrap().modified().unwrap();
+        // Overwrite with the same mtime: a cached rescan reuses its previous read.
+        fs::write(&manifest, b"not-json").unwrap();
+        fs::File::open(&manifest)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let second = in_folders(roots, now);
+        assert_eq!(
+            second, first,
+            "unchanged mtime must hit the persisted cache"
+        );
+
+        // Advancing mtime triggers a fresh read.
+        write(&tmp, "expired.scrawl", now - 5_000, "");
+        fs::File::open(&manifest)
+            .unwrap()
+            .set_modified(mtime + Duration::from_secs(2))
+            .unwrap();
+        let third = in_folders(roots, now);
+        assert_eq!(third.len(), 1);
+        assert!(!third[0].expired);
         fs::remove_dir_all(tmp).unwrap();
     }
 }

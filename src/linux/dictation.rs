@@ -1190,6 +1190,9 @@ pub(crate) fn run(
                         }
                     }
                 }
+                if !service.is_active() && capture.take_limit_reached() {
+                    commands.finish_at_limit();
+                }
             }
             RecoveringAudioInputEvent::Timeout => {}
             RecoveringAudioInputEvent::Interrupted => {

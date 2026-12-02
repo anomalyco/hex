@@ -1067,6 +1067,9 @@ pub fn run(
                             hotkey.finish_hands_free(phrase);
                         }
                     }
+                    if capture.take_limit_reached() {
+                        hotkey.finish_at_limit();
+                    }
                 }
             }
             RecoveringAudioInputEvent::Timeout => {}

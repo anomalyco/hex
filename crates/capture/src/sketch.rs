@@ -497,60 +497,84 @@ pub fn marks_on<'a>(keyframe: &Keyframe, marks: &'a [Mark]) -> Vec<&'a Mark> {
     shown
 }
 
+pub(crate) const SCROLL_COALESCE_MS: u64 = 1500;
+
+fn coalesces_with(prev: &InteractionEvent, event: &InteractionEvent) -> bool {
+    use InteractionEvent::{Click, Point, Scroll};
+    match (prev, event) {
+        (
+            Click {
+                t: a,
+                x: x0,
+                y: y0,
+                button: b0,
+                label: l0,
+                ..
+            },
+            Click {
+                t: b,
+                x: x1,
+                y: y1,
+                button: b1,
+                label: l1,
+                ..
+            },
+        ) => {
+            b0 == b1 && l0 == l1 && b.saturating_sub(*a) <= 650 && (x1 - x0).hypot(y1 - y0) <= 0.03
+        }
+        (Scroll { t: a, label: x, .. }, Scroll { t: b, label: y, .. }) => {
+            x == y && b.saturating_sub(*a) < SCROLL_COALESCE_MS
+        }
+        (Point { t: a, label: x, .. }, Point { t: b, label: y, .. }) => {
+            x == y && b.saturating_sub(*a) < 1000
+        }
+        _ => false,
+    }
+}
+
 /// Coalesce each label independently, even when other events occur during a burst.
 pub fn settled_events(events: &[InteractionEvent]) -> Vec<InteractionEvent> {
+    use InteractionEvent::{Click, Point, Scroll};
     let mut sorted = events.to_vec();
     sorted.sort_by_key(InteractionEvent::timestamp_ms);
-    let mut out: Vec<InteractionEvent> = Vec::new();
+    let mut slots: Vec<(u64, Option<InteractionEvent>)> = Vec::with_capacity(sorted.len());
+    let (mut tail, mut dead) = (0usize, 0usize);
     for mut event in sorted {
-        let prior = out.iter().rposition(|prev| match (prev, &event) {
-            (
-                InteractionEvent::Click {
-                    t: a,
-                    x: x0,
-                    y: y0,
-                    button: b0,
-                    label: l0,
-                    ..
-                },
-                InteractionEvent::Click {
-                    t: b,
-                    x: x1,
-                    y: y1,
-                    button: b1,
-                    label: l1,
-                    ..
-                },
-            ) => {
-                b0 == b1
-                    && l0 == l1
-                    && b.saturating_sub(*a) <= 650
-                    && (x1 - x0).hypot(y1 - y0) <= 0.03
-            }
-            (
-                InteractionEvent::Scroll { t: a, label: x, .. },
-                InteractionEvent::Scroll { t: b, label: y, .. },
-            ) => x == y && b.saturating_sub(*a) < 1500,
-            (
-                InteractionEvent::Point { t: a, label: x, .. },
-                InteractionEvent::Point { t: b, label: y, .. },
-            ) => x == y && b.saturating_sub(*a) < 1000,
-            _ => false,
-        });
+        let now = event.timestamp_ms();
+        while tail < slots.len() && now.saturating_sub(slots[tail].0) >= SCROLL_COALESCE_MS {
+            dead -= usize::from(slots[tail].1.is_none());
+            tail += 1;
+        }
+        let prior = if matches!(event, Click { .. } | Scroll { .. } | Point { .. }) {
+            slots[tail..]
+                .iter()
+                .rposition(|(_, p)| p.as_ref().is_some_and(|p| coalesces_with(p, &event)))
+                .map(|rel| tail + rel)
+        } else {
+            None
+        };
         if let Some(i) = prior {
-            if let (
-                InteractionEvent::Scroll { dx, dy, .. },
-                InteractionEvent::Scroll { dx: px, dy: py, .. },
-            ) = (&mut event, &out[i])
+            if let (Scroll { dx, dy, .. }, Some(Scroll { dx: px, dy: py, .. })) =
+                (&mut event, &slots[i].1)
             {
                 *dx += px;
                 *dy += py;
             }
-            out.remove(i);
+            if i + 1 == slots.len() {
+                slots[i] = (now, Some(event));
+                continue;
+            }
+            slots[i].1 = None;
+            dead += 1;
+            if dead >= 32 && dead * 2 > slots.len() - tail {
+                let live: Vec<_> = slots.drain(tail..).filter(|(_, e)| e.is_some()).collect();
+                slots.extend(live);
+                dead = 0;
+            }
         }
-        out.push(event);
+        slots.push((now, Some(event)));
     }
-    out
+    slots.into_iter().filter_map(|(_, e)| e).collect()
 }
 
 pub(crate) fn direction(dx: f32, dy: f32, threshold: f32) -> String {
@@ -2001,6 +2025,55 @@ mod tests {
         assert_eq!(coalesced.len(), 2);
         assert_eq!(coalesced[0].timestamp_ms(), 1450);
         assert_eq!(describe_event(&coalesced[0]), "clicked (x 0.42, y 0.18)");
+    }
+
+    #[test]
+    fn settled_events_coalesces_ten_thousand_wheel_events_in_linear_time() {
+        // 10 bursts of 1,000 wheel ticks (10,000 wheel events total) at 10 ms cadence,
+        // separated by 2,000 ms pauses (>= 1,500 ms threshold), with interleaved Key chords.
+        let mut raw = Vec::with_capacity(10_020);
+        for burst in 0..10u64 {
+            let base = burst * 12_000;
+            for tick in 0..1_000u64 {
+                let t = base + tick * 10;
+                if tick == 500 {
+                    raw.push(InteractionEvent::Key {
+                        t,
+                        shortcut: "⌘K".into(),
+                    });
+                }
+                raw.push(InteractionEvent::Scroll {
+                    t,
+                    x: 0.25,
+                    y: 0.75,
+                    dx: 0.5,
+                    dy: -1.25,
+                    label: None,
+                });
+            }
+        }
+        let started = std::time::Instant::now();
+        let settled = settled_events(&raw);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(250),
+            "10,000 wheel events took {elapsed:?}"
+        );
+        // Each burst produces 1 Key at tick 500 + 1 final coalesced Scroll at tick 999.
+        assert_eq!(settled.len(), 20);
+        for burst in 0..10usize {
+            let base = burst as u64 * 12_000;
+            assert!(matches!(
+                &settled[burst * 2],
+                InteractionEvent::Key { t, shortcut } if *t == base + 5_000 && shortcut == "⌘K"
+            ));
+            let InteractionEvent::Scroll { t, dx, dy, .. } = settled[burst * 2 + 1] else {
+                panic!("expected coalesced scroll at burst {burst}");
+            };
+            assert_eq!(t, base + 9_990);
+            assert!((dx - 500.0).abs() < 1e-3, "dx={dx}");
+            assert!((dy - -1_250.0).abs() < 1e-3, "dy={dy}");
+        }
     }
 
     #[test]

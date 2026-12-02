@@ -79,6 +79,14 @@ impl WindowsHotkeyMonitor {
     /// shortcut's finishing press ends it. Anything else records on, and
     /// returns false.
     pub(crate) fn finish_hands_free(&self, phrase: String) -> bool {
+        self.finish_locked(Some(phrase))
+    }
+
+    pub(crate) fn finish_at_limit(&self) -> bool {
+        self.finish_locked(None)
+    }
+
+    fn finish_locked(&self, phrase: Option<String>) -> bool {
         let mut guard = CALLBACK_STATE.lock().unwrap_or_else(|e| e.into_inner());
         let Some(state) = guard.as_mut() else {
             return false;
@@ -87,7 +95,7 @@ impl WindowsHotkeyMonitor {
             return false;
         }
         let time = unsafe { GetTickCount() };
-        *STOP_PHRASE.lock().unwrap_or_else(|e| e.into_inner()) = Some(phrase);
+        *STOP_PHRASE.lock().unwrap_or_else(|e| e.into_inner()) = phrase;
         send_event(state, HotkeyAction::Finish, time);
         true
     }

@@ -1176,6 +1176,10 @@ impl InputSink {
 /// A drag's start: when (ms), where (normalized), its Accessibility label, and the frame.
 type DragStart = (u64, f32, f32, Option<String>, TargetFrame);
 
+fn unpoison<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub struct SharedCaptureTelemetry {
     pub active: AtomicBool,
     pub selecting: AtomicBool,
@@ -1814,10 +1818,7 @@ impl SharedCaptureTelemetry {
                 y,
                 shift_only,
             } => {
-                *self
-                    .pointer_screen
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = [x as f32, y as f32];
+                *unpoison(&self.pointer_screen) = [x as f32, y as f32];
                 self.track_ink_at(t_ms, (x, y), shift_only);
             }
             InputEvent::Laser { t_ms, x, y } => {
@@ -1834,36 +1835,42 @@ impl SharedCaptureTelemetry {
 
     pub fn key_chord(&self, t_ms: u64, shortcut: String) {
         self.window_log_request.store(true, Ordering::Release);
-        self.events
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(InteractionEvent::Key { t: t_ms, shortcut });
+        unpoison(&self.events).push(InteractionEvent::Key { t: t_ms, shortcut });
     }
 
     pub fn scroll_at(&self, t_ms: u64, screen_x: f64, screen_y: f64, dx: f32, dy: f32) {
         if (dx.abs() > 0.0 || dy.abs() > 0.0) && self.contains_screen_point(screen_x, screen_y) {
             let (nx, ny, _, _) = self.normalize_point(screen_x, screen_y);
-            self.events
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(InteractionEvent::Scroll {
-                    t: t_ms,
-                    x: nx,
-                    y: ny,
-                    dx,
-                    dy,
-                    label: None,
-                });
+            let mut events = unpoison(&self.events);
+            if let Some(InteractionEvent::Scroll {
+                t,
+                x,
+                y,
+                dx: px,
+                dy: py,
+                label: None,
+            }) = events.last_mut()
+                && t_ms >= *t
+                && t_ms - *t < crate::sketch::SCROLL_COALESCE_MS
+            {
+                (*t, *x, *y) = (t_ms, nx, ny);
+                *px += dx;
+                *py += dy;
+                return;
+            }
+            events.push(InteractionEvent::Scroll {
+                t: t_ms,
+                x: nx,
+                y: ny,
+                dx,
+                dy,
+                label: None,
+            });
         }
     }
 
     pub fn track_ink_at(&self, t_ms: u64, (x, y): (f64, f64), shift_held: bool) {
-        let prev = self.shift_held.load(Ordering::Acquire)
-            || self
-                .live_ink
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some();
+        let prev = self.shift_held.load(Ordering::Acquire) || unpoison(&self.live_ink).is_some();
         track_shift_ink_at(self, t_ms, (x, y), shift_held, prev);
     }
 
@@ -1874,10 +1881,7 @@ impl SharedCaptureTelemetry {
         let (nx, ny, fw, fh) = self.normalize_point(screen_x, screen_y);
         let sx = (nx * SCALE as f32).round() as i32;
         let sy = (ny * SCALE as f32).round() as i32;
-        let mut guard = self
-            .active_laser
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut guard = unpoison(&self.active_laser);
         let stroke = guard.get_or_insert_with(|| Stroke {
             t0: t_ms,
             t1: t_ms,
@@ -1896,32 +1900,17 @@ impl SharedCaptureTelemetry {
     }
 
     pub fn flag_at(&self, t_ms: u64) {
-        self.flags
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(t_ms);
+        unpoison(&self.flags).push(t_ms);
         let _ = self.ui_sender.try_send(Event::RequestSnapshot);
     }
 
     pub fn take_flags(&self) -> Vec<u64> {
-        std::mem::take(
-            &mut *self
-                .flags
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+        std::mem::take(&mut *unpoison(&self.flags))
     }
 
     pub fn ink_snapshot(&self) -> InkSnapshot {
-        let target = *self
-            .target_frame
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let strokes = self
-            .strokes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let target = *unpoison(&self.target_frame);
+        let strokes = unpoison(&self.strokes).clone();
         let live = self
             .live_ink
             .lock()
@@ -4162,5 +4151,42 @@ mod tests {
             }) == Some(42)
         );
         assert!(mic_opened.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn scroll_at_coalesces_momentum_wheel_streams_at_ingestion() {
+        let (sender, _receiver) = flume::unbounded();
+        let telemetry = SharedCaptureTelemetry::new(sender, ShortcutConfig::ansi_defaults());
+        telemetry.reset_for_session(TargetFrame {
+            x: 0.0,
+            y: 0.0,
+            width: 1_000.0,
+            height: 800.0,
+            scale: 2.0,
+        });
+        for i in 0..10_000u64 {
+            telemetry.scroll_at(i * 10, 500.0, 400.0, 0.25, -1.5);
+        }
+        telemetry.scroll_at(10_000 * 10 + 1_600, 200.0, 200.0, -2.0, 3.0);
+        let (events, _) = telemetry.finish_session();
+        assert_eq!(events.len(), 2);
+        let InteractionEvent::Scroll {
+            t, x, y, dx, dy, ..
+        } = events[0]
+        else {
+            panic!("expected coalesced scroll");
+        };
+        assert_eq!(t, 99_990);
+        assert!((x - 0.5).abs() < 1e-4 && (y - 0.5).abs() < 1e-4);
+        assert!((dx - 2_500.0).abs() < 1e-2 && (dy - -15_000.0).abs() < 1e-2);
+        assert!(matches!(
+            events[1],
+            InteractionEvent::Scroll {
+                t: 101_600,
+                dx: -2.0,
+                dy: 3.0,
+                ..
+            }
+        ));
     }
 }
