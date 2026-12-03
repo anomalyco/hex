@@ -109,6 +109,7 @@ impl Feature {
             Self::MeetingRadar => "Meeting radar",
             Self::MeetingShortcut => "Meeting shortcut",
             Self::UnifiedCapture => "Unified capture",
+            Self::ClassicIndicator => "Classic indicator",
         }
     }
 
@@ -410,6 +411,9 @@ impl Feature {
             Self::MeetingShortcut => "Start or stop recording a meeting with a keyboard shortcut",
             Self::UnifiedCapture => {
                 "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards"
+            }
+            Self::ClassicIndicator => {
+                "Show Hex's classic slim red recording bar instead of the dot indicator"
             }
         }
     }

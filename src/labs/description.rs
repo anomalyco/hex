@@ -306,6 +306,9 @@ impl Feature {
             Self::UnifiedCapture => {
                 "With Screenshots on, the screenshot and record shortcuts open one picker with a bar at the bottom of the display: Screenshot or Record, and Area, Window, or Full screen. Nothing dims until you drag. Holding Shift alone closes the picker and starts an Annotate capture of the window under the pointer, drawing at once. Dragging a card from the corner shows a Trash target beside the stack. Off, the picker, the recording toolbar, and the cards work as before (macOS)"
             }
+            Self::ClassicIndicator => {
+                "Draw the dictation indicator as Hex's classic slim red recording bar, morphing into a small blue or violet orb while transcribing and processing; off, the dot indicator draws as usual"
+            }
         }
     }
 }

@@ -14,6 +14,7 @@ use strings::TRANSLATIONS;
 mod agents;
 mod calls;
 mod chinese_output;
+mod classic_indicator;
 mod cleanup;
 mod clipboard_phrase;
 mod clock;
@@ -446,6 +447,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(unified_capture::TRANSLATIONS)
         .chain(routing::TRANSLATIONS)
         .chain(chinese_output::TRANSLATIONS)
+        .chain(classic_indicator::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
 }
 

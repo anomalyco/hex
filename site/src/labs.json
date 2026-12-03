@@ -1022,6 +1022,19 @@
       ],
       "summary": "Start or stop recording a meeting with a keyboard shortcut",
       "title": "Meeting shortcut"
+    },
+    {
+      "added": "2026-12-02",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "classic-indicator",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Show Hex's classic slim red recording bar instead of the dot indicator",
+      "title": "Classic indicator"
     }
   ]
 }
