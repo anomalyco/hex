@@ -672,6 +672,16 @@
         }
       }
     },
+    "Animate suggestions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "建议词动画"
+          }
+        }
+      }
+    },
     "Emoji key" : {
       "localizations" : {
         "zh-Hans" : {

@@ -83,6 +83,7 @@ struct FullKeyboardSettings {
         static let germanSpatialAutocorrect = "experiments.germanSpatialAutocorrect"
         static let koreanKeyboard = KoreanKeyboardExperiment.key
         static let keyPopups = "settings.keyboardKeyPopups"
+        static let animateSuggestions = "settings.keyboardAnimateSuggestions"
         static let haptics = "settings.keyboardHaptics"
         static let hapticStrength = "settings.keyboardHapticStrength"
         static let suggestSwearWords = "settings.keyboardSuggestSwearWords"
@@ -202,6 +203,14 @@ struct FullKeyboardSettings {
     var keyPopups: Bool {
         get { defaults?.object(forKey: Key.keyPopups) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.keyPopups) }
+    }
+
+    /// Settings › Keyboard › Animate suggestions: the strip's words spring into place as they
+    /// change. On by default; off, they fade instead, as under Reduce Motion
+    /// (`StripMotion.reduced`).
+    var animateSuggestions: Bool {
+        get { defaults?.object(forKey: Key.animateSuggestions) as? Bool ?? true }
+        nonmutating set { defaults?.set(newValue, forKey: Key.animateSuggestions) }
     }
 
     /// A light tap under your finger for each key press. On by default.
