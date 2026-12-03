@@ -64,7 +64,7 @@ use scrawl_capture::transcribe::Transcriber;
 
 pub(crate) mod annotate_read;
 mod capsule_keys;
-mod drawing;
+pub(crate) mod drawing;
 // `hex annotate`'s folder commands; Windows has no control transport for
 // them yet.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
@@ -308,6 +308,9 @@ pub enum TargetKind {
 pub enum CaptureCommand {
     /// Starts a capture on the picker's pick; nothing while one records.
     Start(CaptureTarget),
+    /// Starts an Annotate capture triggered by holding Shift in Labs › Unified capture.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    StartShift(CaptureTarget),
     /// Labs › Screenshots' recording: goes to [`on_clip_written`] instead of clipboard/router.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Clip(CaptureTarget),
@@ -1315,7 +1318,7 @@ impl CaptureHost {
         self.reap(now, audio);
         let result = match action {
             ScrawlCaptureAction::Start => {
-                self.begin(now, audio, CaptureTarget::Pointer, None, false)
+                self.begin(now, audio, CaptureTarget::Pointer, None, false, false)
             }
             ScrawlCaptureAction::Stop => self.end(now, audio, End::Finish),
             ScrawlCaptureAction::Cancel => self.end(now, audio, End::Cancel),
@@ -1323,7 +1326,7 @@ impl CaptureHost {
                 self.end(now, audio, End::Finish)
             }
             ScrawlCaptureAction::Toggle => {
-                self.begin(now, audio, CaptureTarget::Pointer, None, false)
+                self.begin(now, audio, CaptureTarget::Pointer, None, false, false)
             }
             ScrawlCaptureAction::Status => Ok(self.report(false, None)),
             ScrawlCaptureAction::Replay => {
@@ -1351,8 +1354,9 @@ impl CaptureHost {
         let now = CaptureInstant::now();
         self.reap(now, audio);
         let result = match command {
-            CaptureCommand::Start(target) => self.begin(now, audio, target, None, false),
-            CaptureCommand::Clip(target) => self.begin(now, audio, target, None, true),
+            CaptureCommand::Start(target) => self.begin(now, audio, target, None, false, false),
+            CaptureCommand::StartShift(target) => self.begin(now, audio, target, None, false, true),
+            CaptureCommand::Clip(target) => self.begin(now, audio, target, None, true, false),
             CaptureCommand::FindPhone => {
                 self.find_phone();
                 Ok(self.report(false, None))
@@ -1476,7 +1480,7 @@ impl CaptureHost {
         let clip = self.active.as_ref().is_some_and(|active| active.clip);
         let switched = self
             .end(now, audio, End::Discard)
-            .and_then(|_| self.begin(now, audio, target, quiet, clip));
+            .and_then(|_| self.begin(now, audio, target, quiet, clip, false));
         let mut outcomes = lock(&self.outcomes);
         if let (Some(bundle), true) = (discarded, self.active.is_none()) {
             let error = match &switched {
@@ -1527,6 +1531,7 @@ impl CaptureHost {
         target: CaptureTarget,
         quiet: Option<Quiet>,
         clip: bool,
+        shift_start: bool,
     ) -> Result<ControlReply> {
         if self.is_recording() {
             return Ok(self.report(false, None));
@@ -1618,8 +1623,17 @@ impl CaptureHost {
                         .target(target)
                         .map(|target| start_request(now, recording.clone(), target, movie, clip));
                     collect(
-                        &*engine, start, &recording, chunks, sealed, &jobs, &outcomes, &input,
-                        silent, clip,
+                        &*engine,
+                        start,
+                        &recording,
+                        chunks,
+                        sealed,
+                        &jobs,
+                        &outcomes,
+                        &input,
+                        silent,
+                        clip,
+                        shift_start,
                     );
                 })
                 .inspect_err(|error| {
@@ -2792,13 +2806,15 @@ fn collect(
     input: &LiveInput,
     silent: bool,
     clip: bool,
+    shift_start: bool,
 ) {
     let bundle = bundle.to_path_buf();
     let capture = start.and_then(|start| {
         let t0 = CaptureInstant::from_nanos(start.t0_boot_ns);
         let capture = engine.start(start)?;
         if !clip && let Some(sink) = capture.input() {
-            let shift = modifiers(scrawl_capture::capture::modifier_flags()).shift;
+            let mods = modifiers(scrawl_capture::capture::modifier_flags());
+            let shift = drawing::await_shift_on_attach(mods, shift_start);
             input.attach(&bundle, sink, t0, shift, outcomes);
         }
         Ok((capture, t0))

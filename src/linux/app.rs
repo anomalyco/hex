@@ -1580,7 +1580,9 @@ mod tests {
             "run: the display connection failed: Protocol error 2 on object wl_surface@7"
         ));
         // No display at launch, or a window that never opened.
-        assert!(!display_connection_lost("event loop: no display (os error 111)"));
+        assert!(!display_connection_lost(
+            "event loop: no display (os error 111)"
+        ));
         assert!(!display_connection_lost("Invalid surface"));
     }
 

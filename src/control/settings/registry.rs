@@ -726,6 +726,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: with Screenshots on, a shot's or recording's card in the corner closes by itself after resting five seconds with the pointer off it and not open in the editor; Restore Last Capture brings it back, and off, cards stay until closed (macOS)",
     ),
     key(
+        "labs.unified_capture",
+        Kind::Bool,
+        "Labs: with Screenshots on, one capture bar in the picker (Screenshot or Record; Area, Window, or Full screen), no dim before a drag, Shift alone starts Annotate on the window under the pointer, and a Trash target shows while a card is dragged (macOS)",
+    ),
+    key(
         "labs.annotate_shortcut_pastes",
         Kind::Bool,
         "Labs: pressing the Annotate shortcut while a finished capture's capsule shows Paste, with no list open, pastes it into the app in front as clicking Paste does; the next press records, and a capsule with a suggestion still opens the search (macOS)",

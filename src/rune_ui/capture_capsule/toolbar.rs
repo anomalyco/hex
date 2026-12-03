@@ -222,28 +222,24 @@ const ISLAND_H: f32 = CAPSULE.island_h;
 const ISLAND_INSET: f32 = CAPSULE.chip_inset;
 const ISLAND_PX: f32 = CAPSULE.chip_inset;
 const ISLAND_RADIUS: f32 = CAPSULE.radius;
-const TOOL_H: f32 = ISLAND_H - 2.0 * ISLAND_INSET;
-const TOOL_RADIUS: f32 = CAPSULE.inner(CAPSULE.chip_inset);
-const ICON: f32 = 18.0;
-const KIND_ICON: f32 = 16.0;
-const WAVEFORM: f32 = 16.0;
+pub(super) const TOOL_H: f32 = ISLAND_H - 2.0 * ISLAND_INSET;
+pub(super) const TOOL_RADIUS: f32 = CAPSULE.inner(CAPSULE.chip_inset);
+pub(super) const ICON: f32 = 18.0;
+pub(super) const KIND_ICON: f32 = 16.0;
+pub(super) const WAVEFORM: f32 = 16.0;
 /// Space between the toolbar's groups, which have no lines between them.
-const GROUP_GAP: f32 = 6.0;
+pub(super) const GROUP_GAP: f32 = 6.0;
 /// A segment of the kind control.
-const SEGMENT: (f32, f32) = (36.0, TOOL_H - 2.0 * TRACK_PAD);
+pub(super) const SEGMENT: (f32, f32) = (36.0, TOOL_H - 2.0 * TRACK_PAD);
 const TRACK_PAD: f32 = 2.0;
 const TRACK_RADIUS: f32 = TOOL_RADIUS;
-const SEGMENT_RADIUS: f32 = TRACK_RADIUS - TRACK_PAD;
+pub(super) const SEGMENT_RADIUS: f32 = TRACK_RADIUS - TRACK_PAD;
 const CHEVRON: f32 = 11.0;
 
-/// Area, Window, and Full screen as one icon-only segmented control: a
-/// recessed track with the chosen segment raised, its name in the tooltip.
-/// With more than one display, Full screen carries a chevron that picks
-/// which, as does a second click on it.
-fn kinds(p: Paint, s: &Toolbar) -> El {
+pub(super) fn track(p: Paint, key: &'static str, name: &'static str) -> El {
     let c = &p.k.c;
-    let mut track = row()
-        .key("kinds")
+    row()
+        .key(key)
         .h(SEGMENT.1 + 2.0 * TRACK_PAD)
         .padding(TRACK_PAD)
         .gap(0.0)
@@ -256,24 +252,35 @@ fn kinds(p: Paint, s: &Toolbar) -> El {
             ..Default::default()
         })
         .role("radiogroup")
-        .label(tr("Record"));
+        .label(name)
+}
+
+pub(super) fn segment(p: Paint, on: bool) -> El {
+    let c = &p.k.c;
+    let mut el = row().h(SEGMENT.1).center_y().radius(SEGMENT_RADIUS);
+    if on {
+        el = el.fill(c.bg_base).box_shadow(rune::Shadow {
+            spread: 0.5,
+            color: c.border_strong,
+            ..Default::default()
+        });
+    }
+    el
+}
+
+/// Area, Window, and Full screen as one icon-only segmented control: a
+/// recessed track with the chosen segment raised, its name in the tooltip.
+/// With more than one display, Full screen carries a chevron that picks
+/// which, as does a second click on it.
+fn kinds(p: Paint, s: &Toolbar) -> El {
+    let mut track = track(p, "kinds", tr("Record"));
     for kind in RecordKind::ALL {
         let on = s.kind == kind;
-        let mut segment = row()
+        let mut segment = segment(p, on)
             .key(kind.id())
-            .h(SEGMENT.1)
-            .center_y()
-            .radius(SEGMENT_RADIUS);
-        segment = segment.child(kind_segment(p, s, kind, on));
+            .child(kind_segment(p, s, kind, on));
         if on && kind == RecordKind::Screen && s.displays.len() > 1 {
             segment = segment.child(display_chevron(p, s));
-        }
-        if on {
-            segment = segment.fill(c.bg_base).box_shadow(rune::Shadow {
-                spread: 0.5,
-                color: c.border_strong,
-                ..Default::default()
-            });
         }
         track = track.child(segment);
     }
@@ -335,12 +342,12 @@ fn display_chevron(p: Paint, s: &Toolbar) -> El {
         .on_press_tx(|s: &mut Toolbar, tx| display_menu(s, tx))
 }
 
-fn chevron(p: Paint) -> El {
+pub(super) fn chevron(p: Paint) -> El {
     rune::icon(&rune_theme_opencode::icons::CHEVRON_DOWN, CHEVRON).color(p.muted())
 }
 
 /// An icon button with a chevron: its menu holds the words.
-fn menu_button(p: Paint, key: &'static str, name: String) -> El {
+pub(super) fn menu_button(p: Paint, key: &'static str, name: String) -> El {
     row()
         .key(key)
         .h(TOOL_H)
@@ -483,8 +490,16 @@ const DICTATION: &str = "dictation";
 const DEVICE: &str = "device:";
 const COMPUTER: &str = "computer";
 
-fn audio_menu(s: &Toolbar, tx: &mut Tx) {
-    let chosen = s.microphone.as_str();
+pub(super) enum AudioChoice {
+    Microphone(String),
+    SystemAudio(bool),
+}
+
+pub(super) fn menu_opened(open: bool) {
+    MENU_OPEN.store(open, Ordering::Release);
+}
+
+pub(super) fn audio_popup(chosen: &str, microphones: &[String], system_audio: bool) -> PopupMenu {
     let mut menu = PopupMenu::new()
         .item(PopupItem::new("microphone", tr("Microphone")).enabled(false))
         .item(PopupItem::new(NONE, tr("None")).checked(chosen == RECORD_MICROPHONE_NONE))
@@ -492,7 +507,7 @@ fn audio_menu(s: &Toolbar, tx: &mut Tx) {
             PopupItem::new(DICTATION, tr("Same as dictation"))
                 .checked(chosen == RECORD_MICROPHONE_DEFAULT),
         );
-    let mut names = s.microphones.clone();
+    let mut names = microphones.to_vec();
     // A chosen microphone that's unplugged still shows, checked.
     if chosen != RECORD_MICROPHONE_NONE
         && chosen != RECORD_MICROPHONE_DEFAULT
@@ -504,20 +519,30 @@ fn audio_menu(s: &Toolbar, tx: &mut Tx) {
         let checked = name == chosen;
         menu = menu.item(PopupItem::new(format!("{DEVICE}{name}"), name).checked(checked));
     }
-    let menu = menu
-        .separator()
-        .item(PopupItem::new(COMPUTER, tr("Record computer audio")).checked(s.system_audio));
-    MENU_OPEN.store(true, Ordering::Release);
+    menu.separator()
+        .item(PopupItem::new(COMPUTER, tr("Record computer audio")).checked(system_audio))
+}
+
+pub(super) fn audio_choice(picked: Option<&str>, system_audio: bool) -> Option<AudioChoice> {
+    match picked {
+        Some(COMPUTER) => Some(AudioChoice::SystemAudio(!system_audio)),
+        Some(NONE) => Some(AudioChoice::Microphone(RECORD_MICROPHONE_NONE.into())),
+        Some(DICTATION) => Some(AudioChoice::Microphone(RECORD_MICROPHONE_DEFAULT.into())),
+        Some(id) => id
+            .strip_prefix(DEVICE)
+            .map(|name| AudioChoice::Microphone(name.to_owned())),
+        None => None,
+    }
+}
+
+fn audio_menu(s: &Toolbar, tx: &mut Tx) {
+    let menu = audio_popup(&s.microphone, &s.microphones, s.system_audio);
+    menu_opened(true);
     tx.popup_menu(menu, "audio", |s: &mut Toolbar, picked, _| {
-        MENU_OPEN.store(false, Ordering::Release);
-        let action = match picked {
-            Some(COMPUTER) => ToolbarAction::SystemAudio(!s.system_audio),
-            Some(NONE) => ToolbarAction::Microphone(RECORD_MICROPHONE_NONE.into()),
-            Some(DICTATION) => ToolbarAction::Microphone(RECORD_MICROPHONE_DEFAULT.into()),
-            Some(id) => match id.strip_prefix(DEVICE) {
-                Some(name) => ToolbarAction::Microphone(name.to_owned()),
-                None => return,
-            },
+        menu_opened(false);
+        let action = match audio_choice(picked, s.system_audio) {
+            Some(AudioChoice::SystemAudio(on)) => ToolbarAction::SystemAudio(on),
+            Some(AudioChoice::Microphone(name)) => ToolbarAction::Microphone(name),
             None => return,
         };
         s.act(action);

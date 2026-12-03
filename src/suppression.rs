@@ -918,6 +918,11 @@ fn list_takes_keys(capture_on: bool, open: bool, suspended: bool) -> bool {
 /// and Escape and Space while its picker shows.
 #[cfg(hex_capture)]
 fn screenshot_tap(event_type: u32, event: EventRef) -> crate::screenshots::Take {
+    if event_type == EVENT_FLAGS_CHANGED {
+        // SAFETY: CoreGraphics supplied a valid flags-changed event.
+        crate::screenshots::modifiers(unsafe { CGEventGetFlags(event) });
+        return crate::screenshots::Take::No;
+    }
     if !matches!(event_type, EVENT_KEY_DOWN | EVENT_KEY_UP) {
         return crate::screenshots::Take::No;
     }

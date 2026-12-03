@@ -108,6 +108,7 @@ impl Feature {
             Self::VoiceRemote => "Voice remote",
             Self::MeetingRadar => "Meeting radar",
             Self::MeetingShortcut => "Meeting shortcut",
+            Self::UnifiedCapture => "Unified capture",
         }
     }
 
@@ -407,6 +408,9 @@ impl Feature {
                 "Mute call audio to your ears while Hex keeps transcribing, and tap your shoulder when someone mentions your watched names or topics"
             }
             Self::MeetingShortcut => "Start or stop recording a meeting with a keyboard shortcut",
+            Self::UnifiedCapture => {
+                "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards"
+            }
         }
     }
 }

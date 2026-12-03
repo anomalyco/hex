@@ -15,6 +15,10 @@
 //! edge of the display around the target, so it moves with the target in
 //! one piece.
 
+pub(crate) mod unified;
+#[cfg(all(test, target_os = "macos"))]
+mod unified_tests;
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -160,14 +164,15 @@ fn place_badge(
     [bw, bh]: [f32; 2],
     [sw, sh]: [f32; 2],
     anchor: Anchor,
+    gap: f32,
 ) -> [f32; 2] {
     let (bx, by) = match anchor {
         Anchor::Pointer([px, py]) => {
             let [px, py] = [px.clamp(x, x + w), py.clamp(y, y + h)];
-            let after_x = px + POINTER_GAP;
-            let before_x = px - POINTER_GAP - bw;
-            let after_y = py + POINTER_GAP;
-            let before_y = py - POINTER_GAP - bh;
+            let after_x = px + gap;
+            let before_x = px - gap - bw;
+            let after_y = py + gap;
+            let before_y = py - gap - bh;
             let fits_x = |bx: f32| bx >= BADGE_MARGIN && bx + bw <= sw - BADGE_MARGIN;
             let fits_y = |by: f32| by >= BADGE_MARGIN && by + bh <= sh - BADGE_MARGIN;
             let (first_x, second_x) = if px >= x + w * 0.5 {
@@ -327,11 +332,16 @@ impl Scene {
     /// What shows for `aim`; an empty target closes onto `rest`.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn at(aim: &Aim, rest: [f32; 2]) -> Self {
-        Self::labelled(aim, rest, FULL_SCREEN)
+        Self::labelled(aim, rest, FULL_SCREEN, unified::Look::Classic)
     }
 
     /// [`Self::at`], labelling the whole display `screen`.
-    fn labelled(aim: &Aim, rest: [f32; 2], screen_label: &str) -> Self {
+    pub(super) fn labelled(
+        aim: &Aim,
+        rest: [f32; 2],
+        screen_label: &str,
+        look: unified::Look,
+    ) -> Self {
         let size = aim.size();
         let empty = [rest[0], rest[1], 0.0, 0.0];
         let screen = || (Kind::Screen, [0.0, 0.0, size[0], size[1]]);
@@ -356,18 +366,22 @@ impl Scene {
             Kind::Area => Some(size_label(target[2], target[3])),
             Kind::Screen => Some(screen_label.to_owned()),
         };
+        let (style, bh, px, gap) = match look {
+            unified::Look::Classic => (BADGE_TEXT, BADGE_H, BADGE_PX, POINTER_GAP),
+            unified::Look::Unified => unified::badge_metrics(kind),
+        };
         let badge = label.map(|label| {
-            let max = (size[0] - 2.0 * (BADGE_MARGIN + BADGE_PX) - 2.0).min(BADGE_MAX);
-            let text = ellipsize(&label, BADGE_TEXT, max);
-            let w = measure(&text, BADGE_TEXT).ceil() + 2.0 * BADGE_PX;
+            let max = (size[0] - 2.0 * (BADGE_MARGIN + px) - 2.0).min(BADGE_MAX);
+            let text = ellipsize(&label, style, max);
+            let w = measure(&text, style).ceil() + 2.0 * px;
             // An area is drawn only while a drag has a pointer.
             let anchor = match aim.pointer {
                 Some(pointer) if kind == Kind::Area => Anchor::Pointer(pointer),
                 _ => Anchor::Center,
             };
-            let [x, y] = place_badge(target, [w, BADGE_H], size, anchor);
+            let [x, y] = place_badge(target, [w, bh], size, anchor, gap);
             Badge {
-                rect: [x, y, w, BADGE_H],
+                rect: [x, y, w, bh],
                 // An area's size counts in place; a new window's name
                 // crossfades.
                 key: if kind == Kind::Area {
@@ -465,6 +479,10 @@ pub(crate) struct PickerState {
     backdrop: bool,
     /// The whole display's badge.
     screen_label: &'static str,
+    /// Labs › Unified capture bar state; `None` draws the classic picker.
+    pub(super) unified: Option<unified::Bar>,
+    /// Window under the pointer for Shift-to-Annotate when unified is active.
+    pub(super) annotate: Arc<Mutex<Option<CaptureTarget>>>,
 }
 
 impl PickerState {
@@ -486,6 +504,8 @@ impl PickerState {
             overlay: None,
             backdrop: false,
             screen_label: FULL_SCREEN,
+            unified: None,
+            annotate: Arc::default(),
         }
     }
 
@@ -539,11 +559,16 @@ impl PickerState {
             return false;
         };
         *self.shortcut.lock().unwrap_or_else(|e| e.into_inner()) = aim.shortcut();
-        let mut scene = Scene::labelled(aim, self.rest, self.screen_label);
+        if self.unified.as_ref().is_some_and(|b| !b.over) {
+            *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) =
+                aim.hovered().map(|w| CaptureTarget::Window { id: w.id });
+        }
+        let look = self.look();
+        let mut scene = Scene::labelled(aim, self.rest, self.screen_label, look);
         if scene.kind == Kind::None && self.scene.kind != Kind::None {
             // The target closes onto the pointer, and grows from it next.
             self.rest = aim.pointer.unwrap_or(self.rest);
-            scene = Scene::labelled(aim, self.rest, self.screen_label);
+            scene = Scene::labelled(aim, self.rest, self.screen_label, look);
         }
         scene.on = self.scene.on;
         match &scene.badge {
@@ -564,8 +589,7 @@ impl PickerState {
 
     /// The pointer moved over the picker.
     pub(crate) fn moved(&mut self, at: [f32; 2], tx: &mut Tx) {
-        self.camera
-            .set([at[0] - CAMERA * 0.5, at[1] - CAMERA * 0.5]);
+        self.camera.set(self.pointer_offset(at));
         let Some(aim) = self.aim.as_mut().filter(|_| !self.lifecycle.is_picked()) else {
             tx.live_only();
             return;
@@ -597,6 +621,7 @@ impl PickerState {
             (Mode::Area, Phase::Down) => {
                 aim.drag = Some(at);
                 self.rest = at;
+                self.set_unified_drag(true);
                 // The target lands at the press, closed, and opens with
                 // the drag.
                 tx.instant();
@@ -613,6 +638,7 @@ impl PickerState {
                     None => {
                         // Too small to record: it closes onto the release.
                         aim.drag = None;
+                        self.set_unified_drag(false);
                         tx.animated();
                         self.restage();
                     }
@@ -639,6 +665,8 @@ impl PickerState {
 
     fn picked(&mut self) {
         *self.shortcut.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.set_unified_drag(false);
         self.lifecycle = Lifecycle::PickedHold {
             at: self.now,
             hold: 2,
@@ -673,8 +701,7 @@ impl PickerState {
         let pointer = [pointer[0] - display[0], pointer[1] - display[1]];
         self.rest = pointer;
         self.badge = Badge::empty(pointer);
-        self.camera
-            .set([pointer[0] - CAMERA * 0.5, pointer[1] - CAMERA * 0.5]);
+        self.camera.set(self.pointer_offset(pointer));
         self.aim = Some(Aim {
             mode,
             display,
@@ -682,12 +709,17 @@ impl PickerState {
             pointer: Some(pointer),
             drag: None,
         });
+        if self.unified.is_some() && self.aim.as_ref().is_some_and(|a| a.windows.is_none()) {
+            self.load_windows();
+        }
         if let Some(overlay) = &self.overlay {
             overlay.set_placement(Some(placement(display)));
             overlay.resize((display[2], display[3]));
         }
         // On another display it starts over: hidden there now, fading in
         // next poll.
+        self.set_unified_drag(false);
+        self.reset_unified_over();
         self.scene.on = false;
         self.restage();
         self.lifecycle = Lifecycle::Opening;
@@ -740,9 +772,12 @@ impl PickerState {
         if want == have {
             return false;
         }
+        self.set_unified_drag(false);
         match want {
             Some(Mode::Iphone) | None => {
                 *self.shortcut.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.reset_unified_over();
                 self.scene.on = false;
                 self.lifecycle = match self.lifecycle {
                     Lifecycle::Closed | Lifecycle::PickedHidden { .. } => Lifecycle::Closed,
@@ -765,8 +800,14 @@ impl PickerState {
                     overlay.set_input(OverlayInput::All);
                 }
                 let was = self.aim.as_ref().map(|aim| aim.mode);
-                if mode == Mode::Window && was != Some(Mode::Window) {
-                    if let Some(aim) = &mut self.aim {
+                if (mode == Mode::Window && was != Some(Mode::Window))
+                    || (self.unified.is_some()
+                        && self.aim.as_ref().is_some_and(|a| a.windows.is_none()))
+                {
+                    if mode == Mode::Window
+                        && was != Some(Mode::Window)
+                        && let Some(aim) = &mut self.aim
+                    {
                         aim.windows = None;
                     }
                     self.load_windows();
@@ -883,7 +924,7 @@ pub(crate) fn poll(s: &mut PickerState, now: f64, tx: &mut Tx) -> bool {
         && aim.drag.is_none()
     {
         let mode = aim.mode;
-        if now - s.looked >= DISPLAY_EVERY.as_secs_f64() {
+        if !s.unified_menu_open() && now - s.looked >= DISPLAY_EVERY.as_secs_f64() {
             s.looked = now;
             changed |= s.place(mode, tx);
         }
@@ -957,6 +998,7 @@ pub(crate) struct PickerRole {
 pub(crate) struct PickerOverlay {
     overlay: OverlayHandle<PickerState>,
     shortcut: Arc<Mutex<Option<CaptureTarget>>>,
+    annotate: Arc<Mutex<Option<CaptureTarget>>>,
     /// Where a Linux window pick goes: straight to the portal's own picker.
     #[cfg(target_os = "linux")]
     act: super::Act,
@@ -1020,6 +1062,7 @@ impl PickerOverlay {
         let act: super::Act = Arc::new(act);
         state.act = Some(act.clone());
         let shortcut = state.shortcut.clone();
+        let annotate = state.annotate.clone();
         let overlay = app.overlay(spec, state);
         let handle = overlay.clone();
         overlay.update(move |s, _| s.overlay = Some(handle));
@@ -1028,6 +1071,7 @@ impl PickerOverlay {
         Self {
             overlay,
             shortcut,
+            annotate,
             #[cfg(target_os = "linux")]
             act,
         }
@@ -1112,15 +1156,26 @@ pub(crate) fn view(s: &PickerState, cx: &mut Cx<PickerState>) -> El {
     let k = p.k;
     let scene = &s.scene;
     let [w, h] = scene.size;
-    let cursor = match s.aim.as_ref().map(|aim| aim.mode) {
-        Some(Mode::Area) => Cursor::Crosshair,
-        Some(Mode::Window) => Cursor::Hidden,
-        _ => Cursor::Pointer,
+    let mode = s.aim.as_ref().map(|aim| aim.mode);
+    let cursor = match &s.unified {
+        Some(bar) => {
+            if bar.over {
+                Cursor::Default
+            } else {
+                Cursor::Hidden
+            }
+        }
+        None => match mode {
+            Some(Mode::Area) => Cursor::Crosshair,
+            Some(Mode::Window) => Cursor::Hidden,
+            _ => Cursor::Pointer,
+        },
     };
     let mut root = el()
         .key("picker")
         .size(w, h)
         .cursor(cursor)
+        .hover_motion_within(rune::Anim::INSTANT, rune::Anim::INSTANT)
         .on_pointer_move_local(|s: &mut PickerState, e, tx| s.moved([e.x, e.y], tx))
         .on_drag(|s: &mut PickerState, d, tx| {
             s.dragged(d.phase, [d.x, d.y], d.cancelled(), tx);
@@ -1128,41 +1183,47 @@ pub(crate) fn view(s: &PickerState, cx: &mut Cx<PickerState>) -> El {
     if s.backdrop {
         root = root.child(desktop(p, s));
     }
-    let mut layer = el()
+    let reduced = cx.is_reduced_motion();
+    let look = s.look();
+    let layer = el()
         .key("layer")
         .trace_name("picker")
         .absolute(0.0, 0.0)
         .size(w, h)
         .opacity(if scene.on { 1.0 } else { 0.0 })
         .opacity_motion(FADE)
-        .motion(MOVE)
-        .child(dim(p, scene.kind, scene.target, true));
-    {
-        let badge = &s.badge;
-        let [bx, by, bw, bh] = badge.rect;
-        // As the capsule's text swaps: the old title softens out quickly.
-        let reduced = cx.is_reduced_motion();
-        let swap = Transition::blur(if reduced { 0.0 } else { super::PRESENCE_BLUR })
-            .combined(Transition::scale(if reduced { 1.0 } else { 0.96 }))
-            .springs(rune::SpringPair::new(
-                FADE,
-                super::tuning::get().content_out,
-            ));
-        let mut pill = row()
-            .key("badge")
-            .trace_name("badge")
-            .absolute(bx, by)
-            .size(bw, bh)
-            .radius(bh * 0.5)
-            .fill(k.c.bg_base)
-            .border(p.hair, k.c.border_base)
-            .live_opacity(s.badge_alpha.smooth(FADE));
-        for shadow in &k.elevation.floating {
-            pill = pill.box_shadow(*shadow);
-        }
-        // The outgoing text keeps its own width as it fades, so the pill
-        // clips it rather than letting a longer title spill past its edge.
-        layer = layer.child(
+        .motion(if s.unified.is_some() {
+            unified::MOVE
+        } else {
+            MOVE
+        })
+        .child(dim(p, scene.kind, scene.target, true, look));
+    if let Some(bar) = &s.unified {
+        let gp = super::glass::paint(cx.system_dark(), cx.env().scale);
+        return unified::finish_view(root, layer, p, gp, s, bar, reduced);
+    }
+    let badge = &s.badge;
+    let [bx, by, bw, bh] = badge.rect;
+    let swap = Transition::blur(if reduced { 0.0 } else { super::PRESENCE_BLUR })
+        .combined(Transition::scale(if reduced { 1.0 } else { 0.96 }))
+        .springs(rune::SpringPair::new(
+            FADE,
+            super::tuning::get().content_out,
+        ));
+    let mut pill = row()
+        .key("badge")
+        .trace_name("badge")
+        .absolute(bx, by)
+        .size(bw, bh)
+        .radius(bh * 0.5)
+        .fill(k.c.bg_base)
+        .border(p.hair, k.c.border_base)
+        .live_opacity(s.badge_alpha.smooth(FADE));
+    for shadow in &k.elevation.floating {
+        pill = pill.box_shadow(*shadow);
+    }
+    root = root.child(
+        layer.child(
             pill.child(
                 el().key("badge-clip")
                     .absolute(0.0, 0.0)
@@ -1181,9 +1242,8 @@ pub(crate) fn view(s: &PickerState, cx: &mut Cx<PickerState>) -> El {
                             .transition(swap),
                     ),
             ),
-        );
-    }
-    root = root.child(layer);
+        ),
+    );
     // Beside the layer rather than in it, as the pointer it stands in for.
     if scene.camera {
         root = root.child(
@@ -1201,7 +1261,16 @@ pub(crate) fn view(s: &PickerState, cx: &mut Cx<PickerState>) -> El {
 /// display, so it moves with the target in one piece. A window is tinted
 /// only while `tinted`, as the picker aims; the recording dim
 /// ([`super::recording_dim`]) draws the same hole and outline untinted.
-pub(super) fn dim(p: Paint, kind: Kind, [x, y, tw, th]: [f32; 4], tinted: bool) -> El {
+pub(super) fn dim(
+    p: Paint,
+    kind: Kind,
+    [x, y, tw, th]: [f32; 4],
+    tinted: bool,
+    look: unified::Look,
+) -> El {
+    if look == unified::Look::Unified {
+        return unified::dim(p, kind, [x, y, tw, th], tinted);
+    }
     let k = p.k;
     let (radius, ring, ring_color, edge_color, tint) = match kind {
         Kind::Window => (
@@ -1415,7 +1484,13 @@ pub(crate) mod tests {
         let badge = [80.0, 22.0];
         // Beside the pointer, outside the area, whichever corner it drags.
         assert_eq!(
-            place_badge(area, badge, size, Anchor::Pointer([300.0, 200.0])),
+            place_badge(
+                area,
+                badge,
+                size,
+                Anchor::Pointer([300.0, 200.0]),
+                POINTER_GAP
+            ),
             [314.0, 214.0]
         );
         assert_eq!(
@@ -1423,13 +1498,20 @@ pub(crate) mod tests {
                 [200.0, 100.0, 200.0, 100.0],
                 badge,
                 size,
-                Anchor::Pointer([200.0, 100.0])
+                Anchor::Pointer([200.0, 100.0]),
+                POINTER_GAP
             ),
             [106.0, 64.0]
         );
         // A side with no room takes the other.
         assert_eq!(
-            place_badge(area, badge, size, Anchor::Pointer([100.0, 100.0])),
+            place_badge(
+                area,
+                badge,
+                size,
+                Anchor::Pointer([100.0, 100.0]),
+                POINTER_GAP
+            ),
             [114.0, 64.0]
         );
         // Flipped inward at the display's edges.
@@ -1438,12 +1520,19 @@ pub(crate) mod tests {
                 [0.0, 0.0, 960.0, 600.0],
                 badge,
                 size,
-                Anchor::Pointer([960.0, 600.0])
+                Anchor::Pointer([960.0, 600.0]),
+                POINTER_GAP
             ),
             [866.0, 564.0]
         );
         assert_eq!(
-            place_badge([0.0, 0.0, 40.0, 40.0], badge, size, Anchor::Center),
+            place_badge(
+                [0.0, 0.0, 40.0, 40.0],
+                badge,
+                size,
+                Anchor::Center,
+                POINTER_GAP
+            ),
             [8.0, 9.0]
         );
     }

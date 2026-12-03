@@ -24,6 +24,7 @@ impl Feature {
                     | Self::AnnotateRepeatSend
                     | Self::AnnotateArrowSuggestions
                     | Self::ScreenshotAutoClose
+                    | Self::UnifiedCapture
             )
     }
 
@@ -140,6 +141,7 @@ mod tests {
             Feature::AnnotateRepeatSend,
             Feature::AnnotateArrowSuggestions,
             Feature::ScreenshotAutoClose,
+            Feature::UnifiedCapture,
         ] {
             assert!(!feature.on_the_web(), "{}", feature.name());
         }

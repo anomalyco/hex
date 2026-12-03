@@ -25,6 +25,9 @@ mod card;
 pub(crate) mod editor;
 pub(crate) mod files;
 mod flight;
+#[cfg(target_os = "macos")]
+mod trash_drop;
+mod trash_zone;
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -212,6 +215,10 @@ pub(crate) struct Cards {
     screen: (f32, f32),
     /// The card under the pointer.
     hovered: Option<u64>,
+    /// The card being dragged out while Labs › Unified capture is on.
+    dragging: Option<u64>,
+    /// Whether the dragged card is hovering the Trash target.
+    trash_over: bool,
     next: u64,
     /// Animation seconds the last card left; the overlay hides once it's
     /// gone.
@@ -359,6 +366,11 @@ impl Cards {
         if self.hovered == Some(id) {
             self.hover(None);
         }
+        if self.dragging == Some(id) {
+            self.dragging = None;
+            self.trash_over = false;
+            trash_zone::clear();
+        }
         with_home(|home| {
             if home.is_some_and(|(lent, _)| lent == id) {
                 *home = None;
@@ -370,6 +382,45 @@ impl Cards {
     fn hover(&mut self, id: Option<u64>) {
         self.hovered = id;
         HOVERED.store(id.is_some(), Ordering::Release);
+    }
+
+    fn drag_began(&mut self, id: u64, tx: &mut Tx) {
+        self.drag_began_with(id, tx, crate::labs::unified_capture());
+    }
+
+    fn drag_began_with(&mut self, id: u64, tx: &mut Tx, enabled: bool) {
+        if !enabled {
+            return;
+        }
+        let Some(path) = self
+            .get(id)
+            .filter(|card| card.lent == Lent::No)
+            .map(|card| card.shot.path.clone())
+        else {
+            return;
+        };
+        self.dragging = Some(id);
+        self.trash_over = false;
+        trash_zone::publish(id, path, trash_zone::rect(self.screen));
+        tx.animated();
+    }
+
+    fn drag_ended(&mut self, id: u64, tx: &mut Tx) {
+        if self.dragging == Some(id) {
+            self.dragging = None;
+            self.trash_over = false;
+            trash_zone::clear();
+            tx.animated();
+        }
+    }
+
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    fn trash_hover(&mut self, over: bool, tx: &mut Tx) {
+        let over = over && self.dragging.is_some();
+        if self.trash_over != over {
+            self.trash_over = over;
+            tx.animated();
+        }
     }
 
     /// Closes card `id`: it leaves, and the cards above it move down.
@@ -566,6 +617,7 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
         let waiting = auto_close
             && card.lent == Lent::No
             && hovered != Some(card.id)
+            && s.dragging != Some(card.id)
             && card.note.is_none()
             && card.flight.resting();
         if waiting {
@@ -639,7 +691,13 @@ impl Thumbnail {
             input: rune::OverlayInput::Regions,
             ..Default::default()
         })
-        .poll(poll);
+        .poll(poll)
+        .on_created(|created| {
+            #[cfg(target_os = "macos")]
+            trash_drop::attach(created.window_number);
+            #[cfg(not(target_os = "macos"))]
+            let _ = created;
+        });
         let overlay = app.overlay(spec, Cards::default());
         let handle = overlay.clone();
         overlay.update(move |s, _| s.overlay = Some(handle));
@@ -705,6 +763,7 @@ impl Thumbnail {
         self.overlay.resize(screen);
         let handle = self.overlay.clone();
         self.overlay.update(move |s, tx| {
+            let resized = s.screen != screen;
             s.screen = screen;
             let shot = Shot {
                 path,
@@ -713,6 +772,13 @@ impl Thumbnail {
                 recording,
             };
             s.push(shot, capture, sharp);
+            if resized
+                && let Some(id) = s.dragging
+                && let Some(path) = s.get(id).map(|card| card.shot.path.clone())
+            {
+                s.trash_over = false;
+                trash_zone::publish(id, path, trash_zone::rect(s.screen));
+            }
             handle.show();
             tx.animated();
             tx.wake_after(Duration::ZERO);

@@ -14,18 +14,19 @@ pub(super) enum Purpose {
     Record,
 }
 
-/// Whether the picker is selecting an area or a window.
+/// Whether the picker is selecting an area, a window, or the full screen.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PickMode {
     Area,
     Window,
+    Screen,
 }
 
 impl PickMode {
     pub(super) fn flipped(self) -> Self {
         match self {
             Self::Area => Self::Window,
-            Self::Window => Self::Area,
+            Self::Window | Self::Screen => Self::Area,
         }
     }
 
@@ -33,6 +34,16 @@ impl PickMode {
         match self {
             Self::Area => Mode::Area,
             Self::Window => Mode::Window,
+            Self::Screen => Mode::Screen,
+        }
+    }
+
+    pub(super) fn from_mode(mode: Mode) -> Option<Self> {
+        match mode {
+            Mode::Area => Some(Self::Area),
+            Mode::Window => Some(Self::Window),
+            Mode::Screen => Some(Self::Screen),
+            Mode::Iphone => None,
         }
     }
 }
@@ -74,6 +85,8 @@ pub(super) enum Open {
     PickerAsking,
     /// Picker is visible on screen.
     Picker,
+    /// A menu on the unified picker bar is open; Escape and Space belong to it.
+    PickerMenu,
     /// Recording toolbar permission/devices are loading; Return is refused.
     ToolbarLoading,
     /// Recording toolbar is populated and visible on screen.
@@ -93,6 +106,7 @@ enum State {
     PickerReady {
         id: u64,
         intent: Intent,
+        unified: bool,
     },
     ToolbarLoading {
         id: u64,
@@ -119,7 +133,13 @@ impl Front {
         match self.state {
             State::Closed => Open::Nothing,
             State::PickerAsking { .. } => Open::PickerAsking,
-            State::PickerReady { .. } => Open::Picker,
+            State::PickerReady { .. } => {
+                if menu_open() {
+                    Open::PickerMenu
+                } else {
+                    Open::Picker
+                }
+            }
             State::ToolbarLoading { .. } => Open::ToolbarLoading,
             State::ToolbarShown => {
                 if menu_open() {
@@ -144,7 +164,12 @@ impl Front {
         Some(id)
     }
 
-    pub(super) fn picker_permission(&mut self, id: u64, allowed: bool) -> PermissionOutcome {
+    pub(super) fn picker_permission(
+        &mut self,
+        id: u64,
+        allowed: bool,
+        unified: bool,
+    ) -> PermissionOutcome {
         let State::PickerAsking {
             id: current,
             intent,
@@ -156,7 +181,11 @@ impl Front {
             return PermissionOutcome::Stale;
         }
         if allowed {
-            self.state = State::PickerReady { id, intent };
+            self.state = State::PickerReady {
+                id,
+                intent,
+                unified,
+            };
             PermissionOutcome::Allowed(intent)
         } else {
             self.state = State::Closed;
@@ -164,20 +193,44 @@ impl Front {
         }
     }
 
+    pub(super) fn is_unified(&self) -> bool {
+        matches!(self.state, State::PickerReady { unified: true, .. })
+    }
+
+    pub(super) fn unified_ready(&self, menu_open: impl FnOnce() -> bool) -> bool {
+        self.open(menu_open) == Open::Picker && self.is_unified()
+    }
+
     pub(super) fn picker_current(&self, id: u64) -> bool {
         matches!(self.state, State::PickerReady { id: current, .. } if current == id)
     }
 
     pub(super) fn picker_toggle(&mut self) -> Option<(u64, PickMode)> {
-        let State::PickerReady { id, intent } = &mut self.state else {
+        let State::PickerReady { id, intent, .. } = &mut self.state else {
             return None;
         };
         intent.mode = intent.mode.flipped();
         Some((*id, intent.mode))
     }
 
+    pub(super) fn picker_set_mode(&mut self, mode: PickMode) -> Option<(u64, Purpose)> {
+        let State::PickerReady { id, intent, .. } = &mut self.state else {
+            return None;
+        };
+        intent.mode = mode;
+        Some((*id, intent.purpose))
+    }
+
+    pub(super) fn picker_set_purpose(&mut self, purpose: Purpose) -> Option<u64> {
+        let State::PickerReady { id, intent, .. } = &mut self.state else {
+            return None;
+        };
+        intent.purpose = purpose;
+        Some(*id)
+    }
+
     pub(super) fn picker_take(&mut self) -> Option<(u64, Purpose)> {
-        let State::PickerReady { id, intent } = self.state else {
+        let State::PickerReady { id, intent, .. } = self.state else {
             return None;
         };
         self.state = State::Closed;
@@ -256,27 +309,35 @@ mod tests {
         let mut front = Front::new();
         let old = front.begin_picker(Purpose::Record, PickMode::Area).unwrap();
         assert_eq!(front.cancel_picker(), Some(old));
-        assert_eq!(front.picker_permission(old, true), PermissionOutcome::Stale);
+        assert_eq!(
+            front.picker_permission(old, true, false),
+            PermissionOutcome::Stale
+        );
 
         let new = front.begin_picker(Purpose::Shot, PickMode::Area).unwrap();
         assert_eq!(
-            front.picker_permission(old, false),
+            front.picker_permission(old, false, false),
             PermissionOutcome::Stale
         );
-        assert_eq!(front.picker_permission(old, true), PermissionOutcome::Stale);
+        assert_eq!(
+            front.picker_permission(old, true, false),
+            PermissionOutcome::Stale
+        );
         assert_eq!(front.open(|| false), Open::PickerAsking);
         assert!(!front.picker_current(new));
         assert_eq!(front.picker_toggle(), None);
         assert_eq!(front.picker_take(), None);
 
         assert_eq!(
-            front.picker_permission(new, true),
+            front.picker_permission(new, true, false),
             PermissionOutcome::Allowed(Intent {
                 purpose: Purpose::Shot,
                 mode: PickMode::Area,
             })
         );
         assert!(front.picker_current(new));
+        assert!(!front.is_unified());
+        assert!(!front.unified_ready(|| false));
         assert_eq!(front.open(|| false), Open::Picker);
         assert_eq!(front.picker_toggle(), Some((new, PickMode::Window)));
         assert_eq!(front.picker_take(), Some((new, Purpose::Shot)));
@@ -315,5 +376,48 @@ mod tests {
         assert_eq!(front.close_toolbar(), ToolbarClose::ClosedShown);
         assert!(!front.toolbar_shown());
         assert_eq!(front.open(|| false), Open::Nothing);
+    }
+
+    #[test]
+    fn unified_picker_modes_purpose_and_menu_state() {
+        assert_eq!(PickMode::Screen.into_mode(), Mode::Screen);
+        assert_eq!(PickMode::Screen.flipped(), PickMode::Area);
+        assert_eq!(PickMode::from_mode(Mode::Area), Some(PickMode::Area));
+        assert_eq!(PickMode::from_mode(Mode::Window), Some(PickMode::Window));
+        assert_eq!(PickMode::from_mode(Mode::Screen), Some(PickMode::Screen));
+        assert_eq!(PickMode::from_mode(Mode::Iphone), None);
+
+        let mut front = Front::new();
+        assert_eq!(front.picker_set_mode(PickMode::Screen), None);
+        assert_eq!(front.picker_set_purpose(Purpose::Record), None);
+
+        let id = front.begin_picker(Purpose::Shot, PickMode::Area).unwrap();
+        assert_eq!(front.picker_set_mode(PickMode::Screen), None);
+        assert_eq!(
+            front.picker_permission(id, true, true),
+            PermissionOutcome::Allowed(Intent {
+                purpose: Purpose::Shot,
+                mode: PickMode::Area,
+            })
+        );
+        assert!(front.is_unified());
+        assert!(front.unified_ready(|| false));
+        assert!(!front.unified_ready(|| true));
+        assert_eq!(front.open(|| false), Open::Picker);
+        assert_eq!(front.open(|| true), Open::PickerMenu);
+
+        assert_eq!(
+            front.picker_set_mode(PickMode::Screen),
+            Some((id, Purpose::Shot))
+        );
+        assert_eq!(front.picker_toggle(), Some((id, PickMode::Area)));
+        assert_eq!(front.picker_set_purpose(Purpose::Record), Some(id));
+        assert_eq!(
+            front.picker_set_mode(PickMode::Window),
+            Some((id, Purpose::Record))
+        );
+        assert_eq!(front.picker_take(), Some((id, Purpose::Record)));
+        assert!(!front.is_unified());
+        assert!(!front.unified_ready(|| false));
     }
 }

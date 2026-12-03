@@ -25,8 +25,19 @@ pub(crate) fn view(s: &Cards, cx: &mut Cx<Cards>) -> El {
         .key("screenshot-thumbnail")
         .size(sw, sh)
         .hover_motion_within(Anim::INSTANT, Anim::INSTANT);
+    let any_dragging = s.dragging.is_some();
     for card in &s.cards {
-        root = root.child(entry(p, card, s.hovered == Some(card.id), reduced));
+        root = root.child(entry(
+            p,
+            card,
+            s.hovered == Some(card.id),
+            s.dragging == Some(card.id),
+            any_dragging,
+            reduced,
+        ));
+    }
+    if any_dragging {
+        root = root.child(super::trash_zone::view(p, s, reduced));
     }
     root
 }
@@ -35,7 +46,14 @@ pub(crate) fn view(s: &Cards, cx: &mut Cx<Cards>) -> El {
 /// on the display, a card with its corner and shadow once it has lifted
 /// off. A card the editor draws stays in its slot, unseen and out of the
 /// pointer's way.
-fn entry(p: Paint, card: &Entry, hovered: bool, reduced: bool) -> El {
+fn entry(
+    p: Paint,
+    card: &Entry,
+    hovered: bool,
+    dragged: bool,
+    any_dragging: bool,
+    reduced: bool,
+) -> El {
     let k = p.k;
     let id = card.id;
     let rect = card.flight.rect();
@@ -48,7 +66,7 @@ fn entry(p: Paint, card: &Entry, hovered: bool, reduced: bool) -> El {
         .size(w, h)
         .radius(mix(0.0, RADIUS, lift))
         .fill(k.c.bg_base)
-        .opacity(if away { 0.0 } else { 1.0 })
+        .opacity(if away || dragged { 0.0 } else { 1.0 })
         .opacity_motion(if reduced {
             Anim::from(REDUCED)
         } else {
@@ -97,7 +115,7 @@ fn entry(p: Paint, card: &Entry, hovered: bool, reduced: bool) -> El {
         .build(k)
         .key("close")
         .absolute(CLOSE_INSET, CLOSE_INSET)
-        .opacity(if hovered { 1.0 } else { 0.0 })
+        .opacity(if hovered && !any_dragging { 1.0 } else { 0.0 })
         .opacity_motion(FADE);
     // A note ("Copied") stands in for a recording's length while it shows.
     let pill = match (&card.note, &card.shot.recording) {
@@ -119,12 +137,14 @@ fn entry(p: Paint, card: &Entry, hovered: bool, reduced: bool) -> El {
         .on_press_tx(move |s: &mut Cards, tx| s.open(id, tx))
         .on_secondary_press(move |_: &mut Cards, press, tx| menu(id, recording, press, tx))
         .drag_out(move |s: &Cards| {
-            s.get(id).map(|card| {
+            s.get(id).filter(|card| card.lent == Lent::No).map(|card| {
                 rune::DragItem::new()
                     .file(card.shot.path.clone())
                     .within_app()
             })
         })
+        .on_drag_start(move |s: &mut Cards, tx| s.drag_began(id, tx))
+        .on_drag_end(move |s: &mut Cards, _, tx| s.drag_ended(id, tx))
         .hit()
         .on_hover_change(move |s: &mut Cards, on, tx| {
             if on {
