@@ -906,7 +906,7 @@ pub fn discover_target_at(window_query: Option<&str>, point: Option<[f64; 2]>) -
             }
 
             let displays = content.displays();
-            // Its first normal window, else (a launcher's panel) its first floating one.
+            // Its frontmost normal window, else (a launcher's panel) its frontmost floating one.
             let front_window = frontmost.as_ref().and_then(|(pid, _, _)| {
                 let own: Vec<_> = content
                     .windows()
@@ -919,6 +919,7 @@ pub fn discover_target_at(window_query: Option<&str>, point: Option<[f64; 2]>) -
                                 .is_some_and(|a| a.process_id() == *pid)
                     })
                     .collect();
+                let own = crate::windows::in_z_order(own, &raw_windows_now(), |w| w.window_id());
                 let first = own.iter().position(|w| w.window_layer() == 0).unwrap_or(0);
                 own.into_iter().nth(first)
             });
@@ -994,8 +995,7 @@ pub fn list_selectable_windows() -> Vec<TargetInfo> {
         };
         let screens = crate::screens::displays();
 
-        content
-            .windows()
+        crate::windows::in_z_order(content.windows(), &raw_windows_now(), |w| w.window_id())
             .into_iter()
             .filter(|w| {
                 let f = w.frame();

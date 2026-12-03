@@ -225,6 +225,24 @@ pub fn filter_windows(
     out
 }
 
+/// `items` front to back by their windows' places in `raw` (the window server's list, front to
+/// back). ScreenCaptureKit documents no order for its windows, and can list a hidden window of
+/// an app (another Chrome profile) ahead of the one in front. Windows `raw` doesn't list keep
+/// their order, behind the rest.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn in_z_order<T>(
+    items: impl IntoIterator<Item = T>,
+    raw: &[RawWindow],
+    id: impl Fn(&T) -> u32,
+) -> Vec<T> {
+    let mut items: Vec<T> = items.into_iter().collect();
+    items.sort_by_cached_key(|item| {
+        let id = id(item);
+        raw.iter().position(|w| w.id == id).unwrap_or(usize::MAX)
+    });
+    items
+}
+
 /// Apps whose windows are macOS asking the user something, never what a capture is about:
 /// UserNotificationCenter shows the privacy alerts (ScreenCaptureKit's "bypass the system
 /// private window picker" among them), SecurityAgent the password sheets.
@@ -1058,5 +1076,21 @@ mod tests {
             settings[0].clone(),
         ];
         assert!(!macos_is_asking(&behind));
+    }
+
+    #[test]
+    fn windows_sort_front_to_back_by_the_window_servers_order() {
+        let window = |id| RawWindow {
+            id,
+            pid: 7,
+            owner: "Google Chrome".into(),
+            title: String::new(),
+            bounds: [0.0, 39.0, 1710.0, 1073.0],
+            layer: 0,
+            alpha: 1.0,
+        };
+        // The window server has 2 in front of 1; 9 isn't in its list.
+        let raw = [window(3), window(2), window(1)];
+        assert_eq!(in_z_order([9, 1, 2], &raw, |id| *id), vec![2, 1, 9]);
     }
 }
