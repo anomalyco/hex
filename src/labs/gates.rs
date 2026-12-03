@@ -102,23 +102,6 @@ pub fn meeting_indicator_display() -> bool {
     feature_on(Feature::MeetingIndicatorDisplay)
 }
 
-/// Names and terms visible in the focused window join one dictation's
-/// vocabulary, read once as the capture becomes real (macOS; read by the
-/// listener at its hold threshold, its control start, or the released
-/// microphone opening).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn screen_vocabulary() -> bool {
-    feature_on(Feature::ScreenVocabulary)
-}
-
-/// Names a person fixes in text Hex just pasted join Vocabulary, read from
-/// that field alone for a few minutes after the paste (macOS; read as each
-/// paste commits).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn learn_from_corrections() -> bool {
-    feature_on(Feature::LearnFromCorrections)
-}
-
 /// Mouse buttons may be recorded as shortcuts (macOS).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn mouse_shortcuts() -> bool {
@@ -273,22 +256,6 @@ pub fn prompt_rewrite() -> bool {
 /// dictation's processing starts).
 pub fn skip_short_rewrites() -> bool {
     feature_on(Feature::SkipShortRewrites)
-}
-
-/// Labs › Clean up what I say: Hex's cleanup tagger takes ums, repeats, false
-/// starts, and spoken corrections out of each English dictation on this Mac
-/// (macOS; read as each capture starts, which fetches and loads the model,
-/// and as each dictation's processing starts).
-pub fn cleanup_tagger() -> bool {
-    feature_on(Feature::CleanupTagger)
-}
-
-/// Labs › Clean up what I say v2: the next cleanup tagger cleans each
-/// English dictation in place of v1, from the model folder on this Mac
-/// (macOS developer builds; read as each capture starts, which loads the
-/// model, and as each dictation's processing starts).
-pub fn cleanup_tagger_v2() -> bool {
-    feature_on(Feature::CleanupTaggerV2)
 }
 
 /// A pasted dictation gets one leading space when the character before the

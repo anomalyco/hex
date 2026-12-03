@@ -327,6 +327,21 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Bool,
         "Put a space between Chinese characters and English words or numbers; on by default",
     ),
+    key(
+        "clean_up_what_i_say",
+        Kind::Bool,
+        "Clean up English dictations on this computer: removes ums, repeats, and spoken self-corrections and writes spoken numbers, emails, and links as text; on by default",
+    ),
+    key(
+        "screen_vocabulary",
+        Kind::Bool,
+        "Use names and terms visible in the focused window as temporary vocabulary for each dictation; on by default (macOS)",
+    ),
+    key(
+        "learn_from_corrections",
+        Kind::Bool,
+        "Add names corrected in text Hex just pasted to Vocabulary, watching only that field for up to 5 minutes; on by default, nothing leaves this Mac (macOS)",
+    ),
     read_only(
         "transcription_recents",
         Kind::Json,
@@ -401,16 +416,6 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Bool,
         "Labs: the menu bar's Vocabulary submenu lists the last five saved terms and offers \
          Add term… and Open vocabulary… (macOS)",
-    ),
-    key(
-        "labs.screen_vocabulary",
-        Kind::Bool,
-        "Labs: use names and terms visible in the focused window as temporary vocabulary for each dictation (macOS)",
-    ),
-    key(
-        "labs.learn_from_corrections",
-        Kind::Bool,
-        "Labs: add names corrected in text Hex just pasted to Vocabulary, watching only that field for up to 5 minutes; nothing leaves this Mac (macOS)",
     ),
     key(
         "labs.cursor_context",
@@ -491,16 +496,6 @@ pub(super) const KEYS: &[Key] = &[
         "labs.skip_short_rewrites",
         Kind::Bool,
         "Labs: paste dictations shorter than a mode's word cutoff without the OpenCode rewrite; set the cutoff for each mode in Modes",
-    ),
-    key(
-        "labs.cleanup_tagger",
-        Kind::Bool,
-        "Labs: remove ums, repeated words, false starts, and spoken self-corrections from English dictations with a small model on this Mac that only removes words; turning it on downloads the 26 MB model at the next dictation (macOS)",
-    ),
-    key(
-        "labs.cleanup_tagger_v2",
-        Kind::Bool,
-        "Labs: clean up English dictations with the next cleanup tagger in place of labs.cleanup_tagger; it also writes spoken numbers, emails, and links as text, and reads its model from the cleanup-v2 folder in Hex's models folder (developer builds)",
     ),
     key(
         "labs.second_dictation_shortcut",
@@ -1241,6 +1236,10 @@ pub(super) const RETIRED: &[(&str, &str)] = &[
     ("labs.meeting_notes_file", "meetings.export.notes_file true"),
     ("labs.expire_meeting_audio", "meetings.audio_retention week"),
     ("labs.yearly_stats", "labs.history_stats true"),
+    ("labs.cleanup_tagger", "clean_up_what_i_say true"),
+    ("labs.cleanup_tagger_v2", "clean_up_what_i_say true"),
+    ("labs.screen_vocabulary", "screen_vocabulary true"),
+    ("labs.learn_from_corrections", "learn_from_corrections true"),
 ];
 
 /// Settings that act only where Hex has a capability (by its
@@ -1260,6 +1259,8 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("experimental.hex_microphone", "fun"),
     ("typed_text_hotkey", "typed_text"),
     ("show_dock_icon", "dock_icon"),
+    ("screen_vocabulary", "screen_vocabulary"),
+    ("learn_from_corrections", "learn_from_corrections"),
     ("labs.hide_menu_bar_icon", "dock_icon"),
     ("labs.app_model_switching", "app_model_switching"),
     ("keyboard_model_switching.", "keyboard_model_switching"),

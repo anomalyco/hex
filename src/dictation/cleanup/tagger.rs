@@ -221,10 +221,10 @@ fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, lo
     }
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
-pub(super) use core_ml::CoreMl;
+#[cfg(all(target_os = "macos", test))]
+pub(super) use core_ml::run;
 #[cfg(target_os = "macos")]
-pub(super) use core_ml::{Loaded, compile, load, run, take_error};
+pub(super) use core_ml::{Loaded, compile, load, take_error};
 
 /// Core ML on the CPU, behind the C bridge in `cleanup_tagger.swift`.
 #[cfg(target_os = "macos")]
@@ -251,50 +251,6 @@ mod core_ml {
         ) -> bool;
         fn hex_cleanup_tagger_release(tagger: *mut c_void);
         fn hex_cleanup_tagger_free_string(string: *mut c_char);
-    }
-
-    /// The pinned model, loaded from where `model` installs it.
-    #[cfg(not(test))]
-    #[derive(Clone, Copy)]
-    pub(in crate::dictation::cleanup) struct CoreMl;
-
-    #[cfg(not(test))]
-    impl super::Runtime for CoreMl {
-        type Model = Loaded;
-        type Input = super::Chunk;
-        type Output = Vec<f32>;
-
-        fn load(&self) -> Result<Loaded, super::Skip> {
-            use super::super::model;
-            use super::Skip;
-            let folder = model::folder().map_err(|error| Skip::Failed(error.to_string()))?;
-            let Some(compiled) = model::installed(&model::TAGGER, &folder) else {
-                model::start_install();
-                return Err(Skip::ModelMissing);
-            };
-            let started = std::time::Instant::now();
-            let loaded = load(&compiled).map_err(|error| {
-                tracing::warn!(%error, "could not load the cleanup model");
-                // A compiled model Core ML cannot load is compiled again.
-                let _ = std::fs::remove_dir_all(&compiled);
-                model::start_install();
-                Skip::Failed(error)
-            })?;
-            tracing::info!(
-                elapsed_ms = started.elapsed().as_millis() as u64,
-                "the cleanup model is loaded"
-            );
-            Ok(loaded)
-        }
-
-        fn run(model: &Loaded, chunk: &super::Chunk) -> Result<Vec<f32>, String> {
-            run(model, &chunk.input_ids(), chunk.length())
-        }
-
-        /// Labs › Free memory when idle's time, while that lab is on.
-        fn idle(&self) -> Option<std::time::Duration> {
-            crate::labs::unload_idle()
-        }
     }
 
     /// One loaded Core ML model, freed when dropped.
@@ -334,6 +290,7 @@ mod core_ml {
 
     /// One run over a chunk's padded ids: a DELETE logit for each of its
     /// `length` real tokens.
+    #[cfg(test)]
     pub(in crate::dictation::cleanup) fn run(
         model: &Loaded,
         input_ids: &[i32],

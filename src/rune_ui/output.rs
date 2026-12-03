@@ -209,6 +209,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, reduced: bool, layer: &mut Vec<El>) -> El 
     if ui.settings.labs.dictation_style {
         content = content.child(dictation_style(ui, p, layer));
     }
+    content = content.child(clean_up_what_i_say(ui, p));
     if super::general::chinese::shown(ui) {
         content = content.child(chinese_spacing(ui, p));
     }
@@ -392,6 +393,29 @@ fn every_dictation(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
         tr("Every dictation"),
         tr("Runs top to bottom"),
         rows,
+    )
+}
+
+/// On-device English cleanup tagger: removes disfluencies and formats spoken
+/// numbers, emails, and links; anyone who wants verbatim output can switch it
+/// off here.
+fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
+    card(
+        p,
+        "clean-up-output",
+        vec![toggle_row(
+            p,
+            "clean-up-what-i-say",
+            tr("Clean up what I say"),
+            tr(
+                "Removes ums, repeats, and self-corrections in English, and writes spoken numbers, emails, and links as text",
+            ),
+            ui.settings.clean_up_what_i_say,
+            |ui: &mut Ui| {
+                let on = !ui.settings.clean_up_what_i_say;
+                ui.update(|settings| settings.clean_up_what_i_say = on);
+            },
+        )],
     )
 }
 

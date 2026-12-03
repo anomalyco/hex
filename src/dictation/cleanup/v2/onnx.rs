@@ -517,7 +517,14 @@ impl super::super::tagger::Runtime for OnnxV2 {
 
     fn load(&self) -> Result<Self::Model, Skip> {
         let folder = runtime::folder().map_err(|error| Skip::Failed(error.to_string()))?;
-        load_from(&folder)
+        match load_from(&folder) {
+            Err(Skip::NotInstalled) if runtime::uses_default_folder() => {
+                #[cfg(not(test))]
+                super::super::model::start_install_v2();
+                Err(Skip::ModelMissing)
+            }
+            other => other,
+        }
     }
 
     fn run(warm: &Self::Model, words: &Vec<String>) -> Result<Scored, String> {

@@ -64,28 +64,6 @@
       "title": "Live chapters"
     },
     {
-      "added": "2026-11-12",
-      "group": "dictation",
-      "groupTitle": "Dictation",
-      "id": "screen-vocabulary",
-      "oses": [
-        "macos"
-      ],
-      "summary": "Names in the window you're dictating into help Hex spell them. Never saved",
-      "title": "Words on screen"
-    },
-    {
-      "added": "2026-11-21",
-      "group": "dictation",
-      "groupTitle": "Dictation",
-      "id": "learn-from-corrections",
-      "oses": [
-        "macos"
-      ],
-      "summary": "When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary. It watches only that field, for up to 5 minutes, and never sends it anywhere.",
-      "title": "Learn from corrections"
-    },
-    {
       "added": "2026-10-30",
       "group": "output",
       "groupTitle": "Output",
@@ -275,17 +253,6 @@
       ],
       "summary": "Turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal first, then constraints, done when, and open questions as lists",
       "title": "Rewrite as a prompt"
-    },
-    {
-      "added": "2026-11-26",
-      "group": "output",
-      "groupTitle": "Output",
-      "id": "clean-up-what-i-say",
-      "oses": [
-        "macos"
-      ],
-      "summary": "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word",
-      "title": "Clean up what I say"
     },
     {
       "added": "2026-10-31",
