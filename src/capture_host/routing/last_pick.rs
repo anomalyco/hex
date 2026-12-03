@@ -276,26 +276,26 @@ mod tests {
 
     #[test]
     fn a_capture_is_keyed_by_its_site_then_its_terminal_then_its_app() {
+        let (repo, expected_terminal, root) = if cfg!(windows) {
+            (r"C:\code\hex", r"terminal:C:\code\hex", r"C:\")
+        } else {
+            ("/code/hex", "terminal:/code/hex", "/")
+        };
         assert_eq!(
             key(
                 Some("https://nightmail.dev/tv?look=4"),
-                Some(Path::new("/code/hex")),
+                Some(Path::new(repo)),
                 Some("net.imput.helium")
             )
             .as_deref(),
             Some("site:https://nightmail.dev")
         );
         assert_eq!(
-            key(
-                None,
-                Some(Path::new("/code/hex")),
-                Some("com.mitchellh.ghostty")
-            )
-            .as_deref(),
-            Some("terminal:/code/hex")
+            key(None, Some(Path::new(repo)), Some("com.mitchellh.ghostty")).as_deref(),
+            Some(expected_terminal)
         );
         assert_eq!(
-            key(None, Some(Path::new("/")), Some("dev.rune.opencode")).as_deref(),
+            key(None, Some(Path::new(root)), Some("dev.rune.opencode")).as_deref(),
             Some("app:dev.rune.opencode")
         );
         assert_eq!(key(None, None, Some("  ")), None);
