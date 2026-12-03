@@ -76,7 +76,7 @@ pub(crate) fn watching_endpoints() -> bool {
 }
 pub(crate) use stream::STREAM_STALL_TIMEOUT;
 pub use stream::{AudioInput, AudioInputEvent, Opened, Selection};
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(crate) use transport::Transport;
 
 pub use instant::{CaptureInstant, duration_for_frames};
