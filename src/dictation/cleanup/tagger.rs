@@ -36,6 +36,15 @@ pub(super) trait Runtime: Clone + Send + 'static {
     /// One run over one input.
     fn run(model: &Self::Model, input: &Self::Input) -> Result<Self::Output, String>;
 
+    /// Runtimes with multiple windows check the request's deadline between runs.
+    fn run_before(
+        model: &Self::Model,
+        input: &Self::Input,
+        _deadline: Instant,
+    ) -> Result<Self::Output, String> {
+        Self::run(model, input)
+    }
+
     /// How long a loaded model may sit unused before it is freed, when it
     /// may not stay loaded for good.
     fn idle(&self) -> Option<Duration>;
@@ -153,6 +162,7 @@ impl<R: Runtime> Tagger<R> {
 /// idle too long is freed, and the next job loads it again.
 fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, loaded: &AtomicBool) {
     let mut model = None;
+    let mut failed: Option<(Instant, Skip)> = None;
     loop {
         let job = match runtime.idle().filter(|_| model.is_some()) {
             Some(idle) => match inbox.recv_timeout(idle) {
@@ -169,13 +179,29 @@ fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, lo
                 Err(mpsc::RecvError) => return,
             },
         };
+        if job
+            .as_ref()
+            .is_some_and(|request| Instant::now() >= request.deadline)
+        {
+            continue;
+        }
         if model.is_none() {
+            if let Some((at, skip)) = &failed
+                && at.elapsed() < Duration::from_secs(2)
+            {
+                if let Some(request) = job {
+                    let _ = request.reply.send(Err(skip.clone()));
+                }
+                continue;
+            }
             match runtime.load() {
                 Ok(ready) => {
+                    failed = None;
                     model = Some(ready);
                     loaded.store(true, Ordering::Release);
                 }
                 Err(skip) => {
+                    failed = Some((Instant::now(), skip.clone()));
                     if let Some(request) = job {
                         let _ = request.reply.send(Err(skip));
                     }
@@ -205,7 +231,7 @@ fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, lo
                     aborted_late = true;
                     return None;
                 }
-                Some(R::run(model, input))
+                Some(R::run_before(model, input, request.deadline))
             })
             .collect::<Result<Vec<_>, _>>();
         if aborted_late || request.reply.send(scores.map_err(Skip::Failed)).is_err() {
@@ -402,11 +428,11 @@ mod tests {
         type Output = Vec<f32>;
 
         fn load(&self) -> Result<StubModel, Skip> {
+            self.loads.fetch_add(1, Ordering::SeqCst);
             if self.missing {
                 return Err(Skip::ModelMissing);
             }
             std::thread::sleep(self.load_time);
-            self.loads.fetch_add(1, Ordering::SeqCst);
             Ok(StubModel {
                 frees: self.frees.clone(),
                 runs: self.runs.clone(),
@@ -516,19 +542,22 @@ mod tests {
 
     #[test]
     fn a_model_that_is_not_installed_or_cannot_run_says_so() {
-        let missing = Tagger::new(Stub {
+        let stub = Stub {
             missing: true,
             ..Default::default()
-        });
+        };
+        let missing = Tagger::new(stub.clone());
         assert_eq!(
             missing.score(chunks("um hello"), soon()),
             Err(Skip::ModelMissing)
         );
-        // Asked again, it looks again.
+        // A repeated request receives the cached failure without another load.
         assert_eq!(
             missing.score(chunks("um hello"), soon()),
             Err(Skip::ModelMissing)
         );
+
+        assert_eq!(stub.loads.load(Ordering::SeqCst), 1);
 
         let failing = Tagger::new(Stub {
             fails: true,

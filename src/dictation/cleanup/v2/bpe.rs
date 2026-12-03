@@ -246,6 +246,61 @@ impl Bpe {
         self.vocab.get(token).copied()
     }
 
+    /// Prefix tokens follow CLS. Overlap supplies context; callers stitch
+    /// emissions by atom index before decoding a single global CRF path.
+    pub(crate) fn overlapping<S: AsRef<str>>(
+        &self,
+        words: &[S],
+        max_tokens: usize,
+        prefix: &[i32],
+        overlap: usize,
+    ) -> Vec<Window> {
+        let room = max_tokens.saturating_sub(2 + prefix.len()).max(1);
+        let encoded: Vec<Vec<u32>> = words
+            .iter()
+            .map(|w| {
+                let mut ids = self.word(w.as_ref());
+                ids.truncate(room);
+                ids
+            })
+            .collect();
+        let mut windows = Vec::new();
+        let mut start = 0;
+        while start < words.len() {
+            let mut ids = vec![self.cls as i32];
+            ids.extend_from_slice(prefix);
+            let mut first = Vec::new();
+            let mut end = start;
+            let mut used = 0;
+            while end < words.len() && used + encoded[end].len() <= room {
+                first.push(ids.len());
+                ids.extend(encoded[end].iter().map(|&id| id as i32));
+                used += encoded[end].len();
+                end += 1;
+            }
+            ids.push(self.sep as i32);
+            windows.push(Window {
+                words: start..end,
+                input_ids: ids,
+                first,
+            });
+            if end == words.len() {
+                break;
+            }
+            start = end
+                .saturating_sub(overlap.min((end - start).saturating_sub(1)))
+                .max(start + 1);
+        }
+        windows
+    }
+
+    pub(crate) fn prefix_id(&self, token: &str) -> Result<i32, String> {
+        self.added
+            .iter()
+            .find(|(name, _)| name == token)
+            .and_then(|(_, id)| i32::try_from(*id).ok())
+            .ok_or_else(|| format!("cleanup tokenizer lacks special token {token}"))
+    }
     /// A line's words in windows of whole words, each at most `max_tokens`
     /// long with [CLS] and [SEP]. A word too long for a window of its own
     /// is cut to fit.
