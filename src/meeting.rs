@@ -618,6 +618,7 @@ pub fn record(
             start.application.as_deref(),
             capture_clock,
             first_audio,
+            rolling.floor_transitions(),
         );
         let titles = notes::ProvisionalTitles::start(manifest.id.clone());
         let live_chapters = crate::labs::live_chapters()
