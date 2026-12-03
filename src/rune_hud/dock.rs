@@ -89,7 +89,7 @@ fn macos_claim(
 pub(super) fn edge_margin(
     position: crate::app_settings::IndicatorPosition,
 ) -> (rune::ScreenEdge, f32) {
-    use super::{BOTTOM_OFFSET, PLATE_HEIGHT, TOP_OFFSET, WINDOW};
+    use super::{BOTTOM_OFFSET, TOP_OFFSET, WINDOW, plate_height};
     let (edge, dock_edge, base) = match position {
         crate::app_settings::IndicatorPosition::Bottom => {
             (rune::ScreenEdge::Bottom, Edge::Bottom, BOTTOM_OFFSET)
@@ -103,7 +103,7 @@ pub(super) fn edge_margin(
         dock_edge,
         base,
         WINDOW,
-        PLATE_HEIGHT,
+        plate_height(),
     );
     let shift = overlay_dock::clearance(Surface::Dictation, &natural);
     overlay_dock::claim(

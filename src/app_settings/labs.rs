@@ -245,6 +245,9 @@ pub struct LabsSettings {
     /// button while holding to talk that becomes Submit once hands-free;
     /// processing stays stock (macOS, Labs › Liquid Glass HUD).
     pub liquid_glass_hud: bool,
+    /// The dictation HUD draws Hex's classic slim red recording bar and
+    /// processing orb instead of Dot scope (Labs › Classic indicator).
+    pub classic_indicator: bool,
     /// Dictation's microphone opens through Apple's voice processing, so
     /// Control Center's Mic Mode can offer Voice Isolation (macOS, Labs ›
     /// Voice isolation).
@@ -609,6 +612,7 @@ impl Default for LabsSettings {
             hud_bottom_gap: HUD_BOTTOM_GAP_DEFAULT,
             indicator_follows_mouse: false,
             liquid_glass_hud: false,
+            classic_indicator: false,
             voice_isolation: false,
             voice_remote: false,
             annotate_replay: false,

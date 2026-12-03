@@ -50,6 +50,7 @@ pub(super) fn entries(
             super::confirm_cancel::FRENCH,
             super::chinese_output::FRENCH,
             super::unified_capture::FRENCH,
+            super::classic_indicator::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -78,6 +79,7 @@ pub(super) fn entries(
             super::confirm_cancel::PORTUGUESE,
             super::chinese_output::PORTUGUESE,
             super::unified_capture::PORTUGUESE,
+            super::classic_indicator::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -106,6 +108,7 @@ pub(super) fn entries(
             super::confirm_cancel::RUSSIAN,
             super::chinese_output::RUSSIAN,
             super::unified_capture::RUSSIAN,
+            super::classic_indicator::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -134,6 +137,7 @@ pub(super) fn entries(
             super::confirm_cancel::HUNGARIAN,
             super::chinese_output::HUNGARIAN,
             super::unified_capture::HUNGARIAN,
+            super::classic_indicator::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -162,6 +166,7 @@ pub(super) fn entries(
             super::confirm_cancel::TURKISH,
             super::chinese_output::TURKISH,
             super::unified_capture::TURKISH,
+            super::classic_indicator::TURKISH,
         ],
     };
 

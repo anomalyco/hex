@@ -683,6 +683,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         }
     }
     rows.push(row(Feature::Appearance, Some(&PANEL)));
+    rows.push(row(Feature::ClassicIndicator, Some(&WAVE)));
     if caps.meetings {
         rows.push(row(Feature::MeetingShortcut, Some(&KEYBOARD)));
         rows.push(row(Feature::MeetingAudioSource, None));
@@ -1159,6 +1160,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::MeetingRadar => "lab-meeting-radar",
         Feature::MeetingShortcut => "lab-meeting-shortcut",
         Feature::UnifiedCapture => "lab-unified-capture",
+        Feature::ClassicIndicator => "lab-classic-indicator",
     }
 }
 

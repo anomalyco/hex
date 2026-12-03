@@ -391,6 +391,13 @@ pub fn liquid_glass_hud() -> bool {
     feature_on(Feature::LiquidGlassHud)
 }
 
+/// Labs › Classic indicator: the dictation HUD draws Hex's classic slim red
+/// recording bar and processing orb instead of Dot scope (every OS; read at
+/// HUD placement, hover-lock gating, event handling, and frame rendering).
+pub fn classic_indicator() -> bool {
+    feature_on(Feature::ClassicIndicator)
+}
+
 /// Labs › Voice remote: short standalone spoken commands scroll the
 /// OpenCode or frontmost window and switch OpenCode sessions silently, with
 /// a brief HUD echo and no paste (macOS developer builds; read only when a

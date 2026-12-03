@@ -791,6 +791,25 @@ mod tests {
     }
 
     #[test]
+    fn the_classic_indicator_lab_ships_on_every_os_and_is_off_by_default() {
+        let feature = Feature::ClassicIndicator;
+        assert_eq!(feature.settings_key(), "labs.classic_indicator");
+        assert_eq!(feature.name(), "classic-indicator");
+        assert_eq!(feature.title(), "Classic indicator");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert_eq!(feature.added(), 20261202);
+        assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
+        assert_eq!(Feature::from_name("classic-indicator"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.classic_indicator"),
+            Some(feature)
+        );
+    }
+
+    #[test]
     fn the_meeting_shortcut_lab_ships_on_every_os_and_owns_meetings_hotkey() {
         let feature = Feature::MeetingShortcut;
         assert_eq!(feature.settings_key(), "labs.meeting_shortcut");

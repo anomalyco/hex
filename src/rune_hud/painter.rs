@@ -1,6 +1,7 @@
 //! GPU shader pipeline and render-pass helpers for Dot scope (`rune_hud.wgsl`).
 
 use crate::dictation::indicator::DotFrame;
+use crate::rune_hud::classic::ClassicFrame;
 use crate::rune_hud::hud_placement::Layout;
 
 use super::{
@@ -16,6 +17,7 @@ pub(crate) struct Painter {
     dots: wgpu::Buffer,
     bind: wgpu::BindGroup,
     pipeline: wgpu::RenderPipeline,
+    classic_pipeline: Option<wgpu::RenderPipeline>,
 }
 
 impl Painter {
@@ -109,44 +111,51 @@ impl Painter {
             immediate_size: if immediates { DOT_UNIFORM_BYTES } else { 0 },
         });
         // Display values; a linear target decodes them.
-        let constants = [
+        let make_pipeline = |entry_point: &str, constants: &[(&str, f64)]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry_point),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some("indicator_vertex"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(entry_point),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants,
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let dot_constants = [
             ("linear_target", f64::from(linear)),
             ("dots_only", f64::from(dots_only)),
         ];
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("dot_scope_fragment"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some("indicator_vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some("dot_scope_fragment"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &constants,
-                    ..Default::default()
-                },
-                targets: &[Some(wgpu::ColorTargetState {
-                    format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let classic_constants = [("linear_target", f64::from(linear))];
+        let pipeline = make_pipeline("dot_scope_fragment", &dot_constants);
+        let classic_pipeline =
+            (!dots_only).then(|| make_pipeline("classic_indicator_fragment", &classic_constants));
         Painter {
             format,
             dot_uniforms,
             dots,
             bind,
             pipeline,
+            classic_pipeline,
         }
     }
 
@@ -177,6 +186,38 @@ impl Painter {
         }
         write(&self.dots, &packed_dots(frame));
         uniforms
+    }
+
+    /// Writes `frame`'s classic uniforms through `write` and returns them.
+    pub(crate) fn write_classic(
+        &self,
+        frame: &ClassicFrame,
+        layout: Layout,
+        target: Target,
+        mut write: impl FnMut(&wgpu::Buffer, &[u8]),
+    ) -> DotUniforms {
+        let uniforms = DotUniforms::classic(frame, layout, target);
+        if let Some(buffer) = &self.dot_uniforms {
+            write(buffer, bytes(&uniforms));
+        }
+        uniforms
+    }
+
+    /// Clears `view` and draws the classic indicator into it.
+    pub(crate) fn draw_classic(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        uniforms: &DotUniforms,
+    ) {
+        let pipeline = self.classic_pipeline.as_ref().expect("full HUD painter");
+        let mut pass = clear_pass(encoder, view);
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &self.bind, &[]);
+        if self.dot_uniforms.is_none() {
+            pass.set_immediates(0, bytes(uniforms));
+        }
+        pass.draw(0..3, 0..1);
     }
 
     /// Clears `view` and draws Dot scope into it.
