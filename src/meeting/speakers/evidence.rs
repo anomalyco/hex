@@ -490,7 +490,10 @@ impl EvidenceReader {
             Err(error) => return Err(error.into()),
         };
 
-        if meta.len() < self.offset || !self.prefix_matches(&mut file)? {
+        if (self.offset == 0 && meta.len() > 0)
+            || meta.len() < self.offset
+            || !self.prefix_matches(&mut file)?
+        {
             drop(file);
             self.read_from_zero(&path)?;
             return Ok(EvidenceUpdate::Reset);
