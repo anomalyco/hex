@@ -377,7 +377,7 @@ mod tests {
         );
         assert_eq!(
             text,
-            "Hi Sam,\n\nThe build is green.\n  We can, ship today.  \nThanks"
+            "Hi Sam,\n\nThe build is green.\n  We can ship today.  \nThanks"
         );
         let observation = observation.unwrap();
         assert_eq!(observation.profile, "Clean up what I say");
