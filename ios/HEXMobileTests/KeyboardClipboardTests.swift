@@ -1,4 +1,5 @@
 import UIKit
+import UniformTypeIdentifiers
 import XCTest
 @testable import HEX
 
@@ -25,6 +26,37 @@ final class KeyboardClipboardTests: XCTestCase {
         XCTAssertEqual(KeyboardClipboardTracker.read(pasteboard), "https://hex.example/a")
         pasteboard.string = "See you at 7"
         XCTAssertEqual(KeyboardClipboardTracker.read(pasteboard), "See you at 7")
+    }
+
+    /// A copied file (an image file included) carries the file's URL too, which `hasStrings`
+    /// counts: Paste would type the path. Only text and links paste.
+    func testACopiedImageOrFileOffersNoPaste() {
+        let pasteboard = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        let tracker = KeyboardClipboardTracker(defaults: defaults)
+        func offer() -> KeyboardClipboardOffer? {
+            tracker.offer(
+                textContentType: nil, keyboardType: .default, autocorrectionType: .default, fieldIsEmpty: true,
+                hasFullAccess: true, appleKeyboardRoute: { _ in .next }, pasteboard: pasteboard
+            )
+        }
+        let png = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).pngData { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+        }
+        let file = URL(fileURLWithPath: "/private/var/mobile/IMG_0001.png")
+
+        pasteboard.image = UIImage(data: png)
+        XCTAssertNil(offer())
+        XCTAssertNil(KeyboardClipboardTracker.read(pasteboard))
+
+        pasteboard.items = [[UTType.fileURL.identifier: file]]
+        XCTAssertNil(offer(), "a copied file is not text to paste")
+        XCTAssertNil(KeyboardClipboardTracker.read(pasteboard))
+
+        pasteboard.items = [[UTType.png.identifier: png, UTType.fileURL.identifier: file.absoluteString]]
+        XCTAssertNil(offer(), "a copied image with its file's URL")
+        XCTAssertNil(KeyboardClipboardTracker.read(pasteboard))
     }
 
     func testAPasteThatAskedPointsToTheSettingAFewTimes() {
