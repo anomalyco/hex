@@ -309,3 +309,89 @@ fn size_ceilings_are_enforced() {
     let exceeded = check_hard_violations(&files, &lines, "src/big.rs 1599\n");
     assert_eq!(exceeded.len(), 1, "{exceeded:?}");
 }
+
+#[test]
+fn nix_fileset_includes_compile_time_embedded_files() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let Ok(nix_pkg) = fs::read_to_string(root.join("nix/package.nix")) else {
+        return;
+    };
+    let Ok(output) = crate::desktop::background_process::command("git")
+        .args([
+            "-C",
+            env!("CARGO_MANIFEST_DIR"),
+            "ls-files",
+            "-z",
+            "src",
+            "crates",
+        ])
+        .output()
+    else {
+        return;
+    };
+    if !output.status.success() {
+        return;
+    }
+    const WHOLE_DIRS: &[&str] = &[
+        "src/",
+        "crates/",
+        "tests/",
+        "native/",
+        "resources/",
+        "assets/",
+        "packaging/",
+        "skills/",
+    ];
+    let mut missing = Vec::new();
+    for rel in String::from_utf8_lossy(&output.stdout).split('\0') {
+        if !rel.ends_with(".rs")
+            || rel.ends_with("/macos.rs")
+            || rel.contains("/macos/")
+            || rel.starts_with("src/macos")
+            || rel.ends_with("/windows.rs")
+            || rel.contains("/windows/")
+            || rel.starts_with("src/windows")
+        {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(root.join(rel)) else {
+            continue;
+        };
+        let parent = root.join(rel).parent().unwrap_or(root).to_path_buf();
+        for macro_prefix in ["include_str!(\"", "include_bytes!(\""] {
+            let mut rest = text.as_str();
+            while let Some(idx) = rest.find(macro_prefix) {
+                rest = &rest[idx + macro_prefix.len()..];
+                let Some(end) = rest.find('"') else {
+                    break;
+                };
+                let arg = &rest[..end];
+                rest = &rest[end + 1..];
+                let Ok(canon) = parent.join(arg).canonicalize() else {
+                    continue;
+                };
+                let Ok(root_canon) = root.canonicalize() else {
+                    continue;
+                };
+                let Ok(repo_rel) = canon.strip_prefix(&root_canon) else {
+                    continue;
+                };
+                let repo_rel = repo_rel.to_string_lossy().replace('\\', "/");
+                if WHOLE_DIRS.iter().any(|dir| repo_rel.starts_with(dir)) {
+                    continue;
+                }
+                let expected = format!("../{repo_rel}");
+                if !nix_pkg.contains(&expected) {
+                    missing.push(format!(
+                        "{rel} embeds {repo_rel} (missing `{expected}` in nix/package.nix)"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "Nix sandbox fileset is missing embedded files:\n  {}",
+        missing.join("\n  ")
+    );
+}
