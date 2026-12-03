@@ -1,8 +1,9 @@
 import UIKit
+import UniformTypeIdentifiers
 
-/// What the strip offers from the clipboard. Deciding to offer reads only whether
-/// something is there (`hasStrings`), never its contents; the clipboard is read when the
-/// Paste chip is tapped.
+/// What the strip offers from the clipboard. Deciding to offer reads only what is there
+/// (`hasStrings`, `hasURLs` and the item's types), never its contents; the clipboard is read
+/// when the Paste chip is tapped.
 ///
 /// iOS asks "Allow Paste" for every read while Settings › Apps › Hex › Paste from Other Apps
 /// is Ask, its default. The keyboard's reads count as Hex's own: on the simulator, pasted
@@ -210,9 +211,18 @@ struct KeyboardClipboardTracker {
         [.numberPad, .asciiCapableNumberPad, .decimalPad, .phonePad].contains(keyboardType)
     }
 
+    /// Whether the pasteboard holds text the keyboard can type, and not a file's. A copied file
+    /// (an image file included) carries the file's URL, which `hasStrings` counts, and pasting
+    /// it would type the path. Deciding reads the item's types, never its contents.
+    private static func holdsText(_ pasteboard: UIPasteboard = .general) -> Bool {
+        guard pasteboard.hasStrings || pasteboard.hasURLs else { return false }
+        return !pasteboard.types.contains(UTType.fileURL.identifier)
+    }
+
     /// What the Paste chip inserts, in one read: text, else a link. Reading `string` and then
     /// `url` would ask Allow Paste twice for a link.
     static func read(_ pasteboard: UIPasteboard = .general) -> String? {
+        guard holdsText(pasteboard) else { return nil }
         if pasteboard.hasStrings { return pasteboard.string }
         if pasteboard.hasURLs { return pasteboard.url?.absoluteString }
         return nil
@@ -269,7 +279,7 @@ struct KeyboardClipboardTracker {
     }
 
     private func hasFreshCopy(pasteboard: UIPasteboard, now: Date) -> Bool {
-        guard pasteboard.hasStrings || pasteboard.hasURLs else { return false }
+        guard Self.holdsText(pasteboard) else { return false }
         let change = pasteboard.changeCount
         guard let defaults else { return true }
         guard defaults.integer(forKey: Key.usedChange) != change else { return false }

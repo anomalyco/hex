@@ -169,6 +169,18 @@ final class ShiftStateMachineTests: XCTestCase {
         XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "at 7 ", lastSpaceAt: 10, now: 10.35))
     }
 
+    /// A closing mark before the first space counts too: "(like this)␣␣" typed no period while
+    /// only a letter or digit did.
+    func testDoubleSpaceAfterAClosingMarkTypesAPeriod() {
+        XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "(like this) ", lastSpaceAt: 10, now: 10.2))
+        XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "[like this] ", lastSpaceAt: 10, now: 10.2))
+        XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "\u{201C}like this\u{201D} ", lastSpaceAt: 10, now: 10.2))
+        XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "don\u{2019}t ", lastSpaceAt: 10, now: 10.2))
+        XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "\"like this\" ", lastSpaceAt: 10, now: 10.2))
+        XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "'like this' ", lastSpaceAt: 10, now: 10.2))
+        XCTAssertFalse(DoubleSpacePeriod.shouldReplace(before: "(like this, ", lastSpaceAt: 10, now: 10.2), "after a comma")
+    }
+
     func testDoubleSpaceEdgeCases() {
         XCTAssertFalse(DoubleSpacePeriod.shouldReplace(before: "late ", lastSpaceAt: 10, now: 10.4), "too slow")
         XCTAssertFalse(DoubleSpacePeriod.shouldReplace(before: "late ", lastSpaceAt: nil, now: 10), "not our space")

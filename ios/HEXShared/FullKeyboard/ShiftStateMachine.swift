@@ -127,7 +127,8 @@ nonisolated enum AutoCapitalization {
     }
 
     private static let sentenceEnders: Set<Character> = [".", "!", "?"]
-    private static let closers: Set<Character> = ["\"", "'", ")", "]", "\u{201D}", "\u{2019}"]
+    /// Closing marks a sentence can end behind. Hex's double-space period fires after these too.
+    static let closers: Set<Character> = ["\"", "'", ")", "]", "\u{201D}", "\u{2019}"]
 
     /// Whether the next letter should be a capital. `before` is the text before the cursor,
     /// which web views sometimes report as `nil` even when the field has text: only the
@@ -162,12 +163,13 @@ nonisolated enum AutoCapitalization {
     }
 }
 
-/// Two spaces in a row after a word become ". ".
+/// Two spaces in a row after a word or a closing mark become ". ".
 nonisolated enum DoubleSpacePeriod {
     static let window: TimeInterval = 0.35
 
     /// `lastSpaceAt` is when this keyboard typed the space now before the cursor (nil if
-    /// anything else happened since). Requires a letter or digit right before that space.
+    /// anything else happened since). Requires a letter, digit or closing mark right before
+    /// that space.
     static func shouldReplace(
         before: String?,
         lastSpaceAt: TimeInterval?,
@@ -179,7 +181,7 @@ nonisolated enum DoubleSpacePeriod {
         }
         guard before.last == " " else { return false }
         guard let previous = before.dropLast().last else { return false }
-        return previous.isLetter || previous.isNumber
+        return previous.isLetter || previous.isNumber || AutoCapitalization.closers.contains(previous)
     }
 }
 
