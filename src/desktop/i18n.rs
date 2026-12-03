@@ -27,6 +27,7 @@ mod hud_height;
 mod hungarian;
 mod labs;
 mod last_session;
+mod meet_app;
 mod meeting_audio_source;
 mod meeting_menu_bar_timer;
 mod meeting_mute;
@@ -448,6 +449,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(routing::TRANSLATIONS)
         .chain(chinese_output::TRANSLATIONS)
         .chain(classic_indicator::TRANSLATIONS)
+        .chain(meet_app::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
 }
 

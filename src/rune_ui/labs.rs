@@ -704,6 +704,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
             // macOS's Meetings settings draw the Calendars row's bulk button.
             rows.push(row(Feature::CalendarSelectAll, Some(&CALENDAR)));
         }
+        // Windows' UI Automation reader finds the Google Meet app's window.
+        if caps.os == super::platform::Os::Windows && caps.meeting_speaker_names {
+            rows.push(row(Feature::MeetAppSpeakerNames, None));
+        }
         // macOS and Windows place a capsule on a native display; a native
         // Wayland capsule has no display to measure at all.
         if Feature::MeetingIndicatorDisplay.on_this_os() {
@@ -1161,6 +1165,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::MeetingShortcut => "lab-meeting-shortcut",
         Feature::UnifiedCapture => "lab-unified-capture",
         Feature::ClassicIndicator => "lab-classic-indicator",
+        Feature::MeetAppSpeakerNames => "lab-meet-app-speaker-names",
     }
 }
 

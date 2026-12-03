@@ -3,10 +3,12 @@
 //! A call is known the way meeting detection knows it: a desktop app by its
 //! canonical bundle id, a call on a web page by the page's host. Reading
 //! another app is one line in [`ADAPTERS`]. Each app's adapter is written
-//! against a live read of that app's own windows, and Slack's is the first.
+//! against a live read of that app's own windows: Slack's desktop app, and
+//! on Windows the installed Google Meet app (Labs › Google Meet speaker
+//! names).
 
 use super::adapter::CallAppAdapter;
-use super::slack;
+use super::{meet, slack};
 
 /// A call app, by the key meeting detection gives its calls.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,21 +17,46 @@ pub enum CallApp<'a> {
     Bundle(&'a str),
     /// A call on a web page, in whichever browser, by the page's host as a
     /// site key: lowercase, without `www.` (`meet.google.com`).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "no call on a web page has an adapter yet")
-    )]
     Site(&'a str),
 }
 
 /// Every call app Hex can read. An app known by several keys, as a desktop
 /// app and as a page, is listed under each.
-const ADAPTERS: &[(CallApp<'static>, &dyn CallAppAdapter)] =
-    &[(CallApp::Bundle(slack::BUNDLE_ID), &slack::ADAPTER)];
+const ADAPTERS: &[(CallApp<'static>, &dyn CallAppAdapter)] = &[
+    (CallApp::Bundle(slack::BUNDLE_ID), &slack::ADAPTER),
+    (CallApp::Site(meet::SITE), &meet::ADAPTER),
+];
 
 /// The adapter that reads `app`, when Hex can read it at all.
 pub fn adapter_for(app: CallApp<'_>) -> Option<&'static dyn CallAppAdapter> {
     registered(ADAPTERS, app)
+}
+
+/// The Chromium browsers, by canonical bundle id, that install web apps such
+/// as Google Meet in windows of their own.
+const CHROMIUM_BROWSERS: &[&str] = &[
+    "com.google.Chrome",
+    "com.microsoft.edgemac",
+    "com.brave.Browser",
+];
+
+/// The call app Hex reads while the app with canonical id `bundle_id` holds
+/// the microphone, and its adapter: the app itself when Hex can read it, or
+/// else, for a Chromium browser while `meet_app` is on, the Google Meet app it may
+/// have installed. Nothing when neither can be read.
+pub fn call_app_in(
+    bundle_id: &'static str,
+    meet_app: bool,
+) -> Option<(CallApp<'static>, &'static dyn CallAppAdapter)> {
+    let own = CallApp::Bundle(bundle_id);
+    if let Some(adapter) = adapter_for(own) {
+        return Some((own, adapter));
+    }
+    if !meet_app || !CHROMIUM_BROWSERS.contains(&bundle_id) {
+        return None;
+    }
+    let installed = CallApp::Site(meet::SITE);
+    Some((installed, adapter_for(installed)?))
 }
 
 /// Optional tile-root predicate enabling 100 ms cached leaf polling for `app`
@@ -42,13 +69,16 @@ pub fn tile_predicate(app: CallApp<'_>) -> Option<fn(&crate::accessibility::tree
     }
 }
 
-/// What the DOM ids of `app`'s call tiles hold, which a Windows look asks
-/// UI Automation to find rather than reading a whole page. Nothing for an
-/// app no Windows look can find tiles in.
+/// How a Windows look finds `app`'s call tiles: by what their DOM ids
+/// hold, for an app whose page is too big to read whole, or as the whole
+/// small page of the windows that are the app's own. Nothing for an app no
+/// Windows look can find tiles in.
 #[cfg(target_os = "windows")]
-pub fn uia_anchor(app: CallApp<'_>) -> Option<&'static str> {
+pub fn uia_anchor(app: CallApp<'_>) -> Option<crate::accessibility::uia::Find> {
+    use crate::accessibility::uia::Find;
     match app {
-        CallApp::Bundle(slack::BUNDLE_ID) => Some(slack::TILE_ID),
+        CallApp::Bundle(slack::BUNDLE_ID) => Some(Find::DomId(slack::TILE_ID)),
+        CallApp::Site(meet::SITE) => Some(Find::PageOfWindowsTitled(meet::is_app_window)),
         _ => None,
     }
 }
@@ -120,6 +150,29 @@ mod tests {
         }
         assert!(adapter_for(CallApp::Bundle("invalid.hex.no-such-call-app")).is_none());
         assert!(adapter_for(CallApp::Site("no-such-call-app.invalid")).is_none());
+    }
+
+    #[test]
+    fn a_browser_is_read_as_the_meet_app_only_while_its_lab_is_on() {
+        let slack = CallApp::Bundle(slack::BUNDLE_ID);
+        for meet_app in [false, true] {
+            let (app, _) = call_app_in(slack::BUNDLE_ID, meet_app).unwrap();
+            assert_eq!(app, slack, "{meet_app}");
+        }
+        for &browser in CHROMIUM_BROWSERS {
+            assert!(call_app_in(browser, false).is_none(), "{browser}");
+            let (app, _) = call_app_in(browser, true).unwrap();
+            assert_eq!(app, CallApp::Site(meet::SITE), "{browser}");
+        }
+        for other in [
+            "us.zoom.xos",
+            "org.mozilla.firefox",
+            "com.apple.Safari",
+            "invalid.hex.no-such-call-app",
+            "",
+        ] {
+            assert!(call_app_in(other, true).is_none(), "{other}");
+        }
     }
 
     #[test]
