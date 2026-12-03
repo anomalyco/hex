@@ -10,8 +10,9 @@
 use std::time::Duration;
 
 /// How long after a paste Hex waits before restoring the previous clipboard.
-/// Nothing acknowledges that the target read the paste; Windows remote desktop
-/// clients override this with a longer window.
+/// On macOS a promised paste also waits for the target to read it (and stays
+/// on the clipboard if nothing does); elsewhere nothing acknowledges the
+/// read, and Windows remote desktop clients override this with a longer window.
 pub(crate) const CLIPBOARD_RESTORE_DELAY: Duration = Duration::from_millis(500);
 
 /// What a scheduled restore timer should do when it wakes up.
