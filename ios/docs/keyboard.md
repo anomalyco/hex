@@ -66,8 +66,8 @@ word is: an empty slot, beside the Hex key, or a bar with nothing in it,
 through the Hex key's own path (`HexKeyGesture`, `hexKeyHeld`), but not
 while the bar shows the Full Access hint or a notice. A tap there does nothing,
 a slide cancels it, and a word's slot keeps its tap and its hold (Add to
-vocabulary). The bar's Paste is plain text on the words' line, and Paste and
-Next keyboard centre on the keyboard's middle, not the strip's. Paste shows
+vocabulary). The bar's Paste is plain text on the words' line, and Undo dictation,
+Paste and Next keyboard centre on the keyboard's middle, not the strip's. Paste shows
 only while the field is empty, as Apple's keyboard offers a copy, and Code
 from Messages only in an empty one-time-code field with a number pad or with
 autocorrection set either way (as WebKit sets it on Safari's
