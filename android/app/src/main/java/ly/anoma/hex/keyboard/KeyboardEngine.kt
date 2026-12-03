@@ -486,7 +486,7 @@ internal class KeyboardEngine(
     private fun showPredictions(before: String?) {
         val w = word
         showStrip(if (w != null && before != null && !symbols && canEndWord() &&
-            !KeyboardTools.showsInEmptyField(feedback.keyboardTools, before) { target.after(1) } &&
+            !KeyboardTools.showsInEmptyField(feedback.keyboardTools, before) { afterOnce() } &&
             !KeyboardTools.showsAfterSentence(feedback.keyboardTools && feedback.toolsBetweenWords, before))
             w.predictions(before, capitalize = capsWanted()).map { shown(Suggestion(it, Suggestion.Kind.Next)) } else emptyList())
     }
@@ -498,7 +498,20 @@ internal class KeyboardEngine(
         if (smartQuotesHere()) Suggestion(SmartQuotes.word(slot.text), slot.kind) else slot
     private fun before() = if (secure) "" else target.before(96).orEmpty()
     private fun endsWith(suffix: String) = !secure && target.before(suffix.length) == suffix
-    private fun canEndWord() = !secure && (target.after(1)?.firstOrNull()?.let {
+    /** Whether text is selected, from the selection the field last reported ([updateSelection], or its own when the
+     * keyboard started on it): getSelectedText waits on the app's main thread (up to 2 s), so it is asked only while
+     * that selection is unknown, either end below 0. */
+    private fun hasSelection() = if (selStart >= 0 && selEnd >= 0) selStart != selEnd
+        else !secure && target.selected()?.isNotEmpty() == true
+    // The text after the cursor for one key press: getTextAfterCursor waits on the app's main thread (up to 2 s),
+    // and one press asked up to three times (canEndWord, then the strip's fix and its tools).
+    private var afterRead = false
+    private var afterText: String? = null
+    private fun afterOnce(): String? {
+        if (!afterRead) { afterRead = true; afterText = target.after(1) }
+        return afterText
+    }
+    private fun canEndWord() = !secure && (afterOnce()?.firstOrNull()?.let {
         !it.isLetterOrDigit() && it !in "'’_/@#"
     } ?: true)
     private fun inputDone() {
@@ -586,7 +599,7 @@ internal class KeyboardEngine(
     private fun replace(old: String, new: String): Boolean {
         if (secure || !target.connected) return false
         // With a non-empty selection deleteSurroundingText would remove text outside the selection.
-        if (target.selected()?.isNotEmpty() == true || (old.isNotEmpty() && !endsWith(old))) return false
+        if (hasSelection() || (old.isNotEmpty() && !endsWith(old))) return false
         target.beginBatch()
         return try {
             (old.isEmpty() || target.deleteBefore(old.length)) && target.commit(new)
@@ -611,7 +624,7 @@ internal class KeyboardEngine(
         val lead = old.isEmpty() && canEndWord() && !w.startsWord(before()) && TypingWord.endsBareWord(before())
         // A next word goes in only where the strip offers next words: never before a letter, as inside a word.
         if (old.isEmpty() && (!canEndWord() || (!lead && !w.startsWord(before())))) return
-        val holds = SpaceRules.separates(target.after(1))
+        val holds = SpaceRules.separates(afterOnce())
         clearSpaces()
         val committed = smartWord(text)
         // Adaptive touch: a pick of the same length teaches the letters it changed, and tapping what was typed over the
@@ -825,9 +838,7 @@ internal class KeyboardEngine(
         }
         val w = word
         val track = w != null && w.token.isNotEmpty() && endsWith(prefix + w.token)
-        val selected = (selStart >= 0 && selEnd >= 0 && selStart != selEnd) ||
-            (!secure && target.selected()?.isNotEmpty() == true)
-        if (selected) { adaptive?.forget(); target.commit(""); resetTyping() }
+        if (hasSelection()) { adaptive?.forget(); target.commit(""); resetTyping() }
         else {
             // Adaptive touch: a letter erased and retyped at the same place teaches where the first tap meant to go.
             teacher?.willDelete(before())
@@ -968,7 +979,7 @@ internal class KeyboardEngine(
     /** Whether the strip's Undo tool can revert the last autocorrection: it is still right before the
      * cursor with nothing selected. */
     val canUndoAutocorrection get() = undo?.let {
-        !secure && target.connected && target.selected()?.isNotEmpty() != true && endsWith(it.replacement + " ")
+        !secure && target.connected && !hasSelection() && endsWith(it.replacement + " ")
     } == true
 
     /** The strip's Undo tool: the last autocorrection goes back to exactly what was typed, as Delete
@@ -1009,7 +1020,7 @@ internal class KeyboardEngine(
         }
     }
     private fun undoable(d: Dictated): Boolean {
-        if (secure || !target.connected || target.selected()?.isNotEmpty() == true || !endsWith(d.text)) return false
+        if (secure || !target.connected || hasSelection() || !endsWith(d.text)) return false
         val after = target.after(d.after.length).orEmpty()
         return after.startsWith(d.after) || d.after.startsWith(after)
     }
@@ -1020,8 +1031,12 @@ internal class KeyboardEngine(
         if (next != null) main.postDelayed(dropDictation, UNDO_MS)
         if (shown || next != null) surface?.undoDictation(next != null)
     }
-    /** Any edit through the keys ends the Undo dictation offer, and a signed dictation's effect on the next. */
-    private fun edited() { if (dictated != null) offerUndo(null); continuation.clear(); forgetSwipe(); retries.forget() }
+    /** Any edit through the keys ends the Undo dictation offer, a signed dictation's effect on the next, and the
+     * last key press's read of the text after the cursor. */
+    private fun edited() {
+        afterRead = false
+        if (dictated != null) offerUndo(null); continuation.clear(); forgetSwipe(); retries.forget()
+    }
 
     // MARK: Swipe typing (Keyboard › Swipe typing; SwipeTyping.kt and KeyPlaneView)
 
