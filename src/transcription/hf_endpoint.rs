@@ -21,7 +21,10 @@ fn current() -> &'static Endpoint {
             Ok(Some(url)) => url,
             Ok(None) => DEFAULT.to_owned(),
             Err(reason) => {
-                tracing::warn!(reason, "ignoring HF_ENDPOINT; model downloads use huggingface.co");
+                tracing::warn!(
+                    reason,
+                    "ignoring HF_ENDPOINT; model downloads use huggingface.co"
+                );
                 DEFAULT.to_owned()
             }
         };
@@ -85,7 +88,10 @@ mod tests {
             parse(Some(" https://mirror.example:8443/hf ")),
             Ok(Some("https://mirror.example:8443/hf".into()))
         );
-        assert_eq!(crate::net::host("https://mirror.example:8443/hf"), "mirror.example");
+        assert_eq!(
+            crate::net::host("https://mirror.example:8443/hf"),
+            "mirror.example"
+        );
         assert_eq!(crate::net::host(DEFAULT), "huggingface.co");
     }
 
