@@ -22,7 +22,7 @@ pub(crate) struct Inspect {
     /// List the marks instead of the summary.
     #[arg(long)]
     marks: bool,
-    /// Print JSON instead of text: scrawl.json, or with --marks the marks.
+    /// Print JSON instead of text: annotation.json (or legacy scrawl.json), or with --marks the marks.
     #[arg(long)]
     json: bool,
 }

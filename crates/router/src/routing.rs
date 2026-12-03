@@ -572,7 +572,9 @@ pub fn route(url: &str, hooks: &Hooks) -> std::result::Result<Destination, Strin
 }
 
 fn routing_enabled() -> bool {
-    crate::env::get().config.send_captures && std::env::var_os("SCRAWL_NO_OPENCODE").is_none()
+    crate::env::get().config.send_captures
+        && std::env::var_os("HEX_NO_OPENCODE").is_none()
+        && std::env::var_os("SCRAWL_NO_OPENCODE").is_none()
 }
 
 /// Decides where a capture that just finished goes; `None` (logged) keeps it on the clipboard.

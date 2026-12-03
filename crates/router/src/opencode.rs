@@ -100,15 +100,35 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// The Mac whose OpenCode server holds Kit's sessions when it isn't this one: an SSH host from
-/// the host's [`RouterConfig::agent_host`](crate::RouterConfig).
+/// The SSH host whose OpenCode server holds sessions when it isn't this computer:
+/// `HEX_AGENT_HOST` (or silent fallback `SCRAWL_AGENT_HOST`) in live runs, else
+/// [`RouterConfig::agent_host`](crate::RouterConfig).
 pub fn agent_host() -> Option<String> {
+    #[cfg(not(test))]
+    if crate::env::get().live
+        && let Some(host) = crate::config::env_agent_host()
+    {
+        return Some(host);
+    }
     crate::env::get().config.agent_host().map(str::to_owned)
+}
+
+fn configured_agent_opencode() -> Option<String> {
+    #[cfg(not(test))]
+    if crate::env::get().live
+        && let Some(opencode) = crate::config::env_agent_opencode()
+    {
+        return Some(opencode);
+    }
+    crate::env::get()
+        .config
+        .configured_agent_opencode()
+        .map(str::to_owned)
 }
 
 /// The `opencode` command to run on the agent host (`agentOpencode`, default `opencode`).
 fn agent_opencode() -> String {
-    crate::env::get().config.agent_opencode().to_owned()
+    configured_agent_opencode().unwrap_or_else(|| "opencode".to_owned())
 }
 
 pub fn shell_quote(text: &str) -> String {
@@ -320,7 +340,7 @@ fn opencode_api_within(
         return local_request(&method.to_ascii_uppercase(), path, body.as_deref(), timeout);
     };
     let started = std::time::Instant::now();
-    if crate::env::get().config.agent_opencode.is_none() {
+    if configured_agent_opencode().is_none() {
         match remote::request(&host, method, path, data, timeout) {
             Err(error) if error.is::<remote::MissingClient>() => {}
             result => return result,
@@ -969,7 +989,7 @@ pub fn send_bundle(bundle_dir: &Path, session: &str) -> Result<Posted> {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
         "Invalid OpenCode session ID"
     );
-    if let Some(host) = agent_host().filter(|_| crate::env::get().config.agent_opencode.is_some()) {
+    if let Some(host) = agent_host().filter(|_| configured_agent_opencode().is_some()) {
         let started = std::time::Instant::now();
         sync_bundle_to(&host, &directory)?;
         crate::env::log(format!(
@@ -982,11 +1002,11 @@ pub fn send_bundle(bundle_dir: &Path, session: &str) -> Result<Posted> {
     // A capture with no screen (`no_screen`) sends its words alone: its sheet is blank.
     let files = if bundle.keyframes.is_empty() {
         Vec::new()
-    } else if agent_host().is_some() && crate::env::get().config.agent_opencode.is_some() {
+    } else if agent_host().is_some() && configured_agent_opencode().is_some() {
         vec![serde_json::json!({
             "uri": file_uri(&directory.join(&bundle.contact_sheet)),
             "name": "contact-sheet.png",
-            "description": "Scrawl contact sheet: the capture's keyframes in order",
+            "description": "Hex contact sheet: the capture's keyframes in order",
         })]
     } else {
         inline_contact_sheet(&directory, &bundle)
@@ -996,9 +1016,7 @@ pub fn send_bundle(bundle_dir: &Path, session: &str) -> Result<Posted> {
     } else {
         "Attached: the contact sheet (every keyframe in order). Full-size keyframes are in frames/ and frames-full/ in that folder if you need a closer look."
     };
-    let availability = if agent_host().is_some()
-        && crate::env::get().config.agent_opencode.is_none()
-    {
+    let availability = if agent_host().is_some() && configured_agent_opencode().is_none() {
         " Folder files are copied in the background and may not have arrived yet; the attached image is ready now."
     } else {
         ""
@@ -1021,7 +1039,7 @@ pub fn send_bundle(bundle_dir: &Path, session: &str) -> Result<Posted> {
         bundle.duration_ms,
     );
     let posted = post_prompt(session, serde_json::json!({ "text": text, "files": files }))?;
-    if let Some(host) = agent_host().filter(|_| crate::env::get().config.agent_opencode.is_none()) {
+    if let Some(host) = agent_host().filter(|_| configured_agent_opencode().is_none()) {
         crate::env::spawn(move || {
             let started = std::time::Instant::now();
             let result = sync_bundle_to(&host, &directory);
@@ -1081,7 +1099,7 @@ fn inline_contact_sheet(directory: &Path, bundle: &ScrawlBundle) -> Vec<serde_js
     vec![serde_json::json!({
         "uri": format!("data:image/png;base64,{encoded}"),
         "name": "contact-sheet.png",
-        "description": "Scrawl contact sheet: the capture's keyframes in order",
+        "description": "Hex contact sheet: the capture's keyframes in order",
     })]
 }
 
@@ -1834,6 +1852,15 @@ mod host_transport {
                 );
             }
         }
+        std::fs::write(bundle.join("contact-sheet.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let mut with_sheet: ScrawlBundle =
+            serde_json::from_slice(&std::fs::read(bundle.join("scrawl.json")).unwrap()).unwrap();
+        with_sheet.contact_sheet = "contact-sheet.png".into();
+        let files = inline_contact_sheet(&bundle, &with_sheet);
+        assert_eq!(
+            files[0]["description"],
+            "Hex contact sheet: the capture's keyframes in order"
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 }

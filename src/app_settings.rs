@@ -746,8 +746,16 @@ impl AppSettings {
             return;
         };
         let mut warnings = Vec::new();
-        self.capture.routing =
-            scrawl_capture::router_config_from_scrawl(&root, &mut warnings).into();
+        let own_host = self.capture.routing.config().agent_host.clone();
+        let own_opencode = self.capture.routing.config().agent_opencode.clone();
+        let mut imported = scrawl_capture::router_config_from_scrawl(&root, &mut warnings);
+        if own_host.is_some() {
+            imported.agent_host = own_host;
+        }
+        if own_opencode.is_some() {
+            imported.agent_opencode = own_opencode;
+        }
+        self.capture.routing = imported.into();
         // A warning quotes the value it dropped, which may be the Jev key.
         if !warnings.is_empty() {
             tracing::info!(

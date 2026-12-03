@@ -74,21 +74,15 @@ pub struct Exported {
     pub bytes: u64,
 }
 
-/// Where `~/Movies/Scrawl/<bundle>.mp4` goes for a bundle.
+/// Where `~/Movies/Hex/<bundle>.mp4` goes for a bundle.
 pub fn default_output(bundle_dir: &Path) -> PathBuf {
     let name = bundle_dir
         .file_stem()
         .and_then(|n| n.to_str())
-        .unwrap_or("scrawl");
+        .unwrap_or("hex");
     scrawl_router::user_dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
-        .join(
-            if crate::bundle::manifest_name(bundle_dir) == Some(crate::bundle::MANIFEST) {
-                "Movies/Hex"
-            } else {
-                "Movies/Scrawl"
-            },
-        )
+        .join("Movies/Hex")
         .join(format!("{name}.mp4"))
 }
 
@@ -462,12 +456,15 @@ mod tests {
     }
 
     #[test]
-    fn default_output_lands_in_movies_scrawl() {
-        let path = default_output(Path::new("/x/scrawl-17-9.scrawl"));
-        assert!(
-            path.ends_with("Movies/Scrawl/scrawl-17-9.mp4"),
-            "{}",
-            path.display()
-        );
+    fn default_output_lands_in_movies_hex() {
+        for bundle in ["/x/1792933491953-a.hexannotation", "/x/scrawl-17-9.scrawl"] {
+            let path = default_output(Path::new(bundle));
+            let stem = Path::new(bundle).file_stem().unwrap().to_str().unwrap();
+            assert!(
+                path.ends_with(format!("Movies/Hex/{stem}.mp4")),
+                "{}",
+                path.display()
+            );
+        }
     }
 }
