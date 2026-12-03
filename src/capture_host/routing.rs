@@ -181,7 +181,7 @@ pub enum RouteDelivery {
 /// go to tracing's debug level, except how sends went (`deliver: …`).
 pub fn router() -> Router {
     let settings = crate::app_settings::capture_settings();
-    let config = settings.routing.config().clone();
+    let config = settings.routing.effective_config();
     let dirs = crate::app_paths::support_dir()
         .map(|support| {
             let router = support.join("annotation-router");
@@ -207,19 +207,24 @@ pub fn router() -> Router {
 }
 
 fn sends(config: &RouterConfig) -> bool {
-    config.send_captures && std::env::var_os("SCRAWL_NO_OPENCODE").is_none() && !opencode_managed()
+    config.send_captures && !opencode_disabled()
 }
 
-/// Whether an organization turned OpenCode processing off, which includes
-/// sending captures to OpenCode sessions (`DisableOpenCodeProcessing`).
+/// Whether an organization or environment turned OpenCode processing off.
 fn opencode_managed() -> bool {
     crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing)
+}
+
+fn opencode_disabled() -> bool {
+    opencode_managed()
+        || std::env::var_os("HEX_NO_OPENCODE").is_some()
+        || std::env::var_os("SCRAWL_NO_OPENCODE").is_some()
 }
 
 /// Whether Jev has an active credential available (`$OPENCODE_API_KEY` or
 /// OpenCode's credential) within `budget`. Blocks; call it off the UI thread.
 pub fn jev_available(budget: Duration) -> bool {
-    if opencode_managed() || std::env::var_os("SCRAWL_NO_OPENCODE").is_some() {
+    if opencode_disabled() {
         return false;
     }
     router().run(|| jev::available(budget))
@@ -1445,7 +1450,7 @@ fn deliver(
                     tracing::warn!(
                         error = delivery::short(&error),
                         "OpenCode can't read a capture from its own disk; if it runs on another \
-                         Mac, set capture.routing.agentHost to that Mac's SSH host. Retrying"
+                         computer, set capture.routing.agent_host to its SSH host. Retrying"
                     );
                 } else if why == AUTH_REFUSED {
                     tracing::warn!("{AUTH_HINT}. Retrying");

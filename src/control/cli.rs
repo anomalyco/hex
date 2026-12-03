@@ -932,8 +932,7 @@ pub enum CaptureCommand {
         #[command(flatten)]
         output: Output,
     },
-    /// What routing sees for a capture and what it decides (Scrawl's
-    /// `route --explain`). Sends nothing.
+    /// What routing sees for a capture and what it decides. Sends nothing.
     Route {
         /// A bundle name, path, or `latest`.
         capture: String,

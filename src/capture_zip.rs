@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-/// Copies `bundle` as `<folder name>.scrawl.slim.zip` while the lab is on;
+/// Copies `bundle` as `<folder name>.slim.zip` while the lab is on;
 /// false leaves the caller to copy it as before. A failed build or clipboard
 /// write is logged and reads false too, so the normal copy still happens.
 pub(crate) fn copy_as_zip(bundle: &Path) -> bool {

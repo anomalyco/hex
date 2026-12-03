@@ -100,8 +100,8 @@ pub fn lookup(url: &str) -> Option<Registration> {
     if SERVING.load(Ordering::Acquire) {
         return registry().lookup(url, now);
     }
-    // `SCRAWL_INGEST_PORT` points at a `scrawl serve --port` other than the app's.
-    let port = std::env::var("SCRAWL_INGEST_PORT")
+    let port = std::env::var("HEX_INGEST_PORT")
+        .or_else(|_| std::env::var("SCRAWL_INGEST_PORT"))
         .ok()
         .and_then(|p| p.parse().ok())
         .unwrap_or(crate::phone::DEFAULT_INGEST_PORT);
@@ -117,7 +117,7 @@ pub fn fetch_registrations(port: u16) -> Result<Vec<Registration>> {
     let token = crate::handoff::ensure_ingest_token()?;
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(400))
-        .with_context(|| format!("Scrawl isn't listening on port {port}"))?;
+        .with_context(|| format!("Hex isn't listening on port {port}"))?;
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     write!(
         stream,
@@ -131,7 +131,7 @@ pub fn fetch_registrations(port: u16) -> Result<Vec<Registration>> {
         .context("Malformed response")?;
     anyhow::ensure!(
         head.starts_with("HTTP/1.1 200"),
-        "Scrawl answered {}",
+        "Hex answered {}",
         head.lines().next().unwrap_or("")
     );
     let value: serde_json::Value = serde_json::from_str(body)?;
