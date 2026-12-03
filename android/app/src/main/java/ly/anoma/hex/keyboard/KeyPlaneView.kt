@@ -688,7 +688,9 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                         removeCallbacks(repeatDelete)
                         deleteSlide = ime.engine.deleteSlide()
                     }
-                    if (!deleteGesture.still) removeCallbacks(repeatDelete)
+                    // A thumb that drifted off the key stops the repeat before it starts; once it repeats, only the
+                    // lift or the cancel does (a finger held on a key moves a little).
+                    if (!repeated && !deleteGesture.still) removeCallbacks(repeatDelete)
                     deleteSlide?.select(words)
                 }
                 MotionEvent.ACTION_UP -> if (roll.up(v)) lift(typing = true)
