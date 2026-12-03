@@ -48,6 +48,39 @@ const IMMEDIATE_STUTTER_WORDS: &[&str] = &[
 /// Negative and auxiliary contractions that also cannot repeat side by side
 /// without a pause ("Don't don't do that"), collapsed only without the comma
 /// that marks an emphatic repeat ("Don't, don't!").
+/// Closed-class left-glue words (articles, determiners, prepositions,
+/// auxiliaries, modals) that never take a comma before a direct lowercase
+/// continuation when a parenthetical filler (", you know,", ", uh,") between
+/// them is deleted.
+const PARENTHETICAL_LEFT_GLUE: &[&str] = &[
+    "the", "a", "an", "my", "our", "your", "his", "her", "their", "its", "this", "these", "those",
+    "some", "any", "every", "each", "to", "of", "in", "on", "at", "for", "with", "from", "by",
+    "about", "into", "onto", "over", "under", "through", "between", "without", "during", "am",
+    "is", "are", "was", "were", "be", "been", "being", "can", "could", "will", "would", "shall",
+    "should", "may", "might", "must", "have", "has", "had", "do", "does", "did", "i'm", "we're",
+    "you're", "they're", "he's", "she's", "it's", "that's", "there's",
+];
+
+/// Words that commonly begin a new clause or coordination after a real comma
+/// ("If we need to, um, we can ship", "compared to, uh, it works fine"), where
+/// the preceding comma must stay even after a parenthetical filler is deleted.
+const PARENTHETICAL_CLAUSE_STARTERS: &[&str] = &[
+    "i", "we", "you", "he", "she", "they", "it", "i'm", "we're", "you're", "they're", "he's",
+    "she's", "it's", "i'll", "we'll", "you'll", "they'll", "i'd", "we'd", "you'd", "they'd",
+    "i've", "we've", "you've", "they've", "and", "but", "or", "so", "yet", "let's", "what", "how",
+    "why", "when", "where", "who", "if", "because", "although", "though", "unless",
+];
+
+fn should_strip_parenthetical_comma(prev: &str, next: &str) -> bool {
+    if !prev.ends_with(',') || starts_upper(next) {
+        return false;
+    }
+    let prev_norm = norm(prev).replace(CURLY, "'");
+    let next_norm = norm(next).replace(CURLY, "'");
+    PARENTHETICAL_LEFT_GLUE.contains(&prev_norm.as_str())
+        && !PARENTHETICAL_CLAUSE_STARTERS.contains(&next_norm.as_str())
+}
+
 const IMMEDIATE_CONTRACTION_STUTTER_WORDS: &[&str] = &[
     "don't",
     "doesn't",
@@ -454,12 +487,19 @@ fn render_inner(
     let mut after_gap = false;
     let mut gap_terminal: Option<char> = None;
     let mut gap_end: Option<char> = None;
+    let mut gap_only_fillers = false;
+    let mut gap_ended_in_comma = false;
     let mut sentence_start = true;
     while index < count {
         if actions[index].is_delete() {
             if v22 && actions[index] == Action::DeleteCorrection {
                 deleted_correction.push(words[index]);
             }
+            if !after_gap {
+                gap_only_fillers = true;
+            }
+            gap_only_fillers &= actions[index] == Action::DeleteFiller;
+            gap_ended_in_comma = words[index].ends_with(',');
             after_gap = true;
             gap_end = terminal(words[index]);
             if gap_end.is_some() {
@@ -479,6 +519,16 @@ fn render_inner(
             last.truncate(kept);
             last.push(mark);
             sentence_start = true;
+        } else if v22
+            && after_gap
+            && !decode.apply_case_punct
+            && gap_only_fillers
+            && gap_ended_in_comma
+            && gap_end.is_none()
+            && let Some(last) = out.last_mut()
+            && should_strip_parenthetical_comma(last, words[index])
+        {
+            last.pop();
         }
         let pending_meridiem = if v22 && !deleted_correction.is_empty() {
             let found = super::post::deleted_time_meridiem(&deleted_correction);
@@ -514,6 +564,8 @@ fn render_inner(
             }
             after_gap = false;
             gap_terminal = None;
+            gap_only_fillers = false;
+            gap_ended_in_comma = false;
             index += taken;
             continue;
         }
@@ -539,6 +591,8 @@ fn render_inner(
         }
         after_gap = false;
         gap_terminal = None;
+        gap_only_fillers = false;
+        gap_ended_in_comma = false;
         index += 1;
     }
     if after_gap
@@ -1021,6 +1075,70 @@ mod tests {
 
         for untouched in ["Don't, don't!", "Can't, can't!", "Don't, don't do that."] {
             assert_eq!(keep_all(untouched).0, untouched, "{untouched}");
+        }
+    }
+
+    #[test]
+    fn deleting_a_parenthetical_filler_drops_a_stranded_comma_on_left_glue_words() {
+        use Action::{DeleteFiller as F, Keep as K};
+        let decode = Decode::default();
+
+        for (heard, actions, want_v22, want_v20) in [
+            (
+                "Just tell them to, you know, mind meld.",
+                vec![K, K, K, K, F, F, K, K],
+                "Just tell them to mind meld.",
+                "Just tell them to, mind meld.",
+            ),
+            (
+                "We can, uh, ship today.",
+                vec![K, K, F, K, K],
+                "We can ship today.",
+                "We can, ship today.",
+            ),
+            (
+                "The purpose is, you know, for practical things.",
+                vec![K, K, K, F, F, K, K, K],
+                "The purpose is for practical things.",
+                "The purpose is, for practical things.",
+            ),
+            (
+                "The office is on the, uh, third floor.",
+                vec![K, K, K, K, K, F, K, K],
+                "The office is on the third floor.",
+                "The office is on the, third floor.",
+            ),
+            // Real clause/vocative/list commas stay intact.
+            (
+                "Hey Tim, um, are you free?",
+                vec![K, K, F, K, K, K],
+                "Hey Tim, are you free?",
+                "Hey Tim, are you free?",
+            ),
+            (
+                "If we need to, um, we can ship.",
+                vec![K, K, K, K, F, K, K, K],
+                "If we need to, we can ship.",
+                "If we need to, we can ship.",
+            ),
+            (
+                "We checked the logs, um, and it worked.",
+                vec![K, K, K, K, F, K, K, K],
+                "We checked the logs, and it worked.",
+                "We checked the logs, and it worked.",
+            ),
+            // Unclosed gap (no comma at the end of the deleted filler) leaves the comma alone.
+            (
+                "Need to, uh ship today.",
+                vec![K, K, F, K, K],
+                "Need to, ship today.",
+                "Need to, ship today.",
+            ),
+        ] {
+            let words: Vec<&str> = heard.split_whitespace().collect();
+            let tags = tagged(&actions, &vec![Span::Outside; words.len()]);
+            assert_eq!(render_v22(&words, &tags, &decode), want_v22, "{heard}");
+            assert_eq!(render(&words, &tags, &decode), want_v20, "{heard}");
         }
     }
 
