@@ -60,6 +60,18 @@ App and model downloads have different hosts. Managed networks may need to allow
 - GitHub release downloads and their asset delivery host for the alternative DMG
   and, on macOS while Labs › Clean up what I say is on, its cleanup model.
 - `huggingface.co` and its model download CDN for dictation-model setup.
+  Where huggingface.co is blocked or slow, set `HF_ENDPOINT` to an HTTPS
+  Hugging Face mirror (for example `HF_ENDPOINT=https://hf-mirror.com`) in
+  the environment Hex starts from; model and speech-detector downloads then
+  go there, and failures name that host. Every file is still checked against
+  its pinned SHA-256, so a mirror can't change what Hex runs. Hex reads it
+  once per run, at the first model download (restart Hex after changing it); an `http://` URL, a user name or password, a query, or an
+  unparseable value is ignored (logged) and Hex uses huggingface.co. Source
+  and license links always point at huggingface.co. Unset it to go back.
+  `scripts/setup-parakeet.sh` honours it too, with the same rules (surrounding
+  whitespace and trailing slashes are trimmed), but refuses an invalid value
+  instead of falling back. Choosing a model file stays the
+  fallback when no host is reachable.
 
 On September 11, 2026, a HEAD request for the pinned default Parakeet Unified
 English artifact followed `huggingface.co` to `us.aws.cdn.hf.co` and returned

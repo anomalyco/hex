@@ -116,8 +116,13 @@ pub struct GgufArtifact {
 
 impl GgufArtifact {
     pub(super) fn download_url(&self) -> String {
+        self.download_url_from(super::hf_endpoint::endpoint())
+    }
+
+    /// The artifact's pinned URL under `endpoint` (no trailing slash).
+    pub(super) fn download_url_from(&self, endpoint: &str) -> String {
         format!(
-            "https://huggingface.co/{}/resolve/{}/{}",
+            "{endpoint}/{}/resolve/{}/{}",
             self.repository, self.revision, self.filename
         )
     }
