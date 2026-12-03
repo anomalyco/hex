@@ -65,7 +65,7 @@ pub(crate) fn get() -> Tuning {
     *CURRENT.read().unwrap_or_else(|e| e.into_inner())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn set(tuning: Tuning) {
     *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = tuning;
 }

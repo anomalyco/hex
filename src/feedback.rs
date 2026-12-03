@@ -808,18 +808,6 @@ impl Auditioning {
     }
 }
 
-/// One set's bundled files, in `resources/audio/sounds/<set>/`. A missing
-/// done tone stays silent, a missing error (macOS only) plays Basso, and a missing
-/// success plays the set's own stop sound.
-struct BundledSet {
-    start: &'static [u8],
-    stop: &'static [u8],
-    cancel: &'static [u8],
-    done: Option<&'static [u8]>,
-    error: Option<&'static [u8]>,
-    success: Option<&'static [u8]>,
-}
-
 macro_rules! bundled_sound {
     ($set:literal, $name:literal) => {
         include_bytes!(concat!(
@@ -848,61 +836,8 @@ macro_rules! synthesized_set {
     };
 }
 
-/// Indexed by the stable `SoundSet` discriminant, not its picker position.
-const BUNDLED_SETS: [BundledSet; 7] = [
-    synthesized_set!("signature"),
-    BundledSet {
-        start: bundled_sound!("classic", "start"),
-        stop: bundled_sound!("classic", "stop"),
-        cancel: bundled_sound!("classic", "cancel"),
-        done: None,
-        // macOS plays Basso; elsewhere Classic borrows Signature's error.
-        error: if cfg!(target_os = "macos") {
-            None
-        } else {
-            Some(bundled_sound!("signature", "error"))
-        },
-        success: None,
-    },
-    synthesized_set!("click"),
-    synthesized_set!("soft"),
-    synthesized_set!("wood"),
-    synthesized_set!("analog"),
-    // No done sound: the stop already says it (Kit, 2026-10-30).
-    BundledSet {
-        start: bundled_sound!("thock", "start"),
-        stop: bundled_sound!("thock", "stop"),
-        cancel: bundled_sound!("thock", "cancel"),
-        done: None,
-        error: Some(bundled_sound!("thock", "error")),
-        success: Some(bundled_sound!("thock", "success")),
-    },
-];
-
-/// One set, decoded.
-struct SetSounds {
-    start: SamplesBuffer,
-    stop: SamplesBuffer,
-    cancel: SamplesBuffer,
-    done: Option<SamplesBuffer>,
-    /// Played for failures; `None` plays macOS Basso.
-    error: Option<SamplesBuffer>,
-    success: Option<SamplesBuffer>,
-}
-
-impl SetSounds {
-    fn load(bundled: &BundledSet) -> Result<Self> {
-        let optional = |bytes: Option<&'static [u8]>| bytes.map(decode_wav).transpose();
-        Ok(Self {
-            start: decode_wav(bundled.start)?,
-            stop: decode_wav(bundled.stop)?,
-            cancel: decode_wav(bundled.cancel)?,
-            done: optional(bundled.done)?,
-            error: optional(bundled.error)?,
-            success: optional(bundled.success)?,
-        })
-    }
-}
+mod sets;
+use sets::{BUNDLED_SETS, SetSounds};
 
 mod onboarding;
 use onboarding::OnboardingSounds;
