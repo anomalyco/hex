@@ -222,6 +222,9 @@ pub fn open(event_path: PathBuf, shutdown: &'static AtomicBool, start_hidden: bo
         .on_quit(quit_hook)
         .on_window(|window| {
             WINDOW.with(|current| *current.borrow_mut() = Some(window.clone()));
+            // Before the window can come to the front: raw keyboard input
+            // there silences NVDA's and other apps' keyboard hooks (#3348).
+            crate::windows::raw_input::stop_raw_keyboard_input();
             if let Some(rt) = runtime() {
                 rt.set_window_open(true);
             }
