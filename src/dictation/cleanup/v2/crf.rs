@@ -223,8 +223,8 @@ mod tests {
             assert_eq!(crf.end[inside], NEG);
         }
         assert_eq!(crf.start[13], NEG);
-        for i in 0..15 {
-            assert_eq!(crf.trans[i][13].is_finite(), matches!(i, 11 | 12));
+        for (i, row) in crf.trans.iter().enumerate() {
+            assert_eq!(row[13].is_finite(), matches!(i, 11 | 12));
         }
         let span = span_crf();
         assert_eq!(
