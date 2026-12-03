@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-#[cfg(any(debug_assertions, test))]
+#[cfg(debug_assertions)]
 use color_eyre::eyre::WrapErr;
 use color_eyre::eyre::{Result, eyre};
 use serde::{Deserialize, Deserializer, Serialize};
