@@ -203,8 +203,11 @@ internal class SpatialDecoder(val model: TypingModel) {
     }
 
     /** [letterSpaces]: Labs › Keyboard › Letters over the space bar as spaces (#3233), which also reads several bottom-row
-     * taps over the bar in one word as spaces, and one ending it ([spaceTapReading]). */
-    fun decide(typed: String, taps: List<Tap>, previous: Int, swears: Boolean, letterSpaces: Boolean = false): Decision {
+     * taps over the bar in one word as spaces, and one ending it ([spaceTapReading]). [shifted]: Labs › Keyboard › Whole
+     * word one key off (#3378), the word's taps each moved by one key ([ShiftedHand.taps]), asked for only for a spelling
+     * no dictionary knows; null leaves them out. */
+    fun decide(typed: String, taps: List<Tap>, previous: Int, swears: Boolean, letterSpaces: Boolean = false,
+               shifted: (() -> List<List<Tap>>)? = null): Decision {
         val none = Decision(null, emptyList())
         if (typed.length !in 2..32 || taps.size != typed.length || model.neverSuggest.blocks(typed, swears, previous) ||
             typed.any { model.code(it) == 0 || it == '\'' }) return none
@@ -265,6 +268,8 @@ internal class SpatialDecoder(val model: TypingModel) {
                 }
             }
         }
+        if (shifted != null && !knownLiteral && typed.length >= ShiftedHand.MIN_LETTERS)
+            shiftedReading(shifted(), taps.size, previous, swears)?.let(readings::add)
         readings.sortWith(compareBy<Reading> { it.cost }.thenBy { it.text })
         val best = readings.firstOrNull()
         // A listed rare word takes a one-word fix as a spelling nobody knows does, but is split into
@@ -300,6 +305,21 @@ internal class SpatialDecoder(val model: TypingModel) {
         }
         if (best == null && replace == null) return none
         return Decision(replace, shown.take(3))
+    }
+
+    // The likeliest word of the same taps each moved by one key, read with no slips, its spatial cost and the word before's
+    // as for any reading plus [ShiftedHand.COST] once for the word: the whole word one key off.
+    private fun shiftedReading(sets: List<List<Tap>>, size: Int, previous: Int, swears: Boolean): Reading? {
+        var best: Reading? = null
+        for (set in sets) {
+            if (set.size != size) continue
+            for ((w, spatial) in search(set, 0, size, 0, swears, previous).sortedWith(spatialOrder).take(3)) {
+                if (model.neverSuggest.blocksFollowing(w, swears, previous)) continue
+                val cost = spatial + lmWeight * model.languageCost(previous, w) + ShiftedHand.COST
+                if (best == null || cost < best.cost) best = Reading(model.text(w), cost, model.frequencyCost(w))
+            }
+        }
+        return best
     }
 
     /** Whether [decide] reading [taps] would put [reading], one word, in place of [typed]: it beats the spelling as

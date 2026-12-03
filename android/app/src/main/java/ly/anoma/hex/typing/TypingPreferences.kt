@@ -163,6 +163,11 @@ internal class TypingPreferences(context: Context) {
     var letterSpaces: Boolean
         get() = prefs.getBoolean(LETTER_SPACES, false)
         set(value) { prefs.edit().putBoolean(LETTER_SPACES, value).apply() }
+    /** Labs › Keyboard › Whole word one key off: a spelling no dictionary knows is also read with all its taps moved by
+     * one key ([ShiftedHand], #3378). Off by default. */
+    var shiftedWords: Boolean
+        get() = prefs.getBoolean(SHIFTED_WORDS, false)
+        set(value) { prefs.edit().putBoolean(SHIFTED_WORDS, value).apply() }
     /** Labs › Keyboard › Clipboard history: the last texts copied, kept on this phone and offered in the Hex menu
      * ([ly.anoma.hex.keyboard.ClipboardHistory]). Off by default; off, the clipboard is never read for it. */
     var clipboardHistory: Boolean
@@ -283,6 +288,7 @@ internal class TypingPreferences(context: Context) {
         const val FAST_TAPS = "fastTaps"
         const val FAST_TAPS_GAIN = "fastTapsGain"
         const val LETTER_SPACES = "letterSpaces"
+        const val SHIFTED_WORDS = "shiftedWords"
         const val USE_IMPORTED_WORDS = "importedWords"
         /** A counter [ImportedWords] bumps whenever the imported list changes, so the keyboard reads it again. */
         const val IMPORTED_WORDS = "importedWordsRevision"
