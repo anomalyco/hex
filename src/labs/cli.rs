@@ -137,7 +137,7 @@ fn live_typing_note() -> Option<&'static str> {
 
 /// The feature `name` names, if this OS has it and `reaches` admits it.
 /// Features that left Labs: `hex labs` still knows their names.
-const GRADUATED: [(&str, &str); 27] = [
+const GRADUATED: [(&str, &str); 31] = [
     (
         "meetings",
         "meetings graduated: turn on Meetings in the Meetings pane, or hex settings set meetings.enabled true",
@@ -245,6 +245,22 @@ const GRADUATED: [(&str, &str); 27] = [
     (
         "playground",
         "playground was removed: use `hex app -- --list-scenes` and `--snap` for headless scene renders",
+    ),
+    (
+        "clean-up-what-i-say",
+        "clean-up-what-i-say graduated: Clean up what I say is on by default in Output, or hex settings set clean_up_what_i_say false",
+    ),
+    (
+        "clean-up-what-i-say-v2",
+        "clean-up-what-i-say-v2 graduated: Clean up what I say is on by default in Output, or hex settings set clean_up_what_i_say false",
+    ),
+    (
+        "screen-vocabulary",
+        "screen-vocabulary graduated: Words on screen is on by default in General › Advanced › Dictation on macOS, or hex settings set screen_vocabulary false",
+    ),
+    (
+        "learn-from-corrections",
+        "learn-from-corrections graduated: Learn from corrections is on by default in General › Advanced › Dictation on macOS, or hex settings set learn_from_corrections false",
     ),
 ];
 

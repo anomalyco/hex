@@ -24,12 +24,6 @@ impl Feature {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"
             }
             Self::LiveChapters => "Split a meeting's text into chapters while it records",
-            Self::ScreenVocabulary => {
-                "Names in the window you're dictating into help Hex spell them. Never saved. Parakeet needs Vocabulary help, and a dictation with terms runs after release instead of from the live stream."
-            }
-            Self::LearnFromCorrections => {
-                "When you fix a name in text Hex just pasted, add the corrected spelling to Vocabulary; Hex watches only that field, for up to 5 minutes, and sends nothing anywhere"
-            }
             Self::TerminalPaste => "Paste with Ctrl+Shift+V, for apps that ignore Ctrl+V",
             Self::KeyboardModelSwitching => {
                 "Changing the keyboard language switches to the speech model you picked for it"
@@ -64,12 +58,6 @@ impl Feature {
             }
             Self::PromptRewrite => {
                 "Turn dictations in chosen modes into a short prompt for coding agents on this Mac with Apple Intelligence: the goal first, then constraints, done when, and open questions as lists; short dictations and failed rewrites paste as heard (macOS)"
-            }
-            Self::CleanupTagger => {
-                "Remove ums, repeated words, false starts, and things you correct out loud from English dictations with Hex's own small model, downloaded once (26 MB) and run on this Mac; it only removes words, and keeps names, numbers, negations, and vocabulary terms (macOS)"
-            }
-            Self::CleanupTaggerV2 => {
-                "Clean up English dictations with the next cleanup tagger, in place of Clean up what I say: it removes ums, restarts, and spoken corrections and writes spoken numbers, amounts, times, units, emails, links, and code as text; it reads its model from the cleanup-v2 folder in Hex's models folder, downloads nothing, and never adds a word (developer builds)"
             }
             Self::ModelSwitchShortcut => {
                 "One shortcut that swaps dictation to another model and language (model_switch_other), and back"

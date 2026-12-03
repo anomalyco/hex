@@ -100,7 +100,7 @@ impl AppearanceTheme {
     }
 }
 
-/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, and the graduated meeting labs) are ignored.
+/// The `labs` switches (`crate::labs`), each off by default; older Labs features keep their own keys, and retired switches (`labs.enabled`, `labs.playground`, `labs.collapsible_meeting_sections`, `labs.meeting_platform_icons`, `labs.transcribe_files`, `labs.restore_shortcut_default`, `labs.yearly_stats`, `labs.dictate_while_annotating`, `labs.cleanup_tagger`, `labs.cleanup_tagger_v2`, `labs.screen_vocabulary`, `labs.learn_from_corrections`, and the graduated meeting labs) are ignored.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct LabsSettings {
@@ -115,12 +115,6 @@ pub struct LabsSettings {
     /// preedit, with the final text committed there (Linux Wayland).
     pub live_typing: bool,
     pub live_chapters: bool,
-    /// Names and terms shown in the focused window become temporary
-    /// vocabulary for each dictation (macOS).
-    pub screen_vocabulary: bool,
-    /// A name fixed in text Hex just pasted is added to Vocabulary, read
-    /// from that field alone for a few minutes after the paste (macOS).
-    pub learn_from_corrections: bool,
     /// The mode's OpenCode rewrite reads the text around the cursor as
     /// context (macOS); password fields are never read.
     pub cursor_context: bool,
@@ -160,15 +154,6 @@ pub struct LabsSettings {
     /// A dictation shorter than its mode's word cutoff pastes without the
     /// OpenCode rewrite (Labs › Paste short dictations fast).
     pub skip_short_rewrites: bool,
-    /// Ums, repeated words, false starts, and spoken corrections leave an
-    /// English dictation: Hex's own tagger proposes the words to remove, on
-    /// this Mac's CPU, and a guard admits them. It only removes words (macOS,
-    /// Labs › Clean up what I say).
-    pub cleanup_tagger: bool,
-    /// The next cleanup tagger runs in place of `cleanup_tagger`: it also
-    /// writes spoken numbers, emails, and links as text, from a model folder
-    /// on this Mac (macOS developer builds, Labs › Clean up what I say v2).
-    pub cleanup_tagger_v2: bool,
     /// `second_dictation_hotkey` dictates like the dictation shortcut (issue 627).
     pub second_dictation_shortcut: bool,
     /// Up to four more dictation shortcuts, each with its own activation
@@ -578,8 +563,6 @@ impl Default for LabsSettings {
             failure_notices: false,
             live_typing: false,
             live_chapters: false,
-            screen_vocabulary: false,
-            learn_from_corrections: false,
             cursor_context: false,
             mouse_shortcuts: false,
             unload_idle: false,
@@ -595,8 +578,6 @@ impl Default for LabsSettings {
             neutral_voice: false,
             prompt_rewrite: false,
             skip_short_rewrites: false,
-            cleanup_tagger: false,
-            cleanup_tagger_v2: false,
             second_dictation_shortcut: false,
             more_dictation_shortcuts: false,
             terminal_paste_shortcut: false,

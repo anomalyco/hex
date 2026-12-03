@@ -35,11 +35,9 @@
     )
 )]
 
-#[cfg(any(target_os = "macos", test))]
 mod archive;
 mod chunk;
 mod guard;
-#[cfg(any(target_os = "macos", test))]
 mod model;
 mod plan;
 mod render;
@@ -55,10 +53,9 @@ pub(crate) use guard::{
 };
 pub(crate) use plan::{Disfluency, Edit, EditOp, EditPlan, Proposal};
 pub(crate) use render::render;
-pub(crate) use stage::prepare;
-pub(crate) use stage::{Dictation, Model, reconcile, stage};
 #[cfg(test)]
-pub(crate) use stage::{Skip, stand_in};
+pub(crate) use stage::Skip;
+pub(crate) use stage::{Dictation, applies_to, prepare, reconcile, stage};
 pub(crate) use tokenizer::{Tokenizer, WrongVocabularySize};
 #[cfg(test)]
 pub(crate) use v2::stand_in as stand_in_v2;

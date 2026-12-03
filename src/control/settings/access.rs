@@ -90,7 +90,9 @@ mod tests {
 
     fn capability(os: Os, name: &str) -> bool {
         match name {
-            "calendar" | "dock_icon" => os == Os::Macos,
+            "calendar" | "dock_icon" | "screen_vocabulary" | "learn_from_corrections" => {
+                os == Os::Macos
+            }
             "meetings" | "keyboard_model_switching" => true,
             "fun" => os != Os::Windows,
             "typed_text" => os == Os::Linux,

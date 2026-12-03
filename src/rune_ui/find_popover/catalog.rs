@@ -95,6 +95,15 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
             tr("Pastes your words as Hex heard them"),
         );
     }
+    add(
+        Pane::Output,
+        "clean-up-what-i-say",
+        false,
+        tr("Clean up what I say"),
+        tr(
+            "Removes ums, repeats, and self-corrections in English, and writes spoken numbers, emails, and links as text",
+        ),
+    );
     add(g, "transcription-language", false, tr("Language"), "");
     if super::general::chinese::shown(ui) {
         add(
@@ -136,6 +145,26 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
         },
         tr("Keeps AirPods and other headsets out of call-quality audio"),
     );
+    if caps.screen_vocabulary {
+        add(
+            g,
+            "screen-vocabulary",
+            true,
+            tr("Words on screen"),
+            tr("Names in the window you're dictating into help Hex spell them. Never saved"),
+        );
+    }
+    if caps.learn_from_corrections {
+        add(
+            g,
+            "learn-from-corrections",
+            true,
+            tr("Learn from corrections"),
+            tr(
+                "When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary. It watches only that field, for up to 5 minutes, and never sends it anywhere.",
+            ),
+        );
+    }
     #[cfg(any(target_os = "windows", target_os = "linux"))]
     if caps.os != platform::Os::Macos {
         add(g, "speech-engine", true, tr("Speech engine"), "");

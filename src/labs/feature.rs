@@ -150,8 +150,6 @@ define_features! {
     FailureNotices => labs(failure_notices), "failure-notices", Dictation, Everyone, EVERY, 20261107;
     LiveTyping => labs(live_typing), "live-typing", Dictation, Everyone, LINUX, 20261107;
     LiveChapters => labs(live_chapters), "live-chapters", Meetings, Everyone, EVERY, 20261030;
-    ScreenVocabulary => labs(screen_vocabulary), "screen-vocabulary", Dictation, Everyone, MACOS, 20261112;
-    LearnFromCorrections => labs(learn_from_corrections), "learn-from-corrections", Dictation, Everyone, MACOS, 20261121;
     TerminalPaste => app(paste_with_shift), "terminal-paste", Output, Everyone, WINDOWS, 20261030;
     KeyboardModelSwitching => app(keyboard_model_switching.enabled), "keyboard-model-switching", Models, Everyone, EVERY, 20261030;
     ModelSwitchShortcut => labs(model_switch_shortcut), "model-switch-shortcut", Models, Everyone, EVERY, 20261124;
@@ -168,8 +166,6 @@ define_features! {
     CleanUpWithAppleIntelligence => labs(clean_up_with_apple_intelligence), "clean-up-apple-intelligence", Output, Everyone, MACOS, 20261113;
     NeutralVoice => labs(neutral_voice), "neutral-voice", Output, Everyone, MACOS, 20261120;
     PromptRewrite => labs(prompt_rewrite), "prompt-rewrite", Output, Everyone, MACOS, 20261130;
-    CleanupTagger => labs(cleanup_tagger), "clean-up-what-i-say", Output, Everyone, MACOS, 20261126;
-    CleanupTaggerV2 => labs(cleanup_tagger_v2), "clean-up-what-i-say-v2", Output, Dev, EVERY, 20261127;
     SecondDictationShortcut => labs(second_dictation_shortcut), "second-dictation-shortcut", Shortcuts, Everyone, EVERY, 20261031;
     TerminalPasteShortcut => labs(terminal_paste_shortcut), "terminal-paste-shortcut", Shortcuts, Everyone, WINDOWS_LINUX, 20261108;
     SmartSpacing => labs(smart_spacing), "smart-spacing", Output, Everyone, MACOS, 20261031;

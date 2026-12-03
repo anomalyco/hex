@@ -777,6 +777,40 @@ pub(super) fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> 
         )
         .into(),
     );
+    if ui.platform.caps.screen_vocabulary {
+        rows.push(
+            icon_toggle_row(
+                p,
+                "screen-vocabulary",
+                &BOOK,
+                tr("Words on screen"),
+                tr("Names in the window you're dictating into help Hex spell them. Never saved"),
+                settings.screen_vocabulary,
+                |ui: &mut Ui| {
+                    let enabled = !ui.settings.screen_vocabulary;
+                    ui.update(|settings| settings.screen_vocabulary = enabled);
+                },
+            )
+            .into(),
+        );
+    }
+    if ui.platform.caps.learn_from_corrections {
+        rows.push(
+            icon_toggle_row(
+                p,
+                "learn-from-corrections",
+                &BOOK,
+                tr("Learn from corrections"),
+                tr("When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary. It watches only that field, for up to 5 minutes, and never sends it anywhere."),
+                settings.learn_from_corrections,
+                |ui: &mut Ui| {
+                    let enabled = !ui.settings.learn_from_corrections;
+                    ui.update(|settings| settings.learn_from_corrections = enabled);
+                },
+            )
+            .into(),
+        );
+    }
     // macOS runs its models on Metal or Apple's speech engine.
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     if ui.platform.caps.os != super::platform::Os::Macos {

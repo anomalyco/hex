@@ -40,7 +40,7 @@ use decode::Action;
 use runtime::Scored;
 
 /// The step's name in History and the live log.
-const PROFILE: &str = "Clean up what I say v2";
+const PROFILE: &str = "Clean up what I say";
 
 #[cfg(all(target_os = "macos", not(test)))]
 static TAGGER: super::tagger::Tagger<runtime::CoreMlV2> =
@@ -61,6 +61,28 @@ pub(super) fn warm() {
 pub(super) fn release() {
     #[cfg(not(test))]
     TAGGER.release();
+}
+
+/// Whether `folder` holds a ready v2 model bundle for this OS.
+#[cfg(not(test))]
+pub(super) fn is_installed(folder: &std::path::Path) -> bool {
+    if !folder.join(runtime::TOKENIZER).is_file() {
+        return false;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        folder.join(runtime::PACKAGE).is_dir()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        onnx::model_path(folder).is_ok()
+    }
+}
+
+/// Compiles `CleanupTaggerV2.mlpackage` inside `folder` ahead of the first run.
+#[cfg(all(target_os = "macos", not(test)))]
+pub(super) fn precompile_macos(folder: &std::path::Path) -> Result<(), Skip> {
+    runtime::compiled(folder, super::tagger::compile).map(|_| ())
 }
 
 #[cfg(not(test))]
@@ -358,7 +380,7 @@ mod tests {
             "Hi Sam,\n\nThe build is green.\n  We can, ship today.  \nThanks"
         );
         let observation = observation.unwrap();
-        assert_eq!(observation.profile, "Clean up what I say v2");
+        assert_eq!(observation.profile, "Clean up what I say");
         assert_eq!((observation.model, observation.fallback), (None, None));
         // A clean dictation comes back exactly, spacing included.
         let said = "  Ship it on  Thursday.\n\nThanks!  ";

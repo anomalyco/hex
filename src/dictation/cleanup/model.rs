@@ -49,6 +49,28 @@ pub(super) const TAGGER: Artifact = Artifact {
     name: "HexCleanupTagger-1",
 };
 
+/// The v2 tagger on macOS: INT8 Core ML package + BPE tokenizer + runtime.json.
+#[cfg(any(target_os = "macos", test))]
+pub(super) const TAGGER_V2_MACOS: Artifact = Artifact {
+    tag: "model-cleanup-tagger-2",
+    asset: "HexCleanupTagger-2-macos.zip",
+    bytes: 30_448_368,
+    sha256: "cc586ea388ba3ed2caa5f0a99a83d22be7259b2fcc17846bbfd1d583dd319cd1",
+    root: "cleanup-v2",
+    name: "HexCleanupTagger-2-macos",
+};
+
+/// The v2 tagger on Windows and Linux: INT8 ONNX + BPE tokenizer + runtime.json.
+#[cfg(any(not(target_os = "macos"), test))]
+pub(super) const TAGGER_V2_ONNX: Artifact = Artifact {
+    tag: "model-cleanup-tagger-2",
+    asset: "HexCleanupTagger-2-onnx.zip",
+    bytes: 26_963_929,
+    sha256: "28e05e6fe7adad0327b410df30ee75dd23c555f8207b4a3203ac1c149855b9e9",
+    root: "cleanup-v2",
+    name: "HexCleanupTagger-2-onnx",
+};
+
 /// The package unpacks to 28.5 MB in seven entries; anything far from that
 /// is not this model.
 const LIMITS: Limits = Limits {
@@ -77,12 +99,6 @@ impl Artifact {
     fn partial(&self, folder: &Path) -> PathBuf {
         folder.join(format!("{}.partial", self.asset))
     }
-}
-
-/// `<models>/cleanup`.
-#[cfg(not(test))]
-pub(super) fn folder() -> Result<PathBuf> {
-    Ok(crate::transcription::models::models_dir()?.join("cleanup"))
 }
 
 /// The compiled model in `folder`, when it is installed.
@@ -183,55 +199,121 @@ fn remove_dir(path: &Path) -> Result<()> {
 }
 
 /// Downloads the archive into `partial` over Hex's own HTTPS, resuming what
-/// an earlier try left there.
-#[cfg(target_os = "macos")]
+/// an earlier try left there and cancelling cleanly if Hex is quitting.
 pub(super) fn fetch(artifact: &Artifact, partial: &Path) -> Result<()> {
+    use crate::desktop::process_exit::quitting;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let canceled = AtomicBool::new(quitting());
     crate::net::download(
         &crate::net::Download {
             url: &artifact.url(),
             user_agent: &format!("hex/{}", crate::VERSION),
             size: Some(artifact.bytes),
-            canceled: None,
+            canceled: Some(&canceled),
         },
         partial,
-        |_| {},
+        |_| {
+            if quitting() {
+                canceled.store(true, Ordering::Relaxed);
+            }
+        },
     )
 }
 
-/// Starts installing the model in the background unless an install is
-/// running. A failed install is tried again the next time a dictation wants
-/// the model.
-#[cfg(all(target_os = "macos", not(test)))]
-pub(super) fn start_install() {
+/// Installs a v2 model archive (`cleanup-v2/`) into `models_dir/cleanup-v2`
+/// unless `is_ready` already sees an installed folder there.
+pub(super) fn install_v2_folder(
+    artifact: &Artifact,
+    models_dir: &Path,
+    is_ready: impl Fn(&Path) -> bool,
+    fetch_archive: impl FnOnce(&Path) -> Result<()>,
+) -> Result<PathBuf> {
+    fs::create_dir_all(models_dir)?;
+    let lock = File::create(models_dir.join(".cleanup-v2.install.lock"))?;
+    lock.lock_exclusive()?;
+    let target = models_dir.join(artifact.root);
+    if is_ready(&target) {
+        return Ok(target);
+    }
+    let partial = artifact.partial(models_dir);
+    if fs::metadata(&partial).is_ok_and(|metadata| metadata.len() > artifact.bytes) {
+        fs::remove_file(&partial)?;
+    }
+    fetch_archive(&partial)?;
+    if let Err(error) = verify(artifact, &partial) {
+        let _ = fs::remove_file(&partial);
+        return Err(error);
+    }
+    let staging = models_dir.join(format!(".{}.unpacking", artifact.name));
+    remove_dir(&staging)?;
+    fs::create_dir_all(&staging)?;
+    let unpacked = archive::unpack(&partial, &staging, artifact.root, LIMITS).and_then(|()| {
+        remove_dir(&target)?;
+        Ok(fs::rename(staging.join(artifact.root), &target)?)
+    });
+    let _ = remove_dir(&staging);
+    let _ = fs::remove_file(&partial);
+    unpacked?;
+    crate::durable::sync_directory(models_dir)?;
+    Ok(target)
+}
+
+/// Starts installing Cleanup Tagger v2 in the background unless an install is
+/// already running or failed within the last minute (offline cooldown).
+#[cfg(not(test))]
+pub(super) fn start_install_v2() {
+    use crate::desktop::process_exit::quitting;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+
+    const RETRY_COOLDOWN: Duration = Duration::from_secs(60);
     static INSTALLING: AtomicBool = AtomicBool::new(false);
-    if INSTALLING.swap(true, Ordering::AcqRel) {
+    static LAST_FAILURE: Mutex<Option<Instant>> = Mutex::new(None);
+
+    if quitting()
+        || LAST_FAILURE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some_and(|at| at.elapsed() < RETRY_COOLDOWN)
+        || INSTALLING.swap(true, Ordering::AcqRel)
+    {
         return;
     }
     let spawned = std::thread::Builder::new()
         .name("hex-cleanup-model".into())
         .spawn(|| {
-            let started = std::time::Instant::now();
-            let installed = folder().and_then(|folder| {
-                install(
-                    &TAGGER,
-                    &folder,
-                    |partial| fetch(&TAGGER, partial),
-                    |package, compiled| {
-                        super::tagger::compile(package, compiled).map_err(|error| eyre!(error))
-                    },
-                )
+            let started = Instant::now();
+            #[cfg(target_os = "macos")]
+            let artifact = &TAGGER_V2_MACOS;
+            #[cfg(not(target_os = "macos"))]
+            let artifact = &TAGGER_V2_ONNX;
+
+            let installed = crate::transcription::models::models_dir().and_then(|models_dir| {
+                let folder =
+                    install_v2_folder(artifact, &models_dir, super::v2::is_installed, |partial| {
+                        fetch(artifact, partial)
+                    })?;
+                #[cfg(target_os = "macos")]
+                super::v2::precompile_macos(&folder).map_err(|skip| eyre!(skip.reason()))?;
+                Ok(folder)
             });
-            match installed {
-                Ok(_) => tracing::info!(
-                    elapsed_ms = started.elapsed().as_millis() as u64,
-                    "the cleanup model is installed"
-                ),
-                Err(error) => {
-                    tracing::warn!(%error, "could not install the cleanup model");
-                }
-            }
             INSTALLING.store(false, Ordering::Release);
+            match installed {
+                Ok(_) => {
+                    *LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    tracing::info!(
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "the cleanup v2 model is installed"
+                    );
+                    super::v2::warm();
+                }
+                Err(error) if !quitting() => {
+                    *LAST_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+                    tracing::debug!(%error, "could not install the cleanup v2 model");
+                }
+                Err(_) => {}
+            }
         });
     if spawned.is_err() {
         INSTALLING.store(false, Ordering::Release);
@@ -492,5 +574,56 @@ mod tests {
         );
         assert_eq!(names(&folder), [".install.lock"]);
         assert_eq!(names(&scratch.0), ["cleanup"]);
+    }
+
+    #[test]
+    fn v2_folder_installs_once_and_resumes_cleanly_when_offline() {
+        let zip = archive(&[
+            file("cleanup-v2/tokenizer.json", b"{}"),
+            file("cleanup-v2/runtime.json", b"{}"),
+            file("cleanup-v2/cleanup_tagger_v2.int8.onnx", &[9; 2048]),
+        ]);
+        let digest: String = Sha256::digest(&zip)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let artifact = Artifact {
+            tag: "model-cleanup-tagger-2",
+            asset: "HexCleanupTagger-2-onnx.zip",
+            bytes: zip.len() as u64,
+            sha256: Box::leak(digest.into_boxed_str()),
+            root: "cleanup-v2",
+            name: "HexCleanupTagger-2-onnx",
+        };
+        let ready = |dir: &Path| {
+            dir.join("tokenizer.json").is_file()
+                && dir.join("cleanup_tagger_v2.int8.onnx").is_file()
+        };
+        let scratch = Scratch::new("v2-install");
+
+        // Offline failure keeps partial and leaves cleanup-v2 absent.
+        let err = install_v2_folder(&artifact, &scratch.0, ready, |partial| {
+            fs::write(partial, &zip[..64])?;
+            bail!("offline")
+        })
+        .unwrap_err();
+        assert_eq!(err.to_string(), "offline");
+        assert!(!ready(&scratch.0.join("cleanup-v2")));
+
+        // Next attempt finishes and unpacks atomically.
+        let folder = install_v2_folder(&artifact, &scratch.0, ready, |partial| {
+            assert_eq!(fs::read(partial)?.len(), 64);
+            Ok(fs::write(partial, &zip)?)
+        })
+        .unwrap();
+        assert!(ready(&folder));
+        assert_eq!(
+            TAGGER_V2_MACOS.url(),
+            "https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-2/HexCleanupTagger-2-macos.zip"
+        );
+        assert_eq!(
+            TAGGER_V2_ONNX.url(),
+            "https://github.com/anomalyco/hex/releases/download/model-cleanup-tagger-2/HexCleanupTagger-2-onnx.zip"
+        );
     }
 }

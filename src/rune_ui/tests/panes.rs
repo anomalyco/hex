@@ -76,11 +76,26 @@ fn settings_rows_follow_each_os() {
     assert!(!present(&linux, "dock-icon"));
     assert!(!present(&linux, "meetings-enabled"));
 
+    assert!(!present(&linux, "screen-vocabulary"));
+    assert!(!present(&linux, "learn-from-corrections"));
+
     let mut mac = runtime("mac-settings", true, TALL_SIZE);
     open_advanced(&mut mac, Pane::General);
-    for key in ["launch-at-login", "dock-icon", "update-status"] {
+    for key in [
+        "launch-at-login",
+        "dock-icon",
+        "update-status",
+        "screen-vocabulary",
+        "learn-from-corrections",
+    ] {
         assert!(present(&mac, key), "macOS shows {key}");
     }
+    assert!(mac.state.settings.screen_vocabulary);
+    assert!(mac.state.settings.learn_from_corrections);
+    tap(&mut mac, "screen-vocabulary");
+    assert!(!mac.state.settings.screen_vocabulary);
+    tap(&mut mac, "learn-from-corrections");
+    assert!(!mac.state.settings.learn_from_corrections);
     // Features own their settings: none of these are in General.
     for key in [
         "terminal-paste",
@@ -111,6 +126,14 @@ fn settings_rows_follow_each_os() {
         "Windows has it in Labs"
     );
     assert!(!present(&windows, "meetings-enabled"));
+    assert!(!present(&windows, "screen-vocabulary"));
+    assert!(!present(&windows, "learn-from-corrections"));
+
+    let mut out = runtime("output", true, PANE_SIZE);
+    assert!(present(&out, "clean-up-what-i-say"));
+    assert!(out.state.settings.clean_up_what_i_say);
+    tap(&mut out, "clean-up-what-i-say");
+    assert!(!out.state.settings.clean_up_what_i_say);
 }
 
 #[test]
@@ -2664,18 +2687,21 @@ fn labs_lists_every_toggle_off_by_default() {
     open_labs(&mut rt);
     assert!(rt.find("send-feedback").is_some());
     assert!(rt.find("restart-onboarding").is_some());
-    assert!(rt.find("lab-meetings").is_none(), "Meetings graduated");
+    for graduated in [
+        "lab-meetings",
+        "lab-screen-vocabulary",
+        "lab-learn-from-corrections",
+        "lab-clean-up-what-i-say",
+        "lab-clean-up-what-i-say-v2",
+    ] {
+        assert!(rt.find(graduated).is_none(), "{graduated} graduated");
+    }
     let settings = &rt.state.settings;
     for (row, on) in [
         ("lab-voice-filter", settings.experimental.hex_microphone),
         ("lab-live-text", settings.labs.live_text),
         ("lab-live-chapters", settings.labs.live_chapters),
         ("lab-vocabulary-files", settings.labs.vocabulary_files),
-        ("lab-screen-vocabulary", settings.labs.screen_vocabulary),
-        (
-            "lab-learn-from-corrections",
-            settings.labs.learn_from_corrections,
-        ),
         ("lab-cursor-context", settings.labs.cursor_context),
         ("lab-return-to-app", settings.labs.return_to_app),
         ("lab-speakers-only", settings.labs.speakers_only),

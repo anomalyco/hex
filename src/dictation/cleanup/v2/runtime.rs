@@ -103,6 +103,11 @@ pub(super) fn settings(json: Option<&str>) -> Result<Settings, String> {
     })
 }
 
+/// True when no `HEX_CLEANUP_V2_DIR` override is set.
+pub(super) fn uses_default_folder() -> bool {
+    std::env::var_os("HEX_CLEANUP_V2_DIR").is_none_or(|folder| folder.is_empty())
+}
+
 /// `<models>/cleanup-v2`, or `HEX_CLEANUP_V2_DIR` when it is set.
 pub(super) fn folder() -> color_eyre::eyre::Result<PathBuf> {
     match std::env::var_os("HEX_CLEANUP_V2_DIR") {
@@ -125,7 +130,7 @@ fn compiled_name(folder: &Path) -> Result<String, Skip> {
 /// that does not exist yet. A folder without the package or its tokenizer
 /// is not installed.
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn compiled(
+pub(in crate::dictation::cleanup) fn compiled(
     folder: &Path,
     compile: impl FnOnce(&Path, &Path) -> Result<(), String>,
 ) -> Result<PathBuf, Skip> {
@@ -299,7 +304,14 @@ mod core_ml {
             use super::{RUNTIME, Skip, TOKENIZER};
             let folder = super::folder().map_err(|error| Skip::Failed(error.to_string()))?;
             let started = std::time::Instant::now();
-            let compiled = super::compiled(&folder, compile)?;
+            let compiled = match super::compiled(&folder, compile) {
+                Ok(compiled) => compiled,
+                Err(Skip::NotInstalled) if super::uses_default_folder() => {
+                    super::super::super::model::start_install_v2();
+                    return Err(Skip::ModelMissing);
+                }
+                Err(skip) => return Err(skip),
+            };
             let read = |name: &str| std::fs::read_to_string(folder.join(name));
             let tokenizer = read(TOKENIZER)
                 .map_err(|error| error.to_string())
