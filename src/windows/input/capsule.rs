@@ -872,12 +872,14 @@ mod tests {
             },
         ] {
             assert!(!keys.decide(0x46, 0, true, SEARCH, || held, asks_nothing));
+            assert!(!keys.decide(0x46, 0, false, SEARCH, || held, asks_nothing));
         }
         let ctrl = || ModifierState {
             left_control: true,
             ..Default::default()
         };
         assert!(!keys.decide(0x41, 0, true, SUGGEST, ctrl, asks_nothing));
+        assert!(!keys.decide(0x41, 0, false, SUGGEST, ctrl, asks_nothing));
         let mut received = Vec::new();
         for (vk, down) in [
             (0x41_u32, true),
