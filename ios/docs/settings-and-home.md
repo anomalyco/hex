@@ -62,7 +62,8 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
   **Typing**, only while Full is chosen, Auto-capitalization, Autocorrect (with Spatial
   autocorrect below it while it's on), Swipe typing, Suggest swear words and Vocabulary (Hex's
   custom vocabulary list, how many words it holds); under **Feedback**, Key pop-ups (Full
-  only), Haptics (the dictation bar uses it too; Strength below it while it's on: Light, the
+  only), Animate suggestions (Full only; off, the strip's words fade rather than spring into
+  place), Haptics (the dictation bar uses it too; Strength below it while it's on: Light, the
   default until you choose, Medium or Strong; choosing one plays a key tick at it), Emoji key,
   Emoji suggestions (Full only; the strip's emoji, with or without the key) and Clear emoji
   history while either is on, which asks first; and a field to try the keyboard in.
