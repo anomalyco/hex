@@ -18,6 +18,7 @@ mod gates;
 #[cfg(test)]
 mod tests;
 mod wav;
+mod wordless;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -40,12 +41,15 @@ use cache::MAX_CACHED_SPANS;
 pub(super) use cache::{CarriedVoiceBank, SessionVoiceCache};
 use cache::{ScoreCacheKey, SplitCacheKey, split_signature};
 #[cfg(test)]
-use gates::{LocalOverlapIndex, decide_unnamed_speaker, dominant_floor_holder};
+use gates::{
+    LocalOverlapIndex, confirm_handoff_half, decide_unnamed_speaker, dominant_floor_holder,
+};
 use gates::{
     UtteranceSignals, corrected_spans, decide_sandwich_speaker,
     decide_unnamed_speaker_with_signals, has_conflicting_speaker, merge_voice_attributions,
 };
 use wav::WavSpanReader;
+use wordless::{clear_split_conflicts, try_floor_wordless_handoff};
 
 /// Hard floor below which neutral zero-ring vocalizations abstain unless
 /// VAD-bounded voiced context confirms >= 750 ms of consistent speech.
@@ -238,6 +242,7 @@ fn apply_voiceprints(
     let mut out_entries = Vec::with_capacity(entries.len() + 16);
     let mut entry_speakers = Vec::with_capacity(entries.len() + 16);
     let mut added_spans: Vec<(Interval, Said)> = Vec::new();
+    let mut split_overrides: Vec<(Interval, ParticipantKey)> = Vec::new();
     let mut prev_remote_speaker: Option<(ParticipantKey, u64)> = None;
 
     for (idx, (entry, named)) in entries.iter().zip(named_entries).enumerate() {
@@ -265,17 +270,29 @@ fn apply_voiceprints(
             .get(idx)
             .filter(|w| !w.is_empty())
             .map(Vec::as_slice);
-        if let Some([(left_e, left_who), (right_e, right_who)]) =
-            try_voice_split_handoff(entry, native_words, bank, embedder, wav, cache)
-        {
-            added_spans.push((
-                Interval::new(left_e.start_ms, left_e.end_ms.max(left_e.start_ms + 1)),
-                Said::By(left_who, Why::HeldFloor),
-            ));
-            added_spans.push((
-                Interval::new(right_e.start_ms, right_e.end_ms.max(right_e.start_ms + 1)),
-                Said::By(right_who, Why::HeldFloor),
-            ));
+        let silence_after_ms = sys_bounds[idx].1.saturating_sub(entry.end_ms);
+        let split = match native_words {
+            Some(words) => try_voice_split_handoff(entry, words, bank, embedder, wav, cache),
+            None if !unhealthy_mode => try_floor_wordless_handoff(
+                entry,
+                silence_after_ms,
+                bank,
+                prepared,
+                timing,
+                embedder,
+                wav,
+                cache,
+            ),
+            None => None,
+        };
+        if let Some([(left_e, left_who), (right_e, right_who)]) = split {
+            let left_iv = Interval::new(left_e.start_ms, left_e.end_ms.max(left_e.start_ms + 1));
+            let right_iv =
+                Interval::new(right_e.start_ms, right_e.end_ms.max(right_e.start_ms + 1));
+            split_overrides.push((left_iv, left_who));
+            split_overrides.push((right_iv, right_who));
+            added_spans.push((left_iv, Said::By(left_who, Why::HeldFloor)));
+            added_spans.push((right_iv, Said::By(right_who, Why::HeldFloor)));
             prev_remote_speaker = Some((right_who, right_e.end_ms));
             out_entries.push(left_e);
             entry_speakers.push(Some(left_who));
@@ -330,7 +347,14 @@ fn apply_voiceprints(
         return (out_entries, attributions.to_vec());
     }
 
-    let merged_attributions = merge_voice_attributions(&out_entries, attributions, &added_spans);
+    let cleaned_base;
+    let base_attrs = if split_overrides.is_empty() {
+        attributions
+    } else {
+        cleaned_base = clear_split_conflicts(attributions, &split_overrides);
+        &cleaned_base
+    };
+    let merged_attributions = merge_voice_attributions(&out_entries, base_attrs, &added_spans);
     (out_entries, merged_attributions)
 }
 
@@ -620,6 +644,14 @@ fn compute_unnamed_entry(
             {
                 return None;
             }
+        } else if dur_ms >= 1_200
+            && super::handoff::floor_wordless_handoff(entry, (heard, raw_heard), u64::MAX)
+                .is_some_and(|h| {
+                    !bank.profiles.iter().any(|p| p.key == h.first_speaker)
+                        || !bank.profiles.iter().any(|p| p.key == h.second_speaker)
+                })
+        {
+            return None;
         }
         (emb, dur_ms, false)
     };
@@ -652,50 +684,28 @@ fn compute_unnamed_entry(
 
 fn try_voice_split_handoff(
     entry: &TranscriptEntry,
-    native_words: Option<&[WordTiming]>,
+    words: &[WordTiming],
     bank: &VoiceBank,
     embedder: &CampPlus,
     wav: &mut WavSpanReader,
     cache: &mut SessionVoiceCache,
 ) -> Option<[(TranscriptEntry, ParticipantKey); 2]> {
     let dur_ms = entry.end_ms.saturating_sub(entry.start_ms);
-    if bank.profiles.len() < 2 {
+    if bank.profiles.len() < 2 || words.len() < 2 || dur_ms < 900 {
         return None;
     }
-    let sig_words: &[WordTiming] = match native_words {
-        Some(words) => {
-            if words.len() < 2 || dur_ms < 900 {
-                return None;
-            }
-            words
-        }
-        None => {
-            if dur_ms < 2_200 || entry.text.split_whitespace().take(4).count() < 4 {
-                return None;
-            }
-            &[]
-        }
-    };
     let split_key =
         (cache.bank_epoch() > 0 && wav.covers_ms(entry.end_ms)).then(|| SplitCacheKey {
             bank_epoch: cache.bank_epoch(),
             start_ms: entry.start_ms,
             end_ms: entry.end_ms,
-            sig_hash: split_signature(entry, sig_words),
+            sig_hash: split_signature(entry, words),
         });
     if let Some(ref key) = split_key
         && let Some(cached) = cache.get_split(key)
     {
         return cached;
     }
-    let fallback_words;
-    let words = match native_words {
-        Some(words) => words,
-        None => {
-            fallback_words = super::handoff::proportional_words(entry);
-            &fallback_words
-        }
-    };
     let out = compute_voice_split_handoff(entry, dur_ms, words, bank, embedder, wav, cache);
     if let Some(key) = split_key {
         cache.insert_split(key, out.clone());

@@ -581,6 +581,69 @@ pub(super) fn decide_sandwich_speaker(
         .then_some(target_speaker)
 }
 
+/// Confirms one acoustic half (`[start_ms, end_ms]`) of an untimed `A -> B`
+/// floor handoff against `expected` while rejecting cocktails, twin ambiguity,
+/// and opposing-speaker (`other_handoff`) voice bleed.
+pub(super) fn confirm_handoff_half(
+    (start_ms, end_ms): (u64, u64),
+    emb: &Embedding,
+    expected: ParticipantKey,
+    other_handoff: ParticipantKey,
+    bank: &VoiceBank,
+) -> bool {
+    if end_ms.saturating_sub(start_ms) < MIN_SOLO_RING_MS || expected == other_handoff {
+        return false;
+    }
+    let Some(summary) = summarize_rank(emb, bank, (start_ms, end_ms)) else {
+        return false;
+    };
+    if summary.best_key != expected
+        || summary.is_cocktail
+        || (summary.ranked_len >= 2 && summary.s2_perp >= 0.32)
+    {
+        return false;
+    }
+    let other_disc = bank.score(emb, other_handoff).unwrap_or(0.0);
+    let rho = bank.pair_cosine(expected, other_handoff).max(0.0);
+    let denom = (1.0 - rho * rho).max(1e-3).sqrt();
+    let other_perp = (other_disc - rho * summary.disc_1) / denom;
+    if other_perp >= 0.30 || (summary.disc_1 - other_disc) < 0.08 {
+        return false;
+    }
+    if let (Some(exp_p), Some(oth_p)) = (
+        bank.profiles.iter().find(|p| p.key == expected),
+        bank.profiles.iter().find(|p| p.key == other_handoff),
+    ) {
+        let raw_rho = exp_p
+            .raw_centroid
+            .cosine(&oth_p.raw_centroid)
+            .clamp(0.0, 0.98);
+        let raw_denom = (1.0 - raw_rho * raw_rho).max(1e-3).sqrt();
+        let other_raw = emb.cosine(&oth_p.raw_centroid);
+        let exp_raw = emb.cosine(&exp_p.raw_centroid);
+        if (other_raw - raw_rho * exp_raw) / raw_denom >= 0.28 {
+            return false;
+        }
+    }
+    let twin_extra = if rho >= 0.32 {
+        (0.35 * (rho - 0.32)).min(0.06)
+    } else {
+        0.0
+    };
+    let min_disc = if summary.has_chan { 0.18 } else { 0.36 };
+    let min_margin = if bank.has_active_unenrolled_remote(start_ms, end_ms) {
+        0.04
+    } else {
+        0.02
+    };
+    summary.cos_1 >= 0.36
+        && summary.disc_1 >= min_disc
+        && summary.disc_margin >= 0.06 + twin_extra
+        && summary.margin >= min_margin
+        && summary.z_1 >= 1.20
+        && summary.z_margin >= 0.40
+}
+
 pub(super) fn has_conflicting_speaker(
     start_ms: u64,
     end_ms: u64,

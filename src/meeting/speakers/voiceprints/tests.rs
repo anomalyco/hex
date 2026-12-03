@@ -1832,3 +1832,404 @@ fn acoustic_sandwich_bridge_recovers_confirmed_same_speaker_gap_and_blocks_inter
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn floor_wordless_handoff_splits_confirmed_untimed_turn_and_abstains_on_disagreement_missing_clause_or_native_words()
+ {
+    use crate::meeting::Labels;
+    use crate::meeting::entry::WordTiming;
+    use crate::meeting::speakers::handoff::resolve_entries;
+    use crate::meeting::speakers::names::name_lines;
+
+    let dir = std::env::temp_dir().join(format!("hex-vp-wordless-handoff-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let onnx = dir.join("synth.onnx");
+    write_test_embedder_onnx(&onnx);
+
+    let p1 = ParticipantKey::numbered(1);
+    let p2 = ParticipantKey::numbered(2);
+    let p3 = ParticipantKey::numbered(3);
+    let p4 = ParticipantKey::numbered(4);
+
+    let wav_spans = vec![
+        // Clean solo enrollments (`2.0 s` each, `2.0 s` apart so zero `Handover` touches guard margins):
+        (1_000_u64, 3_000_u64, 2_u32, 1.0_f32),
+        (5_000, 7_000, 3, 1.0),
+        (9_000, 11_000, 4, 1.0),
+        (13_000, 15_000, 2, 1.0),
+        (17_000, 19_000, 3, 1.0),
+        (21_000, 23_000, 4, 1.0),
+        (25_000, 27_000, 2, 1.0),
+        (29_000, 31_000, 3, 1.0),
+        (33_000, 35_000, 2, 1.0),
+        (37_000, 39_000, 3, 1.0),
+        // Case 1 (`42_000..50_000`, 8.0 s, switch at `45_600` -> exact `f = 0.45`):
+        // River speaks `42_000..45_600`, Sage speaks `45_600..50_000`.
+        (42_000, 45_600, 2, 1.0),
+        (45_600, 50_000, 3, 1.0),
+        // Case 2 (`52_000..60_000`, `f = 0.45` floor switch, CAM++ disagrees on right half:
+        // River speaks BOTH halves `52_000..60_000` -> must NOT split!):
+        (52_000, 60_000, 2, 1.0),
+        // Case 3 (`62_000..70_000`, `f = 0.45` floor switch, CAM++ disagrees on left half:
+        // Quinn `p4` speaks left half while floor showed River -> must NOT split, stays `Them`!):
+        (62_000, 65_600, 4, 1.0),
+        (65_600, 70_000, 3, 1.0),
+        // Case 4 (`72_000..80_000`, `f = 0.45` floor switch, crosstalk on right half:
+        // River + Sage speak simultaneously on `75_600..80_000` -> must NOT split, stays `Them`!):
+        (72_000, 75_600, 2, 1.0),
+        (75_600, 80_000, 2, 1.0),
+        (75_600, 80_000, 3, 1.0),
+        // Case 5 (`82_000..90_000`, `f = 0.45` floor switch, CAM++ confirms both halves,
+        // but NO clause boundary exists within `f +- 0.28` -> must NOT split, stays `Them`!):
+        (82_000, 85_600, 2, 1.0),
+        (85_600, 90_000, 3, 1.0),
+        // Case 6 (`92_000..100_000`, `f = 0.55` floor switch at `96_400`, CAM++ confirms both,
+        // only `!` is at char fraction `0.07` outside `0.55 +- 0.28` -> must NOT split, stays `Them`!):
+        (92_000, 96_400, 2, 1.0),
+        (96_400, 100_000, 3, 1.0),
+        // Case 7 (`102_000..103_600`, rapid `< 1.8 s` `1.6 s` exchange at `f = 0.50`,
+        // River `102_000..102_800` + Sage `102_800..103_600` -> splits cleanly!):
+        (102_000, 102_800, 2, 1.0),
+        (102_800, 103_600, 3, 1.0),
+        // Case 8 (`106_000..114_000`, `f = 0.45` switch at `109_600`, comma fallback `,`):
+        (106_000, 109_600, 2, 1.0),
+        (109_600, 114_000, 3, 1.0),
+        // Case 9 (`116_000..117_600`, rapid `1.6 s` exchange where right speaker `p5` is unenrolled:
+        // must abstain to `Them` and never mislabel `p5`'s words as `River`!):
+        (116_000, 116_800, 2, 1.0),
+        (116_800, 117_600, 9, 1.0),
+    ];
+    write_mixed_fm_wav(&dir.join("system.wav"), 122_000, &wav_spans);
+
+    let entries = vec![
+        TranscriptEntry::new(MeetingSource::System, 1_000, 3_000, "River enroll one."),
+        TranscriptEntry::new(MeetingSource::System, 5_000, 7_000, "Sage enroll one."),
+        TranscriptEntry::new(MeetingSource::System, 9_000, 11_000, "Quinn enroll one."),
+        TranscriptEntry::new(MeetingSource::System, 13_000, 15_000, "River enroll two."),
+        TranscriptEntry::new(MeetingSource::System, 17_000, 19_000, "Sage enroll two."),
+        TranscriptEntry::new(MeetingSource::System, 21_000, 23_000, "Quinn enroll two."),
+        TranscriptEntry::new(MeetingSource::System, 25_000, 27_000, "River enroll three."),
+        TranscriptEntry::new(MeetingSource::System, 29_000, 31_000, "Sage enroll three."),
+        TranscriptEntry::new(MeetingSource::System, 33_000, 35_000, "River enroll four."),
+        TranscriptEntry::new(MeetingSource::System, 37_000, 39_000, "Sage enroll four."),
+        // Case 1: Untimed A -> B at f = 0.45 -> snaps to `!` (preferred over `,`).
+        TranscriptEntry::new(
+            MeetingSource::System,
+            42_000,
+            50_000,
+            "That makes total sense! By the way, we should check the build.",
+        ),
+        // Case 2: CAM++ disagrees on right half (River spoke entire turn).
+        TranscriptEntry::new(
+            MeetingSource::System,
+            52_000,
+            60_000,
+            "That makes total sense! By the way, we should check the build.",
+        ),
+        // Case 3: CAM++ disagrees on left half (Quinn spoke left half).
+        TranscriptEntry::new(
+            MeetingSource::System,
+            62_000,
+            70_000,
+            "That makes total sense! By the way, we should check the build.",
+        ),
+        // Case 4: Simultaneous River + Sage crosstalk on right half.
+        TranscriptEntry::new(
+            MeetingSource::System,
+            72_000,
+            80_000,
+            "That makes total sense! By the way, we should check the build.",
+        ),
+        // Case 5: No clause boundary inside the turn.
+        TranscriptEntry::new(
+            MeetingSource::System,
+            82_000,
+            90_000,
+            "We should check the build right after we finish reviewing the deployment logs.",
+        ),
+        // Case 6: Only `!` is at 0.07, outside `0.55 +- 0.28`.
+        TranscriptEntry::new(
+            MeetingSource::System,
+            92_000,
+            100_000,
+            "Agreed! Now we should check every single build target across the workspace before shipping tomorrow.",
+        ),
+        // Case 7: Rapid 1.6 s (`< 1.8 s`) exchange.
+        TranscriptEntry::new(
+            MeetingSource::System,
+            102_000,
+            103_600,
+            "Agreed! Let's ship it.",
+        ),
+        // Case 8: Clause `,` fallback when no `.?!` exists within `f +- 0.28`.
+        TranscriptEntry::new(
+            MeetingSource::System,
+            106_000,
+            114_000,
+            "Yeah that sounds right, we should check the build tomorrow.",
+        ),
+        // Case 9: Unenrolled second speaker on rapid `1.6 s` turn stays `Them`.
+        TranscriptEntry::new(
+            MeetingSource::System,
+            116_000,
+            117_600,
+            "Sounds good! I agree.",
+        ),
+    ];
+
+    let solo_river = [
+        (1_000_u64, 3_000_u64),
+        (13_000, 15_000),
+        (25_000, 27_000),
+        (33_000, 35_000),
+    ];
+    let solo_sage = [
+        (5_000_u64, 7_000_u64),
+        (17_000, 19_000),
+        (29_000, 31_000),
+        (37_000, 39_000),
+    ];
+    let solo_quinn = [(9_000_u64, 11_000_u64), (21_000, 23_000)];
+    let p5 = ParticipantKey::numbered(5);
+    let handoffs_45 = [
+        (42_000_u64, 45_600_u64, 50_000_u64),
+        (52_000, 55_600, 60_000),
+        (62_000, 65_600, 70_000),
+        (72_000, 75_600, 80_000),
+        (82_000, 85_600, 90_000),
+        (92_000, 96_400, 100_000),
+        (102_000, 102_800, 103_600),
+        (106_000, 109_600, 114_000),
+    ];
+
+    let mut ev = vec![
+        Evidence::Participant(Participant {
+            at_ms: 0,
+            key: p1,
+            name: SpeakerName::parse("Host"),
+            is_local: true,
+        }),
+        Evidence::Participant(Participant {
+            at_ms: 0,
+            key: p2,
+            name: SpeakerName::parse("River"),
+            is_local: false,
+        }),
+        Evidence::Participant(Participant {
+            at_ms: 0,
+            key: p3,
+            name: SpeakerName::parse("Sage"),
+            is_local: false,
+        }),
+        Evidence::Participant(Participant {
+            at_ms: 0,
+            key: p4,
+            name: SpeakerName::parse("Quinn"),
+            is_local: false,
+        }),
+        Evidence::Participant(Participant {
+            at_ms: 0,
+            key: p5,
+            name: SpeakerName::parse("Guest"),
+            is_local: false,
+        }),
+    ];
+    // 100 ms leaf polling (`Timing::default()` has `onset_lag_ms = 500`, `release_tail_ms = 1_000` -> `trim = 500`),
+    // so a direct `Holder(River) -> Holder(Sage)` transition at `at_ms = switch_ms + 500` places `Handover`
+    // right at `switch_ms` (`f = 0.45` on Cases 1..5 & 8, `f = 0.55` on Case 6, `f = 0.50` on Cases 7 & 9).
+    for step in 0..=1_210_u64 {
+        let at_ms = step * 100;
+        let holder = if solo_river
+            .iter()
+            .any(|&(s, e)| at_ms >= s + 500 && at_ms <= e + 1_000)
+            || handoffs_45
+                .iter()
+                .any(|&(s, sw, _)| at_ms >= s + 500 && at_ms < sw + 500)
+            || (116_500..117_300).contains(&at_ms)
+        {
+            Some(p2)
+        } else if solo_sage
+            .iter()
+            .any(|&(s, e)| at_ms >= s + 500 && at_ms <= e + 1_000)
+            || handoffs_45
+                .iter()
+                .any(|&(_, sw, e)| at_ms >= sw + 500 && at_ms <= e + 1_000)
+        {
+            Some(p3)
+        } else if solo_quinn
+            .iter()
+            .any(|&(s, e)| at_ms >= s + 500 && at_ms <= e + 1_000)
+        {
+            Some(p4)
+        } else if (117_300..=118_600).contains(&at_ms) {
+            Some(p5)
+        } else {
+            None
+        };
+        ev.push(Evidence::Floor {
+            at_ms,
+            holder,
+            local_speaking: false,
+            took_ms: 4,
+        });
+    }
+
+    let (p1_entries, p1_attrs) = resolve_entries(&entries, &[], &ev, Calibration::Unproven);
+    let mut cache = SessionVoiceCache::default();
+    let (vp_entries, vp_attrs) = refine_with_voiceprints(
+        (&dir, &onnx),
+        p1_entries,
+        &[],
+        p1_attrs,
+        &ev,
+        Calibration::Unproven,
+        &mut cache,
+    );
+    let named = name_lines(&vp_entries, &vp_attrs, &ev);
+    let labels = Labels::by_track(&named.speakers);
+    let shown: Vec<(&str, &str)> = named
+        .entries
+        .iter()
+        .skip(10)
+        .map(|e| (labels.of(e).as_str(), e.text.as_str()))
+        .collect();
+
+    assert_eq!(
+        shown,
+        vec![
+            // Case 1 split cleanly into River + Sage at `!`:
+            ("River", "That makes total sense!"),
+            ("Sage", "By the way, we should check the build."),
+            // Case 2 unsplit (CAM++ saw River on both halves, never misattributed right half to Sage):
+            (
+                "Them",
+                "That makes total sense! By the way, we should check the build.",
+            ),
+            // Case 3 unsplit + `Them` (CAM++ saw Quinn != River on left half):
+            (
+                "Them",
+                "That makes total sense! By the way, we should check the build.",
+            ),
+            // Case 4 unsplit + `Them` (crosstalk on right half):
+            (
+                "Them",
+                "That makes total sense! By the way, we should check the build.",
+            ),
+            // Case 5 unsplit + `Them` (no clause boundary inside turn):
+            (
+                "Them",
+                "We should check the build right after we finish reviewing the deployment logs.",
+            ),
+            // Case 6 unsplit + `Them` (`!` at 0.07 outside `0.55 +- 0.28`):
+            (
+                "Them",
+                "Agreed! Now we should check every single build target across the workspace before shipping tomorrow.",
+            ),
+            // Case 7 rapid `< 1.8 s` turn split cleanly into River + Sage:
+            ("River", "Agreed!"),
+            ("Sage", "Let's ship it."),
+            // Case 8 clause `,` fallback split cleanly into River + Sage:
+            ("River", "Yeah that sounds right,"),
+            ("Sage", "we should check the build tomorrow."),
+            // Case 9 unenrolled second speaker abstains safely to `Them`:
+            ("Them", "Sounds good! I agree."),
+        ]
+    );
+
+    // Parakeet timed path (`native_words` present) stays completely untouched: an unpunctuated
+    // `A -> B` turn with `WordTiming`s still splits at the exact inter-word pause in Phase 1!
+    let timed_words = vec![
+        WordTiming {
+            start_ms: 82_000,
+            end_ms: 83_500,
+            text: "We should check".to_owned(),
+        },
+        WordTiming {
+            start_ms: 83_550,
+            end_ms: 85_400,
+            text: "the build".to_owned(),
+        },
+        WordTiming {
+            start_ms: 85_850,
+            end_ms: 87_800,
+            text: "right after".to_owned(),
+        },
+        WordTiming {
+            start_ms: 87_850,
+            end_ms: 90_000,
+            text: "we review logs".to_owned(),
+        },
+    ];
+    let timed_entry = [TranscriptEntry::new(
+        MeetingSource::System,
+        82_000,
+        90_000,
+        "We should check the build right after we review logs",
+    )];
+    let (t_p1_entries, t_p1_attrs) = resolve_entries(
+        &timed_entry,
+        std::slice::from_ref(&timed_words),
+        &ev,
+        Calibration::Unproven,
+    );
+    let timed_words_after_p1 = vec![timed_words[..2].to_vec(), timed_words[2..].to_vec()];
+    let (t_vp_entries, t_vp_attrs) = refine_with_voiceprints(
+        (&dir, &onnx),
+        t_p1_entries,
+        &timed_words_after_p1,
+        t_p1_attrs,
+        &ev,
+        Calibration::Unproven,
+        &mut cache,
+    );
+    let t_named = name_lines(&t_vp_entries, &t_vp_attrs, &ev);
+    let t_labels = Labels::by_track(&t_named.speakers);
+    let t_shown: Vec<(&str, &str)> = t_named
+        .entries
+        .iter()
+        .map(|e| (t_labels.of(e).as_str(), e.text.as_str()))
+        .collect();
+    assert_eq!(
+        t_shown,
+        vec![
+            ("River", "We should check the build"),
+            ("Sage", "right after we review logs"),
+        ]
+    );
+
+    // Direct `confirm_handoff_half` check on twin / cocktail / opposing-speaker bleed:
+    let mut cands = HashMap::new();
+    cands.insert(
+        p2,
+        (0..4).map(|_| (1_600, unit_emb(1.0, 0.0, 0.0))).collect(),
+    );
+    cands.insert(
+        p3,
+        (0..4).map(|_| (1_600, unit_emb(0.0, 1.0, 0.0))).collect(),
+    );
+    let unit_bank = VoiceBank::from_candidates(&[p2, p3], &cands);
+    assert!(super::confirm_handoff_half(
+        (1_000, 2_200),
+        &Embedding::from_raw(vec![0.45, 0.05, 0.892]).unwrap(),
+        p2,
+        p3,
+        &unit_bank,
+    ));
+    assert!(!super::confirm_handoff_half(
+        (1_000, 2_200),
+        &Embedding::from_raw(vec![0.45, 0.05, 0.892]).unwrap(),
+        p3,
+        p2,
+        &unit_bank,
+    ));
+    assert!(!super::confirm_handoff_half(
+        (1_000, 2_200),
+        &Embedding::from_raw(vec![0.55, 0.50, 0.669]).unwrap(),
+        p2,
+        p3,
+        &unit_bank,
+    ));
+
+    let _ = fs::remove_dir_all(&dir);
+}
