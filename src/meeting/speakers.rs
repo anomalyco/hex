@@ -46,6 +46,8 @@ mod evidence;
 mod fbank;
 mod floor;
 mod handoff;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod meet;
 mod model;
 mod names;
 mod naming;

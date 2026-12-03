@@ -68,3 +68,17 @@ fn blank_attributes_are_left_out_and_long_ones_keep_their_head() {
     assert_eq!(capped.dom_id.unwrap().chars().count(), MAX_STRING_CHARS);
     assert_eq!(capped.dom_classes.len(), MAX_CLASSES);
 }
+
+#[test]
+fn the_window_limit_counts_only_wanted_windows() {
+    // A browser's many other windows come first in z-order; the one wanted
+    // sits after more of them than the limit, and is still found.
+    let windows = (0..MAX_WINDOWS * 3).chain([1_000, 1_001]);
+    assert_eq!(
+        first_wanted(windows, |window| window >= 1_000),
+        [1_000, 1_001]
+    );
+    // And no more than the limit of wanted windows are kept, in order.
+    let kept = first_wanted(0..MAX_WINDOWS * 2, |_| true);
+    assert_eq!(kept, (0..MAX_WINDOWS).collect::<Vec<_>>());
+}
