@@ -215,3 +215,69 @@ fn the_real_v2_onnx_model_answers_as_the_reference_recorded() {
     println!("ONNX 400 words in {:?}", started.elapsed());
     assert_eq!(scored.words.len(), 400);
 }
+
+/// Release-only timing of the production loader and executor, excluding load
+/// and five warmups. HEX_CLEANUP_V2_DIR names the directory containing the INT8
+/// export. Checks all output bits against the single-thread executor first.
+#[test]
+#[ignore = "needs the v2 INT8 export and an idle CPU; run with --release --nocapture"]
+fn cleanup_onnx_four_thread_latency_and_parity() -> Result<(), String> {
+    use tract_linalg::multithread::Executor;
+    let loaded = onnx::Loaded::with_heads(
+        &runtime::folder()
+            .map_err(|e| e.to_string())?
+            .join(onnx::MODEL_INT8),
+        &[
+            "action_logits",
+            "punct_logits",
+            "case_logits",
+            "span_logits",
+        ],
+        Some(44),
+    )?;
+    let pool = Executor::multithread_with_name(4, "cleanup-bench");
+    for n in [32, 64, 200, 256] {
+        let phrase = [
+            42, 18959, 664, 22990, 936, 13, 6968, 13, 5658, 14428, 13, 2184,
+        ];
+        let mut ids: Vec<i32> = (0..n).map(|i| phrase[i % phrase.len()]).collect();
+        ids[0] = 50281;
+        ids[n - 1] = 50282;
+        let reference =
+            onnx::run_heads_with_executor(&loaded, &ids, &[5, 8, 4, 11], Executor::SingleThread)?;
+        let parallel = onnx::run_heads_with_executor(&loaded, &ids, &[5, 8, 4, 11], pool.clone())?;
+        let bits_equal = reference
+            .iter()
+            .flatten()
+            .zip(parallel.iter().flatten())
+            .all(|(a, b)| a.to_bits() == b.to_bits());
+        if !bits_equal {
+            return Err(format!("non-bit-identical outputs at T={n}"));
+        }
+        for _ in 0..5 {
+            std::hint::black_box(onnx::run_heads_with_executor(
+                &loaded,
+                &ids,
+                &[5, 8, 4, 11],
+                pool.clone(),
+            )?);
+        }
+        let mut times = Vec::new();
+        for _ in 0..50 {
+            let t = Instant::now();
+            std::hint::black_box(onnx::run_heads_with_executor(
+                &loaded,
+                &ids,
+                &[5, 8, 4, 11],
+                pool.clone(),
+            )?);
+            times.push(t.elapsed().as_secs_f64() * 1000.);
+        }
+        times.sort_by(f64::total_cmp);
+        println!(
+            "{{\"tokens\":{n},\"threads\":4,\"runs\":50,\"bit_identical\":{bits_equal},\"p50_ms\":{},\"p95_ms\":{}}}",
+            times[24], times[47]
+        );
+    }
+    Ok(())
+}

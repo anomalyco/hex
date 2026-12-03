@@ -23,6 +23,8 @@ use super::super::stage::Skip;
 use super::bpe::Bpe;
 use super::decode::{ACTIONS, CASES, PUNCTS, SPANS, WordLogits};
 use super::runtime::{self, RUNTIME, Scored, TOKENIZER, WARM_UP, Warm};
+#[cfg(test)]
+pub(super) use model::run_heads_with_executor;
 pub(super) use model::{Loaded, run_heads};
 #[cfg(test)]
 use model::{dequantize_dynamic_matmuls, tensor_to_f32};
