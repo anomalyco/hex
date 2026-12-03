@@ -66,9 +66,10 @@ impl KeyboardHooks {
         let mut foreground = ptr::null_mut();
         if !keyboard.is_null() && !mouse.is_null() {
             super::watchdog::install();
-            // Hex's own process registers raw keyboard input (winit's event
-            // loop), so re-arming while a Hex window is in front would
-            // recreate the silencing condition.
+            // winit's event loop registers raw keyboard input for Hex's own
+            // process; Hex drops it (`raw_input`), but re-arming while a Hex
+            // window is in front would recreate the silencing condition if
+            // it came back.
             foreground = unsafe {
                 SetWinEventHook(
                     EVENT_SYSTEM_FOREGROUND,

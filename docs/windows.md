@@ -289,6 +289,11 @@ hex app
   `SW_SHOWNOACTIVATE`, 12 pt from the top or 24 pt above the taskbar. The
   same model, shaders, and overlay run on Linux; on Windows it is only
   type-checked.
+- The same `App::on_window` hook drops the raw keyboard input winit's event
+  loop registers (`windows/raw_input.rs`): Hex reads no device events, and
+  raw keyboard input plus Hex's own `WH_KEYBOARD_LL` hook made Windows stop
+  calling every app's low-level keyboard hook while a Hex window was in
+  front, so NVDA's Insert and Caps Lock commands did nothing there (#3348).
 - The window gets the executable's icon from Rune's `App::on_window` hook
   (its HWND through `WindowHandle::with_raw_handle`) for the taskbar,
   Alt-Tab, and the caption. The native title bar keeps its icon and title,
