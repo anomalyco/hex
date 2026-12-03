@@ -26,7 +26,7 @@ final class FullKeyboardEngine {
     /// while one is down) types the row-1 key below it (`takesStripTouch(at:)`).
     static let stripTouchGuard: TimeInterval = 0.25
     /// How far along the space bar a language swipe must go; a shorter one types a space.
-    static let languageSwipeDistance: CGFloat = 24
+    static let languageSwipeDistance: CGFloat = 40
 
     var shift = ShiftStateMachine()
     var layerState = KeyboardLayerState()

@@ -498,7 +498,7 @@ Gboard switch with a long press on the globe, but a Face ID
 iPhone shows no globe in a third-party keyboard and Hex's space-bar slide is its cursor
 trackpad, so this follows SwiftKey: with two or more languages the cursor slides once the
 space bar was held still for 0.35 s (the hold that starts Apple's trackpad, below), a slide
-before that is a swipe, and one shorter than 24 pt types a space
+before that is a swipe, and one shorter than 40 pt types a space
 (`FullKeyboardEngine.trackpadHoldDelay`, `languageSwipeDistance`).
 The globe key is unchanged. The keyboard comes back in the language it was left in, in
 every app and field, as Apple's keyboards do (black box: a switch in Messages held in

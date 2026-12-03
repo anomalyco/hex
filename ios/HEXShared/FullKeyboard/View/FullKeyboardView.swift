@@ -303,6 +303,7 @@ final class FullKeyboardView: UIView {
         engine.autocorrect.setVocabulary(CustomVocabularySettings().terms)
         engine.autoCapitalizes = FullKeyboardSettings().autoCapitalization
         engine.showsKeyPopups = FullKeyboardSettings().keyPopups
+        StripMotion.animatesSuggestions = FullKeyboardSettings().animateSuggestions
         engine.trackpadSelectionState.enabled = FullKeyboardSettings().twoThumbSelection
         engine.trackpadSelectionState.hapticsEnabled = FullKeyboardSettings().trackpadHaptics
         usesCoreHapticsKeyTicks = FullKeyboardSettings().coreHapticsKeyTicks
@@ -596,6 +597,7 @@ final class FullKeyboardView: UIView {
         }
         engine.korean.isEnabled = FullKeyboardSettings().koreanKeyboard
         engine.showsKeyPopups = FullKeyboardSettings().keyPopups
+        StripMotion.animatesSuggestions = FullKeyboardSettings().animateSuggestions
         engine.autoCapitalizes = FullKeyboardSettings().autoCapitalization
         engine.deletesSwipedWordsLetterByLetter = FullKeyboardSettings().deletesSwipedWordsLetterByLetter
         engine.quickAccentsEnabled = FullKeyboardSettings().quickAccents

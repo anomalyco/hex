@@ -225,7 +225,13 @@ enum StripMotion {
     /// ✕, ✓ and the Hex key start this much smaller and grow into place as they fade in.
     static let controlScale: CGFloat = 0.86
 
-    @MainActor static var reduced: Bool { UIAccessibility.isReduceMotionEnabled || MotionDebug.reduceMotion }
+    /// Settings › Keyboard › Animate suggestions, as the keyboard last synced it
+    /// (`FullKeyboardView.syncSettings`): off, everything here fades as under Reduce Motion.
+    @MainActor static var animatesSuggestions = true
+
+    @MainActor static var reduced: Bool {
+        !animatesSuggestions || UIAccessibility.isReduceMotionEnabled || MotionDebug.reduceMotion
+    }
 
     /// A no-bounce spring. Durations stretch with `--motion-slow` through the window's layer
     /// speed; UIKit counts delays in real time, so those are stretched here. `fresh`: the values

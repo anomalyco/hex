@@ -464,6 +464,7 @@ enum SettingsSnapshotFixture {
         keyboard.keyboardTheme = .automatic
         keyboard.suggestSwearWords = on
         keyboard.keyPopups = true
+        keyboard.animateSuggestions = true
         keyboard.haptics = true
         keyboard.emojiKey = true
         keyboard.emojiSuggestions = true
