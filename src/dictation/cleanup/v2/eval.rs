@@ -1,0 +1,212 @@
+//! Offline NDJSON evaluator. The exact decoder runs without GUI, permissions,
+//! downloads, logging dictated text, or the application's instance lock.
+use super::super::{guard::ProtectedTerms, words::Words};
+#[cfg(target_os = "macos")]
+use super::bpe::Bpe;
+use super::{atoms::Atoms, pipeline, post, runtime, safety::GuardMode, v3};
+use serde::{Deserialize, Serialize};
+use std::{
+    io::{self, BufRead, Write},
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+#[derive(clap::Args)]
+pub(crate) struct Args {
+    #[arg(long)]
+    model_dir: PathBuf,
+    #[arg(long, value_enum, default_value = "pure")]
+    guard_mode: GuardMode,
+    #[arg(long, value_enum, default_value = "qwen3")]
+    asr: v3::config::Asr,
+    #[arg(long)]
+    casual: bool,
+}
+
+#[derive(Deserialize)]
+struct Case {
+    id: serde_json::Value,
+    text: String,
+    #[serde(default)]
+    protected_terms: Vec<String>,
+    asr: Option<v3::config::Asr>,
+    casual: Option<bool>,
+}
+#[derive(Serialize)]
+struct Answer {
+    id: serde_json::Value,
+    rendered: String,
+    actions: Vec<Vec<String>>,
+    trace: Vec<String>,
+    latency_ms: f64,
+}
+
+enum Model {
+    #[cfg(target_os = "macos")]
+    V2(Box<runtime::Warm<super::super::tagger::Loaded>>),
+    #[cfg(not(target_os = "macos"))]
+    V2(Box<runtime::Warm<super::onnx::Loaded>>),
+    V3(Box<v3::runtime::Runtime>),
+}
+impl Model {
+    fn load(folder: &std::path::Path) -> Result<Self, String> {
+        let json =
+            std::fs::read_to_string(folder.join("runtime.json")).map_err(|e| e.to_string())?;
+        let version = serde_json::from_str::<serde_json::Value>(&json)
+            .map_err(|e| e.to_string())?
+            .get("schema_version")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(2);
+        if version == 3 {
+            return v3::runtime::Runtime::load(folder)
+                .map(Box::new)
+                .map(Self::V3);
+        }
+        if version != 2 {
+            return Err(format!("unsupported cleanup schema {version}"));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use super::super::tagger::{compile, load};
+            let path = runtime::compiled(folder, compile).map_err(|e| format!("{e:?}"))?;
+            Ok(Self::V2(Box::new(runtime::Warm {
+                model: load(&path)?,
+                tokenizer: Bpe::from_json(
+                    &std::fs::read_to_string(folder.join("tokenizer.json"))
+                        .map_err(|e| e.to_string())?,
+                )?,
+                settings: runtime::settings(Some(&json))?,
+            })))
+        }
+        #[cfg(not(target_os = "macos"))]
+        super::onnx::load_from(folder)
+            .map(Box::new)
+            .map(Self::V2)
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    fn line(
+        &self,
+        text: &str,
+        mode: GuardMode,
+        asr: v3::config::Asr,
+        casual: bool,
+        protection: (&ProtectedTerms, &post::CompoundVocabulary),
+        deadline: Instant,
+    ) -> Result<(String, Vec<String>), String> {
+        let (terms, compounds) = protection;
+        match self {
+            Self::V3(model) => {
+                if mode != GuardMode::Pure {
+                    return Err("schema 3 supports only pure guard mode".into());
+                }
+                let atoms = Atoms::new(text);
+                let logits = model.score(&atoms.model_words(), asr, casual, deadline)?;
+                let (text, states) = v3::decode(&atoms, &logits, &model.config, asr, terms)?;
+                Ok((
+                    text,
+                    states
+                        .iter()
+                        .map(|&s| super::crf::ACTION_NAMES[s].into())
+                        .collect(),
+                ))
+            }
+            Self::V2(model) => {
+                let words = Words::new(text);
+                let heard: Vec<_> = words.iter().collect();
+                let input: Vec<String> = heard.iter().map(|s| (*s).to_owned()).collect();
+                #[cfg(target_os = "macos")]
+                let scored = runtime::score_before(model, &input, Some(deadline), runtime::run)?;
+                #[cfg(not(target_os = "macos"))]
+                let scored =
+                    runtime::score_before(model, &input, Some(deadline), super::onnx::run)?;
+                let style = casual.then_some(crate::app_settings::DictationStyle::Casual);
+                let (rendered, actions, _) =
+                    pipeline::line(text, &scored, mode, style, terms, compounds)?;
+                Ok((rendered, actions.iter().map(|a| format!("{a:?}")).collect()))
+            }
+        }
+    }
+}
+
+pub(crate) fn run(args: &Args) -> color_eyre::eyre::Result<()> {
+    use color_eyre::eyre::eyre;
+    let model = Model::load(&args.model_dir).map_err(|e| eyre!(e))?;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    for line in io::stdin().lock().lines() {
+        let case: Case = serde_json::from_str(&line?)?;
+        let started = Instant::now();
+        let deadline = started + Duration::from_secs(1);
+        let terms = ProtectedTerms::new(case.protected_terms.iter().map(String::as_str));
+        let compounds =
+            post::CompoundVocabulary::new(case.protected_terms.iter().map(String::as_str));
+        let mut actions = Vec::new();
+        let mut rendered = Vec::new();
+        let mut trace = Vec::new();
+        for line in case.text.split('\n') {
+            if line.trim().is_empty() {
+                rendered.push(line.to_owned());
+                actions.push(Vec::new());
+                continue;
+            }
+            match model.line(
+                line,
+                args.guard_mode,
+                case.asr.unwrap_or(args.asr),
+                case.casual.unwrap_or(args.casual),
+                (&terms, &compounds),
+                deadline,
+            ) {
+                Ok((text, tags)) if Instant::now() < deadline => {
+                    rendered.push(text);
+                    actions.push(tags);
+                }
+                result => {
+                    trace.push(match result {
+                        Err(e) => e,
+                        _ => "cleanup deadline expired".into(),
+                    });
+                    break;
+                }
+            }
+        }
+        let rendered = if trace.is_empty() {
+            pipeline::finish(&rendered.join("\n"))
+        } else {
+            actions.clear();
+            case.text
+        };
+        serde_json::to_writer(
+            &mut out,
+            &Answer {
+                id: case.id,
+                rendered,
+                actions,
+                trace,
+                latency_ms: started.elapsed().as_secs_f64() * 1000.,
+            },
+        )?;
+        writeln!(out)?;
+        out.flush()?;
+    }
+    Ok(())
+}
+
+/// Non-macOS hosts have their own command trees; intercept this offline
+/// command before their GUI, model discovery, and device initialization.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn try_run() -> Option<color_eyre::eyre::Result<()>> {
+    use clap::Parser;
+    let argv: Vec<_> = std::env::args_os().collect();
+    if argv.get(1).is_none_or(|s| s != "dev") || argv.get(2).is_none_or(|s| s != "cleanup-eval") {
+        return None;
+    }
+    #[derive(Parser)]
+    #[command(name = "hex dev cleanup-eval")]
+    struct Cli {
+        #[command(flatten)]
+        args: Args,
+    }
+    let cli = Cli::parse_from(std::iter::once(argv[0].clone()).chain(argv.into_iter().skip(3)));
+    Some(run(&cli.args))
+}

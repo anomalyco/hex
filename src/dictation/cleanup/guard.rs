@@ -186,6 +186,10 @@ impl Policy {
 pub(crate) struct ProtectedTerms(HashSet<String>);
 
 impl ProtectedTerms {
+    pub(crate) fn contains(&self, word: &str) -> bool {
+        self.0.contains(&bare(word))
+    }
+
     /// Terms as the person wrote them. A term of several words protects
     /// each of them, and a single letter protects nothing.
     pub(crate) fn new<'a>(terms: impl IntoIterator<Item = &'a str>) -> Self {
