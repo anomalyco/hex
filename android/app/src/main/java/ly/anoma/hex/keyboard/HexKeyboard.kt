@@ -164,6 +164,7 @@ class HexKeyboard : InputMethodService() {
         if (key == TypingPreferences.FAST_TAPS) engine.fastTapsChanged()
         if (key == TypingPreferences.FAST_TAPS_GAIN) engine.fastTapsGainChanged(feedback.fastTapsGain)
         if (key == TypingPreferences.LETTER_SPACES) engine.letterSpacesChanged()
+        if (key == TypingPreferences.SHIFTED_WORDS) engine.shiftedWordsChanged()
         if (key == TypingPreferences.HEX_KEY_LEFT) view?.hexKeySideChanged()
         if (key == TypingPreferences.USE_IMPORTED_WORDS || key == TypingPreferences.IMPORTED_WORDS) engine.personalWordsChanged()
         if (key == TypingPreferences.CLIPBOARD_HISTORY) clipKeeper.sync()

@@ -261,6 +261,13 @@ internal class KeyboardEngine(
         }
     }
 
+    fun shiftedWordsChanged() {
+        word?.let {
+            it.shiftedWords = feedback.shiftedWords
+            showSuggestions(it)
+        }
+    }
+
     /** Labs › Keyboard › Emoji suggestions changed: the current word's strip follows at once,
      * reading the bundled list then if it was never read. */
     fun emojiSuggestionsChanged() { word?.let { showSuggestions(it) } }
@@ -416,6 +423,7 @@ internal class KeyboardEngine(
                         it.standIn = standIn
                         it.suggestSwearWords = feedback.suggestSwearWords
                         it.letterSpaces = feedback.letterSpaces
+                        it.shiftedWords = feedback.shiftedWords
                         it.addsCapitals = feedback.autoCapitalize
                         it.adaptive = adaptive
                         it.fastTaps = fast
