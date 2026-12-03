@@ -1035,6 +1035,17 @@
       ],
       "summary": "Show Hex's classic slim red recording bar instead of the dot indicator",
       "title": "Classic indicator"
+    },
+    {
+      "added": "2026-12-03",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meet-app-speaker-names",
+      "oses": [
+        "windows"
+      ],
+      "summary": "Name remote speakers in calls you take in the installed Google Meet app, from who its window shows speaking",
+      "title": "Google Meet speaker names"
     }
   ]
 }

@@ -70,6 +70,15 @@ pub fn meeting_radar_terms() -> Vec<String> {
         .clone()
 }
 
+/// Labs › Google Meet speaker names: while a meeting records a
+/// call in a browser, read the installed Google Meet app's window for who is
+/// speaking (Windows; read where the speaker reader starts and at each of
+/// its looks).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn meet_app_speaker_names() -> bool {
+    feature_on(Feature::MeetAppSpeakerNames)
+}
+
 /// Labs › Hide meeting timer in menu bar: while a meeting records on macOS,
 /// omit the elapsed-time text beside Hex's recording icon in the menu bar
 /// (read on each status-item refresh, so toggling takes effect at once).

@@ -110,6 +110,7 @@ impl Feature {
             Self::MeetingShortcut => "Meeting shortcut",
             Self::UnifiedCapture => "Unified capture",
             Self::ClassicIndicator => "Classic indicator",
+            Self::MeetAppSpeakerNames => "Google Meet speaker names",
         }
     }
 
@@ -414,6 +415,9 @@ impl Feature {
             }
             Self::ClassicIndicator => {
                 "Show Hex's classic slim red recording bar instead of the dot indicator"
+            }
+            Self::MeetAppSpeakerNames => {
+                "Name remote speakers in calls you take in the installed Google Meet app, from who its window shows speaking"
             }
         }
     }
