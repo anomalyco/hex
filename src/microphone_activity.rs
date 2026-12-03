@@ -567,12 +567,36 @@ fn display_name(bundle_id: &str, localized_name: Option<String>) -> String {
 }
 
 #[cfg(target_os = "macos")]
+const FACETIME_BUNDLE_ID: &str = "com.apple.FaceTime";
+#[cfg(target_os = "macos")]
+const PHONE_BUNDLE_ID: &str = "com.apple.mobilephone";
+
+#[cfg(all(test, target_os = "macos"))]
 fn resolve_application_with(
+    pid: i32,
+    audio_bundle_id: Option<String>,
+    lookup_running_app: impl FnMut(i32) -> Option<(String, Option<String>)>,
+    lookup_parent_pid: impl FnMut(i32) -> Option<i32>,
+    lookup_running_by_bundle: impl FnMut(&str) -> Option<(i32, String)>,
+) -> Option<ActiveMicrophoneApplication> {
+    resolve_application_with_frontmost(
+        pid,
+        audio_bundle_id,
+        lookup_running_app,
+        lookup_parent_pid,
+        lookup_running_by_bundle,
+        || None,
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_application_with_frontmost(
     pid: i32,
     audio_bundle_id: Option<String>,
     mut lookup_running_app: impl FnMut(i32) -> Option<(String, Option<String>)>,
     mut lookup_parent_pid: impl FnMut(i32) -> Option<i32>,
     mut lookup_running_by_bundle: impl FnMut(&str) -> Option<(i32, String)>,
+    lookup_frontmost_bundle: impl FnOnce() -> Option<String>,
 ) -> Option<ActiveMicrophoneApplication> {
     let direct = lookup_running_app(pid);
     if let Some((ref bundle_id, ref name)) = direct
@@ -613,12 +637,30 @@ fn resolve_application_with(
         current_pid = parent;
     }
 
+    // FaceTime and the Phone app (Wi-Fi Calling, calls relayed from iPhone)
+    // both run call audio through `avconferenced`. Attribute it to whichever
+    // of them is running, preferring the frontmost one when both are.
     if audio_bundle_id.as_deref() == Some("com.apple.avconferenced") {
-        let (facetime_pid, facetime_name) = lookup_running_by_bundle("com.apple.FaceTime")?;
+        let facetime = lookup_running_by_bundle(FACETIME_BUNDLE_ID);
+        let phone = lookup_running_by_bundle(PHONE_BUNDLE_ID);
+        let (bundle_id, (host_pid, host_name)) = match (facetime, phone) {
+            (Some(facetime), Some(phone)) => {
+                if lookup_frontmost_bundle()
+                    .is_some_and(|front| front.eq_ignore_ascii_case(PHONE_BUNDLE_ID))
+                {
+                    (PHONE_BUNDLE_ID, phone)
+                } else {
+                    (FACETIME_BUNDLE_ID, facetime)
+                }
+            }
+            (Some(facetime), None) => (FACETIME_BUNDLE_ID, facetime),
+            (None, Some(phone)) => (PHONE_BUNDLE_ID, phone),
+            (None, None) => return None,
+        };
         return Some(ActiveMicrophoneApplication {
-            pid: facetime_pid,
-            bundle_id: "com.apple.FaceTime".into(),
-            name: facetime_name,
+            pid: host_pid,
+            bundle_id: bundle_id.into(),
+            name: host_name,
         });
     }
 
@@ -671,6 +713,14 @@ pub(crate) fn running_application_by_bundle_id(bundle_id: &str) -> Option<(i32, 
         .or_else(|| canonical_application_name(bundle_id).map(str::to_string))
         .unwrap_or_else(|| bundle_id.to_string());
     Some((pid, name))
+}
+
+#[cfg(target_os = "macos")]
+fn frontmost_bundle_id() -> Option<String> {
+    objc2::rc::autoreleasepool(|_| {
+        let application = objc2_app_kit::NSWorkspace::sharedWorkspace().frontmostApplication()?;
+        Some(application.bundleIdentifier()?.to_string())
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -742,12 +792,13 @@ fn inspect_microphone_applications(
             continue;
         };
         let audio_bundle_id = property_cf_string(process_object, kAudioProcessPropertyBundleID);
-        let Some(application) = resolve_application_with(
+        let Some(application) = resolve_application_with_frontmost(
             pid,
             audio_bundle_id,
             running_application_info,
             parent_pid,
             running_application_by_bundle_id,
+            frontmost_bundle_id,
         ) else {
             continue;
         };
@@ -1112,6 +1163,39 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn attributes_avconferenced_to_phone_when_phone_hosts_the_call() {
+        let running = |facetime: bool| {
+            move |bundle: &str| match bundle {
+                "com.apple.mobilephone" => Some((8200, "Phone".to_string())),
+                "com.apple.FaceTime" if facetime => Some((8000, "FaceTime".to_string())),
+                _ => None,
+            }
+        };
+        let resolve = |facetime: bool, front: Option<&str>| {
+            resolve_application_with_frontmost(
+                8100,
+                Some("com.apple.avconferenced".into()),
+                |_| None,
+                |_| None,
+                running(facetime),
+                || front.map(str::to_string),
+            )
+            .unwrap()
+        };
+
+        let phone_only = resolve(false, None);
+        assert_eq!(phone_only.canonical_bundle_id(), Some("com.apple.mobilephone"));
+        assert_eq!((phone_only.pid, phone_only.name.as_str()), (8200, "Phone"));
+
+        let both_phone_front = resolve(true, Some("com.apple.mobilephone"));
+        assert_eq!(both_phone_front.canonical_bundle_id(), Some("com.apple.mobilephone"));
+
+        let both_other_front = resolve(true, Some("com.apple.Safari"));
+        assert_eq!(both_other_front.canonical_bundle_id(), Some("com.apple.FaceTime"));
     }
 
     #[cfg(target_os = "macos")]
