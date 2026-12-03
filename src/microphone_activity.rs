@@ -1188,14 +1188,23 @@ mod tests {
         };
 
         let phone_only = resolve(false, None);
-        assert_eq!(phone_only.canonical_bundle_id(), Some("com.apple.mobilephone"));
+        assert_eq!(
+            phone_only.canonical_bundle_id(),
+            Some("com.apple.mobilephone")
+        );
         assert_eq!((phone_only.pid, phone_only.name.as_str()), (8200, "Phone"));
 
         let both_phone_front = resolve(true, Some("com.apple.mobilephone"));
-        assert_eq!(both_phone_front.canonical_bundle_id(), Some("com.apple.mobilephone"));
+        assert_eq!(
+            both_phone_front.canonical_bundle_id(),
+            Some("com.apple.mobilephone")
+        );
 
         let both_other_front = resolve(true, Some("com.apple.Safari"));
-        assert_eq!(both_other_front.canonical_bundle_id(), Some("com.apple.FaceTime"));
+        assert_eq!(
+            both_other_front.canonical_bundle_id(),
+            Some("com.apple.FaceTime")
+        );
     }
 
     #[cfg(target_os = "macos")]
