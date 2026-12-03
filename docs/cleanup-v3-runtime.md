@@ -228,3 +228,32 @@ Shipped produces a fail-open trace. Debug builds may select live v2 Pure with
 No v3 checkpoint, download installer, or live v3 selection is included here.
 The next integration must carry real ASR/style metadata and pass checkpoint
 quality and cross-platform parity gates before live use.
+## Linux four-thread measurements
+
+The ignored `cleanup_onnx_four_thread_latency_and_parity` test lives in
+`real_model_tests.rs` and uses the root Cargo manifest and lockfile:
+
+```sh
+HEX_CLEANUP_V2_DIR=/path/to/export \
+  cargo test --release --locked --bin hex \
+  cleanup_onnx_four_thread_latency_and_parity -- --ignored --nocapture
+```
+
+Measured on Linux x86_64, an 8-vCPU AMD EPYC 9554P VM, with Tract 0.23.11 and
+the v2 INT8 export SHA-256
+`1c7094916de39ec87be6c42ffdb6e8437022af08140ef43e184869c149b14b6b`.
+The loader folds exactly 44 projections. The benchmark checks every output
+float bit against a single-thread executor, then measures 50 four-thread
+inferences after five warmups. Load, optimization, and thread-pool creation
+are excluded. Inputs repeat a fixed token sequence with CLS/SEP.
+
+| Tokens | p50 (ms) | p95 (ms) | Four-head bitwise parity |
+| --- | --- | --- | --- |
+| 32 | 12.327 | 13.988 | Exact |
+| 64 | 23.784 | 35.007 | Exact |
+| 200 | 78.795 | 90.696 | Exact |
+| 256 | 92.948 | 104.504 | Exact |
+
+These results miss the proposed p95 targets of 25 ms at T=64 and 55 ms at
+T=200. They establish executor parity and measured latency, not v3 model
+quality or a matched before/after speedup.
