@@ -1,5 +1,5 @@
 //! On-demand download and SHA-256 verification of the 3D-Speaker CAM++ ONNX
-//! model used by Labs › Speaker names.
+//! model used by Speaker names.
 
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};

@@ -29,11 +29,6 @@ pub fn live_typing() -> bool {
     feature_on(Feature::LiveTyping)
 }
 
-/// Live chapters while a meeting records.
-pub fn live_chapters() -> bool {
-    feature_on(Feature::LiveChapters)
-}
-
 /// Stop an offered, calendar, or by-hand call recording once its call app
 /// leaves the microphone (read as each recording's start and every
 /// controller pass while it runs).
@@ -73,17 +68,6 @@ pub fn meeting_radar_terms() -> Vec<String> {
         .read()
         .unwrap_or_else(|error| error.into_inner())
         .clone()
-}
-
-/// Labs › Speaker names: while a meeting records a call in an app Hex can
-/// read (Slack huddles), a reader saves who the app shows speaking, and the
-/// transcript's remote lines take those names (macOS and Windows; read
-/// where a recording would start its speaker reader and at each of the
-/// reader's looks, so nothing is read through Accessibility or UI
-/// Automation with the lab off, and
-/// each time a transcript is named, in the call and after it).
-pub fn meeting_speaker_names() -> bool {
-    feature_on(Feature::MeetingSpeakerNames)
 }
 
 /// Labs › Hide meeting timer in menu bar: while a meeting records on macOS,
@@ -484,19 +468,6 @@ pub fn screenshot_auto_close() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn annotate_replay() -> bool {
     feature_on(Feature::AnnotateReplay)
-}
-
-/// Audio files may be imported as meetings (macOS; read where the Meetings
-/// pane offers Import audio and where an import starts).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn meeting_import() -> bool {
-    feature_on(Feature::MeetingImport)
-}
-
-/// A saved meeting's transcript lines may be deleted (read where the pane
-/// offers selection and where the controller starts an edit).
-pub fn transcript_edits() -> bool {
-    feature_on(Feature::TranscriptEdits)
 }
 
 /// "While dictating" applies only while the default output is speakers

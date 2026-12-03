@@ -1,4 +1,4 @@
-//! Labs › Delete transcript lines: choosing saved turns in the Meetings pane,
+//! Delete transcript lines: choosing saved turns in the Meetings pane,
 //! the selection bar, and the one confirmed request that removes them.
 //!
 //! A displayed turn can cover several published entries; selecting it selects

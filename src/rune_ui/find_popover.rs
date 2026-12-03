@@ -101,6 +101,9 @@ fn reveal(ui: &mut Ui, tx: &mut Tx, link: Link) {
         Link::Lab(lab) => labs::reveal_card(ui, lab, tx),
         Link::Setting(pane, key, advanced) => {
             ui.select_pane(pane, tx);
+            if pane == Pane::Meetings {
+                ui.meetings.view = meetings::View::Settings;
+            }
             if advanced && !ui.advanced.contains(&pane) {
                 ui.advanced.push(pane);
             }

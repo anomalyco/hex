@@ -1901,15 +1901,14 @@ fn deleting_a_meeting_takes_the_menu_then_a_confirmation() {
 }
 
 #[test]
-fn deleting_transcript_lines_needs_the_lab_a_selection_and_a_confirmation() {
-    let mut rt = runtime("meetings", true, PANE_SIZE);
+fn deleting_transcript_lines_needs_a_selection_and_a_confirmation() {
+    let live = runtime("meetings-recording", true, PANE_SIZE);
     assert!(
-        rt.find("meeting-select-lines").is_none(),
-        "the lab is off: no selection UI"
+        live.find("meeting-select-lines").is_none(),
+        "an active recording offers no line deletion"
     );
 
-    rt.state.settings.labs.transcript_edits = true;
-    refresh(&mut rt);
+    let mut rt = runtime("meetings", true, PANE_SIZE);
     tap(&mut rt, "meeting-select-lines");
     assert!(rt.state.meetings.selection.active());
     assert!(texts(&rt).iter().any(|text| text == "0 lines selected"));
@@ -1957,8 +1956,6 @@ fn deleting_transcript_lines_needs_the_lab_a_selection_and_a_confirmation() {
 #[test]
 fn the_selection_bar_only_warns_about_notes_that_exist() {
     let mut rt = runtime("meetings", true, PANE_SIZE);
-    rt.state.settings.labs.transcript_edits = true;
-    refresh(&mut rt);
     let warns = |rt: &Runtime<Ui>| {
         texts(rt)
             .iter()
@@ -1975,10 +1972,52 @@ fn the_selection_bar_only_warns_about_notes_that_exist() {
     tap(&mut rt, "meeting-select-lines");
     assert!(!warns(&rt));
 
-    // Turning the lab off takes the selection away with it.
-    rt.state.settings.labs.transcript_edits = false;
-    refresh(&mut rt);
+    // Selecting a meeting that is still recording takes the selection away.
+    tap(&mut rt, "meeting-preview-live");
     assert!(!rt.state.meetings.selection.active());
+}
+
+#[test]
+fn graduated_meeting_settings_and_import_follow_each_os() {
+    for (scene, speaker_names, import) in [
+        ("mac-settings", true, true),
+        ("windows-settings", true, false),
+        ("portal", false, false),
+    ] {
+        let mut rt = runtime(scene, true, (980.0, 2600.0));
+        rt.state.settings.meetings.enabled = true;
+        rt.state.pane = Pane::Meetings;
+        rt.state.meetings.view = super::super::meetings::View::Settings;
+        refresh(&mut rt);
+        assert_eq!(
+            rt.find("meeting-speaker-names").is_some(),
+            speaker_names,
+            "{scene}: speaker-names"
+        );
+        assert!(
+            rt.find("meeting-live-chapters").is_some(),
+            "{scene}: live-chapters"
+        );
+        assert!(rt.state.settings.meetings.speaker_names);
+        assert!(rt.state.settings.meetings.live_chapters);
+        if speaker_names {
+            tap(&mut rt, "meeting-speaker-names");
+            assert!(!rt.state.settings.meetings.speaker_names);
+        }
+        tap(&mut rt, "meeting-live-chapters");
+        assert!(!rt.state.settings.meetings.live_chapters);
+
+        // Without an active recording, macOS offers Import audio… beside Start recording.
+        rt.state.meetings = super::super::meetings::MeetingsPane::fixture();
+        rt.state.meetings.meetings.retain(|m| !m.status.is_active());
+        rt.state.meetings.view = super::super::meetings::View::Recordings;
+        refresh(&mut rt);
+        assert_eq!(
+            rt.find("import-meeting").is_some(),
+            import,
+            "{scene}: import-meeting"
+        );
+    }
 }
 
 #[test]
@@ -2693,6 +2732,10 @@ fn labs_lists_every_toggle_off_by_default() {
         "lab-learn-from-corrections",
         "lab-clean-up-what-i-say",
         "lab-clean-up-what-i-say-v2",
+        "lab-live-chapters",
+        "lab-meeting-import",
+        "lab-transcript-edits",
+        "lab-meeting-speaker-names",
     ] {
         assert!(rt.find(graduated).is_none(), "{graduated} graduated");
     }
@@ -2700,7 +2743,7 @@ fn labs_lists_every_toggle_off_by_default() {
     for (row, on) in [
         ("lab-voice-filter", settings.experimental.hex_microphone),
         ("lab-live-text", settings.labs.live_text),
-        ("lab-live-chapters", settings.labs.live_chapters),
+        ("lab-meeting-shortcut", settings.labs.meeting_shortcut),
         ("lab-vocabulary-files", settings.labs.vocabulary_files),
         ("lab-cursor-context", settings.labs.cursor_context),
         ("lab-return-to-app", settings.labs.return_to_app),

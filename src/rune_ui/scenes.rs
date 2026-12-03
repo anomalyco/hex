@@ -766,11 +766,10 @@ pub(super) const SCENES: &[Scene] = &[
         ui.meetings.delete_armed = Some("preview-notes".into());
         ui.pane = Pane::Meetings;
     }),
-    // Labs › Delete transcript lines: two saved turns checked, the bar
-    // asking, then its one confirmation.
+    // Delete transcript lines: two saved turns checked, the bar asking,
+    // then its one confirmation.
     ("meetings-select", |ui| {
         *ui = mac_fixture();
-        ui.settings.labs.transcript_edits = true;
         ui.meetings.selection.select_lines(&[
             crate::meeting::TranscriptEntryKey {
                 source: crate::meeting::MeetingSource::System,
@@ -787,7 +786,6 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     ("meetings-select-confirm", |ui| {
         *ui = mac_fixture();
-        ui.settings.labs.transcript_edits = true;
         ui.meetings.selection.select_lines(&[
             crate::meeting::TranscriptEntryKey {
                 source: crate::meeting::MeetingSource::System,
