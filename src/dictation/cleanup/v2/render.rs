@@ -623,6 +623,75 @@ fn render_inner(
     line.trim().to_owned()
 }
 
+/// Model-only ablation: closed-grammar ITN and explicit head edits, with
+/// no guards, stutter collapse, seam repair, or punctuation rescue.
+pub(super) fn render_pure(raw: &str, tags: &[Tag], decode: &Decode) -> String {
+    let words: Vec<_> = raw.split_whitespace().collect();
+    if words.is_empty() {
+        return raw.to_owned();
+    }
+    let offsets: Vec<_> = words
+        .iter()
+        .map(|word| {
+            let start = word.as_ptr() as usize - raw.as_ptr() as usize;
+            start..start + word.len()
+        })
+        .collect();
+    let mut pieces = Vec::new();
+    let mut tails = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        if tags[i].action.is_delete() {
+            i += 1;
+            continue;
+        }
+        let mut end = i + 1;
+        let formatted = if decode.use_itn
+            && let Span::Begin(kind) = tags[i].span
+        {
+            while end < tags.len() && tags[end].span == Span::Inside(kind) {
+                end += 1;
+            }
+            if tags[i..end].iter().all(|tag| !tag.action.is_delete()) {
+                format_with_punctuation(kind, &words[i..end])
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(piece) = formatted {
+            pieces.push(piece);
+        } else {
+            end = i + 1;
+            pieces.push(
+                if decode.apply_case_punct && !super::safety::surface_locked(words[i]) {
+                    recased(words[i], tags[i])
+                } else {
+                    words[i].to_owned()
+                },
+            );
+        }
+        tails.push(end - 1);
+        i = end;
+    }
+    if pieces.is_empty() {
+        return raw.to_owned();
+    }
+    super::clock::clock_times(&mut pieces);
+    let mut out = raw[..offsets[0].start].to_owned();
+    for (at, (piece, &tail)) in pieces.iter().zip(&tails).enumerate() {
+        out.push_str(piece);
+        // Preserve the left survivor's original separator at interior gaps;
+        // preserve the input's trailing whitespace at the end of the line.
+        if at + 1 == pieces.len() {
+            out.push_str(&raw[offsets.last().unwrap().end..]);
+        } else {
+            out.push_str(&raw[offsets[tail].end..offsets[tail + 1].start]);
+        }
+    }
+    out
+}
 #[cfg(test)]
 mod tests {
     use super::super::decode::{Punct, Tag};

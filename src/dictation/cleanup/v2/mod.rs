@@ -14,22 +14,28 @@
 //! missing folder, a late answer, or a failed run pastes the words as heard
 //! and History says why.
 
+mod atoms;
 mod bpe;
 mod budget;
 mod clock;
+mod crf;
 mod decode;
+pub(crate) mod eval;
 mod itn;
 #[cfg(any(not(target_os = "macos"), test))]
 mod onnx;
+mod pipeline;
 mod post;
 mod punct;
 mod render;
 mod runtime;
+mod safety;
 mod seams;
+mod v3;
 
 use std::time::Instant;
 
-use super::guard::{CleanupGuard, Policy, ProtectedTerms};
+use super::guard::ProtectedTerms;
 use super::stage::Skip;
 use super::words::Words;
 use crate::app_settings::DictationStyle;
@@ -241,10 +247,6 @@ fn tagged(
             "the cleanup model answered fewer lines than it was given".into(),
         ));
     }
-    let guard = CleanupGuard {
-        policy: Policy::DESKTOP,
-        protected,
-    };
     let mut scores = scores.into_iter();
     let mut removed = Removed::default();
     let mut changed = 0;
@@ -262,10 +264,18 @@ fn tagged(
                 "the cleanup model answered fewer words than it was given".into(),
             ));
         };
-        let mut tags = decode::tags(&scored.words, &scored.decode);
-        removed.protected += decode::protect(words, &mut tags, &guard);
-        let heard: Vec<&str> = words.iter().collect();
-        for action in render::actions_v22(&heard, &tags, &scored.decode) {
+        let mode = if cfg!(debug_assertions)
+            && std::env::var("HEX_CLEANUP_GUARD_MODE").as_deref() == Ok("pure")
+        {
+            safety::GuardMode::Pure
+        } else {
+            safety::GuardMode::Shipped
+        };
+        let (rendered, actions, restored) =
+            pipeline::line(line, &scored, mode, style, protected, compounds)
+                .map_err(Skip::Failed)?;
+        removed.protected += restored;
+        for action in actions {
             match action {
                 Action::Keep => {}
                 Action::DeleteFiller => removed.fillers += 1,
@@ -274,29 +284,11 @@ fn tagged(
                 Action::DeleteCorrection => removed.corrections += 1,
             }
         }
-        let rendered = compounds.join(&render::render_v22_styled(
-            &heard,
-            &tags,
-            &scored.decode,
-            style,
-        ));
-        if rendered.is_empty() || rendered == heard.join(" ") {
-            cleaned.push((*line).to_owned());
-            continue;
-        }
-        changed += 1;
-        let leading = line.len() - line.trim_start().len();
-        let trailing = line.trim_end().len();
-        cleaned.push(format!(
-            "{}{rendered}{}",
-            &line[..leading],
-            &line[trailing..]
-        ));
+        changed += usize::from(rendered != *line);
+        cleaned.push(rendered);
     }
     let joined = cleaned.join("\n");
-    let normalized = post::normalize_mixed_dot_emails(&joined);
-    let aligned = post::align_email_handles(&normalized);
-    let developer = post::normalize_developer_tokens(&aligned);
+    let developer = pipeline::finish(&joined);
     if developer != joined {
         changed = changed.max(1);
     }

@@ -45,6 +45,7 @@ mod stage;
 mod tagger;
 mod tokenizer;
 mod v2;
+pub(crate) use v2::eval as cleanup_eval;
 mod words;
 
 pub(crate) use chunk::Chunk;

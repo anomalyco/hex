@@ -72,16 +72,11 @@ nonisolated final class CleanupTagger: @unchecked Sendable {
 
     /// Owns `loaded`: every load, prediction, and release runs here, one at a time.
     private let queue = DispatchQueue(label: "anomaly.hex.cleanup-tagger", qos: .userInitiated)
-    private let computeUnits: MLComputeUnits
     private var loaded: Loaded?
     private var memoryWarningObserver: NSObjectProtocol?
 
-    /// The app may use the Neural Engine; the keyboard extension runs on the CPU only, which
-    /// keeps the int8 weights memory-mapped (about 3 MB added) instead of compiling a Neural
-    /// Engine copy while the microphone and speech recognizer are already open. Not the GPU:
-    /// in the simulator its Metal pipeline took 0.8 s to load and added 30 MB.
-    init(computeUnits: MLComputeUnits = CleanupTagger.isKeyboardExtension ? .cpuOnly : .cpuAndNeuralEngine) {
-        self.computeUnits = computeUnits
+    /// CPU-only is a correctness invariant for quantized cleanup models.
+    init() {
         memoryWarningObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didReceiveMemoryWarningNotification,
             object: nil,
@@ -243,7 +238,9 @@ nonisolated final class CleanupTagger: @unchecked Sendable {
         }
         let tokenizer = try CleanupTokenizer(vocabulary: String(contentsOf: vocabularyURL, encoding: .utf8))
         let configuration = MLModelConfiguration()
-        configuration.computeUnits = computeUnits
+        // Weight-only INT8 ModernBERT/GeGLU gives only 44% fixture agreement on
+        // GPU/ANE versus 100% on CPU_ONLY. This is a correctness lock, not a preference.
+        configuration.computeUnits = .cpuOnly
         let model = try MLModel(contentsOf: modelURL, configuration: configuration)
         let state = Loaded(model: model, tokenizer: tokenizer)
         loaded = state
