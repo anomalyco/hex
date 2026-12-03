@@ -965,6 +965,14 @@ fn merge_voice_attributions_matches_reference_across_randomized_and_4h_spans() {
     }
 
     // 4-hour scale check: 6,000 base attributions + 1,000 voiceprint spans.
+    let (base_4h, added_4h) = four_hour_voiceprint_spans();
+    let expected_4h = reference_merge_voice_attributions(&base_4h, &added_4h);
+    assert_eq!(merge_voice_attributions(&[], &base_4h, &added_4h), expected_4h);
+}
+
+/// 6,000 base attributions (every sixth unnamed) and 1,000 voiceprint spans
+/// resolving the unnamed ones: the attribution state at hour 4 of a meeting.
+fn four_hour_voiceprint_spans() -> (Vec<Attribution>, Vec<(Interval, Said)>) {
     let mut base_4h = Vec::with_capacity(6_000);
     let mut added_4h = Vec::with_capacity(1_000);
     for i in 0..6_000_u64 {
@@ -988,11 +996,19 @@ fn merge_voice_attributions_matches_reference_across_randomized_and_4h_spans() {
             ));
         }
     }
-    let expected_4h = reference_merge_voice_attributions(&base_4h, &added_4h);
+    (base_4h, added_4h)
+}
+
+// Wall-clock budgets depend on the machine, so they stay out of the default
+// suite (and the Nix package build); run them with `--run-ignored only`.
+#[test]
+#[ignore = "timing benchmark; run on a quiet machine"]
+fn four_hour_merge_voice_attributions_stays_under_fifty_milliseconds() {
+    let (base_4h, added_4h) = four_hour_voiceprint_spans();
     let started = std::time::Instant::now();
     let actual_4h = merge_voice_attributions(&[], &base_4h, &added_4h);
     let elapsed_ms = started.elapsed().as_secs_f64() * 1_000.0;
-    assert_eq!(actual_4h, expected_4h);
+    assert!(!actual_4h.is_empty());
     assert!(
         elapsed_ms < 50.0,
         "6,000-turn merge_voice_attributions took {elapsed_ms:.2} ms"
@@ -1031,8 +1047,10 @@ fn missing_model_or_wav_falls_back_cleanly_and_writes_zero_files() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[test]
-fn four_hour_rolling_chunk_with_thousand_voiceprints_stays_under_five_milliseconds() {
+/// Streams three hour-4 chunks through the rolling worker with 6,000 turns and
+/// 1,000 voiceprints, checking each snapshot matches the reference path bit for
+/// bit, and returns the mean (reference, incremental) milliseconds per chunk.
+fn four_hour_rolling_with_thousand_voiceprints() -> (f64, f64) {
     use super::super::Speakers;
     use super::super::names::name_lines_prepared;
     use super::super::prepared::PreparedEvidence;
@@ -1143,6 +1161,18 @@ fn four_hour_rolling_chunk_with_thousand_voiceprints_stays_under_five_millisecon
         },
     );
 
+    (before_ms, after_ms)
+}
+
+#[test]
+fn four_hour_rolling_chunk_with_thousand_voiceprints_matches_reference() {
+    four_hour_rolling_with_thousand_voiceprints();
+}
+
+#[test]
+#[ignore = "timing benchmark; run on a quiet machine"]
+fn four_hour_rolling_chunk_with_thousand_voiceprints_stays_under_five_milliseconds() {
+    let (before_ms, after_ms) = four_hour_rolling_with_thousand_voiceprints();
     eprintln!(
         "4h rolling benchmark (6,000 turns, 1,000 voiceprints): before={before_ms:.2} ms/chunk, after={after_ms:.2} ms/chunk"
     );

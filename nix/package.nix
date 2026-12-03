@@ -265,7 +265,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   dontUseCmakeConfigure = true;
   env = buildEnv;
-  # Desktop and installed-model tests are #[ignore]; run the remaining suite.
+  # Desktop, installed-model, and wall-clock timing tests are #[ignore]; run the
+  # remaining suite.
   doCheck = true;
   # Hex's suite keeps process-global state (the lab switches, a model download
   # in flight), while CI and `scripts/check` run nextest, which isolates each
