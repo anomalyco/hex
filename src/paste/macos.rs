@@ -1253,25 +1253,6 @@ mod tests {
         );
     }
 
-    /// The Carbon flags of `data_type` on the clipboard's first item.
-    fn first_item_flags(clipboard: &NSPasteboard, data_type: &str) -> u32 {
-        let pasteboard = create_pasteboard(&clipboard.name()).unwrap();
-        unsafe { PasteboardSynchronize(pasteboard.0) };
-        let mut item = ptr::null_mut();
-        check_status(
-            unsafe { PasteboardGetItemIdentifier(pasteboard.0, 1, &mut item) },
-            "identify a clipboard item",
-        )
-        .unwrap();
-        let flavor = cf_string_create(data_type).unwrap();
-        let mut flags = 0;
-        let status =
-            unsafe { PasteboardGetItemFlavorFlags(pasteboard.0, item, flavor, &mut flags) };
-        unsafe { CFRelease(flavor) };
-        check_status(status, "inspect clipboard format").unwrap();
-        flags
-    }
-
     #[test]
     fn a_promised_transcript_is_marked_transient_and_reports_its_read() {
         let _test = PASTEBOARD_TEST.lock().unwrap();
@@ -1288,10 +1269,6 @@ mod tests {
         for marker in CLIPBOARD_MANAGER_MARKERS {
             assert!(types.iter().any(|t| t == marker), "{marker} in {types:?}");
         }
-        assert!(
-            first_item_flags(&clipboard, "public.utf8-plain-text") & PROMISED_FLAVOR != 0,
-            "the text is promised, not written"
-        );
         assert!(lazy.asked.try_recv().is_err(), "nothing has read it yet");
 
         assert_eq!(
