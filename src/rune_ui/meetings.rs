@@ -557,7 +557,7 @@ fn recording_action(ui: &Ui, p: Paint) -> El {
         ),
     };
     // Importing is a second way in, never a competing main action.
-    if crate::labs::meeting_import() && active.is_none() && !pane.start_pending {
+    if ui.platform.caps.meeting_import && active.is_none() && !pane.start_pending {
         return row()
             .key("meeting-actions")
             .gap(8.0)
@@ -597,7 +597,7 @@ fn mute_control(p: Paint) -> Option<El> {
     })
 }
 
-/// The Labs › Import audio file dialog: one supported audio file.
+/// The Import audio file dialog: one supported audio file.
 fn choose_import(ui: &mut Ui) {
     if ui.meetings.import_chooser.is_some() {
         return;
@@ -1048,18 +1048,16 @@ fn copy_actions(
     ]
 }
 
-/// Whether the pane offers selection for this meeting: the lab is on, and
-/// the meeting is a finished transcript with turns and no summary running.
+/// Whether the pane offers selection for this meeting: Meetings is available,
+/// and the meeting is a finished transcript with turns and no summary running.
 fn selectable(ui: &Ui, meeting: &Meeting) -> bool {
     available(ui)
-        && crate::labs::Feature::TranscriptEdits.on(&ui.settings)
-        && crate::labs::Feature::TranscriptEdits.managed().is_none()
         && meeting.status == Status::Complete
         && !meeting.notes_running
         && !meeting.turns().is_empty()
 }
 
-/// Drops a selection the pane no longer offers, before it is drawn: the lab
+/// Drops a selection the pane no longer offers, before it is drawn: Meetings
 /// went off, the selected meeting left Complete, or its notes started
 /// running. Returns whether anything was dropped.
 pub(super) fn settle_selection(ui: &mut Ui) -> bool {

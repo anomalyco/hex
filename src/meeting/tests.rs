@@ -395,9 +395,9 @@ fn renaming_updates_the_manifest_and_an_unedited_markdown_heading() {
     let renamed = rename_meeting_with(&directory, "  Arcade   planning ", false).unwrap();
     assert_eq!(renamed.title, "Arcade planning");
     assert_eq!(read_manifest(&directory).unwrap().title, "Arcade planning");
-    // Only live chapters read the title's source; with the experiment off
+    // Live chapters read the title's source; with `meetings.live_chapters` off
     // the manifest gains no field.
-    let live_chapters = crate::labs::live_chapters();
+    let live_chapters = crate::app_settings::meeting_live_chapters();
     assert_eq!(
         fs::read_to_string(directory.join("manifest.json"))
             .unwrap()

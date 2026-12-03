@@ -1,5 +1,5 @@
 //! Turning a chosen audio file into a finished meeting on its own worker
-//! thread (macOS; Labs › Import audio). The controller starts one, polls it,
+//! thread (macOS; Meetings › Import audio…). The controller starts one, polls it,
 //! and reports its failure in the Meetings pane.
 use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;

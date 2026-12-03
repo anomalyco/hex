@@ -13,7 +13,6 @@ impl Feature {
             Self::FasterLiveText => "Faster live text",
             Self::FailureNotices => "Failure notices",
             Self::LiveTyping => "Live typing",
-            Self::LiveChapters => "Live chapters",
             Self::TerminalPaste => "Terminal paste",
             Self::KeyboardModelSwitching => "Switch model with keyboard language",
             Self::ModelSwitchShortcut => "Model switch shortcut",
@@ -62,8 +61,6 @@ impl Feature {
             Self::AnnotatePointerScreen => "Record the screen under the pointer",
             Self::Screenshots => "Screenshots",
             Self::AnnotateReplay => "Annotate last 15 seconds",
-            Self::MeetingImport => "Import audio",
-            Self::TranscriptEdits => "Delete transcript lines",
             Self::CapsLockDictation => "Caps Lock dictation",
             Self::OpenCodeInWsl => "OpenCode in WSL",
             Self::ApiProcessing => "Process API transcripts",
@@ -104,7 +101,6 @@ impl Feature {
             Self::MeetingIndicatorDisplay => "Indicator on any display",
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
-            Self::MeetingSpeakerNames => "Speaker names",
             Self::ScreenshotAutoClose => "Auto-close screenshot cards",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
             Self::DictationMenu => "Dictate from menu bar",
@@ -131,7 +127,6 @@ impl Feature {
             Self::LiveTyping => {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"
             }
-            Self::LiveChapters => "Split a meeting's text into chapters while it records",
             Self::TerminalPaste => "Paste with Ctrl+Shift+V so terminals accept it",
             Self::KeyboardModelSwitching => {
                 "When you switch keyboard language, Hex switches to the speech model you picked for it"
@@ -269,12 +264,6 @@ impl Feature {
             Self::AnnotateReplay => {
                 "Save the last 15 seconds of your screen. macOS shows the screen-recording dot the whole time it's on"
             }
-            Self::MeetingImport => {
-                "Add an audio file to Meetings and turn it into text on this Mac"
-            }
-            Self::TranscriptEdits => {
-                "Select lines in a saved meeting transcript and delete them. Summaries, copies, and the Markdown file use what's left"
-            }
             Self::CapsLockDictation => {
                 "Press Caps Lock to start dictating and again to finish. Hex keeps Caps Lock off and uses its light while it records and writes the text"
             }
@@ -398,9 +387,6 @@ impl Feature {
             }
             Self::MiddleMouseDictation => {
                 "Hold the middle mouse button for half a second to start dictating hands-free, and again to finish. Escape cancels"
-            }
-            Self::MeetingSpeakerNames => {
-                "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts"
             }
             Self::ScreenshotAutoClose => {
                 "Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it"

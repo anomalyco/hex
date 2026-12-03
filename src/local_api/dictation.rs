@@ -383,7 +383,10 @@ fn stream_observations<T>(
         }
     }
     while !context.shutdown.load(Ordering::Acquire) {
-        match observations.receiver.recv_timeout(Duration::from_millis(100)) {
+        match observations
+            .receiver
+            .recv_timeout(Duration::from_millis(100))
+        {
             Ok(observation) => {
                 if write_sse(stream, &event(observation)).is_err() {
                     break;

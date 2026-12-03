@@ -621,7 +621,7 @@ pub fn record(
             rolling.floor_transitions(),
         );
         let titles = notes::ProvisionalTitles::start(manifest.id.clone());
-        let live_chapters = crate::labs::live_chapters()
+        let live_chapters = crate::app_settings::meeting_live_chapters()
             .then(|| chapters::LiveChapters::start(manifest.id.clone()));
         println!("Recording '{}' (Ctrl-C to stop)", manifest.title);
         let take_updates = |manifest: &mut MeetingManifest| {
@@ -778,8 +778,7 @@ fn record_chapters(
     }
 }
 
-/// Saves the speaker table the in-call transcript's lines now point into
-/// (Labs › Speaker names).
+/// Saves the speaker table the in-call transcript's lines now point into.
 fn record_speakers(directory: &Path, manifest: &mut MeetingManifest, speakers: Speakers) {
     keep_rename(directory, manifest);
     manifest.speakers = speakers;
@@ -788,20 +787,20 @@ fn record_speakers(directory: &Path, manifest: &mut MeetingManifest, speakers: S
     }
 }
 
-/// Records where the title came from, which only live chapters read; with
-/// the experiment off, a manifest that has neither stays as it was.
+/// Records where the title came from, which live chapters read; with
+/// `meetings.live_chapters` off, a manifest that has neither stays as it was.
 fn set_title_source(manifest: &mut MeetingManifest, source: TitleSource) {
     if manifest.title_source.is_some()
         || !manifest.chapters.is_empty()
-        || crate::labs::live_chapters()
+        || crate::app_settings::meeting_live_chapters()
     {
         manifest.title_source = Some(source);
     }
 }
 
-/// Keeps a rename made while recording (Labs).
+/// Keeps a rename made while recording.
 fn keep_rename(directory: &Path, manifest: &mut MeetingManifest) {
-    if crate::labs::live_chapters() {
+    if crate::app_settings::meeting_live_chapters() {
         adopt_rename(directory, manifest);
     }
 }

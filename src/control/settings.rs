@@ -161,6 +161,18 @@ fn unknown(name: &str) -> ControlError {
             "Settings search no longer needs a lab. Use Cmd+K (Ctrl+K off macOS) in the Hex window.",
         );
     }
+    if name == "labs.transcript_edits" {
+        return ControlError::new(
+            "unknown-setting",
+            "Select lines on finished meeting transcripts no longer needs a lab.",
+        );
+    }
+    if name == "labs.meeting_import" {
+        return ControlError::new(
+            "unknown-setting",
+            "Import audio… in Meetings on macOS no longer needs a lab.",
+        );
+    }
     if let Some((_, replacement)) = RETIRED.iter().find(|(retired, _)| *retired == name) {
         return ControlError::new(
             "unknown-setting",

@@ -423,7 +423,8 @@ pub fn log_launch() {
         live_text = live_text(),
         failure_notices = failure_notices(),
         live_typing = live_typing(),
-        live_chapters = live_chapters(),
+        live_chapters = crate::app_settings::meeting_live_chapters(),
+        speaker_names = crate::app_settings::meeting_speaker_names(),
         typed_text = typed_text(),
         clean_up_what_i_say = crate::app_settings::clean_up_what_i_say(),
         screen_vocabulary = crate::app_settings::screen_vocabulary(),
@@ -463,6 +464,10 @@ mod tests {
             "clean-up-what-i-say-v2",
             "screen-vocabulary",
             "learn-from-corrections",
+            "speaker-names",
+            "live-chapters",
+            "transcript-edits",
+            "meeting-import",
         ] {
             let error = resolve(name, |_| true).unwrap_err().to_string();
             assert!(error.contains("graduated"), "{name}: {error}");
@@ -637,24 +642,6 @@ mod tests {
         assert!(!feature.on(&AppSettings::default()));
         assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
         assert_eq!(Feature::from_name("middle-mouse-dictation"), Some(feature));
-    }
-
-    #[test]
-    fn the_speaker_names_lab_is_a_macos_and_windows_meetings_lab_off_by_default() {
-        let feature = Feature::MeetingSpeakerNames;
-        assert_eq!(feature.name(), "speaker-names");
-        assert_eq!(feature.settings_key(), "labs.meeting_speaker_names");
-        assert_eq!(feature.title(), "Speaker names");
-        assert_eq!(feature.group(), Group::Meetings);
-        assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows]);
-        assert_eq!(feature.added(), 20261127);
-        assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(
-            feature.on_this_os(),
-            cfg!(any(target_os = "macos", target_os = "windows"))
-        );
-        assert_eq!(Feature::from_name("speaker-names"), Some(feature));
     }
 
     #[test]
@@ -879,15 +866,6 @@ mod tests {
             cfg!(target_os = "windows")
         );
         assert_eq!(bank.is_on(Feature::TypedText), cfg!(target_os = "linux"));
-    }
-
-    #[test]
-    fn live_chapters_ships_on_every_os() {
-        assert_eq!(
-            Feature::LiveChapters.oses(),
-            &[Os::Macos, Os::Windows, Os::Linux]
-        );
-        assert!(Feature::LiveChapters.on_this_os());
     }
 
     #[test]

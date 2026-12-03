@@ -1,7 +1,7 @@
 //! The reader, running: one thread beside one recording, plus the floor-handoff
 //! transition detector shared by live rolling chunks and offline WAV rebuilds.
 //!
-//! [`SpeakerReader::start`] is the gate. With Labs › Speaker names off, or
+//! [`SpeakerReader::start`] is the gate. With `meetings.speaker_names` off, or
 //! a call in an app Hex has no adapter for, there is no thread: nothing is
 //! read through Accessibility and no app is asked for its web tree. With a
 //! reader started, turning the lab off ends it at its next look.
@@ -197,7 +197,7 @@ mod live {
 
     impl SpeakerReader {
         /// Starts reading the call app of a recording into `directory`, when
-        /// Labs › Speaker names is on and Hex can read the app. `application`
+        /// `meetings.speaker_names` is on and Hex can read the app. `application`
         /// is the call's canonical bundle id, or nothing for a recording that
         /// knows of no call app. `capture` is the recording's clock, and
         /// `first_audio` when on it the first audio arrived, in microseconds
@@ -216,7 +216,7 @@ mod live {
                 capture,
                 first_audio,
                 transitions,
-                crate::labs::meeting_speaker_names,
+                crate::app_settings::meeting_speaker_names,
             )
         }
 

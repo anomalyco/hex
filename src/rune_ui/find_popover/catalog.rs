@@ -207,6 +207,26 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
     if settings::updates_itself(ui) {
         add(g, "update-channel", true, tr("Update channel"), "");
     }
+    if meetings::available(ui) && ui.settings.meetings.enabled {
+        if caps.meeting_speaker_names {
+            add(
+                Pane::Meetings,
+                "meeting-speaker-names",
+                false,
+                tr("Speaker names"),
+                tr(
+                    "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts",
+                ),
+            );
+        }
+        add(
+            Pane::Meetings,
+            "meeting-live-chapters",
+            false,
+            tr("Live chapters"),
+            tr("Split a meeting's text into chapters while it records"),
+        );
+    }
     all.extend(
         labs::search_entries(ui).map(|(lab, title, about, group)| Entry {
             link: Link::Lab(lab),

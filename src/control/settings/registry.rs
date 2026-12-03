@@ -394,11 +394,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: provisional words in the focused text field as an underlined input-method preedit, and the final text typed there instead of pasted (Linux Wayland)",
     ),
     key(
-        "labs.live_chapters",
-        Kind::Bool,
-        "Labs: chapter meeting transcripts while recording",
-    ),
-    key(
         "labs.stop_any_call_recording",
         Kind::Bool,
         "Labs: an offered or by-hand call recording stops 30 s after its call app leaves the \
@@ -761,16 +756,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: on Wayland, a screen capture records the monitor under the pointer, and each monitor keeps its own screen-cast choice (Linux)",
     ),
     key(
-        "labs.meeting_import",
-        Kind::Bool,
-        "Labs: Meetings offers Import audio…, so a local audio file is transcribed and kept as a meeting (macOS)",
-    ),
-    key(
-        "labs.transcript_edits",
-        Kind::Bool,
-        "Labs: a saved meeting's transcript offers selecting lines and deleting them, and later summaries, copies, search, and the Markdown file use what's left",
-    ),
-    key(
         "labs.meeting_microphone_mute",
         Kind::Bool,
         "Labs: while a meeting records, Mute microphone leaves Hex's microphone out of the recording and Unmute microphone puts it back; the call's own audio keeps recording and transcribing (macOS)",
@@ -784,11 +769,6 @@ pub(super) const KEYS: &[Key] = &[
         "labs.meeting_radar_terms",
         Kind::Json,
         "Labs: watched names or topics for Meeting radar, as a JSON list of strings or comma-separated text (macOS, developer builds)",
-    ),
-    key(
-        "labs.meeting_speaker_names",
-        Kind::Bool,
-        "Labs: while a meeting records a Slack huddle, Hex reads who Slack shows speaking, through Accessibility, and names remote speakers in the transcript, in the call and in the saved copy; what it saw is kept in the meeting's folder (macOS)",
     ),
     key(
         "labs.hide_meeting_menu_bar_timer",
@@ -1027,6 +1007,16 @@ pub(super) const KEYS: &[Key] = &[
         "How long finished meetings keep their audio while their transcripts, notes, summary, and Markdown stay; none follows meetings.retention",
     ),
     key(
+        "meetings.speaker_names",
+        Kind::Bool,
+        "Name remote speakers in meeting transcripts from Slack huddles, using ephemeral in-memory voiceprints that never touch disk; on by default (macOS and Windows)",
+    ),
+    key(
+        "meetings.live_chapters",
+        Kind::Bool,
+        "Split a meeting's text into chapters while it records; on by default",
+    ),
+    key(
         "meetings.stop_when_call_ends",
         Kind::Bool,
         "A meeting recording Hex started on its own stops 30 s after its call app leaves the microphone and goes quiet, unless you keep recording",
@@ -1240,6 +1230,8 @@ pub(super) const RETIRED: &[(&str, &str)] = &[
     ("labs.cleanup_tagger_v2", "clean_up_what_i_say true"),
     ("labs.screen_vocabulary", "screen_vocabulary true"),
     ("labs.learn_from_corrections", "learn_from_corrections true"),
+    ("labs.meeting_speaker_names", "meetings.speaker_names true"),
+    ("labs.live_chapters", "meetings.live_chapters true"),
 ];
 
 /// Settings that act only where Hex has a capability (by its
@@ -1247,13 +1239,12 @@ pub(super) const RETIRED: &[(&str, &str)] = &[
 /// window. The first matching prefix decides.
 pub(super) const NEEDS: &[(&str, &str)] = &[
     ("meetings.calendar.", "calendar"),
+    ("meetings.speaker_names", "meeting_speaker_names"),
     ("meetings.", "meetings"),
-    ("labs.live_chapters", "meetings"),
     ("labs.meeting_shortcut", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),
     ("labs.meeting_radar", "meetings"),
-    ("labs.meeting_speaker_names", "meetings"),
     ("labs.hide_meeting_menu_bar_timer", "meetings"),
     ("labs.meeting_indicator_display", "meetings"),
     ("experimental.hex_microphone", "fun"),

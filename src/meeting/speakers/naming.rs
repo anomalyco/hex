@@ -460,7 +460,7 @@ pub(in crate::meeting) fn name_transcript_timed(
         manifest,
         entries,
         entry_words,
-        crate::labs::meeting_speaker_names(),
+        crate::app_settings::meeting_speaker_names(),
         None,
     )
 }
@@ -583,7 +583,8 @@ impl LiveNames {
     }
 
     pub(in crate::meeting) fn has_pending_changes(&self, directory: &Path) -> bool {
-        crate::labs::meeting_speaker_names() && self.evidence_reader.has_pending_changes(directory)
+        crate::app_settings::meeting_speaker_names()
+            && self.evidence_reader.has_pending_changes(directory)
     }
 
     /// Names `entries`, the whole transcript so far, from what the reader
@@ -598,7 +599,7 @@ impl LiveNames {
             directory,
             entries,
             entry_words,
-            crate::labs::meeting_speaker_names(),
+            crate::app_settings::meeting_speaker_names(),
             None,
         )
     }

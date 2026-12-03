@@ -137,7 +137,7 @@ fn live_typing_note() -> Option<&'static str> {
 
 /// The feature `name` names, if this OS has it and `reaches` admits it.
 /// Features that left Labs: `hex labs` still knows their names.
-const GRADUATED: [(&str, &str); 31] = [
+const GRADUATED: [(&str, &str); 35] = [
     (
         "meetings",
         "meetings graduated: turn on Meetings in the Meetings pane, or hex settings set meetings.enabled true",
@@ -261,6 +261,22 @@ const GRADUATED: [(&str, &str); 31] = [
     (
         "learn-from-corrections",
         "learn-from-corrections graduated: Learn from corrections is on by default in General › Advanced › Dictation on macOS, or hex settings set learn_from_corrections false",
+    ),
+    (
+        "speaker-names",
+        "speaker-names graduated: Speaker names is on by default in Meetings › Settings on macOS and Windows, or hex settings set meetings.speaker_names false",
+    ),
+    (
+        "live-chapters",
+        "live-chapters graduated: Live chapters is on by default in Meetings › Settings, or hex settings set meetings.live_chapters false",
+    ),
+    (
+        "transcript-edits",
+        "transcript-edits graduated: Select lines is always available on finished transcripts in Meetings now",
+    ),
+    (
+        "meeting-import",
+        "meeting-import graduated: Import audio… is always available in Meetings on macOS now",
     ),
 ];
 

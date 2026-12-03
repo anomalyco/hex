@@ -52,19 +52,6 @@
     },
     {
       "added": "2026-10-30",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "live-chapters",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Split a meeting's text into chapters while it records",
-      "title": "Live chapters"
-    },
-    {
-      "added": "2026-10-30",
       "group": "output",
       "groupTitle": "Output",
       "id": "terminal-paste",
@@ -603,30 +590,6 @@
       "title": "Annotate on GNOME"
     },
     {
-      "added": "2026-11-06",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "meeting-import",
-      "oses": [
-        "macos"
-      ],
-      "summary": "Add an audio file to Meetings and turn it into text on this Mac",
-      "title": "Import audio"
-    },
-    {
-      "added": "2026-11-23",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "transcript-edits",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Select lines in a saved meeting transcript and delete them. Summaries, copies, and the Markdown file use what's left",
-      "title": "Delete transcript lines"
-    },
-    {
       "added": "2026-11-07",
       "group": "shortcuts",
       "groupTitle": "Shortcuts",
@@ -1013,18 +976,6 @@
       ],
       "summary": "Hold the middle mouse button for half a second to start dictating hands-free, and again to finish. Escape cancels",
       "title": "Middle mouse dictation"
-    },
-    {
-      "added": "2026-11-27",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "speaker-names",
-      "oses": [
-        "macos",
-        "windows"
-      ],
-      "summary": "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts",
-      "title": "Speaker names"
     },
     {
       "added": "2026-11-30",
