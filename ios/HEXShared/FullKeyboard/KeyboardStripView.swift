@@ -98,7 +98,7 @@ final class KeyboardStripView: UIView {
         }
     }
     /// Where the bar's middle slot centres, from this view's leading edge: the keyboard's middle,
-    /// not this view's, which leaves out the Hex key. Paste and Next keyboard centre on it.
+    /// not this view's, which leaves out the Hex key. Undo dictation, Paste and Next keyboard centre on it.
     var barMidX: CGFloat? { didSet { if barMidX != oldValue { setNeedsLayout() } } }
     /// Where the Full Access hint's two lines may run, in this view's coordinates
     /// (`KeyboardLayout.stripHintBand`): the strip, and on a split keyboard the whole band above
@@ -417,9 +417,11 @@ final class KeyboardStripView: UIView {
         let midY = contentCenterY
         place(statusLabel, CGRect(x: 16, y: max(0, midY - 12), width: max(0, bounds.width - 32), height: 24))
         let chipH = min(34, max(18, min(bounds.height - 2 * pillInset, chipHeight ?? .infinity)))
+        // On the keyboard's middle, as Paste and Next keyboard, kept inside the strip.
+        let midX = barMidX ?? bounds.width / 2
         let chipSize = undoChip.sizeThatFits(CGSize(width: bounds.width, height: chipH))
         place(undoChip, CGRect(
-            x: (bounds.width - chipSize.width) / 2,
+            x: max(0, min(bounds.width - chipSize.width, midX - chipSize.width / 2)),
             y: max(0, midY - chipH / 2),
             width: chipSize.width,
             height: chipH
@@ -433,7 +435,6 @@ final class KeyboardStripView: UIView {
         let gap: CGFloat = 8
         let total = pair ? pasteW + gap + nextSize.width : (pasteShown ? pasteW : nextSize.width)
         // On the keyboard's middle, as the middle slot's word, kept inside the strip.
-        let midX = barMidX ?? bounds.width / 2
         let startX = max(0, min(bounds.width - total, midX - total / 2))
         let chipY = max(0, midY - chipH / 2)
         place(pasteControl, CGRect(x: startX, y: chipY, width: pasteW, height: chipH))
