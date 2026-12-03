@@ -241,6 +241,8 @@
     <string name="fast_taps_detail">快速点击时，每个按键周围的识别范围更大。会根据你撤销的自动更正和你选择的更正，在这台手机上自行调整。</string>
     <string name="letter_spaces">空格键上方的字母可当作空格</string>
     <string name="letter_spaces_detail">在空格键正上方点到的字母可当作漏按的空格，一个词中多次也可以</string>
+    <string name="shifted_words">整个词偏了一个键</string>
+    <string name="shifted_words_detail">整只手偏到旁边一个键打出的词，仍可识别为你想打的词</string>
     <string name="adaptive_touch">自适应触控</string>
     <string name="adaptive_touch_detail">学习你点击每个按键的位置。内容只留在这台手机上，只保存平均位置，不保存你输入的内容。</string>
     <string name="adaptive_touch_learning">正在学习：已有 %1$d/%2$d 次轻点</string>
