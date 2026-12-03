@@ -68,6 +68,7 @@ const VEIL_AREA: f32 = 0.18;
 const VEIL_WINDOW: f32 = 0.07;
 const VEIL_MIN: f32 = 4.0;
 pub(super) const RETICLE: f32 = 22.0;
+const POINTER_DISC: f32 = 18.0;
 const ARM: f32 = 9.0; // 9 + 4 gap + 9
 const ARM_W: f32 = 1.0;
 const TICK: f32 = 6.0;
@@ -393,7 +394,63 @@ pub(super) fn badge(p: Paint, badge: &Badge, alpha: &Live<f32>, reduced: bool) -
     )
 }
 
-/// Completes the unified picker view: badge, reticle or small camera, and bar.
+/// Compact 18 pt pointer disc for Window and Full screen modes: a small camera
+/// silhouette for Screenshot or a crisp record dot for Record.
+fn window_pointer(p: Paint, purpose: BarPurpose) -> El {
+    let k = p.k;
+    let shift = (RETICLE - POINTER_DISC) * 0.5;
+    let mut disc = el()
+        .key("camera")
+        .trace_name("camera")
+        .absolute(shift, shift)
+        .size(POINTER_DISC, POINTER_DISC)
+        .radius(POINTER_DISC * 0.5)
+        .fill(k.c.bg_base)
+        .border(p.hair, k.c.border_base)
+        .a11y_hidden();
+    for shadow in &k.elevation.raised {
+        disc = disc.box_shadow(*shadow);
+    }
+    match purpose {
+        BarPurpose::Shot => {
+            let ink = p.text();
+            disc.child(
+                el().absolute(7.0, 4.75)
+                    .size(4.0, 1.25)
+                    .corners([0.75, 0.75, 0.0, 0.0])
+                    .fill(ink),
+            )
+            .child(
+                el().trace_name("camera-body")
+                    .absolute(4.0, 6.0)
+                    .size(10.0, 7.0)
+                    .radius(1.75)
+                    .fill(ink)
+                    .child(
+                        el().absolute(2.75, 1.25)
+                            .size(4.5, 4.5)
+                            .radius(2.25)
+                            .fill(k.c.bg_base)
+                            .child(
+                                el().absolute(1.25, 1.25)
+                                    .size(2.0, 2.0)
+                                    .radius(1.0)
+                                    .fill(ink),
+                            ),
+                    ),
+            )
+        }
+        BarPurpose::Record => disc.child(
+            el().trace_name("record-dot")
+                .absolute(5.5, 5.5)
+                .size(7.0, 7.0)
+                .radius(3.5)
+                .fill(p.danger()),
+        ),
+    }
+}
+
+/// Completes the unified picker view: badge, reticle or compact pointer, and bar.
 pub(super) fn finish_view(
     root: El,
     layer: El,
@@ -415,11 +472,7 @@ pub(super) fn finish_view(
             })
             .opacity_motion(FADE)
     } else {
-        let shift = (RETICLE - super::CAMERA) * 0.5;
-        super::camera(p)
-            .absolute(shift, shift)
-            .scale(0.6)
-            .a11y_hidden()
+        window_pointer(p, bar_state.purpose)
             .live_offset(&s.camera)
             .opacity(if s.scene.on && !bar_state.over {
                 1.0
