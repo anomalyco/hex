@@ -52,41 +52,6 @@
     },
     {
       "added": "2026-10-30",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "live-chapters",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Split a meeting's text into chapters while it records",
-      "title": "Live chapters"
-    },
-    {
-      "added": "2026-11-12",
-      "group": "dictation",
-      "groupTitle": "Dictation",
-      "id": "screen-vocabulary",
-      "oses": [
-        "macos"
-      ],
-      "summary": "Names in the window you're dictating into help Hex spell them. Never saved",
-      "title": "Words on screen"
-    },
-    {
-      "added": "2026-11-21",
-      "group": "dictation",
-      "groupTitle": "Dictation",
-      "id": "learn-from-corrections",
-      "oses": [
-        "macos"
-      ],
-      "summary": "When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary. It watches only that field, for up to 5 minutes, and never sends it anywhere.",
-      "title": "Learn from corrections"
-    },
-    {
-      "added": "2026-10-30",
       "group": "output",
       "groupTitle": "Output",
       "id": "terminal-paste",
@@ -275,17 +240,6 @@
       ],
       "summary": "Turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal first, then constraints, done when, and open questions as lists",
       "title": "Rewrite as a prompt"
-    },
-    {
-      "added": "2026-11-26",
-      "group": "output",
-      "groupTitle": "Output",
-      "id": "clean-up-what-i-say",
-      "oses": [
-        "macos"
-      ],
-      "summary": "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word",
-      "title": "Clean up what I say"
     },
     {
       "added": "2026-10-31",
@@ -634,30 +588,6 @@
       ],
       "summary": "On GNOME, show Annotate's recording controls and drawing over your screen. Works only while XWayland is already running; Esc can't stop drawing there, so use the pen button or let go of the Annotate key",
       "title": "Annotate on GNOME"
-    },
-    {
-      "added": "2026-11-06",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "meeting-import",
-      "oses": [
-        "macos"
-      ],
-      "summary": "Add an audio file to Meetings and turn it into text on this Mac",
-      "title": "Import audio"
-    },
-    {
-      "added": "2026-11-23",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "transcript-edits",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "Select lines in a saved meeting transcript and delete them. Summaries, copies, and the Markdown file use what's left",
-      "title": "Delete transcript lines"
     },
     {
       "added": "2026-11-07",
@@ -1046,18 +976,6 @@
       ],
       "summary": "Hold the middle mouse button for half a second to start dictating hands-free, and again to finish. Escape cancels",
       "title": "Middle mouse dictation"
-    },
-    {
-      "added": "2026-11-27",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "speaker-names",
-      "oses": [
-        "macos",
-        "windows"
-      ],
-      "summary": "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts",
-      "title": "Speaker names"
     },
     {
       "added": "2026-11-30",

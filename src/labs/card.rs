@@ -13,9 +13,6 @@ impl Feature {
             Self::FasterLiveText => "Faster live text",
             Self::FailureNotices => "Failure notices",
             Self::LiveTyping => "Live typing",
-            Self::LiveChapters => "Live chapters",
-            Self::ScreenVocabulary => "Words on screen",
-            Self::LearnFromCorrections => "Learn from corrections",
             Self::TerminalPaste => "Terminal paste",
             Self::KeyboardModelSwitching => "Switch model with keyboard language",
             Self::ModelSwitchShortcut => "Model switch shortcut",
@@ -32,8 +29,6 @@ impl Feature {
             Self::CleanUpWithAppleIntelligence => "Clean up with Apple Intelligence",
             Self::NeutralVoice => "Neutral voice",
             Self::PromptRewrite => "Rewrite as a prompt",
-            Self::CleanupTagger => "Clean up what I say",
-            Self::CleanupTaggerV2 => "Clean up what I say v2",
             Self::SecondDictationShortcut => "Second dictation shortcut",
             Self::TerminalPasteShortcut => "Terminal paste shortcut",
             Self::SmartSpacing => "Smart spacing",
@@ -66,8 +61,6 @@ impl Feature {
             Self::AnnotatePointerScreen => "Record the screen under the pointer",
             Self::Screenshots => "Screenshots",
             Self::AnnotateReplay => "Annotate last 15 seconds",
-            Self::MeetingImport => "Import audio",
-            Self::TranscriptEdits => "Delete transcript lines",
             Self::CapsLockDictation => "Caps Lock dictation",
             Self::OpenCodeInWsl => "OpenCode in WSL",
             Self::ApiProcessing => "Process API transcripts",
@@ -108,7 +101,6 @@ impl Feature {
             Self::MeetingIndicatorDisplay => "Indicator on any display",
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
-            Self::MeetingSpeakerNames => "Speaker names",
             Self::ScreenshotAutoClose => "Auto-close screenshot cards",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
             Self::DictationMenu => "Dictate from menu bar",
@@ -135,13 +127,6 @@ impl Feature {
             }
             Self::LiveTyping => {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"
-            }
-            Self::LiveChapters => "Split a meeting's text into chapters while it records",
-            Self::ScreenVocabulary => {
-                "Names in the window you're dictating into help Hex spell them. Never saved"
-            }
-            Self::LearnFromCorrections => {
-                "When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary. It watches only that field, for up to 5 minutes, and never sends it anywhere."
             }
             Self::TerminalPaste => "Paste with Ctrl+Shift+V so terminals accept it",
             Self::KeyboardModelSwitching => {
@@ -184,12 +169,6 @@ impl Feature {
             }
             Self::PromptRewrite => {
                 "Turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal first, then constraints, done when, and open questions as lists"
-            }
-            Self::CleanupTagger => {
-                "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word"
-            }
-            Self::CleanupTaggerV2 => {
-                "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer"
             }
             Self::SecondDictationShortcut => {
                 "Another shortcut that dictates like the main one, such as a key on an external keyboard"
@@ -285,12 +264,6 @@ impl Feature {
             }
             Self::AnnotateReplay => {
                 "Save the last 15 seconds of your screen. macOS shows the screen-recording dot the whole time it's on"
-            }
-            Self::MeetingImport => {
-                "Add an audio file to Meetings and turn it into text on this Mac"
-            }
-            Self::TranscriptEdits => {
-                "Select lines in a saved meeting transcript and delete them. Summaries, copies, and the Markdown file use what's left"
             }
             Self::CapsLockDictation => {
                 "Press Caps Lock to start dictating and again to finish. Hex keeps Caps Lock off and uses its light while it records and writes the text"
@@ -415,9 +388,6 @@ impl Feature {
             }
             Self::MiddleMouseDictation => {
                 "Hold the middle mouse button for half a second to start dictating hands-free, and again to finish. Escape cancels"
-            }
-            Self::MeetingSpeakerNames => {
-                "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts"
             }
             Self::ScreenshotAutoClose => {
                 "Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it"

@@ -23,12 +23,12 @@ use super::super::speakers::LiveNames;
 use super::rolling_cache::RollingViewCache;
 use super::{
     AudioPacket, Chunk, ChunkModel, ChunkTranscriber, Chunked, Chunker, ERROR_FILE,
-    MAX_PENDING_AUDIO, PREEMPTED_RETRY, RATE, ROLLING_FILE, RollingCoverage, RollingLine,
-    RollingOutcome, RollingTrack, SLOW_CHUNK, SYSTEM_STALL_MS, TrackTranscript, TranscriptEntry,
-    samples_ms, set_owner_only, source_index, wait_for_dictation,
+    FloorTransitions, MAX_PENDING_AUDIO, MeetingSource, PREEMPTED_RETRY, RATE, ROLLING_FILE,
+    RollingCoverage, RollingLine, RollingOutcome, RollingTrack, SLOW_CHUNK, SYSTEM_STALL_MS,
+    TrackTranscript, TranscriptEntry, samples_ms, set_owner_only, source_index, wait_for_dictation,
 };
 #[cfg(test)]
-use super::{RollingView, join_timed_entries};
+use super::{RollingView, SpokenTranscript, join_timed_entries};
 
 #[cfg(test)]
 type TestNamer =
@@ -57,6 +57,7 @@ pub(super) struct RollingWorker<'a, M> {
     pub(super) envelope: EchoEnvelope,
     pub(super) model: M,
     pub(super) model_failed: bool,
+    floor_transitions: FloorTransitions,
     microphone_shown_ms: u64,
     names: LiveNames,
     view_cache: RollingViewCache,
@@ -80,7 +81,17 @@ pub(super) struct RollingWorker<'a, M> {
 }
 
 impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
+    #[cfg(test)]
     pub(super) fn new(directory: &'a Path, model: M, names: LiveNames) -> Self {
+        Self::with_floor_transitions(directory, model, names, FloorTransitions::default())
+    }
+
+    pub(super) fn with_floor_transitions(
+        directory: &'a Path,
+        model: M,
+        names: LiveNames,
+        floor_transitions: FloorTransitions,
+    ) -> Self {
         Self {
             directory,
             tracks: [None, None],
@@ -88,6 +99,7 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
             envelope: EchoEnvelope::default(),
             model,
             model_failed: false,
+            floor_transitions,
             microphone_shown_ms: 0,
             names,
             view_cache: RollingViewCache::default(),
@@ -112,13 +124,22 @@ impl<'a, M: ChunkTranscriber> RollingWorker<'a, M> {
     }
 
     pub(super) fn ingest(&mut self, incomplete: &[AtomicBool; 2], packet: AudioPacket) {
-        ingest(
+        ingest_with_transitions(
             &mut self.tracks,
             &mut self.pending,
             &mut self.envelope,
             incomplete,
+            &self.floor_transitions,
             packet,
         );
+    }
+
+    pub(super) fn poll_floor_handoffs(&mut self) {
+        if let Some(system) = self.tracks[0].as_mut()
+            && !system.failed
+        {
+            system.poll_floor_handoffs(0, &mut self.pending);
+        }
     }
 
     fn backlog_snapshot_due(&self, now: Instant) -> bool {
@@ -315,9 +336,15 @@ pub(super) fn run_rolling(
     receiver: Receiver<AudioPacket>,
     incomplete: &[AtomicBool; 2],
     names: LiveNames,
+    floor_transitions: FloorTransitions,
 ) -> RollingOutcome {
     crate::transcription::background_priority::deprioritize_background_thread();
-    let mut worker = RollingWorker::new(directory, ChunkModel::new(selection.clone()), names);
+    let mut worker = RollingWorker::with_floor_transitions(
+        directory,
+        ChunkModel::new(selection.clone()),
+        names,
+        floor_transitions,
+    );
     loop {
         let mut disconnected = false;
         loop {
@@ -330,6 +357,7 @@ pub(super) fn run_rolling(
                 }
             }
         }
+        worker.poll_floor_handoffs();
         if disconnected {
             break;
         }
@@ -394,11 +422,30 @@ pub(super) fn run_rolling(
     }
 }
 
+#[cfg(test)]
 pub(super) fn ingest(
     tracks: &mut [Option<RollingTrack>; 2],
     pending: &mut VecDeque<(usize, Chunk)>,
     envelope: &mut EchoEnvelope,
     incomplete: &[AtomicBool; 2],
+    packet: AudioPacket,
+) {
+    ingest_with_transitions(
+        tracks,
+        pending,
+        envelope,
+        incomplete,
+        &FloorTransitions::default(),
+        packet,
+    );
+}
+
+fn ingest_with_transitions(
+    tracks: &mut [Option<RollingTrack>; 2],
+    pending: &mut VecDeque<(usize, Chunk)>,
+    envelope: &mut EchoEnvelope,
+    incomplete: &[AtomicBool; 2],
+    floor_transitions: &FloorTransitions,
     packet: AudioPacket,
 ) {
     let index = source_index(packet.source);
@@ -411,6 +458,11 @@ pub(super) fn ingest(
             resampler,
             sample_rate: packet.sample_rate,
             chunker: Chunker::new(packet.source),
+            floor_transitions: if packet.source == MeetingSource::System {
+                floor_transitions.clone()
+            } else {
+                FloorTransitions::default()
+            },
             base: 0,
             transcript: TrackTranscript::new(packet.source, packet.arrival_us / 1_000),
             fed: 0,
@@ -498,7 +550,7 @@ fn transcribe_pending_step(
     }
     let started = Instant::now();
     let result = match model.transcribe_chunk(&chunk) {
-        Ok(Chunked::Done(transcript)) => Ok(transcript),
+        Ok(Chunked::Done(spoken)) => Ok(spoken),
         Ok(Chunked::Preempted) => {
             pending.push_front((index, chunk));
             return PendingStep::Preempted;
@@ -524,7 +576,11 @@ fn transcribe_pending_step(
         );
     }
     match result {
-        Ok(transcript) => track.transcript.accept(&chunk, transcript),
+        Ok(spoken) => {
+            track
+                .transcript
+                .accept_bounded(&chunk, spoken.transcript, spoken.speech_bounds);
+        }
         Err(error) => {
             tracing::warn!(%error, "rolling meeting chunk failed");
             persist_error(directory, &error);
@@ -635,7 +691,6 @@ pub(in crate::meeting) use tests::bench_four_hour_rolling_with_namer;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::meeting::MeetingSource;
     use crate::transcription::transcript::TranscriptSegment;
 
     struct NumberedTranscriber(usize);
@@ -644,15 +699,18 @@ mod tests {
         fn transcribe_chunk(&mut self, chunk: &Chunk) -> Result<Chunked> {
             self.0 += 1;
             let len_ms = samples_ms(chunk.samples.len()) as i64;
-            Ok(Chunked::Done(Transcript {
-                text: format!("Turn {}.", self.0),
-                segments: vec![TranscriptSegment {
-                    start_ms: 100,
-                    end_ms: len_ms.saturating_sub(100).max(200),
+            Ok(Chunked::Done(
+                Transcript {
                     text: format!("Turn {}.", self.0),
-                }],
-                words: Vec::new(),
-            }))
+                    segments: vec![TranscriptSegment {
+                        start_ms: 100,
+                        end_ms: len_ms.saturating_sub(100).max(200),
+                        text: format!("Turn {}.", self.0),
+                    }],
+                    words: Vec::new(),
+                }
+                .into(),
+            ))
         }
     }
 
@@ -661,6 +719,7 @@ mod tests {
             resampler: StreamingResampler::new(RATE as u32).ok(),
             sample_rate: RATE as u32,
             chunker: Chunker::new(source),
+            floor_transitions: FloorTransitions::default(),
             base: 0,
             transcript: TrackTranscript::new(source, 0),
             fed: 0,
@@ -1076,7 +1135,7 @@ mod tests {
         struct NoopTranscriber;
         impl ChunkTranscriber for NoopTranscriber {
             fn transcribe_chunk(&mut self, _: &Chunk) -> Result<Chunked> {
-                Ok(Chunked::Done(Transcript::default()))
+                Ok(Chunked::Done(SpokenTranscript::default()))
             }
         }
 
@@ -1177,6 +1236,7 @@ mod tests {
             resampler: StreamingResampler::new(RATE as u32).ok(),
             sample_rate: RATE as u32,
             chunker: Chunker::new(source),
+            floor_transitions: FloorTransitions::default(),
             base: 0,
             transcript,
             fed: (settled_4h_ms as usize) * (RATE / 1_000),

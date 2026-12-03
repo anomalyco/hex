@@ -286,34 +286,35 @@ pub fn missing(why: &str, locale: &str, error: Option<&str>) -> MissingTranscrip
     match why {
         "downloading" => MissingTranscript {
             reason: format!(
-                "{model} was still downloading. The audio is saved, and Scrawl adds the \
+                "{model} was still downloading. The audio is saved, and Hex adds the \
                  transcript to this bundle when the download finishes."
             ),
             retry: true,
         },
         "permission" => MissingTranscript {
-            reason: "Speech Recognition is off for Scrawl. The audio is saved, and Scrawl adds \
-                     the transcript to this bundle once it's on (Scrawl Settings › Permissions)."
+            reason: "Speech Recognition is off for Hex. The audio is saved, and Hex adds \
+                     the transcript to this bundle once it's on (System Settings › Privacy & \
+                     Security › Speech Recognition)."
                 .to_owned(),
             retry: true,
         },
         "dictation" => MissingTranscript {
             reason: "Dictation's on-device model isn't on this Mac. Turn on Dictation in System \
-                     Settings › Keyboard, and Scrawl adds the transcript to this bundle once it's \
+                     Settings › Keyboard, and Hex adds the transcript to this bundle once it's \
                      there."
                 .to_owned(),
             retry: true,
         },
         "unsupported" => MissingTranscript {
             reason: format!(
-                "this Mac has no Apple speech model for {locale}. Hex can transcribe instead \
-                 (Scrawl Settings › Recording)."
+                "this Mac has no Apple speech model for {locale}. Hex's dictation model can \
+                 transcribe instead (Hex Settings › Annotate)."
             ),
             retry: false,
         },
         _ => MissingTranscript {
             reason: format!(
-                "{model} couldn't be installed{}. The audio is saved, and Scrawl adds the \
+                "{model} couldn't be installed{}. The audio is saved, and Hex adds the \
                  transcript to this bundle if a later try works.",
                 error.map(|e| format!(" ({e})")).unwrap_or_default()
             ),
@@ -527,12 +528,17 @@ mod tests {
         assert!(dictation.retry && dictation.reason.contains("Turn on Dictation"));
         // macOS 15 without Speech Recognition: transcribed again once it's allowed.
         let off = missing("permission", "en_US", Some("Speech Recognition is off"));
-        assert!(
-            off.retry
-                && off
-                    .reason
-                    .starts_with("Speech Recognition is off for Scrawl.")
-        );
+        assert!(off.retry && off.reason.starts_with("Speech Recognition is off for Hex."));
+        for reason in [
+            &downloading.reason,
+            &unsupported.reason,
+            &failed.reason,
+            &dictation.reason,
+            &off.reason,
+        ] {
+            assert!(!reason.contains("Scrawl"), "{reason}");
+            assert!(reason.contains("Hex"), "{reason}");
+        }
     }
 
     #[test]

@@ -327,6 +327,21 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Bool,
         "Put a space between Chinese characters and English words or numbers; on by default",
     ),
+    key(
+        "clean_up_what_i_say",
+        Kind::Bool,
+        "Clean up English dictations on this computer: removes ums, repeats, and spoken self-corrections and writes spoken numbers, emails, and links as text; on by default",
+    ),
+    key(
+        "screen_vocabulary",
+        Kind::Bool,
+        "Use names and terms visible in the focused window as temporary vocabulary for each dictation; on by default (macOS)",
+    ),
+    key(
+        "learn_from_corrections",
+        Kind::Bool,
+        "Add names corrected in text Hex just pasted to Vocabulary, watching only that field for up to 5 minutes; on by default, nothing leaves this Mac (macOS)",
+    ),
     read_only(
         "transcription_recents",
         Kind::Json,
@@ -379,11 +394,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: provisional words in the focused text field as an underlined input-method preedit, and the final text typed there instead of pasted (Linux Wayland)",
     ),
     key(
-        "labs.live_chapters",
-        Kind::Bool,
-        "Labs: chapter meeting transcripts while recording",
-    ),
-    key(
         "labs.stop_any_call_recording",
         Kind::Bool,
         "Labs: an offered or by-hand call recording stops 30 s after its call app leaves the \
@@ -401,16 +411,6 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Bool,
         "Labs: the menu bar's Vocabulary submenu lists the last five saved terms and offers \
          Add term… and Open vocabulary… (macOS)",
-    ),
-    key(
-        "labs.screen_vocabulary",
-        Kind::Bool,
-        "Labs: use names and terms visible in the focused window as temporary vocabulary for each dictation (macOS)",
-    ),
-    key(
-        "labs.learn_from_corrections",
-        Kind::Bool,
-        "Labs: add names corrected in text Hex just pasted to Vocabulary, watching only that field for up to 5 minutes; nothing leaves this Mac (macOS)",
     ),
     key(
         "labs.cursor_context",
@@ -491,16 +491,6 @@ pub(super) const KEYS: &[Key] = &[
         "labs.skip_short_rewrites",
         Kind::Bool,
         "Labs: paste dictations shorter than a mode's word cutoff without the OpenCode rewrite; set the cutoff for each mode in Modes",
-    ),
-    key(
-        "labs.cleanup_tagger",
-        Kind::Bool,
-        "Labs: remove ums, repeated words, false starts, and spoken self-corrections from English dictations with a small model on this Mac that only removes words; turning it on downloads the 26 MB model at the next dictation (macOS)",
-    ),
-    key(
-        "labs.cleanup_tagger_v2",
-        Kind::Bool,
-        "Labs: clean up English dictations with the next cleanup tagger in place of labs.cleanup_tagger; it also writes spoken numbers, emails, and links as text, and reads its model from the cleanup-v2 folder in Hex's models folder (developer builds)",
     ),
     key(
         "labs.second_dictation_shortcut",
@@ -771,16 +761,6 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: on Wayland, a screen capture records the monitor under the pointer, and each monitor keeps its own screen-cast choice (Linux)",
     ),
     key(
-        "labs.meeting_import",
-        Kind::Bool,
-        "Labs: Meetings offers Import audio…, so a local audio file is transcribed and kept as a meeting (macOS)",
-    ),
-    key(
-        "labs.transcript_edits",
-        Kind::Bool,
-        "Labs: a saved meeting's transcript offers selecting lines and deleting them, and later summaries, copies, search, and the Markdown file use what's left",
-    ),
-    key(
         "labs.meeting_microphone_mute",
         Kind::Bool,
         "Labs: while a meeting records, Mute microphone leaves Hex's microphone out of the recording and Unmute microphone puts it back; the call's own audio keeps recording and transcribing (macOS)",
@@ -794,11 +774,6 @@ pub(super) const KEYS: &[Key] = &[
         "labs.meeting_radar_terms",
         Kind::Json,
         "Labs: watched names or topics for Meeting radar, as a JSON list of strings or comma-separated text (macOS, developer builds)",
-    ),
-    key(
-        "labs.meeting_speaker_names",
-        Kind::Bool,
-        "Labs: while a meeting records a Slack huddle, Hex reads who Slack shows speaking, through Accessibility, and names remote speakers in the transcript, in the call and in the saved copy; what it saw is kept in the meeting's folder (macOS)",
     ),
     key(
         "labs.hide_meeting_menu_bar_timer",
@@ -1037,6 +1012,16 @@ pub(super) const KEYS: &[Key] = &[
         "How long finished meetings keep their audio while their transcripts, notes, summary, and Markdown stay; none follows meetings.retention",
     ),
     key(
+        "meetings.speaker_names",
+        Kind::Bool,
+        "Name remote speakers in meeting transcripts from Slack huddles, using ephemeral in-memory voiceprints that never touch disk; on by default (macOS and Windows)",
+    ),
+    key(
+        "meetings.live_chapters",
+        Kind::Bool,
+        "Split a meeting's text into chapters while it records; on by default",
+    ),
+    key(
         "meetings.stop_when_call_ends",
         Kind::Bool,
         "A meeting recording Hex started on its own stops 30 s after its call app leaves the microphone and goes quiet, unless you keep recording",
@@ -1197,7 +1182,17 @@ pub(super) const CAPTURE_KEYS: &[Key] = &[
     key(
         "capture.routing",
         Kind::Json,
-        "Where captures go among OpenCode sessions: Scrawl's router settings (autoSend, sites, apps, smartRouting, …) as a JSON object",
+        "Where captures go among OpenCode sessions: router settings (autoSend, sites, apps, smartRouting, …) as a JSON object",
+    ),
+    optional(
+        "capture.routing.agent_host",
+        Kind::Text,
+        "SSH host running OpenCode when sessions live on another computer; none uses this computer",
+    ),
+    optional(
+        "capture.routing.agent_opencode",
+        Kind::Text,
+        "The `opencode` command on `capture.routing.agent_host`; none uses direct HTTP over SSH (falling back to `opencode`)",
     ),
     key(
         "capture.show_overlays_in_recordings",
@@ -1236,6 +1231,12 @@ pub(super) const RETIRED: &[(&str, &str)] = &[
     ("labs.meeting_notes_file", "meetings.export.notes_file true"),
     ("labs.expire_meeting_audio", "meetings.audio_retention week"),
     ("labs.yearly_stats", "labs.history_stats true"),
+    ("labs.cleanup_tagger", "clean_up_what_i_say true"),
+    ("labs.cleanup_tagger_v2", "clean_up_what_i_say true"),
+    ("labs.screen_vocabulary", "screen_vocabulary true"),
+    ("labs.learn_from_corrections", "learn_from_corrections true"),
+    ("labs.meeting_speaker_names", "meetings.speaker_names true"),
+    ("labs.live_chapters", "meetings.live_chapters true"),
 ];
 
 /// Settings that act only where Hex has a capability (by its
@@ -1243,18 +1244,19 @@ pub(super) const RETIRED: &[(&str, &str)] = &[
 /// window. The first matching prefix decides.
 pub(super) const NEEDS: &[(&str, &str)] = &[
     ("meetings.calendar.", "calendar"),
+    ("meetings.speaker_names", "meeting_speaker_names"),
     ("meetings.", "meetings"),
-    ("labs.live_chapters", "meetings"),
     ("labs.meeting_shortcut", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),
     ("labs.meeting_radar", "meetings"),
-    ("labs.meeting_speaker_names", "meetings"),
     ("labs.hide_meeting_menu_bar_timer", "meetings"),
     ("labs.meeting_indicator_display", "meetings"),
     ("experimental.hex_microphone", "fun"),
     ("typed_text_hotkey", "typed_text"),
     ("show_dock_icon", "dock_icon"),
+    ("screen_vocabulary", "screen_vocabulary"),
+    ("learn_from_corrections", "learn_from_corrections"),
     ("labs.hide_menu_bar_icon", "dock_icon"),
     ("labs.app_model_switching", "app_model_switching"),
     ("keyboard_model_switching.", "keyboard_model_switching"),

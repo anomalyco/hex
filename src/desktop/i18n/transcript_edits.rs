@@ -1,4 +1,4 @@
-//! Labs › Delete transcript lines: one-language strings for the lab card, the
+//! Delete transcript lines: one-language strings for the selection bar and
 //! selection bar, and its failure notice, kept beside the main language
 //! tables.
 

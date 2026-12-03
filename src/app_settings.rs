@@ -18,6 +18,7 @@ use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection}
 #[cfg(hex_capture)]
 mod capture;
 mod chinese;
+mod dictation_defaults;
 mod dictation_processing;
 mod extra_shortcuts;
 mod hotkeys;
@@ -37,6 +38,9 @@ mod typing_speed;
 #[cfg(hex_capture)]
 pub use capture::*;
 pub use chinese::{ChineseScript, chinese_script, cjk_spacing};
+pub use dictation_defaults::{
+    clean_up_uses_english, clean_up_what_i_say, learn_from_corrections, screen_vocabulary,
+};
 pub use dictation_processing::{
     DictationMode, DictationPostProcessing, DictationProcessingSettings,
 };
@@ -87,6 +91,8 @@ static MEETING_INDICATOR_DISPLAY: OnceLock<RwLock<Option<String>>> = OnceLock::n
 static MEETING_RETENTION: AtomicU8 = AtomicU8::new(RETENTION_UNSET);
 /// [`MeetingRetention::encode`]d; [`RETENTION_UNSET`] until settings apply.
 static MEETING_AUDIO_RETENTION: AtomicU8 = AtomicU8::new(RETENTION_UNSET);
+static MEETING_SPEAKER_NAMES: AtomicBool = AtomicBool::new(meetings::DEFAULT_SPEAKER_NAMES);
+static MEETING_LIVE_CHAPTERS: AtomicBool = AtomicBool::new(meetings::DEFAULT_LIVE_CHAPTERS);
 static MEETING_STOP_WHEN_CALL_ENDS: AtomicBool = AtomicBool::new(false);
 static MEETING_DESCRIPTIVE_FILENAMES: AtomicBool = AtomicBool::new(false);
 static MEETING_NOTES_FILE: AtomicBool = AtomicBool::new(false);
@@ -345,6 +351,12 @@ pub struct AppSettings {
     pub chinese_script: ChineseScript,
     #[serde(default = "chinese::default_cjk_spacing")]
     pub cjk_spacing: bool,
+    #[serde(default = "dictation_defaults::default_clean_up_what_i_say")]
+    pub clean_up_what_i_say: bool,
+    #[serde(default = "dictation_defaults::default_screen_vocabulary")]
+    pub screen_vocabulary: bool,
+    #[serde(default = "dictation_defaults::default_learn_from_corrections")]
+    pub learn_from_corrections: bool,
     /// Where the speech model runs (Linux and Windows).
     pub transcription_device: TranscriptionDevice,
     pub transcription_recents: Vec<TranscriptionSelection>,
@@ -506,6 +518,9 @@ impl Default for AppSettings {
             transcription: default_transcription(),
             chinese_script: ChineseScript::default(),
             cjk_spacing: chinese::default_cjk_spacing(),
+            clean_up_what_i_say: dictation_defaults::default_clean_up_what_i_say(),
+            screen_vocabulary: dictation_defaults::default_screen_vocabulary(),
+            learn_from_corrections: dictation_defaults::default_learn_from_corrections(),
             transcription_device: TranscriptionDevice::Auto,
             transcription_recents: Vec::new(),
             keyboard_model_switching: KeyboardModelSwitching::default(),
@@ -746,8 +761,16 @@ impl AppSettings {
             return;
         };
         let mut warnings = Vec::new();
-        self.capture.routing =
-            scrawl_capture::router_config_from_scrawl(&root, &mut warnings).into();
+        let own_host = self.capture.routing.config().agent_host.clone();
+        let own_opencode = self.capture.routing.config().agent_opencode.clone();
+        let mut imported = scrawl_capture::router_config_from_scrawl(&root, &mut warnings);
+        if own_host.is_some() {
+            imported.agent_host = own_host;
+        }
+        if own_opencode.is_some() {
+            imported.agent_opencode = own_opencode;
+        }
+        self.capture.routing = imported.into();
         // A warning quotes the value it dropped, which may be the Jev key.
         if !warnings.is_empty() {
             tracing::info!(
@@ -891,6 +914,8 @@ impl AppSettings {
             MeetingRetention::encode(self.meetings.audio_retention),
             Ordering::Release,
         );
+        MEETING_SPEAKER_NAMES.store(self.meetings.speaker_names, Ordering::Release);
+        MEETING_LIVE_CHAPTERS.store(self.meetings.live_chapters, Ordering::Release);
         MEETING_STOP_WHEN_CALL_ENDS.store(self.meetings.stop_when_call_ends, Ordering::Release);
         MEETING_DESCRIPTIVE_FILENAMES.store(
             self.meetings.export.descriptive_filenames,
@@ -930,6 +955,7 @@ impl AppSettings {
             self.labs.voice_prompt,
         );
         chinese::apply_chinese_output(self.chinese_script, self.cjk_spacing);
+        dictation_defaults::apply_dictation_defaults(self);
         crate::dictation::vocabulary::apply(&self.vocabulary, self.vocabulary_boost);
     }
 

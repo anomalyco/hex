@@ -29,8 +29,6 @@ use super::{
 pub enum EditRefusal {
     /// No meeting has that id.
     Unknown,
-    /// The transcript edit lab is off.
-    Disabled,
     /// The meeting is still recording.
     Recording,
     /// It is still transcribing.
@@ -52,7 +50,6 @@ impl EditRefusal {
     pub fn message(self) -> &'static str {
         match self {
             Self::Unknown => "No meeting has that id",
-            Self::Disabled => "Labs › Delete transcript lines is off",
             Self::Recording => "Stop the recording before deleting lines",
             Self::Transcribing => "Wait for the transcript to finish before deleting lines",
             Self::Notes => "Wait for the notes to finish before deleting lines",
@@ -112,9 +109,6 @@ impl std::error::Error for EditError {}
 /// can't race the rewrite, and refuses while the meeting records,
 /// transcribes, waits for its final transcript, or writes notes.
 pub fn delete_entries(id: &str, keys: &[TranscriptEntryKey]) -> Result<usize, EditError> {
-    if !crate::labs::transcript_edits() {
-        return Err(EditRefusal::Disabled.into());
-    }
     delete_in(&root().map_err(EditError::Failed)?, id, keys)
 }
 

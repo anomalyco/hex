@@ -819,7 +819,7 @@ pub fn missing_media_reason(dir: &Path) -> Option<String> {
     Some(if days > 0 {
         format!(
             "The bundle's video was cleaned up after {days} days and is in the Trash \
-             (Scrawl menu › Keep Recordings sets how long video is kept)"
+             (Hex Settings › Annotate sets how long video is kept)"
         )
     } else {
         "The bundle's video was cleaned up and is in the Trash".to_owned()
@@ -1300,7 +1300,10 @@ mod tests {
             "cleaned only after the media reached the Trash"
         );
         let reason = missing_media_reason(&old).unwrap();
-        assert!(reason.contains("after 7 days"), "{reason}");
+        assert!(
+            reason.contains("after 7 days") && reason.contains("Hex") && !reason.contains("Scrawl"),
+            "{reason}"
+        );
         let manifest: serde_json::Value =
             serde_json::from_slice(&std::fs::read(old.join("scrawl.json")).unwrap()).unwrap();
         assert_eq!(

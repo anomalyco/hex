@@ -315,7 +315,7 @@ capsule's Undo follows it. Without `--to` it goes where the capture's route
 newest capture only, also saves a rule sending its site or app there, as the
 capsule's ⇧⏎ does. Its reply says what became of it (`Sent to …`,
 `Queued for …` when OpenCode didn't answer, which Hex retries). `route` is
-Scrawl's `route --explain` (`--explain` is accepted); `--ask-jev` asks Jev
+what routing sees and decides (`--explain` is accepted); `--ask-jev` asks Jev
 again, one network call. An unknown capture is refused with `not-found`.
 
 `inspect`, `zoom`, `frames`, and `skill` are Labs › Agent tools for captures
@@ -327,7 +327,7 @@ from PATH when one is installed, as the engine's own `extract_frames_range`
 does. While the lab is off they refuse
 with that switch's name. `inspect [<capture>]` prints `summary.md`; `--marks`
 prints one line per mark (`#2 ✎② 0:09 circled · m2`), or `No marks`; `--json`
-prints `scrawl.json` pretty, or with `--marks` the marks as a JSON array.
+prints `annotation.json` (or legacy `scrawl.json`) pretty, or with `--marks` the marks as a JSON array.
 `zoom [<capture>] (--at <M:SS|secs|phrase> | --mark <n|id> [--frame N])
 [--span secs] [--frames N] [--full]` writes a dense sheet of frames around
 that moment into `<bundle>/zoom/` and prints its path, `0:09.500 → 0:11.500,
@@ -770,7 +770,10 @@ support this lab.
   `capture.enabled`, `capture.hotkey` (default `option+shift+s`),
   `capture.replay_hotkey` (reopen the last capture's capsule),
   `capture.transcriber`, `capture.folder`, `capture.media_days`,
-  `capture.bundle_days`, `capture.routing`, and
+  `capture.bundle_days`, `capture.routing`,
+  `capture.routing.agent_host` (`hex settings set capture.routing.agent_host <ssh-host>`
+  when OpenCode runs on another computer over SSH; `HEX_AGENT_HOST` overrides
+  at runtime), `capture.routing.agent_opencode` (`HEX_AGENT_OPENCODE`), and
   `capture.show_overlays_in_recordings` (default off; on lets screen
   recordings, Hex's captures included, show its overlays). Capture shortcuts
   require a non-modifier key and must not collide with active dictation or

@@ -18,6 +18,7 @@ mod gates;
 #[cfg(test)]
 mod tests;
 mod wav;
+mod wordless;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -31,18 +32,24 @@ use super::evidence::{Interval, ParticipantKey};
 use super::floor::{Floor, POLL_MS};
 use super::names::{AttributionIndex, name_lines_prepared};
 use super::prepared::PreparedEvidence;
-use super::resolve::{Attribution, CONTINUOUS_GAP_MS, Said, Why, WhyNot};
+use super::resolve::{Attribution, Said, Why};
 use crate::meeting::entry::WordTiming;
 use crate::meeting::{MeetingSource, TranscriptEntry};
 use bank::{VoiceBank, enroll_bank};
 #[cfg(test)]
 use cache::MAX_CACHED_SPANS;
-pub(super) use cache::SessionVoiceCache;
+pub(super) use cache::{CarriedVoiceBank, SessionVoiceCache};
 use cache::{ScoreCacheKey, SplitCacheKey, split_signature};
 #[cfg(test)]
-use gates::{LocalOverlapIndex, decide_unnamed_speaker};
-use gates::{UtteranceSignals, decide_unnamed_speaker_with_signals};
+use gates::{
+    LocalOverlapIndex, confirm_handoff_half, decide_unnamed_speaker, dominant_floor_holder,
+};
+use gates::{
+    UtteranceSignals, corrected_spans, decide_sandwich_speaker,
+    decide_unnamed_speaker_with_signals, has_conflicting_speaker, merge_voice_attributions,
+};
 use wav::WavSpanReader;
+use wordless::{clear_split_conflicts, try_floor_wordless_handoff};
 
 /// Hard floor below which neutral zero-ring vocalizations abstain unless
 /// VAD-bounded voiced context confirms >= 750 ms of consistent speech.
@@ -152,9 +159,9 @@ pub(super) fn refine_with_voiceprints_prepared(
         };
         saved
     } else {
-        let heard_clone = {
-            let (heard, _, _, _) = prepared.heard_pair(timing.onset_lag_ms, trim_ms);
-            heard.clone()
+        let (heard_clone, raw_heard_clone) = {
+            let (heard, raw_heard, _, _) = prepared.heard_pair(timing.onset_lag_ms, trim_ms);
+            (heard.clone(), raw_heard.clone())
         };
         let fresh = enroll_bank(
             &entries,
@@ -162,7 +169,7 @@ pub(super) fn refine_with_voiceprints_prepared(
             &key_by_speaker_id,
             &corrected,
             prepared,
-            &heard_clone,
+            (&heard_clone, &raw_heard_clone),
             &embedder,
             &mut wav,
             cache,
@@ -233,23 +240,29 @@ fn apply_voiceprints(
 ) -> (Vec<TranscriptEntry>, Vec<Attribution>) {
     let sys_bounds = system_neighbor_bounds(entries);
     let mut out_entries = Vec::with_capacity(entries.len() + 16);
+    let mut entry_speakers = Vec::with_capacity(entries.len() + 16);
     let mut added_spans: Vec<(Interval, Said)> = Vec::new();
+    let mut split_overrides: Vec<(Interval, ParticipantKey)> = Vec::new();
     let mut prev_remote_speaker: Option<(ParticipantKey, u64)> = None;
 
     for (idx, (entry, named)) in entries.iter().zip(named_entries).enumerate() {
         if entry.source != MeetingSource::System {
             out_entries.push(entry.clone());
+            entry_speakers.push(None);
             continue;
         }
         if let Some(ref sid) = named.speaker {
-            if let Some(&who) = key_by_id.get(sid) {
-                prev_remote_speaker = Some((who, entry.end_ms));
+            let who = key_by_id.get(sid).copied();
+            if let Some(w) = who {
+                prev_remote_speaker = Some((w, entry.end_ms));
             }
             out_entries.push(entry.clone());
+            entry_speakers.push(who);
             continue;
         }
         if overlaps_span(entry.start_ms, entry.end_ms, corrected) {
             out_entries.push(entry.clone());
+            entry_speakers.push(None);
             continue;
         }
 
@@ -257,37 +270,53 @@ fn apply_voiceprints(
             .get(idx)
             .filter(|w| !w.is_empty())
             .map(Vec::as_slice);
-        if let Some([(left_e, left_who), (right_e, right_who)]) =
-            try_voice_split_handoff(entry, native_words, bank, embedder, wav, cache)
-        {
-            added_spans.push((
-                Interval::new(left_e.start_ms, left_e.end_ms.max(left_e.start_ms + 1)),
-                Said::By(left_who, Why::HeldFloor),
-            ));
-            added_spans.push((
-                Interval::new(right_e.start_ms, right_e.end_ms.max(right_e.start_ms + 1)),
-                Said::By(right_who, Why::HeldFloor),
-            ));
+        let silence_after_ms = sys_bounds[idx].1.saturating_sub(entry.end_ms);
+        let split = match native_words {
+            Some(words) => try_voice_split_handoff(entry, words, bank, embedder, wav, cache),
+            None if !unhealthy_mode => try_floor_wordless_handoff(
+                entry,
+                silence_after_ms,
+                bank,
+                prepared,
+                timing,
+                embedder,
+                wav,
+                cache,
+            ),
+            None => None,
+        };
+        if let Some([(left_e, left_who), (right_e, right_who)]) = split {
+            let left_iv = Interval::new(left_e.start_ms, left_e.end_ms.max(left_e.start_ms + 1));
+            let right_iv =
+                Interval::new(right_e.start_ms, right_e.end_ms.max(right_e.start_ms + 1));
+            split_overrides.push((left_iv, left_who));
+            split_overrides.push((right_iv, right_who));
+            added_spans.push((left_iv, Said::By(left_who, Why::HeldFloor)));
+            added_spans.push((right_iv, Said::By(right_who, Why::HeldFloor)));
             prev_remote_speaker = Some((right_who, right_e.end_ms));
             out_entries.push(left_e);
+            entry_speakers.push(Some(left_who));
             out_entries.push(right_e);
+            entry_speakers.push(Some(right_who));
             continue;
         }
 
-        let neighbor_bounds = sys_bounds[idx];
-        if let Some(winner) = score_unnamed_entry(
+        let resolved = score_unnamed_entry(
             entry,
-            neighbor_bounds,
+            sys_bounds[idx],
             corrected,
             bank,
             prepared,
             timing,
             unhealthy_mode,
             prev_remote_speaker,
+            None,
             embedder,
             wav,
             cache,
-        ) {
+        )
+        .filter(|&w| !has_conflicting_speaker(entry.start_ms, entry.end_ms, w, attributions));
+        if let Some(winner) = resolved {
             added_spans.push((
                 Interval::new(entry.start_ms, entry.end_ms.max(entry.start_ms + 1)),
                 Said::By(winner, Why::HeldFloor),
@@ -295,14 +324,114 @@ fn apply_voiceprints(
             prev_remote_speaker = Some((winner, entry.end_ms));
         }
         out_entries.push(entry.clone());
+        entry_speakers.push(resolved);
+    }
+
+    if !unhealthy_mode {
+        bridge_acoustic_sandwiches(
+            &out_entries,
+            &mut entry_speakers,
+            &mut added_spans,
+            attributions,
+            corrected,
+            bank,
+            prepared,
+            timing,
+            embedder,
+            wav,
+            cache,
+        );
     }
 
     if added_spans.is_empty() {
         return (out_entries, attributions.to_vec());
     }
 
-    let merged_attributions = merge_voice_attributions(&out_entries, attributions, &added_spans);
+    let cleaned_base;
+    let base_attrs = if split_overrides.is_empty() {
+        attributions
+    } else {
+        cleaned_base = clear_split_conflicts(attributions, &split_overrides);
+        &cleaned_base
+    };
+    let merged_attributions = merge_voice_attributions(&out_entries, base_attrs, &added_spans);
     (out_entries, merged_attributions)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bridge_acoustic_sandwiches(
+    out_entries: &[TranscriptEntry],
+    entry_speakers: &mut [Option<ParticipantKey>],
+    added_spans: &mut Vec<(Interval, Said)>,
+    attributions: &[Attribution],
+    corrected: &[Interval],
+    bank: &VoiceBank,
+    prepared: &mut PreparedEvidence,
+    timing: Timing,
+    embedder: &CampPlus,
+    wav: &mut WavSpanReader,
+    cache: &mut SessionVoiceCache,
+) {
+    let sys_idx: Vec<usize> = out_entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| (e.source == MeetingSource::System).then_some(i))
+        .collect();
+    for win in sys_idx.windows(3) {
+        let [prev_i, cur_i, next_i] = *win else {
+            continue;
+        };
+        if entry_speakers[cur_i].is_some() {
+            continue;
+        }
+        let (Some(a), Some(next_a)) = (entry_speakers[prev_i], entry_speakers[next_i]) else {
+            continue;
+        };
+        if a != next_a {
+            continue;
+        }
+        let (prev_e, cur, next_e) = (
+            &out_entries[prev_i],
+            &out_entries[cur_i],
+            &out_entries[next_i],
+        );
+        let dur_ms = cur.end_ms.saturating_sub(cur.start_ms);
+        let gap_before = cur.start_ms.saturating_sub(prev_e.end_ms);
+        let gap_after = next_e.start_ms.saturating_sub(cur.end_ms);
+        if !(120..=2_500).contains(&dur_ms)
+            || gap_before > 2_500
+            || gap_after > 2_500
+            || gap_before + gap_after > 2_500
+            || overlaps_span(cur.start_ms, cur.end_ms, corrected)
+            || has_conflicting_speaker(cur.start_ms, cur.end_ms, a, attributions)
+        {
+            continue;
+        }
+        let bounds = (
+            prev_e.end_ms.min(cur.start_ms),
+            next_e.start_ms.max(cur.end_ms),
+        );
+        if let Some(winner) = score_unnamed_entry(
+            cur,
+            bounds,
+            corrected,
+            bank,
+            prepared,
+            timing,
+            false,
+            Some((a, prev_e.end_ms)),
+            Some(a),
+            embedder,
+            wav,
+            cache,
+        ) {
+            added_spans.push((
+                Interval::new(cur.start_ms, cur.end_ms.max(cur.start_ms + 1)),
+                Said::By(winner, Why::HeldFloor),
+            ));
+            entry_speakers[cur_i] = Some(winner);
+        }
+    }
 }
 
 /// For each entry index, returns `(prev_system_end_ms, next_system_start_ms)`
@@ -362,6 +491,7 @@ fn score_unnamed_entry(
     timing: Timing,
     unhealthy_mode: bool,
     prev_remote: Option<(ParticipantKey, u64)>,
+    sandwich_speaker: Option<ParticipantKey>,
     embedder: &CampPlus,
     wav: &mut WavSpanReader,
     cache: &mut SessionVoiceCache,
@@ -400,6 +530,7 @@ fn score_unnamed_entry(
             unhealthy_mode,
             local_overlap_clean,
             prev_speaker_near,
+            sandwich_speaker,
         });
     if let Some(ref key) = memo_key
         && let Some(cached) = cache.get_score(key)
@@ -416,6 +547,7 @@ fn score_unnamed_entry(
         local_overlap_clean,
         unhealthy_mode,
         prev_remote,
+        sandwich_speaker,
         embedder,
         wav,
         cache,
@@ -436,6 +568,7 @@ fn compute_unnamed_entry(
     local_overlap_clean: bool,
     unhealthy_mode: bool,
     prev_remote: Option<(ParticipantKey, u64)>,
+    sandwich_speaker: Option<ParticipantKey>,
     embedder: &CampPlus,
     wav: &mut WavSpanReader,
     cache: &mut SessionVoiceCache,
@@ -511,10 +644,28 @@ fn compute_unnamed_entry(
             {
                 return None;
             }
+        } else if dur_ms >= 1_200
+            && super::handoff::floor_wordless_handoff(entry, (heard, raw_heard), u64::MAX)
+                .is_some_and(|h| {
+                    !bank.profiles.iter().any(|p| p.key == h.first_speaker)
+                        || !bank.profiles.iter().any(|p| p.key == h.second_speaker)
+                })
+        {
+            return None;
         }
         (emb, dur_ms, false)
     };
 
+    if let Some(target) = sandwich_speaker {
+        return decide_sandwich_speaker(
+            (entry.start_ms, entry.end_ms),
+            effective_dur_ms,
+            &emb,
+            target,
+            bank,
+            (heard, raw_heard),
+        );
+    }
     let signals = UtteranceSignals {
         effective_dur_ms,
         vad_expanded_clean,
@@ -533,50 +684,28 @@ fn compute_unnamed_entry(
 
 fn try_voice_split_handoff(
     entry: &TranscriptEntry,
-    native_words: Option<&[WordTiming]>,
+    words: &[WordTiming],
     bank: &VoiceBank,
     embedder: &CampPlus,
     wav: &mut WavSpanReader,
     cache: &mut SessionVoiceCache,
 ) -> Option<[(TranscriptEntry, ParticipantKey); 2]> {
     let dur_ms = entry.end_ms.saturating_sub(entry.start_ms);
-    if bank.profiles.len() < 2 {
+    if bank.profiles.len() < 2 || words.len() < 2 || dur_ms < 900 {
         return None;
     }
-    let sig_words: &[WordTiming] = match native_words {
-        Some(words) => {
-            if words.len() < 2 || dur_ms < 900 {
-                return None;
-            }
-            words
-        }
-        None => {
-            if dur_ms < 2_200 || entry.text.split_whitespace().take(4).count() < 4 {
-                return None;
-            }
-            &[]
-        }
-    };
     let split_key =
         (cache.bank_epoch() > 0 && wav.covers_ms(entry.end_ms)).then(|| SplitCacheKey {
             bank_epoch: cache.bank_epoch(),
             start_ms: entry.start_ms,
             end_ms: entry.end_ms,
-            sig_hash: split_signature(entry, sig_words),
+            sig_hash: split_signature(entry, words),
         });
     if let Some(ref key) = split_key
         && let Some(cached) = cache.get_split(key)
     {
         return cached;
     }
-    let fallback_words;
-    let words = match native_words {
-        Some(words) => words,
-        None => {
-            fallback_words = super::handoff::proportional_words(entry);
-            &fallback_words
-        }
-    };
     let out = compute_voice_split_handoff(entry, dur_ms, words, bank, embedder, wav, cache);
     if let Some(key) = split_key {
         cache.insert_split(key, out.clone());
@@ -661,144 +790,6 @@ fn compute_voice_split_handoff(
     )?;
     let (left, right) = super::handoff::split_entries_at_cut(words, cut);
     Some([(left, first_spk), (right, second_spk)])
-}
-
-fn is_protected_attribution(said: Said) -> bool {
-    matches!(said, Said::By(..) | Said::ByNobody(WhyNot::Corrected))
-}
-
-/// Carves newly resolved voiceprint spans directly into `base_attributions`
-/// without disturbing any Phase 1 named entry or user correction outside `added`.
-fn merge_voice_attributions(
-    _entries: &[TranscriptEntry],
-    base_attributions: &[Attribution],
-    added: &[(Interval, Said)],
-) -> Vec<Attribution> {
-    if added.is_empty() {
-        return coalesce_attributions(base_attributions.to_vec());
-    }
-
-    let mut raw_cuts: Vec<(u64, u64)> = added
-        .iter()
-        .map(|&(span, _)| (span.start_ms(), span.end_ms()))
-        .collect();
-    raw_cuts.sort_unstable();
-    let mut cuts: Vec<(u64, u64)> = Vec::with_capacity(raw_cuts.len());
-    for (s, e) in raw_cuts {
-        match cuts.last_mut() {
-            Some(last) if s < last.1 || (s == last.1 && s < e && last.0 < last.1) => {
-                last.1 = last.1.max(e);
-            }
-            Some(last) if *last == (s, e) => {}
-            _ => cuts.push((s, e)),
-        }
-    }
-
-    let base_sorted = base_attributions.windows(2).all(|w| {
-        (w[0].span.start_ms(), w[0].span.end_ms()) <= (w[1].span.start_ms(), w[1].span.end_ms())
-    });
-    let sorted_base;
-    let base = if base_sorted {
-        base_attributions
-    } else {
-        sorted_base = {
-            let mut v = base_attributions.to_vec();
-            v.sort_by_key(|a| (a.span.start_ms(), a.span.end_ms()));
-            v
-        };
-        &sorted_base
-    };
-
-    let mut out = Vec::with_capacity(base.len() + added.len() * 2);
-    let mut cut_cursor = 0usize;
-    for &attr in base {
-        if is_protected_attribution(attr.said) {
-            out.push(attr);
-            continue;
-        }
-        let (mut cur_start, a_end) = (attr.span.start_ms(), attr.span.end_ms());
-        while cut_cursor < cuts.len()
-            && (cuts[cut_cursor].1 < cur_start
-                || (cuts[cut_cursor].1 == cur_start && cuts[cut_cursor].0 < cuts[cut_cursor].1))
-        {
-            cut_cursor += 1;
-        }
-        if cur_start == a_end {
-            let inside = cuts
-                .get(cut_cursor)
-                .is_some_and(|&(cs, ce)| cs < cur_start && cur_start < ce);
-            if !inside {
-                out.push(attr);
-            }
-            continue;
-        }
-        let mut j = cut_cursor;
-        while j < cuts.len() && cuts[j].0 < a_end {
-            let (cs, ce) = cuts[j];
-            if ce <= cur_start {
-                j += 1;
-                continue;
-            }
-            if cur_start < cs {
-                out.push(Attribution {
-                    span: Interval::new(cur_start, cs),
-                    said: attr.said,
-                });
-            }
-            cur_start = cur_start.max(ce);
-            if cur_start >= a_end {
-                break;
-            }
-            j += 1;
-        }
-        if cur_start < a_end {
-            out.push(Attribution {
-                span: Interval::new(cur_start, a_end),
-                said: attr.said,
-            });
-        }
-    }
-
-    for &(span, voice_said) in added {
-        out.push(Attribution {
-            span,
-            said: voice_said,
-        });
-    }
-    out.sort_by_key(|a| (a.span.start_ms(), a.span.end_ms()));
-    coalesce_attributions(out)
-}
-
-fn coalesce_attributions(current: Vec<Attribution>) -> Vec<Attribution> {
-    let mut merged: Vec<Attribution> = Vec::with_capacity(current.len());
-    for attr in current {
-        match merged.last_mut() {
-            Some(last)
-                if last.said == attr.said
-                    && attr.span.start_ms() < last.span.end_ms() + CONTINUOUS_GAP_MS =>
-            {
-                last.span = Interval::new(
-                    last.span.start_ms(),
-                    last.span.end_ms().max(attr.span.end_ms()),
-                );
-            }
-            _ => merged.push(attr),
-        }
-    }
-    merged
-}
-
-fn corrected_spans(attributions: &[Attribution]) -> Vec<Interval> {
-    attributions
-        .iter()
-        .filter(|attr| {
-            matches!(
-                attr.said,
-                Said::By(_, Why::Corrected) | Said::ByNobody(WhyNot::Corrected)
-            )
-        })
-        .map(|attr| attr.span)
-        .collect()
 }
 
 pub(super) fn overlaps_span(start_ms: u64, end_ms: u64, spans: &[Interval]) -> bool {

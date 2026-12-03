@@ -183,7 +183,10 @@ login/logout lifecycle. Systemd restarts a crashed Hex (`Restart=on-failure`)
 without a window; after **Update**, the restarted Hex reopens the window.
 There is one Hex per user: a launch from another desktop session restarts the
 supervised unit in the new session, and refuses to take over an unsupervised
-one (quit it first).
+one (quit it first). An unsupervised Hex (no unit, as in a Flatpak) quits like
+`hex quit` when its running display connection breaks (logout, compositor
+exit), so the next session's launch starts it fresh; a display, GPU, or window
+that fails to open still leaves dictation running without the window.
 
 The socket is owner-only in Hex's data directory, with same-user peer
 credentials, versioned bounded frames, bounded queues, and I/O deadlines. It is

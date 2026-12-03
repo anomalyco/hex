@@ -95,7 +95,7 @@ Source: "{#Console}"; DestDir: "{app}\bin"; DestName: "hex.com"; Flags: ignoreve
 Source: "..\..\resources\windows\hex.ico"; DestDir: "{app}\uninstall"; Flags: ignoreversion
 
 [Icons]
-Name: "{userprograms}\Hex"; Filename: "{app}\versions\{#AppVersion}\hex.exe"; Parameters: "app"; WorkingDir: "{app}\versions\{#AppVersion}"; Comment: "Hex managed install"
+Name: "{userprograms}\Hex"; Filename: "{app}\versions\{#AppVersion}\hex.exe"; Parameters: "app"; WorkingDir: "{%USERPROFILE|{app}}"; Comment: "Hex managed install"
 
 [Run]
 Filename: "{app}\versions\{#AppVersion}\hex.exe"; Parameters: "app"; Description: "Open Hex"; Flags: postinstall nowait skipifsilent
@@ -140,6 +140,58 @@ begin
   Result := '';
 end;
 
+function MoveFileExW(lpExistingFileName, lpNewFileName: String; dwFlags: DWORD): BOOL;
+  external 'MoveFileExW@kernel32.dll stdcall';
+function CreateFileW(
+  lpFileName: String;
+  dwDesiredAccess, dwShareMode: DWORD;
+  lpSecurityAttributes: Longint;
+  dwCreationDisposition, dwFlagsAndAttributes: DWORD;
+  hTemplateFile: THandle): THandle;
+  external 'CreateFileW@kernel32.dll stdcall';
+function FlushFileBuffers(hFile: THandle): BOOL;
+  external 'FlushFileBuffers@kernel32.dll stdcall';
+function CloseHandle(hObject: THandle): BOOL;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+const
+  HEX_MOVEFILE_REPLACE_EXISTING = $1;
+  HEX_MOVEFILE_WRITE_THROUGH = $8;
+  HEX_GENERIC_WRITE = $40000000;
+  HEX_FILE_SHARE_READ = $1;
+  HEX_FILE_SHARE_WRITE = $2;
+  HEX_OPEN_EXISTING = 3;
+  HEX_FILE_ATTRIBUTE_NORMAL = $80;
+  HEX_INVALID_HANDLE_VALUE = -1;
+
+{ Flushes a newly extracted binary so the first launch does not stall waiting
+  for Windows to flush dirty file-cache pages before image mapping. }
+procedure FlushBinary(Path: String);
+var
+  Handle: THandle;
+begin
+  Handle := CreateFileW(Path, HEX_GENERIC_WRITE, HEX_FILE_SHARE_READ or HEX_FILE_SHARE_WRITE,
+    0, HEX_OPEN_EXISTING, HEX_FILE_ATTRIBUTE_NORMAL, 0);
+  if Handle <> HEX_INVALID_HANDLE_VALUE then
+  begin
+    try
+      FlushFileBuffers(Handle);
+    finally
+      CloseHandle(Handle);
+    end;
+  end;
+end;
+
+{ Replaces Path with Partial atomically (never deleting Path before replacing). }
+procedure ReplaceAtomically(Partial, Path: String);
+begin
+  if not MoveFileExW(Partial, Path, HEX_MOVEFILE_REPLACE_EXISTING or HEX_MOVEFILE_WRITE_THROUGH) then
+  begin
+    DeleteFile(Partial);
+    RaiseException('Could not replace ' + Path);
+  end;
+end;
+
 { Replaces Path with Contents through a .partial file. }
 procedure WriteAtomically(Path, Contents: String);
 var
@@ -149,9 +201,7 @@ begin
   DeleteFile(Partial);
   if not SaveStringToFile(Partial, Contents, False) then
     RaiseException('Could not write ' + Partial);
-  DeleteFile(Path);
-  if not RenameFile(Partial, Path) then
-    RaiseException('Could not write ' + Path);
+  ReplaceAtomically(Partial, Path);
 end;
 
 { The same as UTF-8 without a byte order mark: SaveStringToFile writes the
@@ -168,9 +218,7 @@ begin
   Lines[0] := Contents;
   if not SaveStringsToUTF8FileWithoutBOM(Partial, Lines, False) then
     RaiseException('Could not write ' + Partial);
-  DeleteFile(Path);
-  if not RenameFile(Partial, Path) then
-    RaiseException('Could not write ' + Path);
+  ReplaceAtomically(Partial, Path);
 end;
 
 { Path's entries compared case-insensitively, ignoring a trailing backslash. }
@@ -252,6 +300,11 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
+    FlushBinary(ExpandConstant('{app}\versions\{#AppVersion}\hex.exe'));
+#ifdef Console
+    FlushBinary(ExpandConstant('{app}\versions\{#AppVersion}\hex.com'));
+    FlushBinary(ExpandConstant('{app}\bin\hex.com'));
+#endif
     WriteAtomically(ExpandConstant('{app}\current-version'), '{#AppVersion}' + #10);
     Root := ExpandConstant('{app}');
     StringChangeEx(Root, '\', '\\', True);

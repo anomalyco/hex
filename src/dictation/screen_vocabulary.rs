@@ -357,7 +357,7 @@ impl ScreenVocabulary {
     #[cfg(target_os = "macos")]
     pub(crate) fn start(&mut self, pending: bool) {
         let reading =
-            crate::labs::screen_vocabulary() && crate::dictation::vocabulary::uses_terms();
+            crate::app_settings::screen_vocabulary() && crate::dictation::vocabulary::uses_terms();
         let Some((sender, generation)) = self.begin(pending, reading) else {
             return;
         };

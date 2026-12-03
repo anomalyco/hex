@@ -516,17 +516,10 @@ fn handle_command(
         ControllerCommand::Import(_) if !enabled => {
             tracing::warn!("ignored an audio import while meetings are off");
         }
-        ControllerCommand::Import(_) if !crate::labs::meeting_import() => {
-            tracing::warn!("ignored an audio import while Labs › Import audio is off");
-            let _ = events.send(ControllerEvent::ImportFailed {
-                error: "Labs › Import audio is off".into(),
-            });
-        }
         ControllerCommand::Import(path) => start_import(recording, importing, path, events),
         ControllerCommand::DeleteTranscript { .. } if !enabled => {
             tracing::warn!("ignored a transcript edit while meetings are off");
         }
-        // The edit refuses on its own while the lab is off.
         ControllerCommand::DeleteTranscript { id, entries } => {
             if let Err(error) = meeting::edit::delete_entries(&id, &entries) {
                 tracing::warn!(%error, meeting = id, "could not delete transcript lines");

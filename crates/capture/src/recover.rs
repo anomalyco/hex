@@ -191,11 +191,7 @@ impl Media {
 /// Builds one bundle in place from its journal, or from its video and audio alone, and marks it
 /// tried first so a crash here isn't repeated at every launch.
 pub fn rebuild(dir: &Path, media: &Media) -> Result<String> {
-    anyhow::ensure!(
-        !built(dir),
-        "{} is already built; `scrawl reprocess` rebuilds it into a new bundle",
-        dir.display()
-    );
+    anyhow::ensure!(!built(dir), "{} is already built", dir.display());
     let _ = std::fs::write(dir.join(RECOVERING), "");
     scrawl_log(format!("recover: rebuilding {}", dir.display()));
     let result = if dir.join(UNFINISHED).is_file() {

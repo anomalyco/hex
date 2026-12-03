@@ -27,7 +27,6 @@ use crate::transcription::Transcriber;
 #[cfg(not(target_os = "macos"))]
 use crate::transcription::local_transcriber::LocalTranscriber as Transcriber;
 use crate::transcription::models::TranscriptionSelection;
-use crate::transcription::pause_segmenter::PauseSegmenter;
 use crate::transcription::transcript::{Transcript, TranscriptSegment};
 
 use super::chunk_level;
@@ -38,17 +37,11 @@ use super::{
     AudioPacket, MeetingManifest, MeetingSource, TranscriptEntry, set_owner_only, sync_directory,
 };
 
+mod chunker;
+pub(super) use chunker::{CHUNK_OVERLAP, Chunk, Chunker, FloorTransitions, ms_samples};
+
 const RATE: usize = 16_000;
 const FRAME: usize = RATE / 50;
-/// Pause cuts closer than this to the chunk start are ignored.
-const CHUNK_MIN: usize = RATE * 3;
-/// The first pause after this length ends a chunk. Short chunks keep the
-/// in-call transcript a few seconds behind the call.
-const CHUNK_TARGET: usize = RATE * 6;
-/// Without a pause, a chunk is cut here and the next one overlaps it.
-const CHUNK_MAX: usize = RATE * 10;
-const CHUNK_OVERLAP: usize = RATE * 2;
-const MIN_TAIL: usize = RATE * 3 / 10;
 /// About five minutes of one-second blocks for both sources.
 const ROLLING_QUEUE_CAPACITY: usize = 600;
 /// Chunks slower than this are logged.
@@ -76,172 +69,70 @@ const SYSTEM_STALL_MS: u64 = 5_000;
 
 pub(super) const ROLLING_FILE: &str = "transcript.rolling.ndjson";
 
-#[derive(Debug)]
-pub(super) struct Chunk {
-    /// 16 kHz offset of `samples[0]` within the track.
-    start: usize,
-    /// Leading samples shared with the previous chunk.
-    overlap: usize,
-    /// Trailing samples the next chunk transcribes again.
-    tail: usize,
-    samples: Vec<f32>,
+/// One chunk's model output paired with the Silero VAD `[first_speech_ms,
+/// last_speech_ms]` bounds measured before decoding.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+pub(super) struct SpokenTranscript {
+    pub(super) transcript: Transcript,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) speech_bounds: Option<(u64, u64)>,
 }
 
-impl Chunk {
-    fn is_silent(&self) -> bool {
-        chunk_level::silent(&self.samples)
-    }
-}
-
-/// Splits a 16 kHz track into chunks that end at pauses when possible.
-pub(super) struct Chunker {
-    buffer: Vec<f32>,
-    buffer_start: usize,
-    chunk_start: usize,
-    overlap: usize,
-    segmenter: PauseSegmenter,
-    pauses: VecDeque<usize>,
-    /// The track this chunker splits: only the microphone's chunks are
-    /// raised, and only while its own recent level says it is quiet.
-    source: MeetingSource,
-    /// The microphone's recent loudness on its captured audio, which decides
-    /// that raise; a system chunker never hears it.
-    level: chunk_level::TrackLevel,
-}
-
-impl Chunker {
-    /// Splits `source`'s track. Only microphone chunks are raised, and only
-    /// while the track's own recent level says it is quiet; the system track
-    /// is transcribed as it plays.
-    pub(super) fn new(source: MeetingSource) -> Self {
+impl From<Transcript> for SpokenTranscript {
+    fn from(transcript: Transcript) -> Self {
         Self {
-            buffer: Vec::new(),
-            buffer_start: 0,
-            chunk_start: 0,
-            overlap: 0,
-            segmenter: PauseSegmenter::default(),
-            pauses: VecDeque::new(),
-            source,
-            level: chunk_level::TrackLevel::default(),
+            transcript,
+            speech_bounds: None,
         }
-    }
-
-    /// Whether this track's chunks can be raised at all.
-    fn raises(&self) -> bool {
-        self.source == MeetingSource::Microphone
-    }
-
-    pub(super) fn push(&mut self, samples: &[f32]) -> Vec<Chunk> {
-        for frame in samples.chunks(FRAME) {
-            if let Some(cut) = self.segmenter.push(frame) {
-                self.pauses.push_back(cut);
-            }
-            if self.raises() {
-                self.level.hear(frame);
-            }
-        }
-        self.buffer.extend_from_slice(samples);
-        std::iter::from_fn(|| self.next_chunk()).collect()
-    }
-
-    /// Queues the rest of the audio as one last chunk and closes the track.
-    /// A later push, after a gap, starts a fresh chunker at zero — the pause
-    /// segmenter reports cuts from the first sample it ever heard, so it must
-    /// not carry over — while the level window keeps what it heard.
-    pub(super) fn finish(&mut self) -> Option<Chunk> {
-        let chunk = self.rest(MIN_TAIL);
-        let level = std::mem::take(&mut self.level);
-        let source = self.source;
-        *self = Self {
-            level,
-            ..Self::new(source)
-        };
-        chunk
-    }
-
-    /// The audio not yet in a chunk, as one last chunk, when at least
-    /// `min_tail` samples follow the previous chunk; leaves the chunker as
-    /// it was.
-    fn rest(&self, min_tail: usize) -> Option<Chunk> {
-        (self.end() >= self.chunk_start + min_tail.max(1))
-            .then(|| self.chunk(self.chunk_start - self.overlap, self.end(), 0))
-    }
-
-    fn end(&self) -> usize {
-        self.buffer_start + self.buffer.len()
-    }
-
-    /// The track's audio from `begin` to `cut`, raised while the track's own
-    /// recent level says its microphone is quiet. A chunk the silence gate
-    /// will skip is left as captured: raising silence would hand the model
-    /// audio to invent words for.
-    fn chunk(&self, begin: usize, cut: usize, tail: usize) -> Chunk {
-        let mut samples = self.buffer[begin - self.buffer_start..cut - self.buffer_start].to_vec();
-        if self.raises() && !chunk_level::silent(&samples) {
-            chunk_level::raise(&mut samples, self.level.gain());
-        }
-        Chunk {
-            start: begin,
-            overlap: self.overlap,
-            tail,
-            samples,
-        }
-    }
-
-    fn next_chunk(&mut self) -> Option<Chunk> {
-        let start = self.chunk_start;
-        let end = self.end();
-        self.pauses.retain(|&cut| cut >= start + CHUNK_MIN);
-        let limit = start + CHUNK_MAX;
-        let preferred = self
-            .pauses
-            .iter()
-            .copied()
-            .find(|&cut| cut >= start + CHUNK_TARGET && cut <= limit.min(end));
-        let (cut, next_overlap) = match preferred {
-            Some(cut) => (cut, 0),
-            None if end >= limit => self
-                .pauses
-                .iter()
-                .copied()
-                .rfind(|&cut| cut <= limit)
-                .map_or((limit, CHUNK_OVERLAP), |cut| (cut, 0)),
-            None => return None,
-        };
-        let chunk = self.chunk(start - self.overlap, cut, next_overlap);
-        let keep_from = cut - next_overlap;
-        self.buffer.drain(..keep_from - self.buffer_start);
-        self.buffer_start = keep_from;
-        self.chunk_start = cut;
-        self.overlap = next_overlap;
-        Some(chunk)
     }
 }
 
-/// Transcribes a chunk unless the speech detector finds no speech in it.
-/// Models invent text for silence and noise, so a speechless chunk becomes an
-/// empty transcript; accepting it still advances the track's coverage.
+enum ChunkSpeech {
+    Silent,
+    Audible(Option<(u64, u64)>),
+}
+
+/// Transcribes a chunk unless the speech detector finds no speech in it, and
+/// preserves the detected `[first_speech_ms, last_speech_ms]` span so untimed
+/// models clamp entries to actual spoken audio bounds.
 fn transcribe_speech(
     samples: &[f32],
     transcribe: impl FnOnce() -> Result<Transcript>,
-) -> Result<Transcript> {
-    if speechless(samples) {
-        return Ok(Transcript::default());
-    }
-    transcribe()
+) -> Result<SpokenTranscript> {
+    let bounds = match speech_bounds(samples) {
+        ChunkSpeech::Silent => return Ok(SpokenTranscript::default()),
+        ChunkSpeech::Audible(bounds) => bounds,
+    };
+    Ok(SpokenTranscript {
+        transcript: transcribe()?,
+        speech_bounds: bounds,
+    })
 }
 
-/// Whether the speech detector heard no speech in `samples`, so they skip the
-/// model.
-fn speechless(samples: &[f32]) -> bool {
-    let speechless = crate::transcription::speech_detector::contains_speech(samples) == Some(false);
-    if speechless {
-        tracing::debug!(
-            audio_ms = samples_ms(samples.len()),
-            "skipped meeting chunk without detected speech"
-        );
+/// Runs Silero VAD once on `samples`: skips chunks with no detected speech, and
+/// returns `[first_speech_ms, last_speech_ms]` when speech is present.
+fn speech_bounds(samples: &[f32]) -> ChunkSpeech {
+    use crate::transcription::speech_detector::{SpeechDetection, detect_speech};
+    match detect_speech(samples) {
+        SpeechDetection::Silent => {
+            tracing::debug!(
+                audio_ms = samples_ms(samples.len()),
+                "skipped meeting chunk without detected speech"
+            );
+            ChunkSpeech::Silent
+        }
+        SpeechDetection::Unavailable => ChunkSpeech::Audible(None),
+        SpeechDetection::Speech(range) => {
+            let duration_ms = samples_ms(samples.len());
+            let first_ms = samples_ms(range.start).min(duration_ms);
+            let last_ms = (range.end as u64 * 1_000)
+                .div_ceil(RATE as u64)
+                .clamp(first_ms.saturating_add(1), duration_ms.max(1));
+            ChunkSpeech::Audible(
+                (duration_ms > 0 && last_ms > first_ms).then_some((first_ms, last_ms)),
+            )
+        }
     }
-    speechless
 }
 
 /// One source's entries in capture-clock milliseconds.
@@ -274,6 +165,15 @@ impl TrackTranscript {
     }
 
     fn accept(&mut self, chunk: &Chunk, transcript: Transcript) {
+        self.accept_bounded(chunk, transcript, None);
+    }
+
+    pub(super) fn accept_bounded(
+        &mut self,
+        chunk: &Chunk,
+        transcript: Transcript,
+        speech_bounds: Option<(u64, u64)>,
+    ) {
         let chunk_ms = self.origin_ms + samples_ms(chunk.start);
         let duration_ms = samples_ms(chunk.samples.len());
         let next_seam = chunk_ms + duration_ms - samples_ms(chunk.tail) / 2;
@@ -284,17 +184,22 @@ impl TrackTranscript {
             self.publish_sentences(next_seam, chunk.tail == 0);
             return;
         }
-        // A model without word timings (Apple Speech) took over mid-track.
+        // A model without word timings (Apple Speech, Qwen3-ASR, Cohere) took over mid-track.
         self.finish();
         let segments = transcript.segments;
-        // A model that gives no usable time range for a segment (Cohere
-        // reports one segment at zero) keeps its text over the whole chunk.
+        // Untimed models report either zero-length bounds (Cohere) or a single
+        // synthetic whole-clip placeholder spanning `0..audio_ms` (Qwen3-ASR).
+        let whole_clip_placeholder = duration_ms > 0
+            && segments.len() == 1
+            && segments[0].start_ms <= 0
+            && (segments[0].end_ms.max(0) as u64 + 20) >= duration_ms;
         let timed = |segment: &TranscriptSegment| {
             let start = (segment.start_ms.max(0) as u64).min(duration_ms);
             let end = (segment.end_ms.max(0) as u64).min(duration_ms);
             segment.text.trim().is_empty() || end > start
         };
-        let segmented = !segments.is_empty() && segments.iter().all(timed);
+        let segmented =
+            !segments.is_empty() && !whole_clip_placeholder && segments.iter().all(timed);
         let text = if segmented || !transcript.text.trim().is_empty() {
             transcript.text
         } else {
@@ -302,6 +207,13 @@ impl TrackTranscript {
                 segments.iter().map(|segment| segment.text.as_str()),
             )
         };
+        let (untimed_start_ms, untimed_end_ms) = speech_bounds
+            .and_then(|(first_ms, last_ms)| {
+                let start = first_ms.min(duration_ms);
+                let end = last_ms.min(duration_ms);
+                (end > start).then_some((chunk_ms + start, chunk_ms + end))
+            })
+            .unwrap_or((chunk_ms, chunk_ms + duration_ms));
         let mut incoming: Vec<TranscriptEntry> = if segmented {
             segments
                 .into_iter()
@@ -317,7 +229,7 @@ impl TrackTranscript {
         } else {
             let text = text.trim();
             (!text.is_empty())
-                .then(|| TranscriptEntry::new(self.source, chunk_ms, chunk_ms + duration_ms, text))
+                .then(|| TranscriptEntry::new(self.source, untimed_start_ms, untimed_end_ms, text))
                 .into_iter()
                 .collect()
         };
@@ -341,6 +253,10 @@ impl TrackTranscript {
             }
             if let (Some(previous), Some(first)) = (self.entries.last(), incoming.first_mut()) {
                 first.text = strip_repeated_prefix(&previous.text, &first.text);
+                if !segmented && speech_bounds.is_some() && first.start_ms < previous.start_ms {
+                    first.start_ms = previous.start_ms;
+                    first.end_ms = first.end_ms.max(first.start_ms + 1);
+                }
             }
             incoming.retain(|entry| !entry.text.is_empty());
         }
@@ -407,6 +323,9 @@ impl TrackTranscript {
             self.settled_ms = self.settled_ms.max(end as u64 + 1);
         }
         self.publish_sentences(self.settled_ms, true);
+        if let Some(end) = self.entries.iter().map(|entry| entry.end_ms).max() {
+            self.settled_ms = self.settled_ms.max(end + 1);
+        }
     }
 
     /// Moves sentences no later chunk can change into the entries: every
@@ -774,7 +693,7 @@ pub(super) struct ChunkModel {
 }
 
 enum Chunked {
-    Done(Transcript),
+    Done(SpokenTranscript),
     /// A dictation request or live stream came first; retry once it is idle.
     Preempted,
     /// No model could be loaded.
@@ -798,12 +717,13 @@ impl ChunkModel {
         if crate::desktop::process_exit::quitting() {
             return Ok(Chunked::Unavailable(eyre!("Hex is quitting")));
         }
-        if speechless(samples) {
-            return Ok(Chunked::Done(Transcript::default()));
-        }
+        let speech_bounds = match speech_bounds(samples) {
+            ChunkSpeech::Silent => return Ok(Chunked::Done(SpokenTranscript::default())),
+            ChunkSpeech::Audible(bounds) => bounds,
+        };
         let engine = crate::transcription::engine::TranscriptionEngine::shared();
         if let Some(engine) = &engine
-            && let Some(result) = Self::transcribe_shared(engine, samples)
+            && let Some(result) = Self::transcribe_shared(engine, samples, speech_bounds)
         {
             self.owned = None;
             return result;
@@ -840,13 +760,19 @@ impl ChunkModel {
         };
         model
             .transcribe_segments(samples.to_vec())
-            .map(Chunked::Done)
+            .map(|transcript| {
+                Chunked::Done(SpokenTranscript {
+                    transcript,
+                    speech_bounds,
+                })
+            })
     }
 
     /// `None` when the engine has no GGUF model loaded.
     fn transcribe_shared(
         engine: &crate::transcription::engine::TranscriptionEngine,
         samples: &[f32],
+        speech_bounds: Option<(u64, u64)>,
     ) -> Option<Result<Chunked>> {
         let samples = samples.to_vec();
         enum Shared {
@@ -870,17 +796,22 @@ impl ChunkModel {
         });
         match ran {
             Ok(None | Some(Shared::Busy)) => Some(Ok(Chunked::Preempted)),
-            Ok(Some(Shared::Ran(result))) => Some(result.map(Chunked::Done)),
+            Ok(Some(Shared::Ran(result))) => Some(result.map(|transcript| {
+                Chunked::Done(SpokenTranscript {
+                    transcript,
+                    speech_bounds,
+                })
+            })),
             Ok(Some(Shared::NoModel)) | Err(_) => None,
         }
     }
 
     /// Transcribes `samples`, waiting out dictation as often as it preempts.
-    fn transcribe_blocking(&mut self, samples: &[f32]) -> Result<Transcript> {
+    fn transcribe_blocking(&mut self, samples: &[f32]) -> Result<SpokenTranscript> {
         loop {
             wait_for_dictation();
             match self.transcribe(samples)? {
-                Chunked::Done(transcript) => return Ok(transcript),
+                Chunked::Done(spoken) => return Ok(spoken),
                 Chunked::Preempted => thread::sleep(PREEMPTED_RETRY),
                 Chunked::Unavailable(error) => return Err(error),
             }
@@ -939,6 +870,7 @@ struct RollingTrack {
     resampler: Option<StreamingResampler>,
     sample_rate: u32,
     chunker: Chunker,
+    floor_transitions: FloorTransitions,
     /// 16 kHz track offset where the current chunker began, after any gap.
     base: usize,
     transcript: TrackTranscript,
@@ -952,6 +884,28 @@ struct RollingTrack {
 }
 
 impl RollingTrack {
+    fn sync_floor_handoffs(&mut self) {
+        if self.transcript.source != MeetingSource::System {
+            return;
+        }
+        let system_origin_ms = self.transcript.origin_ms;
+        let base = self.base;
+        let chunker = &mut self.chunker;
+        self.floor_transitions
+            .drain_system_samples(system_origin_ms, base, |sample| {
+                chunker.note_floor_handoff(sample);
+            });
+    }
+
+    fn poll_floor_handoffs(&mut self, index: usize, pending: &mut VecDeque<(usize, Chunk)>) {
+        self.sync_floor_handoffs();
+        for mut chunk in self.chunker.drain_ready() {
+            chunk.start += self.base;
+            self.pending += chunk.samples.len();
+            pending.push_back((index, chunk));
+        }
+    }
+
     fn push(
         &mut self,
         index: usize,
@@ -959,6 +913,7 @@ impl RollingTrack {
         envelope: &mut EchoEnvelope,
         pending: &mut VecDeque<(usize, Chunk)>,
     ) {
+        self.sync_floor_handoffs();
         envelope.push(
             self.transcript.source,
             self.transcript.origin_ms + samples_ms(self.fed),
@@ -1000,6 +955,7 @@ impl RollingTrack {
 pub(super) struct Rolling {
     sender: Option<SyncSender<AudioPacket>>,
     incomplete: Arc<[AtomicBool; 2]>,
+    floor_transitions: FloorTransitions,
     worker: JoinHandle<RollingOutcome>,
 }
 
@@ -1073,16 +1029,36 @@ impl Rolling {
     ) -> Self {
         let (sender, receiver) = mpsc::sync_channel(ROLLING_QUEUE_CAPACITY);
         let incomplete = Arc::new([AtomicBool::new(false), AtomicBool::new(false)]);
+        let floor_transitions = FloorTransitions::default();
         let worker_incomplete = incomplete.clone();
+        let worker_transitions = floor_transitions.clone();
         let worker = thread::Builder::new()
             .name("meeting-transcription".into())
-            .spawn(move || run_rolling(&directory, &selection, receiver, &worker_incomplete, names))
+            .spawn(move || {
+                run_rolling(
+                    &directory,
+                    &selection,
+                    receiver,
+                    &worker_incomplete,
+                    names,
+                    worker_transitions,
+                )
+            })
             .expect("meeting transcription thread must start");
         Self {
             sender: Some(sender),
             incomplete,
+            floor_transitions,
             worker,
         }
+    }
+
+    #[cfg_attr(
+        target_os = "linux",
+        allow(dead_code, reason = "the speaker reader is macOS and Windows only")
+    )]
+    pub(super) fn floor_transitions(&self) -> FloorTransitions {
+        self.floor_transitions.clone()
     }
 
     pub(super) fn feed(&mut self) -> Option<RollingFeed> {
@@ -1354,26 +1330,6 @@ pub(super) fn transcribe_timed(
             ChunkModel::new(selection.clone()),
         ),
     };
-    let mut tracks = Vec::new();
-    for (source, track) in [
-        (MeetingSource::System, &manifest.system),
-        (MeetingSource::Microphone, &manifest.microphone),
-    ] {
-        let origin_ms = track.first_arrival_us.unwrap_or_default() / 1_000;
-        let transcript = match rolled[source_index(source)].take() {
-            Some(transcript) => transcript,
-            None => {
-                envelope.clear(source);
-                transcribe_file(
-                    |chunk| model.transcribe_blocking(&chunk.samples),
-                    &directory.join(&track.file),
-                    TrackTranscript::new(source, origin_ms),
-                    &mut envelope,
-                )?
-            }
-        };
-        tracks.push(transcript);
-    }
     let origin_ms = [
         manifest.system.first_arrival_us,
         manifest.microphone.first_arrival_us,
@@ -1383,6 +1339,27 @@ pub(super) fn transcribe_timed(
     .min()
     .unwrap_or_default()
         / 1_000;
+    let mut tracks = Vec::new();
+    for (source, track) in [
+        (MeetingSource::System, &manifest.system),
+        (MeetingSource::Microphone, &manifest.microphone),
+    ] {
+        let track_origin_ms = track.first_arrival_us.unwrap_or_default() / 1_000;
+        let transcript = match rolled[source_index(source)].take() {
+            Some(transcript) => transcript,
+            None => {
+                envelope.clear(source);
+                transcribe_file_at(
+                    |chunk| model.transcribe_blocking(&chunk.samples),
+                    &directory.join(&track.file),
+                    TrackTranscript::new(source, track_origin_ms),
+                    track_origin_ms.saturating_sub(origin_ms),
+                    &mut envelope,
+                )?
+            }
+        };
+        tracks.push(transcript);
+    }
     let pairs = tracks
         .into_iter()
         .flat_map(|mut track| {
@@ -1397,10 +1374,21 @@ pub(super) fn transcribe_timed(
 }
 
 /// Transcribes a track's WAV into `transcript`, a new one.
+#[cfg(test)]
 fn transcribe_file(
-    mut transcribe: impl FnMut(&Chunk) -> Result<Transcript>,
+    transcribe: impl FnMut(&Chunk) -> Result<SpokenTranscript>,
+    path: &Path,
+    transcript: TrackTranscript,
+    envelope: &mut EchoEnvelope,
+) -> Result<TrackTranscript> {
+    transcribe_file_at(transcribe, path, transcript, 0, envelope)
+}
+
+fn transcribe_file_at(
+    mut transcribe: impl FnMut(&Chunk) -> Result<SpokenTranscript>,
     path: &Path,
     mut transcript: TrackTranscript,
+    track_offset_ms: u64,
     envelope: &mut EchoEnvelope,
 ) -> Result<TrackTranscript> {
     let (source, origin_ms) = (transcript.source, transcript.origin_ms);
@@ -1412,12 +1400,21 @@ fn transcribe_file(
     let source_rate = reader.spec().sample_rate;
     let mut resampler = StreamingResampler::new(source_rate).map_err(|error| eyre!(error))?;
     let mut chunker = Chunker::new(source);
+    if source == MeetingSource::System
+        && let Some(directory) = path.parent()
+    {
+        for at_ms in super::speakers::floor_transitions(directory) {
+            if let Some(track_ms) = at_ms.checked_sub(track_offset_ms) {
+                chunker.note_floor_handoff(ms_samples(track_ms));
+            }
+        }
+    }
     let mut samples = reader.samples::<f32>();
     let mut block = Vec::with_capacity(source_rate as usize);
     let mut fed = 0;
     let mut transcribe_chunk = |chunk: Chunk, transcript: &mut TrackTranscript| -> Result<()> {
         let result = transcribe(&chunk)?;
-        transcript.accept(&chunk, result);
+        transcript.accept_bounded(&chunk, result.transcript, result.speech_bounds);
         Ok(())
     };
     loop {
@@ -1523,17 +1520,18 @@ pub(super) fn echo_report(
         chunks.extend(chunker.finish());
         if let Some(selection) = &selection {
             for chunk in chunks {
-                let transcript = transcribe_speech(&chunk.samples, || {
+                let spoken = transcribe_speech(&chunk.samples, || {
                     load_model(&mut model, selection)?.transcribe_segments(chunk.samples.clone())
                 })?;
-                old_track.accept(
+                old_track.accept_bounded(
                     &chunk,
                     Transcript {
                         words: Vec::new(),
-                        ..transcript.clone()
+                        ..spoken.transcript.clone()
                     },
+                    spoken.speech_bounds,
                 );
-                new_track.accept(&chunk, transcript);
+                new_track.accept_bounded(&chunk, spoken.transcript, spoken.speech_bounds);
             }
         }
         new_track.finish();
@@ -1636,6 +1634,8 @@ pub(super) struct ReplayChunk {
     tail: usize,
     len: usize,
     transcript: Transcript,
+    #[serde(default)]
+    speech_bounds: Option<(u64, u64)>,
 }
 
 /// Resamples a whole track to 16 kHz, as the rolling worker does.
@@ -1664,15 +1664,19 @@ pub(super) fn replay_transcribe(
     chunks.extend(chunker.finish());
     chunks
         .into_iter()
-        .map(|chunk| ReplayChunk {
-            start: chunk.start,
-            overlap: chunk.overlap,
-            tail: chunk.tail,
-            len: chunk.samples.len(),
-            transcript: transcribe_speech(&chunk.samples, || {
+        .map(|chunk| {
+            let spoken = transcribe_speech(&chunk.samples, || {
                 model.transcribe_segments(chunk.samples.clone())
             })
-            .unwrap(),
+            .unwrap();
+            ReplayChunk {
+                start: chunk.start,
+                overlap: chunk.overlap,
+                tail: chunk.tail,
+                len: chunk.samples.len(),
+                transcript: spoken.transcript,
+                speech_bounds: spoken.speech_bounds,
+            }
         })
         .collect()
 }
@@ -1696,7 +1700,7 @@ pub(super) fn replay_track(
             tail: cached.tail,
             samples: vec![0.0; cached.len],
         };
-        track.accept(&chunk, cached.transcript.clone());
+        track.accept_bounded(&chunk, cached.transcript.clone(), cached.speech_bounds);
     }
     track
 }
@@ -1760,7 +1764,7 @@ mod tests {
 
     #[test]
     fn continuous_speech_is_hard_cut_with_overlap_and_covers_every_sample() {
-        let audio = speech(25);
+        let audio = speech(33);
         let chunks = chunks_of(&audio, 4_410);
         let spans = chunks
             .iter()
@@ -1772,7 +1776,7 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        assert_eq!(spans, [(0, 0, 10), (8, 2, 12), (18, 2, 7)]);
+        assert_eq!(spans, [(0, 0, 14), (12, 2, 16), (26, 2, 7)]);
         assert_eq!(
             chunks
                 .iter()
@@ -1809,8 +1813,9 @@ mod tests {
         assert_eq!(chunks[0].overlap, 0);
         assert_eq!(chunks[1].overlap, 0);
         assert_eq!(chunks[0].tail, 0);
-        // The cut in the 4 s pause is too early; the pause at 7.8 s ends the chunk.
-        assert_eq!(chunks[1].start * 1_000 / RATE, 8_100);
+        // The cut in the 4 s pause is too early; the pause at 7.8 s crosses 8 s
+        // (`LONG_PIECE`), so 480 ms completes at 8.28 s and cuts at 8.04 s.
+        assert_eq!(chunks[1].start * 1_000 / RATE, 8_040);
     }
 
     #[test]
@@ -1864,6 +1869,7 @@ mod tests {
             resampler: Some(StreamingResampler::new(RATE as u32).unwrap()),
             sample_rate: RATE as u32,
             chunker: Chunker::new(source),
+            floor_transitions: FloorTransitions::default(),
             base: 0,
             transcript: TrackTranscript::new(source, 0),
             fed: 0,
@@ -1885,7 +1891,7 @@ mod tests {
                 "a silent chunk is skipped before the transcriber"
             );
             self.0.push(level_of(&chunk.samples));
-            Ok(Chunked::Done(Transcript::default()))
+            Ok(Chunked::Done(SpokenTranscript::default()))
         }
     }
 
@@ -1996,7 +2002,7 @@ mod tests {
     impl ChunkTranscriber for Counted {
         fn transcribe_chunk(&mut self, _chunk: &Chunk) -> Result<Chunked> {
             self.0 += 1;
-            Ok(Chunked::Done(Transcript::default()))
+            Ok(Chunked::Done(SpokenTranscript::default()))
         }
     }
 
@@ -2063,10 +2069,11 @@ mod tests {
     fn a_speechless_chunk_skips_the_shared_model() {
         let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
         let mut model = ChunkModel::new(TranscriptionSelection::default());
-        let Chunked::Done(transcript) = model.transcribe(&[0.1; 16_000]).unwrap() else {
+        let Chunked::Done(spoken) = model.transcribe(&[0.1; 16_000]).unwrap() else {
             panic!("a speechless chunk must not reach the model");
         };
-        assert!(transcript.text.is_empty() && transcript.segments.is_empty());
+        assert!(spoken.transcript.text.is_empty() && spoken.transcript.segments.is_empty());
+        assert_eq!(spoken.speech_bounds, None);
         assert!(model.owned.is_none());
     }
 
@@ -2084,7 +2091,7 @@ mod tests {
             panic!("a chunk without speech must not reach the model")
         })
         .unwrap();
-        track.accept(&chunk, result);
+        track.accept_bounded(&chunk, result.transcript, result.speech_bounds);
         assert!(track.entries.is_empty());
         assert_eq!(track.settled_ms, 31_000);
     }
@@ -2107,10 +2114,8 @@ mod tests {
             }],
             words: Vec::new(),
         };
-        track.accept(
-            &first,
-            transcribe_speech(&first.samples, || Ok(spoken)).unwrap(),
-        );
+        let first_spoken = transcribe_speech(&first.samples, || Ok(spoken)).unwrap();
+        track.accept_bounded(&first, first_spoken.transcript, first_spoken.speech_bounds);
         let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
         let second = Chunk {
             start: 28 * RATE,
@@ -2122,7 +2127,7 @@ mod tests {
             panic!("a chunk without speech must not reach the model")
         })
         .unwrap();
-        track.accept(&second, result);
+        track.accept_bounded(&second, result.transcript, result.speech_bounds);
         assert_eq!(
             track.entries,
             [entry(
@@ -2312,6 +2317,209 @@ mod tests {
                 entry(MeetingSource::System, 0, 10_000, "we can ship it on Friday"),
                 entry(MeetingSource::System, 8_000, 18_000, "then we test"),
             ]
+        );
+    }
+
+    #[test]
+    fn whole_clip_placeholder_segments_keep_overlapped_chunks_and_deduplicate_prefix() {
+        // Untimed decoder-only models emit one synthetic whole-clip segment
+        // spanning `0..audio_ms`; overlapped hard-cut chunks must not drop at
+        // the midpoint seam (`start_ms < chunk_ms + overlap / 2`).
+        let mut track = TrackTranscript::new(MeetingSource::System, 0);
+        let placeholder = |duration_ms: i64, text: &str| Transcript {
+            text: text.into(),
+            segments: vec![TranscriptSegment {
+                start_ms: 0,
+                end_ms: duration_ms,
+                text: text.into(),
+            }],
+            words: Vec::new(),
+        };
+        let first = Chunk {
+            start: 0,
+            overlap: 0,
+            tail: 2 * RATE,
+            samples: vec![0.1; 10 * RATE],
+        };
+        track.accept(
+            &first,
+            placeholder(9_995, "we should review the rollout plan"),
+        );
+        let second = Chunk {
+            start: 8 * RATE,
+            overlap: 2 * RATE,
+            tail: 2 * RATE,
+            samples: vec![0.1; 12 * RATE],
+        };
+        track.accept(
+            &second,
+            placeholder(12_000, "rollout plan before Thursday morning"),
+        );
+        let third = Chunk {
+            start: 18 * RATE,
+            overlap: 2 * RATE,
+            tail: 0,
+            samples: vec![0.1; 7 * RATE],
+        };
+        track.accept(&third, placeholder(6_990, "Thursday morning works for me."));
+        track.finish();
+        assert_eq!(
+            track.entries,
+            [
+                entry(
+                    MeetingSource::System,
+                    0,
+                    10_000,
+                    "we should review the rollout plan"
+                ),
+                entry(
+                    MeetingSource::System,
+                    8_000,
+                    20_000,
+                    "before Thursday morning"
+                ),
+                entry(MeetingSource::System, 18_000, 25_000, "works for me."),
+            ]
+        );
+    }
+
+    #[test]
+    fn vad_speech_bounds_clamp_untimed_entries_to_spoken_audio() {
+        use crate::transcription::speech_detector::override_bounds_for_test;
+
+        // Microphone chunk with 1.45 s leading silence and 1.2 s trailing
+        // silence clamps `[start_ms, end_ms]` to actual speech so onset lag
+        // and post-turn silence stay accurate.
+        let mut mic = TrackTranscript::new(MeetingSource::Microphone, 1_000);
+        let chunk = Chunk {
+            start: 0,
+            overlap: 0,
+            tail: 0,
+            samples: vec![0.1; 8 * RATE],
+        };
+        let _vad = override_bounds_for_test(Some((145 * RATE / 100)..(680 * RATE / 100)));
+        let spoken = transcribe_speech(&chunk.samples, || {
+            Ok(Transcript {
+                text: "Sounds good to me.".into(),
+                segments: vec![TranscriptSegment {
+                    start_ms: 0,
+                    end_ms: 8_000,
+                    text: "Sounds good to me.".into(),
+                }],
+                words: Vec::new(),
+            })
+        })
+        .unwrap();
+        mic.accept_bounded(&chunk, spoken.transcript, spoken.speech_bounds);
+        mic.finish();
+        assert_eq!(
+            mic.entries,
+            [entry(
+                MeetingSource::Microphone,
+                2_450,
+                7_800,
+                "Sounds good to me."
+            )]
+        );
+
+        // Two consecutive remote chunks separated by leading/trailing silence
+        // preserve their real inter-utterance gap (`silence_after_ms > 400 ms`)
+        // instead of touching at `0 ms`.
+        let mut sys = TrackTranscript::new(MeetingSource::System, 0);
+        let c1 = Chunk {
+            start: 0,
+            overlap: 0,
+            tail: 0,
+            samples: vec![0.1; 7 * RATE],
+        };
+        let _vad1 = override_bounds_for_test(Some((RATE / 2)..(58 * RATE / 10)));
+        let s1 = transcribe_speech(&c1.samples, || {
+            Ok(Transcript {
+                text: "First speaker finishes.".into(),
+                segments: vec![TranscriptSegment {
+                    start_ms: 0,
+                    end_ms: 7_000,
+                    text: "First speaker finishes.".into(),
+                }],
+                words: Vec::new(),
+            })
+        })
+        .unwrap();
+        sys.accept_bounded(&c1, s1.transcript, s1.speech_bounds);
+
+        let c2 = Chunk {
+            start: 7 * RATE,
+            overlap: 0,
+            tail: 0,
+            samples: vec![0.1; 6 * RATE],
+        };
+        let _vad2 = override_bounds_for_test(Some((9 * RATE / 10)..(52 * RATE / 10)));
+        let s2 = transcribe_speech(&c2.samples, || {
+            Ok(Transcript {
+                text: "Second speaker replies.".into(),
+                segments: vec![TranscriptSegment {
+                    start_ms: 0,
+                    end_ms: 6_000,
+                    text: "Second speaker replies.".into(),
+                }],
+                words: Vec::new(),
+            })
+        })
+        .unwrap();
+        sys.accept_bounded(&c2, s2.transcript, s2.speech_bounds);
+        sys.finish();
+        assert_eq!(
+            sys.entries,
+            [
+                entry(MeetingSource::System, 500, 5_800, "First speaker finishes."),
+                entry(
+                    MeetingSource::System,
+                    7_900,
+                    12_200,
+                    "Second speaker replies."
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn soft_valley_chunker_picks_quietest_breath_and_syncs_piece_start() {
+        let noise = crate::transcription::pause_segmenter::tests::noise;
+        let utterance = crate::transcription::pause_segmenter::tests::utterance;
+
+        // 15 s of rapid speech with no >=480 ms pause: a louder 260 ms breath
+        // (-36 dBFS) around 8.0 s and a quieter 280 ms breath (-58 dBFS) around
+        // 11.2 s. At 14 s the chunker cuts cleanly at the quieter valley with
+        // zero overlap instead of hard-cutting mid-speech.
+        let mut seed = 19;
+        let mut audio = utterance(&[(8_000, 0)], -70.0);
+        audio.extend(noise(260, -36.0, &mut seed));
+        audio.extend(utterance(&[(2_940, 0)], -70.0));
+        audio.extend(noise(280, -58.0, &mut seed));
+        audio.extend(utterance(&[(3_520, 0)], -70.0));
+
+        let chunks = chunks_of(&audio, 1_024);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].overlap, 0);
+        assert_eq!(chunks[0].tail, 0);
+        assert_eq!(chunks[1].overlap, 0);
+        let cut_ms = samples_ms(chunks[1].start);
+        assert!(
+            (11_200..=11_480).contains(&cut_ms),
+            "expected cut inside the quieter 11.20..11.48 s valley, got {cut_ms} ms"
+        );
+
+        // Syncing `piece_start` after a deferred <6 s pause (at 3.5 s) lets a
+        // 500 ms pause after 8 s cut immediately without hitting the ceiling.
+        let synced = utterance(&[(3_500, 650), (4_600, 500), (3_000, 0)], -70.0);
+        let synced_chunks = chunks_of(&synced, 1_024);
+        assert_eq!(synced_chunks.len(), 2);
+        assert_eq!(synced_chunks[0].overlap, 0);
+        assert_eq!(synced_chunks[1].overlap, 0);
+        let synced_cut_ms = samples_ms(synced_chunks[1].start);
+        assert!(
+            (8_750..=9_250).contains(&synced_cut_ms),
+            "expected pause cut inside 8.75..9.25 s pause, got {synced_cut_ms} ms"
         );
     }
 
@@ -3058,7 +3266,7 @@ mod tests {
         .finalize()
         .unwrap();
         let track = transcribe_file(
-            |_: &Chunk| -> Result<Transcript> {
+            |_: &Chunk| -> Result<SpokenTranscript> {
                 panic!("an empty track has nothing to transcribe")
             },
             &path,
@@ -3181,5 +3389,384 @@ mod tests {
                 .ends_with(" Design sync (2).transcript.md")
         );
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// 7.52 s of two-speaker remote speech without any >= 480 ms pause:
+    /// Speaker A speaks `0..3,560 ms`, an exact 80 ms quiet valley sits at
+    /// `3,560..3,640 ms` (-58 dBFS), and Speaker B speaks `3,640..7,520 ms`.
+    fn two_speaker_handoff_audio() -> Vec<f32> {
+        let noise = crate::transcription::pause_segmenter::tests::noise;
+        let utterance = crate::transcription::pause_segmenter::tests::utterance;
+        let mut seed = 41;
+        let mut audio = utterance(&[(3_560, 0)], -70.0);
+        audio.extend(noise(80, -58.0, &mut seed));
+        audio.extend(utterance(&[(3_880, 0)], -70.0));
+        audio
+    }
+
+    struct BoundarySpeakerTranscriber {
+        boundary_sample: usize,
+        chunk_spans: Vec<(usize, usize, usize, usize)>,
+    }
+
+    impl ChunkTranscriber for BoundarySpeakerTranscriber {
+        fn transcribe_chunk(&mut self, chunk: &Chunk) -> Result<Chunked> {
+            let end = chunk.start + chunk.samples.len();
+            self.chunk_spans
+                .push((chunk.start, end, chunk.overlap, chunk.tail));
+            let text = if end <= self.boundary_sample + RATE / 10 {
+                "First speaker finishes cleanly."
+            } else if chunk.start + RATE / 10 >= self.boundary_sample {
+                "Second speaker starts fresh."
+            } else {
+                "Merged speakers in one chunk."
+            };
+            let duration_ms = samples_ms(chunk.samples.len()) as i64;
+            Ok(Chunked::Done(SpokenTranscript {
+                transcript: Transcript {
+                    text: text.into(),
+                    segments: vec![TranscriptSegment {
+                        start_ms: 0,
+                        end_ms: duration_ms,
+                        text: text.into(),
+                    }],
+                    words: Vec::new(),
+                },
+                speech_bounds: None,
+            }))
+        }
+    }
+
+    #[test]
+    fn live_floor_handoff_cuts_at_quiet_80ms_valley_with_zero_overlap() {
+        let directory = std::env::temp_dir().join(format!(
+            "hex-live-floor-handoff-{}-{}",
+            std::process::id(),
+            crate::desktop::events::now_ms()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+
+        let audio = two_speaker_handoff_audio();
+        // Without a floor transition, 7.52 s without a >= 480 ms pause stays one chunk.
+        let baseline = chunks_of(&audio, 1_024);
+        assert_eq!(baseline.len(), 1);
+
+        let floor_transitions = FloorTransitions::default();
+        let incomplete = [AtomicBool::new(false), AtomicBool::new(false)];
+        let mut worker = rolling::RollingWorker::with_floor_transitions(
+            &directory,
+            BoundarySpeakerTranscriber {
+                boundary_sample: ms_samples(3_600),
+                chunk_spans: Vec::new(),
+            },
+            LiveNames::default(),
+            floor_transitions.clone(),
+        );
+
+        // Stream the first 5 s of system audio (< 6 s CHUNK_TARGET, so nothing cuts yet).
+        for (sec, block) in audio[..5 * RATE].chunks(RATE).enumerate() {
+            worker.ingest(
+                &incomplete,
+                packet(MeetingSource::System, (sec * RATE) as u64, block.to_vec()),
+            );
+        }
+        assert!(worker.pending.is_empty());
+
+        // Speaker B's ring lights at t_ring = 3,950 ms (310 ms onset lag after 3,640 ms).
+        // `(t_ring - 800 ms)..=(t_ring + 100 ms)` = `3,150..=4,050 ms` spans the exact
+        // `3,560..3,640 ms` 80 ms valley while ignoring 60 ms syllable closures.
+        floor_transitions.push_ms(3_950);
+        worker.poll_floor_handoffs();
+        assert_eq!(worker.pending.len(), 1);
+        let first_cut = worker.pending[0].1.samples.len();
+        let first_cut_ms = samples_ms(first_cut);
+        assert!(
+            (3_560..=3_640).contains(&first_cut_ms),
+            "expected cut inside 3,560..=3,640 ms 80 ms valley, got {first_cut_ms} ms"
+        );
+        assert_eq!(worker.pending[0].1.overlap, 0);
+        assert_eq!(worker.pending[0].1.tail, 0);
+
+        // Stream the remaining 2.52 s and finish the track.
+        for (idx, block) in audio[5 * RATE..].chunks(RATE).enumerate() {
+            let pos = ((5 + idx) * RATE) as u64;
+            worker.ingest(
+                &incomplete,
+                packet(MeetingSource::System, pos, block.to_vec()),
+            );
+        }
+        worker.tracks[0]
+            .as_mut()
+            .unwrap()
+            .end(0, &mut worker.envelope, &mut worker.pending);
+        assert_eq!(worker.pending.len(), 2);
+        assert_eq!(worker.pending[1].1.start, first_cut);
+        assert_eq!(worker.pending[1].1.overlap, 0);
+        assert_eq!(worker.pending[1].1.tail, 0);
+
+        let now = Instant::now();
+        while !worker.pending.is_empty() {
+            assert!(worker.step_next(now));
+        }
+        let entries = &worker.tracks[0].as_ref().unwrap().transcript.entries;
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].text, "First speaker finishes cleanly.");
+        assert_eq!(entries[1].text, "Second speaker starts fresh.");
+        assert_eq!(entries[0].end_ms, entries[1].start_ms);
+
+        // Minimum 1.8 s piece guard: an early silence at 1,400..1,520 ms inside
+        // `(2,050 - 800)..=(2,050 + 100)` is ignored in favor of the >= 1.8 s valley
+        // at `1,900..2,000 ms`, and a sub-1.8 s switch at 1,200 ms never cuts.
+        let noise = crate::transcription::pause_segmenter::tests::noise;
+        let utterance = crate::transcription::pause_segmenter::tests::utterance;
+        let mut seed = 53;
+        let mut clamped_audio = utterance(&[(1_400, 0)], -70.0);
+        clamped_audio.extend(noise(120, -60.0, &mut seed));
+        clamped_audio.extend(utterance(&[(380, 0)], -70.0));
+        clamped_audio.extend(noise(100, -58.0, &mut seed));
+        clamped_audio.extend(utterance(&[(3_000, 0)], -70.0));
+
+        let mut chunker = Chunker::new(MeetingSource::System);
+        chunker.note_floor_handoff(ms_samples(1_200));
+        let mut sub_min_chunks = clamped_audio
+            .chunks(1_024)
+            .flat_map(|b| chunker.push(b))
+            .collect::<Vec<_>>();
+        sub_min_chunks.extend(chunker.finish());
+        assert_eq!(
+            sub_min_chunks.len(),
+            1,
+            "a < 1.8 s transition must not emit a micro-chunk"
+        );
+
+        let mut clamped_chunker = Chunker::new(MeetingSource::System);
+        clamped_chunker.note_floor_handoff(ms_samples(2_050));
+        let mut clamped_chunks = clamped_audio
+            .chunks(1_024)
+            .flat_map(|b| clamped_chunker.push(b))
+            .collect::<Vec<_>>();
+        clamped_chunks.extend(clamped_chunker.finish());
+        assert_eq!(clamped_chunks.len(), 2);
+        let clamped_cut_ms = samples_ms(clamped_chunks[0].samples.len());
+        assert!(
+            (1_900..=2_000).contains(&clamped_cut_ms),
+            "expected cut >= 1,800 ms inside 1,900..=2,000 ms valley, got {clamped_cut_ms} ms"
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn rapid_sub_800ms_tile_flicker_does_not_trigger_spurious_micro_cuts() {
+        let directory = std::env::temp_dir().join(format!(
+            "hex-floor-flicker-{}-{}",
+            std::process::id(),
+            crate::desktop::events::now_ms()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+
+        let audio = two_speaker_handoff_audio();
+
+        // 1. Direct Chunker back-and-forth < 800 ms flicker (`3,500 -> 3,900 -> 4,300 ms`)
+        // does not split the 7.52 s clip even when an 80 ms valley sits at 3,600 ms.
+        let mut chunker = Chunker::new(MeetingSource::System);
+        chunker.note_floor_handoff(ms_samples(3_500));
+        chunker.note_floor_handoff(ms_samples(3_900));
+        chunker.note_floor_handoff(ms_samples(4_300));
+        let mut chunks = audio
+            .chunks(1_024)
+            .flat_map(|block| chunker.push(block))
+            .collect::<Vec<_>>();
+        chunks.extend(chunker.finish());
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(chunks[0].samples.len(), audio.len());
+
+        // 2. End-to-end speakers.ndjson with a 500 ms tile blip (`3,500..4,000 ms`) and
+        // rapid 400 ms crosstalk oscillation (`5,000 -> 5,400 -> 5,800 -> 6,200 ms`)
+        // emits zero floor transitions and zero micro-cuts.
+        let flickered_ndjson = [
+            r#"{"kind":"participant","key":"p1","name":"Alice","is_local":false,"at_ms":0}"#,
+            r#"{"kind":"participant","key":"p2","name":"Bob","is_local":false,"at_ms":0}"#,
+            r#"{"kind":"floor","at_ms":0,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":500,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":1000,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":2000,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":3000,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":3500,"holder":"p2"}"#,
+            r#"{"kind":"floor","at_ms":3900,"holder":"p2"}"#,
+            r#"{"kind":"floor","at_ms":4100,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":4600,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":5000,"holder":"p2"}"#,
+            r#"{"kind":"floor","at_ms":5400,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":5800,"holder":"p2"}"#,
+            r#"{"kind":"floor","at_ms":6200,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":7000,"holder":"p1"}"#,
+        ]
+        .join("\n")
+            + "\n";
+        fs::write(directory.join("speakers.ndjson"), flickered_ndjson).unwrap();
+        assert!(super::super::speakers::floor_transitions(&directory).is_empty());
+
+        let wav_path = directory.join("system.wav");
+        let mut writer = hound::WavWriter::create(
+            &wav_path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: RATE as u32,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )
+        .unwrap();
+        for &sample in &audio {
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let mut seen_chunks = 0_usize;
+        let rebuilt = transcribe_file(
+            |chunk| {
+                seen_chunks += 1;
+                Ok(Transcript {
+                    text: format!("Chunk {seen_chunks}."),
+                    segments: vec![TranscriptSegment {
+                        start_ms: 0,
+                        end_ms: samples_ms(chunk.samples.len()) as i64,
+                        text: format!("Chunk {seen_chunks}."),
+                    }],
+                    words: Vec::new(),
+                }
+                .into())
+            },
+            &wav_path,
+            TrackTranscript::new(MeetingSource::System, 0),
+            &mut EchoEnvelope::default(),
+        )
+        .unwrap();
+        assert_eq!(seen_chunks, 1);
+        assert_eq!(rebuilt.entries.len(), 1);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn transcribe_file_reproduces_live_floor_handoff_cuts_and_degrades_when_missing() {
+        let directory = std::env::temp_dir().join(format!(
+            "hex-transcribe-file-handoff-{}-{}",
+            std::process::id(),
+            crate::desktop::events::now_ms()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+
+        let audio = two_speaker_handoff_audio();
+        let wav_path = directory.join("system.wav");
+        let mut writer = hound::WavWriter::create(
+            &wav_path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: RATE as u32,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )
+        .unwrap();
+        for &sample in &audio {
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let run_rebuild = |dir: &Path| {
+            let mut spans = Vec::new();
+            let boundary = ms_samples(3_600);
+            let track = transcribe_file(
+                |chunk| {
+                    let end = chunk.start + chunk.samples.len();
+                    spans.push((chunk.start, end, chunk.overlap, chunk.tail));
+                    let text = if end <= boundary + RATE / 10 {
+                        "First speaker finishes cleanly."
+                    } else if chunk.start + RATE / 10 >= boundary {
+                        "Second speaker starts fresh."
+                    } else {
+                        "Merged speakers in one chunk."
+                    };
+                    Ok(Transcript {
+                        text: text.into(),
+                        segments: vec![TranscriptSegment {
+                            start_ms: 0,
+                            end_ms: samples_ms(chunk.samples.len()) as i64,
+                            text: text.into(),
+                        }],
+                        words: Vec::new(),
+                    }
+                    .into())
+                },
+                &dir.join("system.wav"),
+                TrackTranscript::new(MeetingSource::System, 0),
+                &mut EchoEnvelope::default(),
+            )
+            .unwrap();
+            (spans, track.entries)
+        };
+
+        // 1. Missing speakers.ndjson: clean no-op, single 7.52 s chunk.
+        let (missing_spans, missing_entries) = run_rebuild(&directory);
+        assert_eq!(missing_spans, vec![(0, audio.len(), 0, 0)]);
+        assert_eq!(missing_entries.len(), 1);
+
+        // 2. Corrupt / partial speakers.ndjson: clean no-op, zero errors.
+        fs::write(directory.join("speakers.ndjson"), "{not-valid-json\n").unwrap();
+        let (corrupt_spans, _) = run_rebuild(&directory);
+        assert_eq!(corrupt_spans, missing_spans);
+
+        // 3. Valid speakers.ndjson with sustained Holder(p1) -> Holder(p2) at t_ring = 3,950 ms:
+        // cuts cleanly at the exact same 80 ms valley sample as live rolling!
+        let valid_ndjson = [
+            r#"{"kind":"participant","key":"p1","name":"Alice","is_local":false,"at_ms":0}"#,
+            r#"{"kind":"participant","key":"p2","name":"Bob","is_local":false,"at_ms":0}"#,
+            r#"{"kind":"floor","at_ms":0,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":500,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":1000,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":2000,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":3000,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":3500,"holder":"p1"}"#,
+            r#"{"kind":"floor","at_ms":3950,"holder":"p2"}"#,
+            r#"{"kind":"floor","at_ms":4450,"holder":"p2"}"#,
+            r#"{"kind":"floor","at_ms":4950,"holder":"p2"}"#,
+            r#"{"kind":"floor","at_ms":6000,"holder":"p2"}"#,
+        ]
+        .join("\n")
+            + "\n";
+        fs::write(directory.join("speakers.ndjson"), valid_ndjson).unwrap();
+        let (rebuilt_spans, rebuilt_entries) = run_rebuild(&directory);
+        assert_eq!(rebuilt_spans.len(), 2);
+        let cut_sample = rebuilt_spans[0].1;
+        let cut_ms = samples_ms(cut_sample);
+        assert!(
+            (3_560..=3_640).contains(&cut_ms),
+            "expected WAV rebuild cut inside 3,560..=3,640 ms valley, got {cut_ms} ms"
+        );
+        assert_eq!(
+            rebuilt_spans,
+            vec![(0, cut_sample, 0, 0), (cut_sample, audio.len(), 0, 0)]
+        );
+        assert_eq!(rebuilt_entries.len(), 2);
+        assert_eq!(rebuilt_entries[0].text, "First speaker finishes cleanly.");
+        assert_eq!(rebuilt_entries[1].text, "Second speaker starts fresh.");
+
+        // Verify live Chunker fed the same transition produces the bit-exact same spans.
+        let mut live_chunker = Chunker::new(MeetingSource::System);
+        live_chunker.note_floor_handoff(ms_samples(3_950));
+        let mut live_chunks = audio
+            .chunks(1_024)
+            .flat_map(|b| live_chunker.push(b))
+            .collect::<Vec<_>>();
+        live_chunks.extend(live_chunker.finish());
+        let live_spans: Vec<_> = live_chunks
+            .iter()
+            .map(|c| (c.start, c.start + c.samples.len(), c.overlap, c.tail))
+            .collect();
+        assert_eq!(rebuilt_spans, live_spans);
+
+        fs::remove_dir_all(directory).unwrap();
     }
 }

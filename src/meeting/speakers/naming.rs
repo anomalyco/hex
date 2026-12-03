@@ -47,7 +47,7 @@ use super::model;
 use super::names::{Named, name_lines_prepared};
 use super::prepared::PreparedEvidence;
 use super::resolve::{Attribution, Said, Why, WhyNot};
-use super::voiceprints::{SessionVoiceCache, refine_with_voiceprints_prepared};
+use super::voiceprints::{CarriedVoiceBank, SessionVoiceCache, refine_with_voiceprints_prepared};
 use crate::meeting::entry::WordTiming;
 use crate::meeting::{MeetingManifest, MeetingSource, TranscriptEntry};
 
@@ -170,6 +170,10 @@ impl CalibrationHysteresis {
         *self = Self::default();
     }
 
+    fn is_healthy(&self) -> bool {
+        self.last_healthy.is_some() && self.unhealthy_streak < HYSTERESIS_UNHEALTHY_STREAK
+    }
+
     pub(super) fn stabilize(&mut self, reading: CalibrationReading) -> Calibration {
         if let Calibration::Healthy(timing) = reading.calibration {
             self.last_healthy = Some(timing);
@@ -210,6 +214,74 @@ fn derive_timed(
     derive_with_voice(None, entries, entry_words, evidence, &mut cache, None)
 }
 
+enum CalibrationMode<'a> {
+    Stateless,
+    Live(&'a mut CalibrationHysteresis),
+    FinalizeCarryover(CalibrationHysteresis),
+}
+
+const MAX_LIVE_CARRYOVERS: usize = 16;
+const LIVE_CARRYOVER_TTL: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+#[derive(Clone, Default)]
+struct LiveCarryover {
+    hysteresis: Option<CalibrationHysteresis>,
+    voice_bank: Option<CarriedVoiceBank>,
+}
+
+struct SavedLiveCarryover {
+    directory: std::path::PathBuf,
+    updated_at: std::time::Instant,
+    carryover: LiveCarryover,
+}
+
+fn live_carryover_slot() -> &'static Mutex<Vec<SavedLiveCarryover>> {
+    static SLOT: std::sync::OnceLock<Mutex<Vec<SavedLiveCarryover>>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn store_live_carryover(directory: &Path, carryover: LiveCarryover) {
+    let now = std::time::Instant::now();
+    let mut guard = live_carryover_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.retain(|item| {
+        item.directory != directory
+            && now.saturating_duration_since(item.updated_at) <= LIVE_CARRYOVER_TTL
+    });
+    if carryover.hysteresis.is_none() && carryover.voice_bank.is_none() {
+        return;
+    }
+    if guard.len() >= MAX_LIVE_CARRYOVERS {
+        guard.remove(0);
+    }
+    guard.push(SavedLiveCarryover {
+        directory: directory.to_path_buf(),
+        updated_at: now,
+        carryover,
+    });
+}
+
+fn clear_live_carryover(directory: &Path) {
+    let mut guard = live_carryover_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.retain(|item| item.directory != directory);
+}
+
+fn take_live_carryover(directory: &Path) -> LiveCarryover {
+    let now = std::time::Instant::now();
+    let mut guard = live_carryover_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.retain(|item| now.saturating_duration_since(item.updated_at) <= LIVE_CARRYOVER_TTL);
+    guard
+        .iter()
+        .position(|item| item.directory == directory)
+        .map(|idx| guard.remove(idx).carryover)
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 fn derive_with_voice(
     directory_and_model: Option<(&Path, &Path)>,
@@ -220,13 +292,17 @@ fn derive_with_voice(
     live_hysteresis: Option<&mut CalibrationHysteresis>,
 ) -> (Named, Summary) {
     let mut prepared = PreparedEvidence::from_slice(evidence);
+    let mode = match live_hysteresis {
+        Some(h) => CalibrationMode::Live(h),
+        None => CalibrationMode::Stateless,
+    };
     derive_prepared(
         directory_and_model,
         entries,
         entry_words,
         &mut prepared,
         voice_cache,
-        live_hysteresis,
+        mode,
     )
 }
 
@@ -236,23 +312,27 @@ fn derive_prepared(
     entry_words: &[Vec<WordTiming>],
     prepared: &mut PreparedEvidence,
     voice_cache: &mut SessionVoiceCache,
-    live_hysteresis: Option<&mut CalibrationHysteresis>,
+    mode: CalibrationMode<'_>,
 ) -> (Named, Summary) {
-    let live_pass = live_hysteresis.is_some();
+    let live_pass = matches!(mode, CalibrationMode::Live(_));
     let mic_stretches = speech(
         entries
             .iter()
             .filter(|entry| entry.source == MeetingSource::Microphone),
     );
-    let calibration = match live_hysteresis {
-        Some(hysteresis) => {
+    let calibration = match mode {
+        CalibrationMode::Live(hysteresis) => {
             let settled_ms =
                 live_horizon_ms(entries, prepared.max_at_ms).saturating_sub(LIVE_SETTLE_HORIZON_MS);
             let reading =
                 calibrate_settled(&prepared.local_intervals, &mic_stretches, Some(settled_ms));
             hysteresis.stabilize(reading)
         }
-        None => calibrate(&prepared.local_intervals, &mic_stretches),
+        CalibrationMode::FinalizeCarryover(mut hysteresis) => {
+            let reading = calibrate_settled(&prepared.local_intervals, &mic_stretches, None);
+            hysteresis.stabilize(reading)
+        }
+        CalibrationMode::Stateless => calibrate(&prepared.local_intervals, &mic_stretches),
     };
     let (mut resolved_entries, resolved_words, mut attributions) =
         resolve_entries_prepared(entries, entry_words, prepared, calibration);
@@ -310,17 +390,28 @@ fn named(
     lab_on: bool,
 ) -> (Named, Option<Summary>) {
     let mut cache = SessionVoiceCache::default();
-    named_timed(directory, entries, &[], known, &mut cache, None, lab_on)
+    named_timed(
+        directory,
+        entries,
+        &[],
+        known,
+        &mut cache,
+        CalibrationMode::Stateless,
+        lab_on,
+        None,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn named_timed(
     directory: &Path,
     entries: Vec<TranscriptEntry>,
     entry_words: &[Vec<WordTiming>],
     known: &mut Speakers,
     voice_cache: &mut SessionVoiceCache,
-    mut live_hysteresis: Option<&mut CalibrationHysteresis>,
+    mut mode: CalibrationMode<'_>,
     lab_on: bool,
+    model_override: Option<&Path>,
 ) -> (Named, Option<Summary>) {
     let evidence = if lab_on {
         evidence::read(directory).unwrap_or_else(|error| {
@@ -331,27 +422,27 @@ fn named_timed(
         Vec::new()
     };
     if evidence.is_empty() {
-        if let Some(hysteresis) = live_hysteresis.as_deref_mut() {
+        if let CalibrationMode::Live(ref mut hysteresis) = mode {
             hysteresis.reset();
         }
         let speakers = Speakers::default();
         return (Named { speakers, entries }, None);
     }
     let mut prepared = PreparedEvidence::from_slice(&evidence);
-    let model_path = prepared
-        .roster
-        .only_remote()
-        .is_none()
+    let auto_model = (model_override.is_none() && prepared.roster.only_remote().is_none())
         .then(model::installed_or_kick_background)
         .flatten();
-    let dir_and_model = model_path.as_deref().map(|mp| (directory, mp));
+    let resolved_model = model_override
+        .filter(|_| prepared.roster.only_remote().is_none())
+        .or(auto_model.as_deref());
+    let dir_and_model = resolved_model.map(|mp| (directory, mp));
     let (named, summary) = derive_prepared(
         dir_and_model,
         &entries,
         entry_words,
         &mut prepared,
         voice_cache,
-        live_hysteresis,
+        mode,
     );
     (named.keeping_ids(known), Some(summary))
 }
@@ -364,12 +455,13 @@ pub(in crate::meeting) fn name_transcript_timed(
     entries: Vec<TranscriptEntry>,
     entry_words: &[Vec<WordTiming>],
 ) -> Vec<TranscriptEntry> {
-    name_transcript_timed_when(
+    name_transcript_timed_inner(
         directory,
         manifest,
         entries,
         entry_words,
-        crate::labs::meeting_speaker_names(),
+        crate::app_settings::meeting_speaker_names(),
+        None,
     )
 }
 
@@ -380,27 +472,55 @@ fn name_transcript_when(
     entries: Vec<TranscriptEntry>,
     lab_on: bool,
 ) -> Vec<TranscriptEntry> {
-    name_transcript_timed_when(directory, manifest, entries, &[], lab_on)
+    name_transcript_timed_inner(directory, manifest, entries, &[], lab_on, None)
 }
 
-fn name_transcript_timed_when(
+#[cfg(test)]
+fn name_transcript_timed_with_model(
+    directory: &Path,
+    manifest: &mut MeetingManifest,
+    entries: Vec<TranscriptEntry>,
+    entry_words: &[Vec<WordTiming>],
+    model_override: Option<&Path>,
+) -> Vec<TranscriptEntry> {
+    name_transcript_timed_inner(
+        directory,
+        manifest,
+        entries,
+        entry_words,
+        true,
+        model_override,
+    )
+}
+
+fn name_transcript_timed_inner(
     directory: &Path,
     manifest: &mut MeetingManifest,
     entries: Vec<TranscriptEntry>,
     entry_words: &[Vec<WordTiming>],
     lab_on: bool,
+    model_override: Option<&Path>,
 ) -> Vec<TranscriptEntry> {
+    let carryover = take_live_carryover(directory);
     // The table the recording saved: the ids its lines already carry.
     let mut known = manifest.speakers.clone();
     let mut voice_cache = SessionVoiceCache::default();
+    if lab_on && let Some(bank) = carryover.voice_bank {
+        voice_cache.seed_carryover_bank(directory, bank);
+    }
+    let mode = match carryover.hysteresis.filter(|_| lab_on) {
+        Some(hyst) => CalibrationMode::FinalizeCarryover(hyst),
+        None => CalibrationMode::Stateless,
+    };
     let (named, summary) = named_timed(
         directory,
         entries,
         entry_words,
         &mut known,
         &mut voice_cache,
-        None,
+        mode,
         lab_on,
+        model_override,
     );
     if let Some(summary) = summary {
         summary.log(&manifest.id, "final");
@@ -450,6 +570,8 @@ pub struct LiveNames {
     prepared: PreparedEvidence,
     /// Ephemeral in-RAM clip embeddings for this recording only.
     voice_cache: SessionVoiceCache,
+    /// Last non-unhealthy voicebank snapshot carried across to finalize.
+    last_healthy_bank: Option<CarriedVoiceBank>,
 }
 
 impl LiveNames {
@@ -461,7 +583,8 @@ impl LiveNames {
     }
 
     pub(in crate::meeting) fn has_pending_changes(&self, directory: &Path) -> bool {
-        crate::labs::meeting_speaker_names() && self.evidence_reader.has_pending_changes(directory)
+        crate::app_settings::meeting_speaker_names()
+            && self.evidence_reader.has_pending_changes(directory)
     }
 
     /// Names `entries`, the whole transcript so far, from what the reader
@@ -476,7 +599,7 @@ impl LiveNames {
             directory,
             entries,
             entry_words,
-            crate::labs::meeting_speaker_names(),
+            crate::app_settings::meeting_speaker_names(),
             None,
         )
     }
@@ -514,12 +637,15 @@ impl LiveNames {
             self.hysteresis.reset();
             self.evidence_reader.reset();
             self.prepared.reset();
+            self.last_healthy_bank = None;
             self.directory = Some(directory.to_path_buf());
         }
         let (named, summary) = if !lab_on {
             self.hysteresis.reset();
             self.evidence_reader.reset();
             self.prepared.reset();
+            self.last_healthy_bank = None;
+            clear_live_carryover(directory);
             (
                 Named {
                     speakers: Speakers::default(),
@@ -538,10 +664,14 @@ impl LiveNames {
             };
             if update == EvidenceUpdate::Reset {
                 self.voice_cache.invalidate_evidence();
+                self.last_healthy_bank = None;
+                clear_live_carryover(directory);
             }
             if self.evidence_reader.as_slice().is_empty() {
                 self.prepared.reset();
                 self.hysteresis.reset();
+                self.last_healthy_bank = None;
+                clear_live_carryover(directory);
                 (
                     Named {
                         speakers: Speakers::default(),
@@ -565,7 +695,19 @@ impl LiveNames {
                     entry_words,
                     &mut self.prepared,
                     &mut self.voice_cache,
-                    Some(&mut self.hysteresis),
+                    CalibrationMode::Live(&mut self.hysteresis),
+                );
+                if summary.calibration != Calibration::Unhealthy
+                    && let Some(bank) = self.voice_cache.carried_bank()
+                {
+                    self.last_healthy_bank = Some(bank);
+                }
+                store_live_carryover(
+                    directory,
+                    LiveCarryover {
+                        hysteresis: self.hysteresis.is_healthy().then_some(self.hysteresis),
+                        voice_bank: self.last_healthy_bank.clone(),
+                    },
                 );
                 (named.keeping_ids(&mut self.known), Some(summary))
             }

@@ -6,7 +6,7 @@
 //! `"partials": true` also streams the text so far (`/partials`) where the
 //! listener streams the recording (`dictationPartials`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::Mutex;
@@ -25,6 +25,9 @@ use crate::dictation::service::{DictationAudioChunk, DictationControl, Dictation
 use crate::transcription::engine::Partial;
 
 const DICTATION_CONTROL_TIMEOUT: Duration = Duration::from_secs(120);
+/// How many levels or partials each dictation's channel queues before its
+/// owner subscribes.
+const OBSERVATION_QUEUE: usize = 8;
 
 /// Where the app's capture loop takes `/dictations` controls: the macOS
 /// recognition loop's own control queue, or the Linux or Windows listener's.
@@ -72,6 +75,15 @@ impl<T> Default for Subscriptions<T> {
 struct Subscription<T> {
     owner_token: String,
     receiver: Receiver<T>,
+    /// Observations `prune` read while checking the channel, delivered
+    /// first so checking never loses one.
+    pending: VecDeque<T>,
+}
+
+/// One dictation's levels or partials, as its owner subscribes to them.
+struct Observations<T> {
+    pending: VecDeque<T>,
+    receiver: Receiver<T>,
 }
 
 impl<T> Subscriptions<T> {
@@ -85,17 +97,24 @@ impl<T> Subscriptions<T> {
             Subscription {
                 owner_token,
                 receiver,
+                pending: VecDeque::new(),
             },
         );
     }
 
     /// Drops the channels of dictations that ended unobserved.
     fn prune(&self) {
-        self.lock().retain(|_, subscription| {
-            !matches!(
-                subscription.receiver.try_recv(),
-                Err(TryRecvError::Disconnected)
-            )
+        let mut subscriptions = self.lock();
+        subscriptions.retain(|_, subscription| match subscription.receiver.try_recv() {
+            Ok(observation) => {
+                if subscription.pending.len() == OBSERVATION_QUEUE {
+                    subscription.pending.pop_front();
+                }
+                subscription.pending.push_back(observation);
+                true
+            }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => false,
         });
     }
 
@@ -104,14 +123,17 @@ impl<T> Subscriptions<T> {
     }
 
     /// The channel of dictation `id`, for its owner alone.
-    fn take(&self, id: u64, owner_token: &str) -> Option<Receiver<T>> {
+    fn take(&self, id: u64, owner_token: &str) -> Option<Observations<T>> {
         let mut subscriptions = self.lock();
         subscriptions
             .get(&id)
             .is_some_and(|subscription| subscription.owner_token == owner_token)
             .then(|| subscriptions.remove(&id))
             .flatten()
-            .map(|subscription| subscription.receiver)
+            .map(|subscription| Observations {
+                pending: subscription.pending,
+                receiver: subscription.receiver,
+            })
     }
 }
 
@@ -156,8 +178,11 @@ pub(in crate::local_api) fn start(
             return HttpResponse::code(500, "token-generation-failed");
         }
     };
-    let (level_sender, levels) = mpsc::sync_channel(8);
-    let (partial_sender, partials) = request.partials.then(|| mpsc::sync_channel(8)).unzip();
+    let (level_sender, levels) = mpsc::sync_channel(OBSERVATION_QUEUE);
+    let (partial_sender, partials) = request
+        .partials
+        .then(|| mpsc::sync_channel(OBSERVATION_QUEUE))
+        .unzip();
     let started = match call_recognition(
         controls,
         DEVELOPER_CONTROL_TIMEOUT,
@@ -345,15 +370,23 @@ fn partial_event(partial: Partial) -> serde_json::Value {
 /// the dictation ends.
 fn stream_observations<T>(
     stream: &mut TcpStream,
-    observations: Receiver<T>,
+    observations: Observations<T>,
     context: &HttpContext,
     event: impl Fn(T) -> serde_json::Value,
 ) {
     if write_sse_headers(stream).is_err() {
         return;
     }
+    for observation in observations.pending {
+        if write_sse(stream, &event(observation)).is_err() {
+            return;
+        }
+    }
     while !context.shutdown.load(Ordering::Acquire) {
-        match observations.recv_timeout(Duration::from_millis(100)) {
+        match observations
+            .receiver
+            .recv_timeout(Duration::from_millis(100))
+        {
             Ok(observation) => {
                 if write_sse(stream, &event(observation)).is_err() {
                     break;
@@ -409,5 +442,37 @@ fn stream_dictation_audio(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pruning_keeps_observations_queued_for_a_dictation_still_running() {
+        let subscriptions = Subscriptions::default();
+        let (sender, receiver) = mpsc::sync_channel(OBSERVATION_QUEUE);
+        subscriptions.insert(1, "owner".to_owned(), receiver);
+        sender.send(1).unwrap();
+        sender.send(2).unwrap();
+        subscriptions.prune();
+        subscriptions.prune();
+        sender.send(3).unwrap();
+
+        let observations = subscriptions.take(1, "owner").unwrap();
+        let mut seen: Vec<_> = observations.pending.into_iter().collect();
+        seen.extend(observations.receiver.try_iter());
+        assert_eq!(seen, [1, 2, 3]);
+    }
+
+    #[test]
+    fn pruning_drops_dictations_that_ended_unobserved() {
+        let subscriptions = Subscriptions::<u8>::default();
+        let (sender, receiver) = mpsc::sync_channel(OBSERVATION_QUEUE);
+        subscriptions.insert(1, "owner".to_owned(), receiver);
+        drop(sender);
+        subscriptions.prune();
+        assert!(subscriptions.take(1, "owner").is_none());
     }
 }

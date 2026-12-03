@@ -23,8 +23,7 @@ pub struct CaptureSettings {
     pub media_days: Option<u32>,
     /// Days a capture is kept at all; `None` keeps it.
     pub bundle_days: Option<u32>,
-    /// Where a written capture is sent among OpenCode sessions: Scrawl's
-    /// router settings, imported once from Scrawl.
+    /// Where a written capture is sent among OpenCode sessions.
     pub routing: CaptureRouting,
     /// Lets screen recordings, Hex's own captures included, show Hex's
     /// overlays: the capture capsule, picker, and ink, the dictation HUD,
@@ -85,6 +84,41 @@ impl From<CaptureRouting> for scrawl_capture::RouterConfig {
 impl CaptureRouting {
     pub fn config(&self) -> &scrawl_capture::RouterConfig {
         &self.0
+    }
+
+    /// Runtime router configuration: `HEX_AGENT_HOST` / `HEX_AGENT_OPENCODE`
+    /// override everything, falling back silently to `SCRAWL_AGENT_HOST` /
+    /// `SCRAWL_AGENT_OPENCODE`, then Hex's own `capture.routing` settings, and
+    /// finally legacy `~/.config/scrawl/config.json` only when Hex's own
+    /// `agent_host` isn't set.
+    pub fn effective_config(&self) -> scrawl_capture::RouterConfig {
+        if cfg!(test) {
+            return self.0.clone();
+        }
+        let legacy = (!crate::app_paths::is_macos_test_build()
+            && std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").is_none())
+        .then(scrawl_capture::handoff::default_config_path);
+        self.effective_config_with(legacy.as_deref(), |name| std::env::var(name).ok())
+    }
+
+    pub fn effective_config_with(
+        &self,
+        legacy_config: Option<&std::path::Path>,
+        get_env: impl Fn(&str) -> Option<String>,
+    ) -> scrawl_capture::RouterConfig {
+        let mut config = self.0.clone();
+        if config.agent_host.is_none()
+            && let Some(path) = legacy_config
+        {
+            let (legacy_host, legacy_opencode) =
+                scrawl_capture::handoff::legacy_agent_config_from(path);
+            config.agent_host = legacy_host;
+            if config.agent_opencode.is_none() {
+                config.agent_opencode = legacy_opencode;
+            }
+        }
+        config.apply_agent_env_with(get_env);
+        config
     }
 
     /// Updates the router configuration in place while preserving the invariant
@@ -210,4 +244,56 @@ fn a_retired_capsule_flow_still_loads() {
         serde_json::from_str(r#"{"enabled":false,"capsule_flow":"notch"}"#).unwrap();
     assert!(!settings.enabled);
     assert_eq!(settings.hotkey, CaptureSettings::default().hotkey);
+}
+
+#[cfg(all(test, hex_capture))]
+#[test]
+fn effective_routing_prefers_hex_env_then_scrawl_env_then_hex_settings_then_legacy_file() {
+    let dir = std::env::temp_dir().join(format!(
+        "hex-legacy-agent-{}",
+        scrawl_capture::pipeline::make_bundle_id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let legacy = dir.join("config.json");
+    std::fs::write(
+        &legacy,
+        r#"{"agentHost":"legacy-box","agentOpencode":"~/legacy/opencode"}"#,
+    )
+    .unwrap();
+
+    // 1. Unset in Hex settings -> reads legacy ~/.config/scrawl/config.json silently.
+    let empty = CaptureRouting::default();
+    let resolved = empty.effective_config_with(Some(&legacy), |_| None);
+    assert_eq!(resolved.agent_host(), Some("legacy-box"));
+    assert_eq!(resolved.agent_opencode(), "~/legacy/opencode");
+
+    // 2. Set in Hex settings -> ignores legacy ~/.config/scrawl/config.json completely.
+    let mut hex_owned = CaptureRouting::default();
+    hex_owned.update(|cfg| cfg.agent_host = Some("hex-settings-box".into()));
+    let resolved = hex_owned.effective_config_with(Some(&legacy), |_| None);
+    assert_eq!(resolved.agent_host(), Some("hex-settings-box"));
+    assert_eq!(resolved.configured_agent_opencode(), None);
+    assert_eq!(resolved.agent_opencode(), "opencode");
+
+    // 3. SCRAWL_AGENT_* env vars silently override saved settings when HEX_AGENT_* are unset.
+    let resolved = hex_owned.effective_config_with(Some(&legacy), |name| match name {
+        "SCRAWL_AGENT_HOST" => Some("scrawl-env-box".into()),
+        "SCRAWL_AGENT_OPENCODE" => Some("~/scrawl-env/opencode".into()),
+        _ => None,
+    });
+    assert_eq!(resolved.agent_host(), Some("scrawl-env-box"));
+    assert_eq!(resolved.agent_opencode(), "~/scrawl-env/opencode");
+
+    // 4. HEX_AGENT_* env vars take highest precedence over SCRAWL_AGENT_* and saved settings.
+    let resolved = hex_owned.effective_config_with(Some(&legacy), |name| match name {
+        "HEX_AGENT_HOST" => Some("hex-env-box".into()),
+        "SCRAWL_AGENT_HOST" => Some("scrawl-env-box".into()),
+        "HEX_AGENT_OPENCODE" => Some("~/hex-env/opencode".into()),
+        "SCRAWL_AGENT_OPENCODE" => Some("~/scrawl-env/opencode".into()),
+        _ => None,
+    });
+    assert_eq!(resolved.agent_host(), Some("hex-env-box"));
+    assert_eq!(resolved.agent_opencode(), "~/hex-env/opencode");
+
+    std::fs::remove_dir_all(dir).unwrap();
 }

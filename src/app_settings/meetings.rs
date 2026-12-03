@@ -97,6 +97,12 @@ pub struct MeetingSettings {
     /// (Same as meetings), and is left out of the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audio_retention: Option<MeetingRetention>,
+    /// Name remote speakers in meeting transcripts from Slack huddles
+    /// (macOS and Windows); on by default.
+    pub speaker_names: bool,
+    /// Split a meeting's text into chapters while it records; on by
+    /// default.
+    pub live_chapters: bool,
     /// A recording Hex started on its own stops once its call app has left
     /// the microphone and gone quiet for 30 s (macOS).
     pub stop_when_call_ends: bool,
@@ -400,6 +406,8 @@ fn legacy_never_offer() -> MeetingPolicy {
 }
 
 pub(super) const DEFAULT_SHOW_RECORDING_INDICATOR: bool = true;
+pub(super) const DEFAULT_SPEAKER_NAMES: bool = true;
+pub(super) const DEFAULT_LIVE_CHAPTERS: bool = true;
 
 impl Default for MeetingSettings {
     fn default() -> Self {
@@ -418,6 +426,8 @@ impl Default for MeetingSettings {
             calendar: CalendarSettings::default(),
             retention: None,
             audio_retention: None,
+            speaker_names: DEFAULT_SPEAKER_NAMES,
+            live_chapters: DEFAULT_LIVE_CHAPTERS,
             stop_when_call_ends: false,
             export: MeetingExportSettings::default(),
             opencode_model: None,
@@ -586,6 +596,21 @@ fn audio_retention_in(settings: &serde_json::Value) -> Option<MeetingRetention> 
     (migrated || lab_on)
         .then(|| retention_in(settings, "audio_retention"))
         .flatten()
+}
+
+/// Meetings › Settings' Speaker names, as last applied (`meetings.speaker_names`,
+/// macOS and Windows, while Meetings is not locked by policy).
+pub fn meeting_speaker_names() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+        && !crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
+        && MEETING_SPEAKER_NAMES.load(Ordering::Acquire)
+}
+
+/// Meetings › Settings' Live chapters, as last applied (`meetings.live_chapters`,
+/// while Meetings is not locked by policy).
+pub fn meeting_live_chapters() -> bool {
+    !crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
+        && MEETING_LIVE_CHAPTERS.load(Ordering::Acquire)
 }
 
 /// Meetings › Settings' Stop when the call ends, as last applied (read on
@@ -820,5 +845,15 @@ mod tests {
             meetings.policy_for("com.microsoft.teams2"),
             MeetingPolicy::AlwaysRecord
         );
+    }
+
+    #[test]
+    fn graduated_meeting_settings_default_on_even_for_older_files() {
+        let defaults = MeetingSettings::default();
+        assert!(defaults.speaker_names);
+        assert!(defaults.live_chapters);
+        let parsed: MeetingSettings = serde_json::from_str(r#"{"enabled":true}"#).unwrap();
+        assert!(parsed.speaker_names);
+        assert!(parsed.live_chapters);
     }
 }

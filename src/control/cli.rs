@@ -932,8 +932,7 @@ pub enum CaptureCommand {
         #[command(flatten)]
         output: Output,
     },
-    /// What routing sees for a capture and what it decides (Scrawl's
-    /// `route --explain`). Sends nothing.
+    /// What routing sees for a capture and what it decides. Sends nothing.
     Route {
         /// A bundle name, path, or `latest`.
         capture: String,
@@ -1448,8 +1447,8 @@ mod tests {
         assert!(text.starts_with("Hex 2.3.1 (pid 42, 412 MB)\n"));
         assert!(text.contains("Meeting      recording “Design sync” for 1:02:03\n"));
         assert!(text.ends_with("Labs         none\n"));
-        report.labs = vec!["live-text".into(), "live-chapters".into()];
-        assert!(human_status(&report).ends_with("Labs         live-text, live-chapters\n"));
+        report.labs = vec!["live-text".into(), "meeting-shortcut".into()];
+        assert!(human_status(&report).ends_with("Labs         live-text, meeting-shortcut\n"));
     }
 
     #[test]

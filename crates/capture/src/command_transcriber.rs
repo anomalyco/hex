@@ -218,6 +218,8 @@ impl Program {
         let deadline = Instant::now() + limit;
         let mut child = std::process::Command::new(&self.argv[0])
             .args(self.arguments(wav))
+            .env("HEX_TRANSCRIBE_VERSION", VERSION.to_string())
+            .env("HEX_AUDIO", wav)
             .env("SCRAWL_TRANSCRIBE_VERSION", VERSION.to_string())
             .env("SCRAWL_AUDIO", wav)
             .stdin(Stdio::null())
@@ -555,7 +557,7 @@ mod tests {
         fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let dir = std::env::temp_dir().join(format!(
-                "scrawl command {}-{}",
+                "hex command {}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -746,7 +748,7 @@ mod tests {
         let body = format!(
             r#"out='{}'
 printf '%s\n' "$#" "$@" > "$out"
-printf '%s\n' "$SCRAWL_TRANSCRIBE_VERSION" "$SCRAWL_AUDIO" >> "$out"
+printf '%s\n' "$HEX_TRANSCRIBE_VERSION" "$HEX_AUDIO" "$SCRAWL_TRANSCRIBE_VERSION" "$SCRAWL_AUDIO" >> "$out"
 cat >> "$out"
 echo '{{"version":1,"text":"ok"}}'"#,
             log.display()
@@ -779,6 +781,8 @@ echo '{{"version":1,"text":"ok"}}'"#,
             "$HOME",
             "*",
             "~",
+            "1",
+            &wav,
             "1",
             &wav,
         ];

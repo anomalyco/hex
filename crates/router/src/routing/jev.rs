@@ -31,7 +31,7 @@ pub const JEV_ROUTING: &str = "jevRouting";
 pub const MODEL: &str = "jev-1.13";
 const ENDPOINT: &str = "https://opencode.ai/inference/systemone/v1/systemone";
 /// Cloudflare answers 403 (error 1010) to requests without a user agent.
-const USER_AGENT: &str = concat!("scrawl/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("hex/", env!("CARGO_PKG_VERSION"));
 /// Dollars per million input tokens (`jev-1.13`).
 const PRICE_PER_M: f64 = 0.042;
 /// The whole HTTPS round trip, connecting included.

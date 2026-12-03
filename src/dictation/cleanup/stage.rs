@@ -15,13 +15,20 @@
 //! milliseconds, never a word of the dictation.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
 use std::time::{Duration, Instant};
 
+#[cfg(test)]
 use super::chunk::Chunk;
+#[cfg(test)]
 use super::guard::{CleanupGuard, Policy, ProtectedTerms};
+#[cfg(test)]
 use super::plan::{Disfluency, EditOp, Proposal};
+#[cfg(test)]
 use super::render::render;
+#[cfg(test)]
 use super::tokenizer::Tokenizer;
+#[cfg(test)]
 use super::words::Words;
 use crate::app_settings::DictationStyle;
 use crate::dictation::processor::ProcessingObservation;
@@ -29,9 +36,11 @@ use crate::dictation::vocabulary::VocabularyEntry;
 
 /// How long a dictation waits for its cleanup before it pastes as heard
 /// (the iPhone app's budget).
+#[cfg(test)]
 pub(crate) const TIME_BUDGET: Duration = Duration::from_millis(150);
 
 /// The step's name in History and the live log.
+#[cfg(test)]
 const PROFILE: &str = "Clean up what I say";
 
 /// Why a dictation that asked for a cleanup pasted as heard.
@@ -51,10 +60,7 @@ impl Skip {
     /// The reason History shows after "fell back:".
     pub(super) fn reason(&self) -> String {
         match self {
-            Self::Late => format!(
-                "the cleanup took longer than {} ms",
-                TIME_BUDGET.as_millis()
-            ),
+            Self::Late => "the cleanup took longer than 150 ms".into(),
             Self::ModelMissing => "the cleanup model is still downloading".into(),
             Self::NotInstalled => "the cleanup v2 model is not installed".into(),
             Self::Failed(why) => why.clone(),
@@ -96,138 +102,49 @@ pub(crate) fn wanted(lab: bool, text: &str, dictation: &Dictation<'_>) -> bool {
         && !text.trim().is_empty()
 }
 
-/// Which tagger cleans a dictation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum Model {
-    /// Labs › Clean up what I say.
-    V1,
-    /// Labs › Clean up what I say v2, which wins while both are on.
-    V2,
-}
-
-impl Model {
-    /// The tagger the two labs' switches choose, if either is on.
-    pub(crate) fn chosen(v1: bool, v2: bool) -> Option<Self> {
-        if v2 {
-            Some(Self::V2)
-        } else if v1 {
-            Some(Self::V1)
-        } else {
-            None
-        }
-    }
-}
-
-/// The step for one dictation: the words to paste and, when a tagger was
-/// asked, the observation History and the live log record. `model` is the
-/// tagger the labs chose as the dictation's processing read them.
+/// The step for one dictation: the words to paste and, when Clean up what I
+/// say ran, the observation History and the live log record.
 pub(crate) fn stage(
-    model: Option<Model>,
+    enabled: bool,
     text: &str,
     dictation: &Dictation<'_>,
 ) -> (String, Option<ProcessingObservation>) {
-    if !wanted(model.is_some(), text, dictation) {
+    if !wanted(enabled, text, dictation) {
         return (text.to_owned(), None);
     }
-    match model {
-        Some(Model::V2) => super::v2::clean(
-            text,
-            dictation.style,
-            dictation.vocabulary,
-            dictation.screen_terms,
-        ),
-        _ => clean(text, dictation.vocabulary),
-    }
+    super::v2::clean(
+        text,
+        dictation.style,
+        dictation.vocabulary,
+        dictation.screen_terms,
+    )
 }
 
-/// As a capture starts: while a lab is on, its model installs if it is
-/// missing and loads, behind the person talking. With both labs off nothing
-/// is fetched or loaded. No test fetches or loads the real model.
+/// As a capture starts: while Clean up what I say is on and English is
+/// configured, the v2 model downloads in the background if missing and warms
+/// on its worker thread behind the person talking.
 pub(crate) fn prepare() {
-    #[cfg(all(target_os = "macos", not(test)))]
-    match Model::chosen(
-        crate::labs::cleanup_tagger(),
-        crate::labs::cleanup_tagger_v2(),
-    ) {
-        Some(Model::V2) => super::v2::warm(),
-        Some(Model::V1) => TAGGER.warm(),
-        None => {}
-    }
-    #[cfg(all(not(target_os = "macos"), not(test)))]
-    if crate::labs::cleanup_tagger_v2() {
+    #[cfg(not(test))]
+    if crate::app_settings::clean_up_what_i_say() && crate::app_settings::clean_up_uses_english() {
         super::v2::warm();
     }
 }
 
-/// As the Labs switches change: a lab turned off frees its loaded model.
-pub(crate) fn reconcile(v1_on: bool, v2_on: bool) {
-    #[cfg(all(target_os = "macos", not(test)))]
-    if !v1_on {
-        TAGGER.release();
-    }
-    #[cfg(not(all(target_os = "macos", not(test))))]
-    let _ = v1_on;
-    if !v2_on {
+/// Turning Clean up what I say off frees its loaded model.
+pub(crate) fn reconcile(enabled: bool) {
+    if !enabled {
         super::v2::release();
     }
 }
 
-#[cfg(all(target_os = "macos", not(test)))]
-static TAGGER: super::tagger::Tagger<super::tagger::CoreMl> =
-    super::tagger::Tagger::new(super::tagger::CoreMl);
-
-#[cfg(all(target_os = "macos", not(test)))]
-fn clean(text: &str, vocabulary: &[VocabularyEntry]) -> (String, Option<ProcessingObservation>) {
-    let vocabulary =
-        crate::dictation::vocabulary::merged(vocabulary, &crate::dictation::vocabulary::entries());
-    let protected = ProtectedTerms::new(vocabulary.iter().map(|entry| entry.term.as_str()));
-    clean_with(
-        text,
-        &protected,
-        tokenizer(),
-        TIME_BUDGET,
-        |chunks, deadline| TAGGER.score(chunks, deadline),
-    )
-}
-
-/// No other OS runs the tagger yet.
-#[cfg(not(any(target_os = "macos", test)))]
-fn clean(text: &str, _vocabulary: &[VocabularyEntry]) -> (String, Option<ProcessingObservation>) {
-    (text.to_owned(), None)
-}
-
-/// A test's dictation is tagged by the stand-in its thread names, and stays
-/// as heard without one: no test loads the real model.
-#[cfg(test)]
-fn clean(text: &str, vocabulary: &[VocabularyEntry]) -> (String, Option<ProcessingObservation>) {
-    let Some(tagger) = tests::STAND_IN.with(|tagger| tagger.borrow().clone()) else {
-        return (text.to_owned(), None);
-    };
-    let protected = ProtectedTerms::new(vocabulary.iter().map(|entry| entry.term.as_str()));
-    clean_with(
-        text,
-        &protected,
-        tokenizer(),
-        TIME_BUDGET,
-        |chunks, deadline| tagger.and_then(|sure| tests::deleting(sure)(chunks, deadline)),
-    )
-}
-
-/// Stands a tagger in for the real one on this test's thread: one sure of
-/// exactly these words, or one that cannot answer. None takes it away.
-#[cfg(test)]
-pub(crate) fn stand_in(tagger: Option<Result<&'static [&'static str], Skip>>) {
-    tests::STAND_IN.with(|current| *current.borrow_mut() = tagger);
-}
-
 /// The tagger's vocabulary: `bert-base-uncased`'s, the file the iPhone app
 /// ships beside the model.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 const VOCABULARY: &str =
     include_str!("../../../ios/HEXKeyboard/CleanupTagger/HexCleanupTaggerVocab.txt");
 
 /// The tokenizer, built the first time it is asked for.
-#[cfg(any(target_os = "macos", test))]
+#[cfg(test)]
 pub(super) fn tokenizer() -> Option<&'static Tokenizer> {
     static TOKENIZER: std::sync::LazyLock<Option<Tokenizer>> = std::sync::LazyLock::new(|| {
         Tokenizer::from_vocabulary(VOCABULARY)
@@ -238,6 +155,7 @@ pub(super) fn tokenizer() -> Option<&'static Tokenizer> {
 }
 
 /// How many words one cleanup removed, by what they were.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 struct Removed {
     fillers: usize,
@@ -249,6 +167,7 @@ struct Removed {
 /// One cleanup with its model, vocabulary, and time budget handed in.
 /// `score` answers the model's logits for each chunk by the deadline it is
 /// given.
+#[cfg(test)]
 pub(super) fn clean_with(
     text: &str,
     protected: &ProtectedTerms,
@@ -298,6 +217,7 @@ pub(super) fn clean_with(
 /// Each line is cleaned on its own and keeps the space around it, so the
 /// line breaks spoken formatting wrote stay where they are: the renderer
 /// joins the words it keeps with single spaces.
+#[cfg(test)]
 fn tagged(
     text: &str,
     protected: &ProtectedTerms,
@@ -376,15 +296,7 @@ fn tagged(
 
 #[cfg(test)]
 mod tests {
-    use std::cell::RefCell;
-
     use super::*;
-
-    thread_local! {
-        /// The tagger [`stand_in`] named for this thread.
-        pub(super) static STAND_IN: RefCell<Option<Result<&'static [&'static str], Skip>>> =
-            const { RefCell::new(None) };
-    }
 
     fn dictation<'a>(language: &'a str, cancelled: &'a AtomicBool) -> Dictation<'a> {
         Dictation {
@@ -471,30 +383,21 @@ mod tests {
         assert!(!wanted(true, "um hello", &dictation("en", &cancelled)));
     }
 
-    /// Labs › Clean up what I say v2 cleans in place of v1 while it is on,
-    /// under the same rules for what is cleaned.
+    /// Clean up what I say runs the v2 tagger on English dictations when
+    /// enabled, and leaves other languages untouched.
     #[test]
-    fn v2_cleans_in_place_of_v1_while_its_lab_is_on() {
-        assert_eq!(Model::chosen(false, false), None);
-        assert_eq!(Model::chosen(true, false), Some(Model::V1));
-        assert_eq!(Model::chosen(true, true), Some(Model::V2));
-        assert_eq!(Model::chosen(false, true), Some(Model::V2));
+    fn clean_up_what_i_say_cleans_english_and_skips_other_languages() {
         let live = AtomicBool::new(false);
-        stand_in(Some(Ok(&["um"])));
         super::super::v2::stand_in(Some(Ok(&["um", "so"])));
         let said = "Um, so we go";
-        let (text, observation) = stage(Some(Model::V2), said, &dictation("en", &live));
+        let (text, observation) = stage(true, said, &dictation("en", &live));
         assert_eq!(text, "We go");
-        assert_eq!(observation.unwrap().profile, "Clean up what I say v2");
-        let (text, observation) = stage(Some(Model::V1), said, &dictation("en", &live));
-        assert_eq!(text, "So we go");
         assert_eq!(observation.unwrap().profile, "Clean up what I say");
         assert_eq!(
-            stage(Some(Model::V2), said, &dictation("es", &live)),
+            stage(true, said, &dictation("es", &live)),
             (said.to_owned(), None)
         );
         super::super::v2::stand_in(None);
-        stand_in(None);
     }
 
     /// The tagger only knows English: on Spanish it took the "no" out of
@@ -512,27 +415,27 @@ mod tests {
         assert!(!wanted(true, text, &dictation("es", &live)));
         assert!(!wanted(true, text, &dictation("auto", &live)));
         // The whole step, with a tagger that would take the "no" out.
-        stand_in(Some(Ok(&["no"])));
+        super::super::v2::stand_in(Some(Ok(&["no"])));
         for language in ["es", "auto"] {
             assert_eq!(
-                stage(Some(Model::V1), text, &dictation(language, &live)),
+                stage(true, text, &dictation(language, &live)),
                 (text.to_owned(), None)
             );
         }
-        stand_in(None);
+        super::super::v2::stand_in(None);
     }
 
     #[test]
-    fn the_lab_off_asks_no_tagger_and_changes_nothing() {
+    fn turning_clean_up_off_asks_no_tagger_and_changes_nothing() {
         let live = AtomicBool::new(false);
-        stand_in(Some(Ok(&["um"])));
-        let (text, observation) = stage(None, "Um, so we go", &dictation("en", &live));
+        super::super::v2::stand_in(Some(Ok(&["um"])));
+        let (text, observation) = stage(false, "Um, so we go", &dictation("en", &live));
         assert_eq!(text, "Um, so we go");
         assert_eq!(observation, None);
-        let (text, observation) = stage(Some(Model::V1), "Um, so we go", &dictation("en", &live));
+        let (text, observation) = stage(true, "Um, so we go", &dictation("en", &live));
         assert_eq!(text, "So we go");
         assert_eq!(observation.unwrap().fallback, None);
-        stand_in(None);
+        super::super::v2::stand_in(None);
     }
 
     #[test]

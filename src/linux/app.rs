@@ -574,6 +574,14 @@ fn run_window(
         Ok(Err(error)) => error,
         Err(panic) => panic_reason(panic.as_ref()),
     };
+    // A broken display connection means the session ended. Systemd stops a
+    // supervised Hex; any other quits as `hex quit` does, since it can no
+    // longer paste and would keep the next session's launch out (#3336).
+    if display_connection_lost(&failed) && !linux_service::supervised() {
+        tracing::warn!(%failed, "the desktop session ended; Hex quits");
+        host.quit();
+        return;
+    }
     tracing::error!(%failed, "the Hex window failed; Hex keeps running without it");
     // `hex window show` and `hex status` say so instead of reporting
     // a window that can no longer open (#979).
@@ -581,6 +589,14 @@ fn run_window(
     while !shutdown.load(Ordering::Acquire) {
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// Whether Rune's running display connection broke with an I/O error (reset,
+/// broken pipe), not a protocol error or a display that never opened.
+fn display_connection_lost(failed: &str) -> bool {
+    failed
+        .strip_prefix("run: the display connection failed: ")
+        .is_some_and(|cause| cause.contains("(os error "))
 }
 
 /// A panic's message, when it carries one.
@@ -1549,6 +1565,25 @@ mod tests {
                 .hud_limitation
                 .is_some_and(|why| why.contains("Invalid surface"))
         );
+    }
+
+    #[test]
+    fn only_a_broken_display_connection_ends_the_session() {
+        assert!(display_connection_lost(
+            "run: the display connection failed: Connection reset by peer (os error 104)"
+        ));
+        assert!(display_connection_lost(
+            "run: the display connection failed: Broken pipe (os error 32)"
+        ));
+        // A protocol error is Hex's window misbehaving; dictation keeps going.
+        assert!(!display_connection_lost(
+            "run: the display connection failed: Protocol error 2 on object wl_surface@7"
+        ));
+        // No display at launch, or a window that never opened.
+        assert!(!display_connection_lost(
+            "event loop: no display (os error 111)"
+        ));
+        assert!(!display_connection_lost("Invalid surface"));
     }
 
     #[test]
