@@ -179,12 +179,6 @@ fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, lo
                 Err(mpsc::RecvError) => return,
             },
         };
-        if job
-            .as_ref()
-            .is_some_and(|request| Instant::now() >= request.deadline)
-        {
-            continue;
-        }
         if model.is_none() {
             if let Some((at, skip)) = &failed
                 && at.elapsed() < Duration::from_secs(2)
@@ -428,11 +422,12 @@ mod tests {
         type Output = Vec<f32>;
 
         fn load(&self) -> Result<StubModel, Skip> {
-            self.loads.fetch_add(1, Ordering::SeqCst);
             if self.missing {
+                self.loads.fetch_add(1, Ordering::SeqCst);
                 return Err(Skip::ModelMissing);
             }
             std::thread::sleep(self.load_time);
+            self.loads.fetch_add(1, Ordering::SeqCst);
             Ok(StubModel {
                 frees: self.frees.clone(),
                 runs: self.runs.clone(),
@@ -593,13 +588,15 @@ mod tests {
 
         // A multi-chunk request that misses its deadline after chunk 0 skips remaining chunks.
         let slow = Stub {
-            run_time: Duration::from_millis(40),
+            run_time: Duration::from_millis(120),
             ..Default::default()
         };
         let slow_tagger = Tagger::new(slow.clone());
+        slow_tagger.warm();
+        eventually(&slow.loads, 1);
         let many = vec!["word"; 300].join(" ");
         assert_eq!(
-            slow_tagger.score(chunks(&many), Instant::now() + Duration::from_millis(20)),
+            slow_tagger.score(chunks(&many), Instant::now() + Duration::from_millis(60)),
             Err(Skip::Late)
         );
         assert!(slow_tagger.score(chunks("um hello"), soon()).is_ok());

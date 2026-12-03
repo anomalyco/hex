@@ -121,8 +121,10 @@ rustPlatform.buildRustPackage (finalAttrs: {
       ../packaging
       # The Annotate skill the CLI reads into its instructions.
       ../skills
-      # The iOS cleaner's instructions, compared by a test.
+      # The iOS cleaner's instructions and Core ML loaders, compared by tests.
       ../ios/HEXMobile/TranscriptCleanup.swift
+      ../ios/HEXMobile/CleanupV2/CleanupV2Engine.swift
+      ../ios/HEXShared/Formatting/CleanupTagger.swift
       # The iOS cleanup tagger's vocabulary and fixtures: Rust tests run the
       # desktop cleanup against them.
       ../ios/HEXKeyboard/CleanupTagger/HexCleanupTaggerVocab.txt
