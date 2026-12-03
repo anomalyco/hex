@@ -86,7 +86,7 @@ fi
 
 echo "== First run in a clean data folder"
 if ! run_one "$work/walkthrough.log" rune_ui::tests::onboarding_check::onboarding_walkthrough \
-  -u HF_HOME LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LANGUAGE=en \
+  -u HF_HOME -u HF_ENDPOINT LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 LANGUAGE=en \
   HEX_APPLICATION_SUPPORT_DIR="$work/support" HF_HUB_CACHE="$work/hub"; then
   walkthrough=fail status=1
 fi
