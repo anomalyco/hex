@@ -967,7 +967,10 @@ fn merge_voice_attributions_matches_reference_across_randomized_and_4h_spans() {
     // 4-hour scale check: 6,000 base attributions + 1,000 voiceprint spans.
     let (base_4h, added_4h) = four_hour_voiceprint_spans();
     let expected_4h = reference_merge_voice_attributions(&base_4h, &added_4h);
-    assert_eq!(merge_voice_attributions(&[], &base_4h, &added_4h), expected_4h);
+    assert_eq!(
+        merge_voice_attributions(&[], &base_4h, &added_4h),
+        expected_4h
+    );
 }
 
 /// 6,000 base attributions (every sixth unnamed) and 1,000 voiceprint spans

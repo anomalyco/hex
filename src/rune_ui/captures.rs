@@ -229,7 +229,7 @@ impl CapturesPane {
             id,
             at_ms: now - minutes * 60_000 - 30_000,
             kind,
-            file: PathBuf::from(format!("/Users/alex/Desktop/{name}")),
+            file: PathBuf::from(format!("/Users/alex/Pictures/Hex/{name}")),
             size: [2880, 1800],
             duration_ms: if kind == CaptureKind::Recording {
                 42_000

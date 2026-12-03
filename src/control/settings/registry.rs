@@ -245,7 +245,7 @@ pub(super) const KEYS: &[Key] = &[
     optional(
         "screenshots.folder",
         Kind::Path,
-        "Labs: folder screenshots are saved to; none uses the Desktop (macOS)",
+        "Labs: folder screenshots are saved to; none uses ~/Pictures/Hex (macOS)",
     ),
     key(
         "screenshots.scale_to_1x",

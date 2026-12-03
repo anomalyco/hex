@@ -12,7 +12,8 @@ pub struct ScreenshotSettings {
     pub hotkey: HotkeyBinding,
     /// Opens the recording toolbar: Command-Shift-5 by default.
     pub record_hotkey: Option<HotkeyBinding>,
-    /// Where screenshots are saved; `None` is the Desktop.
+    /// Where screenshots are saved; `None` is `<Pictures>/Hex`
+    /// (`~/Pictures/Hex` on macOS).
     pub folder: Option<PathBuf>,
     /// A recording keeps one pixel a point, so a Retina display records at
     /// its size in points: a quarter of the pixels.
@@ -241,11 +242,13 @@ impl ExportSize {
 pub const SCREENSHOT_FRAME_RATES: [u32; 2] = [30, 60];
 
 impl ScreenshotSettings {
-    /// The folder screenshots go to.
+    /// The folder screenshots go to: the chosen folder, else
+    /// `<Pictures>/Hex` (`~/Pictures/Hex` on macOS).
     pub fn folder(&self) -> PathBuf {
         self.folder
             .clone()
-            .unwrap_or_else(crate::app_paths::desktop_dir)
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .unwrap_or_else(crate::app_paths::screenshots_dir)
     }
 
     /// Where the editor's Save panel starts: the folder it last saved to,
@@ -420,3 +423,47 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
 static SCREENSHOT_SETTINGS: OnceLock<RwLock<ScreenshotSettings>> = OnceLock::new();
 static SCREENSHOT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_folder_resolves_to_pictures_hex_and_custom_folder_overrides() {
+        let mut settings = ScreenshotSettings::default();
+        assert_eq!(settings.folder, None);
+        let default_folder = settings.folder();
+        assert_eq!(default_folder, crate::app_paths::screenshots_dir());
+        assert_eq!(
+            default_folder.file_name().and_then(|n| n.to_str()),
+            Some("Hex")
+        );
+        assert_eq!(
+            default_folder
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
+            crate::app_paths::pictures_dir()
+                .file_name()
+                .and_then(|n| n.to_str())
+        );
+        assert_ne!(
+            default_folder.file_name().and_then(|n| n.to_str()),
+            Some("Desktop")
+        );
+        assert_eq!(settings.export_folder(), default_folder);
+
+        // An empty path in JSON falls back to the default folder rather than cwd.
+        settings.folder = Some(PathBuf::new());
+        assert_eq!(settings.folder(), default_folder);
+
+        // An explicit custom folder is preserved untouched across serde round-trips.
+        let custom = std::env::temp_dir().join("custom-screenshots-folder");
+        settings.folder = Some(custom.clone());
+        assert_eq!(settings.folder(), custom);
+        let json = serde_json::to_string(&settings).unwrap();
+        let reloaded: ScreenshotSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(reloaded.folder, Some(custom.clone()));
+        assert_eq!(reloaded.folder(), custom);
+    }
+}

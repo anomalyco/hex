@@ -1,11 +1,13 @@
 //! Labs › Screenshots' card while on: its shortcut, where shots go, and a note
 //! while macOS's own screenshot shortcut takes the same keys first.
 
+use std::path::{Path, PathBuf};
+
 use rune::{El, col, row, text};
-use rune_kit::{ControlSize, Switch};
+use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Switch};
 
 use super::super::controls::{
-    ButtonKind, DESCRIPTION, Paint, button, folder_label, icon_button, note, segmented,
+    ButtonKind, DESCRIPTION, Paint, PushSize, button, folder_label, icon_button, note, segmented,
     value_button,
 };
 use super::super::general::keys_button;
@@ -15,24 +17,27 @@ use crate::desktop::i18n::{tr, tr_named};
 
 /// The saves-folder chooser's answer and the last save's, polled from the
 /// window: a picked folder is saved as `screenshots.folder` and applied
-/// live, and a chooser, reveal, or settings save that fails says why under
-/// the row.
+/// live, and a chooser, folder open, or settings save that fails says why
+/// under the row.
 #[derive(Default)]
 pub(in crate::rune_ui) struct FolderChoice {
     /// The open dialog, while one is.
     pending: Option<Pending>,
-    /// Why the last chooser, reveal, or settings save failed, until another
-    /// is tried.
+    /// Why the last chooser, folder open, or settings save failed, until
+    /// another is tried.
     error: Option<String>,
     /// The save error's generation the card last drew, so a save that
     /// failed or worked on its own thread redraws the note.
     seen: u64,
+    /// The folder the last Open folder press made and opened, for tests.
+    #[cfg(test)]
+    pub(in crate::rune_ui) opened: Option<PathBuf>,
 }
 
 pub(super) fn body(ui: &Ui, p: Paint, system_takes_shortcut: bool) -> El {
     let folder = ui.settings.screenshots.folder();
     let label = folder_label(&folder);
-    let reveal_at = folder.clone();
+    let open_at = folder;
     let mut body = col()
         .key("screenshots")
         .gap(12.0)
@@ -48,29 +53,7 @@ pub(super) fn body(ui: &Ui, p: Paint, system_takes_shortcut: bool) -> El {
             tr("Record screen"),
             record_control(ui, p),
         ))
-        .child(fact(
-            p,
-            "screenshot-folder",
-            tr("Saves to"),
-            row()
-                .key("controls")
-                .gap(8.0)
-                .center_y()
-                .child(button(
-                    p,
-                    "reveal-screenshot-folder",
-                    tr("Reveal"),
-                    ButtonKind::Secondary,
-                    move |ui: &mut Ui, _| reveal_folder(ui, &reveal_at),
-                ))
-                .child(button(
-                    p,
-                    "choose-screenshot-folder",
-                    &label,
-                    ButtonKind::Secondary,
-                    |ui: &mut Ui, _| choose_folder(ui),
-                )),
-        ));
+        .child(folder_row(p, &label, open_at));
     // How a recording is made, only while one can be.
     if ui.settings.capture_on() {
         body = body.child(recording(ui, p));
@@ -113,7 +96,56 @@ pub(super) fn body(ui: &Ui, p: Paint, system_takes_shortcut: bool) -> El {
     body
 }
 
-/// The saves-folder chooser, one at a time, starting where shots go now.
+fn folder_row(p: Paint, label: &str, open_at: PathBuf) -> El {
+    let shown = label.to_owned();
+    let chooser = Button::new(label)
+        .variant(ButtonVariant::Neutral)
+        .label_with(move |font, ink| {
+            text(shown)
+                .key("label")
+                .font(font)
+                .color(ink)
+                .truncate()
+                .shrink()
+                .min_w(0.0)
+        })
+        .on_press(|ui: &mut Ui| choose_folder(ui))
+        .build_push(p.k)
+        .key("choose-screenshot-folder")
+        .shrink()
+        .min_w(0.0);
+    let open = IconButton::new(&rune_theme_opencode::icons::FOLDER)
+        .variant(IconButtonVariant::Neutral)
+        .control_size(ControlSize::Large)
+        .help(tr("Open folder"))
+        .on_press(move |ui: &mut Ui| open_folder(ui, &open_at))
+        .build(p.k)
+        .key("open-screenshot-folder");
+    row()
+        .key("screenshot-folder")
+        .gap(8.0)
+        .center_y()
+        .child(
+            text(tr("Saves to"))
+                .key("label")
+                .font(DESCRIPTION)
+                .color(p.muted())
+                .grow(1.0),
+        )
+        .child(
+            row()
+                .key("controls")
+                .min_w(0.0)
+                .shrink()
+                .gap(4.0)
+                .center_y()
+                .child(chooser)
+                .child(open),
+        )
+}
+
+/// The saves-folder chooser, one at a time, starting where shots go now (or
+/// its parent folder before the default `Pictures/Hex` folder has been made).
 fn choose_folder(ui: &mut Ui) {
     if ui.screenshot_folder.pending.is_some() {
         return;
@@ -125,11 +157,17 @@ fn choose_folder(ui: &mut Ui) {
             waker();
         }
     };
+    let folder = ui.settings.screenshots.folder();
+    let directory = if folder.is_dir() {
+        Some(folder)
+    } else {
+        folder.parent().map(Path::to_path_buf)
+    };
     ui.screenshot_folder.pending = Some(crate::desktop::file_dialog::open(
         Dialog {
             title: tr("Screenshots folder").into(),
             target: Target::Folder,
-            directory: Some(ui.settings.screenshots.folder()),
+            directory,
         },
         wake,
     ));
@@ -185,12 +223,18 @@ pub(in crate::rune_ui) fn apply_chosen_folder(ui: &mut Ui, choice: Choice) -> bo
     }
 }
 
-/// Shows the saves folder in Finder, making it first as a save would; a
+/// Opens the saves folder in Finder, making it first as a save would; a
 /// failure reads on the card, as Meetings' and Annotate's folders' do.
-fn reveal_folder(ui: &mut Ui, folder: &std::path::Path) {
+fn open_folder(ui: &mut Ui, folder: &Path) {
     match std::fs::create_dir_all(folder) {
         Ok(()) => {
-            crate::meeting::open_folder(folder);
+            #[cfg(test)]
+            {
+                ui.screenshot_folder.opened = Some(folder.to_path_buf());
+            }
+            if ui.live() {
+                crate::meeting::open_folder(folder);
+            }
             ui.screenshot_folder.error = None;
         }
         Err(error) => {

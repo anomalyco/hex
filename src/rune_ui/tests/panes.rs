@@ -3596,10 +3596,26 @@ fn a_chosen_screenshots_folder_is_saved_and_says_why_a_chooser_failed() {
     crate::screenshots::clear_save_error();
 
     let mut rt = runtime("mac-labs-screenshots", true, (980.0, 4000.0));
+    assert_eq!(rt.state.settings.screenshots.folder, None);
     let shown = element(&rt, "choose-screenshot-folder")
         .label
         .unwrap_or_default();
-    assert!(!shown.is_empty(), "the row shows the saves folder");
+    assert_eq!(
+        shown, "~/Pictures/Hex",
+        "the default folder is ~/Pictures/Hex, never Desktop"
+    );
+    let open_node = crate::rune_ui::accessibility_tests::node(&rt, "open-screenshot-folder");
+    assert_eq!(open_node["role"], "button");
+    assert_eq!(open_node["name"], "Open folder");
+    let card = element(&rt, "lab-card-screenshots").rect;
+    let chooser_rect = element(&rt, "choose-screenshot-folder").rect;
+    let open_rect = element(&rt, "open-screenshot-folder").rect;
+    assert_eq!(
+        chooser_rect[1], open_rect[1],
+        "Open folder sits beside the folder picker on one line"
+    );
+    assert!(chooser_rect[0] + chooser_rect[2] <= open_rect[0]);
+    assert!(open_rect[0] + open_rect[2] <= card[0] + card[2]);
 
     let home = crate::app_paths::home_dir().expect("a home folder");
     let picked = home.join("Pictures/Hex Shots");
@@ -3665,6 +3681,54 @@ fn a_chosen_screenshots_folder_is_saved_and_says_why_a_chooser_failed() {
     );
 
     crate::screenshots::clear_save_error();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn open_screenshots_folder_creates_missing_folder_and_reports_errors() {
+    use crate::rune_ui::labs::screenshots::apply_chosen_folder;
+
+    let root = std::env::temp_dir().join(format!(
+        "hex-open-screenshots-folder-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    let target = root.join("Pictures").join("Hex");
+
+    let mut rt = runtime("mac-labs-screenshots", true, (860.0, 4000.0));
+    let card = element(&rt, "lab-card-screenshots").rect;
+    let open_rect = element(&rt, "open-screenshot-folder").rect;
+    assert!(
+        open_rect[0] + open_rect[2] <= card[0] + card[2],
+        "Open folder stays inside the card at the 860 px minimum window width: {open_rect:?} vs {card:?}"
+    );
+
+    rt.update(|ui, _| {
+        assert!(apply_chosen_folder(ui, Ok(Some(target.clone()))));
+    });
+    settle(&mut rt);
+    assert!(!target.exists());
+
+    tap(&mut rt, "open-screenshot-folder");
+    assert!(
+        target.is_dir(),
+        "Open folder creates the directory on demand"
+    );
+    assert_eq!(rt.state.screenshot_folder.opened, Some(target.clone()));
+    assert!(rt.find("screenshot-folder-error").is_none());
+
+    // A file blocking the path surfaces the error note on the card.
+    let blocked = root.join("blocked");
+    std::fs::write(&blocked, b"file").unwrap();
+    let impossible = blocked.join("Hex");
+    rt.update(|ui, _| {
+        assert!(apply_chosen_folder(ui, Ok(Some(impossible))));
+    });
+    settle(&mut rt);
+    tap(&mut rt, "open-screenshot-folder");
+    assert!(rt.find("screenshot-folder-error").is_some());
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// Each OS shows only its labs, and a group with none of them hides.
