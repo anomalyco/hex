@@ -145,7 +145,7 @@ pub(super) fn render(
             || atom.trailing_sep.contains("--");
         for (edit, score) in scores.iter_mut().enumerate().skip(1) {
             let allowed = if asr.punctuated() {
-                seam && matches!(edit, 1 | 3 | 4)
+                (seam || raw_punct) && matches!(edit, 1..=4)
             } else {
                 seam || !raw_punct && matches!(edit, 2..=4)
             };
@@ -156,12 +156,22 @@ pub(super) fn render(
         let locked = atoms.items[start..=i]
             .iter()
             .any(|a| safety::surface_locked(a.core));
-        let punct = if locked || asr.punctuated() && !seam {
+        let punct = if locked {
             0
         } else {
-            winner(&scores, decode.min_punct_edit_prob)
+            winner(
+                &scores,
+                if asr.punctuated() && !seam {
+                    f64::from(decode.min_nonseam_punct_edit_prob)
+                } else {
+                    decode.min_punct_edit_prob
+                },
+            )
         };
-        let case = if locked {
+        let case = if atoms.items[start..=i]
+            .iter()
+            .any(|a| safety::case_locked(a.core))
+        {
             0
         } else {
             winner(&logits[start].case, decode.min_case_edit_prob)
@@ -177,7 +187,11 @@ pub(super) fn render(
         out.push_str(&sep);
         m += consumed;
     }
-    out
+    if decode.use_itn {
+        super::super::clock::format_text(&out)
+    } else {
+        out
+    }
 }
 
 #[cfg(test)]

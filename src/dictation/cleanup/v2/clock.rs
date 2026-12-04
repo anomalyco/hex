@@ -18,7 +18,7 @@ static CLOCK_DOT: LazyLock<Regex> = LazyLock::new(|| {
 
 /// Words before a time: "at 2.30", "by 4.45".
 const LEADS: &[&str] = &[
-    "at", "by", "around", "until", "till", "til", "before", "after", "since",
+    "at", "by", "around", "until", "till", "til", "before", "after", "from", "between",
 ];
 const MERIDIEMS: &[&str] = &["am", "pm", "a.m", "p.m", "a.m.", "p.m."];
 /// Words before "at" that make it a price, metric, or version: "trading at 2.30", "pinned at 2.30".
@@ -72,6 +72,19 @@ const AMOUNT_FOLLOWERS: &[&str] = &[
     "px",
     "rem",
     "em",
+    "people",
+    "words",
+    "lines",
+    "items",
+    "requests",
+    "records",
+    "users",
+    "files",
+    "rows",
+    "columns",
+    "ports",
+    "years",
+    "dollars",
 ];
 
 /// `word` written as a clock time, when it reads as one.
@@ -103,6 +116,41 @@ fn clock_time(before_lead: &str, lead: &str, word: &str, next: &str) -> Option<S
     Some(format!("{hour}:{minute}{meridiem}{trail}"))
 }
 
+const NON_TIME_LEADS: &[&str] = &["in", "since", "year", "port", "rfc", "iso", "over", "under"];
+
+fn amount(word: &str) -> bool {
+    let word = norm(word);
+    is_amount_word(&word) || AMOUNT_FOLLOWERS.contains(&word.as_str())
+}
+
+fn time_anchor(next: &str, following: &str) -> bool {
+    let next = norm(next);
+    matches!(
+        next.as_str(),
+        "local" | "utc" | "gmt" | "est" | "pst" | "cet"
+    ) || matches!(next.as_str(), "your" | "my" | "our") && norm(following) == "time"
+}
+
+fn time_context(before: &str, lead: &str, next: &str, following: &str) -> bool {
+    let lead = norm(lead);
+    !NON_TIME_LEADS.contains(&lead.as_str())
+        && !NON_TIME_LEADS.contains(&norm(before).as_str())
+        && !AMOUNT_LEADS.contains(&norm(before).as_str())
+        && !amount(next)
+        && (LEADS.contains(&lead.as_str()) || time_anchor(next, following))
+}
+
+fn military_time(word: &str) -> Option<String> {
+    let core = word.trim_end_matches([',', '.', '?', '!', ';', ':']);
+    if core.len() != 4 || !core.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let hour: u32 = core[..2].parse().ok()?;
+    let minute: u32 = core[2..].parse().ok()?;
+    (hour <= 23 && minute <= 59)
+        .then(|| format!("{}:{}{}", &core[..2], &core[2..], &word[core.len()..]))
+}
+
 /// The written words with every dotted clock time given its colon.
 pub(super) fn clock_times(words: &mut [String]) {
     let read: Vec<String> = words.to_vec();
@@ -114,10 +162,60 @@ pub(super) fn clock_times(words: &mut [String]) {
             before_lead = "";
         }
         let next = read.get(at + 1).map_or("", String::as_str);
-        if let Some(written) = clock_time(before_lead, lead, &read[at], next) {
+        let following = read.get(at + 2).map_or("", String::as_str);
+        let military = time_context(before_lead, lead, next, following)
+            .then(|| military_time(&read[at]))
+            .flatten();
+        if let Some(written) = military.or_else(|| clock_time(before_lead, lead, &read[at], next)) {
             *word = written;
         }
     }
+}
+
+/// Formats clocks while preserving untouched whitespace, including v3 atoms.
+/// A split range consumes only its explicit comma-separated minute token.
+pub(super) fn format_text(text: &str) -> String {
+    let raw: Vec<&str> = text.split_whitespace().collect();
+    let mut words: Vec<String> = raw.iter().map(|w| (*w).to_owned()).collect();
+    clock_times(&mut words);
+    for i in 0..raw.len().saturating_sub(3) {
+        let h1 = raw[i].parse::<u8>().ok();
+        let h2 = raw[i + 2]
+            .strip_suffix(',')
+            .and_then(|s| s.parse::<u8>().ok());
+        let minute = raw[i + 3].trim_end_matches([',', '.', '?', '!', ';', ':']);
+        let mm = minute.parse::<u8>().ok();
+        let lead = i.checked_sub(1).map_or("", |n| raw[n]);
+        let before = i.checked_sub(2).map_or("", |n| raw[n]);
+        let next = raw.get(i + 4).copied().unwrap_or("");
+        let following = raw.get(i + 5).copied().unwrap_or("");
+        if matches!(raw[i + 1], "to" | "until" | "through")
+            && raw[i].bytes().all(|b| b.is_ascii_digit())
+            && h1.is_some_and(|h| h <= 23)
+            && h2.is_some_and(|h| h <= 23)
+            && minute.len() == 2
+            && minute.bytes().all(|b| b.is_ascii_digit())
+            && mm.is_some_and(|m| m <= 55 && m % 5 == 0)
+            && !ends_sentence(lead)
+            && time_context(before, lead, next, following)
+        {
+            words[i] = format!("{}:00", raw[i]);
+            words[i + 2].clear();
+            words[i + 3] = format!("{}:{minute}{}", h2.unwrap(), &raw[i + 3][minute.len()..]);
+        }
+    }
+    let mut out = String::new();
+    let mut end = 0;
+    for (i, word) in raw.iter().enumerate() {
+        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+        if !words[i].is_empty() {
+            out.push_str(&text[end..start]);
+            out.push_str(&words[i]);
+        }
+        end = start + word.len();
+    }
+    out.push_str(&text[end..]);
+    out
 }
 
 #[cfg(test)]
@@ -125,9 +223,7 @@ mod tests {
     use super::*;
 
     fn written(line: &str) -> String {
-        let mut words: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
-        clock_times(&mut words);
-        words.join(" ")
+        format_text(line)
     }
 
     #[test]
@@ -159,6 +255,55 @@ mod tests {
             "Done at. 2.30 left",
         ] {
             assert_eq!(written(kept), kept);
+        }
+    }
+    #[test]
+    fn military_and_split_range_clocks_require_time_context() {
+        for (raw, want) in [
+            ("at 0000", "at 00:00"),
+            ("before 1800?", "before 18:00?"),
+            ("after 0930", "after 09:30"),
+            ("2030 your time", "20:30 your time"),
+            ("from 18 to 20, 30", "from 18:00 to 20:30"),
+            ("9 to 17, 30 local", "9:00 to 17:30 local"),
+            (
+                "between 0 through 23, 05 utc",
+                "between 0:00 through 23:05 utc",
+            ),
+        ] {
+            assert_eq!(written(raw), want, "{raw}");
+        }
+        for raw in [
+            "1800",
+            "in 2026",
+            "since 1800",
+            "year 2026 local",
+            "port 1800",
+            "rfc 1800 utc",
+            "iso 2030",
+            "over 1800",
+            "under 1800",
+            "at 1800 people",
+            "at 1800, words",
+            "by 1800 lines",
+            "at 1800 ms",
+            "at 1800 px",
+            "at 1800 bytes",
+            "at 1800 dollars",
+            "trading at 1800",
+            "at 2400",
+            "at 2360",
+            "at 9999",
+            "at. 1800",
+            "18 to 20, 30",
+            "from 18 to 20, 30 people",
+            "from 18 to 24, 30",
+            "from 18 to 20, 60",
+            "from 18 to 20, 31",
+            "from 18 to 20, 5",
+            "in 18 to 20, 30 local",
+        ] {
+            assert_eq!(written(raw), raw, "{raw}");
         }
     }
 }
