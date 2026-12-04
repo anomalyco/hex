@@ -17,20 +17,22 @@ pub(super) struct BundledSet {
     pub(super) success: Option<&'static [u8]>,
 }
 
+/// Classic's error: macOS plays Basso; elsewhere it borrows Signature's.
+const CLASSIC_ERROR: Option<&[u8]> = if cfg!(target_os = "macos") {
+    None
+} else {
+    Some(bundled_sound!("signature", "error"))
+};
+
 /// Indexed by the stable `SoundSet` discriminant, not its picker position.
-pub(super) const BUNDLED_SETS: [BundledSet; 7] = [
+pub(super) const BUNDLED_SETS: [BundledSet; 8] = [
     synthesized_set!("signature"),
     BundledSet {
         start: bundled_sound!("classic", "start"),
         stop: bundled_sound!("classic", "stop"),
         cancel: bundled_sound!("classic", "cancel"),
         done: None,
-        // macOS plays Basso; elsewhere Classic borrows Signature's error.
-        error: if cfg!(target_os = "macos") {
-            None
-        } else {
-            Some(bundled_sound!("signature", "error"))
-        },
+        error: CLASSIC_ERROR,
         success: None,
     },
     synthesized_set!("click"),
@@ -45,6 +47,15 @@ pub(super) const BUNDLED_SETS: [BundledSet; 7] = [
         done: None,
         error: Some(bundled_sound!("thock", "error")),
         success: Some(bundled_sound!("thock", "success")),
+    },
+    // Soft's start, its own lower stop, and Classic's cancel and error.
+    BundledSet {
+        start: bundled_sound!("soft", "start"),
+        stop: bundled_sound!("rise_and_fall", "stop"),
+        cancel: bundled_sound!("classic", "cancel"),
+        done: None,
+        error: CLASSIC_ERROR,
+        success: None,
     },
 ];
 

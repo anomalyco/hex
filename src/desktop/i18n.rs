@@ -44,6 +44,7 @@ mod model_switch;
 pub(crate) mod numbers;
 mod onboarding;
 mod portuguese;
+mod rise_and_fall;
 mod routing;
 mod russian;
 mod screenshots;
@@ -458,6 +459,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(airpods_direct::TRANSLATIONS)
         .chain(airpods_stereo::TRANSLATIONS)
         .chain(meeting_events::TRANSLATIONS)
+        .chain(rise_and_fall::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
 }
 

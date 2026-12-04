@@ -304,8 +304,34 @@ fn the_sounds_sheet_names_its_slider_and_play_buttons() {
         .iter()
         .filter(|(path, node)| path.contains("set-") && node["key"] == "play")
         .collect();
-    assert_eq!(plays.len(), crate::feedback::SoundSet::ALL.len());
+    // Every set but Rise and fall, which waits for its lab.
+    assert_eq!(plays.len(), crate::feedback::SoundSet::ALL.len() - 1);
+    assert!(
+        !plays
+            .iter()
+            .any(|(path, _)| path.contains("set-riseandfall"))
+    );
     assert!(plays.iter().all(|(_, node)| name(node) == "Play"));
+}
+
+/// Labs › Rise and fall sounds lists Rise and fall in the Sounds sheet. A
+/// saved Rise and fall with the lab off checks Classic keys, which plays,
+/// and stays saved.
+#[test]
+fn the_sounds_sheet_lists_rise_and_fall_with_its_lab() {
+    use crate::feedback::SoundSet;
+    let mut rt = runtime("sound-sets");
+    rt.state.settings.sound_theme = SoundSet::RiseAndFall;
+    settle(&mut rt);
+    assert!(rt.find("set-riseandfall").is_none());
+    assert!(rt.find("set-classic/check/mark").is_some());
+    assert_eq!(rt.state.settings.sound_theme, SoundSet::RiseAndFall);
+
+    rt.state.settings.labs.rise_and_fall_sounds = true;
+    settle(&mut rt);
+    assert!(rt.find("set-riseandfall").is_some());
+    assert!(rt.find("set-riseandfall/check/mark").is_some());
+    assert!(rt.find("set-classic/check/mark").is_none());
 }
 
 /// The model picker is a dialog named by its title, the only part of the

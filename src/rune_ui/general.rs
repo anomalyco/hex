@@ -992,7 +992,10 @@ pub(super) fn application(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow
     let sounds = if settings.sound_effects {
         format!(
             "{} · {:.0}%",
-            tr(settings.sound_theme.name()),
+            tr(settings
+                .sound_theme
+                .playing(crate::labs::Feature::RiseAndFallSounds.on(settings))
+                .name()),
             s::sound_volume(settings) * 100.0
         )
     } else {
