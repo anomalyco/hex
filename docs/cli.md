@@ -227,6 +227,10 @@ already on `fpath`.
 OS; `hex models` is an alias for `hex model`. An import's id is `custom-` and
 the first 16 hex digits of its SHA-256, and every model command takes it. One
 that is missing or changed answers `model-unavailable` with the reason.
+An import offers the languages its `general.languages` declares (`nb` is
+Norwegian Bokmål); a Parakeet whose header carries a language prompt
+(`stt.parakeet.prompt.dictionary.locales`) is given the selected language.
+Importing the same file again rereads what its header declares.
 `model list` also looks in the Hugging Face cache and says where each model
 comes from (`download`, `hex`, `imported`, or `found: owner/name@abcdef1`); a
 compatible file there that isn't a catalog model is listed as `custom-<first 16
