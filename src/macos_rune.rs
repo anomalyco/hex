@@ -1183,6 +1183,7 @@ impl Pump {
 
     fn controller_event(&mut self, event: ControllerEvent) {
         self.capsules.event(&event);
+        crate::meeting::finished_events::follow(&self.meeting_state, &event);
         match event {
             ControllerEvent::Offer(..)
             | ControllerEvent::OfferWithdrawn(_)
@@ -1226,7 +1227,7 @@ impl Pump {
                 }
             }
             ControllerEvent::Stopping => self.meeting_state.stopping_requested(),
-            ControllerEvent::Transcribing => self.meeting_state = MeetingMenuState::Transcribing,
+            ControllerEvent::Transcribing => self.meeting_state.transcribing(),
             ControllerEvent::Finished(manifest) => {
                 tracing::info!(id = %manifest.id, "meeting transcript ready");
                 self.meeting_state = MeetingMenuState::Idle;

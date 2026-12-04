@@ -114,6 +114,7 @@ impl Feature {
             Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
             Self::AirPodsDirectCapture => "AirPods direct microphone",
             Self::AirpodsStereo => "Keep AirPods in stereo",
+            Self::MeetingLifecycleEvents => "Meeting events for other apps",
         }
     }
 
@@ -430,6 +431,9 @@ impl Feature {
             }
             Self::AirpodsStereo => {
                 "Keep supported AirPods in 48 kHz stereo with faster mic startup while dictating"
+            }
+            Self::MeetingLifecycleEvents => {
+                "Let apps on this computer see which meeting Hex is recording and when it starts, stops, or fails"
             }
         }
     }

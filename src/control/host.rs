@@ -331,15 +331,11 @@ fn meeting(stop: bool, title: Option<String>, expected_id: Option<&str>) -> Cont
     if !crate::app_settings::meetings_enabled() {
         return ControlReply::error("feature-off", crate::app_settings::meetings_off_reason());
     }
-    let request = match super::meetings::plan(
-        &crate::meeting::runtime::state(),
-        stop,
-        title,
-        expected_id,
-    ) {
-        Ok(request) => request,
-        Err(reply) => return reply,
-    };
+    let request =
+        match super::meetings::plan(&crate::meeting::runtime::state(), stop, title, expected_id) {
+            Ok(request) => request,
+            Err(reply) => return reply,
+        };
     if let Err(error) = crate::meeting::runtime::request(request) {
         return ControlReply::error("unavailable", error);
     }
@@ -352,7 +348,7 @@ fn meeting(stop: bool, title: Option<String>, expected_id: Option<&str>) -> Cont
                     "Recording “{title}”; `hex meetings stop` stops and transcribes it"
                 ));
             }
-            (MeetingMenuState::Transcribing | MeetingMenuState::Idle, true) => {
+            (MeetingMenuState::Transcribing { .. } | MeetingMenuState::Idle, true) => {
                 return ControlReply::done("Stopped recording; transcribing the meeting");
             }
             _ => {}

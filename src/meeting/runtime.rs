@@ -139,7 +139,7 @@ pub(crate) fn tray_state() -> Option<MeetingTray> {
         MeetingMenuState::Starting { .. } => MeetingTray::Starting,
         MeetingMenuState::Recording { stopping: true, .. } => MeetingTray::Stopping,
         MeetingMenuState::Recording { .. } => MeetingTray::Recording,
-        MeetingMenuState::Transcribing => MeetingTray::Transcribing,
+        MeetingMenuState::Transcribing { .. } => MeetingTray::Transcribing,
     })
 }
 
@@ -177,6 +177,7 @@ fn offer_unshown(window: &rune::AppHandle<Ui>, reason: String) {
 fn follow(event: &ControllerEvent, window: &rune::AppHandle<Ui>) {
     {
         let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
+        crate::meeting::finished_events::follow(&state, event);
         mirror(&mut state, event);
     }
     match event {
@@ -270,7 +271,7 @@ fn mirror(state: &mut MeetingMenuState, event: &ControllerEvent) {
         // The recorder holds this recording until it finishes transcribing;
         // a recording still starting has no title to keep yet.
         ControllerEvent::Stopping => state.stopping_requested(),
-        ControllerEvent::Transcribing => *state = MeetingMenuState::Transcribing,
+        ControllerEvent::Transcribing => state.transcribing(),
         ControllerEvent::Finished(_)
         | ControllerEvent::Discarded(_)
         | ControllerEvent::Failed { .. } => *state = MeetingMenuState::Idle,
@@ -335,7 +336,7 @@ mod tests {
         mirror(&mut state, &ControllerEvent::Stopping);
         assert_eq!(state, MeetingMenuState::Starting { stopping: true });
         mirror(&mut state, &ControllerEvent::Transcribing);
-        assert_eq!(state, MeetingMenuState::Transcribing);
+        assert_eq!(state, MeetingMenuState::Transcribing { id: None });
         mirror(&mut state, &ControllerEvent::Finished(finished()));
         assert_eq!(state, MeetingMenuState::Idle);
 
@@ -351,7 +352,13 @@ mod tests {
             } if title == "Design sync"
         ));
         mirror(&mut state, &ControllerEvent::Transcribing);
-        assert_eq!(state, MeetingMenuState::Transcribing);
+        // The final pass still names the recording it came from.
+        assert_eq!(
+            state,
+            MeetingMenuState::Transcribing {
+                id: Some("1700000000000".into())
+            }
+        );
 
         // Every way the recorder finishes ends at Idle, where a new
         // recording can start.
@@ -375,8 +382,8 @@ mod tests {
         let mut state = MeetingMenuState::Idle;
         mirror(&mut state, &ControllerEvent::Stopping);
         assert_eq!(state, MeetingMenuState::Idle);
-        let mut state = MeetingMenuState::Transcribing;
+        let mut state = MeetingMenuState::Transcribing { id: None };
         mirror(&mut state, &ControllerEvent::Stopping);
-        assert_eq!(state, MeetingMenuState::Transcribing);
+        assert_eq!(state, MeetingMenuState::Transcribing { id: None });
     }
 }

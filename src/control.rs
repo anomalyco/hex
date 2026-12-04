@@ -695,7 +695,8 @@ impl From<CaptureSnapshot> for CaptureReport {
 pub struct MeetingReport {
     /// idle, starting, recording, stopping, or transcribing.
     pub state: String,
-    /// The recording's meeting id (recording or stopping), as
+    /// The recording's meeting id (recording or stopping, and with Labs ›
+    /// Meeting events for other apps transcribing), as
     /// `hex meetings list --json` prints it.
     pub id: Option<String>,
     pub title: Option<String>,
@@ -1457,8 +1458,10 @@ mod tests {
         .unwrap();
         assert_eq!(stop.command, ControlCommand::MeetingStop { id: None });
         assert_eq!(
-            serde_json::to_value(ControlRequest::new(ControlCommand::MeetingStop { id: None }))
-                .unwrap(),
+            serde_json::to_value(ControlRequest::new(ControlCommand::MeetingStop {
+                id: None
+            }))
+            .unwrap(),
             serde_json::json!({"version": CONTROL_VERSION, "command": "meeting-stop"})
         );
         // A meeting delete names its id, and nothing else.

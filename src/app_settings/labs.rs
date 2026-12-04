@@ -299,6 +299,11 @@ pub struct LabsSettings {
     /// Slack, and names remote speakers (Windows; Labs › Google Meet
     /// speaker names).
     pub meet_app_speaker_names: bool,
+    /// The local API names the meeting being recorded in `hex status` and
+    /// streams its start, stop, transcribing, discard, and failure on
+    /// `GET /meetings/events?events=lifecycle` (every OS; Labs › Meeting
+    /// events for other apps).
+    pub meeting_lifecycle_events: bool,
     /// The meeting recording indicator stays on the display it was dragged
     /// to, instead of only the primary display (macOS and Windows).
     pub meeting_indicator_display: bool,
@@ -683,6 +688,7 @@ impl Default for LabsSettings {
             meeting_microphone_mute: false,
             hide_meeting_menu_bar_timer: false,
             meet_app_speaker_names: false,
+            meeting_lifecycle_events: false,
             meeting_indicator_display: false,
             meeting_audio_source: false,
             meeting_audio_source_choice: crate::meeting::audio_source::SourceChoice::All,

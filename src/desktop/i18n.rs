@@ -32,6 +32,7 @@ mod labs;
 mod last_session;
 mod meet_app;
 mod meeting_audio_source;
+mod meeting_events;
 mod meeting_menu_bar_timer;
 mod meeting_mute;
 mod meeting_radar;
@@ -456,6 +457,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(bluetooth_warm::TRANSLATIONS)
         .chain(airpods_direct::TRANSLATIONS)
         .chain(airpods_stereo::TRANSLATIONS)
+        .chain(meeting_events::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
 }
 
