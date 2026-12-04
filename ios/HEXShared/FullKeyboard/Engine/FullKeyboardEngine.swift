@@ -355,7 +355,12 @@ final class FullKeyboardEngine {
         }
     }
 
+    var stripDecodeUs = 0
+    var spaceDecodeUs = 0
+
     func refreshSuggestions() {
+        let decodeStarted = DispatchTime.now().uptimeNanoseconds
+        defer { stripDecodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000) }
         syncLearning()
         let next: [KeyboardSuggestion]
         if let swipeSuggestions {
@@ -1010,9 +1015,11 @@ final class FullKeyboardEngine {
     /// off: so no undo is recorded and nothing is learned. False, typing nothing, when no
     /// shortcut ends the text.
     private func applyTextReplacement(ending: String) -> Bool {
+        let decodeStarted = DispatchTime.now().uptimeNanoseconds
         let before = textBefore
         guard field.takesWords, target.autocorrectionType != .no,
               let replaced = autocorrect.textReplacement(before: before) else { return false }
+        let decodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000)
         adaptiveLearning?.finish(token: replaced.typed, corrected: replaced.replacement, before: before)
         rememberTypingContext(
             before: before.map { String($0.dropLast(replaced.typed.count)) },
@@ -1027,7 +1034,8 @@ final class FullKeyboardEngine {
             TypingLogField("deleted", .string(replaced.typed)),
             TypingLogField("inserted", .string(replaced.replacement + ending)),
             TypingLogField("textReplacement", .bool(true)),
-        ])
+            TypingLogField("decode_us", .int(decodeUs)),
+        ] + correctionFeatures(from: replaced.typed, to: replaced.replacement))
         target.insertText(replaced.replacement + smartened(ending, after: replaced.replacement.last))
         tokenTaps.removeAll()
         swipedWord = nil
@@ -1046,10 +1054,13 @@ final class FullKeyboardEngine {
     /// Corrects the word before the cursor as `ending` (a space or a closing mark) finishes
     /// it, and revises the word before it now that this one follows (`RetroactiveWordRepair`).
     private func finishWord(ending: String) -> Bool {
+        let decodeStarted = DispatchTime.now().uptimeNanoseconds
+        defer { spaceDecodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000) }
         let before = textBefore ?? ""
         guard let token = AutocorrectEngine.currentToken(in: before) else { return false }
         if field.takesWords, target.autocorrectionType != .no,
            let undone = autocorrect.consumeDismantledRetype(beforeInput: before) {
+            typingLog?.edit("autocorrect_undo", [TypingLogField("revertedVia", .string("retype"))])
             for change in undone {
                 learning?.record(.undone, typed: change.to, final: change.from, language: change.language?.rawValue)
             }
@@ -1061,6 +1072,7 @@ final class FullKeyboardEngine {
                first: finished.typed, firstTaps: taps, space: space, second: token,
                before: String(finished.before.dropLast())
            ) {
+            let decodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000)
             adaptiveTouch?.forget()
             retroactiveRepair.clearTransient()
             let original = finished.text + " " + token
@@ -1075,7 +1087,8 @@ final class FullKeyboardEngine {
                 TypingLogField("deleted", .string(original)),
                 TypingLogField("inserted", .string(merged + ending)),
                 TypingLogField("merged", .bool(true)),
-            ])
+                TypingLogField("decode_us", .int(decodeUs)),
+            ] + correctionFeatures(from: original, to: merged))
             target.insertText(smartened(merged + ending))
             learning?.record(.autocorrected, typed: token, final: merged, language: autocorrect.language.rawValue)
             recordCorrection(original: original, corrected: merged, ending: ending, changes: [.init(from: token, to: merged, language: autocorrect.language)])
@@ -1087,12 +1100,14 @@ final class FullKeyboardEngine {
         let word = fix?.replacement ?? token
         if let finished = finishedWord,
            let revised = evaluateRetroactiveRevision(finished: finished, plainToken: token, nextWord: word, ending: ending, before: before) {
+            spaceDecodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000)
             swipedWord = nil
             return commitRetroactiveRevision(
                 revised: revised, token: token, word: word, fix: fix, fixLanguage: fixLanguage, ending: ending, before: before
             )
         }
         guard let fix else { return false }
+        let decodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000)
         retroactiveRepair.clearTransient()
         adaptiveLearning?.finish(token: token, corrected: fix.replacement, previousRevised: false, before: before)
         let inserted = word + ending
@@ -1107,6 +1122,8 @@ final class FullKeyboardEngine {
             TypingLogField("deleted", .string(fix.original)),
             TypingLogField("inserted", .string(inserted)),
         ]
+        fields += correctionFeatures(from: fix.original, to: word)
+        fields.append(TypingLogField("decode_us", .int(decodeUs)))
         if ending != " " { fields.append(TypingLogField("ending", .string(ending))) }
         typingLog?.edit("autocorrect", fields)
         target.insertText(smartened(inserted))
@@ -1142,6 +1159,7 @@ final class FullKeyboardEngine {
 
     /// `point` is where the space bar was tapped, as on the unsplit keyboard.
     private func typeSpace(at point: CGPoint? = nil) {
+        spaceDecodeUs = 0
         commitHangulComposition()
         // Space never autocorrects a swiped word: it is a reading, not a typo.
         let afterSwipe = swipedWord != nil
@@ -1225,12 +1243,6 @@ final class FullKeyboardEngine {
                 adaptive.finish(token: AutocorrectEngine.currentToken(in: before), before: before)
             }
         }
-        if let source {
-            typingLog?.edit("insert", [
-                TypingLogField("inserted", .string(text)),
-                TypingLogField("src", .string(source)),
-            ])
-        }
         let contextBefore = typingContext
         rememberTypingContext(before: contextBefore, inserted: text)
         typeIntoField(text, source: source)
@@ -1238,6 +1250,13 @@ final class FullKeyboardEngine {
         layerState.didInsert(text)
         rebuildLayoutIfNeeded()
         didEdit()
+        if let source {
+            typingLog?.edit("insert", [
+                TypingLogField("inserted", .string(text)),
+                TypingLogField("src", .string(source)),
+                TypingLogField("decode_us", .int(stripDecodeUs + ((text.isEmpty || text == " ") ? spaceDecodeUs : 0))),
+            ])
+        }
     }
 
     /// Hands what the journal learned (typos, rejected corrections) to autocorrect;
@@ -1289,7 +1308,7 @@ final class FullKeyboardEngine {
     /// first that may be offered goes in, after a space unless the text before ends in one or
     /// in opening punctuation, as Apple's keyboard types a swiped word, with a capital when
     /// shift is on (all capitals with caps lock); the next three wait in the strip.
-    func endSwipe(typing words: [String], points: Int, decodeTime: TimeInterval?) {
+    func endSwipe(typing words: [String], points: Int, decodeTime: TimeInterval?, topScore: Double? = nil, margin: Double? = nil) {
         guard isSwiping else { return }
         isSwiping = false
         swipePreview = nil
@@ -1299,6 +1318,11 @@ final class FullKeyboardEngine {
         if let log = typingLog {
             log.ui("swipe_end", [
                 TypingLogField("points", .int(points)),
+                TypingLogField("topScore", topScore.map { .number($0, places: 4) } ?? .null),
+                TypingLogField("margin", margin.map { .number($0, places: 4) } ?? .null),
+                TypingLogField("partnerLanguage", .text(autocorrect.partner?.language.rawValue)),
+                // This is the committed decoder rank, not a ground-truth accuracy label.
+                TypingLogField("chosenRank", readings.isEmpty ? .string("miss") : .int(1)),
                 TypingLogField("ms", decodeTime.map { .ms($0 * 1000) } ?? .null),
                 TypingLogField("readings", .strings(Array(readings.prefix(4)))),
             ])

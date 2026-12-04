@@ -678,7 +678,9 @@ extension FullKeyboardEngine {
             TypingLogField("deleted", .string(original)),
             TypingLogField("inserted", .string(correctedPlain + ending)),
             TypingLogField("revised", .strings([revised.from, revised.to])),
+            TypingLogField("decode_us", .int(spaceDecodeUs)),
         ]
+        fields += correctionFeatures(from: original, to: correctedPlain)
         if ending != " " { fields.append(TypingLogField("ending", .string(ending))) }
         typingLog?.edit("autocorrect", fields)
         if !insertSlice.isEmpty { target.insertText(insertSlice) }
