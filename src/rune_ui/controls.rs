@@ -928,15 +928,17 @@ pub(super) fn select_sized(
         .map(|index| format!("{key}-item{index}"));
     let press = revealing_press(open, format!("{key}-menu"), chosen, toggle);
     let trigger = match detail {
+        // The value and a chevron, as every row's choice is drawn; the
+        // chevron, not the hover fill, ends on the control rail.
         None => Select::new::<&str>(format!("{key}-field"), &[])
-            .appearance(SelectAppearance::Field)
-            .width(width)
+            .appearance(SelectAppearance::Inline)
             .current(Some(label))
             .open(open)
             .trigger(p.k)
             .on_press_tx(press)
             .label(name)
-            .a11y_value(label),
+            .a11y_value(label)
+            .mr(-8.0),
         Some(detail) => detailed_field(p, key, label, detail, open, width)
             .label(name)
             .on_press_tx(press),

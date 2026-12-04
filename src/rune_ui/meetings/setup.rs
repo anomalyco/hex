@@ -3,6 +3,7 @@
 //! a call starts, Calendar), and Turn on Meetings as its one action. Each
 //! row acts in place, so nothing waits for a second screen.
 
+use crate::rune_ui::lists::row_button;
 use rune::{El, col, row, text};
 
 use super::super::controls::{
@@ -183,7 +184,7 @@ fn calendar_rows(ui: &Ui, p: Paint) -> Vec<El> {
     let control = if connected {
         allowed(p, "setup-calendar-connected", tr("Connected"))
     } else if view.access.blocked() {
-        button(
+        row_button(
             p,
             "setup-calendar-privacy",
             tr("Open settings"),
@@ -195,7 +196,7 @@ fn calendar_rows(ui: &Ui, p: Paint) -> Vec<El> {
             },
         )
     } else {
-        button(
+        row_button(
             p,
             "setup-calendar-connect",
             if view.connecting {

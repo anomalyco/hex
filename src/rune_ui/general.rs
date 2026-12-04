@@ -4,6 +4,7 @@
 //! other panes' rows share: the fold, the quiet select, and the shortcut's
 //! keys.
 
+use crate::rune_ui::lists::row_button;
 use std::path::Path;
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ use rune_kit::{Placement, Select, SelectAppearance};
 #[cfg(target_os = "macos")]
 use super::controls::icon_button;
 use super::controls::{
-    self, ButtonKind, CardRow, DEVICE_SELECT_WIDTH, KeySize, METRICS, Paint, button, card, folding,
+    self, ButtonKind, CardRow, DEVICE_SELECT_WIDTH, KeySize, METRICS, Paint, card, folding,
     icon_described_row, icon_row, icon_toggle_row, key_tray, keycap, note, pressable_row,
     quiet_button, row_switch, value_button, value_font,
 };
@@ -173,7 +174,7 @@ pub(super) fn basics(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Option<El> {
                         .w(120.0),
                 ),
                 None => controls
-                    .child(button(
+                    .child(row_button(
                         p,
                         "transcription-download",
                         tr("Download"),
@@ -265,7 +266,7 @@ fn configure_shortcuts_row(ui: &Ui, p: Paint) -> Option<El> {
                 &KEYBOARD,
                 tr("Desktop shortcuts"),
                 Some(tr("Change the keys your desktop gave Hex")),
-                button(
+                row_button(
                     p,
                     "configure-shortcuts-control",
                     tr("Open"),
@@ -291,7 +292,7 @@ fn microphone_release_row(ui: &Ui, p: Paint) -> (&'static str, CardRow) {
         icon_toggle_row(
             p,
             "microphone-mode",
-            &ZAP,
+            &MIC_OFF,
             tr("Turn off the mic when not dictating"),
             description,
             release,
@@ -689,7 +690,7 @@ fn launch_at_login_rows(ui: &Ui, p: Paint) -> Vec<CardRow> {
         .key("login-item-status")
         .font(controls::DESCRIPTION)
         .color(p.muted()),
-        Some(LoginItemStatus::RequiresApproval) => button(
+        Some(LoginItemStatus::RequiresApproval) => row_button(
             p,
             "launch-at-login-approval",
             tr("Open settings"),
@@ -782,7 +783,7 @@ pub(super) fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> 
             icon_toggle_row(
                 p,
                 "screen-vocabulary",
-                &BOOK,
+                &PANEL,
                 tr("Words on screen"),
                 tr("Names in the window you're dictating into help Hex spell them. Never saved"),
                 settings.screen_vocabulary,
@@ -799,7 +800,7 @@ pub(super) fn dictation(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> 
             icon_toggle_row(
                 p,
                 "learn-from-corrections",
-                &BOOK,
+                &PEN,
                 tr("Learn from corrections"),
                 tr("When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary. It watches only that field, for up to 5 minutes, and never sends it anywhere."),
                 settings.learn_from_corrections,
@@ -1167,16 +1168,17 @@ pub(super) fn disclosure_link(
                 .color(c.text_muted),
         )
         .child(
+            // The chevrons Labs' groups fold with.
             rune::icon(
                 if open {
-                    p.k.glyph.triangle_down
+                    &super::list_detail::UNFOLDED
                 } else {
-                    p.k.glyph.triangle_right
+                    &super::list_detail::FOLDED
                 },
                 14.0,
             )
             .key("arrow")
-            .color(c.icon_weaker),
+            .color(c.icon_faint),
         )
 }
 

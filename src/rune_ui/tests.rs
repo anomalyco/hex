@@ -2530,17 +2530,17 @@ fn history_search_without_matches_says_so() {
         .reload(rt.state.settings.labs.history_stats);
     rt.invalidate();
     settle(&mut rt);
-    assert!(texts(&rt).iter().all(|text| text != "No dictations match."));
+    assert!(texts(&rt).iter().all(|text| text != "No dictations match"));
     tap(&mut rt, "history-search");
     rt.paste("zebra");
     settle(&mut rt);
     assert!(rt.state.history.entries.is_empty());
     let texts = texts(&rt);
-    assert!(texts.iter().any(|text| text == "No dictations match."));
+    assert!(texts.iter().any(|text| text == "No dictations match"));
     assert!(
         texts
             .iter()
-            .all(|text| text != "No dictations retained yet.")
+            .all(|text| text != "No dictations retained yet")
     );
     let _ = std::fs::remove_dir_all(&directory);
 }

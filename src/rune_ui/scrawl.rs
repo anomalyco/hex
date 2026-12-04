@@ -9,11 +9,12 @@
 pub(super) mod folder;
 pub(super) mod routing_rules;
 
+use crate::rune_ui::lists::row_button;
 use rune::{El, Tx, col, row, text};
 use scrawl_capture::retention::{Policy, Preset};
 
 use super::controls::{
-    ButtonKind, CardRow, Choice, METRICS, Paint, button, card, folder_label, folding, icon_row,
+    ButtonKind, CardRow, Choice, METRICS, Paint, card, folder_label, folding, icon_row,
     icon_toggle_row, nested, note, page, section, section_with, segmented, segmented_tx, select,
     setting_row, step_row,
 };
@@ -236,7 +237,7 @@ fn scrawl_running(p: Paint, view: &ScrawlView) -> El {
             "scrawl-running-row",
             tr("Scrawl is running"),
             Some(description),
-            button(
+            row_button(
                 p,
                 "use-hex-for-captures",
                 tr("Use Hex for annotations"),
@@ -333,7 +334,7 @@ fn screen_recording_row(ui: &Ui, p: Paint, view: &ScrawlView) -> Option<El> {
             "screen-recording",
             tr("Screen Recording"),
             Some(tr("Turns on when Hex restarts")),
-            button(
+            row_button(
                 p,
                 "screen-recording-restart",
                 tr("Restart Hex"),
@@ -430,14 +431,14 @@ fn after_rows(ui: &Ui, p: Paint, view: &ScrawlView, layer: &mut Vec<El>) -> Vec<
                 .key("controls")
                 .gap(8.0)
                 .center_y()
-                .child(button(
+                .child(row_button(
                     p,
                     "reveal-capture-folder",
                     tr("Reveal"),
                     ButtonKind::Secondary,
                     |ui: &mut Ui, _| scrawl_request(ui, ScrawlRequest::RevealFolder),
                 ))
-                .child(button(
+                .child(row_button(
                     p,
                     "choose-capture-folder",
                     tr("Change…"),
@@ -730,7 +731,7 @@ fn agent_command_row(p: Paint) -> El {
                 .color(p.muted())
                 .a11y_hidden(),
         )
-        .child(button(
+        .child(row_button(
             p,
             "agents-skill-copy",
             tr("Copy"),
@@ -765,7 +766,7 @@ fn cli_rows(ui: &Ui, p: Paint) -> Vec<El> {
         Some(_) | None => (tr("Not installed").to_string(), true),
     };
     let control = if installable {
-        button(
+        row_button(
             p,
             "agents-cli-install",
             tr("Install"),

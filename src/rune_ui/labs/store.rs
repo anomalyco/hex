@@ -20,7 +20,7 @@ use crate::labs::Group;
 use crate::rune_ui::{Menu as OpenMenu, settings::toggle_menu};
 use rune_kit::{Menu, MenuItem, Placement};
 
-/// The search field beside the title.
+/// The search field at the title bar's end.
 pub(in crate::rune_ui) fn search_field(ui: &Ui, p: Paint) -> El {
     let count = shown(ui).len();
     let mut field = TextInput::new(&ui.lab_store.search)
@@ -41,7 +41,7 @@ const SEARCH_WIDTH: f32 = 220.0;
 /// Between cards, across and down.
 const GAP: f32 = 8.0;
 
-/// Discover and Turned on, at the title bar's end.
+/// Discover and Turned on, beside the title as every pane's views are.
 pub(in crate::rune_ui) fn tabs(ui: &Ui, p: Paint) -> El {
     let rows = shown(ui);
     let on = rows.iter().filter(|row| row.on).count();
@@ -94,7 +94,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
     let mut content = col()
         .key("content")
         .px(METRICS.gutter - METRICS.row_px)
-        .gap(12.0);
+        .gap(METRICS.section_gap);
     let browsing = store.tab == Tab::Discover && store.group.is_none() && query.is_empty();
     // Labs in New in Labs aren't repeated in the grid below.
     let mut featured_labs = Vec::new();
@@ -104,15 +104,17 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         featured.truncate(2);
         featured_labs = featured.iter().map(|row| row.lab).collect();
         if !featured.is_empty() {
-            content = content
-                .child(heading(p, "new-heading", tr("New in Labs")).mx(METRICS.row_px))
-                .child(pair(
-                    "featured",
-                    featured
-                        .into_iter()
-                        .map(|row| card(ui, p, row, true, true, layer))
-                        .collect(),
-                ));
+            content = content.child(
+                section("new")
+                    .child(heading(p, "new-heading", tr("New in Labs")).mx(METRICS.row_px))
+                    .child(pair(
+                        "featured",
+                        featured
+                            .into_iter()
+                            .map(|row| card(ui, p, row, true, true, layer))
+                            .collect(),
+                    )),
+            );
         }
     }
     let matching: Vec<&Row> = rows
@@ -149,7 +151,13 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
                 continue;
             }
             let open = filtering || group::open(ui, group, &rows);
-            content = content.child(group_header(p, group, members.len(), open, filtering));
+            let mut section = section(&format!("section-{}", group.id())).child(group_header(
+                p,
+                group,
+                members.len(),
+                open,
+                filtering,
+            ));
             if open {
                 let mut grid = col().key(format!("grid-{}", group.id())).gap(GAP);
                 for (index, pair_rows) in members.chunks(2).enumerate() {
@@ -161,8 +169,9 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
                             .collect(),
                     ));
                 }
-                content = content.child(grid);
+                section = section.child(grid);
             }
+            content = content.child(section);
         }
     }
     content = content.child(footer(p));
@@ -194,6 +203,12 @@ fn matches(row: &Row, query: &str) -> bool {
         || [row.title, row.about.as_ref(), note, group::name(row.group)]
             .iter()
             .any(|copy| copy.to_lowercase().contains(query))
+}
+
+/// A heading over its cards, as far apart as a settings section's label
+/// and card; sections sit `section_gap` apart.
+fn section(key: &str) -> El {
+    col().key(key).gap(METRICS.label_gap)
 }
 
 fn heading(p: Paint, key: &str, title: &str) -> El {
@@ -233,7 +248,6 @@ fn group_header(p: Paint, group: Group, count: usize, open: bool, filtering: boo
             .role("heading")
             .level(2)
             .label(name)
-            .mt(8.0)
             .mx(METRICS.row_px);
     }
     header = header
@@ -252,11 +266,13 @@ fn group_header(p: Paint, group: Group, count: usize, open: bool, filtering: boo
         .hover(c.hover)
         .press(c.pressed)
         .on_press(move |ui: &mut Ui| group::fold(ui, group));
-    // As wide as its words, with the hover fill just past them.
+    // As wide as its words, with the hover fill just past them; the fill's
+    // overhang takes no room, so the label sits where a plain heading does.
     row()
         .key(format!("group-{}-slot", group.id()))
         .role("none")
-        .mt(8.0)
+        .mt(-2.0)
+        .mb(-2.0)
         .ml(METRICS.row_px - 4.0)
         .child(header.px(4.0).py(2.0))
 }
@@ -488,7 +504,8 @@ fn card(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mut V
         .key(key)
         .role("group")
         .label(entry.title)
-        .padding(CARD_PADDING)
+        .px(CARD_PX)
+        .py(CARD_PY)
         .gap(10.0)
         .items_start()
         .radius(p.k.radius.lg)
@@ -513,7 +530,8 @@ fn flashing(ui: &Ui, id: &str) -> bool {
 }
 
 /// As a settings row's inset, so a card's tile starts on the gutter.
-const CARD_PADDING: f32 = METRICS.row_px;
+const CARD_PX: f32 = METRICS.row_px;
+const CARD_PY: f32 = 12.0;
 const TILE: f32 = 32.0;
 
 /// A lab's switch: it flips the lab; a locked lab's is disabled.
@@ -543,7 +561,6 @@ fn footer(p: Paint) -> El {
         .key("restart-onboarding");
     row()
         .key("footer")
-        .mt(12.0)
         .mx(METRICS.row_px)
         .gap(8.0)
         .center_y()

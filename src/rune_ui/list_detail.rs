@@ -38,6 +38,9 @@ pub(super) const BAR_H: f32 = 28.0;
 pub(super) const META_H: f32 = super::lists::PILL_H;
 /// A quiet header action's height, a step under the pane header's buttons.
 pub(super) const QUIET_H: f32 = 24.0;
+/// How far a detail's icon actions hang past the control rail, so the last
+/// glyph, not its hover fill, ends on it.
+const ACTION_HANG: f32 = (QUIET_H - METRICS.icon) / 2.0;
 
 pub(super) static COPY_ICON: &Icon = &rune_theme_opencode::icons::OUTLINE_COPY;
 pub(super) static TRASH_ICON: &Icon = &rune_theme_opencode::icons::TRASH;
@@ -308,7 +311,7 @@ pub(super) fn card_header(title: El, meta: Vec<El>, actions: Vec<El>) -> El {
                 .key("actions")
                 .gap(2.0)
                 .mt(-2.0)
-                .mr(-6.0)
+                .mr(-ACTION_HANG)
                 .center_y()
                 .children(actions),
         )
@@ -326,7 +329,14 @@ pub(super) fn utility_bar(meta: Vec<El>, actions: Vec<El>) -> El {
         .gap(12.0)
         .center_y()
         .child(meta_row(meta).grow(1.0).shrink().min_w(0.0))
-        .child(row().key("actions").gap(2.0).center_y().children(actions))
+        .child(
+            row()
+                .key("actions")
+                .gap(2.0)
+                .mr(-ACTION_HANG)
+                .center_y()
+                .children(actions),
+        )
 }
 
 /// A detail's meta line: a status tag, if any, then the meta words, centred
@@ -465,7 +475,9 @@ pub(super) fn faded_body_sticky(
         .clip_fade(0.0, top, 0.0, bottom)
         .scroll(super::ScrollSpec { stick_bottom })
         .child(col().key("inset").pt(top).pb(bottom).child(content));
-    let style = scroll_style(k);
+    // The track starts under the top fade, level with the first row, not
+    // beside whatever sits above the body (a search field, a header).
+    let style = scroll_style(k).track_offset(top, 0.0);
     viewport
         .scroll_bar_styled(style)
         .grow(1.0)
@@ -603,13 +615,8 @@ pub(super) fn ghost_icon(
     label: &str,
     press: impl Fn(&mut Ui, &mut rune::Tx) + 'static,
 ) -> El {
-    rune_kit::IconButton::new(glyph)
-        .variant(rune_kit::IconButtonVariant::Ghost)
-        .control_size(rune_kit::ControlSize::Small)
-        .help(label)
-        .on_press_tx(press)
-        .build(p.k)
-        .key(key)
+    // One look for every icon action in a list + detail pane.
+    quiet_action(p, key, glyph, None, label, None, press)
 }
 
 /// A row's hover action: a pointer shortcut, since keys move between rows

@@ -5,11 +5,12 @@
 //! state is [`PlatformState`](super::platform::PlatformState)
 //! data and their actions are [`PlatformRequest`]s.
 
+use crate::rune_ui::lists::row_button;
 use rune::{El, Icon, row, text};
 
 use super::controls::{
-    ButtonKind, CardRow, Choice, DESCRIPTION, Paint, button, card, folder_label, folding, icon_row,
-    icon_toggle_row, note, section, select, setting_row,
+    ButtonKind, CardRow, Choice, DESCRIPTION, Paint, card, folder_label, folding, icon_row,
+    icon_toggle_row, nested, note, section, select, setting_row,
 };
 use super::lists::{PermissionControl, permission_control, small_button};
 use super::paste_access::PasteAccess;
@@ -104,7 +105,7 @@ pub(super) fn permissions_section(ui: &Ui, p: Paint) -> Option<El> {
                     key,
                     name,
                     Some(tr("Turns on when Hex restarts")),
-                    button(
+                    row_button(
                         p,
                         &format!("{key}-restart"),
                         tr("Restart Hex"),
@@ -544,7 +545,7 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                 icon_toggle_row(
                     p,
                     "meeting-speaker-names",
-                    &icons::WAVE,
+                    &icons::TAG,
                     tr("Speaker names"),
                     tr(
                         "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts",
@@ -562,7 +563,7 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
             icon_toggle_row(
                 p,
                 "meeting-live-chapters",
-                &icons::PLAIN_BOOK,
+                &icons::LIST,
                 tr("Live chapters"),
                 tr("Split a meeting's text into chapters while it records"),
                 meetings.live_chapters,
@@ -609,7 +610,7 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                     .key("controls")
                     .gap(8.0)
                     .center_y()
-                    .child(button(
+                    .child(row_button(
                         p,
                         "reveal-meeting-folder",
                         tr("Reveal"),
@@ -618,7 +619,7 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                             ui.ask(PlatformRequest::Meeting(MeetingRequest::RevealFolder))
                         },
                     ))
-                    .child(button(
+                    .child(row_button(
                         p,
                         "choose-meeting-folder",
                         &folder_label(&ui.settings.meetings.resolved_output_folder()),
@@ -808,7 +809,7 @@ fn audio_retention_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     icon_row(
         p,
         "meeting-audio-retention",
-        &icons::CLOCK,
+        &icons::WAVE,
         tr("Keep audio"),
         match chosen {
             None => Some(tr(
@@ -844,52 +845,20 @@ pub(super) fn summary_model_problem(saved: &str) -> Option<&'static str> {
     })
 }
 
-static ZOOM_ICON: Icon = Icon {
-    name: "hex-provider-zoom",
-    view: 16.0,
-    body: include_str!("../../assets/icons/providers/zoom.svg"),
-};
-static MEET_ICON: Icon = Icon {
-    name: "hex-provider-meet",
-    view: 16.0,
-    body: include_str!("../../assets/icons/providers/meet.svg"),
-};
-static TEAMS_ICON: Icon = Icon {
-    name: "hex-provider-teams",
-    view: 16.0,
-    body: include_str!("../../assets/icons/providers/teams.svg"),
-};
-static SLACK_ICON: Icon = Icon {
-    name: "hex-provider-slack",
-    view: 16.0,
-    body: include_str!("../../assets/icons/providers/slack.svg"),
-};
-static WEBEX_ICON: Icon = Icon {
-    name: "hex-provider-webex",
-    view: 16.0,
-    body: include_str!("../../assets/icons/providers/webex.svg"),
-};
-static CALL_ICON: Icon = Icon {
-    name: "hex-provider-call",
-    view: 16.0,
-    body: include_str!("../../assets/icons/providers/call.svg"),
-};
-
 /// A call service's icon, as the calendar list and the Meetings list show it.
 pub(super) fn provider_icon(provider: CallProvider) -> &'static Icon {
     match provider {
-        CallProvider::Zoom => &ZOOM_ICON,
-        CallProvider::GoogleMeet => &MEET_ICON,
-        CallProvider::Teams => &TEAMS_ICON,
-        CallProvider::Slack => &SLACK_ICON,
-        CallProvider::Webex => &WEBEX_ICON,
+        CallProvider::Zoom => &icons::PROVIDER_ZOOM,
+        CallProvider::GoogleMeet => &icons::PROVIDER_MEET,
+        CallProvider::Teams => &icons::PROVIDER_TEAMS,
+        CallProvider::Slack => &icons::PROVIDER_SLACK,
+        CallProvider::Webex => &icons::PROVIDER_WEBEX,
     }
 }
 
-/// The filled generic call icon for apps without a dedicated service mark,
-/// matching the brand icons' filled style.
+/// The generic call icon for apps without a dedicated service mark.
 pub(super) fn call_icon() -> &'static Icon {
-    &CALL_ICON
+    &icons::PROVIDER_CALL
 }
 
 /// When a call starts: the Calls row, then, where calendars are read,
@@ -916,7 +885,7 @@ fn calendar_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>, rows: &mut Vec<El>) {
             Some(tr(
                 "Allow Hex under Privacy & Security › Calendars to get meeting reminders",
             )),
-            button(
+            row_button(
                 p,
                 "calendar-privacy",
                 tr("Open settings"),
@@ -935,7 +904,7 @@ fn calendar_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>, rows: &mut Vec<El>) {
             &icons::CALENDAR,
             tr("Remind me before meetings"),
             Some(tr("Names each recording after its calendar event")),
-            button(
+            row_button(
                 p,
                 "calendar-connect-button",
                 if view.connecting {
@@ -1019,13 +988,14 @@ fn calendar_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>, rows: &mut Vec<El>) {
                             .color(p.muted()),
                     )
             });
-            setting_row(
+            // Under Calendars, on its title's edge.
+            nested(setting_row(
                 p,
                 &format!("upcoming{index}"),
                 &meeting.title,
                 Some(&meeting.when),
                 provider.unwrap_or_else(|| row().key("provider")),
-            )
+            ))
         }));
     }
     if let Some(error) = &view.error {
@@ -1132,7 +1102,14 @@ fn calendars_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     } else {
         select
     };
-    setting_row(p, "calendar-calendars", tr("Calendars"), None, control)
+    icon_row(
+        p,
+        "calendar-calendars",
+        &icons::CALENDAR,
+        tr("Calendars"),
+        None,
+        control,
+    )
 }
 
 /// Whether Labs › Select all calendars adds the Calendars row's bulk button.
@@ -1156,7 +1133,7 @@ pub(super) fn driver_row(ui: &Ui, p: Paint) -> El {
         );
     };
     let action = |key: &str, label: &str, request: PlatformRequest| {
-        button(
+        row_button(
             p,
             key,
             label,

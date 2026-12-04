@@ -403,7 +403,7 @@ fn empty(ui: &Ui, p: Paint) -> El {
             p,
             "history-empty",
             ld::HISTORY_ICON,
-            tr("History is off."),
+            tr("History is off"),
             Some(tr("Choose how long to keep dictations to see them here.")),
         )
     } else {
@@ -630,15 +630,6 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
         };
         list = list.child(el.position_in_set(i + 1, n));
     }
-    if n == 0 {
-        list = list.child(ld::empty_state(
-            p,
-            "history-empty",
-            ld::HISTORY_ICON,
-            tr("No matching items"),
-            None,
-        ));
-    }
     let search = TextInput::new(&ui.history.search)
         .placeholder(tr("Search history"))
         .width(None)
@@ -658,11 +649,19 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     let detail = match picked {
         Some(entry) => file_detail(ui, p, entry),
         None if chosen => detail(ui, p, layer),
+        // Nothing matches: said once, where a meeting search says it.
+        None if n == 0 => ld::empty_state(
+            p,
+            "history-empty",
+            ld::SEARCH_ICON,
+            tr("No matching items"),
+            None,
+        ),
         None => ld::empty_state(
             p,
             "history-detail",
             ld::HISTORY_ICON,
-            tr("Select a history entry."),
+            tr("Select a history entry"),
             None,
         ),
     };

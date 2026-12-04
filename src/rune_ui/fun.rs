@@ -9,12 +9,13 @@
 //! host (`PlatformState::{hex_microphone, tuning, demo}`, `PlatformRequest::
 //! {SetTuning, HexMicrophoneDemo}`).
 
+use crate::rune_ui::lists::row_button;
 use rune::{El, LineCap, Shape, canvas, col, row, text};
 
 use super::Ui;
 use super::controls::{
-    ButtonKind, DESCRIPTION, METRICS, Paint, button, card, page, pulsing_dot, segmented,
-    setting_row, toggle_row,
+    ButtonKind, DESCRIPTION, METRICS, Paint, card, page, pulsing_dot, segmented, setting_row,
+    toggle_row,
 };
 use super::lists::{Tone, slider, small_button, tone_tag};
 use super::platform::{DemoRequest, PlatformRequest};
@@ -466,7 +467,7 @@ fn uninstall_row(ui: &Ui, p: Paint) -> El {
     let control = if uninstalling {
         tone_tag(p, "state", tr("Uninstalling…"), Tone::Neutral)
     } else {
-        button(
+        row_button(
             p,
             "uninstall",
             tr("Uninstall"),

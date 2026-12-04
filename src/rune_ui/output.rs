@@ -5,6 +5,7 @@
 //! agent, which copies a prompt saying where the steps live and what each
 //! can be.
 
+use crate::rune_ui::lists::row_button;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, TextInput};
 
@@ -327,7 +328,7 @@ fn trust_card(ui: &Ui, p: Paint) -> Option<El> {
             .into(),
     );
     let hash = permissions.hash.clone();
-    let allow = button(
+    let allow = row_button(
         p,
         "allow-transformations",
         tr("Allow"),

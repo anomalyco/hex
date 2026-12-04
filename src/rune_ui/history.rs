@@ -1005,7 +1005,7 @@ fn empty(ui: &Ui, p: Paint) -> Option<El> {
             p,
             "history-empty",
             ld::SEARCH_ICON,
-            tr("No dictations match."),
+            tr("No dictations match"),
             None,
         )
     } else if retention.is_off() {
@@ -1013,7 +1013,7 @@ fn empty(ui: &Ui, p: Paint) -> Option<El> {
             p,
             "history-empty",
             ld::HISTORY_ICON,
-            tr("History is off."),
+            tr("History is off"),
             Some(tr("Choose how long to keep dictations to see them here.")),
         )
     } else {
@@ -1028,7 +1028,7 @@ fn empty(ui: &Ui, p: Paint) -> Option<El> {
             p,
             "history-empty",
             ld::HISTORY_ICON,
-            tr("No dictations retained yet."),
+            tr("No dictations retained yet"),
             Some(&hint),
         )
     })
@@ -1045,7 +1045,7 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                 p,
                 "history-detail",
                 ld::HISTORY_ICON,
-                tr("Select a history entry."),
+                tr("Select a history entry"),
                 None,
             )
         });
