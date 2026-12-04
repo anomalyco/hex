@@ -52,6 +52,7 @@ pub(super) fn entries(
             super::unified_capture::FRENCH,
             super::classic_indicator::FRENCH,
             super::meet_app::FRENCH,
+            super::bluetooth_warm::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -82,6 +83,7 @@ pub(super) fn entries(
             super::unified_capture::PORTUGUESE,
             super::classic_indicator::PORTUGUESE,
             super::meet_app::PORTUGUESE,
+            super::bluetooth_warm::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -112,6 +114,7 @@ pub(super) fn entries(
             super::unified_capture::RUSSIAN,
             super::classic_indicator::RUSSIAN,
             super::meet_app::RUSSIAN,
+            super::bluetooth_warm::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -142,6 +145,7 @@ pub(super) fn entries(
             super::unified_capture::HUNGARIAN,
             super::classic_indicator::HUNGARIAN,
             super::meet_app::HUNGARIAN,
+            super::bluetooth_warm::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -172,6 +176,7 @@ pub(super) fn entries(
             super::unified_capture::TURKISH,
             super::classic_indicator::TURKISH,
             super::meet_app::TURKISH,
+            super::bluetooth_warm::TURKISH,
         ],
     };
 

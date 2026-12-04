@@ -312,6 +312,9 @@ impl Feature {
             Self::ClassicIndicator => {
                 "Draw the dictation indicator as Hex's classic slim red recording bar, morphing into a small blue or violet orb while transcribing and processing; off, the dot indicator draws as usual"
             }
+            Self::KeepBluetoothMicWarm => {
+                "Keep a Bluetooth headset's microphone open between dictations on macOS so recording starts right away without profile switching; headset audio quality stays active while the microphone is open"
+            }
         }
     }
 }

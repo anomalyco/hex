@@ -3900,6 +3900,7 @@ private final class FakeAudioSession: AudioSessionControlling {
         case category(AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)
         case preferredInput(AVAudioSession.Port?)
         case active(Bool, AVAudioSession.SetActiveOptions)
+        case prefersNoInterruptionsFromSystemAlerts(Bool)
     }
 
     var calls: [Call] = []
@@ -3909,6 +3910,10 @@ private final class FakeAudioSession: AudioSessionControlling {
     private(set) var categoryOptions: AVAudioSession.CategoryOptions = []
     /// What iOS offers: Bluetooth hands-free inputs only in a category that allows them.
     var connected: [Microphone] = []
+    /// Simulates a headset or Bluetooth car kit that doesn't support iOS 26's
+    /// `.bluetoothHighQualityRecording` and falls back to HFP.
+    var routeSupportsHighQualityBluetooth = true
+    private(set) var prefersNoInterruptionsFromSystemAlerts = false
     private var allowsBluetooth = false
 
     var microphones: [Microphone] {
@@ -3917,6 +3922,16 @@ private final class FakeAudioSession: AudioSessionControlling {
 
     var currentInputs: [Microphone] {
         microphones
+    }
+
+    var isBluetoothHighQualityRecordingEnabled: Bool? {
+        guard #available(iOS 26.0, *),
+              microphones.contains(where: { $0.port == .bluetoothHFP || $0.port == .bluetoothLE }) else {
+            return nil
+        }
+        return mode == .default
+            && categoryOptions.contains(.bluetoothHighQualityRecording)
+            && routeSupportsHighQualityBluetooth
     }
 
     func setCategory(
@@ -3930,7 +3945,11 @@ private final class FakeAudioSession: AudioSessionControlling {
         // iOS adds the active mode's implicit options: `.voiceChat` records
         // Bluetooth hands-free itself, whether or not it was asked for.
         let implicit: AVAudioSession.CategoryOptions = mode == .voiceChat ? [.allowBluetoothHFP] : []
-        categoryOptions = options.union(implicit)
+        var effective = options.union(implicit)
+        if #available(iOS 26.0, *), !routeSupportsHighQualityBluetooth {
+            effective.remove(.bluetoothHighQualityRecording)
+        }
+        categoryOptions = effective
         allowsBluetooth = categoryOptions.contains(.allowBluetoothHFP)
     }
 
@@ -3940,6 +3959,11 @@ private final class FakeAudioSession: AudioSessionControlling {
 
     func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
         calls.append(.active(active, options))
+    }
+
+    func setPrefersNoInterruptionsFromSystemAlerts(_ inValue: Bool) throws {
+        prefersNoInterruptionsFromSystemAlerts = inValue
+        calls.append(.prefersNoInterruptionsFromSystemAlerts(inValue))
     }
 }
 
@@ -4020,7 +4044,7 @@ final class AudioSessionSetupTests: XCTestCase {
                 return XCTFail("the category is set first")
             }
             XCTAssertEqual(category, .playAndRecord)
-            XCTAssertEqual(mode, .measurement)
+            XCTAssertEqual(mode, MicrophoneRoute.mode(allowingBluetooth: choice == .bluetooth))
             XCTAssertTrue(options.contains(.mixWithOthers), "never interrupts another app's video or music")
             XCTAssertFalse(options.contains(.duckOthers))
             XCTAssertTrue(options.contains(.allowBluetoothA2DP))
@@ -4028,8 +4052,94 @@ final class AudioSessionSetupTests: XCTestCase {
                 options.contains(.allowBluetoothHFP), choice == .bluetooth,
                 "Bluetooth hands-free microphones only for a dictation with Bluetooth chosen, never the keepalive"
             )
+            if #available(iOS 26.0, *) {
+                XCTAssertEqual(
+                    options.contains(.bluetoothHighQualityRecording), choice == .bluetooth,
+                    "iOS 26+ requests full-bandwidth Bluetooth recording alongside HFP fallback only for Bluetooth"
+                )
+            }
             XCTAssertEqual(session.calls[1], .active(true, []))
         }
+    }
+
+    func testBluetoothHighQualityRecordingUsesDefaultModeWithFallbackAndResetsAlerts() throws {
+        // Pre-iOS 26 fallback contract: `.measurement` mode and `.allowBluetoothHFP` alone.
+        XCTAssertEqual(
+            MicrophoneRoute.mode(allowingBluetooth: true, voiceIsolation: false, highQualityAvailable: false),
+            .measurement
+        )
+        let fallbackOptions = MicrophoneRoute.categoryOptions(
+            allowingBluetooth: true,
+            voiceIsolation: false,
+            highQualityAvailable: false
+        )
+        XCTAssertTrue(fallbackOptions.contains(.allowBluetoothHFP))
+        if #available(iOS 26.0, *) {
+            XCTAssertFalse(fallbackOptions.contains(.bluetoothHighQualityRecording))
+        }
+
+        guard #available(iOS 26.0, *) else { return }
+
+        // Supporting AirPods on iOS 26+: `.default` mode, both `.bluetoothHighQualityRecording`
+        // and `.allowBluetoothHFP`, alert interruptions suppressed while active and reset when
+        // returning to the warm keepalive or deactivating.
+        let session = FakeAudioSession()
+        session.connected = [iPhoneMic, airPods]
+        let audio = SystemAudioManager(session: session)
+        try audio.configureAudioSession(recordingFrom: .bluetooth)
+        XCTAssertEqual(session.mode, .default)
+        XCTAssertTrue(session.categoryOptions.contains(.bluetoothHighQualityRecording))
+        XCTAssertTrue(session.categoryOptions.contains(.allowBluetoothHFP))
+        XCTAssertTrue(session.prefersNoInterruptionsFromSystemAlerts)
+        XCTAssertEqual(session.isBluetoothHighQualityRecordingEnabled, true)
+
+        // Back-to-back Bluetooth dictations keep the category untouched (TestFlight 129 guard).
+        try audio.configureAudioSession(recordingFrom: .bluetooth)
+        XCTAssertEqual(
+            session.calls.filter { if case .category = $0 { true } else { false } }.count,
+            1
+        )
+
+        // Returning to the warm keepalive resets alert suppression and drops HFP/HQ.
+        try audio.configureAudioSession(recordingFrom: nil)
+        XCTAssertEqual(session.mode, .measurement)
+        XCTAssertFalse(session.categoryOptions.contains(.allowBluetoothHFP))
+        XCTAssertFalse(session.categoryOptions.contains(.bluetoothHighQualityRecording))
+        XCTAssertFalse(session.prefersNoInterruptionsFromSystemAlerts)
+
+        // Non-supporting Bluetooth car kit: falls back to HFP without repeating `setCategory`
+        // on consecutive captures, and `deactivateSession()` resets alert suppression.
+        let carSession = FakeAudioSession()
+        carSession.connected = [iPhoneMic, bluetoothCar]
+        carSession.routeSupportsHighQualityBluetooth = false
+        let carAudio = SystemAudioManager(session: carSession)
+        try carAudio.configureAudioSession(recordingFrom: .bluetooth)
+        XCTAssertTrue(carSession.categoryOptions.contains(.allowBluetoothHFP))
+        XCTAssertFalse(carSession.categoryOptions.contains(.bluetoothHighQualityRecording))
+        XCTAssertEqual(carSession.isBluetoothHighQualityRecordingEnabled, false)
+        try carAudio.configureAudioSession(recordingFrom: .bluetooth)
+        XCTAssertEqual(
+            carSession.calls.filter { if case .category = $0 { true } else { false } }.count,
+            1,
+            "HFP fallback stripping .bluetoothHighQualityRecording does not re-set the category"
+        )
+        carAudio.deactivateSession()
+        XCTAssertFalse(carSession.prefersNoInterruptionsFromSystemAlerts)
+
+        // Voice Isolation keeps `.voiceChat` and omits `.bluetoothHighQualityRecording`
+        // (which is compatible only with `.default` mode).
+        let suite = "hex.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let voiceSettings = VoiceIsolationSettings(defaults: defaults)
+        voiceSettings.isEnabled = true
+        let isolatedSession = FakeAudioSession()
+        isolatedSession.connected = [iPhoneMic, airPods]
+        try SystemAudioManager(session: isolatedSession, voiceIsolation: voiceSettings)
+            .configureAudioSession(recordingFrom: .bluetooth)
+        XCTAssertEqual(isolatedSession.mode, .voiceChat)
+        XCTAssertFalse(isolatedSession.categoryOptions.contains(.bluetoothHighQualityRecording))
+        XCTAssertFalse(isolatedSession.prefersNoInterruptionsFromSystemAlerts)
     }
 
     /// Ryan's car: in CarPlay, Automatic (the default) records from the car's microphone, not

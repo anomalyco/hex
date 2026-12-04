@@ -647,7 +647,7 @@ final class KeyboardLocalDictation {
         do {
             try session.setCategory(
                 .playAndRecord,
-                mode: .measurement,
+                mode: MicrophoneRoute.mode(allowingBluetooth: choice.allowsBluetooth),
                 options: MicrophoneRoute.categoryOptions(allowingBluetooth: choice.allowsBluetooth)
             )
             try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)

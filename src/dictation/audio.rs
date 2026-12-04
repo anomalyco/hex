@@ -819,8 +819,8 @@ impl Owner {
             }
             #[cfg(hex_capture)]
             Command::CancelSpoken { at, reply } => {
-                let environment = self
-                    .is_bluetooth()
+                let bluetooth = self.closes_for_bluetooth();
+                let environment = bluetooth
                     .then(|| self.capture.take_recording_environment())
                     .flatten();
                 let samples = match self.slot {
@@ -840,7 +840,7 @@ impl Owner {
                     CaptureSlot::Idle => Vec::new(),
                 };
                 self.leave();
-                if self.is_bluetooth() {
+                if bluetooth {
                     self.teardown_bluetooth_environment(environment, false);
                 }
                 let _ = reply.send(samples);
@@ -849,13 +849,13 @@ impl Owner {
                 if !self.input.is_open() && !self.capture_sink_open() {
                     self.input.cancel_open();
                 }
-                let environment = self
-                    .is_bluetooth()
+                let bluetooth = self.closes_for_bluetooth();
+                let environment = bluetooth
                     .then(|| self.capture.take_recording_environment())
                     .flatten();
                 self.capture.cancel();
                 self.leave();
-                if self.is_bluetooth() {
+                if bluetooth {
                     self.teardown_bluetooth_environment(environment, false);
                 }
                 let _ = reply.send(());
@@ -863,22 +863,7 @@ impl Owner {
             Command::SelectMicrophone { revision, device } => {
                 let was_bluetooth = self.is_bluetooth();
                 self.input.request_selection(revision, device.as_deref());
-                if was_bluetooth
-                    && !self.release_while_idle
-                    && self.input_idle()
-                    && !self.input.is_active()
-                {
-                    if let Some(name) = crate::audio::bluetooth_idle_device(None, device.as_deref())
-                    {
-                        *self
-                            .state
-                            .device_name
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner()) = name;
-                    } else {
-                        self.input.request_open();
-                    }
-                }
+                self.after_selecting_microphone(was_bluetooth, device.as_deref());
             }
             Command::SetReleaseWhileIdle(release) => {
                 let turning_warm = self.release_while_idle && !release;
@@ -886,8 +871,9 @@ impl Owner {
                 // A policy-driven reopen is a plain open, not a failed
                 // stream's recovery: a press during it becomes a pending
                 // capture and starts when the stream does (#1953). Bluetooth
-                // stays closed until a press.
-                if turning_warm && !self.is_bluetooth() && !self.capture_sink_open() {
+                // stays closed until a press unless Keep Bluetooth microphone
+                // warm is on.
+                if turning_warm && !self.closes_for_bluetooth() && !self.capture_sink_open() {
                     self.input.request_open();
                 }
             }
@@ -1061,7 +1047,7 @@ impl Owner {
     }
 
     fn releases_while_idle(&self) -> bool {
-        self.release_while_idle || self.is_bluetooth()
+        self.release_while_idle || self.closes_for_bluetooth()
     }
 
     fn reconcile_input(&mut self) {
@@ -1440,7 +1426,7 @@ impl Owner {
             // leave a gap in the capture: leave the stream as always-open
             // mode does.
             if self.capture_sink_open()
-                || (!self.is_bluetooth() && crate::audio::linger::window().is_none())
+                || (!self.closes_for_bluetooth() && crate::audio::linger::window().is_none())
             {
                 return;
             }

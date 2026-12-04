@@ -111,6 +111,7 @@ impl Feature {
             Self::UnifiedCapture => "Unified capture",
             Self::ClassicIndicator => "Classic indicator",
             Self::MeetAppSpeakerNames => "Google Meet speaker names",
+            Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
         }
     }
 
@@ -418,6 +419,9 @@ impl Feature {
             }
             Self::MeetAppSpeakerNames => {
                 "Name remote speakers in calls you take in the installed Google Meet app, from who its window shows speaking"
+            }
+            Self::KeepBluetoothMicWarm => {
+                "Keep a Bluetooth headset's microphone open between dictations so recording starts right away. Headset audio stays in call quality while it's open."
             }
         }
     }
