@@ -734,9 +734,12 @@ pub(super) fn copy_row_tagged(
                 .min_w(COPY_MIN_WIDTH + METRICS.icon_lead)
                 .grow(1.0)
                 .gap(METRICS.icon_lead - METRICS.icon)
-                .center_y()
+                // On the title's line, a point low so it reads level with
+                // the words, not centred between a title and its description.
+                .items_start()
                 .child(
                     rune::icon(glyph, METRICS.icon)
+                        .mt(3.0)
                         .key("icon")
                         .color(p.k.c.icon_base)
                         .a11y_hidden(),

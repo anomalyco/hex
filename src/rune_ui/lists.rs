@@ -50,10 +50,13 @@ impl Tone {
 /// copy after it starts where every icon row's title does. A mark is at
 /// most `icon_lead` wide; leave the row no gap after it.
 pub(super) fn lead_mark(mark: El) -> El {
+    // Centred on the title's line, as a row's icon sits.
     row()
         .key("mark")
         .w(METRICS.icon_lead)
         .min_w(METRICS.icon_lead)
+        .h(22.0)
+        .self_start()
         .center_y()
         .child(mark)
 }

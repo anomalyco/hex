@@ -461,10 +461,10 @@ fn flashing(ui: &Ui, id: &str) -> bool {
 /// As a settings row's inset, so a card's tile starts on the gutter.
 const CARD_PX: f32 = METRICS.row_px;
 const CARD_PY: f32 = 12.0;
-/// The switch's box. The lines under the title end this far short of the
-/// card's edge, clear of the switch above them.
+/// The switch's box. The lines under the title end a little short of the
+/// card's edge, so they don't crowd the switch above them.
 const SWITCH_W: f32 = 44.0;
-const SWITCH_CLEAR: f32 = SWITCH_W + 8.0;
+const SWITCH_CLEAR: f32 = 36.0;
 const TILE: f32 = 32.0;
 
 /// A lab's switch: it flips the lab; a locked lab's is disabled.

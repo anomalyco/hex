@@ -93,7 +93,7 @@ values and inside kit controls. Two rails per side govern the window: card edge
 | `METRICS.row_h` | 48 | One-line setting row |
 | `METRICS.row_h_described` | 60 | Title + description setting row |
 | `METRICS.item_h` | 52 | Two-line list item in split panes |
-| `METRICS.icon` / `icon_lead` | 16 / 28 | Leading icon and icon column in settings rows and list rows |
+| `METRICS.icon` / `icon_lead` | 16 / 28 | Leading icon and icon column in settings rows and list rows; the icon sits on the title's line, not centred between a title and its description |
 | `METRICS.list_w` / `split_gap` | 320 / 12 | List + detail fixed list width and split gap |
 | `METRICS.detail_pad` | 24 | Detail card padding on all sides |
 | `METRICS.fact_label_w` | 120 | Fact label column width |
