@@ -113,6 +113,7 @@ impl Feature {
             Self::MeetAppSpeakerNames => "Google Meet speaker names",
             Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
             Self::AirPodsDirectCapture => "AirPods direct microphone",
+            Self::AirpodsStereo => "Keep AirPods in stereo",
         }
     }
 
@@ -426,6 +427,9 @@ impl Feature {
             }
             Self::AirPodsDirectCapture => {
                 "Use your AirPods microphone directly over Bluetooth without switching headphones into call-quality audio."
+            }
+            Self::AirpodsStereo => {
+                "Keep supported AirPods in 48 kHz stereo with faster mic startup while dictating"
             }
         }
     }

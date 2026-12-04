@@ -441,6 +441,15 @@ pub fn airpods_direct_capture() -> bool {
     feature_on(Feature::AirPodsDirectCapture)
 }
 
+/// Keep supported AirPods in 48 kHz stereo with faster microphone startup
+/// while Hex uses them to dictate on macOS 26 or later, instead of switching
+/// to call-quality mono (macOS; read where the AirPods audio session opens
+/// and on each owner reconcile pass).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn airpods_stereo() -> bool {
+    feature_on(Feature::AirpodsStereo)
+}
+
 /// A paste on a Wayland desktop without data-control (GNOME) snapshots and
 /// restores the clipboard through an already running XWayland (Linux; read
 /// as each paste starts).
