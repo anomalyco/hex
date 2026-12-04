@@ -15,7 +15,7 @@ fn empty_mics() -> Vec<String> {
     Vec::new()
 }
 
-fn sample_bar(purpose: Purpose, annotate: bool) -> Bar {
+pub(super) fn sample_bar(purpose: Purpose, annotate: bool) -> Bar {
     Bar {
         purpose,
         annotate,
@@ -28,7 +28,7 @@ fn sample_bar(purpose: Purpose, annotate: bool) -> Bar {
     }
 }
 
-fn unified_state(aim: Aim, bar: Bar) -> PickerState {
+pub(super) fn unified_state(aim: Aim, bar: Bar) -> PickerState {
     let mut state = PickerState::still(aim, true);
     state.session_id = 1;
     state.screen_label = crate::desktop::i18n::tr("Full screen");
