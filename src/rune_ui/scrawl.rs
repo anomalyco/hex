@@ -8,6 +8,7 @@
 #[cfg(not(target_os = "macos"))]
 pub(super) mod folder;
 pub(super) mod routing_rules;
+mod setup;
 
 use crate::rune_ui::lists::row_button;
 use rune::{El, Tx, row, text};
@@ -118,11 +119,9 @@ fn retention_description(policy: Policy) -> Option<String> {
     }
 }
 
-/// The steps in order, each with its keys: one key taps to start and stop
-/// and is held to draw.
-fn how_it_works_steps(ui: &Ui, p: Paint) -> Vec<El> {
-    let shortcut = ui.settings.capture.hotkey.keycaps();
-    let keys = |key: &str, parts: &[String]| Some(super::controls::keycaps(p, key, parts));
+/// The steps in order: one shortcut taps to start and stop and is held to
+/// draw. The Shortcut row above them shows its keys.
+fn how_it_works_steps(p: Paint) -> Vec<El> {
     // Wayland tells Hex nothing of Shift outside its own windows.
     let draw_how = if cfg!(not(target_os = "linux")) {
         tr(
@@ -137,23 +136,16 @@ fn how_it_works_steps(ui: &Ui, p: Paint) -> Vec<El> {
             "how-start",
             1,
             tr("Start"),
-            keys("how-start-keys", &shortcut),
+            None,
             tr("Tap the shortcut to start recording. Talk as you go."),
         ),
-        step_row(
-            p,
-            "how-draw",
-            2,
-            tr("Draw"),
-            keys("how-draw-keys", &shortcut),
-            draw_how,
-        ),
+        step_row(p, "how-draw", 2, tr("Draw"), None, draw_how),
         step_row(
             p,
             "how-stop",
             3,
             tr("Stop"),
-            keys("how-stop-keys", &shortcut),
+            None,
             // What stopping does, then what to do with it.
             &format!(
                 "{}. {}.",
@@ -165,8 +157,8 @@ fn how_it_works_steps(ui: &Ui, p: Paint) -> Vec<El> {
 }
 
 /// How it works, always shown.
-fn how_it_works(ui: &Ui, p: Paint) -> El {
-    section(p, "how", tr("How it works"), how_it_works_steps(ui, p))
+fn how_it_works(p: Paint) -> El {
+    section(p, "how", tr("How it works"), how_it_works_steps(p))
 }
 
 fn scrawl_request(ui: &mut Ui, request: ScrawlRequest) {
@@ -893,6 +885,11 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     }
     let view = ui.platform.scrawl.clone().unwrap_or_default();
     let enabled = ui.settings.capture.enabled;
+    // Off, the setup screen stands in for the settings, as Meetings' does.
+    // A managed Annotate has nothing to turn on, so its locked row shows.
+    if !enabled && !crate::policy::Policy::current().locks(crate::policy::Lock::Annotate) {
+        return setup::setup(ui, p, &view);
+    }
     let mut content = page("content").child(card(p, "enable", top_rows(ui, p, &view)));
     if !enabled {
         return super::scroll_body(p.k, "scroll", content);
@@ -900,7 +897,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if view.scrawl_running {
         content = content.child(scrawl_running(p, &view));
     }
-    content = content.child(how_it_works(ui, p)).child(section(
+    content = content.child(how_it_works(p)).child(section(
         p,
         "after",
         tr("After an annotation"),
@@ -1126,13 +1123,18 @@ mod tests {
     }
 
     #[test]
-    fn off_shows_only_the_top_card() {
-        let rt = pane("mac-scrawl-off");
-        assert!(rt.find("capture-enabled").is_some());
+    fn off_shows_the_setup_screen() {
+        let mut rt = pane("mac-scrawl-off");
+        assert!(rt.find("annotate-setup").is_some());
+        assert!(rt.find("capture-enabled").is_none());
         assert!(rt.find("capture-shortcut").is_some());
-        assert!(rt.find("how").is_none());
+        assert!(rt.find("how-start").is_some());
         assert!(rt.find("after").is_none());
         assert!(rt.find("advanced").is_none());
+        tap(&mut rt, "capture-turn-on");
+        assert!(rt.state.settings.capture.enabled);
+        assert!(rt.find("annotate-setup").is_none());
+        assert!(rt.find("capture-enabled").is_some());
     }
 
     #[cfg(target_os = "macos")]
@@ -1391,9 +1393,9 @@ mod tests {
         assert!(shots.find("captures-list").is_some());
         assert!(texts(&shots).iter().any(|t| t == "Captures"));
 
-        // Off (and Screenshots off): the header switch hides so the opt-in card shows.
+        // Off (and Screenshots off): the header switch hides so the setup screen shows.
         let off = pane("mac-scrawl-off");
         assert!(off.find("annotate-view").is_none());
-        assert!(off.find("capture-enabled").is_some());
+        assert!(off.find("capture-turn-on").is_some());
     }
 }

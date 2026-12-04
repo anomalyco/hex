@@ -76,6 +76,29 @@ fn tap(rt: &mut Runtime<Ui>, key: &str) {
     settle(rt);
 }
 
+/// Presses a lab's switch, scrolling the Labs store to it first: the store
+/// is taller than most windows.
+fn tap_lab(rt: &mut Runtime<Ui>, key: &str) {
+    for _ in 0..400 {
+        let Some(view) = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("scroll"))
+        else {
+            break;
+        };
+        let (view, target) = (view.rect, element(rt, key).rect);
+        if target[1] >= view[1] && target[1] + target[3] <= view[1] + view[3] {
+            break;
+        }
+        // A positive delta moves the content down.
+        let dy = if target[1] < view[1] { 20.0 } else { -20.0 };
+        rt.wheel(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0, dy);
+        rt.frame(1.0 / 60.0);
+    }
+    tap(rt, key);
+}
+
 /// Wheels a scrolling body until `key` sits inside it, for a page taller
 /// than the window.
 fn scroll_into_view(rt: &mut Runtime<Ui>, key: &str, viewport: &str) {
@@ -352,7 +375,7 @@ fn gnome_desktops_point_to_the_clipboard_lab_until_it_is_on() {
     settle(&mut rt);
     assert!(rt.find("clipboard-restore-note").is_some());
     open_labs(&mut rt);
-    tap(&mut rt, "lab-gnome-clipboard-restore");
+    tap_lab(&mut rt, "lab-gnome-clipboard-restore");
     assert!(rt.state.settings.labs.gnome_clipboard_restore);
     tap(&mut rt, "nav-general");
     assert!(rt.find("terminal-paste").is_some(), "back on General");
@@ -892,7 +915,7 @@ fn the_modes_editor_lab_brings_modes_back_to_the_sidebar() {
     assert_eq!(rt.state.pane, Pane::Output);
     // Its card turns the editor on.
     tap(&mut rt, "nav-labs");
-    tap(&mut rt, "lab-modes-editor");
+    tap_lab(&mut rt, "lab-modes-editor");
     assert!(rt.state.settings.labs.modes_editor);
     // It joins the sidebar right after Output, and Command-3 opens it.
     tap(&mut rt, "nav-output");
@@ -1448,7 +1471,7 @@ fn unavailable_opencode_is_explained_beside_each_switch() {
 
 #[test]
 fn history_selects_deletes_and_clears_in_two_steps() {
-    let mut rt = runtime("history", true, PANE_SIZE);
+    let mut rt = runtime("history", true, TALL_SIZE);
     tap(&mut rt, "history-entry3");
     assert_eq!(rt.state.history.selected, Some(3));
     // Delete… only asks. Cancel keeps the entry.
@@ -1471,19 +1494,22 @@ fn history_selects_deletes_and_clears_in_two_steps() {
     tap(&mut rt, "history-confirm-delete");
     assert!(rt.state.history.delete_armed.is_none());
     assert!(rt.state.history.entries.iter().all(|entry| entry.id != 3));
-    // Clear all history… sits at the bottom of the retention menu and only
-    // asks; Cancel keeps everything, and only the confirmation clears.
-    tap(&mut rt, "history-retention-field-trigger");
-    let clear = menu_item(&rt, "history-retention", "Clear all history…");
-    tap(&mut rt, &clear);
+    // Clear all history is General › History's, and its button only asks;
+    // Cancel keeps everything, and only the confirmation clears.
+    tap(&mut rt, "nav-general");
+    tap(&mut rt, "history-clear");
     assert!(rt.state.history.clear_armed);
     assert_eq!(rt.state.history.entries.len(), 2);
-    assert!(rt.find("history-retention-field-trigger").is_none());
+    assert!(rt.find("history-clear").is_none());
     tap(&mut rt, "history-cancel-clear");
     assert!(!rt.state.history.clear_armed);
     assert_eq!(rt.state.history.entries.len(), 2);
-    tap(&mut rt, "history-retention-field-trigger");
-    tap(&mut rt, &clear);
+    // Leaving General answers it too.
+    tap(&mut rt, "history-clear");
+    tap(&mut rt, "nav-output");
+    tap(&mut rt, "nav-general");
+    assert!(!rt.state.history.clear_armed);
+    tap(&mut rt, "history-clear");
     tap(&mut rt, "history-confirm-clear");
     assert!(rt.state.history.entries.is_empty());
 }
@@ -1510,19 +1536,17 @@ fn history_clear_removes_a_usage_rollup_with_no_entries() {
     )
     .unwrap();
     let check = history.clone();
-    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    let mut rt = runtime("history-empty", true, TALL_SIZE);
     rt.state.history = history::HistoryPane::shared(Some(history));
     rt.state
         .history
         .reload(rt.state.settings.labs.history_stats);
-    rt.state.pane = Pane::History;
+    rt.state.pane = Pane::General;
     rt.invalidate();
     settle(&mut rt);
     assert!(check.has_usage(), "the rollup exists with no entries");
 
-    tap(&mut rt, "history-retention-field-trigger");
-    let clear = menu_item(&rt, "history-retention", "Clear all history…");
-    tap(&mut rt, &clear);
+    tap(&mut rt, "history-clear");
     assert!(rt.state.history.clear_armed);
     tap(&mut rt, "history-confirm-clear");
     assert!(!check.has_usage(), "Clear all deleted the rollup");
@@ -1579,15 +1603,7 @@ fn history_delete_confirmation_stops_when_the_pane_moves_on() {
             .iter()
             .any(|entry| entry.id == first)
     );
-    // Clear all history… answers it, then asks for its own confirmation.
     tap(&mut rt, &format!("history-entry{first}"));
-    tap(&mut rt, "history-delete");
-    tap(&mut rt, "history-retention-field-trigger");
-    let clear = menu_item(&rt, "history-retention", "Clear all history…");
-    tap(&mut rt, &clear);
-    assert!(rt.state.history.delete_armed.is_none());
-    assert!(rt.find("history-confirm-delete").is_none());
-    tap(&mut rt, "history-cancel-clear");
     // Leaving History answers it too.
     tap(&mut rt, "history-delete");
     tap(&mut rt, "nav-output");
@@ -2306,25 +2322,23 @@ fn history_command_click_deselects_the_only_selected_row() {
 }
 
 #[test]
-fn history_menu_sets_retention_and_keep_recordings() {
-    let mut rt = runtime("history-menu", true, PANE_SIZE);
-    let shown = texts(&rt);
-    assert!(shown.iter().any(|text| text == "Kept 7 days"));
-    let day = menu_item(&rt, "history-retention", "24 hours");
-    tap(&mut rt, &day);
-    assert_eq!(
-        rt.state.settings.history_retention,
-        crate::history::HistoryRetention::Day
-    );
-    assert!(texts(&rt).iter().any(|text| text == "Kept 24 hours"));
-    tap(&mut rt, "history-retention-field-trigger");
-    let audio = menu_item(&rt, "history-retention", "Keep audio too");
-    tap(&mut rt, &audio);
+fn general_sets_history_retention_and_keep_recordings() {
+    use crate::history::HistoryRetention;
+    let mut rt = runtime("history", true, TALL_SIZE);
+    tap(&mut rt, "nav-general");
+    assert!(rt.find("history-retention-field-trigger").is_none());
+    let index = |retention: HistoryRetention| {
+        HistoryRetention::ALL
+            .iter()
+            .position(|choice| *choice == retention)
+            .unwrap()
+    };
+    pick(&mut rt, "history-retention", index(HistoryRetention::Day));
+    assert_eq!(rt.state.settings.history_retention, HistoryRetention::Day);
+    tap(&mut rt, "history-keep-audio");
     assert!(rt.state.settings.labs.keep_recordings);
-    tap(&mut rt, "history-retention-field-trigger");
-    let off = menu_item(&rt, "history-retention", "Off");
-    tap(&mut rt, &off);
-    assert!(texts(&rt).iter().any(|text| text == "History off"));
+    pick(&mut rt, "history-retention", index(HistoryRetention::Off));
+    assert!(rt.state.settings.history_retention.is_off());
 }
 
 /// The key of `menu`'s item labelled `label`.
@@ -4504,7 +4518,6 @@ fn goldens() {
     check_golden("vocabulary-budget", false, PANE_SIZE);
     check_golden("windows-labs", false, PANE_SIZE);
     check_golden("linux-labs", false, PANE_SIZE);
-    check_golden("history-menu", true, PANE_SIZE);
 }
 
 mod application_picker;

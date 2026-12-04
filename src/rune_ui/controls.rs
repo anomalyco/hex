@@ -498,8 +498,8 @@ pub(super) fn step_row(
     // As tall as a keycaps tray, so a step with keys lines up with one
     // without.
     const LINE: f32 = 28.0;
-    // A fixed width, so every step's copy starts at the same x.
-    let number = row().key("number").w(16.0).h(LINE).center_y().child(
+    // An icon's column, so a step's copy starts where a row's title does.
+    let number = row().key("number").w(METRICS.icon).h(LINE).center().child(
         text(number.to_string())
             .font(p.k.ty.ui)
             .color(p.faint())
@@ -522,7 +522,7 @@ pub(super) fn step_row(
         .key(key)
         .px(METRICS.row_px)
         .py(8.0)
-        .gap(8.0)
+        .gap(METRICS.icon_lead - METRICS.icon)
         .items_start()
         .label(title)
         .child(number)

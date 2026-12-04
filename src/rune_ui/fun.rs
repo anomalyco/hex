@@ -336,7 +336,7 @@ fn effect_grid(ui: &Ui, p: Paint) -> El {
             .min_w(180.0)
             .grow(1.0)
             .center_y()
-            .pr(4.0)
+            .pr(8.0)
             .border(p.hair, if applied { p.accent() } else { c.border_weak })
             .radius(p.k.radius.md)
             .fill(if applied { c.layer_01 } else { c.bg_base })
@@ -553,7 +553,7 @@ fn try_it(ui: &Ui, p: Paint) -> El {
     let mut record = row().key("record").center_y().gap(8.0).child(
         text(tr("Stays in memory"))
             .key("memory")
-            .font(p.k.ty.small)
+            .font(p.k.ty.ui)
             .color(p.muted()),
     );
     if demo.is_recording {

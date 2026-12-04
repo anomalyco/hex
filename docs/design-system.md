@@ -175,7 +175,7 @@ These live in [`rune_ui/controls.rs`](../src/rune_ui/controls.rs) and
 | Job | Piece |
 |---|---|
 | Settings page (the gutter and the rhythm between sections) | `page` (cards hang `row_px` past the gutter so row text sits on the title's edge) or `bare_page` (free-standing content on the gutter); their numbers are `METRICS`, the one set of layout tokens |
-| Settings card, titled card, a card whose label line carries a control | `card`, `section`, `section_with` (Advanced, a status, an add button) |
+| Settings card, titled card, a card whose label line carries a control | `card`, `section`, `section_with` (a status, an add button). Every setting shows under a titled section: no pane folds settings behind an Advanced link |
 | Settings row (title, description, control) | `setting_row`, `described_row`, `link_row` (a one-line link under the title, at the plain row height), `toggle_row`; a row that toggles shows `row_switch`; any other row pressed as a whole: `pressable_row`; a row led by something other than a line icon (a step's number, an app's icon, a status dot) wraps it in `lists::lead_mark`, so its title starts where an icon row's does |
 | A few exclusive choices / a dropdown | `segmented`, `select` (the value and a chevron, no field, in rows and modals alike) |
 | A value whose choices open in a sheet, not a menu | `sheet_button` (the value and a trailing chevron) |
@@ -185,6 +185,7 @@ These live in [`rune_ui/controls.rs`](../src/rune_ui/controls.rs) and
 | Shortcut keycaps | `keycaps` (Small keys in a recessed tray as tall as a recorder); one live key that sinks when pressed: `keycap` inside `key_tray`; the recorder is `settings::hotkey_control` |
 | Status (never clickable) | `tone_tag`; a live or recorded state: `status_dot` |
 | Short message under a control | `note` |
+| Wrapped text | Rune's pretty wrapping is on for every window (`rune::text::set_pretty_wrap`, set in `rune_ui::build` and `offscreen::runtime`), so no paragraph ends on a lone short word. Text cut with `max_lines` wraps greedily, so show a description whole where it fits; text that grows while it's read opts out with `wrap_greedy` |
 | Text entry saved when typing pauses | `text_field` |
 | Keyboard highlight in a search popover | `Highlight` |
 | List + detail (Commands, Meetings, History) | `list_detail`: `list_column` (search over the rows, on the title's edge, no divider) and `item` rows (no hover fill, time on the right, a hover action in its place via `row_action`), grouped by `group`; the selected item in `body`'s raised card with `card_header`, `card_title`, `meta_text`, `ghost_icon` actions (muted glyphs, the look of `quiet_action`; the last glyph ends on the control rail), `card_scroll`, and `facts`; `empty_state` for nothing to show |
@@ -192,6 +193,7 @@ These live in [`rune_ui/controls.rs`](../src/rune_ui/controls.rs) and
 | Keyboard-selectable list (sidebar, list + detail, picker languages) | `source_list` around rows made with `list_row` or `source_item` |
 | Nothing to show, errors | `message`, `placeholder`, `error_panel` |
 | A permission's Allow / Allowed control | `permission_control`, `allowed` |
+| A feature's setup screen, shown until it is on (Meetings, Annotate) | `lists::setup_header` (icon badge, heading, one line), one `card` of the things worth deciding first, and the one Primary button that turns it on, in a `METRICS.setup_w` column centred in the pane |
 | Slider | `slider` |
 
 Pane-specific pieces stay in their pane module: the listener card and model

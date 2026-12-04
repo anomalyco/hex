@@ -566,7 +566,7 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     if ui.settings.capture.enabled || ui.settings.labs.screenshots {
         actions.push(types(ui, p, layer));
     }
-    actions.extend(header_actions(ui, p, layer));
+    actions.extend(header_actions(ui, p));
     let all_rows = rows(ui);
     let n = all_rows.len();
     let searching = !ui.history.search.text.trim().is_empty();

@@ -6,10 +6,8 @@
 use crate::rune_ui::lists::row_button;
 use rune::{El, col, row, text};
 
-use super::super::controls::{
-    ButtonKind, DESCRIPTION, METRICS, Paint, button, card, icon_row, icon_toggle_row,
-};
-use super::super::lists::{allowed, permission_control};
+use super::super::controls::{ButtonKind, METRICS, Paint, button, card, icon_row, icon_toggle_row};
+use super::super::lists::{allowed, permission_control, setup_header};
 use super::super::platform::{CalendarRequest, PlatformRequest};
 use super::super::{Ui, icons};
 use crate::app_settings::{MeetingPolicy, MeetingRetention};
@@ -20,43 +18,12 @@ use crate::desktop::onboarding::{PermissionAction, PermissionKind};
 /// The setup column: header, the setup card, Turn on Meetings, and where
 /// transcripts are kept, centred in the pane.
 pub(in crate::rune_ui) fn setup(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
-    let header = col()
-        .key("header")
-        .center()
-        .child(
-            rune::el()
-                .key("badge")
-                .size(40.0, 40.0)
-                .mb(METRICS.row_px)
-                .radius(p.k.radius.lg)
-                .fill(p.k.c.layer_01)
-                .center()
-                .child(
-                    rune::icon(super::super::sidebar::Pane::Meetings.icon(), 20.0)
-                        .key("icon")
-                        .color(p.k.c.icon_faint),
-                )
-                .a11y_hidden(),
-        )
-        .child(
-            text(tr("Transcribe your meetings"))
-                .key("title")
-                .role("heading")
-                .font(p.display())
-                .color(p.text()),
-        )
-        .child(
-            text(tr(
-                "Records your mic and call audio locally. No bots join your calls.",
-            ))
-            .key("hint")
-            .mt(4.0)
-            .font(DESCRIPTION)
-            .color(p.muted())
-            .align(rune::Align::Center)
-            .wrap()
-            .w(METRICS.setup_w),
-        );
+    let header = setup_header(
+        p,
+        super::super::sidebar::Pane::Meetings.icon(),
+        tr("Transcribe your meetings"),
+        tr("Records your mic and call audio locally. No bots join your calls."),
+    );
     col()
         .key("meetings-setup")
         .grow(1.0)

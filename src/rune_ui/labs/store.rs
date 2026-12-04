@@ -408,7 +408,7 @@ fn card(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mut V
                 .key("description")
                 .font(DESCRIPTION)
                 .color(p.muted())
-                .max_lines(3)
+                .wrap()
                 .pr(SWITCH_CLEAR),
         );
     if let Some(note) = &entry.note {
@@ -417,7 +417,7 @@ fn card(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mut V
                 .key("note")
                 .font(DESCRIPTION)
                 .color(p.muted())
-                .max_lines(3)
+                .wrap()
                 .pr(SWITCH_CLEAR),
         );
     }

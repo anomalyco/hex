@@ -714,6 +714,42 @@ pub(super) fn row_button(
         .key(key)
 }
 
+/// The top of a feature's setup screen, shown until the feature is on: its
+/// icon in a badge, what it does as a heading, and one line under it.
+pub(super) fn setup_header(p: Paint, glyph: &'static rune::Icon, title: &str, hint: &str) -> El {
+    col()
+        .key("header")
+        .center()
+        .child(
+            rune::el()
+                .key("badge")
+                .size(40.0, 40.0)
+                .mb(METRICS.row_px)
+                .radius(p.k.radius.lg)
+                .fill(p.k.c.layer_01)
+                .center()
+                .child(rune::icon(glyph, 20.0).key("icon").color(p.k.c.icon_faint))
+                .a11y_hidden(),
+        )
+        .child(
+            text(title)
+                .key("title")
+                .role("heading")
+                .font(p.display())
+                .color(p.text()),
+        )
+        .child(
+            text(hint)
+                .key("hint")
+                .mt(4.0)
+                .font(super::controls::DESCRIPTION)
+                .color(p.muted())
+                .align(rune::Align::Center)
+                .wrap()
+                .w(METRICS.setup_w),
+        )
+}
+
 /// A secondary [`row_button`].
 pub(super) fn small_button(
     p: Paint,

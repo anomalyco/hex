@@ -256,6 +256,9 @@ pub(crate) fn render_app(rune_args: Vec<String>) -> rune::App<Ui> {
 }
 
 fn build(init: impl FnOnce() -> Ui + 'static) -> rune::App<Ui> {
+    // No paragraph ends on a lone short word. Set before any text is laid
+    // out: layouts are cached.
+    rune::text::set_pretty_wrap(true);
     let app = rune::App::new(spec())
         .init(init)
         .on_close(on_close)
@@ -1144,6 +1147,8 @@ impl Ui {
         models::close(self);
         self.close_dialogs();
         self.output.prompt_copied = false;
+        // General › History's Clear all stops asking once the pane moves on.
+        self.history.clear_armed = false;
         if self.pane == Pane::HudLab {
             self.ask(platform::PlatformRequest::EndHudDemo);
         }
