@@ -247,7 +247,7 @@ impl BrowserWatch {
             return ContextSnapshot::default();
         }
         let now = Instant::now();
-        let page = self.probe.page(bundle_id, now, false);
+        let page = self.probe.page(&application.bundle_id, now, false);
         self.memory.recall(application, page, now)
     }
 
@@ -263,10 +263,8 @@ impl BrowserWatch {
         if !application.is_browser() {
             return ContextSnapshot::default();
         }
-        let Some(bundle_id) = application.canonical_bundle_id() else {
-            return ContextSnapshot::default();
-        };
-        self.probe.page(bundle_id, Instant::now(), true)
+        self.probe
+            .page(&application.bundle_id, Instant::now(), true)
     }
 }
 
@@ -559,6 +557,13 @@ mod macos {
             // Non-scriptable browsers (Firefox, Zen) never invoke `osascript`.
             return ContextSnapshot::capture_for_meeting(canonical_bundle_id);
         };
+        if autoreleasepool(|_| {
+            crate::microphone_activity::running_application_by_bundle_id(spec.bundle_id)
+        })
+        .is_none()
+        {
+            return Ok(ContextSnapshot::default());
+        }
         let script = tab_script_source(spec);
         let front = match execute_cached_applescript(spec.bundle_id, &script) {
             Ok(raw) => parse_tab_output(&raw),

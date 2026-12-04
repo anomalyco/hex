@@ -99,8 +99,11 @@ pub(crate) fn active_endpoint_sessions(flow: EDataFlow) -> Result<Vec<EndpointSe
 /// The processes capturing from a microphone now.
 pub fn active_microphone_applications() -> Result<Vec<ActiveMicrophoneApplication>> {
     let mut applications = Vec::new();
+    let mut processes = running_processes(false)
+        .ok_or_else(|| eyre!("could not inspect audio process ancestry"))?;
     for endpoint in active_endpoint_sessions(eCapture)? {
         for pid in endpoint.pids {
+            let pid = resolve_application_pid(pid, &mut processes, std::process::id());
             let Some(path) = process_path(pid) else {
                 continue;
             };
@@ -128,12 +131,18 @@ pub fn active_microphone_applications() -> Result<Vec<ActiveMicrophoneApplicatio
 /// included) has an active render session: a call keeps its output open,
 /// muted or not, and a hung-up call closes it with the microphone (#835).
 pub(crate) fn application_running_output(canonical_bundle_id: &str) -> Result<bool> {
+    let mut processes = running_processes(false)
+        .ok_or_else(|| eyre!("could not inspect audio process ancestry"))?;
     Ok(active_endpoint_sessions(eRender)?
         .iter()
         .flat_map(|endpoint| endpoint.pids.iter().copied())
         .any(|pid| {
-            process_canonical_bundle_id(pid)
-                .is_some_and(|canonical| canonical == canonical_bundle_id)
+            process_canonical_bundle_id(resolve_application_pid(
+                pid,
+                &mut processes,
+                std::process::id(),
+            ))
+            .is_some_and(|canonical| canonical == canonical_bundle_id)
         }))
 }
 

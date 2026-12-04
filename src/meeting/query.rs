@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 
 use color_eyre::eyre::{Result, eyre};
@@ -64,10 +64,15 @@ pub struct Meeting {
     pub source: TranscriptSource,
     pub entries: Vec<TranscriptEntry>,
     pub warnings: Vec<String>,
-    passages: Vec<Passage>,
+    passages: OnceLock<Vec<Passage>>,
 }
 
 impl Meeting {
+    fn passages(&self) -> &[Passage] {
+        self.passages
+            .get_or_init(|| passages(&self.manifest, &self.entries))
+    }
+
     pub fn title(&self) -> String {
         display_title(&self.manifest)
     }
@@ -272,111 +277,9 @@ pub struct Scan {
     pub skipped: Vec<Skipped>,
 }
 
+mod library;
+
 impl Library {
-    pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self {
-            root: root.into(),
-            cache: Mutex::default(),
-        }
-    }
-
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
-    /// Every readable meeting, newest first.
-    pub fn scan(&self) -> Result<Scan> {
-        let mut meetings = Vec::new();
-        let mut skipped = Vec::new();
-        let entries = match fs::read_dir(&self.root) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Scan { meetings, skipped });
-            }
-            Err(error) => {
-                return Err(eyre!(
-                    "could not read the meetings folder {}: {error}",
-                    self.root.display()
-                ));
-            }
-        };
-        let mut cache = self.cache.lock().unwrap_or_else(|error| error.into_inner());
-        let mut seen = HashSet::new();
-        for entry in entries.flatten() {
-            let directory = entry.path();
-            let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            if id.starts_with('.') || !directory.is_dir() {
-                continue;
-            }
-            seen.insert(id.clone());
-            let fingerprint = fingerprint(&directory);
-            if let Some((cached, meeting)) = cache.get(&id)
-                && *cached == fingerprint
-            {
-                meetings.push(meeting.clone());
-                continue;
-            }
-            match load(&directory, &id, fingerprint.in_progress) {
-                Ok(meeting) => {
-                    let meeting = Arc::new(meeting);
-                    cache.insert(id, (fingerprint, meeting.clone()));
-                    meetings.push(meeting);
-                }
-                Err(error) => {
-                    cache.remove(&id);
-                    skipped.push(Skipped {
-                        id,
-                        reason: error.to_string(),
-                    });
-                }
-            }
-        }
-        cache.retain(|id, _| seen.contains(id));
-        // A meeting past its retention is gone even before expiry moves it.
-        let retention = crate::app_settings::meeting_retention();
-        let now_ms = crate::desktop::events::now_ms();
-        let can_recover = super::recovery::can_recover();
-        meetings.retain(|meeting| {
-            let directory = self.root.join(&meeting.id);
-            super::retention::readable(
-                &meeting.manifest,
-                meeting.status,
-                directory.join(super::FINAL_PENDING_FILE).exists()
-                    || (can_recover && super::recovery::awaiting(&directory)),
-                retention,
-                now_ms,
-            )
-        });
-        meetings.sort_by_key(|meeting| std::cmp::Reverse(meeting.start_ms()));
-        skipped.sort_by(|left, right| left.id.cmp(&right.id));
-        Ok(Scan { meetings, skipped })
-    }
-
-    /// A meeting by exact id, or by a unique prefix of at least six characters.
-    pub fn meeting(&self, id: &str) -> Result<Arc<Meeting>> {
-        let id = id.trim();
-        let meetings = self.scan()?.meetings;
-        if let Some(meeting) = meetings.iter().find(|meeting| meeting.id == id) {
-            return Ok(meeting.clone());
-        }
-        let matches = meetings
-            .iter()
-            .filter(|meeting| id.len() >= 6 && meeting.id.starts_with(id))
-            .collect::<Vec<_>>();
-        match matches.as_slice() {
-            [meeting] => Ok((*meeting).clone()),
-            [] => Err(eyre!(
-                "No meeting with id {id:?}. Use list_meetings to find meeting ids."
-            )),
-            _ => Err(eyre!(
-                "The id prefix {id:?} matches {} meetings; use the full id.",
-                matches.len()
-            )),
-        }
-    }
-
     pub fn list(&self, query: &ListQuery, now_ms: u64) -> Result<String> {
         let scan = self.list_matches(query, now_ms)?;
         let matching = &scan.meetings;
@@ -762,7 +665,6 @@ fn load(directory: &Path, id: &str, in_progress: bool) -> Result<Meeting> {
     };
     entries.retain(|entry| !entry.text.trim().is_empty());
     entries.sort_by_key(|entry| entry.start_ms);
-    let passages = passages(&manifest, &entries);
     Ok(Meeting {
         id: id.into(),
         manifest,
@@ -771,7 +673,7 @@ fn load(directory: &Path, id: &str, in_progress: bool) -> Result<Meeting> {
         source,
         entries,
         warnings,
-        passages,
+        passages: OnceLock::new(),
     })
 }
 
@@ -1292,11 +1194,11 @@ fn rank(
 ) -> Vec<Hit> {
     let owners = meetings
         .iter()
-        .flat_map(|meeting| (0..meeting.passages.len()).map(move |index| (meeting, index)))
+        .flat_map(|meeting| (0..meeting.passages().len()).map(move |index| (meeting, index)))
         .collect::<Vec<_>>();
     let passages = owners
         .iter()
-        .map(|(meeting, index)| &meeting.passages[*index])
+        .map(|(meeting, index)| &meeting.passages()[*index])
         .collect::<Vec<_>>();
     let documents = (0..passages.len()).collect::<Vec<_>>();
     let mut scored = score(&passages, &documents, query, fuzzy, vocabulary);
@@ -1732,7 +1634,7 @@ fn render_search(
     let _ = writeln!(output);
     for (rank, hit) in hits.iter().take(limit).enumerate() {
         let meeting = &hit.meeting;
-        let passage = &meeting.passages[hit.passage];
+        let passage = &meeting.passages()[hit.passage];
         let when = match passage.kind {
             PassageKind::Speech(_) => format!(
                 "{} @ {}",
@@ -1785,11 +1687,11 @@ fn render_search(
 
 fn neighbor(meeting: &Meeting, index: usize, forward: bool) -> Option<&Passage> {
     let candidate = if forward {
-        meeting.passages.get(index + 1)
+        meeting.passages().get(index + 1)
     } else {
         index
             .checked_sub(1)
-            .and_then(|index| meeting.passages.get(index))
+            .and_then(|index| meeting.passages().get(index))
     };
     candidate.filter(|passage| matches!(passage.kind, PassageKind::Speech(_)))
 }
@@ -1869,9 +1771,7 @@ impl Cursor {
 fn parse_speaker(speaker: &str) -> Result<Option<MeetingSource>> {
     match fold(speaker.trim()).as_str() {
         "" | "all" | "both" | "any" => Ok(None),
-        "you" | "me" | "kit" | "microphone" | "mic" | "local" => {
-            Ok(Some(MeetingSource::Microphone))
-        }
+        "you" | "me" | "microphone" | "mic" | "local" => Ok(Some(MeetingSource::Microphone)),
         "them" | "others" | "other" | "remote" | "system" | "computer" => {
             Ok(Some(MeetingSource::System))
         }

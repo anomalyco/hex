@@ -64,7 +64,7 @@ pub(in crate::meeting) fn rewrite(
     if observe(path)? != observed {
         return Err(eyre!("the Markdown changed while it was being updated"));
     }
-    fs::rename(&temporary.0, path)?;
+    crate::durable::rename_atomic(&temporary.0, path)?;
     if owned || observed.is_none() {
         *written = Some(text_sha256(updated.as_bytes()));
     }

@@ -122,8 +122,8 @@ fn a_call_is_named_from_its_first_remote_line_on_the_assumed_timing() {
     assert_eq!(
         table(&named.speakers),
         serde_json::json!([
-            {"id": "s1", "name": "Alice", "from": "call_app"},
-            {"id": "s2", "name": "Bob", "from": "call_app"},
+            {"id": "s1", "name": "Alice", "key": "p2", "from": "call_app"},
+            {"id": "s2", "name": "Bob", "key": "p3", "from": "call_app"},
         ])
     );
     assert_eq!(
@@ -334,8 +334,8 @@ fn the_final_transcript_and_the_manifests_table_are_named_together() {
     assert_eq!(
         table(&manifest.speakers),
         serde_json::json!([
-            {"id": "s1", "name": "Alice", "from": "call_app"},
-            {"id": "s2", "name": "Bob", "from": "call_app"},
+            {"id": "s1", "name": "Alice", "key": "p2", "from": "call_app"},
+            {"id": "s2", "name": "Bob", "key": "p3", "from": "call_app"},
         ])
     );
     // Both are what gets saved: a line's speaker is an id in that table.

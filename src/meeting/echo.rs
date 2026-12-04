@@ -190,6 +190,9 @@ impl EchoEnvelope {
         if system.frames.is_empty() && microphone.frames.is_empty() {
             return u64::MAX;
         }
+        if microphone.frames.is_empty() {
+            return (system.frames.len() as u64 * FRAME_MS).saturating_sub(CONTEXT_MS + FRAME_MS);
+        }
         let mic_ctx_ms =
             (microphone.frames.len() as u64 * FRAME_MS).saturating_sub(CONTEXT_MS + FRAME_MS);
         if !system_advancing && system.frames.is_empty() {
@@ -285,7 +288,7 @@ impl EchoEnvelope {
             .clone()
             .map(|frame| microphone.at(frame))
             .collect::<Vec<_>>();
-        let floor = percentile(&mut floor, 0.1)?;
+        let floor = percentile(&mut floor, 0.1)?.min(-50.0);
         let active = (first..last)
             .filter(|&frame| microphone.at(frame) >= floor + ACTIVE_ABOVE_FLOOR_DB)
             .collect::<Vec<_>>();
@@ -331,7 +334,7 @@ impl EchoEnvelope {
         ]
         .into_iter()
         .flatten()
-        .reduce(f32::max)
+        .reduce(f32::min)
         .or_else(|| span_gain(context, 1))?;
 
         let local = active

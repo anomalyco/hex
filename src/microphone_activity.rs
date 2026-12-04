@@ -195,8 +195,7 @@ pub(crate) fn application_running_output(canonical_bundle_id: &str) -> Result<bo
         Ok(process_objects.into_iter().any(|process_object| {
             property_value::<u32>(process_object, kAudioProcessPropertyIsRunningOutput)
                 .is_ok_and(|running| running != 0)
-                && property_cf_string(process_object, kAudioProcessPropertyBundleID)
-                    .is_some_and(|bundle_id| is_process_of(&bundle_id, canonical_bundle_id))
+                && audio_process_is_application(process_object, canonical_bundle_id)
         }))
     })
 }
@@ -396,8 +395,7 @@ pub(crate) fn application_input_devices(canonical_bundle_id: &str) -> Result<Vec
             let recording =
                 property_value::<u32>(process_object, kAudioProcessPropertyIsRunningInput)
                     .is_ok_and(|running| running != 0)
-                    && property_cf_string(process_object, kAudioProcessPropertyBundleID)
-                        .is_some_and(|bundle_id| is_process_of(&bundle_id, canonical_bundle_id));
+                    && audio_process_is_application(process_object, canonical_bundle_id);
             if !recording {
                 continue;
             }
@@ -539,6 +537,50 @@ pub(crate) fn input_recorders(uid: &str) -> Result<Vec<i32>> {
         }
         Ok(pids)
     })
+}
+
+#[cfg(target_os = "macos")]
+static CALL_HOST: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Keep a shared call daemon attached to its host across focus changes.
+#[cfg(target_os = "macos")]
+fn call_host_bundle() -> Option<String> {
+    let mut host = CALL_HOST.lock().unwrap_or_else(|e| e.into_inner());
+    if host
+        .as_deref()
+        .is_some_and(|id| running_application_by_bundle_id(id).is_none())
+    {
+        *host = None;
+    }
+    host.get_or_insert_with(|| {
+        frontmost_bundle_id()
+            .filter(|id| matches!(id.as_str(), FACETIME_BUNDLE_ID | PHONE_BUNDLE_ID))
+            .unwrap_or_else(|| FACETIME_BUNDLE_ID.into())
+    });
+    host.clone()
+}
+
+#[cfg(target_os = "macos")]
+fn audio_process_is_application(object: AudioObjectID, expected: &str) -> bool {
+    let bundle = property_cf_string(object, kAudioProcessPropertyBundleID);
+    if bundle
+        .as_deref()
+        .is_some_and(|bundle| is_process_of(bundle, expected))
+    {
+        return true;
+    }
+    let Ok(pid) = property_value::<i32>(object, kAudioProcessPropertyPID) else {
+        return false;
+    };
+    resolve_application_with_frontmost(
+        pid,
+        bundle,
+        running_application_info,
+        parent_pid,
+        running_application_by_bundle_id,
+        call_host_bundle,
+    )
+    .is_some_and(|app| app.canonical_bundle_id() == Some(expected))
 }
 
 /// Whether the Core Audio process `bundle_id` belongs to the app
@@ -790,7 +832,20 @@ fn inspect_microphone_applications(
         kAudioHardwarePropertyProcessObjectList,
     )?;
     let mut applications = Vec::new();
+    let mut shared_call_active = false;
     for process_object in process_objects {
+        let shared = property_cf_string(process_object, kAudioProcessPropertyBundleID).as_deref()
+            == Some("com.apple.avconferenced");
+        if shared {
+            shared_call_active |= [
+                kAudioProcessPropertyIsRunningInput,
+                kAudioProcessPropertyIsRunningOutput,
+            ]
+            .into_iter()
+            .any(|property| {
+                property_value::<u32>(process_object, property).map_or(true, |running| running != 0)
+            });
+        }
         let Ok(is_running_input) =
             property_value::<u32>(process_object, kAudioProcessPropertyIsRunningInput)
         else {
@@ -818,11 +873,18 @@ fn inspect_microphone_applications(
             running_application_info,
             parent_pid,
             running_application_by_bundle_id,
-            frontmost_bundle_id,
+            call_host_bundle,
         ) else {
             continue;
         };
+        if shared {
+            *CALL_HOST.lock().unwrap_or_else(|e| e.into_inner()) =
+                Some(application.bundle_id.clone());
+        }
         applications.push(application);
+    }
+    if !shared_call_active {
+        *CALL_HOST.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
     Ok(deduplicated(applications))
 }
