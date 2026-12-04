@@ -68,7 +68,7 @@ struct TypingLabView: View {
                             Button("Configure Crucible") { showConnection = true }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        Text("Internal research build. Every upload needs a JSON preview and your approval. Local typing logs may contain text; drops never include it.")
+                        Text("Internal research build. Every upload needs a JSON preview and your approval. Drops omit string context, dictation transcripts, document IDs and candidate words. Per-touch key codes and coordinates are included and can reveal what you typed.")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -76,7 +76,7 @@ struct TypingLabView: View {
             }
             .background(HexTheme.bgDeep)
             .sheet(item: $preview) { ResearchPreview(item: $0) }
-            .sheet(isPresented: $showLogs) { TypingLogsView() }
+            .sheet(isPresented: $showLogs) { TypingLogsView(researchSplit: split) }
             .sheet(isPresented: $showConnection) { ResearchConnectionView() }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active, running {
@@ -128,7 +128,7 @@ struct TypingLabView: View {
             } else {
                 Button("Start sprint") {
                     do {
-                        vocabulary = try PromptDrill.vocabulary(split)
+                        vocabulary = try PromptDrill.vocabulary()
                         prompts = pack.words(split)
                         attempts = []
                         input = ""
@@ -169,7 +169,7 @@ struct TypingLabView: View {
                 .accessibilityLabel("Type the prompt with the Hex keyboard")
             HStack {
                 Button(attempts.count + 1 == prompts.count ? "Finish sprint" : "Finish word") {
-                    guard let vocabulary else { return }
+                    guard let vocabulary, !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                     let now = Date().timeIntervalSince1970 * 1000
                     attempts.append(.init(targetIdx: vocabulary.index(target), committedIdx: vocabulary.index(input),
                                           startMS: startedMS, endMS: now))
@@ -182,6 +182,7 @@ struct TypingLabView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent).controlSize(.large)
+                .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Button("Cancel") { focused = false; running = false; attempts = []; input = "" }
             }
         }
@@ -202,8 +203,8 @@ struct TypingLabView: View {
                 let participant = try ResearchKeychain.participant()
                 completed = try await Task.detached(priority: .userInitiated) {
                     let data = try ResearchSession.readLogs()
-                    let payload = try PromptDrill.encode(data, attempts: attempts, vocabulary: vocabulary, device: device)
                     let rows = try ResearchSieve.rows(data)
+                    let payload = try PromptDrill.encode(rows, attempts: attempts, vocabulary: vocabulary, device: device)
                     let latencies = rows.filter { row in
                         row.type == "edit" && row.op == "insert" && row.src == "key"
                             && attempts.contains { (row.t ?? 0) >= $0.startMS && (row.t ?? .infinity) <= $0.endMS }
@@ -224,7 +225,7 @@ struct TypingLabView: View {
         loading = true
         error = nil
         Task {
-            do { preview = try await ResearchSession.lastMinute() }
+            do { preview = try await ResearchSession.lastMinute(split: split) }
             catch let failure as ResearchSieve.Failure { error = failure.localizedDescription }
             catch { self.error = "Couldn’t read the local session. Try again after dismissing the keyboard." }
             loading = false

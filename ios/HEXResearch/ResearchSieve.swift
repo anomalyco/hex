@@ -100,7 +100,11 @@ nonisolated enum ResearchSieve {
     }
 
     static func convert(_ data: Data, options: Options = Options()) throws -> KeyboardTouchPayload {
-        let all = try rows(data)
+        try convert(rows(data), options: options)
+    }
+
+    static func convert(_ all: [Row], options: Options = Options()) throws -> KeyboardTouchPayload {
+        let windowed = options.startMS != nil || options.endMS != nil
         let selected = try selected(all, options: options)
         guard let first = selected.first(where: { $0.type == "touch" && $0.phase == .began }) else { throw Failure.noTouches }
         let origin = try clock(first)
@@ -144,7 +148,11 @@ nonisolated enum ResearchSieve {
                     active[id] = events.count
                     events.append(.init())
                 }
-                guard let index = active[id] else { throw Failure.incomplete }
+                guard let index = active[id] else {
+                    // A finger already down at the window's start has no exportable gesture.
+                    if windowed { continue }
+                    throw Failure.incomplete
+                }
                 guard let definition = definitions[row.layout ?? ""] else { throw Failure.missingLayout }
                 used[definition.layoutHash] = definition
                 let key = ResearchGeometry.keyID(row.key)
@@ -163,7 +171,7 @@ nonisolated enum ResearchSieve {
                 if phase == .ended || phase == .cancelled { active.removeValue(forKey: id) }
                 guard events.count <= 200, events[index].touches.count <= 512, used.count <= 16 else { throw Failure.tooLarge }
             } else if row.type == "ui", row.action == "swipe_end" {
-                guard let index = latest, active.isEmpty else { continue }
+                guard let index = latest, events[index].touches.last?.phase == .ended else { continue }
                 events[index].interaction = .swipe
                 if let rank = row.chosenRank, let points = row.points,
                    let us = row.decode_us.map(Double.init) ?? row.ms.map({ $0 * 1000 }) {
@@ -199,7 +207,15 @@ nonisolated enum ResearchSieve {
                 }
             }
         }
-        guard active.isEmpty else { throw Failure.incomplete }
+        if windowed {
+            let unfinished = Set(active.values)
+            events = events.enumerated().filter { !unfinished.contains($0.offset) }.map(\.element)
+            guard !events.isEmpty else { throw Failure.noTouches }
+            let retainedLayouts = Set(events.flatMap(\.touches).map(\.layoutHash))
+            used = used.filter { retainedLayouts.contains($0.key) }
+        } else {
+            guard active.isEmpty else { throw Failure.incomplete }
+        }
         let result = KeyboardTouchPayload(device: options.device, language: language,
                                           layouts: used.values.sorted { $0.layoutHash < $1.layoutHash }, events: events)
         _ = try result.json()

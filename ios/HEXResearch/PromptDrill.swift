@@ -35,7 +35,7 @@ nonisolated enum PromptDrill {
         let words: [String]
         let sha256: String
         init(words: [String]) throws {
-            self.words = [""] + Set(words.filter { !$0.isEmpty }).sorted()
+            self.words = [""] + Set(words.filter { !$0.isEmpty }).sorted { $0.utf16.lexicographicallyPrecedes($1.utf16) }
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.withoutEscapingSlashes]
             var bytes = try encoder.encode(self.words)
@@ -54,14 +54,27 @@ nonisolated enum PromptDrill {
         var endMS: Double
     }
 
-    static func vocabulary(_ split: Split) throws -> Vocabulary {
-        try Vocabulary(words: packs.flatMap { $0.words(split) })
+    static func vocabulary() throws -> Vocabulary {
+        guard let url = Bundle.main.url(forResource: "vocabulary", withExtension: "json") else {
+            throw ResearchSieve.Failure.invalid
+        }
+        let bytes = try Data(contentsOf: url)
+        let words = try JSONDecoder().decode([String].self, from: bytes)
+        let vocabulary = try Vocabulary(words: words)
+        guard words == vocabulary.words, ResearchGeometry.sha256(bytes) == vocabulary.sha256 else {
+            throw ResearchSieve.Failure.invalid
+        }
+        return vocabulary
     }
 
     static func encode(_ data: Data, attempts: [Attempt], vocabulary: Vocabulary,
                        device: KeyboardTouchPayload.Device = .init()) throws -> KeyboardTouchPayload {
+        try encode(ResearchSieve.rows(data), attempts: attempts, vocabulary: vocabulary, device: device)
+    }
+
+    static func encode(_ raw: [ResearchSieve.Row], attempts: [Attempt], vocabulary: Vocabulary,
+                       device: KeyboardTouchPayload.Device = .init()) throws -> KeyboardTouchPayload {
         guard !attempts.isEmpty, attempts.count <= 200 else { throw ResearchSieve.Failure.noTouches }
-        let raw = try ResearchSieve.rows(data)
         var events: [KeyboardTouchPayload.Event] = []
         var layouts: [String: KeyboardTouchPayload.Layout] = [:]
         var language: KeyboardTouchPayload.Language?
@@ -71,7 +84,7 @@ nonisolated enum PromptDrill {
             guard vocabulary.words.indices.contains(attempt.targetIdx), attempt.targetIdx > 0,
                   vocabulary.words.indices.contains(attempt.committedIdx) else { throw ResearchSieve.Failure.invalid }
             let options = ResearchSieve.Options(device: device, startMS: attempt.startMS, endMS: attempt.endMS, latestSession: true)
-            let payload = try ResearchSieve.convert(data, options: options)
+            let payload = try ResearchSieve.convert(raw, options: options)
             let selected = try ResearchSieve.selected(raw, options: options)
             guard let first = selected.first(where: { $0.type == "touch" && $0.phase == .began }) else {
                 throw ResearchSieve.Failure.noTouches

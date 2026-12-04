@@ -6,6 +6,13 @@ import XCTest
 /// typing through the logger.
 @MainActor
 final class TypingLogTests: XCTestCase {
+    func testPublicLogsKeepProductionDirectory() {
+        XCTAssertEqual(TypingLogStore.folderName, "TypingLogs")
+        if let directory = TypingLogStore.defaultDirectory {
+            XCTAssertEqual(directory.lastPathComponent, "TypingLogs")
+        }
+    }
+
     private var directory: URL!
 
     override func setUp() async throws {

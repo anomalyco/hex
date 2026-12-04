@@ -285,6 +285,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: anomaly.hex.mobile.research
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) HEX_RESEARCH
         PRODUCT_NAME: HEXResearch
+        SWIFT_EMIT_LOC_STRINGS: NO
     scheme:
       gatherCoverageData: false
       testTargets:
@@ -331,6 +332,8 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         PRODUCT_BUNDLE_IDENTIFIER: anomaly.hex.mobile.research.keyboard
         PRODUCT_NAME: HEXKeyboardResearch
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) HEX_RESEARCH
+        SWIFT_EMIT_LOC_STRINGS: NO
         SKIP_INSTALL: YES
   HEXResearchTests:
     type: bundle.unit-test

@@ -3,13 +3,15 @@
 `HEXMobileResearch` is a separate iPhone app (`anomaly.hex.mobile.research`) with
 the real keyboard extension, built from the same `HEXKeyboard` and `HEXShared`
 sources under the separate `HEXKeyboardResearch` bundle ID. It shares the existing
-App Group so local logs and keyboard settings are available to the research host.
+App Group for keyboard settings. Both research targets use `ResearchTypingLogs/`;
+public targets use `TypingLogs/`. Reading, sharing and deleting research logs never
+falls back to the public directory, including when no research logs exist.
 
 ## Public builds have no research collector
 
-Only the research host includes `HEXResearch/` and defines `HEX_RESEARCH`, in
-**both Debug and Release**. The two call sites in the shared app UI are guarded
-with that flag. The research keyboard includes neither the research sources nor
+Only the research host includes `HEXResearch/`. Both research targets define
+`HEX_RESEARCH` in **Debug and Release** to select the isolated log directory.
+The two call sites in the shared app UI are guarded with that flag. The research keyboard includes neither the research sources nor
 the network transport. Public `HEXMobile` and `HEXKeyboard` never compile them.
 
 `HEXMobile/PrivacyInfo.xcprivacy` is unchanged. The research host has its own
@@ -18,9 +20,13 @@ after embedding extensions. The gate checks:
 
 - Generated target dependencies, source/resource phases and all configurations.
 - Global and inherited xcconfig flags, including optional local includes.
-- The pinned public privacy manifest SHA-256 and the bundled manifest.
+- The pinned public privacy manifest SHA-256 and bundled app/keyboard manifests.
+- App/extension `Info.plist`, compiled `.strings` and `.loctable` contents.
 - `nm` and `strings` on the public app and every embedded extension.
 - Absence of research vocabulary resources.
+
+Both research targets disable `SWIFT_EMIT_LOC_STRINGS` so internal UI copy cannot
+be extracted into the public app’s shared localization catalog.
 
 The source-only check is useful before building, but is explicitly **not** binary proof:
 
@@ -50,6 +56,9 @@ scripts/audit-ios-privacy.sh /path/to/HEX.app
 4. Type or swipe one word, then tap **Finish word**. **Finish sprint** dismisses
    the keyboard and reads its flushed log. Missing touches or incomplete writes
    fail closed; **Read sprint again** retries the file read without sending.
+   Empty input cannot finish a word. Windowed exports ignore fingers already down
+   at the start and discard fingers still down at the end, retaining only complete
+   gestures; at least one complete gesture must remain.
 5. Inspect the measured summary, then **Preview & drop to Crucible**. Export
    locally or explicitly approve the request. No upload happens on completion,
    app launch, backgrounding, or opening a preview.
@@ -61,24 +70,31 @@ with Spanish/German/French/Norwegian, and developer-word autocorrect traps.
 Configure languages and swipe settings through **Keyboard settings** before a
 bilingual/swipe sprint. Leaving the app cancels the current sprint.
 
-Training and holdout words are disjoint. The committed
-`HEXResearch/vocabulary-train.json` and `vocabulary-holdout.json` files are UTF-8
-JSON arrays plus one newline. Their exact bytes are SHA-256 hashed; unit tests
-check they match the prompt encoder. Index 0 means unknown. The encoder never
+Training and holdout prompts are disjoint in pack metadata. Both splits use the
+single committed `HEXResearch/vocabulary.json` index table: a UTF-8 JSON array,
+sorted by UTF-16 code units, plus one newline. Its exact bytes are SHA-256 hashed;
+unit tests check that every pack token is covered and both splits use the same
+fingerprint. Index 0 means unknown. The encoder never
 hashes or exports a free-typed word as a label. Holdout drops have
 `trainingAllowed: false` and scope `["eval", "arena"]`.
 
 ## Session drops and wire contract
 
 **Drop last 60s session**, also available in the research build's Typing logs
-screen, selects the latest session with touches in that wall-clock interval.
+screen, selects the latest **research** session with touches in that wall-clock
+interval and honors the selected Train/Holdout split. The log screen has its own
+split picker, initialized from the lab selection.
 The previous day's file is also read for midnight crossings. The day-file layout
-dictionary is retained so a slice can refer to geometry logged earlier.
+dictionary is retained so a slice can refer to geometry logged earlier. NDJSON
+is parsed once per sprint or session drop; all attempts and summary calculations
+reuse the parsed rows.
 
 `ResearchSieve` constructs fresh typed values matching Crucible's
 `src/core/keyboard.ts` and `src/dataset/keyboard-bridge.ts`. It does not serialize
-input dictionaries. Context, document IDs, dictation text, and raw words have no
-output fields. Unsupported keys become 255; unsupported languages become `other`.
+input dictionaries. String context, document IDs, dictation transcripts and candidate
+words have no output fields. **Per-touch key codes and coordinates are included
+and can reveal what was typed.** Unsupported keys become 255; unsupported
+languages become `other`.
 Layout definitions reject unsupported/duplicate IDs rather than invent geometry.
 
 - Key IDs: ASCII, the bridge's fixed multilingual table at 128+, controls at
@@ -144,7 +160,8 @@ hivemind run --kind xcode-build -- sh -c \
 
 The sieve tests include fake passwords, OTP digits, medical prose, UUIDs, malicious
 language/key labels, malformed input, missing/duplicate geometry, incomplete
-gestures, reversed clocks, multiple sessions, vocabulary fingerprints, split
+gestures at both window boundaries, reversed clocks, multiple sessions, shared
+vocabulary fingerprints, isolated log directories, split
 disjointness, consent, request hashing and transport URL validation. The public
 keyboard's existing real-input log replay test checks tap/correction timings;
 a separate test checks swipe scores and the bilingual partner.

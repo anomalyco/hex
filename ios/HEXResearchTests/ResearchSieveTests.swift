@@ -123,6 +123,53 @@ final class ResearchSieveTests: XCTestCase {
         XCTAssertThrowsError(try ResearchSieve.convert(Data(backwards.utf8)))
     }
 
+    private func touch(_ id: Int, _ phase: String, _ time: Int) -> String {
+        """
+        {"type":"touch","session":"private-session","mt":\(time),"t":\(time),"ts":\(time),"id":\(id),"phase":"\(phase)","x":20,"y":25,"key":"a","layout":"raw-layout"}
+        """
+    }
+
+    func testWindowIgnoresFingerThatBeganBeforeStart() throws {
+        var rows = try ResearchSieve.rows(Data(fixture.utf8))
+        rows += try ResearchSieve.rows(Data([
+            touch(2, "began", 980), touch(2, "moved", 1005),
+            touch(2, "ended", 1015), touch(3, "cancelled", 1016),
+        ].joined(separator: "\n").utf8))
+        rows.sort { ($0.t ?? 0) < ($1.t ?? 0) }
+        let payload = try ResearchSieve.convert(rows, options: .init(startMS: 999, endMS: 1030))
+        XCTAssertEqual(payload.events.count, 1)
+        XCTAssertEqual(payload.events[0].touches.map(\.tRelMs), [0, 10, 20])
+        XCTAssertEqual(payload.events[0].swipe?.chosenRank, .hit(1))
+        // Outside windowed exports, orphaned samples still fail closed.
+        XCTAssertThrowsError(try ResearchSieve.convert(rows))
+    }
+
+    func testWindowDropsRestingFingerAtEndButKeepsCompletedGesture() throws {
+        var rows = try ResearchSieve.rows(Data(fixture.utf8))
+        rows += try ResearchSieve.rows(Data([
+            touch(2, "began", 1001), touch(2, "moved", 1015), touch(2, "ended", 1040),
+        ].joined(separator: "\n").utf8))
+        rows.sort { ($0.t ?? 0) < ($1.t ?? 0) }
+        let payload = try ResearchSieve.convert(rows, options: .init(startMS: 999, endMS: 1030))
+        XCTAssertEqual(payload.events.count, 1)
+        XCTAssertEqual(payload.events[0].touches.map(\.phase), [.began, .moved, .ended])
+        XCTAssertEqual(payload.events[0].swipe?.chosenRank, .hit(1))
+        XCTAssertThrowsError(try ResearchSieve.convert(rows, options: .init(endMS: 1015)))
+        XCTAssertThrowsError(try ResearchSieve.convert(rows.filter { ($0.t ?? 0) <= 1030 }))
+    }
+
+    func testParsedRowsAndDataProduceIdenticalPayloads() throws {
+        let data = Data(fixture.utf8)
+        let rows = try ResearchSieve.rows(data)
+        XCTAssertEqual(try ResearchSieve.convert(data).json(), try ResearchSieve.convert(rows).json())
+        let vocabulary = try PromptDrill.Vocabulary(words: ["alpha"])
+        let attempts = [PromptDrill.Attempt(targetIdx: 1, committedIdx: 0, startMS: 999, endMS: 1030)]
+        XCTAssertEqual(
+            try PromptDrill.encode(data, attempts: attempts, vocabulary: vocabulary).json(),
+            try PromptDrill.encode(rows, attempts: attempts, vocabulary: vocabulary).json()
+        )
+    }
+
     func testMultipleSessionsRequireSelectionAndRelativeOriginResets() throws {
         let text = fixture + "\n" + fixture.replacingOccurrences(of: "private-session", with: "second-session")
         XCTAssertThrowsError(try ResearchSieve.convert(Data(text.utf8)))
@@ -154,19 +201,44 @@ final class ResearchSieveTests: XCTestCase {
     func testVocabHashMatchesCrucibleAndSplitsAreDisjoint() throws {
         XCTAssertEqual(try PromptDrill.Vocabulary(words: ["beta", "alpha", "alpha"]).sha256,
                        "7c93b3993c49b4df563a1421dc9d9cba71b0f2ed5a6321532ac7c70aaa325ac6")
-        let train = try PromptDrill.vocabulary(.train)
-        let holdout = try PromptDrill.vocabulary(.holdout)
-        XCTAssertEqual(Set(train.words).intersection(holdout.words), [""])
-        XCTAssertEqual(train.index("pAssword-FAKE-9z!"), 0)
+        let vocabulary = try PromptDrill.vocabulary()
+        let train = Set(PromptDrill.packs.flatMap(\.train))
+        let holdout = Set(PromptDrill.packs.flatMap(\.holdout))
+        XCTAssertTrue(train.isDisjoint(with: holdout), "Split membership belongs to prompt packs, not index tables")
+        XCTAssertEqual(Set(vocabulary.words), train.union(holdout).union([""]))
+        XCTAssertEqual(vocabulary.index("pAssword-FAKE-9z!"), 0)
+        for split in PromptDrill.Split.allCases {
+            for word in PromptDrill.packs.flatMap({ $0.words(split) }) {
+                XCTAssertGreaterThan(vocabulary.index(word), 0)
+            }
+        }
     }
 
     func testCommittedVocabularyResourcesMatchEncoder() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "vocabulary", withExtension: "json"))
+        let bytes = try Data(contentsOf: url)
+        let vocabulary = try PromptDrill.vocabulary()
+        XCTAssertEqual(try JSONDecoder().decode([String].self, from: bytes), vocabulary.words)
+        XCTAssertEqual(ResearchGeometry.sha256(bytes), vocabulary.sha256)
+        // The same committed index table labels both splits.
         for split in PromptDrill.Split.allCases {
-            let url = try XCTUnwrap(Bundle.main.url(forResource: "vocabulary-" + split.rawValue, withExtension: "json"))
-            let bytes = try Data(contentsOf: url)
-            let vocabulary = try PromptDrill.vocabulary(split)
-            XCTAssertEqual(try JSONDecoder().decode([String].self, from: bytes), vocabulary.words)
-            XCTAssertEqual(ResearchGeometry.sha256(bytes), vocabulary.sha256)
+            let word = PromptDrill.packs[0].words(split)[0]
+            let payload = try PromptDrill.encode(Data(fixture.utf8), attempts: [
+                .init(targetIdx: vocabulary.index(word), committedIdx: 0, startMS: 999, endMS: 1030)
+            ], vocabulary: vocabulary)
+            XCTAssertEqual(payload.events[0].vocabRef?.vocabSha256, vocabulary.sha256)
+        }
+    }
+
+    func testVocabularyUsesJavaScriptUTF16Order() throws {
+        let vocabulary = try PromptDrill.Vocabulary(words: ["\u{E000}", "\u{10000}"])
+        XCTAssertEqual(vocabulary.words, ["", "\u{10000}", "\u{E000}"])
+    }
+
+    func testResearchLogsCannotReadProductionDirectory() {
+        XCTAssertEqual(TypingLogStore.folderName, "ResearchTypingLogs")
+        if let directory = TypingLogStore.defaultDirectory {
+            XCTAssertEqual(directory.lastPathComponent, "ResearchTypingLogs")
         }
     }
 

@@ -34,7 +34,7 @@ struct ResearchPreview: View {
                     ResearchSummaryView(summary: item.summary)
                 } header: { Text("Measured on this iPhone") }
                 Section {
-                    Text("No words, context, dictation or document IDs. The JSON below is the complete request body.")
+                    Text("String context, dictation transcripts, document IDs and candidate words are omitted. Per-touch key codes and coordinates are included and can reveal what you typed. The JSON below is the complete request body.")
                         .font(.callout).foregroundStyle(.secondary)
                     ScrollView(.vertical) {
                         Text(String(decoding: item.bytes, as: UTF8.self))
@@ -171,7 +171,7 @@ enum ResearchSession {
         return data
     }
 
-    @MainActor static func lastMinute() async throws -> ResearchPreviewItem {
+    @MainActor static func lastMinute(split: PromptDrill.Split) async throws -> ResearchPreviewItem {
         let now = Date().timeIntervalSince1970 * 1000
         let participant = try ResearchKeychain.participant()
         let device = KeyboardTouchPayload.Device(family: UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone,
@@ -179,10 +179,11 @@ enum ResearchSession {
         return try await Task.detached(priority: .userInitiated) {
             let data = try readLogs()
             let options = ResearchSieve.Options(device: device, startMS: now - 60_000, endMS: now, latestSession: true)
-            let payload = try ResearchSieve.convert(data, options: options)
-            let rows = try ResearchSieve.selected(ResearchSieve.rows(data), options: options)
+            let all = try ResearchSieve.rows(data)
+            let payload = try ResearchSieve.convert(all, options: options)
+            let rows = try ResearchSieve.selected(all, options: options)
             let latency = rows.filter { $0.type == "edit" && $0.op == "insert" && $0.src == "key" }.compactMap(\.decode_us)
-            return try ResearchPreviewItem(bytes: ResearchDrop.encode(payload, split: .train, participantHash: participant),
+            return try ResearchPreviewItem(bytes: ResearchDrop.encode(payload, split: split, participantHash: participant),
                                            summary: ResearchSummary(payload, tapDecodeUs: latency))
         }.value
     }
