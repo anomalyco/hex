@@ -1,15 +1,15 @@
-//! Explicit v3 folder loader used by the offline evaluator. No downloads,
-//! application startup, or shared mutable model state.
+//! Schema-3 folder loader shared by live cleanup and the offline evaluator.
+//! The live tagger owns one loaded model on its existing worker thread.
 use super::super::bpe::Bpe;
 use super::{
     Logits,
     config::{Asr, Config},
 };
-use std::{path::Path, time::Instant};
+use std::{path::Path, sync::Arc, time::Instant};
 
 pub(in crate::dictation::cleanup::v2) struct Runtime {
     tokenizer: Bpe,
-    pub config: Config,
+    pub config: Arc<Config>,
     #[cfg(target_os = "macos")]
     model: super::super::super::tagger::Loaded,
     #[cfg(not(target_os = "macos"))]
@@ -49,7 +49,7 @@ impl Runtime {
         )?;
         let loaded = Self {
             tokenizer,
-            config,
+            config: Arc::new(config),
             model,
         };
         let words: Vec<_> = super::super::runtime::WARM_UP

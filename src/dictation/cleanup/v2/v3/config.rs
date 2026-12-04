@@ -52,10 +52,16 @@ pub(in crate::dictation::cleanup::v2) struct Decode {
     pub keep_bias: f64,
     pub min_span_prob: f64,
     pub min_punct_edit_prob: f64,
+    #[serde(default = "default_min_nonseam_punct_edit_prob")]
+    pub min_nonseam_punct_edit_prob: f32,
     pub min_case_edit_prob: f64,
     pub delete_openers: bool,
     pub use_itn: bool,
 }
+fn default_min_nonseam_punct_edit_prob() -> f32 {
+    0.85
+}
+
 impl Default for Decode {
     fn default() -> Self {
         Self {
@@ -63,6 +69,7 @@ impl Default for Decode {
             min_span_prob: 0.5,
             min_punct_edit_prob: 0.95,
             min_case_edit_prob: 0.95,
+            min_nonseam_punct_edit_prob: default_min_nonseam_punct_edit_prob(),
             delete_openers: false,
             use_itn: true,
         }
@@ -121,9 +128,14 @@ impl Config {
         }
         for d in std::iter::once(&config.decode).chain(config.decode_by_asr.values()) {
             if !d.keep_bias.is_finite()
-                || [d.min_span_prob, d.min_punct_edit_prob, d.min_case_edit_prob]
-                    .iter()
-                    .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+                || [
+                    d.min_span_prob,
+                    d.min_punct_edit_prob,
+                    d.min_case_edit_prob,
+                    f64::from(d.min_nonseam_punct_edit_prob),
+                ]
+                .iter()
+                .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
             {
                 return Err("cleanup v3 thresholds must be finite probabilities".into());
             }

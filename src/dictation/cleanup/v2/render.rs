@@ -43,7 +43,7 @@ const IMMEDIATE_STUTTER_WORDS: &[&str] = &[
     "the", "a", "an", "and", "but", "or", "because", "although", "unless", "whether", "our",
     "your", "their", "its", "i", "we", "she", "they", "i'm", "we're", "you're", "they're", "it's",
     "that's", "there's", "i've", "we've", "you've", "they've", "i'd", "we'd", "you'd", "they'd",
-    "i'll", "we'll", "you'll", "they'll",
+    "i'll", "we'll", "you'll", "they'll", "how", "what", "why", "where", "when", "who",
 ];
 /// Negative and auxiliary contractions that also cannot repeat side by side
 /// without a pause ("Don't don't do that"), collapsed only without the comma
@@ -374,6 +374,63 @@ fn guarded_inner(words: &[&str], tags: &[Tag], decode: &Decode, v22: bool) -> Ve
 /// sentence boundaries.
 fn collapse_immediate_function_stutters(words: &[&str], tags: &[Tag], actions: &mut [Action]) {
     let count = actions.len();
+    // Two-word WH/subject + auxiliary restarts may carry an ASR period.
+    // Require an exact repeated pair and a continuation, never changed polarity.
+    for i in 0..count.saturating_sub(4) {
+        let prefix = norm(words[i]);
+        let aux = norm(words[i + 1]);
+        let subject = matches!(
+            prefix.as_str(),
+            "how"
+                | "what"
+                | "why"
+                | "where"
+                | "when"
+                | "who"
+                | "i"
+                | "we"
+                | "you"
+                | "he"
+                | "she"
+                | "they"
+                | "it"
+        );
+        let auxiliary = matches!(
+            aux.as_str(),
+            "am" | "is"
+                | "are"
+                | "was"
+                | "were"
+                | "do"
+                | "does"
+                | "did"
+                | "can"
+                | "could"
+                | "will"
+                | "would"
+                | "should"
+                | "have"
+                | "has"
+                | "had"
+        ) || IMMEDIATE_CONTRACTION_STUTTER_WORDS.contains(&aux.as_str());
+        let plain = words[i..i + 4].iter().all(|w| {
+            w.trim_end_matches('.')
+                .chars()
+                .all(|c| c.is_alphabetic() || c == '\'')
+        });
+        if (i == 0 || ends_sentence(words[i - 1]))
+            && subject
+            && auxiliary
+            && plain
+            && prefix == norm(words[i + 2])
+            && aux == norm(words[i + 3])
+            && !ends_sentence(words[i + 3])
+            && actions[i..i + 4].iter().all(|a| *a == Action::Keep)
+            && tags[i..i + 4].iter().all(|t| t.span == Span::Outside)
+        {
+            actions[i..i + 2].fill(Action::DeleteRestart);
+        }
+    }
     for index in 0..count.saturating_sub(1) {
         if actions[index] != Action::Keep
             || actions[index + 1] != Action::Keep
@@ -620,7 +677,7 @@ fn render_inner(
             line.push(' ');
         }
     }
-    line.trim().to_owned()
+    super::clock::format_text(line.trim())
 }
 
 /// Model-only ablation: closed-grammar ITN and explicit head edits, with
@@ -665,7 +722,7 @@ pub(super) fn render_pure(raw: &str, tags: &[Tag], decode: &Decode) -> String {
         } else {
             end = i + 1;
             pieces.push(
-                if decode.apply_case_punct && !super::safety::surface_locked(words[i]) {
+                if decode.apply_case_punct && !super::safety::case_locked(words[i]) {
                     recased(words[i], tags[i])
                 } else {
                     words[i].to_owned()
@@ -690,7 +747,7 @@ pub(super) fn render_pure(raw: &str, tags: &[Tag], decode: &Decode) -> String {
             out.push_str(&raw[offsets[tail].end..offsets[tail + 1].start]);
         }
     }
-    out
+    super::clock::format_text(&out)
 }
 #[cfg(test)]
 mod tests {
@@ -1227,6 +1284,44 @@ mod tests {
         assert_eq!(
             render_v22(&words, &tags, &decode),
             "we checked the open bugs or issues. Is anyone watching the queue?"
+        );
+    }
+    #[test]
+    fn verbatim_wh_and_subject_auxiliary_restarts_collapse() {
+        for (raw, expected) in [
+            ("How how does the parser work?", "How does the parser work?"),
+            (
+                "How does how does the parser work?",
+                "How does the parser work?",
+            ),
+            ("I don't. I don't see the logs.", "I don't see the logs."),
+            (
+                "How does how did the parser work?",
+                "How does how did the parser work?",
+            ),
+            ("I don't. I do see the logs.", "I don't. I do see the logs."),
+            (
+                "How? How does the parser work?",
+                "How? How does the parser work?",
+            ),
+            ("I don't. I don't.", "I don't. I don't."),
+            ("Don't, don't!", "Don't, don't!"),
+        ] {
+            let words: Vec<_> = raw.split_whitespace().collect();
+            assert_eq!(
+                render_v22(&words, &vec![Tag::KEEP; words.len()], &Decode::default()),
+                expected,
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
+    fn shipped_renderer_formats_anchored_clock_ranges() {
+        let words = ["from", "18", "to", "20,", "30", "local"];
+        assert_eq!(
+            render_v22(&words, &[Tag::KEEP; 6], &Decode::default()),
+            "from 18:00 to 20:30 local"
         );
     }
 }

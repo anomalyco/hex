@@ -503,8 +503,20 @@ fn time(words: &[String]) -> Option<String> {
         return hour(&core[0]).map(|hh| format!("{hh} {ampm}"));
     }
     if core.len() >= 2 {
-        let hh = hour(&core[0])?;
-        let rest = &core[1..];
+        let split = if core.len() >= 3
+            && core[0] == "twenty"
+            && matches!(core[1].as_str(), "one" | "two" | "three")
+        {
+            2
+        } else {
+            1
+        };
+        let hh = if ampm.is_empty() {
+            int_words(&core[..split]).filter(|hh| *hh <= 23)?
+        } else {
+            hour(&core[0])?
+        };
+        let rest = &core[split..];
         if rest[0] == "oh" && rest.len() == 2 {
             // "four oh one" stays a digit string unless am or pm says it
             // is a time.
@@ -514,7 +526,9 @@ fn time(words: &[String]) -> Option<String> {
             let mm = int_words(&rest[1..]).filter(|mm| (1..=9).contains(mm))?;
             return Some(format!("{hh}:{mm:02} {ampm}"));
         }
-        let mm = int_words(rest).filter(|mm| (10..=59).contains(mm))?;
+        let explicit_minutes =
+            rest.len() == 1 && rest[0].len() == 2 && rest[0].bytes().all(|b| b.is_ascii_digit());
+        let mm = int_words(rest).filter(|mm| *mm <= 59 && (explicit_minutes || *mm >= 10))?;
         return Some(suffixed(format!("{hh}:{mm:02}")));
     }
     None

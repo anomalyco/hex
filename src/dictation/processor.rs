@@ -1226,6 +1226,9 @@ fn prepare_transcript(
     let transcript = if labs.spoken_formatting {
         formatted = crate::dictation::spoken_formatting::apply(transcript);
         formatted.as_str()
+    } else if labs.clean_up_what_i_say {
+        formatted = crate::dictation::spoken_formatting::apply_paired_quotes(transcript);
+        formatted.as_str()
     } else {
         transcript
     };
@@ -2033,6 +2036,24 @@ mod tests {
         assert_eq!(
             prepare_transcript(speech, "en", Source::Dictation, DictationLabs::default()),
             speech
+        );
+    }
+
+    #[test]
+    fn cleanup_applies_only_paired_quotes_without_spoken_formatting() {
+        let raw = "quote weekly sync unquote new line period";
+        let labs = DictationLabs {
+            clean_up_what_i_say: true,
+            ..DictationLabs::default()
+        };
+        assert_eq!(
+            prepare_transcript(raw, "en", Source::Dictation, labs),
+            "\"weekly sync\" new line period"
+        );
+        assert_eq!(prepare_transcript(raw, "en", Source::TypedText, labs), raw);
+        assert_eq!(
+            prepare_transcript(raw, "en", Source::Dictation, DictationLabs::default()),
+            raw
         );
     }
 
