@@ -2,9 +2,13 @@ use rune::text::TextSystem;
 use rune::{Env, Runtime};
 use serde_json::Value;
 
-use super::unified::{Bar, BarAction, BarPurpose, Look, READOUT_H, badge_metrics, veil_alpha};
+use super::unified::{
+    AnnotateAim, Bar, BarAction, BarPurpose, Look, READOUT_H, badge_metrics, resolve_annotate_aim,
+    veil_alpha,
+};
 use super::{Aim, Kind, Mode, PickerState, Scene, tests as classic, view};
 use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE};
+use crate::capture_host::CaptureTarget;
 
 fn noop(_: BarAction) {}
 
@@ -16,6 +20,7 @@ fn sample_bar(purpose: BarPurpose, annotate: bool) -> Bar {
         microphones: Some(vec!["Built-in Microphone".into()]),
         system_audio: true,
         over: false,
+        menu_open: false,
         act: noop,
     }
 }
@@ -127,9 +132,28 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
     assert_eq!(must("shot")["name"].as_str(), Some("Screenshot"));
     assert_eq!(must("record")["name"].as_str(), Some("Record"));
     assert_eq!(must("targets")["name"].as_str(), Some("Screenshot"));
+    for (key, label) in [
+        ("area", "Area"),
+        ("window", "Window"),
+        ("screen", "Full screen"),
+    ] {
+        let seg = must(key);
+        assert_eq!(seg["role"].as_str(), Some("radio-button"), "key={key}");
+        assert_eq!(seg["name"].as_str(), Some(label), "key={key}");
+    }
+    assert!(
+        find("segment").is_none(),
+        "target radio nodes carry unique keys directly rather than duplicate 'segment' wrappers"
+    );
     assert!(find("audio").is_none(), "audio button hidden in Shot mode");
     let annotate = must("annotate");
     assert_eq!(annotate["name"].as_str(), Some("Annotate"));
+    assert!(
+        annotate["children"]
+            .as_array()
+            .is_none_or(std::vec::Vec::is_empty),
+        "decorative keycap and inner label are hidden from screen readers: {annotate}"
+    );
 
     // Record mode with annotate enabled shows purpose, target (Record), audio, and Annotate.
     let mut rec_bar = sample_bar(BarPurpose::Record, true);
@@ -158,8 +182,7 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
     );
     assert!(rec_find("annotate").is_some());
 
-    // When capture.enabled (annotate) is off, only Close + targets (Screenshot) remain:
-    // purpose_track, sound_button, and annotate_button are all omitted.
+    // When capture.enabled (or active recording) disables annotate, only Close + targets remain.
     let off_bar = sample_bar(BarPurpose::Record, false);
     let off = runtime(
         unified_state(classic::aim(Mode::Window, [500.0, 300.0]), off_bar),
@@ -193,52 +216,79 @@ fn unified_capture_bar_exposes_accessible_controls_for_shot_and_record() {
 }
 
 #[test]
-fn unified_picker_tracks_hovered_window_for_shift_to_annotate_in_area_mode() {
-    let mut state = unified_state(
-        classic::aim(Mode::Area, [500.0, 300.0]),
-        sample_bar(BarPurpose::Shot, true),
+fn unified_picker_distinguishes_unresolved_from_desktop_for_fast_shift_to_annotate() {
+    // Before load_windows() finishes (`windows == None`), annotate stays Unresolved
+    // so an immediate Shift press falls back to live window resolution instead of
+    // mistaking `None` for empty desktop.
+    let mut pending = classic::aim(Mode::Area, [500.0, 300.0]);
+    pending.windows = None;
+    let mut state = unified_state(pending, sample_bar(BarPurpose::Shot, true));
+    assert_eq!(*state.annotate.lock().unwrap(), AnnotateAim::Unresolved);
+    assert_eq!(
+        resolve_annotate_aim(*state.annotate.lock().unwrap(), || Some(77)),
+        CaptureTarget::Window { id: 77 }
     );
     assert_eq!(
-        *state.annotate.lock().unwrap(),
-        Some(crate::capture_host::CaptureTarget::Window { id: 1 })
+        resolve_annotate_aim(*state.annotate.lock().unwrap(), || None),
+        CaptureTarget::Pointer
+    );
+
+    // Once windows arrive, restage() caches the hovered window.
+    state.aim.as_mut().unwrap().windows = Some(classic::windows());
+    state.restage();
+    assert_eq!(*state.annotate.lock().unwrap(), AnnotateAim::Window(1));
+    assert_eq!(
+        resolve_annotate_aim(*state.annotate.lock().unwrap(), || panic!("cached")),
+        CaptureTarget::Window { id: 1 }
     );
 
     // Hovering the bar preserves the last window target instead of overwriting it.
     state.unified.as_mut().unwrap().over = true;
     state.aim.as_mut().unwrap().pointer = Some([20.0, 20.0]);
     state.restage();
-    assert_eq!(
-        *state.annotate.lock().unwrap(),
-        Some(crate::capture_host::CaptureTarget::Window { id: 1 })
-    );
+    assert_eq!(*state.annotate.lock().unwrap(), AnnotateAim::Window(1));
 
-    // Leaving the bar over desktop clears it.
+    // Leaving the bar over empty desktop marks Desktop (not Unresolved).
     state.unified.as_mut().unwrap().over = false;
     state.restage();
-    assert_eq!(*state.annotate.lock().unwrap(), None);
+    assert_eq!(*state.annotate.lock().unwrap(), AnnotateAim::Desktop);
+    assert_eq!(
+        resolve_annotate_aim(*state.annotate.lock().unwrap(), || Some(99)),
+        CaptureTarget::Pointer
+    );
 
-    // Closing via follow() clears both annotate and bar.over.
+    // Closing via follow() resets annotate back to Unresolved and clears bar.over / menu_open.
     state.aim.as_mut().unwrap().pointer = Some([500.0, 300.0]);
     state.restage();
-    assert!(state.annotate.lock().unwrap().is_some());
+    assert_eq!(*state.annotate.lock().unwrap(), AnnotateAim::Window(1));
     state.unified.as_mut().unwrap().over = true;
+    state.unified.as_mut().unwrap().menu_open = true;
     state.want(None);
     let mut tx = rune::Tx::default();
     assert!(state.follow(&mut tx));
-    assert_eq!(*state.annotate.lock().unwrap(), None);
+    assert_eq!(*state.annotate.lock().unwrap(), AnnotateAim::Unresolved);
     assert!(!state.unified.as_ref().unwrap().over);
+    assert!(!state.unified.as_ref().unwrap().menu_open);
 }
 
 #[test]
-fn space_mid_drag_and_close_clear_picker_dragging_flag() {
-    let mut state = unified_state(
-        classic::aim(Mode::Area, [200.0, 200.0]),
-        sample_bar(BarPurpose::Shot, true),
-    );
-    let mut tx = rune::Tx::default();
-    crate::screenshots::set_picker_dragging(false);
+fn space_mid_drag_close_and_display_move_route_actions_and_dock_cleanly() {
+    thread_local! {
+        static RECORDED: std::cell::RefCell<Vec<BarAction>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    fn record_act(action: BarAction) {
+        RECORDED.with(|r| r.borrow_mut().push(action.clone()));
+        crate::screenshots::unified::act(action);
+    }
 
-    // Start an area drag: dragging flag turns on.
+    let mut bar = sample_bar(BarPurpose::Shot, true);
+    bar.act = record_act;
+    let mut state = unified_state(classic::aim(Mode::Area, [200.0, 200.0]), bar);
+    let mut tx = rune::Tx::default();
+    crate::screenshots::unified::act(BarAction::Dragging(false));
+    RECORDED.with(|r| r.borrow_mut().clear());
+
+    // Start an area drag: dragging flag turns on through BarAction::Dragging(true).
     state.dragged(rune::Phase::Down, [200.0, 200.0], false, &mut tx);
     assert!(crate::screenshots::picker_dragging_for_test());
 
@@ -247,7 +297,7 @@ fn space_mid_drag_and_close_clear_picker_dragging_flag() {
     assert!(state.follow(&mut tx));
     assert!(!crate::screenshots::picker_dragging_for_test());
 
-    // Starting another drag then closing also clears dragging flag.
+    // Starting another drag then closing clears dragging flag AND releases dock.
     state.want(Some(Mode::Area));
     state.follow(&mut tx);
     state.dragged(rune::Phase::Down, [200.0, 200.0], false, &mut tx);
@@ -255,12 +305,12 @@ fn space_mid_drag_and_close_clear_picker_dragging_flag() {
     state.want(None);
     assert!(state.follow(&mut tx));
     assert!(!crate::screenshots::picker_dragging_for_test());
+    assert!(RECORDED.with(|r| r.borrow().contains(&BarAction::Dock(None))));
 
-    // Moving to another display via place_on() clears dragging flag and bar.over.
-    let mut state = unified_state(
-        classic::aim(Mode::Area, [200.0, 200.0]),
-        sample_bar(BarPurpose::Shot, true),
-    );
+    // Moving to another display via place_on() clears dragging, bar.over, and updates dock.
+    let mut bar2 = sample_bar(BarPurpose::Shot, true);
+    bar2.act = record_act;
+    let mut state = unified_state(classic::aim(Mode::Area, [200.0, 200.0]), bar2);
     state.dragged(rune::Phase::Down, [200.0, 200.0], false, &mut tx);
     state.unified.as_mut().unwrap().over = true;
     assert!(crate::screenshots::picker_dragging_for_test());
@@ -272,6 +322,23 @@ fn space_mid_drag_and_close_clear_picker_dragging_flag() {
     ));
     assert!(!crate::screenshots::picker_dragging_for_test());
     assert!(!state.unified.as_ref().unwrap().over);
+    assert!(RECORDED.with(|r| r.borrow().contains(&BarAction::Dock(Some((None, 1440.0))))));
+
+    // Unified dock claim clears a bottom Dictation HUD above the 40 pt bar + 64 pt margin.
+    use crate::desktop::overlay_dock::{self, Align, Claim, Display, Edge, Surface};
+    crate::screenshots::unified::dock(Some((Some(7), 1440.0)));
+    let hud_claim = Claim {
+        display: Display::Id("7".into()),
+        display_width: Some(1440.0),
+        edge: Edge::Bottom,
+        align: Align::Center,
+        inset: 0.0,
+        margin: 48.0,
+        size: (220.0, 36.0),
+    };
+    assert!(overlay_dock::clearance(Surface::Dictation, &hud_claim) > 0.0);
+    crate::screenshots::unified::dock(None);
+    assert_eq!(overlay_dock::clearance(Surface::Dictation, &hud_claim), 0.0);
 }
 
 /// `HEX_UNIFIED_PICKER_SNAPS=<folder>` writes light & dark overlay stills for

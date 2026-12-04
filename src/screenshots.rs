@@ -23,7 +23,7 @@ mod shift;
 pub(crate) mod system_shortcut;
 mod toolbar;
 mod toolbar_level;
-mod unified;
+pub(crate) mod unified;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
@@ -194,6 +194,7 @@ fn open_mode(record: bool, mode: picker::PickMode, verified: bool) -> bool {
     let complete = move |allowed: bool| {
         let mut state = front();
         let is_unified = crate::labs::unified_capture();
+        let can_capture = unified::can_capture();
         match state.picker_permission(id, allowed, is_unified) {
             picker::PermissionOutcome::Stale => {}
             picker::PermissionOutcome::Denied => {
@@ -206,10 +207,19 @@ fn open_mode(record: bool, mode: picker::PickMode, verified: bool) -> bool {
                     record,
                 );
             }
-            picker::PermissionOutcome::Allowed(intent) => {
+            picker::PermissionOutcome::Allowed(mut intent) => {
+                if intent.purpose == picker::Purpose::Record && !can_capture {
+                    if is_unified {
+                        let _ = state.picker_force_shot();
+                        intent.purpose = picker::Purpose::Shot;
+                    } else {
+                        let _ = state.cancel_picker();
+                        return;
+                    }
+                }
                 shift::set_dragging(false);
-                unified::configure(id, intent, is_unified);
-                show(id, Some(intent.mode.into_mode()));
+                crate::rune_ui::capture_capsule::toolbar::forget_menu();
+                unified::show_session(id, intent, is_unified, can_capture);
             }
         }
     };
@@ -256,7 +266,11 @@ pub(super) fn cancel_active() -> bool {
     crate::rune_ui::capture_capsule::toolbar::forget_menu();
     let mut state = front();
     shift::set_dragging(false);
+    let was_unified = state.is_unified();
     if let Some(id) = state.cancel_picker() {
+        if was_unified {
+            unified::dock(None);
+        }
         show(id, None);
         true
     } else {
@@ -264,9 +278,62 @@ pub(super) fn cancel_active() -> bool {
     }
 }
 
-/// Tracks whether an area drag is currently under way in the unified picker.
-pub(crate) fn set_picker_dragging(dragging: bool) {
-    shift::set_dragging(dragging);
+/// Reconciles any open picker or recording toolbar when Labs or Annotate
+/// settings change at runtime.
+pub(crate) fn reconcile_settings() {
+    if !crate::labs::screenshots() {
+        cancel();
+        toolbar::close();
+        return;
+    }
+    let unified_on = crate::labs::unified_capture();
+    let can_capture = unified::can_capture();
+    if !can_capture {
+        toolbar::close();
+    }
+    enum Reconcile {
+        None,
+        Cancel { id: u64, unified: bool },
+        DowngradeUnified(u64),
+    }
+    let step = {
+        let mut state = front();
+        if state.is_unified() && !unified_on {
+            state
+                .cancel_picker()
+                .map_or(Reconcile::None, |id| Reconcile::Cancel {
+                    id,
+                    unified: true,
+                })
+        } else if !can_capture {
+            if state.is_unified() {
+                state
+                    .picker_force_shot()
+                    .map_or(Reconcile::None, Reconcile::DowngradeUnified)
+            } else {
+                state
+                    .cancel_record_picker()
+                    .map_or(Reconcile::None, |id| Reconcile::Cancel {
+                        id,
+                        unified: false,
+                    })
+            }
+        } else {
+            Reconcile::None
+        }
+    };
+    match step {
+        Reconcile::None => {}
+        Reconcile::Cancel { id, unified } => {
+            crate::rune_ui::capture_capsule::toolbar::forget_menu();
+            shift::set_dragging(false);
+            if unified {
+                unified::dock(None);
+            }
+            show(id, None);
+        }
+        Reconcile::DowngradeUnified(id) => unified::set_annotate_available(id, false),
+    }
 }
 
 #[cfg(test)]
@@ -280,9 +347,9 @@ pub(crate) fn modifiers(flags: u64) {
     if !crate::labs::unified_capture() {
         return;
     }
-    let ready = front().unified_ready(crate::rune_ui::capture_capsule::toolbar::menu_open)
+    let ready = front().unified_ready()
         && !shift::is_dragging()
-        && crate::app_settings::capture_on()
+        && unified::can_capture()
         && !crate::app_settings::shortcuts_suspended();
     if shift::watch_flags(flags, ready) {
         unified::annotate(true);
@@ -321,11 +388,15 @@ fn picked(action: Action) {
     };
     let purpose = {
         let mut state = front();
+        let was_unified = state.is_unified();
         let Some((id, purpose)) = state.picker_take() else {
             return;
         };
         shift::set_dragging(false);
         crate::rune_ui::capture_capsule::toolbar::forget_menu();
+        if was_unified {
+            unified::dock(None);
+        }
         show(id, None);
         purpose
     };
@@ -335,6 +406,7 @@ fn picked(action: Action) {
             crate::capture_host::CaptureCommand::Clip(target),
         );
         if let Err(error) = crate::capture_host::send_to_listener(clip) {
+            dim::cancel();
             tracing::warn!(%error, "could not start a recording");
             crate::feedback::play(crate::feedback::Tone::Error);
         }
@@ -776,10 +848,18 @@ pub(crate) struct Key {
     pub(crate) flags: u64,
 }
 
+static TAKEN: std::sync::Mutex<Taken> = std::sync::Mutex::new(Taken(0));
+
+/// Clears held-key and Shift-edge state when macOS temporarily disables the
+/// session event tap, since releases during the gap never arrive.
+pub(crate) fn reset_tap() {
+    TAKEN.lock().unwrap_or_else(|error| error.into_inner()).0 = 0;
+    shift::arm(scrawl_capture::capture::modifier_flags());
+}
+
 /// The session tap's key, on its thread. Does nothing while the Lab is
 /// off and no key it took is still down.
 pub(crate) fn key(key: Key) -> Take {
-    static TAKEN: std::sync::Mutex<Taken> = std::sync::Mutex::new(Taken(0));
     let mut taken = TAKEN.lock().unwrap_or_else(|error| error.into_inner());
     let open = front().open(crate::rune_ui::capture_capsule::toolbar::menu_open);
     if taken.0 == 0 && open == Open::Nothing && !crate::labs::screenshots() {
@@ -1196,5 +1276,17 @@ mod tests {
             );
             taken.decide(release(code), shortcuts, Open::PickerMenu, false, false);
         }
+    }
+
+    #[test]
+    fn reset_tap_clears_swallowed_keys_dropped_while_tap_was_disabled() {
+        TAKEN.lock().unwrap().0 = 1u128 << ESCAPE;
+        reset_tap();
+        assert_eq!(TAKEN.lock().unwrap().0, 0);
+        assert_eq!(
+            key(release(ESCAPE)),
+            Take::No,
+            "stale Escape release is not swallowed after tap reset"
+        );
     }
 }

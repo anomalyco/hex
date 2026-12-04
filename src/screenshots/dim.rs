@@ -90,6 +90,11 @@ fn seen(snapshot: &CaptureSnapshot, bundle: Option<&Path>) -> Seen {
 
 /// The picker picked `target` to record: the dim shows once its recording
 /// has started, on its own thread. Safe from any thread.
+/// Cancels a pending recording dim watcher when starting the recording failed.
+pub(super) fn cancel() {
+    PICKS.fetch_add(1, Ordering::AcqRel);
+}
+
 pub(super) fn expect(target: CaptureTarget) {
     let pick = PICKS.fetch_add(1, Ordering::AcqRel) + 1;
     let (Some(dim), Some(recorded)) = (DIM.get().cloned(), Recorded::of(target)) else {

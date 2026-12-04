@@ -5,7 +5,9 @@
 //! permission or device-enumeration step carries a monotonic token so a
 //! cancelled or superseded open can never show or accept Return/Space/clicks.
 
+use crate::app_settings::RecordKind;
 use crate::rune_ui::capture_capsule::flow::Mode;
+use crate::rune_ui::capture_capsule::picker::unified::BarPurpose;
 
 /// Why the picker was opened.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -14,12 +16,50 @@ pub(super) enum Purpose {
     Record,
 }
 
+impl From<BarPurpose> for Purpose {
+    fn from(purpose: BarPurpose) -> Self {
+        match purpose {
+            BarPurpose::Shot => Self::Shot,
+            BarPurpose::Record => Self::Record,
+        }
+    }
+}
+
+impl From<Purpose> for BarPurpose {
+    fn from(purpose: Purpose) -> Self {
+        match purpose {
+            Purpose::Shot => Self::Shot,
+            Purpose::Record => Self::Record,
+        }
+    }
+}
+
 /// Whether the picker is selecting an area, a window, or the full screen.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PickMode {
     Area,
     Window,
     Screen,
+}
+
+impl From<RecordKind> for PickMode {
+    fn from(kind: RecordKind) -> Self {
+        match kind {
+            RecordKind::Area => Self::Area,
+            RecordKind::Window => Self::Window,
+            RecordKind::Screen => Self::Screen,
+        }
+    }
+}
+
+impl From<PickMode> for RecordKind {
+    fn from(mode: PickMode) -> Self {
+        match mode {
+            PickMode::Area => Self::Area,
+            PickMode::Window => Self::Window,
+            PickMode::Screen => Self::Screen,
+        }
+    }
 }
 
 impl PickMode {
@@ -107,6 +147,7 @@ enum State {
         id: u64,
         intent: Intent,
         unified: bool,
+        menu_open: bool,
     },
     ToolbarLoading {
         id: u64,
@@ -129,12 +170,12 @@ impl Front {
         }
     }
 
-    pub(super) fn open(&self, menu_open: impl FnOnce() -> bool) -> Open {
+    pub(super) fn open(&self, toolbar_menu_open: impl FnOnce() -> bool) -> Open {
         match self.state {
             State::Closed => Open::Nothing,
             State::PickerAsking { .. } => Open::PickerAsking,
-            State::PickerReady { .. } => {
-                if menu_open() {
+            State::PickerReady { menu_open, .. } => {
+                if menu_open {
                     Open::PickerMenu
                 } else {
                     Open::Picker
@@ -142,7 +183,7 @@ impl Front {
             }
             State::ToolbarLoading { .. } => Open::ToolbarLoading,
             State::ToolbarShown => {
-                if menu_open() {
+                if toolbar_menu_open() {
                     Open::ToolbarMenu
                 } else {
                     Open::Toolbar
@@ -185,6 +226,7 @@ impl Front {
                 id,
                 intent,
                 unified,
+                menu_open: false,
             };
             PermissionOutcome::Allowed(intent)
         } else {
@@ -197,8 +239,26 @@ impl Front {
         matches!(self.state, State::PickerReady { unified: true, .. })
     }
 
-    pub(super) fn unified_ready(&self, menu_open: impl FnOnce() -> bool) -> bool {
-        self.open(menu_open) == Open::Picker && self.is_unified()
+    pub(super) fn unified_ready(&self) -> bool {
+        matches!(
+            self.state,
+            State::PickerReady {
+                unified: true,
+                menu_open: false,
+                ..
+            }
+        )
+    }
+
+    pub(super) fn set_picker_menu(&mut self, open: bool) {
+        if let State::PickerReady {
+            unified: true,
+            menu_open,
+            ..
+        } = &mut self.state
+        {
+            *menu_open = open;
+        }
     }
 
     pub(super) fn picker_current(&self, id: u64) -> bool {
@@ -227,6 +287,50 @@ impl Front {
         };
         intent.purpose = purpose;
         Some(*id)
+    }
+
+    /// Forces an open unified picker back to `Purpose::Shot` when recording
+    /// becomes unavailable (`capture.enabled` turned off or a capture started).
+    pub(super) fn picker_force_shot(&mut self) -> Option<u64> {
+        let State::PickerReady {
+            id,
+            intent,
+            unified: true,
+            ..
+        } = &mut self.state
+        else {
+            return None;
+        };
+        intent.purpose = Purpose::Shot;
+        Some(*id)
+    }
+
+    /// Cancels a classic picker session that was opened for `Purpose::Record`.
+    pub(super) fn cancel_record_picker(&mut self) -> Option<u64> {
+        match self.state {
+            State::PickerAsking {
+                id,
+                intent:
+                    Intent {
+                        purpose: Purpose::Record,
+                        ..
+                    },
+            }
+            | State::PickerReady {
+                id,
+                intent:
+                    Intent {
+                        purpose: Purpose::Record,
+                        ..
+                    },
+                unified: false,
+                ..
+            } => {
+                self.state = State::Closed;
+                Some(id)
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn picker_take(&mut self) -> Option<(u64, Purpose)> {
@@ -325,7 +429,7 @@ mod tests {
         );
         assert_eq!(front.open(|| false), Open::PickerAsking);
         assert!(!front.picker_current(new));
-        assert_eq!(front.picker_toggle(), None);
+        assert!(!front.picker_toggle().is_some());
         assert_eq!(front.picker_take(), None);
 
         assert_eq!(
@@ -337,7 +441,7 @@ mod tests {
         );
         assert!(front.picker_current(new));
         assert!(!front.is_unified());
-        assert!(!front.unified_ready(|| false));
+        assert!(!front.unified_ready());
         assert_eq!(front.open(|| false), Open::Picker);
         assert_eq!(front.picker_toggle(), Some((new, PickMode::Window)));
         assert_eq!(front.picker_take(), Some((new, Purpose::Shot)));
@@ -379,13 +483,21 @@ mod tests {
     }
 
     #[test]
-    fn unified_picker_modes_purpose_and_menu_state() {
+    fn unified_picker_modes_purpose_reconcile_and_menu_state() {
         assert_eq!(PickMode::Screen.into_mode(), Mode::Screen);
         assert_eq!(PickMode::Screen.flipped(), PickMode::Area);
         assert_eq!(PickMode::from_mode(Mode::Area), Some(PickMode::Area));
         assert_eq!(PickMode::from_mode(Mode::Window), Some(PickMode::Window));
         assert_eq!(PickMode::from_mode(Mode::Screen), Some(PickMode::Screen));
         assert_eq!(PickMode::from_mode(Mode::Iphone), None);
+        assert_eq!(
+            RecordKind::from(PickMode::from(RecordKind::Window)),
+            RecordKind::Window
+        );
+        assert_eq!(
+            Purpose::from(BarPurpose::from(Purpose::Record)),
+            Purpose::Record
+        );
 
         let mut front = Front::new();
         assert_eq!(front.picker_set_mode(PickMode::Screen), None);
@@ -401,10 +513,14 @@ mod tests {
             })
         );
         assert!(front.is_unified());
-        assert!(front.unified_ready(|| false));
-        assert!(!front.unified_ready(|| true));
-        assert_eq!(front.open(|| false), Open::Picker);
-        assert_eq!(front.open(|| true), Open::PickerMenu);
+        assert!(front.unified_ready());
+        // Toolbar's global menu flag does not affect unified picker menu state.
+        assert_eq!(front.open(|| true), Open::Picker);
+        front.set_picker_menu(true);
+        assert!(!front.unified_ready());
+        assert_eq!(front.open(|| false), Open::PickerMenu);
+        front.set_picker_menu(false);
+        assert!(front.unified_ready());
 
         assert_eq!(
             front.picker_set_mode(PickMode::Screen),
@@ -416,8 +532,15 @@ mod tests {
             front.picker_set_mode(PickMode::Window),
             Some((id, Purpose::Record))
         );
-        assert_eq!(front.picker_take(), Some((id, Purpose::Record)));
+        // Forcing shot downgrades unified Record -> Shot in place without closing.
+        assert_eq!(front.picker_force_shot(), Some(id));
+        assert_eq!(front.picker_take(), Some((id, Purpose::Shot)));
         assert!(!front.is_unified());
-        assert!(!front.unified_ready(|| false));
+        assert!(!front.unified_ready());
+
+        // Classic record picker cancels cleanly when capture is disabled.
+        let rec_id = front.begin_picker(Purpose::Record, PickMode::Area).unwrap();
+        assert_eq!(front.cancel_record_picker(), Some(rec_id));
+        assert_eq!(front.open(|| false), Open::Nothing);
     }
 }

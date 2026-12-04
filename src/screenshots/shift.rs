@@ -169,10 +169,10 @@ mod tests {
             PermissionOutcome::Stale
         );
         // Front is Closed, so unified_ready is false and bare Shift cannot fire.
-        assert!(!front.unified_ready(|| false));
-        assert!(!watch.update(SHIFT_MASK, front.unified_ready(|| false)));
-        assert!(!watch.update(0, front.unified_ready(|| false)));
-        assert!(!watch.update(SHIFT_MASK, front.unified_ready(|| false)));
+        assert!(!front.unified_ready());
+        assert!(!watch.update(SHIFT_MASK, front.unified_ready()));
+        assert!(!watch.update(0, front.unified_ready()));
+        assert!(!watch.update(SHIFT_MASK, front.unified_ready()));
 
         // Open completes cleanly, then cancel closes it before Shift is pressed.
         let id2 = front.begin_picker(Purpose::Shot, PickMode::Area).unwrap();
@@ -181,9 +181,9 @@ mod tests {
             PermissionOutcome::Allowed(_)
         ));
         watch.arm(0);
-        assert!(front.unified_ready(|| false));
+        assert!(front.unified_ready());
         assert_eq!(front.cancel_picker(), Some(id2));
-        assert!(!front.unified_ready(|| false));
-        assert!(!watch.update(SHIFT_MASK, front.unified_ready(|| false)));
+        assert!(!front.unified_ready());
+        assert!(!watch.update(SHIFT_MASK, front.unified_ready()));
     }
 }
