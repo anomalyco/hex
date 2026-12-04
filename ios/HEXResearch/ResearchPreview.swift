@@ -89,7 +89,7 @@ struct ResearchPreview: View {
         .preferredColorScheme(.dark)
     }
 
-    private func reloadEndpoint() { endpoint = (try? ResearchKeychain.load("endpoint")) ?? "" }
+    private func reloadEndpoint() { endpoint = (try? ResearchKeychain.loadReceiver())?.endpoint ?? "" }
 }
 
 struct ResearchConnectionView: View {
@@ -97,9 +97,27 @@ struct ResearchConnectionView: View {
     @State private var endpoint = ""
     @State private var bearer = ""
     @State private var error: String?
+    @State private var setupLink = ""
+    @State private var setup = ResearchSetupConfirmation()
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    SecureField("Paste hexresearch://configure link", text: $setupLink)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .accessibilityIdentifier("research-setup-link")
+                    Button("Review setup link") {
+                        guard let url = URL(string: setupLink.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                            error = "Paste the complete hexresearch://configure link, then try again."
+                            return
+                        }
+                        error = nil
+                        setup.open(url)
+                        setupLink = ""
+                    }
+                    if let error = setup.error { Text(error).foregroundStyle(.red) }
+                } header: { Text("Setup link") }
+                footer: { Text("Or scan the setup QR with the iPhone Camera app. Review the receiver before saving.") }
                 Section {
                     TextField("https://…/v1/drops/keyboard.touch", text: $endpoint)
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -119,20 +137,20 @@ struct ResearchConnectionView: View {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") {
                         do {
-                            _ = try ResearchTransport.endpoint(endpoint)
-                            guard !bearer.isEmpty, !bearer.contains("\n"), !bearer.contains("\r") else {
-                                throw ResearchTransport.Failure.configuration
-                            }
-                            try ResearchKeychain.save(endpoint, account: "endpoint")
-                            try ResearchKeychain.save(bearer, account: "bearer")
+                            let config = try ResearchSetupLink.config(endpoint: endpoint, token: bearer).get()
+                            try ResearchKeychain.saveReceiver(config)
                             dismiss()
                         } catch { self.error = "Enter the full HTTPS drop URL and a write-only token, then save again." }
                     }
                 }
             }
             .onAppear {
-                endpoint = (try? ResearchKeychain.load("endpoint")) ?? ""
-                bearer = (try? ResearchKeychain.load("bearer")) ?? ""
+                let receiver = try? ResearchKeychain.loadReceiver()
+                endpoint = receiver?.endpoint ?? ""
+                bearer = receiver?.token ?? ""
+            }
+            .sheet(item: Binding(get: { setup.pending }, set: { if $0 == nil { setup.cancel() } })) { config in
+                ResearchSetupConfirmationView(config: config, confirmation: setup) { dismiss() }
             }
         }
         .preferredColorScheme(.dark)

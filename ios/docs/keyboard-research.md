@@ -23,7 +23,11 @@ after embedding extensions. The gate checks:
 - The pinned public privacy manifest SHA-256 and bundled app/keyboard manifests.
 - App/extension `Info.plist`, compiled `.strings` and `.loctable` contents.
 - `nm` and `strings` on the public app and every embedded extension.
+  Debug source/object/module records are checked by filename so a checkout's
+  directory name cannot trigger a false alarm; real symbols and executable
+  strings are checked verbatim.
 - Absence of research vocabulary resources.
+- Absence of the `hexresearch` setup URL scheme in the public source and built plist.
 
 Both research targets disable `SWIFT_EMIT_LOC_STRINGS` so internal UI copy cannot
 be extracted into the public app’s shared localization catalog.
@@ -130,6 +134,39 @@ licence and consent restrictions.
 
 ## Receiver setup
 
+### Ten-second teammate setup
+
+1. Install **Hex Research** from the **Hex Internal** TestFlight group.
+2. Scan the team's setup QR with the iPhone **Camera** app and tap its link.
+   Alternatively, open **Configure Crucible → Setup link**, paste the full link,
+   and tap **Review setup link**. The paste field masks the credential.
+3. Check the exact HTTPS receiver host and path, masked token tail, and receiver
+   policy digest. Tap **Save to Keychain**, or **Cancel** to leave settings alone.
+   Opening a URL never saves credentials or sends a request. Saving replaces the
+   receiver/token together in one device-only Keychain item. Every drop still
+   requires its separate preview and approval.
+
+The QR contains a `hexresearch://configure` URL with percent-encoded query values:
+
+```text
+hexresearch://configure?endpoint=https%3A%2F%2Freceiver.example%2Fv1%2Fdrops%2Fkeyboard.touch&token=EXAMPLE-ONLY-NOT-A-REAL-TOKEN&label=anomaly-dev
+```
+
+Use a URL builder (such as `URLComponents` and `URLQueryItem`) to encode each
+value, then render that URL as a QR **locally**. The example is not a credential.
+The real link/QR contains a credential: distribute it privately, never put it in
+issues, public docs, analytics, or a third-party QR generator. Issue write-only
+tokens at the receiver; the app can validate their syntax, not their permissions.
+
+The endpoint must be HTTPS with a nonempty host and the exact literal path
+`/v1/drops/keyboard.touch`, without user credentials, query or fragment. The token
+is trimmed and must contain 16–256 printable, non-whitespace ASCII characters.
+The optional label accepts 1–32 ASCII letters, digits or `._-`. Duplicate and
+unknown parameters, other routes and redirects are refused. Labels never replace
+the displayed destination. Only **Hex Research** registers `hexresearch`.
+
+### Manual setup
+
 Configure the **complete** HTTPS endpoint ending in
 `/v1/drops/keyboard.touch` and a **write-only** Bearer token in the research UI.
 Both are stored in this app's device-only Keychain. There is no default endpoint,
@@ -142,6 +179,36 @@ internal feature-only policy, not an attestation that an unrelated server policy
 or an audio/prose scanner ran. Do not copy an arbitrary server policy hash into
 this collector. A receiver with a different pinned policy should reject it.
 No live upload is necessary to run the drill or export a drop.
+
+## Internal TestFlight releases
+
+Create a **separate Xcode Cloud workflow** for the research app in App Store
+Connect / Xcode. This is a one-time administrative setup; the GitHub workflow
+only cuts the tag and does not create or change Cloud configuration.
+
+1. Register the research app (`anomaly.hex.mobile.research`) and keyboard
+   (`anomaly.hex.mobile.research.keyboard`), with signing and the existing App
+   Group entitlement available to both. Create the research App Store Connect
+   app record and its **Hex Internal** internal TestFlight group; add teammates.
+2. Use `anomalyco/hex`, project `ios/HEXMobile.xcodeproj`, scheme
+   **HEXMobileResearch**. The existing `ios/ci_scripts/ci_post_clone.sh` generates
+   the project and restores the pinned Swift packages. Use the same supported
+   Xcode version as the public workflow, and Archive in **Release** for iOS.
+3. Set the start condition to **tag changes matching `ios-research-*` only**.
+   Disable branch/PR/scheduled starts on this workflow. Keep the public workflow
+   restricted to `ios-beta-*`; it must never match research tags.
+4. Add the post-action **TestFlight Internal Testing → Hex Internal** for the
+   research app. Xcode Cloud manages build numbers and signing. Do not enable
+   external testing or App Store distribution on this workflow.
+5. After the change lands on `dev`, manually run **Release Hex Research**
+   (`release-ios-research.yml`) from `dev` in GitHub Actions. It creates the
+   prerelease `ios-research-<sha12>`. Re-dispatching the same commit leaves the
+   existing release alone. Confirm the Cloud build uses **HEXMobileResearch**
+   and appears in the research app's **Hex Internal** group.
+
+The GitHub workflow has no schedule, defaults to read-only permissions, and gives
+only the tag job `contents: write`. It uses the public workflow's pinned checkout
+action. It never cuts `ios-beta-*` tags or builds/distributes the public app.
 
 ## Verification
 
@@ -166,9 +233,17 @@ disjointness, consent, request hashing and transport URL validation. The public
 keyboard's existing real-input log replay test checks tap/correction timings;
 a separate test checks swipe scores and the bilingual partner.
 
+`ResearchSetupLinkTests` cover the URL/token/label grammar, ambiguous parameters,
+redirect refusal, masked display values, no writes on open/cancel/invalid links,
+confirmation identity, replay refusal, and explicit retry after a Keychain error.
+Run the privacy-gate regressions with
+`python3 -m unittest discover -s scripts -p 'test_audit_ios_privacy.py'`.
+
 `HEXResearchUITests` waits for the native setup controls and captures the screen
 as an XCTest attachment. The checked-in visual reference is
-`HEXResearchUITests/Goldens/typing-lab.png`. It is for human review, not a
+`HEXResearchUITests/Goldens/typing-lab.png`. The setup-link test captures
+`HEXResearchUITests/Goldens/research-setup-confirmation.png` after pasting a
+synthetic link and verifies that Cancel exits without saving. These are for human review, not a
 pixel-tolerance assertion. The reference JSON fixtures also compare the Swift
 projection and complete envelope with Crucible's bridge, closed schema and
 admission gate (the fixture README records the reference commit).

@@ -16,12 +16,23 @@ struct TypingLabView: View {
     @State private var running = false
     @State private var loading = false
     @State private var logsEnabled = TypingLogSettings().isEnabled
-    @State private var preview: ResearchPreviewItem?
+    @State private var sheet: Sheet?
+    @State private var setupLink = ResearchSetupConfirmation()
     @State private var completed: ResearchPreviewItem?
-    @State private var showLogs = false
-    @State private var showConnection = false
     @State private var error: String?
     @FocusState private var focused: Bool
+
+    private enum Sheet: Identifiable {
+        case preview(ResearchPreviewItem), logs, connection, setup(ResearchSetupLink.Config)
+        var id: String {
+            switch self {
+            case .preview(let item): "preview-\(item.id)"
+            case .logs: "logs"
+            case .connection: "connection"
+            case .setup(let config): "setup-\(config.id)"
+            }
+        }
+    }
 
     private var pack: PromptDrill.Pack { PromptDrill.packs.first { $0.id == packID }! }
     private var target: String { attempts.count < prompts.count ? prompts[attempts.count] : "" }
@@ -42,7 +53,7 @@ struct TypingLabView: View {
                             Label("Sprint complete", systemImage: "checkmark.circle")
                                 .font(.title2.weight(.semibold))
                             ResearchSummaryView(summary: completed.summary)
-                            Button("Preview & drop to Crucible") { preview = completed }
+                            Button("Preview & drop to Crucible") { sheet = .preview(completed) }
                                 .buttonStyle(.borderedProminent).controlSize(.large)
                             Button("Start another sprint") { self.completed = nil; attempts = [] }
                         }
@@ -64,8 +75,8 @@ struct TypingLabView: View {
                             NavigationLink("Keyboard settings") {
                                 KeyboardSettingsPage(fullAccessOn: keyboardSetup.fullAccessOn)
                             }
-                            Button("Open typing logs") { showLogs = true }
-                            Button("Configure Crucible") { showConnection = true }
+                            Button("Open typing logs") { sheet = .logs }
+                            Button("Configure Crucible") { sheet = .connection }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         Text("Internal research build. Every upload needs a JSON preview and your approval. Drops omit string context, dictation transcripts, document IDs and candidate words. Per-touch key codes and coordinates are included and can reveal what you typed.")
@@ -75,9 +86,26 @@ struct TypingLabView: View {
                 .padding(24)
             }
             .background(HexTheme.bgDeep)
-            .sheet(item: $preview) { ResearchPreview(item: $0) }
-            .sheet(isPresented: $showLogs) { TypingLogsView(researchSplit: split) }
-            .sheet(isPresented: $showConnection) { ResearchConnectionView() }
+            .sheet(item: $sheet) { destination in
+                switch destination {
+                case .preview(let item): ResearchPreview(item: item)
+                case .logs: TypingLogsView(researchSplit: split)
+                case .connection: ResearchConnectionView()
+                case .setup(let config):
+                    ResearchSetupConfirmationView(config: config, confirmation: setupLink) { sheet = nil }
+                }
+            }
+            .onOpenURL { url in
+                // This entire root compiles only in HEXMobileResearch.
+                guard url.scheme == "hexresearch" else { return }
+                setupLink.open(url)
+                if let config = setupLink.pending {
+                    focused = false
+                    sheet = .setup(config)
+                } else {
+                    error = setupLink.error
+                }
+            }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active, running {
                     focused = false
@@ -225,7 +253,11 @@ struct TypingLabView: View {
         loading = true
         error = nil
         Task {
-            do { preview = try await ResearchSession.lastMinute(split: split) }
+            do {
+                let item = try await ResearchSession.lastMinute(split: split)
+                // An in-flight log read must not replace a receiver confirmation.
+                if setupLink.pending == nil { sheet = .preview(item) }
+            }
             catch let failure as ResearchSieve.Failure { error = failure.localizedDescription }
             catch { self.error = "Couldn’t read the local session. Try again after dismissing the keyboard." }
             loading = false
