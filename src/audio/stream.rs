@@ -34,7 +34,7 @@ use super::{input_format, interruption, overloads};
 /// Why a stream stopped, told apart where the reopen leaves voice processing
 /// on rather than counting it as a failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum StreamError {
+pub(crate) enum StreamError {
     /// The stream failed or stopped delivering audio.
     Failed(String),
     /// AVAudioEngine reconfigured. Reopen it, but voice processing is not to
@@ -222,6 +222,7 @@ impl AudioInput {
             renegotiate_rate: false,
             voice_processing: false,
             voice_processing_fallback: false,
+            allow_direct_airpods: false,
         })? {
             Opened::Input(input) => Ok(*input),
             Opened::Unchanged { .. } => unreachable!("nothing to keep"),
@@ -342,6 +343,42 @@ impl AudioInput {
     /// Whether this stream's audio feeds Hex Microphone. Only the dictation
     /// listener's current input does; a meeting's second stream on the same
     /// microphone must not.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn open_doap(
+        stream: crate::linux::airpods::AirPodsDoapStream,
+        chunks: Receiver<(Vec<f32>, CaptureInstant)>,
+        stream_errors: Receiver<StreamError>,
+        hex_microphone: crate::audio::hex_microphone::CaptureFeedSwitch,
+        device_name: String,
+        uid: String,
+    ) -> Self {
+        overloads::start_clock();
+        Self {
+            _stream: Some(input_format::InputStream::Doap { _stream: stream }),
+            chunks,
+            sample_rate: crate::linux::airpods::SAMPLE_RATE,
+            device_name,
+            uid: Some(uid),
+            selection: Selection::InUse,
+            transport: super::transport::Transport::Bluetooth,
+            voice_path: VoicePath::Raw,
+            stream_errors,
+            watch_service_restarts: false,
+            restart_generation: audio_service_restart_generation(),
+            hex_microphone,
+            stall_after: Some(STREAM_STALL_TIMEOUT),
+            last_delivery: Mutex::new(Instant::now()),
+            reported_period: AtomicBool::new(false),
+        }
+    }
+
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn has_hardware_pre_roll(&self) -> bool {
+        self._stream
+            .as_ref()
+            .is_some_and(input_format::InputStream::has_hardware_pre_roll)
+    }
+
     pub fn feed_hex_microphone(&self, on: bool) {
         self.hex_microphone.set(on);
     }

@@ -45,8 +45,7 @@ pub fn input_route_generation() -> u64 {
     INPUT_ROUTE_GENERATION.load(Ordering::Acquire)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-pub(super) fn notify_input_route_changed() {
+pub(crate) fn notify_input_route_changed() {
     INPUT_ROUTE_GENERATION.fetch_add(1, Ordering::AcqRel);
 }
 

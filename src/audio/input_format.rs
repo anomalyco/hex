@@ -28,6 +28,24 @@ pub(super) enum InputStream {
     VoiceProcessing {
         _stream: super::voice_processing::VoiceProcessingStream,
     },
+    #[cfg(target_os = "linux")]
+    Doap {
+        _stream: crate::linux::airpods::AirPodsDoapStream,
+    },
+}
+
+impl InputStream {
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(super) const fn has_hardware_pre_roll(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            matches!(self, Self::Doap { .. })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            false
+        }
+    }
 }
 
 /// A started microphone stream and the channels its callback feeds.
