@@ -34,7 +34,6 @@ import androidx.autofill.inline.UiVersions
 import androidx.autofill.inline.common.TextViewStyle
 import androidx.autofill.inline.common.ViewStyle
 import androidx.autofill.inline.v1.InlineSuggestionUi
-import androidx.core.content.ContextCompat
 import kotlin.math.roundToInt
 import ly.anoma.hex.BuildConfig
 import ly.anoma.hex.MainActivity
@@ -219,9 +218,13 @@ class HexKeyboard : InputMethodService() {
     private fun awaitExpiry(await: Boolean) {
         if (await == awaitingExpiry) return
         awaitingExpiry = await
-        if (await) ContextCompat.registerReceiver(this, wakeOrClock,
-            IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_TIME_CHANGED) }, ContextCompat.RECEIVER_NOT_EXPORTED)
-        else unregisterReceiver(wakeOrClock)
+        if (!await) return unregisterReceiver(wakeOrClock)
+        val filter = IntentFilter(Intent.ACTION_SCREEN_ON).apply { addAction(Intent.ACTION_TIME_CHANGED) }
+        // Registered directly, not through ContextCompat: before Android 13 that needs the
+        // DYNAMIC_RECEIVER_NOT_EXPORTED permission the manifest removes, and throws without it. Both actions are
+        // protected system broadcasts, so no other app can send them on Android 12 either.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) registerReceiver(wakeOrClock, filter, RECEIVER_NOT_EXPORTED)
+        else registerReceiver(wakeOrClock, filter)
     }
     /** A text from the Hex menu's Clipboard page goes in as typed; never in a password field. */
     internal fun pasteCopied(text: String) {
