@@ -4257,8 +4257,8 @@ fn a_long_transcript_scrolls_by_dragging_its_scroll_bar() {
     );
 }
 
-/// The Labs store uses the same clearly visible pane thumb, and dragging it
-/// scrolls the store.
+/// The Labs store uses the same pane thumb, clearly visible once the pointer
+/// is over the store, and dragging it scrolls the store.
 #[test]
 fn a_long_labs_store_scrolls_by_dragging_its_scroll_bar() {
     let mut rt = runtime("linux-labs", true, PANE_SIZE);
@@ -4270,6 +4270,10 @@ fn a_long_labs_store_scrolls_by_dragging_its_scroll_bar() {
             .find(|e| e.path.ends_with(path))
             .unwrap_or_else(|| panic!("no {path}"))
     };
+    // The bar rests hidden; the pointer over the store brings it up.
+    let area = at(&rt, "scroll-scroll-area/scroll").rect;
+    rt.pointer_move(area[0] + area[2] / 2.0, area[1] + area[3] / 2.0);
+    settle(&mut rt);
     let thumb = at(&rt, "scroll-scroll-area/scroll-bar/thumb-slot/thumb");
     assert_eq!(thumb.fill, rune_theme_opencode::kit(true).c.text_faint);
     assert_eq!(thumb.opacity, 1.0);

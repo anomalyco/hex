@@ -494,9 +494,12 @@ pub(super) fn fit_scroll_body(k: &rune_kit::Kit, key: &str, content: El) -> El {
 
 /// The bar every scrolling body in a list-and-detail pane draws.
 fn scroll_style(k: &rune_kit::Kit) -> rune_kit::ScrollBarStyle {
-    // Hidden at rest whatever the system preference: it shows while the
-    // body scrolls and a moment after, or under the pointer.
-    rune_kit::ScrollBarStyle::menu_scroll(k.c.text_faint, k.c.text_muted)
+    // Hidden at rest whatever the system preference. It shows while the
+    // body scrolls and while the pointer is over the body, so a pointer
+    // without a wheel still finds a thumb to drag (#1209).
+    rune_kit::ScrollBarStyle::scroll_view(k)
+        .thumb(k.c.text_faint)
+        .thumb_hover(k.c.text_muted)
         .width(PANE_THUMB)
         .hover_width(PANE_THUMB_HOVER)
 }

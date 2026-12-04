@@ -3525,7 +3525,7 @@ fn wheel_down(rt: &mut Runtime<Ui>, x: f32, y: f32, precise: bool) {
 /// row and in its sheet; Parakeet-based and prompt-reading models show none.
 #[test]
 fn the_vocabulary_row_says_when_the_model_ignores_the_list() {
-    let note = "Cohere Transcribe doesn't use these terms; rewriting and search still do";
+    let note = "Cohere Transcribe doesn't use these terms. Rewriting and search still do.";
     let shows_note = |rt: &Runtime<Ui>| texts(rt).iter().any(|text| text == note);
     let sheet_note = |rt: &Runtime<Ui>| {
         rt.elements()
@@ -4187,7 +4187,7 @@ fn the_microphone_field_names_the_input_in_use() {
     assert_eq!(field(&mut rt).as_deref(), Some("System default, Alex Pods"));
     let texts = texts(&rt);
     assert!(texts.contains(&"not connected".to_owned()), "{texts:?}");
-    assert!(texts.contains(&"Shure MV7 isn't connected; using your Mac's input".to_owned()));
+    assert!(texts.contains(&"Shure MV7 isn't connected. Using your Mac's input.".to_owned()));
 }
 
 #[test]
