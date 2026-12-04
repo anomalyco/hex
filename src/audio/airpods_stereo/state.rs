@@ -12,8 +12,6 @@ use super::volume::VolumeGuard;
 
 /// How often a deferral or a bring-up is retried.
 const QUICK_RETRY: Duration = Duration::from_millis(250);
-/// How often a deferral while other audio plays is re-checked.
-const OUTPUT_BUSY_RETRY: Duration = Duration::from_secs(1);
 /// How often an engaged headset is re-checked once volume has settled.
 const SLOW_CHECK: Duration = Duration::from_secs(2);
 /// Consecutive target enumeration misses before releasing: one blip while the
@@ -39,8 +37,6 @@ pub fn note_dictation_finished() {
 pub fn is_dictating() -> bool {
     DICTATING.load(Ordering::Acquire)
 }
-const MIN_BACKOFF: Duration = Duration::from_millis(250);
-const MAX_BACKOFF: Duration = Duration::from_secs(2);
 const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 const DEFAULT_SETTLE: Duration = Duration::from_millis(60);
 const DEFAULT_PROFILE_TIMEOUT: Duration = Duration::from_millis(1_500);
@@ -83,6 +79,7 @@ pub struct Timing {
     pub release_settle: Duration,
     pub a2dp_poll: Duration,
     pub a2dp_timeout: Duration,
+    pub a2dp_settle: Duration,
     pub fade_step: Duration,
 }
 
@@ -97,6 +94,7 @@ impl Default for Timing {
             release_settle: DEFAULT_SETTLE,
             a2dp_poll: DEFAULT_A2DP_POLL,
             a2dp_timeout: DEFAULT_A2DP_TIMEOUT,
+            a2dp_settle: Duration::from_millis(500),
             fade_step: DEFAULT_FADE_STEP,
         }
     }
@@ -114,6 +112,7 @@ impl Timing {
             release_settle: Duration::ZERO,
             a2dp_poll: Duration::ZERO,
             a2dp_timeout: Duration::ZERO,
+            a2dp_settle: Duration::ZERO,
             fade_step: Duration::ZERO,
         }
     }
@@ -149,9 +148,11 @@ pub struct EngagedHeadset {
 #[derive(Clone, Debug)]
 enum Phase {
     Idle,
-    Deferred {
+    /// One stale-SCO bounce, bounded by the A2DP deadline.
+    Returning {
         target: HeadsetTarget,
         until: Instant,
+        a2dp_at: Option<Instant>,
     },
     /// `btfo = 1` written; waiting for `'tsco'`.
     Bringing {
@@ -169,7 +170,7 @@ impl Phase {
     fn target(&self) -> Option<&HeadsetTarget> {
         match self {
             Self::Idle => None,
-            Self::Deferred { target, .. }
+            Self::Returning { target, .. }
             | Self::Bringing { target, .. }
             | Self::Warming { target, .. } => Some(target),
         }
@@ -192,8 +193,6 @@ pub struct StereoController<H: BluetoothHal> {
     phase: Phase,
     volume: VolumeGuard,
     timing: Timing,
-    retry_at: Option<Instant>,
-    backoff: Duration,
     /// Released after the idle timeout; waits for a dictation to wake it.
     resting: bool,
     last_target: Option<(String, String)>,
@@ -219,8 +218,6 @@ impl<H: BluetoothHal> StereoController<H> {
             phase: Phase::Idle,
             volume: VolumeGuard::new(timing.fade_step),
             timing,
-            retry_at: None,
-            backoff: MIN_BACKOFF,
             resting: false,
             last_target: None,
             target_misses: 0,
@@ -230,6 +227,17 @@ impl<H: BluetoothHal> StereoController<H> {
 
     pub fn engaged(&self) -> Option<&EngagedHeadset> {
         self.engaged.as_ref()
+    }
+
+    /// An opener can proceed once the attempt has settled or fallen back.
+    pub fn ready_for_open(&self) -> bool {
+        self.engaged.is_some() || (matches!(self.phase, Phase::Idle) && self.resting)
+    }
+
+    /// Abandon an unfinished attempt before opening the default profile.
+    pub fn fallback(&mut self, hal: &mut H, now: Instant) {
+        self.release(hal, ReleaseMode::Full, now);
+        self.resting = true;
     }
 
     /// A dictation started or ended: the headset is in use again.
@@ -304,8 +312,6 @@ impl<H: BluetoothHal> StereoController<H> {
         if self.last_target.as_ref() != Some(&key) {
             self.last_target = Some(key);
             self.resting = false;
-            self.retry_at = None;
-            self.backoff = MIN_BACKOFF;
         }
         self.reset_mismatched_phase(hal, &target);
 
@@ -389,21 +395,38 @@ impl<H: BluetoothHal> StereoController<H> {
     fn advance(&mut self, hal: &mut H, target: &HeadsetTarget, now: Instant) -> Wakeup {
         enum Step {
             Idle,
+            Returning(Instant, Option<Instant>),
             Bringing(Instant),
             Warming(Instant),
         }
         let step = match &self.phase {
             Phase::Idle => Step::Idle,
-            Phase::Deferred { until, .. } => {
-                if now < *until {
-                    return Wakeup::Soon;
-                }
-                Step::Idle
-            }
+            Phase::Returning { until, a2dp_at, .. } => Step::Returning(*until, *a2dp_at),
             Phase::Bringing { until, .. } => Step::Bringing(*until),
             Phase::Warming { until, .. } => Step::Warming(*until),
         };
         match step {
+            Step::Returning(until, a2dp_at) => {
+                if hal.current_profile(target.output_id) == Some(AudioProfile::A2dp) {
+                    let first_seen = a2dp_at.unwrap_or(now);
+                    if now < first_seen + self.timing.a2dp_settle {
+                        self.phase = Phase::Returning {
+                            target: target.clone(),
+                            until,
+                            a2dp_at: Some(first_seen),
+                        };
+                        return Wakeup::Soon;
+                    }
+                    // macOS has reapplied the person's media level. Never
+                    // replace it with a cached SCO snapshot.
+                    self.volume.reset();
+                } else if now < until {
+                    return Wakeup::Soon;
+                } else {
+                    self.fallback(hal, now);
+                    return Wakeup::Park;
+                }
+            }
             Step::Bringing(until) => {
                 if matches!(
                     hal.current_profile(target.output_id),
@@ -418,10 +441,7 @@ impl<H: BluetoothHal> StereoController<H> {
                     output_id = target.output_id,
                     "Stereo HFP did not switch in time; returning to A2DP"
                 );
-                self.phase = Phase::Idle;
-                let _ = hal.set_stereo_hfp(target.output_id, false);
-                self.volume.reset();
-                self.schedule_retry(now);
+                self.fallback(hal, now);
                 return Wakeup::Soon;
             }
             Step::Warming(until) => {
@@ -436,43 +456,44 @@ impl<H: BluetoothHal> StereoController<H> {
         }
         self.phase = Phase::Idle;
 
-        if self.retry_at.is_some_and(|retry_at| now < retry_at) {
-            return Wakeup::Soon;
-        }
         if !hal.is_alive(target.output_id) {
             return Wakeup::Park;
         }
-        if matches!(
-            hal.current_profile(target.output_id),
-            Some(AudioProfile::Sco)
-        ) {
-            tracing::debug!(
-                output_id = target.output_id,
-                "another app owns SCO; waiting for A2DP"
-            );
-            self.phase = Phase::Deferred {
+        // Playback on a unified device is not evidence of an active capture.
+        // The HAL's input-only probe fails closed if it cannot distinguish them.
+        if hal.input_running(target) {
+            self.resting = true;
+            return Wakeup::Park;
+        }
+        if hal.current_profile(target.output_id) == Some(AudioProfile::Sco) {
+            self.volume.snapshot(hal, target.output_id);
+            self.phase = Phase::Returning {
                 target: target.clone(),
-                until: now + QUICK_RETRY,
+                until: now + self.timing.a2dp_timeout,
+                a2dp_at: None,
             };
+            if hal.set_stereo_hfp(target.output_id, false).is_err() {
+                self.volume.finish_release(hal, target.output_id);
+                self.phase = Phase::Idle;
+                self.resting = true;
+                return Wakeup::Park;
+            }
             return Wakeup::Soon;
         }
-        if hal.is_running_somewhere(target.output_id) {
-            tracing::debug!(
-                output_id = target.output_id,
-                "output audio is playing; deferring Stereo HFP until it pauses"
-            );
-            self.phase = Phase::Deferred {
-                target: target.clone(),
-                until: now + OUTPUT_BUSY_RETRY,
-            };
-            return Wakeup::Soon;
+        if hal.current_profile(target.output_id) != Some(AudioProfile::A2dp) {
+            self.resting = true;
+            return Wakeup::Park;
         }
 
         self.volume.snapshot(hal, target.output_id);
+        // Record ownership before the write: even a failed HAL call may
+        // have changed the profile or its volume.
+        self.phase = Phase::Bringing {
+            target: target.clone(),
+            until: now + self.timing.profile_timeout,
+        };
         match hal.set_stereo_hfp(target.output_id, true) {
             Ok(()) => {
-                self.retry_at = None;
-                self.backoff = MIN_BACKOFF;
                 if matches!(
                     hal.current_profile(target.output_id),
                     Some(AudioProfile::Sco)
@@ -492,9 +513,8 @@ impl<H: BluetoothHal> StereoController<H> {
                     output_id = target.output_id,
                     "could not enable Stereo HFP"
                 );
-                self.volume.reset();
-                self.schedule_retry(now);
-                Wakeup::Soon
+                self.fallback(hal, now);
+                Wakeup::Park
             }
         }
     }
@@ -516,26 +536,35 @@ impl<H: BluetoothHal> StereoController<H> {
     fn start_warm_input(&mut self, hal: &mut H, target: &HeadsetTarget, now: Instant) -> Wakeup {
         // Leaving a zero-settle `Bringing` phase must not leave it behind: the
         // warm hold is the settled state.
-        self.phase = Phase::Idle;
+        self.phase = Phase::Warming {
+            target: target.clone(),
+            until: now,
+        };
+        if hal
+            .nominal_sample_rate(target.output_id)
+            .is_none_or(|rate| rate < 48_000)
+        {
+            tracing::info!("Stereo HFP did not settle at 48 kHz; using the default profile");
+            self.fallback(hal, now);
+            return Wakeup::Park;
+        }
         if !hal.hold_warm_input(target.input_id) {
             tracing::warn!(
                 input_id = target.input_id,
                 "could not hold the headset's microphone open; returning to A2DP"
             );
-            let _ = hal.set_stereo_hfp(target.output_id, false);
-            self.volume.finish_release(hal, target.output_id);
-            self.schedule_retry(now);
+            self.fallback(hal, now);
             return Wakeup::Soon;
         }
-        if let Some(rate) = hal.nominal_sample_rate(target.input_id)
-            && rate < 44_100
+        if hal
+            .nominal_sample_rate(target.input_id)
+            .is_none_or(|rate| rate < 48_000)
         {
-            tracing::warn!(
-                rate,
-                input_id = target.input_id,
-                "Stereo HFP opened at a low sample rate"
-            );
+            hal.release_warm_input(target.input_id);
+            self.fallback(hal, now);
+            return Wakeup::Park;
         }
+        self.phase = Phase::Idle;
         tracing::info!(
             output_id = target.output_id,
             input_id = target.input_id,
@@ -566,15 +595,6 @@ impl<H: BluetoothHal> StereoController<H> {
             self.volume.reset();
             return;
         };
-        let profile_changed =
-            engaged.is_some() || matches!(phase, Phase::Bringing { .. } | Phase::Warming { .. });
-        if !profile_changed {
-            self.volume.reset();
-            self.retry_at = None;
-            self.backoff = MIN_BACKOFF;
-            return;
-        }
-
         self.volume.prepare_release(hal, output_id, now);
         if let Some(engaged) = &engaged {
             if engaged.holding_warm_input {
@@ -588,8 +608,12 @@ impl<H: BluetoothHal> StereoController<H> {
                 pause(self.timing.release_settle);
             }
         }
-        let _ = hal.set_stereo_hfp(output_id, false);
-        if mode == ReleaseMode::Full && hal.is_alive(output_id) {
+        // A2DP already belongs to the user. A stale-SCO bounce also already
+        // requested btfo=0: do not write it twice after a timeout.
+        let released = matches!(phase, Phase::Returning { .. })
+            || hal.current_profile(output_id) == Some(AudioProfile::A2dp)
+            || hal.set_stereo_hfp(output_id, false).is_ok();
+        if released && mode == ReleaseMode::Full && hal.is_alive(output_id) {
             // A device that vanished has no A2DP profile to wait for; the
             // switch back is moot and polling it would only burn the timeout.
             let deadline = Instant::now() + self.timing.a2dp_timeout;
@@ -600,24 +624,12 @@ impl<H: BluetoothHal> StereoController<H> {
             }
         }
         self.volume.finish_release(hal, output_id);
-        self.retry_at = None;
-        self.backoff = MIN_BACKOFF;
     }
 
     /// Drops an engagement that no longer matches the hardware, without
     /// waiting for A2DP: the next pass re-engages from a clean state.
     fn drop_engagement(&mut self, hal: &mut H) {
-        if let Some(engaged) = self.engaged.take() {
-            if engaged.holding_warm_input {
-                hal.release_warm_input(engaged.input_id);
-            }
-            let _ = hal.set_stereo_hfp(engaged.output_id, false);
-        }
-        self.phase = Phase::Idle;
-        self.volume.reset();
-        self.retry_at = None;
-        self.backoff = MIN_BACKOFF;
-        self.target_misses = 0;
+        self.release(hal, ReleaseMode::Fast, Instant::now());
     }
 
     fn forget_dead(&mut self, hal: &mut H) {
@@ -632,7 +644,6 @@ impl<H: BluetoothHal> StereoController<H> {
         }
         self.phase = Phase::Idle;
         self.volume.reset();
-        self.retry_at = None;
         self.target_misses = 0;
     }
 
@@ -643,26 +654,7 @@ impl<H: BluetoothHal> StereoController<H> {
         if !mismatched {
             return;
         }
-        let previous = std::mem::replace(&mut self.phase, Phase::Idle);
-        if let Phase::Bringing {
-            target: previous_target,
-            ..
-        }
-        | Phase::Warming {
-            target: previous_target,
-            ..
-        } = previous
-        {
-            let _ = hal.set_stereo_hfp(previous_target.output_id, false);
-        }
-        self.volume.reset();
-        self.retry_at = None;
-        self.backoff = MIN_BACKOFF;
-    }
-
-    fn schedule_retry(&mut self, now: Instant) {
-        self.retry_at = Some(now + self.backoff);
-        self.backoff = self.backoff.saturating_mul(2).min(MAX_BACKOFF);
+        self.release(hal, ReleaseMode::Full, Instant::now());
     }
 }
 
@@ -722,19 +714,11 @@ mod tests {
     }
 
     #[test]
-    fn defers_while_output_audio_plays_then_engages() {
+    fn engages_while_output_audio_plays() {
         let mut hal = FakeHal::new(true);
         let mut controller = controller();
-        let now = Instant::now();
         hal.configure(|state| state.output_running = true);
-        let wake = controller.reconcile(&mut hal, desired(headset()), now);
-        assert!(controller.engaged().is_none());
-        assert_eq!(wake, Wakeup::Soon);
-        assert!(hal.stereo_calls().is_empty());
-
-        hal.configure(|state| state.output_running = false);
-        controller.reconcile(&mut hal, desired(headset()), now + OUTPUT_BUSY_RETRY);
-        assert!(controller.engaged().is_some());
+        engage(&mut hal, &mut controller, Instant::now());
         assert_eq!(hal.stereo_calls(), vec![true]);
     }
 
@@ -743,13 +727,20 @@ mod tests {
         let mut hal = FakeHal::new(true);
         let mut controller = controller();
         let now = Instant::now();
-        hal.configure(|state| state.profile = AudioProfile::Sco);
+        hal.configure(|state| {
+            state.profile = AudioProfile::Sco;
+            state.input_running = true;
+        });
         let wake = controller.reconcile(&mut hal, desired(headset()), now);
         assert!(controller.engaged().is_none());
-        assert_eq!(wake, Wakeup::Soon);
+        assert_eq!(wake, Wakeup::Park);
         assert!(hal.stereo_calls().is_empty());
 
-        hal.configure(|state| state.profile = AudioProfile::A2dp);
+        controller.note_activity(now);
+        hal.configure(|state| {
+            state.profile = AudioProfile::A2dp;
+            state.input_running = false;
+        });
         controller.reconcile(&mut hal, desired(headset()), now + QUICK_RETRY);
         assert!(controller.engaged().is_some());
         assert_eq!(hal.stereo_calls(), vec![true]);
@@ -1032,7 +1023,7 @@ mod tests {
         assert_eq!(wake, Wakeup::Soon);
         assert!(controller.engaged().is_none());
         assert_eq!(hal.warm_input(), None);
-        assert_eq!(hal.stereo_calls(), vec![true, false]);
+        assert_eq!(hal.stereo_calls(), vec![true]);
     }
 
     #[test]
@@ -1052,3 +1043,7 @@ mod tests {
         assert_eq!(hal.stereo_calls(), vec![true, false]);
     }
 }
+
+#[cfg(test)]
+#[path = "regression.rs"]
+mod regression;

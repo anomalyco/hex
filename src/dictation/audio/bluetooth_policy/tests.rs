@@ -17,6 +17,45 @@ fn capture_time() -> CaptureInstant {
     CaptureInstant::from_nanos(60_000_000_000)
 }
 
+#[test]
+fn turning_stereo_off_releases_idle_stream_even_with_keep_warm() {
+    let (mut owner, _) = owner_with_transport(
+        Transport::Bluetooth,
+        true,
+        RecordingEnvironmentController::for_test(),
+    );
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
+    owner.bluetooth_policy.stereo_enabled = Some(true);
+    owner.reconcile_input_at(Instant::now());
+    assert!(
+        !owner.input.is_open(),
+        "old stereo admission must be dropped"
+    );
+    assert!(
+        owner.input.is_opening(),
+        "warm policy reopens through the handshake"
+    );
+}
+
+#[test]
+fn turning_stereo_off_defers_stream_close_until_capture_finishes() {
+    let (mut owner, _) = owner_with_transport(
+        Transport::Bluetooth,
+        true,
+        RecordingEnvironmentController::for_test(),
+    );
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
+    owner.bluetooth_policy.stereo_enabled = Some(true);
+    owner.slot = CaptureSlot::Recording {
+        kind: CaptureKind::Hotkey,
+    };
+    owner.reconcile_input_at(Instant::now());
+    assert!(owner.input.is_open());
+    owner.slot = CaptureSlot::Idle;
+    owner.reconcile_input_at(Instant::now());
+    assert!(!owner.input.is_open());
+}
+
 fn owner_with_transport(
     transport: Transport,
     open: bool,

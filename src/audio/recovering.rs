@@ -236,6 +236,7 @@ impl RecoveringAudioInput {
     ) -> Self {
         let mut input = Self::closed(device_override, selection_revision, selected_device);
         let opened = open_configured_input(&OpenRequest {
+            stereo_hfp: true,
             device_override: device_override.map(str::to_owned),
             selected_device: selected_device.map(str::to_owned),
             fallback: SelectedFallback::Immediate,
@@ -788,6 +789,7 @@ impl RecoveringAudioInput {
         // one open stays raw and the next idle pass restores it.
         let voice_isolation_skipped = self.voice_isolation.enabled() && renegotiate_rate;
         let request = OpenRequest {
+            stereo_hfp: true,
             device_override: self.device_override.clone(),
             selected_device: self.selected_device.clone(),
             fallback: SelectedFallback::AfterRetries,

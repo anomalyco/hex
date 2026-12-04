@@ -4,7 +4,8 @@
 //! without opening a stream, reconciles whenever a command or its own cadence
 //! wakes it, and parks on the queue with no timer while the lab is off.
 //!
-//! Nothing here ever blocks the caller. Quitting signals a shutdown and waits
+//! Stream openers wait for a bounded preparation reply; route and UI hooks
+//! remain non-blocking. Quitting signals a shutdown and waits
 //! for its bounded acknowledgement; toggling the lab off only flips
 //! [`WANT_RUNNING`] and pokes the worker, which releases the headset and then
 //! checks the flag again under [`WORKER`] so a fast off-then-on toggle keeps
@@ -12,18 +13,29 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use super::admission::{Admissions, InputLease};
 use super::hal::CoreAudioHal;
+use super::session::Session;
 use super::state::{DesiredState, StereoController};
 use super::traits::{BluetoothHal, HeadsetTarget};
+
+static CANCELLED_OPEN: AtomicBool = AtomicBool::new(false);
+static ADMISSIONS: LazyLock<Admissions> = LazyLock::new(Admissions::default);
 
 const COMMAND_QUEUE: usize = 16;
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1_500);
 
 enum Command {
+    Prepare {
+        uid: String,
+        upgrade: bool,
+        deadline: Instant,
+        reply: SyncSender<InputLease>,
+    },
     Poke,
     NoteActivity,
     Shutdown(SyncSender<()>),
@@ -66,6 +78,80 @@ pub(super) fn reconcile() {
     } else {
         stop();
     }
+}
+
+/// Serialize preparation with all background transitions. A queue timeout
+/// fails this open (normal OpenFailed backoff), never opens into a late switch.
+pub(super) fn before_open(uid: &str, upgrade: bool) -> color_eyre::Result<Option<InputLease>> {
+    if !RUNTIME_ACTIVE.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    if super::lab_enabled() {
+        reconcile();
+    }
+    let Some(tx) = sender() else {
+        return Ok(None);
+    };
+    let (reply, rx) = mpsc::sync_channel(1);
+    let deadline = Instant::now() + Duration::from_secs(4);
+    tx.try_send(Command::Prepare {
+        uid: uid.to_owned(),
+        upgrade,
+        deadline,
+        reply,
+    })
+    .map_err(|_| color_eyre::eyre::eyre!("Stereo HFP worker is busy"))?;
+    rx.recv_timeout(Duration::from_secs(6))
+        .map(Some)
+        .map_err(|_| color_eyre::eyre::eyre!("Stereo HFP preparation did not finish"))
+}
+
+fn prepare(
+    hal: &mut CoreAudioHal,
+    controller: &mut StereoController<CoreAudioHal>,
+    uid: &str,
+    upgrade: bool,
+    deadline: Instant,
+    reply: SyncSender<InputLease>,
+) {
+    if Instant::now() >= deadline {
+        return;
+    }
+    if !ADMISSIONS.active() && !super::is_dictating() && !crate::audio::idle_sleep::held() {
+        let target = hal.find_headset_for_input_uid(uid);
+        if upgrade
+            && target
+                .as_ref()
+                .is_some_and(|target| target.stereo_hfp_capable)
+        {
+            controller.note_activity(Instant::now());
+            loop {
+                let desired = desired_state(target.clone());
+                let stop = !desired.enabled || desired.away;
+                controller.reconcile(hal, desired, Instant::now());
+                if stop || controller.ready_for_open() {
+                    break;
+                }
+                if Instant::now() >= deadline || SHUTTING_DOWN.load(Ordering::Acquire) {
+                    controller.fallback(hal, Instant::now());
+                    break;
+                }
+                super::traits::pause(Duration::from_millis(20));
+            }
+        } else {
+            controller.fallback(hal, Instant::now());
+        }
+    }
+    publish(controller);
+    // A cancelled opener drops the returned guard, including send failures.
+    let _ = reply.send(ADMISSIONS.grant());
+}
+
+/// Failed stream construction must unwind the upgrade too. Keep this pending
+/// while another admitted stream records; the last stream's Drop wakes us.
+pub(super) fn cancel_open() {
+    CANCELLED_OPEN.store(true, Ordering::Release);
+    poke();
 }
 
 /// A non-blocking wake. Does nothing unless the worker is running.
@@ -195,19 +281,31 @@ fn work_lock() -> MutexGuard<'static, Option<Worker>> {
 
 fn run_worker(rx: Receiver<Command>, generation: u64) {
     let _running = RunningGuard { generation };
-    let mut hal = CoreAudioHal::new();
-    let mut controller: StereoController<CoreAudioHal> = StereoController::new();
-    publish(&controller);
+    let mut session = Session {
+        hal: CoreAudioHal::new(),
+        controller: StereoController::new(),
+    };
+    let Session { hal, controller } = &mut session;
+    publish(controller);
     let mut target: Option<HeadsetTarget> = None;
     let mut refresh_target = true;
     let mut next = Some(Instant::now());
     loop {
-        let activity = match drain_pending(&rx, &mut controller) {
+        let activity = match drain_pending(&rx, controller) {
             Pending::Shutdown(ack) => {
-                controller.shutdown(&mut hal);
-                publish(&controller);
+                controller.shutdown(hal);
+                publish(controller);
                 let _ = ack.send(());
                 break;
+            }
+            Pending::Prepare {
+                uid,
+                upgrade,
+                deadline,
+                reply,
+            } => {
+                prepare(hal, controller, &uid, upgrade, deadline, reply);
+                true
             }
             Pending::Activity(activity) => activity,
         };
@@ -216,8 +314,8 @@ fn run_worker(rx: Receiver<Command>, generation: u64) {
             next = Some(Instant::now());
         }
         if SHUTTING_DOWN.load(Ordering::Acquire) {
-            controller.shutdown(&mut hal);
-            publish(&controller);
+            controller.shutdown(hal);
+            publish(controller);
             break;
         }
         let command = match next {
@@ -236,14 +334,23 @@ fn run_worker(rx: Receiver<Command>, generation: u64) {
         };
         if let Some(command) = command {
             match command {
+                Command::Prepare {
+                    uid,
+                    upgrade,
+                    deadline,
+                    reply,
+                } => {
+                    prepare(hal, controller, &uid, upgrade, deadline, reply);
+                    refresh_target = true;
+                }
                 Command::Poke => refresh_target = true,
                 Command::NoteActivity => {
                     controller.note_activity(Instant::now());
                     refresh_target = true;
                 }
                 Command::Shutdown(ack) => {
-                    controller.shutdown(&mut hal);
-                    publish(&controller);
+                    controller.shutdown(hal);
+                    publish(controller);
                     let _ = ack.send(());
                     break;
                 }
@@ -258,19 +365,22 @@ fn run_worker(rx: Receiver<Command>, generation: u64) {
             // A cached miss gets a second look while an engaged headset waits
             // out the transient-enumeration grace; otherwise enumeration only
             // runs for a poke or an activity note.
-            target = resolve_target(&hal);
+            target = resolve_target(hal);
             refresh_target = false;
         }
         if SHUTTING_DOWN.load(Ordering::Acquire) {
-            controller.shutdown(&mut hal);
-            publish(&controller);
+            controller.shutdown(hal);
+            publish(controller);
             break;
         }
         let desired = desired_state(target.clone());
         let enabled = desired.enabled;
-        let wake = controller.reconcile(&mut hal, desired, Instant::now());
-        publish(&controller);
-        if should_exit(&controller) {
+        if !desired.recording && CANCELLED_OPEN.swap(false, Ordering::AcqRel) {
+            controller.fallback(hal, Instant::now());
+        }
+        let wake = controller.reconcile(hal, desired, Instant::now());
+        publish(controller);
+        if should_exit(controller) {
             break;
         }
         next = if !enabled && super::lab_enabled() && WANT_RUNNING.load(Ordering::Acquire) {
@@ -286,6 +396,12 @@ fn run_worker(rx: Receiver<Command>, generation: u64) {
 /// Commands already queued, with a shutdown taking precedence over a poke or
 /// an activity note so quitting never waits behind them.
 enum Pending {
+    Prepare {
+        uid: String,
+        upgrade: bool,
+        deadline: Instant,
+        reply: SyncSender<InputLease>,
+    },
     Activity(bool),
     Shutdown(SyncSender<()>),
 }
@@ -297,6 +413,19 @@ fn drain_pending(
     let mut activity = false;
     for command in rx.try_iter() {
         match command {
+            Command::Prepare {
+                uid,
+                upgrade,
+                deadline,
+                reply,
+            } => {
+                return Pending::Prepare {
+                    uid,
+                    upgrade,
+                    deadline,
+                    reply,
+                };
+            }
             Command::Poke => activity = true,
             Command::NoteActivity => {
                 controller.note_activity(Instant::now());
@@ -357,7 +486,7 @@ fn desired_state(target: Option<HeadsetTarget>) -> DesiredState {
         away: crate::audio::system_idle::released(),
         release_while_idle: crate::app_settings::microphone_policy().release_while_idle
             && !crate::audio::idle_sleep::held(),
-        recording: super::is_dictating() || crate::audio::idle_sleep::held(),
+        recording: ADMISSIONS.active() || super::is_dictating() || crate::audio::idle_sleep::held(),
         target: if enabled { target } else { None },
     }
 }
@@ -437,7 +566,7 @@ mod tests {
         let mut controller = controller();
         match drain_pending(&rx, &mut controller) {
             Pending::Shutdown(ack) => ack.send(()).unwrap(),
-            Pending::Activity(_) => panic!("a queued shutdown must win"),
+            Pending::Prepare { .. } | Pending::Activity(_) => panic!("a queued shutdown must win"),
         }
         assert!(ack_rx.try_recv().is_ok());
     }

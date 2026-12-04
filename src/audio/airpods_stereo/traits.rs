@@ -65,6 +65,10 @@ pub trait BluetoothHal {
     /// Whether anything renders audio through the device right now.
     fn is_running_somewhere(&self, output_id: u32) -> bool;
 
+    /// Input-only activity. Unified devices may still render music while no
+    /// capture runs; an unreadable activity probe must conservatively be busy.
+    fn input_running(&self, target: &HeadsetTarget) -> bool;
+
     /// macOS's virtual main volume, which it keeps balanced across channels.
     fn virtual_main_volume(&self, output_id: u32) -> Option<f32>;
 
@@ -117,6 +121,7 @@ pub(crate) mod fake {
     //! A deterministic [`BluetoothHal`] for the state and volume suites.
 
     use std::cell::RefCell;
+    use std::rc::Rc;
 
     use super::{AudioProfile, BluetoothHal, HeadsetTarget};
 
@@ -141,6 +146,15 @@ pub(crate) mod fake {
         pub(crate) muted: bool,
         pub(crate) channels_settable: bool,
         pub(crate) sample_rate: u32,
+        pub(crate) engaged_rate: u32,
+        pub(crate) rate_missing: bool,
+        pub(crate) warm_rate: Option<u32>,
+        pub(crate) fail_after_enable: bool,
+        pub(crate) ignore_enable: bool,
+        pub(crate) ignore_disable: bool,
+        pub(crate) fail_disable: bool,
+        pub(crate) warm_fails: bool,
+        pub(crate) a2dp_levels: Option<(f32, f32)>,
         pub(crate) warm_input: Option<u32>,
         pub(crate) warm_starts: usize,
         pub(crate) warm_stops: usize,
@@ -169,6 +183,15 @@ pub(crate) mod fake {
                 muted: false,
                 channels_settable: true,
                 sample_rate: 44_100,
+                engaged_rate: 48_000,
+                rate_missing: false,
+                warm_rate: None,
+                fail_after_enable: false,
+                ignore_enable: false,
+                ignore_disable: false,
+                fail_disable: false,
+                warm_fails: false,
+                a2dp_levels: None,
                 warm_input: None,
                 warm_starts: 0,
                 warm_stops: 0,
@@ -182,9 +205,9 @@ pub(crate) mod fake {
         }
     }
 
-    #[derive(Default)]
+    #[derive(Default, Clone)]
     pub(crate) struct FakeHal {
-        state: RefCell<FakeState>,
+        state: Rc<RefCell<FakeState>>,
     }
 
     impl FakeHal {
@@ -249,13 +272,16 @@ pub(crate) mod fake {
 
         fn set_stereo_hfp(&self, _output_id: u32, enable: bool) -> Result<(), i32> {
             let mut state = self.state.borrow_mut();
-            if state.fail_stereo {
+            state.stereo_calls.push(enable);
+            if state.fail_stereo || (!enable && state.fail_disable) {
                 return Err(-1);
             }
-            state.stereo_calls.push(enable);
+            if (enable && state.ignore_enable) || (!enable && state.ignore_disable) {
+                return Ok(());
+            }
             if enable {
                 state.profile = AudioProfile::Sco;
-                state.sample_rate = 48_000;
+                state.sample_rate = state.engaged_rate;
                 if let Some(level) = state.sco_entry_volume.take() {
                     state.main = level;
                     state.left = level;
@@ -264,6 +290,14 @@ pub(crate) mod fake {
             } else {
                 state.profile = AudioProfile::A2dp;
                 state.sample_rate = 44_100;
+                if let Some((left, right)) = state.a2dp_levels {
+                    state.left = left;
+                    state.right = right;
+                    state.main = (left + right) / 2.0;
+                }
+            }
+            if enable && state.fail_after_enable {
+                return Err(-2);
             }
             Ok(())
         }
@@ -281,6 +315,10 @@ pub(crate) mod fake {
             } else {
                 false
             }
+        }
+
+        fn input_running(&self, _target: &HeadsetTarget) -> bool {
+            self.read(|state| state.input_running)
         }
 
         fn virtual_main_volume(&self, _output_id: u32) -> Option<f32> {
@@ -355,11 +393,17 @@ pub(crate) mod fake {
         }
 
         fn nominal_sample_rate(&self, _device_id: u32) -> Option<u32> {
-            Some(self.state.borrow().sample_rate)
+            self.read(|state| (!state.rate_missing).then_some(state.sample_rate))
         }
 
         fn hold_warm_input(&mut self, input_id: u32) -> bool {
-            let state = self.state.get_mut();
+            if self.read(|state| state.warm_fails) {
+                return false;
+            }
+            let mut state = self.state.borrow_mut();
+            if let Some(rate) = state.warm_rate {
+                state.sample_rate = rate;
+            }
             state.warm_input = Some(input_id);
             state.warm_starts += 1;
             state.input_running = true;
@@ -367,7 +411,7 @@ pub(crate) mod fake {
         }
 
         fn release_warm_input(&mut self, input_id: u32) {
-            let state = self.state.get_mut();
+            let mut state = self.state.borrow_mut();
             if state.warm_input == Some(input_id) {
                 state.warm_input = None;
                 state.warm_stops += 1;

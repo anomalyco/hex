@@ -460,6 +460,14 @@ impl BluetoothHal for CoreAudioHal {
             .is_some_and(|running| running != 0)
     }
 
+    fn input_running(&self, target: &HeadsetTarget) -> bool {
+        if target.input_id == target.output_id {
+            return crate::microphone_activity::input_recorders(&target.input_uid)
+                .map_or(true, |recorders| !recorders.is_empty());
+        }
+        self.is_running_somewhere(target.input_id)
+    }
+
     fn virtual_main_volume(&self, output_id: AudioObjectID) -> Option<f32> {
         read::<f32>(output_id, PROPERTY_VIRTUAL_MAIN_VOLUME, SCOPE_OUTPUT)
             .filter(|level| level.is_finite())
