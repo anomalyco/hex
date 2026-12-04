@@ -1,72 +1,59 @@
 //! Native macOS `NSDraggingDestination` on the screenshot cards overlay panel
 //! for Labs › Unified capture's drag-to-Trash target.
 //!
-//! Reuses the isa-swap and pasteboard helpers from [`super::editor::mac_drop`]
-//! so dragged thumbnail cards (`DragItem::within_app()`) can land on the
-//! panel's Trash zone while unrelated files are ignored.
+//! Uses [`super::mac_drop`] so dragged thumbnail cards (`DragItem::within_app()`)
+//! can land on the panel's Trash zone while unrelated files are ignored.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 
 use objc2::rc::autoreleasepool;
 use objc2::runtime::{AnyObject, Bool, Sel};
-use objc2::{MainThreadMarker, sel};
-use objc2_app_kit::NSApplication;
+use objc2::sel;
 use objc2_foundation::{NSArray, NSString};
 
-use super::editor::mac_drop::{
-    FILE_URL, NS_DRAG_OPERATION_COPY, NS_DRAG_OPERATION_NONE, drag_location, drag_pasteboard,
-    drag_view, file_path, subclass_view,
+use super::mac_drop::{
+    FILE_URL, NS_DRAG_OPERATION_COPY, NS_DRAG_OPERATION_NONE, attach_content_view, drag_location,
+    drag_pasteboard, drag_view, file_path,
 };
 use super::{CARDS, CardKey, trash_zone};
 
 /// Registers card drag-to-Trash handling on the cards overlay panel identified
 /// by `window_number`.
 pub(super) fn attach(window_number: Option<u32>) {
-    let Some(number) = window_number else {
-        return;
-    };
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
-    // SAFETY: called on the main thread from `OverlaySpec::on_created` while the panel is live.
-    autoreleasepool(|_| unsafe {
-        let app = NSApplication::sharedApplication(mtm);
-        let Some(window) = app.windowWithWindowNumber(number as isize) else {
-            return;
-        };
-        let Some(view) = window.contentView() else {
-            return;
-        };
-        let view_obj: &AnyObject = &view;
-        if !subclass_view(view_obj, "HexCardTrash_", |b| {
+    attach_content_view(
+        window_number,
+        "HexCardTrash_",
+        |b| {
             // SAFETY: selectors and signatures match AppKit's `NSDraggingDestination`.
-            b.add_method(
-                sel!(draggingEntered:),
-                entered as unsafe extern "C" fn(_, _, _) -> _,
-            );
-            b.add_method(
-                sel!(draggingUpdated:),
-                updated as unsafe extern "C" fn(_, _, _) -> _,
-            );
-            b.add_method(
-                sel!(draggingExited:),
-                exited as unsafe extern "C" fn(_, _, _),
-            );
-            b.add_method(
-                sel!(prepareForDragOperation:),
-                prepare as unsafe extern "C" fn(_, _, _) -> _,
-            );
-            b.add_method(
-                sel!(performDragOperation:),
-                perform as unsafe extern "C" fn(_, _, _) -> _,
-            );
-        }) {
-            return;
-        }
-        let types = [NSString::from_str(FILE_URL)];
-        view.registerForDraggedTypes(&NSArray::from_retained_slice(&types));
-    });
+            unsafe {
+                b.add_method(
+                    sel!(draggingEntered:),
+                    entered as unsafe extern "C" fn(_, _, _) -> _,
+                );
+                b.add_method(
+                    sel!(draggingUpdated:),
+                    updated as unsafe extern "C" fn(_, _, _) -> _,
+                );
+                b.add_method(
+                    sel!(draggingExited:),
+                    exited as unsafe extern "C" fn(_, _, _),
+                );
+                b.add_method(
+                    sel!(prepareForDragOperation:),
+                    prepare as unsafe extern "C" fn(_, _, _) -> _,
+                );
+                b.add_method(
+                    sel!(performDragOperation:),
+                    perform as unsafe extern "C" fn(_, _, _) -> _,
+                );
+            }
+        },
+        |view| {
+            let types = [NSString::from_str(FILE_URL)];
+            view.registerForDraggedTypes(&NSArray::from_retained_slice(&types));
+        },
+    );
 }
 
 fn pasteboard_file(info: &AnyObject) -> Option<PathBuf> {

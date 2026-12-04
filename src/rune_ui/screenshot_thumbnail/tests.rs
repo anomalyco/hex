@@ -562,3 +562,147 @@ fn card_drag_state_requires_lab_and_blocks_auto_close() {
     trash_zone::publish(newer, newer_path, rect);
     assert!(trash_zone::set_hover(true));
 }
+
+#[test]
+fn trash_zone_wraps_long_translations_inside_its_bounds() {
+    struct State {
+        cards: Cards,
+        label: &'static str,
+    }
+    fn view(s: &State, cx: &mut rune::Cx<State>) -> rune::El {
+        let p = crate::rune_ui::glass::paint(cx.system_dark(), cx.env().scale);
+        rune::el()
+            .size(s.cards.screen.0, s.cards.screen.1)
+            .child(trash_zone::view_labelled(
+                p,
+                &s.cards,
+                cx.is_reduced_motion(),
+                s.label,
+            ))
+    }
+
+    for localized in [
+        "Move to Trash",
+        "Placer dans la corbeille",
+        "In den Papierkorb legen",
+        "Trasladar a la papelera",
+        "Переместить в Корзину",
+        "Перемістити в смітник",
+        "Áthelyezés a Kukába",
+    ] {
+        let mut cards = stack();
+        cards.dragging = Some(cards.cards[2].id);
+        let screen = cards.screen;
+        let mut rt = crate::rune_ui::offscreen::runtime(
+            State {
+                cards,
+                label: localized,
+            },
+            view,
+            screen,
+            rune::Env {
+                system_dark: true,
+                scale: 2.0,
+            },
+            rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+        );
+        rt.settle_all();
+        rt.frame(0.0);
+
+        let (zone, _) = rt.presented("trash-zone").expect("trash-zone rect");
+        let (text_rect, _) = rt.presented("trash-label").expect("trash-label rect");
+        assert_eq!((zone[2], zone[3]), (trash_zone::WIDTH, trash_zone::HEIGHT));
+        let max_w = trash_zone::WIDTH - 2.0 * trash_zone::TEXT_PAD + 0.5;
+        assert!(
+            text_rect[2] <= max_w,
+            "translation {localized:?} overflowed width: rect={text_rect:?}, max_w={max_w}"
+        );
+        assert!(
+            text_rect[0] >= zone[0] + trash_zone::TEXT_PAD - 0.5
+                && text_rect[0] + text_rect[2] <= zone[0] + zone[2] - trash_zone::TEXT_PAD + 0.5,
+            "translation {localized:?} escaped horizontal bounds: label={text_rect:?}, zone={zone:?}"
+        );
+        assert!(
+            text_rect[1] >= zone[1] && text_rect[1] + text_rect[3] <= zone[1] + zone[3],
+            "translation {localized:?} escaped vertical bounds: label={text_rect:?}, zone={zone:?}"
+        );
+    }
+}
+
+#[test]
+fn cards_and_trash_zone_expose_accessible_roles_and_labels() {
+    fn walk<'a>(node: &'a serde_json::Value, out: &mut Vec<&'a serde_json::Value>) {
+        out.push(node);
+        for child in node["children"].as_array().into_iter().flatten() {
+            walk(child, out);
+        }
+    }
+
+    let mut cards = stack();
+    let (id0, id1, id2) = (cards.cards[0].id, cards.cards[1].id, cards.cards[2].id);
+    cards.dragging = Some(id2);
+    let screen = cards.screen;
+    let mut rt = crate::rune_ui::offscreen::runtime(
+        cards,
+        card::view,
+        screen,
+        rune::Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    rt.settle_all();
+    rt.frame(0.0);
+
+    let tree = rt.accessibility_json();
+    let mut nodes = Vec::new();
+    walk(&tree, &mut nodes);
+    let find = |key: &str| {
+        nodes
+            .iter()
+            .find(|n| n["key"].as_str() == Some(key))
+            .copied()
+            .unwrap_or_else(|| panic!("missing key {key} in a11y tree: {tree}"))
+    };
+
+    let c0 = find(&format!("card-{id0}"));
+    assert_eq!(c0["role"].as_str(), Some("button"));
+    assert_eq!(c0["name"].as_str(), Some("Screenshot"));
+
+    let c1 = find(&format!("card-{id1}"));
+    assert_eq!(c1["role"].as_str(), Some("button"));
+    assert_eq!(c1["name"].as_str(), Some("Recording · 0:13"));
+
+    assert!(
+        nodes
+            .iter()
+            .all(|n| n["key"].as_str() != Some(&format!("card-{id2}"))),
+        "actively dragged card should be hidden from the accessibility tree while ghosted"
+    );
+
+    let zone = find("trash-zone");
+    assert_eq!(zone["role"].as_str(), Some("group"));
+    assert_eq!(zone["name"].as_str(), Some("Move to Trash"));
+    assert!(
+        nodes
+            .iter()
+            .all(|n| n["key"].as_str() != Some("trash-label")),
+        "decorative inner label should be a11y-hidden"
+    );
+
+    // Once the drag ends, the card returns to the accessibility tree as a button.
+    rt.update(|s, tx| s.drag_ended(id2, tx));
+    rt.settle_all();
+    rt.frame(0.0);
+    let tree_after = rt.accessibility_json();
+    let mut nodes_after = Vec::new();
+    walk(&tree_after, &mut nodes_after);
+    let c2 = nodes_after
+        .iter()
+        .find(|n| n["key"].as_str() == Some(&format!("card-{id2}")))
+        .copied()
+        .expect("card-3 restored after drag ends");
+    assert_eq!(c2["role"].as_str(), Some("button"));
+    assert_eq!(c2["name"].as_str(), Some("Screenshot"));
+}
