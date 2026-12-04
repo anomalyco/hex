@@ -212,8 +212,8 @@ fn command(host: &dyn Host, command: ControlCommand) -> ControlReply {
                 .map(|()| ControlReply::done("Transforming the focused text")),
         ),
         ControlCommand::ModelSwitch => reply(switch_model(host)),
-        ControlCommand::MeetingRecord { title } => meeting(false, title),
-        ControlCommand::MeetingStop => meeting(true, None),
+        ControlCommand::MeetingRecord { title } => meeting(false, title, None),
+        ControlCommand::MeetingStop { id } => meeting(true, None, id.as_deref()),
         ControlCommand::MeetingCopyLast => match crate::meeting::runtime::copy_last_transcript() {
             Ok(()) => ControlReply::done("Copied the last meeting transcript"),
             Err(error) => ControlReply::error("failed", format!("couldn't copy it: {error}")),
@@ -326,12 +326,17 @@ fn meeting_report() -> MeetingReport {
 
 /// `hex meetings record|stop`, as the tray's items do; waits a moment for
 /// the recorder to confirm.
-fn meeting(stop: bool, title: Option<String>) -> ControlReply {
+fn meeting(stop: bool, title: Option<String>, expected_id: Option<&str>) -> ControlReply {
     use crate::meeting::watcher::MeetingMenuState;
     if !crate::app_settings::meetings_enabled() {
         return ControlReply::error("feature-off", crate::app_settings::meetings_off_reason());
     }
-    let request = match super::meetings::plan(&crate::meeting::runtime::state(), stop, title) {
+    let request = match super::meetings::plan(
+        &crate::meeting::runtime::state(),
+        stop,
+        title,
+        expected_id,
+    ) {
         Ok(request) => request,
         Err(reply) => return reply,
     };
