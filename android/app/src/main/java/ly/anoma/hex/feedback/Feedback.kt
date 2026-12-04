@@ -143,17 +143,22 @@ internal object Feedback {
         if (view.width <= 0 || view.height <= 0) return done(null)
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         val sheet = activity.getColor(ly.anoma.hex.R.color.sheet)
-        PixelCopy.request(activity.window, bitmap, { result ->
-            if (result != PixelCopy.SUCCESS) { bitmap.recycle(); return@request done(null) }
-            if (hide.isNotEmpty()) Canvas(bitmap).let { canvas ->
-                val paint = Paint().apply { color = sheet }
-                hide.forEach { (rect, radius) -> canvas.drawRoundRect(rect, radius, radius, paint) }
-            }
-            thread(name = "hex-feedback-picture") {
-                val picture = picture(bitmap, window = true)
-                main.post { done(picture) }
-            }
-        }, main)
+        try {
+            PixelCopy.request(activity.window, bitmap, { result ->
+                if (result != PixelCopy.SUCCESS) { bitmap.recycle(); return@request done(null) }
+                if (hide.isNotEmpty()) Canvas(bitmap).let { canvas ->
+                    val paint = Paint().apply { color = sheet }
+                    hide.forEach { (rect, radius) -> canvas.drawRoundRect(rect, radius, radius, paint) }
+                }
+                thread(name = "hex-feedback-picture") {
+                    val picture = picture(bitmap, window = true)
+                    main.post { done(picture) }
+                }
+            }, main)
+        } catch (_: IllegalArgumentException) {
+            bitmap.recycle()
+            done(null)
+        }
     }
 
     /** Photos from Android's photo picker (no permission), each re-encoded like the window's picture: HEIC and

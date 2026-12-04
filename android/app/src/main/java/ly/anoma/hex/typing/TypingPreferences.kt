@@ -1,7 +1,10 @@
 package ly.anoma.hex.typing
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.security.MessageDigest
+import java.util.Base64
+import java.util.Locale
 import ly.anoma.hex.keyboard.HeldDeleteWords
 import ly.anoma.hex.keyboard.HoldDelay
 import ly.anoma.hex.keyboard.KeyClick
@@ -10,8 +13,8 @@ import ly.anoma.hex.keyboard.KeyboardHeight
 import ly.anoma.hex.keyboard.KeyColor
 import ly.anoma.hex.speech.Spoken
 
-internal class TypingPreferences(context: Context) {
-    private val prefs = context.getSharedPreferences("typing", Context.MODE_PRIVATE)
+internal class TypingPreferences(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences("typing", Context.MODE_PRIVATE))
     var layout: Spoken?
         get() = Spoken.matching(prefs.getString("layout", null))
         set(value) { prefs.edit().putString("layout", value?.layoutCode).apply() }
@@ -253,9 +256,9 @@ internal class TypingPreferences(context: Context) {
     private fun pair(language: String, original: String, replacement: String): String {
         // A smart apostrophe counts as the straight one it replaces, so rejecting a fix twice still
         // blocks it when the keyboard inserts the fix's curly spelling.
-        val bytes = (language + "\u0000" + original.lowercase().replace('\u2019', '\'') + "\u0000" +
-            replacement.lowercase().replace('\u2019', '\'')).toByteArray()
-        return android.util.Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes), android.util.Base64.NO_WRAP)
+        val bytes = (language + "\u0000" + original.lowercase(Locale.ROOT).replace('\u2019', '\'') + "\u0000" +
+            replacement.lowercase(Locale.ROOT).replace('\u2019', '\'')).toByteArray()
+        return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
     }
     fun blocked(language: String, original: String, replacement: String) =
         prefs.getInt(pair(language, original, replacement), 0) >= 2

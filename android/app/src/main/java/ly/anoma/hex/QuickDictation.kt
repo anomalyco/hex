@@ -93,7 +93,7 @@ class QuickDictationTile : TileService() {
 
     override fun onClick() {
         super.onClick()
-        open()
+        if (isLocked) unlockAndRun(::open) else open()
     }
 
     private fun open() {
@@ -119,6 +119,7 @@ class QuickDictationActivity : ComponentActivity(), OfflineScreen {
     private var micNeedsSettings by mutableStateOf(false)
     /** Android's microphone question is up: it is not the person leaving the sheet. */
     private var asking = false
+    private val autoClose = Runnable { close() }
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         asking = false
         if (granted) begin() else {
@@ -153,10 +154,14 @@ class QuickDictationActivity : ComponentActivity(), OfflineScreen {
     }
 
     private fun begin() {
+        window.decorView.removeCallbacks(autoClose)
         note = null; copied = false; micNeedsSettings = false
         val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         when {
-            granted -> capture.start(speech.options(null))
+            granted -> {
+                if (setupPrefs.getBoolean("asked", false)) setupPrefs.edit().remove("asked").apply()
+                capture.start(speech.options(null))
+            }
             // Setup's own record of having asked: refused for good, Android won't ask again.
             setupPrefs.getBoolean("asked", false) && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) -> {
                 micNeedsSettings = true
@@ -180,14 +185,20 @@ class QuickDictationActivity : ComponentActivity(), OfflineScreen {
     private fun copy(text: String) {
         getSystemService(ClipboardManager::class.java)?.setPrimaryClip(hexClip(getString(R.string.app_name), text))
         copied = true
+        window.decorView.removeCallbacks(autoClose)
         // MicCapture publishes a note (the 1-minute stop, low memory) right after this text: decide once it has.
         window.decorView.post {
-            QuickDictation.closeAfterCopyMs(note != null, Build.VERSION.SDK_INT)?.let { window.decorView.postDelayed(::close, it) }
+            if (phase == SpeechPhase.Idle && copied) {
+                QuickDictation.closeAfterCopyMs(note != null, Build.VERSION.SDK_INT)?.let {
+                    window.decorView.postDelayed(autoClose, it)
+                }
+            }
         }
     }
 
     /** [sound]: the person's Cancel or a tap outside, which plays Labs › Dictation sounds' cancel sound. */
     private fun close(sound: Boolean = false) {
+        window.decorView.removeCallbacks(autoClose)
         if (::capture.isInitialized) capture.cancel(sound)
         finish()
     }
@@ -197,7 +208,11 @@ class QuickDictationActivity : ComponentActivity(), OfflineScreen {
         super.onStop()
         if (!isChangingConfigurations && !isFinishing && !asking) close()
     }
-    override fun onDestroy() { if (::capture.isInitialized) capture.close(); super.onDestroy() }
+    override fun onDestroy() {
+        window.decorView.removeCallbacks(autoClose)
+        if (::capture.isInitialized) capture.close()
+        super.onDestroy()
+    }
 }
 
 @androidx.compose.runtime.Composable
