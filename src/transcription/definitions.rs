@@ -165,6 +165,8 @@ impl ModelDefinition {
     pub fn runtime_language<'a>(&self, language: &'a str) -> &'a str {
         match self.id {
             TranscriptionModelId::WhisperLargeV3Turbo if language == "fil" => "tl",
+            // Whisper knows Bokmål only as Norwegian.
+            TranscriptionModelId::WhisperLargeV3Turbo if language == "nb" => "no",
             // Its prompt and advertised languages are locales: `de-DE`.
             TranscriptionModelId::Nemotron35Asr => NEMOTRON_3_5_LOCALES
                 .iter()
