@@ -168,7 +168,8 @@ impl Feed {
     }
 
     fn publish(&self, mut next: CaptureSnapshot) {
-        {
+        #[cfg_attr(not(all(target_os = "macos", hex_capture)), allow(unused_variables))]
+        let recording_changed = {
             let mut snapshot = self
                 .snapshot
                 .lock()
@@ -177,14 +178,20 @@ impl Feed {
             if *snapshot == next {
                 return;
             }
+            let recording_changed = snapshot.recording.is_some() != next.recording.is_some();
             next.generation += 1;
             *snapshot = next;
-        }
+            recording_changed
+        };
         // A full wake-up is already pending; a gone watcher stops watching.
         self.watchers
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .retain(|wake| !matches!(wake.try_send(()), Err(TrySendError::Disconnected(()))));
+        #[cfg(all(target_os = "macos", hex_capture))]
+        if recording_changed {
+            crate::screenshots::reconcile_settings();
+        }
     }
 
     pub(super) fn snapshot(&self) -> CaptureSnapshot {

@@ -93,6 +93,48 @@ impl RecordKind {
             Self::Screen => "screen",
         }
     }
+
+    #[cfg(all(target_os = "macos", hex_capture))]
+    pub(crate) const fn flipped(self) -> Self {
+        match self {
+            Self::Area => Self::Window,
+            Self::Window | Self::Screen => Self::Area,
+        }
+    }
+
+    /// The scope a repeated shortcut steps on to: an area, a window, the
+    /// full screen, and round again.
+    #[cfg(all(target_os = "macos", hex_capture))]
+    pub(crate) const fn next(self) -> Self {
+        match self {
+            Self::Area => Self::Window,
+            Self::Window => Self::Screen,
+            Self::Screen => Self::Area,
+        }
+    }
+
+    #[cfg(all(target_os = "macos", hex_capture))]
+    pub(crate) const fn into_mode(self) -> crate::rune_ui::capture_capsule::flow::Mode {
+        use crate::rune_ui::capture_capsule::flow::Mode;
+        match self {
+            Self::Area => Mode::Area,
+            Self::Window => Mode::Window,
+            Self::Screen => Mode::Screen,
+        }
+    }
+
+    #[cfg(all(target_os = "macos", hex_capture))]
+    pub(crate) const fn from_mode(
+        mode: crate::rune_ui::capture_capsule::flow::Mode,
+    ) -> Option<Self> {
+        use crate::rune_ui::capture_capsule::flow::Mode;
+        match mode {
+            Mode::Area => Some(Self::Area),
+            Mode::Window => Some(Self::Window),
+            Mode::Screen => Some(Self::Screen),
+            Mode::Iphone => None,
+        }
+    }
 }
 
 /// The largest a Screenshots recording is, by its long edge.

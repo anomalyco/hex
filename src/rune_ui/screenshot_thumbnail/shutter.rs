@@ -30,9 +30,37 @@ pub(super) const HOLD_S: f64 = 0.05;
 /// A flash or a card never drawn goes ahead after this long: the overlay
 /// couldn't show.
 pub(super) const UNSEEN_S: f64 = 1.0;
+/// Frame-paced wake interval while waiting for the panel's first draw, avoiding
+/// a 0 ms busy-spin on the main runloop.
+pub(super) const POLL_UNSEEN_S: f64 = 1.0 / 60.0;
 /// The overlay stays up this long after a flash for its card, so the card
 /// needn't bring the panel up again.
 const EXPECT_S: f64 = 2.5;
+
+/// Shared wait-until-drawn gate for [`Flash`] and [`Launch`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Unseen {
+    born: Option<f64>,
+}
+
+enum Seen {
+    Ready(f64),
+    Wait(f64),
+    TimedOut,
+}
+
+impl Unseen {
+    fn step(&mut self, drawn: bool, now: f64) -> Seen {
+        let born = *self.born.get_or_insert(now);
+        if drawn {
+            Seen::Ready(born)
+        } else if now >= born + UNSEEN_S {
+            Seen::TimedOut
+        } else {
+            Seen::Wait((now + POLL_UNSEEN_S).min(born + UNSEEN_S))
+        }
+    }
+}
 
 /// A flash over the area just shot.
 pub(super) struct Flash {
@@ -41,8 +69,7 @@ pub(super) struct Flash {
     level: Spring,
     /// The view drew it.
     drawn: Cell<bool>,
-    /// Animation seconds the poll first saw it.
-    born: Option<f64>,
+    unseen: Unseen,
 }
 
 /// What a flash is doing, for the poll.
@@ -64,7 +91,7 @@ impl Flash {
             peak: super::flight::mix(FLASH_PEAK[0], FLASH_PEAK[1], share.clamp(0.0, 1.0).sqrt()),
             level: Spring::at(1.0),
             drawn: Cell::new(false),
-            born: None,
+            unseen: Unseen::default(),
         }
     }
 
@@ -81,17 +108,14 @@ impl Flash {
     /// Moves `dt` seconds on. `awaited`: no card shows yet, so the overlay
     /// waits for this one's.
     pub(super) fn step(&mut self, now: f64, dt: f64, reduced: bool, awaited: bool) -> Phase {
-        let born = *self.born.get_or_insert(now);
         if reduced {
             return Phase::Gone;
         }
-        if !self.drawn.get() {
-            return if now >= born + UNSEEN_S {
-                Phase::Gone
-            } else {
-                Phase::Waiting(now)
-            };
-        }
+        let born = match self.unseen.step(self.drawn.get(), now) {
+            Seen::Ready(born) => born,
+            Seen::Wait(until) => return Phase::Waiting(until),
+            Seen::TimedOut => return Phase::Gone,
+        };
         self.level.step_to(0.0, FLASH, dt.clamp(0.0, 0.05) as f32);
         if !self.level.settled(FLASH, 0.004) {
             return Phase::Fading;
@@ -117,33 +141,59 @@ pub(super) fn view(p: Paint, flash: &Flash) -> El {
         .a11y_hidden()
 }
 
-/// A new card's first moments: where it was taken until drawn there, a
-/// beat's hold, then its flight.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// A new card's first moments: where it was taken until drawn there, an
+/// optional beat's hold (`hold == true` for on-screen captures; skipped for
+/// restored/off-screen cards), then its flight.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Launch {
-    /// Not drawn yet; the animation seconds the poll first saw it.
-    #[default]
-    Unseen,
-    Staged(f64),
+    Unseen {
+        hold: bool,
+        wait: Unseen,
+    },
     /// Drawn where it was taken, at these animation seconds.
     Held(f64),
     Flying,
 }
 
+impl Default for Launch {
+    fn default() -> Self {
+        Self::new(true)
+    }
+}
+
 impl Launch {
+    pub(super) const fn new(hold: bool) -> Self {
+        Self::Unseen {
+            hold,
+            wait: Unseen { born: None },
+        }
+    }
+
     /// Moves on at `now`, `drawn` saying the view has shown the card: when
     /// to look again, or none once it may fly.
     pub(super) fn step(&mut self, drawn: bool, now: f64) -> Option<f64> {
-        loop {
-            match *self {
-                Self::Unseen => *self = Self::Staged(now),
-                Self::Staged(_) if drawn => *self = Self::Held(now),
-                Self::Staged(at) if now >= at + UNSEEN_S => *self = Self::Flying,
-                Self::Staged(_) => return Some(now),
-                Self::Held(at) if now >= at + HOLD_S => *self = Self::Flying,
-                Self::Held(at) => return Some(at + HOLD_S),
-                Self::Flying => return None,
+        match self {
+            Self::Unseen { hold, wait } => match wait.step(drawn, now) {
+                Seen::Wait(until) => Some(until),
+                Seen::TimedOut => {
+                    *self = Self::Flying;
+                    None
+                }
+                Seen::Ready(_) if *hold => {
+                    *self = Self::Held(now);
+                    Some(now + HOLD_S)
+                }
+                Seen::Ready(_) => {
+                    *self = Self::Flying;
+                    None
+                }
+            },
+            Self::Held(at) if now >= *at + HOLD_S => {
+                *self = Self::Flying;
+                None
             }
+            Self::Held(at) => Some(*at + HOLD_S),
+            Self::Flying => None,
         }
     }
 }
@@ -156,13 +206,14 @@ mod tests {
     fn a_flash_waits_to_be_drawn_then_fades_in_a_sixth_of_a_second() {
         let mut flash = Flash::over([100.0, 80.0, 400.0, 300.0], (1440.0, 900.0));
         assert!(flash.level() > 0.6, "a small area flashes bright");
-        // The panel is still coming up: nothing fades unseen.
+        // The panel is still coming up: nothing fades unseen, and wakes are
+        // frame-paced (`> now`) rather than spinning at 0 ms.
         for i in 0..30 {
             let now = f64::from(i) / 120.0;
-            assert_eq!(
-                flash.step(now, 1.0 / 120.0, false, true),
-                Phase::Waiting(now)
-            );
+            let Phase::Waiting(until) = flash.step(now, 1.0 / 120.0, false, true) else {
+                panic!("expected Waiting while unseen");
+            };
+            assert!(until > now);
         }
         let peak = flash.level();
         flash.see();
@@ -199,32 +250,35 @@ mod tests {
             now += 1.0 / 60.0;
         }
         assert_eq!(flash.step(now, 0.0, false, true), Phase::Waiting(EXPECT_S));
-        // Its card arrived: nothing to wait for.
         assert_eq!(flash.step(now, 0.0, false, false), Phase::Gone);
         assert_eq!(flash.step(EXPECT_S, 0.0, false, true), Phase::Gone);
 
         let mut unseen = Flash::over([0.0, 0.0, 200.0, 120.0], (1440.0, 900.0));
-        assert_eq!(unseen.step(0.0, 0.0, false, true), Phase::Waiting(0.0));
+        assert_eq!(
+            unseen.step(0.0, 0.0, false, true),
+            Phase::Waiting(POLL_UNSEEN_S)
+        );
         assert_eq!(unseen.step(UNSEEN_S, 0.0, false, true), Phase::Gone);
     }
 
     #[test]
-    fn a_card_flies_only_once_it_has_been_seen_where_it_was_taken() {
+    fn a_card_flies_only_once_seen_and_restored_cards_skip_the_hold() {
         let mut launch = Launch::default();
-        // Pushed while the panel comes up: it waits, however long that is.
-        assert_eq!(launch.step(false, 3.0), Some(3.0));
-        assert_eq!(launch.step(false, 3.4), Some(3.4));
-        assert_eq!(launch, Launch::Staged(3.0));
-        // Drawn: one beat where it was taken, then away.
+        assert_eq!(launch.step(false, 3.0), Some(3.0 + POLL_UNSEEN_S));
+        assert_eq!(launch.step(false, 3.4), Some(3.4 + POLL_UNSEEN_S));
         assert_eq!(launch.step(true, 3.5), Some(3.5 + HOLD_S));
         assert_eq!(launch.step(true, 3.5 + HOLD_S * 0.5), Some(3.5 + HOLD_S));
         assert_eq!(launch.step(true, 3.5 + HOLD_S), None);
         assert_eq!(launch, Launch::Flying);
-        assert_eq!(launch.step(false, 9.0), None);
 
-        // A panel that never shows doesn't hold the card for ever.
+        // Restored / off-screen cards (`Launch::new(false)`) fly immediately once drawn.
+        let mut restored = Launch::new(false);
+        assert_eq!(restored.step(false, 1.0), Some(1.0 + POLL_UNSEEN_S));
+        assert_eq!(restored.step(true, 1.02), None);
+        assert_eq!(restored, Launch::Flying);
+
         let mut unseen = Launch::default();
-        assert_eq!(unseen.step(false, 0.0), Some(0.0));
+        assert_eq!(unseen.step(false, 0.0), Some(POLL_UNSEEN_S));
         assert_eq!(unseen.step(false, UNSEEN_S), None);
     }
 }

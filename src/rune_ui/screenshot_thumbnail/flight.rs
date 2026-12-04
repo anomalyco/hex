@@ -39,6 +39,18 @@ impl Flight {
         }
     }
 
+    /// Starts at `from` (`from_lift`) heading toward `to` (`to_lift`), so
+    /// `target()` names its destination and `resting()` stays false until it
+    /// arrives there.
+    pub(crate) fn from_to(from: [f32; 4], from_lift: f32, to: [f32; 4], to_lift: f32) -> Self {
+        let mut flight = Self::at(from, from_lift);
+        for (spring, target) in flight.rect.iter_mut().zip(to) {
+            spring.target = target;
+        }
+        flight.lift.target = to_lift;
+        flight
+    }
+
     pub(crate) fn rect(&self) -> [f32; 4] {
         let [x, y, w, h] = self.rect.map(|s| s.x);
         [x, y, w.max(1.0), h.max(1.0)]

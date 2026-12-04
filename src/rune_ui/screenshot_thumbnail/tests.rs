@@ -725,3 +725,61 @@ fn cards_and_trash_zone_expose_accessible_roles_and_labels() {
     assert_eq!(c2["role"].as_str(), Some("button"));
     assert_eq!(c2["name"].as_str(), Some("Screenshot"));
 }
+
+#[test]
+fn flying_cards_do_not_intercept_clicks_or_hover_until_resting_and_waiting_flash_is_idle() {
+    let mut cards = Cards {
+        screen: PREVIEW,
+        ..Cards::default()
+    };
+    let taken = [20.0, 20.0, 320.0, 220.0];
+    let crisp = shot([1600, 1200]).image;
+    let id = cards.push(shot([800, 600]), Some(taken), Some(crisp));
+    let mut rt = crate::rune_ui::offscreen::runtime(
+        cards,
+        card::view,
+        PREVIEW,
+        rune::Env {
+            system_dark: true,
+            scale: 2.0,
+        },
+        rune::text::TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES),
+    );
+    rt.frame(0.0);
+
+    // While still flying in across the display, moving or clicking over the card
+    // neither sets `hovered` nor lends the card to the editor.
+    rt.pointer_move(100.0, 100.0);
+    rt.pointer_down(100.0, 100.0);
+    rt.pointer_up(100.0, 100.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.hovered, None);
+    assert_eq!(rt.state.get(id).unwrap().lent, Lent::No);
+    rt.update(|s, tx| {
+        step(s, 0.0, tx, false);
+    });
+    assert!(
+        rt.state.get(id).unwrap().sharp.is_some(),
+        "sharp image must stay retained until the card actually lands in its slot"
+    );
+
+    // Once landed in its corner slot, hovering sets `hovered = Some(id)`.
+    rt.update(|s, _| s.land());
+    rt.frame(0.0);
+    let (slot, _) = rt.presented(&format!("card-{id}")).expect("landed card");
+    rt.pointer_move(slot[0] + slot[2] * 0.5, slot[1] + slot[3] * 0.5);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rt.state.hovered, Some(id));
+
+    // A flash waiting unseen or waiting after fade for its card returns `changed == false`.
+    let mut flash_cards = Cards::still(Vec::new(), (1440.0, 900.0), None);
+    flash_cards.flash = Some(shutter::Flash::over(
+        [0.0, 0.0, 200.0, 150.0],
+        (1440.0, 900.0),
+    ));
+    let mut tx = Tx::default();
+    assert!(
+        !step(&mut flash_cards, 0.0, &mut tx, false),
+        "unseen flash waiting for first draw does not mark state changed"
+    );
+}

@@ -6,13 +6,15 @@
 use super::super::{PANEL_MARGIN, surface};
 use super::PickerState;
 #[cfg(target_os = "macos")]
-use super::unified::{BAR_SIZE, BarAction};
+use super::unified::BarAction;
 #[cfg(target_os = "macos")]
 use crate::desktop::overlay_dock::{self, Align, Claim, Display, Edge, Surface};
+#[cfg(target_os = "macos")]
+use crate::rune_ui::controls::CAPSULE;
 
 /// Where the bar rests on its display.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct BarPlace {
     /// The display it's on, and that display's width.
     on: Option<(Option<u32>, f32)>,
@@ -21,6 +23,9 @@ pub(crate) struct BarPlace {
     /// How much further down it sits, below a meeting capsule or Annotate's
     /// capsule in its place.
     drop: f32,
+    /// Last claim sent to the overlay dock, so polling skips redundant writes.
+    #[cfg(target_os = "macos")]
+    claimed: Option<Claim>,
 }
 
 impl BarPlace {
@@ -61,18 +66,18 @@ fn menu_bar(id: Option<u32>) -> f32 {
     0.0
 }
 
-/// The bar `top` points under the top of display `id`, `width` wide, as the
-/// overlay dock measures it.
+/// The bar `top` points under the top of display `id`, `display_width` wide
+/// and `bar_width` across, as the overlay dock measures it.
 #[cfg(target_os = "macos")]
-pub(crate) fn bar_claim(id: Option<u32>, width: f32, top: f32) -> Claim {
+pub(crate) fn bar_claim(id: Option<u32>, display_width: f32, bar_width: f32, top: f32) -> Claim {
     Claim {
         display: id.map_or(Display::Primary, |id| Display::Id(id.to_string())),
-        display_width: Some(width),
+        display_width: Some(display_width),
         edge: Edge::Top,
         align: Align::Center,
         inset: 0.0,
         margin: top,
-        size: BAR_SIZE,
+        size: (bar_width, CAPSULE.island_h),
     }
 }
 
@@ -80,10 +85,15 @@ pub(crate) fn bar_claim(id: Option<u32>, width: f32, top: f32) -> Claim {
 impl PickerState {
     /// The bar goes to display `id`, a global frame, under its menu bar.
     pub(super) fn place_bar(&mut self, id: Option<u32>, display: [f32; 4]) {
+        if self.unified.is_none() {
+            self.bar_place = BarPlace::default();
+            return;
+        }
         self.bar_place = BarPlace {
             on: Some((id, display[2])),
             natural: bar_top(menu_bar(id)),
             drop: 0.0,
+            claimed: None,
         };
         self.dock_bar();
     }
@@ -92,12 +102,20 @@ impl PickerState {
     /// or Annotate's capsule that's in it. True when the bar moved for one,
     /// or back once it went.
     pub(super) fn dock_bar(&mut self) -> bool {
-        let (Some(_), Some((id, width))) = (&self.unified, self.bar_place.on) else {
+        let (Some(bar), Some((id, display_width))) = (&self.unified, self.bar_place.on) else {
             return false;
         };
-        let natural = bar_claim(id, width, self.bar_place.natural);
+        let bar_width = super::unified_bar::bar_width(bar);
+        let natural = bar_claim(id, display_width, bar_width, self.bar_place.natural);
         let drop = overlay_dock::clearance(Surface::CaptureBar, &natural);
-        self.bar_act(BarAction::Dock(Some((id, width, natural.margin + drop))));
+        let placed = Claim {
+            margin: natural.margin + drop,
+            ..natural
+        };
+        if self.bar_place.claimed.as_ref() != Some(&placed) {
+            self.bar_place.claimed = Some(placed.clone());
+            self.bar_act(BarAction::Dock(Some(placed)));
+        }
         // Half a point either way is the same place.
         let moved = (drop - self.bar_place.drop).abs() >= 0.5;
         if moved {
