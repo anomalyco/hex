@@ -41,6 +41,10 @@ pub(super) struct OpenRequest {
     /// A remembered voice-processing failure for this microphone: open the
     /// raw stream even though the lab is on (Labs › Voice isolation).
     pub(super) voice_processing_fallback: bool,
+    /// Whether the open may route to Linux AirPods direct DoAP capture
+    /// (dictation listener only; meetings keep computer/ALSA streams).
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(super) allow_direct_airpods: bool,
 }
 
 impl OpenRequest {
@@ -281,6 +285,19 @@ pub(super) fn open_configured_input(request: &OpenRequest) -> Result<Opened> {
     let host = cpal::default_host();
     let (devices, names) = input_devices_of(&host)?;
     let (default, default_name) = default_input_of(&host).unzip();
+    #[cfg(target_os = "linux")]
+    if request.call_input.is_none()
+        && let Some(opened) = crate::linux::airpods::open_if_wanted(
+            request.allow_direct_airpods,
+            request.device_override.as_deref(),
+            request.selected_device.as_deref(),
+            request.keep.as_deref(),
+            &names,
+            default_name.as_deref(),
+        )
+    {
+        return opened;
+    }
     let transports = devices.iter().map(transport).collect::<Vec<_>>();
     let route = request.route(current_route());
     let resolve = |selected: Option<&str>| {
@@ -467,6 +484,7 @@ pub fn open_named_input(device: &str) -> Result<AudioInput> {
         renegotiate_rate: false,
         voice_processing: false,
         voice_processing_fallback: false,
+        allow_direct_airpods: false,
     })?;
     match opened {
         Opened::Input(input) if input.device_name == device => Ok(*input),
@@ -493,6 +511,7 @@ pub fn open_dictation_input(selected_device: Option<&str>) -> Result<AudioInput>
         renegotiate_rate: false,
         voice_processing: false,
         voice_processing_fallback: false,
+        allow_direct_airpods: false,
     })? {
         Opened::Input(input) => Ok(*input),
         Opened::Unchanged { .. } => Err(eyre!("nothing was open to keep")),
@@ -520,6 +539,7 @@ pub fn open_meeting_input(
         renegotiate_rate,
         voice_processing: false,
         voice_processing_fallback: false,
+        allow_direct_airpods: false,
     })
 }
 

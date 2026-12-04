@@ -1057,6 +1057,17 @@
       ],
       "summary": "Keep a Bluetooth headset's microphone open between dictations so recording starts right away. Headset audio stays in call quality while it's open.",
       "title": "Keep Bluetooth microphone warm"
+    },
+    {
+      "added": "2026-12-03",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "airpods-direct-capture",
+      "oses": [
+        "linux"
+      ],
+      "summary": "Use your AirPods microphone directly over Bluetooth without switching headphones into call-quality audio.",
+      "title": "AirPods direct microphone"
     }
   ]
 }

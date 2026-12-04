@@ -1,3 +1,4 @@
+pub(crate) mod airpods;
 pub(crate) mod annotate_overlays;
 pub(crate) mod app;
 pub(crate) mod atspi;
@@ -6,6 +7,7 @@ pub(crate) mod background;
 pub(crate) mod clipboard;
 pub(crate) mod context;
 pub(crate) mod dictation;
+pub(crate) mod dictation_helpers;
 pub(crate) mod gnome_shortcuts;
 pub(crate) mod gsettings;
 pub(crate) mod icons;

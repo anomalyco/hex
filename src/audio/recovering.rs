@@ -245,6 +245,7 @@ impl RecoveringAudioInput {
             renegotiate_rate: false,
             voice_processing: input.voice_isolation.enabled(),
             voice_processing_fallback: false,
+            allow_direct_airpods: true,
         })
         .and_then(|opened| match opened {
             Opened::Input(input) => Ok(*input),
@@ -518,6 +519,13 @@ impl RecoveringAudioInput {
         self.is_open() || self.is_opening() || self.is_recovering()
     }
 
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn has_hardware_pre_roll(&self) -> bool {
+        self.input
+            .as_ref()
+            .is_some_and(AudioInput::has_hardware_pre_roll)
+    }
+
     pub fn cancel_open(&mut self) {
         // Cancelling a capture must not cancel the warm microphone's recovery.
         if self.is_recovering() {
@@ -760,6 +768,7 @@ impl RecoveringAudioInput {
             renegotiate_rate,
             voice_processing: self.voice_isolation.enabled(),
             voice_processing_fallback: self.voice_isolation.is_fallback() || renegotiate_rate,
+            allow_direct_airpods: true,
         };
         self.route_generation = (self.route_generation_source)();
         let opener = self.opener.clone();

@@ -134,6 +134,11 @@ pub struct LabsSettings {
     /// instead of closing it on media playback or after the 20 s burst window;
     /// headset audio stays in call quality while the microphone is open.
     pub keep_bluetooth_mic_warm: bool,
+    /// Capture dictation audio directly from connected AirPods over Bluetooth
+    /// L2CAP/DoAP on Linux, keeping stereo A2DP playback active without
+    /// switching into hands-free call audio (Linux; Labs › AirPods direct
+    /// microphone).
+    pub airpods_direct_capture: bool,
     /// A pasted dictation stays on the clipboard, not the previous one (macOS and Windows, issue 200).
     pub keep_on_clipboard: bool,
     /// A dictation is put on the clipboard and never pasted (macOS and Windows, issue 629).
@@ -576,6 +581,7 @@ impl Default for LabsSettings {
             keep_microphone_open: false,
             keep_microphone_open_seconds: Self::DEFAULT_KEEP_MICROPHONE_OPEN_SECONDS,
             keep_bluetooth_mic_warm: false,
+            airpods_direct_capture: false,
             keep_on_clipboard: false,
             copy_only: false,
             return_to_app: false,

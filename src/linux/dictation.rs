@@ -11,11 +11,12 @@ use color_eyre::eyre::eyre;
 use crate::app_settings::AppSettings;
 use crate::audio::linger::MicrophoneLinger;
 use crate::audio::silent_stream::reopen_silent_stream;
-use crate::audio::{CaptureInstant, RecoveringAudioInput, RecoveringAudioInputEvent};
+use crate::audio::{CaptureInstant, RecoveringAudioInputEvent};
 use crate::control::{PrintReply, PrintedTranscript};
 use crate::desktop::events::{
     DictationPhase, EventLog, TranscriptPhase, VoiceEvent, VoiceState, now_ms,
 };
+#[cfg(test)]
 use crate::desktop::host::DesktopShortcuts;
 use crate::dictation::paste_last::LastDictation;
 use crate::dictation::service::{DictationQueue, Effect, MICROPHONE_LOST, ServiceDictations};
@@ -36,6 +37,12 @@ mod output;
 mod shortcuts;
 mod typing;
 
+pub(crate) use super::dictation_helpers::initialize_feedback;
+use super::dictation_helpers::{
+    OutputWorker, active_state, emit_state, fail, microphone_input, readiness_message,
+    reconcile_idle_microphone, released_label, start_capture, start_service_capture,
+    stream_when_due,
+};
 use gap::{ChunkStep, StreamClock, chunk_step};
 pub(crate) use output::DictationOutput;
 use shortcuts::{reregister, shortcuts};
@@ -106,20 +113,6 @@ struct Finishing {
     stop_phrase: Option<String>,
 }
 
-struct OutputWorker {
-    stop: Arc<AtomicBool>,
-    worker: Option<thread::JoinHandle<()>>,
-}
-
-impl Drop for OutputWorker {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
-    }
-}
-
 /// What the host hands a running listener. Settings apply in place while no
 /// dictation records, so changing one never stops listening.
 pub(crate) enum ListenerUpdate {
@@ -133,46 +126,6 @@ pub(crate) enum ListenerUpdate {
     },
     /// True while the window records a shortcut: global matching stops.
     SuspendShortcuts(bool),
-}
-
-/// Opens `--device`, else the microphone `settings` select, else the system
-/// default, or keeps it released until a dictation starts.
-fn microphone_input(settings: &AppSettings, device: Option<&str>) -> RecoveringAudioInput {
-    let microphone = settings.microphone.as_deref();
-    if settings.release_microphone_while_idle {
-        RecoveringAudioInput::closed(device, 0, microphone)
-    } else {
-        RecoveringAudioInput::open(device, 0, microphone)
-    }
-}
-
-/// The line a listener prints once its shortcuts are settled: what actually
-/// starts dictation from here. `commands` is whether `hex` commands reach
-/// this listener.
-fn readiness_message(
-    device: &str,
-    hotkey: &str,
-    shortcuts: &DesktopShortcuts,
-    commands: bool,
-) -> String {
-    let ready = format!("Hex dictation is ready on {device}.");
-    match shortcuts {
-        DesktopShortcuts::Registered | DesktopShortcuts::Portal(_) => {
-            format!("{ready} Hold {hotkey} to dictate; Ctrl-C stops.")
-        }
-        // A listener sets its status before it reports ready, so no running
-        // listener prints this.
-        DesktopShortcuts::Unregistered => format!("{ready} Ctrl-C stops."),
-        DesktopShortcuts::Commands if commands => format!(
-            "{ready} No shortcut is bound: bind `hex dictation start` and `hex dictation stop` \
-             (or `hex dictation toggle`) in your desktop's keybindings; Ctrl-C stops."
-        ),
-        DesktopShortcuts::Commands => format!(
-            "{ready} No shortcut is bound and this foreground listener can't receive `hex` \
-             commands: run `hex start` and bind `hex dictation toggle` in your desktop's \
-             keybindings; Ctrl-C stops."
-        ),
-    }
 }
 
 /// Runs hotkey dictation until `shutdown`. A prepared transcriber skips the
@@ -223,6 +176,7 @@ pub(crate) fn run(
         stop: Arc::new(AtomicBool::new(false)),
         worker: None,
     };
+    crate::linux::airpods::reconcile_lab(crate::labs::Feature::AirPodsDirectCapture.on(&settings));
     // A missing microphone falls back to the default one. A released
     // microphone opens only while a dictation records.
     let mut input = microphone_input(&settings, device);
@@ -429,16 +383,10 @@ pub(crate) fn run(
     } else {
         16_000
     });
-    let released_label = |settings: &AppSettings| {
-        device
-            .or(settings.microphone.as_deref())
-            .unwrap_or("System default")
-            .to_string()
-    };
     let mut device_label = if audio_ready {
         input.device_name().to_string()
     } else {
-        released_label(&settings)
+        released_label(&settings, device)
     };
     // Labs › Live typing: one owner, started at the first hotkey capture on
     // Wayland, and one session per capture.
@@ -454,6 +402,7 @@ pub(crate) fn run(
     // A press that arrived while the microphone was opening, or before its
     // stream's first chunk; recording starts at that chunk.
     let mut start_pending = false;
+    let mut pending_pressed: Option<CaptureInstant> = None;
     let mut clock = StreamClock::default();
     // The end of the last chunk on this stream's timeline; reset whenever
     // the stream is closed, replaced, or reopened.
@@ -495,21 +444,23 @@ pub(crate) fn run(
     // closed microphone at once when the lab is off.
     macro_rules! release_microphone {
         () => {
-            if release_while_idle
-                && input.is_active()
-                && linger.may_close(
-                    Instant::now(),
-                    capture.is_recording()
-                        || start_pending
-                        || finishing.is_some()
-                        || service.is_active()
-                        || timeline.wants_audio(),
-                )
-            {
-                input.close();
-                last_captured_through = None;
-                audio_ready = false;
-            }
+            reconcile_idle_microphone(
+                &mut input,
+                &mut linger,
+                &settings,
+                device,
+                release_while_idle,
+                capture.is_recording()
+                    || start_pending
+                    || finishing.is_some()
+                    || service.is_active()
+                    || timeline.wants_audio(),
+                &mut last_captured_through,
+                &mut audio_ready,
+                &mut device_label,
+                &mut events,
+                pending,
+            )?;
         };
     }
 
@@ -554,8 +505,15 @@ pub(crate) fn run(
                         next.recording_audio_behavior,
                     );
                 }
+                let airpods_lab = crate::labs::Feature::AirPodsDirectCapture.on(&next);
+                let airpods_changed =
+                    airpods_lab != crate::labs::Feature::AirPodsDirectCapture.on(&settings);
+                if airpods_changed {
+                    crate::linux::airpods::reconcile_lab(airpods_lab);
+                }
                 if device.is_none() && next.microphone != settings.microphone
                     || next.release_microphone_while_idle != release_while_idle
+                    || airpods_changed
                 {
                     drop(input);
                     clock.reset();
@@ -567,7 +525,7 @@ pub(crate) fn run(
                         capture = DictationCapture::new(input.sample_rate());
                         device_label = input.device_name().to_string();
                     } else {
-                        device_label = released_label(&next);
+                        device_label = released_label(&next, device);
                     }
                     emit_state(&mut events, active_state(false, pending), &device_label)?;
                 }
@@ -838,6 +796,7 @@ pub(crate) fn run(
                         // The microphone cannot capture yet: recording begins
                         // at its first fresh chunk.
                         start_pending = true;
+                        pending_pressed = Some(CaptureInstant::now());
                         if !audio_ready {
                             input.request_open();
                         }
@@ -850,6 +809,7 @@ pub(crate) fn run(
                     // Released before the opening microphone produced audio:
                     // nothing was captured.
                     start_pending = false;
+                    pending_pressed = None;
                     typing::cancel(&mut active_typing);
                     if let Some(print) = print.take() {
                         print.send(PrintedTranscript::NoSpeech);
@@ -1113,10 +1073,12 @@ pub(crate) fn run(
                     audio_ready = true;
                     device_label = input.device_name().to_string();
                 }
-                if start_pending {
+                let pre_roll_burst = start_pending && input.has_hardware_pre_roll();
+                if start_pending && !pre_roll_burst {
                     // The stream's first chunk arrived while the shortcut is
                     // held: recording starts here, without pre-roll.
                     start_pending = false;
+                    pending_pressed = None;
                     start_capture(&mut capture, captured_through, Duration::ZERO, || {
                         feedback::play_provisional_start();
                     });
@@ -1148,6 +1110,15 @@ pub(crate) fn run(
                 // it gets the real chunk rather than the padded one.
                 timeline.feed(&samples, sample_rate, captured_through);
                 capture.ingest(captured, captured_through);
+                if pre_roll_burst {
+                    start_pending = false;
+                    let pressed = pending_pressed.take().unwrap_or(captured_through);
+                    let pre_roll =
+                        crate::dictation::hotkey_pre_roll(settings.recording_audio_behavior);
+                    start_capture(&mut capture, pressed, pre_roll, || {
+                        feedback::play_provisional_start();
+                    });
+                }
                 last_captured_through = Some(captured_through);
                 if capture.is_recording() {
                     indicator.meter(captured);
@@ -1209,6 +1180,7 @@ pub(crate) fn run(
                 let discard_pending = start_pending && !audio_ready;
                 if discard_pending {
                     start_pending = false;
+                    pending_pressed = None;
                 }
                 audio_ready = false;
                 // An idle, tail-only, or annotate-only interruption is the
@@ -1275,12 +1247,15 @@ pub(crate) fn run(
                 )?;
             }
             RecoveringAudioInputEvent::OpenFailed(error) => {
-                if !release_while_idle {
+                if !release_while_idle
+                    && crate::linux::airpods::idle_target(&settings, device).is_none()
+                {
                     return Err(eyre!("could not open the microphone: {error}"));
                 }
                 // An on-demand open failed (device busy or unplugged): report
                 // it and stay released rather than stopping the listener.
                 start_pending = false;
+                pending_pressed = None;
                 typing::cancel(&mut active_typing);
                 service.lost(MICROPHONE_LOST);
                 suppressor.restore();
@@ -1304,6 +1279,7 @@ pub(crate) fn run(
     output.stop.store(true, Ordering::Release);
     drop(hotkey);
     drop(input);
+    crate::linux::airpods::shutdown();
     drop(jobs);
     if output
         .worker
@@ -1316,51 +1292,6 @@ pub(crate) fn run(
     }
     println!("Stopped.");
     Ok(())
-}
-
-/// Applies the saved sound settings and preloads the tones.
-pub(crate) fn initialize_feedback(settings: &crate::app_settings::AppSettings) {
-    feedback::set_enabled(settings.sound_effects);
-    feedback::set_volume(settings.sound_effect_volume.clamp(0.0, 1.0));
-    feedback::set_sound_set(settings.sound_theme);
-    if let Err(error) = feedback::preload() {
-        tracing::warn!(%error, "recording sounds are unavailable; continuing without feedback");
-    }
-}
-
-fn start_capture(
-    capture: &mut DictationCapture,
-    pressed_at: CaptureInstant,
-    pre_roll: Duration,
-    play: impl FnOnce(),
-) {
-    capture.start_at_press(pressed_at, pre_roll);
-    play();
-}
-
-/// Starts a client's dictation, which counts at once (no hold threshold),
-/// and answers its start. A client that already gave up gets no recording.
-fn start_service_capture(
-    capture: &mut DictationCapture,
-    service: &mut ServiceDictations,
-    suppressor: &crate::linux::audio_control::AudioSuppressor,
-    started_at: CaptureInstant,
-    sample_rate: u32,
-) {
-    capture.start_programmatic_at(started_at);
-    if service.started(sample_rate) {
-        suppressor.suppress();
-    } else {
-        capture.cancel();
-    }
-}
-
-/// Streams once the hold counts, so short taps and chords never reach the
-/// model; a Toggle press is deliberate and streams at once.
-fn stream_when_due(capture: &mut DictationCapture, engine: &TranscriptionEngine, toggle: bool) {
-    if capture.is_recording() && (toggle || capture.is_intentional()) {
-        capture.begin_stream(engine);
-    }
 }
 
 /// Starts collecting a release's tail. A release that will be transcribed
@@ -1466,32 +1397,6 @@ fn submit_capture(
         }
     }
     Ok(false)
-}
-
-fn active_state(recording: bool, pending: usize) -> VoiceState {
-    if recording {
-        VoiceState::Dictating
-    } else if pending > 0 {
-        VoiceState::Transcribing
-    } else {
-        VoiceState::Listening
-    }
-}
-
-/// Logs a failed dictation or paste with the sound set's error sound.
-fn fail(events: &EventLog, error: impl Into<String>) -> Result<()> {
-    feedback::play(Tone::Error);
-    events.dictation(DictationPhase::Failed(error.into()), "")?;
-    Ok(())
-}
-
-fn emit_state(events: &mut EventLog, state: VoiceState, device: &str) -> Result<()> {
-    events.emit(&VoiceEvent::State {
-        timestamp_ms: now_ms(),
-        state,
-        device: device.into(),
-    })?;
-    Ok(())
 }
 
 #[cfg(test)]

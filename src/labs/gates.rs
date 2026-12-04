@@ -432,6 +432,15 @@ pub fn keep_bluetooth_mic_warm() -> bool {
     feature_on(Feature::KeepBluetoothMicWarm)
 }
 
+/// Capture dictation audio directly from connected AirPods over Bluetooth
+/// L2CAP/DoAP on Linux without switching stereo A2DP output into hands-free
+/// call audio (Linux; read where `AirPodsService` starts and on each audio
+/// open and device list).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn airpods_direct_capture() -> bool {
+    feature_on(Feature::AirPodsDirectCapture)
+}
+
 /// A paste on a Wayland desktop without data-control (GNOME) snapshots and
 /// restores the clipboard through an already running XWayland (Linux; read
 /// as each paste starts).

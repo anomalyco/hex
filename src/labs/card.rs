@@ -112,6 +112,7 @@ impl Feature {
             Self::ClassicIndicator => "Classic indicator",
             Self::MeetAppSpeakerNames => "Google Meet speaker names",
             Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
+            Self::AirPodsDirectCapture => "AirPods direct microphone",
         }
     }
 
@@ -422,6 +423,9 @@ impl Feature {
             }
             Self::KeepBluetoothMicWarm => {
                 "Keep a Bluetooth headset's microphone open between dictations so recording starts right away. Headset audio stays in call quality while it's open."
+            }
+            Self::AirPodsDirectCapture => {
+                "Use your AirPods microphone directly over Bluetooth without switching headphones into call-quality audio."
             }
         }
     }
