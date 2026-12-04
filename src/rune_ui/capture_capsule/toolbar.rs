@@ -83,15 +83,6 @@ impl Toolbar {
     pub(crate) fn chosen_display(&self) -> Option<&ToolbarDisplay> {
         self.displays.get(self.display)
     }
-
-    /// The microphone's line on its button: none, dictation's, or a name.
-    fn microphone_label(&self) -> &str {
-        match self.microphone.as_str() {
-            RECORD_MICROPHONE_NONE => tr("No microphone"),
-            RECORD_MICROPHONE_DEFAULT => tr("Microphone"),
-            name => name,
-        }
-    }
 }
 
 /// Adds the toolbar, hidden.
@@ -189,10 +180,11 @@ pub(crate) fn view(s: &Toolbar, cx: &mut Cx<Toolbar>) -> El {
         .child(island(p, s))
 }
 
-fn island(p: Paint, s: &Toolbar) -> El {
+/// Shared 40 pt capsule island shell for the recording toolbar and unified bar.
+pub(super) fn island_shell(p: Paint, key: &'static str) -> El {
     let k = p.k;
     let mut body = row()
-        .key("island")
+        .key(key)
         .h(ISLAND_H)
         .px(ISLAND_PX)
         .gap(2.0)
@@ -206,7 +198,12 @@ fn island(p: Paint, s: &Toolbar) -> El {
             body = body.box_shadow(*shadow);
         }
     }
-    body.child(close(p))
+    body
+}
+
+fn island(p: Paint, s: &Toolbar) -> El {
+    island_shell(p, "island")
+        .child(close(p))
         .child(kinds(p, s).mx(GROUP_GAP))
         .child(sound(p, s))
         .child(options(p))
@@ -234,7 +231,7 @@ pub(super) const SEGMENT: (f32, f32) = (36.0, TOOL_H - 2.0 * TRACK_PAD);
 pub(super) const TRACK_PAD: f32 = 2.0;
 const TRACK_RADIUS: f32 = TOOL_RADIUS;
 pub(super) const SEGMENT_RADIUS: f32 = TRACK_RADIUS - TRACK_PAD;
-const CHEVRON: f32 = 11.0;
+pub(super) const CHEVRON: f32 = 11.0;
 
 pub(super) fn track(p: Paint, key: &'static str, name: &'static str) -> El {
     let c = &p.k.c;
@@ -255,7 +252,7 @@ pub(super) fn track(p: Paint, key: &'static str, name: &'static str) -> El {
         .label(name)
 }
 
-pub(super) fn segment(p: Paint, on: bool) -> El {
+fn segment(p: Paint, on: bool) -> El {
     let c = &p.k.c;
     let mut el = row().h(SEGMENT.1).center_y().radius(SEGMENT_RADIUS);
     if on {
@@ -288,11 +285,7 @@ fn kinds(p: Paint, s: &Toolbar) -> El {
 }
 
 fn kind_segment(p: Paint, s: &Toolbar, kind: RecordKind, on: bool) -> El {
-    let mode = match kind {
-        RecordKind::Area => Mode::Area,
-        RecordKind::Window => Mode::Window,
-        RecordKind::Screen => Mode::Screen,
-    };
+    let mode = kind.into_mode();
     let fg = if on { p.text() } else { p.muted() };
     let name = tr(kind.name());
     let mut segment = row()
@@ -347,34 +340,50 @@ pub(super) fn chevron(p: Paint) -> El {
 }
 
 /// An icon button with a chevron: its menu holds the words.
-pub(super) fn menu_button(p: Paint, key: &'static str, name: String) -> El {
-    row()
+pub(super) fn menu_button(p: Paint, key: &'static str, name: String, interactive: bool) -> El {
+    let mut button = row()
         .key(key)
         .h(TOOL_H)
         .px(8.0)
         .gap(4.0)
         .center_y()
         .radius(TOOL_RADIUS)
-        .hover(p.k.c.hover)
-        .press(p.k.c.pressed)
         .role("button")
         .label(name.clone())
-        .help(name)
-        .hit()
+        .help(name);
+    if interactive {
+        button = button.hover(p.k.c.hover).press(p.k.c.pressed).hit();
+    }
+    button
 }
 
-/// What the recording hears: a microphone, crossed out when it keeps none,
-/// and a waveform beside it when it keeps the computer's audio too. The
-/// device's name lives in the menu and the tooltip.
-fn sound(p: Paint, s: &Toolbar) -> El {
-    let microphone = s.microphone != RECORD_MICROPHONE_NONE;
-    let name = match (microphone, s.system_audio) {
-        (true, true) => format!("{}, {}", s.microphone_label(), tr("Computer audio")),
-        (true, false) => s.microphone_label().to_owned(),
+/// The microphone's line on its button: none, dictation's, or a name.
+pub(super) fn microphone_label(microphone: &str) -> &str {
+    match microphone {
+        RECORD_MICROPHONE_NONE => tr("No microphone"),
+        RECORD_MICROPHONE_DEFAULT => tr("Microphone"),
+        name => name,
+    }
+}
+
+/// Shared audio menu button (mic glyph, optional level bars, optional system
+/// audio waveform, and chevron).
+pub(super) fn sound_item(
+    p: Paint,
+    microphone_id: &str,
+    system_audio: bool,
+    level: Option<El>,
+    interactive: bool,
+) -> El {
+    let microphone = microphone_id != RECORD_MICROPHONE_NONE;
+    let mic_label = microphone_label(microphone_id);
+    let name = match (microphone, system_audio) {
+        (true, true) => format!("{mic_label}, {}", tr("Computer audio")),
+        (true, false) => mic_label.to_owned(),
         (false, true) => tr("Computer audio").to_owned(),
         (false, false) => tr("No microphone").to_owned(),
     };
-    let fg = if microphone || s.system_audio {
+    let fg = if microphone || system_audio {
         p.text()
     } else {
         p.muted()
@@ -384,17 +393,33 @@ fn sound(p: Paint, s: &Toolbar) -> El {
     } else {
         &crate::rune_ui::icons::MIC_OFF
     };
-    let mut button = menu_button(p, "audio", name).child(rune::icon(glyph, ICON).color(fg));
-    if microphone {
-        button = button.child(level_bars(p, s.level));
+    let mut button = menu_button(p, "audio", name, interactive)
+        .child(rune::icon(glyph, ICON).color(fg).a11y_hidden());
+    if let Some(bars) = level.filter(|_| microphone) {
+        button = button.child(bars);
     }
-    if s.system_audio {
-        button =
-            button.child(rune::icon(&rune_theme_opencode::icons::WAVEFORM, WAVEFORM).color(fg));
+    if system_audio {
+        button = button.child(
+            rune::icon(&rune_theme_opencode::icons::WAVEFORM, WAVEFORM)
+                .color(fg)
+                .a11y_hidden(),
+        );
     }
-    button
-        .child(chevron(p))
-        .on_press_tx(|s: &mut Toolbar, tx| audio_menu(s, tx))
+    button.child(chevron(p).a11y_hidden())
+}
+
+/// What the recording hears: a microphone, crossed out when it keeps none,
+/// and a waveform beside it when it keeps the computer's audio too. The
+/// device's name lives in the menu and the tooltip.
+fn sound(p: Paint, s: &Toolbar) -> El {
+    sound_item(
+        p,
+        &s.microphone,
+        s.system_audio,
+        Some(level_bars(p, s.level)),
+        true,
+    )
+    .on_press_tx(|s: &mut Toolbar, tx| audio_menu(s, tx))
 }
 
 /// What the chosen microphone hears, as the recording capsule shows it:
@@ -423,26 +448,38 @@ pub(crate) fn level_step(level: f32) -> u8 {
 }
 
 fn options(p: Paint) -> El {
-    menu_button(p, "options", tr("Options").to_owned())
-        .child(rune::icon(&rune_theme_opencode::icons::SLIDERS, ICON).color(p.text()))
-        .child(chevron(p))
+    menu_button(p, "options", tr("Options").to_owned(), true)
+        .child(
+            rune::icon(&rune_theme_opencode::icons::SLIDERS, ICON)
+                .color(p.text())
+                .a11y_hidden(),
+        )
+        .child(chevron(p).a11y_hidden())
         .on_press_tx(|s: &mut Toolbar, tx| options_menu(s, tx))
 }
 
-fn close(p: Paint) -> El {
-    row()
+pub(super) fn close_item(p: Paint, interactive: bool) -> El {
+    let mut item = row()
         .key("close")
         .size(TOOL_H, TOOL_H)
         .center()
         .radius(TOOL_RADIUS)
-        .hover(p.k.c.hover)
-        .press(p.k.c.pressed)
-        .child(rune::icon(p.k.glyph.close, ICON).color(p.muted()))
+        .child(
+            rune::icon(p.k.glyph.close, ICON)
+                .color(p.muted())
+                .a11y_hidden(),
+        )
         .role("button")
         .label(tr("Close"))
-        .help(tr("Close"))
-        .hit()
-        .on_press_tx(|s: &mut Toolbar, _| s.act(ToolbarAction::Close))
+        .help(tr("Close"));
+    if interactive {
+        item = item.hover(p.k.c.hover).press(p.k.c.pressed).hit();
+    }
+    item
+}
+
+fn close(p: Paint) -> El {
+    close_item(p, true).on_press_tx(|s: &mut Toolbar, _| s.act(ToolbarAction::Close))
 }
 
 fn record(p: Paint) -> El {
@@ -468,6 +505,10 @@ fn record(p: Paint) -> El {
         .on_press_tx(|s: &mut Toolbar, _| s.act(ToolbarAction::Record))
 }
 
+fn set_menu_open(open: bool) {
+    MENU_OPEN.store(open, Ordering::Release);
+}
+
 fn display_menu(s: &Toolbar, tx: &mut Tx) {
     let names = s
         .displays
@@ -475,9 +516,9 @@ fn display_menu(s: &Toolbar, tx: &mut Tx) {
         .enumerate()
         .map(|(index, display)| (index.to_string(), display.name.clone()));
     let menu = PopupMenu::picker(names, &s.display.to_string());
-    MENU_OPEN.store(true, Ordering::Release);
+    set_menu_open(true);
     tx.popup_menu(menu, "display", |s: &mut Toolbar, picked, _| {
-        MENU_OPEN.store(false, Ordering::Release);
+        set_menu_open(false);
         if let Some(index) = picked.and_then(|picked| picked.parse().ok()) {
             s.act(ToolbarAction::Display(index));
         }
@@ -493,10 +534,6 @@ const COMPUTER: &str = "computer";
 pub(super) enum AudioChoice {
     Microphone(String),
     SystemAudio(bool),
-}
-
-pub(super) fn menu_opened(open: bool) {
-    MENU_OPEN.store(open, Ordering::Release);
 }
 
 pub(super) fn audio_popup(chosen: &str, microphones: &[String], system_audio: bool) -> PopupMenu {
@@ -537,9 +574,9 @@ pub(super) fn audio_choice(picked: Option<&str>, system_audio: bool) -> Option<A
 
 fn audio_menu(s: &Toolbar, tx: &mut Tx) {
     let menu = audio_popup(&s.microphone, &s.microphones, s.system_audio);
-    menu_opened(true);
+    set_menu_open(true);
     tx.popup_menu(menu, "audio", |s: &mut Toolbar, picked, _| {
-        menu_opened(false);
+        set_menu_open(false);
         let action = match audio_choice(picked, s.system_audio) {
             Some(AudioChoice::SystemAudio(on)) => ToolbarAction::SystemAudio(on),
             Some(AudioChoice::Microphone(name)) => ToolbarAction::Microphone(name),
@@ -571,9 +608,9 @@ fn options_menu(s: &Toolbar, tx: &mut Tx) {
                 .checked(s.quality == quality),
         );
     }
-    MENU_OPEN.store(true, Ordering::Release);
+    set_menu_open(true);
     tx.popup_menu(menu, "options", |s: &mut Toolbar, picked, _| {
-        MENU_OPEN.store(false, Ordering::Release);
+        set_menu_open(false);
         let Some(picked) = picked else { return };
         let action = if picked == "one-x" {
             ToolbarAction::OneX(!s.one_x)
@@ -628,13 +665,11 @@ mod tests {
 
     #[test]
     fn the_sound_button_names_what_it_keeps() {
-        let mut toolbar = Toolbar {
-            microphone: RECORD_MICROPHONE_NONE.into(),
-            ..Toolbar::default()
-        };
-        assert_eq!(toolbar.microphone_label(), "No microphone");
-        toolbar.microphone = "Studio Display Microphone".into();
-        assert_eq!(toolbar.microphone_label(), "Studio Display Microphone");
+        assert_eq!(microphone_label(RECORD_MICROPHONE_NONE), "No microphone");
+        assert_eq!(
+            microphone_label("Studio Display Microphone"),
+            "Studio Display Microphone"
+        );
     }
 
     /// `HEX_TOOLBAR_RENDERS=<folder>` draws the toolbar offscreen, light and

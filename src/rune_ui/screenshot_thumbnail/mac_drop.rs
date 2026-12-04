@@ -74,7 +74,15 @@ unsafe fn subclass_view(
     if unsafe { has_subclass(view, prefix.as_bytes()) } {
         return true;
     }
-    if unsafe { has_subclass(view, b"RuneDrops_") } || unsafe { kvo_observed(view) } {
+    if unsafe { has_subclass(view, b"RuneDrops_") } {
+        return false;
+    }
+    if unsafe { kvo_observed(view) } {
+        tracing::warn!(
+            prefix,
+            class = %view.class().name().to_string_lossy(),
+            "skipping drag-destination subclass on KVO-observed content view"
+        );
         return false;
     }
     let base = view.class();

@@ -3,15 +3,8 @@
 //!
 //! Uses [`super::mac_drop`] so dragged thumbnail cards (`DragItem::within_app()`)
 //! can land on the panel's Trash zone while unrelated files are ignored.
-//!
-//! AppKit draws the dragged card in its own window above every other, so
-//! the card would cover the zone it's dragged onto. As the pointer closes
-//! in ([`trash_zone::Pull`]), the destination shrinks that picture about the
-//! pointer (`enumerateDraggingItems…`, AppKit's own way for a destination
-//! to restyle a drag, undone by itself when the drag leaves), and a release
-//! over the zone hands the picture's last frame to the overlay, which draws
-//! it on into the bin ([`super::trash_motion`]).
 
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::ptr::NonNull;
@@ -32,6 +25,13 @@ use super::{CARDS, files};
 
 /// The cards' panel, for [`pointer`]; 0 before it's made.
 static WINDOW: AtomicU32 = AtomicU32::new(0);
+
+thread_local! {
+    /// Tracks whether AppKit's drag image is currently restyled below 1.0×,
+    /// kept separate from `trash_zone::pull()` so the overlay's poll cannot
+    /// clear `shrunk` behind `draggingUpdated:`'s back.
+    static RESTYLED: Cell<bool> = const { Cell::new(false) };
+}
 
 /// Registers card drag-to-Trash handling on the cards overlay panel identified
 /// by `window_number`.
@@ -54,6 +54,10 @@ pub(super) fn attach(window_number: Option<u32>) {
                     updated as unsafe extern "C" fn(_, _, _) -> _,
                 );
                 b.add_method(
+                    sel!(draggingExited:),
+                    exited as unsafe extern "C" fn(_, _, _),
+                );
+                b.add_method(
                     sel!(prepareForDragOperation:),
                     prepare as unsafe extern "C" fn(_, _, _) -> _,
                 );
@@ -71,9 +75,8 @@ pub(super) fn attach(window_number: Option<u32>) {
 }
 
 /// Where the pointer is on the cards' panel, in its points from the top
-/// left, wherever on the display it is: macOS reports a drag to the panel
-/// only over its hit regions, and the zone watches the card come from
-/// further off. Main thread only; none before the panel is made.
+/// left, wherever on the display it is. Main thread only; none before the
+/// panel is made.
 pub(super) fn pointer() -> Option<[f32; 2]> {
     let number = WINDOW.load(Ordering::Acquire);
     if number == 0 {
@@ -91,6 +94,7 @@ pub(super) fn pointer() -> Option<[f32; 2]> {
         ])
     })
 }
+
 fn pasteboard_file(info: &AnyObject) -> Option<PathBuf> {
     // SAFETY: `info` is a live `NSDraggingInfo` passed by AppKit on the main thread.
     let pb = unsafe { drag_pasteboard(info) }?;
@@ -106,8 +110,7 @@ fn pasteboard_file(info: &AnyObject) -> Option<PathBuf> {
     None
 }
 
-/// Shows the drag's picture at `frame` (the panel's points, from the top
-/// left). AppKit puts it back by itself once the drag leaves the panel.
+/// Shows the drag's picture at `frame` (the panel's points, from the top left).
 ///
 /// # Safety
 /// `view` is the panel's content view and `info` a live `NSDraggingInfo`,
@@ -131,7 +134,6 @@ unsafe fn restyle(view: &NSView, info: &AnyObject, [x, y, w, h]: [f32; 4]) {
         move |item: NonNull<NSDraggingItem>, _index: isize, _stop: *mut Bool| {
             // SAFETY: AppKit passes a live `NSDraggingItem` for the call.
             let item = unsafe { item.as_ref() };
-            // Its own picture, drawn to fill the new frame.
             let contents = item
                 .imageComponents()
                 .and_then(|components| components.firstObject())
@@ -168,12 +170,12 @@ unsafe fn drag_pull(this: &AnyObject, info: &AnyObject) -> Option<Pull> {
     // SAFETY: the caller's.
     let view = unsafe { drag_view(this) };
     let point = unsafe { drag_location(view, info) };
-    let before = trash_zone::pull().is_some_and(|pull| pull.shrunk);
     let pull = trash_zone::track_file(point, &pasteboard_file(info)?)?;
-    // Back to full size on the way out, too.
-    if pull.shrunk || before {
+    let was_restyled = RESTYLED.with(Cell::get);
+    if pull.shrunk || was_restyled {
         // SAFETY: the caller's.
         unsafe { restyle(view, info, pull.frame) };
+        RESTYLED.with(|r| r.set(pull.shrunk));
     }
     Some(pull)
 }
@@ -202,6 +204,24 @@ unsafe extern "C" fn updated(this: &AnyObject, _sel: Sel, info: &AnyObject) -> u
     .unwrap_or(NS_DRAG_OPERATION_NONE)
 }
 
+unsafe extern "C" fn exited(this: &AnyObject, _sel: Sel, info: &AnyObject) {
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        autoreleasepool(|_| {
+            // SAFETY: AppKit passed live `this` and `info` on the main thread.
+            let view = unsafe { drag_view(this) };
+            let point = unsafe { drag_location(view, info) };
+            if let Some(path) = pasteboard_file(info)
+                && let Some(frame) = trash_zone::exit_file(point, &path)
+                && RESTYLED.with(|r| r.replace(false))
+            {
+                unsafe { restyle(view, info, frame) };
+            } else {
+                RESTYLED.with(|r| r.set(false));
+            }
+        });
+    }));
+}
+
 unsafe extern "C" fn prepare(this: &AnyObject, _sel: Sel, info: &AnyObject) -> Bool {
     catch_unwind(AssertUnwindSafe(|| {
         autoreleasepool(|_| {
@@ -216,6 +236,9 @@ unsafe extern "C" fn prepare(this: &AnyObject, _sel: Sel, info: &AnyObject) -> B
 unsafe extern "C" fn perform(this: &AnyObject, _sel: Sel, info: &AnyObject) -> Bool {
     catch_unwind(AssertUnwindSafe(|| {
         autoreleasepool(|_| {
+            let Some(overlay) = CARDS.get() else {
+                return Bool::NO;
+            };
             // SAFETY: `this` is our subclassed `NSView` and `info` is a live `NSDraggingInfo`.
             let point = unsafe { drag_location(drag_view(this), info) };
             let Some(path) = pasteboard_file(info) else {
@@ -224,9 +247,7 @@ unsafe extern "C" fn perform(this: &AnyObject, _sel: Sel, info: &AnyObject) -> B
             let Some((id, from)) = trash_zone::take(point, &path) else {
                 return Bool::NO;
             };
-            let Some(overlay) = CARDS.get() else {
-                return Bool::NO;
-            };
+            RESTYLED.with(|r| r.set(false));
             // AppKit's picture goes with the drop; the overlay draws it on
             // from there, into the bin.
             overlay.update(move |s, tx| {

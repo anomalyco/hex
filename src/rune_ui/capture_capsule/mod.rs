@@ -880,8 +880,20 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
     }
     crate::capture_host::set_capsule_pill(shown.then_some(s.surface.shell));
     // Under the menu bar it clears the meeting capsules, and moves again as
-    // they move, show, or go.
-    if s.dock.sync(shown, s.surface.shell)
+    // they move, show, or go; an open routing list or Always… popover extends
+    // the claimed height so the capture bar and HUD step below it.
+    let drop_bottom = match &s.surface.pres {
+        Pres::Done(Done {
+            open: Some((_, list)),
+            ..
+        }) => Some(LIST_Y + list_height(list)),
+        Pres::Done(Done {
+            always_popover: Some(config),
+            ..
+        }) => Some(LIST_Y + always_view::always_height(config)),
+        _ => None,
+    };
+    if s.dock.sync(shown, s.surface.shell, drop_bottom)
         && let Some(overlay) = &s.overlay
     {
         place(overlay, s.dock.margin());

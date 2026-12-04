@@ -922,20 +922,26 @@ fn list_takes_keys(capture_on: bool, open: bool, suspended: bool) -> bool {
 fn screenshot_tap(event_type: u32, event: EventRef) -> crate::screenshots::Take {
     if event_type == EVENT_FLAGS_CHANGED {
         // SAFETY: CoreGraphics supplied a valid flags-changed event.
-        crate::screenshots::modifiers(unsafe { CGEventGetFlags(event) });
+        let flags = crate::app_settings::normalized_modifier_flags(
+            unsafe { CGEventGetFlags(event) },
+            physical_keys::snapshot(),
+        );
+        crate::screenshots::modifiers(flags);
         return crate::screenshots::Take::No;
     }
     if !matches!(event_type, EVENT_KEY_DOWN | EVENT_KEY_UP) {
         return crate::screenshots::Take::No;
     }
     // SAFETY: CoreGraphics supplied a valid keyboard event.
-    let (code, repeat, flags) = unsafe {
+    let (code, repeat, raw_flags) = unsafe {
         (
             CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) as u16,
             CGEventGetIntegerValueField(event, KEYBOARD_EVENT_AUTOREPEAT) != 0,
             CGEventGetFlags(event),
         )
     };
+    let flags =
+        crate::app_settings::normalized_modifier_flags(raw_flags, physical_keys::snapshot());
     crate::screenshots::key(crate::screenshots::Key {
         code,
         down: event_type == EVENT_KEY_DOWN,

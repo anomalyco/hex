@@ -1,14 +1,13 @@
 //! Labs › Unified capture's top-center capture bar view and audio menu (macOS).
 
 #[cfg(target_os = "macos")]
-use rune::{Cursor, El, Tx, el, row, text};
+use rune::{Cursor, El, SpringPair, Transition, Tx, el, row, text};
 #[cfg(not(target_os = "macos"))]
 use rune::{El, el};
 
 #[cfg(target_os = "macos")]
 use super::super::{
     flow::Mode,
-    glass,
     surface::{self, Id},
     toolbar,
     view::{label, mark},
@@ -18,10 +17,8 @@ use super::unified::Bar;
 #[cfg(target_os = "macos")]
 use super::{
     FADE,
-    unified::{BarAction, BarPurpose},
+    unified::{BarAction, Purpose},
 };
-#[cfg(target_os = "macos")]
-use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE};
 #[cfg(target_os = "macos")]
 use crate::desktop::i18n::tr;
 #[cfg(target_os = "macos")]
@@ -41,60 +38,77 @@ pub(super) fn bar(_p: Paint, _s: &PickerState, _bar: &Bar) -> El {
     el()
 }
 
+/// Width of `unified-island` in points for its current controls, so the dock
+/// claim reflects the actual pill rather than a fixed wide toolbar box.
+#[cfg(target_os = "macos")]
+pub(super) fn bar_width(bar: &Bar) -> f32 {
+    let group_step = 2.0 + toolbar::GROUP_GAP;
+    let target_w = 2.0 * toolbar::TRACK_PAD + 3.0 * toolbar::SEGMENT.0;
+    let mut w = 2.0 * CAPSULE.chip_inset + toolbar::TOOL_H + group_step + target_w;
+    if !bar.annotate {
+        return w;
+    }
+    let shot_w = surface::measure(tr("Screenshot"), surface::medium()).ceil() + 2.0 * PURPOSE_PX;
+    let rec_w = surface::measure(tr("Record"), surface::medium()).ceil() + 2.0 * PURPOSE_PX;
+    w += group_step + 2.0 * toolbar::TRACK_PAD + shot_w + rec_w;
+    if bar.purpose == Purpose::Record {
+        let wave_w = if bar.system_audio {
+            4.0 + toolbar::WAVEFORM
+        } else {
+            0.0
+        };
+        w += group_step + 16.0 + toolbar::ICON + wave_w + 4.0 + toolbar::CHEVRON;
+    }
+    let row_title = Paint::new(true, 2.0).row_title();
+    let annotate_w =
+        2.0 * KEYCAP_INSET + KEYCAP + surface::measure(tr("Annotate"), row_title).ceil() + 12.0;
+    w + group_step + annotate_w
+}
+
 /// The unified capture bar, centred under the menu bar.
 #[cfg(target_os = "macos")]
 pub(super) fn bar(p: Paint, s: &PickerState, bar: &Bar) -> El {
     let k = p.k;
     let [w, _] = s.scene.size;
-    let visible = s.scene.on && s.aim.as_ref().is_none_or(|aim| aim.drag.is_none());
-    let mut island = row()
-        .key("unified-island")
-        .h(CAPSULE.island_h)
-        .px(CAPSULE.chip_inset)
-        .gap(2.0)
-        .center_y()
-        .radius(CAPSULE.radius)
-        .token_motion(k.motion.control);
-    if glass::on() {
-        island = glass::shell(island, glass::Lift::Pill);
-    } else {
-        island = island.fill(k.c.bg_base).border(p.hair, k.c.border_weak);
-        for shadow in &k.elevation.overlay {
-            island = island.box_shadow(*shadow);
-        }
-    }
+    let visible = s.bar_visible();
     let purpose = if bar.annotate {
         bar.purpose
     } else {
-        BarPurpose::Shot
+        Purpose::Shot
     };
-    island = island.child(close_button(p));
+    let mut island = toolbar::island_shell(p, "unified-island")
+        .clip_rounded(CAPSULE.radius)
+        .token_motion(k.motion.control)
+        .child(close_button(p, visible));
     if bar.annotate {
-        island = island.child(purpose_track(p, purpose).ml(toolbar::GROUP_GAP));
+        island = island.child(purpose_track(p, purpose, visible).ml(toolbar::GROUP_GAP));
     }
-    island = island.child(target_track(p, s, purpose).ml(toolbar::GROUP_GAP));
-    if bar.annotate && purpose == BarPurpose::Record {
-        island = island.child(sound_button(p, bar).ml(toolbar::GROUP_GAP));
+    island = island.child(target_track(p, s, purpose, visible).ml(toolbar::GROUP_GAP));
+    if bar.annotate && purpose == Purpose::Record {
+        island = island.child(sound_button(p, bar, visible).ml(toolbar::GROUP_GAP));
     }
     if bar.annotate {
-        island = island.child(annotate_button(p).ml(toolbar::GROUP_GAP));
+        island = island.child(annotate_button(p, visible).ml(toolbar::GROUP_GAP));
     }
-    let island = island
+    let mut island = island
         .role("group")
         .label(tr("Capture bar"))
-        .hit()
-        .cursor(Cursor::Default)
-        .on_background_press(|_: &mut PickerState| {})
-        .on_hover_change(|s: &mut PickerState, inside, tx| {
-            if let Some(bar) = &mut s.unified
-                && bar.over != inside
-            {
-                bar.over = inside;
-                tx.instant();
-            }
-        })
         .opacity(if visible { 1.0 } else { 0.0 })
         .opacity_motion(FADE);
+    if visible {
+        island = island
+            .hit()
+            .cursor(Cursor::Default)
+            .on_background_press(|_: &mut PickerState| {})
+            .on_hover_change(|s: &mut PickerState, inside, tx| {
+                if let Some(bar) = &mut s.unified
+                    && bar.over != inside
+                {
+                    bar.over = inside;
+                    tx.instant();
+                }
+            });
+    }
     row()
         .key("unified-bar")
         .absolute(0.0, s.bar_place.top())
@@ -105,24 +119,13 @@ pub(super) fn bar(p: Paint, s: &PickerState, bar: &Bar) -> El {
 }
 
 #[cfg(target_os = "macos")]
-fn close_button(p: Paint) -> El {
-    row()
-        .key("close")
-        .size(toolbar::TOOL_H, toolbar::TOOL_H)
-        .center()
-        .radius(toolbar::TOOL_RADIUS)
-        .hover(p.k.c.hover)
-        .press(p.k.c.pressed)
-        .child(
-            rune::icon(p.k.glyph.close, toolbar::ICON)
-                .color(p.muted())
-                .a11y_hidden(),
-        )
-        .role("button")
-        .label(tr("Close"))
-        .help(tr("Close"))
-        .hit()
-        .on_press(|s: &mut PickerState| s.bar_act(BarAction::Close))
+fn close_button(p: Paint, visible: bool) -> El {
+    let button = toolbar::close_item(p, visible);
+    if visible {
+        button.on_press(|s: &mut PickerState| s.bar_act(BarAction::Close))
+    } else {
+        button
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -143,16 +146,16 @@ fn track_pill(p: Paint, key: &'static str, x: f32, w: f32) -> El {
 }
 
 #[cfg(target_os = "macos")]
-fn purpose_track(p: Paint, active: BarPurpose) -> El {
+fn purpose_track(p: Paint, active: Purpose, visible: bool) -> El {
     let items = [
-        (BarPurpose::Shot, "shot", tr("Screenshot")),
-        (BarPurpose::Record, "record", tr("Record")),
+        (Purpose::Shot, "shot", tr("Screenshot")),
+        (Purpose::Record, "record", tr("Record")),
     ];
     let widths = items
         .map(|(_, _, name)| surface::measure(name, surface::medium()).ceil() + 2.0 * PURPOSE_PX);
     let (pill_x, pill_w) = match active {
-        BarPurpose::Shot => (toolbar::TRACK_PAD, widths[0]),
-        BarPurpose::Record => (toolbar::TRACK_PAD + widths[0], widths[1]),
+        Purpose::Shot => (toolbar::TRACK_PAD, widths[0]),
+        Purpose::Record => (toolbar::TRACK_PAD + widths[0], widths[1]),
     };
     let mut track = toolbar::track(p, "purpose", tr("Capture")).child(track_pill(
         p,
@@ -168,25 +171,29 @@ fn purpose_track(p: Paint, active: BarPurpose) -> El {
             .size(width, toolbar::SEGMENT.1)
             .center()
             .radius(toolbar::SEGMENT_RADIUS)
-            .child(label(name, surface::medium(), fg).a11y_hidden());
-        if !on {
-            seg = seg.hover(p.k.c.hover).press(p.k.c.pressed);
-        }
-        track = track.child(seg.role("radio").label(name).checked(on).hit().on_press(
-            move |s: &mut PickerState| {
+            .child(label(name, surface::medium(), fg).a11y_hidden())
+            .role("radio")
+            .label(name)
+            .checked(on);
+        if visible {
+            if !on {
+                seg = seg.hover(p.k.c.hover).press(p.k.c.pressed);
+            }
+            seg = seg.hit().on_press(move |s: &mut PickerState| {
                 s.bar_act(BarAction::Purpose(purpose));
-            },
-        ));
+            });
+        }
+        track = track.child(seg);
     }
     track
 }
 
 #[cfg(target_os = "macos")]
-fn target_track(p: Paint, s: &PickerState, purpose: BarPurpose) -> El {
+fn target_track(p: Paint, s: &PickerState, purpose: Purpose, visible: bool) -> El {
     let active = s.want.or_else(|| s.aim.as_ref().map(|aim| aim.mode));
     let group_name = match purpose {
-        BarPurpose::Shot => tr("Screenshot"),
-        BarPurpose::Record => tr("Record"),
+        Purpose::Shot => tr("Screenshot"),
+        Purpose::Record => tr("Record"),
     };
     let items = [
         (Mode::Area, "area", tr("Area")),
@@ -206,79 +213,57 @@ fn target_track(p: Paint, s: &PickerState, purpose: BarPurpose) -> El {
             .size(toolbar::SEGMENT.0, toolbar::SEGMENT.1)
             .center()
             .radius(toolbar::SEGMENT_RADIUS)
-            .child(mark(Id::Mode(mode), toolbar::KIND_ICON, fg).a11y_hidden());
-        if !on {
-            seg = seg.hover(p.k.c.hover).press(p.k.c.pressed);
+            .child(mark(Id::Mode(mode), toolbar::KIND_ICON, fg).a11y_hidden())
+            .role("radio")
+            .label(name)
+            .help(name)
+            .checked(on);
+        if visible {
+            if !on {
+                seg = seg.hover(p.k.c.hover).press(p.k.c.pressed);
+            }
+            seg = seg.hit().on_press(move |s: &mut PickerState| {
+                s.bar_act(BarAction::Target(mode));
+            });
         }
-        track = track.child(
-            seg.role("radio")
-                .label(name)
-                .help(name)
-                .checked(on)
-                .hit()
-                .on_press(move |s: &mut PickerState| {
-                    s.bar_act(BarAction::Target(mode));
-                }),
-        );
+        track = track.child(seg);
     }
     track
 }
 
 #[cfg(target_os = "macos")]
-fn sound_button(p: Paint, bar: &Bar) -> El {
-    let microphone = bar.microphone != RECORD_MICROPHONE_NONE;
-    let mic_label = match bar.microphone.as_str() {
-        RECORD_MICROPHONE_NONE => tr("No microphone"),
-        RECORD_MICROPHONE_DEFAULT => tr("Microphone"),
-        name => name,
-    };
-    let name = match (microphone, bar.system_audio) {
-        (true, true) => format!("{mic_label}, {}", tr("Computer audio")),
-        (true, false) => mic_label.to_owned(),
-        (false, true) => tr("Computer audio").to_owned(),
-        (false, false) => tr("No microphone").to_owned(),
-    };
-    let fg = if microphone || bar.system_audio {
-        p.text()
+fn sound_button(p: Paint, bar: &Bar, visible: bool) -> El {
+    let button = toolbar::sound_item(p, &bar.microphone, bar.system_audio, None, visible)
+        .transition(Transition::opacity().springs(SpringPair::new(FADE, FADE)));
+    if visible {
+        button.on_press_tx(|s: &mut PickerState, tx| audio_menu(s, tx))
     } else {
-        p.muted()
-    };
-    let glyph = if microphone {
-        &crate::rune_ui::icons::MIC
-    } else {
-        &crate::rune_ui::icons::MIC_OFF
-    };
-    let mut button = toolbar::menu_button(p, "audio", name)
-        .child(rune::icon(glyph, toolbar::ICON).color(fg).a11y_hidden());
-    if bar.system_audio {
-        button = button.child(
-            rune::icon(&rune_theme_opencode::icons::WAVEFORM, toolbar::WAVEFORM)
-                .color(fg)
-                .a11y_hidden(),
-        );
+        button
     }
-    button
-        .child(toolbar::chevron(p).a11y_hidden())
-        .on_press_tx(|s: &mut PickerState, tx| audio_menu(s, tx))
 }
 
 #[cfg(target_os = "macos")]
 fn audio_menu(s: &mut PickerState, tx: &mut Tx) {
+    if !s.bar_visible() {
+        return;
+    }
+    let session_id = s.session_id;
     let menu = {
         let Some(bar) = &mut s.unified else {
             return;
         };
-        let microphones = bar.microphones.as_deref().unwrap_or(&[]);
-        let menu = toolbar::audio_popup(&bar.microphone, microphones, bar.system_audio);
-        bar.menu_open = true;
-        menu
+        let microphones = bar.microphones.get_or_insert_with(bar.load_microphones);
+        toolbar::audio_popup(&bar.microphone, microphones, bar.system_audio)
     };
-    s.bar_act(BarAction::MenuOpen(true));
-    tx.popup_menu(menu, "audio", |s: &mut PickerState, picked, _| {
+    s.set_unified_menu(true);
+    tx.popup_menu(menu, "audio", move |s: &mut PickerState, picked, _| {
         if let Some(bar) = &mut s.unified {
-            bar.menu_open = false;
+            bar.over = false;
         }
-        s.bar_act(BarAction::MenuOpen(false));
+        s.set_unified_menu(false);
+        if s.session_id != session_id || !s.bar_visible() {
+            return;
+        }
         let Some(bar) = &mut s.unified else {
             return;
         };
@@ -298,7 +283,7 @@ fn audio_menu(s: &mut PickerState, tx: &mut Tx) {
 }
 
 #[cfg(target_os = "macos")]
-fn annotate_button(p: Paint) -> El {
+fn annotate_button(p: Paint, visible: bool) -> El {
     let k = p.k;
     let keycap = row()
         .size(KEYCAP, KEYCAP)
@@ -312,7 +297,7 @@ fn annotate_button(p: Paint) -> El {
                 .color(p.muted())
                 .group_color(p.text()),
         );
-    row()
+    let mut button = row()
         .key("annotate")
         .h(toolbar::TOOL_H)
         .pl(KEYCAP_INSET)
@@ -321,8 +306,6 @@ fn annotate_button(p: Paint) -> El {
         .center_y()
         .radius(toolbar::TOOL_RADIUS)
         .hover_group()
-        .hover(k.c.hover)
-        .press(k.c.pressed)
         .child(keycap)
         .child(
             text(tr("Annotate"))
@@ -333,7 +316,13 @@ fn annotate_button(p: Paint) -> El {
         )
         .role("button")
         .label(tr("Annotate"))
-        .help(tr("Hold Shift to annotate"))
-        .hit()
-        .on_press(|s: &mut PickerState| s.bar_act(BarAction::Annotate))
+        .help(tr("Hold Shift to annotate"));
+    if visible {
+        button = button
+            .hover(k.c.hover)
+            .press(k.c.pressed)
+            .hit()
+            .on_press(|s: &mut PickerState| s.bar_act(BarAction::Annotate));
+    }
+    button
 }

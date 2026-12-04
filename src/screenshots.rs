@@ -169,14 +169,14 @@ pub(crate) fn open(record: bool) -> bool {
 /// Screen Recording), opens immediately without a redundant helper check.
 pub(super) fn open_as_verified(record: bool, window: bool, verified: bool) -> bool {
     let mode = if window {
-        picker::PickMode::Window
+        crate::app_settings::RecordKind::Window
     } else {
-        picker::PickMode::Area
+        crate::app_settings::RecordKind::Area
     };
     open_mode(record, mode, verified)
 }
 
-fn open_mode(record: bool, mode: picker::PickMode, verified: bool) -> bool {
+fn open_mode(record: bool, mode: crate::app_settings::RecordKind, verified: bool) -> bool {
     if !crate::labs::screenshots()
         || (record && !crate::app_settings::capture_on())
         || OVERLAYS.get().is_none()
@@ -192,13 +192,10 @@ fn open_mode(record: bool, mode: picker::PickMode, verified: bool) -> bool {
         return false;
     };
     let complete = move |allowed: bool| {
-        let mut state = front();
-        let is_unified = crate::labs::unified_capture();
-        let can_capture = unified::can_capture();
-        match state.picker_permission(id, allowed, is_unified) {
-            picker::PermissionOutcome::Stale => {}
-            picker::PermissionOutcome::Denied => {
-                drop(state);
+        if !allowed {
+            let denied = front().picker_permission(id, false, false, false)
+                == picker::PermissionOutcome::Denied;
+            if denied {
                 tracing::info!("screenshot needs Screen Recording");
                 // The helper returns here, to the picker, once it's granted:
                 // never to Annotate's whole-screen recording.
@@ -207,21 +204,9 @@ fn open_mode(record: bool, mode: picker::PickMode, verified: bool) -> bool {
                     record,
                 );
             }
-            picker::PermissionOutcome::Allowed(mut intent) => {
-                if intent.purpose == picker::Purpose::Record && !can_capture {
-                    if is_unified {
-                        let _ = state.picker_force_shot();
-                        intent.purpose = picker::Purpose::Shot;
-                    } else {
-                        let _ = state.cancel_picker();
-                        return;
-                    }
-                }
-                shift::set_dragging(false);
-                crate::rune_ui::capture_capsule::toolbar::forget_menu();
-                unified::show_session(id, intent, is_unified, can_capture);
-            }
+            return;
         }
+        unified::stage_session(id);
     };
     if verified {
         complete(true);
@@ -236,7 +221,7 @@ fn open_mode(record: bool, mode: picker::PickMode, verified: bool) -> bool {
             complete(allowed);
         });
     if spawned.is_err() {
-        front().picker_permission(id, false, false);
+        front().picker_permission(id, false, false, false);
     }
     spawned.is_ok()
 }
@@ -263,7 +248,6 @@ pub(crate) fn cancel() {
 
 /// Closes an active picker without a shot, returning `true` if one was open.
 pub(super) fn cancel_active() -> bool {
-    crate::rune_ui::capture_capsule::toolbar::forget_menu();
     let mut state = front();
     shift::set_dragging(false);
     let was_unified = state.is_unified();
@@ -271,15 +255,15 @@ pub(super) fn cancel_active() -> bool {
         if was_unified {
             unified::dock(None);
         }
-        show(id, None);
+        close_session(id);
         true
     } else {
         false
     }
 }
 
-/// Reconciles any open picker or recording toolbar when Labs or Annotate
-/// settings change at runtime.
+/// Reconciles any open picker or recording toolbar when Labs, Annotate
+/// settings, or active recording state change at runtime.
 pub(crate) fn reconcile_settings() {
     if !crate::labs::screenshots() {
         cancel();
@@ -291,48 +275,32 @@ pub(crate) fn reconcile_settings() {
     if !can_capture {
         toolbar::close();
     }
-    enum Reconcile {
-        None,
-        Cancel { id: u64, unified: bool },
-        DowngradeUnified(u64),
-    }
-    let step = {
+    let load_mics_for = {
         let mut state = front();
         if state.is_unified() && !unified_on {
-            state
-                .cancel_picker()
-                .map_or(Reconcile::None, |id| Reconcile::Cancel {
-                    id,
-                    unified: true,
-                })
-        } else if !can_capture {
-            if state.is_unified() {
-                state
-                    .picker_force_shot()
-                    .map_or(Reconcile::None, Reconcile::DowngradeUnified)
+            if let Some(id) = state.cancel_picker() {
+                shift::set_dragging(false);
+                unified::dock(None);
+                close_session(id);
+            }
+            None
+        } else if state.is_unified() {
+            if let Some(id) = state.reconcile_unified_annotate(can_capture) {
+                unified::set_annotate_available(id, can_capture);
+                can_capture.then_some(id)
             } else {
-                state
-                    .cancel_record_picker()
-                    .map_or(Reconcile::None, |id| Reconcile::Cancel {
-                        id,
-                        unified: false,
-                    })
+                None
             }
         } else {
-            Reconcile::None
+            if !can_capture && let Some(id) = state.cancel_record_picker() {
+                shift::set_dragging(false);
+                close_session(id);
+            }
+            None
         }
     };
-    match step {
-        Reconcile::None => {}
-        Reconcile::Cancel { id, unified } => {
-            crate::rune_ui::capture_capsule::toolbar::forget_menu();
-            shift::set_dragging(false);
-            if unified {
-                unified::dock(None);
-            }
-            show(id, None);
-        }
-        Reconcile::DowngradeUnified(id) => unified::set_annotate_available(id, false),
+    if let Some(id) = load_mics_for {
+        unified::spawn_microphone_load(id);
     }
 }
 
@@ -341,17 +309,36 @@ pub(crate) fn picker_dragging_for_test() -> bool {
     shift::is_dragging()
 }
 
-/// Modifier flags from Hex's session tap: drives Shift-to-Annotate while
-/// Labs › Unified capture is on.
+pub(super) fn normalized_flags() -> u64 {
+    crate::app_settings::normalized_modifier_flags(
+        scrawl_capture::capture::modifier_flags(),
+        crate::suppression::physical_keys::snapshot(),
+    )
+}
+
+fn shift_ready() -> bool {
+    front().unified_ready()
+        && !shift::is_dragging()
+        && unified::can_capture()
+        && !crate::app_settings::shortcuts_suspended()
+}
+
+/// Modifier flags from Hex's session tap: arms or cancels the off-thread
+/// Shift-to-Annotate hold timer while Labs › Unified capture is on.
 pub(crate) fn modifiers(flags: u64) {
     if !crate::labs::unified_capture() {
         return;
     }
-    let ready = front().unified_ready()
-        && !shift::is_dragging()
-        && unified::can_capture()
-        && !crate::app_settings::shortcuts_suspended();
-    if shift::watch_flags(flags, ready) {
+    shift::watch_flags(flags, shift_ready());
+}
+
+/// Invoked on the `hex-shift-hold` worker thread once bare Shift stays held
+/// past `shift::HOLD`.
+fn on_shift_hold(token: u64) {
+    if !crate::labs::unified_capture() {
+        return;
+    }
+    if shift::complete_hold(token, normalized_flags(), shift_ready()) {
         unified::annotate(true);
     }
 }
@@ -361,22 +348,21 @@ fn toggle() {
     let mut state = front();
     if let Some((id, mode)) = state.picker_toggle() {
         shift::set_dragging(false);
-        show(id, Some(mode.into_mode()));
+        show_mode(id, mode.into_mode());
     }
 }
 
-fn show(id: u64, mode: Option<Mode>) {
+pub(super) fn show_mode(id: u64, mode: Mode) {
     if let Some(overlays) = OVERLAYS.get() {
-        overlays.picker.set_if(mode, move || {
-            let state = front();
-            if mode.is_some() {
-                state.picker_current(id)
-            } else {
-                // Hide is enqueued under the same lock as every show, before
-                // a later opening can queue its show (even while it waits for permission).
-                true
-            }
-        });
+        overlays
+            .picker
+            .set_session_mode_if(id, mode, move || front().picker_current(id));
+    }
+}
+
+pub(super) fn close_session(id: u64) {
+    if let Some(overlays) = OVERLAYS.get() {
+        overlays.picker.close_session(id);
     }
 }
 
@@ -393,11 +379,10 @@ fn picked(action: Action) {
             return;
         };
         shift::set_dragging(false);
-        crate::rune_ui::capture_capsule::toolbar::forget_menu();
         if was_unified {
             unified::dock(None);
         }
-        show(id, None);
+        close_session(id);
         purpose
     };
     finish_pick(purpose, target);
@@ -406,6 +391,7 @@ fn picked(action: Action) {
 fn finish_pick(purpose: picker::Purpose, target: CaptureTarget) {
     if purpose == picker::Purpose::Record {
         if !unified::can_capture() {
+            crate::feedback::play(crate::feedback::Tone::Error);
             return;
         }
         dim::expect(target);
@@ -448,17 +434,29 @@ fn shoot(target: CaptureTarget) {
 fn take(target: CaptureTarget) -> anyhow::Result<std::path::PathBuf> {
     let shot = source(target)?;
     let image = capture_core::screenshot_with(&shot.source, &exclusions(), None, false)?;
-    // The shutter, the moment the pixels are in hand: it answers the click
-    // before the shot is encoded and saved, and can never be in the picture.
+    let folder = crate::app_settings::screenshot_settings().folder();
+    // Skip showing an empty overlay when the destination folder is unwritable;
+    // if encoding, saving, or clipboard copy fails afterward, cancel the flash
+    // immediately so the empty window never hangs open waiting for a card.
+    let mut flashed = false;
     if crate::labs::unified_capture()
         && let Some(overlays) = OVERLAYS.get()
         && let Some(rect) = shot.capture
+        && std::fs::create_dir_all(&folder).is_ok()
     {
-        overlays.thumbnail.flash(shot.screen, rect);
+        overlays
+            .thumbnail
+            .flash(Some(shot.display_id), shot.screen, rect);
+        flashed = true;
     }
+    let dismiss_flash_on_err = || {
+        if flashed && let Some(overlays) = OVERLAYS.get() {
+            overlays.thumbnail.cancel_flash();
+        }
+    };
     let scale = f64::from(image.width) / shot.points_wide.max(1.0);
-    let png = save::encode(image.width, image.height, &image.rgba, scale)?;
-    let folder = crate::app_settings::screenshot_settings().folder();
+    let png = save::encode(image.width, image.height, &image.rgba, scale)
+        .inspect_err(|_| dismiss_flash_on_err())?;
     let path = save::write(&folder, &png);
     match &path {
         Ok(_) => {
@@ -471,8 +469,8 @@ fn take(target: CaptureTarget) -> anyhow::Result<std::path::PathBuf> {
             record_save_error(&folder, error);
         }
     }
-    save::copy(&png, path.as_deref().ok())?;
-    let path = path?;
+    save::copy(&png, path.as_deref().ok()).inspect_err(|_| dismiss_flash_on_err())?;
+    let path = path.inspect_err(|_| dismiss_flash_on_err())?;
     let (width, height, small) = shrink(image.width, image.height, &image.rgba, THUMB_PX);
     remember(
         Remembered {
@@ -493,6 +491,7 @@ fn take(target: CaptureTarget) -> anyhow::Result<std::path::PathBuf> {
                 height,
                 rgba: small,
                 sharp: sharp(image.width, image.height, &image.rgba),
+                display_id: Some(shot.display_id),
                 screen: shot.screen,
                 capture: shot.capture,
             });
@@ -568,14 +567,20 @@ pub(crate) fn append_words(file: std::path::PathBuf, words: String) {
     }
 }
 
-/// The display under the pointer, in points, where a recording's card rests.
-fn screen_under_pointer() -> (f32, f32) {
+/// The display under the pointer (its id and point size), where a recording's
+/// card rests when the bundle's manifest names no display.
+fn display_under_pointer() -> (Option<u32>, (f32, f32)) {
     use scrawl_capture::screens;
     let displays = screens::displays();
     screens::pointer()
         .and_then(|at| screens::index_at(&displays, at))
-        .map(|i| (displays[i].frame[2] as f32, displays[i].frame[3] as f32))
-        .unwrap_or(crate::rune_ui::screenshot_thumbnail::NOMINAL)
+        .map(|i| {
+            (
+                Some(displays[i].id),
+                (displays[i].frame[2] as f32, displays[i].frame[3] as f32),
+            )
+        })
+        .unwrap_or((None, crate::rune_ui::screenshot_thumbnail::NOMINAL))
 }
 
 /// The thumbnail's long edge, in pixels.
@@ -596,6 +601,7 @@ fn sharp(width: u32, height: u32, rgba: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 /// from when it was an area or a window.
 struct Shot {
     source: capture_core::Source,
+    display_id: u32,
     points_wide: f64,
     screen: (f32, f32),
     capture: Option<[f32; 4]>,
@@ -625,6 +631,7 @@ fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
             let [dx, dy, ..] = display.frame;
             Shot {
                 source: capture_core::Source::Window(id),
+                display_id: display.id,
                 points_wide: bounds.map_or(0.0, |b| b[2]),
                 screen: screen(display),
                 capture: bounds
@@ -636,6 +643,7 @@ fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
             let display = display_at(at)?;
             Shot {
                 source: capture_core::Source::Display(display.id),
+                display_id: display.id,
                 points_wide: display.frame[2],
                 screen: screen(display),
                 capture: Some(whole(display)),
@@ -646,6 +654,7 @@ fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
             let display = display_at(at)?;
             Shot {
                 source: capture_core::Source::Display(display.id),
+                display_id: display.id,
                 points_wide: display.frame[2],
                 screen: screen(display),
                 capture: Some(whole(display)),
@@ -665,6 +674,7 @@ fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
                     display: display.id,
                     rect,
                 },
+                display_id: display.id,
                 points_wide: w,
                 screen: screen(display),
                 capture: Some([(x - dx) as f32, (y - dy) as f32, w as f32, h as f32]),
@@ -766,6 +776,7 @@ struct Shortcuts {
     record: Option<RuntimeHotkey>,
     annotate: Option<RuntimeHotkey>,
     unified: bool,
+    dragging: bool,
 }
 
 const ESCAPE: u16 = 53;
@@ -863,11 +874,19 @@ impl Taken {
             _ if shot => Effect::Begin,
             _ if record => Effect::Record,
             _ if annotate => Effect::Annotate,
-            ESCAPE if matches!(open, Open::PickerAsking | Open::Picker) => Effect::Cancel,
-            ESCAPE if matches!(open, Open::ToolbarLoading | Open::Toolbar) => Effect::CloseToolbar,
+            ESCAPE if matches!(open, Open::PickerAsking | Open::Picker) && alone => Effect::Cancel,
+            ESCAPE if matches!(open, Open::ToolbarLoading | Open::Toolbar) && alone => {
+                Effect::CloseToolbar
+            }
             RETURN if open == Open::Toolbar && alone => Effect::RecordNow,
-            RETURN if open == Open::Picker && shortcuts.unified && alone => Effect::FullScreen,
-            SPACE if open == Open::Picker => Effect::Toggle,
+            RETURN if open == Open::Picker && shortcuts.unified && alone => {
+                if shortcuts.dragging {
+                    Effect::None
+                } else {
+                    Effect::FullScreen
+                }
+            }
+            SPACE if open == Open::Picker && alone => Effect::Toggle,
             // The unified bar's alone: the classic picker, a menu open on
             // the bar, and ⌘Tab and its like never give it up.
             TAB if open == Open::Picker && shortcuts.unified && alone => Effect::Flip,
@@ -897,7 +916,7 @@ static TAKEN: std::sync::Mutex<Taken> = std::sync::Mutex::new(Taken(0));
 /// Clears held-key and Shift-edge state when macOS temporarily disables the
 /// session event tap, since releases during the gap never arrive.
 pub(crate) fn reset_tap() {
-    reset_tap_with(scrawl_capture::capture::modifier_flags());
+    reset_tap_with(normalized_flags());
 }
 
 fn reset_tap_with(flags: u64) {
@@ -908,17 +927,27 @@ fn reset_tap_with(flags: u64) {
 /// The session tap's key, on its thread. Does nothing while the Lab is
 /// off and no key it took is still down.
 pub(crate) fn key(key: Key) -> Take {
+    if key.down {
+        shift::note_key_down();
+    }
     let mut taken = TAKEN.lock().unwrap_or_else(|error| error.into_inner());
-    let open = front().open(crate::rune_ui::capture_capsule::toolbar::menu_open);
+    let lab = crate::labs::unified_capture();
+    let (open, unified) = {
+        let state = front();
+        (
+            state.open(crate::rune_ui::capture_capsule::toolbar::menu_open),
+            state.takes_bar_keys(lab),
+        )
+    };
     if taken.0 == 0 && open == Open::Nothing && !crate::labs::screenshots() {
         return Take::No;
     }
-    let lab = crate::labs::unified_capture();
     let shortcuts = Shortcuts {
         shot: crate::app_settings::screenshot_hotkey(),
         record: crate::app_settings::screenshot_record_hotkey(),
         annotate: crate::app_settings::screenshot_annotate_hotkey(),
-        unified: front().takes_bar_keys(lab),
+        unified,
+        dragging: shift::is_dragging(),
     };
     let (take, effect) = taken.decide(
         key,
@@ -1028,6 +1057,7 @@ mod tests {
             record: Some(HotkeyBinding::screenshot_record_default().runtime()),
             annotate: Some(six.runtime()),
             unified: true,
+            dragging: false,
         }
     }
 
@@ -1547,13 +1577,58 @@ mod tests {
     }
 
     #[test]
+    fn modified_space_and_escape_pass_through_and_return_is_blocked_mid_drag() {
+        const CTRL: u64 = 0x4_0000;
+        const OPT: u64 = 0x8_0000;
+        let mut taken = Taken::default();
+
+        // ⌘Space (Spotlight/Raycast), ⌃Space, and ⌥Space pass through when picker is open.
+        for flags in [COMMAND, CTRL, OPT, COMMAND_SHIFT] {
+            assert_eq!(
+                taken.decide(press(SPACE, flags), unified(), Open::Picker, false, false),
+                (Take::No, Effect::None),
+                "Space with flags {flags:#x} must not be swallowed"
+            );
+        }
+        // ⌘⌥Esc (Force Quit) passes through when picker or toolbar is open.
+        for open in [
+            Open::Picker,
+            Open::PickerAsking,
+            Open::Toolbar,
+            Open::ToolbarLoading,
+        ] {
+            assert_eq!(
+                taken.decide(press(ESCAPE, COMMAND | OPT), unified(), open, false, false),
+                (Take::No, Effect::None),
+                "⌘⌥Esc with {open:?} must not be swallowed"
+            );
+        }
+
+        // Bare Return while an Area drag is active does not fire FullScreen.
+        let dragging = Shortcuts {
+            dragging: true,
+            ..unified()
+        };
+        assert_eq!(
+            taken.decide(press(RETURN, 0), dragging, Open::Picker, false, false),
+            (Take::AfterListener, Effect::None)
+        );
+        assert_eq!(
+            taken.decide(release(RETURN), dragging, Open::Picker, false, false),
+            (Take::AfterListener, Effect::None)
+        );
+        assert_eq!(taken.0, 0);
+    }
+
+    #[test]
     fn reset_tap_clears_swallowed_keys_dropped_while_tap_was_disabled() {
         const SHIFT: u64 = 0x2_0000;
         TAKEN.lock().unwrap().0 = 1u128 << ESCAPE;
         reset_tap_with(SHIFT);
         assert_eq!(TAKEN.lock().unwrap().0, 0);
+        shift::watch_flags(SHIFT, true);
         assert!(
-            !shift::watch_flags(SHIFT, true),
+            !shift::complete_hold(1, SHIFT, true),
             "Shift already held when tap re-enables does not false-trigger Annotate"
         );
         shift::arm(0);
