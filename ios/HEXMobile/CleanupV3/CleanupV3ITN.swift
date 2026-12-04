@@ -1,7 +1,7 @@
 import Foundation
 
-/// Span categories emitted by Cleanup Tagger v2's BIO span head.
-nonisolated enum CleanupV2SpanKind: CaseIterable, Equatable, Sendable {
+/// Span categories emitted by Cleanup Tagger v3's BIO span head (`src/dictation/cleanup/v2/itn.rs`).
+nonisolated enum CleanupV3SpanKind: CaseIterable, Equatable, Sendable {
     case number
     case unit
     case email
@@ -9,11 +9,11 @@ nonisolated enum CleanupV2SpanKind: CaseIterable, Equatable, Sendable {
     case code
 }
 
-/// Deterministic inverse text normalization (ITN) grammars and dotted clock-time repair.
+/// Deterministic inverse text normalization (ITN) grammars (`src/dictation/cleanup/v2/itn.rs`).
 ///
-/// Mirrors `src/dictation/cleanup/v2/itn.rs` and `src/dictation/cleanup/v2/clock.rs`:
-/// only spans tagged by the model are formatted, and unrecognized spans stay as heard.
-nonisolated enum CleanupV2ITN {
+/// Only intact surviving spans tagged by the model are formatted; unrecognized spans return `nil`
+/// so the caller keeps the words as heard.
+nonisolated enum CleanupV3ITN {
     private static let onesTable: [String: UInt64] = [
         "zero": 0, "oh": 0, "one": 1, "two": 2, "three": 3, "four": 4,
         "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
@@ -97,27 +97,13 @@ nonisolated enum CleanupV2ITN {
     private static let leadRegex = try! NSRegularExpression(pattern: "^[(\\[{\"\u{201c}\u{2018}\u{2014}\u{2013}]+")
     private static let trailRegex = try! NSRegularExpression(pattern: "[,.?!:;)\\]}\u{201d}\u{2019}\"]+$")
 
-    // MARK: Clock-time constants (clock.rs)
-
-    private static let clockDotRegex = try! NSRegularExpression(
-        pattern: "^(\\d{1,2})\\.([0-5]\\d)(am|pm)?([,.?!;:]*)$"
-    )
-    private static let clockLeads: Set<String> = [
-        "at", "by", "around", "until", "till", "til", "before", "after", "since",
+    private static let quoteBracketScalars: Set<Unicode.Scalar> = [
+        "\"", "'", "(", ")", "[", "]", "{", "}", "\u{201c}", "\u{201d}", "\u{2018}", "\u{2019}", "`",
     ]
-    private static let clockMeridiems: Set<String> = [
-        "am", "pm", "a.m", "p.m", "a.m.", "p.m.",
+    private static let trailingPunctScalars: Set<Unicode.Scalar> = [
+        ",", ".", "?", "!", ";", ":",
     ]
-    private static let clockAmountLeads: Set<String> = [
-        "priced", "trading", "trades", "traded", "valued", "sold", "selling",
-        "costs", "cost", "rated", "capped", "pegged",
-    ]
-    private static let clockAmountFollowers: Set<String> = [
-        "percent", "percentage", "per", "times", "x", "a", "an", "each", "apiece", "points", "point",
-    ]
-
-    private static let quoteBrackets = CharacterSet(charactersIn: "\"\'()[]{}\u{201c}\u{201d}\u{2018}\u{2019}`")
-    private static let trailingPunct: Set<Character> = [",", ".", "?", "!", ";", ":"]
+    private static let clockAnchors: Set<String> = ["hours", "local", "utc", "gmt"]
 
     static func isDigitWord(_ word: String) -> Bool {
         if let value = onesTable[word] { return value < 10 }
@@ -129,28 +115,28 @@ nonisolated enum CleanupV2ITN {
         return value
     }
 
-    static func isOnes(_ word: String) -> Bool {
-        onesTable[word] != nil
-    }
-
-    static func isTens(_ word: String) -> Bool {
-        tensTable[word] != nil
-    }
-
     static func isAmountWord(_ word: String) -> Bool {
         unitsTable[word] != nil || currenciesTable[word] != nil
     }
 
-    /// Quotes and brackets stripped from both ends, trailing punctuation stripped, lowercased.
+    /// Quotes and brackets off both ends, trailing punctuation off, lowercased (`itn.rs::norm`).
     static func norm(_ token: String) -> String {
-        var result = token.trimmingCharacters(in: quoteBrackets)
-        while let last = result.last, trailingPunct.contains(last) {
-            result.removeLast()
+        let scalars = Array(token.unicodeScalars)
+        var start = 0
+        while start < scalars.count && quoteBracketScalars.contains(scalars[start]) {
+            start += 1
         }
-        if result.contains("\u{2019}") {
-            result = result.replacingOccurrences(of: "\u{2019}", with: "'")
+        var end = scalars.count
+        while end > start && quoteBracketScalars.contains(scalars[end - 1]) {
+            end -= 1
         }
-        return result.lowercased()
+        while end > start && trailingPunctScalars.contains(scalars[end - 1]) {
+            end -= 1
+        }
+        guard start < end else { return "" }
+        var view = String.UnicodeScalarView()
+        view.append(contentsOf: scalars[start..<end])
+        return String(view).lowercased()
     }
 
     private static func norms(_ tokens: [String]) -> [String] {
@@ -312,7 +298,7 @@ nonisolated enum CleanupV2ITN {
         guard words.count >= 2 else { return nil }
         var core = words
         var ampm = ""
-        if let last = core.last, ["am", "pm", "a.m.", "p.m."].contains(last) {
+        if let last = core.last, ["am", "pm", "a.m", "p.m"].contains(last) {
             ampm = core.removeLast().replacingOccurrences(of: ".", with: "")
         } else if core.count >= 3 {
             let tail0 = core[core.count - 2]
@@ -323,25 +309,57 @@ nonisolated enum CleanupV2ITN {
             }
         }
         guard !core.isEmpty else { return nil }
+        let clockAnchor = core.last.map { clockAnchors.contains($0) } ?? false
+        if clockAnchor {
+            core.removeLast()
+        }
+        guard !core.isEmpty else { return nil }
         func suffixed(_ text: String) -> String {
             ampm.isEmpty ? text : "\(text) \(ampm)"
         }
-        if core.count == 2 && core[1] == "o'clock" {
+        let secondNorm = core.count >= 2 ? core[1].replacingOccurrences(of: "\u{2019}", with: "'") : ""
+        if core.count == 2 && secondNorm == "o'clock" {
             return parseHour(core[0]).map { suffixed("\($0):00") }
         }
         if !ampm.isEmpty && core.count == 1 {
             return parseHour(core[0]).map { "\($0) \(ampm)" }
         }
         if core.count >= 2 {
-            guard let hh = parseHour(core[0]) else { return nil }
-            let rest = Array(core.dropFirst())
+            let split: Int
+            if core.count >= 3
+                && core[0] == "twenty"
+                && (core[1] == "one" || core[1] == "two" || core[1] == "three") {
+                split = 2
+            } else {
+                split = 1
+            }
+            let hh: UInt64
+            if ampm.isEmpty {
+                guard let parsed = intWords(Array(core[..<split])), parsed <= 23 else { return nil }
+                hh = parsed
+            } else {
+                guard split == 1, let parsed = parseHour(core[0]) else { return nil }
+                hh = parsed
+            }
+            if ampm.isEmpty && !clockAnchor && (hh == 19 || hh == 20) {
+                return nil
+            }
+            let rest = Array(core[split...])
+            guard !rest.isEmpty else { return nil }
             if rest[0] == "oh" && rest.count == 2 {
                 guard !ampm.isEmpty,
                       let mm = intWords(Array(rest.dropFirst())),
                       (1...9).contains(mm) else { return nil }
                 return String(format: "%llu:%02llu %@", hh, mm, ampm)
             }
-            guard let mm = intWords(rest), (10...59).contains(mm) else { return nil }
+            let explicitMinutes = rest.count == 1
+                && rest[0].utf8.count == 2
+                && rest[0].utf8.allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
+            guard let mm = intWords(rest),
+                  mm <= 59,
+                  explicitMinutes || mm >= 10 else {
+                return nil
+            }
             return suffixed(String(format: "%llu:%02llu", hh, mm))
         }
         return nil
@@ -468,9 +486,11 @@ nonisolated enum CleanupV2ITN {
         if let atIndex {
             let local = Array(normalized[..<atIndex])
             guard !local.isEmpty else { return nil }
-            for i in 0..<(max(0, local.count - 1)) {
-                if symbolsTable[local[i]] == nil && symbolsTable[local[i + 1]] == nil {
-                    return nil
+            if local.count >= 2 {
+                for i in 0..<(local.count - 1) {
+                    if symbolsTable[local[i]] == nil && symbolsTable[local[i + 1]] == nil {
+                        return nil
+                    }
                 }
             }
         }
@@ -486,7 +506,9 @@ nonisolated enum CleanupV2ITN {
             return nil
         }
         let tld = domain[domain.index(after: lastDot)...]
-        guard tld.count >= 2 && tld.allSatisfy(\.isLetter) else { return nil }
+        guard tld.unicodeScalars.count >= 2 && tld.unicodeScalars.allSatisfy(\.properties.isAlphabetic) else {
+            return nil
+        }
         return joined
     }
 
@@ -528,7 +550,7 @@ nonisolated enum CleanupV2ITN {
         return nil
     }
 
-    static func format(_ kind: CleanupV2SpanKind, tokens: [String]) -> String? {
+    static func format(_ kind: CleanupV3SpanKind, tokens: [String]) -> String? {
         switch kind {
         case .number: number(tokens)
         case .unit: unit(tokens)
@@ -538,8 +560,7 @@ nonisolated enum CleanupV2ITN {
         }
     }
 
-    /// Formats a span while preserving leading and trailing punctuation around it.
-    static func formatWithPunctuation(_ kind: CleanupV2SpanKind, tokens: [String]) -> String? {
+    static func formatWithPunctuation(_ kind: CleanupV3SpanKind, tokens: [String]) -> String? {
         guard !tokens.isEmpty else { return format(kind, tokens: tokens) }
         var cores = tokens
         var lead = ""
@@ -562,57 +583,5 @@ nonisolated enum CleanupV2ITN {
             cores[lastIndex] = String(last[..<range.lowerBound])
         }
         return format(kind, tokens: cores).map { "\(lead)\($0)\(trail)" }
-    }
-
-    // MARK: Dotted clock-time repair (clock.rs)
-
-    private static func clockTime(beforeLead: String, lead: String, word: String, next: String) -> String? {
-        let nsWord = word as NSString
-        guard let found = clockDotRegex.firstMatch(
-            in: word,
-            options: [],
-            range: NSRange(location: 0, length: nsWord.length)
-        ),
-              let hourRange = Range(found.range(at: 1), in: word),
-              let minuteRange = Range(found.range(at: 2), in: word),
-              let trailRange = Range(found.range(at: 4), in: word),
-              let hour = UInt32(word[hourRange]),
-              (1...23).contains(hour) else {
-            return nil
-        }
-        let minute = String(word[minuteRange])
-        let meridiem: String = if found.range(at: 3).location != NSNotFound,
-                                  let mRange = Range(found.range(at: 3), in: word) {
-            String(word[mRange])
-        } else {
-            ""
-        }
-        let trail = String(word[trailRange])
-        let follows = trail.isEmpty ? norm(next) : ""
-        if isAmountWord(follows) || clockAmountFollowers.contains(follows) {
-            return nil
-        }
-        let timed = !meridiem.isEmpty || clockMeridiems.contains(follows) || follows == "o'clock"
-        if !timed && (!clockLeads.contains(norm(lead)) || clockAmountLeads.contains(norm(beforeLead))) {
-            return nil
-        }
-        return "\(hour):\(minute)\(meridiem)\(trail)"
-    }
-
-    /// Rewrites dotted clock times ("at 2.30" -> "at 2:30") while leaving decimals and versions intact.
-    static func repairClockTimes(_ words: inout [String]) {
-        let read = words
-        for at in words.indices {
-            var lead = at >= 1 ? read[at - 1] : ""
-            var beforeLead = at >= 2 ? read[at - 2] : ""
-            if !lead.isEmpty && CleanupV2Decoder.endsSentence(lead) {
-                lead = ""
-                beforeLead = ""
-            }
-            let next = at + 1 < read.count ? read[at + 1] : ""
-            if let written = clockTime(beforeLead: beforeLead, lead: lead, word: read[at], next: next) {
-                words[at] = written
-            }
-        }
     }
 }

@@ -116,8 +116,8 @@ extension DictationController {
         let keyboardJobID: String?
         let preferences: DictationPipeline.Preferences
         let usesCleanup: Bool
-        /// Whether container-app Cleanup Tagger v2 is enabled for this capture.
-        let usesCleanupV2: Bool
+        /// Snapshot of the speech engine active when capture started, for cleanup ASR policy.
+        let engine: DictationEngine
         /// Whether the keyboard gets the raw transcript to learn from.
         let sharesHeard: Bool
         let copyToPasteboard: Bool

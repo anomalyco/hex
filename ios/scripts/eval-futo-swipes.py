@@ -254,7 +254,6 @@ def run_eval(args: argparse.Namespace) -> int:
     if args.ablate:
         env["TEST_RUNNER_HEX_FUTO_ABLATE"] = "1"
 
-    subprocess.run(["sh", str(IOS_DIR / "scripts/fetch-cleanup-model.sh")], cwd=IOS_DIR, env=env, check=True)
     subprocess.run(["xcodegen", "generate"], cwd=IOS_DIR, env=env, check=True)
 
     destination = resolve_destination(args.destination)
