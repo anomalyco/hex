@@ -2,6 +2,8 @@
 //! corner ticks, compact readout, and bottom capture bar drawn inside the
 //! picker overlay.
 
+use std::time::Duration;
+
 #[cfg(target_os = "macos")]
 use rune::{Cursor, Tx};
 use rune::{El, Live, Spring, TextStyle, Transition, el, row, text};
@@ -30,6 +32,20 @@ pub(crate) enum Look {
     Unified,
 }
 
+/// Cached window resolution under the pointer for Shift-to-Annotate.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AnnotateAim {
+    /// Windows have not loaded yet, or the pointer has only been seen over the
+    /// bottom capture bar since opening or crossing displays.
+    #[default]
+    Unresolved,
+    /// Windows loaded and the pointer is over empty desktop.
+    Desktop,
+    /// Windows loaded and `id` is the front-most window under the pointer.
+    Window(u32),
+}
+
 /// Whether the unified bar is aiming a screenshot or a recording.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,9 +54,9 @@ pub(crate) enum BarPurpose {
     Record,
 }
 
-/// A choice made on the unified capture bar.
+/// A choice or lifecycle signal emitted by the unified capture bar.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum BarAction {
     Purpose(BarPurpose),
     Target(Mode),
@@ -48,6 +64,9 @@ pub(crate) enum BarAction {
     Close,
     Microphone(String),
     SystemAudio(bool),
+    Dragging(bool),
+    MenuOpen(bool),
+    Dock(Option<(Option<u32>, f32)>),
 }
 
 /// The unified capture bar's state inside [`PickerState`].
@@ -60,6 +79,7 @@ pub(crate) struct Bar {
     pub microphones: Option<Vec<String>>,
     pub system_audio: bool,
     pub over: bool,
+    pub menu_open: bool,
     pub act: fn(BarAction),
 }
 
@@ -84,6 +104,9 @@ const KEYCAP: f32 = 20.0;
 /// The keycap sits concentric in its 32 pt button: radius 10 - 6 = `radius.sm`.
 #[cfg(target_os = "macos")]
 const KEYCAP_INSET: f32 = (toolbar::TOOL_H - KEYCAP) * 0.5;
+/// Footprint of the unified capture bar in the bottom overlay dock.
+#[cfg(target_os = "macos")]
+pub(crate) const BAR_SIZE: (f32, f32) = (toolbar::SIZE.0, CAPSULE.island_h);
 
 impl PickerState {
     pub(super) fn look(&self) -> Look {
@@ -103,53 +126,63 @@ impl PickerState {
         [x - half, y - half]
     }
 
-    #[cfg(target_os = "macos")]
-    fn bar_act(&self, action: BarAction) {
+    pub(super) fn bar_act(&self, action: BarAction) {
         if let Some(bar) = &self.unified {
             (bar.act)(action);
         }
     }
 
     pub(super) fn set_unified_drag(&self, dragging: bool) {
-        #[cfg(target_os = "macos")]
-        if self.unified.is_some() {
-            crate::screenshots::set_picker_dragging(dragging);
-        }
-        #[cfg(not(target_os = "macos"))]
-        let _ = dragging;
+        self.bar_act(BarAction::Dragging(dragging));
     }
 
     pub(super) fn reset_unified_over(&mut self) {
         if let Some(bar) = &mut self.unified {
             bar.over = false;
+            bar.menu_open = false;
         }
     }
 
     pub(super) fn unified_menu_open(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            self.unified.is_some() && toolbar::menu_open()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            false
-        }
+        self.unified.as_ref().is_some_and(|bar| bar.menu_open)
     }
 }
 
 impl super::PickerOverlay {
+    /// Atomically applies the session's bar, full-screen badge label, and
+    /// target `mode` if `current()` still holds on the main thread.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn set_bar(&self, bar: Option<Bar>) {
-        self.overlay.update(move |s, _| {
-            *s.annotate.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    pub(crate) fn open_session_if(
+        &self,
+        mode: Mode,
+        screen_label: &'static str,
+        bar: Option<Bar>,
+        current: impl FnOnce() -> bool + Send + 'static,
+    ) {
+        self.overlay.update(move |s, tx| {
+            if !current() {
+                return;
+            }
+            *s.annotate.lock().unwrap_or_else(|e| e.into_inner()) = AnnotateAim::Unresolved;
+            s.screen_label = screen_label;
             s.unified = bar;
+            s.want = Some(mode);
             s.restage();
+            tx.wake_after(Duration::ZERO);
         });
     }
 
+    /// Mutates the active unified bar if `current()` still holds on the main thread.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn update_bar(&self, f: impl FnOnce(&mut Bar) + Send + 'static) {
+    pub(crate) fn update_bar_if(
+        &self,
+        current: impl FnOnce() -> bool + Send + 'static,
+        f: impl FnOnce(&mut Bar) + Send + 'static,
+    ) {
         self.overlay.update(move |s, tx| {
+            if !current() {
+                return;
+            }
             if let Some(bar) = &mut s.unified {
                 f(bar);
                 tx.instant();
@@ -159,11 +192,36 @@ impl super::PickerOverlay {
 
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn annotate_target(&self) -> crate::capture_host::CaptureTarget {
-        self.annotate
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .unwrap_or(crate::capture_host::CaptureTarget::Pointer)
+        resolve_annotate_aim(
+            *self.annotate.lock().unwrap_or_else(|e| e.into_inner()),
+            resolve_window_under_pointer,
+        )
     }
+}
+
+pub(super) fn resolve_annotate_aim(
+    aim: AnnotateAim,
+    fallback_window: impl FnOnce() -> Option<u32>,
+) -> crate::capture_host::CaptureTarget {
+    match aim {
+        AnnotateAim::Window(id) => crate::capture_host::CaptureTarget::Window { id },
+        AnnotateAim::Desktop => crate::capture_host::CaptureTarget::Pointer,
+        AnnotateAim::Unresolved => fallback_window()
+            .map_or(crate::capture_host::CaptureTarget::Pointer, |id| {
+                crate::capture_host::CaptureTarget::Window { id }
+            }),
+    }
+}
+
+fn resolve_window_under_pointer() -> Option<u32> {
+    let pointer = scrawl_capture::screens::pointer()?;
+    let scale = crate::capture_host::pixels_per_point();
+    let at = pointer.map(|v| (v / scale) as f32);
+    let windows: Vec<super::Window> = scrawl_capture::capture::list_selectable_windows()
+        .iter()
+        .filter_map(super::Window::from_target)
+        .collect();
+    super::window_at(&windows, at).map(|w| w.id)
 }
 
 /// Tabular small-medium readout style for Area dimensions.
@@ -561,7 +619,11 @@ fn close_button(p: Paint) -> El {
         .radius(toolbar::TOOL_RADIUS)
         .hover(p.k.c.hover)
         .press(p.k.c.pressed)
-        .child(rune::icon(p.k.glyph.close, toolbar::ICON).color(p.muted()))
+        .child(
+            rune::icon(p.k.glyph.close, toolbar::ICON)
+                .color(p.muted())
+                .a11y_hidden(),
+        )
         .role("button")
         .label(tr("Close"))
         .help(tr("Close"))
@@ -582,15 +644,12 @@ fn purpose_track(p: Paint, active: BarPurpose) -> El {
             .key(key)
             .px(12.0)
             .center()
-            .child(label(name, surface::medium(), fg));
+            .child(label(name, surface::medium(), fg).a11y_hidden());
         if !on {
             seg = seg.hover(p.k.c.hover).press(p.k.c.pressed);
         }
         track = track.child(seg.role("radio").label(name).checked(on).hit().on_press(
             move |s: &mut PickerState| {
-                if let Some(bar) = &mut s.unified {
-                    bar.purpose = purpose;
-                }
                 s.bar_act(BarAction::Purpose(purpose));
             },
         ));
@@ -613,18 +672,16 @@ fn target_track(p: Paint, s: &PickerState, purpose: BarPurpose) -> El {
     ] {
         let on = active == Some(mode);
         let fg = if on { p.text() } else { p.muted() };
-        let mut inner = row()
-            .key("segment")
-            .size(toolbar::SEGMENT.0, toolbar::SEGMENT.1)
+        let mut seg = toolbar::segment(p, on)
+            .key(key)
+            .w(toolbar::SEGMENT.0)
             .center()
-            .radius(toolbar::SEGMENT_RADIUS)
-            .child(mark(Id::Mode(mode), toolbar::KIND_ICON, fg));
+            .child(mark(Id::Mode(mode), toolbar::KIND_ICON, fg).a11y_hidden());
         if !on {
-            inner = inner.hover(p.k.c.hover).press(p.k.c.pressed);
+            seg = seg.hover(p.k.c.hover).press(p.k.c.pressed);
         }
-        let seg = toolbar::segment(p, on).key(key).child(
-            inner
-                .role("radio")
+        track = track.child(
+            seg.role("radio")
                 .label(name)
                 .help(name)
                 .checked(on)
@@ -633,7 +690,6 @@ fn target_track(p: Paint, s: &PickerState, purpose: BarPurpose) -> El {
                     s.bar_act(BarAction::Target(mode));
                 }),
         );
-        track = track.child(seg);
     }
     track
 }
@@ -662,27 +718,37 @@ fn sound_button(p: Paint, bar: &Bar) -> El {
     } else {
         &crate::rune_ui::icons::MIC_OFF
     };
-    let mut button =
-        toolbar::menu_button(p, "audio", name).child(rune::icon(glyph, toolbar::ICON).color(fg));
+    let mut button = toolbar::menu_button(p, "audio", name)
+        .child(rune::icon(glyph, toolbar::ICON).color(fg).a11y_hidden());
     if bar.system_audio {
-        button = button
-            .child(rune::icon(&rune_theme_opencode::icons::WAVEFORM, toolbar::WAVEFORM).color(fg));
+        button = button.child(
+            rune::icon(&rune_theme_opencode::icons::WAVEFORM, toolbar::WAVEFORM)
+                .color(fg)
+                .a11y_hidden(),
+        );
     }
     button
-        .child(toolbar::chevron(p))
+        .child(toolbar::chevron(p).a11y_hidden())
         .on_press_tx(|s: &mut PickerState, tx| audio_menu(s, tx))
 }
 
 #[cfg(target_os = "macos")]
-fn audio_menu(s: &PickerState, tx: &mut Tx) {
-    let Some(bar) = &s.unified else {
-        return;
+fn audio_menu(s: &mut PickerState, tx: &mut Tx) {
+    let menu = {
+        let Some(bar) = &mut s.unified else {
+            return;
+        };
+        let microphones = bar.microphones.as_deref().unwrap_or(&[]);
+        let menu = toolbar::audio_popup(&bar.microphone, microphones, bar.system_audio);
+        bar.menu_open = true;
+        menu
     };
-    let microphones = bar.microphones.as_deref().unwrap_or(&[]);
-    let menu = toolbar::audio_popup(&bar.microphone, microphones, bar.system_audio);
-    toolbar::menu_opened(true);
+    s.bar_act(BarAction::MenuOpen(true));
     tx.popup_menu(menu, "audio", |s: &mut PickerState, picked, _| {
-        toolbar::menu_opened(false);
+        if let Some(bar) = &mut s.unified {
+            bar.menu_open = false;
+        }
+        s.bar_act(BarAction::MenuOpen(false));
         let Some(bar) = &mut s.unified else {
             return;
         };
@@ -709,6 +775,7 @@ fn annotate_button(p: Paint) -> El {
         .center()
         .radius(k.radius.sm)
         .fill(k.c.layer_02)
+        .a11y_hidden()
         .child(
             text("⇧")
                 .font(k.ty.small_medium)
@@ -731,7 +798,8 @@ fn annotate_button(p: Paint) -> El {
             text(tr("Annotate"))
                 .font(p.row_title())
                 .color(p.muted())
-                .group_color(p.text()),
+                .group_color(p.text())
+                .a11y_hidden(),
         )
         .role("button")
         .label(tr("Annotate"))
