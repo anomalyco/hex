@@ -9,9 +9,34 @@ struct TypingLogsView: View {
     @State private var counts: [String: Int] = [:]
     @State private var confirmingDelete = false
 
+    #if HEX_RESEARCH
+    @State private var researchPreview: ResearchPreviewItem?
+    @State private var researchError: String?
+    @State private var readingResearch = false
+    #endif
+
     var body: some View {
         NavigationStack {
             List {
+                #if HEX_RESEARCH
+                Section {
+                    Button("Drop last 60s session") {
+                        readingResearch = true
+                        researchError = nil
+                        Task {
+                            do { researchPreview = try await ResearchSession.lastMinute() }
+                            catch let failure as ResearchSieve.Failure { researchError = failure.localizedDescription }
+                            catch { researchError = "Couldn’t read the local session. Dismiss the keyboard and try again." }
+                            readingResearch = false
+                        }
+                    }
+                    .disabled(readingResearch)
+                    if readingResearch { ProgressView("Reading local touches…") }
+                    if let researchError { Text(researchError).foregroundStyle(.red) }
+                } footer: {
+                    Text("Preview a zero-prose drop from the latest keyboard session in the last minute.")
+                }
+                #endif
                 Section {
                     if days.isEmpty {
                         Text("No logs yet")
@@ -58,6 +83,9 @@ struct TypingLogsView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear(perform: reload)
+        #if HEX_RESEARCH
+        .sheet(item: $researchPreview) { ResearchPreview(item: $0) }
+        #endif
     }
 
     private func row(_ day: TypingLogDay) -> some View {

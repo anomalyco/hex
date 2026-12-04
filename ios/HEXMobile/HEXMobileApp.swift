@@ -47,6 +47,9 @@ struct HEXMobileApp: App {
             } else if let hostedScene = HostedKeyboardConversationStage.requestedScene {
                 HostedKeyboardConversationStage(scene: hostedScene, dictation: dictation)
             } else {
+                #if HEX_RESEARCH
+                TypingLabView()
+                #else
                 ContentView(
                     dictation: dictation,
                     openedFromKeyboard: $openedFromKeyboard,
@@ -94,6 +97,7 @@ struct HEXMobileApp: App {
                         dictation.startKeyboardParakeetDownloadIfWanted()
                     }
                 }
+                #endif
             }
         }
     }
