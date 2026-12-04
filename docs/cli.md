@@ -611,6 +611,8 @@ meeting.state       idle | starting | recording | stopping | transcribing
 meeting.id          the recording's meeting id while recording or stopping (and, with Labs ›
                     Meeting events for other apps on, while transcribing), else null;
                     older Hex omits it
+meeting.transcription  {"transcribed_ms", "total_ms"} while transcribing with Labs › Meeting
+                    status in the API on and audio left to read; absent otherwise
 model               the saved selection; installed is about that model
 model.backend       {"kind", "device", "crash_fallback"} for the model actually loaded, or null before a
                     load and once it unloads; kind is cpu, vulkan, cuda, rocm, metal, or another backend's

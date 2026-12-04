@@ -286,6 +286,9 @@ pub struct LabsSettings {
     /// reminder's on macOS) 30 s after its call app leaves the microphone, as
     /// Always record's Stop when the call ends does.
     pub stop_any_call_recording: bool,
+    /// The local API reports a recording meeting's levels and its final
+    /// transcript's progress (Labs › Meeting status in the API).
+    pub meeting_api_status: bool,
     /// A meeting recording can leave the microphone out of its track while
     /// the call's own audio keeps recording and transcribing (macOS; Labs ›
     /// Mute the microphone while recording).
@@ -685,6 +688,7 @@ impl Default for LabsSettings {
             screenshots: false,
             copy_capture_zip: false,
             stop_any_call_recording: false,
+            meeting_api_status: false,
             meeting_microphone_mute: false,
             hide_meeting_menu_bar_timer: false,
             meet_app_speaker_names: false,

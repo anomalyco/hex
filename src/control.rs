@@ -701,6 +701,18 @@ pub struct MeetingReport {
     pub id: Option<String>,
     pub title: Option<String>,
     pub elapsed_seconds: Option<u64>,
+    /// While `transcribing` with Labs › Meeting status in the API on: how
+    /// much of the recording the final transcript has covered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcription: Option<TranscriptionProgress>,
+}
+
+/// The audio a meeting's final transcript has covered, out of what it reads
+/// again after the stop (tracks the live transcript finished count for none).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct TranscriptionProgress {
+    pub transcribed_ms: u64,
+    pub total_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]

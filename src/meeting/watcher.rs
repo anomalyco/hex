@@ -948,6 +948,7 @@ fn start_recording(
     // recording. Every recording begins with the microphone in.
     reminders.scheduler.clear();
     crate::meeting::capture::set_microphone_muted(false);
+    crate::meeting::capture::reset_track_activity();
     crate::meeting::radar::set_playback_muted(false);
     if automatic {
         tracing::info!(

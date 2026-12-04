@@ -1477,6 +1477,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Stop every call recording when the call ends", "Arama bittiğinde her arama kaydını durdur"),
     ("Also stop an offered, calendar, or by-hand call recording 30 s after its call app leaves the microphone, even with Stop when the call ends off", "Arama bittiğinde durdur kapalı olsa bile önerilen, takvimden veya elle başlatılan arama kaydını, arama uygulaması mikrofonu bıraktıktan 30 s sonra durdurun"),
     ("Also stop an offered or by-hand call recording 30 s after its call app leaves the microphone, even with Stop when the call ends off", "Arama bittiğinde durdur kapalı olsa bile önerilen veya elle başlatılan arama kaydını, arama uygulaması mikrofonu bıraktıktan 30 s sonra durdurun"),
+    ("Meeting status in the API", "API'de toplantı durumu"),
+    ("Apps that use Hex's local API can read a recording meeting's microphone and system audio levels, and how far its transcript has got", "Hex'in yerel API'sini kullanan uygulamalar kaydedilen bir toplantının mikrofon ve sistem sesi seviyelerini ve dökümünün ne kadar ilerlediğini okuyabilir"),
     ("Indicator on any display", "Gösterge herhangi bir ekranda"),
     ("Drag the meeting recording indicator to another display and it stays there", "Toplantı kaydı göstergesini başka bir ekrana sürükleyin, orada kalır"),
     ("Suggested", "Önerilen"),

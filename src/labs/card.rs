@@ -95,6 +95,7 @@ impl Feature {
             Self::IndicatorFollowsMouse => "Indicator follows mouse",
             Self::VoiceIsolation => "Voice isolation",
             Self::StopAnyCallRecording => "Stop every call recording when the call ends",
+            Self::MeetingApiStatus => "Meeting status in the API",
             Self::ClipboardPhrase => "Clipboard phrase",
             Self::MeetingMicrophoneMute => "Mute the microphone while recording",
             Self::ConfirmLongCancels => "Confirm long cancels",
@@ -379,6 +380,9 @@ impl Feature {
             }
             Self::StopAnyCallRecording => {
                 "Also stop an offered, calendar, or by-hand call recording 30 s after its call app leaves the microphone, even with Stop when the call ends off"
+            }
+            Self::MeetingApiStatus => {
+                "Apps that use Hex's local API can read a recording meeting's microphone and system audio levels, and how far its transcript has got"
             }
             Self::ClipboardPhrase => {
                 "Say \"my clipboard\" while dictating and Hex pastes what you copied there, in quotes"

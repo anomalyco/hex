@@ -1184,6 +1184,8 @@ impl Pump {
     fn controller_event(&mut self, event: ControllerEvent) {
         self.capsules.event(&event);
         crate::meeting::finished_events::follow(&self.meeting_state, &event);
+        // The shared recording state the local API reads.
+        crate::meeting::active::mirror_event(&event);
         match event {
             ControllerEvent::Offer(..)
             | ControllerEvent::OfferWithdrawn(_)
