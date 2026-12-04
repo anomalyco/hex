@@ -263,6 +263,7 @@ pub(in crate::rune_ui) fn keycap(
         );
     col()
         .key(format!("keycap{index}"))
+        .motion_intent(rune::MotionIntent::BOUNCE)
         .h(size.height())
         .pt(travel)
         .motion(if down { KEY_DOWN } else { KEY_UP })

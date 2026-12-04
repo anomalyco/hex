@@ -3276,6 +3276,7 @@ fn the_style_menu_shows_every_name_whole_beside_its_hint() {
     settle(&mut rt);
     tap(&mut rt, "dictation-style-choice-field-trigger");
     let names = ["Polished", "Casual", "Notes", "Verbatim"];
+    let mut lefts = Vec::new();
     let mut widths = Vec::new();
     for (index, name) in names.iter().enumerate() {
         let label = element(
@@ -3288,18 +3289,22 @@ fn the_style_menu_shows_every_name_whole_beside_its_hint() {
             &format!("dictation-style-choice-item{index}/content/text/description"),
         );
         assert!(hint.text.is_some());
+        assert_eq!(hint.rect[0], label.rect[0], "the hint aligns with the name");
         assert_eq!(hint.rect[2], label.rect[2], "the hint shares the column");
+        assert!(
+            hint.rect[1] >= label.rect[1] + label.rect[3],
+            "the hint stacks under the name"
+        );
+        lefts.push(label.rect[0]);
         widths.push(label.rect[2]);
     }
     assert!(
-        widths
-            .windows(2)
-            .all(|pair| (pair[0] - pair[1]).abs() < 0.5),
-        "the names share one column: {widths:?}"
+        lefts.windows(2).all(|pair| (pair[0] - pair[1]).abs() < 0.5),
+        "the names share one left edge: {lefts:?}"
     );
     assert!(
-        widths[0] >= 100.0,
-        "the name column fits the longest name: {widths:?}"
+        widths.iter().all(|&w| w >= 100.0),
+        "every name column fits the longest name: {widths:?}"
     );
 }
 

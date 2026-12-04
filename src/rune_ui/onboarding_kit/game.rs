@@ -1060,7 +1060,7 @@ fn render<S: 'static>(p: Paint, g: &Play, t: f64, reduced: bool, look: &Look<'_,
         .size(STAGE_W, STAGE_H)
         // The screen shake: a kick along the last word's heading under
         // noise, whose steps can be a jump from one frame to the next.
-        .motion_intent(MotionIntent::KICK | MotionIntent::STEP)
+        .motion_intent(MotionIntent::KICK | MotionIntent::STEP | MotionIntent::COMPOSITE)
         .offset(shake[0], shake[1])
         .rotate(tilt)
         .offset_motion(Anim::INSTANT)
