@@ -3,24 +3,42 @@
 //!
 //! Uses [`super::mac_drop`] so dragged thumbnail cards (`DragItem::within_app()`)
 //! can land on the panel's Trash zone while unrelated files are ignored.
+//!
+//! AppKit draws the dragged card in its own window above every other, so
+//! the card would cover the zone it's dragged onto. As the pointer closes
+//! in ([`trash_zone::Pull`]), the destination shrinks that picture about the
+//! pointer (`enumerateDraggingItems…`, AppKit's own way for a destination
+//! to restyle a drag, undone by itself when the drag leaves), and a release
+//! over the zone hands the picture's last frame to the overlay, which draws
+//! it on into the bin ([`super::trash_motion`]).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::ptr::NonNull;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use objc2::rc::autoreleasepool;
-use objc2::runtime::{AnyObject, Bool, Sel};
-use objc2::sel;
-use objc2_foundation::{NSArray, NSString};
+use objc2::runtime::{AnyClass, AnyObject, Bool, Sel};
+use objc2::{ClassType, MainThreadMarker, msg_send, sel};
+use objc2_app_kit::{NSApplication, NSDraggingItem, NSEvent, NSPasteboardItem, NSView};
+use objc2_foundation::{NSArray, NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
 use super::mac_drop::{
     FILE_URL, NS_DRAG_OPERATION_COPY, NS_DRAG_OPERATION_NONE, attach_content_view, drag_location,
     drag_pasteboard, drag_view, file_path,
 };
-use super::{CARDS, CardKey, trash_zone};
+use super::trash_zone::{self, Pull};
+use super::{CARDS, files};
+
+/// The cards' panel, for [`pointer`]; 0 before it's made.
+static WINDOW: AtomicU32 = AtomicU32::new(0);
 
 /// Registers card drag-to-Trash handling on the cards overlay panel identified
 /// by `window_number`.
 pub(super) fn attach(window_number: Option<u32>) {
+    if let Some(number) = window_number {
+        WINDOW.store(number, Ordering::Release);
+    }
     attach_content_view(
         window_number,
         "HexCardTrash_",
@@ -34,10 +52,6 @@ pub(super) fn attach(window_number: Option<u32>) {
                 b.add_method(
                     sel!(draggingUpdated:),
                     updated as unsafe extern "C" fn(_, _, _) -> _,
-                );
-                b.add_method(
-                    sel!(draggingExited:),
-                    exited as unsafe extern "C" fn(_, _, _),
                 );
                 b.add_method(
                     sel!(prepareForDragOperation:),
@@ -56,6 +70,27 @@ pub(super) fn attach(window_number: Option<u32>) {
     );
 }
 
+/// Where the pointer is on the cards' panel, in its points from the top
+/// left, wherever on the display it is: macOS reports a drag to the panel
+/// only over its hit regions, and the zone watches the card come from
+/// further off. Main thread only; none before the panel is made.
+pub(super) fn pointer() -> Option<[f32; 2]> {
+    let number = WINDOW.load(Ordering::Acquire);
+    if number == 0 {
+        return None;
+    }
+    let mtm = MainThreadMarker::new()?;
+    autoreleasepool(|_| {
+        let window =
+            NSApplication::sharedApplication(mtm).windowWithWindowNumber(number as isize)?;
+        let frame = window.frame();
+        let at = NSEvent::mouseLocation();
+        Some([
+            (at.x - frame.origin.x) as f32,
+            (frame.origin.y + frame.size.height - at.y) as f32,
+        ])
+    })
+}
 fn pasteboard_file(info: &AnyObject) -> Option<PathBuf> {
     // SAFETY: `info` is a live `NSDraggingInfo` passed by AppKit on the main thread.
     let pb = unsafe { drag_pasteboard(info) }?;
@@ -71,64 +106,108 @@ fn pasteboard_file(info: &AnyObject) -> Option<PathBuf> {
     None
 }
 
-fn set_hover(over: bool) {
-    if !trash_zone::set_hover(over) {
-        return;
-    }
-    if let Some(overlay) = CARDS.get() {
-        overlay.update(move |s, tx| s.trash_hover(over, tx));
-    }
+/// Shows the drag's picture at `frame` (the panel's points, from the top
+/// left). AppKit puts it back by itself once the drag leaves the panel.
+///
+/// # Safety
+/// `view` is the panel's content view and `info` a live `NSDraggingInfo`,
+/// on the main thread inside a dragging-destination callback.
+unsafe fn restyle(view: &NSView, info: &AnyObject, [x, y, w, h]: [f32; 4]) {
+    let top = if view.isFlipped() {
+        f64::from(y)
+    } else {
+        view.bounds().size.height - f64::from(y + h)
+    };
+    let frame = NSRect::new(
+        NSPoint::new(f64::from(x), top),
+        NSSize::new(f64::from(w.max(1.0)), f64::from(h.max(1.0))),
+    );
+    let class: &AnyClass = NSPasteboardItem::class();
+    // SAFETY: a class is an object; AppKit reads the array as `NSArray<Class>`.
+    let class: &AnyObject = unsafe { &*std::ptr::from_ref(class).cast::<AnyObject>() };
+    let classes = NSArray::from_slice(&[class]);
+    let options = NSDictionary::<NSString, AnyObject>::new();
+    let block = block2::RcBlock::new(
+        move |item: NonNull<NSDraggingItem>, _index: isize, _stop: *mut Bool| {
+            // SAFETY: AppKit passes a live `NSDraggingItem` for the call.
+            let item = unsafe { item.as_ref() };
+            // Its own picture, drawn to fill the new frame.
+            let contents = item
+                .imageComponents()
+                .and_then(|components| components.firstObject())
+                .and_then(|component| component.contents());
+            match contents {
+                // SAFETY: `contents` is the image AppKit already draws for it.
+                Some(contents) => unsafe {
+                    item.setDraggingFrame_contents(frame, Some(&contents));
+                },
+                None => item.setDraggingFrame(frame),
+            }
+        },
+    );
+    // SAFETY: the selector and argument types are `NSDraggingInfo`'s; the
+    // block doesn't escape the call.
+    let _: () = unsafe {
+        msg_send![
+            info,
+            enumerateDraggingItemsWithOptions: 0usize,
+            forView: view,
+            classes: &*classes,
+            searchOptions: &*options,
+            usingBlock: &*block,
+        ]
+    };
 }
 
-unsafe fn drag_over(this: &AnyObject, info: &AnyObject) -> bool {
-    // SAFETY: `this` is our subclassed `NSView` and `info` is a live `NSDraggingInfo`.
-    let point = unsafe { drag_location(drag_view(this), info) };
-    pasteboard_file(info).is_some_and(|path| trash_zone::over(point, &path))
+/// What the drag `info` over the panel asks of the zone, its picture
+/// restyled to match; none for anything but the dragged card's own file.
+///
+/// # Safety
+/// `this` is the subclassed content view and `info` a live `NSDraggingInfo`.
+unsafe fn drag_pull(this: &AnyObject, info: &AnyObject) -> Option<Pull> {
+    // SAFETY: the caller's.
+    let view = unsafe { drag_view(this) };
+    let point = unsafe { drag_location(view, info) };
+    let before = trash_zone::pull().is_some_and(|pull| pull.shrunk);
+    let pull = trash_zone::track_file(point, &pasteboard_file(info)?)?;
+    // Back to full size on the way out, too.
+    if pull.shrunk || before {
+        // SAFETY: the caller's.
+        unsafe { restyle(view, info, pull.frame) };
+    }
+    Some(pull)
+}
+
+fn operation(pull: Option<Pull>) -> usize {
+    if pull.is_some_and(|pull| pull.locked) {
+        NS_DRAG_OPERATION_COPY
+    } else {
+        NS_DRAG_OPERATION_NONE
+    }
 }
 
 unsafe extern "C" fn entered(this: &AnyObject, _sel: Sel, info: &AnyObject) -> usize {
     catch_unwind(AssertUnwindSafe(|| {
-        autoreleasepool(|_| {
-            // SAFETY: AppKit passed live `this` and `info` on the main thread.
-            let over = unsafe { drag_over(this, info) };
-            set_hover(over);
-            if over {
-                NS_DRAG_OPERATION_COPY
-            } else {
-                NS_DRAG_OPERATION_NONE
-            }
-        })
+        // SAFETY: AppKit passed live `this` and `info` on the main thread.
+        autoreleasepool(|_| operation(unsafe { drag_pull(this, info) }))
     }))
     .unwrap_or(NS_DRAG_OPERATION_NONE)
 }
 
 unsafe extern "C" fn updated(this: &AnyObject, _sel: Sel, info: &AnyObject) -> usize {
     catch_unwind(AssertUnwindSafe(|| {
-        autoreleasepool(|_| {
-            // SAFETY: AppKit passed live `this` and `info` on the main thread.
-            let over = unsafe { drag_over(this, info) };
-            set_hover(over);
-            if over {
-                NS_DRAG_OPERATION_COPY
-            } else {
-                NS_DRAG_OPERATION_NONE
-            }
-        })
+        // SAFETY: AppKit passed live `this` and `info` on the main thread.
+        autoreleasepool(|_| operation(unsafe { drag_pull(this, info) }))
     }))
     .unwrap_or(NS_DRAG_OPERATION_NONE)
-}
-
-unsafe extern "C" fn exited(_this: &AnyObject, _sel: Sel, _info: *mut AnyObject) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        set_hover(false);
-    }));
 }
 
 unsafe extern "C" fn prepare(this: &AnyObject, _sel: Sel, info: &AnyObject) -> Bool {
     catch_unwind(AssertUnwindSafe(|| {
         autoreleasepool(|_| {
             // SAFETY: AppKit passed live `this` and `info` on the main thread.
-            Bool::new(unsafe { drag_over(this, info) })
+            let pull = unsafe { drag_pull(this, info) };
+            Bool::new(pull.is_some_and(|pull| pull.locked))
         })
     }))
     .unwrap_or(Bool::NO)
@@ -137,19 +216,24 @@ unsafe extern "C" fn prepare(this: &AnyObject, _sel: Sel, info: &AnyObject) -> B
 unsafe extern "C" fn perform(this: &AnyObject, _sel: Sel, info: &AnyObject) -> Bool {
     catch_unwind(AssertUnwindSafe(|| {
         autoreleasepool(|_| {
-            set_hover(false);
             // SAFETY: `this` is our subclassed `NSView` and `info` is a live `NSDraggingInfo`.
             let point = unsafe { drag_location(drag_view(this), info) };
             let Some(path) = pasteboard_file(info) else {
                 return Bool::NO;
             };
-            let Some(id) = trash_zone::take_if_over(point, &path) else {
+            let Some((id, from)) = trash_zone::take(point, &path) else {
                 return Bool::NO;
             };
             let Some(overlay) = CARDS.get() else {
                 return Bool::NO;
             };
-            overlay.update(move |s, tx| s.act(id, CardKey::Trash, tx));
+            // AppKit's picture goes with the drop; the overlay draws it on
+            // from there, into the bin.
+            overlay.update(move |s, tx| {
+                if let Some(path) = s.swallow(id, from, tx) {
+                    files::trash(path);
+                }
+            });
             Bool::YES
         })
     }))

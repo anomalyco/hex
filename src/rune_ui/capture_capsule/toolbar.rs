@@ -231,7 +231,7 @@ pub(super) const WAVEFORM: f32 = 16.0;
 pub(super) const GROUP_GAP: f32 = 6.0;
 /// A segment of the kind control.
 pub(super) const SEGMENT: (f32, f32) = (36.0, TOOL_H - 2.0 * TRACK_PAD);
-const TRACK_PAD: f32 = 2.0;
+pub(super) const TRACK_PAD: f32 = 2.0;
 const TRACK_RADIUS: f32 = TOOL_RADIUS;
 pub(super) const SEGMENT_RADIUS: f32 = TRACK_RADIUS - TRACK_PAD;
 const CHEVRON: f32 = 11.0;

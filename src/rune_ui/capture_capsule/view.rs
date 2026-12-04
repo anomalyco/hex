@@ -232,6 +232,8 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
                 .hit()
                 .on_press_tx(press(id))
         }
+        // Labs › Unified capture: the pen names the mode it draws in.
+        Id::Pen if surface.badge => badge::chip(p, base, shown),
         // The recording's toolbar: the pen, lit with the accent while
         // drawing. Later tools join it, before the divider.
         Id::Pen => {
