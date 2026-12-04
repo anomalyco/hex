@@ -188,7 +188,7 @@ targets:
       - path: ../tests/fixtures/hex-words
         type: folder
         buildPhase: resources
-      # Cleanup v2 parity fixtures shared with Rust (CleanupV2Tests).
+      # Cleanup BPE tokenizer parity fixtures shared with Rust (CleanupV3Tests).
       - path: ../src/dictation/cleanup/v2/fixtures
         type: folder
         buildPhase: resources

@@ -54,9 +54,13 @@ nonisolated enum SpokenCleanupRules {
 
     /// `text` with its fillers and spoken corrections removed, or `text` itself when
     /// nothing goes or the language has no rules.
+    static func words(in text: String) -> [String] {
+        text.split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
     static func clean(_ text: String, language: String?) -> String {
         guard let rules = rules(for: language) else { return text }
-        let words = CleanupTagger.words(in: text)
+        let words = Self.words(in: text)
         var cleaned = removingFillers(words, rules: rules, language: language)
         cleaned = resolvingCorrections(cleaned, rules: rules)
         return cleaned == words ? text : cleaned.joined(separator: " ")
@@ -96,7 +100,7 @@ nonisolated enum SpokenCleanupRules {
             index = end + 1
         }
         guard deletes.contains(true) else { return input }
-        return CleanupTagger.words(in: CleanupReconstruction.reconstruct(words, deletes: deletes))
+        return Self.words(in: CleanupReconstruction.reconstruct(words, deletes: deletes))
     }
 
     /// A sound like "eh", unless it asks or exclaims ("¿eh?", "¡Eh, tú!").
@@ -126,7 +130,7 @@ nonisolated enum SpokenCleanupRules {
             for position in found.start...found.markerEnd {
                 deletes[position] = true
             }
-            words = CleanupTagger.words(in: CleanupReconstruction.reconstruct(words, deletes: deletes))
+            words = Self.words(in: CleanupReconstruction.reconstruct(words, deletes: deletes))
             from = found.start + 1
         }
         return words

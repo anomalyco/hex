@@ -359,37 +359,48 @@ impl ContextSnapshot {
     #[cfg(target_os = "macos")]
     pub fn capture_for_meeting(canonical_bundle_id: &str) -> Result<Self> {
         if let Some(browser) = ScriptableBrowser::from_bundle_id(canonical_bundle_id) {
-            match browser.meeting_tab() {
-                Ok(Some((browser_url, window_title))) => {
-                    return Ok(Self {
-                        transcription_model: None,
-                        application: Some(browser.name.into()),
-                        browser_url: Some(browser_url),
-                        window_title,
-                        input_revision: None,
-                        screen_terms: Vec::new(),
-                        caret_text: None,
-                        bundle_name: None,
-                    });
-                }
-                Ok(None) => {}
-                Err(error) => browser.warn_once(&error),
-            }
-            // The dictionary didn't answer (Automation not allowed, a
-            // browser whose script fails): read the page from the browser's
-            // own web area through Accessibility, even behind another app.
+            let front = browser.meeting_tab().unwrap_or_else(|error| {
+                browser.warn_once(&error);
+                None
+            });
             let pid = autoreleasepool(|_| {
                 crate::microphone_activity::running_application_by_bundle_id(browser.bundle_id)
                     .map(|(pid, _)| pid)
             });
+            let pages = || {
+                pid.map(|pid| {
+                    crate::accessibility::browser_and_web_app_pages(pid, browser.bundle_id)
+                })
+                .unwrap_or_default()
+            };
+            // The front tab is a normal window's, never an installed web
+            // app's (Google Meet's), so a call another window shows outranks
+            // it (#3417).
+            if let Some(front) = front {
+                let (browser_url, window_title) =
+                    crate::meeting::detection::front_tab_or_call_page(front, pages);
+                return Ok(Self {
+                    transcription_model: None,
+                    application: Some(browser.name.into()),
+                    browser_url,
+                    window_title,
+                    input_revision: None,
+                    screen_terms: Vec::new(),
+                    caret_text: None,
+                    bundle_name: None,
+                });
+            }
+            // The dictionary didn't answer (Automation not allowed, a
+            // browser whose script fails): read the page from the browser's
+            // own web area through Accessibility, even behind another app.
             // Chromium browsers behind another app expose no focused element,
             // and Arc's chrome sits between its windows and the page, so every
             // window's web areas and titles are read (`browser_page`), and a
             // Meet tab's title still names the call when no address does
             // (#827, #831). The browser's own window is reported rather than
             // the app in front.
-            if let Some(pid) = pid {
-                let pages = crate::accessibility::browser_pages(pid);
+            if pid.is_some() {
+                let pages = pages();
                 // A call's tab title outranks another tab's address; the
                 // rule is shared with Windows (`detection::call_page`).
                 let (url, title) = crate::meeting::detection::call_page(&pages);

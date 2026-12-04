@@ -159,15 +159,14 @@ The weights are provided as-is, without warranties, as the licence states.
 
 ## Cleanup Tagger
 
-Hex's cleanup tagger is Hex's own model, fine-tuned from Google's
-`bert_uncased_L-4_H-512_A-8` (https://github.com/google-research/bert), which
-is licensed under the Apache License 2.0. On macOS, Hex downloads
-`HexCleanupTagger-1.mlpackage.zip` from
-https://github.com/anomalyco/hex/releases/tag/ios-model-cleanup-tagger-1 only
-while Labs › Clean up what I say is on; it does not ship the weights. The
-model's word list, BERT's uncased vocabulary
-(`ios/HEXKeyboard/CleanupTagger/HexCleanupTaggerVocab.txt`), is part of the
-macOS app.
+Hex's cleanup tagger (`CleanupTaggerV3.1`) is Hex's own model, fine-tuned from
+Answer.AI's ModernBERT (`ModernBERT-base`,
+https://huggingface.co/answerdotai/ModernBERT-base), which is licensed under
+the Apache License 2.0. Hex downloads `HexCleanupTagger-3-macos.zip` (macOS and
+iOS) or `HexCleanupTagger-3-onnx.zip` (Windows and Linux) from
+https://github.com/anomalyco/hex/releases/tag/model-cleanup-tagger-3 only while
+Clean up what I say is on; it does not ship the weights in the app or keyboard
+bundle.
 
 License: https://www.apache.org/licenses/LICENSE-2.0
 

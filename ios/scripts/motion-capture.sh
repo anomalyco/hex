@@ -11,7 +11,6 @@ out=${LEASE_OUT:-${TMPDIR:-/tmp}/hex-motion}
 dd=${SIM_DD:-${TMPDIR:-/tmp}/hex-motion-dd}
 mkdir -p "$out"
 command -v xcodegen >/dev/null || brew install xcodegen
-scripts/fetch-cleanup-model.sh || exit 66
 xcodegen generate >/dev/null || exit 67
 xcodebuild build -project HEXMobile.xcodeproj -scheme HEXMobile -destination "id=$SIM_UDID" \
   -derivedDataPath "$dd" -quiet > "$out/build.log" 2>&1 || { grep -E "error:" "$out/build.log" | head -20; exit 65; }

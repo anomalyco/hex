@@ -1004,9 +1004,15 @@ final class DictationControllerTests: XCTestCase {
     /// Intelligence's cleanup), so every style and Lowercase come out the same on both paths,
     /// with Clean up what I say off and on.
     func testInKeyboardDictationWritesEachStyleAsTheAppDoes() async throws {
-        let tagger = CleanupTaggerSettings()
-        let wasEnabled = tagger.isEnabled
-        defer { tagger.isEnabled = wasEnabled }
+        let tagger = CleanupTaggerSettings(defaults: defaults)
+        let emptyCleanupDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hex-empty-cleanup-\(UUID().uuidString)", isDirectory: true)
+        let unloadedCleanup = CleanupV3Engine(
+            directory: emptyCleanupDir,
+            modelsDirectory: emptyCleanupDir,
+            usesDefaultDirectory: false,
+            observeMemoryWarnings: false
+        )
         let heard = "Um, buy milk. Call the dentist about the iphone, no wait, the ipad."
         let audio = FakeAudioManager()
         let transcriber = ControlledTranscriber()
@@ -1023,6 +1029,8 @@ final class DictationControllerTests: XCTestCase {
             now: { 97_000 },
             autoPrepareOnInit: false,
             cleanupSettings: AppleIntelligenceCleanupSettings(defaults: defaults),
+            cleanupTagger: unloadedCleanup,
+            cleanupTaggerSettings: tagger,
             customVocabularySettings: vocabulary,
             lowercaseSettings: lowercase,
             typingJournalSettings: TypingJournalSettings(defaults: defaults)
@@ -1044,7 +1052,8 @@ final class DictationControllerTests: XCTestCase {
                     style: style,
                     language: "en-US",
                     vocabulary: vocabulary.activeTerms,
-                    lowercase: lower
+                    lowercase: lower,
+                    cleanupTagger: cleanup
                 ).run(heard).formatted
                 XCTAssertEqual(keyboard, controller.transcript, "\(style), cleanup \(cleanup), lowercase \(lower)")
                 outputs.append(keyboard)
@@ -1073,9 +1082,7 @@ final class DictationControllerTests: XCTestCase {
     /// say and Format lists on (TestFlight, Nov 20: "Test three." in the keyboard, "test 123"
     /// in the app).
     func testACountReadsTheSameFromTheAppAndTheKeyboard() async throws {
-        let tagger = CleanupTaggerSettings()
-        let wasEnabled = tagger.isEnabled
-        defer { tagger.isEnabled = wasEnabled }
+        let tagger = CleanupTaggerSettings(defaults: defaults)
         tagger.isEnabled = true
         let audio = FakeAudioManager()
         let transcriber = ControlledTranscriber()
@@ -1089,6 +1096,7 @@ final class DictationControllerTests: XCTestCase {
             now: { 97_500 },
             autoPrepareOnInit: false,
             cleanupSettings: AppleIntelligenceCleanupSettings(defaults: defaults),
+            cleanupTaggerSettings: tagger,
             customVocabularySettings: CustomVocabularySettings(defaults: defaults),
             lowercaseSettings: lowercase,
             listSettings: DictationListSettings(defaults: defaults),
@@ -1302,12 +1310,25 @@ final class DictationControllerTests: XCTestCase {
     /// Clean up what I say reads its switch from the App Group at the call site, so this
     /// sets the real switch and puts it back.
     func testCleanupTaggerRunsAfterLearnedFixesAndSkipsVerbatim() async throws {
-        let tagger = CleanupTaggerSettings()
-        let wasEnabled = tagger.isEnabled
-        defer { tagger.isEnabled = wasEnabled }
-        CleanupTagger.shared.unload()
-        XCTAssertFalse(CleanupTagger.shared.isLoaded)
+        final class RecordingCleaner: CleanupV3Cleaning, @unchecked Sendable {
+            private let lock = NSLock()
+            private(set) var prepareCalls = 0
+            private(set) var inputs: [String] = []
+            func prepare() { lock.withLock { prepareCalls += 1 } }
+            func unload() {}
+            func clean(
+                _ text: String,
+                engine _: DictationEngine,
+                style _: DictationStyle,
+                protectedTerms _: [String]
+            ) async -> String? {
+                lock.withLock { inputs.append(text) }
+                return text.replacingOccurrences(of: "Tuesday, no wait, ", with: "")
+            }
+        }
 
+        let tagger = CleanupTaggerSettings(defaults: defaults)
+        let spy = RecordingCleaner()
         let now = 95_000.0
         let audio = FakeAudioManager()
         let transcriber = ControlledTranscriber()
@@ -1320,6 +1341,8 @@ final class DictationControllerTests: XCTestCase {
             now: { now },
             autoPrepareOnInit: false,
             cleanupSettings: AppleIntelligenceCleanupSettings(defaults: defaults),
+            cleanupTagger: spy,
+            cleanupTaggerSettings: tagger,
             customVocabularySettings: CustomVocabularySettings(defaults: defaults),
             typingJournalSettings: TypingJournalSettings(defaults: defaults),
             learnedDictationCorrections: { _ in [DictationCorrection(heard: "ship", meant: "send")] }
@@ -1327,30 +1350,26 @@ final class DictationControllerTests: XCTestCase {
         controller.prepareModel()
         try await settle()
 
-        // Off first: recording start must not load the model.
-        for (style, enabled, spoken) in [
-            (DictationStyle.polished, false, "Let's send it Tuesday, no wait, Thursday."),
-            (.polished, true, "Let's send it Thursday."),
-            (.verbatim, true, "Let's send it Tuesday, no wait, Thursday."),
+        for (style, enabled, expectedPrepares, expectedCleans, spoken) in [
+            (DictationStyle.polished, false, 0, 0, "Let's send it Tuesday, no wait, Thursday."),
+            (.polished, true, 1, 1, "Let's send it Thursday."),
+            (.verbatim, true, 1, 1, "Let's send it Tuesday, no wait, Thursday."),
         ] {
             tagger.isEnabled = enabled
             controller.clearTranscript()
             controller.startRecording(keyboardJobID: "tagger-\(style)-\(enabled)", styleOverride: style)
-            if enabled, style == .polished {
-                XCTAssertTrue(CleanupTagger.shared.isLoaded, "recording start loads the model")
-            }
+            XCTAssertEqual(spy.prepareCalls, expectedPrepares, "\(style), enabled \(enabled)")
             try await settle()
             controller.finishRecording()
             try await settle()
+            XCTAssertEqual(spy.inputs.count, expectedCleans)
             XCTAssertEqual(
                 controller.transcript,
                 TranscriptFormatter.format(spoken, style: style),
-                "\(style), experiment \(enabled ? "on" : "off")"
+                "\(style), cleanup \(enabled ? "on" : "off")"
             )
-            if !enabled {
-                XCTAssertFalse(CleanupTagger.shared.isLoaded, "nothing loads while the experiment is off")
-            }
         }
+        XCTAssertEqual(spy.inputs, ["Let's send it Tuesday, no wait, Thursday."])
     }
 
     func testDictationLanguageChangeWaitsForTheDictationInFlight() async throws {

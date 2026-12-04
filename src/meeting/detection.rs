@@ -717,6 +717,28 @@ pub fn call_page(pages: &BrowserPages) -> (Option<Url>, Option<String>) {
     (url, title)
 }
 
+/// The page that names a call, given a browser's front tab from its
+/// scripting dictionary: that tab when it names a call, else a call any of
+/// the browser's windows shows (`pages`, read only then), else that tab.
+/// Chrome's dictionary lists only normal windows, so a call in an installed
+/// web app (Google Meet's) is never its front tab (#3417).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn front_tab_or_call_page(
+    front: (Url, Option<String>),
+    pages: impl FnOnce() -> BrowserPages,
+) -> (Option<Url>, Option<String>) {
+    let names_a_call = |url: Option<&Url>, title: Option<&str>| {
+        url.is_some_and(names_call) || title.is_some_and(title_names_call)
+    };
+    if !names_a_call(Some(&front.0), front.1.as_deref()) {
+        let (url, title) = call_page(&pages());
+        if names_a_call(url.as_ref(), title.as_deref()) {
+            return (url, title);
+        }
+    }
+    (Some(front.0), front.1)
+}
+
 /// An http(s) page address.
 #[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
 fn web_url(url: &str) -> Option<Url> {
@@ -1913,6 +1935,44 @@ mod tests {
         );
         assert_eq!(title.as_deref(), Some("Docs"));
         assert_eq!(call_page(&BrowserPages::default()), (None, None));
+    }
+
+    #[test]
+    fn a_web_app_s_call_outranks_the_browser_s_front_tab() {
+        let front = || {
+            (
+                Url::parse("https://news.example.com/").unwrap(),
+                Some("News".to_string()),
+            )
+        };
+        let mut pages = BrowserPages::default();
+        pages.push_title(Some("News".into()));
+        pages.push_url(Some("https://news.example.com/".into()));
+        pages.push_title(Some("Meet - Design sync".into()));
+        let (url, title) = front_tab_or_call_page(front(), || pages.clone());
+        assert_eq!(url, None);
+        assert_eq!(title.as_deref(), Some("Meet - Design sync"));
+
+        // Without a call elsewhere, the front tab stands.
+        let (url, title) = front_tab_or_call_page(front(), BrowserPages::default);
+        assert_eq!(
+            url.as_ref().map(Url::as_str),
+            Some("https://news.example.com/")
+        );
+        assert_eq!(title.as_deref(), Some("News"));
+    }
+
+    #[test]
+    fn a_front_tab_that_names_a_call_reads_no_other_window() {
+        let front = (
+            Url::parse("https://meet.google.com/abc-defg-hij").unwrap(),
+            Some("Meet - abc-defg-hij".to_string()),
+        );
+        let (url, _) = front_tab_or_call_page(front, || panic!("other windows were read"));
+        assert_eq!(
+            url.as_ref().map(Url::as_str),
+            Some("https://meet.google.com/abc-defg-hij")
+        );
     }
 
     fn meet_in_brave(url: &str, title: &str) -> MeetingCandidate {

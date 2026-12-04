@@ -2,6 +2,7 @@
 //! stream it keeps open and reopens, and the routes that say when the OS's
 //! devices changed.
 
+pub(crate) mod airpods_stereo;
 #[cfg(target_os = "macos")]
 pub(crate) mod browser_media;
 mod call_input;

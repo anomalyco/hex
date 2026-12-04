@@ -165,6 +165,7 @@ fn a_meeting_keeps_the_bluetooth_default_a_call_uses() {
         avoid_bluetooth: true,
     };
     let request = |avoids_bluetooth| OpenRequest {
+        stereo_hfp: false,
         device_override: None,
         selected_device: None,
         fallback: SelectedFallback::Immediate,

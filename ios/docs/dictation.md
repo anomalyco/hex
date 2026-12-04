@@ -174,7 +174,7 @@ emoticon (":-)").
 name for @) and "at sign" become "@", and an address said around it joins
 up: "John at the rate Gmail dot com" becomes "john@gmail.com", "dot" turning
 into "." only inside the address (`SpokenCleanupRules.spokenSymbols`, run by
-`CleanupTagger.cleanIfEnabled` with Clean up what I say on or off, in the app
+`DictationPipeline.run` with Clean up what I say on or off, in the app
 and in-keyboard dictation). "at the rate" needs a domain after it, so "at the
 rate of 5%" and "at the rate we planned" stay; "at" alone is never touched.
 Apple's `SpeechTranscriber` glues the domain to the word before ("at the
@@ -192,17 +192,16 @@ between them, is written in digits: Apple's `SpeechTranscriber` writes
 1, 2, 3." "123" right after "test" or "testing" and ending its clause, which
 Parakeet and `DictationTranscriber` write for a quick "testing one two
 three", becomes "1, 2, 3" too (`SpokenCleanupRules.spokenCounts`, run by
-`CleanupTagger.cleanIfEnabled` before the tagger, with Clean up what I say on
+`DictationPipeline.run` before cleanup tagging, with Clean up what I say on
 or off). Other numbers stay ("Chapter one, two and three", "room 123", "test
-123 passed"). The tagger alone took a count in words for a self-correction
-("Test one two three" became "Test three."); `CleanupGuard` keeps it.
+123 passed").
 
 ## Numbers as digits (Settings › Dictation, on by default; English, every style but Verbatim)
 
 Numbers said in words are written in digits, as Apple's
 `SpeechTranscriber` writes them, so every engine reads the same
-(`SpokenNumbers`, run by `CleanupTagger.cleanIfEnabled` after Spoken counts and before
-the tagger, so the tagger never removes a number in digits outside a self-correction).
+(`SpokenNumbers`, run by `DictationPipeline.run` after Spoken counts and before
+cleanup tagging, so the tagger never removes a number in digits outside a paired self-correction).
 Parakeet V2 now and then writes a whole sentence in words ("The ratio is five point
 five.", "november twenty second"), mostly in a real voice: 53 of 80 test sentences in
 Ryan's cloned voice against 11 of 80 in macOS voices (macOS 27.2.1). It writes decimals ("5.5", "3.1.4", "1.2
@@ -518,37 +517,19 @@ there, so the keyboard never runs that. Linking FluidAudio into the keyboard gro
 
 ## Clean up what I say (Settings › Dictation › Clean up what I say)
 
-Off by
-default. For every style but `Verbatim`, Hex's dictation cleanup tagger
-labels each spoken word KEEP or DELETE on the iPhone and drops ums,
-repeats, and the words a spoken correction replaces ("3pm, actually 4pm"
-becomes "4pm"); a word goes only above P(DELETE) 0.98.
-`CleanupReconstruction`, a port of the tagger's `reconstruct.js`, then
-repairs the commas and capitals next to a deletion. It never adds,
-reorders, or changes words. The tagger only knows English (run on
-Spanish it dropped negations: "Te digo que no puedo ir" became "Te
-puedo ir"), so Spanish, German and Norwegian get word rules instead
-(`SpokenCleanupRules`): the language's hesitation sounds go (the
-styles' list below), a filler between commas goes ("este", "o sea"),
-and a correction marker set off by commas ("digo", "perdón", "no",
-"mejor dicho"; "nein", "ich meine"; "nei", "nei vent", "jeg mener")
-drops the words it replaces, counted back to the nearest earlier word
-that matches the repair's first word or is of its kind (a number,
-weekday, month, or today and tomorrow): "a las 3, digo, a las 4" becomes
-"a las 4". With no such word the sentence stays as said, and other
-languages stay as heard. It runs after transcription and learned fixes
-and custom vocabulary, before Apple Intelligence
-cleanup, translation, and formatting, in in-keyboard dictation and in the
-app. The tagger is a BERT L-4/H-512 token classifier fine-tuned from
-Google's Apache-2.0 `bert_uncased_L-4_H-512_A-8` on generated examples,
-shipped as an int8 Core ML model (28.5 MB) with its WordPiece vocabulary
-once, in `HEXKeyboard.appex` (`HEXKeyboard/CleanupTagger/`). The app loads
-it from there. `CleanupTokenizer` matches Hugging Face's `BertTokenizer`,
-including its Unicode 8.0 character classes. The model loads on the Neural
-Engine or CPU when a dictation starts recording with the experiment on,
-stays loaded, and is freed on a memory warning. Cleanup gets 150 ms; a
-timeout, an error, or a result with no words left keeps the transcript as
-heard.
+On by default. For every style but `Verbatim`, Spanish, German and Norwegian run
+deterministic word rules (`SpokenCleanupRules`) in both the app and `HEXKeyboard.appex`,
+while English dictations in the host app run Hex's schema-3 structural Span-CRF model
+(`CleanupTaggerV3.1`, `HEXMobile/CleanupV3/`, matching desktop's `GuardMode::Pure`).
+`HEXKeyboard.appex` ships no cleanup model weights and keeps full deterministic formatting
+(`spokenSymbols`, `spokenCounts`, `SpokenNumbers`, and non-English `SpokenCleanupRules`)
+inside `DictationPipeline.run`. In the host app, `CleanupV3ModelStore` downloads
+`HexCleanupTagger-3-macos.zip` (`model-cleanup-tagger-3`) on demand into
+`Application Support/models/cleanup-v3/`, compiles `CleanupTaggerV3.mlpackage` once per
+package content hash, loads on `.cpuOnly`, warms on a serial worker queue, unloads on memory
+warnings or when toggled off, and enforces pure safety invariants (`CleanupV3Safety`) plus
+post-tagger compound, email, 24-hour clock, and developer-token normalization within a
+350 ms–1,000 ms windowed budget while preserving every newline and paragraph break.
 
 ## Custom vocabulary (Settings › Dictation › Custom vocabulary)
 
