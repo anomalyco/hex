@@ -169,6 +169,7 @@ enum ShareSheet {
     }
 }
 
+#if DEBUG
 /// `--snap-state experiments` (Settings › Labs) and `--snap-state typing-logs`
 /// (the Typing logs screen) on Simulator; pass `--experiment-typing-logs` to show it on.
 struct ExperimentsSnapshotStage: View {
@@ -193,3 +194,4 @@ struct ExperimentsSnapshotStage: View {
         }
     }
 }
+#endif

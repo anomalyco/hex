@@ -74,7 +74,7 @@ final class DictationController {
     let now: () -> TimeInterval
     private let liveActivity = LiveActivityCoordinator()
 
-    private var jobGeneration: UInt64 = 0
+    var jobGeneration: UInt64 = 0
     var modelPrepGeneration: UInt64 = 0
     /// The preparation now running, cancelled when a newer one replaces it.
     @ObservationIgnored var preparationTask: Task<Void, Never>?
@@ -83,7 +83,7 @@ final class DictationController {
     private var keyboardSessionTask: Task<Void, Never>?
 
     private var lastKeyboardCommandID: String?
-    private var lastHandledLaunchJobID: String?
+    var lastHandledLaunchJobID: String?
     private(set) var modelState: ModelState = .required
     private(set) var capture: Capture = .idle
     private(set) var warmSession: Session = .cold
@@ -146,7 +146,7 @@ final class DictationController {
     var warmDuration: WarmSessionDuration
     private(set) var style: DictationStyle
     private(set) var microphone: MicrophoneChoice
-    private(set) var handoffNotice: String?
+    var handoffNotice: String?
     var engine: DictationEngine = .undecided
     var engineName: String { engine.displayName }
     var transcriptionLanguage = "English"
@@ -271,9 +271,11 @@ final class DictationController {
             liveActivity.endImmediately()
         }
 
+        #if DEBUG
         if Self.applyLaunchFixtureIfPresent(to: self) {
             return
         }
+        #endif
 
         if autoPrepareOnInit {
             prepareAtLaunch(hasCachedModel: hasCachedModel)
@@ -354,7 +356,7 @@ final class DictationController {
         }
     }
 
-    private func setKeyboardMessage(_ text: String?) {
+    func setKeyboardMessage(_ text: String?) {
         keyboardMessage = text.map { TimedMessage(text: $0, at: now()) }
     }
 
@@ -518,6 +520,7 @@ final class DictationController {
         restoreAudioAfterCapture()
         publishKeyboardSnapshot()
         prepareDeferredLanguageIfNeeded()
+        resumePendingHandoffIfReady()
     }
 
     func clearTranscript() {
@@ -582,200 +585,6 @@ final class DictationController {
         liveActivity.endImmediately()
     }
 
-    // MARK: - Keyboard Launch
-
-    func handleKeyboardLaunch(_ request: KeyboardLaunchRequest) {
-        if request.opensPage {
-            return
-        }
-        // Whatever made the keyboard open Hex, it isn't dictating by itself: the warm default is back.
-        keyboardBridge.noteKeyboardOpenedHex()
-        refreshWarmDuration()
-        // A language picked in the keyboard: prepare it before the handoff records.
-        followDictationLanguageSetting()
-        handoffNotice = nil
-
-        let currentTime = now()
-        if request.isHandoffExpired(at: currentTime) {
-            handoffNotice = String(localized: "Timed out")
-            pendingHandoff = PendingKeyboardHandoff(
-                jobID: nil,
-                style: style,
-                requestedAt: currentTime
-            )
-            fulfillPendingHandoffOrPrepare()
-            return
-        }
-
-        switch request {
-        case .setup, .translationSettings, .pasteSettings, .home:
-            break
-
-        case .startSession:
-            pendingHandoff = PendingKeyboardHandoff(
-                jobID: nil,
-                style: style,
-                requestedAt: currentTime
-            )
-            fulfillPendingHandoffOrPrepare()
-
-        case .startRecording(let jobID, _, let requestedStyle):
-            guard !jobID.isEmpty, jobID != lastHandledLaunchJobID else { return }
-            lastHandledLaunchJobID = jobID
-            if let requestedStyle {
-                setStyle(requestedStyle)
-            }
-            pendingHandoff = PendingKeyboardHandoff(
-                jobID: jobID,
-                style: requestedStyle ?? style,
-                requestedAt: currentTime
-            )
-            fulfillPendingHandoffOrPrepare()
-        }
-    }
-
-    private func fulfillPendingHandoffOrPrepare() {
-        guard let handoff = pendingHandoff else { return }
-
-        if now() - handoff.requestedAt > KeyboardLaunchRequest.handoffWindow {
-            handoffNotice = String(localized: "Timed out")
-            pendingHandoff = PendingKeyboardHandoff(
-                jobID: nil,
-                style: handoff.style,
-                requestedAt: now()
-            )
-        }
-
-        switch phase {
-        case .modelRequired, .failed:
-            prepareModel()
-        case .ready:
-            activateWarmSessionAndRunHandoff()
-        case .preparingModel, .requestingPermission, .recording, .transcribing:
-            break
-        }
-    }
-
-    private func requestWarmSession() {
-        pendingHandoff = PendingKeyboardHandoff(
-            jobID: nil,
-            style: style,
-            requestedAt: now()
-        )
-        fulfillPendingHandoffOrPrepare()
-    }
-
-    func activateWarmSessionAndRunHandoff() {
-        guard phase == .ready else { return }
-        let handoff = pendingHandoff
-        pendingHandoff = nil
-
-        // If a one-shot recording was requested (`warmDuration == .off` and a jobID is present),
-        // go straight into recording and release the mic as soon as capture finishes.
-        if warmDuration == .off, let jobID = handoff?.jobID {
-            let expired = handoff.map { now() - $0.requestedAt > KeyboardLaunchRequest.handoffWindow } ?? false
-            if !expired {
-                startRecording(
-                    keyboardJobID: jobID,
-                    styleOverride: handoff?.style,
-                    copyToPasteboard: false
-                )
-                // The keyboard finishes what it handed off: without the loop its Done and
-                // Cancel went unread and the recording ran to its 60 s limit.
-                startKeyboardSessionLoop()
-            } else {
-                handoffNotice = String(localized: "Timed out")
-            }
-            return
-        }
-
-        if warmSession.isWarm, audio.isKeepaliveRunning {
-            refreshWarmExpiry()
-            if let jobID = handoff?.jobID {
-                let expired = handoff.map { now() - $0.requestedAt > KeyboardLaunchRequest.handoffWindow } ?? false
-                if !expired {
-                    startRecording(
-                        keyboardJobID: jobID,
-                        styleOverride: handoff?.style,
-                        copyToPasteboard: false
-                    )
-                    return
-                } else {
-                    handoffNotice = String(localized: "Timed out")
-                }
-            }
-            return
-        }
-
-        jobGeneration &+= 1
-        let requestGen = jobGeneration
-        transition(capture: .opening(generation: requestGen, keyboardJobID: nil))
-        setKeyboardMessage(nil)
-
-        Task {
-            let granted = await audio.requestPermission()
-            guard self.jobGeneration == requestGen else { return }
-            guard granted else {
-                transition(capture: .failed(
-                    message: TimedMessage(
-                        text: String(localized: "Allow microphone access in Settings to dictate."),
-                        at: now()
-                    ),
-                    retryableWithModelReady: false
-                ))
-                publishKeyboardSnapshot()
-                return
-            }
-
-            // If we also have a fresh recording job, begin capture directly so we don't bounce keepalive -> recorder!
-            if let jobID = handoff?.jobID,
-               let requestedAt = handoff?.requestedAt,
-               self.now() - requestedAt <= KeyboardLaunchRequest.handoffWindow {
-                self.enableWarmSessionBookkeeping()
-                self.transition(capture: .idle)
-                self.startKeyboardSessionLoop()
-                self.startRecording(
-                    keyboardJobID: jobID,
-                    styleOverride: handoff?.style,
-                    copyToPasteboard: false
-                )
-                return
-            }
-
-            if let jobID = handoff?.jobID, !jobID.isEmpty {
-                self.handoffNotice = String(localized: "Timed out")
-            }
-
-            do {
-                try audio.startKeepalive()
-                enableWarmSessionBookkeeping(preservingInterruptionSuspension: false)
-                transition(capture: .idle)
-                startKeyboardSessionLoop()
-                publishKeyboardSnapshot()
-            } catch {
-                audio.deactivateSession()
-                transition(capture: .failed(
-                    message: TimedMessage(
-                        text: UserFacingError.message(for: error, context: .microphone),
-                        at: now()
-                    ),
-                    retryableWithModelReady: false
-                ))
-                publishKeyboardSnapshot()
-            }
-        }
-    }
-
-    private func enableWarmSessionBookkeeping(preservingInterruptionSuspension: Bool = true) {
-        let seconds = warmDuration.seconds ?? (15 * 60)
-        let suspended = preservingInterruptionSuspension && warmSession.isSuspendedOnInterruption
-        setWarmSession(.warm(expiresAt: now() + seconds, suspendedOnInterruption: suspended), remaining: seconds)
-    }
-
-    private func refreshWarmExpiry() {
-        guard warmSession.isWarm, let seconds = warmDuration.seconds else { return }
-        setWarmSession(warmSession.refreshing(expiresAt: now() + seconds), remaining: seconds)
-    }
 
     // MARK: - Capture & Generation-Scoped Transcription
 
@@ -828,11 +637,15 @@ final class DictationController {
         }
         transition(capture: .opening(generation: captureGeneration, keyboardJobID: keyboardJobID))
         copied = false
+        if keyboardJobID != nil {
+            publishKeyboardSnapshot()
+        }
 
         Task {
             let granted = await audio.requestPermission()
             guard self.jobGeneration == captureGeneration else { return }
             guard granted else {
+                self.pendingHandoff = nil
                 let message = String(localized: "Allow microphone access in Settings.")
                 setKeyboardMessage(keyboardJobID != nil ? message : nil)
                 transition(capture: .failed(
@@ -888,6 +701,7 @@ final class DictationController {
                 startMetering(for: captureGeneration)
                 publishKeyboardSnapshot()
             } catch {
+                self.pendingHandoff = nil
                 try? fileManager.removeItem(at: captureURL)
                 let message = UserFacingError.message(for: error, context: .microphone)
                 setKeyboardMessage(keyboardJobID != nil ? message : nil)
@@ -923,6 +737,7 @@ final class DictationController {
             restoreAudioAfterCapture()
             publishKeyboardSnapshot()
             prepareDeferredLanguageIfNeeded()
+            resumePendingHandoffIfReady()
             return
         }
 
@@ -1020,6 +835,7 @@ final class DictationController {
                 self.transition(capture: .idle)
                 self.publishKeyboardSnapshot()
                 self.prepareDeferredLanguageIfNeeded()
+                self.resumePendingHandoffIfReady()
             } catch {
                 guard !Task.isCancelled, let self, self.jobGeneration == captureGeneration else {
                     return
@@ -1032,6 +848,8 @@ final class DictationController {
                     self.refreshWarmExpiry()
                     self.transition(capture: .idle)
                     self.publishKeyboardSnapshot()
+                    self.prepareDeferredLanguageIfNeeded()
+                    self.resumePendingHandoffIfReady()
                     return
                 }
                 let message = UserFacingError.message(for: error, context: .transcription)
@@ -1042,6 +860,7 @@ final class DictationController {
                 ))
                 self.publishKeyboardSnapshot()
                 self.prepareDeferredLanguageIfNeeded()
+                self.resumePendingHandoffIfReady()
             }
         }
     }
@@ -1136,7 +955,7 @@ final class DictationController {
     /// Reads the keyboard's commands and keeps its snapshot's heartbeat fresh, for a warm
     /// session and for any keyboard dictation in flight. The keyboard takes a job whose
     /// heartbeat stops as over (`KeyboardSnapshot.isOrphanedJob`).
-    private func startKeyboardSessionLoop() {
+    func startKeyboardSessionLoop() {
         keyboardSessionTask?.cancel()
         keepaliveBackoff.reset()
         keyboardSessionTask = Task { [weak self] in
@@ -1207,9 +1026,17 @@ final class DictationController {
                 copyToPasteboard: false
             )
         case .stop:
+            if case .opening(_, let jobID) = capture, jobID == command.jobID {
+                cancelCurrentJob()
+                return
+            }
             guard capture.isRecording, capture.keyboardJobID == command.jobID else { return }
             finishRecording()
         case .cancel:
+            if case .opening(_, let jobID) = capture, jobID == command.jobID {
+                cancelCurrentJob()
+                return
+            }
             guard capture.isBusy, capture.keyboardJobID == command.jobID else { return }
             cancelCurrentJob()
         }
@@ -1232,8 +1059,8 @@ final class DictationController {
             state = .transcribing
         case .failed:
             state = .failed
-        case .opening:
-            state = .offline
+        case .opening(_, let jobID):
+            state = jobID != nil ? .starting : .offline
         case .idle:
             switch modelState {
             case .ready:
@@ -1265,7 +1092,7 @@ final class DictationController {
         lastPublishedSnapshotAt = currentTime
 
         let effectiveHeartbeat: TimeInterval
-        if state == .recording || state == .transcribing || (warmSession.isWarm && audio.isKeepaliveRunning) {
+        if state == .starting || state == .recording || state == .transcribing || (warmSession.isWarm && audio.isKeepaliveRunning) {
             effectiveHeartbeat = currentTime
         } else {
             effectiveHeartbeat = 0
@@ -1304,12 +1131,16 @@ final class DictationController {
             if succeeded {
                 self.finishRecording()
             } else {
+                let savedHandoff = self.pendingHandoff
+                self.pendingHandoff = nil
                 self.cancelCurrentJob()
                 self.transition(capture: .failed(
                     message: TimedMessage(text: String(localized: "Recording stopped."), at: self.now()),
                     retryableWithModelReady: self.isModelReady
                 ))
                 self.publishKeyboardSnapshot()
+                self.pendingHandoff = savedHandoff
+                self.resumePendingHandoffIfReady()
             }
         }
 

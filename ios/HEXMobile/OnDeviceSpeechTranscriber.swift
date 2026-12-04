@@ -146,7 +146,7 @@ actor OnDeviceSpeechTranscriber: LocalTranscribing {
     private var recognizer: SFSpeechRecognizer?
 
     private var languages: LanguageSettings {
-        LanguageSettings(defaults: UserDefaults(suiteName: suite))
+        LanguageSettings(defaults: KeyboardBridge.defaults(suiteName: suite))
     }
 
     var languageName: String {

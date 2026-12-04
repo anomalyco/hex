@@ -15,7 +15,7 @@ struct AdaptiveTouchSettings {
 
     private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = UserDefaults(suiteName: KeyboardBridge.appGroup)) {
+    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults) {
         self.defaults = defaults
     }
 
@@ -392,7 +392,7 @@ final class AdaptiveTouch {
         settings.summary = (Int(model.contexts.map(\.accepted).max() ?? 0), model.contexts.contains(where: \.inUse))
         let latestResetAt = resetDefaults.resetAt
         Self.writer.async {
-            let groupReset = UserDefaults(suiteName: KeyboardBridge.appGroup)?.double(forKey: AdaptiveTouchSettings.Key.resetAt) ?? 0
+            let groupReset = KeyboardBridge.sharedDefaults?.double(forKey: AdaptiveTouchSettings.Key.resetAt) ?? 0
             guard max(latestResetAt, groupReset) <= generation else {
                 try? FileManager.default.removeItem(at: url)
                 return

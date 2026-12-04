@@ -11,7 +11,7 @@ nonisolated struct CleanupTaggerSettings {
 
     private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = UserDefaults(suiteName: KeyboardBridge.appGroup)) {
+    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults) {
         self.defaults = defaults
     }
 
@@ -128,13 +128,15 @@ nonisolated final class CleanupTagger: @unchecked Sendable {
     /// answer, or a cleanup that removes every word keeps the transcript as heard. A late
     /// run still finishes in the background, so the model is ready for the next dictation.
     func clean(_ text: String, within budget: TimeInterval, protectedTerms: [String] = []) async -> String {
-        let gate = CleanupTaggerOnceGate()
+        let gate = OnceGate()
         return await withCheckedContinuation { (continuation: CheckedContinuation<String, Never>) in
             queue.async {
                 let cleaned = (try? self.cleanOnQueue(text, protectedTerms: protectedTerms)) ?? text
                 let result = cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? text : cleaned
                 if gate.claim() {
                     continuation.resume(returning: result)
+                } else if Self.isKeyboardExtension {
+                    self.loaded = nil
                 }
             }
             DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + budget) {
@@ -208,7 +210,39 @@ nonisolated final class CleanupTagger: @unchecked Sendable {
             protectedTerms: CleanupGuard.protectedTerms(protectedTerms)
         )
         guard deletes.contains(true) else { return text }
-        return CleanupReconstruction.reconstruct(words, deletes: deletes)
+        guard text.contains("\n") else {
+            return CleanupReconstruction.reconstruct(words, deletes: deletes)
+        }
+        let lines = text.components(separatedBy: "\n")
+        var offset = 0
+        var rebuiltLines: [String] = []
+        rebuiltLines.reserveCapacity(lines.count)
+        for rawLine in lines {
+            let line = rawLine.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+            let lineWords = Self.words(in: line)
+            if lineWords.isEmpty {
+                // Keep intentional blank lines (paragraph breaks) unless at the very start
+                // or already preceded by a blank line after a deleted paragraph.
+                if let last = rebuiltLines.last, !last.isEmpty {
+                    rebuiltLines.append("")
+                }
+                continue
+            }
+            let lineDeletes = Array(deletes[offset ..< offset + lineWords.count])
+            offset += lineWords.count
+            if lineDeletes.allSatisfy({ $0 }) {
+                continue
+            }
+            if lineDeletes.contains(true) {
+                rebuiltLines.append(CleanupReconstruction.reconstruct(lineWords, deletes: lineDeletes))
+            } else {
+                rebuiltLines.append(lineWords.joined(separator: " "))
+            }
+        }
+        while rebuiltLines.last?.isEmpty == true {
+            rebuiltLines.removeLast()
+        }
+        return rebuiltLines.joined(separator: "\n")
     }
 
     private func probabilitiesOnQueue(_ words: [String]) throws -> [Double] {
@@ -332,15 +366,15 @@ nonisolated final class CleanupTagger: @unchecked Sendable {
 }
 
 /// Resumes a cleanup race exactly once, whichever of the tagger or the budget finishes first.
-private final class CleanupTaggerOnceGate: @unchecked Sendable {
+nonisolated final class OnceGate: @unchecked Sendable {
     private let lock = NSLock()
     private var claimed = false
 
     func claim() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !claimed else { return false }
-        claimed = true
-        return true
+        lock.withLock {
+            guard !claimed else { return false }
+            claimed = true
+            return true
+        }
     }
 }

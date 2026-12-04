@@ -214,6 +214,11 @@ final class FullKeyboardEngine {
     /// (`trackpadHoldDelay`), as on SwiftKey. With one, a slide before the hold is still a tap.
     var switchesLanguage = false
     private(set) var layout = KeyboardLayout(width: 375)
+    private(set) var layoutRevision = 0
+    private var batchDepth = 0
+    private var needsBatchedLayoutRebuild = false
+    private var batchedLayoutCause: String?
+    private var needsBatchedSuggestionRefresh = false
 
     var clock: () -> TimeInterval = { CACurrentMediaTime() }
     /// Called whenever something visible changed (page, shift, pressed keys, suggestions, accents).
@@ -372,6 +377,10 @@ final class FullKeyboardEngine {
     var spaceDecodeUs = 0
 
     func refreshSuggestions() {
+        if batchDepth > 0 {
+            needsBatchedSuggestionRefresh = true
+            return
+        }
         let decodeStarted = DispatchTime.now().uptimeNanoseconds
         defer { stripDecodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000) }
         syncLearning()
@@ -1334,7 +1343,32 @@ final class FullKeyboardEngine {
         }
     }
 
+    func performBatchUpdates(_ updates: () -> Void) {
+        batchDepth += 1
+        updates()
+        batchDepth -= 1
+        guard batchDepth == 0 else { return }
+        if needsBatchedLayoutRebuild {
+            let cause = batchedLayoutCause ?? "layout"
+            needsBatchedLayoutRebuild = false
+            batchedLayoutCause = nil
+            rebuildLayout(cause: cause)
+        }
+        if needsBatchedSuggestionRefresh {
+            needsBatchedSuggestionRefresh = false
+            refreshSuggestions()
+        }
+    }
+
     func rebuildLayout(cause: String = "layout") {
+        if batchDepth > 0 {
+            needsBatchedLayoutRebuild = true
+            if batchedLayoutCause == nil || cause != "layout" {
+                batchedLayoutCause = cause
+            }
+            return
+        }
+        layoutRevision &+= 1
         layout = KeyboardLayout(
             width: width,
             orientation: orientation,

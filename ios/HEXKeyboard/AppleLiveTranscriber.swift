@@ -14,17 +14,12 @@ final class AppleLiveTranscriber: LiveTranscriptSource {
     enum Module: String {
         /// `SpeechTranscriber` with volatile and fast results.
         case speech
-        /// `SpeechTranscriber` with volatile results only (the probe's comparison).
-        case speechSlow
         /// `DictationTranscriber`'s progressive long dictation, for its languages.
         case dictation
     }
 
     var onUpdate: ((LiveTranscript) -> Void)?
     var onFailure: ((String) -> Void)?
-    /// Every result as it came (probe and log): seconds since the first chunk, final, text,
-    /// and the audio it covers.
-    var onResult: ((_ at: TimeInterval, _ isFinal: Bool, _ text: String, _ start: Double, _ end: Double) -> Void)?
 
     private let locale: Locale
     private let module: Module
@@ -49,7 +44,7 @@ final class AppleLiveTranscriber: LiveTranscriptSource {
     private let createdAt = Date()
 
     /// Audio held while the analyzer gets ready; past this it gives up (`onFailure`).
-    static let maximumPendingSeconds: Double = 6
+    static let maximumPendingSeconds: Double = 4
 
     init?(locale: Locale, module: Module, sampleRate: Double, log: @escaping (String) -> Void) {
         guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true) else {
@@ -59,7 +54,7 @@ final class AppleLiveTranscriber: LiveTranscriptSource {
         self.module = module
         self.log = log
         inputFormat = format
-        (input, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .unbounded)
+        (input, continuation) = AsyncStream.makeStream(of: AnalyzerInput.self, bufferingPolicy: .bufferingNewest(64))
         start()
     }
 
@@ -72,9 +67,13 @@ final class AppleLiveTranscriber: LiveTranscriptSource {
             let speech: SpeechTranscriber?
             let dictation: DictationTranscriber?
             switch module {
-            case .speech, .speechSlow:
-                let options: Set<SpeechTranscriber.ReportingOption> = module == .speech ? [.volatileResults, .fastResults] : [.volatileResults]
-                let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [], reportingOptions: options, attributeOptions: [])
+            case .speech:
+                let transcriber = SpeechTranscriber(
+                    locale: locale,
+                    transcriptionOptions: [],
+                    reportingOptions: [.volatileResults, .fastResults],
+                    attributeOptions: []
+                )
                 speech = transcriber
                 dictation = nil
                 modules = [transcriber]
@@ -88,10 +87,9 @@ final class AppleLiveTranscriber: LiveTranscriptSource {
                 self?.fail("no audio format for \(locale.identifier)")
                 return
             }
-            // Lingering: the dictation's own transcription, right after, finds the model loaded.
             let analyzer = SpeechAnalyzer(
                 modules: modules,
-                options: SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .lingering)
+                options: SpeechAnalyzer.Options(priority: .userInitiated, modelRetention: .whileInUse)
             )
             do {
                 try await analyzer.prepareToAnalyze(in: format)
@@ -134,7 +132,13 @@ final class AppleLiveTranscriber: LiveTranscriptSource {
             let held = self.pending
             self.pending = []
             self.pendingBytes = 0
-            held.forEach { self.feed($0) }
+            for (index, chunk) in held.enumerated() {
+                guard !self.stopped else { break }
+                self.feed(chunk)
+                if index.isMultiple(of: 8), index + 1 < held.count {
+                    await Task.yield()
+                }
+            }
         }
     }
 
@@ -160,6 +164,7 @@ final class AppleLiveTranscriber: LiveTranscriptSource {
         setup?.cancel()
         reading?.cancel()
         pending = []
+        pendingBytes = 0
         if let analyzer {
             Task { await analyzer.cancelAndFinishNow() }
         }
@@ -193,10 +198,8 @@ final class AppleLiveTranscriber: LiveTranscriptSource {
         continuation.yield(AnalyzerInput(buffer: buffer, bufferStartTime: start))
     }
 
-    private func receive(_ text: String, isFinal: Bool, range: CMTimeRange) {
+    private func receive(_ text: String, isFinal: Bool, range _: CMTimeRange) {
         guard !stopped else { return }
-        let at = firstChunkAt.map { Date().timeIntervalSince($0) } ?? 0
-        onResult?(at, isFinal, text, range.start.seconds, range.end.seconds)
         onUpdate?(accumulator.apply(text, isFinal: isFinal))
     }
 

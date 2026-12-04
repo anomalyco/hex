@@ -124,19 +124,55 @@ final class KeyboardParakeet {
         settings.setKeyboardState(.preparing, multilingual: choice.multilingual)
         KeyboardProbeLog.shared.write("parakeet: loading \(choice.label) \(memory)")
         let started = Date()
+        let checksPlanFirst = ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27
         loadTask = Task { [weak self] in
+            let precheckedPlan = checksPlanFirst ? await Self.plansNeuralEngine(choice) : nil
+            if Task.isCancelled { return }
+            if let precheckedPlan, !precheckedPlan {
+                guard let self else { return }
+                self.loadTask = nil
+                self.setAside.insert(choice.multilingual)
+                settings.setKeyboardState(.unavailable, multilingual: choice.multilingual, reason: .notOnNeuralEngine)
+                KeyboardProbeLog.shared.write("parakeet: \(choice.label) not on the Neural Engine, Apple's speech recognition \(Self.memory())")
+                return
+            }
             let neuralBefore = Self.memory().neural
             do {
                 let manager = try await Self.load(choice)
                 let after = Self.memory()
-                let onEngine: Bool
-                if after.neural - neuralBefore >= Self.neuralEngineEvidence {
-                    onEngine = true
-                } else {
-                    // Before iOS 27 the Neural Engine's memory isn't the process's: ask Core ML.
-                    onEngine = after.neural == 0 ? await Self.plansNeuralEngine(choice) : false
+                guard let self, !Task.isCancelled,
+                      self.memoryWarnedAt.map({ $0 < started }) ?? true else {
+                    await manager.cleanup()
+                    return
                 }
-                guard let self else { return }
+                let onEngine: Bool
+                if let precheckedPlan {
+                    onEngine = precheckedPlan
+                } else if after.neural - neuralBefore >= Self.neuralEngineEvidence {
+                    onEngine = true
+                } else if after.neural == 0 {
+                    // Release the 4 loaded models BEFORE inspecting MLComputePlan so the encoder
+                    // is never resident twice in the 60 MB keyboard extension.
+                    await manager.cleanup()
+                    if await Self.plansNeuralEngine(choice), !Task.isCancelled,
+                       self.memoryWarnedAt.map({ $0 < started }) ?? true {
+                        let reloaded = try await Self.load(choice)
+                        guard !Task.isCancelled, self.memoryWarnedAt.map({ $0 < started }) ?? true else {
+                            await reloaded.cleanup()
+                            return
+                        }
+                        self.loadTask = nil
+                        let seconds = Date().timeIntervalSince(started)
+                        let cold = seconds >= Self.compilingLoad
+                        self.loaded = Loaded(multilingual: choice.multilingual, manager: reloaded, seconds: seconds, cold: cold, at: Date())
+                        settings.setKeyboardState(.ready, multilingual: choice.multilingual)
+                        settings.setLoadedOnce(true, multilingual: choice.multilingual)
+                        return
+                    }
+                    onEngine = false
+                } else {
+                    onEngine = false
+                }
                 self.loadTask = nil
                 let seconds = Date().timeIntervalSince(started)
                 guard onEngine else {
@@ -153,8 +189,10 @@ final class KeyboardParakeet {
                 KeyboardProbeLog.shared.write(
                     "parakeet: \(choice.label) loaded in \(String(format: "%.1f", seconds)) s (\(cold ? "cold" : "warm")) \(after)"
                 )
+            } catch is CancellationError {
+                self?.loadTask = nil
             } catch {
-                guard let self else { return }
+                guard let self, !Task.isCancelled else { return }
                 self.loadTask = nil
                 self.setAside.insert(choice.multilingual)
                 settings.setKeyboardState(.unavailable, multilingual: choice.multilingual, reason: .loadFailed)
@@ -236,6 +274,14 @@ final class KeyboardParakeet {
     /// ends, and no new load starts in this process for `reloadAfterWarning`.
     func handleMemoryWarning() {
         memoryWarnedAt = Date()
+        if let inFlight = loadTask {
+            loadTask = nil
+            inFlight.cancel()
+            if KeyboardParakeetSettings().isEnabled, let choice = Self.choice() {
+                KeyboardParakeetSettings().setKeyboardState(.unavailable, multilingual: choice.multilingual, reason: .shortOfMemory)
+            }
+            KeyboardProbeLog.shared.write("parakeet: load cancelled for a memory warning \(Self.memory())")
+        }
         guard loaded != nil else { return }
         if isTranscribing {
             releasesAfterTranscription = true
@@ -284,7 +330,9 @@ final class KeyboardParakeet {
     /// CPU and Neural Engine, never the GPU, which a keyboard may only use in the background
     /// role), off the main thread; one chunk at a time.
     nonisolated private static func load(_ choice: Choice) async throws -> AsrManager {
-        let models = try await Task.detached(priority: .utility) { try loadModels(choice) }.value
+        try Task.checkCancellation()
+        let models = try loadModels(choice)
+        try Task.checkCancellation()
         let manager = AsrManager(config: ASRConfig(parallelChunkConcurrency: 1))
         try await manager.loadModels(models)
         return manager
@@ -293,6 +341,7 @@ final class KeyboardParakeet {
     nonisolated private static func loadModels(_ choice: Choice) throws -> AsrModels {
         let directory = choice.directory
         func model(_ name: String, _ units: MLComputeUnits) throws -> MLModel {
+            try Task.checkCancellation()
             let configuration = AsrModels.defaultConfiguration()
             configuration.computeUnits = units
             return try MLModel(contentsOf: directory.appendingPathComponent(name), configuration: configuration)
@@ -392,6 +441,7 @@ private nonisolated final class FootprintPeak: @unchecked Sendable {
     private var timer: DispatchSourceTimer?
 
     func start() {
+        #if DEBUG
         let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
         timer.schedule(deadline: .now(), repeating: .milliseconds(20), leeway: .milliseconds(5))
         timer.setEventHandler { [weak self] in
@@ -399,6 +449,9 @@ private nonisolated final class FootprintPeak: @unchecked Sendable {
         }
         timer.resume()
         self.timer = timer
+        #else
+        record(KeyboardParakeet.memory().footprint)
+        #endif
     }
 
     private func record(_ footprint: Int) {
