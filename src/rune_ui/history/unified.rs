@@ -10,6 +10,7 @@ use crate::rune_ui::{
     captures::{self, Listed},
 };
 use rune::el;
+use rune_kit::{Menu as KitMenu, MenuItem, Placement};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
