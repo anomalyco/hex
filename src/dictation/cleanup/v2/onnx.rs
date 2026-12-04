@@ -3,7 +3,7 @@
 //!
 //! Reads `cleanup_tagger_v2.int8.onnx` (preferred, 32.5 MB) or
 //! `cleanup_tagger_v2.onnx` (fp32 fallback) alongside `tokenizer.json` and
-//! optional `runtime.json` from `<models>/cleanup-v2/` (or
+//! optional `runtime.json` from an explicit schema-2 folder (
 //! `HEX_CLEANUP_V2_DIR`). If the model or tokenizer is missing, loading
 //! returns `Skip::NotInstalled` so dictations paste as heard without error.
 //!
@@ -143,14 +143,7 @@ impl super::super::tagger::Runtime for OnnxV2 {
 
     fn load(&self) -> Result<Self::Model, Skip> {
         let folder = runtime::folder().map_err(|error| Skip::Failed(error.to_string()))?;
-        match load_from(&folder) {
-            Err(Skip::NotInstalled) if runtime::uses_default_folder() => {
-                #[cfg(not(test))]
-                super::super::model::start_install_v2();
-                Err(Skip::ModelMissing)
-            }
-            other => other,
-        }
+        load_from(&folder)
     }
 
     fn run(warm: &Self::Model, words: &Vec<String>) -> Result<Scored, String> {

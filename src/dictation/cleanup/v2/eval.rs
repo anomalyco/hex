@@ -84,7 +84,6 @@ impl Model {
     fn line(
         &self,
         text: &str,
-        mode: GuardMode,
         asr: v3::config::Asr,
         casual: bool,
         protection: (&ProtectedTerms, &post::CompoundVocabulary),
@@ -93,14 +92,11 @@ impl Model {
         let (terms, compounds) = protection;
         match self {
             Self::V3(model) => {
-                if mode != GuardMode::Pure {
-                    return Err("schema 3 supports only pure guard mode".into());
-                }
                 let atoms = Atoms::new(text);
                 let logits = model.score(&atoms.model_words(), asr, casual, deadline)?;
                 let (text, states) = v3::decode(&atoms, &logits, &model.config, asr, terms)?;
                 Ok((
-                    text,
+                    compounds.join(&text),
                     states
                         .iter()
                         .map(|&s| super::crf::ACTION_NAMES[s].into())
@@ -116,9 +112,7 @@ impl Model {
                 #[cfg(not(target_os = "macos"))]
                 let scored =
                     runtime::score_before(model, &input, Some(deadline), super::onnx::run)?;
-                let style = casual.then_some(crate::app_settings::DictationStyle::Casual);
-                let (rendered, actions, _) =
-                    pipeline::line(text, &scored, mode, style, terms, compounds)?;
+                let (rendered, actions, _) = pipeline::line(text, &scored, terms, compounds)?;
                 Ok((rendered, actions.iter().map(|a| format!("{a:?}")).collect()))
             }
         }
@@ -147,7 +141,6 @@ pub(crate) fn run(args: &Args) -> color_eyre::eyre::Result<()> {
             }
             match model.line(
                 line,
-                args.guard_mode,
                 case.asr.unwrap_or(args.asr),
                 case.casual.unwrap_or(args.casual),
                 (&terms, &compounds),
@@ -205,4 +198,34 @@ pub(crate) fn try_run() -> Option<color_eyre::eyre::Result<()>> {
     }
     let cli = Cli::parse_from(std::iter::once(argv[0].clone()).chain(argv.into_iter().skip(3)));
     Some(run(&cli.args))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Cli {
+        #[command(flatten)]
+        args: Args,
+    }
+
+    #[test]
+    fn cleanup_eval_retains_pure_and_rejects_retired_guards() {
+        let cli = Cli::try_parse_from(["cleanup-eval", "--model-dir", "checkpoint"]).unwrap();
+        assert_eq!(cli.args.guard_mode, GuardMode::Pure);
+        for mode in ["shipped", "guarded"] {
+            assert!(
+                Cli::try_parse_from([
+                    "cleanup-eval",
+                    "--model-dir",
+                    "checkpoint",
+                    "--guard-mode",
+                    mode
+                ])
+                .is_err()
+            );
+        }
+    }
 }

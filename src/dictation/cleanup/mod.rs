@@ -18,14 +18,9 @@
 //! into the [`Chunk`]s the tagger reads, and a chunk turns the tagger's
 //! answer back into proposals.
 //!
-//! Labs › Clean up what I say runs all of it on macOS ([`stage`]): the
-//! tagger is the iPhone app's 28 MB model, fetched while the lab is on
-//! (`model`, `archive`) and kept warm on the CPU through Core ML
-//! (`tagger`). No other OS runs a model yet.
-//!
-//! Labs › Clean up what I say v2, a Dev lab, runs the next tagger in its
-//! place ([`v2`]): four answers per word, deletions, punctuation, case, and
-//! spans, with spoken numbers, emails, and links written as text.
+//! Clean up what I say uses the schema-3 structural tagger ([`v2`]),
+//! downloaded into `<models>/cleanup-v3`: Core ML on macOS and ONNX on
+//! Windows/Linux. Explicit schema-2 overrides retain Pure offline comparison.
 #![cfg_attr(
     not(test),
     expect(

@@ -1,20 +1,10 @@
-//! Shared live/offline v2 decode path. Evaluation must not approximate shipping.
-use super::super::{
-    guard::{CleanupGuard, Policy, ProtectedTerms},
-    words::Words,
-};
-use super::{
-    decode, post, render,
-    runtime::Scored,
-    safety::{self, GuardMode},
-};
-use crate::app_settings::DictationStyle;
+//! Schema-2 Pure comparison path and shared deterministic post-processing.
+use super::super::{guard::ProtectedTerms, words::Words};
+use super::{decode, post, render, runtime::Scored, safety};
 
 pub(super) fn line(
     raw: &str,
     scored: &Scored,
-    mode: GuardMode,
-    style: Option<DictationStyle>,
     protected: &ProtectedTerms,
     compounds: &post::CompoundVocabulary,
 ) -> Result<(String, Vec<decode::Action>, usize), String> {
@@ -24,61 +14,25 @@ pub(super) fn line(
         return Err("the cleanup model answered fewer words than it was given".into());
     }
     let mut tags = decode::tags(&scored.words, &scored.decode);
-    let (actions, restored) = match mode {
-        GuardMode::Shipped => {
-            let restored = decode::protect(
-                &words,
-                &mut tags,
-                &CleanupGuard {
-                    policy: Policy::DESKTOP,
-                    protected,
-                },
-            );
-            (render::actions_v22(&heard, &tags, &scored.decode), restored)
-        }
-        GuardMode::Pure => {
-            let mut actions: Vec<_> = tags
-                .iter()
-                .map(|tag| {
-                    if tag.action == decode::Action::DeleteOpener && !scored.decode.delete_openers {
-                        decode::Action::Keep
-                    } else {
-                        tag.action
-                    }
-                })
-                .collect();
-            let restored =
-                safety::enforce(&heard, &mut actions, &vec![false; heard.len()], protected);
-            for (tag, action) in tags.iter_mut().zip(&actions) {
-                tag.action = *action;
+    let mut actions: Vec<_> = tags
+        .iter()
+        .map(|tag| {
+            if tag.action == decode::Action::DeleteOpener && !scored.decode.delete_openers {
+                decode::Action::Keep
+            } else {
+                tag.action
             }
-            (actions, restored)
-        }
-    };
-    if mode == GuardMode::Pure {
-        return Ok((
-            compounds.join(&render::render_pure(raw, &tags, &scored.decode)),
-            actions,
-            restored,
-        ));
+        })
+        .collect();
+    let restored = safety::enforce(&heard, &mut actions, &vec![false; heard.len()], protected);
+    for (tag, action) in tags.iter_mut().zip(&actions) {
+        tag.action = *action;
     }
-    let rendered = compounds.join(&render::render_v22_styled(
-        &heard,
-        &tags,
-        &scored.decode,
-        style,
-    ));
-    let text = if rendered.is_empty() || rendered == heard.join(" ") {
-        raw.to_owned()
-    } else {
-        format!(
-            "{}{}{}",
-            &raw[..raw.len() - raw.trim_start().len()],
-            rendered,
-            &raw[raw.trim_end().len()..]
-        )
-    };
-    Ok((text, actions, restored))
+    Ok((
+        compounds.join(&render::render_pure(raw, &tags, &scored.decode)),
+        actions,
+        restored,
+    ))
 }
 
 pub(super) fn finish(text: &str) -> String {
@@ -112,25 +66,16 @@ mod tests {
         let protected = ProtectedTerms::default();
         let compounds = post::CompoundVocabulary::default();
         assert_eq!(
-            line(raw, &scored, GuardMode::Pure, None, &protected, &compounds)
-                .unwrap()
-                .0,
+            line(raw, &scored, &protected, &compounds).unwrap().0,
             "  So\twe  ship. \t"
         );
         scored.decode.delete_openers = true;
         assert_eq!(
-            line(raw, &scored, GuardMode::Pure, None, &protected, &compounds)
-                .unwrap()
-                .0,
+            line(raw, &scored, &protected, &compounds).unwrap().0,
             "  we  ship. \t"
         );
         scored.words[0].action = [20., 0., 0., 0., 0.];
         scored.words[2].action = [20., 0., 0., 0., 0.];
-        assert_eq!(
-            line(raw, &scored, GuardMode::Pure, None, &protected, &compounds)
-                .unwrap()
-                .0,
-            raw
-        );
+        assert_eq!(line(raw, &scored, &protected, &compounds).unwrap().0, raw);
     }
 }

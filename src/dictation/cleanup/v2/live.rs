@@ -4,7 +4,8 @@ use std::{path::Path, sync::Arc};
 use super::super::guard::ProtectedTerms;
 #[cfg(not(test))]
 use super::super::{stage::Skip, tagger};
-use super::{atoms::Atoms, pipeline, post, runtime, safety::GuardMode, v3};
+use super::{atoms::Atoms, pipeline, post, runtime, v3};
+#[cfg(not(test))]
 use crate::app_settings::DictationStyle;
 #[cfg(not(test))]
 use std::time::{Duration, Instant};
@@ -22,13 +23,11 @@ impl Scored {
     pub(super) fn render(
         &self,
         text: &str,
-        mode: GuardMode,
-        style: Option<DictationStyle>,
         protected: &ProtectedTerms,
         compounds: &post::CompoundVocabulary,
     ) -> Result<(String, Vec<super::decode::Action>, usize), String> {
         match self {
-            Self::V2(scored) => pipeline::line(text, scored, mode, style, protected, compounds),
+            Self::V2(scored) => pipeline::line(text, scored, protected, compounds),
             Self::V3 {
                 logits,
                 config,
@@ -107,6 +106,10 @@ impl tagger::Runtime for Runtime {
 
     fn load(&self) -> Result<Model, Skip> {
         let folder = runtime::folder().map_err(|e| Skip::Failed(e.to_string()))?;
+        if runtime::uses_default_folder() && !super::is_installed(&folder) {
+            super::super::model::start_install();
+            return Err(Skip::ModelMissing);
+        }
         match schema_at(&folder).map_err(Skip::Failed)? {
             3 => v3::runtime::Runtime::load(&folder)
                 .map(|model| Model::V3(Box::new(model)))

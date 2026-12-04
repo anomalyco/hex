@@ -2147,7 +2147,7 @@ mod tests {
         crate::dictation::cleanup::stand_in_v2(Some(Ok(&["um", "so"])));
 
         let cleaned = run(said, "en", Source::Dictation, on);
-        assert_eq!(cleaned.text, "Call Ravi on Thursday.");
+        assert_eq!(cleaned.text, "call Ravi on Thursday.");
         let observation = cleaned.observation.as_ref().unwrap();
         assert_eq!(observation.profile, "Clean up what I say");
         assert_eq!((&observation.model, &observation.fallback), (&None, &None));
@@ -3309,7 +3309,7 @@ mod tests {
         );
         assert_eq!(
             on.text,
-            "Yeah I don't know. And the canvas UI could be nicer and sort of clean"
+            "yeah I don't know. And the canvas UI could be nicer and sort of clean"
         );
         crate::dictation::cleanup::stand_in_v2(None);
 
