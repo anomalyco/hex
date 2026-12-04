@@ -9,7 +9,7 @@ nonisolated enum MicrophoneChoice: String, CaseIterable, Sendable {
     /// Always the iPhone's own microphone.
     case iPhone
     /// Bluetooth hands-free microphones too: AirPods, headsets and Bluetooth car kits, which
-    /// switch to call audio (8–16 kHz, other audio in call quality) while dictating.
+    /// record full-bandwidth audio on supported AirPods (iOS 26+) or call audio (8–16 kHz) elsewhere.
     case bluetooth
 
     var label: String {
@@ -52,6 +52,11 @@ nonisolated struct Microphone: Equatable, Sendable {
 
 /// Which of the inputs iOS offers a dictation and the warm session record from.
 nonisolated enum MicrophoneRoute {
+    private static var systemSupportsHighQualityBluetooth: Bool {
+        if #available(iOS 26.0, *) { return true }
+        return false
+    }
+
     /// The input a dictation records from; nil when none of the choice's kinds is offered.
     ///
     /// Automatic takes a wired or USB headset's microphone (close to the mouth, no call audio)
@@ -77,12 +82,56 @@ nonisolated enum MicrophoneRoute {
         inputs.first { $0.port == .builtInMic }
     }
 
+    /// Whether a Bluetooth recording asks iOS 26+ for full-bandwidth Bluetooth audio
+    /// (`.bluetoothHighQualityRecording`), which is compatible only with `.default` mode and
+    /// falls back to `.allowBluetoothHFP` when the headset or region doesn't support it.
+    static func usesHighQualityBluetooth(
+        allowingBluetooth: Bool,
+        voiceIsolation: Bool = false,
+        highQualityAvailable: Bool = systemSupportsHighQualityBluetooth
+    ) -> Bool {
+        allowingBluetooth && !voiceIsolation && highQualityAvailable
+    }
+
+    /// The session mode for recording: `.voiceChat` for Voice Isolation, `.default` when asking
+    /// iOS 26+ for full-bandwidth Bluetooth recording, and `.measurement` otherwise (including
+    /// the warm keepalive and built-in/wired microphones).
+    static func mode(
+        allowingBluetooth: Bool,
+        voiceIsolation: Bool = false,
+        highQualityAvailable: Bool = systemSupportsHighQualityBluetooth
+    ) -> AVAudioSession.Mode {
+        if voiceIsolation {
+            return .voiceChat
+        }
+        return usesHighQualityBluetooth(
+            allowingBluetooth: allowingBluetooth,
+            voiceIsolation: false,
+            highQualityAvailable: highQualityAvailable
+        ) ? .default : .measurement
+    }
+
     /// The category options for recording: `.mixWithOthers` keeps other apps' video and music
     /// playing, and A2DP keeps headphones in stereo while another microphone records.
-    /// Bluetooth hands-free inputs are offered only when allowed.
-    static func categoryOptions(allowingBluetooth: Bool) -> AVAudioSession.CategoryOptions {
-        allowingBluetooth
-            ? [.mixWithOthers, .allowBluetoothHFP, .allowBluetoothA2DP, .defaultToSpeaker]
-            : [.mixWithOthers, .allowBluetoothA2DP, .defaultToSpeaker]
+    /// Bluetooth hands-free inputs are offered only when allowed; on iOS 26+ without Voice
+    /// Isolation, `.bluetoothHighQualityRecording` joins `.allowBluetoothHFP` so supported
+    /// AirPods record full-bandwidth audio and other headsets fall back to HFP.
+    static func categoryOptions(
+        allowingBluetooth: Bool,
+        voiceIsolation: Bool = false,
+        highQualityAvailable: Bool = systemSupportsHighQualityBluetooth
+    ) -> AVAudioSession.CategoryOptions {
+        var options: AVAudioSession.CategoryOptions = [
+            .mixWithOthers,
+            .allowBluetoothA2DP,
+            .defaultToSpeaker,
+        ]
+        if allowingBluetooth {
+            options.insert(.allowBluetoothHFP)
+            if #available(iOS 26.0, *), !voiceIsolation, highQualityAvailable {
+                options.insert(.bluetoothHighQualityRecording)
+            }
+        }
+        return options
     }
 }

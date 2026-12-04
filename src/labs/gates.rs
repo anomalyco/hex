@@ -424,6 +424,14 @@ pub fn voice_isolation() -> bool {
     feature_on(Feature::VoiceIsolation)
 }
 
+/// Keep a Bluetooth dictation microphone warm across dictations on macOS
+/// instead of closing it on media playback or after the 20 s burst window
+/// (macOS; read at startup and on every owner reconcile pass).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn keep_bluetooth_mic_warm() -> bool {
+    feature_on(Feature::KeepBluetoothMicWarm)
+}
+
 /// A paste on a Wayland desktop without data-control (GNOME) snapshots and
 /// restores the clipboard through an already running XWayland (Linux; read
 /// as each paste starts).

@@ -247,6 +247,7 @@ define_features! {
     UnifiedCapture => labs(unified_capture), "unified-capture", Annotate, Everyone, MACOS, 20261202;
     ClassicIndicator => labs(classic_indicator), "classic-indicator", Dictation, Everyone, EVERY, 20261202;
     MeetAppSpeakerNames => labs(meet_app_speaker_names), "meet-app-speaker-names", Meetings, Everyone, WINDOWS, 20261203;
+    KeepBluetoothMicWarm => labs(keep_bluetooth_mic_warm), "keep-bluetooth-mic-warm", Dictation, Everyone, MACOS, 20261203;
 }
 
 impl Feature {

@@ -130,6 +130,10 @@ pub struct LabsSettings {
     /// default.
     #[serde(deserialize_with = "deserialize_keep_microphone_open_seconds")]
     pub keep_microphone_open_seconds: u32,
+    /// Keep a Bluetooth dictation microphone open between dictations on macOS
+    /// instead of closing it on media playback or after the 20 s burst window;
+    /// headset audio stays in call quality while the microphone is open.
+    pub keep_bluetooth_mic_warm: bool,
     /// A pasted dictation stays on the clipboard, not the previous one (macOS and Windows, issue 200).
     pub keep_on_clipboard: bool,
     /// A dictation is put on the clipboard and never pasted (macOS and Windows, issue 629).
@@ -571,6 +575,7 @@ impl Default for LabsSettings {
             unload_idle_minutes: 15,
             keep_microphone_open: false,
             keep_microphone_open_seconds: Self::DEFAULT_KEEP_MICROPHONE_OPEN_SECONDS,
+            keep_bluetooth_mic_warm: false,
             keep_on_clipboard: false,
             copy_only: false,
             return_to_app: false,
