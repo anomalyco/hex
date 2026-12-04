@@ -901,6 +901,7 @@ fn write_tracks(
     let mut system = None;
     let mut microphone = None;
     let mut stats = CaptureStats::default();
+    let mut system_warning = warning::SystemSilenceWarning::default();
     stats.system.file = "system.wav".into();
     stats.microphone.file = "microphone.wav".into();
     while let Ok(mut packet) = receiver.recv() {
@@ -917,6 +918,7 @@ fn write_tracks(
             ));
         }
         track.sample_rate = Some(packet.sample_rate);
+        system_warning.observe(&packet, track);
         if writer.is_none() {
             let path = directory.join(file_name);
             let created = WavWriter::create(

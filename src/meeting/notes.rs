@@ -64,14 +64,12 @@ with a timestamp and a speaker label: You is the person who recorded the meeting
 one or more other participants. A long meeting is excerpted, and […] marks skipped parts. Write \
 one short, specific title for the whole meeting and a summary of at most two short sentences \
 on the main topics and outcomes. Use only what the transcript says; never invent names, dates, \
-or numbers. You MUST write the title and summary in the language spoken in the transcript, even \
-though these instructions are in English; never translate them.";
+or numbers. Write the title and summary in the same language as the transcript.";
 
 const TITLE_INSTRUCTIONS: &str = "You name meetings from the first part of their transcript. \
 Each line starts with a timestamp and a speaker label: You is the person who recorded the \
 meeting, and Them is one or more other participants. Write one short, specific title naming \
-the main topic. Use only what the transcript says. You MUST write the title in the language \
-spoken in the transcript, even though these instructions are in English; never translate it.";
+the main topic. Use only what the transcript says. Write the title in the same language as the transcript.";
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MeetingNotes {
@@ -1211,19 +1209,19 @@ mod tests {
 
     #[test]
     fn prompts_keep_the_transcripts_language() {
-        assert!(NOTES_INSTRUCTIONS.contains(
-            "You MUST write the title and summary in the language spoken in the transcript"
-        ));
         assert!(
-            TITLE_INSTRUCTIONS
-                .contains("You MUST write the title in the language spoken in the transcript")
+            NOTES_INSTRUCTIONS
+                .contains("Write the title and summary in the same language as the transcript.")
+        );
+        assert!(
+            TITLE_INSTRUCTIONS.contains("Write the title in the same language as the transcript.")
         );
         for instructions in [NOTES_INSTRUCTIONS, TITLE_INSTRUCTIONS] {
             assert!(
-                instructions.contains("even though these instructions are in English"),
+                !instructions.contains("these instructions are in English"),
                 "{instructions}"
             );
-            assert!(instructions.contains("never translate"), "{instructions}");
+            assert!(!instructions.contains("never translate"), "{instructions}");
         }
     }
 
