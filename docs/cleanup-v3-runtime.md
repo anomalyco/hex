@@ -1,15 +1,17 @@
 # Cleanup schema 3 runtime contract
 
 Live cleanup and `hex dev cleanup-eval` select the decoder from the bundle's
-`runtime.json`: schema 2 keeps the existing pipeline, schema 3 uses the
+`runtime.json`: schema 2 retains an independent-head Pure comparison path, schema 3 uses the
 structural decoder and permanent safety (Pure). Missing schema metadata retains
 v2 compatibility; unsupported or malformed schemas fail open.
 
 The live folder is `HEX_CLEANUP_MODEL_DIR`, then the legacy
-`HEX_CLEANUP_V2_DIR`, then `<models>/cleanup-v2/`. Installing a schema-3
-bundle there selects v3 on the next model load (restart Hex or turn cleanup off
-and on to release an already-warm model). No checkpoint is downloaded or
-graduated by this code change. The same worker owns either model, retains idle
+`HEX_CLEANUP_V2_DIR`, then `<models>/cleanup-v3/`. The default is
+CleanupTaggerV3.1, pinned to release `model-cleanup-tagger-3` (schema 3, Pure).
+The macOS and ONNX archives install atomically into `cleanup-v3/` on demand;
+existing `cleanup-v2/` installs are left untouched. Overrides never trigger a
+download. A changed bundle takes effect on the next model load (restart Hex or
+turn cleanup off and on to release an already-warm model). The same worker owns either model, retains idle
 unloading and per-request deadlines, and keeps the entire raw transcript if
 any line fails. Live requests carry the current transcription model's ASR
 family and dictation style; Parakeet models use `parakeet`, Apple Speech uses
@@ -211,7 +213,7 @@ clock ranges (`from 18 to 20, 30` → `from 18:00 to 20:30`). Year, port,
 amount, and count contexts remain literal. Tagged number spans accept hours
 0–23 with explicit minutes; meridiem times retain their 1–12 hour grammar.
 
-## Pure bypasses legacy repair but retains permanent safety
+## Pure retains permanent safety; legacy repair is removed
 
 Pure runs atomic deletion vetoes for protected terms, digits, URLs, paths,
 code-like surfaces, CJK, and negations, plus the right-context quotative `like`
@@ -221,8 +223,11 @@ paired reparandum/cue states receive the correction exemption. Independent
 v2 DELETE_CORRECTION predictions do not.
 
 An all-delete line is restored. Lossless rendering and deterministic ITN,
-clock, vocabulary, email, and developer-token normalization remain. Pure
-bypasses the legacy action/seam guards, stutter lists, and punctuation rescue.
+clock, vocabulary, email, and developer-token normalization remain. Stage 4A/4B removes the legacy action/seam guards, stutter lists, punctuation
+rescue, and guarded-renderer-only meridiem relocation. The structural v3
+decoder, permanent safety, closed-grammar ITN, clock formatting, and active
+post-processing remain. Schema-2 recorded-head/tokenizer parity is retained;
+fixtures and tests for the deleted guarded renderer are retired.
 
 ## Evaluate NDJSON through Rust
 
@@ -241,15 +246,28 @@ and `latency_ms`. Per-case ASR/style overrides the CLI defaults. Actions describ
 the post-safety decisions. The request deadline is one second after model load;
 any line failure returns the entire original transcript and clears actions.
 
-Schema 2 supports `--guard-mode shipped` and `pure` through the same rendering
-pipeline used by live dictation. Schema 3 supports only Pure; requesting
-Shipped in the evaluator produces a fail-open trace. Live schema-3 requests
-always select Pure. Debug builds may select live v2 Pure with
-`HEX_CLEANUP_GUARD_MODE=pure`.
+Both schemas support only `--guard-mode pure` (the default). The removed
+`shipped` value is rejected by CLI argument validation; there is no live guard
+mode environment switch. Explicit schema-2 overrides remain useful for offline
+model comparisons, but no longer reproduce the retired guarded runtime.
 
-No v3 checkpoint or download installer is included here. Model promotion still
-requires checkpoint quality and cross-platform parity evaluation.
-## Linux four-thread measurements
+The default macOS archive is `HexCleanupTagger-3-macos.zip` (30,444,561 bytes,
+SHA-256 `7fe0c6d2d0330ad0ed7ceaf82c518cef4c04b12b28dfd12490a7dca9cdc1f603`);
+Windows/Linux use `HexCleanupTagger-3-onnx.zip` (26,975,342 bytes,
+SHA-256 `e8e468e3e36b45a0c62f6aab136a49ecb0de451e43690f02bffe5303140c42ce`).
+
+## Real-export regression smoke
+
+The opt-in `real_v3_bundle_loads_and_renders_on_both_backends` test loads the
+platform runtime and Tract from `HEX_CLEANUP_MODEL_DIR`. On macOS it compares
+Core ML and ONNX actions and final text for 30 cases: five inputs across three
+ASR policies and both styles. It exercises filler removal, corrections,
+protected code/flags, clock formatting, and vocabulary joins. Run it through
+`scripts/check real_v3_bundle --run-ignored all --success-output immediate`.
+When checks run remotely, set the override on the worker and copy the bundle
+there first; neither the bundle nor compiled model belongs in git.
+
+## Historical schema-2 Linux four-thread measurements
 
 The ignored `cleanup_onnx_four_thread_latency_and_parity` test lives in
 `real_model_tests.rs` and uses the root Cargo manifest and lockfile:
