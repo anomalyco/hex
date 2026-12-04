@@ -25,10 +25,13 @@ mod card;
 pub(crate) mod editor;
 pub(crate) mod files;
 mod flight;
+mod shutter;
 #[cfg(target_os = "macos")]
 mod mac_drop;
 #[cfg(target_os = "macos")]
 mod trash_drop;
+mod trash_motion;
+mod trash_view;
 mod trash_zone;
 
 use std::cell::Cell;
@@ -40,6 +43,7 @@ use std::time::Duration;
 use rune::{OverlayHandle, OverlaySpec, ScreenEdge, Spring, Tx};
 
 use self::flight::Flight;
+use self::shutter::Launch;
 
 /// The overlay, before a shot gives it its display's size: a laptop's.
 pub(crate) const NOMINAL: (f32, f32) = (1440.0, 900.0);
@@ -144,6 +148,11 @@ struct Entry {
     /// Where it is on the display, heading for its slot: from where it was
     /// taken, or in past the display's edge.
     flight: Flight,
+    /// Its first moments: held where it started until it has been drawn
+    /// there, so its flight is seen from the start.
+    launch: Launch,
+    /// The view drew it.
+    drawn: Cell<bool>,
     /// The shot as sharp as it was taken, while the card is still larger
     /// than its own picture; dropped once it lands.
     sharp: Option<rune::Image>,
@@ -219,8 +228,10 @@ pub(crate) struct Cards {
     hovered: Option<u64>,
     /// The card being dragged out while Labs › Unified capture is on.
     dragging: Option<u64>,
-    /// Whether the dragged card is hovering the Trash target.
-    trash_over: bool,
+    /// The Trash zone's motion while a card drags, and as it takes one.
+    trash: trash_motion::Trash,
+    /// The shutter's flash over the area just shot.
+    flash: Option<shutter::Flash>,
     next: u64,
     /// Animation seconds the last card left; the overlay hides once it's
     /// gone.
@@ -266,6 +277,8 @@ impl Cards {
             id,
             shot,
             flight: Flight::at([0.0; 4], 1.0),
+            launch: Launch::default(),
+            drawn: Cell::new(false),
             sharp,
             note: None,
             lent: Lent::No,
@@ -295,6 +308,7 @@ impl Cards {
         let slots = self.slots();
         for (card, (_, slot)) in self.cards.iter_mut().zip(slots) {
             card.flight.jump(slot, 1.0);
+            card.launch = Launch::Flying;
             card.sharp = None;
         }
     }
@@ -370,7 +384,6 @@ impl Cards {
         }
         if self.dragging == Some(id) {
             self.dragging = None;
-            self.trash_over = false;
             trash_zone::clear();
         }
         with_home(|home| {
@@ -381,48 +394,18 @@ impl Cards {
         Some(self.cards.remove(at))
     }
 
+    /// The stack follows the newest shot to its display, `screen` points
+    /// large, and the Trash zone of a drag under way with it.
+    fn move_to(&mut self, screen: (f32, f32)) {
+        if self.screen != screen {
+            self.screen = screen;
+            self.republish_trash();
+        }
+    }
+
     fn hover(&mut self, id: Option<u64>) {
         self.hovered = id;
         HOVERED.store(id.is_some(), Ordering::Release);
-    }
-
-    fn drag_began(&mut self, id: u64, tx: &mut Tx) {
-        self.drag_began_with(id, tx, crate::labs::unified_capture());
-    }
-
-    fn drag_began_with(&mut self, id: u64, tx: &mut Tx, enabled: bool) {
-        if !enabled {
-            return;
-        }
-        let Some(path) = self
-            .get(id)
-            .filter(|card| card.lent == Lent::No)
-            .map(|card| card.shot.path.clone())
-        else {
-            return;
-        };
-        self.dragging = Some(id);
-        self.trash_over = false;
-        trash_zone::publish(id, path, trash_zone::rect(self.screen));
-        tx.animated();
-    }
-
-    fn drag_ended(&mut self, id: u64, tx: &mut Tx) {
-        if self.dragging == Some(id) {
-            self.dragging = None;
-            self.trash_over = false;
-            trash_zone::clear();
-            tx.animated();
-        }
-    }
-
-    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
-    fn trash_hover(&mut self, over: bool, tx: &mut Tx) {
-        let over = over && self.dragging.is_some();
-        if self.trash_over != over {
-            self.trash_over = over;
-            tx.animated();
-        }
     }
 
     /// Closes card `id`: it leaves, and the cards above it move down.
@@ -583,6 +566,22 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
     let mut soonest = |at: f64| next = Some(next.map_or(at, |n: f64| n.min(at)));
     let reduced = s.reduced.get();
     let mut flying = false;
+    if let Some(flash) = &mut s.flash {
+        match flash.step(now, dt, reduced, s.cards.is_empty()) {
+            shutter::Phase::Gone => s.flash = None,
+            shutter::Phase::Fading => {
+                soonest(now);
+                flying = true;
+            }
+            shutter::Phase::Waiting(until) => soonest(until),
+        }
+        changed = true;
+    }
+    if s.step_trash(now, dt, reduced) {
+        soonest(now);
+        flying = true;
+        changed = true;
+    }
     let hovered = s.hovered;
     let mut expired = Vec::new();
     let slots = s.slots();
@@ -594,8 +593,12 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
                 card.flight.jump(slot, 1.0);
                 changed = true;
             }
+            card.launch = Launch::Flying;
         } else if card.lent == Lent::No {
-            if card.flight.step(slot, 1.0, dt) {
+            if let Some(look_again) = card.launch.step(card.drawn.get(), now) {
+                // Still where it started, until it has been seen there.
+                soonest(look_again);
+            } else if card.flight.step(slot, 1.0, dt) {
                 soonest(now);
                 flying = true;
                 changed = true;
@@ -643,7 +646,7 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
         soonest(now);
         changed = true;
     }
-    if s.cards.is_empty() {
+    if s.cards.is_empty() && s.flash.is_none() && !s.trash.swallowing() {
         let at = *s.leaving.get_or_insert(now);
         if now - at >= LEAVE_S {
             s.leaving = None;
@@ -743,6 +746,20 @@ impl Thumbnail {
         });
     }
 
+    /// The shutter: a flash over `rect` of the display `screen` points
+    /// large, just shot. Safe from any thread.
+    pub(crate) fn flash(&self, screen: (f32, f32), rect: [f32; 4]) {
+        self.overlay.resize(screen);
+        let handle = self.overlay.clone();
+        self.overlay.update(move |s, tx| {
+            s.move_to(screen);
+            s.flash = Some(shutter::Flash::over(rect, screen));
+            handle.show();
+            tx.animated();
+            tx.wake_after(Duration::ZERO);
+        });
+    }
+
     fn present(&self, taken: Taken, recording: Option<Recording>) {
         let Taken {
             path,
@@ -765,8 +782,7 @@ impl Thumbnail {
         self.overlay.resize(screen);
         let handle = self.overlay.clone();
         self.overlay.update(move |s, tx| {
-            let resized = s.screen != screen;
-            s.screen = screen;
+            s.move_to(screen);
             let shot = Shot {
                 path,
                 image,
@@ -774,13 +790,6 @@ impl Thumbnail {
                 recording,
             };
             s.push(shot, capture, sharp);
-            if resized
-                && let Some(id) = s.dragging
-                && let Some(path) = s.get(id).map(|card| card.shot.path.clone())
-            {
-                s.trash_over = false;
-                trash_zone::publish(id, path, trash_zone::rect(s.screen));
-            }
             handle.show();
             tx.animated();
             tx.wake_after(Duration::ZERO);

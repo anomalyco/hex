@@ -190,6 +190,20 @@ impl super::PickerOverlay {
         });
     }
 
+    /// The bar aims a screenshot or a recording now, as a click on that
+    /// segment does (⌘⇧4 and ⌘⇧5 while it's open).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn set_bar_purpose(&self, purpose: BarPurpose) {
+        self.overlay.update(move |s, tx| {
+            if let Some(bar) = &mut s.unified
+                && bar.purpose != purpose
+            {
+                bar.purpose = purpose;
+                tx.animated();
+            }
+        });
+    }
+
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) fn annotate_target(&self) -> crate::capture_host::CaptureTarget {
         resolve_annotate_aim(

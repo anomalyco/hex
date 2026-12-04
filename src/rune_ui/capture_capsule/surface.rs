@@ -581,11 +581,18 @@ fn done_row(done: &Done, cap: f32, raw: &mut Vec<(Id, String, f32, bool)>) {
 /// moves no chip.
 #[cfg(test)]
 pub(crate) fn layout(pres: &Pres, clock: &str) -> ([f32; 4], Vec<Item>) {
-    layout_at(pres, clock, false)
+    layout_at(pres, clock, false, false)
 }
 
-/// A `metered` recording shows its microphone's level after the timer.
-pub(crate) fn layout_at(pres: &Pres, clock: &str, metered: bool) -> ([f32; 4], Vec<Item>) {
+/// A `metered` recording shows its microphone's level after the timer; with
+/// `badge` an Annotate recording's pen is the pill that names its mode
+/// ([`super::badge`]).
+pub(crate) fn layout_at(
+    pres: &Pres,
+    clock: &str,
+    metered: bool,
+    badge: bool,
+) -> ([f32; 4], Vec<Item>) {
     let mut raw: Vec<(Id, String, f32, bool)> = Vec::with_capacity(8);
     let mut held_row = false;
     let modes = |raw: &mut Vec<(Id, String, f32, bool)>, active: Mode, phone: bool| {
@@ -646,7 +653,8 @@ pub(crate) fn layout_at(pres: &Pres, clock: &str, metered: bool) -> ([f32; 4], V
                 // opens Area / Window / Screen / iPhone), then stop and
                 // cancel, parted by space, with no divider.
                 if *pen != Pen::Hidden {
-                    raw.push((Id::Pen, String::new(), CHIP_H, *pen == Pen::On));
+                    let w = if badge { super::badge::width() } else { CHIP_H };
+                    raw.push((Id::Pen, String::new(), w, *pen == Pen::On));
                     raw.push((Id::Source, String::new(), CHIP_H, false));
                 }
                 raw.push((Id::Finish, String::new(), CHIP_H, false));
@@ -764,6 +772,8 @@ pub(crate) struct Surface {
     pub(crate) clock: String,
     /// A recording shows its microphone's level after the timer.
     pub(crate) metered: bool,
+    /// Labs › Unified capture: an Annotate recording's pen names its mode.
+    pub(crate) badge: bool,
     pub(crate) reduced: bool,
     /// The capsule's resting rect, whether it shows, and the springs for
     /// its next change.
@@ -800,6 +810,7 @@ impl Surface {
             pres: Pres::Hidden,
             clock: "0:00".into(),
             metered: false,
+            badge: false,
             reduced: false,
             shell: pose(shell),
             shell_on: false,
@@ -822,7 +833,7 @@ impl Surface {
         expect(dead_code, reason = "headless stills and motion runs")
     )]
     pub(crate) fn settled(mut self, pres: Pres) -> Self {
-        let (rest, items) = layout_at(&pres, &self.clock, self.metered);
+        let (rest, items) = layout_at(&pres, &self.clock, self.metered, self.badge);
         self.shell_on = !matches!(pres, Pres::Hidden);
         self.shell = if self.shell_on { rest } else { pose(rest) };
         self.items = items
@@ -889,6 +900,21 @@ impl Surface {
         recording
     }
 
+    /// Whether an Annotate recording's pen names its mode. True when the
+    /// capsule re-lays out for it.
+    pub(crate) fn set_badge(&mut self, badge: bool, now: f64) -> bool {
+        if self.badge == badge {
+            return false;
+        }
+        self.badge = badge;
+        let recording = matches!(self.pres, Pres::Recording { .. });
+        if recording {
+            let same = self.pres.clone();
+            self.transition(same, now);
+        }
+        recording
+    }
+
     /// Shows `next`. Retargets keep every element's position and velocity
     /// (Rune's springs).
     pub(crate) fn set(&mut self, next: Pres, now: f64) {
@@ -924,7 +950,7 @@ impl Surface {
             return;
         }
 
-        let (rest, items) = layout_at(&next, &self.clock, self.metered);
+        let (rest, items) = layout_at(&next, &self.clock, self.metered, self.badge);
         if !self.shell_on || matches!(prev, Pres::Hidden) {
             // Entry: this commit puts the capsule at its origin pose,
             // invisibly and instantly; the next frame springs it to rest.
@@ -1087,11 +1113,14 @@ mod tests {
     /// after the timer, and only then.
     #[test]
     fn a_metered_recording_makes_room_for_its_level() {
-        let (plain, _) = layout_at(&recording(false), "0:07", false);
-        let (metered, _) = layout_at(&recording(false), "0:07", true);
+        let (plain, _) = layout_at(&recording(false), "0:07", false, false);
+        let (metered, _) = layout_at(&recording(false), "0:07", true, false);
         assert!((metered[2] - plain[2] - (LEVEL_GAP + LEVEL_W)).abs() < 1e-3);
-        let (processing, _) = layout_at(&Pres::Processing, "0:07", false);
-        assert_eq!(layout_at(&Pres::Processing, "0:07", true).0, processing);
+        let (processing, _) = layout_at(&Pres::Processing, "0:07", false, false);
+        assert_eq!(
+            layout_at(&Pres::Processing, "0:07", true, false).0,
+            processing
+        );
     }
 
     /// Under Reduce Motion the capsule never travels: it comes in at rest,
@@ -1102,7 +1131,7 @@ mod tests {
         let mut s = Surface::new();
         s.reduced = true;
         s.set(recording(false), 0.0);
-        let (rest, _) = layout_at(&s.pres, &s.clock, s.metered);
+        let (rest, _) = layout_at(&s.pres, &s.clock, s.metered, s.badge);
         assert_eq!(s.shell, rest, "it enters at rest");
         let now = run(&mut s, 0.0, 1.0);
         assert!(s.shell_on);

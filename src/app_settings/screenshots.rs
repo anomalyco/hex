@@ -328,6 +328,21 @@ impl AppSettings {
             .filter(|binding| !self.hotkey_in_use(HotkeySlot::ScreenshotRecord, binding))
     }
 
+    /// Labs › Unified capture's Annotate shortcut while it takes effect:
+    /// ⌘⇧6, beside ⌘⇧4 and ⌘⇧5, with the Lab and Annotate on. It's never
+    /// saved or chosen, so any shortcut of the user's on that chord keeps
+    /// it, in use or not.
+    pub fn active_screenshot_annotate_hotkey(&self) -> Option<HotkeyBinding> {
+        if !(self.screenshot_recording_available() && self.labs.unified_capture) {
+            return None;
+        }
+        let binding = annotate_binding();
+        let taken = HotkeySlot::all_in(self)
+            .filter_map(|slot| slot.get(self))
+            .any(|other| binding.overlaps(other));
+        (!taken).then_some(binding)
+    }
+
     /// Whether Labs › Screenshots can record: macOS, the Lab on, and
     /// Annotate on, since a recording is an Annotate capture.
     pub fn screenshot_recording_available(&self) -> bool {
@@ -393,6 +408,26 @@ pub fn screenshot_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
+/// Command-Shift-6, the key after the screenshot and record shortcuts'.
+fn annotate_binding() -> HotkeyBinding {
+    HotkeyBinding {
+        key: Some(super::HotkeyKey {
+            code: 22,
+            label: "6".into(),
+        }),
+        ..HotkeyBinding::screenshot_default()
+    }
+}
+
+/// Labs › Unified capture's Annotate shortcut the session tap takes, while
+/// it takes effect.
+pub fn screenshot_annotate_hotkey() -> Option<RuntimeHotkey> {
+    *SCREENSHOT_ANNOTATE_HOTKEY
+        .get_or_init(Default::default)
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 /// The record shortcut the session tap takes, while it takes effect.
 pub fn screenshot_record_hotkey() -> Option<RuntimeHotkey> {
     *SCREENSHOT_RECORD_HOTKEY
@@ -402,6 +437,13 @@ pub fn screenshot_record_hotkey() -> Option<RuntimeHotkey> {
 }
 
 pub(super) fn apply_screenshots(settings: &AppSettings) {
+    *SCREENSHOT_ANNOTATE_HOTKEY
+        .get_or_init(Default::default)
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = settings
+        .active_screenshot_annotate_hotkey()
+        .as_ref()
+        .map(HotkeyBinding::runtime);
     *SCREENSHOT_RECORD_HOTKEY
         .get_or_init(Default::default)
         .write()
@@ -423,11 +465,38 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
 static SCREENSHOT_SETTINGS: OnceLock<RwLock<ScreenshotSettings>> = OnceLock::new();
 static SCREENSHOT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
+static SCREENSHOT_ANNOTATE_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    #[cfg(all(target_os = "macos", hex_capture))]
+    fn unified_captures_annotate_shortcut_is_command_shift_6_unless_its_taken() {
+        let mut settings = AppSettings::default();
+        settings.labs.screenshots = true;
+        settings.capture.enabled = true;
+        // Only with Labs › Unified capture.
+        assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
+        settings.labs.unified_capture = true;
+        let six = settings
+            .active_screenshot_annotate_hotkey()
+            .expect("⌘⇧6 while the Lab and Annotate are on");
+        assert_eq!(six.key.as_ref().map(|key| key.code), Some(22));
+        assert_eq!(six.modifiers, HotkeyBinding::screenshot_default().modifiers);
+        assert!(!six.overlaps(&settings.screenshots.hotkey));
+        assert!(!six.overlaps(settings.screenshots.record_hotkey.as_ref().unwrap()));
+
+        // A recording is an Annotate capture, and so is this.
+        settings.capture.enabled = false;
+        assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
+        settings.capture.enabled = true;
+
+        // The user's own shortcut on that chord keeps it.
+        settings.screenshots.record_hotkey = Some(six.clone());
+        assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
+    }
     #[test]
     fn default_folder_resolves_to_pictures_hex_and_custom_folder_overrides() {
         let mut settings = ScreenshotSettings::default();

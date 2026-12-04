@@ -2,9 +2,9 @@
 //! screenshots or recordings, populates the bottom capture bar, handles its
 //! actions, claims the bottom overlay dock, and hands off Shift-to-Annotate.
 
-use super::picker::{Intent, PickMode, Purpose};
+use super::picker::{Intent, Open, PickMode, Purpose};
 use crate::app_settings::RecordKind;
-use crate::capture_host::{CaptureCommand, CaptureControl};
+use crate::capture_host::{CaptureCommand, CaptureControl, CaptureTarget};
 use crate::desktop::overlay_dock::{self, Align, Claim, Display, Edge, Surface};
 use crate::rune_ui::capture_capsule::picker::unified::{BAR_SIZE, Bar, BarAction, BarPurpose};
 use crate::rune_ui::capture_capsule::toolbar;
@@ -170,6 +170,65 @@ pub(crate) fn act(action: BarAction) {
     }
 }
 
+/// What ⌘⇧4, ⌘⇧5, or ⌘⇧6 does while the unified picker is open or opening:
+/// each is one of its bar's modes. `shot` and `record` say which was
+/// pressed; neither is ⌘⇧6.
+pub(super) fn shortcut_effect(shot: bool, record: bool) -> super::Effect {
+    if shot {
+        super::Effect::Purpose(Purpose::Shot)
+    } else if record {
+        super::Effect::Purpose(Purpose::Record)
+    } else {
+        super::Effect::Annotate
+    }
+}
+
+/// ⌘⇧4 or ⌘⇧5 with the unified picker open: its bar moves to Screenshot or
+/// Record, as a click on that segment does. A picker still asking for
+/// permission opens on it. Record needs Annotate on, as its segment does.
+pub(super) fn switch(purpose: Purpose) {
+    if purpose == Purpose::Record && !crate::app_settings::capture_on() {
+        return;
+    }
+    if super::front().picker_set_purpose(purpose).is_none() {
+        return;
+    }
+    if let Some(overlays) = super::OVERLAYS.get() {
+        overlays.picker.set_bar_purpose(match purpose {
+            Purpose::Shot => BarPurpose::Shot,
+            Purpose::Record => BarPurpose::Record,
+        });
+    }
+}
+
+/// ⌘⇧6: Annotate. With the unified picker open it's the bar's Annotate, on
+/// what the picker aims at; from nothing it starts on the display under the
+/// pointer. Nothing while a menu is open, the picker is still asking, or a
+/// capture already records.
+pub(super) fn annotate_shortcut() {
+    let (open, unified) = {
+        let state = super::front();
+        (state.open(toolbar::menu_open), state.is_unified())
+    };
+    match open {
+        Open::Picker if unified => annotate(false),
+        Open::Nothing
+            if crate::app_settings::capture_on()
+                && crate::capture_host::snapshot().recording.is_none() =>
+        {
+            start(CaptureCommand::Start(CaptureTarget::Pointer));
+        }
+        _ => {}
+    }
+}
+
+fn start(command: CaptureCommand) {
+    if let Err(error) = crate::capture_host::send_to_listener(CaptureControl::Command(command)) {
+        tracing::warn!(%error, "could not start Annotate from unified capture");
+        crate::feedback::play(crate::feedback::Tone::Error);
+    }
+}
+
 /// Closes the picker and starts an Annotate capture of the window under the
 /// pointer (or `CaptureTarget::Pointer` if over the desktop). When triggered
 /// by holding Shift, sends [`CaptureCommand::StartShift`] so inking begins
@@ -185,14 +244,9 @@ pub(super) fn annotate(from_shift: bool) {
     if !super::cancel_active() {
         return;
     }
-    let command = if from_shift {
+    start(if from_shift {
         CaptureCommand::StartShift(target)
     } else {
         CaptureCommand::Start(target)
-    };
-    let start = CaptureControl::Command(command);
-    if let Err(error) = crate::capture_host::send_to_listener(start) {
-        tracing::warn!(%error, "could not start Annotate from unified picker");
-        crate::feedback::play(crate::feedback::Tone::Error);
-    }
+    });
 }

@@ -281,8 +281,12 @@ impl Front {
         Some((*id, intent.purpose))
     }
 
+    /// The picker is for `purpose` now: the open one's bar, or one still
+    /// asking for permission, which then opens on it.
     pub(super) fn picker_set_purpose(&mut self, purpose: Purpose) -> Option<u64> {
-        let State::PickerReady { id, intent, .. } = &mut self.state else {
+        let (State::PickerReady { id, intent, .. } | State::PickerAsking { id, intent }) =
+            &mut self.state
+        else {
             return None;
         };
         intent.purpose = purpose;
@@ -448,6 +452,27 @@ mod tests {
         assert_eq!(front.open(|| false), Open::Nothing);
     }
 
+    #[test]
+    fn a_picker_changes_purpose_while_open_or_still_asking_and_never_closed() {
+        let mut front = Front::new();
+        assert_eq!(front.picker_set_purpose(Purpose::Record), None);
+
+        // Still asking for permission: it opens on the purpose asked last.
+        let id = front.begin_picker(Purpose::Shot, PickMode::Area).unwrap();
+        assert_eq!(front.picker_set_purpose(Purpose::Record), Some(id));
+        assert_eq!(
+            front.picker_permission(id, true, true),
+            PermissionOutcome::Allowed(Intent {
+                purpose: Purpose::Record,
+                mode: PickMode::Area,
+            })
+        );
+        // Open: back and forth, the mode it aims with untouched.
+        assert_eq!(front.picker_set_purpose(Purpose::Shot), Some(id));
+        assert_eq!(front.picker_set_purpose(Purpose::Record), Some(id));
+        assert_eq!(front.picker_take(), Some((id, Purpose::Record)));
+        assert_eq!(front.picker_set_purpose(Purpose::Shot), None);
+    }
     #[test]
     fn toolbar_is_not_open_before_permission_and_show_succeed() {
         let mut front = Front::new();

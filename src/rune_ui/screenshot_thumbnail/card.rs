@@ -36,8 +36,15 @@ pub(crate) fn view(s: &Cards, cx: &mut Cx<Cards>) -> El {
             reduced,
         ));
     }
-    if any_dragging {
-        root = root.child(super::trash_zone::view(p, s, reduced));
+    if any_dragging || s.trash.swallowing() {
+        root = root.child(super::trash_view::view(p, s, reduced));
+    }
+    if let Some(ghost) = super::trash_view::ghost(p, s) {
+        root = root.child(ghost);
+    }
+    // Above everything, over exactly what was shot.
+    if let Some(flash) = s.flash.as_ref().filter(|_| !reduced) {
+        root = root.child(super::shutter::view(p, flash));
     }
     root
 }
@@ -56,6 +63,7 @@ fn entry(
 ) -> El {
     let k = p.k;
     let id = card.id;
+    card.drawn.set(true);
     let rect = card.flight.rect();
     let [x, y, w, h] = rect;
     let lift = card.flight.lift();

@@ -441,6 +441,14 @@ fn shoot(target: CaptureTarget) {
 fn take(target: CaptureTarget) -> anyhow::Result<std::path::PathBuf> {
     let shot = source(target)?;
     let image = capture_core::screenshot_with(&shot.source, &exclusions(), None, false)?;
+    // The shutter, the moment the pixels are in hand: it answers the click
+    // before the shot is encoded and saved, and can never be in the picture.
+    if crate::labs::unified_capture()
+        && let Some(overlays) = OVERLAYS.get()
+        && let Some(rect) = shot.capture
+    {
+        overlays.thumbnail.flash(shot.screen, rect);
+    }
     let scale = f64::from(image.width) / shot.points_wide.max(1.0);
     let png = save::encode(image.width, image.height, &image.rgba, scale)?;
     let folder = crate::app_settings::screenshot_settings().folder();
@@ -722,6 +730,12 @@ enum Effect {
     Begin,
     /// The record shortcut: opens the picker to record, or stops.
     Record,
+    /// Labs › Unified capture, its picker open: the shortcut is the bar's
+    /// own Screenshot or Record.
+    Purpose(picker::Purpose),
+    /// Labs › Unified capture's ⌘⇧6: Annotate, from the open picker or
+    /// from nothing.
+    Annotate,
     Cancel,
     Toggle,
     /// Escape, or the record shortcut, while the recording toolbar shows.
@@ -732,11 +746,14 @@ enum Effect {
     Card(CardKey),
 }
 
-/// The two shortcuts the tap matches: a screenshot, and a recording.
+/// The shortcuts the tap matches: a screenshot, a recording, and with Labs
+/// › Unified capture on (`unified`), Annotate.
 #[derive(Clone, Copy, Debug, Default)]
 struct Shortcuts {
     shot: Option<RuntimeHotkey>,
     record: Option<RuntimeHotkey>,
+    annotate: Option<RuntimeHotkey>,
+    unified: bool,
 }
 
 const ESCAPE: u16 = 53;
@@ -798,9 +815,18 @@ impl Taken {
             hotkey.is_some_and(|h| h.matches_key_press(key.code, key.flags))
         };
         let (shot, record) = (pressed(shortcuts.shot), pressed(shortcuts.record));
+        let annotate = pressed(shortcuts.annotate);
         let alone = key.flags & MODIFIERS == 0;
         let effect = match key.code {
-            _ if (shot || record)
+            // The unified bar's modes are these shortcuts: each switches the
+            // open picker to its own, rather than being swallowed.
+            _ if (shot || record || annotate)
+                && shortcuts.unified
+                && matches!(open, Open::PickerAsking | Open::Picker) =>
+            {
+                unified::shortcut_effect(shot, record)
+            }
+            _ if (shot || record || annotate)
                 && matches!(open, Open::PickerAsking | Open::Picker | Open::PickerMenu) =>
             {
                 Effect::None
@@ -813,7 +839,7 @@ impl Taken {
             {
                 Effect::CloseToolbar
             }
-            _ if shot
+            _ if (shot || annotate)
                 && matches!(
                     open,
                     Open::ToolbarLoading | Open::Toolbar | Open::ToolbarMenu
@@ -823,6 +849,7 @@ impl Taken {
             }
             _ if shot => Effect::Begin,
             _ if record => Effect::Record,
+            _ if annotate => Effect::Annotate,
             ESCAPE if matches!(open, Open::PickerAsking | Open::Picker) => Effect::Cancel,
             ESCAPE if matches!(open, Open::ToolbarLoading | Open::Toolbar) => Effect::CloseToolbar,
             RETURN if open == Open::Toolbar && alone => Effect::RecordNow,
@@ -868,6 +895,8 @@ pub(crate) fn key(key: Key) -> Take {
     let shortcuts = Shortcuts {
         shot: crate::app_settings::screenshot_hotkey(),
         record: crate::app_settings::screenshot_record_hotkey(),
+        annotate: crate::app_settings::screenshot_annotate_hotkey(),
+        unified: crate::labs::unified_capture(),
     };
     let (take, effect) = taken.decide(
         key,
@@ -885,6 +914,8 @@ pub(crate) fn key(key: Key) -> Take {
         Effect::Record => {
             record();
         }
+        Effect::Purpose(purpose) => unified::switch(purpose),
+        Effect::Annotate => unified::annotate_shortcut(),
         Effect::Cancel => cancel(),
         Effect::Toggle => toggle(),
         Effect::CloseToolbar => toolbar::close(),
@@ -951,9 +982,119 @@ mod tests {
         Shortcuts {
             shot: Some(HotkeyBinding::screenshot_default().runtime()),
             record: None,
+            ..Shortcuts::default()
         }
     }
 
+    const FOUR: u16 = 21;
+    const FIVE: u16 = 23;
+    const SIX: u16 = 22;
+
+    /// Labs › Unified capture on: ⌘⇧4, ⌘⇧5 and ⌘⇧6.
+    fn unified() -> Shortcuts {
+        let six = HotkeyBinding {
+            key: Some(crate::app_settings::HotkeyKey {
+                code: 22,
+                label: "6".into(),
+            }),
+            ..HotkeyBinding::screenshot_default()
+        };
+        Shortcuts {
+            shot: Some(HotkeyBinding::screenshot_default().runtime()),
+            record: Some(HotkeyBinding::screenshot_record_default().runtime()),
+            annotate: Some(six.runtime()),
+            unified: true,
+        }
+    }
+
+    /// What ⌘⇧`code` does with `open` in front.
+    fn chord(shortcuts: Shortcuts, code: u16, open: Open) -> (Take, Effect) {
+        Taken::default().decide(press(code, COMMAND_SHIFT), shortcuts, open, false, false)
+    }
+
+    #[test]
+    fn the_unified_bars_three_shortcuts_switch_the_open_picker_between_its_modes() {
+        const { assert!(FOUR == 21 && FIVE == 23 && SIX == 22) };
+        // Open or still asking, every one of them is the bar's own mode,
+        // whichever opened it: ⌘⇧4 → ⌘⇧5 → ⌘⇧6 and back again.
+        for open in [Open::Picker, Open::PickerAsking] {
+            for (code, effect) in [
+                (FIVE, Effect::Purpose(picker::Purpose::Record)),
+                (SIX, Effect::Annotate),
+                (FOUR, Effect::Purpose(picker::Purpose::Shot)),
+                (SIX, Effect::Annotate),
+                (FIVE, Effect::Purpose(picker::Purpose::Record)),
+                (FOUR, Effect::Purpose(picker::Purpose::Shot)),
+            ] {
+                assert_eq!(
+                    chord(unified(), code, open),
+                    (Take::AfterListener, effect),
+                    "⌘⇧ key {code} with {open:?}"
+                );
+            }
+        }
+        // A menu of the bar's is open: the keys are taken and do nothing.
+        for code in [FOUR, FIVE, SIX] {
+            assert_eq!(
+                chord(unified(), code, Open::PickerMenu),
+                (Take::AfterListener, Effect::None)
+            );
+        }
+        // From nothing each starts its own.
+        assert_eq!(chord(unified(), FOUR, Open::Nothing).1, Effect::Begin);
+        assert_eq!(chord(unified(), FIVE, Open::Nothing).1, Effect::Record);
+        assert_eq!(chord(unified(), SIX, Open::Nothing).1, Effect::Annotate);
+        // The recording toolbar keeps its own answers; ⌘⇧6 isn't one.
+        assert_eq!(
+            chord(unified(), SIX, Open::Toolbar),
+            (Take::AfterListener, Effect::None)
+        );
+        assert_eq!(
+            chord(unified(), FIVE, Open::Toolbar).1,
+            Effect::CloseToolbar
+        );
+    }
+
+    #[test]
+    fn a_held_switch_switches_once_and_its_release_goes_with_it() {
+        let mut taken = Taken::default();
+        let mut key = press(FIVE, COMMAND_SHIFT);
+        assert_eq!(
+            taken.decide(key, unified(), Open::Picker, false, false).1,
+            Effect::Purpose(picker::Purpose::Record)
+        );
+        key.repeat = true;
+        assert_eq!(
+            taken.decide(key, unified(), Open::Picker, false, false),
+            (Take::AfterListener, Effect::None)
+        );
+        assert_eq!(
+            taken.decide(release(FIVE), unified(), Open::Picker, false, false),
+            (Take::AfterListener, Effect::None)
+        );
+        assert_eq!(taken.0, 0);
+    }
+
+    #[test]
+    fn without_the_lab_the_open_picker_swallows_its_shortcuts_and_six_passes() {
+        let plain = Shortcuts {
+            annotate: None,
+            unified: false,
+            ..unified()
+        };
+        for code in [FOUR, FIVE] {
+            for open in [Open::Picker, Open::PickerAsking, Open::PickerMenu] {
+                assert_eq!(
+                    chord(plain, code, open),
+                    (Take::AfterListener, Effect::None)
+                );
+            }
+        }
+        // ⌘⇧6 is macOS's own, or whoever else's: never taken.
+        for open in [Open::Nothing, Open::Picker, Open::Toolbar] {
+            assert_eq!(chord(plain, SIX, open), (Take::No, Effect::None));
+        }
+    }
     #[test]
     fn the_shortcut_opens_the_picker_and_its_release_stays_with_it() {
         let mut taken = Taken::default();
@@ -1043,6 +1184,7 @@ mod tests {
         let shortcuts = Shortcuts {
             record: Some(HotkeyBinding::screenshot_default().runtime()),
             shot: None,
+            ..Shortcuts::default()
         };
         assert_eq!(
             taken.decide(
@@ -1141,6 +1283,7 @@ mod tests {
         let shortcuts = Shortcuts {
             shot: Some(HotkeyBinding::screenshot_default().runtime()),
             record: Some(HotkeyBinding::screenshot_record_default().runtime()),
+            ..Shortcuts::default()
         };
         // With one of its menus open, Escape and Return go to the menu.
         let menu = Open::ToolbarMenu;
@@ -1193,6 +1336,7 @@ mod tests {
         let shortcuts = Shortcuts {
             shot: Some(HotkeyBinding::screenshot_default().runtime()),
             record: Some(HotkeyBinding::screenshot_record_default().runtime()),
+            ..Shortcuts::default()
         };
 
         // While the toolbar is still reading permission/devices, Return must
@@ -1255,6 +1399,7 @@ mod tests {
         let shortcuts = Shortcuts {
             shot: Some(HotkeyBinding::screenshot_default().runtime()),
             record: Some(HotkeyBinding::screenshot_record_default().runtime()),
+            ..Shortcuts::default()
         };
         for code in [ESCAPE, SPACE] {
             assert_eq!(
