@@ -1267,7 +1267,8 @@ fn speech_engine_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> CardRow {
     icon_row(
         p,
         "speech-engine",
-        &WAVE,
+        // Its own icon: the wave is Speech model's, a card above.
+        &ZAP,
         tr("Speech engine"),
         note.as_deref(),
         control,

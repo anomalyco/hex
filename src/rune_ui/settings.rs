@@ -876,7 +876,9 @@ pub(super) fn input_source_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
             let key = format!("input-source{index}");
             let model_key = format!("input-source-model{index}");
             let language_key = format!("input-source-language{index}");
-            super::speech_model::setting(
+            // No icon of its own: the name starts on the title rail, as the
+            // rows around it do.
+            super::controls::nested(super::speech_model::setting(
                 ui,
                 p,
                 super::speech_model::SpeechRow {
@@ -908,7 +910,7 @@ pub(super) fn input_source_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                     });
                 },
                 layer,
-            )
+            ))
         })
         .collect()
 }

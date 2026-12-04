@@ -582,11 +582,11 @@ pub(super) fn icon_described_row(
     )
 }
 
-/// A [`select`]'s field showing its one choice, disabled.
+/// A [`select`] showing its one choice, disabled: the value as a select
+/// draws it, so a fixed choice sits level with the ones beside it.
 pub(super) fn fixed_select(p: Paint, key: &str, name: &str, label: &str) -> El {
     Select::new::<&str>(format!("{key}-field"), &[])
-        .appearance(SelectAppearance::Field)
-        .width(SELECT_WIDTH)
+        .appearance(SelectAppearance::Inline)
         .current(Some(label))
         .disabled(true)
         .trigger(p.k)
