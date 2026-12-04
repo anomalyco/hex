@@ -38,6 +38,7 @@ pub(super) const ICON: Spec = MORPH;
 pub(super) const SWALLOW: Spec = flight::FLY_OUT;
 pub(super) const SWALLOW_FADE: Spec = Spec::new(0.22, 0.0);
 /// How small the picture is, of its card, as it reaches the bin.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(super) const SWALLOW_SCALE: f32 = 0.2;
 /// The zone stays open this long for the picture, then gulps.
 const GULP_AFTER_S: f64 = 0.09;
@@ -139,6 +140,7 @@ impl Trash {
 
     /// The zone takes `image`, a card `size` large let go with its picture
     /// at `from`.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     fn take(&mut self, image: rune::Image, size: (f32, f32), from: [f32; 4]) {
         let [mx, my] = trash_zone::mouth(self.zone);
         let (w, h) = (size.0 * SWALLOW_SCALE, size.1 * SWALLOW_SCALE);
@@ -262,6 +264,7 @@ impl Cards {
     /// The zone takes card `id`, let go over it with its drag picture at
     /// `from`: the card leaves the stack for good and its picture goes into
     /// the bin. Its file, for the caller to move to the Trash.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
     pub(super) fn swallow(&mut self, id: u64, from: [f32; 4], tx: &mut Tx) -> Option<PathBuf> {
         let card = self.remove(id)?;
         self.trash

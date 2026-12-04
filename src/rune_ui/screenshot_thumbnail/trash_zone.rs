@@ -23,7 +23,9 @@ pub(super) const PAD: f32 = 16.0;
 /// middle sits [`MOUTH_RISE`] above the zone's.
 pub(super) const ICON: f32 = 24.0;
 pub(super) const ICON_GAP: f32 = 8.0;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(super) const LABEL_LINE: f32 = 12.0;
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 const MOUTH_RISE: f32 = (ICON_GAP + LABEL_LINE) * 0.5;
 /// Between the zone and the stack: room for its halo, clear of every card.
 const CLEARANCE: f32 = 24.0;
@@ -110,6 +112,7 @@ pub(super) fn center([x, y, w, h]: [f32; 4]) -> [f32; 2] {
 
 /// The bin's middle, where a swallowed card ends: the zone's icon, above
 /// its label.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(super) fn mouth(zone: [f32; 4]) -> [f32; 2] {
     let [x, y] = center(zone);
     [x, y - MOUTH_RISE]
@@ -195,6 +198,7 @@ impl Target {
 
 /// The pointer is at `pointer` while a card drags: what that asks, or none
 /// with no card dragging.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(super) fn track(pointer: [f32; 2]) -> Option<Pull> {
     with_state(|state| state.as_mut().map(|target| target.track(pointer)))
 }
