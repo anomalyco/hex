@@ -985,4 +985,50 @@ mod tests {
             crate::dictation::clipboard_phrase::DEFAULT_PHRASE
         );
     }
+
+    #[test]
+    fn unified_capture_requires_screenshots_and_screenshots_declares_companion_keys() {
+        let unified = Feature::UnifiedCapture;
+        assert_eq!(unified.name(), "unified-capture");
+        assert_eq!(unified.settings_key(), "labs.unified_capture");
+        assert_eq!(unified.group(), Group::Annotate);
+        assert_eq!(unified.audience(), Audience::Everyone);
+        assert_eq!(unified.oses(), &[Os::Macos]);
+        assert!(!unified.on(&AppSettings::default()));
+
+        let base = LabsSettings::default();
+        // Turning on unified_capture without screenshots leaves the runtime gate false.
+        apply(&LabsSettings {
+            unified_capture: true,
+            screenshots: false,
+            ..base.clone()
+        });
+        assert!(!unified_capture());
+
+        // With both enabled on macOS, unified_capture() matches screenshots().
+        apply(&LabsSettings {
+            unified_capture: true,
+            screenshots: true,
+            ..base.clone()
+        });
+        assert_eq!(unified_capture(), screenshots());
+        apply(&base);
+
+        for key in [
+            "screenshots.hotkey",
+            "screenshots.record_hotkey",
+            "screenshots.folder",
+            "screenshots.scale_to_1x",
+            "screenshots.max_resolution",
+            "screenshots.frame_rate",
+            "screenshots.quality",
+            "screenshots.export_size",
+            "screenshots.export_folder",
+            "screenshots.record_kind",
+            "screenshots.record_microphone",
+            "screenshots.record_system_audio",
+        ] {
+            assert_eq!(Feature::for_settings_key(key), Some(Feature::Screenshots));
+        }
+    }
 }

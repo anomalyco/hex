@@ -813,6 +813,10 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/screenshot_thumbnail/editor/view.rs"),
         include_str!("../screenshots.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../screenshots/toolbar.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../screenshots/unified.rs"),
         include_str!("../rune_ui/picker.rs"),
         include_str!("../rune_ui/picker/compare.rs"),
         include_str!("../rune_ui/picker/facts.rs"),
@@ -843,7 +847,11 @@ mod tests {
         #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/view.rs"),
         #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/picker.rs"),
+        #[cfg(hex_capture)]
         include_str!("../rune_ui/capture_capsule/picker/unified.rs"),
+        #[cfg(hex_capture)]
+        include_str!("../rune_ui/capture_capsule/toolbar.rs"),
         include_str!("../rune_ui/settings.rs"),
         include_str!("../rune_ui/shortcut_mode.rs"),
         include_str!("../rune_ui/sound_sets.rs"),
