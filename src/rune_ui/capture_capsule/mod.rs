@@ -15,6 +15,7 @@
 //! colours are the OpenCode theme's, so it follows the system appearance.
 
 mod always_view;
+mod badge;
 mod dock;
 pub(crate) mod feed;
 pub(crate) mod flow;
@@ -759,6 +760,7 @@ fn poll(s: &mut CapsuleState, now: f64, tx: &mut Tx) -> bool {
         if metered || !matches!(s.surface.pres, Pres::Recording { .. }) {
             changed |= s.surface.set_metered(metered, now);
         }
+        changed |= s.surface.set_badge(crate::labs::unified_capture(), now);
     }
     changed |= s.flow.tick(now);
     s.sound();
