@@ -15,11 +15,20 @@ use crate::meeting::watcher::MeetingMenuState;
 /// whether it had a recording or was still starting one, so `record` answers
 /// `busy` (a non-zero exit) rather than "already …", which would hide that
 /// nothing started.
+///
+/// A stop naming `expected_id` stops only that meeting: one that finds a
+/// different meeting recording, or one still starting (it has no id yet),
+/// answers `meeting-mismatch` and asks nothing, so a caller's late stop never
+/// ends the next meeting. With no meeting recording it answers as a plain stop.
 pub(crate) fn plan(
     state: &MeetingMenuState,
     stop: bool,
     title: Option<String>,
+    expected_id: Option<&str>,
 ) -> Result<MeetingRequest, ControlReply> {
+    if stop && let Some(expected) = expected_id {
+        check_expected(state, expected)?;
+    }
     match (state, stop) {
         (
             MeetingMenuState::Recording { stopping: true, .. }
@@ -55,6 +64,21 @@ pub(crate) fn plan(
     }
 }
 
+/// A stop for meeting `expected` against the meeting the recorder holds.
+fn check_expected(state: &MeetingMenuState, expected: &str) -> Result<(), ControlReply> {
+    match state {
+        MeetingMenuState::Recording { id, .. } if id != expected => Err(ControlReply::error(
+            "meeting-mismatch",
+            format!("the meeting recording is {id}, not {expected}"),
+        )),
+        MeetingMenuState::Starting { .. } => Err(ControlReply::error(
+            "meeting-mismatch",
+            format!("a meeting is still starting and has no id yet, so it isn't {expected}"),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `record` while the recorder finishes with the last meeting.
 fn stopping_busy() -> ControlReply {
     ControlReply::error(
@@ -79,10 +103,12 @@ pub(crate) fn report(state: &MeetingMenuState) -> MeetingReport {
         }
         MeetingMenuState::Recording {
             started,
+            id,
             title,
             stopping,
             ..
         } => MeetingReport {
+            id: Some(id.clone()),
             // A stop under way still names the recording, and keeps its
             // elapsed time: only `transcribing` or `idle` lets a new one start.
             state: (if *stopping { "stopping" } else { "recording" }).into(),
@@ -126,7 +152,7 @@ mod tests {
             recording(true),
             MeetingMenuState::Starting { stopping: true },
         ] {
-            let Err(reply) = plan(&state, false, None) else {
+            let Err(reply) = plan(&state, false, None, None) else {
                 panic!("a stopping meeting must not start another");
             };
             assert_eq!(code(&reply), "busy");
@@ -135,12 +161,12 @@ mod tests {
                 ControlReply::Error { message, .. } if message.contains("stopping")
             ));
             // Stopping it again is harmless: nothing is asked of the recorder.
-            let Err(reply) = plan(&state, true, None) else {
+            let Err(reply) = plan(&state, true, None, None) else {
                 panic!("a stop already under way must not ask again");
             };
             assert_eq!(code(&reply), "unchanged");
         }
-        let Err(reply) = plan(&recording(false), false, None) else {
+        let Err(reply) = plan(&recording(false), false, None, None) else {
             panic!("a recording must not start another");
         };
         assert_eq!(code(&reply), "unchanged");
@@ -149,35 +175,62 @@ mod tests {
     #[test]
     fn each_state_asks_the_recorder_for_one_thing() {
         assert_eq!(
-            plan(&MeetingMenuState::Idle, false, Some("  ".into())).unwrap(),
+            plan(&MeetingMenuState::Idle, false, Some("  ".into()), None).unwrap(),
             MeetingRequest::Start { title: None }
         );
         assert_eq!(
-            plan(&MeetingMenuState::Idle, false, Some("Design sync".into())).unwrap(),
+            plan(&MeetingMenuState::Idle, false, Some("Design sync".into()), None).unwrap(),
             MeetingRequest::Start {
                 title: Some("Design sync".into())
             }
         );
         assert_eq!(
-            plan(&recording(false), true, None).unwrap(),
+            plan(&recording(false), true, None, None).unwrap(),
             MeetingRequest::Stop
         );
         assert_eq!(
-            plan(&MeetingMenuState::Starting { stopping: false }, true, None).unwrap(),
+            plan(&MeetingMenuState::Starting { stopping: false }, true, None, None).unwrap(),
             MeetingRequest::Stop
         );
         assert_eq!(
-            code(&plan(&MeetingMenuState::Idle, true, None).unwrap_err()),
+            code(&plan(&MeetingMenuState::Idle, true, None, None).unwrap_err()),
             "unchanged"
         );
         assert_eq!(
-            code(&plan(&MeetingMenuState::Transcribing, true, None).unwrap_err()),
+            code(&plan(&MeetingMenuState::Transcribing, true, None, None).unwrap_err()),
             "unchanged"
         );
         assert_eq!(
-            code(&plan(&MeetingMenuState::Transcribing, false, None).unwrap_err()),
+            code(&plan(&MeetingMenuState::Transcribing, false, None, None).unwrap_err()),
             "busy"
         );
+    }
+
+    #[test]
+    fn a_stop_naming_a_meeting_stops_only_that_meeting() {
+        let ours = Some("1700000000000");
+        assert_eq!(
+            plan(&recording(false), true, None, ours).unwrap(),
+            MeetingRequest::Stop
+        );
+        // A late stop for the last meeting leaves the next one recording.
+        for state in [
+            recording(false),
+            recording(true),
+            MeetingMenuState::Starting { stopping: false },
+            MeetingMenuState::Starting { stopping: true },
+        ] {
+            let reply = plan(&state, true, None, Some("1690000000000")).unwrap_err();
+            assert_eq!(code(&reply), "meeting-mismatch");
+        }
+        // Its own stop already under way, or nothing recording, changes nothing.
+        for state in [
+            recording(true),
+            MeetingMenuState::Idle,
+            MeetingMenuState::Transcribing,
+        ] {
+            assert_eq!(code(&plan(&state, true, None, ours).unwrap_err()), "unchanged");
+        }
     }
 
     #[test]
@@ -185,6 +238,7 @@ mod tests {
         let stopping = report(&recording(true));
         assert_eq!(stopping.state, "stopping");
         assert_eq!(stopping.title.as_deref(), Some("Design sync"));
+        assert_eq!(stopping.id.as_deref(), Some("1700000000000"));
         assert_eq!(stopping.elapsed_seconds, Some(0));
         assert_eq!(report(&recording(false)).state, "recording");
         assert_eq!(report(&MeetingMenuState::Idle).state, "idle");
