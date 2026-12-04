@@ -98,7 +98,7 @@ mod tests {
             "meeting_speaker_names" => os != Os::Linux,
             "meetings" | "keyboard_model_switching" => true,
             "fun" => os != Os::Windows,
-            "typed_text" => os == Os::Linux,
+            "typed_text" | "airpods_direct_capture" => os == Os::Linux,
             "app_model_switching" => os != Os::Linux,
             "listener_control" => os != Os::Macos,
             "share_shortcut" => os == Os::Windows,

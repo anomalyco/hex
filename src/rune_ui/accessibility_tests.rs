@@ -380,6 +380,21 @@ fn settings_reopened_sends_its_whole_tree_to_the_new_adapter() {
 }
 
 #[test]
+fn airpods_direct_capture_lab_switch_is_off_by_default_and_flips_through_accessibility() {
+    let mut rt = runtime("linux-labs");
+    assert!(!rt.state.settings.labs.airpods_direct_capture);
+    let row = node(&rt, "lab-airpods-direct-capture");
+    assert_eq!(row["role"], "switch");
+    assert_eq!(name(&row), "AirPods direct microphone");
+    assert!(!states(&row).contains(&"checked"));
+
+    assert!(rt.accessibility_action("lab-airpods-direct-capture", Action::Click, None));
+    settle(&mut rt);
+    assert!(rt.state.settings.labs.airpods_direct_capture);
+    assert!(states(&node(&rt, "lab-airpods-direct-capture")).contains(&"checked"));
+}
+
+#[test]
 fn keep_bluetooth_mic_warm_lab_switch_is_off_by_default_and_flips_through_accessibility() {
     let mut rt = runtime("mac-labs");
     assert!(!rt.state.settings.labs.keep_bluetooth_mic_warm);

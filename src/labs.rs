@@ -387,6 +387,10 @@ pub(crate) fn apply(settings: &LabsSettings) {
     crate::shortcut_pause::reconcile(pause_menu());
     // Labs › Meeting radar: turning it off immediately restores call audio.
     crate::meeting::radar::reconcile_lab(meeting_radar());
+    #[cfg(target_os = "linux")]
+    if !airpods_direct_capture() {
+        crate::linux::airpods::shutdown();
+    }
 }
 
 #[cfg(test)]

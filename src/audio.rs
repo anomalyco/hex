@@ -65,6 +65,8 @@ pub(crate) use open::{LID_CLOSED_ERROR, NO_MICROPHONE_ERROR};
 pub use recovering::{RecoveringAudioInput, RecoveringAudioInputEvent};
 #[cfg(target_os = "macos")]
 pub use routes::notify_audio_service_restarted;
+#[cfg_attr(not(target_os = "linux"), allow(unused_imports))]
+pub(crate) use routes::notify_input_route_changed;
 pub use routes::{
     audio_service_restart_generation, input_route_generation, output_route_generation,
     set_avoid_bluetooth_microphone,
@@ -75,6 +77,8 @@ pub(crate) fn watching_endpoints() -> bool {
     default_endpoint::watching()
 }
 pub(crate) use stream::STREAM_STALL_TIMEOUT;
+#[cfg(target_os = "linux")]
+pub(crate) use stream::StreamError;
 pub use stream::{AudioInput, AudioInputEvent, Opened, Selection};
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use transport::Transport;

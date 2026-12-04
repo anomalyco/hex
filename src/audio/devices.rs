@@ -85,14 +85,18 @@ pub fn input_devices() -> Result<InputDevices> {
         .collect::<Vec<_>>();
     names.sort_by_key(|name| name.to_lowercase());
     names.dedup();
-    Ok(InputDevices {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut devices = InputDevices {
         names,
         system_default,
         default_is_hex_microphone,
         off_with_lid_closed,
         default_is_off_with_lid_closed,
         bluetooth_default_passed_over,
-    })
+    };
+    #[cfg(target_os = "linux")]
+    crate::linux::airpods::augment_devices(&mut devices, default.as_deref());
+    Ok(devices)
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]

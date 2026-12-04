@@ -174,6 +174,7 @@ fn a_meeting_keeps_the_bluetooth_default_a_call_uses() {
         renegotiate_rate: false,
         voice_processing: false,
         voice_processing_fallback: false,
+        allow_direct_airpods: false,
     };
     let target = |request: OpenRequest| {
         resolve_input(

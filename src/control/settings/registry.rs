@@ -448,6 +448,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: keep a Bluetooth headset's microphone open between dictations so recording starts right away without Bluetooth profile switching; headset audio quality stays active while open (macOS)",
     ),
     key(
+        "labs.airpods_direct_capture",
+        Kind::Bool,
+        "Labs: capture dictation audio directly from connected AirPods over Bluetooth L2CAP/DoAP without switching stereo A2DP playback into hands-free call audio (Linux)",
+    ),
+    key(
         "labs.keep_on_clipboard",
         Kind::Bool,
         "Labs: leave the dictation on the clipboard after pasting instead of restoring what was there",

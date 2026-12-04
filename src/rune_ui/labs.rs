@@ -946,6 +946,9 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::KeepBluetoothMicWarm, Some(&MIC)));
         rows.push(row(Feature::VoiceIsolation, Some(&MIC)));
     }
+    if caps.airpods_direct_capture {
+        rows.push(row(Feature::AirPodsDirectCapture, Some(&MIC)));
+    }
     let ultra_locked = Feature::ParakeetUltra.managed().is_none()
         && Feature::ParakeetUltra.off_refusal(&ui.settings).is_some();
     let ultra = row(Feature::ParakeetUltra, None);
@@ -1169,6 +1172,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::ClassicIndicator => "lab-classic-indicator",
         Feature::MeetAppSpeakerNames => "lab-meet-app-speaker-names",
         Feature::KeepBluetoothMicWarm => "lab-keep-bluetooth-mic-warm",
+        Feature::AirPodsDirectCapture => "lab-airpods-direct-capture",
     }
 }
 
