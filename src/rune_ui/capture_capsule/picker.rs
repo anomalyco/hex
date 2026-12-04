@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use rune::{Live, OverlayHandle, OverlayInput, Phase, Spring, TextStyle, Tx};
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 pub(super) use self::canvas::desk;
 #[cfg(target_os = "macos")]
 pub(super) use self::canvas::dim;
