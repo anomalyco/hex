@@ -437,4 +437,155 @@ final class RetroactiveRepairTests: XCTestCase {
         XCTAssertEqual(rig.target.text, "away form the ", "already-reverted word stays suppressed in session")
         XCTAssertFalse(rig.engine.autocorrect.learnedWords.contains("form"))
     }
+
+    // MARK: - 4. Per-Keystroke Host Echoes & Lagging Empty-Field Proxies
+
+    func testPerKeystrokeHostEchoesPreserveSpatialAutocorrectRetroactiveRepairMergeDoubleSpaceAndManualShift() throws {
+        let rig = try makeRig(smartQuotes: .yes)
+        defer { rig.cleanup() }
+
+        // Deliver UIKit's async `textDidChange()` echo after EVERY single `insertText` / `deleteBackward`.
+        var queuedEchoes = 0
+        rig.target.onTextDidChange = {
+            queuedEchoes += 1
+        }
+        func flushEchoes() {
+            while queuedEchoes > 0 {
+                queuedEchoes -= 1
+                rig.engine.textDidChange()
+            }
+        }
+        func tapEchoed(_ kind: KeyKind) {
+            rig.tapKey(kind)
+            flushEchoes()
+        }
+        func typeEchoed(_ s: String) {
+            for ch in s {
+                if ch == " " {
+                    tapEchoed(.space)
+                } else {
+                    if ch.isUppercase, !rig.engine.isUppercase {
+                        tapEchoed(.shift)
+                    }
+                    tapEchoed(.character(String(ch).lowercased()))
+                }
+            }
+        }
+
+        // 1. Spatial Autocorrect mid-word survives per-keystroke echoes ("tje " -> "the ").
+        rig.reset()
+        rig.target.autocapitalizationType = UITextAutocapitalizationType.none
+        rig.engine.configureForField()
+        flushEchoes()
+        let tKey = try XCTUnwrap(rig.engine.layout.key(.character("t"))).frame
+        let hKey = try XCTUnwrap(rig.engine.layout.key(.character("h"))).frame
+        let jKey = try XCTUnwrap(rig.engine.layout.key(.character("j"))).frame
+        let eKey = try XCTUnwrap(rig.engine.layout.key(.character("e"))).frame
+        rig.tapPoint(CGPoint(x: tKey.midX, y: tKey.midY))
+        flushEchoes()
+        // Tap near the h/j border inside j so Spatial Gaussian + LM picks "the".
+        rig.tapPoint(CGPoint(x: jKey.minX + 2, y: hKey.midY))
+        flushEchoes()
+        rig.tapPoint(CGPoint(x: eKey.midX, y: eKey.midY))
+        flushEchoes()
+        XCTAssertEqual(rig.engine.tokenTaps.count, 3, "per-keystroke host echoes must not wipe tokenTaps")
+        tapEchoed(.space)
+        XCTAssertEqual(rig.target.text, "the ")
+
+        // 2. Retroactive `t-1` repair ("well see " -> "we’ll see ") survives echoes on s, e, e.
+        rig.reset()
+        rig.target.autocapitalizationType = UITextAutocapitalizationType.none
+        rig.engine.configureForField()
+        flushEchoes()
+        typeEchoed("well see ")
+        XCTAssertEqual(rig.target.text, "we\u{2019}ll see ")
+
+        // 3. Space-Merge ("the deli ate " -> "the delicate ") survives echoes on a, t, e.
+        rig.reset()
+        rig.target.autocapitalizationType = UITextAutocapitalizationType.none
+        rig.engine.configureForField()
+        flushEchoes()
+        typeEchoed("the ")
+        for ch in "deli" {
+            let f = try XCTUnwrap(rig.engine.layout.key(.character(String(ch)))).frame
+            rig.tapPoint(CGPoint(x: f.midX, y: f.midY))
+            flushEchoes()
+        }
+        let cFrame = try XCTUnwrap(rig.engine.layout.key(.character("c"))).frame
+        let spaceFrame = try XCTUnwrap(rig.engine.layout.key(.space)).hitFrame
+        rig.tapPoint(CGPoint(x: cFrame.midX, y: spaceFrame.minY + 1))
+        flushEchoes()
+        for ch in "ate" {
+            let f = try XCTUnwrap(rig.engine.layout.key(.character(String(ch)))).frame
+            rig.tapPoint(CGPoint(x: f.midX, y: f.midY))
+            flushEchoes()
+        }
+        tapEchoed(.space)
+        XCTAssertEqual(rig.target.text, "the delicate ")
+
+        // 4. Double-Space Period survives Space echo within 0.35 s.
+        rig.reset()
+        rig.target.autocapitalizationType = .sentences
+        rig.engine.configureForField()
+        flushEchoes()
+        typeEchoed("Hi")
+        tapEchoed(.space)
+        rig.advance(0.15)
+        tapEchoed(.space)
+        XCTAssertEqual(rig.target.text, "Hi. ")
+
+        // 5. Manual Shift mid-sentence survives host `textDidChange()`.
+        typeEchoed("there ")
+        tapEchoed(.shift)
+        rig.engine.textDidChange()
+        XCTAssertTrue(rig.engine.isUppercase, "manual shift must survive textDidChange()")
+        typeEchoed("bob")
+        XCTAssertEqual(rig.target.text, "Hi. There Bob")
+    }
+
+    func testLaggingEmptyFieldProxyPreventsDoubleCapitalAndCurlsSmartPunctuation() throws {
+        @MainActor
+        final class EmptyLaggingProxy: FixtureTextTarget {
+            var lagsAll = true
+            override var hasText: Bool { lagsAll ? false : super.hasText }
+            override var documentContextBeforeInput: String? { lagsAll ? nil : super.documentContextBeforeInput }
+        }
+
+        let proxy = EmptyLaggingProxy()
+        proxy.autocapitalizationType = .sentences
+        proxy.smartQuotesType = .yes
+        let ac = AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: UserDefaults(suiteName: "hex.emptyLag.\(UUID().uuidString)")!))
+        let engine = FullKeyboardEngine(target: proxy, autocorrect: ac)
+        engine.width = 393
+        var t: TimeInterval = 50
+        engine.clock = { t }
+        engine.configureForField()
+
+        func tap(_ kind: KeyKind, id: Int = 1) {
+            let k = engine.layout.key(kind)!
+            let p = CGPoint(x: k.frame.midX, y: k.frame.midY)
+            engine.touchBegan(id: id, at: p)
+            engine.touchEnded(id: id, at: p)
+            t += 0.05
+        }
+
+        // Empty-field WKWebView/Spotlight proxy reporting hasText == false & nil context must not produce "HEllo".
+        for ch in "hello" { tap(.character(String(ch))) }
+        XCTAssertEqual(proxy.text, "Hello", "second letter must not double-capitalize on lagging !hasText proxy")
+
+        // Lagging apostrophe curls to ’ (not opening ‘) and suggestion space drops before comma.
+        tap(.space)
+        for ch in "don" { tap(.character(String(ch))) }
+        tap(.layerSwitch(.numbers))
+        tap(.character("'"))
+        tap(.character("t"))
+        XCTAssertEqual(proxy.text, "Hello don\u{2019}t")
+
+        tap(.space)
+        engine.insertPicked("world")
+        XCTAssertEqual(proxy.text, "Hello don\u{2019}t world ")
+        tap(.layerSwitch(.numbers))
+        tap(.character(","))
+        XCTAssertEqual(proxy.text, "Hello don\u{2019}t world,", "dropsSuggestionSpace must read typingContext on lagging proxy")
+    }
 }

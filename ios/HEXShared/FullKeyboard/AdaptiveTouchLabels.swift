@@ -166,15 +166,6 @@ nonisolated struct AdaptiveTouchSpans {
         return stood
     }
 
-    mutating func hostChanged(before: String?, token: String?) {
-        if !word.isEmpty {
-            if wordBroken || token == nil || !Self.matches(word, token!) { forget() }
-        } else if let span = pending.last {
-            let text = before ?? ""
-            if !Self.endsWithWord(Self.trailingSeparatorsRemoved(Substring(text)), span.labels) { forget() }
-        }
-    }
-
     private func span(token: String?, corrected: String?, picked: String?, overCorrection: Bool, now: TimeInterval) -> Span? {
         guard !wordBroken, let token, Self.matches(word, token) else { return nil }
         let typed = word.map(\.letter)
@@ -257,11 +248,6 @@ extension AdaptiveTouch {
 
     func forget() {
         spans.forget()
-    }
-
-    func hostChanged(before: String?) {
-        guard !spans.isEmpty else { return }
-        spans.hostChanged(before: before, token: AutocorrectEngine.currentToken(in: before))
     }
 
     func finish(token: String?, corrected: String? = nil, previousRevised: Bool = false, before: String?) {
