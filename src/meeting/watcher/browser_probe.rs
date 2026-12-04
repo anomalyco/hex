@@ -560,26 +560,35 @@ mod macos {
             return ContextSnapshot::capture_for_meeting(canonical_bundle_id);
         };
         let script = tab_script_source(spec);
-        match execute_cached_applescript(spec.bundle_id, &script) {
-            Ok(raw) => {
-                if let Some((browser_url, window_title)) = parse_tab_output(&raw) {
-                    return Ok(ContextSnapshot {
-                        application: Some(spec.name.into()),
-                        browser_url: Some(browser_url),
-                        window_title,
-                        ..ContextSnapshot::default()
-                    });
-                }
+        let front = match execute_cached_applescript(spec.bundle_id, &script) {
+            Ok(raw) => parse_tab_output(&raw),
+            Err((_, message)) => {
+                warn_once(spec.bundle_id, spec.name, &message);
+                None
             }
-            Err((_, message)) => warn_once(spec.bundle_id, spec.name, &message),
-        }
-
+        };
         let pid = autoreleasepool(|_| {
             crate::microphone_activity::running_application_by_bundle_id(spec.bundle_id)
                 .map(|(pid, _)| pid)
         });
-        if let Some(pid) = pid {
-            let pages = crate::accessibility::browser_pages(pid);
+        let pages = || {
+            pid.map(|pid| crate::accessibility::browser_and_web_app_pages(pid, spec.bundle_id))
+                .unwrap_or_default()
+        };
+        // The front tab is a normal window's, never an installed web app's
+        // (Google Meet's), so a call another window shows outranks it (#3417).
+        if let Some(front) = front {
+            let (browser_url, window_title) =
+                crate::meeting::detection::front_tab_or_call_page(front, pages);
+            return Ok(ContextSnapshot {
+                application: Some(spec.name.into()),
+                browser_url,
+                window_title,
+                ..ContextSnapshot::default()
+            });
+        }
+        if pid.is_some() {
+            let pages = pages();
             let (url, title) = crate::meeting::detection::call_page(&pages);
             return Ok(ContextSnapshot {
                 application: Some(spec.name.into()),
