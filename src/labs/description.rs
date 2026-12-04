@@ -318,6 +318,9 @@ impl Feature {
             Self::AirPodsDirectCapture => {
                 "Capture dictation audio directly from connected AirPods over Bluetooth L2CAP/DoAP on Linux, keeping stereo A2DP playback active, preserving pre-press speech from AirPods hardware memory, and restoring stem media controls after release; off, zero background sockets or threads run (Linux)"
             }
+            Self::AirpodsStereo => {
+                "On macOS 26 or later, with supported AirPods that expose Stereo HFP, keep them in 48 kHz stereo while Hex uses their microphone to dictate instead of switching output to call-quality mono, and hold the microphone transport warm so recording starts sooner. Activation is capability-gated, and if audio is already playing it waits for a brief pause before engaging. macOS's orange microphone indicator shows while the warm transport is held. Output volume and balance carry across each switch, and Hex returns the AirPods to standard playback when dictation goes idle, on sleep, or on quit. With \"avoid Bluetooth microphone\" on (the default) it activates only when AirPods are the chosen or resolved microphone, for example with the lid closed. Spatial Audio is off while the lab is active, and squeezing a single stem acts as mute. Off, Hex behaves as before (macOS)"
+            }
         }
     }
 }

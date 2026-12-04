@@ -13,6 +13,7 @@ use strings::TRANSLATIONS;
 
 mod agents;
 mod airpods_direct;
+mod airpods_stereo;
 mod bluetooth_warm;
 mod calls;
 mod chinese_output;
@@ -454,6 +455,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(meet_app::TRANSLATIONS)
         .chain(bluetooth_warm::TRANSLATIONS)
         .chain(airpods_direct::TRANSLATIONS)
+        .chain(airpods_stereo::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
 }
 

@@ -320,6 +320,20 @@ impl RecoveringAudioInput {
         current == Some(super::transport::Transport::Bluetooth)
     }
 
+    /// The stable OS identifier of the currently open or last-resolved
+    /// microphone, kept while the stream is closed so routing can match it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn device_uid(&self) -> Option<&str> {
+        self.input
+            .as_ref()
+            .and_then(|input| input.uid.as_deref())
+            .or_else(|| {
+                self.resolved_device
+                    .as_ref()
+                    .and_then(|(_, uid)| uid.as_deref())
+            })
+    }
+
     #[cfg(test)]
     pub(crate) fn set_transport_for_test(&mut self, transport: super::transport::Transport) {
         self.last_transport = Some(transport);

@@ -139,6 +139,10 @@ pub struct LabsSettings {
     /// switching into hands-free call audio (Linux; Labs › AirPods direct
     /// microphone).
     pub airpods_direct_capture: bool,
+    /// Keep supported AirPods in 48 kHz stereo with faster microphone startup
+    /// while Hex uses them to dictate on macOS 26 or later, instead of
+    /// switching to call-quality mono (Labs › Keep AirPods in stereo).
+    pub airpods_stereo: bool,
     /// A pasted dictation stays on the clipboard, not the previous one (macOS and Windows, issue 200).
     pub keep_on_clipboard: bool,
     /// A dictation is put on the clipboard and never pasted (macOS and Windows, issue 629).
@@ -582,6 +586,7 @@ impl Default for LabsSettings {
             keep_microphone_open_seconds: Self::DEFAULT_KEEP_MICROPHONE_OPEN_SECONDS,
             keep_bluetooth_mic_warm: false,
             airpods_direct_capture: false,
+            airpods_stereo: false,
             keep_on_clipboard: false,
             copy_only: false,
             return_to_app: false,

@@ -149,6 +149,9 @@ fn finish_within(drain: &Drain, deadline: Duration, code: i32) -> ! {
 }
 
 fn end_process(code: i32) -> ! {
+    // The drain already ran the bounded synchronous release; quitting must not
+    // wait behind any remaining worker work.
+    crate::audio::airpods_stereo::shutdown_best_effort();
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     // SAFETY: `_exit` ends the process immediately; nothing runs after it.

@@ -36,14 +36,14 @@ struct AudioObjectPropertyAddress {
 }
 
 #[repr(C)]
-struct AudioBuffer {
+pub(in crate::audio) struct AudioBuffer {
     m_number_channels: u32,
     m_data_byte_size: u32,
     m_data: *mut c_void,
 }
 
 #[repr(C)]
-struct AudioBufferList {
+pub(in crate::audio) struct AudioBufferList {
     m_number_buffers: u32,
     m_buffers: [AudioBuffer; 1],
 }

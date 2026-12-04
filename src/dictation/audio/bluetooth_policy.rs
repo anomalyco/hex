@@ -109,12 +109,16 @@ pub(super) fn open_initial_input(
     release_while_idle: bool,
     bluetooth_lookup: impl FnOnce(Option<&str>, Option<&str>) -> Option<String>,
 ) -> (RecoveringAudioInput, Option<String>) {
+    // With Stereo HFP on, the warm transport owns the headset: opening a raw
+    // SCO stream here would grab the device before it can engage at 48 kHz.
+    let keep_bluetooth_warm =
+        crate::labs::keep_bluetooth_mic_warm() && !crate::labs::airpods_stereo();
     open_initial_input_with(
         device_override,
         selection_revision,
         selected_device,
         release_while_idle,
-        crate::labs::keep_bluetooth_mic_warm(),
+        keep_bluetooth_warm,
         bluetooth_lookup,
     )
 }
@@ -147,6 +151,18 @@ pub(super) fn open_initial_input_with(
     )
 }
 
+#[cfg(target_os = "macos")]
+fn stereo_hfp_engaged(input: &RecoveringAudioInput) -> bool {
+    input
+        .device_uid()
+        .is_some_and(crate::audio::airpods_stereo::is_engaged_for_uid)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn stereo_hfp_engaged(_input: &RecoveringAudioInput) -> bool {
+    false
+}
+
 impl super::Owner {
     pub(super) fn closes_for_bluetooth(&self) -> bool {
         self.is_bluetooth() && !self.bluetooth_policy.keeps_warm()
@@ -154,7 +170,12 @@ impl super::Owner {
 
     /// Whether ending or cancelling a capture on a Bluetooth microphone must
     /// sequence stream close / burst window before resuming paused media.
+    /// While Stereo HFP holds the headset, closing Hex's stream would not
+    /// return it to A2DP anyway, so keep the stop tone and skip the burst.
     pub(super) fn teardowns_bluetooth(&self) -> bool {
+        if stereo_hfp_engaged(&self.input) {
+            return false;
+        }
         self.is_bluetooth()
             && (!self.bluetooth_policy.keeps_warm() || self.release_while_idle || self.away)
     }
@@ -209,6 +230,7 @@ impl super::Owner {
         tail: Duration,
         reply: SyncSender<Finish>,
     ) {
+        crate::audio::airpods_stereo::note_dictation_activity();
         self.capture.limit_stream_to(at, tail);
         self.drain_through(at);
         let bluetooth = self.teardowns_bluetooth();
@@ -243,6 +265,7 @@ impl super::Owner {
             super::CaptureSlot::Recording { .. } => self.capture.finish_with_tail(at, tail),
             super::CaptureSlot::Idle => Finish::Discard,
         };
+        crate::audio::airpods_stereo::note_dictation_finished();
         self.leave();
         if bluetooth {
             self.teardown_bluetooth_environment(environment, announced);
