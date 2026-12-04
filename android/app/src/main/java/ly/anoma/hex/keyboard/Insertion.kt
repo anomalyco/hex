@@ -32,7 +32,11 @@ internal class DictationField {
     /** The app of each recent field number, for a dictation whose field went away (its text is offered only there). */
     private val apps = LinkedHashMap<Int, String?>()
 
-    fun started(app: String? = null) {
+    fun started(app: String? = null, sameField: Boolean = false) {
+        if (live && sameField) {
+            apps[current] = app
+            return
+        }
         current++; live = true
         apps[current] = app
         if (apps.size > RECENT) apps.remove(apps.keys.first())

@@ -46,7 +46,7 @@ internal object SentenceEnds {
         if (!first.isUpperCase()) return false
         val letters = next.text.filter(Char::isLetter)
         if (letters.length > 1 && letters.all(Char::isUpperCase)) return false
-        val plain = next.text.lowercase().filter { it in 'a'..'z' || it in '0'..'9' || it == '\'' }
+        val plain = next.text.lowercase(java.util.Locale.ROOT).filter { it in 'a'..'z' || it in '0'..'9' || it == '\'' }
         if (plain.isEmpty() || plain in I_FORMS || !lowercase(plain)) return false
         return quietMs(pcm, count, word.startMs, next.startMs) >= PAUSE_MS
     }

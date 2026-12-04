@@ -67,7 +67,7 @@ internal class KeyCap(context: Context, fill: Int, private val paints: KeyPaints
             tap(context, haptics(), Tap.Press, vibrationPercent())
             KeyClick.play(context, sound, clickPercent())
         }
-        if (event.actionMasked == MotionEvent.ACTION_UP) liftAt = event.eventTime
+        if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_POINTER_UP) liftAt = event.eventTime
         return super.dispatchTouchEvent(event)
     }
     /** A key that acts as it lifts lifted: Gboard's second, lighter tick, only after a press of

@@ -186,10 +186,9 @@ internal object SpeechModel {
             ?.let(EnglishResult::Text) ?: EnglishResult.Failed
     }
 
-    /** English's typing model, memory-mapped from the APK, for [SentenceEnds]: opened on the first English dictation. */
-    private var englishWords: TypingModel? = null
+    /** English's typing model, shared with the keyboard when both run in the same process, for [SentenceEnds]. */
     private fun lowercaseEnglish(app: Context, word: String): Boolean {
-        val model = englishWords ?: TypingModel.asset(app.assets, "en").also { englishWords = it }
+        val model = TypingModel.sharedAsset(app.assets, "en")
         return model.index(word) >= 0 && (model.capitals?.percent(word) ?: -1) < 0 && model.spellings?.of(word) == null
     }
 
@@ -200,9 +199,10 @@ internal object SpeechModel {
         // whisper.cpp's timings belong to this decode only once one ran; with no model they are an earlier one's.
         if (handle != 0L) whisperRan = true
         var bytes = if (handle != 0L) Whisper.decode(handle, small, pcm, count, threads, language, translate, prompt, job) else null
-        // Unusable downloaded weights fall back to the bundled model.
+        // Unusable downloaded weights are removed and fall back to the bundled model.
         if (bytes == null && small && abandoned != job) {
             unload()
+            ModelStore.small.delete(app)
             if (open(app, null)) { whisperRan = true; bytes = Whisper.decode(handle, false, pcm, count, threads, language, translate, prompt, job) }
         }
         return bytes?.decodeToString()?.trim()
@@ -262,10 +262,14 @@ internal object SpeechModel {
 
     /** Returns whether the downloaded model is the one loaded. */
     private fun load(app: Context): Boolean {
-        val path = ModelStore.small.installed(app)?.absolutePath
-        if (handle != 0L && loaded == (path ?: "")) return path != null
+        val installed = ModelStore.small.installed(app)?.absolutePath
+        if (handle != 0L && loaded == (installed ?: "")) return installed != null
         unload(); freeEnglish()
-        if (path != null && open(app, path)) return true
+        val path = ModelStore.small.verified(app)?.absolutePath
+        if (path != null) {
+            if (open(app, path)) return true
+            ModelStore.small.delete(app)
+        }
         open(app, null)
         return false
     }
@@ -287,13 +291,20 @@ internal object SpeechModel {
     private fun openEnglish(app: Context): EnglishResult.Unavailable? {
         if (english != 0L) return null
         val file = ModelStore.english.verified(app) ?: return EnglishResult.Unavailable(Unready.NoFile)
-        if (handle != 0L && shortOfMemory(app)) return EnglishResult.Unavailable(Unready.LowMemory)
+        if (shortOfMemory(app)) return EnglishResult.Unavailable(Unready.LowMemory)
         unload()
-        englishUsed = true
-        english = Parakeet.load(file.absolutePath, threads)
+        val loadedSession = try {
+            Parakeet.load(file.absolutePath, threads)
+        } catch (_: UnsatisfiedLinkError) {
+            return EnglishResult.Unavailable(Unready.LoadFailed)
+        }
         opened++
-        return if (english != 0L) null
-            else EnglishResult.Unavailable(if (Parakeet.outOfMemory()) Unready.LowMemory else Unready.LoadFailed)
+        if (loadedSession == 0L) {
+            return EnglishResult.Unavailable(if (Parakeet.outOfMemory()) Unready.LowMemory else Unready.LoadFailed)
+        }
+        english = loadedSession
+        englishUsed = true
+        return null
     }
 
     private fun freeEnglish() { if (english != 0L) Parakeet.free(english); english = 0L }

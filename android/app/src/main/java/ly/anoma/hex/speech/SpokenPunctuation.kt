@@ -84,7 +84,7 @@ internal object SpokenPunctuation {
             out.append(when {
                 lowercaseNext && token.folded in contractions -> token.text.lowercase(Locale.ROOT)
                 capitalizeNext && token.text.first().isLowerCase() && token.text.drop(1).none(Char::isUpperCase) ->
-                    token.text.replaceFirstChar { it.uppercase() }
+                    token.text.replaceFirstChar { it.uppercase(Locale.ROOT) }
                 else -> token.text
             })
             capitalizeNext = false; lowercaseNext = false

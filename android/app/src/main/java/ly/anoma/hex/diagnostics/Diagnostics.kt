@@ -108,7 +108,7 @@ internal object Diagnostics {
     fun runInApp(context: Context) {
         if (busy) return
         val c = context.applicationContext
-        app.value = Speed.Running(0, RUNS * modes(c).size)
+        app.value = Speed.Running(0, RUNS * 2)
         worker.execute { if (facts.value == null) facts.value = collect(c); speedTest(c, app) }
     }
 
@@ -119,7 +119,7 @@ internal object Diagnostics {
     fun keyboardShown(context: Context, editor: String?, secure: Boolean, show: (StripNotice?) -> Unit) {
         if (!BuildConfig.DIAGNOSTICS || keyboard.value != Speed.Waiting || secure || editor == null || editor == context.packageName) return
         val c = context.applicationContext
-        keyboard.value = Speed.Running(0, RUNS * modes(c).size)
+        keyboard.value = Speed.Running(0, RUNS * 2)
         val close = c.getString(R.string.diagnostics_dismiss)
         show(StripNotice(c.getString(R.string.diagnostics_strip_running), close, tap = {}, dismiss = {}))
         worker.execute {

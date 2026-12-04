@@ -62,6 +62,15 @@ internal class SpatialDecoder(val model: TypingModel) {
         for (i in 1 until costs.size) {
             val base = model.bases[i]
             if (base != i && raw[base].isFinite()) costs[i] = minOf(raw[i], raw[base] + ACCENT_COST)
+            else if (!raw[i].isFinite()) {
+                val fallback = when (model.character(i)) {
+                    'ß' -> model.code('s')
+                    'œ' -> model.code('o')
+                    'æ' -> model.code('a')
+                    else -> 0
+                }
+                if (fallback != 0 && raw[fallback].isFinite()) costs[i] = raw[fallback] + ACCENT_COST
+            }
         }
         for (i in 1 until costs.size) costs[i] -= min
         val choices = (1 until costs.size).filter { costs[it] <= MAX_TAP_COST }.sortedBy { costs[it] }.toIntArray()
@@ -567,8 +576,8 @@ internal class SpatialDecoder(val model: TypingModel) {
     }
 
     private fun key(last: Int, count: Int) = (last.toLong() shl 8) or count.toLong()
-    private companion object {
-        val spatialOrder = compareBy<Found> { it.cost }.thenBy { it.word }
+    companion object {
+        private val spatialOrder = compareBy<Found> { it.cost }.thenBy { it.word }
         const val EDIT_COST = 7.0
         const val MAX_TAP_COST = 9.0
         // An accented letter typed as its base letter's key (é from e).
@@ -588,6 +597,7 @@ internal class SpatialDecoder(val model: TypingModel) {
         const val BAR_WEIGHT = 3.0
         const val TRAILING_SPACE_COST = 2.0
         const val SHORT_WORD_FREQUENCY = 60
+
+        fun foldAccents(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036f' }
     }
-    private fun foldAccents(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD).filter { it !in '\u0300'..'\u0308' || it == '\u0303' }
 }
