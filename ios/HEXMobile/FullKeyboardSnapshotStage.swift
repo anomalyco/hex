@@ -1,3 +1,4 @@
+#if DEBUG
 import SwiftUI
 import UIKit
 
@@ -685,13 +686,7 @@ enum EmojiFixture {
         steps.append((1.0, {
             let warm = latencies.dropFirst().map { $0 * 1000 }.sorted()
             log("panel closed after 11 opens, warm open latency median=\(String(format: "%.1f", warm[warm.count / 2]))ms max=\(String(format: "%.1f", warm.last ?? 0))ms")
-            let before = footprint()
-            let start = CACurrentMediaTime()
-            let library = EmojiLibrary.load(language: "en", bundle: Bundle(for: FullKeyboardView.self))
-            let semantic = library.flatMap { EmojiSemanticIndex(language: "en", vocabulary: $0.vocabulary) }
-            let built = CACurrentMediaTime() - start
-            log("semantic index built=\(semantic != nil) in \(String(format: "%.0f", built * 1000))ms, +\(String(format: "%.2f", footprint() - before))MB")
-            _ = semantic?.neighbors(of: "congrats")
+
         }))
         func run(_ index: Int) {
             guard index < steps.count else {
@@ -863,3 +858,4 @@ final class MotionTrace: NSObject {
         flush()
     }
 }
+#endif

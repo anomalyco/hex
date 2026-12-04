@@ -329,8 +329,6 @@ were rewritten (7 of 336, "730." to "7.30."); words settle only at a pause. With
 results words came 2.7–3.5 s late, and `DictationTranscriber` rewrote 15% of them. The simulator has no speech models: in
 simulator builds only, `LiveTranscriptReplay` plays a recorded run (`live-replay.json` in
 the App Group, or the keyboard's own Library for an unsigned build) from the first audio.
-`ParakeetLiveTranscriber` (the audio so far again about once a second, a 20 s window) is
-written for when the speech model's own words should show, and not used yet.
 
 ## Apple Intelligence cleanup (Settings › Labs › Clean up with Apple Intelligence, iOS 26+)
 

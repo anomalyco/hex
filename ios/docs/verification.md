@@ -223,9 +223,8 @@ What the simulator proves and what only a physical iPhone can.
   out (30/30, top-1 27; written by the same hand as the chat words, so optimistic),
   and 40 written by a separate agent that saw no code or word lists (37/40, top-1 28
   before any change; 38/40, top-1 29, now). CLDR's words alone scored 26, 22 and 30.
-  Apple's on-device word embedding (`EmojiSemanticIndex`, app and tests only) changed
-  none of these, cost 5.3 MB that stayed after release and 100–120 ms to build, so the
-  keyboard doesn't use it; Apple's sentence embedding scored 18/40. In the keyboard
+  Apple's on-device word embedding changed none of these, cost 5.3 MB that stayed after
+  release and 100–120 ms to build, so it was retired; Apple's sentence embedding scored 18/40. In the keyboard
   extension (Release, iPhone 17 Pro simulator, iOS 27.2, Full Access, a hosted field, no
   GPU memory, no headroom reading, `footprint` resident and peak): drawn as text, each
   emoji's image (about 48 KB) stayed in a cache of the shared emoji font that nothing

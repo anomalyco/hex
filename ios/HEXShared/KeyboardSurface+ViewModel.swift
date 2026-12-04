@@ -546,12 +546,12 @@ final class KeyboardViewModel: ObservableObject {
         guard changed else { return }
 
         let commit = {
-            self.hasFullAccess = newFullAccess
-            self.isWarmAvailable = nextWarm
-            self.isModelInstalled = newModelInstalled
-            self.stagePhase = nextStage
-            self.statusMessage = nextMessage
-            self.style = newStyle
+            if self.hasFullAccess != newFullAccess { self.hasFullAccess = newFullAccess }
+            if self.isWarmAvailable != nextWarm { self.isWarmAvailable = nextWarm }
+            if self.isModelInstalled != newModelInstalled { self.isModelInstalled = newModelInstalled }
+            if self.stagePhase != nextStage { self.stagePhase = nextStage }
+            if self.statusMessage != nextMessage { self.statusMessage = nextMessage }
+            if self.style != newStyle { self.style = newStyle }
         }
 
         if animated {

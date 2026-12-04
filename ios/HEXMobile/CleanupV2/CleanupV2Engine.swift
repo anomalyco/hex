@@ -26,7 +26,7 @@ nonisolated struct CleanupV2Settings: Sendable {
 
     private var defaults: UserDefaults? {
         guard let suiteName else { return .standard }
-        return UserDefaults(suiteName: suiteName)
+        return KeyboardBridge.defaults(suiteName: suiteName)
     }
 
     var isEnabled: Bool {
@@ -385,7 +385,7 @@ nonisolated final class CleanupV2Engine: CleanupV2Cleaning, @unchecked Sendable 
     ) async -> String? {
         guard isAvailable else { return nil }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return text }
-        let gate = CleanupV2OnceGate()
+        let gate = OnceGate()
         return await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
             queue.async {
                 let cleaned = try? self.cleanOnQueue(text, protectedTerms: protectedTerms)
@@ -609,15 +609,3 @@ private nonisolated final class CompileResultBox: @unchecked Sendable {
     }
 }
 
-private nonisolated final class CleanupV2OnceGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
-
-    func claim() -> Bool {
-        lock.withLock {
-            guard !claimed else { return false }
-            claimed = true
-            return true
-        }
-    }
-}
