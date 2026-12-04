@@ -1,4 +1,4 @@
-//! General's always-visible basics and per-window Advanced fold.
+//! General's basics, then every other setting under its own section.
 use super::*;
 use crate::rune_ui::controls::section;
 use crate::rune_ui::{platform_settings as os, scroll_body};
@@ -13,18 +13,14 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if !ui.records_shortcuts() {
         content = content.child(s::desktop_commands(ui, p));
     }
-    content = content
-        .children(basics(ui, p, layer))
-        .child(advanced_toggle(ui, p, Pane::General));
-    if advanced_open(ui, Pane::General) {
-        for (key, title, rows) in [
-            ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
-            ("output", tr("Output"), output(ui, p, layer)),
-            ("application", tr("Application"), application(ui, p, layer)),
-        ] {
-            if !rows.is_empty() {
-                content = content.child(section(p, key, title, rows));
-            }
+    content = content.children(basics(ui, p, layer));
+    for (key, title, rows) in [
+        ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
+        ("output", tr("Output"), output(ui, p, layer)),
+        ("application", tr("Application"), application(ui, p, layer)),
+    ] {
+        if !rows.is_empty() {
+            content = content.child(section(p, key, title, rows));
         }
     }
     scroll_body(p.k, "scroll", content)

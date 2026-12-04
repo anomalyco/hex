@@ -1,7 +1,7 @@
 //! The Annotate pane (macOS, Linux, and Windows): Scrawl's captures inside
 //! Hex. The opt-in with Screen Recording while it's missing and the capture
-//! shortcut, collapsed How it works, what happens after an annotation (how
-//! long it's kept and its folder), optional Agents setup, and an Advanced fold
+//! shortcut, How it works in three steps, what happens after an annotation
+//! (how long it's kept and its folder), optional Agents setup, and Advanced
 //! for the transcriber, demos, and the replay Lab. Scrawl's own app keeps the
 //! shortcut while it runs until "Use Hex for annotations" asks it to quit.
 
@@ -10,15 +10,15 @@ pub(super) mod folder;
 pub(super) mod routing_rules;
 
 use crate::rune_ui::lists::row_button;
-use rune::{El, Tx, col, row, text};
+use rune::{El, Tx, row, text};
 use scrawl_capture::retention::{Policy, Preset};
 
 use super::controls::{
-    ButtonKind, CardRow, Choice, METRICS, Paint, card, folder_label, folding, icon_row,
-    icon_toggle_row, nested, note, page, section, section_with, segmented, segmented_tx, select,
-    setting_row, step_row,
+    ButtonKind, CardRow, Choice, Paint, card, folder_label, folding, icon_row, icon_toggle_row,
+    nested, note, page, section, section_with, segmented, segmented_tx, select, setting_row,
+    step_row,
 };
-use super::general::{advanced_open, advanced_toggle, disclosure_link, keys_button};
+use super::general::keys_button;
 use super::icons::{CLOCK, FOLDER, KEYBOARD, WAVE};
 use super::lists::permission_control;
 use super::platform::{PlatformRequest, ScrawlRequest, ScrawlView};
@@ -118,9 +118,8 @@ fn retention_description(policy: Policy) -> Option<String> {
     }
 }
 
-/// The steps in order, each with its keys where it has any: one key taps
-/// to start and stop and is held to draw; the capsule's pen draws without
-/// it; Esc stops drawing.
+/// The steps in order, each with its keys: one key taps to start and stop
+/// and is held to draw.
 fn how_it_works_steps(ui: &Ui, p: Paint) -> Vec<El> {
     let shortcut = ui.settings.capture.hotkey.keycaps();
     let keys = |key: &str, parts: &[String]| Some(super::controls::keycaps(p, key, parts));
@@ -151,61 +150,23 @@ fn how_it_works_steps(ui: &Ui, p: Paint) -> Vec<El> {
         ),
         step_row(
             p,
-            "how-pen",
-            3,
-            tr("Pen"),
-            keys("how-pen-keys", &["Esc".to_string()]),
-            tr(
-                "Or click the pen on the bar, then drag to draw. Click it again or press Esc to stop.",
-            ),
-        ),
-        step_row(
-            p,
             "how-stop",
-            4,
+            3,
             tr("Stop"),
             keys("how-stop-keys", &shortcut),
-            tr("Tap the shortcut again: the annotation is copied, ready to paste"),
-        ),
-        step_row(
-            p,
-            "how-send",
-            5,
-            tr("Send"),
-            None,
-            tr("Paste it anywhere, or click Send to… on the capsule to pick a session"),
+            // What stopping does, then what to do with it.
+            &format!(
+                "{}. {}.",
+                tr("Tap the shortcut again: the annotation is copied, ready to paste"),
+                tr("Paste it anywhere, or click Send to… on the capsule to pick a session"),
+            ),
         ),
     ]
 }
 
-/// A fold's link, and under it, while open, its card.
-fn fold(p: Paint, key: &str, link: El, rows: Option<Vec<El>>) -> El {
-    col()
-        .key(key)
-        .gap(METRICS.label_gap)
-        .child(link)
-        .children(rows.map(|rows| card(p, "card", rows)))
-}
-
-/// How it works, closed until its link is pressed.
-fn how_it_works(ui: &Ui, p: Paint, view: &ScrawlView) -> El {
-    let link = disclosure_link(
-        p,
-        "how-toggle",
-        tr("How it works"),
-        view.how_it_works,
-        |ui: &mut Ui| {
-            if let Some(view) = ui.platform.scrawl.as_mut() {
-                view.how_it_works = !view.how_it_works;
-            }
-        },
-    );
-    fold(
-        p,
-        "how",
-        link,
-        view.how_it_works.then(|| how_it_works_steps(ui, p)),
-    )
+/// How it works, always shown.
+fn how_it_works(ui: &Ui, p: Paint) -> El {
+    section(p, "how", tr("How it works"), how_it_works_steps(ui, p))
 }
 
 fn scrawl_request(ui: &mut Ui, request: ScrawlRequest) {
@@ -939,7 +900,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if view.scrawl_running {
         content = content.child(scrawl_running(p, &view));
     }
-    content = content.child(how_it_works(ui, p, &view)).child(section(
+    content = content.child(how_it_works(ui, p)).child(section(
         p,
         "after",
         tr("After an annotation"),
@@ -951,9 +912,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     // Apple's speech recognizer, keeping Hex out of recordings, and replay
     // are macOS's; Linux and Windows transcribe with Hex's model.
     if cfg!(target_os = "macos") {
-        let link = advanced_toggle(ui, p, Pane::Annotate);
-        let open = advanced_open(ui, Pane::Annotate);
-        content = content.child(fold(p, "advanced", link, open.then(|| more_rows(ui, p))));
+        content = content.child(section(p, "advanced", tr("Advanced"), more_rows(ui, p)));
     }
     super::scroll_body(p.k, "scroll", content)
 }
@@ -1151,20 +1110,19 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn rare_settings_stay_folded_until_opened() {
-        let mut rt = pane("mac-scrawl");
-        assert!(rt.find("capture-transcriber").is_none());
-        tap(&mut rt, "advanced-toggle");
+    fn rare_settings_always_show() {
+        let rt = pane("mac-scrawl");
         assert!(rt.find("capture-transcriber").is_some());
         assert!(rt.find("capture-show-in-recordings").is_some());
     }
 
     #[test]
-    fn how_it_works_opens_from_its_link() {
-        let mut rt = pane("mac-scrawl");
-        assert!(rt.find("how-start").is_none());
-        tap(&mut rt, "how-toggle");
+    fn how_it_works_always_shows_its_three_steps() {
+        let rt = pane("mac-scrawl");
         assert!(rt.find("how-start").is_some());
+        assert!(rt.find("how-draw").is_some());
+        assert!(rt.find("how-stop").is_some());
+        assert!(rt.find("how-pen").is_none());
     }
 
     #[test]
@@ -1172,9 +1130,9 @@ mod tests {
         let rt = pane("mac-scrawl-off");
         assert!(rt.find("capture-enabled").is_some());
         assert!(rt.find("capture-shortcut").is_some());
-        assert!(rt.find("how-toggle").is_none());
+        assert!(rt.find("how").is_none());
         assert!(rt.find("after").is_none());
-        assert!(rt.find("advanced-toggle").is_none());
+        assert!(rt.find("advanced").is_none());
     }
 
     #[cfg(target_os = "macos")]

@@ -479,7 +479,6 @@ pub(super) fn meetings_toggle(ui: &Ui, p: Paint) -> El {
 /// export folder and file choices; behind Advanced the indicator and the
 /// granted permission.
 pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<El> {
-    use super::general::advanced_toggle;
     let meetings = &ui.settings.meetings;
     let mut rows: Vec<CardRow> = vec![meetings_toggle(ui, p).into()];
     let mut more = Vec::new();
@@ -672,9 +671,8 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
         sections.push(call_start_section(ui, p, layer));
         sections.push(section(p, "after-meeting", tr("After a meeting"), after));
         sections.push(section(p, "meeting-export", tr("Export"), export));
-        sections.push(advanced_toggle(ui, p, Pane::Meetings));
-        if super::general::advanced_open(ui, Pane::Meetings) {
-            sections.push(card(p, "advanced", more));
+        if !more.is_empty() {
+            sections.push(section(p, "advanced", tr("Advanced"), more));
         }
     }
     sections

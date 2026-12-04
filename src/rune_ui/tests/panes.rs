@@ -806,14 +806,11 @@ fn the_cancel_shortcut_shows_in_toggle_and_restores_escape() {
 }
 
 #[test]
-fn general_hides_advanced_options_until_asked() {
-    let mut rt = runtime("mac-settings", true, PANE_SIZE);
+fn general_shows_advanced_options_without_asking() {
+    let rt = runtime("mac-settings", true, PANE_SIZE);
     assert!(rt.find("shortcut-mode").is_some(), "under the shortcut");
-    assert!(rt.find("avoid-bluetooth-microphone").is_none());
-    tap(&mut rt, "advanced-toggle");
     assert!(rt.find("avoid-bluetooth-microphone").is_some());
-    tap(&mut rt, "advanced-toggle");
-    assert!(rt.find("avoid-bluetooth-microphone").is_none());
+    assert!(rt.find("advanced-toggle").is_none());
     assert!(
         rt.find("microphone-mode").is_some(),
         "the mic switch is in General"

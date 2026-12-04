@@ -848,7 +848,7 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     #[cfg(hex_capture)]
     ("mac-scrawl-open", |ui| {
-        scrawl_fixture(ui, true, |view| view.how_it_works = true);
+        scrawl_fixture(ui, true, |_| {});
         ui.advanced.push(Pane::Annotate);
         ui.settings.labs.annotate_replay = true;
     }),
