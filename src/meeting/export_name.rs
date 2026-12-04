@@ -3,6 +3,7 @@
 //! rename share the same sanitizer and `" (2)"` collision scheme, so a
 //! rename lands on the name export would have chosen.
 
+#[cfg(any(unix, test))]
 use std::fs;
 use std::path::{Path, PathBuf};
 
