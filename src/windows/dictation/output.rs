@@ -84,6 +84,7 @@ pub(super) fn process_dictation_job(
     let started = Instant::now();
     let target = OutputTarget::from_flavour(job.flavour, job.print.is_some());
     let inference_started = Instant::now();
+    let mut transcription_model = None;
     let transcription = job.transcript.wait().map(|transcribed| {
         tracing::info!(
             source = transcribed.source.label(),
@@ -91,10 +92,12 @@ pub(super) fn process_dictation_job(
             audio_ms = job.audio_ms,
             "transcribed Windows dictation"
         );
+        transcription_model = transcribed.model;
         transcribed.text
     });
     let inference_ms = inference_started.elapsed().as_millis() as u64;
-    let context = job.context.finish();
+    let mut context = job.context.finish();
+    context.transcription_model = transcription_model;
     let mut copied = false;
     let mut stop_phrase_only = false;
     let result = transcription.and_then(|raw_text| {

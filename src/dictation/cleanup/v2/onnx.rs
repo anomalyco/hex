@@ -61,7 +61,7 @@ pub(super) fn model_path(folder: &Path) -> Result<PathBuf, Skip> {
 }
 
 impl Loaded {
-    /// Loads and optimizes an ONNX cleanup v2 export from `path`.
+    /// Loads and optimizes an ONNX cleanup export from `path`.
     pub(super) fn from_path(path: &Path) -> Result<Self, String> {
         Self::with_heads(
             path,
@@ -108,7 +108,7 @@ pub(super) fn load_from(folder: &Path) -> Result<Warm<Loaded>, Skip> {
     let mut settings = runtime::settings(read(RUNTIME).ok().as_deref()).map_err(Skip::Failed)?;
     settings.max_tokens = settings.max_tokens.min(256);
     let model = Loaded::from_path(&path).map_err(|error| {
-        tracing::warn!(%error, "could not load the cleanup v2 ONNX model");
+        tracing::warn!(%error, "could not load the cleanup ONNX model");
         Skip::Failed(error)
     })?;
     let warm = Warm {
@@ -125,7 +125,7 @@ pub(super) fn load_from(folder: &Path) -> Result<Warm<Loaded>, Skip> {
         model = %path.file_name().unwrap_or_default().to_string_lossy(),
         keep_bias = warm.settings.decode.keep_bias,
         min_edit_prob = warm.settings.decode.min_edit_prob,
-        "the cleanup v2 ONNX model is loaded"
+        "the cleanup ONNX model is loaded"
     );
     Ok(warm)
 }
@@ -144,10 +144,6 @@ impl super::super::tagger::Runtime for OnnxV2 {
     fn load(&self) -> Result<Self::Model, Skip> {
         let folder = runtime::folder().map_err(|error| Skip::Failed(error.to_string()))?;
         load_from(&folder)
-    }
-
-    fn run(warm: &Self::Model, words: &Vec<String>) -> Result<Scored, String> {
-        runtime::score(warm, words, run)
     }
 
     fn run_before(

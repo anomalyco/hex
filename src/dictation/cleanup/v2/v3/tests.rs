@@ -13,7 +13,7 @@ fn fixture() -> String {
         }}
     }).to_string()
 }
-fn config() -> Config {
+pub(in crate::dictation::cleanup::v2) fn config() -> Config {
     Config::parse(&fixture()).unwrap()
 }
 fn keep(count: usize) -> Vec<Logits> {
@@ -79,7 +79,7 @@ fn surviving_pairs_strip_only_the_deletion_seam_and_keep_code() {
     logits[2].action[3] = 20.;
     let mut c = config();
     c.punct_pair.bias[1] = 20.;
-    let (text, states) =
+    let (text, states, _) =
         decode(&atoms, &logits, &c, Asr::Qwen3, &ProtectedTerms::default()).unwrap();
     assert_eq!(text, "We can ship");
     assert_eq!(states, [0, 0, 3, 0]);
@@ -116,6 +116,7 @@ fn a_protected_atom_restores_the_entire_structural_span() {
     .unwrap();
     assert_eq!(result.0, "I useState now");
     assert_eq!(result.1, [0, 0, 0]);
+    assert_eq!(result.2, 2);
 }
 #[test]
 fn pure_v2_bypasses_stutter_and_punctuation_rescue() {
@@ -373,4 +374,103 @@ fn live_cleanup_dispatches_v3_with_asr_metadata_and_fails_open_atomically() {
     );
     assert_eq!(text, raw);
     assert!(observation.unwrap().fallback.is_some());
+}
+
+#[test]
+fn itn_outputs_lock_casing_and_punctuation() {
+    for (raw, span, expected) in [
+        ("use state", 7, "useState"),
+        ("priya at example dot com", 3, "priya@example.com"),
+        ("foo underscore bar", 7, "foo_bar"),
+    ] {
+        let atoms = Atoms::new(raw);
+        for case in [1, 3] {
+            let mut logits = keep(atoms.items.len());
+            for (i, row) in logits.iter_mut().enumerate() {
+                row.span = [0.; 11];
+                row.span[if i == 0 { span } else { span + 1 }] = 20.;
+            }
+            logits[0].case = [0.; 4];
+            logits[0].case[case] = 20.;
+            assert_eq!(
+                decode(
+                    &atoms,
+                    &logits,
+                    &config(),
+                    Asr::Qwen3,
+                    &ProtectedTerms::default()
+                )
+                .unwrap()
+                .0,
+                expected
+            );
+        }
+    }
+}
+
+#[test]
+fn eos_cannot_add_layout_and_cjk_punctuation_is_locked() {
+    for edit in [7, 8] {
+        let atoms = Atoms::new("hello uh");
+        let mut logits = keep(2);
+        logits[1].action = [0.; 15];
+        logits[1].action[3] = 20.;
+        let mut c = config();
+        c.punct_pair.bias[edit] = 30.;
+        assert_eq!(
+            decode(
+                &atoms,
+                &logits,
+                &c,
+                Asr::Parakeet,
+                &ProtectedTerms::default()
+            )
+            .unwrap()
+            .0,
+            "hello"
+        );
+    }
+    let atoms = Atoms::new("中文。");
+    let mut c = config();
+    c.punct_pair.bias[3] = 30.;
+    assert_eq!(
+        decode(
+            &atoms,
+            &keep(atoms.items.len()),
+            &c,
+            Asr::Parakeet,
+            &ProtectedTerms::default()
+        )
+        .unwrap()
+        .0,
+        "中文。"
+    );
+}
+
+#[test]
+fn default_install_requires_the_pin_and_a_valid_schema_three_config() {
+    use super::super::super::{archive::tests::Scratch, model};
+    let scratch = Scratch::new("v3-receipt");
+    let folder = &scratch.0;
+    std::fs::write(folder.join("tokenizer.json"), "{}").unwrap();
+    #[cfg(target_os = "macos")]
+    let pin = {
+        std::fs::create_dir(folder.join("CleanupTaggerV3.mlpackage")).unwrap();
+        model::TAGGER_V3_MACOS.sha256
+    };
+    #[cfg(not(target_os = "macos"))]
+    let pin = {
+        std::fs::write(folder.join("cleanup_tagger_v3.int8.onnx"), []).unwrap();
+        model::TAGGER_V3_ONNX.sha256
+    };
+    std::fs::write(folder.join("runtime.json"), fixture()).unwrap();
+    assert!(!super::super::is_installed(folder));
+    std::fs::write(folder.join(".pin"), "previous-version").unwrap();
+    assert!(!super::super::is_installed(folder));
+    std::fs::write(folder.join(".pin"), pin).unwrap();
+    assert!(super::super::is_installed(folder));
+    for bad in ["{", r#"{"schema_version":3}"#, r#"{"schema_version":2}"#] {
+        std::fs::write(folder.join("runtime.json"), bad).unwrap();
+        assert!(!super::super::is_installed(folder));
+    }
 }

@@ -38,6 +38,17 @@ pub(crate) type Model = crate::transcription::WarmTranscriber;
 #[cfg(not(target_os = "macos"))]
 pub(crate) type Model = crate::transcription::local_transcriber::LocalTranscriber;
 
+fn model_id(model: &Model) -> Option<crate::transcription::models::TranscriptionModelId> {
+    #[cfg(target_os = "macos")]
+    {
+        model.model_id()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some(model.model_id())
+    }
+}
+
 /// Transcribes a complete 16 kHz clip offline on the engine thread.
 pub(crate) type Offline = Box<dyn FnOnce(&mut Model, Vec<f32>) -> Result<String, String> + Send>;
 
@@ -252,6 +263,7 @@ enum Reply {
 
 #[derive(Debug)]
 pub struct Transcribed {
+    pub model: Option<crate::transcription::models::TranscriptionModelId>,
     pub text: String,
     pub source: Source,
     /// Time from the finish request to the final text.
@@ -1433,6 +1445,7 @@ impl Worker {
                 let result = result.and_then(|text| check_closing_mark(text, closing_mark));
                 match result {
                     Ok(text) => job.finish(Ok(Transcribed {
+                        model: model_id(model),
                         text,
                         source: Source::Stream,
                         finish_ms: started.elapsed().as_millis() as u64,
@@ -1514,6 +1527,7 @@ impl Worker {
             offline(model, clip)
         })
         .map(|text| Transcribed {
+            model: model_id(model),
             text: text.trim().to_string(),
             source,
             finish_ms: started.elapsed().as_millis() as u64,
@@ -1677,6 +1691,7 @@ mod tests {
             text: "streamed 8".into(),
             source: Source::Stream,
             finish_ms: 0,
+            model: None,
         }));
         assert_eq!(dictation.wait().unwrap().source, Source::Stream);
         // The chunk waits to run after the stream.
@@ -2887,6 +2902,7 @@ mod tests {
                 text: "late but fine".into(),
                 source: Source::Offline,
                 finish_ms: 0,
+                model: None,
             }));
         });
         assert_eq!(pending.wait().unwrap().text, "late but fine");

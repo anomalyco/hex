@@ -101,7 +101,7 @@ fn the_tokenizer_matches_hugging_face() {
         .map(|case| (&case.words, &case.input_ids, None));
     let mut checked = 0;
     for (words, ids, first) in cases.chain(modelled) {
-        let windows = tokenizer.windows(words, 512);
+        let windows = tokenizer.overlapping(words, 512, &[], 0);
         assert_eq!(windows.len(), 1, "{words:?}");
         assert_eq!(&windows[0].input_ids, ids, "{words:?}");
         if let Some(first) = first {

@@ -16,7 +16,8 @@ fn ends_sentence(word: &str) -> bool {
 }
 
 static CLOCK_DOT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(\d{1,2})\.([0-5]\d)(am|pm)?([,.?!;:]*)$").expect("a fixed pattern compiles")
+    Regex::new(r#"(?i)^([("'\[]*)(\d{1,2})\.([0-5]\d)(am|pm)?([,.?!;:)"'\]]*)$"#)
+        .expect("a fixed pattern compiles")
 });
 
 /// Words before a time: "at 2.30", "by 4.45".
@@ -93,13 +94,13 @@ const AMOUNT_FOLLOWERS: &[&str] = &[
 /// `word` written as a clock time, when it reads as one.
 fn clock_time(before_lead: &str, lead: &str, word: &str, next: &str) -> Option<String> {
     let found = CLOCK_DOT.captures(word)?;
-    let hour: u32 = found[1].parse().ok()?;
+    let hour: u32 = found[2].parse().ok()?;
     if !(1..=23).contains(&hour) {
         return None;
     }
-    let minute = &found[2];
-    let meridiem = found.get(3).map_or("", |at| at.as_str());
-    let trail = &found[4];
+    let minute = &found[3];
+    let meridiem = found.get(4).map_or("", |at| at.as_str());
+    let trail = &found[5];
     let follows = if trail.is_empty() {
         norm(next)
     } else {
@@ -116,7 +117,10 @@ fn clock_time(before_lead: &str, lead: &str, word: &str, next: &str) -> Option<S
     {
         return None;
     }
-    Some(format!("{hour}:{minute}{meridiem}{trail}"))
+    Some(format!(
+        "{}{}:{minute}{meridiem}{trail}",
+        &found[1], &found[2]
+    ))
 }
 
 const NON_TIME_LEADS: &[&str] = &["in", "since", "year", "port", "rfc", "iso", "over", "under"];
@@ -130,7 +134,7 @@ fn time_anchor(next: &str, following: &str) -> bool {
     let next = norm(next);
     matches!(
         next.as_str(),
-        "local" | "utc" | "gmt" | "est" | "pst" | "cet"
+        "hours" | "local" | "utc" | "gmt" | "est" | "pst" | "cet"
     ) || matches!(next.as_str(), "your" | "my" | "our") && norm(following) == "time"
 }
 
@@ -143,14 +147,14 @@ fn time_context(before: &str, lead: &str, next: &str, following: &str) -> bool {
         && (LEADS.contains(&lead.as_str()) || time_anchor(next, following))
 }
 
-fn military_time(word: &str) -> Option<String> {
+fn military_time(word: &str, anchored: bool) -> Option<String> {
     let core = word.trim_end_matches([',', '.', '?', '!', ';', ':']);
     if core.len() != 4 || !core.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let hour: u32 = core[..2].parse().ok()?;
     let minute: u32 = core[2..].parse().ok()?;
-    (hour <= 23 && minute <= 59)
+    (hour <= 23 && minute <= 59 && (anchored || !matches!(hour, 19 | 20)))
         .then(|| format!("{}:{}{}", &core[..2], &core[2..], &word[core.len()..]))
 }
 
@@ -167,7 +171,7 @@ pub(super) fn clock_times(words: &mut [String]) {
         let next = read.get(at + 1).map_or("", String::as_str);
         let following = read.get(at + 2).map_or("", String::as_str);
         let military = time_context(before_lead, lead, next, following)
-            .then(|| military_time(&read[at]))
+            .then(|| military_time(&read[at], time_anchor(next, following)))
             .flatten();
         if let Some(written) = military.or_else(|| clock_time(before_lead, lead, &read[at], next)) {
             *word = written;
@@ -181,7 +185,8 @@ pub(super) fn format_text(text: &str) -> String {
     let raw: Vec<&str> = text.split_whitespace().collect();
     let mut words: Vec<String> = raw.iter().map(|w| (*w).to_owned()).collect();
     clock_times(&mut words);
-    for i in 0..raw.len().saturating_sub(3) {
+    let mut i = 0;
+    while i + 3 < raw.len() {
         let h1 = raw[i].parse::<u8>().ok();
         let h2 = raw[i + 2]
             .strip_suffix(',')
@@ -203,9 +208,16 @@ pub(super) fn format_text(text: &str) -> String {
             && time_context(before, lead, next, following)
         {
             words[i] = format!("{}:00", raw[i]);
-            words[i + 2].clear();
-            words[i + 3] = format!("{}:{minute}{}", h2.unwrap(), &raw[i + 3][minute.len()..]);
+            words[i + 2] = format!(
+                "{}:{minute}{}",
+                raw[i + 2].trim_end_matches(','),
+                &raw[i + 3][minute.len()..]
+            );
+            words[i + 3].clear();
+            i += 4;
+            continue;
         }
+        i += 1;
     }
     let mut out = String::new();
     let mut end = 0;
@@ -240,6 +252,13 @@ mod tests {
             ("done by 4.45, then lunch", "done by 4:45, then lunch"),
             ("Lunch is 12.30 pm", "Lunch is 12:30 pm"),
             ("Dinner at 7.05pm.", "Dinner at 7:05pm."),
+            ("7.05PM", "7:05PM"),
+            ("(2.30pm)", "(2:30pm)"),
+            ("from 09 to\t08,  30", "from 09:00 to\t08:30"),
+            (
+                "from 10 to 12, 15 to 17, 30 local",
+                "from 10:00 to 12:15 to 17, 30 local",
+            ),
         ] {
             assert_eq!(written(heard), want);
         }
@@ -279,6 +298,10 @@ mod tests {
         for raw in [
             "1800",
             "in 2026",
+            "before 2024",
+            "by 2030",
+            "from 2019 to 2024",
+            "buffer at 2048",
             "since 1800",
             "year 2026 local",
             "port 1800",

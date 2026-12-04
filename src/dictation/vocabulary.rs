@@ -171,11 +171,8 @@ pub(crate) fn for_capture<R>(terms: &[String], work: impl FnOnce() -> R) -> R {
     work()
 }
 
-/// Live screen and active-document terms take the top 24 priority slots so
-/// neither Qwen3-ASR's 24-term cap nor Parakeet's 128-term bias cap crowds
-/// them out, while a matching saved entry keeps its canonical spelling and
-/// explicit `sounds_like` overrides. Remaining mode and shared entries follow
-/// in order, each term once.
+/// Saved terms come first; unique screen terms follow. Each model applies its
+/// own term and character budget after this model-independent merge.
 fn transcription_entries() -> Vec<VocabularyEntry> {
     let shared = entries();
     if !DICTATING.with(Cell::get) {
@@ -205,13 +202,15 @@ pub(crate) fn prioritize_screen(
     base: &[VocabularyEntry],
     screen_terms: &[String],
 ) -> Vec<VocabularyEntry> {
-    let mut out = base.to_vec();
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<_> = base
+        .iter()
+        .filter(|entry| seen.insert(entry.term.to_lowercase()))
+        .cloned()
+        .collect();
     for raw in screen_terms {
-        if out.len() >= MAX_QWEN_TERMS {
-            break;
-        }
         let term = clean(raw);
-        if !term.is_empty() && !contains(&out, &term) {
+        if !term.is_empty() && seen.insert(term.to_lowercase()) {
             out.push(VocabularyEntry {
                 term,
                 sounds_like: Vec::new(),
@@ -841,7 +840,18 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         let full: Vec<_> = (0..160).map(|i| entry(&format!("Saved{i}"), &[])).collect();
-        assert_eq!(prioritize_screen(&full, &screen), full);
+        let merged = prioritize_screen(&full, &screen);
+        assert_eq!(&merged[..full.len()], full.as_slice());
+        assert_eq!(merged.len(), full.len() + screen.len());
+        let saved = &full[..48];
+        let merged = prioritize_screen(saved, &screen);
+        assert_eq!(terms_for(&merged, 128, usize::MAX).len(), 72);
+        assert_eq!(terms_for(&merged, 128, usize::MAX)[48], "ScreenWord0");
+        assert!(prompt_for(&merged, 500).unwrap().contains("ScreenWord0"));
+        assert_eq!(
+            prioritize_screen(&[entry("Rune", &[]), entry("RUNE", &[])], &["rune".into()]).len(),
+            1
+        );
         assert_eq!(
             terms_for(&full, MAX_QWEN_TERMS, QWEN_VOCABULARY_CHARS).len(),
             48

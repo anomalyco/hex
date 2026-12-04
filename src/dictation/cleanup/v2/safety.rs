@@ -4,16 +4,12 @@ use super::super::guard::ProtectedTerms;
 use super::decode::Action;
 use super::itn::norm;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
-pub(crate) enum GuardMode {
-    #[default]
-    Pure,
-}
-
 /// Structured tokens must not be repunctuated. Plain integers may change
 /// trailing clause punctuation, but remain deletion-protected and case-locked.
 pub(super) fn surface_locked(word: &str) -> bool {
-    word.contains(['@', '/', '\\', '_', '`', '-'])
+    word.chars().any(super::atoms::cjk)
+        || word.contains(['。', '、', '，', '！', '？', '：', '；'])
+        || word.contains(['@', '/', '\\', '_', '`', '-'])
         || word.starts_with("--")
         || word.chars().any(char::is_numeric) && !norm(word).chars().all(|c| c.is_ascii_digit())
         || word

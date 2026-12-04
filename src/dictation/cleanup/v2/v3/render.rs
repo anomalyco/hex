@@ -28,7 +28,7 @@ fn casing(raw: &str, edit: usize) -> String {
 }
 
 fn punctuation(core: &str, sep: &str, edit: usize, next: Option<&str>) -> (String, String) {
-    if edit == 0 {
+    if edit == 0 || next.is_none() && matches!(edit, 7 | 8) {
         return (core.into(), sep.into());
     }
     let end = core
@@ -149,13 +149,14 @@ pub(super) fn render(
             } else {
                 seam || !raw_punct && matches!(edit, 2..=4)
             };
-            if !allowed {
+            if !allowed || next.is_none() && matches!(edit, 7 | 8) {
                 *score = f32::NEG_INFINITY;
             }
         }
-        let locked = atoms.items[start..=i]
-            .iter()
-            .any(|a| safety::surface_locked(a.core));
+        let locked = safety::surface_locked(&core)
+            || atoms.items[start..=i]
+                .iter()
+                .any(|a| safety::surface_locked(a.core));
         let punct = if locked {
             0
         } else {
@@ -168,9 +169,10 @@ pub(super) fn render(
                 },
             )
         };
-        let case = if atoms.items[start..=i]
-            .iter()
-            .any(|a| safety::case_locked(a.core))
+        let case = if safety::case_locked(&core)
+            || atoms.items[start..=i]
+                .iter()
+                .any(|a| safety::case_locked(a.core))
         {
             0
         } else {

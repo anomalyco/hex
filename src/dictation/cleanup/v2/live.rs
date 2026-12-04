@@ -34,10 +34,10 @@ impl Scored {
                 asr,
             } => {
                 // Schema 3 always uses its structural decoder and permanent safety.
-                let (rendered, states) =
+                let (rendered, states, restored) =
                     v3::decode(&Atoms::new(text), logits, config, *asr, protected)?;
                 let actions = states.into_iter().map(v3::action).collect();
-                Ok((compounds.join(&rendered), actions, 0))
+                Ok((compounds.join(&rendered), actions, restored))
             }
         }
     }
@@ -66,10 +66,10 @@ pub(super) fn schema_at(folder: &Path) -> Result<u64, String> {
 
 /// Non-Parakeet recognizers use the conservative punctuated-ASR policy.
 pub(super) fn asr(model: crate::transcription::models::TranscriptionModelId) -> v3::config::Asr {
-    use crate::transcription::models::TranscriptionModelId::*;
-    match model {
-        AppleSpeech => v3::config::Asr::Apple,
-        ParakeetUnifiedEnglish | ParakeetV2 | ParakeetV3 | ParakeetUltra => {
+    use crate::transcription::models::{ModelRuntime, definition};
+    match &definition(model).runtime {
+        ModelRuntime::AppleSpeech => v3::config::Asr::Apple,
+        ModelRuntime::Gguf(artifact) if artifact.architecture == "parakeet" => {
             v3::config::Asr::Parakeet
         }
         _ => v3::config::Asr::Qwen3,
@@ -111,24 +111,15 @@ impl tagger::Runtime for Runtime {
             return Err(Skip::ModelMissing);
         }
         match schema_at(&folder).map_err(Skip::Failed)? {
-            3 => v3::runtime::Runtime::load(&folder)
-                .map(|model| Model::V3(Box::new(model)))
-                .map_err(Skip::Failed),
+            3 => v3::runtime::Runtime::load(&folder).map(|model| Model::V3(Box::new(model))),
             _ => Platform.load().map(|model| Model::V2(Box::new(model))),
         }
-    }
-
-    fn run(model: &Model, input: &Input) -> Result<Scored, String> {
-        Self::run_before(model, input, Instant::now() + Duration::from_secs(1))
     }
 
     fn run_before(model: &Model, input: &Input, deadline: Instant) -> Result<Scored, String> {
         match model {
             Model::V2(model) => {
-                let words = super::super::words::Words::new(&input.text)
-                    .iter()
-                    .map(str::to_owned)
-                    .collect();
+                let words = input.text.split_whitespace().map(str::to_owned).collect();
                 Platform::run_before(model, &words, deadline).map(Scored::V2)
             }
             Model::V3(model) => {
@@ -137,7 +128,7 @@ impl tagger::Runtime for Runtime {
                     &words,
                     input.asr,
                     input.style == Some(DictationStyle::Casual),
-                    deadline,
+                    Some(deadline),
                 )?;
                 Ok(Scored::V3 {
                     logits,
@@ -176,6 +167,11 @@ mod tests {
             (Qwen3Asr17B, "qwen3"),
             (ParakeetUnifiedEnglish, "parakeet"),
             (ParakeetV3, "parakeet"),
+            (Orukeet, "parakeet"),
+            (FluidSpeechPro, "parakeet"),
+            (UnderdogBark3Pro, "parakeet"),
+            (UnderdogBark3Clean, "parakeet"),
+            (Nemotron35Asr, "parakeet"),
             (AppleSpeech, "apple"),
         ] {
             assert_eq!(asr(model).name(), family);

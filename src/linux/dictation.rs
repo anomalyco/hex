@@ -324,6 +324,8 @@ pub(crate) fn run(
                         }
                     }
                 };
+                let mut context = job.context.finish();
+                context.transcription_model = transcribed.model;
                 output_settings.deliver(
                     text,
                     target,
@@ -336,7 +338,7 @@ pub(crate) fn run(
                     started,
                     job.recording.take(),
                     job.typing.take(),
-                    job.context.finish(),
+                    context,
                     job.by_shortcut,
                 )
             })()

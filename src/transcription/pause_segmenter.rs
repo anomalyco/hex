@@ -82,6 +82,26 @@ pub(crate) struct SpeechFrames {
 }
 
 impl SpeechFrames {
+    /// DC-removed frame energy, independent of the adaptive streaming floor.
+    pub(crate) fn level_db(frame: &[f32]) -> f32 {
+        let count = frame.len() as f32;
+        let mean = frame.iter().sum::<f32>() / count;
+        let energy = frame
+            .iter()
+            .map(|sample| (sample - mean) * (sample - mean))
+            .sum::<f32>()
+            / count;
+        if energy.is_finite() {
+            10.0 * energy.max(1e-18).log10()
+        } else {
+            0.0
+        }
+    }
+
+    pub(crate) fn quiet_at(level: f32, floor: f32) -> bool {
+        level <= (floor.max(LOWEST_FLOOR_DB) + QUIET_MARGIN_DB).max(QUIET_MINIMUM_DB)
+    }
+
     /// Whether `frame`, the next `FRAME_SAMPLES` samples, is speech.
     pub(crate) fn is_speech(&mut self, frame: &[f32]) -> bool {
         self.classify(frame).speech
@@ -92,7 +112,7 @@ impl SpeechFrames {
     pub(crate) fn classify(&mut self, frame: &[f32]) -> FrameLevel {
         let (level_db, floor_db) = self.measure(frame);
         FrameLevel {
-            quiet: level_db <= (floor_db + QUIET_MARGIN_DB).max(QUIET_MINIMUM_DB),
+            quiet: Self::quiet_at(level_db, floor_db),
             speech: level_db > (floor_db + SPEECH_MARGIN_DB).max(MINIMUM_SPEECH_DB),
         }
     }
@@ -103,18 +123,7 @@ impl SpeechFrames {
     /// it pins every frame to the floor and the whole dictation reads as a
     /// pause. The dictation silence gate removes DC the same way.
     fn measure(&mut self, frame: &[f32]) -> (f32, f32) {
-        let count = frame.len() as f32;
-        let mean = frame.iter().sum::<f32>() / count;
-        let energy = frame
-            .iter()
-            .map(|sample| (sample - mean) * (sample - mean))
-            .sum::<f32>()
-            / count;
-        let level_db = if energy.is_finite() {
-            10.0 * energy.max(1e-18).log10()
-        } else {
-            0.0
-        };
+        let level_db = Self::level_db(frame);
         let floor_db = match self.floor_db {
             Some(floor_db) if level_db >= floor_db => floor_db + FLOOR_RISE_DB_PER_FRAME,
             _ => level_db.max(LOWEST_FLOOR_DB),
