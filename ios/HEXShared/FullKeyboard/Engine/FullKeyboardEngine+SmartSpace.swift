@@ -18,7 +18,7 @@ import Foundation
 @MainActor
 extension FullKeyboardEngine {
     /// Marks a space never goes before: closing punctuation, quotes and apostrophes.
-    static let closingMarks: Set<Character> = [".", ",", "!", "?", ";", ":", ")", "]", "}", "\"", "'", "»", "…"]
+    static let closingMarks: Set<Character> = SmartPunctuation.closingMarks
     /// French puts a space before these (`FrenchSpacing`), so there they take it as usual.
     static let frenchSpacedMarks: Set<Character> = ["?", "!", ";", ":", "»"]
 
@@ -35,7 +35,7 @@ extension FullKeyboardEngine {
     /// Whether the space bar holds its space rather than typing it: right after a word or a
     /// mark, before a space, or right after a word, before a closing mark.
     var holdsTypedSpace: Bool {
-        guard let last = textBefore?.last, !last.isWhitespace, textAfterSeparates else { return false }
+        guard let last = typingContext?.last, !last.isWhitespace, textAfterSeparates else { return false }
         return target.documentContextAfterInput?.first?.isWhitespace == true || last.isLetter || last.isNumber
     }
 
@@ -48,7 +48,7 @@ extension FullKeyboardEngine {
     /// The text before the cursor as the strip reads it: with a held space, as after a typed
     /// one, so the strip offers the next word rather than the word just finished.
     var stripBefore: String? {
-        spacePending ? textBefore.map { $0 + " " } : textBefore
+        spacePending ? typingContext.map { $0 + " " } : typingContext
     }
 
     /// Holds the space after the word just finished, until the next key. The space bar's
@@ -56,7 +56,7 @@ extension FullKeyboardEngine {
     func holdSpaceAfterWord(spaceBar: Bool = false) {
         suggestionSpaceBefore = typingContext
         if spaceBar {
-            layerState.didInsert(" ")
+            layerState.didInsert(" ", field: field)
             rebuildLayoutIfNeeded()
         }
         refreshSuggestions()
@@ -75,7 +75,7 @@ extension FullKeyboardEngine {
             TypingLogField("src", .string("held_space")),
         ])
         rememberTypingContext(before: typingContext, inserted: " ")
-        target.insertText(" ")
+        withOwnEdit { target.insertText(" ") }
     }
 
     /// Types a picked suggestion's word and the space after it, held where the text after the
@@ -93,9 +93,9 @@ extension FullKeyboardEngine {
     }
 
     /// Types the held space before `text`, the next key, when it starts another word (anything
-    /// but a mark in `swipeJoiners`); else a swiped word's (`spaceAfterSwipedWord`).
+    /// that does not attach to the previous word); else a swiped word's (`spaceAfterSwipedWord`).
     func spaceBeforeNextWord(_ text: String) {
-        guard spacePending, let first = text.first, !Self.swipeJoiners.contains(first) else {
+        guard spacePending, let first = text.first, !Self.attachesAfterWord(first, before: typingContext) else {
             return spaceAfterSwipedWord(before: text)
         }
         retroactiveRepair.clearTransient()
@@ -105,7 +105,7 @@ extension FullKeyboardEngine {
             TypingLogField("src", .string("held_space")),
         ])
         rememberTypingContext(before: typingContext, inserted: " ")
-        target.insertText(" ")
+        withOwnEdit { target.insertText(" ") }
         if shift.state == .off { refreshAutoCapitalization() }
     }
 

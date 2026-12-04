@@ -93,12 +93,14 @@ extension FullKeyboardEngine {
     /// ´, ˇ or ˚ after a letter it accents: puts the accented letter in its place. False
     /// otherwise, and the mark is typed as itself.
     private func typeCzech(_ text: String) -> Bool {
-        guard let accented = CzechTyping.accenting(text, after: target.documentContextBeforeInput, language: layout.language) else {
+        guard let accented = CzechTyping.accenting(text, after: typingContext, language: layout.language) else {
             return false
         }
-        rememberTypingContext(before: textBefore.map { String($0.dropLast(1)) }, inserted: accented)
-        target.deleteBackward()
-        target.insertText(accented)
+        rememberTypingContext(before: typingContext.map { String($0.dropLast(1)) }, inserted: accented)
+        withOwnEdit {
+            target.deleteBackward()
+            target.insertText(accented)
+        }
         didEdit()
         logState("typed")
         return true

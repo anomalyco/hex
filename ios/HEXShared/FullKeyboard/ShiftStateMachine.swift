@@ -18,8 +18,6 @@ nonisolated struct ShiftStateMachine: Equatable, Sendable {
     private(set) var isHeld = false
     private var typedWhileHeld = false
     private var lastTapDown: TimeInterval?
-    /// This press turned shift on (from off).
-    private var pressTurnedOn = false
     /// Auto-capitalization turned this shift on, rather than a press of yours or caps lock.
     private var isAutomatic = false
 
@@ -33,33 +31,27 @@ nonisolated struct ShiftStateMachine: Equatable, Sendable {
     /// capitalize either way; only the Dvorak punctuation keys' `<`, `>` and `:` read it.
     var isUserShift: Bool { isHeld || state == .locked || (state == .on && !isAutomatic) }
 
-    /// Whether the keys still look as they did before this press. Apple's keyboard shows a press
-    /// that turns shift on only when it lifts (iOS 27.2: held from off, the key isn't shaded and
-    /// the letters stay lowercase), though a letter typed meanwhile is a capital; a press that
-    /// turns shift or caps lock off shades the key at once.
-    var pressShowsOff: Bool { isHeld && pressTurnedOn && !typedWhileHeld }
-
     mutating func shiftDown(now: TimeInterval) {
         isHeld = true
         typedWhileHeld = false
-        pressTurnedOn = false
         isAutomatic = false
         if state == .locked {
             state = .off
             lastTapDown = nil
-        } else if let last = lastTapDown, now - last < Self.doubleTapWindow {
+        } else if state == .on, let last = lastTapDown, now - last < Self.doubleTapWindow {
             state = .locked
             lastTapDown = nil
-        } else {
-            pressTurnedOn = state == .off
-            state = state == .off ? .on : .off
+        } else if state == .off {
+            state = .on
             lastTapDown = now
+        } else {
+            state = .off
+            lastTapDown = nil
         }
     }
 
     mutating func shiftUp() {
         isHeld = false
-        pressTurnedOn = false
         if typedWhileHeld {
             // A chord, not a tap: it neither stays on nor counts toward a double tap.
             typedWhileHeld = false
@@ -99,6 +91,7 @@ nonisolated struct ShiftStateMachine: Equatable, Sendable {
             state = .on
             isAutomatic = true
         } else {
+            guard isAutomatic else { return }
             state = .off
             isAutomatic = false
         }
@@ -197,8 +190,8 @@ nonisolated struct KeyboardLayerState: Equatable, Sendable {
         layer = next
     }
 
-    mutating func didInsert(_ text: String) {
-        guard layer != .letters else { return }
+    mutating func didInsert(_ text: String, field: KeyboardFieldKind = .text) {
+        guard layer != .letters, !field.isNumberPad else { return }
         if text == " " || text == "\n" || text == "'" || text == "\u{02BC}" {
             layer = .letters
         }

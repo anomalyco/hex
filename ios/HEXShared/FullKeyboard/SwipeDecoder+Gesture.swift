@@ -278,8 +278,7 @@ nonisolated extension SwipeDecoder {
         count m: Int,
         mask: UInt64,
         repeats: [RepeatSite],
-        bonus: Double,
-        unmatchedLoopCost: Double
+        bonus: Double
     ) -> Double {
         var total = 0.0
         for site in repeats {
@@ -294,8 +293,6 @@ nonisolated extension SwipeDecoder {
             }
             if bestV >= 0, bestD2 <= 0.75 * 0.75, (mask & (1 &<< UInt64(bestV))) != 0 {
                 total += bonus * site.strength * exp(-bestD2 / (2 * 0.42 * 0.42))
-            } else if site.isLoop, site.strength >= 0.55 {
-                total -= unmatchedLoopCost * site.strength
             }
         }
         return total
@@ -386,10 +383,8 @@ nonisolated extension SwipeDecoder {
 
     static func evidenceCost(
         _ keys: UnsafePointer<Vec>,
-        keyIndices: UnsafePointer<Int>,
         count m: Int,
         gesture: Gesture,
-        keyKinematics: KeyKinematics,
         parameters p: Parameters,
         rowA: inout [Double],
         rowB: inout [Double]
@@ -400,75 +395,63 @@ nonisolated extension SwipeDecoder {
         let reach = p.evidenceReach * p.evidenceReach
         let spread = 2 * p.evidenceSigma * p.evidenceSigma
         let straight = cos(p.straightAngle * .pi / 180)
-        var transitPenalty = 0.0
 
         return evidence.withUnsafeBufferPointer { evBuf in
-            keyKinematics.fastTransit.withUnsafeBufferPointer { trBuf in
-                keyKinematics.minSpeedRatio.withUnsafeBufferPointer { srBuf in
-                    rowA.withUnsafeMutableBufferPointer { aBuf in
-                        rowB.withUnsafeMutableBufferPointer { bBuf in
-                            let evPtr = evBuf.baseAddress
-                            let trPtr = trBuf.baseAddress!
-                            let srPtr = srBuf.baseAddress!
-                            var prev = aBuf.baseAddress!
-                            var curr = bBuf.baseAddress!
+            rowA.withUnsafeMutableBufferPointer { aBuf in
+                rowB.withUnsafeMutableBufferPointer { bBuf in
+                    let evPtr = evBuf.baseAddress
+                    var prev = aBuf.baseAddress!
+                    var curr = bBuf.baseAddress!
 
-                            let _ = srPtr
-                            prev[0] = 0
-                            var j0 = 0
-                            while j0 < n {
-                                let ev = evPtr![j0]
-                                let unexp = p.unexplainedCost * ev.strength
-                                let d = squared(keys[0], ev.point)
-                                let near = d <= reach ? d / spread : .infinity
-                                prev[j0 &+ 1] = prev[j0] + (unexp < near ? unexp : near)
-                                j0 &+= 1
-                            }
-
-                            var i = 1
-                            while i < m {
-                                var skip = 0.0
-                                if i < m &- 1 {
-                                    let ax = keys[i].x - keys[i &- 1].x, ay = keys[i].y - keys[i &- 1].y
-                                    let bx = keys[i &+ 1].x - keys[i].x, by = keys[i &+ 1].y - keys[i].y
-                                    let la = (ax * ax + ay * ay).squareRoot()
-                                    let lb = (bx * bx + by * by).squareRoot()
-                                    if la > 1e-6, lb > 1e-6 {
-                                        let goesStraight = (ax * bx + ay * by) / (la * lb) >= straight
-                                        let keyIdx = keyIndices[i]
-                                        if goesStraight {
-                                            if gesture.timed {
-                                                skip = p.straightKeyCost
-                                            }
-                                        } else {
-                                            skip = p.cornerKeyCost
-                                            if p.transitWeight > 0 {
-                                                transitPenalty += p.transitWeight * trPtr[keyIdx]
-                                            }
-                                        }
-                                    }
-                                }
-                                curr[0] = prev[0] + skip
-                                var j = 0
-                                while j < n {
-                                    let ev = evPtr![j]
-                                    let d = squared(keys[i], ev.point)
-                                    let near = d <= reach ? d / spread : .infinity
-                                    let unexp = p.unexplainedCost * ev.strength
-                                    var best = prev[j &+ 1] + skip
-                                    let diag = prev[j] + near
-                                    if diag < best { best = diag }
-                                    let horiz = curr[j] + (unexp < near ? unexp : near)
-                                    if horiz < best { best = horiz }
-                                    curr[j &+ 1] = best
-                                    j &+= 1
-                                }
-                                swap(&prev, &curr)
-                                i &+= 1
-                            }
-                            return prev[n] + transitPenalty
-                        }
+                    prev[0] = 0
+                    var j0 = 0
+                    while j0 < n {
+                        let ev = evPtr![j0]
+                        let unexp = p.unexplainedCost * ev.strength
+                        let d = squared(keys[0], ev.point)
+                        let near = d <= reach ? d / spread : .infinity
+                        prev[j0 &+ 1] = prev[j0] + (unexp < near ? unexp : near)
+                        j0 &+= 1
                     }
+
+                    var i = 1
+                    while i < m {
+                        var skip = 0.0
+                        if i < m &- 1 {
+                            let ax = keys[i].x - keys[i &- 1].x, ay = keys[i].y - keys[i &- 1].y
+                            let bx = keys[i &+ 1].x - keys[i].x, by = keys[i &+ 1].y - keys[i].y
+                            let la = (ax * ax + ay * ay).squareRoot()
+                            let lb = (bx * bx + by * by).squareRoot()
+                            if la > 1e-6, lb > 1e-6 {
+                                let goesStraight = (ax * bx + ay * by) / (la * lb) >= straight
+                                if goesStraight {
+                                    if gesture.timed {
+                                        skip = p.straightKeyCost
+                                    }
+                                } else {
+                                    skip = p.cornerKeyCost
+                                }
+                            }
+                        }
+                        curr[0] = prev[0] + skip
+                        var j = 0
+                        while j < n {
+                            let ev = evPtr![j]
+                            let d = squared(keys[i], ev.point)
+                            let near = d <= reach ? d / spread : .infinity
+                            let unexp = p.unexplainedCost * ev.strength
+                            var best = prev[j &+ 1] + skip
+                            let diag = prev[j] + near
+                            if diag < best { best = diag }
+                            let horiz = curr[j] + (unexp < near ? unexp : near)
+                            if horiz < best { best = horiz }
+                            curr[j &+ 1] = best
+                            j &+= 1
+                        }
+                        swap(&prev, &curr)
+                        i &+= 1
+                    }
+                    return prev[n]
                 }
             }
         }

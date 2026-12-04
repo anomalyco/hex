@@ -1120,8 +1120,8 @@ takes the 8 pt gap under the strip (on the Duo, the strip's bottom 4 pt below it
 pills, `KeyboardLayout.stripTouchBand`), so a tap just above a keycap types it
 rather than picking a suggestion (Apple's keys reach about 8 pt above theirs,
 measured in the simulator). While you type (a
-key is down, or one went down or came up in the last 0.25 s) the strip's whole
-lower half goes to the row-1 key below the finger
+key is down, or one went down or came up in the last 0.12 s) the strip's bottom
+8 pt rim goes to the row-1 key below the finger
 (`FullKeyboardEngine.takesStripTouch`): Record typing logs showed every strip
 pick that soon after a key was an e aimed high landing on the left slot, which
 kept "th" and typed a space where "the" was meant; nobody reads a new suggestion

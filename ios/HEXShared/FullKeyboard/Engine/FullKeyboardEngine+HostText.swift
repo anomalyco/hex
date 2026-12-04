@@ -64,82 +64,178 @@ final class DocumentProxyTextTarget: KeyboardTextTarget {
 }
 
 
-/// What a host reports around Hex's own insert. A proxy can lag `insertText` — a web view's
-/// keeps returning the text from before it, or none at all — and then deliver `textDidChange`
-/// after the keys have moved on. That echo is not a change to the text, and until the host
-/// catches up its report is not the text either: word boundaries and casing read
-/// `typingContext` (what Hex typed), while anything that deletes or replaces text keeps
-/// reading `textBefore` (what the host reports).
+/// Unified shadow tracker (`HostShadowText`) around Hex's own `insertText` and `deleteBackward`
+/// calls. UIKit delivers `UIInputViewController.textDidChange` asynchronously after Hex's own
+/// edits, and WebView / Spotlight proxies can lag behind by one or more edits (even reporting
+/// `hasText == false` or `nil` right after the first character). `HostShadowText` distinguishes
+/// Hex's own edit echoes (`isOwnEditEcho`) and lagging reports (`hostIsBehind` / `typingContext`)
+/// from genuine external edits, selections, field clears, and cursor moves.
 @MainActor
 extension FullKeyboardEngine {
-    /// How long Hex takes a host that still reports the text from before its insert at its
-    /// word: long enough for an echo on the next runloop, short enough that a change made
-    /// elsewhere is never read as one. `clock` keeps it deterministic in tests.
+    /// How long Hex trusts `hostShadow` while a lagging proxy has not yet caught up to `expected`.
     static let typingContextLifetime: TimeInterval = 0.5
 
-    /// The text before the cursor Hex's own insert left, while the host may not report it yet.
-    struct ExpectedTypingContext {
-        /// What the host reported before the insert went in.
+    /// Shadow record of Hex's most recent edit (`insertText` or `deleteBackward`).
+    struct HostShadowText {
+        /// What the host reported before Hex's edit went in.
         var reported: String?
-        /// What Hex expects the host to report after it.
+        /// What Hex expects `textBefore` (`SmartPunctuation.plain`) to equal once caught up.
         var expected: String
-        /// The text after the cursor then: an insert at the cursor leaves it, a move changes it.
+        /// The last rendered character before the cursor (preserving curly quotes for `smartened`).
+        var rawLast: Character?
+        /// The text after the cursor when Hex's edit went in.
         var after: String?
-        /// When Hex stops taking a host that still reports `reported` for merely behind.
+        /// The host document identifier when Hex's edit went in.
+        var document: UUID?
+        /// Deadline past which a lagging host is no longer assumed to be catching up.
         var until: TimeInterval
+        /// Whether `target.hasText` has been observed as `true` after this edit (distinguishes a
+        /// lagging empty-field proxy whose `hasText` stays `false` from a field cleared on Send).
+        var sawHasText: Bool
+        /// Whether `textDidChange` already observed the caught-up `expected` text.
+        var sawExpected = false
+        /// Whether `didEdit()` has already refreshed auto-capitalization and suggestions for `expected`.
+        var refreshedSuggestions = false
     }
 
-    /// Whether the host is behind Hex's insert: same text after the cursor, the field still
-    /// has text, nothing selected, and a report that is what the host had before the insert or
-    /// a step of the way to what Hex typed (a proxy catches up one insert at a time). Anything
-    /// else is a change made elsewhere: a cleared field, another field, a cursor move.
-    private var hostIsBehind: Bool {
-        guard let expected = expectedTypingContext, clock() <= expected.until,
-              target.hasText, (target.selectedText ?? "").isEmpty,
-              target.documentContextAfterInput == expected.after else { return false }
-        guard let reported = textBefore else { return true }
-        if reported == expected.expected { return false }
-        if reported == expected.reported { return true }
-        return reported.count >= (expected.reported?.count ?? 0) && expected.expected.hasPrefix(reported)
+    /// Runs a single- or multi-step `target` mutation while fencing synchronous re-entrant
+    /// `textDidChange` callbacks so intermediate `deleteBackward` steps never look external.
+    @discardableResult
+    func withOwnEdit<T>(_ body: () -> T) -> T {
+        ownEditDepth += 1
+        defer { ownEditDepth -= 1 }
+        return body()
     }
 
-    /// The text before the cursor as word boundaries and casing read it: the host's, unless it
-    /// still reports what it had before Hex's last insert, then what Hex typed.
+    /// Whether the host proxy is still behind Hex's most recent edit.
+    var hostIsBehind: Bool {
+        guard let shadow = hostShadow, !shadow.sawExpected, clock() <= shadow.until,
+              (target.selectedText ?? "").isEmpty,
+              target.documentContextAfterInput == shadow.after,
+              shadow.document == nil || target.documentIdentifier == nil || target.documentIdentifier == shadow.document
+        else { return false }
+        if !target.hasText {
+            // Honor `hostShadow` when `reported == nil` even if `hasText == false` (lagging
+            // WKWebView / Spotlight empty-field proxies), while treating a field that already had
+            // text and dropped back to `!hasText` (Send) as cleared.
+            guard !shadow.sawHasText, shadow.reported == nil, !shadow.expected.isEmpty else {
+                return false
+            }
+        }
+        guard let reported = textBefore else { return !shadow.expected.isEmpty }
+        if reported == shadow.expected { return false }
+        if reported == shadow.reported { return true }
+        let baseCount = shadow.reported?.count ?? 0
+        if shadow.expected.count >= baseCount {
+            return reported.count >= baseCount && shadow.expected.hasPrefix(reported)
+        } else {
+            return reported.count <= baseCount
+                && (shadow.reported?.hasPrefix(reported) ?? false)
+                && reported.hasPrefix(shadow.expected)
+        }
+    }
+
+    /// Whether `target.documentContextBeforeInput` has not yet caught up to Hex's own recent edit.
+    var isHostLagging: Bool {
+        guard let shadow = hostShadow, clock() <= shadow.until else { return false }
+        return textBefore != shadow.expected
+    }
+
+    /// Whether a `textDidChange()` notification is the host echoing (or still catching up to)
+    /// Hex's own `insertText` / `deleteBackward`, rather than an external edit, selection, clear,
+    /// or cursor movement.
+    var isOwnEditEcho: Bool {
+        if ownEditDepth > 0 || korean.isUpdating { return true }
+        guard let shadow = hostShadow,
+              (target.selectedText ?? "").isEmpty,
+              target.documentContextAfterInput == shadow.after,
+              shadow.document == nil || target.documentIdentifier == nil || target.documentIdentifier == shadow.document
+        else { return false }
+        if hostIsBehind { return true }
+        guard clock() <= shadow.until || shadow.sawExpected else { return false }
+        if shadow.expected.isEmpty {
+            return !target.hasText || (textBefore ?? "").isEmpty
+        }
+        guard target.hasText else { return false }
+        return (textBefore ?? "") == shadow.expected
+    }
+
+    /// The text before the cursor as word boundaries, suggestions, and casing read it: the host's,
+    /// unless the proxy still lags Hex's recent edit, then what Hex wrote.
     var typingContext: String? {
-        guard hostIsBehind, let expected = expectedTypingContext else { return textBefore }
-        return expected.expected
+        guard hostIsBehind, let shadow = hostShadow else { return textBefore }
+        return shadow.expected
     }
 
-    /// Records what Hex's own insert of `inserted` after `before` will leave, read before it
-    /// goes in: the text a host that has caught up reports next, for `typingContext` while
-    /// it hasn't. Both are as `textBefore` reads them: quotes straight.
+    /// The character right before the cursor with curly quotes preserved: from `hostShadow` while
+    /// the proxy lags `insertText`, else from `target.documentContextBeforeInput`.
+    var rawLastCharacterBeforeCursor: Character? {
+        if hostIsBehind, let shadow = hostShadow {
+            return shadow.rawLast
+        }
+        return target.documentContextBeforeInput?.last
+    }
+
+    /// Records what Hex's own insert of `inserted` after `before` leaves before the cursor.
     func rememberTypingContext(before: String?, inserted: String) {
-        expectedTypingContext = ExpectedTypingContext(
+        let plainInserted = SmartPunctuation.plain(inserted)
+        let expected = (before ?? "") + plainInserted
+        let rawLast: Character? = if !inserted.isEmpty {
+            inserted.last
+        } else if before == nil || before?.isEmpty == true {
+            nil
+        } else {
+            rawLastCharacterBeforeCursor ?? before?.last
+        }
+        hostShadow = HostShadowText(
             reported: textBefore,
-            expected: (before ?? "") + SmartPunctuation.plain(inserted),
+            expected: expected,
+            rawLast: rawLast,
             after: target.documentContextAfterInput,
-            until: clock() + Self.typingContextLifetime
+            document: target.documentIdentifier,
+            until: clock() + Self.typingContextLifetime,
+            sawHasText: false
         )
     }
 
-    /// A delete, a cursor move, a pick or a field change: what Hex typed is no longer what the
-    /// host should report.
+    /// Records what Hex's own `deleteBackward()` of `count` characters from `before` leaves.
+    func rememberShadowDelete(before: String?, count: Int) {
+        let current = before ?? ""
+        let remaining = String(current.dropLast(min(current.count, max(0, count))))
+        hostShadow = HostShadowText(
+            reported: textBefore,
+            expected: remaining,
+            rawLast: remaining.last,
+            after: target.documentContextAfterInput,
+            document: target.documentIdentifier,
+            until: clock() + Self.typingContextLifetime,
+            sawHasText: false
+        )
+    }
+
+    /// Marks that Hex's own edit and its synchronous `didEdit()` pass have completed.
+    func noteOwnEditCompleted() {
+        if target.hasText {
+            hostShadow?.sawHasText = true
+        }
+        hostShadow?.after = target.documentContextAfterInput
+        if let current = target.documentIdentifier {
+            hostShadow?.document = current
+        }
+        hostShadow?.refreshedSuggestions = true
+    }
+
+    /// Clears shadow state when moving the cursor or handing control to an external path.
     func forgetTypingContext() {
-        expectedTypingContext = nil
+        hostShadow = nil
     }
 
-    /// Whether the host's update is Hex's own edit (an echo, or a host still behind it) rather
-    /// than a change made elsewhere: a swipe's pending space then still belongs to the text.
-    func hostEchoed(_ swipe: SwipedWord) -> Bool {
-        if let selected = target.selectedText, !selected.isEmpty { return false }
-        return swipe.before == typingContext && swipe.after == target.documentContextAfterInput
-    }
-
-    /// The host caught up, or changed the text: either way Hex's record has done its job. A
-    /// host still reporting the text from before the insert keeps it for the next key.
+    /// Marks `hostShadow` settled once the host catches up, keeping it so duplicate UIKit
+    /// `textDidChange()` notifications for the same edit remain recognized as echoes.
     func settleTypingContext() {
-        guard expectedTypingContext != nil, !hostIsBehind else { return }
-        expectedTypingContext = nil
+        guard hostShadow != nil, !hostIsBehind else { return }
+        if target.hasText { hostShadow?.sawHasText = true }
+        hostShadow?.sawExpected = true
     }
 
     // MARK: - Emoji shortcodes (Settings › Labs; EmojiShortcode)
@@ -168,9 +264,10 @@ extension FullKeyboardEngine {
             TypingLogField("deleted", .string(token)),
             TypingLogField("src", .string("emoji_shortcode")),
         ])
-        forgetTypingContext()
-        for _ in 0..<token.count {
-            target.deleteBackward()
+        withOwnEdit {
+            for _ in 0..<token.count {
+                target.deleteBackward()
+            }
         }
         insert(emoji, source: "emoji_shortcode")
         return true

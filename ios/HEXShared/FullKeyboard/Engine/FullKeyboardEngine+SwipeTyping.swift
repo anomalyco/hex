@@ -119,14 +119,14 @@ extension FullKeyboardEngine {
     /// The word before a swipe's, lowercased, when only spaces (or the one the swipe will
     /// add) come between them.
     var swipePreviousWord: String? {
-        let before = textBefore ?? ""
+        let before = typingContext ?? ""
         return AutocorrectEngine.previousWord(SwipeTyping.needsSpace(before: before) ? before + " " : before, token: "")
     }
 
     /// Whether a swipe going in now begins a sentence, independent of Shift or the field's
     /// auto-capitalisation mode.
     var swipeStartsSentence: Bool {
-        let before = textBefore ?? ""
+        let before = typingContext ?? ""
         let prefix = SwipeTyping.needsSpace(before: before) ? before + " " : before
         return AutoCapitalization.shouldCapitalize(mode: .sentences, before: prefix, hasText: true)
     }
@@ -212,7 +212,162 @@ extension FullKeyboardEngine {
     }
 
     /// What goes against a swiped word, as on Apple's keyboard: closing punctuation and
-    /// brackets, an apostrophe, a hyphen and a slash. Anything else tapped right after a swipe
-    /// (a straight quote and opening brackets included) starts the next word.
-    static let swipeJoiners: Set<Character> = [",", ".", "!", "?", ";", ":", ")", "]", "}", "'", "’", "-", "/"]
+    /// brackets, an apostrophe, a hyphen and a slash (`attachesAfterWord` also joins closing `"`).
+    static let swipeJoiners: Set<Character> = SmartPunctuation.swipeJoiners
+
+    /// A letter touch became a swipe: its key no longer types.
+    func beginSwipe(touchID id: Int) {
+        guard touches.removeValue(forKey: id) != nil else { return }
+        touchOrder.removeAll { $0 == id }
+        isSwiping = true
+        swipePreview = nil
+        typingLog?.ui("swipe_start", [TypingLogField("id", .int(id))])
+        refreshSuggestions()
+        onChange?()
+    }
+
+    /// The swipe under way reads as `words` so far (best first): the strip shows the first
+    /// that may be offered.
+    func showSwipePreview(_ words: [String]) {
+        guard isSwiping else { return }
+        let next = swipeRetries.reordered(swipeReadings(words), before: typingContext).first.map { swipeCased($0, capital: swipeCapital) }
+        guard next != swipePreview else { return }
+        swipePreview = next
+        refreshSuggestions()
+    }
+
+    /// A swipe ended. `words` are its readings, best first (none when it was cancelled): the
+    /// first that may be offered goes in, after a space unless the text before ends in one or
+    /// in opening punctuation, as Apple's keyboard types a swiped word, with a capital when
+    /// shift is on (all capitals with caps lock); the next three wait in the strip.
+    func endSwipe(typing words: [String], points: Int, decodeTime: TimeInterval?, topScore: Double? = nil, margin: Double? = nil) {
+        guard isSwiping else { return }
+        isSwiping = false
+        swipePreview = nil
+        // The finger came up off a key: a quick tap on the strip's lower half next is a key.
+        lastKeyTouchAt = clock()
+        let readings = swipeRetries.typing(swipeReadings(words), before: typingContext)
+        if let log = typingLog {
+            log.ui("swipe_end", [
+                TypingLogField("points", .int(points)),
+                TypingLogField("topScore", topScore.map { .number($0, places: 4) } ?? .null),
+                TypingLogField("margin", margin.map { .number($0, places: 4) } ?? .null),
+                TypingLogField("partnerLanguage", .text(autocorrect.partner?.language.rawValue)),
+                // This is the committed decoder rank, not a ground-truth accuracy label.
+                TypingLogField("chosenRank", readings.isEmpty ? .string("miss") : .int(1)),
+                TypingLogField("ms", decodeTime.map { .ms($0 * 1000) } ?? .null),
+                TypingLogField("readings", .strings(Array(readings.prefix(4)))),
+            ])
+        }
+        guard let first = readings.first else {
+            refreshSuggestions()
+            onChange?()
+            return
+        }
+        let before = typingContext
+        let space = SwipeTyping.needsSpace(before: before)
+        let capital = swipeCapital
+        let word = swipeCased(first, capital: capital)
+        let inserted = (space ? " " : "") + word
+        if space { learning?.didFinish(word: AutocorrectEngine.currentToken(in: before), language: autocorrect.language.rawValue) }
+        tokenTaps.removeAll()
+        adaptiveTouch?.forget()
+        typingLog?.edit("insert", [
+            TypingLogField("inserted", .string(inserted)),
+            TypingLogField("src", .string("swipe")),
+        ])
+        let rendered = smartened(inserted)
+        rememberTypingContext(before: before, inserted: rendered)
+        withOwnEdit { target.insertText(rendered) }
+        finishedWord = nil
+        retroactiveRepair.clearTransient()
+        lastSpaceAt = nil
+        layerState.didInsert(inserted, field: field)
+        if layerState.layer == .letters { shift.didType() }
+        swipedWord = SwipedWord(
+            inserted: inserted,
+            word: word,
+            before: (before ?? "") + SmartPunctuation.plain(rendered),
+            after: target.documentContextAfterInput,
+            alternatives: swipeAlternatives(readings, capital: capital)
+        )
+        logState("typed")
+        didEdit()
+        typingLog?.context("swipe")
+    }
+
+    /// Puts another of the swipe's readings in its word's place; the word joins the others.
+    func replaceSwipedWord(with text: String) {
+        guard var swiped = swipedWord, let before = typingContext, before.hasSuffix(swiped.word) else {
+            swipedWord = nil
+            refreshSuggestions()
+            return
+        }
+        typingLog?.edit("suggestion", [
+            TypingLogField("slot", suggestions.firstIndex { $0.replacement == text }.map { .int($0) } ?? .null),
+            TypingLogField("text", .string(text)),
+            TypingLogField("deleted", .string(swiped.word)),
+            TypingLogField("inserted", .string(text)),
+            TypingLogField("candidates", TypingLogger.candidates(suggestions)),
+        ])
+        let prefix = String(before.dropLast(swiped.word.count))
+        let rendered = smartened(text, after: .some(prefix.last))
+        let replaced = prefix + SmartPunctuation.plain(rendered)
+        rememberTypingContext(before: prefix, inserted: rendered)
+        withOwnEdit {
+            for _ in 0..<swiped.word.count {
+                target.deleteBackward()
+            }
+            target.insertText(rendered)
+        }
+        swiped.inserted = String(swiped.inserted.dropLast(swiped.word.count)) + text
+        swiped.alternatives = Array(([swiped.word] + swiped.alternatives.filter { $0 != text }).prefix(3))
+        swiped.word = text
+        swiped.before = replaced
+        swiped.after = target.documentContextAfterInput
+        swipedWord = swiped
+        lastSpaceAt = nil
+        didEdit()
+        typingLog?.context("suggestion")
+    }
+
+    /// Right after a swipe, a tapped letter, digit, opening mark or symbol goes in after a
+    /// space; punctuation in `attachesAfterWord` goes against the word.
+    func spaceAfterSwipedWord(before text: String) {
+        guard let swiped = swipedWord, let first = text.first,
+              let before = typingContext, before.hasSuffix(swiped.word),
+              !Self.attachesAfterWord(first, before: before) else { return }
+        swipedWord = nil
+        learning?.didFinish(word: AutocorrectEngine.currentToken(in: before), language: autocorrect.language.rawValue)
+        typingLog?.edit("insert", [
+            TypingLogField("inserted", .string(" ")),
+            TypingLogField("src", .string("swipe_space")),
+        ])
+        rememberTypingContext(before: before, inserted: " ")
+        withOwnEdit { target.insertText(" ") }
+        tokenTaps.removeAll()
+        finishedWord = nil
+        lastSpaceAt = nil
+        if shift.state == .off { refreshAutoCapitalization() }
+    }
+
+    /// Takes back what a swipe typed when it is still right before the cursor.
+    func deleteSwipedWord(_ swiped: SwipedWord) -> Bool {
+        guard let before = typingContext, before.hasSuffix(swiped.inserted) else { return false }
+        typingLog?.edit("delete", [
+            TypingLogField("deleted", .string(swiped.inserted)),
+            TypingLogField("src", .string("swipe")),
+        ])
+        rememberShadowDelete(before: before, count: swiped.inserted.count)
+        withOwnEdit {
+            for _ in 0..<swiped.inserted.count {
+                target.deleteBackward()
+            }
+        }
+        swipeRetries.tookBack(swiped)
+        tokenTaps.removeAll()
+        lastSpaceAt = nil
+        didEdit()
+        return true
+    }
 }

@@ -91,7 +91,7 @@ extension FullKeyboardView {
     /// The row's suggestions for the text before the cursor and your use, and the grid's
     /// Frequently used.
     func fillEmojiPanel() {
-        emojiPanel?.fill(before: routedTarget.document.documentContextBeforeInput)
+        emojiPanel?.fill(before: engine.typingContext ?? routedTarget.document.documentContextBeforeInput)
     }
 
     func closeEmojiPanel() {
@@ -340,7 +340,7 @@ extension FullKeyboardView {
     func emojiForFinishedWord() -> [KeyboardSuggestion] {
         guard showsEmojiSuggestions, emojiPanel == nil, !routedTarget.isSearching,
               engine.target.autocorrectionType != .no else { return [] }
-        let before = routedTarget.document.documentContextBeforeInput
+        let before = engine.typingContext ?? routedTarget.document.documentContextBeforeInput
         guard let before, before.hasSuffix(" "), !before.hasSuffix("  ") else { return [] }
         guard let library = loadEmojiLibrary() else { return [] }
         let usage = makeEmojiUsage()

@@ -693,17 +693,17 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
             )
             return
         }
-        // An iPad's number fields keep the 123 page, as Apple's iPad keyboard does.
-        let rowsField: KeyboardFieldKind = field.isNumberPad ? .text : field
+        // An iPad's number fields keep the 123 page without an ABC escape key.
         if metrics.pad?.isDocked == true {
             padLetterWidth = Self.padLetterWidth(innerWidth: innerWidth, metrics: metrics, layer: layer, language: language, letters: letters)
             self.keys = Self.buildPadKeys(
-                width: width, metrics: metrics, orientation: orientation, layer: layer, field: rowsField,
+                width: width, metrics: metrics, orientation: orientation, layer: layer, field: field,
                 showsGlobe: showsGlobe, showsEmoji: showsEmoji, inset: self.horizontalInset, language: language, letters: letters
             )
             self.split = nil
             return
         }
+        let rowsField: KeyboardFieldKind = field.isNumberPad && metrics.pad == nil ? .text : field
         padLetterWidth = nil
         if posture.splitsKeyboard, orientation == .portrait, !joinsUnfoldedKeyboard {
             let built = Self.buildSplitKeys(
@@ -1108,13 +1108,14 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
         }
 
         // Row 4: 123/ABC, globe?, emoji?, space, field extras (@ . / . /), Hex, return.
-        let isCompactBottomRow = showsGlobe || showsEmoji || field != .text
+        let layoutField: KeyboardFieldKind = field.isNumberPad ? .text : field
+        let isCompactBottomRow = showsGlobe || showsEmoji || layoutField != .text
         // Docked on an iPad, the email and web rows' function keys are one letter wide, as Apple's
         // are there, so the hide-keyboard key fits beside them.
         let functionW = m.pad?.isDocked == true ? referenceW : modW
         let switchW = isCompactBottomRow ? functionW : referenceW * bottomSwitchWidthRatio
         let returnW = isCompactBottomRow ? (referenceW * compactReturnWidthRatio) : (referenceW * returnWidthRatio + m.gap)
-        var leading: [(KeyKind, CGFloat, String)] = [
+        var leading: [(KeyKind, CGFloat, String)] = field.isNumberPad ? [] : [
             layer == .letters
                 ? (.layerSwitch(.numbers), switchW, "123")
                 : (.layerSwitch(.letters), switchW, language.lettersKeyLabel),
@@ -1122,13 +1123,13 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
         if showsGlobe {
             leading.append((.globe, functionW, "globe"))
         }
-        if showsEmoji {
+        if showsEmoji, !field.isNumberPad {
             leading.append((.emoji, functionW, "emoji"))
         }
         if placement == .leftOfSpace {
             leading.append((.hex, functionW, "hex"))
         }
-        var trailing = field.keysRightOfSpace(width: referenceW)
+        var trailing = layoutField.keysRightOfSpace(width: referenceW)
         if placement == .rightOfSpace {
             trailing.append((.hex, modW, "hex"))
         }
@@ -1137,7 +1138,7 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
             trailing.append((.dismiss, referenceW, "dismiss"))
         }
 
-        if field == .text, let returnColumn = m.bottomRowReturnColumn {
+        if layoutField == .text, let returnColumn = m.bottomRowReturnColumn {
             // Turned, and on the Duo folded: the page key, the globe and emoji on row 1's
             // columns (`bottomRowLeadColumn`), space up to return's column (on the Duo, Apple's
             // dictation key sits just before return: Hex has none, so space runs on) and a Hex
@@ -1146,9 +1147,9 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
             let returnStart = left + returnColumn * pitch
             let kColumn = returnStart - pitch
             let leadColumn = m.bottomRowLeadColumn ?? 1
-            var lead: [(KeyKind, String)] = [(leading[0].0, leading[0].2)]
+            var lead: [(KeyKind, String)] = field.isNumberPad ? [] : [(leading[0].0, leading[0].2)]
             if showsGlobe { lead.append((.globe, "globe")) }
-            if showsEmoji { lead.append((.emoji, "emoji")) }
+            if showsEmoji, !field.isNumberPad { lead.append((.emoji, "emoji")) }
             if placement == .leftOfSpace { lead.append((.hex, "hex")) }
             for (i, (kind, label)) in lead.enumerated() {
                 // The first key takes the columns before the rest (one and a half on the Duo
@@ -1157,7 +1158,7 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
                 let w = i == 0 && leadColumn != 1 ? leadColumn * pitch - m.gap : referenceW
                 add(kind, row: 3, x: left + column * pitch, w: w, label: label)
             }
-            let spaceStart = left + (leadColumn + CGFloat(lead.count - 1)) * pitch
+            let spaceStart = lead.isEmpty ? left : left + (leadColumn + CGFloat(lead.count - 1)) * pitch
             var spaceEnd = returnStart - m.gap
             if placement == .rightOfSpace {
                 add(.hex, row: 3, x: kColumn, w: returnStart - m.gap - kColumn, label: "hex")
@@ -1165,7 +1166,7 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
             }
             add(.space, row: 3, x: spaceStart, w: max(lw, spaceEnd - spaceStart), label: "space")
             add(.returnKey, row: 3, x: returnStart, w: right - returnStart, label: "return")
-        } else if field == .text || field == .webSearch && m.bottomRowReturnColumn == nil,
+        } else if layoutField == .text || layoutField == .webSearch && m.bottomRowReturnColumn == nil,
                   m.keyHeight >= 40 || m.pad == .floating || joinedUnfoldedWide {
             // Apple's portrait bottom row stands on row 3's letter columns: 123 (and emoji, or
             // the globe on a Home-button iPhone) share the width from the edge to z's right edge,
@@ -1176,20 +1177,22 @@ nonisolated struct KeyboardLayout: Equatable, Sendable {
             // (iPhone 17 Pro, iOS 26.5 and 27.2), so the space bar ends a quarter pitch sooner.
             let pitch = referenceW + m.gap
             let blockEnd = left + 2.5 * pitch - m.gap
-            let returnStart = left + (field == .webSearch ? 8.25 : 7.5) * pitch
+            let returnStart = left + (layoutField == .webSearch ? 8.25 : 7.5) * pitch
             // Docked on an iPad, Apple's hide-keyboard key ends the row: one letter wide, after return.
             let dismissW = m.pad?.isDocked == true ? referenceW : 0
             let returnEnd = dismissW > 0 ? right - dismissW - m.gap : right
-            var block: [(KeyKind, String)] = [(leading[0].0, leading[0].2)]
+            var block: [(KeyKind, String)] = field.isNumberPad ? [] : [(leading[0].0, leading[0].2)]
             if showsGlobe { block.append((.globe, "globe")) }
             // Beside the globe, the emoji key takes x's column, where Apple's dictation key is.
-            let emojiInColumn = showsEmoji && showsGlobe
-            if showsEmoji, !emojiInColumn { block.append((.emoji, "emoji")) }
-            let blockW = (blockEnd - left - CGFloat(block.count - 1) * m.gap) / CGFloat(block.count)
+            let emojiInColumn = showsEmoji && !field.isNumberPad && showsGlobe
+            if showsEmoji, !field.isNumberPad, !emojiInColumn { block.append((.emoji, "emoji")) }
             var x = left
-            for (kind, label) in block {
-                add(kind, row: 3, x: x, w: blockW, label: label)
-                x += blockW + m.gap
+            if !block.isEmpty {
+                let blockW = (blockEnd - left - CGFloat(block.count - 1) * m.gap) / CGFloat(block.count)
+                for (kind, label) in block {
+                    add(kind, row: 3, x: x, w: blockW, label: label)
+                    x += blockW + m.gap
+                }
             }
             if emojiInColumn {
                 add(.emoji, row: 3, x: x, w: referenceW, label: "emoji")

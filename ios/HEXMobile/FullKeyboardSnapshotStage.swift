@@ -770,6 +770,8 @@ class FixtureTextTarget: KeyboardTextTarget {
     var documentIdentifier: UUID?
     /// Simulates a host whose window reports no text after the cursor.
     var hidesAfterText = false
+    /// Optional per-edit callback simulating UIKit's `UIInputViewController.textDidChange`.
+    var onTextDidChange: (() -> Void)?
 
     init(text: String = "", appearance: UIKeyboardAppearance? = nil) {
         self.text = text
@@ -794,6 +796,7 @@ class FixtureTextTarget: KeyboardTextTarget {
         let idx = text.index(text.startIndex, offsetBy: clamped)
         text.insert(contentsOf: inserted, at: idx)
         cursorIndex = clamped + inserted.count
+        onTextDidChange?()
     }
 
     func deleteBackward() {
@@ -802,6 +805,7 @@ class FixtureTextTarget: KeyboardTextTarget {
         let removeIdx = text.index(text.startIndex, offsetBy: clamped - 1)
         text.remove(at: removeIdx)
         cursorIndex = clamped - 1
+        onTextDidChange?()
     }
 
     func adjustTextPosition(byCharacterOffset offset: Int) {

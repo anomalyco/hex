@@ -26,6 +26,7 @@ final class SwipeTyping {
     struct Stroke {
         var points: [CGPoint] = []
         var times: [TimeInterval] = []
+        var wasMidWord = false
 
         mutating func add(_ point: CGPoint, at time: TimeInterval) {
             let clamped = max(time, times.last ?? time)
@@ -125,7 +126,7 @@ final class SwipeTyping {
     func began(id: Int, at point: CGPoint, time: TimeInterval? = nil) {
         guard engine.allowsSwipes, let touch = engine.touches[id], !touch.committed,
               touch.key.character?.first?.isLetter == true else { return }
-        var stroke = Stroke()
+        var stroke = Stroke(wasMidWord: engine.isMidTappedWord)
         stroke.add(point, at: time ?? clock())
         pending[id] = stroke
     }
@@ -165,7 +166,8 @@ final class SwipeTyping {
             pending[id] = nil
             return false
         }
-        guard let first = stroke.points.first, hypot(point.x - first.x, point.y - first.y) > threshold,
+        let promotionThreshold = stroke.wasMidWord ? threshold * 1.35 : threshold
+        guard let first = stroke.points.first, hypot(point.x - first.x, point.y - first.y) > promotionThreshold,
               !touch.committed, engine.activeAccentMenu == nil,
               touch.flick == nil, engine.allowsSwipes else { return false }
         pending[id] = nil
@@ -226,8 +228,7 @@ final class SwipeTyping {
             let elapsed = clock() - started
             lastDecodeTime = elapsed
             engine.endSwipe(typing: [], points: stroke.points.count, decodeTime: elapsed)
-            engine.touchBegan(id: id, at: last)
-            engine.touchEnded(id: id, at: last)
+            engine.commitRescuedSwipeTap(id: id, at: last)
             return
         }
         let candidates = decoder.decode(
@@ -243,17 +244,15 @@ final class SwipeTyping {
             // A tap that slid: its letter goes in as a tap's would, after the space a swiped
             // word before it keeps pending and with the capital shift gives it.
             engine.endSwipe(typing: [], points: stroke.points.count, decodeTime: elapsed)
-            engine.touchBegan(id: id, at: start)
-            engine.touchEnded(id: id, at: start)
+            engine.commitRescuedSwipeTap(id: id, at: start)
             return
         }
         if isMicroRoll(stroke, layout: layout), let start = stroke.points.first,
-           let first = words.first, isRareMicroRollWord(first) {
-            // Two adjacent keys and a couple of frames are a thumb rolling, not a swipe: type
-            // the letter it went down on rather than a rare reading the path happened to spell.
+           stroke.wasMidWord || words.first.map(isRareMicroRollWord) == true {
+            // Mid-word, any two-key micro-roll (even common words like "as", "in", "on", "to")
+            // is a fast thumb roll off a letter tap; at a word boundary, rare readings rescue too.
             engine.endSwipe(typing: [], points: stroke.points.count, decodeTime: elapsed)
-            engine.touchBegan(id: id, at: start)
-            engine.touchEnded(id: id, at: start)
+            engine.commitRescuedSwipeTap(id: id, at: start)
             return
         }
         engine.endSwipe(typing: words, points: stroke.points.count, decodeTime: elapsed,

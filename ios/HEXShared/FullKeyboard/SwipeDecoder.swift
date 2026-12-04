@@ -17,7 +17,7 @@ import Foundation
 ///    on how near the finger went down and lifted to its first and last keys, and on any
 ///    double-letter loop or key-hold evidence matching repeated letters in the word;
 /// 4. the best few also on how their keys account for where the finger turned, slowed, or
-///    crossed straight through at speed (Evidence + KeyKinematics, from the touches' times),
+///    crossed straight through at speed (Evidence, from the touches' times),
 /// 5. and weighed with the model's frequency of the word after the word before.
 ///
 /// Each swipe reads the memory-mapped model in place (TypingDecoderModel.withCodes),
@@ -63,7 +63,6 @@ nonisolated struct SwipeDecoder: Sendable {
         /// Nats subtracted when a repeated letter in the word matches a double-letter loop or
         /// deliberate hold on that key ("too" vs "to", "off" vs "of", "poll" vs "pool").
         var repeatBonus = 6.5
-        var unmatchedLoopCost = 0.0
 
         // Loop and dwell repeat thresholds (SwipeDecoder+Gesture.swift).
         var loopMaxExtent = 0.85
@@ -95,7 +94,7 @@ nonisolated struct SwipeDecoder: Sendable {
         var keyCentroidScale = 0.90
         var anisoEndpointWeight = 1.0
 
-        // Kinematic launch/lift projection, transit, corner relaxation, and context rerank (SwipeDecoder+Kinematics.swift).
+        // Kinematic launch/lift projection and context rerank (SwipeDecoder+Kinematics.swift).
         var shortlistUsesPrevious = true
         var launchFrom = 1.20
         var launchFull = 2.40
@@ -108,15 +107,6 @@ nonisolated struct SwipeDecoder: Sendable {
         var projectionWeight = 0.28
         var overshootClamp = 0.45
         var overshootWeight = 0.24
-        var transitFrom = 1.45
-        var transitFull = 2.60
-        var transitWeight = 0.0
-        var transitSigma = 0.38
-        var transitReach = 0.68
-        var cornerFrom = 100.0
-        var cornerFull = 165.0
-        var cornerPull = 0.0
-        var cornerMinChord = 0.55
         var returnSymmetryBonus = 1.8
         var contextGeoWindow = 2.4
         var contextWeight = 1.45
@@ -410,7 +400,6 @@ nonisolated struct SwipeDecoder: Sendable {
             : (startsSentence ? p.sentenceStartLmWeight : p.lmWeight)
         let n = p.samples
         let bandWidth = max(1, Int(p.band * Double(n)))
-        let keyKinematics = Self.computeKeyKinematics(centres: grid.centres, gesture: gesture, parameters: p)
 
         var pool = Array(words.indices)
         if pool.count > p.prefilter {
@@ -425,8 +414,6 @@ nonisolated struct SwipeDecoder: Sendable {
 
         var template = [Vec](repeating: Vec(x: 0, y: 0), count: n)
         var vertices = [Vec](repeating: Vec(x: 0, y: 0), count: 64)
-        var relaxedVertices = [Vec](repeating: Vec(x: 0, y: 0), count: 64)
-        var keyIndices = [Int](repeating: 0, count: 64)
         var segLengths = [Double](repeating: 0, count: 64)
         var dtwA = [Double](repeating: 0, count: n)
         var dtwB = [Double](repeating: 0, count: n)
@@ -449,98 +436,85 @@ nonisolated struct SwipeDecoder: Sendable {
                                         gesture.points.withUnsafeBufferPointer { gpBuf in
                                             gesture.shape.withUnsafeBufferPointer { gsBuf in
                                                 vertices.withUnsafeMutableBufferPointer { vBuf in
-                                                    relaxedVertices.withUnsafeMutableBufferPointer { rBuf in
-                                                        keyIndices.withUnsafeMutableBufferPointer { kBuf in
-                                                            segLengths.withUnsafeMutableBufferPointer { sBuf in
-                                                                template.withUnsafeMutableBufferPointer { tBuf in
-                                                                    dtwA.withUnsafeMutableBufferPointer { r0Buf in
-                                                                        dtwB.withUnsafeMutableBufferPointer { r1Buf in
-                                                                            let cPtr = cBuf.baseAddress!
-                                                                            let dPtr = dBuf.baseAddress!
-                                                                            let seqPtr = seqBuf.baseAddress!
-                                                                            let offPtr = offBuf.baseAddress!
-                                                                            let lenPtr = lenBuf.baseAddress!
-                                                                            let repPtr = repBuf.baseAddress!
-                                                                            let scPtr = scBuf.baseAddress!
-                                                                            let ecPtr = ecBuf.baseAddress!
-                                                                            let gpPtr = gpBuf.baseAddress!
-                                                                            let gsPtr = gsBuf.baseAddress!
-                                                                            let vPtr = vBuf.baseAddress!
-                                                                            let rPtr = rBuf.baseAddress!
-                                                                            let kPtr = kBuf.baseAddress!
-                                                                            let sPtr = sBuf.baseAddress!
-                                                                            let tPtr = tBuf.baseAddress!
-                                                                            let r0Ptr = r0Buf.baseAddress!
-                                                                            let r1Ptr = r1Buf.baseAddress!
-                                                                            let hasRepeats = !gesture.repeats.isEmpty
+                                                    segLengths.withUnsafeMutableBufferPointer { sBuf in
+                                                        template.withUnsafeMutableBufferPointer { tBuf in
+                                                            dtwA.withUnsafeMutableBufferPointer { r0Buf in
+                                                                dtwB.withUnsafeMutableBufferPointer { r1Buf in
+                                                                    let cPtr = cBuf.baseAddress!
+                                                                    let dPtr = dBuf.baseAddress!
+                                                                    let seqPtr = seqBuf.baseAddress!
+                                                                    let offPtr = offBuf.baseAddress!
+                                                                    let lenPtr = lenBuf.baseAddress!
+                                                                    let repPtr = repBuf.baseAddress!
+                                                                    let scPtr = scBuf.baseAddress!
+                                                                    let ecPtr = ecBuf.baseAddress!
+                                                                    let gpPtr = gpBuf.baseAddress!
+                                                                    let gsPtr = gsBuf.baseAddress!
+                                                                    let vPtr = vBuf.baseAddress!
+                                                                    let sPtr = sBuf.baseAddress!
+                                                                    let tPtr = tBuf.baseAddress!
+                                                                    let r0Ptr = r0Buf.baseAddress!
+                                                                    let r1Ptr = r1Buf.baseAddress!
+                                                                    let hasRepeats = !gesture.repeats.isEmpty
 
-                                                                            @inline(__always)
-                                                                            func spatial(_ c: Int, aligned: Bool) -> Double {
-                                                                                let from = Int(offPtr[c]), to = Int(offPtr[c + 1])
-                                                                                let m = to - from
-                                                                                let firstKey = Int(seqPtr[from])
-                                                                                let lastKey = Int(seqPtr[to - 1])
-                                                                                var prevKey = firstKey
-                                                                                vPtr[0] = cPtr[prevKey]
-                                                                                kPtr[0] = prevKey
-                                                                                for idx in 1..<m {
-                                                                                    let k = Int(seqPtr[from + idx])
-                                                                                    vPtr[idx] = cPtr[k]
-                                                                                    kPtr[idx] = k
-                                                                                    sPtr[idx - 1] = dPtr[prevKey * keyCount + k]
-                                                                                    prevKey = k
-                                                                                }
-                                                                                if aligned, m >= 3, p.cornerPull > 0 {
-                                                                                    let rLen = Self.relaxCorners(vPtr, count: m, parameters: p, outVertices: rPtr, outSpans: sPtr)
-                                                                                    Self.resamplePtr(rPtr, spans: sPtr, count: m, samples: n, length: rLen, out: tPtr)
-                                                                                } else {
-                                                                                    Self.resamplePtr(vPtr, spans: sPtr, count: m, samples: n, length: lenPtr[c], out: tPtr)
-                                                                                }
-                                                                                let location = aligned
-                                                                                    ? Self.warpedPtr(gpPtr, tPtr, count: n, band: bandWidth, r0: r0Ptr, r1: r1Ptr)
-                                                                                    : Self.msdPtr(gpPtr, tPtr, count: n)
-                                                                                let shape = Self.shapePtr(gsPtr, tPtr, count: n)
-                                                                                let evidence = aligned
-                                                                                    ? Self.evidenceCost(
-                                                                                        vPtr, keyIndices: kPtr, count: m, gesture: gesture,
-                                                                                        keyKinematics: keyKinematics, parameters: p, rowA: &evA, rowB: &evB
-                                                                                    )
-                                                                                    : 0
-                                                                                let repeatCredit = hasRepeats
-                                                                                    ? Self.repeatScore(
-                                                                                        vPtr, count: m, mask: repPtr[c], repeats: gesture.repeats,
-                                                                                        bonus: p.repeatBonus, unmatchedLoopCost: aligned ? p.unmatchedLoopCost : 0
-                                                                                    )
-                                                                                    : 0
-                                                                                let returnCredit = (closedReturnKey >= 0 && firstKey == closedReturnKey && lastKey == closedReturnKey)
-                                                                                    ? p.returnSymmetryBonus : 0.0
-                                                                                return scPtr[firstKey] + ecPtr[lastKey]
-                                                                                    + p.locationWeight * location + p.shapeWeight * shape + evidence - repeatCredit - returnCredit
-                                                                            }
-
-                                                                            var topQuick: [(candidate: Int, cost: Double)] = []
-                                                                            topQuick.reserveCapacity(min(pool.count, keepCount + 1))
-                                                                            var worstQuick = Double.infinity
-                                                                            for c in pool {
-                                                                                let cost = spatial(c, aligned: false) + activeLmWeight * lmCost(Int(words[c]), after: quickPrev)
-                                                                                if topQuick.count == keepCount && cost >= worstQuick { continue }
-                                                                                let insertAt = topQuick.firstIndex { cost < $0.cost } ?? topQuick.count
-                                                                                topQuick.insert((c, cost), at: insertAt)
-                                                                                if topQuick.count > keepCount { topQuick.removeLast() }
-                                                                                if topQuick.count == keepCount { worstQuick = topQuick[keepCount - 1].cost }
-                                                                            }
-
-                                                                            scored.reserveCapacity(topQuick.count)
-                                                                            for (c, _) in topQuick {
-                                                                                let word = Int(words[c])
-                                                                                if word >= 0, neverSuggest.follows(word, after: previousWord) { continue }
-                                                                                let from = Int(offPtr[c]), to = Int(offPtr[c + 1])
-                                                                                let firstKey = Int(seqPtr[from])
-                                                                                let lastKey = Int(seqPtr[to - 1])
-                                                                                let geo = spatial(c, aligned: true)
-                                                                                scored.append((word, firstKey, lastKey, geo, geo + activeLmWeight * lmCost(word, after: previousWord)))
-                                                                            }
+                                                                    @inline(__always)
+                                                                    func spatial(_ c: Int, aligned: Bool) -> Double {
+                                                                        let from = Int(offPtr[c]), to = Int(offPtr[c + 1])
+                                                                        let m = to - from
+                                                                        let firstKey = Int(seqPtr[from])
+                                                                        let lastKey = Int(seqPtr[to - 1])
+                                                                        var prevKey = firstKey
+                                                                        vPtr[0] = cPtr[prevKey]
+                                                                        for idx in 1..<m {
+                                                                            let k = Int(seqPtr[from + idx])
+                                                                            vPtr[idx] = cPtr[k]
+                                                                            sPtr[idx - 1] = dPtr[prevKey * keyCount + k]
+                                                                            prevKey = k
                                                                         }
+                                                                        Self.resamplePtr(vPtr, spans: sPtr, count: m, samples: n, length: lenPtr[c], out: tPtr)
+                                                                        let location = aligned
+                                                                            ? Self.warpedPtr(gpPtr, tPtr, count: n, band: bandWidth, r0: r0Ptr, r1: r1Ptr)
+                                                                            : Self.msdPtr(gpPtr, tPtr, count: n)
+                                                                        let shape = Self.shapePtr(gsPtr, tPtr, count: n)
+                                                                        let evidence = aligned
+                                                                            ? Self.evidenceCost(
+                                                                                vPtr, count: m, gesture: gesture,
+                                                                                parameters: p, rowA: &evA, rowB: &evB
+                                                                            )
+                                                                            : 0
+                                                                        let repeatCredit = hasRepeats
+                                                                            ? Self.repeatScore(
+                                                                                vPtr, count: m, mask: repPtr[c], repeats: gesture.repeats,
+                                                                                bonus: p.repeatBonus
+                                                                            )
+                                                                            : 0
+                                                                        let returnCredit = (closedReturnKey >= 0 && firstKey == closedReturnKey && lastKey == closedReturnKey)
+                                                                            ? p.returnSymmetryBonus : 0.0
+                                                                        return scPtr[firstKey] + ecPtr[lastKey]
+                                                                            + p.locationWeight * location + p.shapeWeight * shape + evidence - repeatCredit - returnCredit
+                                                                    }
+
+                                                                    var topQuick: [(candidate: Int, cost: Double)] = []
+                                                                    topQuick.reserveCapacity(min(pool.count, keepCount + 1))
+                                                                    var worstQuick = Double.infinity
+                                                                    for c in pool {
+                                                                        let cost = spatial(c, aligned: false) + activeLmWeight * lmCost(Int(words[c]), after: quickPrev)
+                                                                        if topQuick.count == keepCount && cost >= worstQuick { continue }
+                                                                        let insertAt = topQuick.firstIndex { cost < $0.cost } ?? topQuick.count
+                                                                        topQuick.insert((c, cost), at: insertAt)
+                                                                        if topQuick.count > keepCount { topQuick.removeLast() }
+                                                                        if topQuick.count == keepCount { worstQuick = topQuick[keepCount - 1].cost }
+                                                                    }
+
+                                                                    scored.reserveCapacity(topQuick.count)
+                                                                    for (c, _) in topQuick {
+                                                                        let word = Int(words[c])
+                                                                        if word >= 0, neverSuggest.follows(word, after: previousWord) { continue }
+                                                                        let from = Int(offPtr[c]), to = Int(offPtr[c + 1])
+                                                                        let firstKey = Int(seqPtr[from])
+                                                                        let lastKey = Int(seqPtr[to - 1])
+                                                                        let geo = spatial(c, aligned: true)
+                                                                        scored.append((word, firstKey, lastKey, geo, geo + activeLmWeight * lmCost(word, after: previousWord)))
                                                                     }
                                                                 }
                                                             }
