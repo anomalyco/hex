@@ -463,16 +463,6 @@ default) helps only part of the way:
 
 To avoid the switch entirely, use the recommended setup above.
 
-For AirPods on PipeWire, [`pods`](https://github.com/superultrainc/pods)
-exposes a 64 kHz `pods_input.*` source over Apple's L2CAP DoAP/AAP channel
-while keeping stereo A2DP playback active without switching to HFP. Hex treats
-a live `pods_input.*` source (or any PipeWire source carrying
-`pods.device.id`) as a full-quality microphone rather than Bluetooth
-hands-free: **System default** keeps it when it is the default input, prefers
-it ahead of built-in and wired microphones when passing over a `bluez_input.*`
-hands-free default, and lists it in General › **Microphone** so you can pick it
-directly.
-
 ## Shortcuts
 
 Hex gets its shortcuts one of three ways, and all of them drive the same

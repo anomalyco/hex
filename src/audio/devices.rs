@@ -68,28 +68,21 @@ pub fn input_devices() -> Result<InputDevices> {
             InputTarget::Named(index) | InputTarget::StandIn(index) => Some(listed[index].clone()),
         })
         .filter(|_| cfg!(not(target_os = "linux")));
-    // Linux names the sound server's sources when it passes over a Bluetooth
-    // default or when a live `pods` (`pods_input.*`) DoAP source is active.
+    // Linux names the sound server's sources instead, and only when it
+    // passes over a Bluetooth default.
     #[cfg(target_os = "linux")]
-    let linux_sources = crate::linux::input::route::sound_sources(route.avoid_bluetooth);
-    #[cfg(target_os = "linux")]
-    let (system_default, bluetooth_default_passed_over) = (
-        linux_sources.system_default.or(system_default),
-        linux_sources
-            .bluetooth_default_passed_over
-            .or(bluetooth_default_passed_over),
-    );
+    let (system_default, bluetooth_default_passed_over) = match route
+        .avoid_bluetooth
+        .then(crate::linux::input::route::bluetooth_stand_in)
+        .flatten()
+    {
+        Some(stand_in) => (Some(stand_in.input), Some(stand_in.bluetooth)),
+        None => (system_default, bluetooth_default_passed_over),
+    };
     let mut names = listed
         .into_iter()
         .filter(|name| !crate::audio::hex_microphone::is_hex_virtual_device_name(name))
         .collect::<Vec<_>>();
-    #[cfg(target_os = "linux")]
-    names.extend(
-        linux_sources
-            .pods_names
-            .into_iter()
-            .filter(|name| !crate::audio::hex_microphone::is_hex_virtual_device_name(name)),
-    );
     names.sort_by_key(|name| name.to_lowercase());
     names.dedup();
     Ok(InputDevices {

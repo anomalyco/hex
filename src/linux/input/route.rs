@@ -1,12 +1,11 @@
 //! System default on Linux passes over a Bluetooth headset. Hex records
 //! through ALSA's default device, which PipeWire (or PulseAudio) routes to
 //! its default source and cannot name another one, so when that source is
-//! Bluetooth Hex moves its own capture streams to a live `superultrainc/pods`
-//! AirPods DoAP source if present, else the built-in microphone, else the
-//! first other hardware input, passing over any whose active port the sound
-//! server reports unplugged (an empty headset jack records only silence).
-//! The streams are marked so WirePlumber never remembers the move for the
-//! next launch.
+//! Bluetooth Hex moves its own capture streams to the built-in microphone,
+//! else the first other hardware input, passing over any whose active port
+//! the sound server reports unplugged (an empty headset jack records only
+//! silence). The streams are marked so
+//! WirePlumber never remembers the move for the next launch.
 
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -48,7 +47,7 @@ fn stream_properties(pid: u32) -> String {
 const STREAM_NAME: &str = "hex";
 
 #[derive(Deserialize)]
-pub(crate) struct Source {
+struct Source {
     index: u32,
     name: String,
     description: String,
@@ -72,27 +71,8 @@ impl Source {
         self.properties.get(key).map(String::as_str)
     }
 
-    fn label(&self) -> &str {
-        let trimmed = self.description.trim();
-        if trimmed.is_empty() {
-            &self.name
-        } else {
-            trimmed
-        }
-    }
-
-    /// A `superultrainc/pods` PipeWire source over AirPods' L2CAP DoAP/AAP
-    /// channel, which captures at 64 kHz without switching stereo A2DP
-    /// playback into hands-free call audio.
-    pub(crate) fn is_pods(&self) -> bool {
-        !self.name.ends_with(".monitor")
-            && self.property("device.class") != Some("monitor")
-            && (self.name.starts_with("pods_input.") || self.property("pods.device.id").is_some())
-    }
-
     fn is_bluetooth(&self) -> bool {
-        !self.is_pods()
-            && (self.property("device.api") == Some("bluez5") || self.name.starts_with("bluez_"))
+        self.property("device.api") == Some("bluez5") || self.name.starts_with("bluez_")
     }
 
     /// A hardware microphone: not a monitor, loopback, filter or virtual
@@ -132,100 +112,14 @@ pub(crate) struct StandIn {
     bluetooth_index: u32,
 }
 
-/// Sound-server source details Settings needs alongside ALSA's input list.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(crate) struct LinuxSoundSources {
-    /// Live `pods` (`pods_input.*`) inputs Settings can offer by name.
-    pub(crate) pods_names: Vec<String>,
-    /// What System default resolves to when the sound server names a `pods`
-    /// default or stands in for a Bluetooth default.
-    pub(crate) system_default: Option<String>,
-    /// The Bluetooth default passed over when `avoid_bluetooth` is true.
-    pub(crate) bluetooth_default_passed_over: Option<String>,
-}
-
-/// A live `pods` PipeWire source selected explicitly by name or node id.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct PodsTarget {
-    pub(crate) index: u32,
-    pub(crate) name: String,
-    pub(crate) label: String,
-}
-
-fn query_sources() -> Option<(String, Vec<Source>)> {
+/// The stand-in when the default source is Bluetooth and another hardware
+/// input exists; `None` otherwise, or without a sound server to ask.
+pub(crate) fn bluetooth_stand_in() -> Option<StandIn> {
     let default = pactl(&["get-default-source"])?;
     let sources: Vec<Source> = serde_json::from_str(&pactl(&["-f", "json", "list", "sources"])?)
         .inspect_err(|error| tracing::debug!(%error, "could not read the sound server's sources"))
         .ok()?;
-    Some((default.trim().to_owned(), sources))
-}
-
-/// The stand-in when the default source is Bluetooth and another usable input
-/// exists; `None` otherwise, or without a sound server to ask.
-pub(crate) fn bluetooth_stand_in() -> Option<StandIn> {
-    let (default, sources) = query_sources()?;
-    stand_in_for(&default, &sources)
-}
-
-/// Lists live `pods` sources and resolves what System default shows in
-/// Settings on Linux.
-pub(crate) fn sound_sources(avoid_bluetooth: bool) -> LinuxSoundSources {
-    let Some((default, sources)) = query_sources() else {
-        return LinuxSoundSources::default();
-    };
-    sound_sources_for(&default, &sources, avoid_bluetooth)
-}
-
-fn sound_sources_for(
-    default: &str,
-    sources: &[Source],
-    avoid_bluetooth: bool,
-) -> LinuxSoundSources {
-    let pods_names = sources
-        .iter()
-        .filter(|source| source.is_pods() && !source.is_unplugged())
-        .map(|source| source.label().to_owned())
-        .collect();
-    if avoid_bluetooth && let Some(stand_in) = stand_in_for(default, sources) {
-        let bluetooth_default_passed_over =
-            (stand_in.bluetooth != stand_in.input).then_some(stand_in.bluetooth);
-        return LinuxSoundSources {
-            pods_names,
-            system_default: Some(stand_in.input),
-            bluetooth_default_passed_over,
-        };
-    }
-    let system_default = sources
-        .iter()
-        .find(|source| source.name == default && source.is_pods() && !source.is_unplugged())
-        .map(|source| source.label().to_owned());
-    LinuxSoundSources {
-        pods_names,
-        system_default,
-        bluetooth_default_passed_over: None,
-    }
-}
-
-/// Finds a live `pods` source matching `query` by its label or PipeWire node
-/// name, so picking it in Settings or `--device` routes ALSA's stream there.
-pub(crate) fn pods_source_named(query: &str) -> Option<PodsTarget> {
-    let (_, sources) = query_sources()?;
-    pods_source_in(query, &sources)
-}
-
-fn pods_source_in(query: &str, sources: &[Source]) -> Option<PodsTarget> {
-    sources
-        .iter()
-        .find(|source| {
-            source.is_pods()
-                && !source.is_unplugged()
-                && (source.label() == query || source.name == query)
-        })
-        .map(|source| PodsTarget {
-            index: source.index,
-            name: source.name.clone(),
-            label: source.label().to_owned(),
-        })
+    stand_in_for(default.trim(), &sources)
 }
 
 fn stand_in_for(default: &str, sources: &[Source]) -> Option<StandIn> {
@@ -235,18 +129,15 @@ fn stand_in_for(default: &str, sources: &[Source]) -> Option<StandIn> {
         .filter(|source| source.is_bluetooth())?;
     let usable = || {
         sources.iter().filter(|source| {
-            (source.is_pods() || source.is_hardware_input())
-                && !source.is_bluetooth()
-                && !source.is_unplugged()
+            source.is_hardware_input() && !source.is_bluetooth() && !source.is_unplugged()
         })
     };
     let input = usable()
-        .find(|source| source.is_pods())
-        .or_else(|| usable().find(|source| source.property("device.bus") == Some("pci")))
+        .find(|source| source.property("device.bus") == Some("pci"))
         .or_else(|| usable().next())?;
     Some(StandIn {
-        bluetooth: bluetooth.label().to_owned(),
-        input: input.label().to_owned(),
+        bluetooth: bluetooth.description.clone(),
+        input: input.description.clone(),
         input_name: input.name.clone(),
         bluetooth_index: bluetooth.index,
     })
@@ -264,7 +155,7 @@ pub(crate) fn move_streams_off_bluetooth() {
             };
             let started = Instant::now();
             while started.elapsed() < STREAM_DEADLINE {
-                let moved = own_streams_matching(|source| source == stand_in.bluetooth_index)
+                let moved = own_streams_on(stand_in.bluetooth_index)
                     .into_iter()
                     .filter(|index| {
                         pactl(&[
@@ -292,45 +183,14 @@ pub(crate) fn move_streams_off_bluetooth() {
     }
 }
 
-/// Moves this process's capture stream onto an explicitly selected `pods`
-/// source in the background.
-pub(crate) fn move_streams_to_pods(target: PodsTarget) {
-    let spawned = std::thread::Builder::new()
-        .name("input-route".into())
-        .spawn(move || {
-            let started = Instant::now();
-            while started.elapsed() < STREAM_DEADLINE {
-                let moved = own_streams_matching(|source| source != target.index)
-                    .into_iter()
-                    .filter(|index| {
-                        pactl(&["move-source-output", &index.to_string(), &target.name]).is_some()
-                    })
-                    .count();
-                if moved > 0 || !own_streams_matching(|source| source == target.index).is_empty() {
-                    tracing::info!(
-                        using = %target.label,
-                        node = %target.name,
-                        "routed capture stream to selected pods microphone"
-                    );
-                    return;
-                }
-                std::thread::sleep(STREAM_POLL);
-            }
-            tracing::debug!(node = %target.name, "no capture stream appeared to move to pods");
-        });
-    if let Err(error) = spawned {
-        tracing::warn!(%error, "could not start moving the microphone to pods");
-    }
-}
-
-fn own_streams_matching(predicate: impl Fn(u32) -> bool) -> Vec<u32> {
+fn own_streams_on(source: u32) -> Vec<u32> {
     let pid = std::process::id().to_string();
     pactl(&["-f", "json", "list", "source-outputs"])
         .and_then(|json| serde_json::from_str::<Vec<SourceOutput>>(&json).ok())
         .unwrap_or_default()
         .into_iter()
         .filter(|output| {
-            predicate(output.source)
+            output.source == source
                 && output.properties.get(PID_PROPERTY).map(String::as_str) == Some(pid.as_str())
         })
         .map(|output| output.index)
@@ -372,18 +232,6 @@ mod tests {
         .unwrap()
     }
 
-    fn sources_with_pods() -> Vec<Source> {
-        let mut all = sources();
-        let pods: Source = serde_json::from_str(
-            r#"{"index": 5, "name": "pods_input.AA_BB_CC_DD_EE_FF",
-                "description": "AirPods Pro",
-                "properties": {"pods.device.id": "AA:BB:CC:DD:EE:FF", "media.class": "Audio/Source"}}"#,
-        )
-        .unwrap();
-        all.push(pods);
-        all
-    }
-
     #[test]
     fn streams_carry_a_stable_name_without_spaces() {
         let properties = stream_properties(42);
@@ -400,61 +248,6 @@ mod tests {
         assert_eq!(stand_in.bluetooth, "Alex Pods");
         assert_eq!(stand_in.input, "Built-in Audio Analog Stereo");
         assert_eq!(stand_in.bluetooth_index, 4);
-    }
-
-    #[test]
-    fn a_pods_source_is_not_bluetooth_and_wins_ahead_of_built_in_and_usb() {
-        let all = sources_with_pods();
-        let pods = all.last().unwrap();
-        assert!(pods.is_pods());
-        assert!(!pods.is_bluetooth());
-
-        // Also recognized by `pods.device.id` alone, even under a custom node name,
-        // and never confused with a monitor source.
-        let by_property: Source = serde_json::from_str(
-            r#"{"index": 6, "name": "custom_doap_source",
-                "description": "AirPods Max",
-                "properties": {"pods.device.id": "11:22:33:44:55:66", "device.api": "bluez5"}}"#,
-        )
-        .unwrap();
-        assert!(by_property.is_pods());
-        assert!(!by_property.is_bluetooth());
-
-        let monitor: Source = serde_json::from_str(
-            r#"{"index": 7, "name": "pods_input.AA_BB_CC_DD_EE_FF.monitor",
-                "description": "Monitor of AirPods Pro",
-                "properties": {"pods.device.id": "AA:BB:CC:DD:EE:FF", "device.class": "monitor"}}"#,
-        )
-        .unwrap();
-        assert!(!monitor.is_pods());
-
-        // Escaping a `bluez_input.*` HFP default prefers `pods_input.*` ahead of
-        // both the PCI built-in mic and USB microphones.
-        let stand_in = stand_in_for("bluez_input.AA_BB_CC_DD_EE_FF.0", &all).unwrap();
-        assert_eq!(stand_in.bluetooth, "Alex Pods");
-        assert_eq!(stand_in.input, "AirPods Pro");
-        assert_eq!(stand_in.input_name, "pods_input.AA_BB_CC_DD_EE_FF");
-        assert_eq!(stand_in.bluetooth_index, 4);
-
-        // When `pods_input.*` IS the default PipeWire source, Hex keeps it directly
-        // without moving off it, and Settings surfaces its label for System default
-        // and in the Microphone picker.
-        assert_eq!(stand_in_for("pods_input.AA_BB_CC_DD_EE_FF", &all), None);
-        let resolved = sound_sources_for("pods_input.AA_BB_CC_DD_EE_FF", &all, true);
-        assert_eq!(resolved.pods_names, vec!["AirPods Pro"]);
-        assert_eq!(resolved.system_default.as_deref(), Some("AirPods Pro"));
-        assert_eq!(resolved.bluetooth_default_passed_over, None);
-
-        // Direct selection matches either the human label or the PipeWire node name.
-        assert_eq!(
-            pods_source_in("AirPods Pro", &all),
-            Some(PodsTarget {
-                index: 5,
-                name: "pods_input.AA_BB_CC_DD_EE_FF".into(),
-                label: "AirPods Pro".into(),
-            })
-        );
-        assert!(pods_source_in("pods_input.AA_BB_CC_DD_EE_FF", &all).is_some());
     }
 
     #[test]
