@@ -679,8 +679,10 @@ unsafe extern "C" fn event_callback(
     ) {
         // The key and modifier taps share this callback.
         reenable_disabled_taps(context, event_type, "session");
-        // A middle-button release may have gone missing with the tap.
+        // A middle-button or screenshot release may have gone missing with the tap.
         crate::middle_mouse_dictation::reset();
+        #[cfg(hex_capture)]
+        crate::screenshots::reset_tap();
         send_input(context, InputEvent::TapDisabled, CaptureInstant::ZERO);
         return event;
     }

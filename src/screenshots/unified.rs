@@ -1,71 +1,70 @@
 //! Controller for Labs › Unified capture (macOS): opens the unified picker for
 //! screenshots or recordings, populates the bottom capture bar, handles its
-//! actions, and hands off Shift-to-Annotate.
+//! actions, claims the bottom overlay dock, and hands off Shift-to-Annotate.
 
 use super::picker::{Intent, PickMode, Purpose};
 use crate::app_settings::RecordKind;
 use crate::capture_host::{CaptureCommand, CaptureControl};
-use crate::rune_ui::capture_capsule::picker::unified::{Bar, BarAction, BarPurpose};
+use crate::desktop::overlay_dock::{self, Align, Claim, Display, Edge, Surface};
+use crate::rune_ui::capture_capsule::picker::unified::{BAR_SIZE, Bar, BarAction, BarPurpose};
 use crate::rune_ui::capture_capsule::toolbar;
+
+/// Whether Annotate / screen recording actions are currently available in the
+/// unified picker (Annotate enabled and no capture already recording).
+pub(super) fn can_capture() -> bool {
+    crate::app_settings::capture_on() && crate::capture_host::snapshot().recording.is_none()
+}
 
 /// Opens the unified picker for recording, starting on the saved `record_kind`.
 pub(super) fn open_record() -> bool {
-    if !crate::app_settings::capture_on() {
+    if !can_capture() {
         return false;
     }
-    let mode = match crate::app_settings::screenshot_settings().record_kind {
-        RecordKind::Area => PickMode::Area,
-        RecordKind::Window => PickMode::Window,
-        RecordKind::Screen => PickMode::Screen,
-    };
+    let mode = PickMode::from(crate::app_settings::screenshot_settings().record_kind);
     super::open_mode(true, mode, false)
 }
 
-/// Populates the unified bar once Screen Recording permission is verified,
-/// or clears it when the lab is off.
-pub(super) fn configure(id: u64, intent: Intent, is_unified: bool) {
-    toolbar::forget_menu();
-    if is_unified {
-        opened(id, intent);
-        return;
-    }
-    if let Some(overlays) = super::OVERLAYS.get() {
-        overlays.picker.set_bar(None);
-        overlays.picker.set_screen_label(match intent.purpose {
-            Purpose::Record => crate::desktop::i18n::tr("Full screen · Click to record"),
-            Purpose::Shot => crate::desktop::i18n::tr("Full screen · Click to capture"),
-        });
-    }
-}
-
-/// Populates the unified bar once Screen Recording permission is verified,
-/// then loads the microphone list in the background.
-fn opened(id: u64, intent: Intent) {
+/// Atomically configures and queues showing the picker session `id` while the
+/// caller holds `FRONT`, then spawns microphone enumeration if needed.
+pub(super) fn show_session(id: u64, intent: Intent, is_unified: bool, annotate: bool) {
     let Some(overlays) = super::OVERLAYS.get() else {
         return;
     };
-    let annotate = crate::app_settings::capture_on();
-    let settings = crate::app_settings::screenshot_settings();
-    let bar = Bar {
-        purpose: match intent.purpose {
-            Purpose::Shot => BarPurpose::Shot,
-            Purpose::Record if annotate => BarPurpose::Record,
-            Purpose::Record => BarPurpose::Shot,
-        },
-        annotate,
-        microphone: settings.record_microphone,
-        microphones: None,
-        system_audio: settings.record_system_audio,
-        over: false,
-        act,
+    let (bar, screen_label) = if is_unified {
+        let settings = crate::app_settings::screenshot_settings();
+        super::shift::arm(scrawl_capture::capture::modifier_flags());
+        (
+            Some(Bar {
+                purpose: if annotate {
+                    BarPurpose::from(intent.purpose)
+                } else {
+                    BarPurpose::Shot
+                },
+                annotate,
+                microphone: settings.record_microphone,
+                microphones: None,
+                system_audio: settings.record_system_audio,
+                over: false,
+                menu_open: false,
+                act,
+            }),
+            crate::desktop::i18n::tr("Full screen"),
+        )
+    } else {
+        (
+            None,
+            match intent.purpose {
+                Purpose::Record => crate::desktop::i18n::tr("Full screen · Click to record"),
+                Purpose::Shot => crate::desktop::i18n::tr("Full screen · Click to capture"),
+            },
+        )
     };
-    super::shift::arm(scrawl_capture::capture::modifier_flags());
-    overlays.picker.set_bar(Some(bar));
     overlays
         .picker
-        .set_screen_label(crate::desktop::i18n::tr("Full screen"));
-
-    if !annotate {
+        .open_session_if(intent.mode.into_mode(), screen_label, bar, move || {
+            super::front().picker_current(id)
+        });
+    if !is_unified || !annotate {
         return;
     }
     let picker = overlays.picker.clone();
@@ -73,27 +72,63 @@ fn opened(id: u64, intent: Intent) {
         .name("hex-unified-mics".into())
         .spawn(move || {
             let microphones = super::toolbar::microphones();
-            if super::front().picker_current(id) {
-                picker.update_bar(move |bar| bar.microphones = Some(microphones));
-            }
+            picker.update_bar_if(
+                move || super::front().picker_current(id),
+                move |bar| bar.microphones = Some(microphones),
+            );
         });
     if let Err(error) = spawned {
         tracing::warn!(%error, "could not load microphones for the unified capture bar");
     }
 }
 
-/// Handles a click or menu choice on the unified capture bar.
-pub(super) fn act(action: BarAction) {
+/// Updates `bar.annotate` (and resets `bar.purpose` to `Shot` when false) for
+/// the active unified session `id`.
+pub(super) fn set_annotate_available(id: u64, available: bool) {
+    if let Some(overlays) = super::OVERLAYS.get() {
+        overlays.picker.update_bar_if(
+            move || super::front().picker_current(id),
+            move |bar| {
+                bar.annotate = available;
+                if !available {
+                    bar.purpose = BarPurpose::Shot;
+                }
+            },
+        );
+    }
+}
+
+/// Claims or releases the unified capture bar's bottom slot in the overlay dock
+/// so a bottom dictation HUD steps above it while the picker is open.
+pub(crate) fn dock(on: Option<(Option<u32>, f32)>) {
+    let claim = on.map(|(display_id, width)| Claim {
+        display: display_id.map_or(Display::Primary, |id| Display::Id(id.to_string())),
+        display_width: Some(width),
+        edge: Edge::Bottom,
+        align: Align::Center,
+        inset: 0.0,
+        margin: toolbar::MARGIN,
+        size: BAR_SIZE,
+    });
+    overlay_dock::claim(Surface::AnnotateToolbar, claim);
+}
+
+/// Handles a click, menu choice, drag state change, or display placement from
+/// the unified capture bar.
+pub(crate) fn act(action: BarAction) {
     match action {
         BarAction::Purpose(purpose) => {
-            if purpose == BarPurpose::Record && !crate::app_settings::capture_on() {
+            if purpose == BarPurpose::Record && !can_capture() {
                 return;
             }
-            let purpose = match purpose {
-                BarPurpose::Shot => Purpose::Shot,
-                BarPurpose::Record => Purpose::Record,
-            };
-            super::front().picker_set_purpose(purpose);
+            if let Some(id) = super::front().picker_set_purpose(Purpose::from(purpose))
+                && let Some(overlays) = super::OVERLAYS.get()
+            {
+                overlays.picker.update_bar_if(
+                    move || super::front().picker_current(id),
+                    move |bar| bar.purpose = purpose,
+                );
+            }
         }
         BarAction::Target(mode) => {
             let Some(pick) = PickMode::from_mode(mode) else {
@@ -103,11 +138,7 @@ pub(super) fn act(action: BarAction) {
             if let Some((id, purpose)) = state.picker_set_mode(pick) {
                 super::shift::set_dragging(false);
                 if purpose == Purpose::Record {
-                    let kind = match pick {
-                        PickMode::Area => RecordKind::Area,
-                        PickMode::Window => RecordKind::Window,
-                        PickMode::Screen => RecordKind::Screen,
-                    };
+                    let kind = RecordKind::from(pick);
                     toolbar::remember("kind", move |settings| settings.record_kind = kind);
                 }
                 super::show(id, Some(mode));
@@ -123,6 +154,17 @@ pub(super) fn act(action: BarAction) {
                 settings.record_system_audio = on;
             });
         }
+        BarAction::Dragging(dragging) => {
+            super::shift::set_dragging(dragging);
+        }
+        BarAction::MenuOpen(open) => {
+            super::front().set_picker_menu(open);
+        }
+        BarAction::Dock(on) => {
+            if on.is_none() || super::front().is_unified() {
+                dock(on);
+            }
+        }
         BarAction::Close => super::cancel(),
         BarAction::Annotate => annotate(false),
     }
@@ -133,7 +175,7 @@ pub(super) fn act(action: BarAction) {
 /// by holding Shift, sends [`CaptureCommand::StartShift`] so inking begins
 /// immediately while Shift stays held alone.
 pub(super) fn annotate(from_shift: bool) {
-    if !crate::app_settings::capture_on() {
+    if !can_capture() {
         return;
     }
     let Some(overlays) = super::OVERLAYS.get() else {

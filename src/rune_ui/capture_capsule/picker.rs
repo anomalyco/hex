@@ -79,7 +79,7 @@ pub(crate) struct Window {
 }
 
 impl Window {
-    fn from_target(target: &scrawl_capture::model::TargetInfo) -> Option<Self> {
+    pub(super) fn from_target(target: &scrawl_capture::model::TargetInfo) -> Option<Self> {
         let f = target.frame;
         let scale = crate::capture_host::pixels_per_point();
         let frame = [f.x, f.y, f.width, f.height].map(|v| (v / scale) as f32);
@@ -482,7 +482,7 @@ pub(crate) struct PickerState {
     /// Labs › Unified capture bar state; `None` draws the classic picker.
     pub(super) unified: Option<unified::Bar>,
     /// Window under the pointer for Shift-to-Annotate when unified is active.
-    pub(super) annotate: Arc<Mutex<Option<CaptureTarget>>>,
+    pub(super) annotate: Arc<Mutex<unified::AnnotateAim>>,
 }
 
 impl PickerState {
@@ -559,9 +559,11 @@ impl PickerState {
             return false;
         };
         *self.shortcut.lock().unwrap_or_else(|e| e.into_inner()) = aim.shortcut();
-        if self.unified.as_ref().is_some_and(|b| !b.over) {
-            *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) =
-                aim.hovered().map(|w| CaptureTarget::Window { id: w.id });
+        if self.unified.as_ref().is_some_and(|b| !b.over) && aim.windows.is_some() {
+            *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) = match aim.hovered() {
+                Some(w) => unified::AnnotateAim::Window(w.id),
+                None => unified::AnnotateAim::Desktop,
+            };
         }
         let look = self.look();
         let mut scene = Scene::labelled(aim, self.rest, self.screen_label, look);
@@ -665,7 +667,7 @@ impl PickerState {
 
     fn picked(&mut self) {
         *self.shortcut.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) = unified::AnnotateAim::Unresolved;
         self.set_unified_drag(false);
         self.lifecycle = Lifecycle::PickedHold {
             at: self.now,
@@ -680,14 +682,27 @@ impl PickerState {
     /// pose lands on it now and fades in next poll. True when it moved, so
     /// the poll commits that pose.
     fn place(&mut self, mode: Mode, tx: &mut Tx) -> bool {
-        pointer_display()
-            .is_some_and(|(display, pointer)| self.place_on(mode, display, pointer, tx))
+        pointer_display().is_some_and(|(id, display, pointer)| {
+            self.place_on_display(Some(id), mode, display, pointer, tx)
+        })
     }
 
     /// [`Self::place`] on `display`, a global frame, with the pointer at
     /// the global `pointer`.
+    #[cfg(test)]
     pub(super) fn place_on(
         &mut self,
+        mode: Mode,
+        display: [f32; 4],
+        pointer: [f32; 2],
+        tx: &mut Tx,
+    ) -> bool {
+        self.place_on_display(None, mode, display, pointer, tx)
+    }
+
+    fn place_on_display(
+        &mut self,
+        display_id: Option<u32>,
         mode: Mode,
         display: [f32; 4],
         pointer: [f32; 2],
@@ -709,7 +724,9 @@ impl PickerState {
             pointer: Some(pointer),
             drag: None,
         });
-        if self.unified.is_some() && self.aim.as_ref().is_some_and(|a| a.windows.is_none()) {
+        if (mode == Mode::Window || self.unified.is_some())
+            && self.aim.as_ref().is_some_and(|a| a.windows.is_none())
+        {
             self.load_windows();
         }
         if let Some(overlay) = &self.overlay {
@@ -720,6 +737,7 @@ impl PickerState {
         // next poll.
         self.set_unified_drag(false);
         self.reset_unified_over();
+        self.bar_act(unified::BarAction::Dock(Some((display_id, display[2]))));
         self.scene.on = false;
         self.restage();
         self.lifecycle = Lifecycle::Opening;
@@ -776,8 +794,10 @@ impl PickerState {
         match want {
             Some(Mode::Iphone) | None => {
                 *self.shortcut.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) =
+                    unified::AnnotateAim::Unresolved;
                 self.reset_unified_over();
+                self.bar_act(unified::BarAction::Dock(None));
                 self.scene.on = false;
                 self.lifecycle = match self.lifecycle {
                     Lifecycle::Closed | Lifecycle::PickedHidden { .. } => Lifecycle::Closed,
@@ -799,6 +819,16 @@ impl PickerState {
                 if let Some(overlay) = &self.overlay {
                     overlay.set_input(OverlayInput::All);
                 }
+                let needs_open = have.is_none()
+                    || matches!(
+                        self.lifecycle,
+                        Lifecycle::PickedFade { .. } | Lifecycle::PickedHidden { .. }
+                    );
+                if needs_open && self.overlay.is_some() {
+                    self.aim = None;
+                    self.place(mode, tx);
+                    return true;
+                }
                 let was = self.aim.as_ref().map(|aim| aim.mode);
                 if (mode == Mode::Window && was != Some(Mode::Window))
                     || (self.unified.is_some()
@@ -812,16 +842,8 @@ impl PickerState {
                     }
                     self.load_windows();
                 }
-                let needs_open = have.is_none()
-                    || matches!(
-                        self.lifecycle,
-                        Lifecycle::PickedFade { .. } | Lifecycle::PickedHidden { .. }
-                    );
                 if needs_open {
-                    if self.overlay.is_some() {
-                        self.aim = None;
-                        self.place(mode, tx);
-                    } else if let Some(aim) = &mut self.aim {
+                    if let Some(aim) = &mut self.aim {
                         // Headless: the display stays.
                         aim.mode = mode;
                         aim.drag = None;
@@ -850,13 +872,14 @@ impl PickerState {
 
 /// The global frame of the display under the pointer, and the pointer, in
 /// the overlay's points.
-fn pointer_display() -> Option<([f32; 4], [f32; 2])> {
+fn pointer_display() -> Option<(u32, [f32; 4], [f32; 2])> {
     use scrawl_capture::screens;
     let pointer = screens::pointer()?;
     let displays = screens::displays();
     let display = &displays[screens::index_at(&displays, pointer)?];
     let scale = crate::capture_host::pixels_per_point();
     Some((
+        display.id,
         display.frame.map(|v| (v / scale) as f32),
         pointer.map(|v| (v / scale) as f32),
     ))
@@ -998,7 +1021,7 @@ pub(crate) struct PickerRole {
 pub(crate) struct PickerOverlay {
     overlay: OverlayHandle<PickerState>,
     shortcut: Arc<Mutex<Option<CaptureTarget>>>,
-    annotate: Arc<Mutex<Option<CaptureTarget>>>,
+    annotate: Arc<Mutex<unified::AnnotateAim>>,
     /// Where a Linux window pick goes: straight to the portal's own picker.
     #[cfg(target_os = "linux")]
     act: super::Act,
@@ -1017,7 +1040,7 @@ impl PickerOverlay {
             act,
             PickerRole {
                 name: "Hex capture picker",
-                screen_label: FULL_SCREEN,
+                screen_label: crate::desktop::i18n::tr("Full screen · Click to record"),
                 exclude_from_capture: !crate::capture_host::own_windows_recorded(),
                 prewarm: true,
                 created: |window| {
@@ -1081,13 +1104,6 @@ impl PickerOverlay {
     /// Lets screen recordings see the picker, or keeps it out.
     pub(crate) fn show_in_recordings(&self, shown: bool) {
         self.overlay.set_exclude_from_capture(!shown);
-    }
-
-    /// Changes the whole display's badge from the next time it shows, as
-    /// the screenshot picker does to record rather than shoot.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn set_screen_label(&self, label: &'static str) {
-        self.overlay.update(move |s, _| s.screen_label = label);
     }
 
     /// Shows the picker for `mode`, or closes it; safe from any thread.
