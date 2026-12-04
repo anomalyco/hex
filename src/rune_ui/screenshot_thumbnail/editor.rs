@@ -16,7 +16,7 @@ mod export;
 pub(super) mod image_layer;
 mod layers;
 #[cfg(target_os = "macos")]
-pub(super) mod mac_drop;
+mod mac_drop;
 pub(crate) mod marks;
 mod narration;
 mod view;

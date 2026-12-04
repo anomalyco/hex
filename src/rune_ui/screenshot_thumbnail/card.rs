@@ -101,7 +101,7 @@ fn entry(
         .motion(Spring::NONE)
         .transition(travel(rect, reduced));
     if away {
-        return shell;
+        return shell.a11y_hidden();
     }
     // Its labels come in as it arrives: none while it's still twice its
     // card's width.
@@ -130,9 +130,20 @@ fn entry(
         pill.key("pill")
             .absolute(CLOSE_INSET, h - CLOSE_INSET - PILL_H)
             .opacity(arrived)
+            .a11y_hidden()
     });
+    let a11y_name = match &card.shot.recording {
+        Some(recording) => format!(
+            "{} · {}",
+            tr("Recording"),
+            super::editor::clip::duration_label(recording.duration_ms)
+        ),
+        None => tr("Screenshot").to_owned(),
+    };
     let recording = card.shot.recording.is_some();
     let shell = shell
+        .role("button")
+        .label(a11y_name)
         .cursor(Cursor::Pointer)
         .on_press_tx(move |s: &mut Cards, tx| s.open(id, tx))
         .on_secondary_press(move |_: &mut Cards, press, tx| menu(id, recording, press, tx))
