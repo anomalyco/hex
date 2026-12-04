@@ -45,7 +45,6 @@ fn numbers_are_written_as_digits() {
 fn a_number_it_does_not_recognise_stays_as_heard() {
     for spoken in [
         "hello world",
-        "twenty thirty",
         "foo dollars",
         "two two hundred",
         "hundred hundred",
@@ -156,4 +155,20 @@ fn the_punctuation_around_a_span_stays_with_it() {
         format_with_punctuation(Kind::Number, &words("hello,")),
         None
     );
+}
+
+#[test]
+fn explicit_minutes_allow_twenty_four_hour_times() {
+    for (words, expected) in [
+        (vec!["twenty", "thirty"], "20:30"),
+        (vec!["twenty", "three", "thirty"], "23:30"),
+        (vec!["23", "59"], "23:59"),
+        (vec!["zero", "30"], "0:30"),
+        (vec!["18", "05"], "18:05"),
+        (vec!["18", "00"], "18:00"),
+    ] {
+        assert_eq!(number(&words).as_deref(), Some(expected));
+    }
+    assert_eq!(number(&["twenty", "one"]).as_deref(), Some("21"));
+    assert_eq!(number(&["twenty", "thirty", "pm"]), None);
 }

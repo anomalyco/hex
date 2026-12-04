@@ -7,7 +7,8 @@
 //!   line it wrote, with and without the case and punctuation heads;
 //! - `render-parity.json`: 600 random lines with random tags and options,
 //!   and what the reference's `apply_cleanup` wrote for each, which reaches
-//!   every span grammar and boundary repair;
+//!   every span grammar and boundary repair. Four expected outputs include
+//!   the runtime's expanded 24-hour clock grammar;
 //! - `tokenizer-parity.json`: words and the ids Hugging Face's tokenizer
 //!   gives them, checked against the model folder's tokenizer by
 //!   `the_tokenizer_matches_hugging_face` when one is installed.

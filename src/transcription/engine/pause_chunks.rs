@@ -2,7 +2,7 @@
 //! long dictations.
 //!
 //! When a capture has no live stream (for example Unified English with Live
-//! Text off, or a non-streaming GGUF model), short dictations (<10 s) send
+//! Text off, or a non-streaming GGUF model), short dictations (<12 s) send
 //! nothing until release and take the single-clip offline path untouched. Once
 //! the speaker talks past the dictation minimum and pauses cleanly, each
 //! sealed chunk runs through the exact same offline whole-clip decoder on the
@@ -36,6 +36,8 @@ const MAX_IN_FLIGHT_CHUNKS: usize = 2;
 /// pauses at the start of a slice from biasing Unified English into
 /// unpunctuated output.
 const CHUNK_LEAD_IN_SAMPLES: usize = 1_600;
+/// Maximum quiet tail sent to the decoder (80 ms at 16 kHz).
+const CHUNK_TAIL_SAMPLES: usize = 1_280;
 
 /// One capture's background pause-chunk pre-encoder.
 ///
@@ -282,7 +284,7 @@ pub(super) fn handle_chunk(
         entry.covered_samples += chunk_len;
         return;
     }
-    let samples = trim_leading_silence(chunk.samples);
+    let samples = trim_leading_silence(trim_trailing_silence(chunk.samples));
     let started = Instant::now();
     match run_chunk(&chunk.selection, samples, &chunk.cancel) {
         Ok(text) if !chunk.cancel.is_cancelled() => {
@@ -353,6 +355,22 @@ pub(crate) fn trim_leading_silence(mut samples: Vec<f32>) -> Vec<f32> {
         if trim > 0 {
             samples.drain(..trim);
         }
+    }
+    samples
+}
+
+/// Caps only confirmed quiet tail frames; original sample coverage is counted
+/// before this trim, so the next chunk still starts at the pause midpoint.
+fn trim_trailing_silence(mut samples: Vec<f32>) -> Vec<f32> {
+    let mut frames = SpeechFrames::default();
+    let mut last_active = None;
+    for (index, frame) in samples.chunks(FRAME_SAMPLES).enumerate() {
+        if !frames.classify(frame).quiet {
+            last_active = Some(index * FRAME_SAMPLES + frame.len());
+        }
+    }
+    if let Some(end) = last_active {
+        samples.truncate(samples.len().min(end + CHUNK_TAIL_SAMPLES));
     }
     samples
 }
@@ -701,7 +719,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let requests = Arc::new(AtomicU64::new(0));
         let mut chunks = PauseChunks::new(7, selection(), requests.clone(), tx);
-        let audio = utterance(&[(10_500, 600), (11_000, 600), (4_000, 0)], -70.0);
+        let audio = utterance(&[(12_500, 800), (13_000, 800), (4_000, 0)], -70.0);
         let mut cache = None;
         let mut chunk_index = 0;
 
@@ -736,7 +754,7 @@ mod tests {
         let requests = Arc::new(AtomicU64::new(0));
         let mut chunks = PauseChunks::new(3, selection(), requests, tx);
         let audio = utterance(
-            &[(11_000, 600), (11_000, 600), (11_000, 600), (2_000, 0)],
+            &[(13_000, 800), (13_000, 800), (13_000, 800), (2_000, 0)],
             -70.0,
         );
         chunks.observe(&audio);
@@ -762,7 +780,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let requests = Arc::new(AtomicU64::new(0));
         let mut chunks = PauseChunks::new(9, selection(), requests, tx);
-        let audio = utterance(&[(11_000, 600), (2_000, 0)], -70.0);
+        let audio = utterance(&[(13_000, 800), (2_000, 0)], -70.0);
         chunks.observe(&audio);
         assert_eq!(chunks.submitted_chunks(), 1);
         let Command::PreEncodeChunk(chunk) = rx.try_recv().unwrap() else {
@@ -789,7 +807,7 @@ mod tests {
     fn failed_or_over_end_chunks_refuse_and_trigger_full_clip_fallback() {
         let (tx, rx) = mpsc::channel();
         let mut chunks = PauseChunks::new(5, selection(), Arc::new(AtomicU64::new(0)), tx);
-        let audio = utterance(&[(11_000, 600), (2_000, 0)], -70.0);
+        let audio = utterance(&[(13_000, 800), (2_000, 0)], -70.0);
         chunks.observe(&audio);
         let Command::PreEncodeChunk(chunk) = rx.try_recv().unwrap() else {
             panic!("expected chunk");
@@ -840,7 +858,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut chunks = PauseChunks::new(12, selection(), Arc::new(AtomicU64::new(0)), tx)
             .with_screen_terms(qdrant);
-        let audio = utterance(&[(10_500, 600), (11_000, 600), (4_000, 0)], -70.0);
+        let audio = utterance(&[(12_500, 800), (13_000, 800), (4_000, 0)], -70.0);
         let mut cache = None;
         let heard = record(&mut chunks, &rx, &audio, &mut cache);
 
@@ -875,8 +893,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut chunks = PauseChunks::new(13, selection(), Arc::new(AtomicU64::new(0)), tx)
             .with_screen_terms(landing);
-        let audio = utterance(&[(10_500, 600), (11_000, 600), (4_000, 0)], -70.0);
-        let first = utterance(&[(10_500, 600)], -70.0).len() + 3_200;
+        let audio = utterance(&[(12_500, 800), (13_000, 800), (4_000, 0)], -70.0);
+        let first = utterance(&[(12_500, 800)], -70.0).len() + 3_200;
         let mut cache = None;
         let mut heard = record(&mut chunks, &rx, &audio[..first], &mut cache);
         READ_LANDED.with(|landed| landed.set(true));
@@ -917,7 +935,7 @@ mod tests {
         let requests = Arc::new(AtomicU64::new(0));
         let mut first = PauseChunks::new(10, selection(), requests.clone(), tx.clone());
         let mut second = PauseChunks::new(11, selection(), requests, tx);
-        let audio = utterance(&[(11_000, 600), (2_000, 0)], -70.0);
+        let audio = utterance(&[(13_000, 800), (2_000, 0)], -70.0);
 
         first.observe(&audio);
         let Command::PreEncodeChunk(chunk1) = rx.try_recv().unwrap() else {
@@ -951,5 +969,36 @@ mod tests {
             take_usable(&mut cache, &second_finish, audio.len()).unwrap(),
             vec!["Second.".to_string()]
         );
+    }
+    #[test]
+    fn sealed_chunk_caps_quiet_tail_without_changing_coverage() {
+        let (tx, rx) = mpsc::channel();
+        let mut chunks = PauseChunks::new(42, selection(), Arc::new(AtomicU64::new(0)), tx);
+        let audio = utterance(&[(12_500, 800), (2_000, 0)], f32::NEG_INFINITY);
+        chunks.observe(&audio);
+        let Command::PreEncodeChunk(chunk) = rx.try_recv().unwrap() else {
+            panic!("expected chunk");
+        };
+        let covered = chunk.samples.len();
+        let tail_trimmed = trim_trailing_silence(chunk.samples.clone());
+        assert_eq!(tail_trimmed.len(), 12_500 * 16 + CHUNK_TAIL_SAMPLES);
+        assert_eq!(tail_trimmed, audio[..tail_trimmed.len()]);
+        let expected = trim_leading_silence(tail_trimmed);
+        let mut cache = None;
+        handle_chunk(&mut cache, chunk, |_, samples, _| {
+            assert_eq!(samples, expected);
+            Ok("A clause".into())
+        });
+        let finish = chunks.into_finish().unwrap();
+        assert_eq!(finish.sealed_end, covered);
+        assert_eq!(covered, 12_830 * 16);
+        assert_eq!(
+            take_usable(&mut cache, &finish, audio.len()).unwrap(),
+            ["A clause"]
+        );
+        let quiet = vec![0.; 16_000];
+        assert_eq!(trim_trailing_silence(quiet.clone()), quiet);
+        let speech = utterance(&[(1_000, 0)], -70.0);
+        assert_eq!(trim_trailing_silence(speech.clone()), speech);
     }
 }

@@ -103,14 +103,21 @@ pub(super) fn settings(json: Option<&str>) -> Result<Settings, String> {
     })
 }
 
-/// True when no `HEX_CLEANUP_V2_DIR` override is set.
+/// True when neither cleanup model-directory override is set.
 pub(super) fn uses_default_folder() -> bool {
-    std::env::var_os("HEX_CLEANUP_V2_DIR").is_none_or(|folder| folder.is_empty())
+    ["HEX_CLEANUP_MODEL_DIR", "HEX_CLEANUP_V2_DIR"]
+        .iter()
+        .all(|key| std::env::var_os(key).is_none_or(|folder| folder.is_empty()))
 }
 
-/// `<models>/cleanup-v2`, or `HEX_CLEANUP_V2_DIR` when it is set.
+/// Explicit `HEX_CLEANUP_MODEL_DIR`, legacy `HEX_CLEANUP_V2_DIR`, or
+/// `<models>/cleanup-v2`, in that priority order.
 pub(super) fn folder() -> color_eyre::eyre::Result<PathBuf> {
-    match std::env::var_os("HEX_CLEANUP_V2_DIR") {
+    match ["HEX_CLEANUP_MODEL_DIR", "HEX_CLEANUP_V2_DIR"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .find(|folder| !folder.is_empty())
+    {
         Some(folder) if !folder.is_empty() => Ok(PathBuf::from(folder)),
         _ => Ok(crate::transcription::models::models_dir()?.join("cleanup-v2")),
     }

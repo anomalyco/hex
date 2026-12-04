@@ -52,11 +52,7 @@ impl Model {
     fn load(folder: &std::path::Path) -> Result<Self, String> {
         let json =
             std::fs::read_to_string(folder.join("runtime.json")).map_err(|e| e.to_string())?;
-        let version = serde_json::from_str::<serde_json::Value>(&json)
-            .map_err(|e| e.to_string())?
-            .get("schema_version")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(2);
+        let version = super::live::schema(Some(&json))?;
         if version == 3 {
             return v3::runtime::Runtime::load(folder)
                 .map(Box::new)

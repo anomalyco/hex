@@ -1,5 +1,4 @@
-//! Additive schema-3 decoder. The offline evaluator is its entry point while
-//! the checkpoint is under evaluation; production v2 remains unchanged.
+//! Schema-3 decoder shared by live cleanup and the offline evaluator.
 pub(super) mod config;
 mod render;
 pub(super) mod runtime;
@@ -73,16 +72,7 @@ pub(super) fn decode(
     let mut states = crf::action_crf(&config.action_crf, settings.keep_bias)
         .gated(&emissions, settings.min_span_prob);
     let spans = crf::span_crf().viterbi(&logits.iter().map(|l| l.span).collect::<Vec<_>>());
-    let mut actions: Vec<_> = states
-        .iter()
-        .map(|s| match s {
-            0 => Action::Keep,
-            1 | 2 => Action::DeleteOpener,
-            3..=6 => Action::DeleteFiller,
-            7..=10 => Action::DeleteRestart,
-            _ => Action::DeleteCorrection,
-        })
-        .collect();
+    let mut actions: Vec<_> = states.iter().map(|&s| action(s)).collect();
     let paired: Vec<_> = states.iter().map(|s| *s >= 11).collect();
     let words: Vec<_> = atoms.items.iter().map(|a| a.core).collect();
     safety::enforce(&words, &mut actions, &paired, protected);
@@ -103,6 +93,16 @@ pub(super) fn decode(
         ),
         states,
     ))
+}
+
+pub(super) fn action(state: usize) -> Action {
+    match state {
+        0 => Action::Keep,
+        1 | 2 => Action::DeleteOpener,
+        3..=6 => Action::DeleteFiller,
+        7..=10 => Action::DeleteRestart,
+        _ => Action::DeleteCorrection,
+    }
 }
 
 #[cfg(test)]

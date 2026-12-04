@@ -1,9 +1,19 @@
 # Cleanup schema 3 runtime contract
 
-Schema 3 is an additive, offline decoder for checkpoint evaluation. The live
-cleanup path still uses schema 2. This document tells the trainer how to export
-a bundle accepted by `hex dev cleanup-eval`; it does not authorize publishing
-or graduating a model.
+Live cleanup and `hex dev cleanup-eval` select the decoder from the bundle's
+`runtime.json`: schema 2 keeps the existing pipeline, schema 3 uses the
+structural decoder and permanent safety (Pure). Missing schema metadata retains
+v2 compatibility; unsupported or malformed schemas fail open.
+
+The live folder is `HEX_CLEANUP_MODEL_DIR`, then the legacy
+`HEX_CLEANUP_V2_DIR`, then `<models>/cleanup-v2/`. Installing a schema-3
+bundle there selects v3 on the next model load (restart Hex or turn cleanup off
+and on to release an already-warm model). No checkpoint is downloaded or
+graduated by this code change. The same worker owns either model, retains idle
+unloading and per-request deadlines, and keeps the entire raw transcript if
+any line fails. Live requests carry the current transcription model's ASR
+family and dictation style; Parakeet models use `parakeet`, Apple Speech uses
+`apple`, and other recognizers use the conservative punctuated `qwen3` policy.
 
 ## Export two inputs and five named outputs
 
@@ -91,6 +101,7 @@ Optional keys:
     "keep_bias": 0.2,
     "min_span_prob": 0.5,
     "min_punct_edit_prob": 0.95,
+    "min_nonseam_punct_edit_prob": 0.85,
     "min_case_edit_prob": 0.95,
     "delete_openers": false,
     "use_itn": true
@@ -180,15 +191,25 @@ Compute `weight @ features + bias`, mask illegal edits, then apply softmax.
 Use the winning class only when its posterior meets `min_punct_edit_prob`;
 otherwise use KEEP_RAW.
 
-On Qwen3/Apple, non-seams permit only KEEP_RAW. Deletion seams also permit
-STRIP_PUNCT, SET_PERIOD, and SET_QUESTION. On Parakeet, an unpunctuated non-seam
+On Qwen3/Apple, deletion seams and atoms with existing clause punctuation
+permit STRIP_PUNCT, SET_COMMA, SET_PERIOD, and SET_QUESTION. Non-seam edits
+use `min_nonseam_punct_edit_prob` (default 0.85, including older bundles that
+omit the field); seams use `min_punct_edit_prob`. Unpunctuated non-seams
+permit only KEEP_RAW. On Parakeet, an unpunctuated non-seam
 also permits SET_COMMA/PERIOD/QUESTION; existing punctuation is preserved.
 Parakeet deletion seams permit all nine classes.
 
 CAP_FIRST and LOWER_FIRST affect Unicode scalar zero only. ALL_CAPS explicitly
 affects the whole core. Protected code/path surfaces suppress punctuation and
-case edits. An ITN run uses its final source atom's left projection and its
+case edits. Plain integers remain deletion-protected and case-locked, but may
+change trailing clause punctuation. Decimal/version tokens and other structured
+surfaces remain punctuation-locked. An ITN run uses its final source atom's left projection and its
 first source atom's case logits.
+
+Both renderers format context-anchored four-digit 24-hour times and split
+clock ranges (`from 18 to 20, 30` → `from 18:00 to 20:30`). Year, port,
+amount, and count contexts remain literal. Tagged number spans accept hours
+0–23 with explicit minutes; meridiem times retain their 1–12 hour grammar.
 
 ## Pure bypasses legacy repair but retains permanent safety
 
@@ -222,12 +243,12 @@ any line failure returns the entire original transcript and clears actions.
 
 Schema 2 supports `--guard-mode shipped` and `pure` through the same rendering
 pipeline used by live dictation. Schema 3 supports only Pure; requesting
-Shipped produces a fail-open trace. Debug builds may select live v2 Pure with
+Shipped in the evaluator produces a fail-open trace. Live schema-3 requests
+always select Pure. Debug builds may select live v2 Pure with
 `HEX_CLEANUP_GUARD_MODE=pure`.
 
-No v3 checkpoint, download installer, or live v3 selection is included here.
-The next integration must carry real ASR/style metadata and pass checkpoint
-quality and cross-platform parity gates before live use.
+No v3 checkpoint or download installer is included here. Model promotion still
+requires checkpoint quality and cross-platform parity evaluation.
 ## Linux four-thread measurements
 
 The ignored `cleanup_onnx_four_thread_latency_and_parity` test lives in

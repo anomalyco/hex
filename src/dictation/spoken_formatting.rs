@@ -48,20 +48,43 @@ pub(super) fn fold(c: char) -> char {
 
 /// `transcript` with its spoken formatting phrases applied.
 pub fn apply(transcript: &str) -> String {
+    apply_commands(transcript, true)
+}
+
+/// Only an explicit, nonempty quote/end-quote pair; other commands stay literal.
+pub fn apply_paired_quotes(transcript: &str) -> String {
+    apply_commands(transcript, false)
+}
+
+fn apply_commands(transcript: &str, all_commands: bool) -> String {
     let chars: Vec<char> = transcript.chars().collect();
     let mut out = String::with_capacity(transcript.len());
     let mut index = 0;
     // Where the "unquote" closing an open "quote" starts.
-    let mut pending_unquote: Option<usize> = None;
+    let mut pending_unquote: Option<(usize, usize)> = None;
     while index < chars.len() {
         let word_start = index == 0 || !chars[index - 1].is_alphanumeric();
-        if pending_unquote == Some(index) {
+        if let Some((start, end)) = pending_unquote
+            && start == index
+        {
             pending_unquote = None;
-            let end = index + "unquote".len();
+            // ASR may put the same sentence mark on the content and its
+            // closing command. Keep the content's mark inside the quote.
+            let end = if chars
+                .get(end)
+                .is_some_and(|c| matches!(c, '.' | '?' | '!') && out.trim_end().ends_with(*c))
+            {
+                end + 1
+            } else {
+                end
+            };
             index = emit(&mut out, Command::CloseQuote, &chars, end);
             continue;
         }
-        if word_start && let Some((command, end)) = command_at(&chars, index) {
+        if all_commands
+            && word_start
+            && let Some((command, end)) = command_at(&chars, index)
+        {
             index = emit(&mut out, command, &chars, end);
             continue;
         }
@@ -126,14 +149,34 @@ fn word_at(chars: &[char], start: usize, word: &str) -> Option<usize> {
 
 /// Where the first whole-word "unquote" after `from` starts, when some words
 /// come between: "quote unquote experts" is a figure of speech, not a quote.
-fn unquote_after(chars: &[char], from: usize) -> Option<usize> {
-    let mut words_between = false;
-    for index in from..chars.len() {
-        let word_start = index == 0 || !chars[index - 1].is_alphanumeric();
-        if word_start && word_at(chars, index, "unquote").is_some() {
-            return words_between.then_some(index);
+fn unquote_after(chars: &[char], from: usize) -> Option<(usize, usize)> {
+    let mut words = 0;
+    let mut index = from;
+    while index < chars.len() {
+        if !chars[index].is_alphanumeric() {
+            index += 1;
+            continue;
         }
-        words_between |= chars[index].is_alphanumeric();
+        let close = word_at(chars, index, "unquote").or_else(|| {
+            let end = word_at(chars, index, "end")?;
+            let quote = skip(chars, end, &[]);
+            (quote > end)
+                .then(|| word_at(chars, quote, "quote"))
+                .flatten()
+        });
+        if let Some(end) = close {
+            return (1..=12).contains(&words).then_some((index, end));
+        }
+        // Nested quote commands make the pairing ambiguous.
+        if word_at(chars, index, "quote").is_some() || words == 12 {
+            return None;
+        }
+        words += 1;
+        while index < chars.len()
+            && (chars[index].is_alphanumeric() || matches!(chars[index], '\'' | '’' | '-'))
+        {
+            index += 1;
+        }
     }
     None
 }
@@ -180,7 +223,7 @@ fn emit(out: &mut String, command: Command, chars: &[char], end: usize) -> usize
                 out.push(' ');
             }
             out.push('"');
-            skip(chars, end, &[',', '.'])
+            skip(chars, end, &[',', '.', ':'])
         }
         Command::CloseQuote => {
             trim_end(out, &[',']);
@@ -196,7 +239,7 @@ fn emit(out: &mut String, command: Command, chars: &[char], end: usize) -> usize
 
 #[cfg(test)]
 mod tests {
-    use super::apply;
+    use super::{apply, apply_paired_quotes};
 
     #[test]
     fn breaks_replace_their_phrases_and_the_punctuation_around_them() {
@@ -275,5 +318,41 @@ mod tests {
         ] {
             assert_eq!(apply(text), text);
         }
+    }
+    #[test]
+    fn paired_quotes_are_bounded_and_leave_other_commands_literal() {
+        for (raw, want) in [
+            ("quote weekly sync unquote", "\"weekly sync\""),
+            (
+                "They said quote, check the parser. Unquote.",
+                "They said \"check the parser.\"",
+            ),
+            ("quote: Parser ready end quote.", "\"Parser ready\"."),
+            ("quote, Parser ready, unquote,", "\"Parser ready\","),
+            ("quote Parser ready. end quote.", "\"Parser ready.\""),
+            ("Quote weekly sync end quote.", "\"weekly sync\"."),
+            ("quote new line period unquote", "\"new line period\""),
+            (
+                "new line quote hello unquote period",
+                "new line \"hello\" period",
+            ),
+        ] {
+            assert_eq!(apply_paired_quotes(raw), want);
+        }
+        for raw in [
+            "quote",
+            "quote unquote",
+            "quote end quote",
+            "new line period",
+            "quote one two three four five six seven eight nine ten eleven twelve thirteen unquote",
+        ] {
+            assert_eq!(apply_paired_quotes(raw), raw);
+        }
+        assert_eq!(
+            apply_paired_quotes(
+                "quote one two three four five six seven eight nine ten eleven twelve unquote"
+            ),
+            "\"one two three four five six seven eight nine ten eleven twelve\""
+        );
     }
 }

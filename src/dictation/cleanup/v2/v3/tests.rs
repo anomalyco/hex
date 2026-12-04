@@ -50,9 +50,9 @@ fn schema_rejects_wrong_versions_dimensions_labels_and_thresholds() {
     assert!(Logits::from_heads(&bad, 2).is_err());
 }
 #[test]
-fn all_keep_is_byte_identical_and_punctuated_nonseams_cannot_change() {
+fn all_keep_is_byte_identical_and_unpunctuated_nonseams_cannot_change() {
     let mut c = config();
-    c.punct_pair.bias[3] = 20.;
+    c.punct_pair.bias[0] = 20.;
     for text in [
         "  So—um—the “useState”\t",
         "中文 and English。",
@@ -220,4 +220,163 @@ fn itn_tail_uses_the_next_survivor_and_never_formats_half_a_run() {
             .0,
         "two"
     );
+}
+
+#[test]
+fn punctuated_asr_repairs_raw_clause_marks_with_its_own_threshold() {
+    for asr in [Asr::Qwen3, Asr::Apple] {
+        for (raw, edit, case_at, case_edit, expected) in [
+            ("It runs. For an hour", 1, 2, 2, "It runs for an hour"),
+            ("An hour, maybe later", 3, 2, 1, "An hour. Maybe later"),
+            ("It runs. for an hour", 2, 0, 0, "It runs, for an hour"),
+        ] {
+            let atoms = Atoms::new(raw);
+            let mut logits = keep(atoms.items.len());
+            logits[case_at].case = [0.; 4];
+            logits[case_at].case[case_edit] = 20.;
+            let mut c = config();
+            c.punct_pair.bias[edit] = 20.;
+            assert_eq!(
+                decode(&atoms, &logits, &c, asr, &ProtectedTerms::default())
+                    .unwrap()
+                    .0,
+                expected
+            );
+            // Lower confidence must retain the recognizer's punctuation.
+            c.punct_pair.bias[edit] = 2.;
+            assert_eq!(
+                decode(
+                    &atoms,
+                    &keep(atoms.items.len()),
+                    &c,
+                    asr,
+                    &ProtectedTerms::default()
+                )
+                .unwrap()
+                .0,
+                raw
+            );
+        }
+        let atoms = Atoms::new("plain words stay");
+        let mut c = config();
+        c.punct_pair.bias[3] = 20.;
+        assert_eq!(
+            decode(&atoms, &keep(3), &c, asr, &ProtectedTerms::default())
+                .unwrap()
+                .0,
+            "plain words stay"
+        );
+    }
+    let mut json: serde_json::Value = serde_json::from_str(&fixture()).unwrap();
+    assert_eq!(config().decode.min_nonseam_punct_edit_prob, 0.85);
+    json["decode"]["min_nonseam_punct_edit_prob"] = json!(1.1);
+    assert!(Config::parse(&json.to_string()).is_err());
+}
+
+#[test]
+fn integer_seam_punctuation_is_editable_but_structured_tokens_are_locked() {
+    for (word, expected) in [
+        ("1800,", "1800?"),
+        ("2026.", "2026?"),
+        ("3.14,", "3.14,"),
+        ("v3.6,", "v3.6,"),
+        ("useState,", "useState,"),
+        ("main.rs,", "main.rs,"),
+        ("a_b,", "a_b,"),
+        ("a-b,", "a-b,"),
+        ("x@y.test,", "x@y.test,"),
+    ] {
+        let raw = format!("{word} uh");
+        let atoms = Atoms::new(&raw);
+        let mut logits = keep(2);
+        logits[1].action = [0.; 15];
+        logits[1].action[3] = 20.;
+        let mut c = config();
+        c.punct_pair.bias[4] = 20.;
+        assert_eq!(
+            decode(&atoms, &logits, &c, Asr::Qwen3, &ProtectedTerms::default())
+                .unwrap()
+                .0,
+            expected
+        );
+    }
+}
+
+#[test]
+fn v3_formats_anchored_clocks_without_changing_other_whitespace() {
+    let raw = "  at 1800\tand from 9 to 17, 30 local  ";
+    let atoms = Atoms::new(raw);
+    let mut c = config();
+    c.punct_pair.bias[0] = 20.;
+    assert_eq!(
+        decode(
+            &atoms,
+            &keep(atoms.items.len()),
+            &c,
+            Asr::Qwen3,
+            &ProtectedTerms::default()
+        )
+        .unwrap()
+        .0,
+        "  at 18:00\tand from 9:00 to 17:30 local  "
+    );
+}
+
+#[test]
+fn live_cleanup_dispatches_v3_with_asr_metadata_and_fails_open_atomically() {
+    use super::super::{budget, clean_with_lines, live, post};
+    use std::sync::Arc;
+    let mut config = config();
+    config.punct_pair.bias[3] = 20.;
+    let config = Arc::new(config);
+    for (asr, expected) in [
+        (Asr::Qwen3, "  plain\twords\n\nnext "),
+        (Asr::Apple, "  plain\twords\n\nnext "),
+        (Asr::Parakeet, "  plain.\twords.\n\nnext. "),
+    ] {
+        let (text, observation) = clean_with_lines(
+            "  plain\twords\n\nnext ",
+            None,
+            &ProtectedTerms::default(),
+            &post::CompoundVocabulary::default(),
+            budget::Budget::Loading,
+            |lines, _| {
+                assert_eq!(lines, ["  plain\twords", "next "]);
+                Ok(lines
+                    .iter()
+                    .map(|text| live::Scored::V3 {
+                        logits: keep(Atoms::new(text).items.len()),
+                        config: config.clone(),
+                        asr,
+                    })
+                    .collect())
+            },
+        );
+        assert_eq!(text, expected);
+        assert!(observation.unwrap().fallback.is_none());
+    }
+    let raw = "first\nsecond";
+    let (text, observation) = clean_with_lines(
+        raw,
+        None,
+        &ProtectedTerms::default(),
+        &post::CompoundVocabulary::default(),
+        budget::Budget::Loading,
+        |_, _| {
+            Ok(vec![
+                live::Scored::V3 {
+                    logits: keep(1),
+                    config: config.clone(),
+                    asr: Asr::Parakeet,
+                },
+                live::Scored::V3 {
+                    logits: vec![],
+                    config: config.clone(),
+                    asr: Asr::Parakeet,
+                },
+            ])
+        },
+    );
+    assert_eq!(text, raw);
+    assert!(observation.unwrap().fallback.is_some());
 }

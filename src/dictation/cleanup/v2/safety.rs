@@ -11,11 +11,12 @@ pub(crate) enum GuardMode {
     Pure,
 }
 
-/// Code and path surfaces must not be recased or repunctuated.
+/// Structured tokens must not be repunctuated. Plain integers may change
+/// trailing clause punctuation, but remain deletion-protected and case-locked.
 pub(super) fn surface_locked(word: &str) -> bool {
     word.contains(['@', '/', '\\', '_', '`', '-'])
         || word.starts_with("--")
-        || word.chars().any(|c| c.is_numeric())
+        || word.chars().any(char::is_numeric) && !norm(word).chars().all(|c| c.is_ascii_digit())
         || word
             .chars()
             .zip(word.chars().skip(1))
@@ -28,10 +29,14 @@ pub(super) fn surface_locked(word: &str) -> bool {
                 > 1
 }
 
+pub(super) fn case_locked(word: &str) -> bool {
+    surface_locked(word) || word.chars().any(char::is_numeric)
+}
+
 fn protected(word: &str, terms: &ProtectedTerms) -> bool {
     let bare = norm(word).replace('’', "'");
     terms.contains(word)
-        || surface_locked(word)
+        || case_locked(word)
         || word.chars().any(super::atoms::cjk)
         || word.contains('-')
         || matches!(
