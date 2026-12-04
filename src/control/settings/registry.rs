@@ -120,11 +120,12 @@ pub(super) const KEYS: &[Key] = &[
             "signature",
             "click",
             "soft",
+            "rise_and_fall",
             "wood",
             "analog",
             "thock",
         ]),
-        "Which sounds play; classic (Classic keys) is the default, signature selects Kalimba",
+        "Which sounds play; classic (Classic keys) is the default, signature selects Kalimba, rise_and_fall plays only with labs.rise_and_fall_sounds on",
     ),
     optional(
         "microphone",
@@ -696,6 +697,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.classic_indicator",
         Kind::Bool,
         "Labs: draw the dictation indicator as Hex's classic slim red recording bar, morphing into a small blue or violet orb while transcribing and processing; off, Dot scope draws as usual",
+    ),
+    key(
+        "labs.rise_and_fall_sounds",
+        Kind::Bool,
+        "Labs: list Rise and fall in Sounds and play it when chosen (a rising start and a lower, falling stop); off, a saved rise_and_fall plays classic",
     ),
     key(
         "labs.skip_pauses",

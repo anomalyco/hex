@@ -111,6 +111,7 @@ impl Feature {
             Self::MeetingShortcut => "Meeting shortcut",
             Self::UnifiedCapture => "Unified capture",
             Self::ClassicIndicator => "Classic indicator",
+            Self::RiseAndFallSounds => "Rise and fall sounds",
             Self::MeetAppSpeakerNames => "Google Meet speaker names",
             Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
             Self::AirPodsDirectCapture => "AirPods direct microphone",
@@ -423,6 +424,9 @@ impl Feature {
             }
             Self::ClassicIndicator => {
                 "Show Hex's classic slim red recording bar instead of the dot indicator"
+            }
+            Self::RiseAndFallSounds => {
+                "Add Rise and fall to Sounds: a rising start and a lower, falling stop"
             }
             Self::MeetAppSpeakerNames => {
                 "Name remote speakers in calls you take in the installed Google Meet app, from who its window shows speaking"

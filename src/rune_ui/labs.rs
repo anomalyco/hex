@@ -26,7 +26,7 @@ pub(super) use self::store::{page, search_field, tabs};
 use super::controls::{self, Paint};
 use super::icons::{
     BOOK, CALENDAR, CAMERA, CLOCK, FOLDER, GLOBE, KEYBOARD, MIC, MOUSE, PANEL, SPARKLES, TERMINAL,
-    TIMER, WAVE,
+    TIMER, VOLUME, WAVE,
 };
 use super::sidebar::{NAV_ROW_GAP, NAV_ROW_HEIGHT, VOICE_FILTER_ICON};
 use super::{Pane, Ui};
@@ -684,6 +684,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     }
     rows.push(row(Feature::Appearance, Some(&PANEL)));
     rows.push(row(Feature::ClassicIndicator, Some(&WAVE)));
+    rows.push(row(Feature::RiseAndFallSounds, Some(&VOLUME)));
     if caps.meetings {
         rows.push(row(Feature::MeetingShortcut, Some(&KEYBOARD)));
         rows.push(row(Feature::MeetingAudioSource, None));
@@ -1175,6 +1176,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::MeetingShortcut => "lab-meeting-shortcut",
         Feature::UnifiedCapture => "lab-unified-capture",
         Feature::ClassicIndicator => "lab-classic-indicator",
+        Feature::RiseAndFallSounds => "lab-rise-and-fall-sounds",
         Feature::MeetAppSpeakerNames => "lab-meet-app-speaker-names",
         Feature::KeepBluetoothMicWarm => "lab-keep-bluetooth-mic-warm",
         Feature::AirPodsDirectCapture => "lab-airpods-direct-capture",

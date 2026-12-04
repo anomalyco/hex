@@ -1050,6 +1050,19 @@
       "title": "Classic indicator"
     },
     {
+      "added": "2026-12-04",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "rise-and-fall-sounds",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Add Rise and fall to Sounds: a rising start and a lower, falling stop",
+      "title": "Rise and fall sounds"
+    },
+    {
       "added": "2026-12-03",
       "group": "meetings",
       "groupTitle": "Meetings",

@@ -261,6 +261,9 @@ pub struct LabsSettings {
     /// The dictation HUD draws Hex's classic slim red recording bar and
     /// processing orb instead of Dot scope (Labs › Classic indicator).
     pub classic_indicator: bool,
+    /// General › Sounds lists Rise and fall, and a saved choice of it plays
+    /// (Labs › Rise and fall sounds); off, it plays Classic keys.
+    pub rise_and_fall_sounds: bool,
     /// Dictation's microphone opens through Apple's voice processing, so
     /// Control Center's Mic Mode can offer Voice Isolation (macOS, Labs ›
     /// Voice isolation).
@@ -642,6 +645,7 @@ impl Default for LabsSettings {
             indicator_follows_mouse: false,
             liquid_glass_hud: false,
             classic_indicator: false,
+            rise_and_fall_sounds: false,
             voice_isolation: false,
             voice_remote: false,
             annotate_replay: false,

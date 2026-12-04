@@ -424,6 +424,12 @@ pub fn classic_indicator() -> bool {
     feature_on(Feature::ClassicIndicator)
 }
 
+/// Labs › Rise and fall sounds: dictation plays a saved Rise and fall sound
+/// set instead of Classic keys (every OS; read as each sound plays).
+pub fn rise_and_fall_sounds() -> bool {
+    feature_on(Feature::RiseAndFallSounds)
+}
+
 /// Labs › Voice remote: short standalone spoken commands scroll the
 /// OpenCode or frontmost window and switch OpenCode sessions silently, with
 /// a brief HUD echo and no paste (macOS developer builds; read only when a
