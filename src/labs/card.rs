@@ -95,6 +95,7 @@ impl Feature {
             Self::IndicatorFollowsMouse => "Indicator follows mouse",
             Self::VoiceIsolation => "Voice isolation",
             Self::StopAnyCallRecording => "Stop every call recording when the call ends",
+            Self::MeetingApiStatus => "Meeting status in the API",
             Self::ClipboardPhrase => "Clipboard phrase",
             Self::MeetingMicrophoneMute => "Mute the microphone while recording",
             Self::ConfirmLongCancels => "Confirm long cancels",
@@ -110,9 +111,12 @@ impl Feature {
             Self::MeetingShortcut => "Meeting shortcut",
             Self::UnifiedCapture => "Unified capture",
             Self::ClassicIndicator => "Classic indicator",
+            Self::RiseAndFallSounds => "Rise and fall sounds",
             Self::MeetAppSpeakerNames => "Google Meet speaker names",
             Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
             Self::AirPodsDirectCapture => "AirPods direct microphone",
+            Self::AirpodsStereo => "Keep AirPods in stereo",
+            Self::MeetingLifecycleEvents => "Meeting events for other apps",
         }
     }
 
@@ -378,6 +382,9 @@ impl Feature {
             Self::StopAnyCallRecording => {
                 "Also stop an offered, calendar, or by-hand call recording 30 s after its call app leaves the microphone, even with Stop when the call ends off"
             }
+            Self::MeetingApiStatus => {
+                "Apps that use Hex's local API can read a recording meeting's microphone and system audio levels, and how far its transcript has got"
+            }
             Self::ClipboardPhrase => {
                 "Say \"my clipboard\" while dictating and Hex pastes what you copied there, in quotes"
             }
@@ -418,6 +425,9 @@ impl Feature {
             Self::ClassicIndicator => {
                 "Show Hex's classic slim red recording bar instead of the dot indicator"
             }
+            Self::RiseAndFallSounds => {
+                "Add Rise and fall to Sounds: a rising start and a lower, falling stop"
+            }
             Self::MeetAppSpeakerNames => {
                 "Name remote speakers in calls you take in the installed Google Meet app, from who its window shows speaking"
             }
@@ -426,6 +436,12 @@ impl Feature {
             }
             Self::AirPodsDirectCapture => {
                 "Use your AirPods microphone directly over Bluetooth without switching headphones into call-quality audio."
+            }
+            Self::AirpodsStereo => {
+                "Keep supported AirPods in 48 kHz stereo with faster mic startup while dictating"
+            }
+            Self::MeetingLifecycleEvents => {
+                "Let apps on this computer see which meeting Hex is recording and when it starts, stops, or fails"
             }
         }
     }

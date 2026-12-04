@@ -388,7 +388,10 @@ pub(crate) fn apply(settings: &LabsSettings) {
     // Labs › Meeting radar: turning it off immediately restores call audio.
     crate::meeting::radar::reconcile_lab(meeting_radar());
     #[cfg(target_os = "macos")]
-    crate::dictation::audio::notify_policy_changed();
+    {
+        crate::dictation::audio::notify_policy_changed();
+        crate::audio::airpods_stereo::reconcile();
+    }
     #[cfg(target_os = "linux")]
     if !airpods_direct_capture() {
         crate::linux::airpods::shutdown();
@@ -811,6 +814,41 @@ mod tests {
         assert_eq!(Feature::from_name("keep-bluetooth-mic-warm"), Some(feature));
         assert_eq!(
             Feature::for_settings_key("labs.keep_bluetooth_mic_warm"),
+            Some(feature)
+        );
+    }
+
+    #[test]
+    fn the_airpods_stereo_lab_is_a_macos_dictation_lab_off_by_default() {
+        let feature = Feature::AirpodsStereo;
+        assert_eq!(feature.name(), "airpods-stereo");
+        assert_eq!(feature.settings_key(), "labs.airpods_stereo");
+        assert_eq!(feature.title(), "Keep AirPods in stereo");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261204);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(Feature::from_name("airpods-stereo"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.airpods_stereo"),
+            Some(feature)
+        );
+    }
+
+    #[test]
+    fn the_meeting_lifecycle_events_lab_is_a_meetings_lab_on_every_os_off_by_default() {
+        let feature = Feature::MeetingLifecycleEvents;
+        assert_eq!(feature.name(), "meeting-lifecycle-events");
+        assert_eq!(feature.settings_key(), "labs.meeting_lifecycle_events");
+        assert_eq!(feature.title(), "Meeting events for other apps");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(
+            Feature::from_name("meeting-lifecycle-events"),
             Some(feature)
         );
     }

@@ -715,6 +715,26 @@ pub(crate) fn running_application_by_bundle_id(bundle_id: &str) -> Option<(i32, 
     Some((pid, name))
 }
 
+/// The processes of a browser's installed web apps (Chrome's app shims,
+/// `com.google.Chrome.app.<id>`), which show an app's windows apart from the
+/// browser's own (#3417).
+#[cfg(target_os = "macos")]
+pub(crate) fn web_app_pids(browser_bundle_id: &str) -> Vec<i32> {
+    let prefix = format!("{browser_bundle_id}.app.");
+    objc2::rc::autoreleasepool(|_| {
+        objc2_app_kit::NSWorkspace::sharedWorkspace()
+            .runningApplications()
+            .iter()
+            .filter(|application| {
+                application
+                    .bundleIdentifier()
+                    .is_some_and(|id| id.to_string().starts_with(&prefix))
+            })
+            .map(|application| application.processIdentifier())
+            .collect()
+    })
+}
+
 #[cfg(target_os = "macos")]
 fn frontmost_bundle_id() -> Option<String> {
     objc2::rc::autoreleasepool(|_| {

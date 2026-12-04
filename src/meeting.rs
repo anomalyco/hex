@@ -52,6 +52,7 @@ pub(crate) use os::{
     system_audio_authorization, system_audio_ready,
 };
 pub(crate) use os::{open_folder, reveal};
+pub(crate) mod active;
 mod delete;
 mod delta;
 mod echo;
@@ -86,7 +87,7 @@ mod warning;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod watcher;
 mod write;
-pub use capture::{microphone_muted, track_levels};
+pub use capture::{TrackActivity, microphone_muted, track_activity, track_levels};
 #[cfg(all(debug_assertions, target_os = "macos"))]
 pub use chapters::chapters_file;
 #[cfg(target_os = "macos")]
@@ -112,7 +113,7 @@ pub use retention::{expire, expire_audio, list, retention_for};
 pub use speakers::{Label, Labels, SpeakerName, Speakers, Tracks};
 #[cfg(test)]
 pub use speakers::{NameSource, SpeakerId};
-pub use transcript::TranscriptReader;
+pub use transcript::{TranscriptReader, final_progress};
 pub use turn::coalesce_transcript;
 pub use warning::TrackWarning;
 

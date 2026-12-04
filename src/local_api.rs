@@ -19,6 +19,7 @@ mod dictation;
 mod discovery;
 mod http;
 mod meeting_events;
+mod meeting_levels;
 mod model_prepare;
 pub(crate) mod processing;
 mod streams;
@@ -966,6 +967,9 @@ fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction 
     }
     if path == meeting_events::PATH {
         return meeting_events::action(&request, context);
+    }
+    if path == meeting_levels::PATH {
+        return meeting_levels::action(&request);
     }
     if request.method == "POST" && path == "/streams" {
         return streams::create_action(request);
@@ -2299,7 +2303,7 @@ mod tests {
                 ..Default::default()
             },
             None,
-            meeting_events::Source { hub: &HUB },
+            meeting_events::Source::on(&HUB, || false),
         )
         .unwrap();
         let port = api.document.port;

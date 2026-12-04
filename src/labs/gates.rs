@@ -36,6 +36,14 @@ pub fn stop_any_call_recording() -> bool {
     feature_on(Feature::StopAnyCallRecording)
 }
 
+/// The local API's `GET /meetings/active/levels` answers with a recording
+/// meeting's per-source levels, and `/control` status adds the final
+/// transcript's progress (read per request and as the final transcript
+/// starts).
+pub fn meeting_api_status() -> bool {
+    feature_on(Feature::MeetingApiStatus)
+}
+
 /// A meeting recording can mute Hex's microphone without stopping: its
 /// packets stay the same length and go silent, so the call's audio keeps
 /// recording and no "You" line is produced (macOS; read as each microphone
@@ -51,6 +59,15 @@ pub fn meeting_microphone_mute() -> bool {
 /// the meeting controller).
 pub fn meeting_shortcut() -> bool {
     feature_on(Feature::MeetingShortcut)
+}
+
+/// Labs › Meeting events for other apps: `hex status` and `/control` name
+/// the meeting being recorded or transcribed, and `GET /meetings/events?events=lifecycle`
+/// also streams its start, stop, transcribing, discard, and failure (every
+/// OS; read as each status answers, each subscriber connects, and each
+/// recorder event passes).
+pub fn meeting_lifecycle_events() -> bool {
+    feature_on(Feature::MeetingLifecycleEvents)
 }
 
 /// Labs › Meeting radar: mute call playback to your ears while Hex keeps
@@ -407,6 +424,12 @@ pub fn classic_indicator() -> bool {
     feature_on(Feature::ClassicIndicator)
 }
 
+/// Labs › Rise and fall sounds: dictation plays a saved Rise and fall sound
+/// set instead of Classic keys (every OS; read as each sound plays).
+pub fn rise_and_fall_sounds() -> bool {
+    feature_on(Feature::RiseAndFallSounds)
+}
+
 /// Labs › Voice remote: short standalone spoken commands scroll the
 /// OpenCode or frontmost window and switch OpenCode sessions silently, with
 /// a brief HUD echo and no paste (macOS developer builds; read only when a
@@ -439,6 +462,15 @@ pub fn keep_bluetooth_mic_warm() -> bool {
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub fn airpods_direct_capture() -> bool {
     feature_on(Feature::AirPodsDirectCapture)
+}
+
+/// Keep supported AirPods in 48 kHz stereo with faster microphone startup
+/// while Hex uses them to dictate on macOS 26 or later, instead of switching
+/// to call-quality mono (macOS; read where the AirPods audio session opens
+/// and on each owner reconcile pass).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn airpods_stereo() -> bool {
+    feature_on(Feature::AirpodsStereo)
 }
 
 /// A paste on a Wayland desktop without data-control (GNOME) snapshots and

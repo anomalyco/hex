@@ -120,11 +120,12 @@ pub(super) const KEYS: &[Key] = &[
             "signature",
             "click",
             "soft",
+            "rise_and_fall",
             "wood",
             "analog",
             "thock",
         ]),
-        "Which sounds play; classic (Classic keys) is the default, signature selects Kalimba",
+        "Which sounds play; classic (Classic keys) is the default, signature selects Kalimba, rise_and_fall plays only with labs.rise_and_fall_sounds on",
     ),
     optional(
         "microphone",
@@ -395,6 +396,12 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: provisional words in the focused text field as an underlined input-method preedit, and the final text typed there instead of pasted (Linux Wayland)",
     ),
     key(
+        "labs.meeting_api_status",
+        Kind::Bool,
+        "Labs: apps using Hex's local API can read a recording meeting's microphone and system \
+         levels (GET /meetings/active/levels) and the final transcript's progress in status",
+    ),
+    key(
         "labs.stop_any_call_recording",
         Kind::Bool,
         "Labs: an offered or by-hand call recording stops 30 s after its call app leaves the \
@@ -452,6 +459,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.airpods_direct_capture",
         Kind::Bool,
         "Labs: capture dictation audio directly from connected AirPods over Bluetooth L2CAP/DoAP without switching stereo A2DP playback into hands-free call audio (Linux)",
+    ),
+    key(
+        "labs.airpods_stereo",
+        Kind::Bool,
+        "Labs: keep supported AirPods in 48 kHz stereo with faster microphone startup while Hex uses them to dictate, instead of switching to call-quality mono (macOS)",
     ),
     key(
         "labs.keep_on_clipboard",
@@ -685,6 +697,11 @@ pub(super) const KEYS: &[Key] = &[
         "labs.classic_indicator",
         Kind::Bool,
         "Labs: draw the dictation indicator as Hex's classic slim red recording bar, morphing into a small blue or violet orb while transcribing and processing; off, Dot scope draws as usual",
+    ),
+    key(
+        "labs.rise_and_fall_sounds",
+        Kind::Bool,
+        "Labs: list Rise and fall in Sounds and play it when chosen (a rising start and a lower, falling stop); off, a saved rise_and_fall plays classic",
     ),
     key(
         "labs.skip_pauses",
@@ -983,6 +1000,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: meetings.hotkey starts a meeting recording when idle and stops the active one when recording",
     ),
     key(
+        "labs.meeting_lifecycle_events",
+        Kind::Bool,
+        "Labs: hex status and /control also name a transcribing meeting's id, and GET /meetings/events?events=lifecycle also streams meeting.starting, started, stopping, transcribing, discarded, and failed (ids only)",
+    ),
+    key(
         "meetings.enabled",
         Kind::Bool,
         "Meetings: call detection, recording, and transcripts",
@@ -1269,7 +1291,9 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("labs.meet_app_speaker_names", "meeting_speaker_names"),
     ("meetings.", "meetings"),
     ("labs.meeting_shortcut", "meetings"),
+    ("labs.meeting_lifecycle_events", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
+    ("labs.meeting_api_status", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),
     ("labs.meeting_radar", "meetings"),
     ("labs.hide_meeting_menu_bar_timer", "meetings"),

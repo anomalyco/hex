@@ -287,7 +287,6 @@ final class KeyboardViewController: UIInputViewController {
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         memoryWarned = true
-        CleanupTagger.shared.unload()
         fullKeyboard?.handleMemoryWarning()
         barCoreHaptics?.tearDown()
         barCoreHaptics = nil
@@ -715,14 +714,6 @@ final class KeyboardViewController: UIInputViewController {
             guard let self else { return }
             if self.localDictation.isActive {
                 self.localDictation.stop()
-                let free = os_proc_available_memory()
-                if !self.memoryWarned, KeyboardParakeet.choice() == nil,
-                   free == 0 || free >= CleanupTagger.keyboardHeadroomNeeded {
-                    CleanupTagger.prepareIfEnabled(
-                        style: self.bridge.style,
-                        language: LanguageSettings().effectiveDictationLanguage
-                    )
-                }
             } else {
                 self.stopWarmDictation()
             }

@@ -273,6 +273,36 @@ with no speech: it is moved to the Trash instead of being published. The
 stream ends when Hex quits or the toggle turns off. `hex service` serves the route but records no meetings, so
 it never sends one.
 
+### Lifecycle events (Labs › Meeting events for other apps)
+
+With the lab on (`labs.meeting_lifecycle_events`, off by default),
+`GET /meetings/events?events=lifecycle` also streams the recorder's
+transitions, on the same single subscriber slot and backlog. A plain
+`GET /meetings/events` (or `?events=finished`) is unchanged and never sees
+them. Asking for `lifecycle` while the lab is off answers
+`403 lifecycle-events-disabled`; any other `events` value is
+`400 invalid-request`.
+
+```text
+data: {"type":"meeting.starting"}
+data: {"type":"meeting.started","id":"1730700000000-4242"}
+data: {"type":"meeting.stopping","id":"1730700000000-4242"}
+data: {"type":"meeting.transcribing","id":"1730700000000-4242"}
+data: {"type":"meeting.finished","id":"1730700000000-4242"}
+data: {"type":"meeting.discarded","id":"1730700000000-4242"}
+data: {"type":"meeting.failed","id":"1730700000000-4242"}
+```
+
+`starting` has no id yet; `stopping` and `failed` omit it when the recorder
+had not assigned one (a stop or failure while it was still starting). A
+meeting Hex quits while recording sends no ending; its `finished` comes from
+the next launch's final pass. These are hints like `finished`, so the
+catch-up below still applies. As
+with `finished`, only the id is sent: no title, path, error text, transcript,
+or audio. `hex status --json` names the recording or stopping meeting as
+`meeting.id`, and with the lab on also the transcribing one (see
+[`cli.md`](cli.md)).
+
 ### Catching up after being offline
 
 The event is a best-effort signal, not a queue. To miss nothing, treat the
@@ -313,3 +343,34 @@ can be regenerated later. Read them from `notes` in `hex meetings show <id>
 --json` (`null` until written; `generated_at_ms` changes when they're
 rewritten). Subscribing, listing, and showing are read-only: they run no
 command, upload nothing, and write nothing.
+
+## Active meeting levels (`GET /meetings/active/levels`)
+
+Labs › Meeting status in the API (`labs.meeting_api_status`, off by
+default). Code: `src/local_api/meeting_levels.rs`, reading the levels the
+recording pill draws (`src/meeting/capture.rs`). Off, the route answers
+`404 not_found` as an unknown path does; with no recording under way it
+answers `404 not-recording`. Poll it; it opens no audio stream.
+
+```json
+{
+  "id": "1730700000000-4242",
+  "stopping": false,
+  "microphone": {"rms": 0.042, "levelAgeMs": 12, "soundAgeMs": 12,
+                 "stale": false, "muted": false, "warning": null},
+  "system": {"rms": 0.011, "levelAgeMs": 9, "soundAgeMs": 2400, "stale": false}
+}
+```
+
+`rms` is the newest buffer's linear RMS (0 to 1), 0 while `stale`.
+`levelAgeMs` is how long ago the source last delivered a buffer and
+`soundAgeMs` how long ago one reached -60 dBFS (both `null` before the first
+this recording). `stale` means no buffer for over 300 ms: the source stopped
+delivering, not a quiet room. `muted` is Labs › Mute the microphone while
+recording (the microphone then carries zeros); `warning` is
+`"digital_silence"` while the microphone delivers only exact zeros. With the
+same lab, `hex status --json`'s `meeting` adds
+`"transcription": {"transcribed_ms", "total_ms"}` while it reads
+`transcribing`: the audio the final transcript has covered, out of the tracks
+it reads again after the stop (none when the live transcript kept up, so the
+field is then absent).

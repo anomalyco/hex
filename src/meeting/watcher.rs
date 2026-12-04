@@ -240,7 +240,11 @@ pub enum MeetingMenuState {
         /// transcribing, so nothing new can start yet.
         stopping: bool,
     },
-    Transcribing,
+    /// The final pass runs; `id` names the recording it came from, when the
+    /// recorder reported one.
+    Transcribing {
+        id: Option<String>,
+    },
 }
 
 impl MeetingMenuState {
@@ -258,8 +262,23 @@ impl MeetingMenuState {
     pub(crate) fn stopping_requested(&mut self) {
         match self {
             Self::Starting { stopping } | Self::Recording { stopping, .. } => *stopping = true,
-            Self::Idle | Self::Transcribing => {}
+            Self::Idle | Self::Transcribing { .. } => {}
         }
+    }
+
+    /// The recording or transcribing meeting's id, if the recorder reported one.
+    pub(crate) fn meeting_id(&self) -> Option<&str> {
+        match self {
+            Self::Recording { id, .. } => Some(id),
+            Self::Transcribing { id } => id.as_deref(),
+            Self::Idle | Self::Starting { .. } => None,
+        }
+    }
+
+    /// Capture ended and the final pass runs, keeping the recording's id.
+    pub(crate) fn transcribing(&mut self) {
+        let id = self.meeting_id().map(str::to_owned);
+        *self = Self::Transcribing { id };
     }
 }
 
@@ -929,6 +948,7 @@ fn start_recording(
     // recording. Every recording begins with the microphone in.
     reminders.scheduler.clear();
     crate::meeting::capture::set_microphone_muted(false);
+    crate::meeting::capture::reset_track_activity();
     crate::meeting::radar::set_playback_muted(false);
     if automatic {
         tracing::info!(

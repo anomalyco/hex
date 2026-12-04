@@ -117,7 +117,13 @@ pub enum ControlCommand {
         #[serde(default)]
         title: Option<String>,
     },
-    MeetingStop,
+    /// Stop & Transcribe. With `id` (the id `hex status` and
+    /// `hex meetings list --json` print), only that meeting: another one
+    /// recording answers `meeting-mismatch` and keeps recording.
+    MeetingStop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     MeetingCopyLast,
     /// Move a finished meeting to the Trash, as the Meetings pane's Delete
     /// does: its exported Markdown and notes file, then its recording folder.
@@ -689,8 +695,24 @@ impl From<CaptureSnapshot> for CaptureReport {
 pub struct MeetingReport {
     /// idle, starting, recording, stopping, or transcribing.
     pub state: String,
+    /// The recording's meeting id (recording or stopping, and with Labs ›
+    /// Meeting events for other apps transcribing), as
+    /// `hex meetings list --json` prints it.
+    pub id: Option<String>,
     pub title: Option<String>,
     pub elapsed_seconds: Option<u64>,
+    /// While `transcribing` with Labs › Meeting status in the API on: how
+    /// much of the recording the final transcript has covered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcription: Option<TranscriptionProgress>,
+}
+
+/// The audio a meeting's final transcript has covered, out of what it reads
+/// again after the stop (tracks the live transcript finished count for none).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct TranscriptionProgress {
+    pub transcribed_ms: u64,
+    pub total_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -1334,7 +1356,10 @@ mod tests {
             ControlCommand::MeetingRecord {
                 title: Some("Design sync".into()),
             },
-            ControlCommand::MeetingStop,
+            ControlCommand::MeetingStop { id: None },
+            ControlCommand::MeetingStop {
+                id: Some("1790000500000-1002".into()),
+            },
             ControlCommand::MeetingCopyLast,
             ControlCommand::MeetingDelete {
                 id: "1790000500000-1002".into(),
@@ -1437,6 +1462,19 @@ mod tests {
             json,
             serde_json::json!({"version": CONTROL_VERSION, "command": "meeting-record",
                 "title": "Standup"})
+        );
+        // A plain stop stays as it was; one naming a meeting adds its id.
+        let stop: ControlRequest = serde_json::from_value(
+            serde_json::json!({"version": CONTROL_VERSION, "command": "meeting-stop"}),
+        )
+        .unwrap();
+        assert_eq!(stop.command, ControlCommand::MeetingStop { id: None });
+        assert_eq!(
+            serde_json::to_value(ControlRequest::new(ControlCommand::MeetingStop {
+                id: None
+            }))
+            .unwrap(),
+            serde_json::json!({"version": CONTROL_VERSION, "command": "meeting-stop"})
         );
         // A meeting delete names its id, and nothing else.
         let json = serde_json::to_value(ControlRequest::new(ControlCommand::MeetingDelete {

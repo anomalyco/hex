@@ -236,6 +236,7 @@ impl RecoveringAudioInput {
     ) -> Self {
         let mut input = Self::closed(device_override, selection_revision, selected_device);
         let opened = open_configured_input(&OpenRequest {
+            stereo_hfp: true,
             device_override: device_override.map(str::to_owned),
             selected_device: selected_device.map(str::to_owned),
             fallback: SelectedFallback::Immediate,
@@ -318,6 +319,20 @@ impl RecoveringAudioInput {
             .as_ref()
             .map_or(self.last_transport, |input| Some(input.transport));
         current == Some(super::transport::Transport::Bluetooth)
+    }
+
+    /// The stable OS identifier of the currently open or last-resolved
+    /// microphone, kept while the stream is closed so routing can match it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn device_uid(&self) -> Option<&str> {
+        self.input
+            .as_ref()
+            .and_then(|input| input.uid.as_deref())
+            .or_else(|| {
+                self.resolved_device
+                    .as_ref()
+                    .and_then(|(_, uid)| uid.as_deref())
+            })
     }
 
     #[cfg(test)]
@@ -774,6 +789,7 @@ impl RecoveringAudioInput {
         // one open stays raw and the next idle pass restores it.
         let voice_isolation_skipped = self.voice_isolation.enabled() && renegotiate_rate;
         let request = OpenRequest {
+            stereo_hfp: true,
             device_override: self.device_override.clone(),
             selected_device: self.selected_device.clone(),
             fallback: SelectedFallback::AfterRetries,

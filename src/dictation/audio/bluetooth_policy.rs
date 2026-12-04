@@ -28,14 +28,28 @@ use crate::feedback;
 pub(super) const BLUETOOTH_BURST_WINDOW: Duration = Duration::from_secs(20);
 const OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
-#[derive(Default)]
 pub(super) struct BluetoothPolicy {
     deadline: Option<Instant>,
     last_output_check: Option<Instant>,
+    stereo_enabled: Option<bool>,
     #[cfg(test)]
     keep_warm: Option<bool>,
     #[cfg(test)]
     probe: Option<Arc<dyn Fn() -> Option<bool> + Send + Sync>>,
+}
+
+impl Default for BluetoothPolicy {
+    fn default() -> Self {
+        Self {
+            deadline: None,
+            last_output_check: None,
+            stereo_enabled: Some(crate::labs::airpods_stereo()),
+            #[cfg(test)]
+            keep_warm: None,
+            #[cfg(test)]
+            probe: None,
+        }
+    }
 }
 
 impl BluetoothPolicy {
@@ -109,12 +123,14 @@ pub(super) fn open_initial_input(
     release_while_idle: bool,
     bluetooth_lookup: impl FnOnce(Option<&str>, Option<&str>) -> Option<String>,
 ) -> (RecoveringAudioInput, Option<String>) {
+    // The opener coordinates with the stereo worker before creating a stream.
+    let keep_bluetooth_warm = crate::labs::keep_bluetooth_mic_warm();
     open_initial_input_with(
         device_override,
         selection_revision,
         selected_device,
         release_while_idle,
-        crate::labs::keep_bluetooth_mic_warm(),
+        keep_bluetooth_warm,
         bluetooth_lookup,
     )
 }
@@ -147,6 +163,18 @@ pub(super) fn open_initial_input_with(
     )
 }
 
+#[cfg(target_os = "macos")]
+fn stereo_hfp_engaged(input: &RecoveringAudioInput) -> bool {
+    input
+        .device_uid()
+        .is_some_and(crate::audio::airpods_stereo::is_engaged_for_uid)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn stereo_hfp_engaged(_input: &RecoveringAudioInput) -> bool {
+    false
+}
+
 impl super::Owner {
     pub(super) fn closes_for_bluetooth(&self) -> bool {
         self.is_bluetooth() && !self.bluetooth_policy.keeps_warm()
@@ -154,7 +182,12 @@ impl super::Owner {
 
     /// Whether ending or cancelling a capture on a Bluetooth microphone must
     /// sequence stream close / burst window before resuming paused media.
+    /// While Stereo HFP holds the headset, closing Hex's stream would not
+    /// return it to A2DP anyway, so keep the stop tone and skip the burst.
     pub(super) fn teardowns_bluetooth(&self) -> bool {
+        if stereo_hfp_engaged(&self.input) {
+            return false;
+        }
         self.is_bluetooth()
             && (!self.bluetooth_policy.keeps_warm() || self.release_while_idle || self.away)
     }
@@ -209,6 +242,7 @@ impl super::Owner {
         tail: Duration,
         reply: SyncSender<Finish>,
     ) {
+        crate::audio::airpods_stereo::note_dictation_activity();
         self.capture.limit_stream_to(at, tail);
         self.drain_through(at);
         let bluetooth = self.teardowns_bluetooth();
@@ -243,6 +277,7 @@ impl super::Owner {
             super::CaptureSlot::Recording { .. } => self.capture.finish_with_tail(at, tail),
             super::CaptureSlot::Idle => Finish::Discard,
         };
+        crate::audio::airpods_stereo::note_dictation_finished();
         self.leave();
         if bluetooth {
             self.teardown_bluetooth_environment(environment, announced);
@@ -298,6 +333,19 @@ impl super::Owner {
     }
 
     pub(super) fn reconcile_input_at(&mut self, now: Instant) {
+        let stereo = crate::labs::airpods_stereo();
+        if self.input_idle() {
+            let changed = self
+                .bluetooth_policy
+                .stereo_enabled
+                .replace(stereo)
+                .is_some_and(|previous| previous != stereo);
+            // Release the stream admission before changing profiles. An active
+            // dictation keeps its stream until its normal finish path.
+            if changed && self.is_bluetooth() && self.input.is_active() {
+                self.close_input();
+            }
+        }
         let keep_bluetooth_warm = self.bluetooth_policy.keeps_warm();
         self.input
             .request_voice_isolation(crate::labs::voice_isolation(), self.input_idle());
