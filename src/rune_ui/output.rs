@@ -14,7 +14,7 @@ use super::controls::{
     icon_toggle_row, nested, note, page, raised, select_sized, setting_row, status_dot, toggle_row,
 };
 use super::icons::{ERASER, MIC};
-use super::lists::{Tone, lead_mark, tone_tag};
+use super::lists::{STEP_BADGE, Tone, lead_mark, step_badge, tone_tag};
 use super::modes::{application_icon, monogram};
 use super::settings::toggle_menu;
 use super::{Menu, ShortcutTarget, Ui};
@@ -41,7 +41,6 @@ const RULE_STEPS: [&str; 8] = [
 /// The transformation API's docs, written for coding agents.
 const TRANSFORMS_DOCS: &str = "https://anoma.ly/hex/docs/transforms";
 /// A step's number sits in a disc this wide, on the row text's edge.
-const STEP_BADGE: f32 = 20.0;
 /// An app rule's icon, as wide as a step's number.
 const APP_ICON: f32 = STEP_BADGE;
 /// Between a row's copy and what trails it (a tag, a chevron, a button).
@@ -525,19 +524,7 @@ fn labeled(p: Paint, key: &str, title: &str, hint: &str, rows: Vec<CardRow>) -> 
 }
 
 fn step_row(p: Paint, key: &str, index: usize, step: &Step) -> El {
-    let c = &p.k.c;
-    let badge = row()
-        .key("number")
-        .size(STEP_BADGE, STEP_BADGE)
-        .center()
-        .radius(STEP_BADGE / 2.0)
-        .fill(c.layer_02)
-        .child(
-            text((index + 1).to_string())
-                .key("digit")
-                .font(p.k.ty.small_medium)
-                .color(p.muted()),
-        );
+    let badge = step_badge(p, index + 1);
     // Hex's own steps need no tag; only the person's scripts and the AI
     // rewrite are marked.
     let tag = match step.runner {

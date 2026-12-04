@@ -136,16 +136,14 @@ fn how_it_works_steps(p: Paint) -> Vec<El> {
             "how-start",
             1,
             tr("Start"),
-            None,
             tr("Tap the shortcut to start recording. Talk as you go."),
         ),
-        step_row(p, "how-draw", 2, tr("Draw"), None, draw_how),
+        step_row(p, "how-draw", 2, tr("Draw"), draw_how),
         step_row(
             p,
             "how-stop",
             3,
             tr("Stop"),
-            None,
             // What stopping does, then what to do with it.
             &format!(
                 "{}. {}.",

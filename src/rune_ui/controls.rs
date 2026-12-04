@@ -484,54 +484,32 @@ pub(super) fn nested(row: El) -> El {
     row.pl(METRICS.row_px + METRICS.icon_lead)
 }
 
-/// One numbered step of a how-to card: the number, the title with the
-/// step's keys beside it when it has any, and the description under them.
+/// One numbered step of a how-to card: the number in its badge, the title,
+/// and the description under it, on a described row's rails.
 #[cfg(hex_capture)]
-pub(super) fn step_row(
-    p: Paint,
-    key: &str,
-    number: usize,
-    title: &str,
-    keys: Option<El>,
-    description: &str,
-) -> El {
-    // As tall as a keycaps tray, so a step with keys lines up with one
-    // without.
-    const LINE: f32 = 28.0;
-    // An icon's column, so a step's copy starts where a row's title does.
-    let number = row().key("number").w(METRICS.icon).h(LINE).center().child(
-        text(number.to_string())
-            .font(p.k.ty.ui)
-            .color(p.faint())
-            .a11y_hidden(),
-    );
-    let heading = row()
-        .key("title")
-        .min_h(LINE)
-        .gap(8.0)
-        .center_y()
-        .child(
-            text(title)
-                .key("label")
-                .font(p.k.ty.ui)
-                .color(p.text())
-                .a11y_hidden(),
-        )
-        .children(keys);
+pub(super) fn step_row(p: Paint, key: &str, number: usize, title: &str, description: &str) -> El {
+    use super::lists::{lead_mark, step_badge};
     let step = row()
         .key(key)
+        .min_h(METRICS.row_h_described)
         .px(METRICS.row_px)
         .py(8.0)
-        .gap(METRICS.icon_lead - METRICS.icon)
-        .items_start()
+        .center_y()
         .label(title)
-        .child(number)
+        .child(lead_mark(step_badge(p, number)))
         .child(
             col()
                 .key("copy")
                 .grow(1.0)
                 .shrink()
-                .child(heading)
+                .gap(2.0)
+                .child(
+                    text(title)
+                        .key("label")
+                        .font(p.k.ty.ui)
+                        .color(p.text())
+                        .a11y_hidden(),
+                )
                 .child(described_copy(description, p.muted())),
         );
     described(step, Some(description.to_string()))

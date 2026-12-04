@@ -714,6 +714,25 @@ pub(super) fn row_button(
         .key(key)
 }
 
+/// A step's number in a small filled circle: the lead of a numbered row
+/// (Output's steps, Annotate's How it works), inside [`lead_mark`].
+pub(super) const STEP_BADGE: f32 = 20.0;
+pub(super) fn step_badge(p: Paint, number: usize) -> El {
+    row()
+        .key("number")
+        .size(STEP_BADGE, STEP_BADGE)
+        .center()
+        .radius(STEP_BADGE / 2.0)
+        .fill(p.k.c.layer_02)
+        .child(
+            text(number.to_string())
+                .key("digit")
+                .font(p.k.ty.small_medium)
+                .color(p.muted())
+                .a11y_hidden(),
+        )
+}
+
 /// The top of a feature's setup screen, shown until the feature is on: its
 /// icon in a badge, what it does as a heading, and one line under it.
 pub(super) fn setup_header(p: Paint, glyph: &'static rune::Icon, title: &str, hint: &str) -> El {
