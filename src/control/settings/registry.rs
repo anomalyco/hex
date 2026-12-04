@@ -238,9 +238,9 @@ pub(super) const KEYS: &[Key] = &[
     optional(
         "screenshots.record_hotkey",
         Kind::Shortcut(HotkeySlot::ScreenshotRecord),
-        "Labs: opens the recording toolbar (area, window, or full screen, and its audio), \
-         and press it again to stop; command+shift+5 by default, none turns it off (macOS, \
-         with labs.screenshots and capture.enabled)",
+        "Labs: opens the recording toolbar or unified capture bar (area, window, or full \
+         screen, and its audio), and press it again to stop; command+shift+5 by default, \
+         none turns it off (macOS, with labs.screenshots and capture.enabled)",
     ),
     optional(
         "screenshots.folder",
@@ -251,7 +251,7 @@ pub(super) const KEYS: &[Key] = &[
         "screenshots.scale_to_1x",
         Kind::Bool,
         "Labs: record a Retina display at its size in points, a quarter of the pixels; \
-         on by default (macOS)",
+         off by default (macOS)",
     ),
     key(
         "screenshots.max_resolution",
@@ -285,7 +285,8 @@ pub(super) const KEYS: &[Key] = &[
     key(
         "screenshots.record_kind",
         Kind::Choice(&["area", "window", "screen"]),
-        "Labs: what the recording toolbar records, as last chosen; area by default (macOS)",
+        "Labs: what screen recording captures (area, window, or screen), as last chosen in \
+         the recording toolbar or unified capture bar; area by default (macOS)",
     ),
     key(
         "screenshots.record_microphone",

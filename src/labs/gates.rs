@@ -497,9 +497,10 @@ pub fn screenshot_auto_close() -> bool {
 
 /// Labs › Unified capture: one capture bar for screenshots and recordings,
 /// a finer crosshair, Shift to annotate, and a Trash target for cards (macOS).
+/// Needs Labs › Screenshots, which owns the picker, shortcuts, and cards.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn unified_capture() -> bool {
-    feature_on(Feature::UnifiedCapture)
+    feature_on(Feature::UnifiedCapture) && screenshots()
 }
 
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
