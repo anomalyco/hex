@@ -554,8 +554,8 @@ fn the_microphone_switch_sits_beside_the_picker_and_needs_no_confirmation() {
         rt.find("basics/microphone-mode").is_some(),
         "in General, not Advanced"
     );
-    let ready = "The mic stays ready so dictation starts instantly; your system shows it in use";
-    let released = "The mic opens only while you dictate; the first moment can be clipped";
+    let ready = "The mic stays ready so dictation starts instantly. Your system shows it in use.";
+    let released = "The mic opens only while you dictate. The first moment can be clipped.";
     assert!(texts(&rt).iter().any(|text| text == ready));
     tap(&mut rt, "microphone-mode");
     assert!(rt.state.settings.release_microphone_while_idle);

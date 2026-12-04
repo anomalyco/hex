@@ -36,7 +36,7 @@ fn description(ui: &Ui, enabled: bool) -> String {
     if enabled && ui.records_shortcuts() {
         let separator = if cfg!(target_os = "macos") { "" } else { "+" };
         tr_fill(
-            "Tap {}, talk and draw; tap again and it's copied",
+            "Tap {}, talk and draw. Tap again and it's copied.",
             &ui.settings.capture.hotkey.keycaps().join(separator),
         )
     } else {
@@ -127,10 +127,10 @@ fn how_it_works_steps(ui: &Ui, p: Paint) -> Vec<El> {
     // Wayland tells Hex nothing of Shift outside its own windows.
     let draw_how = if cfg!(not(target_os = "linux")) {
         tr(
-            "While it records, hold the shortcut and move the pointer; no click needed. Shift draws too",
+            "While it records, hold the shortcut and move the pointer. No click needed. Shift draws too.",
         )
     } else {
-        tr("While it records, hold the shortcut and move the pointer; no click needed")
+        tr("While it records, hold the shortcut and move the pointer. No click needed.")
     };
     vec![
         step_row(
@@ -139,7 +139,7 @@ fn how_it_works_steps(ui: &Ui, p: Paint) -> Vec<El> {
             1,
             tr("Start"),
             keys("how-start-keys", &shortcut),
-            tr("Tap the shortcut to start recording; talk as you go"),
+            tr("Tap the shortcut to start recording. Talk as you go."),
         ),
         step_row(
             p,
@@ -156,7 +156,7 @@ fn how_it_works_steps(ui: &Ui, p: Paint) -> Vec<El> {
             tr("Pen"),
             keys("how-pen-keys", &["Esc".to_string()]),
             tr(
-                "Or click the pen on the bar, then drag to draw; click it again or press Esc to stop",
+                "Or click the pen on the bar, then drag to draw. Click it again or press Esc to stop.",
             ),
         ),
         step_row(
@@ -485,7 +485,7 @@ fn more_rows(ui: &Ui, p: Paint) -> Vec<El> {
             &super::icons::REFRESH,
             tr("Replay last 15 s"),
             Some(tone_tag(p, "lab", tr("Lab"), Tone::Accent)),
-            Some(tr("Press to save; hold to narrate")),
+            Some(tr("Press to save. Hold to narrate.")),
             control,
         ));
     }
@@ -913,6 +913,15 @@ pub(super) fn view_switch(ui: &Ui, p: Paint) -> Option<El> {
             }
         },
     ))
+}
+
+/// The pane header's actions: the annotations' search while their list shows.
+pub(super) fn header_actions(ui: &Ui, p: Paint) -> Vec<El> {
+    if has_list(ui) && ui.captures.view == View::Annotations {
+        super::captures::search_field(ui, p).into_iter().collect()
+    } else {
+        Vec::new()
+    }
 }
 
 pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {

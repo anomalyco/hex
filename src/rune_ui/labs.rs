@@ -1055,11 +1055,11 @@ fn live_text_note_for(
         .collect();
     match streaming.as_slice() {
         [first, second, ..] => Some(tr_named(
-            "This speech model doesn't show live words; pick {first} or {second}",
+            "This speech model doesn't show live words. Pick {first} or {second}.",
             &[("first", first), ("second", second)],
         )),
         [only] => Some(tr_fill(
-            "This speech model doesn't show live words; pick {}",
+            "This speech model doesn't show live words. Pick {}.",
             only,
         )),
         [] => Some(tr("The selected speech model doesn't show live words").to_owned()),

@@ -87,7 +87,7 @@ pub(super) fn section(ui: &Ui, p: Paint, model: &ModelDefinition) -> Option<El> 
         .join(", ");
     let memory = match details.peak_memory {
         Some((memory, hardware)) => tr_named(
-            "Peak memory: {memory} on {hardware}; not measured on other hardware",
+            "Peak memory: {memory} on {hardware}. Not measured on other hardware.",
             &[("memory", memory), ("hardware", hardware)],
         ),
         None => tr("Peak memory: not measured").to_owned(),
@@ -134,7 +134,7 @@ pub(super) fn section(ui: &Ui, p: Paint, model: &ModelDefinition) -> Option<El> 
 /// conditions beside them. They rank nothing in Hex.
 fn published(ui: &Ui, p: Paint, details: &ModelDetails) -> El {
     let open = ui.picker.details.published;
-    let label = tr("Published benchmarks; not measured in Hex");
+    let label = tr("Published benchmarks. Not measured in Hex.");
     let disclosure = Button::new(label)
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)

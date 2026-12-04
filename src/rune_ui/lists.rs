@@ -389,10 +389,7 @@ pub(super) fn detail_title(p: Paint, title: &str) -> El {
 }
 
 pub(super) fn section_label(p: Paint, key: &str, label: &str) -> El {
-    text(label)
-        .key(key)
-        .font(p.k.ty.small_medium)
-        .color(p.muted())
+    text(label).key(key).font(p.k.ty.small).color(p.faint())
 }
 
 /// A label and its value, side by side.

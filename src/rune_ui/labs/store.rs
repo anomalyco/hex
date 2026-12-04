@@ -9,22 +9,19 @@ use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Switch, TextInput};
 
 use super::super::Ui;
-use super::super::controls::{
-    DESCRIPTION, METRICS, Paint, PushSize, segment_label_width, segmented_reserved_tx,
-};
+use super::super::controls::{DESCRIPTION, METRICS, Paint, PushSize, segmented_tx};
 use super::super::list_detail::{FOLDED, UNFOLDED};
 use super::super::lists::{Tone, tone_tag};
 use super::{Row, Tab, extras, flip, group, row_key, shown};
-use crate::desktop::i18n::{tr, tr_fill};
+use crate::desktop::i18n::tr;
 use crate::labs::Group;
 use crate::rune_ui::{Menu as OpenMenu, settings::toggle_menu};
 use rune_kit::{Menu, MenuItem, Placement};
 
 /// The search field at the title bar's end.
 pub(in crate::rune_ui) fn search_field(ui: &Ui, p: Paint) -> El {
-    let count = shown(ui).len();
     let mut field = TextInput::new(&ui.lab_store.search)
-        .placeholder(tr_fill("Search {} labs", &count.to_string()))
+        .placeholder(tr("Search labs"))
         .width(Some(SEARCH_WIDTH))
         .leading_icon(p.k.glyph.search)
         .on_edit(|ui: &mut Ui| &mut ui.lab_store.search);
@@ -43,43 +40,20 @@ const GAP: f32 = 8.0;
 
 /// Discover and Turned on, beside the title as every pane's views are.
 pub(in crate::rune_ui) fn tabs(ui: &Ui, p: Paint) -> El {
-    let rows = shown(ui);
-    let on = rows.iter().filter(|row| row.on).count();
-    let turned_on = tr_fill("Turned on · {}", &on.to_string());
-    // Room for every count this build can reach, with its digits as wide as the
-    // widest one, so turning a lab on leaves the tabs where they are instead of
-    // pulling the tab out from under the pointer.
-    let reserved_count = tr_fill("Turned on · {}", &widest_count(p, rows.len()));
-    let labels = [tr("Discover"), turned_on.as_str()];
-    let reserved = [tr("Discover"), reserved_count.as_str()];
     let selected = match ui.lab_store.tab {
         Tab::Discover => 0,
         Tab::On => 1,
     };
-    segmented_reserved_tx(
+    segmented_tx(
         p,
         "labs-tab",
-        &labels,
-        &reserved,
+        &[tr("Discover"), tr("Turned on")],
         selected,
         |ui: &mut Ui, index: usize, tx: &mut Tx| {
             tx.settle();
             ui.lab_store.tab = if index == 0 { Tab::Discover } else { Tab::On };
         },
     )
-}
-
-/// The widest count `most` labs can show: as many digits as `most` has, each
-/// the widest digit the font draws, since digits differ in width.
-fn widest_count(p: Paint, most: usize) -> String {
-    let width = |digit: char| {
-        let mut buffer = [0; 4];
-        segment_label_width(p, digit.encode_utf8(&mut buffer))
-    };
-    let widest = ('0'..='9')
-        .max_by(|a, b| width(*a).total_cmp(&width(*b)))
-        .unwrap_or('0');
-    widest.to_string().repeat(most.to_string().len().max(1))
 }
 
 /// The page under the title bar: the chips, then the scrolling cards.
@@ -151,13 +125,8 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
                 continue;
             }
             let open = filtering || group::open(ui, group, &rows);
-            let mut section = section(&format!("section-{}", group.id())).child(group_header(
-                p,
-                group,
-                members.len(),
-                open,
-                filtering,
-            ));
+            let mut section = section(&format!("section-{}", group.id()))
+                .child(group_header(p, group, open, filtering));
             if open {
                 let mut grid = col().key(format!("grid-{}", group.id())).gap(GAP);
                 for (index, pair_rows) in members.chunks(2).enumerate() {
@@ -225,24 +194,17 @@ fn pair(key: &str, cards: Vec<El>) -> El {
         .children(cards.into_iter().map(|card| card.min_w(0.0)))
 }
 
-/// A group's header: its name and count. While browsing it is a button
+/// A group's header: its name. While browsing it is a button
 /// with a chevron that folds the group (remembered); under a search or
 /// chip it is a plain heading.
-fn group_header(p: Paint, group: Group, count: usize, open: bool, filtering: bool) -> El {
+fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
     let c = &p.k.c;
     let name = group::name(group);
     let mut header = row()
         .key(format!("group-{}", group.id()))
         .gap(6.0)
         .center_y()
-        .child(heading(p, "label", name).a11y_hidden())
-        .child(
-            text(count.to_string())
-                .key("count")
-                .font(p.k.ty.small)
-                .color(p.faint())
-                .a11y_hidden(),
-        );
+        .child(heading(p, "label", name).a11y_hidden());
     if filtering {
         return header
             .role("heading")
@@ -277,23 +239,17 @@ fn group_header(p: Paint, group: Group, count: usize, open: bool, filtering: boo
         .child(header.px(4.0).py(2.0))
 }
 
-const CHIP_PX: f32 = 7.0;
-const COUNT_GAP: f32 = 4.0;
+const CHIP_PX: f32 = 8.0;
 const CHIP_GAP: f32 = 4.0;
 
 /// All and the selected category always stay on the row. Measure the translated
-/// labels and counts with the same fonts and insets the pills use to draw.
+/// labels with the same font and insets the pills use to draw.
 fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El {
     let selected = ui.lab_store.group;
     let more = format!("{}…", tr("More"));
     let frame = 2.0 * (CHIP_PX + p.hair);
     let label_width = |s: &str| rune::text::measure(s, &[], p.k.ty.ui, None).0;
-    let pill_width = |s: &str, count: usize| {
-        frame
-            + label_width(s)
-            + COUNT_GAP
-            + rune::text::measure(&count.to_string(), &[], p.k.ty.small, None).0
-    };
+    let pill_width = |s: &str| frame + label_width(s);
     let all = tr("All");
     let mut bar = row()
         .key("chips")
@@ -301,38 +257,27 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
         .pt(super::super::list_detail::BODY_TOP)
         .pb(8.0)
         .gap(CHIP_GAP)
-        .child(chip(
-            p,
-            "chip-all",
-            all,
-            rows.len(),
-            selected.is_none(),
-            None,
-        ));
+        .child(chip(p, "chip-all", all, selected.is_none(), None));
     let mut groups = Vec::new();
     for group in Group::ALL {
         let count = rows.iter().filter(|row| row.group == group).count();
         if count > 0 || selected == Some(group) {
-            groups.push((
-                group,
-                count,
-                CHIP_GAP + pill_width(group::name(group), count),
-            ));
+            groups.push((group, CHIP_GAP + pill_width(group::name(group))));
         }
     }
-    let mut room = width - 2.0 * METRICS.gutter - pill_width(all, rows.len());
-    let overflow = groups.iter().map(|g| g.2).sum::<f32>() > room;
+    let mut room = width - 2.0 * METRICS.gutter - pill_width(all);
+    let overflow = groups.iter().map(|g| g.1).sum::<f32>() > room;
     if overflow {
         room -= CHIP_GAP + frame + label_width(&more);
     }
     if let Some(g) = groups.iter().find(|g| Some(g.0) == selected) {
-        room -= g.2;
+        room -= g.1;
     }
     let mut hidden = Vec::new();
-    for (group, count, cost) in groups {
+    for (group, cost) in groups {
         let chosen = Some(group) == selected;
         if overflow && !chosen && cost > room {
-            hidden.push((group, count));
+            hidden.push(group);
             continue;
         }
         if !chosen {
@@ -342,7 +287,6 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
             p,
             &format!("chip-{}", group.id()),
             group::name(group),
-            count,
             chosen,
             Some(group),
         ));
@@ -365,28 +309,19 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
         .gutter(4.0)
         .open(open)
         .on_close(|ui: &mut Ui| ui.open = None);
-    for (group, count) in hidden {
+    for group in hidden {
         menu = menu.item(
-            MenuItem::new(group::name(group))
-                .shortcut(count.to_string())
-                .on_select_tx(move |ui: &mut Ui, tx| {
-                    tx.settle();
-                    ui.open = None;
-                    ui.lab_store.group = Some(group);
-                }),
+            MenuItem::new(group::name(group)).on_select_tx(move |ui: &mut Ui, tx| {
+                tx.settle();
+                ui.open = None;
+                ui.lab_store.group = Some(group);
+            }),
         );
     }
     bar.child(menu.build(p.k, layer))
 }
 
-fn chip(
-    p: Paint,
-    key: &str,
-    label: &str,
-    count: usize,
-    selected: bool,
-    group: Option<Group>,
-) -> El {
+fn chip(p: Paint, key: &str, label: &str, selected: bool, group: Option<Group>) -> El {
     chip_frame(p, selected)
         .key(key)
         .role("radio")
@@ -397,12 +332,6 @@ fn chip(
         } else {
             p.muted()
         }))
-        .child(
-            text(count.to_string())
-                .key("count")
-                .font(p.k.ty.small)
-                .color(p.faint()),
-        )
         .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| {
             tx.settle();
             ui.lab_store.group = group;
@@ -414,7 +343,6 @@ fn chip_frame(p: Paint, selected: bool) -> El {
     let chip = row()
         .h(26.0)
         .px(CHIP_PX)
-        .gap(COUNT_GAP)
         .center_y()
         .radius(13.0)
         .border(
@@ -609,7 +537,8 @@ mod tests {
             .unwrap()
             .1(&mut ui);
         let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
-        let mut rt = offscreen::runtime(ui, view, (860.0, 560.0), Env::new(true, 2.0), text);
+        // Narrow enough that the chips overflow into More.
+        let mut rt = offscreen::runtime(ui, view, (700.0, 560.0), Env::new(true, 2.0), text);
         settle(&mut rt);
         assert!(rt.find("chip-more").is_some());
         assert!(rt.find("chip-models").is_none());

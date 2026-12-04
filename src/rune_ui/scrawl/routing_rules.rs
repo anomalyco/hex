@@ -750,7 +750,7 @@ fn rules_view(ui: &Ui, p: Paint, menus: &mut Vec<El>) -> Vec<El> {
                 p,
                 "auto-send-jev",
                 tr("Auto-send with Jev"),
-                tr("When no rule matches, send if Jev is sure; every send waits 3 seconds with Undo"),
+                tr("When no rule matches, send if Jev is sure. Every send waits 3 seconds with Undo."),
                 jev_auto_send_on(ui),
                 toggle_jev,
             )],

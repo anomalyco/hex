@@ -955,7 +955,7 @@ fn basics(
             Some(if ui.modes.focused_app_known {
                 tr("Switch when an app is frontmost")
             } else {
-                tr("Wayland doesn't report the frontmost app; these apply under X11")
+                tr("Wayland doesn't report the frontmost app. These apply under X11.")
             }),
             chips,
         ),

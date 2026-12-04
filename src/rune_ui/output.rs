@@ -11,13 +11,12 @@ use rune_kit::{Button, ButtonVariant, TextInput};
 
 use super::controls::{
     ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, button, card, folding,
-    nested, note, page, raised, select_sized, setting_row, status_dot, toggle_row,
+    icon_toggle_row, nested, note, page, raised, select_sized, setting_row, status_dot, toggle_row,
 };
-use super::icons::MIC;
+use super::icons::{ERASER, MIC, SPARKLES_OUTLINE};
 use super::lists::{Tone, lead_mark, tone_tag};
 use super::modes::{application_icon, monogram};
 use super::settings::toggle_menu;
-use super::spark::{Spark, spark};
 use super::{Menu, ShortcutTarget, Ui};
 use crate::app_settings::DictationMode;
 use crate::desktop::i18n::{tr, tr_fill};
@@ -25,8 +24,6 @@ use crate::dictation::text_replacements::ReplacementSet;
 
 mod examples;
 
-/// The agent card's spark, this many points square.
-const SPARK: f32 = 24.0;
 /// The narrowest the agent card's lead (spark and copy) gets before its
 /// actions wrap below it.
 const AGENT_TEXT_MIN: f32 = 160.0;
@@ -69,8 +66,6 @@ pub(super) struct OutputPane {
     pub(super) examples: examples::Moment,
     /// The order they show in.
     pub(super) order: examples::Order,
-    /// The agent card's turning spark.
-    pub(super) spark: Spark,
 }
 
 impl OutputPane {
@@ -86,7 +81,6 @@ impl OutputPane {
 /// Steps the agent card's examples to `clock`; true when they changed.
 pub(super) fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     let (changed, wait) = examples::poll(&mut ui.output.examples, clock);
-    let wait = wait.min(super::spark::poll(&ui.output.spark, clock));
     if ui.window.as_ref().is_none_or(rune::AppHandle::is_visible) {
         tx.wake_after(std::time::Duration::from_secs_f64(wait.max(0.0)));
     }
@@ -237,7 +231,10 @@ pub(super) fn pane(ui: &Ui, p: Paint, reduced: bool, layer: &mut Vec<El>) -> El 
 /// The pane's one action: the agent writes the steps, so this card is how
 /// to change them.
 fn agent_card(ui: &Ui, p: Paint, reduced: bool) -> El {
-    let mark = spark(&ui.output.spark, p, "spark", SPARK, reduced);
+    let mark = rune::icon(&SPARKLES_OUTLINE, METRICS.icon)
+        .key("icon")
+        .color(p.k.c.icon_base)
+        .a11y_hidden();
     let copy = if ui.output.prompt_copied {
         examples::copied(p)
     } else {
@@ -256,7 +253,7 @@ fn agent_card(ui: &Ui, p: Paint, reduced: bool) -> El {
         } else {
             tr("Edit with agent")
         },
-        ButtonKind::Primary,
+        ButtonKind::Secondary,
         |ui: &mut Ui, tx: &mut Tx| {
             tx.copy(agent_prompt(None));
             ui.output.prompt_copied = true;
@@ -405,22 +402,26 @@ fn every_dictation(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
 /// numbers, emails, and links; anyone who wants verbatim output can switch it
 /// off here.
 fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
-    card(
+    labeled(
         p,
         "clean-up-output",
-        vec![toggle_row(
-            p,
-            "clean-up-what-i-say",
-            tr("Clean up what I say"),
-            tr(
-                "Removes ums, repeats, and self-corrections in English, and writes spoken numbers, emails, and links as text",
-            ),
-            ui.settings.clean_up_what_i_say,
-            |ui: &mut Ui| {
-                let on = !ui.settings.clean_up_what_i_say;
-                ui.update(|settings| settings.clean_up_what_i_say = on);
-            },
-        )],
+        tr("Cleanup"),
+        tr("English only"),
+        vec![
+            icon_toggle_row(
+                p,
+                "clean-up-what-i-say",
+                &ERASER,
+                tr("Clean up what I say"),
+                tr("Removes ums and repeats, and writes numbers, emails, and links as text"),
+                ui.settings.clean_up_what_i_say,
+                |ui: &mut Ui| {
+                    let on = !ui.settings.clean_up_what_i_say;
+                    ui.update(|settings| settings.clean_up_what_i_say = on);
+                },
+            )
+            .into(),
+        ],
     )
 }
 
@@ -542,10 +543,12 @@ fn step_row(p: Paint, key: &str, index: usize, step: &Step) -> El {
                 .font(p.k.ty.small_medium)
                 .color(p.muted()),
         );
+    // Hex's own steps need no tag; only the person's scripts and the AI
+    // rewrite are marked.
     let tag = match step.runner {
-        Runner::BuiltIn => tone_tag(p, "runner", tr("Built in"), Tone::Neutral),
-        Runner::Script => tone_tag(p, "runner", "JS", Tone::Accent),
-        Runner::Rewrite => tone_tag(p, "runner", "AI", Tone::Accent),
+        Runner::BuiltIn => None,
+        Runner::Script => Some(tone_tag(p, "runner", tr("Custom"), Tone::Neutral)),
+        Runner::Rewrite => Some(tone_tag(p, "runner", "AI", Tone::Accent)),
     };
     row()
         .key(key)
@@ -575,7 +578,7 @@ fn step_row(p: Paint, key: &str, index: usize, step: &Step) -> El {
                         .wrap()
                 })),
         )
-        .child(tag.ml(TRAIL_GAP))
+        .children(tag.map(|tag| tag.ml(TRAIL_GAP)))
 }
 
 /// Labs › Transform typed text: a shortcut that runs the focused app's

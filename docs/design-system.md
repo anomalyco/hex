@@ -19,7 +19,10 @@ language:
 The window follows OpenCode Desktop's layout: a deep-background sidebar and a
 raised, rounded content panel. A pane's header reads the same in every pane:
 the title, then the pane's view switch beside it, then search, filters, and
-actions at the end. Hex keeps its own information, sections, and
+actions at the end. A pane that is one full-width list or grid (Labs,
+Annotate's annotations) searches from its header; a list + detail pane keeps
+its search over its list. Scroll bars stay hidden until a body scrolls,
+whatever the system preference. Hex keeps its own information, sections, and
 copy; the look comes from the kit.
 
 The dictation HUD ([`rune_hud.rs`](../src/rune_hud.rs)) is outside the

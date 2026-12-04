@@ -707,11 +707,11 @@ fn retention_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         tr("Keep meetings"),
         match chosen {
             None => Some(tr(
-                "Moves new meetings in Hex to the Trash; exported Markdown stays",
+                "Moves new meetings in Hex to the Trash. Exported Markdown stays.",
             )),
             Some(MeetingRetention::Forever) => None,
             Some(_) => Some(tr(
-                "Moves meetings in Hex to the Trash; exported Markdown stays",
+                "Moves meetings in Hex to the Trash. Exported Markdown stays.",
             )),
         },
         control,

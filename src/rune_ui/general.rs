@@ -283,9 +283,9 @@ fn configure_shortcuts_row(ui: &Ui, p: Paint) -> Option<El> {
 fn microphone_release_row(ui: &Ui, p: Paint) -> (&'static str, CardRow) {
     let release = ui.settings.release_microphone_while_idle;
     let description = if release {
-        tr("The mic opens only while you dictate; the first moment can be clipped")
+        tr("The mic opens only while you dictate. The first moment can be clipped.")
     } else {
-        tr("The mic stays ready so dictation starts instantly; your system shows it in use")
+        tr("The mic stays ready so dictation starts instantly. Your system shows it in use.")
     };
     (
         description,
@@ -409,9 +409,9 @@ fn microphone_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<CardRow> {
         Some(_) if saved_off.is_some() => saved_off.map(lid_note),
         Some(_) => missing.map(|saved| {
             if mac {
-                tr_fill("{} isn't connected; using your Mac's input", saved)
+                tr_fill("{} isn't connected. Using your Mac's input.", saved)
             } else {
-                tr_fill("{} isn't connected; using the system input", saved)
+                tr_fill("{} isn't connected. Using the system input.", saved)
             }
         }),
         None if devices.default_is_hex_microphone => default_name.map(|name| {

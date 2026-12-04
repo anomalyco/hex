@@ -100,9 +100,7 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
         "clean-up-what-i-say",
         false,
         tr("Clean up what I say"),
-        tr(
-            "Removes ums, repeats, and self-corrections in English, and writes spoken numbers, emails, and links as text",
-        ),
+        tr("Removes ums and repeats, and writes numbers, emails, and links as text"),
     );
     add(g, "transcription-language", false, tr("Language"), "");
     if super::general::chinese::shown(ui) {
