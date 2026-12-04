@@ -56,8 +56,8 @@ final class DictationController {
     @ObservationIgnored let downloadNetwork: SpeechModelDownloadNetwork
     private let cleaner: (any TranscriptCleaning)?
     private let cleanupSettings: AppleIntelligenceCleanupSettings
-    private let cleanupV2: any CleanupV2Cleaning
-    private let cleanupV2Settings: CleanupV2Settings
+    private let cleanupTagger: any CleanupV3Cleaning
+    private let cleanupTaggerSettings: CleanupTaggerSettings
     private let customVocabularySettings: CustomVocabularySettings
     private let lowercaseSettings: DictationLowercaseSettings
     private let listSettings: DictationListSettings
@@ -197,8 +197,8 @@ final class DictationController {
         autoPrepareOnInit: Bool = true,
         cleaner: (any TranscriptCleaning)? = nil,
         cleanupSettings: AppleIntelligenceCleanupSettings = AppleIntelligenceCleanupSettings(),
-        cleanupV2: any CleanupV2Cleaning = CleanupV2Engine.shared,
-        cleanupV2Settings: CleanupV2Settings = CleanupV2Settings(),
+        cleanupTagger: any CleanupV3Cleaning = CleanupV3Engine.shared,
+        cleanupTaggerSettings: CleanupTaggerSettings = CleanupTaggerSettings(),
         customVocabularySettings: CustomVocabularySettings = CustomVocabularySettings(),
         lowercaseSettings: DictationLowercaseSettings = DictationLowercaseSettings(),
         listSettings: DictationListSettings = DictationListSettings(),
@@ -227,8 +227,8 @@ final class DictationController {
         self.downloadNetwork = downloadNetwork ?? .shared
         self.cleaner = cleaner
         self.cleanupSettings = cleanupSettings
-        self.cleanupV2 = cleanupV2
-        self.cleanupV2Settings = cleanupV2Settings
+        self.cleanupTagger = cleanupTagger
+        self.cleanupTaggerSettings = cleanupTaggerSettings
         self.customVocabularySettings = customVocabularySettings
         self.lowercaseSettings = lowercaseSettings
         self.listSettings = listSettings
@@ -609,13 +609,8 @@ final class DictationController {
         transcriptionTask = nil
         let effectiveStyle = styleOverride ?? style
         let usesCleanup = cleanupSettings.isEnabled
-        let usesCleanupV2 = cleanupV2Settings.isEnabled && cleanupV2.isAvailable
         let language = transcriptionLanguageID
-        if usesCleanupV2 && effectiveStyle != .verbatim && SpeechLanguagePicker.isEnglish(language) {
-            cleanupV2.prepare()
-        } else {
-            CleanupTagger.prepareIfEnabled(style: effectiveStyle, language: language)
-        }
+        let activeEngine = engine
         let preferences = DictationPipeline.Preferences.current(
             style: effectiveStyle,
             vocabulary: customVocabularySettings,
@@ -624,10 +619,14 @@ final class DictationController {
             lists: listSettings,
             punctuation: punctuationSettings,
             numbers: numberSettings,
+            cleanupTagger: cleanupTaggerSettings,
             hinglish: hinglishSettings,
             greeklish: greeklishSettings,
             period: periodSettings
         )
+        if preferences.cleanupTagger && effectiveStyle != .verbatim && SpeechLanguagePicker.isEnglish(language) {
+            cleanupTagger.prepare()
+        }
         let sharesHeard = typingJournalSettings.isEnabled
 
         // A failed re-preparation left the previously loaded model ready; starting a dictation
@@ -680,7 +679,7 @@ final class DictationController {
                     keyboardJobID: keyboardJobID,
                     preferences: preferences,
                     usesCleanup: usesCleanup,
-                    usesCleanupV2: usesCleanupV2,
+                    engine: activeEngine,
                     sharesHeard: sharesHeard,
                     copyToPasteboard: copyToPasteboard,
                     language: language
@@ -773,12 +772,17 @@ final class DictationController {
                     preferences: session.preferences,
                     language: session.language
                 )
+                let cleanupEngine = session.engine
+                let cleanupStyle = session.preferences.style
+                let cleanupTerms = session.preferences.recognitionHints
                 let stages = await pipeline.run(
                     rawText,
-                    cleanupOverride: session.usesCleanupV2 ? { spelled in
-                        await self.cleanupV2.clean(
+                    cleanupOverride: session.preferences.cleanupTagger ? { spelled in
+                        await self.cleanupTagger.clean(
                             spelled,
-                            protectedTerms: session.preferences.recognitionHints
+                            engine: cleanupEngine,
+                            style: cleanupStyle,
+                            protectedTerms: cleanupTerms
                         )
                     } : nil
                 ) { tagged in
@@ -814,7 +818,7 @@ final class DictationController {
                             raw: rawText,
                             fixed: stages.fixed,
                             spelled: stages.spelled,
-                            tagged: (CleanupTaggerSettings().isEnabled || session.usesCleanupV2) && session.preferences.style != .verbatim ? stages.tagged : nil,
+                            tagged: session.preferences.cleanupTagger && session.preferences.style != .verbatim ? stages.tagged : nil,
                             cleaned: session.usesCleanup && session.preferences.style != .verbatim ? stages.cleaned : nil,
                             translated: translated,
                             formatted: formatted

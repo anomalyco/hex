@@ -505,7 +505,7 @@ final class AppleIntelligenceCleaner: TranscriptCleaning {
         within budget: Duration
     ) async -> String? {
         guard !Task.isCancelled else { return nil }
-        let gate = CleanupOnceGate()
+        let gate = OnceGate()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<String?, Never>) in
                 let work = Task { @MainActor in
@@ -526,69 +526,13 @@ final class AppleIntelligenceCleaner: TranscriptCleaning {
                         continuation.resume(returning: nil)
                     }
                 }
-                gate.attach(work: work, timeout: timeout, continuation: continuation)
+                gate.attach(work: work, timeout: timeout) {
+                    continuation.resume(returning: nil)
+                }
             }
         } onCancel: {
             gate.cancel()
         }
     }
     #endif
-}
-
-/// Resumes a cleanup race exactly once, whichever of the model, the budget, or cancellation
-/// finishes first, and lets cancellation reach the model work.
-private final class CleanupOnceGate: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
-    private var cancelled = false
-    private var work: Task<Void, Never>?
-    private var timeout: Task<Void, Never>?
-    private var continuation: CheckedContinuation<String?, Never>?
-
-    /// Succeeds for the first caller only.
-    func claim() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return claimLocked()
-    }
-
-    private func claimLocked() -> Bool {
-        guard !claimed else { return false }
-        claimed = true
-        return true
-    }
-
-    /// The continuation and both tasks only exist inside the race, after `onCancel` may
-    /// already have run, so a late registration resumes and cancels immediately.
-    func attach(
-        work: Task<Void, Never>,
-        timeout: Task<Void, Never>,
-        continuation: CheckedContinuation<String?, Never>
-    ) {
-        lock.lock()
-        self.work = work
-        self.timeout = timeout
-        self.continuation = continuation
-        let cancelNow = cancelled && claimLocked()
-        lock.unlock()
-        guard cancelNow else { return }
-        work.cancel()
-        timeout.cancel()
-        continuation.resume(returning: nil)
-    }
-
-    /// Called from the caller's cancellation handler, which may run before `attach`.
-    func cancel() {
-        lock.lock()
-        cancelled = true
-        let work = self.work
-        let timeout = self.timeout
-        let continuation = self.continuation
-        let resumeNow = continuation != nil && claimLocked()
-        lock.unlock()
-        guard resumeNow, let work, let timeout, let continuation else { return }
-        work.cancel()
-        timeout.cancel()
-        continuation.resume(returning: nil)
-    }
 }

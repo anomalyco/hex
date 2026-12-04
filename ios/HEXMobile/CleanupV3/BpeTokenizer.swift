@@ -1,12 +1,11 @@
 import Foundation
 
-/// Hugging Face byte-level BPE tokenizer, read from a model folder's `tokenizer.json`.
+/// Hugging Face byte-level BPE tokenizer (`src/dictation/cleanup/v2/bpe.rs`).
 ///
-/// Mirrors `src/dictation/cleanup/v2/bpe.rs`: each word is encoded independently
-/// (`is_split_into_words`, `add_prefix_space = false`): NFC normalization, leftmost-longest
-/// added-token extraction, GPT-2 regex pre-tokenization, byte-level symbol mapping, and
-/// lowest-rank-first BPE merges. Words are packed into whole-word windows bounded by
-/// `maxTokens` with `[CLS]` and `[SEP]`, reading each word at its first sub-token.
+/// Encodes each word independently (`is_split_into_words`, `add_prefix_space = false`):
+/// NFC normalization, leftmost-longest added-token extraction, GPT-2 regex pre-tokenization,
+/// byte-level symbol mapping, and lowest-rank-first BPE merges. Packs words into overlapping
+/// whole-word windows with optional ASR/style prefix tokens after `[CLS]`.
 nonisolated final class BpeTokenizer: Sendable {
     enum TokenizerError: Error, Equatable, LocalizedError {
         case unreadable(String)
@@ -17,19 +16,18 @@ nonisolated final class BpeTokenizer: Sendable {
         var errorDescription: String? {
             switch self {
             case .unreadable(let message):
-                "The cleanup tokenizer is unreadable: \(message)"
+                "the cleanup tokenizer is unreadable: \(message)"
             case .unsupported(let what):
-                "The cleanup tokenizer's \(what) is not supported"
+                "the cleanup tokenizer's \(what) is not supported"
             case .missingByte:
-                "The cleanup tokenizer is missing a byte"
+                "the cleanup tokenizer is missing a byte"
             case .missingSpecialToken(let name):
-                "The cleanup tokenizer has no \(name)"
+                "cleanup tokenizer lacks special token \(name)"
             }
         }
     }
 
-    /// One model run's worth of whole words: token IDs between `[CLS]` and `[SEP]`, and
-    /// each covered word's first sub-token index inside `inputIDs`.
+    /// One model window's worth of whole words (`bpe::Window`).
     struct Window: Equatable, Sendable {
         let wordRange: Range<Int>
         let inputIDs: [Int32]
@@ -88,13 +86,11 @@ nonisolated final class BpeTokenizer: Sendable {
         let merged: UInt32
     }
 
-    /// GPT-2's pre-tokenizer pattern (matches `bpe.rs`'s `PIECES`).
     private static let piecesRegex: NSRegularExpression = {
         let pattern = "'s|'t|'re|'ve|'m|'ll|'d| ?\\p{L}+| ?\\p{N}+| ?[^\\s\\p{L}\\p{N}]+|\\s+"
         return try! NSRegularExpression(pattern: pattern, options: [])
     }()
 
-    /// GPT-2's bijective mapping from 0...255 bytes to printable Unicode scalars.
     static let byteChars: [Unicode.Scalar] = {
         var chars = [Unicode.Scalar](repeating: Unicode.Scalar(0), count: 256)
         var next: UInt32 = 256
@@ -219,12 +215,18 @@ nonisolated final class BpeTokenizer: Sendable {
         )
     }
 
-    /// Looks up a single vocabulary token ID (useful in tests).
     func tokenID(for token: String) -> UInt32? {
         vocab[token]
     }
 
-    /// Encodes one whitespace-free word into BPE token IDs.
+    func prefixID(_ token: String) throws -> Int32 {
+        guard let found = addedTokens.first(where: { $0.content == token }),
+              let id = Int32(exactly: found.id) else {
+            throw TokenizerError.missingSpecialToken(token)
+        }
+        return id
+    }
+
     func encodeWord(_ word: String) -> [UInt32] {
         let normalized = word.precomposedStringWithCanonicalMapping
         var ids: [UInt32] = []
@@ -266,48 +268,50 @@ nonisolated final class BpeTokenizer: Sendable {
         return ids
     }
 
-    /// Packs a line's words into whole-word windows, each at most `maxTokens` long
-    /// including `[CLS]` and `[SEP]`. A single word longer than one window is truncated to fit.
-    func windows(for words: [String], maxTokens: Int = 512) -> [Window] {
+    /// Overlapping whole-word windows (`bpe.rs::overlapping`).
+    func overlapping(
+        words: [String],
+        maxTokens: Int = 512,
+        prefix: [Int32] = [],
+        overlap: Int = 16
+    ) -> [Window] {
         guard !words.isEmpty else { return [] }
-        let room = max(1, max(0, maxTokens - 2))
-        var result: [Window] = []
-        var currentStart = 0
-        var currentEnd = 0
-        var currentIDs: [Int32] = [Int32(clsID)]
-        var currentFirst: [Int] = []
-
-        for (index, word) in words.enumerated() {
+        let room = max(1, max(0, maxTokens - (2 + prefix.count)))
+        let encoded: [[UInt32]] = words.map { word in
             var ids = encodeWord(word)
             if ids.count > room {
                 ids.removeSubrange(room...)
             }
-            if (currentIDs.count - 1) + ids.count > room && !currentFirst.isEmpty {
-                currentIDs.append(Int32(sepID))
-                result.append(Window(
-                    wordRange: currentStart..<currentEnd,
-                    inputIDs: currentIDs,
-                    firstTokenPositions: currentFirst
-                ))
-                currentStart = index
-                currentEnd = index
-                currentIDs = [Int32(clsID)]
-                currentFirst = []
-            }
-            currentFirst.append(currentIDs.count)
-            currentIDs.append(contentsOf: ids.map { Int32($0) })
-            currentEnd = index + 1
+            return ids
         }
 
-        if !currentFirst.isEmpty {
-            currentIDs.append(Int32(sepID))
-            result.append(Window(
-                wordRange: currentStart..<currentEnd,
-                inputIDs: currentIDs,
-                firstTokenPositions: currentFirst
+        var windows: [Window] = []
+        var start = 0
+        while start < words.count {
+            var ids: [Int32] = [Int32(clsID)]
+            ids.append(contentsOf: prefix)
+            var first: [Int] = []
+            var end = start
+            var used = 0
+            while end < words.count && used + encoded[end].count <= room {
+                first.append(ids.count)
+                ids.append(contentsOf: encoded[end].map { Int32($0) })
+                used += encoded[end].count
+                end += 1
+            }
+            ids.append(Int32(sepID))
+            windows.append(Window(
+                wordRange: start..<end,
+                inputIDs: ids,
+                firstTokenPositions: first
             ))
+            if end == words.count {
+                break
+            }
+            let back = min(overlap, max(0, (end - start) - 1))
+            start = max(start + 1, end - back)
         }
-        return result
+        return windows
     }
 
     private func encodeText(_ text: String, into ids: inout [UInt32]) {
