@@ -1,26 +1,16 @@
 //! Labs › Unified capture (macOS): the finer crosshair, lighter veil with
-//! corner ticks, compact readout, and bottom capture bar drawn inside the
-//! picker overlay.
+//! corner ticks, compact readout, and the capture bar under the menu bar,
+//! drawn inside the picker overlay.
 
 use std::time::Duration;
 
-#[cfg(target_os = "macos")]
-use rune::{Cursor, Tx};
 use rune::{El, Live, Spring, TextStyle, Transition, el, row, text};
 
 #[cfg(target_os = "macos")]
 use super::super::toolbar;
 use super::super::{flow::Mode, glass, surface};
-#[cfg(target_os = "macos")]
-use super::super::{
-    surface::Id,
-    view::{label, mark},
-};
+use super::unified_bar::bar;
 use super::{BADGE_H, BADGE_PX, Badge, FADE, Kind, POINTER_GAP, PickerState, REACH, WINDOW_RADIUS};
-#[cfg(target_os = "macos")]
-use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE};
-#[cfg(target_os = "macos")]
-use crate::desktop::i18n::tr;
 #[cfg(target_os = "macos")]
 use crate::rune_ui::controls::CAPSULE;
 use crate::rune_ui::controls::Paint;
@@ -37,7 +27,7 @@ pub(crate) enum Look {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AnnotateAim {
     /// Windows have not loaded yet, or the pointer has only been seen over the
-    /// bottom capture bar since opening or crossing displays.
+    /// capture bar since opening or crossing displays.
     #[default]
     Unresolved,
     /// Windows loaded and the pointer is over empty desktop.
@@ -66,7 +56,9 @@ pub(crate) enum BarAction {
     SystemAudio(bool),
     Dragging(bool),
     MenuOpen(bool),
-    Dock(Option<(Option<u32>, f32)>),
+    /// The bar's display, that display's width, and how far from its top
+    /// the bar sits; none once the picker closes.
+    Dock(Option<(Option<u32>, f32, f32)>),
 }
 
 /// The unified capture bar's state inside [`PickerState`].
@@ -99,12 +91,7 @@ const SCREEN_RING: f32 = 1.5;
 pub(super) const READOUT_H: f32 = 18.0;
 pub(super) const READOUT_PX: f32 = 6.0;
 pub(super) const READOUT_GAP: f32 = 12.0;
-#[cfg(target_os = "macos")]
-const KEYCAP: f32 = 20.0;
-/// The keycap sits concentric in its 32 pt button: radius 10 - 6 = `radius.sm`.
-#[cfg(target_os = "macos")]
-const KEYCAP_INSET: f32 = (toolbar::TOOL_H - KEYCAP) * 0.5;
-/// Footprint of the unified capture bar in the bottom overlay dock.
+/// Footprint of the unified capture bar in the overlay dock.
 #[cfg(target_os = "macos")]
 pub(crate) const BAR_SIZE: (f32, f32) = (toolbar::SIZE.0, CAPSULE.island_h);
 
@@ -191,11 +178,17 @@ impl super::PickerOverlay {
     }
 
     /// The bar aims a screenshot or a recording now, as a click on that
-    /// segment does (⌘⇧4 and ⌘⇧5 while it's open).
+    /// segment does (⌘⇧4, ⌘⇧5 and Tab while it's open), if `current()` still
+    /// holds on the main thread. Its segment moves over rather than jumps.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn set_bar_purpose(&self, purpose: BarPurpose) {
+    pub(crate) fn set_bar_purpose_if(
+        &self,
+        purpose: BarPurpose,
+        current: impl FnOnce() -> bool + Send + 'static,
+    ) {
         self.overlay.update(move |s, tx| {
-            if let Some(bar) = &mut s.unified
+            if current()
+                && let Some(bar) = &mut s.unified
                 && bar.purpose != purpose
             {
                 bar.purpose = purpose;
@@ -556,268 +549,4 @@ pub(super) fn finish_view(
     root.child(layer.child(badge(gp, &s.badge, &s.badge_alpha, reduced)))
         .child(pointer)
         .child(bar(gp, s, bar_state))
-}
-
-#[cfg(not(target_os = "macos"))]
-pub(super) fn bar(_p: Paint, _s: &PickerState, _bar: &Bar) -> El {
-    el()
-}
-
-/// The unified capture bar resting at the bottom of the display.
-#[cfg(target_os = "macos")]
-pub(super) fn bar(p: Paint, s: &PickerState, bar: &Bar) -> El {
-    let k = p.k;
-    let [w, h] = s.scene.size;
-    let visible = s.scene.on && s.aim.as_ref().is_none_or(|aim| aim.drag.is_none());
-    let mut island = row()
-        .key("unified-island")
-        .h(CAPSULE.island_h)
-        .px(CAPSULE.chip_inset)
-        .gap(2.0)
-        .center_y()
-        .radius(CAPSULE.radius);
-    if glass::on() {
-        island = glass::shell(island, glass::Lift::Pill);
-    } else {
-        island = island.fill(k.c.bg_base).border(p.hair, k.c.border_weak);
-        for shadow in &k.elevation.overlay {
-            island = island.box_shadow(*shadow);
-        }
-    }
-    let purpose = if bar.annotate {
-        bar.purpose
-    } else {
-        BarPurpose::Shot
-    };
-    island = island.child(close_button(p));
-    if bar.annotate {
-        island = island.child(purpose_track(p, purpose).ml(toolbar::GROUP_GAP));
-    }
-    island = island.child(target_track(p, s, purpose).ml(toolbar::GROUP_GAP));
-    if bar.annotate && purpose == BarPurpose::Record {
-        island = island.child(sound_button(p, bar).ml(toolbar::GROUP_GAP));
-    }
-    if bar.annotate {
-        island = island.child(annotate_button(p).ml(toolbar::GROUP_GAP));
-    }
-    let island = island
-        .role("group")
-        .label(tr("Capture bar"))
-        .hit()
-        .cursor(Cursor::Default)
-        .on_background_press(|_: &mut PickerState| {})
-        .on_hover_change(|s: &mut PickerState, inside, tx| {
-            if let Some(bar) = &mut s.unified
-                && bar.over != inside
-            {
-                bar.over = inside;
-                tx.instant();
-            }
-        })
-        .opacity(if visible { 1.0 } else { 0.0 })
-        .opacity_motion(FADE);
-    row()
-        .key("unified-bar")
-        .absolute(0.0, h - toolbar::MARGIN - CAPSULE.island_h)
-        .size(w, CAPSULE.island_h)
-        .center()
-        .child(island)
-}
-
-#[cfg(target_os = "macos")]
-fn close_button(p: Paint) -> El {
-    row()
-        .key("close")
-        .size(toolbar::TOOL_H, toolbar::TOOL_H)
-        .center()
-        .radius(toolbar::TOOL_RADIUS)
-        .hover(p.k.c.hover)
-        .press(p.k.c.pressed)
-        .child(
-            rune::icon(p.k.glyph.close, toolbar::ICON)
-                .color(p.muted())
-                .a11y_hidden(),
-        )
-        .role("button")
-        .label(tr("Close"))
-        .help(tr("Close"))
-        .hit()
-        .on_press(|s: &mut PickerState| s.bar_act(BarAction::Close))
-}
-
-#[cfg(target_os = "macos")]
-fn purpose_track(p: Paint, active: BarPurpose) -> El {
-    let mut track = toolbar::track(p, "purpose", tr("Capture"));
-    for (purpose, key, name) in [
-        (BarPurpose::Shot, "shot", tr("Screenshot")),
-        (BarPurpose::Record, "record", tr("Record")),
-    ] {
-        let on = active == purpose;
-        let fg = if on { p.text() } else { p.muted() };
-        let mut seg = toolbar::segment(p, on)
-            .key(key)
-            .px(12.0)
-            .center()
-            .child(label(name, surface::medium(), fg).a11y_hidden());
-        if !on {
-            seg = seg.hover(p.k.c.hover).press(p.k.c.pressed);
-        }
-        track = track.child(seg.role("radio").label(name).checked(on).hit().on_press(
-            move |s: &mut PickerState| {
-                s.bar_act(BarAction::Purpose(purpose));
-            },
-        ));
-    }
-    track
-}
-
-#[cfg(target_os = "macos")]
-fn target_track(p: Paint, s: &PickerState, purpose: BarPurpose) -> El {
-    let active = s.want.or_else(|| s.aim.as_ref().map(|aim| aim.mode));
-    let group_name = match purpose {
-        BarPurpose::Shot => tr("Screenshot"),
-        BarPurpose::Record => tr("Record"),
-    };
-    let mut track = toolbar::track(p, "targets", group_name);
-    for (mode, key, name) in [
-        (Mode::Area, "area", tr("Area")),
-        (Mode::Window, "window", tr("Window")),
-        (Mode::Screen, "screen", tr("Full screen")),
-    ] {
-        let on = active == Some(mode);
-        let fg = if on { p.text() } else { p.muted() };
-        let mut seg = toolbar::segment(p, on)
-            .key(key)
-            .w(toolbar::SEGMENT.0)
-            .center()
-            .child(mark(Id::Mode(mode), toolbar::KIND_ICON, fg).a11y_hidden());
-        if !on {
-            seg = seg.hover(p.k.c.hover).press(p.k.c.pressed);
-        }
-        track = track.child(
-            seg.role("radio")
-                .label(name)
-                .help(name)
-                .checked(on)
-                .hit()
-                .on_press(move |s: &mut PickerState| {
-                    s.bar_act(BarAction::Target(mode));
-                }),
-        );
-    }
-    track
-}
-
-#[cfg(target_os = "macos")]
-fn sound_button(p: Paint, bar: &Bar) -> El {
-    let microphone = bar.microphone != RECORD_MICROPHONE_NONE;
-    let mic_label = match bar.microphone.as_str() {
-        RECORD_MICROPHONE_NONE => tr("No microphone"),
-        RECORD_MICROPHONE_DEFAULT => tr("Microphone"),
-        name => name,
-    };
-    let name = match (microphone, bar.system_audio) {
-        (true, true) => format!("{mic_label}, {}", tr("Computer audio")),
-        (true, false) => mic_label.to_owned(),
-        (false, true) => tr("Computer audio").to_owned(),
-        (false, false) => tr("No microphone").to_owned(),
-    };
-    let fg = if microphone || bar.system_audio {
-        p.text()
-    } else {
-        p.muted()
-    };
-    let glyph = if microphone {
-        &crate::rune_ui::icons::MIC
-    } else {
-        &crate::rune_ui::icons::MIC_OFF
-    };
-    let mut button = toolbar::menu_button(p, "audio", name)
-        .child(rune::icon(glyph, toolbar::ICON).color(fg).a11y_hidden());
-    if bar.system_audio {
-        button = button.child(
-            rune::icon(&rune_theme_opencode::icons::WAVEFORM, toolbar::WAVEFORM)
-                .color(fg)
-                .a11y_hidden(),
-        );
-    }
-    button
-        .child(toolbar::chevron(p).a11y_hidden())
-        .on_press_tx(|s: &mut PickerState, tx| audio_menu(s, tx))
-}
-
-#[cfg(target_os = "macos")]
-fn audio_menu(s: &mut PickerState, tx: &mut Tx) {
-    let menu = {
-        let Some(bar) = &mut s.unified else {
-            return;
-        };
-        let microphones = bar.microphones.as_deref().unwrap_or(&[]);
-        let menu = toolbar::audio_popup(&bar.microphone, microphones, bar.system_audio);
-        bar.menu_open = true;
-        menu
-    };
-    s.bar_act(BarAction::MenuOpen(true));
-    tx.popup_menu(menu, "audio", |s: &mut PickerState, picked, _| {
-        if let Some(bar) = &mut s.unified {
-            bar.menu_open = false;
-        }
-        s.bar_act(BarAction::MenuOpen(false));
-        let Some(bar) = &mut s.unified else {
-            return;
-        };
-        let action = match toolbar::audio_choice(picked, bar.system_audio) {
-            Some(toolbar::AudioChoice::SystemAudio(on)) => {
-                bar.system_audio = on;
-                BarAction::SystemAudio(on)
-            }
-            Some(toolbar::AudioChoice::Microphone(name)) => {
-                bar.microphone.clone_from(&name);
-                BarAction::Microphone(name)
-            }
-            None => return,
-        };
-        s.bar_act(action);
-    });
-}
-
-#[cfg(target_os = "macos")]
-fn annotate_button(p: Paint) -> El {
-    let k = p.k;
-    let keycap = row()
-        .size(KEYCAP, KEYCAP)
-        .center()
-        .radius(k.radius.sm)
-        .fill(k.c.layer_02)
-        .a11y_hidden()
-        .child(
-            text("⇧")
-                .font(k.ty.small_medium)
-                .color(p.muted())
-                .group_color(p.text()),
-        );
-    row()
-        .key("annotate")
-        .h(toolbar::TOOL_H)
-        .pl(KEYCAP_INSET)
-        .pr(12.0)
-        .gap(KEYCAP_INSET)
-        .center_y()
-        .radius(toolbar::TOOL_RADIUS)
-        .hover_group()
-        .hover(k.c.hover)
-        .press(k.c.pressed)
-        .child(keycap)
-        .child(
-            text(tr("Annotate"))
-                .font(p.row_title())
-                .color(p.muted())
-                .group_color(p.text())
-                .a11y_hidden(),
-        )
-        .role("button")
-        .label(tr("Annotate"))
-        .help(tr("Hold Shift to annotate"))
-        .hit()
-        .on_press(|s: &mut PickerState| s.bar_act(BarAction::Annotate))
 }

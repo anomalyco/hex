@@ -15,7 +15,9 @@
 //! edge of the display around the target, so it moves with the target in
 //! one piece.
 
+pub(crate) mod bar_place;
 pub(crate) mod unified;
+mod unified_bar;
 #[cfg(all(test, target_os = "macos"))]
 mod unified_tests;
 
@@ -481,6 +483,8 @@ pub(crate) struct PickerState {
     screen_label: &'static str,
     /// Labs › Unified capture bar state; `None` draws the classic picker.
     pub(super) unified: Option<unified::Bar>,
+    /// Where that bar rests on its display.
+    pub(super) bar_place: bar_place::BarPlace,
     /// Window under the pointer for Shift-to-Annotate when unified is active.
     pub(super) annotate: Arc<Mutex<unified::AnnotateAim>>,
 }
@@ -505,6 +509,7 @@ impl PickerState {
             backdrop: false,
             screen_label: FULL_SCREEN,
             unified: None,
+            bar_place: bar_place::BarPlace::default(),
             annotate: Arc::default(),
         }
     }
@@ -737,7 +742,7 @@ impl PickerState {
         // next poll.
         self.set_unified_drag(false);
         self.reset_unified_over();
-        self.bar_act(unified::BarAction::Dock(Some((display_id, display[2]))));
+        self.place_bar(display_id, display);
         self.scene.on = false;
         self.restage();
         self.lifecycle = Lifecycle::Opening;
@@ -793,11 +798,15 @@ impl PickerState {
         self.set_unified_drag(false);
         match want {
             Some(Mode::Iphone) | None => {
+                if let Some(overlay) = &self.overlay {
+                    overlay.set_input(OverlayInput::None);
+                }
                 *self.shortcut.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) =
                     unified::AnnotateAim::Unresolved;
                 self.reset_unified_over();
                 self.bar_act(unified::BarAction::Dock(None));
+                self.bar_place = bar_place::BarPlace::default();
                 self.scene.on = false;
                 self.lifecycle = match self.lifecycle {
                     Lifecycle::Closed | Lifecycle::PickedHidden { .. } => Lifecycle::Closed,
@@ -843,10 +852,13 @@ impl PickerState {
                     self.load_windows();
                 }
                 if needs_open {
-                    if let Some(aim) = &mut self.aim {
+                    if let Some(display) = self.aim.as_ref().map(|aim| aim.display) {
                         // Headless: the display stays.
-                        aim.mode = mode;
-                        aim.drag = None;
+                        self.place_bar(None, display);
+                        if let Some(aim) = &mut self.aim {
+                            aim.mode = mode;
+                            aim.drag = None;
+                        }
                         self.scene.on = false;
                         self.restage();
                         self.lifecycle = Lifecycle::Opening;
@@ -950,6 +962,11 @@ pub(crate) fn poll(s: &mut PickerState, now: f64, tx: &mut Tx) -> bool {
         if !s.unified_menu_open() && now - s.looked >= DISPLAY_EVERY.as_secs_f64() {
             s.looked = now;
             changed |= s.place(mode, tx);
+            // The bar steps below a capsule that came up in its place.
+            if s.dock_bar() {
+                tx.animated();
+                changed = true;
+            }
         }
         tx.wake_after(DISPLAY_EVERY);
     }

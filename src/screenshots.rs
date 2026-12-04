@@ -400,7 +400,14 @@ fn picked(action: Action) {
         show(id, None);
         purpose
     };
+    finish_pick(purpose, target);
+}
+
+fn finish_pick(purpose: picker::Purpose, target: CaptureTarget) {
     if purpose == picker::Purpose::Record {
+        if !unified::can_capture() {
+            return;
+        }
         dim::expect(target);
         let clip = crate::capture_host::CaptureControl::Command(
             crate::capture_host::CaptureCommand::Clip(target),
@@ -731,8 +738,12 @@ enum Effect {
     /// The record shortcut: opens the picker to record, or stops.
     Record,
     /// Labs › Unified capture, its picker open: the shortcut is the bar's
-    /// own Screenshot or Record.
+    /// own Screenshot or Record, and pressed again steps its scope on.
     Purpose(picker::Purpose),
+    /// Tab with that picker open: its bar flips between the two.
+    Flip,
+    /// Return with that picker open: captures the full screen.
+    FullScreen,
     /// Labs › Unified capture's ⌘⇧6: Annotate, from the open picker or
     /// from nothing.
     Annotate,
@@ -746,8 +757,9 @@ enum Effect {
     Card(CardKey),
 }
 
-/// The shortcuts the tap matches: a screenshot, a recording, and with Labs
-/// › Unified capture on (`unified`), Annotate.
+/// The shortcuts the tap matches: a screenshot, a recording, and Annotate.
+/// `unified` is whether the picker open or opening is Labs › Unified
+/// capture's, whose bar takes all three, and Tab.
 #[derive(Clone, Copy, Debug, Default)]
 struct Shortcuts {
     shot: Option<RuntimeHotkey>,
@@ -759,6 +771,7 @@ struct Shortcuts {
 const ESCAPE: u16 = 53;
 const SPACE: u16 = 49;
 const RETURN: u16 = 36;
+const TAB: u16 = 48;
 const KEY_C: u16 = 8;
 const KEY_S: u16 = 1;
 const KEY_E: u16 = 14;
@@ -853,7 +866,11 @@ impl Taken {
             ESCAPE if matches!(open, Open::PickerAsking | Open::Picker) => Effect::Cancel,
             ESCAPE if matches!(open, Open::ToolbarLoading | Open::Toolbar) => Effect::CloseToolbar,
             RETURN if open == Open::Toolbar && alone => Effect::RecordNow,
+            RETURN if open == Open::Picker && shortcuts.unified && alone => Effect::FullScreen,
             SPACE if open == Open::Picker => Effect::Toggle,
+            // The unified bar's alone: the classic picker, a menu open on
+            // the bar, and ⌘Tab and its like never give it up.
+            TAB if open == Open::Picker && shortcuts.unified && alone => Effect::Flip,
             code if card && open == Open::Nothing => match card_key(code, key.flags) {
                 Some(card) => Effect::Card(card),
                 None => return (Take::No, Effect::None),
@@ -880,8 +897,12 @@ static TAKEN: std::sync::Mutex<Taken> = std::sync::Mutex::new(Taken(0));
 /// Clears held-key and Shift-edge state when macOS temporarily disables the
 /// session event tap, since releases during the gap never arrive.
 pub(crate) fn reset_tap() {
+    reset_tap_with(scrawl_capture::capture::modifier_flags());
+}
+
+fn reset_tap_with(flags: u64) {
     TAKEN.lock().unwrap_or_else(|error| error.into_inner()).0 = 0;
-    shift::arm(scrawl_capture::capture::modifier_flags());
+    shift::arm(flags);
 }
 
 /// The session tap's key, on its thread. Does nothing while the Lab is
@@ -892,11 +913,12 @@ pub(crate) fn key(key: Key) -> Take {
     if taken.0 == 0 && open == Open::Nothing && !crate::labs::screenshots() {
         return Take::No;
     }
+    let lab = crate::labs::unified_capture();
     let shortcuts = Shortcuts {
         shot: crate::app_settings::screenshot_hotkey(),
         record: crate::app_settings::screenshot_record_hotkey(),
         annotate: crate::app_settings::screenshot_annotate_hotkey(),
-        unified: crate::labs::unified_capture(),
+        unified: front().takes_bar_keys(lab),
     };
     let (take, effect) = taken.decide(
         key,
@@ -914,7 +936,9 @@ pub(crate) fn key(key: Key) -> Take {
         Effect::Record => {
             record();
         }
-        Effect::Purpose(purpose) => unified::switch(purpose),
+        Effect::Purpose(purpose) => unified::chord(purpose),
+        Effect::Flip => unified::flip(),
+        Effect::FullScreen => unified::capture_full_screen(),
         Effect::Annotate => unified::annotate_shortcut(),
         Effect::Cancel => cancel(),
         Effect::Toggle => toggle(),
@@ -1153,6 +1177,105 @@ mod tests {
             taken.decide(release(ESCAPE), hotkey(), Open::Nothing, false, false),
             (Take::Only, Effect::None)
         );
+    }
+
+    #[test]
+    fn tab_flips_the_open_unified_picker_and_passes_everywhere_else() {
+        const SHIFT: u64 = 0x2_0000;
+        let mut taken = Taken::default();
+        assert_eq!(
+            taken.decide(press(TAB, 0), unified(), Open::Picker, false, false),
+            (Take::AfterListener, Effect::Flip)
+        );
+        // Held, it flips once, and its release goes with it.
+        let held = Key {
+            repeat: true,
+            ..press(TAB, 0)
+        };
+        assert_eq!(
+            taken.decide(held, unified(), Open::Picker, false, false),
+            (Take::AfterListener, Effect::None)
+        );
+        assert_eq!(
+            taken.decide(release(TAB), unified(), Open::Nothing, false, false),
+            (Take::AfterListener, Effect::None)
+        );
+        // The classic picker, a menu open on the bar, a picker still asking,
+        // the recording toolbar and nothing at all leave Tab to the app.
+        let pass = (Take::No, Effect::None);
+        assert_eq!(
+            taken.decide(press(TAB, 0), hotkey(), Open::Picker, false, false),
+            pass
+        );
+        for open in [
+            Open::PickerMenu,
+            Open::PickerAsking,
+            Open::Toolbar,
+            Open::ToolbarMenu,
+            Open::Nothing,
+        ] {
+            assert_eq!(
+                taken.decide(press(TAB, 0), unified(), open, false, false),
+                pass,
+                "{open:?}"
+            );
+        }
+        // ⌘Tab still switches apps, and Shift stays Annotate's.
+        for flags in [COMMAND, SHIFT, COMMAND_SHIFT] {
+            assert_eq!(
+                taken.decide(press(TAB, flags), unified(), Open::Picker, false, false),
+                pass
+            );
+        }
+        // Shortcuts paused: Tab passes, as every key does.
+        assert_eq!(
+            taken.decide(press(TAB, 0), unified(), Open::Picker, false, true),
+            pass
+        );
+        assert_eq!(taken.0, 0, "nothing left held");
+    }
+
+    #[test]
+    fn return_captures_full_screen_in_open_unified_picker_and_passes_elsewhere() {
+        const SHIFT: u64 = 0x2_0000;
+        let mut taken = Taken::default();
+        assert_eq!(
+            taken.decide(press(RETURN, 0), unified(), Open::Picker, false, false),
+            (Take::AfterListener, Effect::FullScreen)
+        );
+        let held = Key {
+            repeat: true,
+            ..press(RETURN, 0)
+        };
+        assert_eq!(
+            taken.decide(held, unified(), Open::Picker, false, false),
+            (Take::AfterListener, Effect::None)
+        );
+        assert_eq!(
+            taken.decide(release(RETURN), unified(), Open::Nothing, false, false),
+            (Take::AfterListener, Effect::None)
+        );
+
+        let pass = (Take::No, Effect::None);
+        // Classic picker, open menu on bar, permission still asking, or modifiers pass Return.
+        assert_eq!(
+            taken.decide(press(RETURN, 0), hotkey(), Open::Picker, false, false),
+            pass
+        );
+        for open in [Open::PickerMenu, Open::PickerAsking, Open::ToolbarMenu] {
+            assert_eq!(
+                taken.decide(press(RETURN, 0), unified(), open, false, false),
+                pass,
+                "{open:?}"
+            );
+        }
+        for flags in [COMMAND, SHIFT, COMMAND_SHIFT] {
+            assert_eq!(
+                taken.decide(press(RETURN, flags), unified(), Open::Picker, false, false),
+                pass
+            );
+        }
+        assert_eq!(taken.0, 0);
     }
 
     #[test]
@@ -1425,9 +1548,15 @@ mod tests {
 
     #[test]
     fn reset_tap_clears_swallowed_keys_dropped_while_tap_was_disabled() {
+        const SHIFT: u64 = 0x2_0000;
         TAKEN.lock().unwrap().0 = 1u128 << ESCAPE;
-        reset_tap();
+        reset_tap_with(SHIFT);
         assert_eq!(TAKEN.lock().unwrap().0, 0);
+        assert!(
+            !shift::watch_flags(SHIFT, true),
+            "Shift already held when tap re-enables does not false-trigger Annotate"
+        );
+        shift::arm(0);
         assert_eq!(
             key(release(ESCAPE)),
             Take::No,

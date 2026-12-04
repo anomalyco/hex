@@ -25,9 +25,9 @@ mod card;
 pub(crate) mod editor;
 pub(crate) mod files;
 mod flight;
-mod shutter;
 #[cfg(target_os = "macos")]
 mod mac_drop;
+mod shutter;
 #[cfg(target_os = "macos")]
 mod trash_drop;
 mod trash_motion;

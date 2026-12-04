@@ -70,6 +70,16 @@ impl PickMode {
         }
     }
 
+    /// The scope a repeated shortcut steps on to: an area, a window, the
+    /// full screen, and round again.
+    pub(super) fn next(self) -> Self {
+        match self {
+            Self::Area => Self::Window,
+            Self::Window => Self::Screen,
+            Self::Screen => Self::Area,
+        }
+    }
+
     pub(super) fn into_mode(self) -> Mode {
         match self {
             Self::Area => Mode::Area,
@@ -93,6 +103,15 @@ impl PickMode {
 pub(super) struct Intent {
     pub(super) purpose: Purpose,
     pub(super) mode: PickMode,
+}
+
+/// What ⌘⇧4 or ⌘⇧5 did to the unified picker `id`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Chord {
+    /// It's for the shortcut's purpose now, aiming as it did.
+    Purpose(u64),
+    /// It was for that purpose already: it aims with the next scope.
+    Scope(u64, PickMode),
 }
 
 /// Result of resolving Screen Recording permission for a pending picker open.
@@ -293,6 +312,67 @@ impl Front {
         Some(*id)
     }
 
+    /// Whether the picker open or opening is Labs › Unified capture's, whose
+    /// bar takes ⌘⇧4, ⌘⇧5, ⌘⇧6 and Tab. An open one is what it opened as,
+    /// whatever the Lab says since; one still asking opens as the Lab
+    /// (`lab`) says.
+    pub(super) fn takes_bar_keys(&self, lab: bool) -> bool {
+        match self.state {
+            State::PickerReady { unified, .. } => unified,
+            _ => lab,
+        }
+    }
+
+    /// ⌘⇧4 or ⌘⇧5, `purpose`'s own shortcut, with the unified picker open or
+    /// still asking. The other purpose's shortcut switches the picker to
+    /// this one and keeps its scope; this purpose's own steps an open
+    /// picker's scope on ([`PickMode::next`]). One still asking only opens
+    /// on the purpose: there's no scope to see change yet.
+    pub(super) fn picker_chord(&mut self, purpose: Purpose) -> Option<Chord> {
+        match &mut self.state {
+            State::PickerAsking { id, intent } => {
+                intent.purpose = purpose;
+                Some(Chord::Purpose(*id))
+            }
+            State::PickerReady {
+                id,
+                intent,
+                unified: true,
+                menu_open: false,
+            } => {
+                if intent.purpose == purpose {
+                    intent.mode = intent.mode.next();
+                    Some(Chord::Scope(*id, intent.mode))
+                } else {
+                    intent.purpose = purpose;
+                    Some(Chord::Purpose(*id))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Tab with the unified picker open and none of its menus: it's for the
+    /// other purpose now, aiming as it did. Never for a recording while
+    /// `record` is false (Annotate is off, or a capture records already).
+    pub(super) fn picker_flip(&mut self, record: bool) -> Option<(u64, Purpose)> {
+        let State::PickerReady {
+            id,
+            intent,
+            unified: true,
+            menu_open: false,
+        } = &mut self.state
+        else {
+            return None;
+        };
+        intent.purpose = match intent.purpose {
+            Purpose::Shot if record => Purpose::Record,
+            Purpose::Shot => return None,
+            Purpose::Record => Purpose::Shot,
+        };
+        Some((*id, intent.purpose))
+    }
+
     /// Forces an open unified picker back to `Purpose::Shot` when recording
     /// becomes unavailable (`capture.enabled` turned off or a capture started).
     pub(super) fn picker_force_shot(&mut self) -> Option<u64> {
@@ -339,6 +419,22 @@ impl Front {
 
     pub(super) fn picker_take(&mut self) -> Option<(u64, Purpose)> {
         let State::PickerReady { id, intent, .. } = self.state else {
+            return None;
+        };
+        self.state = State::Closed;
+        Some((id, intent.purpose))
+    }
+
+    /// Takes an open unified picker (with no menu open) for Return's
+    /// full-screen capture, transitioning atomically to `Closed`.
+    pub(super) fn picker_take_unified(&mut self) -> Option<(u64, Purpose)> {
+        let State::PickerReady {
+            id,
+            intent,
+            unified: true,
+            menu_open: false,
+        } = self.state
+        else {
             return None;
         };
         self.state = State::Closed;
@@ -473,6 +569,112 @@ mod tests {
         assert_eq!(front.picker_take(), Some((id, Purpose::Record)));
         assert_eq!(front.picker_set_purpose(Purpose::Shot), None);
     }
+
+    #[test]
+    fn a_repeated_shortcut_steps_the_scope_and_the_other_switches_purpose() {
+        assert_eq!(PickMode::Area.next(), PickMode::Window);
+        assert_eq!(PickMode::Window.next(), PickMode::Screen);
+        assert_eq!(PickMode::Screen.next(), PickMode::Area);
+
+        let mut front = Front::new();
+        assert_eq!(front.picker_chord(Purpose::Shot), None);
+        // Still asking: it opens on the purpose asked last, on the scope it
+        // was opened with, however often its own shortcut is pressed.
+        let id = front.begin_picker(Purpose::Shot, PickMode::Area).unwrap();
+        assert_eq!(front.picker_chord(Purpose::Shot), Some(Chord::Purpose(id)));
+        assert_eq!(
+            front.picker_permission(id, true, true),
+            PermissionOutcome::Allowed(Intent {
+                purpose: Purpose::Shot,
+                mode: PickMode::Area,
+            })
+        );
+
+        // ⌘⇧4 on a screenshot: Area → Window → Full screen → Area.
+        for scope in [PickMode::Window, PickMode::Screen, PickMode::Area] {
+            assert_eq!(
+                front.picker_chord(Purpose::Shot),
+                Some(Chord::Scope(id, scope))
+            );
+        }
+        // ⌘⇧5 on a screenshot switches to Record and keeps the scope.
+        assert_eq!(
+            front.picker_chord(Purpose::Shot),
+            Some(Chord::Scope(id, PickMode::Window))
+        );
+        assert_eq!(
+            front.picker_chord(Purpose::Record),
+            Some(Chord::Purpose(id))
+        );
+        // ⌘⇧5 on a recording: Window → Full screen → Area → Window.
+        for scope in [PickMode::Screen, PickMode::Area, PickMode::Window] {
+            assert_eq!(
+                front.picker_chord(Purpose::Record),
+                Some(Chord::Scope(id, scope))
+            );
+        }
+        // ⌘⇧4 on a recording switches back, the scope kept again.
+        assert_eq!(front.picker_chord(Purpose::Shot), Some(Chord::Purpose(id)));
+        assert_eq!(
+            front.picker_chord(Purpose::Shot),
+            Some(Chord::Scope(id, PickMode::Screen))
+        );
+        // Space still goes between an area and a window.
+        assert_eq!(front.picker_toggle(), Some((id, PickMode::Area)));
+        // A menu open on the bar keeps the shortcuts off it.
+        front.set_picker_menu(true);
+        assert_eq!(front.picker_chord(Purpose::Shot), None);
+        assert_eq!(front.picker_chord(Purpose::Record), None);
+        front.set_picker_menu(false);
+        assert_eq!(front.picker_take(), Some((id, Purpose::Shot)));
+
+        // The classic picker has no bar to step.
+        let classic = front.begin_picker(Purpose::Shot, PickMode::Area).unwrap();
+        front.picker_permission(classic, true, false);
+        assert_eq!(front.picker_chord(Purpose::Shot), None);
+        assert_eq!(front.picker_chord(Purpose::Record), None);
+        assert_eq!(front.picker_take(), Some((classic, Purpose::Shot)));
+    }
+
+    #[test]
+    fn tab_flips_the_open_unified_pickers_purpose_and_keeps_its_scope() {
+        let mut front = Front::new();
+        assert_eq!(front.picker_flip(true), None);
+        assert!(front.takes_bar_keys(true) && !front.takes_bar_keys(false));
+
+        // Still asking: nothing to flip yet, and it opens as the Lab says.
+        let id = front.begin_picker(Purpose::Shot, PickMode::Window).unwrap();
+        assert_eq!(front.picker_flip(true), None);
+        assert!(front.takes_bar_keys(true) && !front.takes_bar_keys(false));
+        front.picker_permission(id, true, true);
+        // Open, it's unified whatever the Lab says since.
+        assert!(front.takes_bar_keys(false));
+
+        assert_eq!(front.picker_flip(true), Some((id, Purpose::Record)));
+        assert_eq!(front.picker_flip(true), Some((id, Purpose::Shot)));
+        // Annotate off, or a capture recording: no Record to flip to, but a
+        // picker left on Record still flips back.
+        assert_eq!(front.picker_flip(false), None);
+        assert_eq!(front.picker_flip(true), Some((id, Purpose::Record)));
+        assert_eq!(front.picker_flip(false), Some((id, Purpose::Shot)));
+        // A menu open on the bar takes Tab itself.
+        front.set_picker_menu(true);
+        assert_eq!(front.picker_flip(true), None);
+        front.set_picker_menu(false);
+        // The scope it aims with never moved.
+        assert_eq!(
+            front.picker_set_mode(PickMode::Window),
+            Some((id, Purpose::Shot))
+        );
+        assert_eq!(front.picker_take(), Some((id, Purpose::Shot)));
+
+        // The classic picker never flips, with the Lab on or off.
+        let classic = front.begin_picker(Purpose::Shot, PickMode::Area).unwrap();
+        front.picker_permission(classic, true, false);
+        assert!(!front.takes_bar_keys(true));
+        assert_eq!(front.picker_flip(true), None);
+    }
+
     #[test]
     fn toolbar_is_not_open_before_permission_and_show_succeed() {
         let mut front = Front::new();
@@ -566,6 +768,24 @@ mod tests {
         // Classic record picker cancels cleanly when capture is disabled.
         let rec_id = front.begin_picker(Purpose::Record, PickMode::Area).unwrap();
         assert_eq!(front.cancel_record_picker(), Some(rec_id));
+        assert_eq!(front.open(|| false), Open::Nothing);
+
+        // Return's full-screen take succeeds only on an open unified picker with no menu open.
+        assert_eq!(front.picker_take_unified(), None);
+        let asking = front.begin_picker(Purpose::Shot, PickMode::Area).unwrap();
+        assert_eq!(front.picker_take_unified(), None);
+        front.picker_permission(asking, true, false);
+        assert_eq!(front.picker_take_unified(), None);
+        assert_eq!(front.picker_take(), Some((asking, Purpose::Shot)));
+
+        let uni = front
+            .begin_picker(Purpose::Record, PickMode::Window)
+            .unwrap();
+        front.picker_permission(uni, true, true);
+        front.set_picker_menu(true);
+        assert_eq!(front.picker_take_unified(), None);
+        front.set_picker_menu(false);
+        assert_eq!(front.picker_take_unified(), Some((uni, Purpose::Record)));
         assert_eq!(front.open(|| false), Open::Nothing);
     }
 }
