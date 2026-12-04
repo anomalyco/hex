@@ -161,7 +161,19 @@ thread_local! {
 
 /// `text`'s width in points as Rune draws it in `style`.
 pub(crate) fn measure(text: &str, style: TextStyle) -> f32 {
+    #[cfg(test)]
+    MEASUREMENTS.with(|n| n.set(n.get() + 1));
     TEXT.with_borrow_mut(|t| t.measure(text, style, 2.0).0)
+}
+
+#[cfg(test)]
+thread_local! {
+    static MEASUREMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_measurements() -> usize {
+    MEASUREMENTS.with(|n| n.replace(0))
 }
 
 /// `text` cut to fit `max` points, ending in "…" when cut.
