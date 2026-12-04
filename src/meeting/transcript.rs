@@ -38,7 +38,9 @@ use super::{
 };
 
 mod chunker;
+mod echo_words;
 pub(super) use chunker::{CHUNK_OVERLAP, Chunk, Chunker, FloorTransitions, ms_samples};
+pub(super) use echo_words::suppress_microphone_utterances;
 
 const RATE: usize = 16_000;
 const FRAME: usize = RATE / 50;
@@ -55,8 +57,6 @@ const PREEMPTED_RETRY: Duration = Duration::from_millis(250);
 const ECHO_WINDOW_MS: u64 = 1_500;
 /// Word-level segments closer than this are judged together.
 const UTTERANCE_GAP_MS: u64 = 700;
-/// Entries with at least this many words are also judged on their own.
-const SENTENCE_WORDS: usize = 3;
 const ECHO_SIMILARITY: f32 = 0.6;
 /// A pause this long between timed words starts a new sentence.
 const SENTENCE_PAUSE_MS: i64 = 600;
@@ -511,109 +511,6 @@ fn suppress_echo_iter<'a>(
         .collect::<Vec<_>>();
     microphone.sort_by_key(|(_, entry)| entry.start_ms);
     suppress_microphone_utterances(len, microphone, &system, signal)
-}
-
-pub(super) fn suppress_microphone_utterances(
-    total_len: usize,
-    microphone: Vec<(usize, &TranscriptEntry)>,
-    system: &[SystemEchoItem<'_>],
-    signal: impl Fn(u64, u64) -> Option<Signal>,
-) -> (Vec<bool>, u64) {
-    let mut dropped = vec![false; total_len];
-    if microphone.is_empty() {
-        return (dropped, 0);
-    }
-    let mut utterances: Vec<Vec<(usize, &TranscriptEntry)>> = Vec::new();
-    for (index, entry) in microphone {
-        match utterances.last_mut() {
-            Some(utterance)
-                if entry
-                    .start_ms
-                    .saturating_sub(utterance.last().unwrap().1.end_ms)
-                    <= UTTERANCE_GAP_MS =>
-            {
-                utterance.push((index, entry));
-            }
-            _ => utterances.push(vec![(index, entry)]),
-        }
-    }
-    let is_echo = |spoken: &[String], start_ms: u64, end_ms: u64, judge_words: bool| match signal(
-        start_ms, end_ms,
-    ) {
-        Some(Signal::Bleed) => true,
-        Some(Signal::Local) => false,
-        None => judge_words && echo_score(spoken, start_ms, end_ms, system) >= ECHO_SIMILARITY,
-    };
-    let mut dropped_utterances = 0;
-    for utterance in utterances {
-        let spoken = utterance
-            .iter()
-            .flat_map(|(_, entry)| tokens(&entry.text))
-            .collect::<Vec<_>>();
-        let end = utterance
-            .iter()
-            .map(|(_, entry)| entry.end_ms)
-            .max()
-            .unwrap_or_default();
-        if is_echo(&spoken, utterance[0].1.start_ms, end, true) {
-            dropped_utterances += 1;
-            // Bleed can run straight into the user's own sentence; a sentence
-            // the signal shows is local survives its echoing neighbours.
-            for (index, entry) in utterance {
-                dropped[index] = tokens(&entry.text).len() < SENTENCE_WORDS
-                    || signal(entry.start_ms, entry.end_ms) != Some(Signal::Local);
-            }
-            continue;
-        }
-        if utterance.len() == 1 {
-            continue;
-        }
-        for (index, entry) in utterance {
-            let spoken = tokens(&entry.text);
-            if is_echo(
-                &spoken,
-                entry.start_ms,
-                entry.end_ms,
-                spoken.len() >= SENTENCE_WORDS,
-            ) {
-                dropped_utterances += 1;
-                dropped[index] = true;
-            }
-        }
-    }
-    (dropped, dropped_utterances)
-}
-
-/// The share of `spoken` that remote speech within the echo window contains.
-fn echo_score(spoken: &[String], start_ms: u64, end_ms: u64, remote: &[SystemEchoItem<'_>]) -> f32 {
-    if spoken.is_empty() || remote.is_empty() {
-        return 0.0;
-    }
-    let start = start_ms.saturating_sub(ECHO_WINDOW_MS);
-    let end = end_ms + ECHO_WINDOW_MS;
-    let upper = remote.partition_point(|item| item.start_ms < end);
-    let mut first = upper;
-    while first > 0 && remote[first - 1].max_end_ms > start {
-        first -= 1;
-    }
-    let slice = &remote[first..upper];
-    if slice.is_empty() {
-        return 0.0;
-    }
-    let matched = spoken
-        .iter()
-        .filter(|token| {
-            slice.iter().any(|item| {
-                start < item.end_ms
-                    && item
-                        .tokens
-                        .get_or_init(|| tokens(item.text))
-                        .iter()
-                        .any(|r| tokens_match(token, r))
-            })
-        })
-        .count();
-    matched as f32 / spoken.len() as f32
 }
 
 /// Removes echo from both sources' entries, then moves them onto the
@@ -2745,6 +2642,66 @@ mod tests {
         let (kept, dropped) = suppress_echo(entries, |_, _| None);
         assert_eq!(dropped, 1);
         assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn delayed_verbatim_echo_can_override_local_envelope_evidence() {
+        use super::super::echo::tests::{envelope, room_noise, speech};
+        let system = speech(12.0, 11);
+        // An unrelated envelope models bleed whose acoustic path cannot be
+        // explained by correlation; prove the fallback sees Local, not None.
+        let mut microphone = room_noise(system.len(), 3);
+        for (offset, sample) in speech(3.0, 17).iter().enumerate() {
+            microphone[4 * RATE + offset] += sample * 0.4;
+        }
+        let envelope = envelope(&system, &microphone);
+        assert_eq!(envelope.assess(4_000, 7_000), Some(Signal::Local));
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                3_220,
+                6_220,
+                "Please send the revised release checklist tomorrow.",
+            ),
+            entry(
+                MeetingSource::Microphone,
+                4_000,
+                7_000,
+                "Please send the revised release checklist tomorrow!",
+            ),
+        ];
+        let (kept, count) = suppress_echo(entries, |start, end| envelope.assess(start, end));
+        assert_eq!(count, 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].source, MeetingSource::System);
+    }
+
+    #[test]
+    fn local_replies_backchannels_and_reordered_words_survive_text_fallback() {
+        for (start, text) in [
+            (1_780, "Please send a different checklist next week."),
+            (1_780, "Tomorrow please send the revised release checklist."),
+            (
+                1_780,
+                "Please do not send the revised release checklist tomorrow.",
+            ),
+            (1_780, "Please send"),
+            (1_000, "Please send the revised release checklist tomorrow."),
+            (5_000, "Please send the revised release checklist tomorrow."),
+        ] {
+            let entries = vec![
+                entry(
+                    MeetingSource::System,
+                    1_000,
+                    4_000,
+                    "Please send the revised release checklist tomorrow.",
+                ),
+                entry(MeetingSource::Microphone, start, start + 3_000, text),
+            ];
+            let (kept, count) = suppress_echo(entries, |_, _| Some(Signal::Local));
+            assert_eq!(count, 0, "{text}");
+            assert_eq!(kept.len(), 2, "{text}");
+        }
     }
 
     #[test]

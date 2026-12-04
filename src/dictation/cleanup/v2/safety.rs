@@ -40,7 +40,15 @@ fn protected(word: &str, terms: &ProtectedTerms) -> bool {
         || word.contains('-')
         || matches!(
             bare.as_str(),
-            "no" | "not" | "never" | "none" | "nothing" | "nobody" | "cannot" | "neither" | "nor"
+            "no" | "not"
+                | "never"
+                | "none"
+                | "nothing"
+                | "nobody"
+                | "cannot"
+                | "neither"
+                | "nor"
+                | "without"
         )
         || bare.ends_with("n't")
 }
@@ -151,6 +159,26 @@ pub(super) fn enforce(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn without_is_protected_from_every_unpaired_deletion() {
+        for action in [
+            Action::DeleteFiller,
+            Action::DeleteRestart,
+            Action::DeleteCorrection,
+        ] {
+            for word in ["without", "Without,"] {
+                let words = ["estimates", word, "it,", "with", "it"];
+                let mut actions = [Action::Keep, action, action, Action::Keep, Action::Keep];
+                enforce(
+                    &words,
+                    &mut actions,
+                    &[false; 5],
+                    &ProtectedTerms::default(),
+                );
+                assert_eq!(actions, [Action::Keep; 5]);
+            }
+        }
+    }
     #[test]
     fn kernel_is_atomic_and_quotative_check_uses_right_context() {
         for (text, keep) in [

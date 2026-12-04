@@ -152,10 +152,9 @@ impl CompoundVocabulary {
 
     /// The speaker's vocabulary first, then one capture's screen vocabulary.
     /// A screen scrape annotates a window, not the words the speaker chose, so
-    /// an all-lowercase kebab slug read off it ("dark-mode" in a settings pane)
-    /// never hyphenates an ordinary prose pair ("dark mode"): only its
-    /// mixed-case names join. A lowercase slug joins when the speaker saved
-    /// it; saved terms reach both constructors unchanged.
+    /// mixed-case names and hyphenated slugs cannot authorize joining prose.
+    /// Only short letter/digit identifiers from the screen may join; names
+    /// still reach ASR prompting, and saved terms retain joining authority.
     pub(super) fn with_screen<'a, 'b>(
         terms: impl IntoIterator<Item = &'a str>,
         screen: impl IntoIterator<Item = &'b str>,
@@ -266,11 +265,9 @@ impl CompoundVocabulary {
     }
 }
 
-/// Adds one join target under its lowercase alphanumeric letters. When
-/// slug is false the term is screen vocabulary, whose all-lowercase kebab
-/// identifiers are read off a window rather than saved by the speaker, so
-/// only its mixed-case names join.
-fn add(by_alnum: &mut HashMap<String, String>, raw: &str, slug: bool) {
+/// Adds one join target under its lowercase alphanumeric letters.
+/// `saved` distinguishes explicit vocabulary from incidental screen text.
+fn add(by_alnum: &mut HashMap<String, String>, raw: &str, saved: bool) {
     let term = raw.trim();
     if term.is_empty() || term.contains(char::is_whitespace) || term.contains(['@', '/', '\\', ':'])
     {
@@ -281,10 +278,13 @@ fn add(by_alnum: &mut HashMap<String, String>, raw: &str, slug: bool) {
     let short_alnum_id = term.chars().any(|ch| ch.is_ascii_digit())
         && term.chars().any(char::is_alphabetic)
         && crate::dictation::short_terms::is_corroborated_short_identifier(term, false);
+    if !saved && !(short_alnum_id && is_plain_alnum(term)) {
+        return;
+    }
     let hyphenated = term.contains('-')
         && !term.starts_with('-')
         && !term.ends_with('-')
-        && (mixed_case || (slug && is_technical_kebab(term)));
+        && (mixed_case || is_technical_kebab(term));
     if !mixed_case && !hyphenated && !short_alnum_id {
         return;
     }
@@ -518,7 +518,7 @@ mod tests {
             ["CloudSync"],
             ["dark-mode", "login-flow", "react-query"],
         );
-        // A screen-scraped name still joins its spoken pair.
+        // A saved name still joins its spoken pair.
         assert_eq!(
             vocab.join("Switch to Cloud sync now."),
             "Switch to CloudSync now."
@@ -539,6 +539,20 @@ mod tests {
             saved.join("Warm the react query cache."),
             "Warm the react-query cache."
         );
+    }
+
+    #[test]
+    fn screen_compounds_do_not_rewrite_spoken_prose() {
+        let terms = ["peakShare", "stickySpill", "Flip-Dot", "CloudSync"];
+        let screen = CompoundVocabulary::with_screen([], terms);
+        let spoken = "What is peak share again? Clean the sticky spill. Flip dot and Cloud sync.";
+        assert_eq!(screen.join(spoken), spoken);
+        assert_eq!(
+            CompoundVocabulary::new(terms).join(spoken),
+            "What is peakShare again? Clean the stickySpill. Flip-Dot and CloudSync."
+        );
+        let identifier = CompoundVocabulary::with_screen([], ["k8s"]);
+        assert_eq!(identifier.join("Use k 8 s."), "Use k8s.");
     }
 
     #[test]
