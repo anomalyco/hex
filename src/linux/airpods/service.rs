@@ -3,10 +3,11 @@
 
 #![deny(unsafe_code)]
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, RwLock};
 use std::thread::{self, JoinHandle};
+#[cfg(test)]
 use std::time::Duration;
 
 use color_eyre::eyre::{Result, eyre};
@@ -15,19 +16,26 @@ use crate::audio::hex_microphone::{CaptureFeed, CaptureFeedSwitch, capture_feed}
 use crate::audio::{CaptureInstant, StreamError};
 
 use super::TargetDevice;
-use super::bluez::{BluezEvent, spawn_watcher};
+use super::bluez::{BluezEvent, WatcherStop, spawn_watcher};
 use super::decode::SAMPLE_RATE;
-use super::l2cap::{
-    AAP_IMTU, ATT_IMTU, BT_SECURITY_LOW, BT_SECURITY_MEDIUM, Channel, DialError, PSM_AAP, PSM_ATT,
-};
+use super::l2cap::Channel;
+#[cfg(test)]
+use super::l2cap::DialError;
 use super::worker::run_worker;
-
-const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct ServiceSnapshot {
     pub connected: Option<TargetDevice>,
     pub armed: bool,
+    pub parked: bool,
+}
+
+impl ServiceSnapshot {
+    pub const EMPTY: Self = Self {
+        connected: None,
+        armed: false,
+        parked: false,
+    };
 }
 
 pub(crate) struct StartedDoapStream {
@@ -57,10 +65,6 @@ impl Drop for AirPodsDoapStream {
 
 pub(super) enum Command {
     Bluez(BluezEvent),
-    DialDone {
-        generation: u64,
-        result: std::result::Result<(Channel, Channel), DialError>,
-    },
     OpenStream {
         id: u64,
         chunks: Sender<(Vec<f32>, CaptureInstant)>,
@@ -70,55 +74,48 @@ pub(super) enum Command {
     CloseStream {
         id: u64,
     },
+    KickDial,
     Shutdown,
 }
 
+#[cfg(test)]
 pub(super) type Dialer =
     Arc<dyn Fn(TargetDevice) -> std::result::Result<(Channel, Channel), DialError> + Send + Sync>;
+
+pub(super) enum Connector {
+    Live,
+    #[cfg(test)]
+    Mock(Dialer),
+}
 
 pub(super) struct AirPodsService {
     commands: Sender<Command>,
     wake: Arc<Channel>,
-    stop: Arc<AtomicBool>,
+    stop: Arc<WatcherStop>,
     next_stream_id: AtomicU64,
-    snapshot: Arc<Mutex<ServiceSnapshot>>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    snapshot: Arc<RwLock<ServiceSnapshot>>,
     worker: Option<JoinHandle<()>>,
     watcher: Option<JoinHandle<()>>,
 }
 
 impl AirPodsService {
-    pub fn start_live() -> Result<Self> {
-        let dialer: Dialer = Arc::new(|dev: TargetDevice| {
-            let aap = Channel::dial(
-                dev.address,
-                PSM_AAP,
-                AAP_IMTU,
-                BT_SECURITY_MEDIUM,
-                DIAL_TIMEOUT,
-            )?;
-            let att = Channel::dial(
-                dev.address,
-                PSM_ATT,
-                ATT_IMTU,
-                BT_SECURITY_LOW,
-                DIAL_TIMEOUT,
-            )?;
-            Ok((aap, att))
-        });
-        Self::start_with(dialer, true)
+    pub fn start_live(snapshot: Arc<RwLock<ServiceSnapshot>>) -> Result<Self> {
+        Self::start_with(Connector::Live, snapshot, true)
     }
 
     #[cfg(test)]
     pub fn start_for_test(dialer: Dialer) -> Result<(Self, Sender<BluezEvent>)> {
-        let mut svc = Self::start_with(dialer, false)?;
+        let snapshot = Arc::new(RwLock::new(ServiceSnapshot::EMPTY));
+        let mut svc = Self::start_with(Connector::Mock(dialer), snapshot, false)?;
         let (tx, rx) = mpsc::channel();
         let (cmds, wake, stop) = (svc.commands.clone(), svc.wake.clone(), svc.stop.clone());
         svc.watcher = Some(
             thread::Builder::new()
                 .name("airpods-test-events".into())
                 .spawn(move || {
-                    while !stop.load(Ordering::Acquire) {
-                        match rx.recv_timeout(Duration::from_millis(20)) {
+                    while !stop.is_stopped() {
+                        match rx.recv_timeout(Duration::from_millis(10)) {
                             Ok(ev) => {
                                 if cmds.send(Command::Bluez(ev)).is_err() {
                                     break;
@@ -134,28 +131,22 @@ impl AirPodsService {
         Ok((svc, tx))
     }
 
-    fn start_with(dialer: Dialer, spawn_live_bluez: bool) -> Result<Self> {
+    fn start_with(
+        connector: Connector,
+        snapshot: Arc<RwLock<ServiceSnapshot>>,
+        spawn_live_bluez: bool,
+    ) -> Result<Self> {
         let (wake_tx, wake_rx) =
             Channel::pair().map_err(|e| eyre!("wake socketpair failed: {e}"))?;
         let wake = Arc::new(wake_tx);
         let (cmd_tx, cmd_rx) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let snapshot = Arc::new(Mutex::new(ServiceSnapshot::default()));
+        let stop = Arc::new(WatcherStop::default());
 
-        let worker_cmds = cmd_tx.clone();
-        let worker_wake = wake.clone();
         let worker_snap = snapshot.clone();
         let worker = thread::Builder::new()
             .name("airpods-doap".into())
             .spawn(move || {
-                run_worker(
-                    cmd_rx,
-                    worker_cmds,
-                    wake_rx,
-                    worker_wake,
-                    dialer,
-                    worker_snap,
-                );
+                run_worker(cmd_rx, wake_rx, connector, worker_snap);
             })?;
 
         let watcher = if spawn_live_bluez {
@@ -180,11 +171,18 @@ impl AirPodsService {
         })
     }
 
+    #[cfg(test)]
     pub fn snapshot(&self) -> ServiceSnapshot {
         self.snapshot
-            .lock()
+            .read()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
+    }
+
+    pub fn kick_dial(&self) {
+        if self.commands.send(Command::KickDial).is_ok() {
+            let _ = self.wake.send(&[1]);
+        }
     }
 
     pub fn open_stream(&self) -> Result<StartedDoapStream> {
@@ -214,7 +212,7 @@ impl AirPodsService {
     }
 
     pub fn shutdown(mut self) {
-        self.stop.store(true, Ordering::Release);
+        self.stop.signal();
         let _ = self.commands.send(Command::Shutdown);
         let _ = self.wake.send(&[1]);
         if let Some(w) = self.worker.take() {
@@ -236,6 +234,7 @@ mod tests {
     };
     use crate::linux::airpods::att::DOAP_UUIDS;
     use crate::linux::airpods::l2cap::{MAX_SDU_BYTES, Recv, poll_channels};
+    use std::sync::Mutex;
     use std::time::Instant;
 
     const SPEECH_0B8: [u8; 80] = [
@@ -251,8 +250,14 @@ mod tests {
         let mut buf = [0_u8; MAX_SDU_BYTES];
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
-            let p = poll_channels(Some(ch), None, &w_rx, Some(Duration::from_millis(50)));
-            match ch.recv(&mut buf, p.aap) {
+            let _ = poll_channels(
+                None,
+                Some((ch, false)),
+                None,
+                &w_rx,
+                Some(Duration::from_millis(50)),
+            );
+            match ch.recv(&mut buf) {
                 Recv::Pdu(n) => return buf[..n].to_vec(),
                 Recv::WouldBlock if Instant::now() < deadline => continue,
                 other => panic!("unexpected mock recv: {other:?}"),
@@ -273,7 +278,7 @@ mod tests {
     }
 
     #[test]
-    fn end_to_end_mock_airpods_arms_delivers_63_frame_preroll_burst_and_stops_cleanly() {
+    fn end_to_end_mock_airpods_arms_survives_overlapping_stream_and_delivers_preroll_burst() {
         let (aap_host, aap_bud) = Channel::pair().unwrap();
         let (att_host, att_bud) = Channel::pair().unwrap();
         let pair_slot = Arc::new(Mutex::new(Some((aap_host, att_host))));
@@ -301,7 +306,6 @@ mod tests {
                 recv_blocking(&att_bud),
                 [0x08, 0x01, 0x00, 0xff, 0xff, 0x03, 0x28]
             );
-            // Unsolicited peer ATT_EXCHANGE_MTU_REQ (23) mid-walk is refused with 0x06!
             att_bud.send(&[0x02, 0x17, 0x00]).unwrap();
             assert_eq!(recv_blocking(&att_bud), [0x01, 0x02, 0x00, 0x00, 0x06]);
             let handles = [
@@ -402,6 +406,13 @@ mod tests {
 
         let pressed_at = CaptureInstant::now();
         let started = svc.open_stream().unwrap();
+
+        // Opening and immediately dropping an overlapping stream #2 (as
+        // `RecoveringAudioInput` does when `!capture_idle`) must NOT disconnect
+        // stream #1 or emit premature `ATT Stop`.
+        let overlapping = svc.open_stream().unwrap();
+        drop(overlapping);
+
         let (burst_pcm, burst_through) =
             started.chunks.recv_timeout(Duration::from_secs(3)).unwrap();
         assert_eq!(burst_pcm.len(), 63 * 320);

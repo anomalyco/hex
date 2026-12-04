@@ -79,7 +79,9 @@ pub(super) fn unsolicited_reply(pdu: &[u8]) -> Option<UnsolicitedReply> {
 pub(super) enum ArmProgress {
     Waiting,
     Send(Vec<u8>),
-    EscalateSecurityAndSend(Vec<u8>),
+    /// Reconnects PSM `0x001F` with `BT_SECURITY_MEDIUM` set prior to
+    /// `connect()` and replays the rejected request once authenticated.
+    ReconnectAuthenticated(Vec<u8>),
     Armed {
         select_codec_cmd: [u8; 7],
         handles: DoapHandles,
@@ -96,10 +98,16 @@ pub(super) enum ArmError {
     Protocol(&'static str),
 }
 
+impl ArmError {
+    pub fn is_unsupported(self) -> bool {
+        matches!(self, Self::OpusUnsupported)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Step {
-    ReadDecls,
-    FindCccds { to: u16 },
+    ReadDecls { start: u16 },
+    FindCccds { from: u16, to: u16 },
     WriteCccd { idx: usize },
     ReadSupportedCodecs,
     Done,
@@ -121,7 +129,7 @@ impl ArmingWalk {
     pub fn start(now: Instant) -> (Self, Vec<u8>) {
         let req = encode_read_decls(0x0001).to_vec();
         let walk = Self {
-            step: Step::ReadDecls,
+            step: Step::ReadDecls { start: 0x0001 },
             decls: Vec::new(),
             found_vals: [None; 6],
             notify_ranges: [(0, 0); 4],
@@ -154,13 +162,13 @@ impl ArmingWalk {
         {
             self.auth_escalated = true;
             self.deadline = now + ARM_STEP_TIMEOUT;
-            return Ok(ArmProgress::EscalateSecurityAndSend(
+            return Ok(ArmProgress::ReconnectAuthenticated(
                 self.last_request.clone(),
             ));
         }
         match self.step {
-            Step::ReadDecls => self.handle_read_decls(now, pdu),
-            Step::FindCccds { to } => self.handle_find_cccds(now, pdu, to),
+            Step::ReadDecls { start } => self.handle_read_decls(now, pdu, start),
+            Step::FindCccds { from, to } => self.handle_find_cccds(now, pdu, from, to),
             Step::WriteCccd { idx } => self.handle_write_cccd(now, pdu, idx),
             Step::ReadSupportedCodecs => self.handle_supported_codecs(pdu),
             Step::Done => Ok(ArmProgress::Waiting),
@@ -177,7 +185,12 @@ impl ArmingWalk {
         Ok(ArmProgress::Send(req))
     }
 
-    fn handle_read_decls(&mut self, now: Instant, pdu: &[u8]) -> Result<ArmProgress, ArmError> {
+    fn handle_read_decls(
+        &mut self,
+        now: Instant,
+        pdu: &[u8],
+        start: u16,
+    ) -> Result<ArmProgress, ArmError> {
         if is_err_for(pdu, ATT_READ_BY_TYPE_REQ, Some(ERR_ATTR_NOT_FOUND)) {
             return self.finish_decls(now);
         }
@@ -192,14 +205,14 @@ impl ArmingWalk {
         if !matches!(item_len, 7 | 21) || body.is_empty() || !body.len().is_multiple_of(item_len) {
             return Err(ArmError::Protocol("invalid 0x2803 entry length"));
         }
-        let mut last_decl = 0_u16;
+        let mut prev_decl: Option<u16> = None;
         for item in body.chunks_exact(item_len) {
             let decl = u16::from_le_bytes([item[0], item[1]]);
             let val = u16::from_le_bytes([item[3], item[4]]);
-            if decl <= last_decl || val <= decl {
+            if decl < start || prev_decl.is_some_and(|p| decl <= p) || val <= decl {
                 return Err(ArmError::Protocol("non-monotonic declaration handle"));
             }
-            last_decl = decl;
+            prev_decl = Some(decl);
             let role = (item_len == 21)
                 .then(|| DOAP_UUIDS.iter().position(|u| u.as_slice() == &item[5..21]))
                 .flatten();
@@ -210,10 +223,13 @@ impl ArmingWalk {
             }
             self.decls.push((decl, val, role));
         }
+        let last_decl = prev_decl.expect("body is non-empty");
         if last_decl == u16::MAX {
             self.finish_decls(now)
         } else {
-            self.issue(now, encode_read_decls(last_decl + 1).to_vec())
+            let next_start = last_decl + 1;
+            self.step = Step::ReadDecls { start: next_start };
+            self.issue(now, encode_read_decls(next_start).to_vec())
         }
     }
 
@@ -252,7 +268,10 @@ impl ArmingWalk {
             .map(|&(_, t)| t)
             .max()
             .unwrap_or(1);
-        self.step = Step::FindCccds { to: max_to };
+        self.step = Step::FindCccds {
+            from: min_from,
+            to: max_to,
+        };
         self.issue(now, encode_find_info(min_from, max_to).to_vec())
     }
 
@@ -260,6 +279,7 @@ impl ArmingWalk {
         &mut self,
         now: Instant,
         pdu: &[u8],
+        from: u16,
         to: u16,
     ) -> Result<ArmProgress, ArmError> {
         if is_err_for(pdu, ATT_FIND_INFO_REQ, Some(ERR_ATTR_NOT_FOUND)) {
@@ -280,13 +300,13 @@ impl ArmingWalk {
         if body.is_empty() || !body.len().is_multiple_of(entry_len) {
             return Err(ArmError::Protocol("malformed FindInformationRsp"));
         }
-        let mut last = 0_u16;
+        let mut prev_h: Option<u16> = None;
         for item in body.chunks_exact(entry_len) {
             let h = u16::from_le_bytes([item[0], item[1]]);
-            if h <= last {
+            if h < from || prev_h.is_some_and(|p| h <= p) {
                 return Err(ArmError::Protocol("non-monotonic FindInformation handle"));
             }
-            last = h;
+            prev_h = Some(h);
             if is_u16 && item[2..4] == [0x02, 0x29] {
                 for (idx, &(rf, rt)) in self.notify_ranges.iter().enumerate() {
                     if self.cccds[idx].is_none() && (rf..=rt).contains(&h) {
@@ -295,10 +315,16 @@ impl ArmingWalk {
                 }
             }
         }
+        let last = prev_h.expect("body is non-empty");
         if self.cccds.iter().all(Option::is_some) || last >= to {
             self.start_cccd_writes(now)
         } else {
-            self.issue(now, encode_find_info(last + 1, to).to_vec())
+            let next_from = last + 1;
+            self.step = Step::FindCccds {
+                from: next_from,
+                to,
+            };
+            self.issue(now, encode_find_info(next_from, to).to_vec())
         }
     }
 
@@ -444,7 +470,7 @@ mod tests {
         );
         assert_eq!(
             walk.on_pdu(t0, &[0x01, 0x08, 0x41, 0x00, 0x0f]),
-            Ok(ArmProgress::EscalateSecurityAndSend(vec![
+            Ok(ArmProgress::ReconnectAuthenticated(vec![
                 0x08, 0x41, 0x00, 0xff, 0xff, 0x03, 0x28
             ]))
         );
@@ -503,6 +529,44 @@ mod tests {
                     event: 0x0021
                 },
             }
+        );
+    }
+
+    #[test]
+    fn cross_page_non_monotonic_handles_are_rejected_in_decls_and_find_info() {
+        let t0 = Instant::now();
+        let (mut walk, _) = ArmingWalk::start(t0);
+
+        let mut p1 = vec![0x09, 21];
+        p1.extend_from_slice(&decl_21(0x0020, 0x14, 0x0021, DOAP_UUIDS[5]));
+        let _ = walk.on_pdu(t0, &p1).unwrap();
+
+        // Page 2 requested `start = 0x0021`; returning `0x0015` violates monotonicity across pages!
+        let mut p2_bad = vec![0x09, 21];
+        p2_bad.extend_from_slice(&decl_21(0x0015, 0x10, 0x0016, DOAP_UUIDS[4]));
+        assert_eq!(
+            walk.on_pdu(t0, &p2_bad),
+            Err(ArmError::Protocol("non-monotonic declaration handle"))
+        );
+
+        // Now verify FindInformation cross-page monotonicity.
+        let (mut walk, _) = ArmingWalk::start(t0);
+        let mut all_decls = vec![0x09, 21];
+        for (i, uuid) in DOAP_UUIDS.iter().copied().enumerate() {
+            let base = ((i + 1) as u16) * 0x0010;
+            all_decls.extend_from_slice(&decl_21(base, 0x14, base + 1, uuid));
+        }
+        let _ = walk.on_pdu(t0, &all_decls).unwrap();
+        let _ = walk.on_pdu(t0, &[0x01, 0x08, 0x61, 0x00, 0x0a]).unwrap();
+
+        // Page 1 of FindInformation returns handle `0x0035`, so page 2 requests `from = 0x0036`.
+        let _ = walk
+            .on_pdu(t0, &[0x05, 0x01, 0x35, 0x00, 0x02, 0x29])
+            .unwrap();
+        // Page 2 returning `0x0032` (< `0x0036`) is rejected.
+        assert_eq!(
+            walk.on_pdu(t0, &[0x05, 0x01, 0x32, 0x00, 0x02, 0x29]),
+            Err(ArmError::Protocol("non-monotonic FindInformation handle"))
         );
     }
 }

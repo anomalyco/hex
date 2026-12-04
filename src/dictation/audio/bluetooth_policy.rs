@@ -152,8 +152,27 @@ impl super::Owner {
         self.is_bluetooth() && !self.bluetooth_policy.keeps_warm()
     }
 
+    /// Whether ending or cancelling a capture on a Bluetooth microphone must
+    /// sequence stream close / burst window before resuming paused media.
+    pub(super) fn teardowns_bluetooth(&self) -> bool {
+        self.is_bluetooth()
+            && (!self.bluetooth_policy.keeps_warm() || self.release_while_idle || self.away)
+    }
+
+    pub(super) fn on_open_failed(&mut self, error: &str) {
+        if !self.input.is_active() && (self.capture_sink_open() || !self.releases_while_idle()) {
+            self.input.back_off_open_failure(error);
+            self.state.recovering.store(true, Ordering::Release);
+        }
+        self.reconcile_input();
+    }
+
     pub(super) fn after_selecting_microphone(&mut self, was_bluetooth: bool, device: Option<&str>) {
-        if was_bluetooth && !self.release_while_idle && self.input_idle() && !self.input.is_active()
+        if was_bluetooth
+            && !self.release_while_idle
+            && !self.away
+            && self.input_idle()
+            && !self.input.is_active()
         {
             if !self.bluetooth_policy.keeps_warm()
                 && let Some(name) = crate::audio::bluetooth_idle_device(None, device)
@@ -170,8 +189,14 @@ impl super::Owner {
     }
 
     fn bluetooth_idle_window(&self) -> Duration {
+        if self.away {
+            return Duration::ZERO;
+        }
         if !self.release_while_idle {
             return BLUETOOTH_BURST_WINDOW;
+        }
+        if self.bluetooth_policy.keeps_warm() {
+            return self.linger.configured_window().unwrap_or(Duration::ZERO);
         }
         self.linger
             .configured_window()
@@ -186,7 +211,7 @@ impl super::Owner {
     ) {
         self.capture.limit_stream_to(at, tail);
         self.drain_through(at);
-        let bluetooth = self.closes_for_bluetooth();
+        let bluetooth = self.teardowns_bluetooth();
         let announced = matches!(self.slot, super::CaptureSlot::Recording { .. })
             && !tail.is_zero()
             && self.capture.would_transcribe(at);
@@ -247,7 +272,8 @@ impl super::Owner {
         let close_now = paused_media
             || self.away
             || window.is_zero()
-            || self.bluetooth_policy.other_output_running(now);
+            || (!self.bluetooth_policy.keeps_warm()
+                && self.bluetooth_policy.other_output_running(now));
         if !self.capture_sink_open() {
             if close_now {
                 self.linger.clear();
@@ -256,7 +282,11 @@ impl super::Owner {
                     self.close_input();
                 }
             } else if self.input.is_open() {
-                self.bluetooth_policy.arm(now, window);
+                if self.closes_for_bluetooth() {
+                    self.bluetooth_policy.arm(now, window);
+                } else {
+                    let _ = self.linger.may_close(now, false);
+                }
             }
         }
         match (environment, announced) {
@@ -271,8 +301,10 @@ impl super::Owner {
         let keep_bluetooth_warm = self.bluetooth_policy.keeps_warm();
         self.input
             .request_voice_isolation(crate::labs::voice_isolation(), self.input_idle());
-        if self.capture_sink_open() || (!self.closes_for_bluetooth() && !self.release_while_idle) {
-            if self.release_while_idle {
+        if self.capture_sink_open()
+            || (!self.closes_for_bluetooth() && !self.release_while_idle && !self.away)
+        {
+            if self.release_while_idle || self.away {
                 self.linger.may_close(now, true);
             }
             self.bluetooth_policy.clear();
@@ -299,7 +331,10 @@ impl super::Owner {
             self.bluetooth_policy.clear();
         } else if self.input.is_active() {
             let window = self.bluetooth_idle_window();
-            if self.away || self.bluetooth_policy.may_close_when_idle(now, window) {
+            if !self.input.is_open()
+                || self.away
+                || self.bluetooth_policy.may_close_when_idle(now, window)
+            {
                 self.linger.clear();
                 self.bluetooth_policy.clear();
                 self.close_input();

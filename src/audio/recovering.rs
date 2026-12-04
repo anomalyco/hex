@@ -394,6 +394,21 @@ impl RecoveringAudioInput {
         self.recovery.request_stream_recovery(Instant::now());
     }
 
+    /// Transitions a failed cold `request_open()` into backed-off stream
+    /// recovery when policy still wants the microphone warm, preventing a
+    /// zero-delay reopen loop.
+    #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+    pub(crate) fn back_off_open_failure(&mut self, error: &str) {
+        let now = Instant::now();
+        if self.retry_warning.as_deref() != Some(error) {
+            tracing::warn!(%error, "could not open dictation microphone; retrying");
+            self.retry_warning = Some(error.to_owned());
+        }
+        self.outage.record(error.to_owned());
+        self.recovery.request_stream_recovery(now);
+        self.recovery.failed(now);
+    }
+
     /// Labs › Voice isolation: while `enabled`, the next open goes through
     /// Apple's voice processing, and a stream of the other kind is replaced
     /// once `capture_idle`. A capture in progress keeps its stream. Toggling
