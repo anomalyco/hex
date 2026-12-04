@@ -58,7 +58,12 @@ fn real_v3_bundle_loads_and_renders_on_both_backends() {
                 let tokens = Logits::from_heads(&heads, window.input_ids.len()).unwrap();
                 let onnx_logits = window.first.iter().map(|&i| tokens[i].clone()).collect();
                 let native_logits = native
-                    .score(&words, asr, casual, Instant::now() + Duration::from_secs(1))
+                    .score(
+                        &words,
+                        asr,
+                        casual,
+                        Some(Instant::now() + Duration::from_secs(1)),
+                    )
                     .unwrap();
                 let render = |logits| {
                     let scored = live::Scored::V3 {

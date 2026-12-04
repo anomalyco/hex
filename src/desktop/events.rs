@@ -593,6 +593,7 @@ impl EventReader {
 
     /// The foreground app from the latest context event, even one older
     /// than the retained events.
+    #[cfg(any(debug_assertions, test))]
     pub fn current_context(&self) -> Option<&Option<String>> {
         self.current_context.as_ref()
     }

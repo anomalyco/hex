@@ -95,6 +95,7 @@ enum ChunkSpeech {
 /// Transcribes a chunk unless the speech detector finds no speech in it, and
 /// preserves the detected `[first_speech_ms, last_speech_ms]` span so untimed
 /// models clamp entries to actual spoken audio bounds.
+#[cfg(any(debug_assertions, test))]
 fn transcribe_speech(
     samples: &[f32],
     transcribe: impl FnOnce() -> Result<Transcript>,
@@ -418,6 +419,7 @@ use seam::{
 /// overlapping remote speech unless the signal shows local speech
 /// (double-talk). `signal` classifies a microphone time span. Returns the
 /// dropped count.
+#[cfg(any(debug_assertions, test))]
 pub(super) fn suppress_echo(
     entries: Vec<TranscriptEntry>,
     signal: impl Fn(u64, u64) -> Option<Signal>,
@@ -470,6 +472,7 @@ impl CachedSystemEntry {
     }
 }
 
+#[cfg(any(debug_assertions, test))]
 fn suppress_echo_mask(
     entries: &[TranscriptEntry],
     signal: impl Fn(u64, u64) -> Option<Signal>,

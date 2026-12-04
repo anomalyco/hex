@@ -57,7 +57,7 @@ pub(super) fn decode(
     config: &Config,
     asr: Asr,
     protected: &ProtectedTerms,
-) -> Result<(String, Vec<usize>), String> {
+) -> Result<(String, Vec<usize>, usize), String> {
     if atoms.items.len() != logits.len() {
         return Err("cleanup v3 atom count mismatch".into());
     }
@@ -75,7 +75,7 @@ pub(super) fn decode(
     let mut actions: Vec<_> = states.iter().map(|&s| action(s)).collect();
     let paired: Vec<_> = states.iter().map(|s| *s >= 11).collect();
     let words: Vec<_> = atoms.items.iter().map(|a| a.core).collect();
-    safety::enforce(&words, &mut actions, &paired, protected);
+    let restored = safety::enforce(&words, &mut actions, &paired, protected);
     for (state, action) in states.iter_mut().zip(&actions) {
         if !action.is_delete() {
             *state = 0;
@@ -92,6 +92,7 @@ pub(super) fn decode(
             asr,
         ),
         states,
+        restored,
     ))
 }
 
@@ -107,6 +108,8 @@ pub(super) fn action(state: usize) -> Action {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::config as test_config;
 
 #[cfg(test)]
 mod real_model_tests;

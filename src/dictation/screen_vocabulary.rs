@@ -196,10 +196,9 @@ pub(crate) fn extract_with_documents(
     entries: &[crate::dictation::vocabulary::VocabularyEntry],
 ) -> Vec<String> {
     use crate::dictation::short_terms::{is_known_short_tech_term, is_short_english_stopword};
-    let uncrowded_head = crate::dictation::vocabulary::MAX_QWEN_TERMS;
     let mut known = Vec::new();
     let mut short_saved: HashMap<String, String> = HashMap::new();
-    for (index, entry) in entries.iter().enumerate() {
+    for entry in entries {
         let letters = entry.term.chars().filter(|ch| ch.is_alphabetic()).count();
         if (3..=4).contains(&letters) && entry.sounds_like.is_empty() {
             if !is_short_english_stopword(&entry.term) {
@@ -207,7 +206,7 @@ pub(crate) fn extract_with_documents(
                     .entry(entry.term.to_lowercase())
                     .or_insert_with(|| entry.term.clone());
             }
-        } else if index < uncrowded_head {
+        } else {
             known.push(entry.term.clone());
         }
     }
@@ -975,7 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn overflow_saved_terms_visible_on_screen_are_re_extracted_for_promotion() {
+    fn saved_terms_beyond_qwens_limit_do_not_consume_screen_slots() {
         use crate::dictation::vocabulary::VocabularyEntry;
         let mut saved: Vec<VocabularyEntry> = (0..140)
             .map(|i| VocabularyEntry {
@@ -988,7 +987,7 @@ mod tests {
             sounds_like: vec!["a bat war".into()],
         });
         let extracted = extract_for_entries("Deploy Abattoir and Qdrant now.", &saved);
-        assert_eq!(extracted, ["Abattoir", "Qdrant"]);
+        assert_eq!(extracted, ["Qdrant"]);
     }
 
     #[test]

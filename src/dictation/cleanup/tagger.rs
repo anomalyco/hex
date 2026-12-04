@@ -10,40 +10,33 @@
 //! idle frees it after the same quiet time as the speech model.
 //!
 //! On macOS the model is Core ML's, restricted to the CPU
-//! (`cleanup_tagger.swift`). No other OS runs it yet. Labs › Clean up what
-//! I say v2 runs its own model on the same kind of thread (`v2::runtime`).
+//! (`cleanup_tagger.swift`); Linux and Windows use ONNX on the same worker.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::chunk::Chunk;
 use super::stage::Skip;
 
 /// What the tagger's thread needs of a model: Core ML in the app, a stub in
 /// tests.
 pub(super) trait Runtime: Clone + Send + 'static {
     type Model;
-    /// What one run reads: a chunk of token ids for v1.
+    /// What one run reads.
     type Input: Send + 'static;
-    /// What one run answers: a DELETE logit per token for v1.
+    /// What one run answers.
     type Output: Send + 'static;
 
     /// Loads the model, or says why there is none to load.
     fn load(&self) -> Result<Self::Model, Skip>;
 
-    /// One run over one input.
-    fn run(model: &Self::Model, input: &Self::Input) -> Result<Self::Output, String>;
-
-    /// Runtimes with multiple windows check the request's deadline between runs.
+    /// Runtimes check the request's deadline between windows.
     fn run_before(
         model: &Self::Model,
         input: &Self::Input,
-        _deadline: Instant,
-    ) -> Result<Self::Output, String> {
-        Self::run(model, input)
-    }
+        deadline: Instant,
+    ) -> Result<Self::Output, String>;
 
     /// How long a loaded model may sit unused before it is freed, when it
     /// may not stay loaded for good.
@@ -181,6 +174,7 @@ fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, lo
         };
         if model.is_none() {
             if let Some((at, skip)) = &failed
+                && job.is_some()
                 && at.elapsed() < Duration::from_secs(2)
             {
                 if let Some(request) = job {
@@ -241,8 +235,6 @@ fn serve<R: Runtime>(runtime: &R, inbox: &mpsc::Receiver<Option<Request<R>>>, lo
     }
 }
 
-#[cfg(all(target_os = "macos", test))]
-pub(super) use core_ml::run;
 #[cfg(target_os = "macos")]
 pub(super) use core_ml::{Loaded, compile, load, take_error};
 
@@ -261,14 +253,6 @@ mod core_ml {
         ) -> bool;
         fn hex_cleanup_tagger_load(compiled: *const c_char, error: *mut *mut c_char)
         -> *mut c_void;
-        fn hex_cleanup_tagger_run(
-            tagger: *mut c_void,
-            input_ids: *const i32,
-            padded_length: i32,
-            length: i32,
-            logits: *mut f32,
-            error: *mut *mut c_char,
-        ) -> bool;
         fn hex_cleanup_tagger_release(tagger: *mut c_void);
         fn hex_cleanup_tagger_free_string(string: *mut c_char);
     }
@@ -306,42 +290,6 @@ mod core_ml {
         NonNull::new(loaded)
             .map(Loaded)
             .ok_or_else(|| take_error(error))
-    }
-
-    /// One run over a chunk's padded ids: a DELETE logit for each of its
-    /// `length` real tokens.
-    #[cfg(test)]
-    pub(in crate::dictation::cleanup) fn run(
-        model: &Loaded,
-        input_ids: &[i32],
-        length: usize,
-    ) -> Result<Vec<f32>, String> {
-        let (Ok(padded), Ok(real)) = (i32::try_from(input_ids.len()), i32::try_from(length)) else {
-            return Err("the cleanup model was given too many words".into());
-        };
-        if length == 0 || length > input_ids.len() {
-            return Err("the cleanup model was given no words".into());
-        }
-        let mut logits = vec![0.0_f32; length];
-        let mut error = ptr::null_mut();
-        // SAFETY: `input_ids` holds `padded` ids and `logits` holds `real`
-        // values, both for the whole call, and the model stays loaded while
-        // it is borrowed.
-        let ran = unsafe {
-            hex_cleanup_tagger_run(
-                model.0.as_ptr(),
-                input_ids.as_ptr(),
-                padded,
-                real,
-                logits.as_mut_ptr(),
-                &mut error,
-            )
-        };
-        if ran {
-            Ok(logits)
-        } else {
-            Err(take_error(error))
-        }
     }
 
     /// Compiles the package at `package` into a compiled model at
@@ -388,7 +336,6 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use crate::dictation::cleanup::{Tokenizer, Words};
 
     /// A model that answers each token's id as its logit.
     #[derive(Clone, Default)]
@@ -396,7 +343,7 @@ mod tests {
         loads: Arc<AtomicUsize>,
         frees: Arc<AtomicUsize>,
         runs: Arc<AtomicUsize>,
-        missing: bool,
+        missing: Arc<AtomicBool>,
         load_time: Duration,
         run_time: Duration,
         fails: bool,
@@ -418,11 +365,11 @@ mod tests {
 
     impl Runtime for Stub {
         type Model = StubModel;
-        type Input = Chunk;
+        type Input = Vec<i32>;
         type Output = Vec<f32>;
 
         fn load(&self) -> Result<StubModel, Skip> {
-            if self.missing {
+            if self.missing.load(Ordering::SeqCst) {
                 self.loads.fetch_add(1, Ordering::SeqCst);
                 return Err(Skip::ModelMissing);
             }
@@ -436,7 +383,11 @@ mod tests {
             })
         }
 
-        fn run(model: &StubModel, chunk: &Chunk) -> Result<Vec<f32>, String> {
+        fn run_before(
+            model: &StubModel,
+            chunk: &Vec<i32>,
+            _deadline: Instant,
+        ) -> Result<Vec<f32>, String> {
             if model.fails {
                 return Err("Core ML could not run the model".into());
             }
@@ -444,8 +395,7 @@ mod tests {
                 std::thread::sleep(model.run_time);
             }
             model.runs.fetch_add(1, Ordering::SeqCst);
-            let ids = chunk.input_ids();
-            Ok(ids[..chunk.length()].iter().map(|&id| id as f32).collect())
+            Ok(chunk.iter().map(|&id| id as f32).collect())
         }
 
         fn idle(&self) -> Option<Duration> {
@@ -453,10 +403,13 @@ mod tests {
         }
     }
 
-    fn chunks(text: &str) -> Vec<Chunk> {
-        super::super::stage::tokenizer()
-            .map(|tokenizer: &Tokenizer| tokenizer.chunks(&Words::new(text)))
-            .unwrap()
+    fn chunks(text: &str) -> Vec<Vec<i32>> {
+        let ids: Vec<_> = text
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, _)| i as i32)
+            .collect();
+        ids.chunks(126).map(<[i32]>::to_vec).collect()
     }
 
     fn soon() -> Instant {
@@ -478,13 +431,12 @@ mod tests {
         let stub = Stub::default();
         let tagger = Tagger::new(stub.clone());
         let first = tagger.score(chunks("um hello there"), soon()).unwrap();
-        // [CLS] um hello there [SEP]
-        assert_eq!(first, [[101.0, 8529.0, 7592.0, 2045.0, 102.0]]);
+        assert_eq!(first, [[0.0, 1.0, 2.0]]);
         let long = vec!["word"; 300].join(" ");
         let second = tagger.score(chunks(&long), soon()).unwrap();
         assert_eq!(
             second.iter().map(Vec::len).collect::<Vec<_>>(),
-            [128, 128, 50]
+            [126, 126, 48]
         );
         assert_eq!(stub.loads.load(Ordering::SeqCst), 1);
         assert_eq!(stub.frees.load(Ordering::SeqCst), 0);
@@ -538,7 +490,7 @@ mod tests {
     #[test]
     fn a_model_that_is_not_installed_or_cannot_run_says_so() {
         let stub = Stub {
-            missing: true,
+            missing: Arc::new(AtomicBool::new(true)),
             ..Default::default()
         };
         let missing = Tagger::new(stub.clone());
@@ -553,6 +505,10 @@ mod tests {
         );
 
         assert_eq!(stub.loads.load(Ordering::SeqCst), 1);
+        stub.missing.store(false, Ordering::SeqCst);
+        missing.warm();
+        assert!(missing.score(chunks("now installed"), soon()).is_ok());
+        assert_eq!(stub.loads.load(Ordering::SeqCst), 2);
 
         let failing = Tagger::new(Stub {
             fails: true,

@@ -119,53 +119,6 @@ public func hexCleanupTaggerLoad(
 /// [SEP] zero-padded to a length the model takes, and the first `length` are
 /// real. Writes the DELETE logit of each real token to `logits`, which holds
 /// `length` values.
-@_cdecl("hex_cleanup_tagger_run")
-public func hexCleanupTaggerRun(
-    _ tagger: UnsafeMutableRawPointer?,
-    _ inputIDs: UnsafePointer<Int32>?,
-    _ paddedLength: Int32,
-    _ length: Int32,
-    _ logits: UnsafeMutablePointer<Float>?,
-    _ errorOutput: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
-) -> Bool {
-    guard let tagger, let inputIDs, let logits, length > 0, length <= paddedLength else {
-        writeError(TaggerError("The cleanup model was given no words."), to: errorOutput)
-        return false
-    }
-    let model = Unmanaged<Tagger>.fromOpaque(tagger).takeUnretainedValue().model
-    let padded = Int(paddedLength)
-    let count = Int(length)
-    do {
-        let ids = try MLMultiArray(shape: [1, NSNumber(value: padded)], dataType: .int32)
-        ids.withUnsafeMutableBufferPointer(ofType: Int32.self) { buffer, strides in
-            let step = strides[1]
-            for position in 0..<padded {
-                buffer[position * step] = inputIDs[position]
-            }
-        }
-        let realLength = try MLMultiArray(shape: [1], dataType: .int32)
-        realLength[0] = NSNumber(value: count)
-        let input = try MLDictionaryFeatureProvider(dictionary: [
-            "input_ids": MLFeatureValue(multiArray: ids),
-            "length": MLFeatureValue(multiArray: realLength),
-        ])
-        let output = try model.prediction(from: input)
-        guard let scores = output.featureValue(for: "delete_logit")?.multiArrayValue,
-              scores.count >= count else {
-            throw TaggerError("The cleanup model answered fewer words than it was given.")
-        }
-        for position in 0..<count {
-            logits[position] = scores[[0, NSNumber(value: position)]].floatValue
-        }
-        return true
-    } catch {
-        writeError(error, to: errorOutput)
-        return false
-    }
-}
-
-/// Copies one `[1, length, classes]` head into `destination`, row by row,
-/// whatever its strides.
 private func copyHead(
     _ output: MLFeatureProvider,
     _ name: String,

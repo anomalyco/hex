@@ -77,6 +77,7 @@ enum Merge {
 
 /// The tokenizer, loaded once with its model.
 pub(crate) struct Bpe {
+    #[cfg(test)]
     vocab: HashMap<String, u32>,
     /// Each mergeable pair of ids: its rank, and the id it merges into.
     merges: HashMap<(u32, u32), (u32, u32)>,
@@ -176,6 +177,7 @@ impl Bpe {
             .collect();
         added.sort_by_key(|(content, _)| std::cmp::Reverse(content.len()));
         Ok(Self {
+            #[cfg(test)]
             vocab,
             merges,
             bytes,
@@ -301,42 +303,6 @@ impl Bpe {
             .and_then(|(_, id)| i32::try_from(*id).ok())
             .ok_or_else(|| format!("cleanup tokenizer lacks special token {token}"))
     }
-    /// A line's words in windows of whole words, each at most `max_tokens`
-    /// long with [CLS] and [SEP]. A word too long for a window of its own
-    /// is cut to fit.
-    pub(crate) fn windows<S: AsRef<str>>(&self, words: &[S], max_tokens: usize) -> Vec<Window> {
-        let room = max_tokens.saturating_sub(2).max(1);
-        let mut windows = Vec::new();
-        let mut current = Window {
-            words: 0..0,
-            input_ids: vec![self.cls as i32],
-            first: Vec::new(),
-        };
-        for (index, word) in words.iter().enumerate() {
-            let mut ids = self.word(word.as_ref());
-            ids.truncate(room);
-            if current.input_ids.len() - 1 + ids.len() > room && !current.first.is_empty() {
-                current.input_ids.push(self.sep as i32);
-                let start = index;
-                windows.push(std::mem::replace(
-                    &mut current,
-                    Window {
-                        words: start..start,
-                        input_ids: vec![self.cls as i32],
-                        first: Vec::new(),
-                    },
-                ));
-            }
-            current.first.push(current.input_ids.len());
-            current.input_ids.extend(ids.iter().map(|&id| id as i32));
-            current.words.end = index + 1;
-        }
-        if !current.first.is_empty() {
-            current.input_ids.push(self.sep as i32);
-            windows.push(current);
-        }
-        windows
-    }
 }
 
 #[cfg(test)]
@@ -395,7 +361,7 @@ pub(super) mod tests {
     fn a_long_line_is_read_in_windows_of_whole_words() {
         let bpe = tiny();
         let words = ["hello", "helo", "hello", "lo"];
-        let windows = bpe.windows(&words, 5);
+        let windows = bpe.overlapping(&words, 5, &[], 0);
         assert_eq!(windows.len(), 2);
         assert_eq!(windows[0].words, 0..2);
         assert_eq!(windows[0].input_ids, [260, 259, 257, 111, 261]);
@@ -403,9 +369,9 @@ pub(super) mod tests {
         assert_eq!(windows[1].words, 2..4);
         assert_eq!(windows[1].input_ids, [260, 259, 258, 261]);
         assert_eq!(windows[1].first, [1, 2]);
-        assert!(bpe.windows::<&str>(&[], 512).is_empty());
+        assert!(bpe.overlapping::<&str>(&[], 512, &[], 0).is_empty());
         // A word longer than a window is cut to fit one.
-        let long = bpe.windows(&["helohelohelo"], 5);
+        let long = bpe.overlapping(&["helohelohelo"], 5, &[], 0);
         assert_eq!(long[0].input_ids.len(), 5);
     }
 

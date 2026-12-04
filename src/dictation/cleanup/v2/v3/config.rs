@@ -3,6 +3,7 @@ use super::super::crf::{ACTION_NAMES, Crf};
 use serde::Deserialize;
 use std::collections::HashMap;
 
+#[cfg(any(not(target_os = "macos"), test))]
 pub(in crate::dictation::cleanup::v2) const OUTPUTS: [&str; 5] = [
     "action_logits",
     "left_punct_proj",
@@ -88,6 +89,10 @@ pub(in crate::dictation::cleanup::v2) struct PairReadout {
 pub(in crate::dictation::cleanup::v2) struct Config {
     pub schema_version: u32,
     pub max_seq_len: usize,
+    #[cfg_attr(
+        all(target_os = "macos", not(test)),
+        expect(dead_code, reason = "required bundle metadata used only by ONNX")
+    )]
     pub expected_folded_matmuls: usize,
     pub action_crf: Crf<15>,
     pub punct_pair: PairReadout,

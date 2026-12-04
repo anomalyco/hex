@@ -9,8 +9,6 @@
 
 use std::time::Duration;
 
-use super::super::words::Words;
-
 /// The wait for a warm model's first window, with room for a cold wake.
 pub(super) const WARM: Duration = Duration::from_millis(350);
 /// The added wait for each further window of a long line.
@@ -39,7 +37,7 @@ impl Budget {
         }
         let windows: u32 = text
             .split('\n')
-            .map(|line| Words::new(line).len().div_ceil(WORDS_PER_WINDOW))
+            .map(|line| line.split_whitespace().count().div_ceil(WORDS_PER_WINDOW))
             .map(|windows| u32::try_from(windows).unwrap_or(u32::MAX))
             .fold(0, u32::saturating_add);
         let extra = PER_WINDOW.saturating_mul(windows.saturating_sub(1));

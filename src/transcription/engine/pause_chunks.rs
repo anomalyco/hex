@@ -106,6 +106,7 @@ impl PauseChunks {
                 continue;
             }
             if self.in_flight.load(Ordering::Acquire) >= MAX_IN_FLIGHT_CHUNKS {
+                self.segmenter.set_piece_start(self.sealed_end);
                 continue;
             }
             let samples = recorded[self.sealed_end..cut].to_vec();
@@ -182,6 +183,7 @@ impl PauseChunks {
         (self.submitted > 0).then(|| PauseChunkFinish {
             session: self.id,
             sealed_end: self.sealed_end,
+            model: self.selection.model,
             cancel: self.cancel.clone(),
             screen_terms: self.heard.take().unwrap_or_default(),
         })
@@ -227,6 +229,7 @@ pub(crate) struct PreEncodeChunk {
 pub(crate) struct PauseChunkFinish {
     pub(super) session: u64,
     pub(super) sealed_end: usize,
+    model: crate::transcription::models::TranscriptionModelId,
     pub(super) cancel: CancelToken,
     /// Labs › Words on screen's terms the chunks were decoded with, so a join
     /// keeps a term's capital.
@@ -362,14 +365,17 @@ pub(crate) fn trim_leading_silence(mut samples: Vec<f32>) -> Vec<f32> {
 /// Caps only confirmed quiet tail frames; original sample coverage is counted
 /// before this trim, so the next chunk still starts at the pause midpoint.
 fn trim_trailing_silence(mut samples: Vec<f32>) -> Vec<f32> {
-    let mut frames = SpeechFrames::default();
-    let mut last_active = None;
-    for (index, frame) in samples.chunks(FRAME_SAMPLES).enumerate() {
-        if !frames.classify(frame).quiet {
-            last_active = Some(index * FRAME_SAMPLES + frame.len());
-        }
-    }
-    if let Some(end) = last_active {
+    let frames = samples.as_chunks::<FRAME_SAMPLES>().0;
+    // A fixed whole-chunk floor cannot climb into continuous speech.
+    let floor = frames
+        .iter()
+        .map(|frame| SpeechFrames::level_db(frame))
+        .fold(f32::INFINITY, f32::min);
+    if let Some(index) = frames
+        .iter()
+        .rposition(|frame| !SpeechFrames::quiet_at(SpeechFrames::level_db(frame), floor))
+    {
+        let end = (index + 1) * FRAME_SAMPLES;
         samples.truncate(samples.len().min(end + CHUNK_TAIL_SAMPLES));
     }
     samples
@@ -482,6 +488,7 @@ impl Worker {
                 "finished chunked dictation"
             );
             job.finish(Ok(Transcribed {
+                model: Some(finish.model),
                 text,
                 source: Source::Chunked,
                 finish_ms,
@@ -512,6 +519,7 @@ impl Worker {
                 "finished chunked dictation"
             );
             Transcribed {
+                model: super::model_id(model),
                 text,
                 source: Source::Chunked,
                 finish_ms,
@@ -776,6 +784,25 @@ mod tests {
     }
 
     #[test]
+    fn deferred_cut_retries_at_the_next_pause_without_a_new_minimum_piece() {
+        let (tx, rx) = mpsc::channel();
+        let mut chunks = PauseChunks::new(77, selection(), Arc::new(AtomicU64::new(0)), tx);
+        let mut audio = utterance(&[(13_000, 800), (13_000, 800), (13_000, 800)], -70.0);
+        chunks.observe(&audio);
+        assert_eq!(chunks.submitted_chunks(), 2);
+        let sealed = chunks.sealed_end();
+        let Command::PreEncodeChunk(first) = rx.try_recv().unwrap() else {
+            panic!("chunk")
+        };
+        handle_chunk(&mut None, first, |_, _, _| Ok("first".into()));
+        audio.extend(utterance(&[(2_000, 800)], -70.0));
+        chunks.observe(&audio);
+        assert_eq!(chunks.submitted_chunks(), 3);
+        assert!(chunks.sealed_end() > sealed);
+        assert!(chunks.sealed_end() < audio.len());
+    }
+
+    #[test]
     fn dropping_unsubmitted_or_cancelled_chunks_aborts_and_notifies_engine() {
         let (tx, rx) = mpsc::channel();
         let requests = Arc::new(AtomicU64::new(0));
@@ -970,6 +997,20 @@ mod tests {
             vec!["Second.".to_string()]
         );
     }
+    #[test]
+    fn continuous_speech_never_loses_its_final_three_seconds() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        let mut seed = 17;
+        let mut audio = noise(200, -45.0, &mut seed);
+        audio.extend(noise(10_000, -20.0, &mut seed));
+        let speech_end = audio.len();
+        assert_eq!(trim_trailing_silence(audio.clone()).len(), speech_end);
+        audio.extend(noise(800, -45.0, &mut seed));
+        let trimmed = trim_trailing_silence(audio.clone());
+        assert_eq!(trimmed.len(), speech_end + CHUNK_TAIL_SAMPLES);
+        assert!(trimmed == audio[..trimmed.len()]);
+    }
+
     #[test]
     fn sealed_chunk_caps_quiet_tail_without_changing_coverage() {
         let (tx, rx) = mpsc::channel();
