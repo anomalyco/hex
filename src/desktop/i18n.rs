@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use strings::TRANSLATIONS;
 
 mod agents;
+mod bluetooth_warm;
 mod calls;
 mod chinese_output;
 mod classic_indicator;
@@ -450,6 +451,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(chinese_output::TRANSLATIONS)
         .chain(classic_indicator::TRANSLATIONS)
         .chain(meet_app::TRANSLATIONS)
+        .chain(bluetooth_warm::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
 }
 

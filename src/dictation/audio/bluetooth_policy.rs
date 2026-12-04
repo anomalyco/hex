@@ -1,8 +1,17 @@
 //! Bluetooth microphone lifecycle and media-aware teardown for macOS dictation.
 //!
-//! Opening a Bluetooth input switches the headset out of stereo A2DP into mono
-//! call audio: startup leaves it closed, paused or active media closes it at
-//! `0 s` before resuming, and a quiet room holds a `20 s` burst window.
+//! Opening a Bluetooth input on macOS switches the headset out of stereo A2DP
+//! into bidirectional hands-free call audio: `bluetoothd` claims paired AirPods
+//! L2CAP / DoAP / AACP channels exclusively in user space
+//! (`IOBluetoothDevice.openL2CAPChannelSync` is refused on system-owned PSMs,
+//! and CoreAudio exposes no macOS equivalent of iOS 26's
+//! `bluetoothHighQualityRecording`). By default startup leaves a Bluetooth
+//! input closed, paused or active media closes it at `0 s` before resuming, and
+//! a quiet room holds a `20 s` burst window. With **Labs › Keep Bluetooth
+//! microphone warm** (`labs.keep_bluetooth_mic_warm`) on, Hex keeps the
+//! Bluetooth input open across dictations so every utterance starts in `<100 ms`
+//! without profile switching or spatial recentering, at the cost of keeping
+//! headset audio quality active while open.
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -24,6 +33,8 @@ pub(super) struct BluetoothPolicy {
     deadline: Option<Instant>,
     last_output_check: Option<Instant>,
     #[cfg(test)]
+    keep_warm: Option<bool>,
+    #[cfg(test)]
     probe: Option<Arc<dyn Fn() -> Option<bool> + Send + Sync>>,
 }
 
@@ -31,6 +42,14 @@ impl BluetoothPolicy {
     pub(super) fn clear(&mut self) {
         self.deadline = None;
         self.last_output_check = None;
+    }
+
+    pub(super) fn keeps_warm(&self) -> bool {
+        #[cfg(test)]
+        if let Some(keep_warm) = self.keep_warm {
+            return keep_warm;
+        }
+        crate::labs::keep_bluetooth_mic_warm()
     }
 
     pub(super) fn other_output_running(&mut self, now: Instant) -> bool {
@@ -70,6 +89,11 @@ impl BluetoothPolicy {
     }
 
     #[cfg(test)]
+    pub(super) fn set_keep_warm_for_test(&mut self, keep_warm: Option<bool>) {
+        self.keep_warm = keep_warm;
+    }
+
+    #[cfg(test)]
     pub(super) fn set_output_probe_for_test(
         &mut self,
         probe: impl Fn() -> Option<bool> + Send + Sync + 'static,
@@ -85,13 +109,31 @@ pub(super) fn open_initial_input(
     release_while_idle: bool,
     bluetooth_lookup: impl FnOnce(Option<&str>, Option<&str>) -> Option<String>,
 ) -> (RecoveringAudioInput, Option<String>) {
+    open_initial_input_with(
+        device_override,
+        selection_revision,
+        selected_device,
+        release_while_idle,
+        crate::labs::keep_bluetooth_mic_warm(),
+        bluetooth_lookup,
+    )
+}
+
+pub(super) fn open_initial_input_with(
+    device_override: Option<&str>,
+    selection_revision: u64,
+    selected_device: Option<&str>,
+    release_while_idle: bool,
+    keep_bluetooth_warm: bool,
+    bluetooth_lookup: impl FnOnce(Option<&str>, Option<&str>) -> Option<String>,
+) -> (RecoveringAudioInput, Option<String>) {
     if release_while_idle {
         return (
             RecoveringAudioInput::closed(device_override, selection_revision, selected_device),
             None,
         );
     }
-    if let Some(name) = bluetooth_lookup(device_override, selected_device) {
+    if !keep_bluetooth_warm && let Some(name) = bluetooth_lookup(device_override, selected_device) {
         let input = RecoveringAudioInput::closed_for_bluetooth(
             device_override,
             selection_revision,
@@ -106,6 +148,27 @@ pub(super) fn open_initial_input(
 }
 
 impl super::Owner {
+    pub(super) fn closes_for_bluetooth(&self) -> bool {
+        self.is_bluetooth() && !self.bluetooth_policy.keeps_warm()
+    }
+
+    pub(super) fn after_selecting_microphone(&mut self, was_bluetooth: bool, device: Option<&str>) {
+        if was_bluetooth && !self.release_while_idle && self.input_idle() && !self.input.is_active()
+        {
+            if !self.bluetooth_policy.keeps_warm()
+                && let Some(name) = crate::audio::bluetooth_idle_device(None, device)
+            {
+                *self
+                    .state
+                    .device_name
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = name;
+            } else {
+                self.input.request_open();
+            }
+        }
+    }
+
     fn bluetooth_idle_window(&self) -> Duration {
         if !self.release_while_idle {
             return BLUETOOTH_BURST_WINDOW;
@@ -123,7 +186,7 @@ impl super::Owner {
     ) {
         self.capture.limit_stream_to(at, tail);
         self.drain_through(at);
-        let bluetooth = self.is_bluetooth();
+        let bluetooth = self.closes_for_bluetooth();
         let announced = matches!(self.slot, super::CaptureSlot::Recording { .. })
             && !tail.is_zero()
             && self.capture.would_transcribe(at);
@@ -205,22 +268,27 @@ impl super::Owner {
     }
 
     pub(super) fn reconcile_input_at(&mut self, now: Instant) {
+        let keep_bluetooth_warm = self.bluetooth_policy.keeps_warm();
         self.input
             .request_voice_isolation(crate::labs::voice_isolation(), self.input_idle());
-        if self.capture_sink_open() || (!self.is_bluetooth() && !self.release_while_idle) {
+        if self.capture_sink_open() || (!self.closes_for_bluetooth() && !self.release_while_idle) {
             if self.release_while_idle {
                 self.linger.may_close(now, true);
             }
             self.bluetooth_policy.clear();
             if !self.input.is_active() {
-                self.input.request_recovery();
-                self.state.recovering.store(true, Ordering::Release);
+                if self.is_bluetooth() && keep_bluetooth_warm && !self.capture_sink_open() {
+                    self.input.request_open();
+                } else {
+                    self.input.request_recovery();
+                    self.state.recovering.store(true, Ordering::Release);
+                }
             }
             self.note_open();
             return;
         }
         let busy = !self.capture_idle();
-        if !self.is_bluetooth() {
+        if !self.closes_for_bluetooth() {
             if self.input.is_active() && ((self.away && !busy) || self.linger.may_close(now, busy))
             {
                 self.linger.clear();

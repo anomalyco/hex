@@ -369,6 +369,35 @@ pub(super) fn open_configured_input(request: &OpenRequest) -> Result<Opened> {
             Err(error) => tracing::warn!(%error, "the input the call uses would not open"),
         }
     }
+    // A `pods` PipeWire source (`pods_input.*`) is exposed through PipeWire
+    // rather than as its own ALSA card: open ALSA's default handle and move
+    // Hex's stream directly onto that source.
+    #[cfg(target_os = "linux")]
+    if let Some(wanted) = request
+        .device_override
+        .as_deref()
+        .or(request.selected_device.as_deref())
+        .filter(|wanted| !names.iter().any(|listed| listed == *wanted))
+        && let Some(default_device) = default.clone()
+        && let Some(pods) = crate::linux::input::route::pods_source_named(wanted)
+    {
+        if request.keep.as_deref() == Some(pods.label.as_str()) {
+            return Ok(Opened::Unchanged {
+                selection: Selection::InUse,
+            });
+        }
+        let mut input = AudioInput::open_device(
+            default_device,
+            pods.label.clone(),
+            false,
+            request.renegotiate_rate,
+            request.voice_processing,
+            request.voice_processing_fallback,
+        )?;
+        input.selection = Selection::InUse;
+        crate::linux::input::route::move_streams_to_pods(pods);
+        return Ok(Opened::Input(Box::new(input)));
+    }
     let plan = resolve(request.selected_device.as_deref())?;
     if request.fallback == SelectedFallback::Never && !matches!(plan.target, InputTarget::Named(_))
     {
