@@ -207,7 +207,7 @@ fn close_at(chars: &[char], index: usize) -> Option<usize> {
 }
 
 fn is_space(c: char) -> bool {
-    c.is_whitespace() && c != '\n'
+    c.is_whitespace() && !matches!(c, '\n' | '\r')
 }
 
 fn trim_end(out: &mut String, also: &[char]) {
@@ -372,6 +372,8 @@ mod tests {
             "single-quote foo unquote",
             "Send me a quote. Don't unquote that string.",
             "quote hello\nworld unquote",
+            "quote hello.\rEnd quote.",
+            "quote hello end\rquote",
             "quote hello. A new sentence unquote",
             "quote",
             "quote unquote",

@@ -2,13 +2,18 @@
 //! The default schema-3 bundle lives in `<models>/cleanup-v3/`; explicit
 //! model-directory overrides can still load schema 2 for Pure comparisons.
 
-use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "macos", test))]
+use std::path::Path;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
+#[cfg(any(target_os = "macos", test))]
 use super::super::stage::Skip;
 use super::bpe::Bpe;
-use super::decode::{ACTIONS, CASES, Decode, PUNCTS, SCHEMA, SPANS, WordLogits};
+#[cfg(any(target_os = "macos", test))]
+use super::decode::{ACTIONS, CASES, PUNCTS, SPANS};
+use super::decode::{Decode, SCHEMA, WordLogits};
 
 #[cfg(any(target_os = "macos", test))]
 pub(super) const PACKAGE: &str = "CleanupTaggerV2.mlpackage";
