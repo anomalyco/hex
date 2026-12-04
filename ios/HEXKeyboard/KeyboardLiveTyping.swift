@@ -39,6 +39,7 @@ final class KeyboardLiveTyping {
     static let sendConfirmation: TimeInterval = 0.3
     private var heard = ""
     private var confirming = false
+    private var pendingSendWork: DispatchWorkItem?
 
     init(target: KeyboardTextTarget) {
         self.target = target
@@ -84,11 +85,23 @@ final class KeyboardLiveTyping {
         guard !confirming, let typing, typing.wasSent else { return false }
         confirming = true
         willSend()
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.sendConfirmation) { [weak self] in self?.settleSend() }
+        let work = DispatchWorkItem { [weak self] in self?.settleSend() }
+        pendingSendWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.sendConfirmation, execute: work)
         return true
     }
 
+    private func abortPendingSendConfirmation() {
+        pendingSendWork?.cancel()
+        pendingSendWork = nil
+        if confirming {
+            confirming = false
+            didSettleSend(nil)
+        }
+    }
+
     private func settleSend() {
+        pendingSendWork = nil
         guard confirming else { return }
         confirming = false
         guard let typing, typing.wasSent else {
@@ -105,6 +118,7 @@ final class KeyboardLiveTyping {
     /// as it was before them is returned for its spacing. Nil when nothing was typed, or the
     /// field changed (the words stay and the text goes in at the cursor).
     func handOver() -> DictationEditTracker.Context? {
+        abortPendingSendConfirmation()
         guard let typing = typing ?? resumeLeftover() else { return nil }
         self.typing = nil
         let typed = !typing.typed.isEmpty
@@ -113,11 +127,12 @@ final class KeyboardLiveTyping {
             return nil
         }
         didEdit()
+        let before = typing.base ?? target.documentContextBeforeInput
         let after = target.documentContextAfterInput
         return DictationEditTracker.Context(
-            before: typing.base,
+            before: before,
             after: after,
-            hasText: !(typing.base ?? "").isEmpty || !(after ?? "").isEmpty
+            hasText: !(before ?? "").isEmpty || !(after ?? "").isEmpty
         )
     }
 
@@ -136,21 +151,47 @@ final class KeyboardLiveTyping {
     /// The keyboard hides mid-dictation: the words come out where the app still takes edits, and
     /// are noted for the held text to replace where it doesn't (one gone to the background).
     func keyboardWillHide() {
-        if let typing, !typing.stopped, !typing.typed.isEmpty {
-            LiveDictationSettings().leftover = (typing.typed, Date().timeIntervalSince1970)
+        let candidate: String? = if let typing, !typing.stopped, !typing.typed.isEmpty {
+            typing.typed
+        } else {
+            nil
         }
-        cancel()
+        let removed = cancelAndReportRemoved()
+        guard let candidate else { return }
+        // Only record `leftover` when the host could not take `deleteBackward()` as it went
+        // to the background (either `takeBack()` failed or the proxy still ends with `candidate`).
+        let stillInField: Bool = {
+            guard removed else { return true }
+            guard let current = target.documentContextBeforeInput else { return true }
+            let plainCurrent = SmartPunctuation.plain(current)
+            let plainCandidate = SmartPunctuation.plain(candidate)
+            return plainCurrent.hasSuffix(plainCandidate)
+                || (!plainCurrent.isEmpty && plainCandidate.hasSuffix(plainCurrent))
+        }()
+        if stillInField {
+            LiveDictationSettings().leftover = (candidate, Date().timeIntervalSince1970)
+        } else if LiveDictationSettings().leftover != nil {
+            LiveDictationSettings().leftover = nil
+        }
     }
 
     /// Cancelled, failed, nothing heard, or the keyboard hiding: the live words come out.
     func cancel() {
-        guard let typing else { return }
+        _ = cancelAndReportRemoved()
+    }
+
+    @discardableResult
+    private func cancelAndReportRemoved() -> Bool {
+        abortPendingSendConfirmation()
+        guard let typing else { return true }
         self.typing = nil
         let typed = !typing.typed.isEmpty
         if typing.takeBack() {
             if typed { didEdit() }
+            return true
         } else {
             KeyboardProbeLog.shared.write("live: field changed, typed words left as they are")
+            return false
         }
     }
 }

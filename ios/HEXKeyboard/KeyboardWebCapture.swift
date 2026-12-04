@@ -28,8 +28,8 @@ struct CaptureTimeline {
         self.requestedAt = requestedAt
     }
 
-    mutating func noteStarted(capture: KeyboardWebCapture, steps: CaptureSteps, sampleRate: Double) {
-        bufferSeconds = 4096 / max(8_000, sampleRate)
+    mutating func noteStarted(capture: KeyboardWebCapture, steps: CaptureSteps, sampleRate: Double, bufferFrames: Double = 1024) {
+        bufferSeconds = bufferFrames / max(8_000, sampleRate)
         stages = [
             ("start", requestedAt),
             ("web view", capture.createdAt),
@@ -75,9 +75,9 @@ struct WarmStartTimeline {
     }
 }
 
-/// 16-bit mono PCM chunks from the page, written as a WAV file.
-@MainActor
-final class KeyboardPCMFile {
+/// 16-bit mono PCM chunks from the page, written as a WAV file on a serial background queue.
+final class KeyboardPCMFile: @unchecked Sendable {
+    private static let writerQueue = DispatchQueue(label: "anomaly.hex.keyboard.pcm-writer", qos: .userInitiated)
     let url: URL
     private var file: AVAudioFile?
     private let format: AVAudioFormat
@@ -94,28 +94,33 @@ final class KeyboardPCMFile {
 
     func append(_ data: Data) {
         let count = data.count / 2
-        guard count > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else { return }
-        buffer.frameLength = AVAudioFrameCount(count)
-        data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress, let target = buffer.int16ChannelData?[0] else { return }
-            memcpy(target, base, count * 2)
+        guard count > 0 else { return }
+        Self.writerQueue.async { [self] in
+            guard let file, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else { return }
+            buffer.frameLength = AVAudioFrameCount(count)
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress, let target = buffer.int16ChannelData?[0] else { return }
+                memcpy(target, base, count * 2)
+            }
+            try? file.write(from: buffer)
+            frames += AVAudioFramePosition(count)
         }
-        try? file?.write(from: buffer)
-        frames += AVAudioFramePosition(count)
     }
 
     var sampleRate: Double { format.sampleRate }
 
     func close() -> AVAudioFramePosition {
-        file = nil
-        return frames
+        Self.writerQueue.sync {
+            file = nil
+            return frames
+        }
     }
 }
 
 @MainActor
 final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
     enum Event {
-        case started(sampleRate: Double, device: String, steps: CaptureSteps)
+        case started(sampleRate: Double, bufferFrames: Double, device: String, steps: CaptureSteps)
         case samples(Data, peak: Float)
         /// The page's audio context or microphone track changed (`KeyboardCapturePageState`).
         case state(KeyboardCapturePageState)
@@ -241,7 +246,8 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         switch type {
         case "started":
             onEvent?(.started(
-                sampleRate: (body["rate"] as? Double) ?? 48_000,
+                sampleRate: (body["rate"] as? Double) ?? 16_000,
+                bufferFrames: (body["frames"] as? Double) ?? 1024,
                 device: (body["device"] as? String) ?? "unknown",
                 steps: CaptureSteps(
                     listedAt: (body["listed"] as? Double).map { $0 / 1000 },
@@ -272,7 +278,7 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
 
     private static let page = """
     <!doctype html><meta charset="utf-8"><script>
-    let ctx, stream, source, node, running = false, generation = 0, revive = null;
+    let ctx, stream, source, node, running = false, generation = 0, revive = null, hasPermissionLabels = false;
     // A stop waiting for the buffer the processor still holds (`hexStop`), and its end, which a
     // new start waits for.
     let flushed = null, stopping = null;
@@ -367,33 +373,39 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
       let s = null, c = null;
       try {
         const choosing = !!label || builtIn;
-        let id = choosing ? await chosenMicrophone(label, builtIn) : null;
+        let id = choosing && hasPermissionLabels ? await chosenMicrophone(label, builtIn) : null;
         if (stale()) return;
         const listed = Date.now();
         s = await navigator.mediaDevices.getUserMedia({ audio: id ? { ...audio, deviceId: { exact: id } } : audio });
         if (stale()) return release(s);
+        hasPermissionLabels = true;
         const opened = Date.now();
-        if (choosing && !id) {
+        const openedTrack = s.getAudioTracks()[0];
+        const openedLabel = (openedTrack && openedTrack.label) || "";
+        const alreadyMatches = label ? openedLabel === label : (builtIn && /iphone|ipad|built-in/i.test(openedLabel));
+        if (choosing && !id && !alreadyMatches) {
           id = await chosenMicrophone(label, builtIn);
           if (stale()) return release(s);
-          if (id && s.getAudioTracks()[0].getSettings().deviceId !== id) {
+          if (id && openedTrack && openedTrack.getSettings().deviceId !== id) {
             s.getTracks().forEach((t) => t.stop());
             s = await navigator.mediaDevices.getUserMedia({ audio: { ...audio, deviceId: { exact: id } } });
             if (stale()) return release(s);
           }
         }
+        const finalDeviceId = id || (s.getAudioTracks()[0] && s.getAudioTracks()[0].getSettings().deviceId) || null;
         const mic = Date.now();
-        c = new AudioContext();
+        try { c = new AudioContext({ sampleRate: 16000 }); } catch (e) { c = new AudioContext(); }
         await c.resume();
         if (stale()) return release(s, c);
         stream = s;
         ctx = c;
-        constraints = { audio: id ? { ...audio, deviceId: { ideal: id } } : audio };
+        constraints = { audio: finalDeviceId ? { ...audio, deviceId: { ideal: finalDeviceId } } : audio };
         mutedAt = Date.now();
         listen(track());
         c.onstatechange = () => report("statechange");
         source = ctx.createMediaStreamSource(stream);
-        node = ctx.createScriptProcessor(4096, 1, 1);
+        const bufferFrames = ctx.sampleRate <= 24000 ? 1024 : 4096;
+        node = ctx.createScriptProcessor(bufferFrames, 1, 1);
         node.onaudioprocess = (event) => {
           if (!running && !flushed) return;
           const input = event.inputBuffer.getChannelData(0);
@@ -413,7 +425,7 @@ final class KeyboardWebCapture: NSObject, WKNavigationDelegate, WKUIDelegate, WK
         source.connect(node);
         node.connect(ctx.destination);
         revive = setInterval(heal, 250);
-        post({ type: "started", rate: ctx.sampleRate, device: stream.getAudioTracks()[0].label, listed, opened, mic, audio: Date.now() });
+        post({ type: "started", rate: ctx.sampleRate, frames: bufferFrames, device: stream.getAudioTracks()[0].label, listed, opened, mic, audio: Date.now() });
       } catch (error) {
         if (stale()) return release(s, c);
         running = false;

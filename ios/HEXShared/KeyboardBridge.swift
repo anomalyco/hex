@@ -492,6 +492,13 @@ nonisolated enum KeyboardFullAccess: Equatable, Sendable {
 @MainActor
 struct KeyboardBridge {
     nonisolated static let appGroup = "group.anomaly.hex.mobile"
+    /// Single cached App Group UserDefaults handle across the app and keyboard extension,
+    /// avoiding repeated CFPreferences suite setup on hot paths and timer ticks.
+    nonisolated(unsafe) static let sharedDefaults: UserDefaults? = UserDefaults(suiteName: appGroup)
+
+    nonisolated static func defaults(suiteName: String) -> UserDefaults? {
+        suiteName == appGroup ? sharedDefaults : UserDefaults(suiteName: suiteName)
+    }
     /// Posted by the keyboard each time it reports Full Access (`recordFullAccess`).
     nonisolated static let fullAccessDarwinNotification = "anomaly.hex.mobile.keyboard.fullAccess"
     /// The keyboard's Darwin notification, forwarded on the main thread once
@@ -525,7 +532,7 @@ struct KeyboardBridge {
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
-    init(defaults: UserDefaults? = UserDefaults(suiteName: Self.appGroup)) {
+    init(defaults: UserDefaults? = Self.sharedDefaults) {
         self.defaults = defaults
     }
 

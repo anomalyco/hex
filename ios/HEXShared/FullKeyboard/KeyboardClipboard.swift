@@ -142,7 +142,7 @@ struct KeyboardClipboardTracker {
 
     private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = UserDefaults(suiteName: KeyboardBridge.appGroup)) {
+    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults) {
         self.defaults = defaults
     }
 
@@ -211,10 +211,28 @@ struct KeyboardClipboardTracker {
         [.numberPad, .asciiCapableNumberPad, .decimalPad, .phonePad].contains(keyboardType)
     }
 
+    @MainActor private static var generalCache: (changeCount: Int, holdsText: Bool, checkedAt: TimeInterval)?
+
     /// Whether the pasteboard holds text the keyboard can type, and not a file's. A copied file
     /// (an image file included) carries the file's URL, which `hasStrings` counts, and pasting
     /// it would type the path. Deciding reads the item's types, never its contents.
-    private static func holdsText(_ pasteboard: UIPasteboard = .general) -> Bool {
+    @MainActor
+    private static func holdsText(_ pasteboard: UIPasteboard = .general, changeCount: Int? = nil) -> Bool {
+        if pasteboard === UIPasteboard.general {
+            let now = CACurrentMediaTime()
+            if let cached = generalCache, now - cached.checkedAt < 0.5, changeCount == nil {
+                return cached.holdsText
+            }
+            let currentChange = changeCount ?? pasteboard.changeCount
+            if let cached = generalCache, cached.changeCount == currentChange {
+                generalCache = (currentChange, cached.holdsText, now)
+                return cached.holdsText
+            }
+            let result = (pasteboard.hasStrings || pasteboard.hasURLs)
+                && !pasteboard.types.contains(UTType.fileURL.identifier)
+            generalCache = (currentChange, result, now)
+            return result
+        }
         guard pasteboard.hasStrings || pasteboard.hasURLs else { return false }
         return !pasteboard.types.contains(UTType.fileURL.identifier)
     }
@@ -279,10 +297,18 @@ struct KeyboardClipboardTracker {
     }
 
     private func hasFreshCopy(pasteboard: UIPasteboard, now: Date) -> Bool {
-        guard Self.holdsText(pasteboard) else { return false }
+        if pasteboard === UIPasteboard.general,
+           let cached = Self.generalCache,
+           CACurrentMediaTime() - cached.checkedAt < 0.5,
+           !cached.holdsText {
+            return false
+        }
         let change = pasteboard.changeCount
+        if let defaults, defaults.object(forKey: Key.usedChange) != nil, defaults.integer(forKey: Key.usedChange) == change {
+            return false
+        }
+        guard Self.holdsText(pasteboard, changeCount: change) else { return false }
         guard let defaults else { return true }
-        guard defaults.integer(forKey: Key.usedChange) != change else { return false }
         if defaults.integer(forKey: Key.seenChange) != change {
             defaults.set(change, forKey: Key.seenChange)
             defaults.set(now.timeIntervalSince1970, forKey: Key.seenAt)

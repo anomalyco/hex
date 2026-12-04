@@ -400,10 +400,14 @@ struct SettingsSegments<Item: Hashable>: View {
 /// `KeyboardSetupMonitor.refresh` and `DictationController` supply the matching state.
 enum SettingsSnapshotFixture {
     static let scene: String? = {
+        #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         guard let idx = args.firstIndex(of: "--snap-state"), idx + 1 < args.count else { return nil }
         let value = args[idx + 1]
         return value.hasPrefix("settings-") || value.hasPrefix("setup-sheet") ? value : nil
+        #else
+        return nil
+        #endif
     }()
 
     static var initialPath: [SettingsPage] {
@@ -441,6 +445,7 @@ enum SettingsSnapshotFixture {
     /// Writes the page's switches to the App Group so every run renders the same.
     @MainActor
     static func applyDefaults() {
+        #if DEBUG
         guard let scene, scene.hasPrefix("settings-") else { return }
         let on = scene.contains("-on")
         let keyboard = FullKeyboardSettings()
@@ -499,11 +504,12 @@ enum SettingsSnapshotFixture {
         // Settings scenes skip preparing a model, so this only draws the switch.
         MultilingualParakeetSettings().isEnabled = on || scene.contains("-multilingual-")
         if scene == "settings-review-prompt" {
-            UserDefaults(suiteName: KeyboardBridge.appGroup)?.set(
+            KeyboardBridge.sharedDefaults?.set(
                 ReviewPrompt.minimumDictations,
                 forKey: "successful_dictation_count"
             )
             UserDefaults.standard.removeObject(forKey: ReviewPrompt.promptedVersionKey)
         }
+        #endif
     }
 }

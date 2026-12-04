@@ -494,26 +494,20 @@ final class EmojiSuggesterTests: XCTestCase {
         }))
     }
 
-    /// How many sentences get a sensible emoji in the top five, with the words' own emoji
-    /// (CLDR and Hex's chat words) and then with Apple's word embedding added. The README
-    /// quotes these; the floors catch a ranking that got worse.
+    /// How many sentences get a sensible emoji in the top five with the words' own emoji
+    /// (CLDR and Hex's chat words). The README quotes these; the floors catch a ranking that got worse.
     func testSentencesGetASensibleEmojiInTheTopFive() throws {
         let url = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "emoji-context-sentences", withExtension: "json"))
         let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
         let library = try library()
 
-        let start = CACurrentMediaTime()
-        let semantic = EmojiSemanticIndex(language: "en", vocabulary: library.vocabulary)
-        let built = CACurrentMediaTime() - start
-        let neighbors: EmojiSuggester.Neighbors? = semantic.map { index in { index.neighbors(of: $0) } }
-
-        func score(_ sentences: [Sentence], _ neighbors: EmojiSuggester.Neighbors?) -> (hits: Int, top1: Int, ms: Double) {
+        func score(_ sentences: [Sentence]) -> (hits: Int, top1: Int, ms: Double) {
             var hits = 0
             var top1 = 0
             let begin = CACurrentMediaTime()
             for sentence in sentences {
                 let context = EmojiContext(before: sentence.text + " ", stopwords: library.stopwords)
-                let top = EmojiSuggester.suggestions(context: context, library: library, neighbors: neighbors, limit: 5, fill: false)
+                let top = EmojiSuggester.suggestions(context: context, library: library, neighbors: nil, limit: 5, fill: false)
                     .map { Self.plain(library.entries[$0].emoji) }
                 let accepted = Set(sentence.accept.map(Self.plain))
                 if top.contains(where: accepted.contains) { hits += 1 }
@@ -521,14 +515,10 @@ final class EmojiSuggesterTests: XCTestCase {
             }
             return (hits, top1, (CACurrentMediaTime() - begin) * 1000 / Double(max(1, sentences.count)))
         }
-        let devWords = score(fixture.dev, nil)
-        let heldWords = score(fixture.heldOut, nil)
-        let blindWords = score(fixture.blind, nil)
-        let devSemantic = score(fixture.dev, neighbors)
-        let heldSemantic = score(fixture.heldOut, neighbors)
-        let blindSemantic = score(fixture.blind, neighbors)
+        let devWords = score(fixture.dev)
+        let heldWords = score(fixture.heldOut)
+        let blindWords = score(fixture.blind)
         print("EMOJI_QUALITY words: dev \(devWords.hits)/30 (top-1 \(devWords.top1)), held-out \(heldWords.hits)/30 (top-1 \(heldWords.top1)), blind \(blindWords.hits)/\(fixture.blind.count) (top-1 \(blindWords.top1)), \(String(format: "%.2f", heldWords.ms)) ms a sentence")
-        print("EMOJI_QUALITY words + embeddings: dev \(devSemantic.hits)/30 (top-1 \(devSemantic.top1)), held-out \(heldSemantic.hits)/30 (top-1 \(heldSemantic.top1)), blind \(blindSemantic.hits)/\(fixture.blind.count) (top-1 \(blindSemantic.top1)), \(String(format: "%.2f", heldSemantic.ms)) ms a sentence, index built in \(String(format: "%.0f", built * 1000)) ms (\(semantic?.vocabularySize ?? 0) words)")
         XCTAssertGreaterThanOrEqual(devWords.hits, 28)
         XCTAssertGreaterThanOrEqual(heldWords.hits, 27)
         XCTAssertGreaterThanOrEqual(blindWords.hits, 35)

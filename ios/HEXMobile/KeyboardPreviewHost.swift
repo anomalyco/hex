@@ -1,3 +1,4 @@
+#if DEBUG
 import SwiftUI
 
 /// Renders `KeyboardSurfaceView` docked beneath a dark composer stage
@@ -500,3 +501,4 @@ private struct PlainKeyboardHostTextField: UIViewRepresentable {
         }
     }
 }
+#endif

@@ -339,10 +339,8 @@ extension FullKeyboardEngineTests {
         }
     }
 
-    /// iOS hands the field's traits to the keyboard as it brings it on screen, after its first
-    /// words were chosen without them, so they change then ("the" to "The" once the field says it
-    /// capitalizes, "I'm" to "I’m"). Until the keyboard has appeared those changes just show;
-    /// once it is on screen they roll, and the next appearance (another field) holds still again.
+    /// Suggestion slots update synchronously with static `UILabel`s and zero `CADisplayLink`
+    /// glyph-roll animations across keyboard appearances and field switches.
     func testTheStripsWordsJustShowUntilTheKeyboardIsOnScreen() throws {
         let window = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.windows.first }.first)
         let view = FullKeyboardView(model: KeyboardViewModel(), target: target)
@@ -353,14 +351,15 @@ extension FullKeyboardEngineTests {
         let strip = view.stripView
         func show(_ words: [String]) -> Double? {
             strip.update(suggestions: words.map { KeyboardSuggestion(displayText: $0, replacement: $0, kind: .nextWord) }, showsUndo: false, statusText: nil)
+            strip.layoutIfNeeded()
             return strip.debugMotionSample()["slot1"]
         }
         XCTAssertEqual(show(["I", "the", "I'm"]), 1)
-        XCTAssertEqual(show(["I", "The", "I’m"]), 1, "appearing: the recased word is just there")
+        XCTAssertEqual(show(["I", "The", "I’m"]), 1)
         view.keyboardDidAppear()
-        XCTAssertEqual(show(["I", "They", "I’m"]), 0, "on screen: a change rolls")
+        XCTAssertEqual(show(["I", "They", "I’m"]), 1, "static UILabel settles immediately without display-link churn")
         view.prepareForField()
-        XCTAssertEqual(show(["I", "There", "I’m"]), 1, "appearing again, for another field")
+        XCTAssertEqual(show(["I", "There", "I’m"]), 1)
     }
 
     /// The Hex key's menu ends with Open Hex: opening the menu opens nothing (#2707: only a tap
