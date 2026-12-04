@@ -352,6 +352,11 @@ impl RollingViewCache {
             &mut self.words,
         );
         self.settled_joined_len = self.entries.len();
+        let cutoff = new_anchor.saturating_sub(ECHO_WINDOW_MS);
+        let stale = self
+            .settled_system
+            .partition_point(|entry| entry.max_end_ms <= cutoff);
+        self.settled_system.drain(..stale);
     }
 
     fn append_joined_tail(

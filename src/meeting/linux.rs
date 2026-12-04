@@ -28,9 +28,7 @@ use color_eyre::eyre::{Result, WrapErr, eyre};
 
 use super::SAMPLE_RATE;
 use super::audio_source::{SourceChoice, effective};
-use super::capture::{
-    LiveSource, MIX_HOLD, POLL_INTERVAL, PacketSink, Restart, STALL_TIMEOUT, mix,
-};
+use super::capture::{LiveSource, Mixer, POLL_INTERVAL, PacketSink, Restart, STALL_TIMEOUT};
 use crate::microphone_activity::PlayingApplication;
 
 const PW_RECORD: &str = "pw-record";
@@ -199,6 +197,7 @@ fn slots_to_stop(open: &[Option<Target>], listed: &[Target]) -> Vec<usize> {
 struct MonitorSource {
     /// One capture per target, in capture order.
     outputs: Vec<Output>,
+    mixer: Mixer,
     /// What it records, read from the lab as it opened.
     choice: SourceChoice,
     /// The plan now, empty when one untargeted `pw-record` follows the default
@@ -396,6 +395,7 @@ impl MonitorSource {
         }
         Ok(Self {
             outputs,
+            mixer: Mixer::default(),
             choice,
             targets,
             executable,
@@ -765,7 +765,11 @@ impl LiveSource for MonitorSource {
                     .iter_mut()
                     .map(|output| &mut output.pending)
                     .collect::<Vec<_>>();
-                sink.send(SAMPLE_RATE, mix(&mut pending, MIX_HOLD), None);
+                sink.send(
+                    SAMPLE_RATE,
+                    self.mixer.mix(&mut pending, Instant::now()),
+                    None,
+                );
                 Ok(())
             }
             // The chosen source isn't present: record silence so the track
@@ -827,7 +831,8 @@ fn open(folder: &Path) {
 /// Moves `path` to the home Trash as the freedesktop.org Trash
 /// specification lays it out, so file managers can restore it.
 pub(crate) fn move_to_trash(path: &Path) -> Result<()> {
-    let data = dirs::data_dir().ok_or_else(|| eyre!("no data directory for the Trash"))?;
+    let data =
+        crate::app_paths::data_dir().ok_or_else(|| eyre!("no data directory for the Trash"))?;
     move_to_trash_in(&data.join("Trash"), path, SystemTime::now())
 }
 
@@ -878,8 +883,15 @@ fn move_to_trash_in(trash: &Path, path: &Path, now: SystemTime) -> Result<()> {
             )
             .as_bytes(),
         )?;
+        file.sync_all()?;
         if let Err(error) = std::fs::rename(&path, files.join(&candidate)) {
             let _ = std::fs::remove_file(&info_path);
+            if error.kind() == std::io::ErrorKind::CrossesDevices {
+                let local_trash = volume_trash(&path)?;
+                if local_trash != trash {
+                    return move_to_trash_in(&local_trash, &path, now);
+                }
+            }
             return Err(eyre!(
                 "could not move {} to the Trash: {error}",
                 path.display()
@@ -888,6 +900,37 @@ fn move_to_trash_in(trash: &Path, path: &Path, now: SystemTime) -> Result<()> {
         return Ok(());
     }
     unreachable!("the loop returns")
+}
+
+/// Use the source volume's private Trash rather than copying a meeting
+/// across filesystems and risking a partially deleted original.
+fn volume_trash(path: &Path) -> Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let mut top = path
+        .parent()
+        .ok_or_else(|| eyre!("no parent for Trash"))?
+        .canonicalize()?;
+    let device = std::fs::metadata(&top)?.dev();
+    while let Some(parent) = top.parent() {
+        if std::fs::metadata(parent)?.dev() != device {
+            break;
+        }
+        top = parent.to_path_buf();
+    }
+    // SAFETY: geteuid reads the current process's effective uid.
+    let uid = unsafe { libc::geteuid() };
+    let trash = top.join(format!(".Trash-{uid}"));
+    match std::fs::create_dir(&trash) {
+        Ok(()) => super::set_owner_only(&trash, true)?,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let meta = std::fs::symlink_metadata(&trash)?;
+            if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+                return Err(eyre!("the volume Trash is not an owner-only directory"));
+            }
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(trash)
 }
 
 /// Percent-encodes a path for a `.trashinfo` file, keeping `/`.
@@ -1177,6 +1220,7 @@ mod tests {
 
         let (sender, buffers) = mpsc::sync_channel(4);
         let mut source = MonitorSource {
+            mixer: Mixer::default(),
             outputs: vec![Output {
                 target: Some(Target::Node("7".into())),
                 child: None,

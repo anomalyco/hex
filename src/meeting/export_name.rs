@@ -162,7 +162,7 @@ pub(super) fn rename_to_title(
         if target == current {
             return None;
         }
-        if let Err(error) = fs::rename(&current, &target) {
+        if let Err(error) = crate::durable::rename_atomic(&current, &target) {
             tracing::warn!(
                 %error,
                 meeting = manifest.id,
@@ -201,7 +201,7 @@ pub(super) fn rename_to_title(
     if !transcript_renamed && notes_move.is_none() {
         return None;
     }
-    if transcript_renamed && let Err(error) = fs::rename(&current, &target) {
+    if transcript_renamed && let Err(error) = crate::durable::rename_atomic(&current, &target) {
         tracing::warn!(
             %error,
             meeting = manifest.id,
@@ -212,7 +212,7 @@ pub(super) fn rename_to_title(
         return None;
     }
     if let Some(notes) = notes_move {
-        if let Err(error) = fs::rename(&notes, &notes_target) {
+        if let Err(error) = crate::durable::rename_atomic(&notes, &notes_target) {
             tracing::warn!(
                 %error,
                 meeting = manifest.id,
@@ -221,7 +221,7 @@ pub(super) fn rename_to_title(
                 "could not rename the meeting's notes file"
             );
             if transcript_renamed {
-                match fs::rename(&target, &current) {
+                match crate::durable::rename_atomic(&target, &current) {
                     Ok(()) => {
                         tracing::warn!(
                             meeting = manifest.id,

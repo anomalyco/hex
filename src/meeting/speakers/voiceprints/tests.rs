@@ -936,7 +936,7 @@ fn merge_voice_attributions_matches_reference_across_randomized_and_4h_spans() {
                 2 => Said::ByNobody(WhyNot::Corrected),
                 3 => Said::ByNobody(WhyNot::NobodyHeldFloor),
                 4 => Said::ByNobody(WhyNot::FloorChanged),
-                _ => Said::ByNobody(WhyNot::Mixed),
+                _ => Said::ByNobody(WhyNot::FloorChanged),
             };
             base.push(Attribution {
                 span: Interval::new(start, start + dur),

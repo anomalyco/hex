@@ -272,7 +272,9 @@ fn apply_voiceprints(
             .map(Vec::as_slice);
         let silence_after_ms = sys_bounds[idx].1.saturating_sub(entry.end_ms);
         let split = match native_words {
-            Some(words) => try_voice_split_handoff(entry, words, bank, embedder, wav, cache),
+            Some(words) if !unhealthy_mode => {
+                try_voice_split_handoff(entry, words, bank, embedder, wav, cache)
+            }
             None if !unhealthy_mode => try_floor_wordless_handoff(
                 entry,
                 silence_after_ms,
@@ -283,7 +285,7 @@ fn apply_voiceprints(
                 wav,
                 cache,
             ),
-            None => None,
+            _ => None,
         };
         if let Some([(left_e, left_who), (right_e, right_who)]) = split {
             let left_iv = Interval::new(left_e.start_ms, left_e.end_ms.max(left_e.start_ms + 1));

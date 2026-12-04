@@ -419,13 +419,21 @@ pub(crate) fn controller_loop(
     crate::desktop::process_exit::begin_quitting();
     if let Some(active) = recording {
         active.stop.store(true, Ordering::Relaxed);
-        let manifest = active
-            .worker
-            .join()
-            .map_err(|_| eyre!("meeting recorder panicked"))??;
-        // The drain publishes a kept final pass exactly as the running
-        // controller would; it starts no notes.
-        meeting::keep_or_discard(&manifest);
+        // Disconnect before joining: the recorder may be blocked sending
+        // its final update into this bounded channel.
+        drop(active.updates);
+        match active.worker.join() {
+            Ok(Ok(manifest)) if active.discard.load(Ordering::Relaxed) => {
+                if let Err(error) = meeting::trash(&manifest.id) {
+                    tracing::warn!(%error, "could not trash discarded recording during shutdown");
+                }
+            }
+            Ok(Ok(manifest)) => {
+                meeting::keep_or_discard(&manifest);
+            }
+            Ok(Err(error)) => tracing::warn!(%error, "meeting recorder failed during shutdown"),
+            Err(_) => tracing::error!("meeting recorder panicked during shutdown"),
+        }
     }
     if let Some(importing) = importing {
         // A failed import during shutdown is reported, not propagated: it
@@ -656,7 +664,10 @@ fn handle_command(
         }
         ControllerCommand::Summarize(id) => start_notes(id, events),
         ControllerCommand::OfferTimedOut(id) => detector.offer_timed_out(id),
-        ControllerCommand::Dismiss | ControllerCommand::Record(..) => {}
+        ControllerCommand::Dismiss => {
+            detector.withdraw_offer();
+        }
+        ControllerCommand::Record(..) => {}
     }
 }
 
@@ -1290,26 +1301,38 @@ fn detect_meeting(
         tracing::info!(?applications, "microphone application activity changed");
         *observed_microphone_apps = observed;
     }
-    let application = microphone_apps
+    if microphone_apps.iter().any(|application| {
+        application
+            .canonical_bundle_id()
+            .is_some_and(|id| detector.is_application_snoozed(id))
+    }) {
+        detector.keep_snooze_alive();
+    }
+    let mut applications = microphone_apps
         .into_iter()
         .filter(|application| application.is_supported_meeting_app())
-        .min_by_key(|application| application.detection_priority());
-    let context = browser.context(application.as_ref(), |bundle_id| {
-        detector.is_application_snoozed(bundle_id)
-    });
-    let candidate =
-        application.and_then(|application| candidate_from_microphone(&application, &context));
-    // A Don't offer call shows nothing, but Settings still lists where it was.
-    let unoffered = candidate
-        .as_ref()
-        .filter(|candidate| {
-            candidate.policy(choices, default) == crate::app_settings::MeetingPolicy::NeverOffer
+        .filter(|application| {
+            application
+                .canonical_bundle_id()
+                .is_none_or(|id| !detector.is_application_snoozed(id))
         })
-        .cloned();
+        .collect::<Vec<_>>();
+    applications.sort_by_key(|application| application.detection_priority());
+    let mut candidate = None;
+    for application in applications {
+        let context = browser.context(Some(&application), |_| false);
+        let Some(found) = candidate_from_microphone(&application, &context) else {
+            continue;
+        };
+        if found.policy(choices, default) == crate::app_settings::MeetingPolicy::NeverOffer {
+            seen_calls.note(&found, crate::calendar::wall_clock_ms());
+            continue;
+        }
+        candidate = Some(found);
+        break;
+    }
     let detection = detector.detect(candidate, choices, default);
     if let Some(Detection::Offer(seen) | Detection::Record(seen)) = &detection {
-        seen_calls.note(seen, crate::calendar::wall_clock_ms());
-    } else if let Some(seen) = &unoffered {
         seen_calls.note(seen, crate::calendar::wall_clock_ms());
     }
     if let Some(Detection::Offer(candidate)) = &detection {

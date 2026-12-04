@@ -1276,7 +1276,7 @@ fn hex_rewriting_its_markdown_keeps_it_hexs_and_a_user_edit_does_not() {
     fs::remove_dir_all(base).unwrap();
 }
 
-fn packet_at(source: MeetingSource, arrival_ms: u64, samples: usize) -> AudioPacket {
+pub(super) fn packet_at(source: MeetingSource, arrival_ms: u64, samples: usize) -> AudioPacket {
     AudioPacket {
         source,
         pts_us: None,
@@ -1289,26 +1289,16 @@ fn packet_at(source: MeetingSource, arrival_ms: u64, samples: usize) -> AudioPac
 
 #[test]
 fn contiguous_audio_with_jitter_is_not_padded() {
-    let track = TrackManifest {
-        first_arrival_us: Some(100_000),
-        samples: 16_000,
-        ..TrackManifest::default()
-    };
     // One second of audio held, the next 100 ms packet arrives 300 ms late.
     let late = packet_at(MeetingSource::Microphone, 1_500, 1_600);
-    assert_eq!(missing_samples(&track, &late), 0);
+    assert_eq!(missing_samples(Some(1_000_000), &late), 0);
 }
 
 #[test]
 fn a_source_that_resumes_after_an_outage_is_padded_back_onto_the_timeline() {
-    let track = TrackManifest {
-        first_arrival_us: Some(0),
-        samples: 16_000,
-        ..TrackManifest::default()
-    };
     // The source went silent after one second and resumed at 11.1 s.
     let resumed = packet_at(MeetingSource::System, 11_100, 1_600);
-    assert_eq!(missing_samples(&track, &resumed), 160_000);
+    assert_eq!(missing_samples(Some(1_000_000), &resumed), 160_000);
 }
 
 #[test]
@@ -1340,8 +1330,8 @@ fn writer_fills_a_capture_gap_with_silence_and_records_it() {
     assert!(stats.microphone.gaps.is_empty());
     assert_eq!(stats.system.gaps.len(), 1);
     assert_eq!(stats.system.gaps[0].start_ms, 200);
-    assert_eq!(stats.system.gaps[0].duration_ms, 4_900);
-    assert_eq!(stats.system.samples, 3_200 + 78_400 + 1_600);
+    assert_eq!(stats.system.gaps[0].duration_ms, 5_000);
+    assert_eq!(stats.system.samples, 3_200 + 80_000 + 1_600);
     let wav = WavReader::open(directory.join("system.wav")).unwrap();
     assert_eq!(u64::from(wav.len()), stats.system.samples);
     fs::remove_dir_all(directory).unwrap();

@@ -547,6 +547,14 @@ fn open(pid: u32) -> std::result::Result<Opened, String> {
     let mut last = "the process could not be captured".to_owned();
     for rate in RATES {
         let format = pcm_format(rate);
+        // SAFETY: A fresh event owned by OwnedEvent, closed on drop.
+        let event = match unsafe { CreateEventW(None, false, false, PCWSTR::null()) } {
+            Ok(event) => OwnedEvent(event),
+            Err(error) => {
+                last = hresult("CreateEvent", &error);
+                continue;
+            }
+        };
         let client = match activate(pid) {
             Ok(client) => client,
             Err(error) => {
@@ -576,14 +584,6 @@ fn open(pid: u32) -> std::result::Result<Opened, String> {
             last = hresult("Initialize", &error);
             continue;
         }
-        // SAFETY: A fresh event owned by OwnedEvent, closed on drop.
-        let event = match unsafe { CreateEventW(None, false, false, PCWSTR::null()) } {
-            Ok(event) => OwnedEvent(event),
-            Err(error) => {
-                last = hresult("CreateEvent", &error);
-                continue;
-            }
-        };
         // SAFETY: The event outlives the stream, and no second handle is set.
         if let Err(error) = unsafe { client.SetEventHandle(event.0) } {
             last = hresult("SetEventHandle", &error);

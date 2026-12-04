@@ -28,6 +28,9 @@ impl CaptureClock {
     /// `captured` and received at `received_us`. Never later than its receipt;
     /// a chunk that waited in the stream's queue keeps its capture time.
     pub(super) fn arrival_us(&mut self, captured: CaptureInstant, received_us: u64) -> u64 {
+        if captured == CaptureInstant::ZERO {
+            return received_us;
+        }
         let captured = i128::from(captured.as_nanos());
         let received = i128::from(received_us) * 1_000;
         let delay = received - captured;
@@ -73,7 +76,7 @@ mod tests {
     fn a_stream_without_timestamps_never_stamps_ahead_of_receipt() {
         let mut clock = CaptureClock::default();
         assert_eq!(clock.arrival_us(CaptureInstant::ZERO, 50_000), 50_000);
-        assert_eq!(clock.arrival_us(CaptureInstant::ZERO, 150_000), 50_000);
+        assert_eq!(clock.arrival_us(CaptureInstant::ZERO, 150_000), 150_000);
         // A clock that jumps ahead is never placed past its receipt.
         assert_eq!(clock.arrival_us(at_ms(10_000), 250_000), 250_000);
     }

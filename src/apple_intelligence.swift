@@ -157,6 +157,10 @@ private func generate(instructions: String, prompt: String, titleOnly: Bool) asy
         return BridgeNotes(title: response.content.title, summary: response.content.summary)
     } catch LanguageModelSession.GenerationError.exceededContextWindowSize(let context) {
         throw BridgeError("\(contextWindowMarker) \(context.debugDescription)")
+    } catch LanguageModelSession.GenerationError.refusal(_, let context) {
+        throw BridgeError("\(refusalMarker) \(context.debugDescription)")
+    } catch LanguageModelSession.GenerationError.guardrailViolation(let context) {
+        throw BridgeError("\(refusalMarker) \(context.debugDescription)")
     }
 }
 #endif
