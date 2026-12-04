@@ -605,12 +605,13 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
         // A card the editor draws holds still in its slot for the shot to
         // fly back to.
         if reduced || card.lent == Lent::Away {
-            if card.flight.rect() != slot || card.flight.lift() < 1.0 {
+            if !card.flight.resting() || card.flight.rect() != slot || card.flight.lift() < 1.0 {
                 card.flight.jump(slot, 1.0);
                 changed = true;
             }
             card.launch = Launch::Flying;
         } else if card.lent == Lent::No {
+            let was_resting = card.flight.resting();
             if let Some(look_again) = card.launch.step(card.drawn.get(), now) {
                 // Still where it started, until it has been seen there.
                 soonest(look_again);
@@ -618,7 +619,10 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
                 soonest(now);
                 flying = true;
                 changed = true;
-            } else if card.flight.rect() != slot {
+            } else if !was_resting || card.flight.rect() != slot {
+                // The landing frame snaps the flight to its slot and returns
+                // false from Flight::step; mark changed so card::view rebuilds
+                // with .hit(), hover, drag, and the Close button attached.
                 changed = true;
             }
         }
