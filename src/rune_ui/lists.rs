@@ -47,6 +47,19 @@ impl Tone {
     }
 }
 
+/// A row's leading mark that isn't a line icon (a step's number, an app's
+/// icon, a status dot), in the column an `icon_row`'s icon takes, so the
+/// copy after it starts where every icon row's title does. A mark is at
+/// most `icon_lead` wide; leave the row no gap after it.
+pub(super) fn lead_mark(mark: El) -> El {
+    row()
+        .key("mark")
+        .w(METRICS.icon_lead)
+        .min_w(METRICS.icon_lead)
+        .center_y()
+        .child(mark)
+}
+
 /// A small tinted status label, never pressable.
 pub(super) fn tone_tag(p: Paint, key: &str, label: &str, tone: Tone) -> El {
     let (fill, border, ink) = tone.colors(p);

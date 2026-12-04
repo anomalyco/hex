@@ -1365,6 +1365,9 @@ pub(super) fn quiet_select(
         .mr(-8.0)
 }
 
+/// The inset of an unbound shortcut's "Off" inside its button.
+const OFF_PX: f32 = 8.0;
+
 /// A shortcut's keys, pressed to record a new one; while recording, the
 /// recorder's prompt in their place.
 pub(super) fn keys_button(ui: &Ui, p: Paint, target: ShortcutTarget) -> El {
@@ -1374,6 +1377,8 @@ pub(super) fn keys_button(ui: &Ui, p: Paint, target: ShortcutTarget) -> El {
         ui.capture,
         Capture::Listening { target: active, .. } if active == target
     );
+    let unbound =
+        matches!(face, Face::Shortcut { .. }) && s::binding(&ui.settings, target).is_none();
     let content = match face {
         Face::Listening(_) => s::recorder_face(p, face, true).key("face"),
         Face::Shortcut { saved } => {
@@ -1389,7 +1394,7 @@ pub(super) fn keys_button(ui: &Ui, p: Paint, target: ShortcutTarget) -> El {
                             .map(|(index, cap)| keycap(p, index, cap, KeySize::Small, false)),
                     )
                 }
-                None => row().key("off").h(24.0).px(8.0).center().child(
+                None => row().key("off").h(24.0).px(OFF_PX).center().child(
                     text(tr("Off"))
                         .key("label")
                         .font(value_font(p))
@@ -1414,7 +1419,9 @@ pub(super) fn keys_button(ui: &Ui, p: Paint, target: ShortcutTarget) -> El {
         .label(s::face_label(face))
         .center_y()
         .padding(2.0)
-        .mr(-3.0)
+        // A key tray ends on the control rail; "Off" has no tray, so its
+        // word does, and the hover fill hangs past it.
+        .mr(if unbound { -3.0 - OFF_PX } else { -3.0 })
         .radius(p.k.radius.md)
         // While listening, keys reach the recorder rather than pressing it again.
         .focusable(!listening)

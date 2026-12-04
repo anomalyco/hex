@@ -10,10 +10,10 @@ use rune_kit::{Button, ButtonVariant, TextInput};
 
 use super::controls::{
     ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, button, card, folding,
-    note, page, raised, select_sized, setting_row, status_dot, toggle_row,
+    nested, note, page, raised, select_sized, setting_row, status_dot, toggle_row,
 };
 use super::icons::MIC;
-use super::lists::{Tone, tone_tag};
+use super::lists::{Tone, lead_mark, tone_tag};
 use super::modes::{application_icon, monogram};
 use super::settings::toggle_menu;
 use super::spark::{Spark, spark};
@@ -25,7 +25,7 @@ use crate::dictation::text_replacements::ReplacementSet;
 mod examples;
 
 /// The agent card's spark, this many points square.
-const SPARK: f32 = 30.0;
+const SPARK: f32 = 24.0;
 /// The narrowest the agent card's lead (spark and copy) gets before its
 /// actions wrap below it.
 const AGENT_TEXT_MIN: f32 = 160.0;
@@ -44,6 +44,12 @@ const RULE_STEPS: [&str; 8] = [
 const TRANSFORMS_DOCS: &str = "https://anoma.ly/hex/docs/transforms";
 /// A step's number sits in a disc this wide, on the row text's edge.
 const STEP_BADGE: f32 = 20.0;
+/// An app rule's icon, as wide as a step's number.
+const APP_ICON: f32 = STEP_BADGE;
+/// Between a row's copy and what trails it (a tag, a chevron, a button).
+const TRAIL_GAP: f32 = 12.0;
+/// How far a trailing 16 pt chevron's box hangs past the control rail.
+const CHEVRON_HANG: f32 = 5.0;
 /// The Try input's height, the kit's regular field.
 const TRY_FIELD: f32 = 28.0;
 
@@ -269,9 +275,8 @@ fn agent_card(ui: &Ui, p: Paint, reduced: bool) -> El {
                     .key("lead")
                     .grow(1.0)
                     .min_w(AGENT_TEXT_MIN)
-                    .gap(12.0)
                     .center_y()
-                    .child(mark)
+                    .child(lead_mark(mark))
                     .child(copy),
             )
             .child(
@@ -335,9 +340,8 @@ fn trust_card(ui: &Ui, p: Paint) -> Option<El> {
                 .key("trust")
                 .px(METRICS.row_px)
                 .py(14.0)
-                .gap(12.0)
                 .center_y()
-                .child(status_dot(p.warning()))
+                .child(lead_mark(status_dot(p.warning())))
                 .child(
                     col()
                         .key("copy")
@@ -359,7 +363,7 @@ fn trust_card(ui: &Ui, p: Paint) -> Option<El> {
                                 .wrap()
                         })),
                 )
-                .child(allow),
+                .child(allow.ml(TRAIL_GAP)),
         ),
     )
 }
@@ -547,10 +551,9 @@ fn step_row(p: Paint, key: &str, index: usize, step: &Step) -> El {
         .min_h(METRICS.row_h_described)
         .px(METRICS.row_px)
         .py(8.0)
-        .gap(12.0)
         .center_y()
         .label(step.title.clone())
-        .child(badge)
+        .child(lead_mark(badge))
         .child(
             col()
                 .key("copy")
@@ -571,7 +574,7 @@ fn step_row(p: Paint, key: &str, index: usize, step: &Step) -> El {
                         .wrap()
                 })),
         )
-        .child(tag)
+        .child(tag.ml(TRAIL_GAP))
 }
 
 /// Labs › Transform typed text: a shortcut that runs the focused app's
@@ -702,8 +705,7 @@ fn some_apps(ui: &Ui, p: Paint, modes: &[DictationMode]) -> El {
                 .filter(|_| open)
                 .enumerate()
                 .map(|(step, item)| {
-                    step_row(p, &format!("rule{index}-step{step}"), step, item)
-                        .pl(28.0 + METRICS.row_px)
+                    nested(step_row(p, &format!("rule{index}-step{step}"), step, item))
                 }),
         ));
     }
@@ -746,8 +748,8 @@ fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]
         .first()
         .and_then(|name| ui.modes.named_icon(name))
         .map_or_else(
-            || monogram(p, places.first().copied().unwrap_or(&mode.name)),
-            |icon| application_icon("icon", &icon, 24.0),
+            || monogram(p, places.first().copied().unwrap_or(&mode.name), APP_ICON),
+            |icon| application_icon("icon", &icon, APP_ICON),
         );
     let open = ui.output.expanded == Some(index);
     let chevron = if open {
@@ -764,7 +766,6 @@ fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]
         .min_h(METRICS.row_h_described)
         .px(METRICS.row_px)
         .py(8.0)
-        .gap(12.0)
         .center_y()
         .radius(p.k.radius.lg)
         .hover(c.hover)
@@ -776,7 +777,7 @@ fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]
                 Some(index)
             };
         })
-        .child(icon)
+        .child(lead_mark(icon))
         .child(
             col()
                 .key("copy")
@@ -798,7 +799,14 @@ fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]
                         .truncate(),
                 ),
         )
-        .child(rune::icon(chevron, 16.0).key("chevron").color(c.icon_muted))
+        .child(
+            rune::icon(chevron, 16.0)
+                .key("chevron")
+                .color(c.icon_muted)
+                .ml(TRAIL_GAP)
+                // The glyph, not its box, ends where the rows' controls do.
+                .mr(-CHEVRON_HANG),
+        )
 }
 
 // ---------------------------------------------------------------------------

@@ -959,7 +959,9 @@ fn header_actions(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<El> {
                 )),
         ];
     }
-    vec![menu]
+    // The menu's chevron, not its hover fill, ends on the control rail, as
+    // a row's select does.
+    vec![menu.mr(-8.0)]
 }
 
 /// Copy as an icon: a row's hover action, or the card's.

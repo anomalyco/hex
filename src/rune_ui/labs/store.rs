@@ -89,7 +89,12 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
     let query = store.query();
     let newest = rows.iter().map(|row| row.lab.added()).max().unwrap_or(0);
     let is_new = |row: &Row| newest > 0 && row.lab.added() == newest;
-    let mut content = col().key("content").px(METRICS.gutter).gap(12.0);
+    // Cards hang `row_px` past the gutter, as a settings page's do; headings
+    // and the footer stay on it.
+    let mut content = col()
+        .key("content")
+        .px(METRICS.gutter - METRICS.row_px)
+        .gap(12.0);
     let browsing = store.tab == Tab::Discover && store.group.is_none() && query.is_empty();
     // Labs in New in Labs aren't repeated in the grid below.
     let mut featured_labs = Vec::new();
@@ -100,7 +105,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         featured_labs = featured.iter().map(|row| row.lab).collect();
         if !featured.is_empty() {
             content = content
-                .child(heading(p, "new-heading", tr("New in Labs")))
+                .child(heading(p, "new-heading", tr("New in Labs")).mx(METRICS.row_px))
                 .child(pair(
                     "featured",
                     featured
@@ -224,7 +229,12 @@ fn group_header(p: Paint, group: Group, count: usize, open: bool, filtering: boo
                 .a11y_hidden(),
         );
     if filtering {
-        return header.role("heading").level(2).label(name).mt(8.0);
+        return header
+            .role("heading")
+            .level(2)
+            .label(name)
+            .mt(8.0)
+            .mx(METRICS.row_px);
     }
     header = header
         .child(
@@ -247,7 +257,7 @@ fn group_header(p: Paint, group: Group, count: usize, open: bool, filtering: boo
         .key(format!("group-{}-slot", group.id()))
         .role("none")
         .mt(8.0)
-        .ml(-4.0)
+        .ml(METRICS.row_px - 4.0)
         .child(header.px(4.0).py(2.0))
 }
 
@@ -502,7 +512,8 @@ fn flashing(ui: &Ui, id: &str) -> bool {
         .is_some_and(|(linked, at)| linked == id && at.elapsed() < super::FLASH)
 }
 
-const CARD_PADDING: f32 = 12.0;
+/// As a settings row's inset, so a card's tile starts on the gutter.
+const CARD_PADDING: f32 = METRICS.row_px;
 const TILE: f32 = 32.0;
 
 /// A lab's switch: it flips the lab; a locked lab's is disabled.
@@ -533,6 +544,7 @@ fn footer(p: Paint) -> El {
     row()
         .key("footer")
         .mt(12.0)
+        .mx(METRICS.row_px)
         .gap(8.0)
         .center_y()
         .child(
