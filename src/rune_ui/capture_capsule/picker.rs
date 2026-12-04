@@ -29,8 +29,10 @@ use rune::{Live, OverlayHandle, OverlayInput, Phase, Spring, TextStyle, Tx};
 
 #[cfg(test)]
 pub(super) use self::canvas::desk;
+#[cfg(target_os = "macos")]
+pub(super) use self::canvas::dim;
 pub(crate) use self::canvas::view;
-pub(super) use self::canvas::{DimStyle, badge_pill, dim};
+pub(super) use self::canvas::{DimStyle, badge_pill};
 use super::flow::{Action, Mode};
 use super::surface::{ellipsize, measure};
 use crate::capture_host::CaptureTarget;
