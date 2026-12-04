@@ -195,7 +195,20 @@ define_features! {
     GnomeMeetingCapsules => labs(gnome_meeting_capsules), "gnome-meeting-capsules", Meetings, Everyone, LINUX, 20261104;
     GnomeAnnotate => labs(gnome_annotate), "gnome-annotate", Annotate, Everyone, LINUX, 20261108;
     AnnotatePointerScreen => labs(annotate_pointer_screen), "annotate-pointer-screen", Annotate, Everyone, LINUX, 20261120;
-    Screenshots => labs(screenshots), "screenshots", Annotate, Everyone, MACOS, 20261104;
+    Screenshots => labs(screenshots), "screenshots", Annotate, Everyone, MACOS, 20261104, extra: [
+        "screenshots.hotkey",
+        "screenshots.record_hotkey",
+        "screenshots.folder",
+        "screenshots.scale_to_1x",
+        "screenshots.max_resolution",
+        "screenshots.frame_rate",
+        "screenshots.quality",
+        "screenshots.export_size",
+        "screenshots.export_folder",
+        "screenshots.record_kind",
+        "screenshots.record_microphone",
+        "screenshots.record_system_audio"
+    ];
     AnnotateReplay => labs(annotate_replay), "annotate-replay", Annotate, Everyone, MACOS, 20261104, extra: ["capture.replay_hotkey"];
     CapsLockDictation => labs(caps_lock_dictation), "caps-lock-dictation", Shortcuts, Everyone, MACOS, 20261107, extra: ["labs.caps_lock_light"];
     OpenCodeInWsl => labs(opencode_in_wsl), "opencode-in-wsl", Output, Everyone, WINDOWS, 20261108;
