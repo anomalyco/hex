@@ -655,14 +655,19 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             "history-empty",
             ld::SEARCH_ICON,
             tr("No matching items"),
-            None,
+            // The search hid them, or else the type filter did.
+            Some(if searching {
+                tr("Try another search")
+            } else {
+                tr("Try another type")
+            }),
         ),
         None => ld::empty_state(
             p,
             "history-detail",
             ld::HISTORY_ICON,
             tr("Select a history entry"),
-            None,
+            Some(tr("Its text and details show here")),
         ),
     };
     // One empty state for a History with nothing at all; every other state

@@ -1302,6 +1302,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Search settings", "Beállítások keresése"),
     ("No settings match", "Nincs találat a beállítások között"),
     ("Try another search", "Próbáljon más keresést"),
+    ("Try another type", "Próbáljon másik típust"),
+    ("Its text and details show here", "A szövege és a részletei itt jelennek meg"),
     ("Descriptive meeting file names", "Leíró megbeszélésfájlnevek"),
     ("Rename exported Markdown to the meeting's title", "Az exportált Markdown átnevezése a megbeszélés címére"),
     ("Separate notes file", "Külön jegyzetfájl"),

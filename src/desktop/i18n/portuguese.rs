@@ -1313,6 +1313,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Search settings", "Pesquisar ajustes"),
     ("No settings match", "Nenhum ajuste corresponde"),
     ("Try another search", "Tente outra pesquisa"),
+    ("Try another type", "Tente outro tipo"),
+    ("Its text and details show here", "O texto e os detalhes aparecem aqui"),
     ("Descriptive meeting file names", "Nomes descritivos para arquivos de reunião"),
     ("Rename exported Markdown to the meeting's title", "Renomeia o Markdown exportado com o título da reunião"),
     ("Separate notes file", "Arquivo de notas separado"),

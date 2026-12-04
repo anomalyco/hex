@@ -1006,7 +1006,7 @@ fn empty(ui: &Ui, p: Paint) -> Option<El> {
             "history-empty",
             ld::SEARCH_ICON,
             tr("No dictations match"),
-            None,
+            Some(tr("Try another search")),
         )
     } else if retention.is_off() {
         ld::empty_state(
@@ -1046,7 +1046,7 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                 "history-detail",
                 ld::HISTORY_ICON,
                 tr("Select a history entry"),
-                None,
+                Some(tr("Its text and details show here")),
             )
         });
     };
