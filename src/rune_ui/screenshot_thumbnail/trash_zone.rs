@@ -12,8 +12,11 @@ use crate::desktop::i18n::tr;
 use crate::rune_ui::controls::Paint;
 use crate::rune_ui::glass;
 
-const WIDTH: f32 = 112.0;
-const HEIGHT: f32 = 96.0;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) const WIDTH: f32 = 112.0;
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) const HEIGHT: f32 = 96.0;
+pub(super) const TEXT_PAD: f32 = 8.0;
 const ICON_SIZE: f32 = 20.0;
 const HOVER_SCALE: f32 = 1.04;
 
@@ -129,6 +132,10 @@ pub(super) fn take_if_over(point: [f32; 2], path: &Path) -> Option<u64> {
 
 /// Renders the frosted Trash zone beside the stack column while a card drags.
 pub(super) fn view(p: Paint, s: &Cards, reduced: bool) -> El {
+    view_labelled(p, s, reduced, tr("Move to Trash"))
+}
+
+pub(super) fn view_labelled(p: Paint, s: &Cards, reduced: bool, label: &str) -> El {
     let k = p.k;
     let d = &k.c.danger;
     let [x, y, w, h] = rect(s.screen);
@@ -167,17 +174,25 @@ pub(super) fn view(p: Paint, s: &Cards, reduced: bool) -> El {
         );
     }
     box_el
-        .child(icon(&rune_theme_opencode::icons::TRASH, ICON_SIZE).color(ink))
         .child(
-            text(tr("Move to Trash"))
+            icon(&rune_theme_opencode::icons::TRASH, ICON_SIZE)
+                .color(ink)
+                .a11y_hidden(),
+        )
+        .child(
+            text(label)
+                .key("trash-label")
+                .max_w(w - 2.0 * TEXT_PAD)
                 .font(k.ty.small_medium)
                 .color(ink)
-                .single_line(),
+                .align(rune::Align::Center)
+                .wrap()
+                .a11y_hidden(),
         )
         .scale(if over && !reduced { HOVER_SCALE } else { 1.0 })
         .scale_motion(FADE)
         .transition(transition)
         .role("group")
-        .label(tr("Move to Trash"))
+        .label(label.to_owned())
         .hit()
 }
