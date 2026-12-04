@@ -313,3 +313,23 @@ for line in open("2026-11-19.ndjson"):
 
 (Python counts code points, not grapheme clusters; use a grapheme library for
 emoji and combining marks.)
+
+## Internal research metrics
+
+The local full-keyboard logger also records `decode_us` on key/space `insert`
+and `autocorrect` edits. It uses monotonic nanoseconds, converted to integer
+microseconds: tap inserts measure strip candidate generation, space inserts add
+word completion, and corrections measure their decode before text mutation.
+Correction rows include `editDist`, `keyDist` (integer key-width edit cost),
+`fromInDict`, `toInDict`, and the active `partnerLanguage`. These checks run only
+while the local logger exists. A dismantled correction recognized as a retype
+emits `autocorrect_undo` with `revertedVia: "retype"` and no text mutation.
+
+`ui(action: "swipe_end")` includes `topScore` (negative ranked decoder cost),
+`margin` (runner-up cost minus first cost), `partnerLanguage`, and `chosenRank`
+(the committed reading's rank, or `"miss"` for an empty result). The existing
+`readings` stay local. `ms` remains available to old readers.
+
+These fields add no network path. Only the separate internal research app can
+project a session into a previewed zero-prose drop; see
+[keyboard research](keyboard-research.md). Public builds exclude that module.

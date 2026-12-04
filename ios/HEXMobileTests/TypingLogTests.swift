@@ -6,6 +6,13 @@ import XCTest
 /// typing through the logger.
 @MainActor
 final class TypingLogTests: XCTestCase {
+    func testPublicLogsKeepProductionDirectory() {
+        XCTAssertEqual(TypingLogStore.folderName, "TypingLogs")
+        if let directory = TypingLogStore.defaultDirectory {
+            XCTAssertEqual(directory.lastPathComponent, "TypingLogs")
+        }
+    }
+
     private var directory: URL!
 
     override func setUp() async throws {
@@ -423,6 +430,7 @@ final class TypingLogTests: XCTestCase {
             let lift = try XCTUnwrap(parsed[..<index].last { $0["type"] as? String == "touch" && $0["phase"] as? String == "ended" })
             let key = try XCTUnwrap(lift["key"] as? String)
             XCTAssertEqual(key == "space" ? " " : key, inserted.lowercased(), "line \(index)")
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(line["decode_us"] as? Int), 0)
             typedKeys.append(key)
         }
         XCTAssertEqual(typedKeys.prefix(4), ["d", "o", "n", "t"])
@@ -434,6 +442,11 @@ final class TypingLogTests: XCTestCase {
         let autocorrect = try XCTUnwrap(parsed.first { $0["op"] as? String == "autocorrect" })
         XCTAssertEqual(autocorrect["from"] as? String, "Dont")
         XCTAssertEqual(autocorrect["to"] as? String, "Don't")
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(autocorrect["decode_us"] as? Int), 0)
+        XCTAssertEqual(autocorrect["editDist"] as? Int, 1)
+        XCTAssertNotNil(autocorrect["keyDist"] as? Int)
+        XCTAssertNotNil(autocorrect["fromInDict"] as? Bool)
+        XCTAssertNotNil(autocorrect["toInDict"] as? Bool)
         XCTAssertTrue(parsed.contains { $0["action"] as? String == "accent_pick" && $0["chosen"] as? String == "é" })
         XCTAssertTrue(parsed.contains { $0["type"] as? String == "layout" && $0["layer"] as? String == "numbers" })
         XCTAssertTrue(parsed.contains { $0["type"] as? String == "layout" && $0["shift"] as? String == "on" && $0["cause"] as? String == "auto" })
@@ -453,6 +466,25 @@ final class TypingLogTests: XCTestCase {
         print("TYPING-LOG-SAMPLE \(url.path)")
         print(text, terminator: "")
         print("TYPING-LOG-SAMPLE-END")
+    }
+
+    func testSwipeLogsScoresAndPartnerWithoutAddingWordFields() throws {
+        let rig = makeRig(logging: true)
+        let engine = rig.view.engine
+        engine.autocorrect.setPartner(.spanish, available: ["en_US", "es_ES"], checker: Checker())
+        let key = try XCTUnwrap(engine.layout.key(.character("h")))
+        engine.touchBegan(id: 99, at: CGPoint(x: key.frame.midX, y: key.frame.midY))
+        engine.beginSwipe(touchID: 99)
+        engine.endSwipe(typing: ["hello", "help"], points: 12, decodeTime: 0.00125, topScore: -2.5, margin: 0.75)
+        rig.logger?.endSession(reason: "test")
+        rig.store?.waitUntilWritten()
+        let url = try XCTUnwrap(TypingLogStore.days(in: directory).first).url
+        let event = try XCTUnwrap(lines(url).first { $0["action"] as? String == "swipe_end" })
+        XCTAssertEqual(event["topScore"] as? Double, -2.5)
+        XCTAssertEqual(event["margin"] as? Double, 0.75)
+        XCTAssertEqual(event["partnerLanguage"] as? String, "es")
+        XCTAssertEqual(event["chosenRank"] as? Int, 1)
+        XCTAssertEqual(event["ms"] as? Double, 1.25)
     }
 
     /// Main-thread cost per tap with logging on and off, and bytes per tap (simulator,

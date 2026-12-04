@@ -234,7 +234,8 @@ final class SwipeTyping {
             stroke.points.map(layout.joinedForSwipe), times: stroke.times, keys: engine.swipeKeys,
             previous: engine.swipePreviousWord, startsSentence: engine.swipeStartsSentence, limit: 8
         )
-        let words = engine.autocorrect.readingsOfferingOwnCapitals(ranked(candidates), capsLock: engine.shift.state == .locked, model: model)
+        let scored = rankedCandidates(candidates)
+        let words = engine.autocorrect.readingsOfferingOwnCapitals(scored.map(\.text), capsLock: engine.shift.state == .locked, model: model)
         let elapsed = clock() - started
         lastDecodeTime = elapsed
         if let letter = slidTapLetter(stroke), let start = stroke.points.first,
@@ -255,7 +256,9 @@ final class SwipeTyping {
             engine.touchEnded(id: id, at: start)
             return
         }
-        engine.endSwipe(typing: words, points: stroke.points.count, decodeTime: elapsed)
+        engine.endSwipe(typing: words, points: stroke.points.count, decodeTime: elapsed,
+                        topScore: scored.first.map { -$0.cost },
+                        margin: scored.count > 1 ? scored[1].cost - scored[0].cost : nil)
     }
 
     /// The last point of a row-2 to space-bar downward stroke, or nil for any other swipe.
@@ -338,6 +341,10 @@ final class SwipeTyping {
 
     /// The readings best first once a rare name or abbreviation costs `nameCost` more.
     func ranked(_ candidates: [SwipeDecoder.Candidate]) -> [String] {
+        rankedCandidates(candidates).map(\.text)
+    }
+
+    private func rankedCandidates(_ candidates: [SwipeDecoder.Candidate]) -> [SwipeDecoder.Candidate] {
         let model = decoder.model
         func rareName(_ text: String) -> Bool {
             guard model.language != KeyboardLanguage.english.rawValue, engine.swipeReadsAsName(text) else { return false }
@@ -347,7 +354,7 @@ final class SwipeTyping {
             .map { ($0.text, $0.cost + (rareName($0.text) ? nameCost : 0)) }
             .enumerated()
             .sorted { $0.element.1 != $1.element.1 ? $0.element.1 < $1.element.1 : $0.offset < $1.offset }
-            .map(\.element.0)
+            .map { SwipeDecoder.Candidate(text: $0.element.0, cost: $0.element.1) }
     }
 
     // MARK: - The word so far

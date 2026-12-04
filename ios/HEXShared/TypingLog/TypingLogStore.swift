@@ -4,7 +4,13 @@ import Foundation
 /// local day, kept 14 days and at most 64 MB each. Events are encoded and appended on one
 /// serial utility queue; every failure (no Full Access, a full disk) drops events silently.
 nonisolated final class TypingLogStore: @unchecked Sendable {
+    // Both the research app and its extension compile this branch. Never fall back to
+    // production logs, even when the research directory has no recordings yet.
+    #if HEX_RESEARCH
+    static let folderName = "ResearchTypingLogs"
+    #else
     static let folderName = "TypingLogs"
+    #endif
     static let fileExtension = "ndjson"
     static let retentionDays = 14
     static let dailyCap = 64 * 1024 * 1024
