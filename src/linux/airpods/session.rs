@@ -1,7 +1,7 @@
 //! Pure clock-driven AirPods DoAP session state machine: warm-armed idle
 //! (`DOAP_MODE` OFF), `90 ms` mode settle, `500 ms` start/stop deadlines, 1×
 //! refusal/cancel retry, `[750, 1500, 3000] ms -> Parked` multipoint backoff,
-//! and suspend/resume teardown.
+//! `Unsupported` isolation, and suspend/resume teardown.
 
 #![deny(unsafe_code)]
 
@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use super::TargetDevice;
 use super::aap::{DOAP_MODE_OFF, DOAP_MODE_ON};
 use super::doap::DoapHandles;
+use super::service::ServiceSnapshot;
 
 pub(super) const MODE_SETTLE: Duration = Duration::from_millis(90);
 pub(super) const START_TIMEOUT: Duration = Duration::from_millis(500);
@@ -25,10 +26,11 @@ pub(super) enum SessionEvent {
     DialFailed(bool),
     AapArmed,
     AttArmed(DoapHandles),
-    ArmFailed,
+    ArmFailed(bool),
     ChannelClosed,
     OpenStream,
     CloseStream,
+    KickDial,
     DoapStarted,
     AudioArrived,
     StartRefused,
@@ -47,10 +49,9 @@ pub(super) enum SessionAction {
     SendAttStart(DoapHandles),
     SendAttStop(DoapHandles, u8),
     BeginDecoderBurst,
-    FlushDecoderOnStop,
     ResetDecoderAll,
     FailActiveStream(&'static str),
-    PublishState(Option<TargetDevice>, bool),
+    PublishState(ServiceSnapshot),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,6 +60,7 @@ enum State {
     Dialing(u8),
     Backoff(u8, Instant),
     Parked,
+    Unsupported,
     Arming(u8, bool),
     Armed(Option<Instant>),
     Settling(Instant, u8),
@@ -73,7 +75,6 @@ pub(super) struct Session {
     known_target: Option<TargetDevice>,
     handles: Option<DoapHandles>,
     want_stream: bool,
-    pub stem_presses: u64,
 }
 
 impl Session {
@@ -83,8 +84,11 @@ impl Session {
             known_target: None,
             handles: None,
             want_stream: false,
-            stem_presses: 0,
         }
+    }
+
+    pub fn handles(&self) -> Option<DoapHandles> {
+        self.handles
     }
 
     pub fn next_deadline(&self) -> Option<Instant> {
@@ -102,12 +106,44 @@ impl Session {
         matches!(self.state, State::Starting(_, _) | State::Streaming)
     }
 
+    fn is_armed(&self) -> bool {
+        matches!(
+            self.state,
+            State::Armed(_)
+                | State::Settling(_, _)
+                | State::Starting(_, _)
+                | State::Streaming
+                | State::Stopping(_)
+        )
+    }
+
+    fn snapshot(&self) -> ServiceSnapshot {
+        match self.state {
+            State::Offline | State::Unsupported | State::Sleeping(_) => ServiceSnapshot::EMPTY,
+            State::Parked => ServiceSnapshot {
+                connected: self.known_target.clone(),
+                armed: false,
+                parked: true,
+            },
+            _ => ServiceSnapshot {
+                connected: self.known_target.clone(),
+                armed: self.is_armed(),
+                parked: false,
+            },
+        }
+    }
+
     pub fn step(&mut self, now: Instant, event: SessionEvent) -> Vec<SessionAction> {
         let mut out = Vec::new();
         match event {
             SessionEvent::BluezTarget(next) => self.on_bluez_target(next, &mut out),
             SessionEvent::OpenStream => self.on_open_stream(now, &mut out),
             SessionEvent::CloseStream => self.on_close_stream(now, &mut out),
+            SessionEvent::KickDial => {
+                if matches!(self.state, State::Parked) {
+                    self.dial_known(0, &mut out);
+                }
+            }
             SessionEvent::DialSucceeded => {
                 if let State::Dialing(a) = self.state {
                     self.handles = None;
@@ -116,11 +152,16 @@ impl Session {
             }
             SessionEvent::AapArmed => self.on_arm_piece(now, true, None, &mut out),
             SessionEvent::AttArmed(h) => self.on_arm_piece(now, false, Some(h), &mut out),
-            SessionEvent::DialFailed(u) => {
-                self.on_link_loss(now, u, "AirPods L2CAP connection failed", &mut out);
+            SessionEvent::DialFailed(unsupported) => {
+                self.on_link_loss(
+                    now,
+                    unsupported,
+                    "AirPods L2CAP connection failed",
+                    &mut out,
+                );
             }
-            SessionEvent::ArmFailed => {
-                self.on_link_loss(now, false, "AirPods DoAP arming failed", &mut out);
+            SessionEvent::ArmFailed(unsupported) => {
+                self.on_link_loss(now, unsupported, "AirPods DoAP arming failed", &mut out);
             }
             SessionEvent::ChannelClosed => {
                 self.on_link_loss(now, false, "AirPods L2CAP channel closed", &mut out);
@@ -133,11 +174,21 @@ impl Session {
                 self.on_start_failure(now, "AirPods refused microphone start", &mut out);
             }
             SessionEvent::RemoteEnded => self.on_remote_ended(now, &mut out),
-            SessionEvent::StemButton(_) if matches!(self.state, State::Streaming) => {
-                self.stem_presses += 1;
+            SessionEvent::StemButton(button) if matches!(self.state, State::Streaming) => {
+                tracing::debug!(
+                    button,
+                    "ignored AirPods stem button event during active stream"
+                );
             }
             SessionEvent::Sleep(true) => self.teardown(true, &mut out),
-            SessionEvent::Sleep(false) => self.state = State::Sleeping(Some(now + RESUME_SETTLE)),
+            SessionEvent::Sleep(false) => {
+                if !matches!(self.state, State::Offline | State::Sleeping(_)) {
+                    self.teardown(true, &mut out);
+                }
+                if self.known_target.is_some() || matches!(self.state, State::Sleeping(_)) {
+                    self.state = State::Sleeping(Some(now + RESUME_SETTLE));
+                }
+            }
             SessionEvent::Shutdown => self.teardown(false, &mut out),
             SessionEvent::Tick => self.on_tick(now, &mut out),
             SessionEvent::DoapStarted | SessionEvent::StemButton(_) => {}
@@ -156,30 +207,39 @@ impl Session {
                 if !matches!(self.state, State::Sleeping(_)) {
                     self.state = State::Offline;
                 }
-                out.push(SessionAction::PublishState(None, false));
+                out.push(SessionAction::PublishState(ServiceSnapshot::EMPTY));
             }
             return;
         };
-        let changed = self.known_target.as_ref().map(|d| d.address) != Some(dev.address);
+        let addr_changed = self.known_target.as_ref().map(|d| d.address) != Some(dev.address);
+        let meta_changed = self.known_target.as_ref() != Some(&dev);
         let redial = matches!(self.state, State::Offline | State::Parked);
         self.known_target = Some(dev.clone());
-        if !matches!(self.state, State::Sleeping(_)) && (changed || redial) {
-            if !redial {
+        if matches!(self.state, State::Sleeping(_)) {
+            return;
+        }
+        if addr_changed || redial {
+            if !redial && !matches!(self.state, State::Unsupported) {
                 self.reset_channels(out);
             }
             self.state = State::Dialing(0);
-            out.push(SessionAction::PublishState(Some(dev.clone()), false));
+            out.push(SessionAction::PublishState(self.snapshot()));
             out.push(SessionAction::StartDial(dev));
+        } else if meta_changed && !matches!(self.state, State::Unsupported) {
+            out.push(SessionAction::PublishState(self.snapshot()));
         }
     }
 
     fn on_open_stream(&mut self, now: Instant, out: &mut Vec<SessionAction>) {
         self.want_stream = true;
         match self.state {
-            State::Armed(_) | State::Stopping(_) => self.enter_settling(now, 1, out),
+            State::Armed(_) => self.enter_settling(now, 1, out),
+            // Wait for `RemoteEnded` / `STOP_TIMEOUT` so `finish_stopping` re-enters
+            // `Settling` cleanly without misinterpreting the previous stop's `StreamingEnd`.
+            State::Stopping(_) => {}
             State::Parked => self.dial_known(0, out),
             State::Backoff(a, _) => self.dial_known(a, out),
-            State::Offline | State::Sleeping(_) => {
+            State::Offline | State::Unsupported | State::Sleeping(_) => {
                 self.want_stream = false;
                 out.push(SessionAction::FailActiveStream("AirPods unavailable"));
             }
@@ -194,7 +254,6 @@ impl Session {
             State::Starting(_, _) | State::Streaming => {
                 if let Some(h) = self.handles {
                     self.state = State::Stopping(now + STOP_TIMEOUT);
-                    out.push(SessionAction::FlushDecoderOnStop);
                     out.push(SessionAction::SendAttStop(h, 0x00));
                 }
             }
@@ -215,8 +274,8 @@ impl Session {
         aap_ready |= aap_done;
         self.handles = att_h.or(self.handles);
         if aap_ready && self.handles.is_some() {
-            out.push(SessionAction::PublishState(self.known_target.clone(), true));
             self.finish_stopping(now, out);
+            out.push(SessionAction::PublishState(self.snapshot()));
         } else {
             self.state = State::Arming(a, aap_ready);
         }
@@ -231,7 +290,11 @@ impl Session {
     ) {
         let attempt = match self.state {
             State::Dialing(a) | State::Arming(a, _) => a,
-            State::Offline | State::Backoff(_, _) | State::Parked | State::Sleeping(_) => return,
+            State::Offline
+            | State::Backoff(_, _)
+            | State::Parked
+            | State::Unsupported
+            | State::Sleeping(_) => return,
             _ => 0,
         };
         self.handles = None;
@@ -239,17 +302,15 @@ impl Session {
         if std::mem::take(&mut self.want_stream) {
             out.push(SessionAction::FailActiveStream(reason));
         }
-        self.state = match (!unsupported)
-            .then(|| BACKOFF_MS.get(usize::from(attempt)))
-            .flatten()
-        {
-            Some(&ms) => State::Backoff(attempt + 1, now + Duration::from_millis(ms)),
-            None => State::Parked,
+        self.state = if unsupported {
+            State::Unsupported
+        } else {
+            match BACKOFF_MS.get(usize::from(attempt)) {
+                Some(&ms) => State::Backoff(attempt + 1, now + Duration::from_millis(ms)),
+                None => State::Parked,
+            }
         };
-        out.push(SessionAction::PublishState(
-            self.known_target.clone(),
-            false,
-        ));
+        out.push(SessionAction::PublishState(self.snapshot()));
     }
 
     fn on_audio_arrived(&mut self, now: Instant, out: &mut Vec<SessionAction>) {
@@ -310,7 +371,7 @@ impl Session {
             State::Sleeping(Some(at)) if now >= at => match self.known_target.clone() {
                 Some(dev) => {
                     self.state = State::Dialing(0);
-                    out.push(SessionAction::PublishState(Some(dev.clone()), false));
+                    out.push(SessionAction::PublishState(self.snapshot()));
                     out.push(SessionAction::StartDial(dev));
                 }
                 None => self.state = State::Offline,
@@ -332,6 +393,7 @@ impl Session {
     fn dial_known(&mut self, attempt: u8, out: &mut Vec<SessionAction>) {
         if let Some(dev) = self.known_target.clone() {
             self.state = State::Dialing(attempt);
+            out.push(SessionAction::PublishState(self.snapshot()));
             out.push(SessionAction::StartDial(dev));
         }
     }
@@ -371,12 +433,12 @@ impl Session {
             };
             out.push(SessionAction::FailActiveStream(why));
         }
-        out.push(SessionAction::PublishState(None, false));
         self.state = if sleeping {
             State::Sleeping(None)
         } else {
             State::Offline
         };
+        out.push(SessionAction::PublishState(ServiceSnapshot::EMPTY));
     }
 }
 
@@ -407,10 +469,16 @@ mod tests {
         );
         s.step(t0, SessionEvent::DialSucceeded);
         s.step(t0, SessionEvent::AapArmed);
+        let armed_actions = s.step(t0, SessionEvent::AttArmed(HANDLES));
+        assert!(armed_actions.contains(&SessionAction::SendAap(&DOAP_MODE_OFF)));
         assert!(
-            s.step(t0, SessionEvent::AttArmed(HANDLES))
-                .contains(&SessionAction::SendAap(&DOAP_MODE_OFF))
+            armed_actions.contains(&SessionAction::PublishState(ServiceSnapshot {
+                connected: Some(dev()),
+                armed: true,
+                parked: false,
+            }))
         );
+        assert_eq!(s.handles(), Some(HANDLES));
 
         assert_eq!(
             s.step(t0, SessionEvent::OpenStream),
@@ -438,7 +506,6 @@ mod tests {
             s.step(t2 + Duration::from_millis(30), SessionEvent::StemButton(2))
                 .is_empty()
         );
-        assert_eq!(s.stem_presses, 1);
 
         assert!(
             s.step(t2 + Duration::from_millis(400), SessionEvent::CloseStream)
@@ -461,8 +528,16 @@ mod tests {
         }
         assert_eq!(s.next_deadline(), None);
         assert_eq!(
-            s.step(now + Duration::from_secs(10), SessionEvent::OpenStream),
-            vec![SessionAction::StartDial(dev())]
+            s.snapshot(),
+            ServiceSnapshot {
+                connected: Some(dev()),
+                armed: false,
+                parked: true,
+            }
+        );
+        assert!(
+            s.step(now + Duration::from_secs(10), SessionEvent::OpenStream)
+                .contains(&SessionAction::StartDial(dev()))
         );
 
         let sleep_at = now + Duration::from_secs(20);
@@ -481,6 +556,96 @@ mod tests {
         assert!(
             s.step(sleep_at + Duration::from_secs(7), SessionEvent::Tick)
                 .contains(&SessionAction::StartDial(dev()))
+        );
+    }
+
+    #[test]
+    fn rapid_repress_during_stopping_waits_for_remote_ended_before_settling() {
+        let t0 = Instant::now();
+        let mut s = Session::new();
+        s.step(t0, SessionEvent::BluezTarget(Some(dev())));
+        s.step(t0, SessionEvent::DialSucceeded);
+        s.step(t0, SessionEvent::AapArmed);
+        s.step(t0, SessionEvent::AttArmed(HANDLES));
+
+        s.step(t0, SessionEvent::OpenStream);
+        s.step(t0 + MODE_SETTLE, SessionEvent::Tick);
+        s.step(t0 + MODE_SETTLE, SessionEvent::DoapStarted);
+
+        // Close stream enters `Stopping`.
+        let t_stop = t0 + Duration::from_millis(200);
+        s.step(t_stop, SessionEvent::CloseStream);
+
+        // Immediate re-press during `Stopping` waits for `RemoteEnded` instead of
+        // entering `Settling` early and burning a refusal retry on `StreamingEnd`.
+        assert!(
+            s.step(t_stop + Duration::from_millis(5), SessionEvent::OpenStream)
+                .is_empty()
+        );
+        assert_eq!(
+            s.step(
+                t_stop + Duration::from_millis(15),
+                SessionEvent::RemoteEnded
+            ),
+            vec![SessionAction::SendAap(&DOAP_MODE_ON)]
+        );
+        assert!(
+            s.step(
+                t_stop + Duration::from_millis(15) + MODE_SETTLE,
+                SessionEvent::Tick
+            )
+            .contains(&SessionAction::SendAttStart(HANDLES))
+        );
+    }
+
+    #[test]
+    fn spurious_sleep_false_closes_open_channels_alias_updates_publish_and_unsupported_isolates() {
+        let t0 = Instant::now();
+        let mut s = Session::new();
+        let mac_alias = TargetDevice::new(
+            BdAddr::parse("AA:BB:CC:DD:EE:FF").unwrap(),
+            "AA-BB-CC-DD-EE-FF",
+        );
+        s.step(t0, SessionEvent::BluezTarget(Some(mac_alias)));
+        s.step(t0, SessionEvent::DialSucceeded);
+        s.step(t0, SessionEvent::AapArmed);
+        s.step(t0, SessionEvent::AttArmed(HANDLES));
+
+        // Alias update with the same address updates snapshot without closing L2CAP channels.
+        let friendly = TargetDevice::new(
+            BdAddr::parse("AA:BB:CC:DD:EE:FF").unwrap(),
+            "Alex AirPods Pro",
+        );
+        let actions = s.step(t0, SessionEvent::BluezTarget(Some(friendly.clone())));
+        assert_eq!(
+            actions,
+            vec![SessionAction::PublishState(ServiceSnapshot {
+                connected: Some(friendly.clone()),
+                armed: true,
+                parked: false,
+            })]
+        );
+
+        // Spurious `Sleep(false)` without prior `Sleep(true)` closes open channels cleanly.
+        let wake_actions = s.step(t0 + Duration::from_secs(1), SessionEvent::Sleep(false));
+        assert!(wake_actions.contains(&SessionAction::CloseChannels));
+        assert!(
+            s.step(
+                t0 + Duration::from_secs(1) + RESUME_SETTLE,
+                SessionEvent::Tick
+            )
+            .contains(&SessionAction::StartDial(friendly.clone()))
+        );
+
+        // `DialFailed(true)` (`Unsupported`) publishes `EMPTY` and never redials on same-device BlueZ updates.
+        let actions = s.step(t0 + Duration::from_secs(4), SessionEvent::DialFailed(true));
+        assert!(actions.contains(&SessionAction::PublishState(ServiceSnapshot::EMPTY)));
+        assert!(
+            s.step(
+                t0 + Duration::from_secs(5),
+                SessionEvent::BluezTarget(Some(friendly))
+            )
+            .is_empty()
         );
     }
 }

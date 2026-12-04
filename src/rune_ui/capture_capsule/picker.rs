@@ -694,7 +694,7 @@ impl PickerState {
 
     /// [`Self::place`] on `display`, a global frame, with the pointer at
     /// the global `pointer`.
-    #[cfg(test)]
+    #[cfg(all(test, target_os = "macos"))]
     pub(super) fn place_on(
         &mut self,
         mode: Mode,

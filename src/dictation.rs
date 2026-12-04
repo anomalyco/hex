@@ -1135,6 +1135,11 @@ impl DictationCapture {
         self.start_from_timeline(occurred_at, PRE_ROLL_DURATION, true)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn start_programmatic_from(&mut self, occurred_at: CaptureInstant) {
+        self.start_from_timeline(occurred_at, Duration::ZERO, true)
+    }
+
     fn start_from_timeline(
         &mut self,
         occurred_at: CaptureInstant,

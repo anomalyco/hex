@@ -7,7 +7,6 @@
 //! silence). The streams are marked so
 //! WirePlumber never remembers the move for the next launch.
 
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -201,7 +200,10 @@ fn own_streams_on(source: u32) -> Vec<u32> {
 /// missing or fails. Shared with the output route, which names and lists
 /// the default sink the same way.
 pub(crate) fn pactl(args: &[&str]) -> Option<String> {
-    let output = Command::new("pactl").args(args).output().ok()?;
+    let output = crate::desktop::background_process::command("pactl")
+        .args(args)
+        .output()
+        .ok()?;
     output
         .status
         .success()
