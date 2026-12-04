@@ -256,11 +256,10 @@ pub(super) struct MeetingsPane {
     pub(super) local: super::meetings_host::LocalMeetings,
 }
 
-/// `42 min`, `1 h 05 min`, or `< 1 min`.
+/// `42 min` or `1 h 05 min`; anything under a minute reads `1 min`.
 pub(super) fn length(milliseconds: u64) -> String {
-    let minutes = milliseconds / 60_000;
+    let minutes = (milliseconds / 60_000).max(1);
     match minutes {
-        0 => tr("< 1 min").into(),
         1..=59 => tr_fill("{} min", &minutes.to_string()),
         _ => tr_named(
             "{hours} h {minutes} min",

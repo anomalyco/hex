@@ -19,7 +19,8 @@ use crate::rune_ui::platform::MeetingRequest;
 static SELECT_ICON: Icon = Icon {
     name: "hex-select-lines",
     view: 16.0,
-    body: r#"<path d="M2.5 4.5l1.5 1.5 3-3M2.5 9.5l1.5 1.5 3-3M2.5 14.5l1.5 1.5 3-3M10 5h4M10 10h4M10 15h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+    // Inside the 16 point box, at the weight of the copy and sparkle beside it.
+    body: r#"<path d="M2.5 3.5l1.25 1.25 2.5-2.5M2.5 8l1.25 1.25 2.5-2.5M2.5 12.5l1.25 1.25 2.5-2.5M9.5 3.5H14M9.5 8H14M9.5 12.5H14" fill="none" stroke="currentColor" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
 /// An unchecked line, before its turn.
