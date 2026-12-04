@@ -60,11 +60,11 @@ const MAX_TITLE_CHARS: usize = 100;
 const INSTRUCTIONS: &str = "You split a meeting in progress into chapters by topic. Each \
 transcript line starts with [mm:ss] and a speaker: You is the person who recorded the meeting, \
 and Them is one or more other participants. Name what most of the new lines are about in two to \
-five words, judging them on their own, and say what they cover in one short sentence. Then say \
+five words, judging them on their own. State the topic directly in one short summary sentence; \
+never describe the transcript or use phrases like \"The new lines discuss\". Then say \
 whether they are still about the current chapter named after them. Small talk, tangents, and follow-up questions on the same subject stay in the \
-current chapter. Use only what the transcript says; never invent names, dates, or numbers. You \
-MUST name chapters and write their summaries in the language spoken in the transcript, even \
-though these instructions are in English; never translate them.";
+current chapter. Use only what the transcript says; never invent names, dates, or numbers. \
+Write the chapter title and summary in the same language as the transcript.";
 
 const REFINE_INSTRUCTIONS: &str = "You find where a finished meeting changed topic. Each \
 line starts with an L number, [mm:ss], and a speaker: You is the person who recorded the \
