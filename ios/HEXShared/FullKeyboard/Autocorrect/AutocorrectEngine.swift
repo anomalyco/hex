@@ -583,11 +583,18 @@ final class AutocorrectEngine {
         while start > beforeInput.startIndex {
             let prev = beforeInput.index(before: start)
             let ch = beforeInput[prev]
-            if ch.isLetter || (ch == "'" && start < end && prev > beforeInput.startIndex && beforeInput[beforeInput.index(before: prev)].isLetter) {
+            if ch.isLetter || (ch == "'" && prev > beforeInput.startIndex && beforeInput[beforeInput.index(before: prev)].isLetter) {
                 start = prev
             } else {
                 break
             }
+        }
+        // Exclude matched closing single quotes around a quoted word (e.g. 'hi' -> "hi").
+        if start < end,
+           start > beforeInput.startIndex,
+           beforeInput[beforeInput.index(before: start)] == "'",
+           beforeInput[beforeInput.index(before: end)] == "'" {
+            end = beforeInput.index(before: end)
         }
         guard start < end else { return nil }
         // Guard against tokens attached to `@`, `/`, `.`, `#`, `_`, `-`, or digits.
@@ -897,9 +904,18 @@ final class AutocorrectEngine {
         var common: [String] = []
         var yours: [String] = []
         var names: [String] = []
-        for item in checker.completions(for: lower)
-        where item.count > token.count && item.count <= token.count + 8 && mayOffer(item, replacing: token) && seen.insert(item.lowercased()).inserted {
+        for rawItem in checker.completions(for: lower) {
+            let item = SmartPunctuation.plain(rawItem)
+            guard item.count > token.count, item.count <= token.count + 8,
+                  mayOffer(item, replacing: token), seen.insert(item.lowercased()).inserted else { continue }
             if isName(item) && !typedCapital { names.append(item) } else { common.append(item) }
+        }
+        if language.usesEnglishFixes, lower.contains("'") {
+            for contraction in Self.englishContractions
+            where contraction.count > token.count && contraction.lowercased().hasPrefix(lower)
+                && mayOffer(contraction, replacing: token) && seen.insert(contraction.lowercased()).inserted {
+                common.append(contraction)
+            }
         }
         for term in lexiconTerms
         where term.count > token.count && term.lowercased().hasPrefix(lower) && seen.insert(term.lowercased()).inserted {
@@ -1200,18 +1216,24 @@ final class AutocorrectEngine {
         }
 
         // 5. Single-edit `UITextChecker` typo on words of 3+ characters, never rewriting valid words
-        // (a French elision's sides each as a word, `frenchElisionFix`).
-        if token.contains("'") { return frenchElisionFix(for: token) }
-        guard token.count >= 3 else { return nil }
-        guard !checker.isWordValid(token) else { return nil }
+        // (a French elision's sides each as a word, `frenchElisionFix`; English contractions fall
+        // through to `UITextChecker` so "dom't" -> "don't", "didm't" -> "didn't", "cam't" -> "can't").
+        if language.isFrench, token.contains("'") { return frenchElisionFix(for: token) }
+        if let french = frenchElisionFix(for: token) { return french }
+        guard token.count >= 3, !token.hasSuffix("'") else { return nil }
+        guard !checker.isWordValid(token),
+              !checker.isWordValid(token.replacingOccurrences(of: "'", with: SmartPunctuation.apostrophe)) else { return nil }
 
         var bestGuess: String?
         var bestScore = Double.greatestFiniteMagnitude
+        let strippedLower = lower.replacingOccurrences(of: "'", with: "")
         let guesses = checker.guesses(for: token)
         for (rank, checkerGuess) in guesses.prefix(8).enumerated() {
-            guard let rawGuess = usableGuess(checkerGuess, typed: token, among: guesses), mayOffer(rawGuess, replacing: token) else { continue }
+            guard let rawGuess = usableGuess(checkerGuess, typed: token, among: guesses),
+                  !token.contains("'") || rawGuess.contains("'"),
+                  mayOffer(rawGuess, replacing: token) else { continue }
             let normalizedGuess = rawGuess.replacingOccurrences(of: "'", with: "").lowercased()
-            guard let editCost = Self.singleEditKeyboardCost(from: lower, to: normalizedGuess, language: layoutLanguage, letters: layoutLetters) else { continue }
+            guard let editCost = Self.singleEditKeyboardCost(from: strippedLower, to: normalizedGuess, language: layoutLanguage, letters: layoutLetters) else { continue }
             let totalScore = editCost + Double(rank) * 0.08
             if totalScore < bestScore {
                 bestScore = totalScore
@@ -1401,11 +1423,12 @@ final class AutocorrectEngine {
     /// letters are exactly yours (a missed space), both parts are words, and the checker
     /// offers the spaced form itself.
     private func usableGuess(_ guess: String, typed token: String, among guesses: [String]) -> String? {
+        let plainGuess = SmartPunctuation.plain(guess)
         let isSeparator: (Character) -> Bool = { $0 == " " || $0 == "-" }
-        guard guess.contains(where: isSeparator) else {
+        guard plainGuess.contains(where: isSeparator) else {
             let typed = Set(token)
-            let addsOnlyLetters = guess.allSatisfy { $0.isLetter || $0 == "'" || typed.contains($0) }
-            return addsOnlyLetters ? guess : nil
+            let addsOnlyLetters = plainGuess.allSatisfy { $0.isLetter || $0 == "'" || typed.contains($0) }
+            return addsOnlyLetters ? plainGuess : nil
         }
         let parts = guess.split(separator: " ", omittingEmptySubsequences: false)
             .flatMap { $0.split(separator: "-", omittingEmptySubsequences: false) }
@@ -1431,22 +1454,25 @@ final class AutocorrectEngine {
 
     private func rankedGuesses(for token: String) -> [String] {
         let lower = token.lowercased()
+        let strippedLower = lower.replacingOccurrences(of: "'", with: "")
+        let requiresApostrophe = token.contains("'")
         let language = layoutLanguage
         let letters = layoutLetters
         let guesses = checker.guesses(for: token)
         return guesses
             .compactMap { usableGuess($0, typed: token, among: guesses) }
+            .filter { !requiresApostrophe || $0.contains("'") }
             .prefix(8)
             .enumerated()
             .sorted { a, b in
                 let costA = Self.singleEditKeyboardCost(
-                    from: lower,
+                    from: strippedLower,
                     to: a.element.replacingOccurrences(of: "'", with: "").lowercased(),
                     language: language,
                     letters: letters
                 ) ?? (2.0 + Double(abs(a.element.count - token.count)) * 0.3)
                 let costB = Self.singleEditKeyboardCost(
-                    from: lower,
+                    from: strippedLower,
                     to: b.element.replacingOccurrences(of: "'", with: "").lowercased(),
                     language: language,
                     letters: letters

@@ -503,8 +503,6 @@ final class SwipeHumanEvalTests: XCTestCase {
             stock.startProjectionWeight = 0
             stock.projectionWeight = 0
             stock.overshootWeight = 0
-            stock.transitWeight = 0
-            stock.cornerPull = 0
             stock.returnSymmetryBonus = 0
             stock.contextWeight = 0
             stock.contextMissingPair = 0

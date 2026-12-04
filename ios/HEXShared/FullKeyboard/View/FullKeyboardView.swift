@@ -710,8 +710,6 @@ final class FullKeyboardView: UIView {
     /// The field or its contents changed outside these keys.
     func textDidChange() {
         applyAppearance()
-        let field = engine.field
-        let routeField = KeyboardFieldRouting.route(for: engine.target.keyboardType).field
         // While you search emoji the keys still type the query, whatever the host changed.
         if routedTarget.isSearching {
             refreshReturnKey()
@@ -720,7 +718,7 @@ final class FullKeyboardView: UIView {
         // A field change (or the host's own edit) ends a range whose text no longer holds,
         // and clears any Dictate still waiting on its words.
         engine.selectionTextChanged()
-        if routeField != field {
+        if engine.didSwitchField {
             plane.cancelAllTouches()
             engine.configureForField()
             refreshEmojiKey()

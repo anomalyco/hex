@@ -162,17 +162,6 @@ nonisolated extension SwipeDecoder {
         var endBackward: Vec
         var endForwardBlend = 0.0
         var endBackwardBlend = 0.0
-        var rawSpeedRatios: [Double] = []
-        var rawTurns: [Double] = []
-        var cumulativeArc: [Double] = []
-    }
-
-    /// Per-key kinematic summaries built once per swipe (<= 64 keys, stack/small-buffer sized).
-    struct KeyKinematics: Sendable {
-        /// Strength in 0...1 of a fast, straight pass-through across key k.
-        var fastTransit: [Double]
-        /// Lowest relative speed (v / v_median) observed within reach of key k along the interior.
-        var minSpeedRatio: [Double]
     }
 
     static func computeStrokeKinematics(
@@ -193,14 +182,13 @@ nonisolated extension SwipeDecoder {
             endForward: last,
             endBackward: last
         )
+        guard timed, raw.count >= 3, arrivals.count == raw.count, departures.count == raw.count else {
+            return kin
+        }
+
         var cumArc = [Double](repeating: 0, count: raw.count)
         for i in 1..<raw.count {
             cumArc[i] = cumArc[i - 1] + spans[i - 1]
-        }
-        kin.cumulativeArc = cumArc
-
-        guard timed, raw.count >= 3, arrivals.count == raw.count, departures.count == raw.count else {
-            return kin
         }
 
         var dts: [Double] = []
@@ -214,29 +202,13 @@ nonisolated extension SwipeDecoder {
             kin.medianDt = dts[dts.count / 2]
         }
 
-        var speeds = [Double](repeating: 0, count: raw.count)
-        var turns = [Double](repeating: 0, count: raw.count)
         var validSpeeds: [Double] = []
         validSpeeds.reserveCapacity(raw.count)
-
-        for i in 0..<raw.count {
-            let lo = max(0, i - 1)
-            let hi = min(raw.count - 1, i + 1)
-            let ds = cumArc[hi] - cumArc[lo]
-            let dt = max(departures[hi] - arrivals[lo], 1e-3)
-            let v = ds / dt
-            speeds[i] = v
-            if i > 0, i < raw.count - 1, ds > 0.03 {
-                validSpeeds.append(v)
-                let ux = raw[i].x - raw[i - 1].x, uy = raw[i].y - raw[i - 1].y
-                let wx = raw[i + 1].x - raw[i].x, wy = raw[i + 1].y - raw[i].y
-                let lu = (ux * ux + uy * uy).squareRoot()
-                let lw = (wx * wx + wy * wy).squareRoot()
-                if lu > 1e-4, lw > 1e-4 {
-                    let cosT = max(-1.0, min(1.0, (ux * wx + uy * wy) / (lu * lw)))
-                    turns[i] = 1.0 - cosT
-                }
-            }
+        for i in 1..<(raw.count - 1) {
+            let ds = cumArc[i + 1] - cumArc[i - 1]
+            guard ds > 0.03 else { continue }
+            let dt = max(departures[i + 1] - arrivals[i - 1], 1e-3)
+            validSpeeds.append(ds / dt)
         }
         if validSpeeds.isEmpty {
             let totalDt = max((departures.last ?? 0) - (arrivals.first ?? 0), 1e-3)
@@ -245,8 +217,6 @@ nonisolated extension SwipeDecoder {
         validSpeeds.sort()
         let medSpeed = max(validSpeeds[validSpeeds.count / 2], 1e-3)
         kin.medianSpeed = medSpeed
-        kin.rawSpeedRatios = speeds.map { $0 / medSpeed }
-        kin.rawTurns = turns
 
         // 1. Launch back-projection for moving late touch-downs.
         if totalLength >= 1.1 {
@@ -292,76 +262,6 @@ nonisolated extension SwipeDecoder {
         }
 
         return kin
-    }
-
-    static func computeKeyKinematics(
-        centres: [Vec],
-        gesture: Gesture,
-        parameters p: Parameters
-    ) -> KeyKinematics {
-        let keyCount = centres.count
-        var transit = [Double](repeating: 0, count: keyCount)
-        var minRatio = [Double](repeating: 1.0, count: keyCount)
-        let kin = gesture.kinematics
-        guard gesture.timed, !kin.rawSpeedRatios.isEmpty, gesture.raw.count >= 4 else {
-            return KeyKinematics(fastTransit: transit, minSpeedRatio: minRatio)
-        }
-
-        let guardArc = min(p.evidenceGuard, gesture.length * 0.28)
-        let transitReachSq = p.transitReach * p.transitReach
-        let transitSpread = 2.0 * p.transitSigma * p.transitSigma
-        let slowReachSq = 0.52 * 0.52
-
-        centres.withUnsafeBufferPointer { cBuf in
-            gesture.raw.withUnsafeBufferPointer { rBuf in
-                kin.rawSpeedRatios.withUnsafeBufferPointer { srBuf in
-                    kin.rawTurns.withUnsafeBufferPointer { tBuf in
-                        kin.cumulativeArc.withUnsafeBufferPointer { arcBuf in
-                            let cPtr = cBuf.baseAddress!
-                            let rPtr = rBuf.baseAddress!
-                            let srPtr = srBuf.baseAddress!
-                            let tPtr = tBuf.baseAddress!
-                            let arcPtr = arcBuf.baseAddress!
-                            let nRaw = gesture.raw.count
-
-                            for i in 1..<(nRaw - 1) {
-                                let s = arcPtr[i]
-                                guard s >= guardArc, s <= gesture.length - guardArc else { continue }
-                                let pt = rPtr[i]
-                                let ratio = srPtr[i]
-
-                                if ratio < 0.95 {
-                                    for k in 0..<keyCount {
-                                        if squared(cPtr[k], pt) <= slowReachSq, ratio < minRatio[k] {
-                                            minRatio[k] = ratio
-                                        }
-                                    }
-                                }
-
-                                let kappa = tPtr[i]
-                                if ratio >= p.transitFrom, kappa < 0.075 {
-                                    let nearSalient = gesture.evidence.contains { squared($0.point, pt) <= 0.55 * 0.55 }
-                                        || gesture.repeats.contains { squared($0.point, pt) <= 0.60 * 0.60 }
-                                    if !nearSalient {
-                                        let speedTerm = min(1.0, (ratio - p.transitFrom) / max(0.1, p.transitFull - p.transitFrom))
-                                        let straightTerm = 1.0 - kappa / 0.075
-                                        let tau = speedTerm * straightTerm
-                                        for k in 0..<keyCount {
-                                            let d2 = squared(cPtr[k], pt)
-                                            if d2 <= transitReachSq {
-                                                let score = tau * exp(-d2 / transitSpread)
-                                                if score > transit[k] { transit[k] = score }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return KeyKinematics(fastTransit: transit, minSpeedRatio: minRatio)
     }
 
     static func polylineDistancesSq(from points: [Vec], toPolyline line: [Vec]) -> [Double] {
@@ -565,63 +465,6 @@ nonisolated extension SwipeDecoder {
         return m - log(w0 * exp(m - c0) + w1 * exp(m - c1) + w2 * exp(m - c2))
     }
 
-    /// Pulls acute interior template corners slightly inward along the unit angle bisector so
-    /// rounded human thumb arcs are not penalized against keys inside the turn. Leaves
-    /// out-and-back spikes (chord < cornerMinChord, such as "dad", "lol", "radar", "tot") untouched.
-    @inline(__always)
-    static func relaxCorners(
-        _ raw: UnsafePointer<Vec>,
-        count m: Int,
-        parameters p: Parameters,
-        outVertices: UnsafeMutablePointer<Vec>,
-        outSpans: UnsafeMutablePointer<Double>
-    ) -> Double {
-        outVertices[0] = raw[0]
-        if m == 2 {
-            outVertices[1] = raw[1]
-            let d = distance(raw[0], raw[1])
-            outSpans[0] = d
-            return d
-        }
-        let cosFrom = cos(p.cornerFrom * .pi / 180.0)
-        let cosFull = cos(p.cornerFull * .pi / 180.0)
-        let minChordSq = p.cornerMinChord * p.cornerMinChord
-        var total = 0.0
-
-        for idx in 1..<(m - 1) {
-            let a = raw[idx - 1], b = raw[idx], c = raw[idx + 1]
-            var pulled = b
-            if p.cornerPull > 0, squared(a, c) >= minChordSq {
-                let ux = b.x - a.x, uy = b.y - a.y
-                let wx = c.x - b.x, wy = c.y - b.y
-                let lu = (ux * ux + uy * uy).squareRoot()
-                let lw = (wx * wx + wy * wy).squareRoot()
-                if lu > 1e-4, lw > 1e-4 {
-                    let cosTurn = (ux * wx + uy * wy) / (lu * lw)
-                    if cosTurn < cosFrom {
-                        let ramp = min(1.0, max(0.0, (cosFrom - cosTurn) / max(1e-4, cosFrom - cosFull)))
-                        let dx = wx / lw - ux / lu
-                        let dy = wy / lw - uy / lu
-                        let dirLen = (dx * dx + dy * dy).squareRoot()
-                        if dirLen > 1e-4 {
-                            let step = min(p.cornerPull, 0.20 * min(lu, lw)) * ramp
-                            pulled = Vec(x: b.x + step * (dx / dirLen), y: b.y + step * (dy / dirLen))
-                        }
-                    }
-                }
-            }
-            outVertices[idx] = pulled
-            let seg = distance(outVertices[idx - 1], pulled)
-            outSpans[idx - 1] = seg
-            total += seg
-        }
-        outVertices[m - 1] = raw[m - 1]
-        let lastSeg = distance(outVertices[m - 2], raw[m - 1])
-        outSpans[m - 2] = lastSeg
-        total += lastSeg
-        return total
-    }
-
     private static let sentenceStartContractions: Set<String> = [
         "i'm", "don't", "can't", "won't", "didn't", "doesn't", "isn't",
         "i'll", "i've", "that's", "there's", "what's", "you're", "they're", "let's",
@@ -661,31 +504,19 @@ nonisolated extension SwipeDecoder {
         let prevUnigram = model.unigramCost(prev)
         let prevFreqStrength = min(1.0, max(0.0, (9.0 - prevUnigram) / 4.5))
         let missingPenalty = p.contextMissingPair * prevFreqStrength
-        let extraWeight = max(0.0, p.contextWeight - p.contextLmWeight)
 
         for i in scored.indices {
             guard scored[i].geo - bestGeo <= p.contextGeoWindow,
-                  scored[i].cost - bestCost <= 3.5 else { continue }
+                  scored[i].cost - bestCost <= 3.5,
+                  scored[i].word >= 0 else { continue }
             let w = scored[i].word
-            if w >= 0 {
-                let backoff = 0.92 + model.unigramCost(w)
-                if let bg = model.bigramCost(prev, w) {
-                    if bg < backoff {
-                        scored[i].cost += extraWeight * max(-5.0, bg - backoff)
-                    } else {
-                        scored[i].cost += min(2.0, bg - backoff)
-                    }
-                } else if scored[i].geo > bestGeo + 0.15 {
-                    scored[i].cost += missingPenalty
+            let backoff = 0.92 + model.unigramCost(w)
+            if let bg = model.bigramCost(prev, w) {
+                if bg >= backoff {
+                    scored[i].cost += min(2.0, bg - backoff)
                 }
-            } else {
-                let idx = -1 - w
-                if let head = extraWords.heads[idx], let bg = model.bigramCost(prev, head) {
-                    let headBackoff = 0.92 + model.unigramCost(head)
-                    if bg < headBackoff {
-                        scored[i].cost += extraWeight * max(-5.0, bg - headBackoff)
-                    }
-                }
+            } else if scored[i].geo > bestGeo + 0.15 {
+                scored[i].cost += missingPenalty
             }
         }
     }

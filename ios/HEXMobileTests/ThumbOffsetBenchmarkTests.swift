@@ -293,8 +293,7 @@ final class ThumbOffsetBenchmarkTests: XCTestCase {
         let stockKeys = try XCTUnwrap(TypingDecoder.Keys(layout: onRig.engine.layout))
         let adaptiveKeys = try XCTUnwrap(TypingDecoder.Keys(
             layout: onRig.engine.layout,
-            offsets: touch.offsets(for: onRig.engine.layout),
-            perKeySpread: touch.perKeySpread(for: onRig.engine.layout)
+            offsets: touch.offsets(for: onRig.engine.layout)
         ))
         XCTAssertFalse(touch.isActive)
         XCTAssertEqual(adaptiveKeys, stockKeys)
@@ -445,8 +444,7 @@ final class ThumbOffsetBenchmarkTests: XCTestCase {
             let stockDecoderKeys = try XCTUnwrap(TypingDecoder.Keys(layout: adaptRig.engine.layout))
             let personalDecoderKeys = try XCTUnwrap(TypingDecoder.Keys(
                 layout: adaptRig.engine.layout,
-                offsets: touch.offsets(for: adaptRig.engine.layout),
-                perKeySpread: touch.perKeySpread(for: adaptRig.engine.layout)
+                offsets: touch.offsets(for: adaptRig.engine.layout)
             ))
 
             // Phase 2: 100 held-out prose words evaluated on both FullKeyboardEngine and TypingDecoder.

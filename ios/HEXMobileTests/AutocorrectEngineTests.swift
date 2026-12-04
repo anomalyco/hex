@@ -2280,6 +2280,32 @@ extension AutocorrectEngineTests {
         XCTAssertTrue(engine.suggestions.contains { $0.replacement == "she'd" }, "shed offers she'd")
     }
 
+    func testEnglishContractionTyposFallThroughToCheckerAndTrailingApostropheSuggestsContractions() {
+        XCTAssertEqual(AutocorrectEngine.currentToken(in: "don'"), "don'")
+        XCTAssertEqual(AutocorrectEngine.currentToken(in: "I don'"), "don'")
+        XCTAssertEqual(AutocorrectEngine.currentToken(in: "'hi'"), "hi")
+        XCTAssertEqual(AutocorrectEngine.currentToken(in: "say 'don't'"), "don't")
+
+        let en = stubbed {
+            $0.valid = ["don't", "didn't", "can't", "dogs"]
+            $0.guessTable = [
+                "dom't": ["don’t", "dome"],
+                "didm't": ["didn’t"],
+                "cam't": ["can't", "came"],
+                "dogs'": ["dogs", "dog's"],
+            ]
+        }
+        en.setLanguage(.english, available: ["en_US"])
+        XCTAssertEqual(en.replacementOnSpace(beforeInput: "dom't", field: .text, autocorrectionType: .default)?.replacement, "don't")
+        XCTAssertEqual(en.replacementOnSpace(beforeInput: "didm't", field: .text, autocorrectionType: .default)?.replacement, "didn't")
+        XCTAssertEqual(en.replacementOnSpace(beforeInput: "cam't", field: .text, autocorrectionType: .default)?.replacement, "can't")
+        XCTAssertNil(en.replacementOnSpace(beforeInput: "dogs'", field: .text, autocorrectionType: .default), "plural possessive stays untouched on space")
+
+        let trailing = en.suggestions(beforeInput: "don'", field: .text, autocorrectionType: .default)
+        XCTAssertFalse(trailing.isEmpty)
+        XCTAssertTrue(trailing.contains { $0.replacement == "don't" }, "trailing apostrophe populates contraction completion")
+    }
+
     /// Every key's personal centre at the bound, a third of a key to the right, in use.
     private func engageStrongProfile() throws {
         let touch = AdaptiveTouch(storage: .memory, settings: AdaptiveTouchSettings(defaults: defaults))

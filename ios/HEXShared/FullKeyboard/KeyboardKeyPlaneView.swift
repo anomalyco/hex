@@ -199,17 +199,13 @@ final class KeyboardKeyPlaneView: UIView {
                 )
             case .shift:
                 let shift = engine.shift
-                let isPressed = pressed.contains(.shift) && !shift.pressShowsOff
+                let isPressed = pressed.contains(.shift)
                 context.fillKeycap(frame, fill: isPressed ? palette.functionHeldFill : palette.keyFill, shadow: palette.keyShadow, radius: radius)
                 guard showGlyphs() else { continue }
-                let symbol = if shift.pressShowsOff {
-                    "shift"
-                } else {
-                    switch shift.state {
-                    case .off: shift.isHeld ? "shift.fill" : "shift"
-                    case .on: "shift.fill"
-                    case .locked: "capslock.fill"
-                    }
+                let symbol = switch shift.state {
+                case .off: shift.isHeld ? "shift.fill" : "shift"
+                case .on: "shift.fill"
+                case .locked: "capslock.fill"
                 }
                 drawSymbol(symbol, in: labelFrame, color: palette.keyText, pointSize: isLandscape ? 18 : 19, yOffset: isLandscape ? -0.16 : 0.67)
             case .delete:
@@ -635,7 +631,10 @@ final class KeyboardKeyPlaneView: UIView {
             log.touch(.began, id: id, sample: sample, key: engine.key(at: sample.point), under: engine.layout.hitTest(sample.point))
         }
         engine.touchBegan(id: id, at: sample.point)
-        if let kind = engine.touches[id]?.key.kind {
+        if var active = engine.touches[id] {
+            active.downTime = sample.timestamp
+            engine.touches[id] = active
+            let kind = active.key.kind
             if kind == .delete {
                 startDeleteRepeat()
                 deleteSwipe?.finish()
@@ -648,7 +647,20 @@ final class KeyboardKeyPlaneView: UIView {
     }
 
     func moved(id: Int, sample: TypingLogTouchSample) {
-        // A letter touch that went a key's pitch is a swipe: it moves the trail, not the keys.
+        // Check row-2-to-space downward retargeting BEFORE swipe promotion so a low row-2
+        // thumb slide onto Space never flashes the swipe trail.
+        if swipe?.owns(id) != true,
+           let touch = engine.touches[id],
+           let space = engine.rowTwoSlideToSpace(touch, at: sample.point) {
+            swipe?.forget(id)
+            cancelAccentTimer(for: id)
+            engine.touches[id] = space
+            engine.onChange?()
+            armTrackpadHold(for: id)
+            typingLog?.touch(.moved, id: id, sample: sample, key: space.key, under: engine.layout.hitTest(sample.point))
+            return
+        }
+        // A letter touch that went past the swipe threshold moves the trail, not the keys.
         if let swipe, swipe.moved(id: id, to: sample.point, time: sample.timestamp) {
             cancelAccentTimer(for: id)
             typingLog?.touch(.moved, id: id, sample: sample, key: nil, under: engine.layout.hitTest(sample.point))

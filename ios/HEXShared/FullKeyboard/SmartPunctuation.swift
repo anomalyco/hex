@@ -47,6 +47,14 @@ nonisolated enum SmartPunctuation {
     static let apostrophe = "\u{2019}"
     static let emDash = "\u{2014}"
 
+    /// Core clause-closing marks that always attach directly to a preceding word:
+    /// `, . ! ? ; : )`. Shared source of truth for suggestion space dropping, word-ending
+    /// autocorrect, retroactive repair endings, swipe joiners, and smart-space closing marks.
+    static let clauseClosing: Set<Character> = [",", ".", "!", "?", ";", ":", ")"]
+    static let wordEnders: Set<Character> = clauseClosing.union(["\""])
+    static let swipeJoiners: Set<Character> = clauseClosing.union(["]", "}", "'", "’", "-", "/"])
+    static let closingMarks: Set<Character> = clauseClosing.union(["]", "}", "\"", "'", "»", "…"])
+
     /// `.default` (Smart Punctuation, on unless you turned it off) and `.yes` are on.
     static func isOn(_ type: UITextSmartQuotesType?) -> Bool {
         type == .default || type == .yes
@@ -54,6 +62,20 @@ nonisolated enum SmartPunctuation {
 
     static func isOn(_ type: UITextSmartDashesType?) -> Bool {
         type == .default || type == .yes
+    }
+
+    /// Whether typing `"` after `plainBefore` closes an already-open quote rather than
+    /// starting a new quoted span.
+    static func closesOpenDoubleQuote(in plainBefore: String?) -> Bool {
+        guard let plainBefore, !plainBefore.isEmpty else { return false }
+        let straightCount = plainBefore.reduce(into: 0) { count, ch in
+            if ch == "\"" { count += 1 }
+        }
+        if !straightCount.isMultiple(of: 2) { return true }
+        let openGuillemets = plainBefore.reduce(into: 0) { count, ch in
+            if ch == "«" { count += 1 } else if ch == "»" { count -= 1 }
+        }
+        return openGuillemets > 0
     }
 
     /// Whether a quote after `previous` opens: at the start, after a space or a new line, a
@@ -133,11 +155,11 @@ extension FullKeyboardEngine {
         field.takesWords && target.isSecureTextEntry != true && SmartPunctuation.isOn(target.smartDashesType)
     }
 
-    /// `text` as it goes into the field, after `previous` (the field's character before the
-    /// cursor unless given): its quotes curled while smart quotes are on.
+    /// `text` as it goes into the field, after `previous` (the character before the cursor in
+    /// `rawLastCharacterBeforeCursor` unless given): its quotes curled while smart quotes are on.
     func smartened(_ text: String, after previous: Character?? = .none) -> String {
         guard smartQuotes else { return text }
-        let before = previous ?? target.documentContextBeforeInput?.last
+        let before = previous ?? rawLastCharacterBeforeCursor
         return SmartPunctuation.curled(text, after: before, quotes: SmartQuotes.forLanguage(layoutLanguage ?? language))
     }
 
@@ -155,7 +177,15 @@ extension FullKeyboardEngine {
     /// Marks that go against a suggestion's word, taking the space it typed, as on Apple's
     /// keyboard (black box, iOS 27.2: "Hello" picked, then "," types "Hello,"; a quote, a bracket
     /// or @ keeps the space), whatever the field's `smartInsertDeleteType`.
-    static let suggestionJoiners: Set<Character> = [",", ".", "!", "?", ";", ":", ")"]
+    static let suggestionJoiners: Set<Character> = SmartPunctuation.clauseClosing
+
+    /// Whether `mark` attaches directly to a preceding swiped or held-space word (no space
+    /// inserted before it): any mark in `swipeJoiners`, or `"` when closing an open quote.
+    static func attachesAfterWord(_ mark: Character, before plainBefore: String?) -> Bool {
+        if swipeJoiners.contains(mark) { return true }
+        if mark == "\"" { return SmartPunctuation.closesOpenDoubleQuote(in: plainBefore) }
+        return false
+    }
 
     /// Deletes a suggestion's space before `text`, one of `suggestionJoiners`, typed right
     /// after it. True when it did: the mark then goes in as typed.
@@ -163,24 +193,36 @@ extension FullKeyboardEngine {
         // A held space (`spacePending`) has nothing to delete, and the word is finished already.
         if spacePending, text.count == 1, let mark = text.first, Self.suggestionJoiners.contains(mark) { return true }
         guard text.count == 1, let mark = text.first, Self.suggestionJoiners.contains(mark),
-              let spaced = suggestionSpaceBefore, spaced.last == " ", spaced == textBefore else { return false }
+              let spaced = suggestionSpaceBefore, spaced.last == " ", spaced == typingContext else { return false }
         typingLog?.edit("delete", [TypingLogField("deleted", .string(" ")), TypingLogField("src", .string("suggestion_space"))])
-        forgetTypingContext()
-        target.deleteBackward()
+        rememberShadowDelete(before: spaced, count: 1)
+        withOwnEdit { target.deleteBackward() }
         return true
     }
 
     /// Types what `insert` was given: a typed or picked quote curled, and a hyphen typed
     /// after a hyphen making both an em dash. Accent picks and emoji go in as they are.
-    func typeIntoField(_ text: String, source: String?) {
-        guard !text.isEmpty else { return }
-        guard source == "key" || source == "slide" || source == nil else { return target.insertText(text) }
-        if text == "-", smartDashes, target.documentContextBeforeInput?.last == "-" {
-            typingLog?.edit("smart_dash", [TypingLogField("deleted", .string("-")), TypingLogField("inserted", .string(SmartPunctuation.emDash))])
-            rememberTypingContext(before: textBefore.map { String($0.dropLast(1)) }, inserted: SmartPunctuation.emDash)
-            target.deleteBackward()
-            return target.insertText(SmartPunctuation.emDash)
+    func typeIntoField(_ text: String, source: String?, before contextBefore: String?) {
+        guard !text.isEmpty else {
+            rememberTypingContext(before: contextBefore, inserted: "")
+            return
         }
-        target.insertText(smartened(text))
+        guard source == "key" || source == "slide" || source == nil else {
+            rememberTypingContext(before: contextBefore, inserted: text)
+            withOwnEdit { target.insertText(text) }
+            return
+        }
+        if text == "-", smartDashes, rawLastCharacterBeforeCursor == "-" {
+            typingLog?.edit("smart_dash", [TypingLogField("deleted", .string("-")), TypingLogField("inserted", .string(SmartPunctuation.emDash))])
+            rememberTypingContext(before: contextBefore.map { String($0.dropLast(1)) }, inserted: SmartPunctuation.emDash)
+            withOwnEdit {
+                target.deleteBackward()
+                target.insertText(SmartPunctuation.emDash)
+            }
+            return
+        }
+        let rendered = smartened(text)
+        rememberTypingContext(before: contextBefore, inserted: rendered)
+        withOwnEdit { target.insertText(rendered) }
     }
 }

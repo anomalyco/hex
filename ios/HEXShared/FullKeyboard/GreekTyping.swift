@@ -41,19 +41,23 @@ extension FullKeyboardEngine {
     /// accented the vowel before it, which is all it does; else `text` is what to type (ς for
     /// σ), with a final ς before it already back to σ.
     func typeGreek(_ text: inout String) -> Bool {
-        let before = target.documentContextBeforeInput
+        let before = typingContext
         if let vowel = GreekTyping.accenting(text, after: before) {
-            rememberTypingContext(before: textBefore.map { String($0.dropLast(1)) }, inserted: vowel)
-            target.deleteBackward()
-            target.insertText(vowel)
+            rememberTypingContext(before: before.map { String($0.dropLast(1)) }, inserted: vowel)
+            withOwnEdit {
+                target.deleteBackward()
+                target.insertText(vowel)
+            }
             didEdit()
             logState("typed")
             return true
         }
         if GreekTyping.reopensFinalSigma(typing: text, after: before) {
-            rememberTypingContext(before: textBefore.map { String($0.dropLast(1)) }, inserted: "σ")
-            target.deleteBackward()
-            target.insertText("σ")
+            rememberTypingContext(before: before.map { String($0.dropLast(1)) }, inserted: "σ")
+            withOwnEdit {
+                target.deleteBackward()
+                target.insertText("σ")
+            }
         }
         text = GreekTyping.letter(text)
         return false

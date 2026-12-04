@@ -10,7 +10,7 @@ private let replayClockBase: TimeInterval = 100
 /// The gap between gestures a recording doesn't place itself, in seconds: longer than the two
 /// windows a lift can leave open that the replay's clock drives — the double-space period
 /// (0.35 s, `DoubleSpacePeriod.window`, compared with `clock()` in `typeSpace`) and the
-/// strip's touch guard (0.25 s, `stripTouchGuard`, compared with the same clock in
+/// strip's touch guard (0.12 s, `stripTouchGuard`, compared with the same clock in
 /// `takesStripTouch`) — so a gap the replay invents never places a gesture inside a rule the
 /// one before it started. The accent and trackpad holds (0.36 s and 0.35 s) are real-time
 /// `asyncAfter`s armed on touch-down and cancelled on lift, the swipe trail's 0.45 s runs on
@@ -490,6 +490,7 @@ final class TypingReplayTests: XCTestCase {
                     let sample = TypingLogTouchSample(point: point, timestamp: now)
                     plane.began(id: sentence.taps.count + 1, sample: sample)
                     plane.ended(id: sentence.taps.count + 1, sample: sample)
+                    drainMainQueue()
                 }
 
                 let typedWords = target.text.split(whereSeparator: \.isWhitespace).map(String.init)
@@ -547,6 +548,11 @@ final class TypingReplayTests: XCTestCase {
         engine.letterOdds = words
         engine.autocorrect.decoder = settings.spatialAutocorrect ? TypingDecoder(model: words) : nil
         engine.configureForField()
+        target.onTextDidChange = { [weak engine] in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { engine?.textDidChange() }
+            }
+        }
         let plane = KeyboardKeyPlaneView(engine: engine)
         if settings.swipeTyping, settings.swipesIn(engine.language) {
             plane.swipe = SwipeTyping(engine: engine, model: words)

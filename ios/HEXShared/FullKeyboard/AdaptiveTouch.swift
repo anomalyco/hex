@@ -338,13 +338,6 @@ final class AdaptiveTouch {
         return out
     }
 
-    /// Optional per-key Gaussian spreads in points; nil keeps stock isotropic spreads so
-    /// personal key centres translate Voronoi boundaries cleanly without variance skew.
-    func perKeySpread(for layout: KeyboardLayout) -> [Character: CGSize]? {
-        _ = layout
-        return nil
-    }
-
     private func sync(_ layout: KeyboardLayout) {
         let next = AdaptiveTouchGeometry(layout: layout)
         guard next != geometry else { return }
