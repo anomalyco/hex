@@ -273,6 +273,36 @@ with no speech: it is moved to the Trash instead of being published. The
 stream ends when Hex quits or the toggle turns off. `hex service` serves the route but records no meetings, so
 it never sends one.
 
+### Lifecycle events (Labs › Meeting events for other apps)
+
+With the lab on (`labs.meeting_lifecycle_events`, off by default),
+`GET /meetings/events?events=lifecycle` also streams the recorder's
+transitions, on the same single subscriber slot and backlog. A plain
+`GET /meetings/events` (or `?events=finished`) is unchanged and never sees
+them. Asking for `lifecycle` while the lab is off answers
+`403 lifecycle-events-disabled`; any other `events` value is
+`400 invalid-request`.
+
+```text
+data: {"type":"meeting.starting"}
+data: {"type":"meeting.started","id":"1730700000000-4242"}
+data: {"type":"meeting.stopping","id":"1730700000000-4242"}
+data: {"type":"meeting.transcribing","id":"1730700000000-4242"}
+data: {"type":"meeting.finished","id":"1730700000000-4242"}
+data: {"type":"meeting.discarded","id":"1730700000000-4242"}
+data: {"type":"meeting.failed","id":"1730700000000-4242"}
+```
+
+`starting` has no id yet; `stopping` and `failed` omit it when the recorder
+had not assigned one (a stop or failure while it was still starting). A
+meeting Hex quits while recording sends no ending; its `finished` comes from
+the next launch's final pass. These are hints like `finished`, so the
+catch-up below still applies. As
+with `finished`, only the id is sent: no title, path, error text, transcript,
+or audio. `hex status --json` names the recording or stopping meeting as
+`meeting.id`, and with the lab on also the transcribing one (see
+[`cli.md`](cli.md)).
+
 ### Catching up after being offline
 
 The event is a best-effort signal, not a queue. To miss nothing, treat the

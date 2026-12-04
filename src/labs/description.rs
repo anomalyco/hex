@@ -321,6 +321,9 @@ impl Feature {
             Self::AirpodsStereo => {
                 "On macOS 26 or later, with supported AirPods that expose Stereo HFP, keep them in 48 kHz stereo while Hex uses their microphone to dictate instead of switching output to call-quality mono, and hold the microphone transport warm so recording starts sooner. Activation is capability-gated, and if audio is already playing it waits for a brief pause before engaging. macOS's orange microphone indicator shows while the warm transport is held. Output volume and balance carry across each switch, and Hex returns the AirPods to standard playback when dictation goes idle, on sleep, or on quit. With \"avoid Bluetooth microphone\" on (the default) it activates only when AirPods are the chosen or resolved microphone, for example with the lid closed. Spatial Audio is off while the lab is active, and squeezing a single stem acts as mute. Off, Hex behaves as before (macOS)"
             }
+            Self::MeetingLifecycleEvents => {
+                "For apps using Hex's local API: hex status and /control also name a transcribing meeting by its id (a recording or stopping one is always named), and GET /meetings/events?events=lifecycle also sends meeting.starting, meeting.started, meeting.stopping, meeting.transcribing, meeting.discarded, and meeting.failed beside meeting.finished. Only ids leave Hex, never a title, path, transcript, error, or audio. Off, status and the events stream are as before"
+            }
         }
     }
 }

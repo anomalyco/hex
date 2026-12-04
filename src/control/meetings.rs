@@ -41,7 +41,7 @@ pub(crate) fn plan(
         (MeetingMenuState::Starting { stopping: false }, false) => Err(ControlReply::unchanged(
             "A meeting recording is already starting",
         )),
-        (MeetingMenuState::Transcribing, false) => Err(ControlReply::error(
+        (MeetingMenuState::Transcribing { .. }, false) => Err(ControlReply::error(
             "busy",
             "the last meeting is still transcribing; try again when it finishes",
         )),
@@ -49,7 +49,7 @@ pub(crate) fn plan(
             title: title.filter(|title| !title.trim().is_empty()),
         }),
         (MeetingMenuState::Idle, true) => Err(ControlReply::unchanged("No meeting is recording")),
-        (MeetingMenuState::Transcribing, true) => Err(ControlReply::unchanged(
+        (MeetingMenuState::Transcribing { .. }, true) => Err(ControlReply::unchanged(
             "The meeting is already transcribing",
         )),
         // The stop already went to the recorder: asking again starts nothing.
@@ -92,6 +92,13 @@ fn stopping_busy() -> ControlReply {
 /// `transcribing` or `idle` once the recorder finishes with it; only then
 /// can a new recording start.
 pub(crate) fn report(state: &MeetingMenuState) -> MeetingReport {
+    report_with(state, crate::labs::meeting_lifecycle_events())
+}
+
+/// [`report`], naming a transcribing meeting too when `transcribing_id`
+/// (Labs › Meeting events for other apps), as `/meetings/events` does, so a
+/// client needn't guess its folder.
+fn report_with(state: &MeetingMenuState, transcribing_id: bool) -> MeetingReport {
     let plain = |state: &str| MeetingReport {
         state: state.into(),
         ..Default::default()
@@ -115,7 +122,10 @@ pub(crate) fn report(state: &MeetingMenuState) -> MeetingReport {
             title: Some(title.clone()),
             elapsed_seconds: Some(started.elapsed().as_secs()),
         },
-        MeetingMenuState::Transcribing => plain("transcribing"),
+        MeetingMenuState::Transcribing { id } => MeetingReport {
+            id: id.clone().filter(|_| transcribing_id),
+            ..plain("transcribing")
+        },
     }
 }
 
@@ -179,7 +189,13 @@ mod tests {
             MeetingRequest::Start { title: None }
         );
         assert_eq!(
-            plan(&MeetingMenuState::Idle, false, Some("Design sync".into()), None).unwrap(),
+            plan(
+                &MeetingMenuState::Idle,
+                false,
+                Some("Design sync".into()),
+                None
+            )
+            .unwrap(),
             MeetingRequest::Start {
                 title: Some("Design sync".into())
             }
@@ -189,7 +205,13 @@ mod tests {
             MeetingRequest::Stop
         );
         assert_eq!(
-            plan(&MeetingMenuState::Starting { stopping: false }, true, None, None).unwrap(),
+            plan(
+                &MeetingMenuState::Starting { stopping: false },
+                true,
+                None,
+                None
+            )
+            .unwrap(),
             MeetingRequest::Stop
         );
         assert_eq!(
@@ -197,11 +219,27 @@ mod tests {
             "unchanged"
         );
         assert_eq!(
-            code(&plan(&MeetingMenuState::Transcribing, true, None, None).unwrap_err()),
+            code(
+                &plan(
+                    &MeetingMenuState::Transcribing { id: None },
+                    true,
+                    None,
+                    None
+                )
+                .unwrap_err()
+            ),
             "unchanged"
         );
         assert_eq!(
-            code(&plan(&MeetingMenuState::Transcribing, false, None, None).unwrap_err()),
+            code(
+                &plan(
+                    &MeetingMenuState::Transcribing { id: None },
+                    false,
+                    None,
+                    None
+                )
+                .unwrap_err()
+            ),
             "busy"
         );
     }
@@ -227,9 +265,12 @@ mod tests {
         for state in [
             recording(true),
             MeetingMenuState::Idle,
-            MeetingMenuState::Transcribing,
+            MeetingMenuState::Transcribing { id: None },
         ] {
-            assert_eq!(code(&plan(&state, true, None, ours).unwrap_err()), "unchanged");
+            assert_eq!(
+                code(&plan(&state, true, None, ours).unwrap_err()),
+                "unchanged"
+            );
         }
     }
 
@@ -251,8 +292,36 @@ mod tests {
             "stopping"
         );
         assert_eq!(
-            report(&MeetingMenuState::Transcribing).state,
+            report(&MeetingMenuState::Transcribing { id: None }).state,
             "transcribing"
+        );
+    }
+
+    #[test]
+    fn the_lab_also_names_a_transcribing_meeting() {
+        assert_eq!(recording(false).meeting_id(), Some("1700000000000"));
+        assert_eq!(recording(true).meeting_id(), Some("1700000000000"));
+        let transcribing = MeetingMenuState::Transcribing {
+            id: Some("1700000000000".into()),
+        };
+        assert_eq!(transcribing.meeting_id(), Some("1700000000000"));
+        assert_eq!(MeetingMenuState::Idle.meeting_id(), None);
+        assert_eq!(
+            MeetingMenuState::Starting { stopping: false }.meeting_id(),
+            None
+        );
+        // A recording is always named; a transcribing one only with the lab.
+        for lab in [false, true] {
+            assert_eq!(
+                report_with(&recording(true), lab).id.as_deref(),
+                Some("1700000000000")
+            );
+            assert_eq!(report_with(&MeetingMenuState::Idle, lab).id, None);
+        }
+        assert_eq!(report_with(&transcribing, false).id, None);
+        assert_eq!(
+            report_with(&transcribing, true).id.as_deref(),
+            Some("1700000000000")
         );
     }
 }

@@ -608,7 +608,8 @@ meeting.state       idle | starting | recording | stopping | transcribing
                     (stopping: stop was asked and the recorder is finishing that
                     meeting, or the one it was still starting; a new recording
                     can start once it reads idle)
-meeting.id          the recording's meeting id while recording or stopping, else null;
+meeting.id          the recording's meeting id while recording or stopping (and, with Labs ›
+                    Meeting events for other apps on, while transcribing), else null;
                     older Hex omits it
 model               the saved selection; installed is about that model
 model.backend       {"kind", "device", "crash_fallback"} for the model actually loaded, or null before a

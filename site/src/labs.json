@@ -1079,6 +1079,19 @@
       ],
       "summary": "Keep supported AirPods in 48 kHz stereo with faster mic startup while dictating",
       "title": "Keep AirPods in stereo"
+    },
+    {
+      "added": "2026-12-04",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-lifecycle-events",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Let apps on this computer see which meeting Hex is recording and when it starts, stops, or fails",
+      "title": "Meeting events for other apps"
     }
   ]
 }

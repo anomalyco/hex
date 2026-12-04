@@ -838,6 +838,22 @@ mod tests {
     }
 
     #[test]
+    fn the_meeting_lifecycle_events_lab_is_a_meetings_lab_on_every_os_off_by_default() {
+        let feature = Feature::MeetingLifecycleEvents;
+        assert_eq!(feature.name(), "meeting-lifecycle-events");
+        assert_eq!(feature.settings_key(), "labs.meeting_lifecycle_events");
+        assert_eq!(feature.title(), "Meeting events for other apps");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(
+            Feature::from_name("meeting-lifecycle-events"),
+            Some(feature)
+        );
+    }
+
+    #[test]
     fn the_meet_app_speaker_names_lab_is_a_windows_meetings_lab_off_by_default() {
         let feature = Feature::MeetAppSpeakerNames;
         assert_eq!(feature.name(), "meet-app-speaker-names");

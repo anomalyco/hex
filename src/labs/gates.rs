@@ -53,6 +53,15 @@ pub fn meeting_shortcut() -> bool {
     feature_on(Feature::MeetingShortcut)
 }
 
+/// Labs › Meeting events for other apps: `hex status` and `/control` name
+/// the meeting being recorded or transcribed, and `GET /meetings/events?events=lifecycle`
+/// also streams its start, stop, transcribing, discard, and failure (every
+/// OS; read as each status answers, each subscriber connects, and each
+/// recorder event passes).
+pub fn meeting_lifecycle_events() -> bool {
+    feature_on(Feature::MeetingLifecycleEvents)
+}
+
 /// Labs › Meeting radar: mute call playback to your ears while Hex keeps
 /// recording and transcribing, and show a quiet alert card on the recording
 /// pill when remote speakers mention watched names or topics (macOS developer

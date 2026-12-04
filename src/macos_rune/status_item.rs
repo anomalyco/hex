@@ -1006,7 +1006,7 @@ fn meeting_menu(state: &crate::meeting::watcher::MeetingMenuState, enabled: bool
                     .collect(),
             }
         }
-        MeetingMenuState::Transcribing => MeetingMenu {
+        MeetingMenuState::Transcribing { .. } => MeetingMenu {
             status: Some(tr("Transcribing meeting…").into()),
             ..Default::default()
         },
@@ -1509,7 +1509,7 @@ mod tests {
             chaptered.sections,
             ["00:00 · Image storage", "03:10 · Motion lint"]
         );
-        let transcribing = meeting_menu(&MeetingMenuState::Transcribing, true);
+        let transcribing = meeting_menu(&MeetingMenuState::Transcribing { id: None }, true);
         assert!(!transcribing.can_start && !transcribing.can_stop);
         assert_eq!(
             transcribing.status.as_deref(),

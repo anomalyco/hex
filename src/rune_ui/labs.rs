@@ -713,6 +713,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
         if Feature::MeetingIndicatorDisplay.on_this_os() {
             rows.push(row(Feature::MeetingIndicatorDisplay, None));
         }
+        // Every OS's recorder reports through the same local API.
+        rows.push(row(Feature::MeetingLifecycleEvents, None));
     }
     rows.push(row(Feature::VocabularyFiles, Some(&BOOK)));
     // macOS's menu-bar menu offers it, right under Speech Model.
@@ -1175,6 +1177,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::KeepBluetoothMicWarm => "lab-keep-bluetooth-mic-warm",
         Feature::AirPodsDirectCapture => "lab-airpods-direct-capture",
         Feature::AirpodsStereo => "lab-airpods-stereo",
+        Feature::MeetingLifecycleEvents => "lab-meeting-lifecycle-events",
     }
 }
 

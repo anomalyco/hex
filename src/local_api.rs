@@ -2299,7 +2299,7 @@ mod tests {
                 ..Default::default()
             },
             None,
-            meeting_events::Source { hub: &HUB },
+            meeting_events::Source::on(&HUB, || false),
         )
         .unwrap();
         let port = api.document.port;
