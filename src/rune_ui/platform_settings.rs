@@ -610,11 +610,13 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                     .key("controls")
                     .gap(8.0)
                     .center_y()
-                    .child(row_button(
+                    .child(super::list_detail::quiet_action(
                         p,
                         "reveal-meeting-folder",
+                        &rune_theme_opencode::icons::OUTLINE_ARROW_UP_RIGHT,
+                        None,
                         tr("Reveal"),
-                        ButtonKind::Secondary,
+                        None,
                         |ui: &mut Ui, _| {
                             ui.ask(PlatformRequest::Meeting(MeetingRequest::RevealFolder))
                         },
@@ -845,20 +847,53 @@ pub(super) fn summary_model_problem(saved: &str) -> Option<&'static str> {
     })
 }
 
+static ZOOM_ICON: Icon = Icon {
+    name: "hex-provider-zoom",
+    view: 16.0,
+    body: include_str!("../../assets/icons/providers/zoom.svg"),
+};
+static MEET_ICON: Icon = Icon {
+    name: "hex-provider-meet",
+    view: 16.0,
+    body: include_str!("../../assets/icons/providers/meet.svg"),
+};
+static TEAMS_ICON: Icon = Icon {
+    name: "hex-provider-teams",
+    view: 16.0,
+    body: include_str!("../../assets/icons/providers/teams.svg"),
+};
+static SLACK_ICON: Icon = Icon {
+    name: "hex-provider-slack",
+    view: 16.0,
+    body: include_str!("../../assets/icons/providers/slack.svg"),
+};
+static WEBEX_ICON: Icon = Icon {
+    name: "hex-provider-webex",
+    view: 16.0,
+    body: include_str!("../../assets/icons/providers/webex.svg"),
+};
+static CALL_ICON: Icon = Icon {
+    name: "hex-provider-call",
+    view: 16.0,
+    body: include_str!("../../assets/icons/providers/call.svg"),
+};
+
 /// A call service's icon, as the calendar list and the Meetings list show it.
 pub(super) fn provider_icon(provider: CallProvider) -> &'static Icon {
     match provider {
-        CallProvider::Zoom => &icons::PROVIDER_ZOOM,
-        CallProvider::GoogleMeet => &icons::PROVIDER_MEET,
-        CallProvider::Teams => &icons::PROVIDER_TEAMS,
-        CallProvider::Slack => &icons::PROVIDER_SLACK,
-        CallProvider::Webex => &icons::PROVIDER_WEBEX,
+        CallProvider::Zoom => &ZOOM_ICON,
+        CallProvider::GoogleMeet => &MEET_ICON,
+        CallProvider::Teams => &TEAMS_ICON,
+        CallProvider::Slack => &SLACK_ICON,
+        CallProvider::Webex => &WEBEX_ICON,
     }
 }
 
-/// The generic call icon for apps without a dedicated service mark.
+/// The filled generic call mark for apps without a dedicated service mark,
+/// matching the service marks' filled style. A settings row about calls
+/// leads with the outline `icons::CALL` instead, like the rows around it.
 pub(super) fn call_icon() -> &'static Icon {
-    &icons::PROVIDER_CALL
+    &CALL_ICON
 }
 
 /// When a call starts: the Calls row, then, where calendars are read,

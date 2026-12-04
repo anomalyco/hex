@@ -364,10 +364,10 @@ fn chip_frame(p: Paint, selected: bool) -> El {
     }
 }
 
-/// One lab as a card: tile, name and tags on one line, up to two lines of
-/// description, its switch, and while on any settings of its own. A note
-/// under the description may run to three lines, so a caveat such as where
-/// the text goes is never cut short. `featured` cards sit under New in Labs,
+/// One lab as a card: tile, name and tags on one line, up to three lines of
+/// description clear of its switch, and while on any settings of its own. A
+/// note under the description may run to three lines too, so a caveat such
+/// as where the text goes is never cut short. `featured` cards sit under New in Labs,
 /// so they carry no New tag.
 fn card(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mut Vec<El>) -> El {
     let c = &p.k.c;
@@ -396,7 +396,6 @@ fn card(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mut V
         .children(tags)
         .child(el().key("spacer").grow(1.0).min_w(8.0))
         .child(lab_switch(p, entry).key(row_key(lab)));
-    // The description runs under the switch too.
     let mut copy = col()
         .key("copy")
         .grow(1.0)
@@ -409,7 +408,8 @@ fn card(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mut V
                 .key("description")
                 .font(DESCRIPTION)
                 .color(p.muted())
-                .max_lines(2),
+                .max_lines(3)
+                .pr(SWITCH_CLEAR),
         );
     if let Some(note) = &entry.note {
         copy = copy.child(
@@ -417,7 +417,8 @@ fn card(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mut V
                 .key("note")
                 .font(DESCRIPTION)
                 .color(p.muted())
-                .max_lines(3),
+                .max_lines(3)
+                .pr(SWITCH_CLEAR),
         );
     }
     if let Some(extras) = extras(ui, p, entry, layer) {
@@ -460,6 +461,10 @@ fn flashing(ui: &Ui, id: &str) -> bool {
 /// As a settings row's inset, so a card's tile starts on the gutter.
 const CARD_PX: f32 = METRICS.row_px;
 const CARD_PY: f32 = 12.0;
+/// The switch's box. The lines under the title end this far short of the
+/// card's edge, clear of the switch above them.
+const SWITCH_W: f32 = 44.0;
+const SWITCH_CLEAR: f32 = SWITCH_W + 8.0;
 const TILE: f32 = 32.0;
 
 /// A lab's switch: it flips the lab; a locked lab's is disabled.
@@ -472,7 +477,7 @@ fn lab_switch(p: Paint, entry: &Row) -> El {
         .disabled(entry.locked)
         .on_toggle(move |ui: &mut Ui| flip(ui, lab))
         .build(p.k)
-        .size(44.0, 20.0)
+        .size(SWITCH_W, 20.0)
         .justify_end()
 }
 

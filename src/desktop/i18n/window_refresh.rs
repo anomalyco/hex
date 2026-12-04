@@ -1,12 +1,13 @@
 //! Strings the window refresh added: History's empty-state hints, Output's
 //! Cleanup section and Custom tag, and Labs' search and Turned on tab
-//! without their counts.
+//! without their counts, and the folder rows' Change.
 //!
 //! Not yet reviewed by native speakers, like their neighbouring tables.
 
 /// Columns: Polish, Chinese (Simplified), Japanese, German, Spanish, Ukrainian.
 #[rustfmt::skip]
 pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
+    ("Change", ["Zmień", "更改", "変更", "Ändern", "Cambiar", "Змінити"]),
     ("Try another type", ["Spróbuj innego typu", "试试其他类型", "別の種類をお試しください", "Versuche einen anderen Typ", "Prueba otro tipo", "Спробуйте інший тип"]),
     ("Its text and details show here", ["Tutaj pojawi się jego tekst i szczegóły", "其文本和详细信息会显示在这里", "テキストと詳細がここに表示されます", "Text und Details erscheinen hier", "Su texto y sus detalles aparecen aquí", "Тут з'являться його текст і подробиці"]),
     ("Custom", ["Własny", "自定义", "カスタム", "Benutzerdefiniert", "Personalizado", "Власний"]),
@@ -19,6 +20,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
 
 #[rustfmt::skip]
 pub(super) const FRENCH: &[(&str, &str)] = &[
+    ("Change", "Modifier"),
     ("Try another type", "Essayez un autre type"),
     ("Its text and details show here", "Son texte et ses détails s'affichent ici"),
     ("Custom", "Personnalisé"),
@@ -31,6 +33,7 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const PORTUGUESE: &[(&str, &str)] = &[
+    ("Change", "Alterar"),
     ("Try another type", "Tente outro tipo"),
     ("Its text and details show here", "O texto e os detalhes aparecem aqui"),
     ("Custom", "Personalizado"),
@@ -43,6 +46,7 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
+    ("Change", "Изменить"),
     ("Try another type", "Попробуйте другой тип"),
     ("Its text and details show here", "Здесь появятся её текст и сведения"),
     ("Custom", "Свой"),
@@ -55,6 +59,7 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const HUNGARIAN: &[(&str, &str)] = &[
+    ("Change", "Módosítás"),
     ("Try another type", "Próbáljon másik típust"),
     ("Its text and details show here", "A szövege és a részletei itt jelennek meg"),
     ("Custom", "Egyéni"),
@@ -67,6 +72,7 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 
 #[rustfmt::skip]
 pub(super) const TURKISH: &[(&str, &str)] = &[
+    ("Change", "Değiştir"),
     ("Try another type", "Başka bir tür deneyin"),
     ("Its text and details show here", "Metni ve ayrıntıları burada görünür"),
     ("Custom", "Özel"),

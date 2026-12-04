@@ -305,58 +305,6 @@ line_icon!(
         "M4 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z",
     ]
 );
-// Call services, drawn as the row icons are (a 24 point grid, one stroke),
-// not as filled brand marks: they sit beside the rows' icons in lists.
-line_icon!(
-    PROVIDER_CALL,
-    "hex-provider-call",
-    [
-        "m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5",
-        "M4 6h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z",
-    ]
-);
-line_icon!(
-    PROVIDER_ZOOM,
-    "hex-provider-zoom",
-    [
-        "M7 3h10a4 4 0 0 1 4 4v10a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4z",
-        "M8 9.5h4.5a1 1 0 0 1 1 1v3a1 1 0 0 1-1 1H8a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z",
-        "m13.5 11.5 3.5-2v5l-3.5-2",
-    ]
-);
-line_icon!(
-    PROVIDER_MEET,
-    "hex-provider-meet",
-    [
-        "m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5",
-        "M7 6h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-5z",
-        "M7 6v3a2 2 0 0 1-2 2H2",
-    ]
-);
-line_icon!(
-    PROVIDER_TEAMS,
-    "hex-provider-teams",
-    [
-        "M4 6h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2z",
-        "M5.5 10h5",
-        "M8 10v5.5",
-        "M20.5 6.5a2 2 0 1 1-4 0 2 2 0 0 1 4 0z",
-        "M17.5 11.5H21a1 1 0 0 1 1 1V15a4 4 0 0 1-4 4h-.5",
-    ]
-);
-line_icon!(
-    PROVIDER_SLACK,
-    "hex-provider-slack",
-    ["M8.5 3.5V13", "M15.5 11v9.5", "M11 8.5h9.5", "M3.5 15.5H13"]
-);
-line_icon!(
-    PROVIDER_WEBEX,
-    "hex-provider-webex",
-    [
-        "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z",
-        "m7 9.5 2 5.5 3-5.5 3 5.5 2-5.5",
-    ]
-);
 line_icon!(
     ERASER,
     "hex-row-eraser",

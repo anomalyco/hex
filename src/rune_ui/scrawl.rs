@@ -431,17 +431,19 @@ fn after_rows(ui: &Ui, p: Paint, view: &ScrawlView, layer: &mut Vec<El>) -> Vec<
                 .key("controls")
                 .gap(8.0)
                 .center_y()
-                .child(row_button(
+                .child(super::list_detail::quiet_action(
                     p,
                     "reveal-capture-folder",
+                    &rune_theme_opencode::icons::OUTLINE_ARROW_UP_RIGHT,
+                    None,
                     tr("Reveal"),
-                    ButtonKind::Secondary,
+                    None,
                     |ui: &mut Ui, _| scrawl_request(ui, ScrawlRequest::RevealFolder),
                 ))
                 .child(row_button(
                     p,
                     "choose-capture-folder",
-                    tr("Change…"),
+                    tr("Change"),
                     ButtonKind::Secondary,
                     |ui: &mut Ui, _| choose_folder(ui),
                 )),

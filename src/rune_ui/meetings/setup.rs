@@ -75,6 +75,8 @@ pub(in crate::rune_ui) fn setup(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                         .key("foot")
                         .center()
                         .gap(METRICS.row_px)
+                        // What is kept, then the action that accepts it.
+                        .child(kept_note(ui, p))
                         .child(button(
                             p,
                             "meetings-turn-on",
@@ -83,8 +85,7 @@ pub(in crate::rune_ui) fn setup(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                             |ui: &mut Ui, _| {
                                 ui.update(|settings| settings.meetings.enabled = true);
                             },
-                        ))
-                        .child(kept_note(ui, p)),
+                        )),
                 ),
         )
 }
@@ -170,7 +171,7 @@ fn call_start_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     icon_row(
         p,
         "setup-call-start",
-        super::super::platform_settings::call_icon(),
+        &super::super::icons::CALL,
         tr("When a call starts"),
         None,
         control,

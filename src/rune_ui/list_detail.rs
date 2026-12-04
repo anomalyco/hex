@@ -148,8 +148,6 @@ pub(super) struct Item {
     pub(super) meta: String,
     /// The meta line's colour when it reports a state (Recording, Failed).
     pub(super) meta_ink: Option<rune::Color>,
-    /// An optional one-line muted note under `meta` (a failed meeting's reason).
-    pub(super) note: Option<String>,
     pub(super) time: String,
     pub(super) hover: Vec<El>,
     pub(super) selected: bool,
@@ -188,16 +186,11 @@ pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) ->
     let c = &p.k.c;
     // A row of the list: its title names it and its meta and time describe
     // it, so their texts stay out of the tree.
-    let described = [
-        Some(item.meta.as_str()),
-        item.note.as_deref(),
-        Some(item.time.as_str()),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join(" · ");
+    let described = [item.meta.as_str(), item.time.as_str()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     let time = text(item.time)
         .key("time")
         .font(p.tabular(p.meta()))
@@ -247,15 +240,7 @@ pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) ->
                 .color(item.meta_ink.unwrap_or(p.muted()))
                 .truncate()
                 .a11y_hidden(),
-        )
-        .children(item.note.map(|note| {
-            text(note)
-                .key("note")
-                .font(p.k.ty.small)
-                .color(p.muted())
-                .truncate()
-                .a11y_hidden()
-        }));
+        );
     // The icon in its own column, centred on the title's line,
     // so the title and the lines under it share one left edge.
     let mut row_el = row()

@@ -13,7 +13,7 @@ use super::controls::{
     ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, button, card, folding,
     icon_toggle_row, nested, note, page, raised, select_sized, setting_row, status_dot, toggle_row,
 };
-use super::icons::{ERASER, MIC, SPARKLES_OUTLINE};
+use super::icons::{ERASER, MIC};
 use super::lists::{Tone, lead_mark, tone_tag};
 use super::modes::{application_icon, monogram};
 use super::settings::toggle_menu;
@@ -231,10 +231,6 @@ pub(super) fn pane(ui: &Ui, p: Paint, reduced: bool, layer: &mut Vec<El>) -> El 
 /// The pane's one action: the agent writes the steps, so this card is how
 /// to change them.
 fn agent_card(ui: &Ui, p: Paint, reduced: bool) -> El {
-    let mark = rune::icon(&SPARKLES_OUTLINE, METRICS.icon)
-        .key("icon")
-        .color(p.k.c.icon_base)
-        .a11y_hidden();
     let copy = if ui.output.prompt_copied {
         examples::copied(p)
     } else {
@@ -274,7 +270,6 @@ fn agent_card(ui: &Ui, p: Paint, reduced: bool) -> El {
                     .grow(1.0)
                     .min_w(AGENT_TEXT_MIN)
                     .center_y()
-                    .child(lead_mark(mark))
                     .child(copy),
             )
             .child(
