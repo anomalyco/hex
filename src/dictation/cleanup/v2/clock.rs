@@ -10,7 +10,10 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use super::itn::{is_amount_word, norm};
-use super::render::ends_sentence;
+fn ends_sentence(word: &str) -> bool {
+    word.trim_end_matches(['"', '\'', '(', ')', '[', ']', '}', '”', '’'])
+        .ends_with(['.', '?', '!'])
+}
 
 static CLOCK_DOT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\d{1,2})\.([0-5]\d)(am|pm)?([,.?!;:]*)$").expect("a fixed pattern compiles")

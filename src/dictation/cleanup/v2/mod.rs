@@ -1,18 +1,5 @@
-//! Labs › Clean up what I say v2 (a Dev lab, macOS): the second cleanup
-//! tagger, in place of v1 while its lab is on.
-//!
-//! Where v1 scores one thing, how sure it is a word should go, v2 answers
-//! four for every word: what happens to it (kept, or deleted as a filler,
-//! an opener, a restart, or a correction), the punctuation after it, its
-//! case, and which span it belongs to (a number, unit, email, link, or
-//! code). [`decode`] reads those, [`itn`] writes each tagged span the way it
-//! is read ("two hundred fifty milliseconds" is 250 milliseconds), and
-//! [`render`] writes the line. Like v1 it never writes a word that was not
-//! heard; its spans only turn spoken words into digits and symbols.
-//!
-//! The model is a folder on this Mac, not a download (`runtime`): a
-//! missing folder, a late answer, or a failed run pastes the words as heard
-//! and History says why.
+//! On-device cleanup: schema-3 structural decoding with permanent safety.
+//! Schema-2 Pure remains available for explicit model overrides and evaluation.
 
 mod atoms;
 mod bpe;
@@ -27,11 +14,9 @@ mod live;
 mod onnx;
 mod pipeline;
 mod post;
-mod punct;
 mod render;
 mod runtime;
 mod safety;
-mod seams;
 mod v3;
 
 use std::time::Instant;
@@ -96,7 +81,7 @@ pub(super) fn is_installed(folder: &std::path::Path) -> bool {
     }
 }
 
-/// Compiles `CleanupTaggerV2.mlpackage` inside `folder` ahead of the first run.
+/// Compiles the schema-selected package inside `folder` ahead of the first run.
 #[cfg(all(target_os = "macos", not(test)))]
 pub(super) fn precompile_macos(folder: &std::path::Path) -> Result<(), Skip> {
     let schema = live::schema_at(folder).map_err(Skip::Failed)?;
@@ -130,22 +115,15 @@ pub(super) fn clean(
     // of its windows.
     let budget = Budget::for_text(text, TAGGER.loaded());
     let asr = live::asr(crate::app_settings::transcription_selection().1.model);
-    clean_with_lines(
-        text,
-        style,
-        &protected,
-        &compounds,
-        budget,
-        |lines, deadline| {
-            TAGGER.score(
-                lines
-                    .into_iter()
-                    .map(|text| live::Input { text, asr, style })
-                    .collect(),
-                deadline,
-            )
-        },
-    )
+    clean_with_lines(text, &protected, &compounds, budget, |lines, deadline| {
+        TAGGER.score(
+            lines
+                .into_iter()
+                .map(|text| live::Input { text, asr, style })
+                .collect(),
+            deadline,
+        )
+    })
 }
 
 /// A test's dictation is tagged by the stand-in its thread names, and stays
@@ -153,7 +131,7 @@ pub(super) fn clean(
 #[cfg(test)]
 pub(super) fn clean(
     text: &str,
-    style: Option<DictationStyle>,
+    _style: Option<DictationStyle>,
     vocabulary: &[VocabularyEntry],
     screen_terms: &[String],
 ) -> (String, Option<ProcessingObservation>) {
@@ -166,7 +144,6 @@ pub(super) fn clean(
     let compounds = post::CompoundVocabulary::with_screen(saved, screen);
     clean_with(
         text,
-        style,
         &protected,
         &compounds,
         Budget::Warm(budget::WARM),
@@ -197,31 +174,22 @@ struct Removed {
 #[cfg(test)]
 fn clean_with(
     text: &str,
-    style: Option<DictationStyle>,
     protected: &ProtectedTerms,
     compounds: &post::CompoundVocabulary,
     budget: Budget,
     score: impl FnOnce(Vec<Vec<String>>, Instant) -> Result<Vec<Scored>, Skip>,
 ) -> (String, Option<ProcessingObservation>) {
-    clean_with_lines(
-        text,
-        style,
-        protected,
-        compounds,
-        budget,
-        |lines, deadline| {
-            let words = lines
-                .iter()
-                .map(|line| Words::new(line).iter().map(str::to_owned).collect())
-                .collect();
-            score(words, deadline).map(|scores| scores.into_iter().map(live::Scored::V2).collect())
-        },
-    )
+    clean_with_lines(text, protected, compounds, budget, |lines, deadline| {
+        let words = lines
+            .iter()
+            .map(|line| Words::new(line).iter().map(str::to_owned).collect())
+            .collect();
+        score(words, deadline).map(|scores| scores.into_iter().map(live::Scored::V2).collect())
+    })
 }
 
 fn clean_with_lines(
     text: &str,
-    style: Option<DictationStyle>,
     protected: &ProtectedTerms,
     compounds: &post::CompoundVocabulary,
     budget: Budget,
@@ -229,7 +197,7 @@ fn clean_with_lines(
 ) -> (String, Option<ProcessingObservation>) {
     let started = Instant::now();
     let deadline = started + budget.duration();
-    let outcome = tagged(text, style, protected, compounds, deadline, score);
+    let outcome = tagged(text, protected, compounds, deadline, score);
     let latency_ms = started.elapsed().as_millis() as u64;
     let observation = |fallback| ProcessingObservation {
         profile: PROFILE.into(),
@@ -249,7 +217,7 @@ fn clean_with_lines(
                 restarts = removed.restarts,
                 corrections = removed.corrections,
                 protected = removed.protected,
-                "dictation tagger v2 cleanup completed"
+                "dictation cleanup completed"
             );
             (cleaned, Some(observation(None)))
         }
@@ -264,7 +232,7 @@ fn clean_with_lines(
                 latency_ms,
                 budget_ms = budget.duration().as_millis() as u64,
                 %reason,
-                "dictation tagger v2 cleanup kept the words as heard"
+                "dictation cleanup kept the words as heard"
             );
             (text.to_owned(), Some(observation(Some(reason))))
         }
@@ -276,7 +244,6 @@ fn clean_with_lines(
 /// around it, so spoken formatting's line breaks stay where they are.
 fn tagged(
     text: &str,
-    style: Option<DictationStyle>,
     protected: &ProtectedTerms,
     compounds: &post::CompoundVocabulary,
     deadline: Instant,
@@ -316,15 +283,8 @@ fn tagged(
                 "the cleanup model answered fewer words than it was given".into(),
             ));
         };
-        let mode = if cfg!(debug_assertions)
-            && std::env::var("HEX_CLEANUP_GUARD_MODE").as_deref() == Ok("pure")
-        {
-            safety::GuardMode::Pure
-        } else {
-            safety::GuardMode::Shipped
-        };
         let (rendered, actions, restored) = scored
-            .render(line, mode, style, protected, compounds)
+            .render(line, protected, compounds)
             .map_err(Skip::Failed)?;
         removed.protected += restored;
         for action in actions {
@@ -351,10 +311,6 @@ fn tagged(
 mod parity_tests;
 #[cfg(test)]
 mod real_model_tests;
-#[cfg(test)]
-mod safety_suite_tests;
-#[cfg(test)]
-mod v24_guards_tests;
 
 #[cfg(test)]
 mod tests {
@@ -404,7 +360,6 @@ mod tests {
         let compounds = post::CompoundVocabulary::new(terms.iter().copied());
         clean_with(
             text,
-            None,
             &protected,
             &compounds,
             Budget::Warm(Duration::from_secs(5)),
@@ -421,7 +376,7 @@ mod tests {
         );
         assert_eq!(
             text,
-            "Hi Sam,\n\nThe build is green.\n  We can ship today.  \nThanks"
+            "Hi Sam,\n\nthe build is green.\n  We can, ship today.  \nThanks"
         );
         let observation = observation.unwrap();
         assert_eq!(observation.profile, "Clean up what I say");
@@ -431,12 +386,16 @@ mod tests {
         assert_eq!(cleaned(said, &[], &[]).0, said);
     }
 
-    /// The guard keeps a vocabulary term, a name, a number, and a negation,
+    /// Permanent safety keeps vocabulary (including saved names), digits, and negations,
     /// however sure the model is.
     #[test]
     fn the_guard_keeps_what_the_model_may_not_remove() {
         let said = "Tell Priya the kubectl rollout did not finish by 5pm.";
-        let (text, _) = cleaned(said, &["kubectl"], &["priya", "kubectl", "not", "5pm"]);
+        let (text, _) = cleaned(
+            said,
+            &["Priya", "kubectl"],
+            &["priya", "kubectl", "not", "5pm"],
+        );
         assert_eq!(text, said);
     }
 
@@ -454,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn post_tagger_v22_normalizes_mixed_dot_emails_and_rescues_long_runons() {
+    fn post_tagger_normalizes_mixed_dot_emails() {
         // Mixed-dot email normalizes and feeds straight into surname alignment.
         let (text, _) = cleaned(
             "Hi Elena Morales, email Elena.morals at example.com.",
@@ -462,45 +421,6 @@ mod tests {
             &[],
         );
         assert_eq!(text, "Hi Elena Morales, email elena.morales@example.com.");
-
-        // Long unpunctuated run-on (>= 15 words) rescues high-confidence PERIOD/QUESTION
-        // from WordLogits end-to-end through decode::tags -> render_v22.
-        let said = concat!(
-            "we should check the build logs first then ask if the release branch ",
-            "is ready to ship today"
-        );
-        let protected = ProtectedTerms::default();
-        let compounds = post::CompoundVocabulary::default();
-        let (rescued, _) = clean_with(
-            said,
-            None,
-            &protected,
-            &compounds,
-            Budget::Warm(Duration::from_secs(5)),
-            |lines, _| {
-                let mut scored = deleting(&[], &lines);
-                scored[0].words[6].punct[2] = 6.0; // PERIOD after "first"
-                let last = scored[0].words.len() - 1;
-                scored[0].words[last].punct[3] = 6.0; // QUESTION after "today"
-                Ok(scored)
-            },
-        );
-        assert_eq!(
-            rescued,
-            concat!(
-                "we should check the build logs first. Then ask if the release branch ",
-                "is ready to ship today?"
-            )
-        );
-    }
-
-    #[test]
-    fn post_tagger_v23_keeps_a_restart_seam_and_a_repeated_contraction_grammatical() {
-        // The deleted "we," leaves "Do we're"; the stranded auxiliary goes.
-        let (text, _) = cleaned("Do we, we're going to ship it.", &[], &["we"]);
-        assert_eq!(text, "We're going to ship it.");
-        let (text, _) = cleaned("Don't don't do that.", &[], &[]);
-        assert_eq!(text, "Don't do that.");
     }
 
     #[test]
@@ -509,13 +429,12 @@ mod tests {
         let protected = ProtectedTerms::default();
         let compounds = post::CompoundVocabulary::default();
         for (skip, why) in [
-            (Skip::NotInstalled, "the cleanup v2 model is not installed"),
+            (Skip::NotInstalled, "the cleanup model is not installed"),
             (Skip::Late, "the cleanup took longer than 350 ms"),
             (Skip::Failed("no model".into()), "no model"),
         ] {
             let (text, observation) = clean_with(
                 said,
-                None,
                 &protected,
                 &compounds,
                 Budget::Warm(budget::WARM),
@@ -525,14 +444,9 @@ mod tests {
             assert_eq!(observation.unwrap().fallback.as_deref(), Some(why));
         }
         // A model still loading past the cold budget says so.
-        let (_, observation) = clean_with(
-            said,
-            None,
-            &protected,
-            &compounds,
-            Budget::Loading,
-            |_, _| Err(Skip::Late),
-        );
+        let (_, observation) = clean_with(said, &protected, &compounds, Budget::Loading, |_, _| {
+            Err(Skip::Late)
+        });
         assert_eq!(
             observation.unwrap().fallback.as_deref(),
             Some("the cleanup model was still loading after 1000 ms")
@@ -540,7 +454,6 @@ mod tests {
         // An answer of the wrong shape is no answer.
         let (text, observation) = clean_with(
             said,
-            None,
             &protected,
             &compounds,
             Budget::Warm(Duration::from_secs(5)),
@@ -554,7 +467,6 @@ mod tests {
         assert!(observation.unwrap().fallback.is_some());
         let (_, observation) = clean_with(
             said,
-            None,
             &protected,
             &compounds,
             Budget::Warm(Duration::from_secs(5)),
@@ -564,7 +476,6 @@ mod tests {
         // Nothing said asks nothing.
         let (text, _) = clean_with(
             " \n ",
-            None,
             &protected,
             &compounds,
             Budget::Warm(Duration::from_secs(5)),

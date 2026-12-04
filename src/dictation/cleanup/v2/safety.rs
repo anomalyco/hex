@@ -7,7 +7,6 @@ use super::itn::norm;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum GuardMode {
     #[default]
-    Shipped,
     Pure,
 }
 

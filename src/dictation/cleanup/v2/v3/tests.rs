@@ -129,10 +129,6 @@ fn pure_v2_bypasses_stutter_and_punctuation_rescue() {
         render::render_pure("we we should ship", &tags, &Decode::default()),
         "we we should ship"
     );
-    assert_eq!(
-        render::render_v22(&words, &tags, &Decode::default()),
-        "We should ship"
-    );
 }
 #[test]
 fn core_ml_cleanup_loads_are_cpu_locked_on_both_platforms() {
@@ -336,7 +332,6 @@ fn live_cleanup_dispatches_v3_with_asr_metadata_and_fails_open_atomically() {
     ] {
         let (text, observation) = clean_with_lines(
             "  plain\twords\n\nnext ",
-            None,
             &ProtectedTerms::default(),
             &post::CompoundVocabulary::default(),
             budget::Budget::Loading,
@@ -358,7 +353,6 @@ fn live_cleanup_dispatches_v3_with_asr_metadata_and_fails_open_atomically() {
     let raw = "first\nsecond";
     let (text, observation) = clean_with_lines(
         raw,
-        None,
         &ProtectedTerms::default(),
         &post::CompoundVocabulary::default(),
         budget::Budget::Loading,

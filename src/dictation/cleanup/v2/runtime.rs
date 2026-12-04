@@ -1,18 +1,6 @@
-//! The v2 model on disk and the warm thread that runs it.
-//!
-//! The model is not downloaded: it is whatever folder a person puts at
-//! `<models>/cleanup-v2/` (or `HEX_CLEANUP_V2_DIR`), holding
-//! - `CleanupTaggerV2.mlpackage`, the Core ML package;
-//! - `tokenizer.json`, its Hugging Face tokenizer;
-//! - optionally `runtime.json`, how its answer is decoded.
-//!
-//! The package is compiled once, on the CPU, into
-//! `CleanupTaggerV2.<digest>.mlmodelc`, named for every package file (including weights) so
-//! a new export is compiled again. The compile goes to a staging folder that
-//! is renamed into place, under the folder's install lock, as v1's install
-//! does. Then one thread keeps the model, its tokenizer, and its decode
-//! warm (v1's [`Tagger`]), tokenizes each line, and answers by the deadline
-//! a dictation gives it.
+//! Schema-2 loader plus shared bundle paths and Core ML compilation.
+//! The default schema-3 bundle lives in `<models>/cleanup-v3/`; explicit
+//! model-directory overrides can still load schema 2 for Pure comparisons.
 
 use std::path::{Path, PathBuf};
 
@@ -104,6 +92,7 @@ pub(super) fn settings(json: Option<&str>) -> Result<Settings, String> {
 }
 
 /// True when neither cleanup model-directory override is set.
+#[cfg(not(test))]
 pub(super) fn uses_default_folder() -> bool {
     ["HEX_CLEANUP_MODEL_DIR", "HEX_CLEANUP_V2_DIR"]
         .iter()
@@ -111,7 +100,7 @@ pub(super) fn uses_default_folder() -> bool {
 }
 
 /// Explicit `HEX_CLEANUP_MODEL_DIR`, legacy `HEX_CLEANUP_V2_DIR`, or
-/// `<models>/cleanup-v2`, in that priority order.
+/// `<models>/cleanup-v3`, in that priority order.
 pub(super) fn folder() -> color_eyre::eyre::Result<PathBuf> {
     match ["HEX_CLEANUP_MODEL_DIR", "HEX_CLEANUP_V2_DIR"]
         .iter()
@@ -119,7 +108,7 @@ pub(super) fn folder() -> color_eyre::eyre::Result<PathBuf> {
         .find(|folder| !folder.is_empty())
     {
         Some(folder) if !folder.is_empty() => Ok(PathBuf::from(folder)),
-        _ => Ok(crate::transcription::models::models_dir()?.join("cleanup-v2")),
+        _ => Ok(crate::transcription::models::models_dir()?.join("cleanup-v3")),
     }
 }
 
@@ -383,14 +372,7 @@ mod core_ml {
             use super::{RUNTIME, Skip, TOKENIZER};
             let folder = super::folder().map_err(|error| Skip::Failed(error.to_string()))?;
             let started = std::time::Instant::now();
-            let compiled = match super::compiled(&folder, compile) {
-                Ok(compiled) => compiled,
-                Err(Skip::NotInstalled) if super::uses_default_folder() => {
-                    super::super::super::model::start_install_v2();
-                    return Err(Skip::ModelMissing);
-                }
-                Err(skip) => return Err(skip),
-            };
+            let compiled = super::compiled(&folder, compile)?;
             let read = |name: &str| std::fs::read_to_string(folder.join(name));
             let tokenizer = read(TOKENIZER)
                 .map_err(|error| error.to_string())

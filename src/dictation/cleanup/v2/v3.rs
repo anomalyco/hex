@@ -107,3 +107,6 @@ pub(super) fn action(state: usize) -> Action {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod real_model_tests;
