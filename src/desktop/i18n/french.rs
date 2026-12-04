@@ -1488,6 +1488,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Stop every call recording when the call ends", "Arrêter chaque enregistrement d'appel à la fin de l'appel"),
     ("Also stop an offered, calendar, or by-hand call recording 30 s after its call app leaves the microphone, even with Stop when the call ends off", "Arrête aussi un enregistrement lancé depuis une proposition, le calendrier ou à la main 30 s après que son app d'appel libère le micro, même avec « Arrêter à la fin de l'appel » désactivé"),
     ("Also stop an offered or by-hand call recording 30 s after its call app leaves the microphone, even with Stop when the call ends off", "Arrête aussi un enregistrement lancé depuis une proposition ou à la main 30 s après que son app d'appel libère le micro, même avec « Arrêter à la fin de l'appel » désactivé"),
+    ("Meeting status in the API", "État des réunions dans l'API"),
+    ("Apps that use Hex's local API can read a recording meeting's microphone and system audio levels, and how far its transcript has got", "Les apps qui utilisent l'API locale de Hex peuvent lire les niveaux du micro et du son du système d'une réunion en cours d'enregistrement, et l'avancement de sa transcription"),
     ("Indicator on any display", "Indicateur sur n’importe quel écran"),
     ("Drag the meeting recording indicator to another display and it stays there", "Faites glisser l’indicateur d’enregistrement de réunion vers un autre écran : il y reste"),
     ("Suggested", "Suggestions"),

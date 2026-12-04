@@ -688,6 +688,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::MeetingShortcut, Some(&KEYBOARD)));
         rows.push(row(Feature::MeetingAudioSource, None));
         rows.push(row(Feature::StopAnyCallRecording, None));
+        rows.push(row(Feature::MeetingApiStatus, None));
         // macOS's menu bar, capsule, and Meetings pane offer the switch.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::MeetingMicrophoneMute, None));
@@ -1159,6 +1160,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::VocabularyMenu => "lab-vocabulary-menu",
         Feature::DictationStyle => "lab-dictation-style",
         Feature::StopAnyCallRecording => "lab-stop-any-call-recording",
+        Feature::MeetingApiStatus => "lab-meeting-api-status",
         Feature::ClipboardPhrase => "lab-clipboard-phrase",
         Feature::MeetingMicrophoneMute => "lab-meeting-microphone-mute",
         Feature::MeetingIndicatorDisplay => "lab-meeting-indicator-display",

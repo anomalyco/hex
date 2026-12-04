@@ -36,6 +36,14 @@ pub fn stop_any_call_recording() -> bool {
     feature_on(Feature::StopAnyCallRecording)
 }
 
+/// The local API's `GET /meetings/active/levels` answers with a recording
+/// meeting's per-source levels, and `/control` status adds the final
+/// transcript's progress (read per request and as the final transcript
+/// starts).
+pub fn meeting_api_status() -> bool {
+    feature_on(Feature::MeetingApiStatus)
+}
+
 /// A meeting recording can mute Hex's microphone without stopping: its
 /// packets stay the same length and go silent, so the call's audio keeps
 /// recording and no "You" line is produced (macOS; read as each microphone

@@ -121,12 +121,30 @@ fn report_with(state: &MeetingMenuState, transcribing_id: bool) -> MeetingReport
             state: (if *stopping { "stopping" } else { "recording" }).into(),
             title: Some(title.clone()),
             elapsed_seconds: Some(started.elapsed().as_secs()),
+            transcription: None,
         },
         MeetingMenuState::Transcribing { id } => MeetingReport {
             id: id.clone().filter(|_| transcribing_id),
+            transcription: transcription_progress(
+                crate::labs::meeting_api_status(),
+                crate::meeting::final_progress(),
+            ),
             ..plain("transcribing")
         },
     }
+}
+
+/// The final transcript's progress, while Labs › Meeting status in the API
+/// is on and one runs with audio left to read.
+fn transcription_progress(
+    lab: bool,
+    progress: Option<(u64, u64)>,
+) -> Option<crate::control::TranscriptionProgress> {
+    let (transcribed_ms, total_ms) = progress.filter(|_| lab)?;
+    Some(crate::control::TranscriptionProgress {
+        transcribed_ms,
+        total_ms,
+    })
 }
 
 #[cfg(test)]
@@ -323,5 +341,36 @@ mod tests {
             report_with(&transcribing, true).id.as_deref(),
             Some("1700000000000")
         );
+    }
+
+    #[test]
+    fn transcription_progress_shows_only_while_the_lab_is_on_and_a_run_has_audio() {
+        assert_eq!(transcription_progress(false, Some((1_000, 4_000))), None);
+        assert_eq!(transcription_progress(true, None), None);
+        let progress = transcription_progress(true, Some((1_000, 4_000)));
+        let report = MeetingReport {
+            state: "transcribing".into(),
+            transcription: progress,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            json["transcription"],
+            serde_json::json!({ "transcribed_ms": 1_000, "total_ms": 4_000 })
+        );
+        // Without it, status is the JSON it always was.
+        let idle = serde_json::to_value(report_of("idle")).unwrap();
+        assert!(idle.get("transcription").is_none());
+        let old: MeetingReport =
+            serde_json::from_str(r#"{"state":"idle","title":null,"elapsed_seconds":null}"#)
+                .unwrap();
+        assert_eq!(old.transcription, None);
+    }
+
+    fn report_of(state: &str) -> MeetingReport {
+        MeetingReport {
+            state: state.into(),
+            ..Default::default()
+        }
     }
 }

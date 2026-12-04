@@ -395,6 +395,12 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: provisional words in the focused text field as an underlined input-method preedit, and the final text typed there instead of pasted (Linux Wayland)",
     ),
     key(
+        "labs.meeting_api_status",
+        Kind::Bool,
+        "Labs: apps using Hex's local API can read a recording meeting's microphone and system \
+         levels (GET /meetings/active/levels) and the final transcript's progress in status",
+    ),
+    key(
         "labs.stop_any_call_recording",
         Kind::Bool,
         "Labs: an offered or by-hand call recording stops 30 s after its call app leaves the \
@@ -1281,6 +1287,7 @@ pub(super) const NEEDS: &[(&str, &str)] = &[
     ("labs.meeting_shortcut", "meetings"),
     ("labs.meeting_lifecycle_events", "meetings"),
     ("labs.stop_any_call_recording", "meetings"),
+    ("labs.meeting_api_status", "meetings"),
     ("labs.meeting_microphone_mute", "meetings"),
     ("labs.meeting_radar", "meetings"),
     ("labs.hide_meeting_menu_bar_timer", "meetings"),

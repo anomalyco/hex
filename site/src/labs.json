@@ -954,6 +954,19 @@
       "title": "Choose meeting audio"
     },
     {
+      "added": "2026-12-04",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-api-status",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Apps that use Hex's local API can read a recording meeting's microphone and system audio levels, and how far its transcript has got",
+      "title": "Meeting status in the API"
+    },
+    {
       "added": "2026-11-25",
       "group": "dictation",
       "groupTitle": "Dictation",
