@@ -188,6 +188,8 @@ pub(crate) struct Taken {
     /// The same picture larger, for the card's first frames, when it was
     /// taken larger than the small one.
     pub(crate) sharp: Option<(u32, u32, Vec<u8>)>,
+    /// The macOS display ID where it was taken, so the overlay pins there.
+    pub(crate) display_id: Option<u32>,
     /// The display's size in points.
     pub(crate) screen: (f32, f32),
     /// Where on that display it was taken from, in points: the card starts
@@ -277,7 +279,7 @@ impl Cards {
             id,
             shot,
             flight: Flight::at([0.0; 4], 1.0),
-            launch: Launch::default(),
+            launch: Launch::new(capture.is_some()),
             drawn: Cell::new(false),
             sharp,
             note: None,
@@ -296,8 +298,8 @@ impl Cards {
             let [x, y, w, h] = slot;
             card.flight = match capture {
                 // As the shot itself, flat on the display it was part of.
-                Some(rect) => Flight::at(rect, 0.0),
-                None => Flight::at([x + w + INSET, y, w, h], 1.0),
+                Some(rect) => Flight::from_to(rect, 0.0, slot, 1.0),
+                None => Flight::from_to([x + w + INSET, y, w, h], 1.0, slot, 1.0),
             };
         }
         id
@@ -395,10 +397,16 @@ impl Cards {
     }
 
     /// The stack follows the newest shot to its display, `screen` points
-    /// large, and the Trash zone of a drag under way with it.
+    /// large, anchoring resting cards in the new corner and updating Trash.
     fn move_to(&mut self, screen: (f32, f32)) {
         if self.screen != screen {
             self.screen = screen;
+            let slots = self.slots();
+            for (card, (_, slot)) in self.cards.iter_mut().zip(slots) {
+                if card.flight.resting() {
+                    card.flight.jump(slot, 1.0);
+                }
+            }
             self.republish_trash();
         }
     }
@@ -568,19 +576,27 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
     let mut flying = false;
     if let Some(flash) = &mut s.flash {
         match flash.step(now, dt, reduced, s.cards.is_empty()) {
-            shutter::Phase::Gone => s.flash = None,
+            shutter::Phase::Gone => {
+                s.flash = None;
+                changed = true;
+            }
             shutter::Phase::Fading => {
                 soonest(now);
                 flying = true;
+                changed = true;
             }
             shutter::Phase::Waiting(until) => soonest(until),
         }
+    }
+    let (trash_changed, trash_wake) = s.step_trash(now, dt, reduced);
+    if trash_changed {
         changed = true;
     }
-    if s.step_trash(now, dt, reduced) {
-        soonest(now);
-        flying = true;
-        changed = true;
+    if let Some(wake) = trash_wake {
+        soonest(wake);
+        if wake <= now {
+            flying = true;
+        }
     }
     let hovered = s.hovered;
     let mut expired = Vec::new();
@@ -696,6 +712,7 @@ impl Thumbnail {
             input: rune::OverlayInput::Regions,
             ..Default::default()
         })
+        .release_gpu_when_hidden()
         .poll(poll)
         .on_created(|created| {
             #[cfg(target_os = "macos")]
@@ -746,17 +763,39 @@ impl Thumbnail {
         });
     }
 
-    /// The shutter: a flash over `rect` of the display `screen` points
-    /// large, just shot. Safe from any thread.
-    pub(crate) fn flash(&self, screen: (f32, f32), rect: [f32; 4]) {
-        self.overlay.resize(screen);
+    /// The shutter: a flash over `rect` of the display `display_id` (`screen`
+    /// points large), just shot. Skipped under Reduce Motion so an empty
+    /// overlay window is never shown. Safe from any thread.
+    pub(crate) fn flash(&self, display_id: Option<u32>, screen: (f32, f32), rect: [f32; 4]) {
         let handle = self.overlay.clone();
         self.overlay.update(move |s, tx| {
+            if s.reduced.get() || system_reduced_motion() {
+                return;
+            }
+            s.leaving = None;
             s.move_to(screen);
             s.flash = Some(shutter::Flash::over(rect, screen));
+            pin_display(&handle, display_id);
+            handle.resize(screen);
             handle.show();
             tx.animated();
             tx.wake_after(Duration::ZERO);
+        });
+    }
+
+    /// Dismisses an in-flight shutter flash when encoding or saving its shot
+    /// fails, hiding the overlay immediately if no cards are showing.
+    pub(crate) fn cancel_flash(&self) {
+        let handle = self.overlay.clone();
+        self.overlay.update(move |s, tx| {
+            if s.flash.take().is_some() {
+                if s.cards.is_empty() && !s.trash.swallowing() {
+                    s.leaving = None;
+                    handle.hide();
+                } else {
+                    tx.wake_after(Duration::ZERO);
+                }
+            }
         });
     }
 
@@ -767,6 +806,7 @@ impl Thumbnail {
             height,
             rgba,
             sharp,
+            display_id,
             screen,
             capture,
         } = taken;
@@ -777,9 +817,6 @@ impl Thumbnail {
             return;
         }
         let sharp = sharp.filter(|sharp| sharp.wait().is_ok());
-        // The overlay is the whole display, so a card can start wherever
-        // its shot was taken; the stack follows the newest to its display.
-        self.overlay.resize(screen);
         let handle = self.overlay.clone();
         self.overlay.update(move |s, tx| {
             s.move_to(screen);
@@ -790,11 +827,43 @@ impl Thumbnail {
                 recording,
             };
             s.push(shot, capture, sharp);
+            pin_display(&handle, display_id);
+            handle.resize(screen);
             handle.show();
             tx.animated();
             tx.wake_after(Duration::ZERO);
         });
     }
+}
+
+fn pin_display(overlay: &OverlayHandle<Cards>, display_id: Option<u32>) {
+    #[cfg(target_os = "macos")]
+    let target = display_id.map_or(rune::DisplayTarget::UnderPointer, |id| {
+        rune::DisplayTarget::Native(rune::NativeDisplayId::MacOS(id))
+    });
+    #[cfg(not(target_os = "macos"))]
+    let target = {
+        let _ = display_id;
+        rune::DisplayTarget::UnderPointer
+    };
+    overlay.set_display(target);
+}
+
+#[cfg(target_os = "macos")]
+fn system_reduced_motion() -> bool {
+    unsafe {
+        use objc2::{class, msg_send};
+        let workspace: *mut objc2::runtime::AnyObject =
+            msg_send![class!(NSWorkspace), sharedWorkspace];
+        let reduced: objc2::runtime::Bool =
+            msg_send![workspace, accessibilityDisplayShouldReduceMotion];
+        reduced.as_bool()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn system_reduced_motion() -> bool {
+    false
 }
 
 #[cfg(test)]

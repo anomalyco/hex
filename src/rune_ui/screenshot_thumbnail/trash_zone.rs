@@ -72,14 +72,30 @@ struct Target {
     pull: Option<Pull>,
 }
 
-#[cfg(not(test))]
-static STATE: Mutex<Option<Target>> = Mutex::new(None);
-#[cfg(test)]
-thread_local! {
-    static STATE: Mutex<Option<Target>> = const { Mutex::new(None) };
+#[derive(Default)]
+struct ZoneState {
+    target: Option<Target>,
+    /// Synchronously set in [`take`] before `overlay.update(swallow)` runs on
+    /// the main thread so an earlier `on_drag_end` never flashes the card back.
+    pending_swallow: Option<u64>,
 }
 
-fn with_state<R>(f: impl FnOnce(&mut Option<Target>) -> R) -> R {
+#[cfg(not(test))]
+static STATE: Mutex<ZoneState> = Mutex::new(ZoneState {
+    target: None,
+    pending_swallow: None,
+});
+#[cfg(test)]
+thread_local! {
+    static STATE: Mutex<ZoneState> = const {
+        Mutex::new(ZoneState {
+            target: None,
+            pending_swallow: None,
+        })
+    };
+}
+
+fn with_state<R>(f: impl FnOnce(&mut ZoneState) -> R) -> R {
     let lock = |state: &Mutex<_>| f(&mut state.lock().unwrap_or_else(|e| e.into_inner()));
     #[cfg(not(test))]
     return lock(&STATE);
@@ -98,11 +114,15 @@ pub(super) fn rect(screen: (f32, f32)) -> [f32; 4] {
     [x, y, w, HEIGHT]
 }
 
-/// `zone` grown by [`FIELD`] and kept on `screen`: the overlay's hit region
-/// while a card drags.
+/// `zone` grown by [`FIELD`], kept on `screen`, and clamped on the right clear
+/// of the card stack column so `trash-field` never overlaps the cards.
 pub(super) fn field([x, y, w, h]: [f32; 4], screen: (f32, f32)) -> [f32; 4] {
+    let stack_left = (screen.0 - INSET - CARD_MAX.0).max(x + w).min(screen.0);
     let (l, t) = ((x - FIELD).max(0.0), (y - FIELD).max(0.0));
-    let (r, b) = ((x + w + FIELD).min(screen.0), (y + h + FIELD).min(screen.1));
+    let (r, b) = (
+        (x + w + FIELD).min(stack_left),
+        (y + h + FIELD).min(screen.1),
+    );
     [l, t, (r - l).max(0.0), (b - t).max(0.0)]
 }
 
@@ -116,6 +136,14 @@ pub(super) fn center([x, y, w, h]: [f32; 4]) -> [f32; 2] {
 pub(super) fn mouth(zone: [f32; 4]) -> [f32; 2] {
     let [x, y] = center(zone);
     [x, y - MOUTH_RISE]
+}
+
+fn grab_offset(card: [f32; 4], pointer: [f32; 2]) -> [f32; 2] {
+    let [cx, cy] = center(card);
+    [
+        (cx - pointer[0]).clamp(-card[2] * 0.5, card[2] * 0.5),
+        (cy - pointer[1]).clamp(-card[3] * 0.5, card[3] * 0.5),
+    ]
 }
 
 /// How far `point` is outside `rect`: 0 on it.
@@ -142,8 +170,6 @@ pub(super) fn pull_at(
 ) -> Pull {
     let away = distance(zone, pointer);
     let locked = away <= if held { LOCK_OUT } else { LOCK_IN };
-    // The picture shrinks about the pointer over the field, so the way in
-    // and the way back out are the same picture at the same place.
     let closing = smooth(1.0 - away / FIELD);
     let scale = mix(1.0, PROXY_SCALE, closing);
     let (w, h) = (card[2] * scale, card[3] * scale);
@@ -161,38 +187,98 @@ pub(super) fn pull_at(
     }
 }
 
-/// Publishes the dragged card `id`, its file, the zone, and where the card
-/// was picked up, forgetting any drag before it.
-pub(super) fn publish(id: u64, path: PathBuf, zone: [f32; 4], card: [f32; 4]) {
+/// Publishes the dragged card `id`, its file, the zone, where the card was
+/// picked up, and (when known at drag start) the initial pointer so `grab`
+/// is anchored immediately.
+pub(super) fn publish(
+    id: u64,
+    path: PathBuf,
+    zone: [f32; 4],
+    card: [f32; 4],
+    pointer: Option<[f32; 2]>,
+) {
     with_state(|state| {
-        *state = Some(Target {
+        if state.pending_swallow == Some(id) {
+            state.pending_swallow = None;
+        }
+        state.target = Some(Target {
             id,
             path,
             zone,
             card,
-            grab: None,
+            grab: pointer.map(|p| grab_offset(card, p)),
             pull: None,
         });
     });
 }
 
-/// Forgets the dragged card.
+/// Updates `zone` and `card` when the stack moves displays mid-drag while
+/// preserving the original `grab` offset.
+pub(super) fn relocate(id: u64, zone: [f32; 4], card: [f32; 4]) {
+    with_state(|state| {
+        if let Some(target) = state.target.as_mut().filter(|t| t.id == id) {
+            target.zone = zone;
+            target.card = card;
+        }
+    });
+}
+
+/// Forgets the dragged card and any pending swallow.
 pub(super) fn clear() {
-    with_state(|state| *state = None);
+    with_state(|state| {
+        state.target = None;
+        state.pending_swallow = None;
+    });
+}
+
+pub(super) fn is_swallowing(id: u64) -> bool {
+    with_state(|state| state.pending_swallow == Some(id))
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(super) fn finish_swallow(id: u64) {
+    with_state(|state| {
+        if state.pending_swallow == Some(id) {
+            state.pending_swallow = None;
+        }
+        if state.target.as_ref().is_some_and(|t| t.id == id) {
+            state.target = None;
+        }
+    });
 }
 
 impl Target {
+    fn grab_for(&mut self, pointer: [f32; 2]) -> [f32; 2] {
+        let card = self.card;
+        *self.grab.get_or_insert_with(|| grab_offset(card, pointer))
+    }
+
     fn track(&mut self, pointer: [f32; 2]) -> Pull {
-        let [cx, cy] = center(self.card);
-        // The first reading is where it was picked up, on the card.
-        let grab = *self.grab.get_or_insert([
-            (cx - pointer[0]).clamp(-self.card[2] * 0.5, self.card[2] * 0.5),
-            (cy - pointer[1]).clamp(-self.card[3] * 0.5, self.card[3] * 0.5),
-        ]);
+        let grab = self.grab_for(pointer);
         let held = self.pull.is_some_and(|pull| pull.locked);
         let pull = pull_at(self.zone, self.card, grab, pointer, held);
         self.pull = Some(pull);
         pull
+    }
+
+    fn exit(&mut self, pointer: [f32; 2]) -> [f32; 4] {
+        let grab = self.grab_for(pointer);
+        let (w, h) = (self.card[2], self.card[3]);
+        let frame = [
+            pointer[0] + grab[0] - w * 0.5,
+            pointer[1] + grab[1] - h * 0.5,
+            w,
+            h,
+        ];
+        let away = distance(self.zone, pointer);
+        self.pull = Some(Pull {
+            near: smooth(1.0 - away / APPROACH),
+            locked: false,
+            frame,
+            shrunk: false,
+            pointer,
+        });
+        frame
     }
 }
 
@@ -200,7 +286,7 @@ impl Target {
 /// with no card dragging.
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(super) fn track(pointer: [f32; 2]) -> Option<Pull> {
-    with_state(|state| state.as_mut().map(|target| target.track(pointer)))
+    with_state(|state| state.target.as_mut().map(|target| target.track(pointer)))
 }
 
 /// [`track`] for a drag macOS reports carrying `path`: none unless it's the
@@ -209,15 +295,28 @@ pub(super) fn track(pointer: [f32; 2]) -> Option<Pull> {
 pub(super) fn track_file(pointer: [f32; 2], path: &Path) -> Option<Pull> {
     with_state(|state| {
         state
+            .target
             .as_mut()
             .filter(|target| target.path == path)
             .map(|target| target.track(pointer))
     })
 }
 
+/// Restores the full 1.0× unshrunk drag frame when the drag exits `trash-field`.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(super) fn exit_file(pointer: [f32; 2], path: &Path) -> Option<[f32; 4]> {
+    with_state(|state| {
+        state
+            .target
+            .as_mut()
+            .filter(|target| target.path == path)
+            .map(|target| target.exit(pointer))
+    })
+}
+
 /// What the drag last asked.
 pub(super) fn pull() -> Option<Pull> {
-    with_state(|state| state.as_ref().and_then(|target| target.pull))
+    with_state(|state| state.target.as_ref().and_then(|target| target.pull))
 }
 
 /// A drag carrying `path` was let go at `pointer`: the dragged card and
@@ -225,11 +324,15 @@ pub(super) fn pull() -> Option<Pull> {
 #[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 pub(super) fn take(pointer: [f32; 2], path: &Path) -> Option<(u64, [f32; 4])> {
     with_state(|state| {
-        let target = state.as_mut().filter(|target| target.path == path)?;
-        let pull = target.track(pointer);
+        let pull = {
+            let target = state.target.as_mut().filter(|target| target.path == path)?;
+            target.track(pointer)
+        };
         if !pull.locked {
             return None;
         }
-        state.take().map(|target| (target.id, pull.frame))
+        let target = state.target.take()?;
+        state.pending_swallow = Some(target.id);
+        Some((target.id, pull.frame))
     })
 }

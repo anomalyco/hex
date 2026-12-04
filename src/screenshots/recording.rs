@@ -33,7 +33,7 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
     let folder = crate::app_settings::screenshot_settings().folder();
     let sound = sound(bundle);
     // Read the recorded area before cleaning up the staging bundle.
-    let (screen, capture) = recorded_area(bundle);
+    let (display_id, screen, capture) = recorded_area(bundle);
     // A failed save still shows the card, on the staged copy.
     let (movie, saved_copy) = match save(&recorded, &sound, &folder) {
         Ok((movie, mux_failed)) => {
@@ -94,6 +94,7 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
                 height,
                 rgba: small,
                 sharp,
+                display_id,
                 screen,
                 capture,
             },
@@ -103,11 +104,11 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The display a recording was made on, in points, and the area it
-/// recorded there, from its bundle's manifest: where its card flies in
+/// The display a recording was made on (its id and point size), and the area
+/// it recorded there, from its bundle's manifest: where its card flies in
 /// from. The display under the pointer, and no area, when the manifest
 /// doesn't say.
-fn recorded_area(bundle: &Path) -> ((f32, f32), Option<[f32; 4]>) {
+fn recorded_area(bundle: &Path) -> (Option<u32>, (f32, f32), Option<[f32; 4]>) {
     use scrawl_capture::screens;
     let frame = capture_core::Manifest::read(bundle)
         .ok()
@@ -125,13 +126,17 @@ fn recorded_area(bundle: &Path) -> ((f32, f32), Option<[f32; 4]>) {
         let [x, y] = screens::to_local(display.frame, [frame.x, frame.y]);
         let screen = (display.frame[2] as f32, display.frame[3] as f32);
         Some((
+            display.id,
             screen,
             [x as f32, y as f32, frame.width as f32, frame.height as f32],
         ))
     });
     match placed {
-        Some((screen, area)) => (screen, Some(area)),
-        None => (super::screen_under_pointer(), None),
+        Some((id, screen, area)) => (Some(id), screen, Some(area)),
+        None => {
+            let (id, screen) = super::display_under_pointer();
+            (id, screen, None)
+        }
     }
 }
 

@@ -169,21 +169,23 @@ pub(super) fn view_labelled(p: Paint, s: &Cards, reduced: bool, label: &str) -> 
     layer
 }
 
-/// A swallowed card's picture on its way into the bin.
-pub(super) fn ghost(p: Paint, s: &Cards) -> Option<El> {
-    let (image, [x, y, w, h], alpha) = s.trash.ghost()?;
-    let radius = (RADIUS * w / CARD_MAX.0).clamp(2.0, RADIUS);
-    Some(
-        el().key("trash-ghost")
-            .absolute(x, y)
-            .size(w, h)
-            .radius(radius)
-            .fill(p.k.c.bg_base)
-            .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
-            .opacity(alpha)
-            .opacity_motion(Anim::INSTANT)
-            .motion(Spring::NONE)
-            .transition(Transition::opacity().springs(SpringPair::new(FADE, FADE)))
-            .a11y_hidden(),
-    )
+/// Swallowed cards' pictures on their way into the bin.
+pub(super) fn ghosts(p: Paint, s: &Cards) -> Vec<El> {
+    s.trash
+        .ghosts()
+        .map(|(id, image, [x, y, w, h], alpha)| {
+            let radius = (RADIUS * w / CARD_MAX.0).clamp(2.0, RADIUS);
+            el().key(format!("trash-ghost-{id}"))
+                .absolute(x, y)
+                .size(w, h)
+                .radius(radius)
+                .fill(p.k.c.bg_base)
+                .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
+                .opacity(alpha)
+                .opacity_motion(Anim::INSTANT)
+                .motion(Spring::NONE)
+                .transition(Transition::opacity().springs(SpringPair::new(FADE, FADE)))
+                .a11y_hidden()
+        })
+        .collect()
 }

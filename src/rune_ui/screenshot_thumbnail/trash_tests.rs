@@ -30,9 +30,14 @@ fn the_zone_sits_left_of_the_stack_clear_of_every_card() {
         let stack_left = screen.0 - INSET - CARD_MAX.0;
         assert!(x + w <= stack_left + 0.01, "over the stack on {screen:?}");
         assert_eq!(y + h, screen.1 - INSET);
-        // The field that takes the drag stays on the display.
+        // The field that takes the drag stays on the display and never overlaps the card stack.
         let [fx, fy, fw, fh] = trash_zone::field([x, y, w, h], screen);
         assert!(fx >= 0.0 && fy >= 0.0 && fx + fw <= screen.0 && fy + fh <= screen.1);
+        assert!(
+            fx + fw <= stack_left.max(x + w) + 0.01,
+            "trash-field overlapped card stack on {screen:?}: field={:?} stack_left={stack_left}",
+            [fx, fy, fw, fh]
+        );
         assert!(fw > w && fh > h);
     }
     // Its label has room in every language.
@@ -129,22 +134,34 @@ fn only_the_dragged_cards_own_file_locks_and_it_drops_once() {
     let other = PathBuf::from("/tmp/other-file.png");
 
     assert_eq!(trash_zone::track(inside), None, "nothing drags yet");
-    trash_zone::publish(42, dragged.clone(), zone, card);
+    // Seed grab at drag start near the card's top-left corner; relocating the
+    // stack mid-drag preserves the original grab offset, and exiting the field
+    // restores the full 1.0× unshrunk frame.
+    let grab_at = [card[0] + 24.0, card[1] + 20.0];
+    trash_zone::publish(42, dragged.clone(), zone, card, Some(grab_at));
     assert_eq!(trash_zone::pull(), None, "no pointer read yet");
+    trash_zone::relocate(42, zone, [1500.0, 900.0, 240.0, 150.0]);
 
     assert_eq!(trash_zone::track_file(inside, &other), None);
     assert!(!trash_zone::track_file(outside, &dragged).unwrap().locked);
     assert!(trash_zone::track_file(inside, &dragged).unwrap().locked);
     assert!(trash_zone::pull().unwrap().locked);
+    let restored = trash_zone::exit_file(outside, &dragged).expect("exit restores 1x frame");
+    assert_eq!([restored[2], restored[3]], [240.0, 150.0]);
+    assert!(!trash_zone::pull().unwrap().shrunk);
+    assert!(trash_zone::track_file(inside, &dragged).unwrap().locked);
 
     assert_eq!(trash_zone::take(inside, &other), None);
     assert_eq!(trash_zone::take(left_of(zone, 60.0), &dragged), None);
     let (id, from) = trash_zone::take(inside, &dragged).expect("held over the zone");
     assert_eq!(id, 42);
+    assert!(trash_zone::is_swallowing(42));
     assert!(from[2] < card[2] * 0.5, "its shrunken picture: {from:?}");
     // Taken once.
     assert_eq!(trash_zone::take(inside, &dragged), None);
     assert_eq!(trash_zone::pull(), None);
+    trash_zone::finish_swallow(42);
+    assert!(!trash_zone::is_swallowing(42));
 }
 
 /// A zone mid-drag with the pointer `away` points off it, stepped
@@ -355,6 +372,58 @@ fn reduce_motion_keeps_the_tint_and_drops_every_move() {
         assert_eq!(cards.trash.look().gulp, 0.0);
     }
     assert!(last < 0.1, "faded before it went: {last}");
+}
+
+#[test]
+fn drag_end_before_swallow_never_flashes_card_and_second_drag_preserves_first_ghost() {
+    let (mut cards, id1, zone) = dragging();
+    let id0 = cards.cards[0].id;
+    let mut tx = Tx::default();
+
+    // Stationary drag settles and stops requesting 120 Hz redraws (`step == false`).
+    let mut now = 0.0;
+    trash_zone::track([200.0, 200.0]);
+    for _ in 0..80 {
+        step(&mut cards, now, &mut tx, false);
+        now += FRAME;
+    }
+    assert!(
+        !step(&mut cards, now, &mut tx, false),
+        "settled stationary drag must not trigger GPU redraws"
+    );
+
+    // `performDragOperation:` calls `trash_zone::take(...)` synchronously, then
+    // AppKit fires `on_drag_end` BEFORE the queued `swallow` runs on the overlay:
+    // `cards.dragging` stays `Some(id1)` so the card never flashes back to opacity 1.
+    let path1 = cards.get(id1).unwrap().shot.path.clone();
+    let (taken1, from1) = trash_zone::take(trash_zone::center(zone), &path1).unwrap();
+    assert_eq!(taken1, id1);
+    cards.drag_ended(id1, &mut tx);
+    assert_eq!(
+        cards.dragging,
+        Some(id1),
+        "pending swallow keeps card ghosted until swallow() removes it"
+    );
+    assert_eq!(cards.swallow(id1, from1, &mut tx), Some(path1));
+    assert_eq!(cards.dragging, None);
+    assert!(!trash_zone::is_swallowing(id1));
+    assert_eq!(cards.trash.ghosts().count(), 1);
+
+    // Step 2 frames into the first card's 0.44 s swallow, then start dragging the
+    // second card (`id0`): the first card's swallow ghost stays alive instead of vanishing!
+    step(&mut cards, now + FRAME, &mut tx, false);
+    step(&mut cards, now + FRAME * 2.0, &mut tx, false);
+    cards.drag_began_with(id0, &mut tx, true);
+    assert_eq!(cards.dragging, Some(id0));
+    assert_eq!(
+        cards.trash.ghosts().count(),
+        1,
+        "starting a second drag must preserve the first card's in-flight swallow ghost"
+    );
+    let path0 = cards.get(id0).unwrap().shot.path.clone();
+    let (_, from0) = trash_zone::take(trash_zone::center(zone), &path0).unwrap();
+    cards.swallow(id0, from0, &mut tx);
+    assert_eq!(cards.trash.ghosts().count(), 2);
 }
 
 #[test]
