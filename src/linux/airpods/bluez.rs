@@ -1,7 +1,8 @@
 //! BlueZ (`org.bluez`) and `login1` (`PrepareForSleep`) system-bus watcher via
 //! `zbus 6.1`: pure `BluezTracker` (AAP UUID `74ec2172-…` + Beats modalias
-//! exclusion, multi-adapter tracking) and a lightweight `new_current_thread()`
-//! signal pump. Never calls `Device1.Connect`.
+//! exclusion + `ServicesResolved` gating, multi-adapter tracking) and an
+//! event-driven `new_current_thread()` signal pump with zero idle wakeups.
+//! Never calls `Device1.Connect`.
 
 #![deny(unsafe_code)]
 
@@ -11,7 +12,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
+use tokio::sync::Notify;
 use zbus::{
     Array, Connection, MatchRule, MessageStream, ObjectPath, OwnedObjectPath, OwnedVariant, message,
 };
@@ -35,6 +37,33 @@ pub(super) enum BluezEvent {
     Sleep(bool),
 }
 
+#[derive(Default)]
+pub(super) struct WatcherStop {
+    stopped: AtomicBool,
+    notify: Notify,
+}
+
+impl WatcherStop {
+    pub fn signal(&self) {
+        self.stopped.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+
+    async fn wait(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_stopped() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 struct DeviceEntry {
     address: Option<BdAddr>,
@@ -44,6 +73,7 @@ struct DeviceEntry {
     uuids: Vec<String>,
     modalias: Option<String>,
     connected: bool,
+    services_resolved: Option<bool>,
 }
 
 impl DeviceEntry {
@@ -68,6 +98,12 @@ impl DeviceEntry {
         }
         if let Some(conn) = prop_bool(props, "Connected") {
             self.connected = conn;
+            if !conn && self.services_resolved.is_some() {
+                self.services_resolved = Some(false);
+            }
+        }
+        if let Some(resolved) = prop_bool(props, "ServicesResolved") {
+            self.services_resolved = Some(resolved);
         }
     }
 
@@ -80,6 +116,10 @@ impl DeviceEntry {
             .as_deref()
             .and_then(parse_apple_product)
             .is_some_and(|p| BEATS_PRODUCTS.contains(&p))
+    }
+
+    fn is_ready(&self) -> bool {
+        self.connected && self.services_resolved.unwrap_or(true) && self.is_airpods()
     }
 }
 
@@ -151,7 +191,7 @@ impl BluezTracker {
 
     pub fn active_airpods(&self) -> Option<TargetDevice> {
         for dev in self.devices.values() {
-            let Some(addr) = dev.address.filter(|_| dev.connected && dev.is_airpods()) else {
+            let Some(addr) = dev.address.filter(|_| dev.is_ready()) else {
                 continue;
             };
             if !dev
@@ -210,7 +250,7 @@ fn prop_string_array(props: &PropMap, key: &str) -> Option<Vec<String>> {
 }
 
 pub(super) fn spawn_watcher(
-    stop: Arc<AtomicBool>,
+    stop: Arc<WatcherStop>,
     address: Option<String>,
     mut emit: impl FnMut(BluezEvent) + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
@@ -226,24 +266,22 @@ pub(super) fn spawn_watcher(
             rt.block_on(async move {
                 let mut backoff_idx = 0_usize;
                 let backoffs = [1_u64, 2, 5];
-                while !stop.load(Ordering::Acquire) {
+                while !stop.is_stopped() {
                     if let Ok(conn) = connect_bus(address.as_deref()).await {
-                        backoff_idx = 0;
-                        let _ = run_bus_session(&conn, &stop, &mut emit).await;
-                        if !stop.load(Ordering::Acquire) {
+                        let _ = run_bus_session(&conn, &stop, &mut backoff_idx, &mut emit).await;
+                        if !stop.is_stopped() {
                             emit(BluezEvent::TargetChanged(None));
                         }
                     }
-                    if stop.load(Ordering::Acquire) || address.is_some() {
+                    if stop.is_stopped() || address.is_some() {
                         break;
                     }
                     let secs = backoffs[backoff_idx.min(backoffs.len() - 1)];
-                    backoff_idx += 1;
-                    for _ in 0..(secs * 20) {
-                        if stop.load(Ordering::Acquire) {
-                            return;
-                        }
-                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    backoff_idx = (backoff_idx + 1).min(backoffs.len() - 1);
+                    tokio::select! {
+                        biased;
+                        () = stop.wait() => return,
+                        () = tokio::time::sleep(Duration::from_secs(secs)) => {}
                     }
                 }
             });
@@ -264,8 +302,13 @@ fn sig_rule<'a>(iface: &'a str, member: &'a str) -> zbus::match_rule::Builder<'a
         .member(member)
 }
 
-async fn fetch_managed(conn: &Connection) -> Option<ManagedObjects> {
-    let reply = conn
+enum InitialFetch {
+    Objects(ManagedObjects),
+    ServiceAbsent,
+}
+
+async fn fetch_managed_initial(conn: &Connection) -> zbus::Result<InitialFetch> {
+    match conn
         .call_method(
             Some("org.bluez"),
             "/",
@@ -274,29 +317,67 @@ async fn fetch_managed(conn: &Connection) -> Option<ManagedObjects> {
             &(),
         )
         .await
-        .ok()?;
-    reply.body().deserialize::<ManagedObjects>().ok()
+    {
+        Ok(reply) => reply
+            .body()
+            .deserialize::<ManagedObjects>()
+            .map(InitialFetch::Objects),
+        Err(zbus::Error::MethodError(name, _, _))
+            if matches!(
+                name.as_str(),
+                "org.freedesktop.DBus.Error.ServiceUnknown"
+                    | "org.freedesktop.DBus.Error.NameHasNoOwner"
+            ) =>
+        {
+            Ok(InitialFetch::ServiceAbsent)
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn fetch_managed_strict(conn: &Connection) -> zbus::Result<ManagedObjects> {
+    let reply = conn
+        .call_method(
+            Some("org.bluez"),
+            "/",
+            Some("org.freedesktop.DBus.ObjectManager"),
+            "GetManagedObjects",
+            &(),
+        )
+        .await?;
+    reply.body().deserialize::<ManagedObjects>()
 }
 
 async fn run_bus_session(
     conn: &Connection,
-    stop: &AtomicBool,
+    stop: &WatcherStop,
+    backoff_idx: &mut usize,
     emit: &mut (impl FnMut(BluezEvent) + Send),
 ) -> zbus::Result<()> {
     let rules = [
         sig_rule("org.freedesktop.DBus.Properties", "PropertiesChanged")
+            .sender("org.bluez")
             .path_namespace("/org/bluez")
             .build()?,
-        sig_rule("org.freedesktop.DBus.ObjectManager", "InterfacesAdded").build()?,
-        sig_rule("org.freedesktop.DBus.ObjectManager", "InterfacesRemoved").build()?,
+        sig_rule("org.freedesktop.DBus.ObjectManager", "InterfacesAdded")
+            .sender("org.bluez")
+            .path("/")
+            .build()?,
+        sig_rule("org.freedesktop.DBus.ObjectManager", "InterfacesRemoved")
+            .sender("org.bluez")
+            .path("/")
+            .build()?,
         sig_rule("org.freedesktop.DBus", "NameOwnerChanged")
+            .sender("org.freedesktop.DBus")
+            .path("/org/freedesktop/DBus")
             .arg(0, "org.bluez")
             .build()?,
         sig_rule("org.freedesktop.login1.Manager", "PrepareForSleep")
+            .sender("org.freedesktop.login1")
             .path("/org/freedesktop/login1")
             .build()?,
     ];
-    let cap = NonZeroUsize::new(64);
+    let cap = NonZeroUsize::new(256);
     let mut streams = Vec::with_capacity(rules.len());
     for rule in rules {
         streams.push(MessageStream::for_match_rule(rule, conn, cap).await?);
@@ -305,24 +386,30 @@ async fn run_bus_session(
 
     let mut tracker = BluezTracker::default();
     let mut current: Option<TargetDevice> = None;
-    if let Some(objects) = fetch_managed(conn).await {
+    let initial = fetch_managed_initial(conn).await?;
+    // Discard any signals emitted before `GetManagedObjects` serialized its snapshot.
+    while let Some(Some(Ok(_))) = merged.next().now_or_never() {}
+    if let InitialFetch::Objects(objects) = initial {
         let next = tracker.reset_from_managed(&objects);
         if next != current {
             current.clone_from(&next);
             emit(BluezEvent::TargetChanged(next));
         }
     }
+    *backoff_idx = 0;
 
-    while !stop.load(Ordering::Acquire) {
-        let Ok(item) = tokio::time::timeout(Duration::from_millis(50), merged.next()).await else {
-            continue;
+    loop {
+        let item = tokio::select! {
+            biased;
+            () = stop.wait() => break,
+            item = merged.next() => item,
         };
         let Some(Ok(msg)) = item else {
             return Err(zbus::Error::InputOutput(Arc::new(std::io::Error::from(
                 std::io::ErrorKind::UnexpectedEof,
             ))));
         };
-        handle_signal(&msg, conn, &mut tracker, &mut current, emit).await;
+        handle_signal(&msg, conn, &mut tracker, &mut current, emit).await?;
     }
     Ok(())
 }
@@ -333,13 +420,13 @@ async fn handle_signal(
     tracker: &mut BluezTracker,
     current: &mut Option<TargetDevice>,
     emit: &mut (impl FnMut(BluezEvent) + Send),
-) {
+) -> zbus::Result<()> {
     let hdr = msg.header();
     let (Some(iface), Some(member)) = (
         hdr.interface().map(|i| i.as_str()),
         hdr.member().map(|m| m.as_str()),
     ) else {
-        return;
+        return Ok(());
     };
     let path = hdr.path().map_or("", |p| p.as_str());
     let body = msg.body();
@@ -349,7 +436,7 @@ async fn handle_signal(
             if let Ok(sleeping) = body.deserialize::<bool>() {
                 emit(BluezEvent::Sleep(sleeping));
             }
-            return;
+            return Ok(());
         }
         ("org.freedesktop.DBus.Properties", "PropertiesChanged") => body
             .deserialize::<(String, PropMap, Vec<String>)>()
@@ -365,18 +452,17 @@ async fn handle_signal(
             .map(|(o, rem)| tracker.remove_ifaces(o.as_str(), &rem)),
         ("org.freedesktop.DBus", "NameOwnerChanged") => {
             let Ok((name, _, new_owner)) = body.deserialize::<(String, String, String)>() else {
-                return;
+                return Ok(());
             };
             if name != "org.bluez" {
-                return;
+                return Ok(());
             }
             if new_owner.is_empty() {
                 tracker.clear();
                 Some(None)
             } else {
-                fetch_managed(conn)
-                    .await
-                    .map(|o| tracker.reset_from_managed(&o))
+                let objects = fetch_managed_strict(conn).await?;
+                Some(tracker.reset_from_managed(&objects))
             }
         }
         _ => None,
@@ -388,6 +474,7 @@ async fn handle_signal(
         *current = next.clone();
         emit(BluezEvent::TargetChanged(next));
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -408,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn tracker_matches_airpods_uuid_excludes_beats_and_checks_adapter_power() {
+    fn tracker_gates_on_services_resolved_excludes_beats_and_checks_adapter_power() {
         let mut tracker = BluezTracker::default();
         let mut hci0 = PropMap::new();
         hci0.insert("Powered".into(), variant_bool(true));
@@ -424,6 +511,7 @@ mod tests {
         beats.insert("UUIDs".into(), variant_uuids(&[AAP_UUID]));
         beats.insert("Modalias".into(), variant_str("bluetooth:v004Cp2017d0100"));
         beats.insert("Connected".into(), variant_bool(true));
+        beats.insert("ServicesResolved".into(), variant_bool(true));
         assert_eq!(
             tracker.apply_ifaces(
                 "/org/bluez/hci0/dev_11_22_33_44_55_01",
@@ -432,6 +520,7 @@ mod tests {
             None
         );
 
+        // Connected=true while ServicesResolved=false stays hidden until ServicesResolved=true.
         let mut pods = PropMap::new();
         pods.insert("Address".into(), variant_str("AA:BB:CC:DD:EE:FF"));
         pods.insert("Alias".into(), variant_str("Alex AirPods"));
@@ -439,10 +528,52 @@ mod tests {
         pods.insert("UUIDs".into(), variant_uuids(&[AAP_UUID]));
         pods.insert("Modalias".into(), variant_str("bluetooth:v004Cp2027d0429"));
         pods.insert("Connected".into(), variant_bool(true));
-        let found = tracker
-            .apply_ifaces(
+        pods.insert("ServicesResolved".into(), variant_bool(false));
+        assert_eq!(
+            tracker.apply_ifaces(
                 "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF",
                 &HashMap::from([("org.bluez.Device1".into(), pods)]),
+            ),
+            None
+        );
+
+        let mut resolved = PropMap::new();
+        resolved.insert("ServicesResolved".into(), variant_bool(true));
+        let found = tracker
+            .apply_props_changed(
+                "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF",
+                "org.bluez.Device1",
+                &resolved,
+            )
+            .unwrap();
+        assert_eq!(found.label, "Alex AirPods (AirPods Direct)");
+
+        // Disconnecting resets `ServicesResolved` to false so the next connect waits again.
+        let mut disc = PropMap::new();
+        disc.insert("Connected".into(), variant_bool(false));
+        assert_eq!(
+            tracker.apply_props_changed(
+                "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF",
+                "org.bluez.Device1",
+                &disc
+            ),
+            None
+        );
+        let mut reconn = PropMap::new();
+        reconn.insert("Connected".into(), variant_bool(true));
+        assert_eq!(
+            tracker.apply_props_changed(
+                "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF",
+                "org.bluez.Device1",
+                &reconn
+            ),
+            None
+        );
+        let found = tracker
+            .apply_props_changed(
+                "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF",
+                "org.bluez.Device1",
+                &resolved,
             )
             .unwrap();
         assert_eq!(found.label, "Alex AirPods (AirPods Direct)");
@@ -517,6 +648,7 @@ mod tests {
                         dev.insert("UUIDs".into(), variant_uuids(&[AAP_UUID]));
                         dev.insert("Modalias".into(), variant_str("bluetooth:v004Cp2027d0429"));
                         dev.insert("Connected".into(), variant_bool(false));
+                        dev.insert("ServicesResolved".into(), variant_bool(false));
                         let mut managed = ManagedObjects::new();
                         managed.insert(
                             OwnedObjectPath::try_from("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF")
@@ -531,6 +663,7 @@ mod tests {
                 let _ = step_rx.recv();
                 let mut on = PropMap::new();
                 on.insert("Connected".into(), variant_bool(true));
+                on.insert("ServicesResolved".into(), variant_bool(true));
                 conn.emit_signal(
                     Option::<&str>::None,
                     "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF",
@@ -556,7 +689,7 @@ mod tests {
         server_ready_rx
             .recv_timeout(Duration::from_secs(2))
             .unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(WatcherStop::default());
         let (ev_tx, ev_rx) = std::sync::mpsc::channel();
         let handle = spawn_watcher(stop.clone(), Some(addr), move |ev| {
             let _ = ev_tx.send(ev);
@@ -573,7 +706,7 @@ mod tests {
         let ev2 = ev_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         assert_eq!(ev2, BluezEvent::Sleep(true));
 
-        stop.store(true, Ordering::Release);
+        stop.signal();
         let _ = step_tx.send(());
         handle.join().unwrap();
         server.join().unwrap();

@@ -14,12 +14,14 @@ use super::doap::OpusFrame;
 
 pub(crate) const SAMPLE_RATE: u32 = 16_000;
 pub(super) const FRAME_SAMPLES: usize = 320;
+const MAX_OPUS_PCM_SAMPLES: usize = 960;
 pub(super) const PREROLL_STAGE_FRAMES: usize = 80;
 const PREROLL_MAX_SAMPLES: usize = PREROLL_STAGE_FRAMES * FRAME_SAMPLES;
 
-const BURST_MAX_WAIT: Duration = Duration::from_millis(280);
+pub(super) const BURST_MAX_WAIT: Duration = Duration::from_millis(280);
 const COLD_SINGLE_FRAME_WAIT: Duration = Duration::from_millis(40);
 const LIVE_DRIFT_REANCHOR: Duration = Duration::from_millis(45);
+const MAX_SLEW_DRIFT: Duration = Duration::from_millis(500);
 
 const MAX_PLC_FRAMES: u16 = 2;
 const MAX_GAP_FRAMES: u16 = 4;
@@ -50,34 +52,192 @@ enum StageMode {
     LiveStreaming,
 }
 
-pub(super) struct DecoderSession {
+struct CodecCore {
     decoder: opuscule::Decoder,
-    mode: StageMode,
-    burst_pcm: Vec<f32>,
     expected_seq: Option<u16>,
     last_tail_sample: f32,
+    stats: DecodeStats,
+}
+
+impl CodecCore {
+    fn new() -> Self {
+        Self {
+            decoder: new_decoder(),
+            expected_seq: None,
+            last_tail_sample: 0.0,
+            stats: DecodeStats::default(),
+        }
+    }
+
+    fn reset_session(&mut self) {
+        if self.stats.decode_errors > 0
+            || self.stats.decode_panics > 0
+            || self.stats.gap_restarts > 0
+        {
+            tracing::debug!(
+                decoded = self.stats.decoded_frames,
+                concealed = self.stats.concealed_frames,
+                tapered = self.stats.tapered_zero_frames,
+                restarts = self.stats.gap_restarts,
+                errors = self.stats.decode_errors,
+                panics = self.stats.decode_panics,
+                "AirPods Opus decoder session summary"
+            );
+        }
+        self.decoder = new_decoder();
+        self.expected_seq = None;
+        self.last_tail_sample = 0.0;
+    }
+
+    fn decode_sequenced(
+        &mut self,
+        frame: OpusFrame<'_>,
+        out: &mut Vec<f32>,
+        in_burst: bool,
+    ) -> bool {
+        let mut restarted = false;
+        if let Some(expected) = self.expected_seq {
+            let gap = frame.frame_seq.wrapping_sub(expected);
+            if gap >= 0x8000 {
+                // Duplicate or out-of-order historical packet; drop cleanly.
+                return false;
+            }
+            if (1..=MAX_GAP_FRAMES).contains(&gap) {
+                let plc = gap.min(MAX_PLC_FRAMES);
+                for _ in 0..plc {
+                    if self.push_decoded_packet(None, out) {
+                        self.stats.concealed_frames += 1;
+                    } else {
+                        self.stats.tapered_zero_frames += 1;
+                    }
+                }
+                for _ in 0..gap.saturating_sub(MAX_PLC_FRAMES) {
+                    self.push_tapered_zero_frame(out);
+                    self.stats.tapered_zero_frames += 1;
+                }
+            } else if gap > MAX_GAP_FRAMES {
+                self.decoder = new_decoder();
+                self.last_tail_sample = 0.0;
+                self.stats.gap_restarts += 1;
+                restarted = true;
+                if in_burst {
+                    out.clear();
+                }
+            }
+        }
+        let _ = self.push_decoded_packet(Some(frame.data), out);
+        self.expected_seq = Some(frame.frame_seq.wrapping_add(1));
+        if in_burst && out.len() > PREROLL_MAX_SAMPLES {
+            out.drain(..out.len() - PREROLL_MAX_SAMPLES);
+        }
+        restarted
+    }
+
+    fn push_decoded_packet(&mut self, packet: Option<&[u8]>, out: &mut Vec<f32>) -> bool {
+        let mut pcm = [0.0_f32; MAX_OPUS_PCM_SAMPLES];
+        let cap = if packet.is_some() {
+            MAX_OPUS_PCM_SAMPLES
+        } else {
+            FRAME_SAMPLES
+        };
+        let decoder = &mut self.decoder;
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            decoder.decode(packet, &mut pcm[..cap], false)
+        }));
+        match result {
+            Ok(Ok(n)) if (1..=cap).contains(&n) => {
+                for sample in &mut pcm[..n] {
+                    *sample = gain_and_limit(*sample);
+                }
+                self.last_tail_sample = pcm[n - 1];
+                if packet.is_some() {
+                    self.stats.decoded_frames += 1;
+                }
+                out.extend_from_slice(&pcm[..n]);
+                true
+            }
+            Ok(Ok(_)) | Ok(Err(_)) => {
+                if packet.is_some() {
+                    self.stats.decode_errors += 1;
+                }
+                self.push_tapered_zero_frame(out);
+                false
+            }
+            Err(_) => {
+                self.decoder = new_decoder();
+                self.stats.decode_panics += 1;
+                self.push_tapered_zero_frame(out);
+                false
+            }
+        }
+    }
+
+    fn push_tapered_zero_frame(&mut self, out: &mut Vec<f32>) {
+        let start = self.last_tail_sample;
+        for i in 0..FRAME_SAMPLES {
+            if i < TAPER_SAMPLES && start != 0.0 {
+                let phase = std::f32::consts::PI * ((i + 1) as f32 / TAPER_SAMPLES as f32);
+                out.push(start * 0.5 * (1.0 + phase.cos()));
+            } else {
+                out.push(0.0);
+            }
+        }
+        self.last_tail_sample = 0.0;
+    }
+}
+
+pub(super) struct DecoderSession {
+    core: CodecCore,
+    mode: StageMode,
+    burst_pcm: Vec<f32>,
     last_emitted_at: Option<CaptureInstant>,
-    pub stats: DecodeStats,
 }
 
 impl DecoderSession {
     pub fn new() -> Self {
         Self {
-            decoder: new_decoder(),
+            core: CodecCore::new(),
             mode: StageMode::Idle,
             burst_pcm: Vec::with_capacity(PREROLL_MAX_SAMPLES),
-            expected_seq: None,
-            last_tail_sample: 0.0,
             last_emitted_at: None,
-            stats: DecodeStats::default(),
         }
     }
 
+    #[cfg(test)]
+    pub fn stats(&self) -> DecodeStats {
+        self.core.stats
+    }
+
+    pub fn deadline(&self) -> Option<Instant> {
+        match self.mode {
+            StageMode::BurstStaging {
+                first_ntf_at: Some(first_at),
+                ..
+            } => Some(first_at + BURST_MAX_WAIT),
+            _ => None,
+        }
+    }
+
+    pub fn flush_expired_burst(
+        &mut self,
+        now: Instant,
+        capture_now: CaptureInstant,
+    ) -> Option<(Vec<f32>, CaptureInstant)> {
+        if let StageMode::BurstStaging {
+            first_ntf_at: Some(first_at),
+            ..
+        } = self.mode
+            && now.saturating_duration_since(first_at) >= BURST_MAX_WAIT
+        {
+            self.mode = StageMode::LiveStreaming;
+            return self.flush_burst(capture_now);
+        }
+        None
+    }
+
     pub fn begin_session(&mut self) {
-        self.decoder = new_decoder();
+        self.core.reset_session();
         self.burst_pcm.clear();
-        self.expected_seq = None;
-        self.last_tail_sample = 0.0;
         self.mode = StageMode::BurstStaging {
             first_ntf_at: None,
             saw_multi_frame: false,
@@ -116,7 +276,7 @@ impl DecoderSession {
                     saw_multi_frame = true;
                 }
                 for frame in frames {
-                    self.decode_sequenced(frame, true);
+                    self.core.decode_sequenced(frame, &mut self.burst_pcm, true);
                     staged_frames = self.burst_pcm.len() / FRAME_SAMPLES;
                 }
                 let elapsed = now.saturating_duration_since(first_at);
@@ -138,30 +298,18 @@ impl DecoderSession {
             }
             StageMode::LiveStreaming => {
                 let mut out = Vec::with_capacity(frame_count * FRAME_SAMPLES);
+                let mut restarted = false;
                 for frame in frames {
-                    self.decode_sequenced_into(frame, &mut out, false);
+                    restarted |= self.core.decode_sequenced(frame, &mut out, false);
                 }
                 if out.is_empty() {
                     return None;
                 }
-                let stamp = self.advance_live_timestamp(out.len(), capture_now);
+                let stamp = self.advance_live_timestamp(out.len(), capture_now, restarted);
                 Some((out, stamp))
             }
             StageMode::Idle => None,
         }
-    }
-
-    pub fn flush_on_stop(
-        &mut self,
-        capture_now: CaptureInstant,
-    ) -> Option<(Vec<f32>, CaptureInstant)> {
-        let out = if matches!(self.mode, StageMode::BurstStaging { .. }) {
-            self.flush_burst(capture_now)
-        } else {
-            None
-        };
-        self.mode = StageMode::Idle;
-        out
     }
 
     fn flush_burst(&mut self, capture_now: CaptureInstant) -> Option<(Vec<f32>, CaptureInstant)> {
@@ -188,8 +336,10 @@ impl DecoderSession {
         &mut self,
         samples: usize,
         capture_now: CaptureInstant,
+        restarted: bool,
     ) -> CaptureInstant {
         let step = duration_for_frames(samples, SAMPLE_RATE);
+        let slew = (step / 20).max(Duration::from_micros(500));
         let next = match self.last_emitted_at {
             Some(prev) => {
                 let ideal = prev.checked_add(step).unwrap_or(capture_now);
@@ -199,10 +349,13 @@ impl DecoderSession {
                 let ahead = ideal
                     .checked_duration_since(capture_now)
                     .unwrap_or(Duration::ZERO);
-                if behind > LIVE_DRIFT_REANCHOR {
+                if (restarted && behind > Duration::ZERO) || behind > MAX_SLEW_DRIFT {
                     capture_now
+                } else if behind > LIVE_DRIFT_REANCHOR {
+                    ideal.checked_add(slew).unwrap_or(capture_now)
                 } else if ahead > LIVE_DRIFT_REANCHOR {
-                    prev.checked_add(Duration::from_millis(1)).unwrap_or(ideal)
+                    prev.checked_add(step.saturating_sub(slew).max(Duration::from_millis(1)))
+                        .unwrap_or(ideal)
                 } else {
                     ideal
                 }
@@ -211,96 +364,6 @@ impl DecoderSession {
         };
         self.last_emitted_at = Some(next);
         next
-    }
-
-    fn decode_sequenced(&mut self, frame: OpusFrame<'_>, into_burst: bool) -> bool {
-        let mut scratch = std::mem::take(&mut self.burst_pcm);
-        let restarted = self.decode_sequenced_into(frame, &mut scratch, into_burst);
-        if into_burst && scratch.len() > PREROLL_MAX_SAMPLES {
-            scratch.drain(..scratch.len() - PREROLL_MAX_SAMPLES);
-        }
-        self.burst_pcm = scratch;
-        restarted
-    }
-
-    fn decode_sequenced_into(
-        &mut self,
-        frame: OpusFrame<'_>,
-        out: &mut Vec<f32>,
-        in_burst: bool,
-    ) -> bool {
-        let mut restarted = false;
-        if let Some(expected) = self.expected_seq {
-            let gap = frame.frame_seq.wrapping_sub(expected);
-            if gap >= 0x8000 {
-                // Duplicate or out-of-order historical packet; drop cleanly.
-                return false;
-            }
-            if (1..=MAX_GAP_FRAMES).contains(&gap) {
-                let plc = gap.min(MAX_PLC_FRAMES);
-                for _ in 0..plc {
-                    self.push_decoded_packet(None, out);
-                    self.stats.concealed_frames += 1;
-                }
-                for _ in 0..gap.saturating_sub(MAX_PLC_FRAMES) {
-                    self.push_tapered_zero_frame(out);
-                    self.stats.tapered_zero_frames += 1;
-                }
-            } else if gap > MAX_GAP_FRAMES {
-                self.decoder = new_decoder();
-                self.last_tail_sample = 0.0;
-                self.stats.gap_restarts += 1;
-                restarted = true;
-                if in_burst {
-                    out.clear();
-                }
-            }
-        }
-        self.push_decoded_packet(Some(frame.data), out);
-        self.expected_seq = Some(frame.frame_seq.wrapping_add(1));
-        restarted
-    }
-
-    fn push_decoded_packet(&mut self, packet: Option<&[u8]>, out: &mut Vec<f32>) {
-        let mut pcm = [0.0_f32; FRAME_SAMPLES];
-        let decoder = &mut self.decoder;
-        let result = catch_unwind(AssertUnwindSafe(|| decoder.decode(packet, &mut pcm, false)));
-        match result {
-            Ok(Ok(FRAME_SAMPLES)) => {
-                for sample in &mut pcm {
-                    *sample = gain_and_limit(*sample);
-                }
-                self.last_tail_sample = pcm[FRAME_SAMPLES - 1];
-                if packet.is_some() {
-                    self.stats.decoded_frames += 1;
-                }
-            }
-            Ok(Ok(_)) | Ok(Err(_)) => {
-                pcm.fill(0.0);
-                self.last_tail_sample = 0.0;
-                self.stats.decode_errors += 1;
-            }
-            Err(_) => {
-                self.decoder = new_decoder();
-                pcm.fill(0.0);
-                self.last_tail_sample = 0.0;
-                self.stats.decode_panics += 1;
-            }
-        }
-        out.extend_from_slice(&pcm);
-    }
-
-    fn push_tapered_zero_frame(&mut self, out: &mut Vec<f32>) {
-        let start = self.last_tail_sample;
-        for i in 0..FRAME_SAMPLES {
-            if i < TAPER_SAMPLES && start != 0.0 {
-                let phase = std::f32::consts::PI * ((i + 1) as f32 / TAPER_SAMPLES as f32);
-                out.push(start * 0.5 * (1.0 + phase.cos()));
-            } else {
-                out.push(0.0);
-            }
-        }
-        self.last_tail_sample = 0.0;
     }
 }
 
@@ -381,23 +444,23 @@ mod tests {
     fn toc_0xb8_decodes_320_samples_with_exact_silence_and_gain_margins() {
         let mut dec = DecoderSession::new();
         let mut out = Vec::new();
-        dec.push_decoded_packet(Some(&SILENCE_0B8), &mut out);
+        assert!(dec.core.push_decoded_packet(Some(&SILENCE_0B8), &mut out));
         assert_eq!(out.len(), 320);
         assert!(out.iter().all(|&x| x == 0.0));
 
         // Quiet (-51.2 dBFS pre-gain -> ~ -37.2 dBFS post-gain, safely above -50 dBFS gate).
         let mut dec = DecoderSession::new();
         out.clear();
-        dec.push_decoded_packet(Some(&QUIET_F0), &mut out);
-        dec.push_decoded_packet(Some(&QUIET_F1), &mut out);
+        dec.core.push_decoded_packet(Some(&QUIET_F0), &mut out);
+        dec.core.push_decoded_packet(Some(&QUIET_F1), &mut out);
         let q_dbfs = rms_dbfs(&out[320..640]);
         assert!(q_dbfs > -40.0 && q_dbfs < -35.0, "quiet dbfs={q_dbfs}");
 
         // Speech (-32.9 dBFS pre-gain -> ~ -18.9 dBFS post-gain, 0 limited samples).
         let mut dec = DecoderSession::new();
         out.clear();
-        dec.push_decoded_packet(Some(&SPEECH_F0), &mut out);
-        dec.push_decoded_packet(Some(&SPEECH_F1), &mut out);
+        dec.core.push_decoded_packet(Some(&SPEECH_F0), &mut out);
+        dec.core.push_decoded_packet(Some(&SPEECH_F1), &mut out);
         let s_dbfs = rms_dbfs(&out[320..640]);
         assert!(s_dbfs > -21.0 && s_dbfs < -17.0, "speech dbfs={s_dbfs}");
         assert!(out.iter().all(|x| x.is_finite() && x.abs() < LIMIT_KNEE));
@@ -405,8 +468,8 @@ mod tests {
         // Loud signal engages soft-knee limiter and never exceeds -3 dBFS ceiling.
         let mut dec = DecoderSession::new();
         out.clear();
-        dec.push_decoded_packet(Some(&LOUD_F0), &mut out);
-        dec.push_decoded_packet(Some(&LOUD_F1), &mut out);
+        dec.core.push_decoded_packet(Some(&LOUD_F0), &mut out);
+        dec.core.push_decoded_packet(Some(&LOUD_F1), &mut out);
         let peak = out.iter().map(|x| x.abs()).fold(0.0_f32, f32::max);
         assert!(peak > LIMIT_KNEE && peak <= LIMIT_CEILING, "peak={peak}");
         assert_eq!(gain_and_limit(f32::NAN), 0.0);
@@ -414,13 +477,72 @@ mod tests {
     }
 
     #[test]
-    fn burst_staging_flushes_63_frames_and_clamps_overlap_on_rapid_repress() {
+    fn non_20ms_opus_frames_decode_cleanly_and_error_fallback_cosine_tapers() {
+        let mut dec = DecoderSession::new();
+        let mut out = Vec::new();
+        // TOC `0xB0` = CELT FB 10 ms mono (160 samples at 16 kHz); `0xB9` = two 20 ms frames (640 samples).
+        assert!(
+            dec.core
+                .push_decoded_packet(Some(&[0xB0, 255, 254]), &mut out)
+        );
+        assert_eq!(out.len(), 160);
+        assert_eq!(dec.stats().decode_errors, 0);
+
+        out.clear();
+        assert!(
+            dec.core
+                .push_decoded_packet(Some(&[0xB9, 255, 254]), &mut out)
+        );
+        assert_eq!(out.len(), 640);
+        assert_eq!(dec.stats().decode_errors, 0);
+
+        // Corrupt RFC 6716 code-3 M=0 packet (`0xBB, 0x00`) fails decode and tapers smoothly
+        // from `last_tail_sample` instead of popping to 0.0.
+        out.clear();
+        dec.core.last_tail_sample = 0.4;
+        assert!(!dec.core.push_decoded_packet(Some(&[0xBB, 0x00]), &mut out));
+        assert_eq!(dec.stats().decode_errors, 1);
+        assert_eq!(out.len(), 320);
+        assert!(out[0] > 0.35 && out[0] < 0.4, "out[0]={}", out[0]);
+        assert_eq!(out[TAPER_SAMPLES], 0.0);
+    }
+
+    #[test]
+    fn burst_staging_exposes_deadline_flushes_when_stalled_and_clamps_overlap() {
         let mut dec = DecoderSession::new();
         dec.begin_session();
+        assert_eq!(dec.deadline(), None);
+
         let t0 = Instant::now();
         let c0 = CaptureInstant::from_nanos(10_000_000_000);
+        let two = [
+            OpusFrame {
+                frame_seq: 1,
+                data: &SPEECH_F0,
+            },
+            OpusFrame {
+                frame_seq: 2,
+                data: &SPEECH_F1,
+            },
+        ];
+        assert!(
+            dec.ingest_notification(two.into_iter(), 2, t0, c0)
+                .is_none()
+        );
+        assert_eq!(dec.deadline(), Some(t0 + BURST_MAX_WAIT));
+        assert!(
+            dec.flush_expired_burst(t0 + Duration::from_millis(279), c0)
+                .is_none()
+        );
+        let (stalled_burst, _) = dec
+            .flush_expired_burst(t0 + BURST_MAX_WAIT, c0 + BURST_MAX_WAIT)
+            .expect("stalled burst flushes at BURST_MAX_WAIT");
+        assert_eq!(stalled_burst.len(), 2 * 320);
+        assert_eq!(dec.deadline(), None);
 
-        // 12 notifications × 5 frames = 60 frames staged without premature flush.
+        // Full 63-frame burst + rapid re-press overlap clamping.
+        let mut dec = DecoderSession::new();
+        dec.begin_session();
         let mut seq = 100_u16;
         for n in 0..12 {
             let batch: Vec<_> = (0..5)
@@ -443,7 +565,6 @@ mod tests {
                 .is_none()
             );
         }
-        // Notification #13 has 2 frames (total 62), still staging; #14 has 1 steady frame (total 63) -> flushes!
         let two = [
             OpusFrame {
                 frame_seq: seq,
@@ -474,7 +595,6 @@ mod tests {
         assert_eq!(burst.len(), 63 * 320);
         assert_eq!(stamp, c0 + Duration::from_millis(220));
 
-        // Rapid re-press 300 ms later: a new 63-frame (1,260 ms) burst is clamped to 300 ms (4,800 samples).
         dec.begin_session();
         let mut seq2 = 500_u16;
         for _ in 0..12 {
@@ -511,13 +631,37 @@ mod tests {
     }
 
     #[test]
+    fn live_timestamp_slews_gently_instead_of_jumping_captured_from_backwards() {
+        let mut dec = DecoderSession::new();
+        dec.mode = StageMode::LiveStreaming;
+        let c0 = CaptureInstant::from_nanos(10_000_000_000);
+        dec.last_emitted_at = Some(c0 + Duration::from_millis(100));
+
+        // Ideal is `c0 + 120ms`, which is `60ms` ahead of `capture_now = c0 + 60ms` (`> 45ms`):
+        // instead of collapsing to `prev + 1ms` (`c0 + 101ms`, making `captured_from = c0 + 81ms`),
+        // it slews by at most 1 ms (`c0 + 119ms`, `captured_from = c0 + 99ms`).
+        let next = dec.advance_live_timestamp(320, c0 + Duration::from_millis(60), false);
+        assert_eq!(next, c0 + Duration::from_millis(119));
+        let captured_from = next.sub_frames(320, SAMPLE_RATE);
+        assert_eq!(captured_from, c0 + Duration::from_millis(99));
+
+        // Scheduler hiccup on lossless stream (`behind = 60ms`, `restarted = false`) slews `+1ms`
+        // rather than injecting a 60 ms silence gap.
+        let next2 = dec.advance_live_timestamp(320, c0 + Duration::from_millis(199), false);
+        assert_eq!(next2, c0 + Duration::from_millis(140));
+
+        // Actual sequence gap restart (`restarted = true`) snaps to `capture_now`.
+        let next3 = dec.advance_live_timestamp(320, c0 + Duration::from_millis(260), true);
+        assert_eq!(next3, c0 + Duration::from_millis(260));
+    }
+
+    #[test]
     fn counter_gaps_cap_plc_at_two_frames_taper_three_to_four_and_reset_above_four() {
         let mut dec = DecoderSession::new();
         dec.mode = StageMode::LiveStreaming;
         let t0 = Instant::now();
         let c0 = CaptureInstant::from_nanos(5_000_000_000);
 
-        // Frame 10 -> Frame 14 (gap of 3 missing frames: 11, 12, 13 => 2 PLC + 1 tapered zero + 1 real = 4 * 320).
         let _ = dec.ingest_notification(
             [OpusFrame {
                 frame_seq: 10,
@@ -541,10 +685,9 @@ mod tests {
             )
             .unwrap();
         assert_eq!(chunk.len(), 4 * 320);
-        assert_eq!(dec.stats.concealed_frames, 2);
-        assert_eq!(dec.stats.tapered_zero_frames, 1);
+        assert_eq!(dec.stats().concealed_frames, 2);
+        assert_eq!(dec.stats().tapered_zero_frames, 1);
 
-        // Duplicate frame 13 (`gap >= 0x8000`) is dropped cleanly.
         assert!(
             dec.ingest_notification(
                 [OpusFrame {
@@ -559,7 +702,6 @@ mod tests {
             .is_none()
         );
 
-        // Gap of 6 (`15..=20` missing, frame 21 arrives) resets decoder without synthesizing 6 frames.
         let (reset_chunk, _) = dec
             .ingest_notification(
                 [OpusFrame {
@@ -573,7 +715,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(reset_chunk.len(), 320);
-        assert_eq!(dec.stats.gap_restarts, 1);
+        assert_eq!(dec.stats().gap_restarts, 1);
     }
 
     #[test]
@@ -588,7 +730,7 @@ mod tests {
         };
 
         let mut buf = [0_u8; 94];
-        let mut out = Vec::with_capacity(320);
+        let mut out = Vec::with_capacity(MAX_OPUS_PCM_SAMPLES);
         for i in 0..10_000_usize {
             let len = (next_u64() as usize % 94) + 1;
             buf[0] = (i & 0xFF) as u8;
@@ -596,8 +738,12 @@ mod tests {
                 *slot = next_u64() as u8;
             }
             out.clear();
-            dec.push_decoded_packet(Some(&buf[..len]), &mut out);
-            assert_eq!(out.len(), 320);
+            dec.core.push_decoded_packet(Some(&buf[..len]), &mut out);
+            assert!(
+                (40..=MAX_OPUS_PCM_SAMPLES).contains(&out.len()),
+                "unexpected decoded sample len={}",
+                out.len()
+            );
             assert!(
                 out.iter()
                     .all(|x| x.is_finite() && x.abs() <= LIMIT_CEILING + 1e-6)
