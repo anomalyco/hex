@@ -1,5 +1,6 @@
 //! Schema-3 folder loader shared by live cleanup and the offline evaluator.
 //! The live tagger owns one loaded model on its existing worker thread.
+use super::super::super::stage::Skip;
 use super::super::bpe::Bpe;
 use super::{
     Logits,
@@ -17,11 +18,12 @@ pub(in crate::dictation::cleanup::v2) struct Runtime {
 }
 
 impl Runtime {
-    pub fn load(folder: &Path) -> Result<Self, String> {
-        let read =
-            |name: &str| std::fs::read_to_string(folder.join(name)).map_err(|e| e.to_string());
-        let config = Config::parse(&read("runtime.json")?)?;
-        let tokenizer = Bpe::from_json(&read("tokenizer.json")?)?;
+    pub fn load(folder: &Path) -> Result<Self, Skip> {
+        let read = |name: &str| {
+            std::fs::read_to_string(folder.join(name)).map_err(|e| Skip::Failed(e.to_string()))
+        };
+        let config = Config::parse(&read("runtime.json")?).map_err(Skip::Failed)?;
+        let tokenizer = Bpe::from_json(&read("tokenizer.json")?).map_err(Skip::Failed)?;
         if config.prefix_tokens {
             for token in [
                 "<asr:qwen3>",
@@ -30,23 +32,26 @@ impl Runtime {
                 "<style:prose>",
                 "<style:casual>",
             ] {
-                tokenizer.prefix_id(token)?;
+                tokenizer.prefix_id(token).map_err(Skip::Failed)?;
             }
         }
         #[cfg(target_os = "macos")]
         let model = {
             use super::super::super::tagger::{compile, load};
             let compiled =
-                super::super::runtime::compiled_for(folder, "CleanupTaggerV3.mlpackage", compile)
-                    .map_err(|e| format!("{e:?}"))?;
-            load(&compiled)?
+                super::super::runtime::compiled_for(folder, "CleanupTaggerV3.mlpackage", compile)?;
+            load(&compiled).map_err(|error| {
+                let _ = std::fs::remove_dir_all(&compiled);
+                Skip::Failed(error)
+            })?
         };
         #[cfg(not(target_os = "macos"))]
         let model = super::super::onnx::Loaded::with_heads(
             &folder.join("cleanup_tagger_v3.int8.onnx"),
             &super::config::OUTPUTS,
             Some(config.expected_folded_matmuls),
-        )?;
+        )
+        .map_err(Skip::Failed)?;
         let loaded = Self {
             tokenizer,
             config: Arc::new(config),
@@ -56,12 +61,9 @@ impl Runtime {
             .split_whitespace()
             .map(str::to_owned)
             .collect();
-        loaded.score(
-            &words,
-            Asr::Qwen3,
-            false,
-            Instant::now() + std::time::Duration::from_secs(1),
-        )?;
+        loaded
+            .score(&words, Asr::Qwen3, false, None)
+            .map_err(Skip::Failed)?;
         Ok(loaded)
     }
 
@@ -70,7 +72,7 @@ impl Runtime {
         words: &[String],
         asr: Asr,
         casual: bool,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Result<Vec<Logits>, String> {
         let prefix = if self.config.prefix_tokens {
             vec![
@@ -91,7 +93,7 @@ impl Runtime {
         let mut logits = vec![Logits::default(); words.len()];
         let mut margins = vec![0; words.len()];
         for window in self.tokenizer.overlapping(words, max, &prefix, 16) {
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Err("cleanup deadline expired".into());
             }
             #[cfg(target_os = "macos")]
@@ -102,7 +104,7 @@ impl Runtime {
                 &window.input_ids,
                 &super::config::WIDTHS,
             )?;
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Err("cleanup deadline expired".into());
             }
             let token_logits = Logits::from_heads(&heads, window.input_ids.len())?;

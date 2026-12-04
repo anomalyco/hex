@@ -155,6 +155,7 @@ pub(crate) struct Tag {
 }
 
 impl Tag {
+    #[cfg(test)]
     pub(crate) const KEEP: Self = Self {
         action: Action::Keep,
         punct: Punct::None,

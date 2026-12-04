@@ -18,7 +18,7 @@ fn executor() -> tract_linalg::multithread::Executor {
 
 type Runnable = std::sync::Arc<TypedRunnableModel>;
 
-/// One loaded ONNX cleanup v2 model ready to score variable-length windows.
+/// One loaded ONNX cleanup model ready to score variable-length windows.
 pub struct Loaded {
     plan: Runnable,
     input_ids_slot: usize,
@@ -38,11 +38,11 @@ impl Loaded {
             .with_ignore_output_shapes(true);
         let mut proto = onnx
             .proto_model_for_path(path)
-            .map_err(|error| format!("could not read the cleanup v2 ONNX model: {error}"))?;
+            .map_err(|error| format!("could not read the cleanup ONNX model: {error}"))?;
         let graph = proto
             .graph
             .as_ref()
-            .ok_or_else(|| "the cleanup v2 ONNX model has no graph".to_owned())?;
+            .ok_or_else(|| "the cleanup ONNX model has no graph".to_owned())?;
         let (input_ids_slot, attention_mask_slot, input_count) = input_slots(graph)?;
         let head_outputs = head_output_slots(graph, heads)?;
         let folded = dequantize_dynamic_matmuls(&mut proto);
@@ -56,18 +56,18 @@ impl Loaded {
 
         let mut model = onnx
             .model_for_proto_model(&proto)
-            .map_err(|error| format!("could not parse the cleanup v2 ONNX model: {error}"))?;
+            .map_err(|error| format!("could not parse the cleanup ONNX model: {error}"))?;
         let seq_len = model.symbols.sym("seq_len");
         let fact = InferenceFact::dt_shape(i64::datum_type(), tvec!(1.to_dim(), seq_len.to_dim()));
         for slot in 0..input_count {
             model
                 .set_input_fact(slot, fact.clone())
-                .map_err(|error| format!("could not bind cleanup v2 input {slot}: {error}"))?;
+                .map_err(|error| format!("could not bind cleanup input {slot}: {error}"))?;
         }
         let plan = model
             .into_optimized()
             .and_then(TypedModel::into_runnable)
-            .map_err(|error| format!("could not optimize the cleanup v2 ONNX model: {error}"))?;
+            .map_err(|error| format!("could not optimize the cleanup ONNX model: {error}"))?;
         Ok(Self {
             plan,
             input_ids_slot,
@@ -89,17 +89,17 @@ fn input_slots(graph: &GraphProto) -> Result<(usize, Option<usize>, usize), Stri
         .filter(|name| !initializers.contains(name))
         .collect();
     if inputs.is_empty() {
-        return Err("the cleanup v2 ONNX model declares no inputs".into());
+        return Err("the cleanup ONNX model declares no inputs".into());
     }
     let input_ids_slot = inputs
         .iter()
         .position(|&name| name == "input_ids")
-        .ok_or_else(|| "the cleanup v2 ONNX model has no input_ids input".to_owned())?;
+        .ok_or_else(|| "the cleanup ONNX model has no input_ids input".to_owned())?;
     let attention_mask_slot = inputs.iter().position(|&name| name == "attention_mask");
     let expected = 1 + usize::from(attention_mask_slot.is_some());
     if inputs.len() != expected {
         return Err(format!(
-            "the cleanup v2 ONNX model expects unexpected inputs: {inputs:?}"
+            "the cleanup ONNX model expects unexpected inputs: {inputs:?}"
         ));
     }
     Ok((input_ids_slot, attention_mask_slot, inputs.len()))
@@ -113,7 +113,7 @@ fn head_output_slots(graph: &GraphProto, names: &[&str]) -> Result<Vec<usize>, S
             .output
             .iter()
             .position(|o| o.name == *wanted)
-            .ok_or_else(|| format!("the cleanup v2 ONNX model is missing output {wanted}"))?;
+            .ok_or_else(|| format!("the cleanup ONNX model is missing output {wanted}"))?;
     }
     Ok(slots)
 }
@@ -138,7 +138,7 @@ pub fn run_heads_with_executor(
     }
     let count = input_ids.len();
     if count == 0 {
-        return Err("the cleanup v2 model was given no words".into());
+        return Err("the cleanup model was given no words".into());
     }
     let ids: Vec<i64> = input_ids.iter().map(|&id| i64::from(id)).collect();
     let ids_tensor = tract_ndarray::Array2::from_shape_vec((1, count), ids)
@@ -156,23 +156,26 @@ pub fn run_heads_with_executor(
 
     let outputs =
         tract_linalg::multithread::multithread_tract_scope(executor, || model.plan.run(inputs))
-            .map_err(|error| format!("the cleanup v2 ONNX model failed to run: {error}"))?;
+            .map_err(|error| format!("the cleanup ONNX model failed to run: {error}"))?;
 
     let slice = |slot: usize, classes: usize| -> Result<&[f32], String> {
         let tensor = outputs
             .get(slot)
-            .ok_or_else(|| "the cleanup v2 ONNX model returned too few outputs".to_owned())?;
+            .ok_or_else(|| "the cleanup ONNX model returned too few outputs".to_owned())?;
         if tensor.shape() != [1, count, classes] {
             return Err("cleanup ONNX output shape must be [1, T, classes]".into());
         }
         let view = tensor
             .try_as_plain_ram()
             .and_then(|plain| plain.as_slice::<f32>())
-            .map_err(|error| format!("the cleanup v2 ONNX output is not f32: {error}"))?;
+            .map_err(|error| format!("the cleanup ONNX output is not f32: {error}"))?;
         let expected = count * classes;
-        if view.len() != expected || view.iter().any(|v| !v.is_finite()) {
+        if view.iter().any(|v| !v.is_finite()) {
+            return Err("the cleanup ONNX output contains non-finite values".into());
+        }
+        if view.len() != expected {
             return Err(format!(
-                "the cleanup v2 ONNX output has {} values, expected {expected}",
+                "the cleanup ONNX output has {} values, expected {expected}",
                 view.len()
             ));
         }

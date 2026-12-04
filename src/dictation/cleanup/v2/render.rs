@@ -81,7 +81,6 @@ pub(super) fn render_pure(raw: &str, tags: &[Tag], decode: &Decode) -> String {
     if pieces.is_empty() {
         return raw.to_owned();
     }
-    super::clock::clock_times(&mut pieces);
     let mut out = raw[..offsets[0].start].to_owned();
     for (at, (piece, &tail)) in pieces.iter().zip(&tails).enumerate() {
         out.push_str(piece);

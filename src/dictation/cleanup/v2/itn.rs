@@ -454,7 +454,7 @@ fn time(words: &[String]) -> Option<String> {
     let mut ampm = String::new();
     if matches!(
         core.last().map(String::as_str),
-        Some("am" | "pm" | "a.m." | "p.m.")
+        Some("am" | "pm" | "a.m" | "p.m")
     ) {
         ampm = core.pop().unwrap_or_default().replace('.', "");
     } else if core.len() >= 3 {
@@ -466,6 +466,12 @@ fn time(words: &[String]) -> Option<String> {
     }
     if core.is_empty() {
         return None;
+    }
+    let clock_anchor = core
+        .last()
+        .is_some_and(|word| matches!(word.as_str(), "hours" | "local" | "utc" | "gmt"));
+    if clock_anchor {
+        core.pop();
     }
     let suffixed = |time: String| {
         if ampm.is_empty() {
@@ -494,6 +500,9 @@ fn time(words: &[String]) -> Option<String> {
         } else {
             hour(&core[0])?
         };
+        if ampm.is_empty() && !clock_anchor && matches!(hh, 19 | 20) {
+            return None;
+        }
         let rest = &core[split..];
         if rest[0] == "oh" && rest.len() == 2 {
             // "four oh one" stays a digit string unless am or pm says it

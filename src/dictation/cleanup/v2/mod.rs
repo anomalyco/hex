@@ -23,7 +23,6 @@ use std::time::Instant;
 
 use super::guard::ProtectedTerms;
 use super::stage::Skip;
-use super::words::Words;
 use crate::app_settings::DictationStyle;
 use crate::dictation::processor::ProcessingObservation;
 use crate::dictation::vocabulary::VocabularyEntry;
@@ -52,32 +51,31 @@ pub(super) fn release() {
     TAGGER.release();
 }
 
-/// Whether `folder` holds a ready schema-selected model bundle for this OS.
-#[cfg(not(test))]
+/// Whether the default folder holds the current, validated schema-3 bundle.
 pub(super) fn is_installed(folder: &std::path::Path) -> bool {
     if !folder.join(runtime::TOKENIZER).is_file() {
         return false;
     }
-    let Ok(schema) = live::schema_at(folder) else {
+    #[cfg(target_os = "macos")]
+    let artifact = &super::model::TAGGER_V3_MACOS;
+    #[cfg(not(target_os = "macos"))]
+    let artifact = &super::model::TAGGER_V3_ONNX;
+    if !super::model::pin_matches(folder, artifact) {
+        return false;
+    }
+    let Ok(json) = std::fs::read_to_string(folder.join(runtime::RUNTIME)) else {
         return false;
     };
+    if live::schema(Some(&json)) != Ok(3) || v3::config::Config::parse(&json).is_err() {
+        return false;
+    }
     #[cfg(target_os = "macos")]
     {
-        folder
-            .join(if schema == 3 {
-                "CleanupTaggerV3.mlpackage"
-            } else {
-                runtime::PACKAGE
-            })
-            .is_dir()
+        folder.join("CleanupTaggerV3.mlpackage").is_dir()
     }
     #[cfg(not(target_os = "macos"))]
     {
-        if schema == 3 {
-            folder.join("cleanup_tagger_v3.int8.onnx").is_file()
-        } else {
-            onnx::model_path(folder).is_ok()
-        }
+        folder.join("cleanup_tagger_v3.int8.onnx").is_file()
     }
 }
 
@@ -100,6 +98,7 @@ pub(super) fn precompile_macos(folder: &std::path::Path) -> Result<(), Skip> {
 #[cfg(not(test))]
 pub(super) fn clean(
     text: &str,
+    model: Option<crate::transcription::models::TranscriptionModelId>,
     style: Option<DictationStyle>,
     vocabulary: &[VocabularyEntry],
     screen_terms: &[String],
@@ -114,7 +113,7 @@ pub(super) fn clean(
     // the time a load and its warm-up run take; a warm one, time for each
     // of its windows.
     let budget = Budget::for_text(text, TAGGER.loaded());
-    let asr = live::asr(crate::app_settings::transcription_selection().1.model);
+    let asr = model.map_or(v3::config::Asr::Qwen3, live::asr);
     clean_with_lines(text, &protected, &compounds, budget, |lines, deadline| {
         TAGGER.score(
             lines
@@ -131,6 +130,7 @@ pub(super) fn clean(
 #[cfg(test)]
 pub(super) fn clean(
     text: &str,
+    _model: Option<crate::transcription::models::TranscriptionModelId>,
     _style: Option<DictationStyle>,
     vocabulary: &[VocabularyEntry],
     screen_terms: &[String],
@@ -142,16 +142,47 @@ pub(super) fn clean(
     let screen = screen_terms.iter().map(String::as_str);
     let protected = ProtectedTerms::new(saved.clone().chain(screen.clone()));
     let compounds = post::CompoundVocabulary::with_screen(saved, screen);
-    clean_with(
+    clean_with_lines(
         text,
         &protected,
         &compounds,
         Budget::Warm(budget::WARM),
-        |lines, _| tagger.map(|delete| tests::deleting(delete, &lines)),
+        |lines, _| {
+            tagger.map(|delete| {
+                lines
+                    .iter()
+                    .map(|line| {
+                        let atoms = atoms::Atoms::new(line);
+                        let logits = atoms
+                            .items
+                            .iter()
+                            .map(|atom| {
+                                let mut row = v3::Logits::default();
+                                row.action[if delete.contains(&itn::norm(atom.core).as_str()) {
+                                    3
+                                } else {
+                                    0
+                                }] = 20.;
+                                row.case[0] = 20.;
+                                row.span[0] = 20.;
+                                row
+                            })
+                            .collect();
+                        let mut config = v3::test_config();
+                        config.punct_pair.bias[0] = 20.;
+                        live::Scored::V3 {
+                            logits,
+                            config: std::sync::Arc::new(config),
+                            asr: v3::config::Asr::Qwen3,
+                        }
+                    })
+                    .collect()
+            })
+        },
     )
 }
 
-/// Stands a v2 tagger in for the real one on this test's thread: one that
+/// Stands a schema-3 tagger in for the real one on this test's thread: one that
 /// deletes exactly these words as fillers, or one that cannot answer.
 #[cfg(test)]
 pub(crate) fn stand_in(tagger: Option<Result<&'static [&'static str], Skip>>) {
@@ -182,7 +213,7 @@ fn clean_with(
     clean_with_lines(text, protected, compounds, budget, |lines, deadline| {
         let words = lines
             .iter()
-            .map(|line| Words::new(line).iter().map(str::to_owned).collect())
+            .map(|line| line.split_whitespace().map(str::to_owned).collect())
             .collect();
         score(words, deadline).map(|scores| scores.into_iter().map(live::Scored::V2).collect())
     })
@@ -249,16 +280,16 @@ fn tagged(
     deadline: Instant,
     score: impl FnOnce(Vec<String>, Instant) -> Result<Vec<live::Scored>, Skip>,
 ) -> Result<(String, usize, usize, Removed), Skip> {
-    let lines: Vec<(&str, Words)> = text
+    let lines: Vec<(&str, usize)> = text
         .split('\n')
-        .map(|line| (line, Words::new(line)))
+        .map(|line| (line, line.split_whitespace().count()))
         .collect();
     let asked: Vec<String> = lines
         .iter()
-        .filter(|(_, words)| !words.is_empty())
+        .filter(|(_, words)| *words != 0)
         .map(|(line, _)| (*line).to_owned())
         .collect();
-    let heard = lines.iter().map(|(_, words)| words.len()).sum();
+    let heard = lines.iter().map(|(_, words)| *words).sum();
     if asked.is_empty() {
         return Ok((text.to_owned(), 0, 0, Removed::default()));
     }
@@ -274,7 +305,7 @@ fn tagged(
     let mut changed = 0;
     let mut cleaned = Vec::with_capacity(lines.len());
     for (line, words) in &lines {
-        if words.is_empty() {
+        if *words == 0 {
             cleaned.push((*line).to_owned());
             continue;
         }

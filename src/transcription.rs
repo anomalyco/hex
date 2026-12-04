@@ -233,6 +233,14 @@ impl WarmTranscriber {
         })
     }
 
+    pub(crate) fn model_id(&self) -> Option<TranscriptionModelId> {
+        match &self.active {
+            Some(Transcriber::Gguf(model)) => model.model_id(),
+            Some(Transcriber::AppleSpeech(_)) => Some(TranscriptionModelId::AppleSpeech),
+            None => None,
+        }
+    }
+
     /// The selection of the warm model when it is a GGUF model.
     pub(crate) fn gguf_selection(&self) -> Option<&TranscriptionSelection> {
         match &self.active {

@@ -1,5 +1,5 @@
 //! Schema-2 Pure comparison path and shared deterministic post-processing.
-use super::super::{guard::ProtectedTerms, words::Words};
+use super::super::guard::ProtectedTerms;
 use super::{decode, post, render, runtime::Scored, safety};
 
 pub(super) fn line(
@@ -8,8 +8,7 @@ pub(super) fn line(
     protected: &ProtectedTerms,
     compounds: &post::CompoundVocabulary,
 ) -> Result<(String, Vec<decode::Action>, usize), String> {
-    let words = Words::new(raw);
-    let heard: Vec<_> = words.iter().collect();
+    let heard: Vec<_> = raw.split_whitespace().collect();
     if scored.words.len() != heard.len() {
         return Err("the cleanup model answered fewer words than it was given".into());
     }
