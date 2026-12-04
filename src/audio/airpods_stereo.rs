@@ -10,7 +10,19 @@
 use std::sync::RwLock;
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod admission;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+mod session;
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod state;
+#[cfg(target_os = "macos")]
+pub(crate) use admission::InputLease;
+
+/// Called on the opener thread, never CoreAudio's callback or the UI thread.
+#[cfg(target_os = "macos")]
+pub(crate) fn before_open(uid: &str, upgrade: bool) -> color_eyre::Result<Option<InputLease>> {
+    worker::before_open(uid, upgrade)
+}
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 mod traits;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
