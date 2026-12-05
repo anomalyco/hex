@@ -188,13 +188,13 @@ pub(super) fn title_bar(element: El) -> El {
 }
 
 /// The title bar of the content panel: the title, a view switch that stays
-/// beside it, and the pane's actions on the right. The title is the pane's
-/// level 1 heading.
+/// beside it, and the pane's actions on the right, between the edges the
+/// cards and fields under it share. The title is the pane's level 1 heading.
 pub(super) fn pane_header(p: Paint, title: &str, switch: Option<El>, actions: Vec<El>) -> El {
     title_bar(row())
         .key("pane-header")
         .h(METRICS.header_h)
-        .px(METRICS.gutter)
+        .px(METRICS.edge())
         .gap(8.0)
         .center_y()
         .child(

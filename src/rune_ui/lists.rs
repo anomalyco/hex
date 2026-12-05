@@ -10,9 +10,7 @@ use rune::{
 };
 
 use super::Ui;
-use super::controls::{
-    ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, button, pulsing_dot, status_dot,
-};
+use super::controls::{ButtonKind, DESCRIPTION, METRICS, Paint, PushSize, pulsing_dot, status_dot};
 use crate::desktop::i18n::tr;
 
 const LIST_WIDTH: f32 = METRICS.list_w;
@@ -45,6 +43,25 @@ impl Tone {
         };
         (state.bg, state.border, state.fg)
     }
+}
+
+/// A row's leading mark that isn't a line icon (a step's number, an app's
+/// icon, a status dot), in the column an `icon_row`'s icon takes, so the
+/// copy after it starts where every icon row's title does. A mark is at
+/// most `icon_lead` wide; leave the row no gap after it.
+pub(super) fn lead_mark(mark: El) -> El {
+    /// A row icon's centre (its 4 pt top margin and half its 16 pt) and a
+    /// point more, so a 20 pt badge reads level with the title beside it.
+    const LEAD_MARK_H: f32 = 26.0;
+    // Centred where a row's icon is: on the title's line, a little low.
+    row()
+        .key("mark")
+        .w(METRICS.icon_lead)
+        .min_w(METRICS.icon_lead)
+        .h(LEAD_MARK_H)
+        .self_start()
+        .center_y()
+        .child(mark)
 }
 
 /// A small tinted status label, never pressable.
@@ -378,10 +395,7 @@ pub(super) fn detail_title(p: Paint, title: &str) -> El {
 }
 
 pub(super) fn section_label(p: Paint, key: &str, label: &str) -> El {
-    text(label)
-        .key(key)
-        .font(p.k.ty.small_medium)
-        .color(p.muted())
+    text(label).key(key).font(p.k.ty.small).color(p.faint())
 }
 
 /// A label and its value, side by side.
@@ -448,7 +462,7 @@ const APPEAR: &[Beat] = &[
 ];
 /// The Allow button's padding, which Allowed keeps on the left so "Allow"
 /// keeps its place in the pill and "ed" follows it.
-const PILL_PADDING: f32 = 11.0;
+const PILL_PADDING: f32 = 9.0;
 /// The check's ink inside its 16-point icon: OpenCode's `check-small` path
 /// (6.5,6.5)–(13.5,13.5) of 20, scaled to 16, plus the stroke's half-width.
 const CHECK_INK: [f32; 4] = [4.6, 4.6, 6.8, 6.8];
@@ -476,7 +490,7 @@ pub(super) fn permission_control(
         PermissionControl::Allow => (
             None,
             12.0,
-            button(p, key, tr("Allow"), kind, move |ui: &mut Ui, _| allow(ui)),
+            row_button(p, key, tr("Allow"), kind, move |ui: &mut Ui, _| allow(ui)),
         ),
         PermissionControl::Waiting | PermissionControl::Stale => (
             Some(
@@ -485,7 +499,7 @@ pub(super) fn permission_control(
                     .child(pulsing_dot(p.accent()).absolute(0.0, 0.0)),
             ),
             12.0,
-            button(
+            row_button(
                 p,
                 key,
                 if control == PermissionControl::Stale {
@@ -500,7 +514,7 @@ pub(super) fn permission_control(
         PermissionControl::Restart => (
             None,
             12.0,
-            button(p, key, tr("Restart Hex"), kind, move |ui: &mut Ui, _| {
+            row_button(p, key, tr("Restart Hex"), kind, move |ui: &mut Ui, _| {
                 allow(ui)
             }),
         ),
@@ -608,10 +622,10 @@ fn allowed_pill(p: Paint, key: &str, kind: ButtonKind) -> El {
         .key(key)
         .role("status")
         .label(allowed)
-        .h(28.0)
+        .h(ROW_CONTROL_H)
         .pl(PILL_PADDING)
         .center_y()
-        .radius(k.radius.md)
+        .radius(k.radius.sm)
         .fill(fill.alpha(0.0));
     for shadow in k.shadow_layers(shadows) {
         pill = pill.box_shadow(Shadow {
@@ -676,18 +690,96 @@ pub(super) fn allowed(p: Paint, key: &str, label: &str) -> El {
         )
 }
 
-/// A compact secondary button for actions inside a list row.
+/// A row's controls: a push button, a borderless select, and a value that
+/// opens a sheet are all this tall, so a row's action never stands taller
+/// than the choice beside it.
+pub(super) const ROW_CONTROL_H: f32 = 24.0;
+
+/// A push button inside a settings or list row, [`ROW_CONTROL_H`] tall.
+/// [`button`] is for a pane's header, a modal's footer, and free-standing
+/// actions.
+pub(super) fn row_button(
+    p: Paint,
+    key: &str,
+    label: &str,
+    kind: ButtonKind,
+    press: impl Fn(&mut Ui, &mut rune::Tx) + 'static,
+) -> El {
+    let variant = match kind {
+        ButtonKind::Primary => rune_kit::ButtonVariant::Contrast,
+        ButtonKind::Secondary => rune_kit::ButtonVariant::Neutral,
+        ButtonKind::Danger => rune_kit::ButtonVariant::Danger,
+    };
+    rune_kit::Button::new(label)
+        .variant(variant)
+        .on_press_tx(press)
+        .build_small_push(p.k)
+        .key(key)
+}
+
+/// A step's number in a small filled circle: the lead of a numbered row
+/// (Output's steps, Annotate's How it works), inside [`lead_mark`].
+pub(super) const STEP_BADGE: f32 = 20.0;
+pub(super) fn step_badge(p: Paint, number: usize) -> El {
+    row()
+        .key("number")
+        .size(STEP_BADGE, STEP_BADGE)
+        .center()
+        .radius(STEP_BADGE / 2.0)
+        .fill(p.k.c.layer_02)
+        .child(
+            text(number.to_string())
+                .key("digit")
+                .font(p.k.ty.small_medium)
+                .color(p.muted())
+                .a11y_hidden(),
+        )
+}
+
+/// The top of a feature's setup screen, shown until the feature is on: its
+/// icon in a badge, what it does as a heading, and one line under it.
+pub(super) fn setup_header(p: Paint, glyph: &'static rune::Icon, title: &str, hint: &str) -> El {
+    col()
+        .key("header")
+        .center()
+        .child(
+            rune::el()
+                .key("badge")
+                .size(40.0, 40.0)
+                .mb(METRICS.row_px)
+                .radius(p.k.radius.lg)
+                .fill(p.k.c.layer_01)
+                .center()
+                .child(rune::icon(glyph, 20.0).key("icon").color(p.k.c.icon_faint))
+                .a11y_hidden(),
+        )
+        .child(
+            text(title)
+                .key("title")
+                .role("heading")
+                .font(p.display())
+                .color(p.text()),
+        )
+        .child(
+            text(hint)
+                .key("hint")
+                .mt(4.0)
+                .font(super::controls::DESCRIPTION)
+                .color(p.muted())
+                .align(rune::Align::Center)
+                .wrap()
+                .w(METRICS.setup_w),
+        )
+}
+
+/// A secondary [`row_button`].
 pub(super) fn small_button(
     p: Paint,
     key: &str,
     label: &str,
     press: impl Fn(&mut Ui, &mut rune::Tx) + 'static,
 ) -> El {
-    rune_kit::Button::new(label)
-        .variant(rune_kit::ButtonVariant::Neutral)
-        .on_press_tx(press)
-        .build_small_push(p.k)
-        .key(key)
+    row_button(p, key, label, ButtonKind::Secondary, press)
 }
 
 /// The × that removes one item of an editable list.

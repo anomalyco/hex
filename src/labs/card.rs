@@ -151,7 +151,7 @@ impl Feature {
                 "Other apps see your dictation key too, so it can also be push-to-talk in apps like Discord"
             }
             Self::UnloadIdle => {
-                "Frees the speech model's memory after a while unused; the next dictation reloads it"
+                "Frees the speech model's memory after a while unused. The next dictation reloads it."
             }
             Self::KeepMicrophoneOpen => {
                 "With Turn off the mic when not dictating on, the microphone stays open for a while after each dictation, so the next one starts at once"
@@ -195,7 +195,7 @@ impl Feature {
                 "Tell left and right Option, Command, Shift, and Control apart, so Right Command + Right Option doesn't trigger from the left keys"
             }
             Self::TapOrHold => {
-                "In Toggle mode, hold the shortcut to dictate until you let go; a short tap still starts and stops"
+                "In Toggle mode, hold the shortcut to dictate until you let go. A short tap still starts and stops."
             }
             Self::DoubleTapModifiers => {
                 "In Double-tap mode, tap a shortcut made only of Option, Command, Shift, Control, or Globe, with no letter or number key, twice to dictate"
@@ -237,17 +237,17 @@ impl Feature {
                 "Show only downloaded speech models in the list, with the space they take"
             }
             Self::SectionKeyAlone => {
-                "Use the key left of 1 on ISO keyboards, § or a dead key such as ^, alone as a shortcut; Hex takes it from every app while it's bound"
+                "Use the key left of 1 on ISO keyboards, § or a dead key such as ^, alone as a shortcut. Hex takes it from every app while it's bound."
             }
             Self::MicrophoneKeyAlone => {
-                "Use the mic key in F5's spot on Mac laptops as a shortcut; once set, only Hex gets it"
+                "Use the mic key in F5's spot on Mac laptops as a shortcut. Once set, only Hex gets it."
             }
             Self::KeepRecordings => {
                 "Keep the audio of your dictations in History, so you can turn them into text again with another speech model"
             }
             Self::Appearance => "Use light or dark for the main window instead of the system's",
             Self::HideMenuBarIcon => {
-                "Hide Hex's icon from the menu bar. Shortcuts keep working; open Hex again from Finder or Spotlight for Settings"
+                "Hide Hex's icon from the menu bar. Shortcuts keep working. Open Hex again from Finder or Spotlight for Settings."
             }
             Self::GnomeClipboardRestore => {
                 "Put back what you copied before a dictation, through XWayland. Works only while XWayland is already running"
@@ -262,7 +262,7 @@ impl Feature {
                 "On GNOME, float the recording offer and the small recording indicator over your call. Works only while XWayland is already running"
             }
             Self::GnomeAnnotate => {
-                "On GNOME, show Annotate's recording controls and drawing over your screen. Works only while XWayland is already running; Esc can't stop drawing there, so use the pen button or let go of the Annotate key"
+                "On GNOME, show Annotate's recording controls and drawing over your screen. Works only while XWayland is already running. Esc can't stop drawing there, so use the pen button or let go of the Annotate key."
             }
             Self::AnnotatePointerScreen => {
                 "On Wayland, a capture records the monitor you point at, and each monitor remembers its own screen"
@@ -295,13 +295,13 @@ impl Feature {
                 "Add Pause Hex to the menu bar. While paused, Hex ignores its shortcuts so other apps get the keys"
             }
             Self::CalendarMenu => {
-                "Show your next calendar meetings in the menu bar menu. Choosing one with a call link opens it; that click doesn't start a recording."
+                "Show your next calendar meetings in the menu bar menu. Choosing one with a call link opens it. That click doesn't start a recording."
             }
             Self::CalendarSelectAll => {
                 "Adds a button to the Calendars row to include or leave out every calendar at once."
             }
             Self::VoicePrompt => {
-                "Say \"rewrite this\" and then what you want; Hex redoes the text with the mode's AI model"
+                "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model."
             }
             Self::CursorContext => {
                 "Rewrite uses the text around the cursor to spell names and terms right and fit where it pastes."
@@ -313,19 +313,19 @@ impl Feature {
                 "Press Return after a dictation is pasted, so the message sends itself"
             }
             Self::CopyDictationAudio => {
-                "Copy a kept dictation's audio as a file from History, the menu bar, or the tray; needs Keep recordings"
+                "Copy a kept dictation's audio as a file from History, the menu bar, or the tray. Needs Keep recordings."
             }
             Self::StopPhrase => {
-                "Say a phrase to finish a hands-free dictation; the phrase isn't added to the text"
+                "Say a phrase to finish a hands-free dictation. The phrase isn't added to the text."
             }
             Self::ConfirmLongCancels => {
                 "After 10 seconds, cancelling a dictation takes two presses, so one slip keeps your words"
             }
             Self::HoldThroughKeys if cfg!(target_os = "windows") => {
-                "If a shortcut is made only of Ctrl, Alt, Shift, or the Windows key, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation; let go to finish"
+                "If a shortcut is made only of Ctrl, Alt, Shift, or the Windows key, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation. Let go to finish."
             }
             Self::HoldThroughKeys => {
-                "If a shortcut is made only of Option, Command, Shift, Control, or Globe, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation; let go to finish"
+                "If a shortcut is made only of Option, Command, Shift, Control, or Globe, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation. Let go to finish."
             }
             Self::ModesEditor => {
                 "Edit each mode's apps, corrections and OpenCode rewrite in a Modes pane"
@@ -337,7 +337,7 @@ impl Feature {
                 "Drop a WAV, MP3, AAC, M4A, MP4, MOV, AIFF, CAF, FLAC, OGG, Opus, WebM, or MKV file on the Hex window to save its transcript as a text file next to it"
             }
             Self::PasteLastPicker => {
-                "Tap Paste Last to paste the newest dictation or annotation; hold it to pick another"
+                "Tap Paste Last to paste the newest dictation or annotation. Hold it to pick another."
             }
             Self::VocabularyFiles => {
                 "Import terms from a CSV file in the Vocabulary sheet, or save the whole list as one"

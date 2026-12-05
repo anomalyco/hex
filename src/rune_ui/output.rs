@@ -5,18 +5,18 @@
 //! agent, which copies a prompt saying where the steps live and what each
 //! can be.
 
+use crate::rune_ui::lists::row_button;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, TextInput};
 
 use super::controls::{
     ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, button, card, folding,
-    note, page, raised, select_sized, setting_row, status_dot, toggle_row,
+    icon_toggle_row, nested, note, page, raised, select_sized, setting_row, status_dot, toggle_row,
 };
-use super::icons::MIC;
-use super::lists::{Tone, tone_tag};
+use super::icons::{ERASER, MIC};
+use super::lists::{STEP_BADGE, Tone, lead_mark, step_badge, tone_tag};
 use super::modes::{application_icon, monogram};
 use super::settings::toggle_menu;
-use super::spark::{Spark, spark};
 use super::{Menu, ShortcutTarget, Ui};
 use crate::app_settings::DictationMode;
 use crate::desktop::i18n::{tr, tr_fill};
@@ -24,8 +24,6 @@ use crate::dictation::text_replacements::ReplacementSet;
 
 mod examples;
 
-/// The agent card's spark, this many points square.
-const SPARK: f32 = 30.0;
 /// The narrowest the agent card's lead (spark and copy) gets before its
 /// actions wrap below it.
 const AGENT_TEXT_MIN: f32 = 160.0;
@@ -43,7 +41,12 @@ const RULE_STEPS: [&str; 8] = [
 /// The transformation API's docs, written for coding agents.
 const TRANSFORMS_DOCS: &str = "https://anoma.ly/hex/docs/transforms";
 /// A step's number sits in a disc this wide, on the row text's edge.
-const STEP_BADGE: f32 = 20.0;
+/// An app rule's icon, as wide as a step's number.
+const APP_ICON: f32 = STEP_BADGE;
+/// Between a row's copy and what trails it (a tag, a chevron, a button).
+const TRAIL_GAP: f32 = 12.0;
+/// How far a trailing 16 pt chevron's box hangs past the control rail.
+const CHEVRON_HANG: f32 = 5.0;
 /// The Try input's height, the kit's regular field.
 const TRY_FIELD: f32 = 28.0;
 
@@ -62,8 +65,6 @@ pub(super) struct OutputPane {
     pub(super) examples: examples::Moment,
     /// The order they show in.
     pub(super) order: examples::Order,
-    /// The agent card's turning spark.
-    pub(super) spark: Spark,
 }
 
 impl OutputPane {
@@ -79,7 +80,6 @@ impl OutputPane {
 /// Steps the agent card's examples to `clock`; true when they changed.
 pub(super) fn poll(ui: &mut Ui, clock: f64, tx: &mut Tx) -> bool {
     let (changed, wait) = examples::poll(&mut ui.output.examples, clock);
-    let wait = wait.min(super::spark::poll(&ui.output.spark, clock));
     if ui.window.as_ref().is_none_or(rune::AppHandle::is_visible) {
         tx.wake_after(std::time::Duration::from_secs_f64(wait.max(0.0)));
     }
@@ -230,7 +230,6 @@ pub(super) fn pane(ui: &Ui, p: Paint, reduced: bool, layer: &mut Vec<El>) -> El 
 /// The pane's one action: the agent writes the steps, so this card is how
 /// to change them.
 fn agent_card(ui: &Ui, p: Paint, reduced: bool) -> El {
-    let mark = spark(&ui.output.spark, p, "spark", SPARK, reduced);
     let copy = if ui.output.prompt_copied {
         examples::copied(p)
     } else {
@@ -249,7 +248,7 @@ fn agent_card(ui: &Ui, p: Paint, reduced: bool) -> El {
         } else {
             tr("Edit with agent")
         },
-        ButtonKind::Primary,
+        ButtonKind::Secondary,
         |ui: &mut Ui, tx: &mut Tx| {
             tx.copy(agent_prompt(None));
             ui.output.prompt_copied = true;
@@ -269,9 +268,7 @@ fn agent_card(ui: &Ui, p: Paint, reduced: bool) -> El {
                     .key("lead")
                     .grow(1.0)
                     .min_w(AGENT_TEXT_MIN)
-                    .gap(12.0)
                     .center_y()
-                    .child(mark)
                     .child(copy),
             )
             .child(
@@ -322,7 +319,7 @@ fn trust_card(ui: &Ui, p: Paint) -> Option<El> {
             .into(),
     );
     let hash = permissions.hash.clone();
-    let allow = button(
+    let allow = row_button(
         p,
         "allow-transformations",
         tr("Allow"),
@@ -335,9 +332,8 @@ fn trust_card(ui: &Ui, p: Paint) -> Option<El> {
                 .key("trust")
                 .px(METRICS.row_px)
                 .py(14.0)
-                .gap(12.0)
                 .center_y()
-                .child(status_dot(p.warning()))
+                .child(lead_mark(status_dot(p.warning())))
                 .child(
                     col()
                         .key("copy")
@@ -359,7 +355,7 @@ fn trust_card(ui: &Ui, p: Paint) -> Option<El> {
                                 .wrap()
                         })),
                 )
-                .child(allow),
+                .child(allow.ml(TRAIL_GAP)),
         ),
     )
 }
@@ -400,22 +396,26 @@ fn every_dictation(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
 /// numbers, emails, and links; anyone who wants verbatim output can switch it
 /// off here.
 fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
-    card(
+    labeled(
         p,
         "clean-up-output",
-        vec![toggle_row(
-            p,
-            "clean-up-what-i-say",
-            tr("Clean up what I say"),
-            tr(
-                "Removes ums, repeats, and self-corrections in English, and writes spoken numbers, emails, and links as text",
-            ),
-            ui.settings.clean_up_what_i_say,
-            |ui: &mut Ui| {
-                let on = !ui.settings.clean_up_what_i_say;
-                ui.update(|settings| settings.clean_up_what_i_say = on);
-            },
-        )],
+        tr("Cleanup"),
+        tr("English only"),
+        vec![
+            icon_toggle_row(
+                p,
+                "clean-up-what-i-say",
+                &ERASER,
+                tr("Clean up what I say"),
+                tr("Removes ums and repeats, and writes numbers, emails, and links as text"),
+                ui.settings.clean_up_what_i_say,
+                |ui: &mut Ui| {
+                    let on = !ui.settings.clean_up_what_i_say;
+                    ui.update(|settings| settings.clean_up_what_i_say = on);
+                },
+            )
+            .into(),
+        ],
     )
 }
 
@@ -514,7 +514,6 @@ fn labeled(p: Paint, key: &str, title: &str, hint: &str, rows: Vec<CardRow>) -> 
         .child(
             row()
                 .key("header-row")
-                .mx(METRICS.row_px)
                 .gap(8.0)
                 .center_y()
                 .child(p.section_label(title).grow(1.0))
@@ -524,33 +523,22 @@ fn labeled(p: Paint, key: &str, title: &str, hint: &str, rows: Vec<CardRow>) -> 
 }
 
 fn step_row(p: Paint, key: &str, index: usize, step: &Step) -> El {
-    let c = &p.k.c;
-    let badge = row()
-        .key("number")
-        .size(STEP_BADGE, STEP_BADGE)
-        .center()
-        .radius(STEP_BADGE / 2.0)
-        .fill(c.layer_02)
-        .child(
-            text((index + 1).to_string())
-                .key("digit")
-                .font(p.k.ty.small_medium)
-                .color(p.muted()),
-        );
+    let badge = step_badge(p, index + 1);
+    // Hex's own steps need no tag; only the person's scripts and the AI
+    // rewrite are marked.
     let tag = match step.runner {
-        Runner::BuiltIn => tone_tag(p, "runner", tr("Built in"), Tone::Neutral),
-        Runner::Script => tone_tag(p, "runner", "JS", Tone::Accent),
-        Runner::Rewrite => tone_tag(p, "runner", "AI", Tone::Accent),
+        Runner::BuiltIn => None,
+        Runner::Script => Some(tone_tag(p, "runner", tr("Custom"), Tone::Neutral)),
+        Runner::Rewrite => Some(tone_tag(p, "runner", "AI", Tone::Accent)),
     };
     row()
         .key(key)
         .min_h(METRICS.row_h_described)
         .px(METRICS.row_px)
         .py(8.0)
-        .gap(12.0)
         .center_y()
         .label(step.title.clone())
-        .child(badge)
+        .child(lead_mark(badge))
         .child(
             col()
                 .key("copy")
@@ -571,7 +559,7 @@ fn step_row(p: Paint, key: &str, index: usize, step: &Step) -> El {
                         .wrap()
                 })),
         )
-        .child(tag)
+        .children(tag.map(|tag| tag.ml(TRAIL_GAP)))
 }
 
 /// Labs › Transform typed text: a shortcut that runs the focused app's
@@ -702,8 +690,7 @@ fn some_apps(ui: &Ui, p: Paint, modes: &[DictationMode]) -> El {
                 .filter(|_| open)
                 .enumerate()
                 .map(|(step, item)| {
-                    step_row(p, &format!("rule{index}-step{step}"), step, item)
-                        .pl(28.0 + METRICS.row_px)
+                    nested(step_row(p, &format!("rule{index}-step{step}"), step, item))
                 }),
         ));
     }
@@ -746,8 +733,8 @@ fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]
         .first()
         .and_then(|name| ui.modes.named_icon(name))
         .map_or_else(
-            || monogram(p, places.first().copied().unwrap_or(&mode.name)),
-            |icon| application_icon("icon", &icon, 24.0),
+            || monogram(p, places.first().copied().unwrap_or(&mode.name), APP_ICON),
+            |icon| application_icon("icon", &icon, APP_ICON),
         );
     let open = ui.output.expanded == Some(index);
     let chevron = if open {
@@ -764,7 +751,6 @@ fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]
         .min_h(METRICS.row_h_described)
         .px(METRICS.row_px)
         .py(8.0)
-        .gap(12.0)
         .center_y()
         .radius(p.k.radius.lg)
         .hover(c.hover)
@@ -776,7 +762,7 @@ fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]
                 Some(index)
             };
         })
-        .child(icon)
+        .child(lead_mark(icon))
         .child(
             col()
                 .key("copy")
@@ -798,7 +784,14 @@ fn app_row(ui: &Ui, p: Paint, index: usize, mode: &DictationMode, steps: &[Step]
                         .truncate(),
                 ),
         )
-        .child(rune::icon(chevron, 16.0).key("chevron").color(c.icon_muted))
+        .child(
+            rune::icon(chevron, 16.0)
+                .key("chevron")
+                .color(c.icon_muted)
+                .ml(TRAIL_GAP)
+                // The glyph, not its box, ends where the rows' controls do.
+                .mr(-CHEVRON_HANG),
+        )
 }
 
 // ---------------------------------------------------------------------------
