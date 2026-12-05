@@ -115,6 +115,13 @@ pub(super) fn own_windows_of(own: &OwnWindowIds) -> OwnWindows {
 /// change at once.
 static OWN_WINDOWS_RECORDED: LazyLock<Arc<AtomicBool>> = LazyLock::new(Arc::default);
 
+/// Explicitly allows (or clears) one Hex overlay window in recordings even
+/// when `capture.show_overlays_in_recordings` is off.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn allow_own_window_in_capture(window: Option<u32>) {
+    scrawl_capture::set_allowed_own_window(window);
+}
+
 /// Lets captures record Hex's own windows, or leaves them out again.
 pub fn record_own_windows(recorded: bool) {
     OWN_WINDOWS_RECORDED.store(recorded, Ordering::Release);
