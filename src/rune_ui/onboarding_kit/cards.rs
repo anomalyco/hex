@@ -356,6 +356,7 @@ pub(crate) fn chat(
         );
     let thread = col()
         .key("thread")
+        .motion_intent(MotionIntent::COMPOSITE)
         .w_full()
         .h(THREAD_H)
         .justify_end()

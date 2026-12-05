@@ -172,8 +172,7 @@ pub(super) fn panel_row(
         .center_y()
         .radius(ROW_RADIUS)
         .role("button")
-        // An enabled row is a button; a disabled one only says what it would
-        // do, and keeps the arrow.
+        // An enabled row is a button; a disabled one keeps the arrow.
         .cursor(if enabled {
             Cursor::Pointer
         } else {
@@ -233,12 +232,13 @@ fn pressed(row_el: El, press: impl Fn(&mut Capsule, &mut Tx) + 'static) -> El {
 }
 
 /// Copy agent prompt and Copy transcript, for the recording or the ready meeting.
-fn copy_rows(p: Paint, capsule: &Capsule, recording: bool) -> Vec<El> {
+fn copy_rows(p: Paint, capsule: &Capsule, recording: bool, ready: bool) -> Vec<El> {
     let live = &capsule.live;
     let presence = |row| capsule.action_presence(row).opacity;
     let copied = |kind| live.copied(kind).then(|| copied_hint(p));
+    let gate = |e: El| if ready { e } else { e.cursor(Cursor::Default) };
     vec![
-        panel_row(
+        gate(panel_row(
             p,
             "copy-prompt",
             &crate::rune_ui::icons::SPARKLES_OUTLINE,
@@ -250,8 +250,8 @@ fn copy_rows(p: Paint, capsule: &Capsule, recording: bool) -> Vec<El> {
             true,
             presence(1),
             |c, tx| c.copy_prompt(tx),
-        ),
-        panel_row(
+        )),
+        gate(panel_row(
             p,
             "copy-all",
             &icons::OUTLINE_COPY,
@@ -262,7 +262,7 @@ fn copy_rows(p: Paint, capsule: &Capsule, recording: bool) -> Vec<El> {
             !recording || !live.entries.is_empty(),
             presence(2),
             |c, tx| c.copy_all(tx),
-        ),
+        )),
     ]
 }
 
@@ -489,10 +489,11 @@ fn result(
     });
     // Reveal the words within the growing surface, never over the copy buttons.
     let summary = col().key("summary-lane").clip_rounded(0.).children(summary);
+    let ready = manifest.is_some();
     let rows = col()
         .key("rows")
         .px(PANEL_PAD)
-        .children(copy_rows(p, capsule, false));
+        .children(copy_rows(p, capsule, false, ready));
     // The lead copy is as far from the title's row as from the next copy.
     let rows = if top {
         rows.pt(ROW_GAP).pb(PANEL_PAD)
@@ -1116,7 +1117,7 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
         let mut action_rows: Vec<El> = super::radar::mute_row(p, capsule, open)
             .into_iter()
             .collect();
-        action_rows.extend(copy_rows(p, capsule, true));
+        action_rows.extend(copy_rows(p, capsule, true, true));
         let rows_box = COPIES_HEIGHT + super::radar::mute_row_height();
         let rows = col()
             .key("rows")
