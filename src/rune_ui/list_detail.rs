@@ -559,8 +559,19 @@ pub(super) fn empty_state(
 
 /// Label and value rows separated by hairlines on the text edges.
 pub(super) fn facts(p: Paint, facts: Vec<(&str, String)>) -> El {
+    facts_with_help(
+        p,
+        facts
+            .into_iter()
+            .map(|(label, value)| (label, value, None))
+            .collect(),
+    )
+}
+
+/// [`facts`] where a row may carry more than its value shows, as a tooltip.
+pub(super) fn facts_with_help(p: Paint, facts: Vec<(&str, String, Option<String>)>) -> El {
     let mut list = col().key("facts");
-    for (index, (label, value)) in facts.into_iter().enumerate() {
+    for (index, (label, value, help)) in facts.into_iter().enumerate() {
         if index > 0 {
             list = list.child(
                 el().key(format!("sep{index}"))
@@ -569,28 +580,30 @@ pub(super) fn facts(p: Paint, facts: Vec<(&str, String)>) -> El {
                     .a11y_hidden(),
             );
         }
-        list = list.child(
-            row()
-                .key(format!("fact{index}"))
-                .py(8.0)
-                .gap(16.0)
-                .child(
-                    text(label)
-                        .key("label")
-                        .font(DESCRIPTION)
-                        .color(p.muted())
-                        .w(METRICS.fact_label_w),
-                )
-                .child(
-                    text(value)
-                        .key("value")
-                        .font(DESCRIPTION)
-                        .color(p.text())
-                        .wrap()
-                        .grow(1.0)
-                        .shrink(),
-                ),
-        );
+        let mut fact = row()
+            .key(format!("fact{index}"))
+            .py(8.0)
+            .gap(16.0)
+            .child(
+                text(label)
+                    .key("label")
+                    .font(DESCRIPTION)
+                    .color(p.muted())
+                    .w(METRICS.fact_label_w),
+            )
+            .child(
+                text(value)
+                    .key("value")
+                    .font(DESCRIPTION)
+                    .color(p.text())
+                    .wrap()
+                    .grow(1.0)
+                    .shrink(),
+            );
+        if let Some(help) = help {
+            fact = fact.help(help);
+        }
+        list = list.child(fact);
     }
     list
 }

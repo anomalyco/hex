@@ -172,7 +172,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Try unfinished features. They may change or break.", "Essayez des fonctionnalités inachevées. Elles peuvent changer ou ne plus fonctionner."),
     ("On while the Hex Microphone driver is installed. Uninstall the driver in Voice Filter to turn it off.", "Activé tant que le pilote Hex Microphone est installé. Désinstallez le pilote dans Filtre vocal pour le désactiver."),
     ("Names in the window you're dictating into help Hex spell them. Never saved", "Les noms de la fenêtre où vous dictez aident Hex à bien les écrire. Jamais enregistrés"),
-    ("When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary. It watches only that field, for up to 5 minutes, and never sends it anywhere.", "Quand vous corrigez un nom dans le texte que Hex vient de coller, Hex ajoute l'orthographe corrigée au vocabulaire. Il ne surveille que ce champ, pendant 5 minutes au plus, et ne l'envoie nulle part."),
+    ("When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary", "Quand vous corrigez un nom dans le texte que Hex vient de coller, Hex ajoute l'orthographe corrigée au vocabulaire"),
     ("Rewrite reads nearby text", "La réécriture lit le texte proche"),
     ("Rewrite uses the text around the cursor to spell names and terms right and fit where it pastes.", "La réécriture utilise le texte autour du curseur pour bien orthographier les noms et les termes et s'adapter au point d'insertion."),
     ("That text goes to the mode's OpenCode model, which may be a cloud provider. Password fields are never read.", "Ce texte va au modèle OpenCode du mode, qui peut être un fournisseur cloud. Les champs de mot de passe ne sont jamais lus."),

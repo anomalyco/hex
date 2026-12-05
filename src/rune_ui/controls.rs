@@ -663,7 +663,8 @@ pub(super) fn copy_row_tagged(
     compact: bool,
 ) -> El {
     let m = METRICS;
-    let height = if description.is_some() && !compact {
+    let described = description.is_some();
+    let height = if described && !compact {
         m.row_h_described
     } else {
         m.row_h
@@ -706,23 +707,26 @@ pub(super) fn copy_row_tagged(
         .label(title)
         .child(match glyph {
             None => copy,
-            Some(glyph) => row()
-                .key("lead")
-                .w(COPY_MIN_WIDTH + METRICS.icon_lead)
-                .min_w(COPY_MIN_WIDTH + METRICS.icon_lead)
-                .grow(1.0)
-                .gap(METRICS.icon_lead - METRICS.icon)
-                // On the title's line, a point low so it reads level with
-                // the words, not centred between a title and its description.
-                .items_start()
-                .child(
-                    rune::icon(glyph, METRICS.icon)
-                        .mt(3.0)
-                        .key("icon")
-                        .color(p.k.c.icon_base)
-                        .a11y_hidden(),
-                )
-                .child(copy),
+            Some(glyph) => {
+                let lead = row()
+                    .key("lead")
+                    .w(COPY_MIN_WIDTH + METRICS.icon_lead)
+                    .min_w(COPY_MIN_WIDTH + METRICS.icon_lead)
+                    .grow(1.0)
+                    .gap(METRICS.icon_lead - METRICS.icon);
+                let icon = rune::icon(glyph, METRICS.icon)
+                    .key("icon")
+                    .color(p.k.c.icon_base)
+                    .a11y_hidden();
+                // Level with the title's words, which sit a little under
+                // their line's middle: beside a lone title, and on the
+                // title's line above a description, never between the two.
+                if described {
+                    lead.items_start().child(icon.mt(4.0)).child(copy)
+                } else {
+                    lead.center_y().child(icon.mt(1.0)).child(copy)
+                }
+            }
         })
         .child(control)
 }

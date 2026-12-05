@@ -28,6 +28,8 @@ use crate::desktop::i18n::{tr, tr_fill};
 
 const SLIDER_WIDTH: f32 = 300.0;
 const WAVE_HEIGHT: f32 = 28.0;
+/// A track's name and, for Original, its play button.
+const TRACK_LABEL_W: f32 = 84.0;
 
 /// A tunable of the live filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -530,26 +532,6 @@ fn try_it(ui: &Ui, p: Paint) -> El {
                 .color(p.text()),
         );
     }
-    let original = demo.playing == Some(DemoPlaybackTrack::You);
-    controls = controls.child(small_button(
-        p,
-        "fun-play-you",
-        if original {
-            tr("Stop")
-        } else {
-            tr("Play original")
-        },
-        move |ui, _| {
-            ask_demo(
-                ui,
-                if original {
-                    DemoRequest::StopPlayback
-                } else {
-                    DemoRequest::Play(DemoPlaybackTrack::You)
-                },
-            )
-        },
-    ));
     let mut record = row().key("record").center_y().gap(8.0).child(
         text(tr("Stays in memory"))
             .key("memory")
@@ -611,21 +593,57 @@ fn waveforms(p: Paint, demo: &DemoSnapshot, applied: VoiceFilterMode) -> El {
         demo.span.start_ms / 1000.0,
         demo.span.end_ms / 1000.0
     );
-    let track = |key: &str, label: &str, accent: bool, peaks: &[f32]| {
+    // Original plays from its own row, as each effect plays from its tile.
+    let original = demo.playing == Some(DemoPlaybackTrack::You);
+    let play_original = rune_kit::IconButton::new(if original {
+        &rune_theme_opencode::icons::STOP
+    } else {
+        &super::controls::PLAY
+    })
+    .variant(rune_kit::IconButtonVariant::Neutral)
+    .control_size(rune_kit::ControlSize::Small)
+    .label(if original {
+        tr("Stop")
+    } else {
+        tr("Play original")
+    })
+    .on_press(move |ui: &mut Ui| {
+        ask_demo(
+            ui,
+            if original {
+                DemoRequest::StopPlayback
+            } else {
+                DemoRequest::Play(DemoPlaybackTrack::You)
+            },
+        )
+    })
+    .build(p.k)
+    .key("fun-play-you");
+    let track = |key: &str, label: &str, accent: bool, peaks: &[f32], play: Option<El>| {
         row()
             .key(key)
             .gap(12.0)
             .center_y()
             .child(
-                text(label)
-                    .key("label")
-                    .font(if accent {
-                        p.k.ty.small_medium
-                    } else {
-                        p.k.ty.small
-                    })
-                    .color(if accent { p.accent() } else { p.faint() })
-                    .w(80.0),
+                row()
+                    .key("name")
+                    .w(TRACK_LABEL_W)
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        text(label)
+                            .key("label")
+                            .font(if accent {
+                                p.k.ty.small_medium
+                            } else {
+                                p.k.ty.small
+                            })
+                            .color(if accent { p.accent() } else { p.faint() })
+                            .truncate()
+                            .shrink()
+                            .min_w(0.0),
+                    )
+                    .children(play),
             )
             .child(
                 canvas(bars(p, peaks, &demo.span, demo.duration_ms, accent))
@@ -679,8 +697,20 @@ fn waveforms(p: Paint, demo: &DemoSnapshot, applied: VoiceFilterMode) -> El {
                         .color(p.faint()),
                 ),
         )
-        .child(track("you", tr("Original"), false, &demo.peaks_you))
-        .child(track("call", mode_label(effect), true, &demo.peaks_call));
+        .child(track(
+            "you",
+            tr("Original"),
+            false,
+            &demo.peaks_you,
+            Some(play_original),
+        ))
+        .child(track(
+            "call",
+            mode_label(effect),
+            true,
+            &demo.peaks_call,
+            None,
+        ));
     if active {
         card = card.child(
             rune_kit::Progress::new(Some(progress))

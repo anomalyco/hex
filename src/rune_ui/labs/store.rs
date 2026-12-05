@@ -1,4 +1,4 @@
-//! The Labs store: a search and the Discover and Turned on tabs in the
+//! The Labs store: a search and the Discover and Enabled tabs in the
 //! title bar, group chips, the newest labs as featured cards, then every
 //! lab as a card in two columns under its group's header. A header folds
 //! its group; a search or chip shows every match open. A card's switch
@@ -38,7 +38,7 @@ const SEARCH_WIDTH: f32 = 220.0;
 /// Between cards, across and down.
 const GAP: f32 = 8.0;
 
-/// Discover and Turned on, beside the title as every pane's views are.
+/// Discover and Enabled, beside the title as every pane's views are.
 pub(in crate::rune_ui) fn tabs(ui: &Ui, p: Paint) -> El {
     let selected = match ui.lab_store.tab {
         Tab::Discover => 0,
@@ -47,7 +47,7 @@ pub(in crate::rune_ui) fn tabs(ui: &Ui, p: Paint) -> El {
     segmented_tx(
         p,
         "labs-tab",
-        &[tr("Discover"), tr("Turned on")],
+        &[tr("Discover"), tr("Enabled")],
         selected,
         |ui: &mut Ui, index: usize, tx: &mut Tx| {
             tx.settle();

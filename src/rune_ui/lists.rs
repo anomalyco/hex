@@ -50,12 +50,15 @@ impl Tone {
 /// copy after it starts where every icon row's title does. A mark is at
 /// most `icon_lead` wide; leave the row no gap after it.
 pub(super) fn lead_mark(mark: El) -> El {
-    // Centred on the title's line, as a row's icon sits.
+    /// A row icon's centre (its 4 pt top margin and half its 16 pt) and a
+    /// point more, so a 20 pt badge reads level with the title beside it.
+    const LEAD_MARK_H: f32 = 26.0;
+    // Centred where a row's icon is: on the title's line, a little low.
     row()
         .key("mark")
         .w(METRICS.icon_lead)
         .min_w(METRICS.icon_lead)
-        .h(22.0)
+        .h(LEAD_MARK_H)
         .self_start()
         .center_y()
         .child(mark)

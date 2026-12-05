@@ -164,7 +164,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Try unfinished features. They may change or break.", "Bitmemiş özellikleri deneyin. Değişebilir veya bozulabilirler."),
     ("On while the Hex Microphone driver is installed. Uninstall the driver in Voice Filter to turn it off.", "Hex Microphone sürücüsü yüklü olduğu sürece açık. Kapatmak için sürücüyü Ses Filtresi'nden kaldırın."),
     ("Names in the window you're dictating into help Hex spell them. Never saved", "Dikte ettiğiniz penceredeki adlar, Hex'in bunları doğru yazmasına yardımcı olur. Asla kaydedilmez"),
-    ("When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary. It watches only that field, for up to 5 minutes, and never sends it anywhere.", "Hex'in az önce yapıştırdığı metinde bir adı düzelttiğinizde Hex, düzeltilmiş yazımı Kelime listesi'ne ekler. Yalnızca o alanı, en fazla 5 dakika boyunca izler ve hiçbir yere göndermez."),
+    ("When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary", "Hex'in az önce yapıştırdığı metinde bir adı düzelttiğinizde Hex, düzeltilmiş yazımı Kelime listesi'ne ekler"),
     ("Rewrite reads nearby text", "Yeniden yazma yakındaki metni okur"),
     ("Rewrite uses the text around the cursor to spell names and terms right and fit where it pastes.", "Yeniden yazma, adları ve terimleri doğru yazmak ve yapıştırdığı yere uymak için imlecin çevresindeki metni kullanır."),
     ("That text goes to the mode's OpenCode model, which may be a cloud provider. Password fields are never read.", "Bu metin, modun OpenCode modeline gider; bu bir bulut sağlayıcısı olabilir. Parola alanları asla okunmaz."),

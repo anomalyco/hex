@@ -45,7 +45,7 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         p,
         "history-retention-row",
         &CLOCK,
-        tr("History retention"),
+        tr("Retention"),
         saved.is_off().then(|| tr("Keeps no new dictations")),
         pick_select(
             ui,
@@ -111,7 +111,7 @@ fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
             p,
             "history-clear",
             tr("Clear…"),
-            ButtonKind::Secondary,
+            ButtonKind::Danger,
             |ui: &mut Ui, _| history::clear(ui),
         )
     };

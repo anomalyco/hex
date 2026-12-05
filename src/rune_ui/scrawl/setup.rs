@@ -36,7 +36,7 @@ pub(in crate::rune_ui) fn setup(ui: &Ui, p: Paint, view: &ScrawlView) -> El {
             None,
             keys_button(ui, p, ShortcutTarget::Capture),
         )];
-        rows.extend(super::how_it_works_steps(p));
+        rows.extend(super::how_it_works_steps(p, true));
         column = column.child(card(p, "setup", rows));
     }
     let mut foot = col().key("foot").center().gap(METRICS.row_px);

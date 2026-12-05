@@ -965,21 +965,35 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
             entry.inference_ms
         }
     );
+    // The parts behind that number, for whoever rests the pointer on it.
+    let mut timings = tr_named(
+        "{audio} ms audio · {inference} ms inference",
+        &[
+            ("audio", &entry.audio_ms.to_string()),
+            ("inference", &entry.inference_ms.to_string()),
+        ],
+    );
+    if entry.total_ms > 0 {
+        timings.push_str(&format!(
+            " · {}",
+            tr_fill("{} ms total", &entry.total_ms.to_string())
+        ));
+    }
     let mut facts = Vec::new();
     if let Some(application) = &entry.application {
-        facts.push((tr("Application"), application.clone()));
+        facts.push((tr("Application"), application.clone(), None));
     }
     if let Some(processing) = &entry.processing {
         let mut summary = format!("{} · {} ms", processing.profile, processing.latency_ms);
         if let Some(fallback) = &processing.fallback {
             summary.push_str(&format!(" · {}", tr_fill("fell back: {}", fallback)));
         }
-        facts.push((tr("Processing"), summary));
+        facts.push((tr("Processing"), summary, None));
     }
     if let Some(model) = model_label(entry.model.as_deref(), entry.language.as_deref()) {
-        facts.push((tr("Speech model"), model));
+        facts.push((tr("Speech model"), model, None));
     }
-    facts.push((tr("Latency"), latency));
+    facts.push((tr("Latency"), latency, Some(timings)));
     let mut body = col().key("detail-body").gap(20.0).child(
         text(entry.final_text.clone())
             .key("final")
@@ -1002,7 +1016,7 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                 ),
         );
     }
-    body = body.child(ld::facts(p, facts));
+    body = body.child(ld::facts_with_help(p, facts));
     if ui.settings.labs.keep_recordings && entry.has_recording() {
         body = body.child(again_section(ui, p, id, layer));
     }

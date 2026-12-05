@@ -159,7 +159,7 @@ pub(super) fn entries(ui: &Ui) -> Vec<Entry> {
             true,
             tr("Learn from corrections"),
             tr(
-                "When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary. It watches only that field, for up to 5 minutes, and never sends it anywhere.",
+                "When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary",
             ),
         );
     }

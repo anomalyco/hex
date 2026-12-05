@@ -120,15 +120,26 @@ fn retention_description(policy: Policy) -> Option<String> {
 }
 
 /// The steps in order: one shortcut taps to start and stop and is held to
-/// draw. The Shortcut row above them shows its keys.
-fn how_it_works_steps(p: Paint) -> Vec<El> {
+/// draw. The Shortcut row above them shows its keys. `brief` keeps each
+/// step to what fits one line of the setup screen's narrow card.
+fn how_it_works_steps(p: Paint, brief: bool) -> Vec<El> {
     // Wayland tells Hex nothing of Shift outside its own windows.
-    let draw_how = if cfg!(not(target_os = "linux")) {
+    let draw_how = if cfg!(not(target_os = "linux")) && !brief {
         tr(
             "While it records, hold the shortcut and move the pointer. No click needed. Shift draws too.",
         )
     } else {
         tr("While it records, hold the shortcut and move the pointer. No click needed.")
+    };
+    let copied = tr("Tap the shortcut again: the annotation is copied, ready to paste");
+    let stop_how = if brief {
+        format!("{copied}.")
+    } else {
+        // What stopping does, then what to do with it.
+        format!(
+            "{copied}. {}.",
+            tr("Paste it anywhere, or click Send to… on the capsule to pick a session"),
+        )
     };
     vec![
         step_row(
@@ -139,24 +150,13 @@ fn how_it_works_steps(p: Paint) -> Vec<El> {
             tr("Tap the shortcut to start recording. Talk as you go."),
         ),
         step_row(p, "how-draw", 2, tr("Draw"), draw_how),
-        step_row(
-            p,
-            "how-stop",
-            3,
-            tr("Stop"),
-            // What stopping does, then what to do with it.
-            &format!(
-                "{}. {}.",
-                tr("Tap the shortcut again: the annotation is copied, ready to paste"),
-                tr("Paste it anywhere, or click Send to… on the capsule to pick a session"),
-            ),
-        ),
+        step_row(p, "how-stop", 3, tr("Stop"), &stop_how),
     ]
 }
 
 /// How it works, always shown.
 fn how_it_works(p: Paint) -> El {
-    section(p, "how", tr("How it works"), how_it_works_steps(p))
+    section(p, "how", tr("How it works"), how_it_works_steps(p, false))
 }
 
 fn scrawl_request(ui: &mut Ui, request: ScrawlRequest) {

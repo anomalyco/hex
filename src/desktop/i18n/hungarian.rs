@@ -164,7 +164,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Try unfinished features. They may change or break.", "Próbálja ki a befejezetlen funkciókat. Megváltozhatnak vagy elromolhatnak."),
     ("On while the Hex Microphone driver is installed. Uninstall the driver in Voice Filter to turn it off.", "Bekapcsolva, amíg a Hex Microphone illesztőprogram telepítve van. A kikapcsoláshoz távolítsa el az illesztőprogramot a Hangszűrőben."),
     ("Names in the window you're dictating into help Hex spell them. Never saved", "A diktálás célablakában lévő nevek segítenek a Hexnek helyesen leírni őket. Soha nem kerül mentésre"),
-    ("When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary. It watches only that field, for up to 5 minutes, and never sends it anywhere.", "Amikor kijavít egy nevet az éppen beillesztett szövegben, a Hex hozzáadja a helyes írásmódot a Szókincshez. Csak azt a mezőt figyeli, legfeljebb 5 percig, és soha nem küldi el sehova."),
+    ("When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary", "Amikor kijavít egy nevet az éppen beillesztett szövegben, a Hex hozzáadja a helyes írásmódot a Szókincshez"),
     ("Rewrite reads nearby text", "Az átfogalmazás a közeli szöveget olvassa"),
     ("Rewrite uses the text around the cursor to spell names and terms right and fit where it pastes.", "Az átfogalmazás a kurzor körüli szöveget használja, hogy helyesen írja a neveket és kifejezéseket, és illeszkedjen a beillesztés helyéhez."),
     ("That text goes to the mode's OpenCode model, which may be a cloud provider. Password fields are never read.", "Ez a szöveg a mód OpenCode-modelljéhez kerül, amely felhőszolgáltató is lehet. A jelszómezőket soha nem olvassa."),
