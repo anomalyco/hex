@@ -24,7 +24,9 @@ mod zoom;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -1051,6 +1053,7 @@ fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
 // ─── Opening, exporting, sending ─────────────────────────────────────────────
 
 static EDITOR: OnceLock<OverlayHandle<Editor>> = OnceLock::new();
+#[cfg(target_os = "macos")]
 static EDITOR_WINDOW: AtomicU32 = AtomicU32::new(0);
 static ANNOTATING_SELF: AtomicBool = AtomicBool::new(false);
 
