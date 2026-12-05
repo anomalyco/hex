@@ -89,6 +89,7 @@ impl Feature {
             Self::AnnotateLastSession => "Suggest the last session",
             Self::AnnotateRepeatSend => "Repeat the last send",
             Self::AnnotateArrowSuggestions => "Arrow keys pick a session",
+            Self::AnnotateEvents => "Capture events for other apps",
             Self::Signature => "Signature",
             Self::DictationStyle => "Dictation style",
             Self::HudHeight => "HUD height",
@@ -359,6 +360,9 @@ impl Feature {
             }
             Self::AnnotateArrowSuggestions => {
                 "Opens a finished capture's top five sessions so the arrow keys and Return send it"
+            }
+            Self::AnnotateEvents => {
+                "Let apps on this computer know when an Annotate capture is ready to read"
             }
             Self::AnnotateRepeatSend => {
                 "Sends a capture to the session you picked for the same site, terminal folder, or app in the last five minutes"

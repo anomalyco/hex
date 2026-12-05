@@ -754,6 +754,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: a finished capture with sessions to offer opens its top five, most likely first; Up and Down move the highlight, Return sends to it (Shift-Return also saves a rule), and Escape or a click away folds the list and gives the keys back to the app in front (macOS)",
     ),
     key(
+        "labs.annotate_events",
+        Kind::Bool,
+        "Labs: GET /annotations/events on the local API streams annotation.finished with the capture's id each time an Annotate capture is written, one subscriber at a time; screenshots and their recordings are not sent (macOS, Linux, Windows)",
+    ),
+    key(
         "labs.screenshot_auto_close",
         Kind::Bool,
         "Labs: with Screenshots on, a shot's or recording's card in the corner closes by itself after resting five seconds with the pointer off it and not open in the editor; Restore Last Capture brings it back, and off, cards stay until closed (macOS)",

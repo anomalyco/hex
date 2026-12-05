@@ -344,6 +344,34 @@ can be regenerated later. Read them from `notes` in `hex meetings show <id>
 rewritten). Subscribing, listing, and showing are read-only: they run no
 command, upload nothing, and write nothing.
 
+## Annotate capture events (`GET /annotations/events`)
+
+Labs › Capture events for other apps (`labs.annotate_events`, off by
+default). Same local API, discovery, and bearer token. Code:
+`src/local_api/annotation_events.rs` (route and hub), published from
+`src/capture_host/outcomes.rs` when an Annotate capture settles as written.
+
+Server-sent events with `: keep-alive` comments every 15 s. Once per Annotate
+capture, after its `.hexannotation` bundle is written:
+
+```text
+data: {"type":"annotation.finished","id":"<bundle name>"}
+```
+
+The id is the bundle's folder name, the `id` that `hex annotate list --json`
+reports. Only the id is sent: no transcript, marks, images, or path. Read the
+rest with `hex annotate show <id> --json`, or with Labs › Agent tools for
+captures on, `hex annotate inspect|zoom|frames <id> --json`. Screenshots,
+their recordings, and discarded, cancelled, or failed captures send nothing.
+
+With the lab off the route answers `403 annotation-events-disabled`, and
+nothing is published. One subscriber at a time; a second answers
+`409 subscriber-busy`. Nothing is queued while nobody listens (and at most 16
+wait for a slow subscriber), so a client that reconnects should run
+`hex annotate list --json` to catch up. The stream ends when Hex quits or the
+client leaves. `hex service` serves the route but records no captures, so it
+never sends one.
+
 ## Active meeting levels (`GET /meetings/active/levels`)
 
 Labs › Meeting status in the API (`labs.meeting_api_status`, off by

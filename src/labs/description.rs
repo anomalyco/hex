@@ -246,6 +246,9 @@ impl Feature {
             Self::AnnotateArrowSuggestions => {
                 "When a capture finishes and Hex has sessions to offer, the capsule opens with up to five of them, most likely first and the best one highlighted. Up and Down move the highlight, Return sends the capture there, Shift-Return also saves a rule, and Escape or a click elsewhere folds the list. While the list is open those keys go to Hex and not to the app in front; everything else you type still reaches the app (macOS)"
             }
+            Self::AnnotateEvents => {
+                "For apps using Hex's local API: GET /annotations/events sends annotation.finished with the capture's id each time an Annotate capture is written, so an app or coding agent can read it with hex annotate show instead of watching the captures folder. Only the id leaves Hex, never words, marks, or pictures. One app listens at a time, and nothing is kept for one that connects later. Screenshots and their recordings are not sent. Off, the stream answers 403"
+            }
             Self::Signature => {
                 "Each normal dictation pastes with your signature on its own line at the end, and Paste Last and History keep the same text; not added to raw, printed, or API output"
             }

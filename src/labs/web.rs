@@ -23,6 +23,7 @@ impl Feature {
                     | Self::AnnotateLastSession
                     | Self::AnnotateRepeatSend
                     | Self::AnnotateArrowSuggestions
+                    | Self::AnnotateEvents
                     | Self::ScreenshotAutoClose
                     | Self::UnifiedCapture
             )
@@ -140,6 +141,7 @@ mod tests {
             Feature::AnnotateLastSession,
             Feature::AnnotateRepeatSend,
             Feature::AnnotateArrowSuggestions,
+            Feature::AnnotateEvents,
             Feature::ScreenshotAutoClose,
             Feature::UnifiedCapture,
         ] {
