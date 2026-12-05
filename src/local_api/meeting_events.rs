@@ -114,7 +114,7 @@ pub(super) fn stream(stream: &mut TcpStream, subscription: Subscription, context
 
 /// Whether the client closed its end; it never sends anything after the
 /// request.
-fn client_closed(stream: &TcpStream) -> bool {
+pub(super) fn client_closed(stream: &TcpStream) -> bool {
     if stream.set_nonblocking(true).is_err() {
         return true;
     }

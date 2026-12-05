@@ -166,6 +166,13 @@ pub fn annotate_repeat_send() -> bool {
     feature_on(Feature::AnnotateRepeatSend)
 }
 
+/// Labs › Capture events for other apps: `GET /annotations/events` names
+/// each written Annotate capture (read as a subscriber connects and as each
+/// capture is written).
+pub fn annotate_events() -> bool {
+    feature_on(Feature::AnnotateEvents)
+}
+
 /// Labs › Arrow keys pick a session: a finished capture opens its top
 /// sessions and takes the arrow keys, Return and Escape for them (macOS;
 /// read on every poll of the capsule).

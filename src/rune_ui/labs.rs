@@ -998,6 +998,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
             Feature::AnnotateRepeatSend,
             Some(Pane::Annotate.icon()),
         ));
+        rows.push(row(Feature::AnnotateEvents, Some(&TERMINAL)));
         let locked = crate::policy::Policy::current().locks(crate::policy::Lock::Annotate);
         rows.push(Row {
             lab: Lab::Annotate,
@@ -1139,6 +1140,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::AnnotateLastSession => "lab-annotate-last-session",
         Feature::AnnotateRepeatSend => "lab-annotate-repeat-send",
         Feature::AnnotateArrowSuggestions => "lab-annotate-arrow-suggestions",
+        Feature::AnnotateEvents => "lab-annotate-events",
         Feature::OpenCodeInWsl => "lab-opencode-in-wsl",
         Feature::YoloMode => "lab-yolo-mode",
         Feature::ApiProcessing => "lab-api-processing",

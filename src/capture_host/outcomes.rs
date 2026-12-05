@@ -448,11 +448,23 @@ impl Outcomes {
     }
 
     pub(super) fn settle(&mut self, bundle: PathBuf, end: CaptureEnd) {
-        let discarded = self
-            .find(&bundle)
-            .is_some_and(|unfinished| matches!(unfinished.phase, UnfinishedPhase::Discarded));
+        let (discarded, clip) = self.find(&bundle).map_or((false, false), |unfinished| {
+            (
+                matches!(unfinished.phase, UnfinishedPhase::Discarded),
+                unfinished.clip,
+            )
+        });
         self.unfinished
             .retain(|unfinished| unfinished.bundle != bundle);
+        // Labs › Capture events for other apps names each kept Annotate
+        // capture once written; Screenshots' recordings are not announced.
+        if !discarded
+            && !clip
+            && matches!(end, CaptureEnd::Written { .. })
+            && let Some(id) = bundle.file_name().and_then(|name| name.to_str())
+        {
+            crate::local_api::publish_annotation_finished(id);
+        }
         if !discarded {
             self.last = Some(SettledCapture::from_end(bundle, end));
         }
