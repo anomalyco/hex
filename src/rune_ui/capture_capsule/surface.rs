@@ -244,8 +244,7 @@ pub(crate) enum Id {
     Ask,
     Search,
     Inspect,
-    /// The open capsule's field.
-    Field,
+    /// A destination in the list below the capsule.
     Row(usize),
     /// The recording's pen, lit while drawing; a click toggles drawing.
     Pen,
@@ -288,7 +287,6 @@ impl Id {
             Id::Ask => "ask",
             Id::Search => "search",
             Id::Inspect => "inspect",
-            Id::Field => "field",
             Id::Row(_) => "row",
             Id::Pen => "pen",
             Id::Source => "source",
@@ -323,9 +321,6 @@ impl Id {
             || (self == Id::Ask && self_active);
         match (self, next) {
             (Id::Done, Id::Why) => CHIP_GAP,
-            // The field's well starts the label's trail after it: 12 pt,
-            // as the lead's inset is.
-            (Id::Done | Id::Why, Id::Field) => 0.0,
             // Button fills (Paste, Undo, Allow, Restart Hex, Try again)
             // start 16 pt after the words, as far as the lead sits from the
             // wall and ✕ from the other: the words' trail, this, and the
@@ -368,7 +363,6 @@ impl Id {
             Id::Record => 8,
             Id::Cancel | Id::Keep => 9,
             Id::Finish | Id::Discard => 10,
-            Id::Field => 11,
             Id::Always => 12,
             Id::Undo => 13,
             Id::Split => 14,
@@ -680,7 +674,7 @@ pub(crate) fn layout_at(
         Pres::Done(done) => done_items(done, &mut raw),
     }
     let gap_after = |i: usize| raw[i].0.gap_before(raw[i].3, raw[i + 1].0, raw[i + 1].3);
-    let mut widths: Vec<f32> = raw.iter().map(|r| r.2).collect();
+    let widths: Vec<f32> = raw.iter().map(|r| r.2).collect();
     let span = |widths: &[f32], from: usize| -> f32 {
         widths[from..].iter().sum::<f32>()
             + (from..raw.len().saturating_sub(1))
@@ -706,10 +700,7 @@ pub(crate) fn layout_at(
         0.0
     };
     let mut spread = 0.0;
-    if let Some(field) = raw.iter().position(|r| r.0 == Id::Field) {
-        let grow = (LIST_W - 2.0 * ISLAND_INSET - span(&widths, 0)).max(0.0);
-        widths[field] += grow;
-    } else if min_w > 0.0 && raw.last().is_some_and(|r| r.0 == Id::Close) {
+    if min_w > 0.0 && raw.last().is_some_and(|r| r.0 == Id::Close) {
         spread = (min_w - 2.0 * ISLAND_INSET - span(&widths, 0)).max(0.0);
     }
     let (l, r) = if held_row {

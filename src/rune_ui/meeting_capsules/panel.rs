@@ -14,7 +14,7 @@ use finished::discard_confirm;
 pub(super) use finished::ready;
 use finished::ready_height;
 #[cfg(test)]
-pub(super) use peek::{LINK_FOOT, PEEK_FOOT, WORDS_FOOT};
+pub(super) use peek::LINK_FOOT;
 
 /// What a recording says beside its meter, in place of its title.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -393,22 +393,16 @@ fn result(
                     (REST_HEIGHT - crate::rune_hud::dot_scope::PLATE_HEIGHT) / 2.,
                 )
             }))
-            // The recording's clock, so the time is the same node. Capture
-            // has ended: the dot fades where it was and the time stays put.
+            // Keep the recording's clock node so its time stays put.
             .child(
-                row()
-                    .key("clock")
-                    .gap(METER_GAP)
-                    .center_y()
-                    .children(SHOWS_REC_DOT.then(|| rec_dot(p).opacity(0.)))
-                    .child(
-                        text(format_elapsed(duration))
-                            .key("elapsed")
-                            .w(timer_text_width(duration / 1_000))
-                            .align(Align::End)
-                            .font(p.clock())
-                            .color(p.muted()),
-                    ),
+                row().key("clock").gap(METER_GAP).center_y().child(
+                    text(format_elapsed(duration))
+                        .key("elapsed")
+                        .w(timer_text_width(duration / 1_000))
+                        .align(Align::End)
+                        .font(p.clock())
+                        .color(p.muted()),
+                ),
             )
     });
     let close = row()
@@ -619,9 +613,9 @@ fn timer_text_width(seconds: u64) -> f32 {
     }
 }
 
-/// The time's width at `seconds`, dot and gap included.
+/// The time's width at `seconds`.
 fn timer_width(seconds: u64) -> f32 {
-    timer_text_width(seconds) + DOT_ROOM
+    timer_text_width(seconds)
 }
 
 /// Only grow the compact header for a notice or an hour clock.
@@ -752,29 +746,15 @@ pub(super) fn meter(p: Paint, capsule: &Capsule, shown: &Recording) -> El {
         .transition(Transition::none())
         .child(waveform::slot(field_width(capsule)))
         .child(
-            row()
-                .key("clock")
-                .gap(METER_GAP)
-                .center_y()
-                .children(SHOWS_REC_DOT.then(|| rec_dot(p)))
-                .child(
-                    text(elapsed)
-                        .key("elapsed")
-                        .w(timer_text_width(seconds))
-                        .align(Align::End)
-                        .font(p.clock())
-                        .color(p.muted()),
-                ),
+            row().key("clock").gap(METER_GAP).center_y().child(
+                text(elapsed)
+                    .key("elapsed")
+                    .w(timer_text_width(seconds))
+                    .align(Align::End)
+                    .font(p.clock())
+                    .color(p.muted()),
+            ),
         )
-}
-
-/// The red dot before a recording's time.
-fn rec_dot(p: Paint) -> El {
-    el().key("rec-dot")
-        .size(REC_DOT, REC_DOT)
-        .radius(REC_DOT / 2.)
-        .fill(p.danger())
-        .a11y_hidden()
 }
 
 /// The open recording's rows: its header, Stop, any notice, optional Radar mute, and the copies.
@@ -1330,9 +1310,14 @@ pub(super) fn agent_prompt(hex: &str, id: &str, title: &str, recording: Option<u
 /// stays at its largest, and only the `.hit()` pill takes the pointer.
 pub(super) fn recording_window_size(open: Option<f32>, shown: Option<&Recording>) -> (f32, f32) {
     if cfg!(target_os = "windows") {
-        match open {
+        let (w, h) = match open {
             Some(foot) => open_window(shown, foot),
             None => rest_window(shown),
+        };
+        if crate::labs::meeting_radar() {
+            (w.max(RECORDING_WINDOW.0), h + super::radar::WINDOW_EXTRA)
+        } else {
+            (w, h)
         }
     } else {
         RECORDING_WINDOW
@@ -1525,8 +1510,6 @@ mod tests {
         // The 150 pt pill (its field and the time) and its inset.
         assert_eq!(rest(), (158., 44.));
         assert_eq!(open(), (260., 184.));
-        // With words, the foot is their last lines.
-        assert_eq!(open_window(None, peek::PEEK_FOOT), (260., 216.));
         // The discard question fits inside the open window.
         assert!(CONFIRM_HEIGHT + 2. * CAPSULE_INSET <= open().1);
         // "Started automatically" waits for the open panel: the resting pill

@@ -20,6 +20,7 @@ pub(crate) mod bar_place;
 mod canvas;
 #[cfg(all(test, target_os = "macos"))]
 mod perf_tests;
+mod presentation;
 pub(crate) mod unified;
 mod unified_bar;
 #[cfg(all(test, target_os = "macos"))]
@@ -794,9 +795,14 @@ impl PickerState {
         self.set_unified_drag(false);
         self.reset_unified_over();
         self.place_bar(display_id, display);
-        self.scene.on = false;
+        self.scene.on = self.unified.is_some();
         self.restage();
-        self.lifecycle = Lifecycle::Opening;
+        self.lifecycle = if self.unified.is_some() {
+            Lifecycle::Open
+        } else {
+            Lifecycle::Opening
+        };
+        self.looked = self.now;
         tx.instant();
         tx.wake_after(Duration::ZERO);
         true
@@ -907,9 +913,13 @@ impl PickerState {
                         if let Some(pointer) = self.aim.as_ref().and_then(|a| a.pointer) {
                             self.camera.set(self.pointer_offset(pointer));
                         }
-                        self.scene.on = false;
+                        self.scene.on = self.unified.is_some();
                         self.restage();
-                        self.lifecycle = Lifecycle::Opening;
+                        self.lifecycle = if self.unified.is_some() {
+                            Lifecycle::Open
+                        } else {
+                            Lifecycle::Opening
+                        };
                         tx.instant();
                         tx.wake_after(Duration::ZERO);
                     }
@@ -1050,6 +1060,7 @@ pub(crate) fn poll(s: &mut PickerState, now: f64, tx: &mut Tx) -> bool {
         }
         if let Some(overlay) = &s.overlay {
             if shown {
+                presentation::observe(overlay);
                 overlay.show();
             } else {
                 overlay.hide();

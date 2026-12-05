@@ -11,6 +11,22 @@ use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE};
 use crate::capture_host::CaptureTarget;
 
 fn noop(_: BarAction) {}
+
+#[test]
+fn unified_opens_opaque_on_its_first_frame() {
+    let mut s = unified_state(
+        classic::aim(Mode::Area, [200.0, 200.0]),
+        sample_bar(Purpose::Shot, true),
+    );
+    s.lifecycle = super::Lifecycle::Closed;
+    s.scene.on = false;
+    let mut tx = rune::Tx::default();
+    assert!(s.follow(&mut tx));
+    assert_eq!(s.lifecycle, super::Lifecycle::Open);
+    assert!(s.scene.on);
+    let rt = runtime(s, true);
+    assert_eq!(rt.presented("unified-island").unwrap().1, 1.0);
+}
 fn empty_mics() -> Vec<String> {
     Vec::new()
 }
