@@ -1016,7 +1016,7 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                 ),
         );
     }
-    body = body.child(ld::facts_with_help(p, facts));
+    body = body.child(ld::facts(p, facts));
     if ui.settings.labs.keep_recordings && entry.has_recording() {
         body = body.child(again_section(ui, p, id, layer));
     }

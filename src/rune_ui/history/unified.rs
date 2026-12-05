@@ -532,10 +532,10 @@ fn file_detail(ui: &Ui, p: Paint, entry: &Listed) -> El {
     let mut facts = Vec::new();
     if let Listed::Annotated(annotation) = entry {
         if let Some(app) = &annotation.app {
-            facts.push((tr("Application"), app.clone()));
+            facts.push((tr("Application"), app.clone(), None));
         }
         if let Some(sent) = &annotation.sent_to {
-            facts.push((tr("Sent to"), sent.clone()));
+            facts.push((tr("Sent to"), sent.clone(), None));
         }
     }
     body = body.child(ld::facts(p, facts));
