@@ -362,7 +362,9 @@ starts a new recording.
 meeting, the id `meeting.id` in `hex status --json` and `hex meetings list
 --json` print: a different meeting recording, or one still starting (it has no
 id yet), is left running and the stop answers `meeting-mismatch` (exit 1), so a
-caller's late stop never ends the next meeting. Without `--id` it stops
+caller's late stop never ends the next meeting. The recorder checks the id
+again when it stops, so a meeting that ends and is followed by another between
+the two checks keeps the new one running. Without `--id` it stops
 whatever is recording, as before.
 
 `meetings delete <id>` is the Meetings pane's Delete, carried out by the
