@@ -459,11 +459,16 @@ mod tests {
         assert_eq!(json["cells"][1]["time"], "0:09.681");
         let marked = zoom_json(Some(json!({ "id": "m2" })), &sheet);
         assert_eq!(marked["mark"]["id"], "m2");
-        let paths = [PathBuf::from(r"C:\Users\a b\zoom\range-0-500\frame-001.png")];
+        let paths = [PathBuf::from(
+            r"C:\Users\a b\zoom\range-0-500\frame-001.png",
+        )];
         let json = frames_json(0, 500, 4, &paths);
         assert_eq!(json["fps"], 4);
         assert_eq!(json["to_ms"], 500);
-        assert_eq!(json["paths"][0], r"C:\Users\a b\zoom\range-0-500\frame-001.png");
+        assert_eq!(
+            json["paths"][0],
+            r"C:\Users\a b\zoom\range-0-500\frame-001.png"
+        );
         let printed: serde_json::Value = serde_json::from_str(&pretty(&json).unwrap()).unwrap();
         assert_eq!(printed, json);
     }

@@ -1618,12 +1618,21 @@ mod tests {
         };
         let ours = || active_recording(None, false, None);
         // A late stop for the last meeting never ends the next one.
-        assert!(!stop(ours(), ControllerCommand::StopMeeting("1690000000000".into())));
+        assert!(!stop(
+            ours(),
+            ControllerCommand::StopMeeting("1690000000000".into())
+        ));
         // Nor one still starting, which has no id yet.
         let mut starting = ours();
         starting.id = None;
-        assert!(!stop(starting, ControllerCommand::StopMeeting("1700000000000".into())));
-        assert!(stop(ours(), ControllerCommand::StopMeeting("1700000000000".into())));
+        assert!(!stop(
+            starting,
+            ControllerCommand::StopMeeting("1700000000000".into())
+        ));
+        assert!(stop(
+            ours(),
+            ControllerCommand::StopMeeting("1700000000000".into())
+        ));
         assert!(stop(ours(), ControllerCommand::Stop));
     }
 
