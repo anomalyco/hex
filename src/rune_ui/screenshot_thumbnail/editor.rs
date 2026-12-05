@@ -634,6 +634,7 @@ impl Editor {
             marks: self.marks.clone(),
             crop: self.crop,
         };
+        let source_file = self.file.clone();
         if let Out::Send(dest) = &out {
             self.note(tr_fill("Sending to {}…", &dest.name), tx);
         }
@@ -642,7 +643,20 @@ impl Editor {
         let spawned = std::thread::Builder::new()
             .name("hex-screenshot-export".into())
             .spawn(move || {
-                let result = job.png().and_then(|png| deliver(&out, &png, &words));
+                let result = (|| {
+                    let mut job = job;
+                    if job.rgba.is_empty()
+                        && let Some(file) = source_file.as_deref()
+                    {
+                        let decoded = export::decode(file)?;
+                        job.image = decoded.image;
+                        job.rgba = decoded.rgba;
+                        job.size = decoded.size;
+                        job.scale = decoded.scale;
+                    }
+                    let png = job.png()?;
+                    deliver(&out, &png, &words)
+                })();
                 let Some(overlay) = overlay else {
                     return;
                 };
@@ -1027,6 +1041,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
             exclude_from_capture: true,
             input: OverlayInput::Regions,
             keys: KeyPolicy::OnDemand,
+            prewarm: cfg!(target_os = "macos"),
             ..Default::default()
         })
         .release_gpu_when_hidden()
@@ -1040,6 +1055,33 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
     let _ = EDITOR.set(overlay);
 }
 
+/// The already-decoded picture and display geometry a thumbnail card hands
+/// to the editor so the zoom flight starts on the next frame with zero disk
+/// decode wait; the full-resolution PNG or recording filmstrip upgrades it in
+/// the background.
+pub(crate) struct CardPreview {
+    pub(crate) image: rune::Image,
+    /// Full-resolution picture dimensions in pixels so the editor computes the
+    /// exact destination panel rect before disk decode finishes.
+    pub(crate) size: [u32; 2],
+    pub(crate) scale: f32,
+    pub(crate) display_id: Option<u32>,
+    pub(crate) screen: [f32; 2],
+}
+
+fn pin_display(overlay: &OverlayHandle<Editor>, display_id: Option<u32>) {
+    #[cfg(target_os = "macos")]
+    let target = display_id.map_or(rune::DisplayTarget::UnderPointer, |id| {
+        rune::DisplayTarget::Native(rune::NativeDisplayId::MacOS(id))
+    });
+    #[cfg(not(target_os = "macos"))]
+    let target = {
+        let _ = display_id;
+        rune::DisplayTarget::UnderPointer
+    };
+    overlay.set_display(target);
+}
+
 /// Opens the Screenshots recording `movie`, with the `words` said over it,
 /// to trim, in place of anything open. Safe from any thread; reads its
 /// frames on its own.
@@ -1050,7 +1092,7 @@ pub(crate) fn open_recording(movie: PathBuf, words: Vec<clip::Word>) {
 
 /// [`open_recording`] from card `from`, whose picture flies up into the
 /// editor.
-pub(crate) fn open_recording_from(movie: PathBuf, words: Vec<clip::Word>, from: Option<From>) {
+fn open_recording_from(movie: PathBuf, words: Vec<clip::Word>, from: Option<From>) {
     let Some(overlay) = EDITOR.get().cloned() else {
         zoom::unopened(from);
         return;
@@ -1080,14 +1122,106 @@ pub(crate) fn open_recording_from(movie: PathBuf, words: Vec<clip::Word>, from: 
                     clip.player = Some(player);
                     clip.live = true;
                 }
+                pin_display(&handle, None);
                 handle.show();
                 handle.request_keys();
                 tx.animated();
+                tx.wake_after(Duration::ZERO);
             });
         });
     if let Err(error) = spawned {
         tracing::warn!(%error, "could not open the recording editor");
         zoom::unopened(from);
+    }
+}
+
+/// Opens a recording card immediately using its in-memory first frame so the
+/// zoom flight starts with zero probe/filmstrip wait, then upgrades the
+/// filmstrip and high-res poster in place once `clip::load` finishes.
+pub(crate) fn open_recording_from_card(
+    movie: PathBuf,
+    duration_ms: u64,
+    words: Vec<clip::Word>,
+    preview: CardPreview,
+    from: From,
+) {
+    let Some(overlay) = EDITOR.get().cloned() else {
+        zoom::unopened(Some(from));
+        return;
+    };
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+    let preview_shot = Shot {
+        image: preview.image.clone(),
+        rgba: Arc::new(Vec::new()),
+        size: preview.size,
+        scale: preview.scale,
+    };
+    let mut initial_clip = Clip::new(
+        movie.clone(),
+        duration_ms.max(1),
+        vec![(
+            0,
+            Shot {
+                image: preview.image,
+                rgba: Arc::new(Vec::new()),
+                size: preview.size,
+                scale: preview.scale,
+            },
+        )],
+        words.clone(),
+    );
+    initial_clip.poster = Some(preview_shot);
+    initial_clip.pixels = preview.size;
+    let handle = overlay.clone();
+    overlay.update(move |s, tx| {
+        *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        s.load_clip(initial_clip, preview.screen);
+        s.generation = generation;
+        s.zoom = Some(zoom::Zoom::new(from));
+        if let Some(clip) = &mut s.clip {
+            let player = rune::Player::file(clip.movie.clone());
+            player.set_muted(false);
+            player.preload();
+            clip.player = Some(player);
+            clip.live = true;
+        }
+        pin_display(&handle, preview.display_id);
+        handle.show();
+        handle.request_keys();
+        tx.animated();
+        tx.wake_after(Duration::ZERO);
+    });
+    let bg_overlay = overlay.clone();
+    let spawned = std::thread::Builder::new()
+        .name("hex-recording-editor".into())
+        .spawn(move || {
+            let loaded = match clip::load(movie.clone(), words) {
+                Ok(clip) => clip,
+                Err(error) => {
+                    tracing::warn!(%error, movie = %movie.display(), "could not load recording filmstrip");
+                    return;
+                }
+            };
+            bg_overlay.update(move |s, tx| {
+                if !s.on || s.generation != generation {
+                    return;
+                }
+                if let Some(existing) = &mut s.clip {
+                    let was_playing = existing.playing;
+                    let at_ms = existing.at_ms.min(loaded.duration_ms);
+                    let player = existing.player.take();
+                    let live = existing.live;
+                    *existing = loaded;
+                    existing.player = player;
+                    existing.live = live;
+                    existing.playing = was_playing;
+                    existing.at_ms = at_ms;
+                    tx.wake_after(Duration::ZERO);
+                }
+            });
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not spawn recording filmstrip loader");
     }
 }
 
@@ -1099,8 +1233,64 @@ pub(crate) fn open_with(path: PathBuf, words: String) {
     open_from(path, words, None);
 }
 
+/// Opens a screenshot card immediately using its in-memory preview image so
+/// the zoom flight starts on the next frame with zero PNG decode wait, then
+/// swaps in the full-resolution decoded PNG in place.
+pub(crate) fn open_from_card(path: PathBuf, preview: CardPreview, from: From) {
+    let Some(overlay) = EDITOR.get().cloned() else {
+        zoom::unopened(Some(from));
+        return;
+    };
+    let generation = GENERATION.fetch_add(1, Ordering::Relaxed);
+    let preview_shot = Shot {
+        image: preview.image,
+        rgba: Arc::new(Vec::new()),
+        size: preview.size,
+        scale: preview.scale,
+    };
+    let handle = overlay.clone();
+    let file_for_ui = path.clone();
+    overlay.update(move |s, tx| {
+        s.load(preview_shot, preview.screen);
+        s.zoom = Some(zoom::Zoom::new(from));
+        s.file = Some(file_for_ui.clone());
+        s.words.clear();
+        s.listen = Listen::Idle;
+        s.waiting = None;
+        s.generation = generation;
+        *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, file_for_ui));
+        pin_display(&handle, preview.display_id);
+        handle.show();
+        handle.request_keys();
+        tx.animated();
+        tx.wake_after(Duration::ZERO);
+    });
+    let bg_overlay = overlay.clone();
+    let spawned = std::thread::Builder::new()
+        .name("hex-screenshot-editor".into())
+        .spawn(move || {
+            let shot = match export::decode(&path) {
+                Ok(shot) => shot,
+                Err(error) => {
+                    tracing::warn!(%error, path = %path.display(), "could not decode full screenshot");
+                    return;
+                }
+            };
+            bg_overlay.update(move |s, tx| {
+                if !s.on || s.generation != generation {
+                    return;
+                }
+                s.shot = Some(shot);
+                tx.wake_after(Duration::ZERO);
+            });
+        });
+    if let Err(error) = spawned {
+        tracing::warn!(%error, "could not spawn full screenshot decoder");
+    }
+}
+
 /// [`open_with`] from card `from`, whose shot flies up into the editor.
-pub(crate) fn open_from(path: PathBuf, words: String, from: Option<From>) {
+fn open_from(path: PathBuf, words: String, from: Option<From>) {
     let Some(overlay) = EDITOR.get().cloned() else {
         zoom::unopened(from);
         return;
@@ -1128,9 +1318,11 @@ pub(crate) fn open_from(path: PathBuf, words: String, from: Option<From>) {
                 s.generation = GENERATION.fetch_add(1, Ordering::Relaxed);
                 *OPEN.lock().unwrap_or_else(|e| e.into_inner()) =
                     Some((s.generation, s.file.clone().unwrap()));
+                pin_display(&handle, None);
                 handle.show();
                 handle.request_keys();
                 tx.animated();
+                tx.wake_after(Duration::ZERO);
             });
         });
     if let Err(error) = spawned {

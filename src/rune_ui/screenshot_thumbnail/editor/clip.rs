@@ -13,7 +13,7 @@ use crate::app_settings::{ExportSize, RecordingQuality};
 /// Frames along the filmstrip, read when the recording opens.
 pub(super) const FRAMES: usize = 12;
 /// Filmstrip frame long edge, in pixels (also used for 2×2 contact sheets).
-pub(super) const FRAME_PX: u32 = 960;
+pub(crate) const FRAME_PX: u32 = 960;
 /// Full-resolution poster frame long edge for crisp Retina preview and zoom flight.
 #[cfg(target_os = "macos")]
 pub(super) const POSTER_PX: u32 = 2560;

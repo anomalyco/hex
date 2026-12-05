@@ -21,7 +21,7 @@ const REST: f32 = 0.2;
 const REST_V: f32 = 4.0;
 /// The most time one step covers, so a stalled frame slows the flight
 /// rather than skipping it.
-const MAX_STEP: f64 = 1.0 / 20.0;
+const MAX_STEP: f64 = 1.0 / 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Flight {
