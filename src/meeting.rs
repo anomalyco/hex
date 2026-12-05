@@ -213,6 +213,12 @@ pub enum MeetingRequest {
         title: Option<String>,
     },
     Stop,
+    /// Stop the recording only if it is meeting `id`; any other recording,
+    /// or one still starting without an id, keeps going. The recorder checks
+    /// this itself, so a stop that raced a new recording never ends it.
+    StopMeeting {
+        id: String,
+    },
     /// Start a manual meeting when idle, or stop the active recording
     /// (Labs › Meeting shortcut).
     Toggle,
