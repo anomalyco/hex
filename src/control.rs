@@ -717,6 +717,11 @@ pub struct MeetingReport {
     pub id: Option<String>,
     pub title: Option<String>,
     pub elapsed_seconds: Option<u64>,
+    /// While recording or stopping with Labs › Meeting status in the API
+    /// on: when the recording started, in Unix epoch milliseconds, the same
+    /// on every poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
     /// While `transcribing` with Labs › Meeting status in the API on: how
     /// much of the recording the final transcript has covered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
