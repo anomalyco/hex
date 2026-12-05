@@ -333,13 +333,16 @@ with that switch's name. `inspect [<capture>]` prints `summary.md`; `--marks`
 prints one line per mark (`#2 ✎② 0:09 circled · m2`), or `No marks`; `--json`
 prints `annotation.json` (or legacy `scrawl.json`) pretty, or with `--marks` the marks as a JSON array.
 `zoom [<capture>] (--at <M:SS|secs|phrase> | --mark <n|id> [--frame N])
-[--span secs] [--frames N] [--full]` writes a dense sheet of frames around
+[--span secs] [--frames N] [--full] [--json]` writes a dense sheet of frames around
 that moment into `<bundle>/zoom/` and prints its path, `0:09.500 → 0:11.500,
 12 frames: #1 0:09.500, …`, and `Said: “…”` when anything was said over the
 window; for a mark it prints the mark's line first. `frames [<capture>]
---from <M:SS|secs> --to <M:SS|secs> [--fps 4]` writes one PNG per frame into
+--from <M:SS|secs> --to <M:SS|secs> [--fps 4] [--json]` writes one PNG per frame into
 `<bundle>/zoom/range-*/`, clamped to the recording's length and at most 240
-frames a call, and prints each path. `skill` prints the
+frames a call, and prints each path. With `--json`, `zoom` prints one object
+(`path`, `from_ms`, `to_ms`, `cells` of `index`/`time_ms`/`time`, `said`, and
+`mark` as `inspect --marks --json` gives it or `null`) and `frames` prints
+`from_ms`, `to_ms`, `fps`, and `paths`; without it the text is unchanged. `skill` prints the
 [`hex-annotate`](../skills/hex-annotate/SKILL.md) skill this Hex ships: the
 same guide the Annotate pane's Agents section writes into a coding agent's
 folder while Labs › Install agent skill from Annotate is on.

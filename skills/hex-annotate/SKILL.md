@@ -78,6 +78,7 @@ hex annotate zoom <capture> --at "the width changes"   # …or a phrase from it
 hex annotate zoom <capture> --mark 2       # …or one mark, drawn whole
 hex annotate zoom <capture> --mark 1 --frame 4         # ✎① of keyframe #4
 hex annotate frames <capture> --from 0:04 --to 0:06 --fps 4
+hex annotate zoom <capture> --at 0:21 --json             # zoom or frames as JSON
 hex annotate skill                         # this guide, from the installed Hex
 ```
 
@@ -121,6 +122,11 @@ the whole screen instead of the bundle's auto-crop. `--at` takes a time
 mark's number from the summary or its id (`m2`), and `--frame` says which
 keyframe's `✎①` the number counts when several have one.
 
+`--json` prints the same as one JSON object instead: `path`, `from_ms`,
+`to_ms`, `cells` (`index`, `time_ms`, `time`), `said` (empty when nothing
+was said), and `mark` (the mark as `inspect --marks --json` gives it, or
+`null` for `--at`).
+
 ### frames
 
 Extracts one plain PNG per frame across a time range, at `--fps` frames a
@@ -131,7 +137,8 @@ are too small to read. The range must not end before it starts, `--to` is
 clamped to the recording's length, and one call writes at most 240 frames;
 narrow the range or lower `--fps`. Without a video, or over an empty range, it
 prints the bundle's existing keyframe PNGs in `frames/` that fall in the range
-instead.
+instead. `--json` prints `{"from_ms", "to_ms", "fps", "paths"}` instead, with
+the range after clamping.
 
 ### Leaving the bundle as it is
 
