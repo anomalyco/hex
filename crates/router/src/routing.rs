@@ -16,7 +16,6 @@ pub mod jev;
 pub mod look;
 pub mod named;
 pub mod policy;
-pub mod router;
 pub mod served;
 pub mod smart;
 pub mod undo;
@@ -54,9 +53,9 @@ pub struct Registration {
     pub seen_ms: u64,
 }
 
-/// The host's `/sdk.js` registration for `url` ([`crate::env::Pages`]), if it serves one.
-pub fn page_for(url: &str) -> Option<Registration> {
-    crate::env::get().pages.and_then(|pages| pages(url))
+/// Default `/sdk.js` lookup hook when no SDK server runs.
+pub fn page_for(_url: &str) -> Option<Registration> {
+    None
 }
 
 /// The parts of an `http(s)` URL routing needs.

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
@@ -212,6 +212,7 @@ struct Scaler {
     output: ID3D11Texture2D,
     output_view: ID3D11VideoProcessorOutputView,
     staging: ID3D11Texture2D,
+    input: (u32, u32),
     width: u32,
     height: u32,
     format: DXGI_FORMAT,
@@ -278,10 +279,18 @@ impl Scaler {
             output,
             output_view: output_view.context("output view")?,
             staging,
+            input,
             width,
             height,
             format,
         })
+    }
+
+    fn ensure_input(&mut self, gpu: &Gpu, input: (u32, u32)) -> Result<()> {
+        if self.input != input {
+            *self = Self::new(gpu, input, self.width, self.height, self.format)?;
+        }
+        Ok(())
     }
 
     /// Draws `source` (the `crop` of `input`) into the output, and copies it to the CPU.
@@ -448,7 +457,7 @@ fn capture_source(target: &TargetInfo) -> Result<Source> {
     if target.mode == CaptureMode::Window
         && let Some(id) = target.window_id
     {
-        let hwnd = super::hwnd(id as i32 as isize);
+        let hwnd = super::hwnd(id as usize as isize);
         let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(hwnd) }?;
         return Ok(Source { item, crop: None });
     }
@@ -476,8 +485,8 @@ struct Recorder {
     _session: GraphicsCaptureSession,
     source: Source,
     pool_size: SizeInt32,
-    /// The newest frame, copied out of the frame pool (which recycles its textures).
-    latest: Option<(ID3D11Texture2D, (u32, u32), i64)>,
+    /// The newest frame copied out of the frame pool: `(texture, tex_size, content_size, qpc_100ns)`.
+    latest: Option<(ID3D11Texture2D, (u32, u32), (u32, u32), i64)>,
     encoded: Option<i64>,
     video: Option<(Scaler, Encoder)>,
     candidates: Scaler,
@@ -574,24 +583,25 @@ impl Recorder {
         let texture: ID3D11Texture2D = unsafe { access.GetInterface() }?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { texture.GetDesc(&mut desc) };
+        let tex_size = (desc.Width.max(1), desc.Height.max(1));
         let size = (
-            (content.Width.max(1) as u32).min(desc.Width),
-            (content.Height.max(1) as u32).min(desc.Height),
+            (content.Width.max(1) as u32).min(tex_size.0),
+            (content.Height.max(1) as u32).min(tex_size.1),
         );
         let reuse = self
             .latest
             .as_ref()
-            .filter(|(_, s, _)| *s == (desc.Width, desc.Height))
-            .map(|(t, _, _)| t.clone());
+            .filter(|(_, ts, _, _)| *ts == tex_size)
+            .map(|(t, _, _, _)| t.clone());
         let copy = match reuse {
             Some(copy) => copy,
             None => self
                 .gpu
-                .texture(desc.Width, desc.Height, DXGI_FORMAT_B8G8R8A8_UNORM, false)?,
+                .texture(tex_size.0, tex_size.1, DXGI_FORMAT_B8G8R8A8_UNORM, false)?,
         };
         unsafe { self.gpu.context.CopyResource(&copy, &texture) };
         // Only the frame's content area is the window (a resized window leaves padding).
-        self.latest = Some((copy, size, time));
+        self.latest = Some((copy, tex_size, size, time));
         drop(frame);
         if content.Width != self.pool_size.Width || content.Height != self.pool_size.Height {
             self.pool_size = content;
@@ -607,7 +617,7 @@ impl Recorder {
 
     /// Encodes the newest frame if it is new and the frame rate allows.
     fn encode(&mut self, force_at: Option<i64>) -> Result<()> {
-        let Some((texture, size, time)) = self.latest.clone() else {
+        let Some((texture, tex_size, size, time)) = self.latest.clone() else {
             return Ok(());
         };
         let time = force_at.unwrap_or(time);
@@ -622,17 +632,19 @@ impl Recorder {
         let Some((scaler, encoder)) = self.video.as_mut() else {
             return Ok(());
         };
+        scaler.ensure_input(&self.gpu, tex_size)?;
         let nv12 = scaler.run(&self.gpu, &texture, crop)?;
         encoder.write(&nv12, time)?;
         self.encoded = Some(time);
         Ok(())
     }
 
-    fn candidate(&self, t_ms: u64) -> Result<Option<RgbaFrame>> {
-        let Some((texture, size, _)) = self.latest.as_ref() else {
+    fn candidate(&mut self, t_ms: u64) -> Result<Option<RgbaFrame>> {
+        let Some((texture, tex_size, size, _)) = self.latest.clone() else {
             return Ok(None);
         };
-        let rgba = self.candidates.run(&self.gpu, texture, self.crop(*size))?;
+        self.candidates.ensure_input(&self.gpu, tex_size)?;
+        let rgba = self.candidates.run(&self.gpu, &texture, self.crop(size))?;
         Ok(Some(RgbaFrame::new(
             t_ms,
             self.candidates.width,
@@ -676,9 +688,18 @@ pub(crate) fn run_sampler(sampler: Sampler) -> Option<PathBuf> {
         stopping,
         urgent,
         frames,
+        failure,
         video_offset_ms,
         ..
     } = sampler;
+    let record_failure = |message: String| {
+        let mut slot = failure
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(message);
+        }
+    };
     let long_edge = if target.mode == CaptureMode::Display {
         2560.0
     } else {
@@ -687,7 +708,9 @@ pub(crate) fn run_sampler(sampler: Sampler) -> Option<PathBuf> {
     let mut recorder = match Recorder::new(&target, video_output_path.as_deref(), long_edge) {
         Ok(recorder) => Some(recorder),
         Err(error) => {
-            scrawl_log(format!("Screen capture failed to start: {error:#}"));
+            let msg = format!("{error:#}");
+            scrawl_log(format!("Screen capture failed to start: {msg}"));
+            record_failure(msg);
             None
         }
     };
@@ -718,7 +741,11 @@ pub(crate) fn run_sampler(sampler: Sampler) -> Option<PathBuf> {
                 r.encode(None)
             });
             if let Err(error) = step {
-                scrawl_log(format!("Recording frame failed: {error:#}"));
+                let msg = format!("{error:#}");
+                scrawl_log(format!("Recording frame failed: {msg}"));
+                if r.encoded.is_none() {
+                    record_failure(msg);
+                }
                 failed = true;
             }
         }
@@ -732,7 +759,7 @@ pub(crate) fn run_sampler(sampler: Sampler) -> Option<PathBuf> {
             let t_ms = started_at.elapsed().as_millis() as u64;
             // No frame rather than a made-up one, which agents would take for the screen.
             if let Some(frame) = recorder
-                .as_ref()
+                .as_mut()
                 .and_then(|r| r.candidate(t_ms).ok().flatten())
             {
                 frames
@@ -753,11 +780,16 @@ pub(crate) fn run_sampler(sampler: Sampler) -> Option<PathBuf> {
     let _ = recorder.encode(Some(qpc_100ns()));
     let Recorder { video, .. } = recorder;
     let (_, encoder) = video?;
-    encoder.first?;
+    if encoder.first.is_none() {
+        record_failure("the screen capture recorded no frames".into());
+        return None;
+    }
     match encoder.finish() {
         Ok(()) => video_output_path,
         Err(error) => {
-            scrawl_log(format!("Finishing the recording failed: {error:#}"));
+            let msg = format!("{error:#}");
+            scrawl_log(format!("Finishing the recording failed: {msg}"));
+            record_failure(msg);
             None
         }
     }
@@ -1111,10 +1143,6 @@ pub fn frames(movie: &Path, times: FrameTimes, max_edge: u32) -> Result<Vec<Rgba
         return Ok(reordered);
     }
     Ok(out)
-}
-
-pub fn shrink(_movie: &Path, _out: &Path, _max_edge: u32) -> Result<crate::retention::Shrunk> {
-    bail!("Only cabled-iPhone recordings (macOS) are re-encoded")
 }
 
 /// The movie's first audio track as 16 kHz mono WAV, starting at the movie's start.

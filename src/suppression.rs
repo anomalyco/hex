@@ -993,6 +993,30 @@ fn list_tap(event_type: u32, event: EventRef) -> ListSwallow {
         };
     }
     if *taken & bit != 0 {
+        if !crate::paste::browse::active()
+            && list_takes_keys(
+                crate::app_settings::capture_on(),
+                list_open(),
+                crate::app_settings::shortcuts_suspended(),
+            )
+        {
+            // SAFETY: CoreGraphics supplied a valid event.
+            let flags = unsafe { CGEventGetFlags(event) };
+            let mut typed = [0u16; 8];
+            let mut length = 0usize;
+            // SAFETY: the buffer holds `typed.len()` UTF-16 units; CoreGraphics
+            // writes at most that many and reports how many in `length`.
+            unsafe {
+                CGEventKeyboardGetUnicodeString(event, typed.len(), &mut length, typed.as_mut_ptr())
+            };
+            let typed = String::from_utf16_lossy(&typed[..length.min(typed.len())]);
+            if let ListTap::Key(key) = list_key(code, flags, &typed)
+                && key.repeats_in_search()
+            {
+                drop(taken);
+                capsule_key(key);
+            }
+        }
         return ListSwallow::Only;
     }
     if crate::paste::browse::active() && !crate::app_settings::shortcuts_suspended() {

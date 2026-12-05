@@ -1,6 +1,5 @@
-//! iPhone sources: a live cabled capture mirrored through `scrawl-helper`, and recordings made
-//! in-app with ScrawlKit. Both become ordinary `.scrawl` bundles whose keyframes are decoded
-//! from the phone's own video, never from a screenshot of the mirror window.
+//! iPhone source: a live cabled capture mirrored through `scrawl-helper`, whose keyframes are
+//! decoded from the phone's own video rather than screenshots of the mirror window.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
@@ -14,13 +13,15 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
 use crate::capture::{Event, SharedCaptureTelemetry};
-use crate::delivery::{Delivery, Outcome};
 use crate::helper::{self, FrameTimes, PhoneDevice};
 use crate::log::scrawl_log;
 use crate::model::{
     CaptureMode, ContextChange, DeviceInfo, InteractionEvent, RgbaFrame, ScrawlBundle, ScreenSpan,
     Stroke, TargetFrame, TargetInfo,
 };
+
+/// Standalone Scrawl's HTTP ingest port, checked by Hex so two processes never race `.deliver.json` retries.
+pub const DEFAULT_INGEST_PORT: u16 = 47_777;
 
 /// Keyframes are decoded from the native video and fit to this long edge (736×1600 for a
 /// 1320×2868 phone): every UI point stays resolvable, and agents downsample anything larger.
@@ -42,8 +43,8 @@ struct MirrorState {
 }
 
 /// A running mirror: the helper's floating window shows the phone, records its native video
-/// with the Mac's microphone into the bundle, and reports where the picture is on screen so
-/// pointer and pen input normalize into phone-screen coordinates.
+/// into the bundle, and reports where the picture is on screen so pointer and pen input
+/// normalize into phone-screen coordinates.
 pub struct PhoneSession {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
@@ -59,7 +60,7 @@ pub struct PhoneSession {
 pub struct PhoneRecording {
     pub movie: PathBuf,
     pub device: PhoneDevice,
-    /// How long after Scrawl's session clock started the movie's first frame arrived.
+    /// How long after the session clock started the movie's first frame arrived.
     pub offset_ms: u64,
     /// M presses in the mirror, on the movie's clock.
     pub flags: Vec<u64>,
@@ -103,13 +104,12 @@ impl PhoneSession {
         hidden: bool,
         telemetry: Option<Arc<SharedCaptureTelemetry>>,
     ) -> Result<Self> {
-        Self::spawn_mirror(None, hidden, device_id, telemetry, true)
+        Self::spawn_mirror(None, hidden, device_id, telemetry, false)
     }
 
-    /// `telemetry` (when capturing through the app) receives the mirror's on-screen rect as the
-    /// capture target, and hears when the helper ends the capture on its own. Without
-    /// `narration` the movie has no audio and the mirror never opens a microphone: the host
-    /// records the narration itself.
+    /// `telemetry` receives the mirror's on-screen rect as the capture target, and hears when
+    /// the helper ends the capture on its own. Without `narration` the movie has no audio and
+    /// the mirror never opens a microphone: the host records the narration itself.
     pub fn start(
         movie: &Path,
         device_id: Option<&str>,
@@ -143,16 +143,8 @@ impl PhoneSession {
         {
             command.arg("--device").arg(id);
         }
-        // Narration comes from the Mac's microphone: the chosen one, if any.
         if !narration {
             command.arg("--no-microphone");
-        } else if let Some(choice) = crate::mic::choice() {
-            command.args([
-                "--microphone",
-                &choice.id,
-                "--microphone-name",
-                &choice.name,
-            ]);
         }
         let mut child = command
             .stdin(Stdio::piped())
@@ -255,8 +247,6 @@ impl PhoneSession {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .ended = true;
-                // The helper ended; if Scrawl didn't ask (phone unplugged, no phone, denied),
-                // let the app finish or cancel the capture.
                 if !reader_cancelled.load(std::sync::atomic::Ordering::Acquire)
                     && let Some(telemetry) = &telemetry
                 {
@@ -295,14 +285,6 @@ impl PhoneSession {
             state.markers_epoch_ms.clear();
         }
         self.send(&format!("start {}", movie.display()));
-    }
-
-    pub fn show_preview(&mut self) {
-        self.send("show");
-    }
-
-    pub fn hide_preview(&mut self) {
-        self.send("hide");
     }
 
     pub fn device(&self) -> Option<PhoneDevice> {
@@ -391,7 +373,6 @@ impl PhoneSession {
 
     /// Stops recording and waits for the helper to finalize the movie.
     pub fn stop(mut self) -> Result<PhoneRecording> {
-        // Asked to end, so its end is no `PhoneEnded`.
         self.cancelled
             .store(true, std::sync::atomic::Ordering::Release);
         self.send("stop");
@@ -439,7 +420,6 @@ pub struct MovieCapture {
     pub strokes: Vec<Stroke>,
     pub flags: Vec<u64>,
     pub note: Option<String>,
-    /// What the app said about itself (ScrawlKit context and screens).
     pub context: BTreeMap<String, String>,
     pub context_changes: Vec<ContextChange>,
     pub screens: Vec<ScreenSpan>,
@@ -523,8 +503,6 @@ fn build_movie_bundle_with(
                 let every = (probe.duration_ms / MAX_CANDIDATES).max(250);
                 let t0 = Instant::now();
                 let budget = crate::model::keyframe_budget(probe.duration_ms);
-                // With a mark for every slot, only the frames under the marks are needed, unless
-                // marks on one screen share a keyframe and leave slots for other moments.
                 if mark_times.len() >= budget {
                     let direct =
                         helper::frames(movie_ref, FrameTimes::At(&mark_times), PHONE_FRAME_EDGE);
@@ -676,17 +654,6 @@ fn build_movie_bundle_with(
     )
 }
 
-/// Finishes a live capture: re-bases Scrawl's pointer and pen input onto the movie's clock.
-pub fn finalize_live_capture(
-    bundle_dir: &Path,
-    recording: PhoneRecording,
-    events: Vec<InteractionEvent>,
-    strokes: Vec<Stroke>,
-    note: Option<String>,
-) -> Result<(PathBuf, ScrawlBundle, String)> {
-    finalize_live_capture_for_config(bundle_dir, recording, events, strokes, note, None, None)
-}
-
 pub fn finalize_live_capture_for_config(
     bundle_dir: &Path,
     recording: PhoneRecording,
@@ -709,7 +676,7 @@ pub fn finalize_live_capture_for_config(
         height: device.height,
         ..Default::default()
     };
-    let built = build_movie_bundle_with(
+    build_movie_bundle_with(
         bundle_dir,
         MovieCapture {
             movie: recording.movie,
@@ -725,542 +692,12 @@ pub fn finalize_live_capture_for_config(
         },
         engine_cfg.map(|cfg| cfg.experiment(crate::handoff::AGENT_CONTEXT)),
         narration,
-    )?;
-    // The native video is ~18 Mbps; re-encode it a minute from now (in the app).
-    crate::retention::after_phone_capture(&built.0);
-    Ok(built)
-}
-
-// MARK: ScrawlKit import
-
-/// The `.json` ScrawlKit writes beside each in-app recording (seconds from the start, points in
-/// screen coordinates).
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Timeline {
-    #[serde(default)]
-    pub app: Option<String>,
-    #[serde(default)]
-    pub bundle_id: Option<String>,
-    #[serde(default)]
-    pub session: Option<String>,
-    #[serde(default)]
-    pub recorded_at: Option<String>,
-    #[serde(default)]
-    pub version: Option<String>,
-    #[serde(default)]
-    pub device: Option<String>,
-    #[serde(default)]
-    pub system: Option<String>,
-    #[serde(default)]
-    pub screen: Option<Screen>,
-    #[serde(default)]
-    pub markers: Vec<f64>,
-    #[serde(default)]
-    pub events: Vec<AppEvent>,
-    #[serde(default)]
-    pub touches: Vec<Touch>,
-    #[serde(default)]
-    pub strokes: Vec<TimelineStroke>,
-    /// `CFBundleShortVersionString`; `version` is the build.
-    #[serde(default)]
-    pub short_version: Option<String>,
-    /// App-defined values when the recording started.
-    #[serde(default)]
-    pub context: BTreeMap<String, serde_json::Value>,
-    #[serde(default)]
-    pub context_changes: Vec<TimelineContextChange>,
-    /// Screen changes; the first is at 0 when the app named a screen before recording.
-    #[serde(default)]
-    pub screens: Vec<TimelineScreen>,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct TimelineContextChange {
-    pub t: f64,
-    pub key: String,
-    #[serde(default)]
-    pub value: serde_json::Value,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct TimelineScreen {
-    pub t: f64,
-    /// `null` when the app stopped naming a screen.
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-/// A context value as text: strings as they are, numbers and booleans spelled out, `null` none.
-fn context_text(value: &serde_json::Value) -> Option<String> {
-    match value {
-        serde_json::Value::Null => None,
-        serde_json::Value::String(s) => Some(s.clone()),
-        other => Some(other.to_string()),
-    }
-}
-
-impl Timeline {
-    fn context(&self) -> BTreeMap<String, String> {
-        self.context
-            .iter()
-            .filter_map(|(k, v)| Some((k.clone(), context_text(v)?)))
-            .collect()
-    }
-
-    fn context_changes(&self) -> Vec<ContextChange> {
-        let mut changes: Vec<ContextChange> = self
-            .context_changes
-            .iter()
-            .map(|c| ContextChange {
-                t: ms(c.t),
-                key: c.key.clone(),
-                value: context_text(&c.value),
-            })
-            .collect();
-        changes.sort_by_key(|c| c.t);
-        changes
-    }
-
-    fn screen_spans(&self, duration_ms: u64) -> Vec<ScreenSpan> {
-        let changes: Vec<(u64, Option<String>)> = self
-            .screens
-            .iter()
-            .map(|s| (ms(s.t), s.name.clone()))
-            .collect();
-        ScreenSpan::from_changes(&changes, duration_ms)
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct TimelineStroke {
-    pub t0: f64,
-    pub t1: f64,
-    #[serde(default)]
-    pub points: Vec<[f64; 3]>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-pub struct Screen {
-    pub width: f64,
-    pub height: f64,
-    #[serde(default = "one")]
-    pub scale: f64,
-}
-
-fn one() -> f64 {
-    1.0
-}
-
-#[derive(Debug, Deserialize)]
-pub struct AppEvent {
-    pub t: f64,
-    pub label: String,
-}
-
-#[derive(Clone, Debug, Deserialize)]
-pub struct Touch {
-    pub t: f64,
-    pub id: i64,
-    pub x: f64,
-    pub y: f64,
-    pub phase: String,
-    #[serde(default)]
-    pub label: Option<String>,
-}
-
-fn ms(seconds: f64) -> u64 {
-    if seconds.is_finite() && seconds > 0.0 {
-        (seconds * 1_000.0).round() as u64
-    } else {
-        0
-    }
-}
-
-/// Finger movement under this many points, held under this long, is a tap.
-const TAP_SLOP_PT: f64 = 12.0;
-const TAP_MS: u64 = 420;
-
-/// Turns raw touch samples into taps and swipes, normalized to the screen.
-pub fn touch_events(touches: &[Touch], screen: Screen) -> Vec<InteractionEvent> {
-    let mut sorted = touches.to_vec();
-    sorted.sort_by(|a, b| a.t.total_cmp(&b.t));
-    let (w, h) = (screen.width.max(1.0), screen.height.max(1.0));
-    let norm = |touch: &Touch| {
-        [
-            (touch.x / w).clamp(0.0, 1.0) as f32,
-            (touch.y / h).clamp(0.0, 1.0) as f32,
-        ]
-    };
-    let mut open: Vec<(i64, Vec<Touch>)> = Vec::new();
-    let mut out = Vec::new();
-    let close = |samples: Vec<Touch>, out: &mut Vec<InteractionEvent>| {
-        let (Some(first), Some(last)) = (samples.first(), samples.last()) else {
-            return;
-        };
-        let travel = samples
-            .iter()
-            .map(|s| (s.x - first.x).hypot(s.y - first.y))
-            .fold(0.0, f64::max);
-        let (t0, t1) = (ms(first.t), ms(last.t));
-        let [x0, y0] = norm(first);
-        let hit_label = samples
-            .iter()
-            .find_map(|s| s.label.as_deref())
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        if travel < TAP_SLOP_PT && t1.saturating_sub(t0) < TAP_MS {
-            out.push(InteractionEvent::Click {
-                t: t0,
-                x: x0,
-                y: y0,
-                button: Some("touch".into()),
-                label: hit_label.map(str::to_owned),
-                role: None,
-            });
-        } else {
-            let [x1, y1] = norm(last);
-            let drag_label = if travel < TAP_SLOP_PT {
-                Some(match hit_label {
-                    Some(l) => format!("long press: {l}"),
-                    None => "long press".into(),
-                })
-            } else {
-                hit_label.map(str::to_owned)
-            };
-            out.push(InteractionEvent::Drag {
-                t: t0,
-                t1,
-                x0,
-                y0,
-                x1,
-                y1,
-                label: drag_label,
-                button: Some("touch".into()),
-                path: samples.iter().map(norm).collect(),
-            });
-        }
-    };
-    for touch in sorted {
-        let index = open.iter().position(|(id, _)| *id == touch.id);
-        match (touch.phase.as_str(), index) {
-            ("down", Some(i)) => {
-                let (_, samples) = open.remove(i);
-                close(samples, &mut out);
-                open.push((touch.id, vec![touch]));
-            }
-            ("down", None) => open.push((touch.id, vec![touch])),
-            ("up" | "cancel", Some(i)) => {
-                let (_, mut samples) = open.remove(i);
-                samples.push(touch);
-                close(samples, &mut out);
-            }
-            ("up" | "cancel", None) => close(vec![touch], &mut out),
-            (_, Some(i)) => open[i].1.push(touch),
-            (_, None) => open.push((touch.id, vec![touch])),
-        }
-    }
-    for (_, samples) in open {
-        close(samples, &mut out);
-    }
-    out.sort_by_key(InteractionEvent::timestamp_ms);
-    out
-}
-
-fn is_movie(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "mov" | "m4v"))
-}
-
-fn sibling(path: &Path, want_movie: bool) -> Option<PathBuf> {
-    let stem = path.file_stem()?;
-    let dir = path.parent()?;
-    std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
-        .filter(|p| p != path && p.file_stem() == Some(stem))
-        .find(|p| {
-            if want_movie {
-                is_movie(p)
-            } else {
-                p.extension().is_some_and(|e| e == "json")
-            }
-        })
-}
-
-/// Resolves what `scrawl import` was given into a movie and its timeline: a movie (timeline
-/// beside it), a timeline (movie beside it), or nothing (the newest pair in ~/Downloads, where
-/// AirDrop puts them).
-pub fn resolve_import(
-    path: Option<&Path>,
-    timeline: Option<&Path>,
-) -> Result<(PathBuf, Option<PathBuf>)> {
-    let movie = match path {
-        Some(path) if is_movie(path) => path.to_path_buf(),
-        Some(path) => sibling(path, true)
-            .with_context(|| format!("No .mp4 or .mov beside {}", path.display()))?,
-        None => {
-            let downloads =
-                scrawl_router::user_dirs::download_dir().context("No Downloads folder")?;
-            std::fs::read_dir(&downloads)?
-                .filter_map(|entry| entry.ok().map(|e| e.path()))
-                .filter(|p| is_movie(p) && sibling(p, false).is_some())
-                .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
-                .with_context(|| {
-                    format!(
-                        "No ScrawlKit recording (movie + .json) in {}",
-                        downloads.display()
-                    )
-                })?
-        }
-    };
-    ensure!(movie.is_file(), "{} does not exist", movie.display());
-    let timeline = match (timeline, path) {
-        (Some(t), _) => Some(t.to_path_buf()),
-        (None, Some(p)) if !is_movie(p) => Some(p.to_path_buf()),
-        _ => sibling(&movie, false),
-    };
-    Ok((movie, timeline))
-}
-
-/// `scrawl import`: a ScrawlKit recording becomes a bundle. Touches become taps and swipes
-/// (ripples and trails on keyframes), markers become flags, app events land in the summary.
-pub fn import(
-    movie: &Path,
-    timeline_path: Option<&Path>,
-    bundle_dir: &Path,
-    note: Option<String>,
-) -> Result<(PathBuf, ScrawlBundle, String)> {
-    let timeline: Timeline = match timeline_path {
-        Some(path) => serde_json::from_slice(&std::fs::read(path)?)
-            .with_context(|| format!("Invalid ScrawlKit timeline {}", path.display()))?,
-        None => Timeline::default(),
-    };
-    std::fs::create_dir_all(bundle_dir)?;
-    let ext = movie
-        .extension()
-        .and_then(|e| e.to_str())
-        .unwrap_or("mp4")
-        .to_ascii_lowercase();
-    let copied = bundle_dir.join(format!("recording.{ext}"));
-    std::fs::copy(movie, &copied).context("Could not copy the recording")?;
-    if let Some(path) = timeline_path {
-        std::fs::copy(path, bundle_dir.join("timeline.json"))?;
-    }
-
-    let probe = helper::probe(&copied)?;
-    let screen = timeline.screen.unwrap_or(Screen {
-        width: f64::from(probe.width.max(1)),
-        height: f64::from(probe.height.max(1)),
-        scale: 1.0,
-    });
-    let mut events = touch_events(&timeline.touches, screen);
-    events.extend(timeline.events.iter().map(|e| InteractionEvent::AppEvent {
-        t: ms(e.t),
-        label: e.label.clone(),
-    }));
-    events.sort_by_key(InteractionEvent::timestamp_ms);
-    let (sw, sh) = (screen.width.max(1.0), screen.height.max(1.0));
-    let strokes: Vec<Stroke> = timeline
-        .strokes
-        .iter()
-        .filter_map(|s| {
-            let t0 = ms(s.t0);
-            let t1 = ms(s.t1).max(t0);
-            let mut pts = Vec::with_capacity(s.points.len() * 3);
-            for &[x, y, pt_t] in &s.points {
-                let nx = ((x / sw).clamp(0.0, 1.0) * f64::from(crate::model::SCALE)).round() as i32;
-                let ny = ((y / sh).clamp(0.0, 1.0) * f64::from(crate::model::SCALE)).round() as i32;
-                let dt = ms(pt_t).saturating_sub(t0) as i32;
-                pts.extend_from_slice(&[nx, ny, dt]);
-            }
-            (!pts.is_empty()).then_some(Stroke {
-                t0,
-                t1,
-                fw: probe.width,
-                fh: probe.height,
-                on: None,
-                pin: None,
-                laser: false,
-                pts,
-            })
-        })
-        .collect();
-    let name = timeline.device.clone().unwrap_or_else(|| "iPhone".into());
-    let app = timeline.app.clone().filter(|a| !a.is_empty());
-    let nonempty = |s: &Option<String>| s.clone().filter(|s| !s.is_empty());
-    let device = DeviceInfo {
-        name: name.clone(),
-        capture: "scrawlkit".into(),
-        system: timeline.system.clone(),
-        width: probe.width,
-        height: probe.height,
-        screen: timeline.screen.map(|s| [s.width, s.height, s.scale]),
-        app: app.clone(),
-        app_version: nonempty(&timeline.version),
-        app_short_version: nonempty(&timeline.short_version),
-        ..Default::default()
-    };
-    let target = phone_target(
-        &name,
-        app.as_deref(),
-        timeline.bundle_id.as_deref(),
-        probe.width,
-        probe.height,
-    );
-    build_movie_bundle(
-        bundle_dir,
-        MovieCapture {
-            movie: copied,
-            target,
-            device,
-            events,
-            strokes,
-            flags: timeline.markers.iter().map(|&t| ms(t)).collect(),
-            note,
-            context: timeline.context(),
-            context_changes: timeline.context_changes(),
-            screens: timeline.screen_spans(probe.duration_ms),
-        },
     )
 }
-
-mod ingest;
-pub use ingest::*;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn touch(t: f64, id: i64, x: f64, y: f64, phase: &str) -> Touch {
-        Touch {
-            t,
-            id,
-            x,
-            y,
-            phase: phase.into(),
-            label: None,
-        }
-    }
-
-    #[test]
-    fn touches_become_taps_swipes_and_long_presses() {
-        let screen = Screen {
-            width: 400.0,
-            height: 800.0,
-            scale: 3.0,
-        };
-        let events = touch_events(
-            &[
-                touch(1.0, 1, 200.0, 400.0, "down"),
-                touch(1.08, 1, 202.0, 401.0, "up"),
-                touch(2.0, 2, 200.0, 700.0, "down"),
-                touch(2.1, 2, 200.0, 500.0, "move"),
-                touch(2.2, 2, 200.0, 200.0, "up"),
-                touch(3.0, 3, 100.0, 100.0, "down"),
-                touch(3.9, 3, 101.0, 100.0, "up"),
-                // A touch the system took over still ends.
-                touch(5.0, 4, 300.0, 400.0, "down"),
-                touch(5.1, 4, 380.0, 400.0, "cancel"),
-            ],
-            screen,
-        );
-        assert_eq!(events.len(), 4);
-        assert!(matches!(
-            &events[0],
-            InteractionEvent::Click { t: 1000, x, y, button: Some(b), .. }
-                if *x == 0.5 && *y == 0.5 && b == "touch"
-        ));
-        match &events[1] {
-            InteractionEvent::Drag {
-                t,
-                t1,
-                y0,
-                y1,
-                path,
-                ..
-            } => {
-                assert_eq!((*t, *t1), (2000, 2200));
-                assert!(*y0 > 0.85 && *y1 < 0.3);
-                assert_eq!(path.len(), 3);
-            }
-            other => panic!("expected a swipe, got {other:?}"),
-        }
-        assert!(matches!(
-            &events[2],
-            InteractionEvent::Drag { label: Some(l), .. } if l == "long press"
-        ));
-        assert!(matches!(
-            &events[3],
-            InteractionEvent::Drag { t1: 5100, .. }
-        ));
-    }
-
-    #[test]
-    fn timeline_parses_scrawlkit_output() {
-        let json = r#"{"app":"com.example.UpDown","version":"42","device":"iPhone","system":"27.0",
-            "screen":{"width":440,"height":956,"scale":3},"recordedAt":"2026-10-13T16:40:00Z",
-            "duration":12.5,"markers":[3.2],"events":[{"t":4.1,"label":"Done tapped"}],
-            "touches":[{"t":4.0,"id":7,"x":220,"y":900,"phase":"down"},{"t":4.05,"id":7,"x":220,"y":900,"phase":"up"}]}"#;
-        let timeline: Timeline = serde_json::from_str(json).unwrap();
-        assert_eq!(timeline.markers, vec![3.2]);
-        assert_eq!(timeline.events[0].label, "Done tapped");
-        let events = touch_events(&timeline.touches, timeline.screen.unwrap());
-        assert!(matches!(events[0], InteractionEvent::Click { t: 4000, .. }));
-        // Timelines from before app context still parse, with none.
-        assert!(timeline.short_version.is_none());
-        assert!(timeline.context().is_empty() && timeline.context_changes().is_empty());
-        assert!(timeline.screen_spans(12_500).is_empty());
-    }
-
-    #[test]
-    fn timeline_parses_app_context_and_screens() {
-        let json = r#"{"app":"OpenCode","bundleId":"ai.opencode.mobilecode","version":"354",
-            "shortVersion":"1.4","duration":20,
-            "context":{"server":"studio","session":"ses_1","build":7,"gone":null},
-            "contextChanges":[{"t":9.5,"key":"session","value":null},{"t":4.25,"key":"session","value":"ses_2"}],
-            "screens":[{"t":0,"name":"Sessions"},{"t":4.2,"name":"Settings › Experimental"},
-                {"t":12,"name":null},{"t":15,"name":"Sessions"}]}"#;
-        let timeline: Timeline = serde_json::from_str(json).unwrap();
-        assert_eq!(timeline.short_version.as_deref(), Some("1.4"));
-        assert_eq!(
-            timeline.context(),
-            BTreeMap::from([
-                ("build".to_owned(), "7".to_owned()),
-                ("server".to_owned(), "studio".to_owned()),
-                ("session".to_owned(), "ses_1".to_owned()),
-            ])
-        );
-        assert_eq!(
-            timeline.context_changes(),
-            vec![
-                ContextChange {
-                    t: 4_250,
-                    key: "session".into(),
-                    value: Some("ses_2".into()),
-                },
-                ContextChange {
-                    t: 9_500,
-                    key: "session".into(),
-                    value: None,
-                },
-            ]
-        );
-        let span = |t0, t1, name: &str| ScreenSpan {
-            t0,
-            t1,
-            name: name.into(),
-        };
-        assert_eq!(
-            timeline.screen_spans(20_000),
-            vec![
-                span(0, 4_200, "Sessions"),
-                span(4_200, 12_000, "Settings › Experimental"),
-                span(15_000, 20_000, "Sessions"),
-            ]
-        );
-    }
 
     #[test]
     fn phone_target_keeps_the_bundle_id_apart_from_the_display_name() {
@@ -1273,66 +710,11 @@ mod tests {
         );
         assert_eq!(target.app.as_deref(), Some("OpenCode"));
         assert_eq!(target.bundle_id.as_deref(), Some("ai.opencode.mobilecode"));
-        // Older timelines only had the name.
         let old = phone_target("iPhone", Some("UpDown"), Some(""), 10, 20);
         assert_eq!(old.app.as_deref(), Some("UpDown"));
         assert_eq!(old.bundle_id.as_deref(), Some("UpDown"));
         let mirror = phone_target("Example iPhone", None, None, 10, 20);
         assert_eq!(mirror.app.as_deref(), Some("Example iPhone"));
         assert_eq!(mirror.bundle_id, None);
-    }
-
-    #[test]
-    fn import_pairs_movie_and_timeline_by_name() {
-        let dir = std::env::temp_dir().join(crate::pipeline::make_bundle_id());
-        std::fs::create_dir_all(&dir).unwrap();
-        let movie = dir.join("20261013T164000.mp4");
-        let json = dir.join("20261013T164000.json");
-        std::fs::write(&movie, b"x").unwrap();
-        std::fs::write(&json, b"{}").unwrap();
-        assert_eq!(
-            resolve_import(Some(&movie), None).unwrap(),
-            (movie.clone(), Some(json.clone()))
-        );
-        assert_eq!(
-            resolve_import(Some(&json), None).unwrap(),
-            (movie.clone(), Some(json.clone()))
-        );
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn constant_time_compare_rejects_mismatches_and_empty_secrets() {
-        let token = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
-        assert!(constant_time_eq(token, token));
-        assert!(!constant_time_eq("", token));
-        assert!(!constant_time_eq(token, ""));
-        assert!(!constant_time_eq("", ""));
-        assert!(!constant_time_eq("short", token));
-        assert!(!constant_time_eq(
-            "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f91",
-            token
-        ));
-        assert!(!constant_time_eq(&format!("{token}extra"), token));
-    }
-
-    #[test]
-    fn setup_link_formats_and_escapes_urls_token_and_session() {
-        let urls = vec![
-            "http://100.64.0.12:47777/".to_owned(),
-            "http://192.168.1.20:47777".to_owned(),
-            "http://100.64.0.12:47777".to_owned(),
-        ];
-        let link =
-            format_setup_link("updown://", &urls, "deadbeef0123", Some("ses_abc123")).unwrap();
-        assert_eq!(
-            link,
-            "updown://scrawl?url=http%3A%2F%2F100.64.0.12%3A47777&url=http%3A%2F%2F192.168.1.20%3A47777&token=deadbeef0123&session=ses_abc123"
-        );
-
-        assert!(format_setup_link("updown", &[], "tok", None).is_err());
-        assert!(format_setup_link("updown", &["ftp://1.2.3.4:47777".into()], "tok", None).is_err());
-        assert!(format_setup_link("updown", &["http://1.2.3.4:47777".into()], "", None).is_err());
-        assert!(format_setup_link("", &["http://1.2.3.4:47777".into()], "tok", None).is_err());
     }
 }

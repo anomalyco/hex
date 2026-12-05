@@ -1,8 +1,7 @@
 use std::sync::mpsc::Sender;
 
 use super::*;
-use crate::cursor::CursorCollector;
-use crate::plan::{AudioPlan, CursorDrawing, Exclusions, Input, MANIFEST_NAME, Plan, SourcePlan};
+use crate::plan::{AudioPlan, CursorDrawing, Exclusions, MANIFEST_NAME, Plan};
 
 /// What the fake stream saw, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -10,6 +9,7 @@ enum Call {
     Detach,
     RemoveHandlers,
     OutputFinished,
+    JoinOutput,
     Stop,
     Exclude(Vec<u32>),
 }
@@ -28,6 +28,7 @@ struct FakeStream {
     finish_after: Duration,
     /// How long removing the output blocks, as `ScreenCaptureKit`'s removal waits for the file.
     detach_blocks: Duration,
+    detach_fails: bool,
     outcome: Outcome,
     stop_hangs: bool,
     exclude_fails: bool,
@@ -45,6 +46,9 @@ impl FakeStream {
 impl SourceStream for FakeStream {
     fn detach_output(&self) -> Result<(), String> {
         self.log(Call::Detach);
+        if self.detach_fails {
+            return Err("detach refused".into());
+        }
         let calls = Arc::clone(&self.calls);
         let events = self.events.clone();
         let finish_after = self.finish_after;
@@ -64,6 +68,10 @@ impl SourceStream for FakeStream {
         });
         thread::sleep(self.detach_blocks);
         Ok(())
+    }
+
+    fn join_output(&mut self, _deadline: Instant) {
+        self.log(Call::JoinOutput);
     }
 
     fn remove_handlers(&mut self) -> Result<(), String> {
@@ -126,6 +134,7 @@ fn fixture(configure: impl FnOnce(&mut FakeStream)) -> Fixture {
         events: sender.clone(),
         finish_after: Duration::from_millis(80),
         detach_blocks: Duration::ZERO,
+        detach_fails: false,
         outcome: Outcome::Finish,
         stop_hangs: false,
         exclude_fails: false,
@@ -144,7 +153,7 @@ fn fixture(configure: impl FnOnce(&mut FakeStream)) -> Fixture {
         path: dir.path().join("recording.mp4"),
         stream: Box::new(stream),
         events: RecordingEvents::new(receiver),
-        collector: Arc::new(Mutex::new(CursorCollector::new(rect))),
+        first_frame: Arc::new(Mutex::new(FirstFrame::default())),
         attached: anchor,
         width: 200,
         height: 200,
@@ -163,7 +172,6 @@ fn fixture(configure: impl FnOnce(&mut FakeStream)) -> Fixture {
 fn recording(active: Active) -> Recording {
     Recording {
         active: Some(active),
-        external_sink: None,
     }
 }
 
@@ -212,9 +220,20 @@ fn the_stream_keeps_running_until_the_detached_output_finishes() {
             Call::Detach,
             Call::RemoveHandlers,
             Call::OutputFinished,
+            Call::JoinOutput,
             Call::Stop
         ]
     );
+}
+
+#[test]
+fn join_output_still_runs_when_detach_fails() {
+    let fixture = fixture(|stream| stream.detach_fails = true);
+    let calls_log = Arc::clone(&fixture.calls);
+    let finished = recording(fixture.active).stop().wait().unwrap();
+    assert_eq!(finished.error(), Some("recording failed: detach refused"));
+    assert!(calls(&calls_log).contains(&Call::JoinOutput));
+    assert!(calls(&calls_log).contains(&Call::Stop));
 }
 
 #[test]
@@ -242,12 +261,13 @@ fn exclusions_reach_every_live_stream_without_stopping_it() {
                 events: sender,
                 finish_after: Duration::from_millis(10),
                 detach_blocks: Duration::ZERO,
+                detach_fails: false,
                 outcome: Outcome::Finish,
                 stop_hangs: false,
                 exclude_fails: true,
             }),
             events: RecordingEvents::new(receiver),
-            collector: Arc::new(Mutex::new(CursorCollector::new(rect))),
+            first_frame: Arc::new(Mutex::new(FirstFrame::default())),
             attached: fixture.active.anchor,
             width: 100,
             height: 100,
@@ -267,7 +287,6 @@ fn exclusions_reach_every_live_stream_without_stopping_it() {
         recording.set_exclusions(&exclude),
         Err(Error::Exclusion(message)) if message == "the display is gone"
     ));
-    // The failing source does not keep the other from updating.
     assert_eq!(calls(&calls_log), [Call::Exclude(vec![4, 5])]);
     assert_eq!(calls(&window_calls), [Call::Exclude(vec![4, 5])]);
     recording
@@ -286,6 +305,7 @@ fn exclusions_reach_every_live_stream_without_stopping_it() {
             Call::Detach,
             Call::RemoveHandlers,
             Call::OutputFinished,
+            Call::JoinOutput,
             Call::Stop
         ]
     );
@@ -312,7 +332,6 @@ fn a_system_stream_stop_keeps_a_file_the_output_still_finishes() {
     let calls_log = Arc::clone(&fixture.calls);
     let finished = recording(fixture.active).stop().wait().unwrap();
     assert_eq!(finished.error(), None);
-    // The system already stopped the stream; it is not stopped again.
     assert!(!calls(&calls_log).contains(&Call::Stop));
     assert!(finished.video(0).unwrap().exists());
 }
@@ -342,10 +361,8 @@ fn a_named_manifest_is_written_under_its_name() {
 }
 
 #[test]
-fn markers_and_sidecars_round_trip_through_public_readers() {
+fn markers_and_metadata_round_trip_through_manifest() {
     let mut fixture = fixture(|_| {});
-    fixture.active.names.cursor = Some("cursor.json".into());
-    fixture.active.names.input = Some("input.json".into());
     fixture.active.sources[0].label = Some("Editor — main.rs".into());
     let anchor = fixture.active.anchor;
     let mark_time = HostTime::from_nanos(anchor.as_nanos() + 250_000_000);
@@ -372,16 +389,6 @@ fn markers_and_sidecars_round_trip_through_public_readers() {
             label: "intro".into(),
         }]
     );
-
-    let cursor = crate::CursorBundle::read_file(&finished.dir.join("cursor.json")).unwrap();
-    assert_eq!(cursor.version, crate::SIDECAR_VERSION);
-    assert_eq!(cursor.sources, finished.cursor);
-
-    let input = crate::InputBundle::read_file(&finished.dir.join("input.json")).unwrap();
-    assert_eq!(input.version, crate::SIDECAR_VERSION);
-    assert_eq!(input.clock, Clock::MachHostNs);
-    assert_eq!(input.anchor_ns, anchor.as_nanos());
-    assert_eq!(input.events, finished.input);
 }
 
 #[test]
@@ -500,8 +507,6 @@ fn plan(dir: &Path) -> Plan {
         sources: vec![Source::Display(1).into()],
         cursor: CursorDrawing::Hidden,
         audio: AudioPlan::default(),
-        input: Input::None,
-        frames: None,
         exclude: Exclusions::default(),
         fps: 60,
         dir: dir.to_path_buf(),
@@ -556,93 +561,19 @@ fn an_invalid_plan_is_refused_before_touching_the_screen() {
     );
 }
 
-/// Needs Screen Recording permission and a display; records one second of the main display.
 #[test]
-#[ignore = "needs Screen Recording permission (TCC) and a live display"]
-fn records_the_main_display() {
-    let dir = crate::test_dir::tempdir().unwrap();
-    let main = objc2_core_graphics::CGMainDisplayID();
-    let mut plan = plan(dir.path());
-    plan.sources = vec![Source::Display(main).into()];
-    plan.names.cursor = Some("cursor.json".into());
-    let recording = crate::Recorder::start(plan).unwrap();
-    thread::sleep(Duration::from_secs(1));
-    let finished = recording.stop().wait().unwrap();
-    assert_eq!(finished.error(), None);
-    assert!(finished.manifest.sources[0].duration_ms >= 900);
-}
-
-/// Needs Screen Recording permission and a display; records a region at a capped size.
-#[test]
-#[ignore = "needs Screen Recording permission (TCC) and a live display"]
-fn records_a_region_at_its_long_edge() {
-    let dir = crate::test_dir::tempdir().unwrap();
-    let main = objc2_core_graphics::CGMainDisplayID();
-    let mut plan = plan(dir.path());
-    plan.sources = vec![SourcePlan {
-        source: Source::Region {
-            display: main,
-            rect: crate::Rect {
-                x: 100.0,
-                y: 100.0,
-                width: 800.0,
-                height: 400.0,
-            },
-        },
-        long_edge: Some(1_280),
-        encoder: crate::Encoder::System,
-        quality: crate::HEVC_QUALITY,
-    }];
-    let recording = crate::Recorder::start(plan).unwrap();
-    thread::sleep(Duration::from_secs(1));
-    let finished = recording.stop().wait().unwrap();
-    assert_eq!(finished.error(), None);
-    let source = &finished.manifest.sources[0];
-    assert!(source.width <= 1_280 && source.width >= source.height * 2 - 2);
-}
-
-/// Needs Screen Recording permission and an awake display; records a region as native HEVC.
-#[test]
-#[ignore = "needs Screen Recording permission (TCC) and a live display"]
-fn records_a_region_as_native_hevc() {
-    let dir = crate::test_dir::tempdir().unwrap();
-    let main = objc2_core_graphics::CGMainDisplayID();
-    let mut plan = plan(dir.path());
-    plan.sources = vec![SourcePlan {
-        source: Source::Region {
-            display: main,
-            rect: crate::Rect {
-                x: 100.0,
-                y: 100.0,
-                width: 800.0,
-                height: 400.0,
-            },
-        },
-        long_edge: None,
-        encoder: crate::Encoder::Hevc,
-        quality: crate::HEVC_QUALITY,
-    }];
-    let recording = crate::Recorder::start(plan).unwrap();
-    thread::sleep(Duration::from_secs(2));
-    let finished = recording.stop().wait().unwrap();
-    assert_eq!(finished.error(), None);
-    let source = &finished.manifest.sources[0];
-    // Every pixel: 800 points at the display's own scale.
-    let scale = source.scale.unwrap();
-    assert_eq!(f64::from(source.width), (800.0 * scale).round());
-    assert!(source.duration_ms >= 1_500, "{}", source.duration_ms);
-}
-
-/// Needs Screen Recording permission and a display.
-#[test]
-#[ignore = "needs Screen Recording permission (TCC) and a live display"]
-fn screenshots_the_main_display() {
-    let main = objc2_core_graphics::CGMainDisplayID();
-    let image =
-        crate::screenshot(&Source::Display(main), &Exclusions::default(), Some(640)).unwrap();
-    assert_eq!(image.width.max(image.height), 640);
-    assert_eq!(
-        image.rgba.len(),
-        image.width as usize * image.height as usize * 4
-    );
+fn first_frame_records_the_first_display_time_at_or_after_attachment() {
+    let mut ff = FirstFrame::default();
+    let valid_pts = CMTime::new(0, 60_000);
+    ff.observe_frame(Some(SCFrameStatus::Complete), valid_pts, Some(50));
+    assert_eq!(ff.first, None, "unarmed frames are ignored");
+    ff.arm(100);
+    ff.observe_frame(Some(SCFrameStatus::Complete), valid_pts, Some(99));
+    assert_eq!(ff.first, None, "pre-attachment frames are ignored");
+    ff.observe_frame(Some(SCFrameStatus::Blank), valid_pts, Some(105));
+    assert_eq!(ff.first, None, "blank frames do not anchor time zero");
+    ff.observe_frame(Some(SCFrameStatus::Complete), valid_pts, Some(120));
+    assert_eq!(ff.first, Some(120));
+    ff.observe_frame(Some(SCFrameStatus::Complete), valid_pts, Some(140));
+    assert_eq!(ff.close(), Some(120));
 }

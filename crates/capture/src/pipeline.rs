@@ -3,19 +3,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 
-use crate::audio::{self, RecordedAudio};
+use crate::audio::RecordedAudio;
 use crate::autocrop;
 use crate::capture;
 use crate::handoff;
 use crate::helper;
 use crate::keyframes::select_keyframes;
 use crate::model::{
-    self, CaptureMode, DeviceInfo, InteractionEvent, Mark, RgbaFrame, SCALE, ScrawlBundle, Shape,
-    Stroke, TargetFrame, TargetInfo, TranscriptData, TranscriptSegment, WordTiming,
-    keyframe_budget,
+    self, CaptureMode, DeviceInfo, InteractionEvent, Mark, RgbaFrame, ScrawlBundle, Shape, Stroke,
+    TargetInfo, TranscriptData, keyframe_budget,
 };
-use crate::recover;
-use crate::render::{self, render_synthetic_demo_frame};
+use crate::render;
 use crate::sketch::{marks_of, summary_markdown};
 use crate::speech_model;
 use crate::transcribe;
@@ -503,41 +501,12 @@ pub fn finalize_capture_bundle_for_config(
         let _ = crate::routing::undo::write_private(&wav_path, &wav_bytes);
     }
     let wav_path = bundle_dir.join("audio.wav");
-    let journal = |video: Option<&Path>, video_offset_ms: u64| {
-        recover::write(
-            bundle_dir,
-            &recover::Unfinished {
-                target: target.clone(),
-                duration_ms,
-                video: video
-                    .and_then(|v| v.file_name())
-                    .map(|name| name.to_string_lossy().into_owned()),
-                video_offset_ms,
-                strokes: strokes.clone(),
-                events: events.clone(),
-                note: note.clone(),
-                windows: activity.windows.clone(),
-                cursor: activity.cursor.clone(),
-            },
-        );
-    };
-    // The movie may still be finishing: the journal guesses its start until it is done.
-    let hint = movie
-        .as_ref()
-        .map(|m| (m.path().to_path_buf(), m.offset_hint_ms()));
-    // The journal comes first: a movie and a finished `audio.wav` with no
-    // journal is what recovery rebuilds, so the streamed audio may only take
-    // its final name once this bundle is journaled.
-    journal(
-        hint.as_ref().map(|(path, _)| path.as_path()),
-        hint.as_ref().map_or(0, |h| h.1),
-    );
     let recorded_audio = settle_streamed_audio(bundle_dir, recorded_audio, &wav_path)?;
     let has_wav = wav_path.exists();
     let crop_settings = (target.mode == CaptureMode::Display)
         .then(|| match engine_cfg {
             Some(cfg) => autocrop::Settings::from_engine_config(cfg),
-            None => autocrop::Settings::configured(),
+            None => Some(autocrop::Settings::default()),
         })
         .flatten();
     let agent_context = engine_cfg.map(|cfg| cfg.experiment(handoff::AGENT_CONTEXT));
@@ -560,12 +529,6 @@ pub fn finalize_capture_bundle_for_config(
         });
         // Only what reads the movie waits for it to finish.
         finished = movie.and_then(capture::Movie::wait);
-        if finished != hint {
-            journal(
-                finished.as_ref().map(|(path, _)| path.as_path()),
-                finished.as_ref().map_or(0, |f| f.1),
-            );
-        }
         let pre = if let Some((ref movie, video_offset_ms)) = finished
             && !frames.is_empty()
         {
@@ -666,9 +629,6 @@ pub fn finalize_capture_bundle_for_config(
             ..SourceExtras::default()
         },
     );
-    if built.is_ok() {
-        recover::finished(bundle_dir);
-    }
     built
 }
 
@@ -732,92 +692,6 @@ fn settle_streamed_audio(
             ))
         }
     }
-}
-
-/// Builds a Screen capture's bundle in `out`, which holds its video and `audio.wav`, from them
-/// and what the recording logged: `scrawl reprocess` and `scrawl recover`.
-pub fn rebuild_screen_bundle(out: &Path, old: recover::Unfinished) -> Result<String> {
-    rebuild_screen_bundle_with(out, old, None, &recover::Media::SYSTEM)
-}
-
-/// `autocrop` as in `SourceExtras`: `None` follows the config, `Some(None)` keeps the whole frame.
-pub fn rebuild_screen_bundle_with(
-    out: &Path,
-    old: recover::Unfinished,
-    autocrop: Option<Option<autocrop::Settings>>,
-    media: &recover::Media,
-) -> Result<String> {
-    let started_at = std::time::Instant::now();
-    let video = old
-        .video
-        .as_ref()
-        .map(|name| out.join(name))
-        .filter(|p| p.is_file())
-        .context("The bundle has no video")?;
-    let wav = out.join("audio.wav");
-    // A crash between the journal and the audio's final name leaves every
-    // sample under the partial name: adopt it before rebuilding.
-    let partial = out.join(crate::recover::PARTIAL_AUDIO);
-    if !wav.is_file() && partial.is_file() {
-        let _ = std::fs::rename(&partial, &wav);
-    }
-    let recorded = if wav.is_file() {
-        Some(audio::recorded_audio_from_wav(std::fs::read(&wav)?)?)
-    } else {
-        None
-    };
-    let offset = old.video_offset_ms;
-    let ((transcript, transcribe_ms), joined) = std::thread::scope(|scope| {
-        let frames = scope.spawn(|| {
-            let t0 = std::time::Instant::now();
-            let res = (media.frames)(&video, helper::FrameTimes::Every(220), 640);
-            (res, t0.elapsed().as_millis() as u64)
-        });
-        let t0 = std::time::Instant::now();
-        let tr = (media.transcribe)(recorded.as_ref().map(|_| wav.as_path()), recorded.as_ref());
-        ((tr, t0.elapsed().as_millis() as u64), frames.join())
-    });
-    let (frames, candidates_ms) = joined.map_err(|_| anyhow::anyhow!("Frame decoding panicked"))?;
-    let mut frames = frames?;
-    for frame in &mut frames {
-        frame.t_ms += offset;
-    }
-    // A macOS movie's final frame is held to the recording's stop, which can fall just past the
-    // capture's end: those frames repeat the last one.
-    frames.retain(|frame| frame.t_ms <= old.duration_ms);
-    let (decode, movie) = (media.frames, video.clone());
-    let full_frames: Option<FullFrames> = Some(Box::new(move |times: &[u64]| {
-        movie_frames_at_with(decode, &movie, times, offset, 0)
-    }));
-    Ok(build_bundle_from_parts(
-        out,
-        old.target,
-        old.duration_ms,
-        frames,
-        old.strokes,
-        old.events,
-        transcript,
-        Some(video),
-        old.note,
-        SourceExtras {
-            activity: windows::ActivityLog {
-                windows: old.windows,
-                cursor: old.cursor,
-                ..Default::default()
-            },
-            full_frames,
-            video_offset_ms: offset,
-            autocrop,
-            timings: StageTimings {
-                started_at: Some(started_at),
-                candidates_ms: Some(candidates_ms),
-                transcribe_ms: Some(transcribe_ms),
-                ..Default::default()
-            },
-            ..SourceExtras::default()
-        },
-    )?
-    .2)
 }
 
 /// A bundle without its transcript yet (the speech model was still downloading) gets it later.
@@ -942,7 +816,7 @@ pub fn build_bundle_from_parts(
 
         let crop_settings = match extras.autocrop {
             Some(settings) => settings,
-            None if target.mode == CaptureMode::Display => autocrop::Settings::configured(),
+            None if target.mode == CaptureMode::Display => Some(autocrop::Settings::default()),
             None => None,
         };
         let (mut annotated_frames, mut cropped) = autocrop::annotate_and_crop(
@@ -1152,182 +1026,6 @@ pub fn build_bundle_from_parts(
     Ok((bundle_dir.to_path_buf(), bundle, summary))
 }
 
-/// Generates a rich, deterministic multi-frame demo bundle showcasing clicks, circles, arrows, pins, and aligned speech.
-pub fn generate_demo_bundle(out: Option<PathBuf>) -> Result<(PathBuf, ScrawlBundle, String)> {
-    let bundle_dir = out.unwrap_or_else(|| {
-        handoff::default_captures_dir().join(format!("{}.scrawl", make_bundle_id()))
-    });
-    let (fw, fh) = (1280_u32, 800_u32);
-    let target = TargetInfo {
-        mode: CaptureMode::Window,
-        app: Some("OpenCode".into()),
-        bundle_id: Some("ai.opencode.desktop".into()),
-        window_title: Some("session/tool-running — OpenCode".into()),
-        window_id: Some(4210),
-        display_id: 1,
-        frame: TargetFrame {
-            x: 100.0,
-            y: 60.0,
-            width: f64::from(fw),
-            height: f64::from(fh),
-            scale: 2.0,
-        },
-    };
-
-    let frames = vec![
-        render_synthetic_demo_frame(fw, fh, 400, 0),
-        render_synthetic_demo_frame(fw, fh, 1_500, 1),
-        render_synthetic_demo_frame(fw, fh, 3_600, 1),
-        render_synthetic_demo_frame(fw, fh, 6_400, 2),
-        render_synthetic_demo_frame(fw, fh, 9_200, 2),
-    ];
-
-    // 1. Circle around the shifted header band (cx=0.52, cy=0.14, r_x=0.14, r_y=0.06)
-    let mut circle_pts = Vec::new();
-    for i in 0..=36 {
-        let angle = (i as f32 / 36.0) * std::f32::consts::TAU;
-        let x = ((0.52 + 0.13 * angle.cos()) * SCALE as f32).round() as i32;
-        let y = ((0.15 + 0.055 * angle.sin()) * SCALE as f32).round() as i32;
-        circle_pts.extend_from_slice(&[x, y, i * 18]);
-    }
-    let circle_stroke = Stroke {
-        t0: 2_900,
-        t1: 2_900 + 36 * 18,
-        fw,
-        fh,
-        on: Some("Band header".into()),
-        pin: None,
-        laser: false,
-        pts: circle_pts,
-    };
-
-    // 2. Arrow pointing from sidebar item to the tool card (shaft + arrowhead)
-    let mut shaft_pts = Vec::new();
-    for i in 0..=12 {
-        let t = i as f32 / 12.0;
-        let x = ((0.22 + (0.44 - 0.22) * t) * SCALE as f32).round() as i32;
-        let y = ((0.48 + (0.36 - 0.48) * t) * SCALE as f32).round() as i32;
-        shaft_pts.extend_from_slice(&[x, y, i * 16]);
-    }
-    let arrow_shaft = Stroke {
-        t0: 5_800,
-        t1: 5_800 + 12 * 16,
-        fw,
-        fh,
-        on: Some("Used 12 tools".into()),
-        pin: None,
-        laser: false,
-        pts: shaft_pts,
-    };
-    let arrow_head = Stroke {
-        t0: 6_100,
-        t1: 6_160,
-        fw,
-        fh,
-        on: Some("Used 12 tools".into()),
-        pin: None,
-        laser: false,
-        pts: vec![
-            (0.41 * SCALE as f32) as i32,
-            (0.35 * SCALE as f32) as i32,
-            0,
-            (0.44 * SCALE as f32) as i32,
-            (0.36 * SCALE as f32) as i32,
-            30,
-            (0.42 * SCALE as f32) as i32,
-            (0.40 * SCALE as f32) as i32,
-            60,
-        ],
-    };
-
-    // 3. Numbered pin on the composer send button
-    let pin_stroke = Stroke {
-        t0: 8_900,
-        t1: 8_900,
-        fw,
-        fh,
-        on: Some("Send button".into()),
-        pin: Some(1),
-        laser: false,
-        pts: vec![
-            (0.88 * SCALE as f32) as i32,
-            (0.88 * SCALE as f32) as i32,
-            0,
-        ],
-    };
-
-    let strokes = vec![circle_stroke, arrow_shaft, arrow_head, pin_stroke];
-    let events = vec![
-        InteractionEvent::Click {
-            t: 1_250,
-            x: 0.46,
-            y: 0.36,
-            button: Some("left".into()),
-            label: Some("Used 12 tools".into()),
-            role: Some("button".into()),
-        },
-        InteractionEvent::Scroll {
-            t: 4_800,
-            x: 0.55,
-            y: 0.55,
-            dx: 0.0,
-            dy: -240.0,
-            label: Some("Transcript".into()),
-        },
-    ];
-
-    let transcript = TranscriptData {
-        source: "speech-analyzer".into(),
-        model: Some("SpeechTranscriber en_US".into()),
-        text: "When I click Used 12 tools this band header jumps down by four pixels, and the row spacing under the card feels too tight.".into(),
-        segments: vec![
-            TranscriptSegment {
-                t0: 600,
-                t1: 4_100,
-                text: "When I click Used 12 tools this band header jumps down by four pixels,".into(),
-            },
-            TranscriptSegment {
-                t0: 5_400,
-                t1: 9_400,
-                text: "and the row spacing under the card feels too tight.".into(),
-            },
-        ],
-        words: vec![
-            WordTiming { t0: 600, t1: 850, text: "When".into() },
-            WordTiming { t0: 850, t1: 980, text: "I".into() },
-            WordTiming { t0: 980, t1: 1_320, text: "click".into() },
-            WordTiming { t0: 1_320, t1: 1_650, text: "Used".into() },
-            WordTiming { t0: 1_650, t1: 1_900, text: "12".into() },
-            WordTiming { t0: 1_900, t1: 2_300, text: "tools".into() },
-            WordTiming { t0: 2_450, t1: 2_700, text: "this".into() },
-            WordTiming { t0: 2_700, t1: 3_050, text: "band".into() },
-            WordTiming { t0: 3_050, t1: 3_400, text: "header".into() },
-            WordTiming { t0: 3_400, t1: 3_700, text: "jumps".into() },
-            WordTiming { t0: 3_700, t1: 3_900, text: "down".into() },
-            WordTiming { t0: 3_900, t1: 4_100, text: "by four pixels,".into() },
-            WordTiming { t0: 5_400, t1: 5_800, text: "and the".into() },
-            WordTiming { t0: 5_800, t1: 6_300, text: "row spacing".into() },
-            WordTiming { t0: 6_300, t1: 7_200, text: "under the card".into() },
-            WordTiming { t0: 7_800, t1: 9_400, text: "feels too tight.".into() },
-        ],
-        estimated: false,
-        missing: None,
-    };
-
-    build_bundle_from_parts(
-        &bundle_dir,
-        target,
-        9_800,
-        frames,
-        strokes,
-        events,
-        transcript,
-        None,
-        Some("Header inset shifts on expand".into()),
-        SourceExtras::default(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1397,7 +1095,11 @@ mod tests {
     #[test]
     fn artifact_failures_do_not_publish_a_manifest() {
         let root = std::env::temp_dir().join(make_bundle_id());
-        let (_, mut bundle, _) = generate_demo_bundle(Some(root.join("demo.scrawl"))).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let mut bundle: ScrawlBundle = serde_json::from_slice(include_bytes!(
+            "../../../tests/fixtures/annotations/marked-v1.json"
+        ))
+        .unwrap();
         let frame = RgbaFrame::new(0, 1, 1, vec![20, 30, 40, 255]);
         let mut key = bundle.keyframes[0].clone();
         key.file = "frames/missing/frame.png".into();

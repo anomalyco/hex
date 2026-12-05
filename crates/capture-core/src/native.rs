@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use screencapturekit::audio_devices::AudioInputDevice;
 use screencapturekit::cg::CGRect;
@@ -24,29 +24,18 @@ use screencapturekit::stream::content_filter::SCContentFilter;
 use screencapturekit::stream::delegate_trait::StreamCallbacks;
 use screencapturekit::stream::output_type::SCStreamOutputType;
 
-use crate::clicks::ClickMonitor;
-use crate::cursor::{
-    Collectors, CursorClickCaptureStatus, CursorCollector, PointerHistory, PointerSampler,
-};
 use crate::error::Error;
-use crate::external_audio::ExternalAudioWriter;
-use crate::frames::FrameSampler;
-use crate::input::{HostInputDrain, InputLog};
-use crate::manifest::{Permission, TrackKind};
+use crate::manifest::TrackKind;
 use crate::plan::{
-    CursorDrawing, Encoder, Exclusions, Input, Mic, Plan, Rect, Source, SourcePlan, output_size,
+    CursorDrawing, Encoder, Exclusions, Mic, Plan, Rect, Source, SourcePlan, output_size,
 };
 use crate::session::{
-    Active, Recording, RecordingEvent, RecordingEvents, SourceRun, SourceStream, Stopper,
-    validate_sources,
+    Active, FirstFrame, Recording, RecordingEvent, RecordingEvents, SourceRun, SourceStream,
+    Stopper, validate_sources,
 };
 use crate::system_audio::SystemAudioWriter;
 use crate::time::{HostTime, MediaTime};
 use crate::video_writer::{STREAM_COLOR_SPACE, VideoWriter};
-
-/// `ScreenCaptureKit` can need over a second to start a selected Core Audio device. The first
-/// source's recording output is attached only after that, so the MP4's audio and video tracks
-/// share an origin instead of opening with a long silent gap.
 
 /// Starts recordings.
 pub struct Recorder;
@@ -65,8 +54,6 @@ impl Recorder {
             sources,
             cursor,
             audio,
-            input,
-            frames,
             exclude,
             fps,
             dir,
@@ -83,7 +70,7 @@ impl Recorder {
                 .is_some_and(|plan| plan.encoder == Encoder::Hevc)
         {
             return Err(Error::ConfigureRecording(
-                "an HEVC movie holds video only: record the microphone with Mic::External".into(),
+                "an HEVC movie holds video only".into(),
             ));
         }
         check_dir(&dir, names.all().chain([names.manifest_name()]))?;
@@ -103,39 +90,15 @@ impl Recorder {
 
         let anchor = HostTime::now();
         let mut active = Active::new(dir.clone(), names.clone(), anchor);
-        let telemetry = names.cursor.is_some();
-        let collectors = targets
-            .iter()
-            .map(|target| {
-                Arc::new(Mutex::new(CursorCollector::for_capture(
-                    target.rect,
-                    telemetry,
-                )))
-            })
+        let first_frames = (0..targets.len())
+            .map(|_| Arc::new(Mutex::new(FirstFrame::default())))
             .collect::<Vec<_>>();
         let started = (|| {
-            if telemetry {
-                active.pointer = Some(PointerSampler::start().map_err(|error| {
-                    Error::Start(format!("could not start the pointer sampler: {error}"))
-                })?);
-            }
-            let mut external_sink = None;
-            if let (Mic::External(config), Some(name)) = (&audio.mic, &names.microphone) {
-                let (writer, sink) = ExternalAudioWriter::start(&dir.join(name), anchor, *config)?;
-                active.external = Some(writer);
-                external_sink = Some(sink);
-            }
             if let (true, Some(name)) = (audio.system, &names.system_audio) {
                 active.system_audio = Some(Arc::new(
                     SystemAudioWriter::create(&dir.join(name)).map_err(Error::ConfigureStream)?,
                 ));
             }
-            active.frames = frames
-                .iter()
-                .flat_map(|tap| {
-                    (0..targets.len()).map(|index| Arc::new(FrameSampler::new(tap.clone(), index)))
-                })
-                .collect();
 
             let mut runs = std::iter::repeat_with(|| None)
                 .take(targets.len())
@@ -144,10 +107,8 @@ impl Recorder {
             for index in start_order {
                 let context = SourceContext {
                     source: sources[index].source,
-                    region: targets[index].source_rect.map(|_| targets[index].rect),
                     fps,
                     cursor,
-                    telemetry,
                     microphone: match (&audio.mic, index) {
                         (Mic::Device { id, warmup }, 0) => Some((id.as_str(), *warmup)),
                         _ => None,
@@ -156,9 +117,7 @@ impl Recorder {
                     quality: sources[index].quality,
                     system_audio: audio.system && index == 0,
                     system_writer: (index == 0).then(|| active.system_audio.clone()).flatten(),
-                    collector: Arc::clone(&collectors[index]),
-                    pointer: active.pointer.as_ref().map(PointerSampler::history),
-                    frames: active.frames.get(index).cloned(),
+                    first_frame: Arc::clone(&first_frames[index]),
                     stopping: Arc::clone(&active.stopping),
                     name: names.videos[index].clone(),
                     path: dir.join(&names.videos[index]),
@@ -172,35 +131,11 @@ impl Recorder {
                 }
             }
             active.sources = runs.into_iter().flatten().collect();
-
-            let log = (!matches!(input, Input::None))
-                .then(|| InputLog::new(anchor, Collectors(collectors.clone())));
-            match (input, &log) {
-                (Input::Host(receiver), Some(log)) => {
-                    log.collectors()
-                        .set_click_status(CursorClickCaptureStatus::Active);
-                    active.host_input = Some(
-                        HostInputDrain::start(receiver, Arc::clone(log)).map_err(|error| {
-                            Error::Start(format!("could not start the input drain: {error}"))
-                        })?,
-                    );
-                }
-                (Input::Tap, Some(log)) => {
-                    let monitor = ClickMonitor::start(Arc::clone(log));
-                    if monitor.status() == CursorClickCaptureStatus::PermissionDenied {
-                        active.missing_permissions.push(Permission::InputMonitoring);
-                    }
-                    active.clicks = Some(monitor);
-                }
-                _ => {}
-            }
-            active.input_log = log;
-            Ok(external_sink)
+            Ok(())
         })();
         match started {
-            Ok(external_sink) => Ok(Recording {
+            Ok(()) => Ok(Recording {
                 active: Some(active),
-                external_sink,
             }),
             Err(error) => {
                 tracing::warn!(%error, "recording did not start");
@@ -372,8 +307,6 @@ fn display_filter(
     let builder = if exclude.apps.is_empty() {
         builder.with_excluding_windows(&windows)
     } else {
-        // A display filter excludes windows or apps, not both: every excluded window must belong
-        // to an excluded app.
         if let Some(window) = windows.iter().find(|window| {
             !window
                 .owning_application()
@@ -398,21 +331,16 @@ fn display_filter(
 
 struct SourceContext<'a> {
     source: Source,
-    /// A region's area in global points. It places the cursor, whatever rect its frames report.
-    region: Option<Rect>,
     fps: u32,
     encoder: Encoder,
     /// [`SourcePlan::quality`].
     quality: f64,
     cursor: CursorDrawing,
-    telemetry: bool,
     /// The device and its warm-up.
     microphone: Option<(&'a str, Duration)>,
     system_audio: bool,
     system_writer: Option<Arc<SystemAudioWriter>>,
-    collector: Arc<Mutex<CursorCollector>>,
-    pointer: Option<Arc<Mutex<PointerHistory>>>,
-    frames: Option<Arc<FrameSampler>>,
+    first_frame: Arc<Mutex<FirstFrame>>,
     stopping: Arc<AtomicBool>,
     name: String,
     path: PathBuf,
@@ -434,7 +362,7 @@ fn start_source(target: &Target, context: SourceContext<'_>) -> Result<SourceRun
         .with_channel_count(2)
         .with_shows_mouse_clicks(false)
         .map_err(configure)?
-        .with_ignores_shadows_single_window(context.telemetry)
+        .with_ignores_shadows_single_window(false)
         .map_err(configure)?
         // Off unless the plan names a device: the core never opens a microphone on its own.
         .with_captures_microphone(context.microphone.is_some())
@@ -511,7 +439,7 @@ fn start_source(target: &Target, context: SourceContext<'_>) -> Result<SourceRun
             writer.attach(attached);
         }
         context
-            .collector
+            .first_frame
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .arm(attached.ticks());
@@ -561,7 +489,7 @@ fn start_source(target: &Target, context: SourceContext<'_>) -> Result<SourceRun
         path: context.path,
         stream: Box::new(native),
         events: RecordingEvents::new(receiver),
-        collector: context.collector,
+        first_frame: context.first_frame,
         attached,
         width: target.width,
         height: target.height,
@@ -604,11 +532,7 @@ impl NativeStream {
     /// A frame handler is always attached: it timestamps the source's first frame, and while
     /// it stays attached, removing the recording output never stops the stream on its own.
     fn add_handlers(&mut self, context: &SourceContext<'_>) -> Result<(), Error> {
-        let collector = Arc::clone(&context.collector);
-        let region = context.region;
-        let pointer = context.pointer.clone();
-        let frames = context.frames.clone();
-        let stopping = Arc::clone(&context.stopping);
+        let first_frame = Arc::clone(&context.first_frame);
         let writer = match &self.output {
             Output::Hevc(writer) => Some(Arc::clone(writer)),
             Output::System(_) => None,
@@ -618,32 +542,16 @@ impl NativeStream {
             .add_output_handler(
                 move |sample: CMSampleBuffer, _| {
                     let info = sample.frame_info().unwrap_or_default();
-                    let screen_rect = region.or_else(|| info.screen_rect.map(rect_of));
-                    let point = info.display_time.and_then(|display_time| {
-                        pointer.as_ref().and_then(|history| {
-                            history
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .point_at(display_time)
-                        })
-                    });
-                    collector
+                    first_frame
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .observe_cm_frame(
+                        .observe_frame(
                             info.frame_status,
                             sample.presentation_timestamp(),
                             info.display_time,
-                            screen_rect,
-                            point,
                         );
                     if let Some(writer) = &writer {
                         writer.append(&sample, info.frame_status, info.display_time);
-                    }
-                    if let Some(frames) = &frames
-                        && !stopping.load(Ordering::Acquire)
-                    {
-                        frames.observe(sample, info.frame_status, info.display_time);
                     }
                 },
                 SCStreamOutputType::Screen,
@@ -685,6 +593,12 @@ impl SourceStream for NativeStream {
                 .remove_recording_output(output)
                 .map_err(|error| error.to_string()),
             Output::Hevc(writer) => writer.detach(HostTime::now()),
+        }
+    }
+
+    fn join_output(&mut self, deadline: Instant) {
+        if let Output::Hevc(writer) = &self.output {
+            writer.join_finish(deadline);
         }
     }
 

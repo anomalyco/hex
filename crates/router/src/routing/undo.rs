@@ -24,7 +24,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{jev, policy, router};
+use super::{jev, policy};
 use crate::env::log as scrawl_log;
 use crate::opencode::{self, Posted};
 
@@ -151,6 +151,40 @@ impl Report {
     }
 }
 
+pub(crate) fn new_id(now_ms: u64) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+    let salt = (nanos ^ std::process::id().rotate_left(16)) & 0xffff;
+    format!("{now_ms:x}{salt:04x}")
+}
+
+pub(crate) fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 32 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn prune(dir: &Path, keep: Duration) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > keep);
+        if old {
+            let path = entry.path();
+            let _ = if path.is_dir() {
+                std::fs::remove_dir_all(&path)
+            } else {
+                std::fs::remove_file(&path)
+            };
+        }
+    }
+}
+
 /// The host's deliveries folder ([`RouterDirs::deliveries`](crate::RouterDirs)).
 pub fn deliveries_dir() -> Option<PathBuf> {
     crate::env::get().dirs.deliveries.clone()
@@ -160,7 +194,7 @@ pub fn deliveries_dir() -> Option<PathBuf> {
 pub fn remember(session: &str, title: Option<&str>, posted: &Posted, origin: Origin) -> Sent {
     let now = jev::now_ms();
     let record = Record {
-        delivery_id: router::new_id(now),
+        delivery_id: new_id(now),
         time: now,
         session: session.to_owned(),
         title: title.map(str::to_owned),
@@ -174,7 +208,7 @@ pub fn remember(session: &str, title: Option<&str>, posted: &Posted, origin: Ori
         if let Err(err) = write(&dir, &record) {
             scrawl_log(format!("undo: couldn't remember a send: {err:#}"));
         }
-        router::prune(&dir, KEEP_FOR);
+        prune(&dir, KEEP_FOR);
     }
     Sent {
         delivery_id: record.delivery_id,
@@ -271,7 +305,7 @@ pub fn undo_with(
     until: Instant,
 ) -> Result<Report> {
     let id = id.trim();
-    ensure!(router::valid_id(id), "{id:?} isn't a delivery ID");
+    ensure!(valid_id(id), "{id:?} isn't a delivery ID");
     let Some(mut record) = read(dir, id) else {
         return Ok(Report::of(Undone::Gone, None));
     };
@@ -1539,7 +1573,7 @@ mod tests {
         assert_eq!(printed["message_id"], "msg_x");
         assert_eq!(printed["delivery"], "queue");
         assert_eq!(printed["was_idle"], false);
-        assert!(router::valid_id(printed["delivery_id"].as_str().unwrap()));
+        assert!(valid_id(printed["delivery_id"].as_str().unwrap()));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -234,10 +234,6 @@ impl Settings {
     pub fn from_engine_config(config: &crate::handoff::EngineConfig) -> Option<Self> {
         Self::from_config(config.autocrop.as_ref())
     }
-
-    pub fn configured() -> Option<Self> {
-        Self::from_engine_config(&crate::handoff::engine_config())
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -396,7 +392,9 @@ impl Input {
         cursor: &[CursorSample],
         changes: &[Vec<Rect>],
     ) -> Self {
-        let (sw, sh) = (frame.width.max(1.0) as f32, frame.height.max(1.0) as f32);
+        let (fw, fh) = (frame.width.max(1.0) as f32, frame.height.max(1.0) as f32);
+        let (lw, lh) = frame.logical_size();
+        let (sw, sh) = (lw as f32, lh as f32);
         let mut items = Vec::new();
         for s in strokes {
             let pts: Vec<_> = s.timed_points();
@@ -491,7 +489,7 @@ impl Input {
                         Win {
                             id: w.id,
                             app: w.app.clone(),
-                            rect: [x / sw, y / sh, (x + ww) / sw, (y + wh) / sh],
+                            rect: [x / fw, y / fh, (x + ww) / fw, (y + wh) / fh],
                             layer: w.layer,
                             regular: w.regular,
                             frontmost: w.frontmost,
@@ -1813,7 +1811,7 @@ pub fn annotate_and_crop(
     let mut cropped = Vec::with_capacity(selected.len());
     let mut full = Vec::with_capacity(selected.len());
     let mut infos = Vec::with_capacity(selected.len());
-    let (w, h) = (target.frame.width, target.frame.height);
+    let (w, h) = target.frame.logical_size();
     let results: Vec<_> = std::thread::scope(|scope| {
         let workers: Vec<_> = selected
             .into_iter()
