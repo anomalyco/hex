@@ -22,6 +22,8 @@ pub(super) fn shot(size: [u32; 2]) -> Shot {
         path: PathBuf::from("/tmp/Hex Screenshot.png"),
         image,
         size,
+        full_size: Some(size),
+        scale: 1.0,
         recording: None,
     }
 }
@@ -57,6 +59,8 @@ fn desktop(size: [u32; 2], hue: u8) -> Shot {
         path: PathBuf::from("/tmp/Hex Screenshot.png"),
         image,
         size,
+        full_size: Some(size),
+        scale: 1.0,
         recording: None,
     }
 }

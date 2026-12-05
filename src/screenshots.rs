@@ -491,6 +491,8 @@ fn take(target: CaptureTarget) -> anyhow::Result<std::path::PathBuf> {
                 height,
                 rgba: small,
                 sharp: sharp(image.width, image.height, &image.rgba),
+                full_size: Some([image.width, image.height]),
+                scale: (scale as f32).round().max(1.0),
                 display_id: Some(shot.display_id),
                 screen: shot.screen,
                 capture: shot.capture,

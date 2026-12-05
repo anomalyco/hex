@@ -183,7 +183,7 @@ fn canvas_el(p: Paint, s: &Editor, shot: &Shot, layout: Layout) -> El {
     if let Some(player) = s
         .clip
         .as_ref()
-        .filter(|c| c.live)
+        .filter(|c| c.live && !s.zooming())
         .and_then(|c| c.player.as_ref())
     {
         image = image.child(

@@ -86,6 +86,20 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
         },
         (width, height, &small),
     );
+    let display_scale = {
+        use scrawl_capture::screens;
+        let displays = screens::displays();
+        display_id
+            .and_then(|id| displays.iter().find(|d| d.id == id))
+            .map_or(2.0_f32, |d| (d.scale as f32).clamp(1.0, 3.0))
+    };
+    let poster_scale = if frame.width.max(frame.height)
+        > crate::rune_ui::screenshot_thumbnail::editor::clip::FRAME_PX
+    {
+        display_scale
+    } else {
+        1.0
+    };
     if let Some(overlays) = super::OVERLAYS.get() {
         overlays.thumbnail.show_recording(
             Taken {
@@ -94,6 +108,8 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
                 height,
                 rgba: small,
                 sharp,
+                full_size: Some([frame.width, frame.height]),
+                scale: poster_scale,
                 display_id,
                 screen,
                 capture,

@@ -159,6 +159,8 @@ impl Area {
             path: PathBuf::from("/tmp/Hex Screenshot.png"),
             image: image(w, h, small),
             size: [self.width, self.height],
+            full_size: Some([self.width, self.height]),
+            scale: SCALE,
             recording: None,
         };
         (shot, image(self.width, self.height, (*self.rgba).clone()))
@@ -252,7 +254,11 @@ impl<S: Sides> Driver<S> {
         let shot = self.area.editor();
         self.sides.editor(|editor| {
             editor.load(shot, SCREEN);
-            editor.zoom = from.map(Zoom::new);
+            editor.zoom = from.map(|from| {
+                let zoom = Zoom::new(from);
+                zoom.see();
+                zoom
+            });
         });
     }
 
@@ -527,6 +533,79 @@ fn chrome_enters_with_the_glide_and_small_shots_progress_smoothly() {
         "small shot progress should interpolate smoothly, got {}",
         small.toward_panel(mid, target)
     );
+}
+
+#[test]
+fn undrawn_editor_holds_card_until_first_draw_and_caps_first_step() {
+    let mut driver = Driver::new(Scene::new());
+    let id = driver.shoot();
+    for _ in 0..120 {
+        driver.step(1.0 / 60.0);
+    }
+    let (card, _) = driver.card(id).unwrap();
+    let mut from = None;
+    driver.sides.cards(|cards| from = cards.lend_out(id));
+    let shot = driver.area.editor();
+    driver.sides.editor(|editor| {
+        editor.load(shot, SCREEN);
+        editor.zoom = from.map(Zoom::new);
+    });
+    // While the editor's GPU surface is still coming up (view hasn't drawn frame 0),
+    // the card stays visible (Lent::Lending) and the flight does not advance.
+    for _ in 0..6 {
+        let row = driver.step(1.0 / 60.0);
+        assert_eq!(row.lent, Lent::Lending);
+        assert!(near(row.flying.unwrap(), card, 0.01));
+    }
+    // Frame 0 draws pixel-locked on top of the card -> hands the card away.
+    driver.sides.editor(|editor| {
+        editor.zoom.as_ref().unwrap().see();
+    });
+    let handoff = driver.step(1.0 / 60.0);
+    assert_eq!(handoff.lent, Lent::Away);
+    assert!(near(handoff.flying.unwrap(), card, 0.01));
+    // Even if a 120 ms stall happens right after handoff, the first moving frame
+    // caps dt so the shot launches smoothly instead of lurching forward.
+    let first_move = driver.step(0.120);
+    let jump = first_move
+        .flying
+        .unwrap()
+        .iter()
+        .zip(card)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0_f32, f32::max);
+    assert!(
+        jump < 35.0,
+        "first frame after stall lurched {jump} pt: {:?} -> {:?}",
+        card,
+        first_move.flying.unwrap()
+    );
+}
+
+#[test]
+fn panel_shot_stays_hidden_during_zoom_in_flight_to_avoid_ghost_duplicate() {
+    let (mut driver, _, _) = opened();
+    // Handoff frame and mid-flight frames: panel chrome may fade in, but panel_shot
+    // must remain hidden (zooming() == true) so no duplicate screenshot fades in
+    // at the center while the flying copy is still traveling.
+    driver.step(1.0 / 60.0);
+    let mut saw_chrome_while_zooming = false;
+    for _ in 0..10 {
+        let row = driver.step(1.0 / 60.0);
+        if row.chrome && driver.sides.editor.zoom.as_ref().unwrap().landed.is_none() {
+            assert!(
+                driver.sides.editor.zooming(),
+                "panel_shot must stay hidden while flying copy is still in transit"
+            );
+            saw_chrome_while_zooming = true;
+        }
+    }
+    assert!(saw_chrome_while_zooming);
+    // Once landed, panel_shot becomes visible cleanly underneath the dissolving layer.
+    for _ in 0..90 {
+        driver.step(1.0 / 60.0);
+    }
+    assert!(!driver.sides.editor.zooming());
 }
 
 /// The two overlays, each in its offscreen runtime.
