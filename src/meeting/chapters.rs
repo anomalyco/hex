@@ -785,7 +785,7 @@ pub(super) fn refine(
     mut proceed: impl FnMut() -> bool,
     mut generate: impl FnMut(&str, &str, Duration) -> Result<Vec<i64>, GenerationError>,
 ) -> Result<Refinement> {
-    let deadline = Instant::now() + timeout;
+    let mut budget = timeout;
     let mut refinement = Refinement {
         chapters: chapters.to_vec(),
         moved: 0,
@@ -798,14 +798,17 @@ pub(super) fn refine(
         if !proceed() {
             return Err(eyre!("the boundary pass stopped"));
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        let remaining = budget;
         if remaining.is_zero() {
-            break;
+            return Err(eyre!("the boundary pass timed out before finishing"));
         }
         let prompt = refine_prompt(&section, chapters, terms);
         refinement.calls += 1;
         refinement.prompt_chars += prompt.len();
-        let about_next = match generate(REFINE_INSTRUCTIONS, &prompt, remaining) {
+        let started = Instant::now();
+        let result = generate(REFINE_INSTRUCTIONS, &prompt, remaining);
+        budget = budget.saturating_sub(started.elapsed());
+        let about_next = match result {
             Ok(lines) => lines,
             Err(error) => {
                 first_error.get_or_insert(error);

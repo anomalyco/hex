@@ -95,10 +95,7 @@ pub fn send(capture: &str, to: Option<String>, always: bool) -> Result<ControlRe
     }
     let message = super::routing::send_bundle(dir, to, always)
         .map_err(|message| ControlError::new("failed", message))?;
-    Ok(ControlReply::Done {
-        message,
-        changed: true,
-    })
+    Ok(ControlReply::done(message))
 }
 
 pub fn explain(capture: &str, ask_jev: bool) -> Result<ControlReply, ControlError> {

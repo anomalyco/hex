@@ -16,7 +16,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.UserDictionary
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import android.inputmethodservice.InputMethodService
 import android.util.Size
 import android.util.TypedValue
@@ -122,7 +124,8 @@ class HexKeyboard : InputMethodService() {
      * without one: English keys and accents, but no English next words or autocorrections for its text. */
     internal val typingLanguage get() = typingLayout(feedback.layout, preferences.spoken)?.layoutCode
     // Android's personal dictionary is read off the main thread, and again whenever it changes.
-    private val words = Executors.newSingleThreadExecutor { Thread(it, "Hex personal words") }
+    private val words = ThreadPoolExecutor(1, 1, 0L, TimeUnit.MILLISECONDS, LinkedBlockingQueue(),
+        { Thread(it, "Hex personal words") }, ThreadPoolExecutor.DiscardPolicy())
     private val dictionaryChanged = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
             engine.personalWordsChanged()
@@ -133,7 +136,7 @@ class HexKeyboard : InputMethodService() {
     }
     internal val engine by lazy {
         KeyboardEngine(InputConnectionTarget(this), feedback, { layoutLanguage }, { typingLanguage },
-            { SpatialDecoder(TypingModel.asset(assets, it)) },
+            { SpatialDecoder(TypingModel.sharedAsset(assets, it)) },
             readPersonal = { PersonalWords.read(contentResolver, it, if (feedback.importedWords) ImportedWords.read(this) else emptyList()) },
             background = words,
             emoji = EmojiWords(assets, words),
@@ -172,15 +175,25 @@ class HexKeyboard : InputMethodService() {
     // The strip's Paste tool comes and goes with the clipboard (Labs › Keyboard › Keyboard tools): the
     // listener exists only while the lab is on and the input view is shown.
     private val clipboard by lazy { getSystemService(ClipboardManager::class.java) }
-    private val clipboardChanged = ClipboardManager.OnPrimaryClipChangedListener { engine.clipboardChanged() }
+    @Volatile private var hasClip = false
+    private val clipboardChanged = ClipboardManager.OnPrimaryClipChangedListener {
+        hasClip = clipboard?.hasPrimaryClip() == true
+        engine.clipboardChanged()
+    }
     private var viewing = false
     private var watchingClipboard = false
     private fun watchClipboard() {
         val watch = viewing && feedback.keyboardTools && bar == null
         if (watch == watchingClipboard) return
         watchingClipboard = watch
-        if (watch) clipboard.addPrimaryClipChangedListener(clipboardChanged)
-        else clipboard.removePrimaryClipChangedListener(clipboardChanged)
+        if (watch) {
+            hasClip = clipboard?.hasPrimaryClip() == true
+            clipboard?.addPrimaryClipChangedListener(clipboardChanged)
+        } else clipboard?.removePrimaryClipChangedListener(clipboardChanged)
+    }
+    internal fun hasClipboard(): Boolean {
+        if (!watchingClipboard) hasClip = clipboard?.hasPrimaryClip() == true
+        return hasClip
     }
     internal val previewAllowed get() = !engine.secure
 
@@ -327,17 +340,25 @@ class HexKeyboard : InputMethodService() {
 
     /** The field's type as Hex last started in it: an app can change it in place (restarting the same box). */
     private var fieldType = 0 to 0
+    private var fieldPackage: String? = null
+    private var fieldId = 0
     private var typeChanged = false
     override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
         super.onStartInput(attribute, restarting)
         typeChanged = restarting && fieldType != attribute.inputType to attribute.imeOptions
         fieldType = attribute.inputType to attribute.imeOptions
-        nextEnglish = null
-        // Another field never receives an old result: its dictation is kept to offer. A restart counts too: browsers,
-        // WebViews and Compose restart one view to move between their inputs, which Hex can't tell from the same field.
-        field.started(attribute.packageName)
-        capture.leave()
-        engine.startInput(attribute)
+        val sameEditor = restarting && inField && capture.phase != SpeechPhase.Idle &&
+            !typeChanged && attribute.packageName == fieldPackage && attribute.fieldId == fieldId &&
+            !FieldTyping.of(attribute.inputType, attribute.imeOptions).secure &&
+            (attribute.fieldId > 0 || (attribute.initialSelStart == engine.selectionStart && attribute.initialSelEnd == engine.selectionEnd))
+        fieldPackage = attribute.packageName
+        fieldId = attribute.fieldId
+        if (!sameEditor) nextEnglish = null
+        // Another field never receives an old result: its dictation is kept to offer. An in-place restart on the
+        // exact same editor while dictating (Compose recomposition, window resize) preserves the active dictation.
+        field.started(attribute.packageName, sameField = sameEditor)
+        if (!sameEditor) capture.leave()
+        engine.startInput(attribute, keepState = sameEditor)
         inField = true
     }
     override fun onStartInputView(info: EditorInfo, restarting: Boolean) {
@@ -714,14 +735,17 @@ class HexKeyboard : InputMethodService() {
         return super.onKeyUp(keyCode, event)
     }
     override fun onFinishInputView(finishingInput: Boolean) { leaveEditor(finishingInput); super.onFinishInputView(finishingInput) }
-    override fun onFinishInput() { field.finished(); leaveEditor(fieldGone = true); inField = false; super.onFinishInput() }
+    override fun onFinishInput() {
+        field.finished(); fieldPackage = null; fieldId = 0
+        leaveEditor(fieldGone = true); inField = false; super.onFinishInput()
+    }
     // The keyboard dismissed: the next showing has its keys again (Labs › Keyboard › Voice bar from the Hex menu).
     override fun onWindowHidden() { leaveEditor(fieldGone = false); collapsed = false; super.onWindowHidden() }
-    // The speech model is a few hundred MB while loaded; give it back when Android runs short. Not on
-    // TRIM_MEMORY_UI_HIDDEN, which only says the keyboard hid (every app switch), not that memory is low.
+    // The speech model is a few hundred MB while loaded; give it back on memory pressure or background/hidden trim
+    // (Android 14+ delivers TRIM_MEMORY_UI_HIDDEN and TRIM_MEMORY_BACKGROUND rather than RUNNING_*).
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_RUNNING_LOW && level != TRIM_MEMORY_UI_HIDDEN) SpeechModel.releaseSoon()
+        if (level >= TRIM_MEMORY_RUNNING_LOW) SpeechModel.releaseSoon()
     }
     override fun onDestroy() {
         dropKept()

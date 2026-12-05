@@ -1,6 +1,6 @@
 //! Where a capture or dictation goes among OpenCode sessions, sending it there, and taking it
-//! back. Scrawl's `scrawl router …` commands and Hex call the same [`Router`]; the host owns
-//! the settings ([`RouterConfig`]) and the folders ([`RouterDirs`]). See `README.md`.
+//! back. Hex calls [`Router`]; the host owns the settings ([`RouterConfig`]) and the folders
+//! ([`RouterDirs`]).
 
 pub mod bundle;
 pub mod config;
@@ -24,7 +24,6 @@ pub use config::{
 };
 pub use routing::jev::Action;
 pub use routing::policy::{AutoSend, OfferRule, RuleKind};
-pub use routing::router::{DeliverRequest, Delivered, Output as Decision, Target};
 pub use routing::undo::{Report as UndoReport, Sent, Undone};
 
 use env::Env;
@@ -36,32 +35,8 @@ pub struct Router {
     env: Arc<Env>,
 }
 
-/// What [`Router::eval`] replays.
-#[derive(Clone, Copy, Debug)]
-pub struct EvalOptions {
-    /// How far back to look.
-    pub since: Duration,
-    /// At most this many captures.
-    pub limit: usize,
-    /// Put the targets' recent lines in every question.
-    pub lines: bool,
-    /// Show Jev the screen (windows, focused text, the OpenCode tab).
-    pub screen: bool,
-}
-
-impl Default for EvalOptions {
-    fn default() -> Self {
-        Self {
-            since: Duration::from_secs(7 * 24 * 3600),
-            limit: 40,
-            lines: false,
-            screen: true,
-        }
-    }
-}
-
 impl Router {
-    /// A router that reads this Mac's OpenCode sessions and history.
+    /// A router that reads this computer's OpenCode sessions and history.
     pub fn new(config: RouterConfig, dirs: RouterDirs) -> Self {
         Self {
             env: Arc::new(Env {
@@ -90,15 +65,15 @@ impl Router {
         self.with(|env| env.summary = Some(summary))
     }
 
-    /// The host's way to OpenCode when this machine's registration isn't where it is (Windows:
-    /// a service in WSL). Without one the router reads this machine's registration.
+    /// The host's way to OpenCode (`desktop::opencode_service`). Without one the router reads
+    /// this machine's registration directly.
     pub fn with_opencode(self, opencode: Arc<dyn env::OpenCode>) -> Self {
         self.with(|env| env.opencode = Some(opencode))
     }
 
-    /// The `/sdk.js` registration for a tab, when the host serves `/sdk.js`.
-    pub fn with_pages(self, pages: env::Pages) -> Self {
-        self.with(|env| env.pages = Some(pages))
+    /// The host's outbound HTTPS client (`src/net` in Hex) for Jev gateway calls.
+    pub fn with_https(self, https: env::HttpsPost) -> Self {
+        self.with(|env| env.https = Some(https))
     }
 
     /// Whether OpenCode's history and sessions' last lines are read (on by default).
@@ -120,7 +95,7 @@ impl Router {
         f()
     }
 
-    /// Makes this router what the modules use outside a call (Scrawl's app).
+    /// Makes this router what the modules use outside a call.
     pub fn install_as_fallback(&self) {
         let env = self.env.clone();
         env::set_fallback(move || env.clone());
@@ -149,76 +124,10 @@ impl Router {
         }
     }
 
-    /// `router decide`: where `request`'s item goes, without sending. `request` is
-    /// `{"item": {"kind", "text", "app", "title", "url", "selected_text", "mode", …}, "pinned"?,
-    /// "history"?}`. Answers within `deadline` whatever happens: a timeout is a `keep`.
-    /// Logged, and saved for [`Router::deliver`] and [`Router::correct`].
-    pub fn decide(&self, request: &serde_json::Value, deadline: Duration) -> Result<Decision> {
-        self.run(|| routing::router::decide_within(request.clone(), deadline))
-    }
-
-    /// `router deliver --decision <id> --to <session>`: sends the decision's text (dictation) or
-    /// bundle (capture). A send OpenCode didn't take is queued and retried by the host.
-    pub fn deliver(&self, decision_id: &str, to: &str, deadline: Duration) -> Result<Delivered> {
-        self.deliver_request(
-            DeliverRequest {
-                decision: Some(decision_id.to_owned()),
-                to: to.to_owned(),
-                ..DeliverRequest::default()
-            },
-            deadline,
-        )
-    }
-
-    /// [`Router::deliver`] by the caller's item ID, or with new text.
-    pub fn deliver_request(
-        &self,
-        request: DeliverRequest,
-        deadline: Duration,
-    ) -> Result<Delivered> {
-        self.within("deliver", deadline, move || {
-            routing::router::deliver(request)
-        })
-    }
-
     /// `router undo <delivery_id>`: takes a send back. Errors only for a malformed ID, a server
     /// that can't be reached, or `deadline`.
     pub fn undo(&self, delivery_id: &str, deadline: Duration) -> Result<UndoReport> {
         let id = delivery_id.to_owned();
         self.within("undo", deadline, move || routing::undo::undo(&id, deadline))
-    }
-
-    /// `router correct`: logs that a decision was corrected, from its target to `to` (a
-    /// [`Action::Redirect`] names where it went instead).
-    pub fn correct(&self, decision_id: &str, action: Action, to: Option<&str>) -> Result<()> {
-        self.run(|| routing::router::correct(decision_id, action, to))
-    }
-
-    /// `router log`: one correction line in Hex's spelling, joined to its decision.
-    pub fn log_correction(&self, line: &str) -> Result<()> {
-        self.run(|| routing::router::log(line))
-    }
-
-    /// One pass over the outbox: sends the queued prompts that are due and drops those that
-    /// went. A host that doesn't run Scrawl's ingest server calls this every few seconds.
-    pub fn retry_outbox(&self) -> delivery::Report {
-        self.run(|| {
-            let Some(outbox) = routing::router::outbox_dir() else {
-                return delivery::Report::default();
-            };
-            let report =
-                delivery::retry_due(&outbox, util::now_epoch_ms(), routing::router::send_prompt);
-            for (dir, _) in &report.sent {
-                let _ = std::fs::remove_dir_all(dir);
-            }
-            report
-        })
-    }
-
-    /// `router eval`: replays past captures through Jev and prints the accuracy.
-    pub fn eval(&self, options: EvalOptions) -> Result<()> {
-        self.run(|| {
-            routing::router::eval(options.since, options.limit, options.lines, options.screen)
-        })
     }
 }

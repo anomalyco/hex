@@ -263,6 +263,13 @@ impl TrackTranscript {
             }
             incoming.retain(|entry| !entry.text.is_empty());
         }
+        incoming.sort_by_key(|entry| entry.start_ms);
+        let mut previous = self.entries.last().map_or(0, |entry| entry.start_ms);
+        for entry in &mut incoming {
+            entry.start_ms = entry.start_ms.max(previous);
+            entry.end_ms = entry.end_ms.max(entry.start_ms + 1);
+            previous = entry.start_ms;
+        }
         self.entries.extend(incoming);
         self.entry_words.resize(self.entries.len(), Vec::new());
     }
@@ -290,6 +297,7 @@ impl TrackTranscript {
                 })
             })
             .collect::<Vec<_>>();
+        incoming.sort_by_key(|word| word.start_ms);
         if chunk.overlap > 0
             && let Some((kept, skipped)) =
                 seam_anchor(&self.words, &incoming, chunk_ms, samples_ms(chunk.overlap))
@@ -316,6 +324,16 @@ impl TrackTranscript {
                 .map(|word| normalize_word(&word.text))
                 .collect::<Vec<_>>();
             incoming.drain(..repeated_prefix(&previous, &next));
+        }
+        let mut previous = self
+            .words
+            .last()
+            .map(|word| word.start_ms)
+            .unwrap_or_else(|| self.entries.last().map_or(0, |entry| entry.start_ms as i64));
+        for word in &mut incoming {
+            word.start_ms = word.start_ms.max(previous);
+            word.end_ms = word.end_ms.max(word.start_ms);
+            previous = word.start_ms;
         }
         self.words.extend(incoming);
     }
@@ -1042,166 +1060,8 @@ fn rolling_view(
     rolling_view_timed(tracks, system_advancing, microphone_shown_ms, envelope).0
 }
 
-/// What the Meetings pane and every copy read: the final transcript once
-/// published, else the rolling one, re-read only when its file changes.
-#[derive(Default)]
-pub struct TranscriptReader {
-    meeting_id: Option<String>,
-    final_entries: Option<Arc<[TranscriptEntry]>>,
-    rolling_stamp: Option<(Option<std::time::SystemTime>, u64)>,
-    #[cfg(unix)]
-    rolling_inode: Option<(u64, u64)>,
-    #[cfg(unix)]
-    rolling_offset: u64,
-    rolling_vec: Vec<TranscriptEntry>,
-    rolling: Arc<[TranscriptEntry]>,
-}
-
-impl TranscriptReader {
-    pub fn read(&mut self, id: &str) -> Result<Vec<TranscriptEntry>> {
-        Ok(self.read_shared(id)?.0.to_vec())
-    }
-
-    /// Returns the shared transcript slice alongside whether its entries
-    /// changed since the previous call on this reader.
-    pub fn read_shared(&mut self, id: &str) -> Result<(Arc<[TranscriptEntry]>, bool)> {
-        let directory = super::root()?.join(id);
-        self.read_shared_in(id, &directory)
-    }
-
-    pub(super) fn read_shared_in(
-        &mut self,
-        id: &str,
-        directory: &Path,
-    ) -> Result<(Arc<[TranscriptEntry]>, bool)> {
-        let mut id_changed = false;
-        if self.meeting_id.as_deref() != Some(id) {
-            *self = Self {
-                meeting_id: Some(id.into()),
-                ..Self::default()
-            };
-            id_changed = true;
-        }
-        super::recover_final_publication(directory)?;
-        if super::final_transcript_exists(directory) {
-            if let Some(entries) = &self.final_entries {
-                return Ok((Arc::clone(entries), id_changed));
-            }
-            let parsed: Vec<TranscriptEntry> =
-                super::read_ndjson(&directory.join("transcript.ndjson"))?;
-            let changed = id_changed || self.rolling.as_ref() != parsed.as_slice();
-            let shared: Arc<[TranscriptEntry]> = Arc::from(parsed);
-            self.rolling_vec.clear();
-            self.rolling = Arc::default();
-            self.final_entries = Some(Arc::clone(&shared));
-            return Ok((shared, changed));
-        }
-        let path = directory.join(ROLLING_FILE);
-        let metadata = match fs::metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let had_entries = !self.rolling.is_empty();
-                if had_entries || self.rolling_stamp.is_some() {
-                    self.rolling_stamp = None;
-                    #[cfg(unix)]
-                    {
-                        self.rolling_inode = None;
-                        self.rolling_offset = 0;
-                    }
-                    self.rolling_vec.clear();
-                    self.rolling = Arc::default();
-                }
-                return Ok((Arc::clone(&self.rolling), id_changed && had_entries));
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let stamp = (metadata.modified().ok(), metadata.len());
-        #[cfg(unix)]
-        let inode = {
-            use std::os::unix::fs::MetadataExt;
-            (metadata.dev(), metadata.ino())
-        };
-        let unchanged = stamp.0.is_some() && self.rolling_stamp == Some(stamp) && {
-            #[cfg(unix)]
-            {
-                self.rolling_inode == Some(inode)
-            }
-            #[cfg(not(unix))]
-            {
-                true
-            }
-        };
-        if unchanged {
-            return Ok((Arc::clone(&self.rolling), false));
-        }
-
-        #[cfg(unix)]
-        if self.rolling_inode == Some(inode)
-            && self.rolling_offset > 0
-            && metadata.len() >= self.rolling_offset
-        {
-            use std::io::{Read, Seek, SeekFrom};
-            use std::os::unix::fs::MetadataExt;
-            let mut file = File::open(&path)?;
-            let opened = file.metadata()?;
-            if (opened.dev(), opened.ino()) == inode && opened.len() >= self.rolling_offset {
-                file.seek(SeekFrom::Start(self.rolling_offset))?;
-                let mut tail = Vec::new();
-                file.read_to_end(&mut tail)?;
-                if let Some(last_nl) = tail.iter().rposition(|&b| b == b'\n') {
-                    let mut appended = false;
-                    for line in tail[..last_nl]
-                        .split(|&b| b == b'\n')
-                        .filter(|l| !l.is_empty())
-                    {
-                        if let RollingLine::Entry(entry) =
-                            serde_json::from_slice::<RollingLine>(line)?
-                        {
-                            self.rolling_vec.push(entry);
-                            appended = true;
-                        }
-                    }
-                    self.rolling_offset += (last_nl + 1) as u64;
-                    self.rolling_stamp = Some((opened.modified().ok(), self.rolling_offset));
-                    if appended {
-                        self.rolling = Arc::from(self.rolling_vec.as_slice());
-                    }
-                    return Ok((Arc::clone(&self.rolling), appended));
-                }
-                return Ok((Arc::clone(&self.rolling), false));
-            }
-        }
-
-        let mut full_file = File::open(&path)?;
-        let opened = full_file.metadata()?;
-        let mut contents = Vec::with_capacity(opened.len() as usize);
-        std::io::Read::read_to_end(&mut full_file, &mut contents)?;
-        let (view, consumed) = match contents.iter().rposition(|&b| b == b'\n') {
-            Some(last_nl) => {
-                let parsed = contents[..last_nl]
-                    .split(|&b| b == b'\n')
-                    .filter(|l| !l.is_empty())
-                    .map(|l| serde_json::from_slice::<RollingLine>(l).map_err(Into::into))
-                    .collect::<Result<RollingView>>()?;
-                (parsed, (last_nl + 1) as u64)
-            }
-            None => (RollingView::default(), 0),
-        };
-        let changed = id_changed || self.rolling.as_ref() != view.entries.as_slice();
-        self.rolling_vec = view.entries;
-        if changed {
-            self.rolling = Arc::from(self.rolling_vec.as_slice());
-        }
-        self.rolling_stamp = Some((opened.modified().ok(), consumed));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            self.rolling_offset = consumed;
-            self.rolling_inode = Some((opened.dev(), opened.ino()));
-        }
-        Ok((Arc::clone(&self.rolling), changed))
-    }
-}
+mod reader;
+pub use reader::TranscriptReader;
 
 /// Produces the final transcript, using complete rolling tracks and
 /// streaming any remaining track from its WAV. Returns the joined entries and
@@ -1250,6 +1110,7 @@ pub(super) fn transcribe_timed(
         let track_origin_ms = track.first_arrival_us.unwrap_or_default() / 1_000;
         let transcript = match rolled[source_index(source)].take() {
             Some(transcript) => transcript,
+            None if track.samples == 0 => TrackTranscript::new(source, track_origin_ms),
             None => {
                 envelope.clear(source);
                 let transcript = transcribe_file_at(

@@ -41,13 +41,13 @@ internal object SpokenCleanup {
         "nicht kein keine nunca ikke aldri").split(' ').toSet()
     private fun negation(word: String) = bare(word).replace('’', '\'').let { it in protect || it.endsWith("n't") }
     private fun capitalized(word: String) =
-        if (word.first().isLowerCase() && word.drop(1).none(Char::isUpperCase)) word.replaceFirstChar { it.uppercase() } else word
+        if (word.firstOrNull()?.isLowerCase() == true && word.drop(1).none(Char::isUpperCase)) word.replaceFirstChar { it.uppercase(Locale.ROOT) } else word
 
     private fun bare(s: String) = s.trimStart { it in open }.trimEnd { it in close }.lowercase(Locale.ROOT)
     private fun end(s: String) = s.trimEnd { it in "\"”»)" }.lastOrNull() in listOf('.', '!', '?', '…')
     private fun pause(s: String) = s.lastOrNull() in listOf(',', ';', ':')
     private fun matches(words: List<String>, i: Int, p: List<String>) = i+p.size <= words.size &&
-        p.indices.all { n -> bare(words[i+n]) == p[n] && (n == p.lastIndex || words[i+n].last() !in close || words[i+n].endsWith(',')) }
+        p.indices.all { n -> bare(words[i+n]) == p[n] && (n == p.lastIndex || words[i+n].lastOrNull()?.let { it in close } != true || words[i+n].endsWith(',')) }
 
     // English markers that are corrections outright, so a repeated word or a name anchors them
     // with only a pause before ("ask Jordan, actually ask Sam"). "sorry" and "no" also start prose.
@@ -62,19 +62,26 @@ internal object SpokenCleanup {
         val words = input.toMutableList()
         val sound = Regex("(?i)(?:" + sounds.getValue(lang) + if (lang == "en") "|hmm+|erm|uhm|mm)" else ")")
         val english = lang == "en"
-        fun remove(i: Int, n: Int) {
-            val terminal = words[i+n-1].last().takeIf { it in ".?!" }
+        fun remove(i: Int, n: Int): Int {
+            val terminal = words[i+n-1].lastOrNull()?.takeIf { it in ".?!" }
             words.subList(i, i+n).clear()
-            if (i > 0) {
-                val previous = words[i-1].removeSuffix("...").removeSuffix("…")
-                words[i-1] = when {
-                    i == words.size && !end(previous) -> previous.trimEnd(',',';',':') + (terminal?.toString() ?: "")
-                    terminal != null && !end(previous) && words[i].first().isUpperCase() -> previous.trimEnd(',',';',':') + terminal
-                    previous.endsWith(',') && bare(previous) in r.noComma -> previous.dropLast(1)
-                    else -> previous
+            var at = i
+            if (at > 0) {
+                val previous = words[at-1].removeSuffix("...").removeSuffix("…")
+                if (previous.isEmpty()) {
+                    words.removeAt(at - 1)
+                    at--
+                } else {
+                    words[at-1] = when {
+                        at == words.size && !end(previous) -> previous.trimEnd(',',';',':') + (terminal?.toString() ?: "")
+                        terminal != null && !end(previous) && words[at].firstOrNull()?.isUpperCase() == true -> previous.trimEnd(',',';',':') + terminal
+                        previous.endsWith(',') && bare(previous) in r.noComma -> previous.dropLast(1)
+                        else -> previous
+                    }
                 }
             }
-            if (i < words.size && (i == 0 || end(words[i-1]))) words[i] = capitalized(words[i])
+            if (at < words.size && (at == 0 || end(words[at-1]))) words[at] = capitalized(words[at])
+            return at
         }
         fun clause(i: Int): IntRange {
             var low = i-1
@@ -84,7 +91,8 @@ internal object SpokenCleanup {
         // Two names, the corrected one right before the marker ("Denver, no, Dallas"; Whisper also
         // wrote "Denver, no Dallas").
         fun names(a: Int, b: Int) = english && b < words.size && a > 0 && !end(words[a-1]) &&
-            words[a].first().isUpperCase() && words[b].first().isUpperCase() && bare(words[b]).let { it != "i" && !it.startsWith("i'") } &&
+            words[a].firstOrNull()?.isUpperCase() == true && words[b].firstOrNull()?.isUpperCase() == true &&
+            bare(words[b]).let { it != "i" && !it.startsWith("i'") } &&
             r.kind(bare(words[a])) < 0 && r.kind(bare(words[b])) < 0
         // A hesitation between pauses before a word of a kind said earlier is a correction ("third floor, uh, fourth floor").
         fun correcting(i: Int) = english && i > 0 && i+1 < words.size && words[i].endsWith(',') && pause(words[i-1]) &&
@@ -93,6 +101,7 @@ internal object SpokenCleanup {
         var i = 0
         while (i < words.size) {
             val word = words[i]
+            if (word.isEmpty()) { words.removeAt(i); continue }
             val f = r.fillers.firstOrNull { matches(words, i, it) }
             val n = when {
                 word.first() !in open && word.last() !in "?!" && sound.matches(bare(word)) &&
@@ -102,7 +111,7 @@ internal object SpokenCleanup {
                     (i == 0 || pause(words[i-1]) || end(words[i-1])) && words[i+f.size-1].endsWith(',') -> f.size
                 else -> 0
             }
-            if (n == 0) i++ else remove(i, n)
+            if (n == 0) i++ else i = remove(i, n)
         }
 
         if (english) {
@@ -110,9 +119,9 @@ internal object SpokenCleanup {
             while (i < words.size) {
                 val n = (4 downTo 1).firstOrNull { n ->
                     i + 2*n <= words.size && (0 until n).all { bare(words[i+it]).isNotEmpty() && bare(words[i+it]) == bare(words[i+n+it]) } &&
-                        (0 until n-1).none { words[i+it].last() in close || words[i+n+it].last() in close } &&
-                        (0 until n).none { words[i+it].first() in open || words[i+n+it].first() in open } &&
-                        words[i+n-1].let { it.last() !in close || it.endsWith(',') } && (n > 1 || bare(words[i]) in repeatable)
+                        (0 until n-1).none { words[i+it].lastOrNull()?.let { c -> c in close } == true || words[i+n+it].lastOrNull()?.let { c -> c in close } == true } &&
+                        (0 until n).none { words[i+it].firstOrNull()?.let { c -> c in open } == true || words[i+n+it].firstOrNull()?.let { c -> c in open } == true } &&
+                        words[i+n-1].let { it.lastOrNull()?.let { c -> c in close } != true || it.endsWith(',') } && (n > 1 || bare(words[i]) in repeatable)
                 }
                 if (n == null) { i++; continue }
                 // Keep the first copy, with the second's closing marks.
@@ -125,7 +134,7 @@ internal object SpokenCleanup {
         while (i < words.size) {
             val hesitation = correcting(i) && sound.matches(bare(words[i]))
             val marker = if (hesitation) listOf(bare(words[i])) else r.markers.firstOrNull { p ->
-                if (!matches(words,i,p) || i+p.size >= words.size || words[i].first() in open) false
+                if (!matches(words,i,p) || i+p.size >= words.size || words[i].firstOrNull()?.let { it in open } == true) false
                 else {
                     val before = words[i-1]; val last = words[i+p.lastIndex]
                     ((pause(before) || end(before)) && last.endsWith(',')) ||
@@ -153,12 +162,12 @@ internal object SpokenCleanup {
             val source = words[anchor]
             val marks = source.takeWhile { it in open }
             var target = words[repair]
-            if (marks.isNotEmpty() && target.first() !in open) target = marks + target
+            if (marks.isNotEmpty() && target.firstOrNull()?.let { it in open } != true) target = marks + target
             val letter = target.indexOfFirst(Char::isLetter)
             val from = source.drop(marks.length).firstOrNull()
             if (letter >= 0 && from != null && from.isLetter() && !target.drop(letter+1).any(Char::isUpperCase)) {
                 val c = target[letter]
-                target = target.replaceRange(letter,letter+1,if (from.isUpperCase()) c.uppercase() else c.lowercase())
+                target = target.replaceRange(letter,letter+1,if (from.isUpperCase()) c.uppercase(Locale.ROOT) else c.lowercase(Locale.ROOT))
             }
             words[repair] = target
             words.subList(anchor,repair).clear()
@@ -172,7 +181,7 @@ internal object SpokenCleanup {
             while (i + 2 < words.size) {
                 val opener = i == 1 && pause(words[0]) || i >= 2 && pause(words[i-1]) && end(words[i-2])
                 if (matches(words, i, listOf("i", "mean")) && words[i+1].endsWith(',') &&
-                    (i == 0 || end(words[i-1]) || opener)) remove(i, 2) else i++
+                    (i == 0 || end(words[i-1]) || opener)) i = remove(i, 2) else i++
             }
         }
         return if (words == input) text else words.joinToString(" ")
@@ -187,7 +196,11 @@ internal object SpokenCleanup {
         if (edits.isEmpty()) return text
         val out = StringBuilder()
         var cursor = 0
-        for ((start, end, value) in edits) { out.append(text, cursor, start).append(value); cursor = end }
+        for ((start, end, value) in edits) {
+            if (start < cursor || end < start || end > text.length) continue
+            out.append(text, cursor, start).append(value)
+            cursor = end
+        }
         return out.append(text, cursor, text.length).toString()
     }
     private fun english(lang: String?) = (lang ?: "en").substringBefore('-').lowercase(Locale.ROOT) == "en"
@@ -198,6 +211,7 @@ internal object SpokenCleanup {
         if (!english(lang) || !text.contains("at", ignoreCase = true)) return text
         val tokens = gluedDomains(tokens(text), text)
         val edits = mutableListOf<Triple<Int, Int, String>>()
+        var consumedUntil = -1
         var i = 0
         while (i < tokens.size) {
             val marker = symbolMarker(tokens, i)
@@ -209,19 +223,23 @@ internal object SpokenCleanup {
             if (domain != null) {
                 var start = i
                 val local = mutableListOf<String>()
-                tokens.getOrNull(i - 1)?.let { localPart(it.word) }?.let { part ->
-                    local += part; start = i - 1
-                    while (start >= 2 && tokens[start - 1].word.lowercase(Locale.ROOT) == "dot") {
-                        val before = localPart(tokens[start - 2].word) ?: break
-                        local.add(0, before); start -= 2
+                if (i - 1 > consumedUntil) {
+                    tokens.getOrNull(i - 1)?.let { localPart(it.word) }?.let { part ->
+                        local += part; start = i - 1
+                        while (start - 2 > consumedUntil && start >= 2 && tokens[start - 1].word.lowercase(Locale.ROOT) == "dot") {
+                            val before = localPart(tokens[start - 2].word) ?: break
+                            local.add(0, before); start -= 2
+                        }
                     }
                 }
                 val address = (local.joinToString(".") + "@" + domain.first.joinToString(".")).lowercase(Locale.ROOT)
                 edits += Triple(tokens[start].start, tokens[domain.second].end, address + domain.third)
+                consumedUntil = domain.second
                 i = domain.second + 1
             } else if (!ambiguous && bare(tokens.getOrNull(next)?.word ?: "") != "language") {
                 val last = tokens[end].word
                 edits += Triple(tokens[i].start, tokens[end].end, "@" + last.takeLastWhile { it in close })
+                consumedUntil = end
                 i = end + 1
             } else i = end + 1
         }

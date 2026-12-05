@@ -1924,6 +1924,46 @@ mod tests {
     }
 
     #[test]
+    fn steady_quiet_noise_before_the_text_is_not_a_lost_opening() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        // #3455: the capture opens on digital silence, then 1.2 s of hiss at
+        // about -48 dBFS precedes the speech. The floor rises too slowly to
+        // catch the hiss, yet it is steady noise, not speech the stream lost.
+        let mut seed = 2_344;
+        let mut clip = vec![0.0; 4_800]; // 300 ms
+        clip.extend(noise(1_200, -48.0, &mut seed));
+        clip.extend(tone(16_000)); // the text's own speech, 1500-2500 ms
+        clip.extend(vec![0.0; 3_200]);
+        assert_eq!(
+            finish_with_text_bounds(&clip, Some(1_500), 2_500),
+            Ok(format!("streamed {}", clip.len()))
+        );
+    }
+
+    #[test]
+    fn a_quiet_spoken_opening_the_stream_lost_still_falls_back() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        // Syllables at the same -48 dBFS, rising and falling as speech does,
+        // then a pause and the text: the stream lost a quiet opening.
+        let mut seed = 2_344;
+        let mut clip = vec![0.0; 4_800]; // 300 ms
+        for _ in 0..6 {
+            clip.extend(noise(120, -48.0, &mut seed));
+            clip.extend(vec![0.0; 960]); // a 60 ms dip between syllables
+        }
+        clip.resize(32_000, 0.0); // a pause to 2 s
+        clip.extend(tone(16_000)); // the text's own speech, 2000-3000 ms
+        clip.extend(vec![0.0; 3_200]);
+        let result = finish_with_text_bounds(&clip, Some(2_000), 3_000);
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|reason| reason.contains("precedes")),
+            "{result:?}"
+        );
+    }
+
+    #[test]
     fn parakeets_late_first_word_time_is_not_a_lost_opening() {
         // An illustrative late first-word timestamp: speech at 220-860 ms and
         // text at 1280 ms is a 1,060 ms lag, just past the top of the measured

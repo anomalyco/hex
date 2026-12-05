@@ -139,9 +139,6 @@ impl SessionVoiceCache {
         prepared: &PreparedEvidence,
     ) -> Option<VoiceBank> {
         let saved = self.last_bank.as_ref()?;
-        if self.last_bank_counts.is_empty() {
-            return None;
-        }
         let active_keys: Vec<ParticipantKey> = remote_keys
             .iter()
             .copied()
@@ -158,12 +155,15 @@ impl SessionVoiceCache {
         for &key in &active_keys {
             let &(_, prev_cnt) = self.last_bank_counts.iter().find(|&&(k, _)| k == key)?;
             let now_cnt = eligible.get(&key).map_or(0, Vec::len);
-            if prev_cnt < 8 || now_cnt < prev_cnt || now_cnt >= prev_cnt + 8 {
+            if now_cnt != prev_cnt
+                && (prev_cnt < 8 || now_cnt < prev_cnt || now_cnt >= prev_cnt + 8)
+            {
                 return None;
             }
         }
         let enrolled_keys: Vec<ParticipantKey> = saved.profiles.iter().map(|p| p.key).collect();
-        if prepared.unenrolled_ring_count(remote_keys, &enrolled_keys) != self.last_unenrolled_rings
+        if (prepared.unenrolled_ring_count(remote_keys, &enrolled_keys) > 0)
+            != (self.last_unenrolled_rings > 0)
         {
             return None;
         }

@@ -152,11 +152,18 @@ fn read(file: &Path) -> Store {
 fn write(file: &Path, store: &Store) {
     let written = (|| -> std::io::Result<()> {
         if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent)?;
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(parent)?;
         }
-        let tmp = file.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(store)?)?;
-        std::fs::rename(&tmp, file)
+        let mut bytes = serde_json::to_vec_pretty(store).map_err(std::io::Error::other)?;
+        bytes.push(b'\n');
+        crate::durable::write_private(file, &bytes)
     })();
     if let Err(error) = written {
         tracing::warn!(%error, "could not save the last capture pick");
@@ -434,5 +441,15 @@ mod tests {
         assert!(counts(false, "last-pick"));
         assert!(!counts(false, "rule"));
         assert!(!counts(false, ""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn last_picks_file_is_written_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, file) = store();
+        record_in(&file, "site:https://nightmail.dev", "ses_home", "a", 100);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

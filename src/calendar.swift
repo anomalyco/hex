@@ -159,7 +159,7 @@ public func hexCalendarCalendars() -> UnsafeMutablePointer<CChar>? {
     }
 }
 
-/// Events overlapping the window, soonest first, at most `limit`.
+/// Events overlapping the window; Rust applies calendar filters before its limit.
 @_cdecl("hex_calendar_events")
 public func hexCalendarEvents(_ fromMs: Double, _ toMs: Double, _ limit: Int32) -> UnsafeMutablePointer<CChar>? {
     autoreleasepool {
@@ -173,13 +173,12 @@ public func hexCalendarEvents(_ fromMs: Double, _ toMs: Double, _ limit: Int32) 
         )
         let events = store.events(matching: predicate)
             .sorted { $0.startDate < $1.startDate }
-            .prefix(Int(max(limit, 0)))
             .map { event -> BridgeEvent in
-                let attendees = event.attendees ?? []
+                let attendees = (event.attendees ?? []) + (event.organizer.map { [$0] } ?? [])
                 let declined = attendees.contains { $0.isCurrentUser && $0.participantStatus == .declined }
                 let others = attendees
                     .filter { !$0.isCurrentUser && $0.participantType != .room && $0.participantType != .resource }
-                    .map { $0.name ?? $0.url.absoluteString.replacingOccurrences(of: "mailto:", with: "") }
+                    .map { $0.name ?? $0.url.absoluteString.replacingOccurrences(of: "mailto:", with: "", options: .caseInsensitive) }
                 return BridgeEvent(
                     id: event.eventIdentifier ?? event.calendarItemIdentifier,
                     calendar: event.calendar?.calendarIdentifier ?? "",

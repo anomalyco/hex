@@ -77,7 +77,9 @@ pub struct VolumeGuard {
     stale: Vec<f32>,
     /// The level the guard started fading from, restored if the release never
     /// leaves SCO.
-    fade_start: Option<f32>,
+    fade_start: Option<(f32, f32)>,
+    release_levels: Option<(f32, f32)>,
+    already_a2dp: bool,
     /// This guard faded the output out, so a near-zero observation is ours,
     /// not the user's.
     faded_out: bool,
@@ -94,6 +96,8 @@ impl VolumeGuard {
             yielded: false,
             stale: Vec::new(),
             fade_start: None,
+            release_levels: None,
+            already_a2dp: false,
             faded_out: false,
             fade_step,
         }
@@ -123,6 +127,8 @@ impl VolumeGuard {
         self.yielded = false;
         self.stale.clear();
         self.fade_start = None;
+        self.release_levels = None;
+        self.already_a2dp = false;
         self.faded_out = false;
     }
 
@@ -135,6 +141,8 @@ impl VolumeGuard {
         self.yielded = false;
         self.stale.clear();
         self.fade_start = None;
+        self.release_levels = None;
+        self.already_a2dp = false;
         self.faded_out = false;
     }
 
@@ -232,6 +240,12 @@ impl VolumeGuard {
     /// the output is playing, fades it out so the profile switch cannot pop.
     /// Outside the bring-up window any change is the user's, quiet or zero.
     pub fn prepare_release<H: BluetoothHal>(&mut self, hal: &H, output_id: u32, now: Instant) {
+        self.already_a2dp = hal.current_profile(output_id) == Some(AudioProfile::A2dp);
+        if self.already_a2dp {
+            // The user can adjust media volume between losing SCO and this
+            // pass. Nothing in A2DP belongs to the old engagement.
+            return;
+        }
         let outside_window = self.window_end.is_none_or(|end| now >= end);
         if outside_window
             && !self.faded_out
@@ -247,6 +261,7 @@ impl VolumeGuard {
         if hal.is_running_somewhere(output_id) {
             self.fade_out(hal, output_id);
         }
+        self.release_levels = channel_levels(hal, output_id);
     }
 
     /// Once the profile is back on A2DP: carries a manual call-audio level
@@ -256,16 +271,26 @@ impl VolumeGuard {
     pub fn finish_release<H: BluetoothHal>(&mut self, hal: &H, output_id: u32) {
         match hal.current_profile(output_id) {
             Some(AudioProfile::A2dp) => {
+                let restored_by_system = self
+                    .release_levels
+                    .zip(channel_levels(hal, output_id))
+                    .is_some_and(|(before, after)| levels_changed(before, after));
+                if self.already_a2dp || restored_by_system {
+                    // A newly applied A2DP level (including pan or mute) wins
+                    // over the saved one. Do not write through this handoff.
+                    self.reset();
+                    return;
+                }
                 if let Some((left, right)) = self.restored_levels(hal, output_id) {
                     hal.set_output_volume(output_id, left, right, AudioProfile::A2dp);
                 }
                 self.restore_mute(hal, output_id);
             }
             Some(AudioProfile::Sco) => {
-                if self.faded_out
-                    && let Some(start) = self.fade_start
+                if let Some((left, right)) =
+                    self.restored_levels(hal, output_id).or(self.fade_start)
                 {
-                    hal.set_output_volume(output_id, start, start, AudioProfile::Sco);
+                    hal.set_output_volume(output_id, left, right, AudioProfile::Sco);
                 }
                 self.restore_mute(hal, output_id);
             }
@@ -282,6 +307,15 @@ impl VolumeGuard {
 
     fn restored_levels<H: BluetoothHal>(&self, hal: &H, output_id: u32) -> Option<(f32, f32)> {
         if let Some(manual) = self.manual {
+            if let Some((left, right)) = self.snapshot.and_then(Snapshot::levels) {
+                let mean = (left + right) / 2.0;
+                if mean > 0.0 {
+                    return Some((
+                        (left * manual / mean).min(1.0),
+                        (right * manual / mean).min(1.0),
+                    ));
+                }
+            }
             return Some((manual, manual));
         }
         if let Some(snapshot) = self.snapshot
@@ -364,21 +398,33 @@ impl VolumeGuard {
         let Some(start) = self.observed_level(hal, output_id) else {
             return;
         };
-        self.fade_start = Some(start);
+        self.fade_start = channel_levels(hal, output_id).or(Some((start, start)));
         self.faded_out = true;
         if start <= 0.0 {
             return;
         }
         for step in 1..=FADE_STEPS {
             let fraction = f32::from(step) / f32::from(FADE_STEPS);
-            let level = start * (0.5 + 0.5 * (std::f32::consts::PI * fraction).cos());
-            if !hal.set_output_volume(output_id, level.max(0.0), level.max(0.0), AudioProfile::Sco)
-            {
+            let scale = (0.5 + 0.5 * (std::f32::consts::PI * fraction).cos()).max(0.0);
+            let (left, right) = self.fade_start.unwrap_or((start, start));
+            if !hal.set_output_volume(output_id, left * scale, right * scale, AudioProfile::Sco) {
                 break;
             }
             pause(self.fade_step);
         }
     }
+}
+
+fn channel_levels(hal: &impl BluetoothHal, output_id: u32) -> Option<(f32, f32)> {
+    let main = hal.virtual_main_volume(output_id);
+    Some((
+        hal.channel_volume(output_id, 1).or(main)?,
+        hal.channel_volume(output_id, 2).or(main)?,
+    ))
+}
+
+fn levels_changed(before: (f32, f32), after: (f32, f32)) -> bool {
+    (before.0 - after.0).abs() > LEVEL_TOLERANCE || (before.1 - after.1).abs() > LEVEL_TOLERANCE
 }
 
 #[cfg(test)]

@@ -712,7 +712,7 @@ pub(super) fn stage(p: Paint, s: &Onboard) -> El {
     } else {
         keys_el.origin(0.5, 0.0).scale(keys_place.k)
     }
-    .child(kb_el.motion_intent(MotionIntent::STEP));
+    .child(kb_el.motion_intent(MotionIntent::STEP | MotionIntent::BOUNCE));
 
     // Real `Dot scope` phosphor HUD (`rune_hud.wgsl`) during `With Hex`: it
     // unfolds as it rises into the space the keys melted out of, above `⌥`.
@@ -765,12 +765,8 @@ pub(super) fn stage(p: Paint, s: &Onboard) -> El {
         .child(
             card.offset(nudge[0] + knock, nudge[1])
                 .offset_motion(Anim::INSTANT)
-                // Each landing word, or a blow, knocks the card: kicks.
-                .motion_intent(if nudge != [0.0, 0.0] || knock != 0.0 {
-                    MotionIntent::KICK
-                } else {
-                    MotionIntent::NONE
-                }),
+                // Each landing word, or a blow, knocks the card: kicks and returns.
+                .motion_intent(MotionIntent::KICK | MotionIntent::BOUNCE),
         );
 
     // The pointer stays to lift off the row it clicked, unless the user's
@@ -846,6 +842,7 @@ pub(super) fn stage(p: Paint, s: &Onboard) -> El {
         },
     );
     el().key("stage")
+        .motion_intent(MotionIntent::COMPOSITE)
         .size(STAGE_W, STAGE_H)
         .children(celebration.behind)
         .child(camera)
@@ -1349,7 +1346,7 @@ fn words(p: Paint, s: &Onboard, nudge: [f32; 2]) -> El {
         .size(STAGE_W, STAGE_H)
         .instant_changes()
         // They fly out of the field, land with a kick and burst on the cards.
-        .motion_intent(MotionIntent::KICK | MotionIntent::CUT);
+        .motion_intent(MotionIntent::KICK | MotionIntent::CUT | MotionIntent::COMPOSITE);
     let reduced = s.reduced.get();
     let origin = field_origin();
     let font = FIELD_FONT.lh(super::cards::FIELD_LINE);

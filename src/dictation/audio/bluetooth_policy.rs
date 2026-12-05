@@ -28,14 +28,28 @@ use crate::feedback;
 pub(super) const BLUETOOTH_BURST_WINDOW: Duration = Duration::from_secs(20);
 const OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
-#[derive(Default)]
 pub(super) struct BluetoothPolicy {
     deadline: Option<Instant>,
     last_output_check: Option<Instant>,
+    stereo_enabled: Option<bool>,
     #[cfg(test)]
     keep_warm: Option<bool>,
     #[cfg(test)]
     probe: Option<Arc<dyn Fn() -> Option<bool> + Send + Sync>>,
+}
+
+impl Default for BluetoothPolicy {
+    fn default() -> Self {
+        Self {
+            deadline: None,
+            last_output_check: None,
+            stereo_enabled: Some(crate::labs::airpods_stereo()),
+            #[cfg(test)]
+            keep_warm: None,
+            #[cfg(test)]
+            probe: None,
+        }
+    }
 }
 
 impl BluetoothPolicy {
@@ -109,10 +123,8 @@ pub(super) fn open_initial_input(
     release_while_idle: bool,
     bluetooth_lookup: impl FnOnce(Option<&str>, Option<&str>) -> Option<String>,
 ) -> (RecoveringAudioInput, Option<String>) {
-    // With Stereo HFP on, the warm transport owns the headset: opening a raw
-    // SCO stream here would grab the device before it can engage at 48 kHz.
-    let keep_bluetooth_warm =
-        crate::labs::keep_bluetooth_mic_warm() && !crate::labs::airpods_stereo();
+    // The opener coordinates with the stereo worker before creating a stream.
+    let keep_bluetooth_warm = crate::labs::keep_bluetooth_mic_warm();
     open_initial_input_with(
         device_override,
         selection_revision,
@@ -321,6 +333,19 @@ impl super::Owner {
     }
 
     pub(super) fn reconcile_input_at(&mut self, now: Instant) {
+        let stereo = crate::labs::airpods_stereo();
+        if self.input_idle() {
+            let changed = self
+                .bluetooth_policy
+                .stereo_enabled
+                .replace(stereo)
+                .is_some_and(|previous| previous != stereo);
+            // Release the stream admission before changing profiles. An active
+            // dictation keeps its stream until its normal finish path.
+            if changed && self.is_bluetooth() && self.input.is_active() {
+                self.close_input();
+            }
+        }
         let keep_bluetooth_warm = self.bluetooth_policy.keeps_warm();
         self.input
             .request_voice_isolation(crate::labs::voice_isolation(), self.input_idle());

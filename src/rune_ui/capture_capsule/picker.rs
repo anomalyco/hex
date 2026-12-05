@@ -15,8 +15,12 @@
 //! edge of the display around the target, so it moves with the target in
 //! one piece.
 
+mod badge_layout;
 pub(crate) mod bar_place;
 mod canvas;
+#[cfg(all(test, target_os = "macos"))]
+mod perf_tests;
+mod presentation;
 pub(crate) mod unified;
 mod unified_bar;
 #[cfg(all(test, target_os = "macos"))]
@@ -34,7 +38,6 @@ pub(super) use self::canvas::dim;
 pub(crate) use self::canvas::view;
 pub(super) use self::canvas::{DimStyle, badge_pill};
 use super::flow::{Action, Mode};
-use super::surface::{ellipsize, measure};
 use crate::capture_host::CaptureTarget;
 
 /// The dim outside the target, as Scrawl's.
@@ -344,6 +347,17 @@ impl Scene {
         screen_label: &str,
         look: unified::Look,
     ) -> Self {
+        Self::labelled_with(aim, rest, screen_label, look, &mut Default::default())
+    }
+
+    fn labelled_with(
+        aim: &Aim,
+        rest: [f32; 2],
+        screen_label: &str,
+        look: unified::Look,
+        layout: &mut badge_layout::BadgeLayout,
+    ) -> Self {
+        use std::borrow::Cow;
         let size = aim.size();
         let empty = [rest[0], rest[1], 0.0, 0.0];
         let screen = || (Kind::Screen, [0.0, 0.0, size[0], size[1]]);
@@ -364,9 +378,9 @@ impl Scene {
         };
         let label = match kind {
             Kind::None => None,
-            Kind::Window => aim.hovered().map(|w| w.label.clone()),
-            Kind::Area => Some(size_label(target[2], target[3])),
-            Kind::Screen => Some(screen_label.to_owned()),
+            Kind::Window => aim.hovered().map(|w| Cow::Borrowed(w.label.as_str())),
+            Kind::Area => Some(Cow::Owned(size_label(target[2], target[3]))),
+            Kind::Screen => Some(Cow::Borrowed(screen_label)),
         };
         let (style, bh, px, gap) = match look {
             unified::Look::Classic => (BADGE_TEXT, BADGE_H, BADGE_PX, POINTER_GAP),
@@ -374,8 +388,8 @@ impl Scene {
         };
         let badge = label.map(|label| {
             let max = (size[0] - 2.0 * (BADGE_MARGIN + px) - 2.0).min(BADGE_MAX);
-            let text = ellipsize(&label, style, max);
-            let w = measure(&text, style).ceil() + 2.0 * px;
+            let (text, width) = layout.get(&label, style, max);
+            let w = width + 2.0 * px;
             // An area is drawn only while a drag has a pointer.
             let anchor = match aim.pointer {
                 Some(pointer) if kind == Kind::Area => Anchor::Pointer(pointer),
@@ -389,9 +403,9 @@ impl Scene {
                 key: if kind == Kind::Area {
                     "size".into()
                 } else {
-                    text.clone()
+                    text.to_owned()
                 },
-                text,
+                text: text.to_owned(),
             }
         });
         Self {
@@ -474,6 +488,7 @@ pub(crate) struct PickerState {
     /// Its fade is presentation-only, so it still fades in while a drag's
     /// instant commits move it.
     badge: Badge,
+    badge_layout: badge_layout::BadgeLayout,
     badge_alpha: Live<f32>,
     /// Enter, active, pick-handoff, and exit lifecycle.
     lifecycle: Lifecycle,
@@ -509,6 +524,7 @@ impl PickerState {
             rest: [720.0, 450.0],
             camera: Live::new([0.0, 0.0]),
             badge: Badge::empty([720.0, 450.0]),
+            badge_layout: Default::default(),
             badge_alpha: Live::new(0.0),
             lifecycle: Lifecycle::Closed,
             looked: f64::NEG_INFINITY,
@@ -589,11 +605,23 @@ impl PickerState {
             }
         }
         let look = self.look();
-        let mut scene = Scene::labelled(aim, self.rest, self.screen_label, look);
+        let mut scene = Scene::labelled_with(
+            aim,
+            self.rest,
+            self.screen_label,
+            look,
+            &mut self.badge_layout,
+        );
         if scene.kind == Kind::None && self.scene.kind != Kind::None {
             // The target closes onto the pointer, and grows from it next.
             self.rest = aim.pointer.unwrap_or(self.rest);
-            scene = Scene::labelled(aim, self.rest, self.screen_label, look);
+            scene = Scene::labelled_with(
+                aim,
+                self.rest,
+                self.screen_label,
+                look,
+                &mut self.badge_layout,
+            );
         }
         scene.on = self.scene.on;
         match &scene.badge {
@@ -767,9 +795,14 @@ impl PickerState {
         self.set_unified_drag(false);
         self.reset_unified_over();
         self.place_bar(display_id, display);
-        self.scene.on = false;
+        self.scene.on = self.unified.is_some();
         self.restage();
-        self.lifecycle = Lifecycle::Opening;
+        self.lifecycle = if self.unified.is_some() {
+            Lifecycle::Open
+        } else {
+            Lifecycle::Opening
+        };
+        self.looked = self.now;
         tx.instant();
         tx.wake_after(Duration::ZERO);
         true
@@ -880,9 +913,13 @@ impl PickerState {
                         if let Some(pointer) = self.aim.as_ref().and_then(|a| a.pointer) {
                             self.camera.set(self.pointer_offset(pointer));
                         }
-                        self.scene.on = false;
+                        self.scene.on = self.unified.is_some();
                         self.restage();
-                        self.lifecycle = Lifecycle::Opening;
+                        self.lifecycle = if self.unified.is_some() {
+                            Lifecycle::Open
+                        } else {
+                            Lifecycle::Opening
+                        };
                         tx.instant();
                         tx.wake_after(Duration::ZERO);
                     }
@@ -1023,6 +1060,7 @@ pub(crate) fn poll(s: &mut PickerState, now: f64, tx: &mut Tx) -> bool {
         }
         if let Some(overlay) = &s.overlay {
             if shown {
+                presentation::observe(overlay);
                 overlay.show();
             } else {
                 overlay.hide();

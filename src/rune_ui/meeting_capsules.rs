@@ -57,8 +57,11 @@ use crate::meeting::{self, MeetingManifest, TranscriptEntry};
 
 mod auto_started;
 mod call_ended;
+mod deadlines;
 mod dock;
 mod handoff;
+#[cfg(all(test, target_os = "macos"))]
+mod lifetime_tests;
 mod offer;
 #[path = "meeting_capsules/offer/surface.rs"]
 mod offer_surface;
@@ -240,6 +243,7 @@ struct Capsule {
     live: Live,
     radar: radar::CardState,
     waveform: Option<Box<waveform::Listening>>,
+    deadlines: deadlines::Deadlines,
     commands: SyncSender<ControllerCommand>,
     hide: Option<Arc<dyn Fn() + Send + Sync>>,
     show: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -455,6 +459,7 @@ impl Capsule {
         };
         tx.copy(markdown);
         self.live.copied = Some((LiveCopy::All, Instant::now()));
+        tx.wake_after(COPIED_FEEDBACK);
     }
 
     fn copy_prompt(&mut self, tx: &mut Tx) {
@@ -476,6 +481,7 @@ impl Capsule {
         };
         tx.copy(prompt);
         self.live.copied = Some((LiveCopy::Prompt, Instant::now()));
+        tx.wake_after(COPIED_FEEDBACK);
     }
 
     /// The capsule's window size, for snapping a drag.
@@ -526,6 +532,19 @@ fn float_on_xwayland(capsule: &OverlayHandle<Capsule>) {
 
 /// The two capsules: the timed panel (offer, call ended, ready) and the
 /// recording capsule in the configured corner.
+#[cfg(hex_capture)]
+static MEETING_CAPSULES: std::sync::OnceLock<(OverlayHandle<Capsule>, OverlayHandle<Capsule>)> =
+    std::sync::OnceLock::new();
+
+/// Follows `capture.show_overlays_in_recordings` on the meeting capsule overlays.
+#[cfg(hex_capture)]
+pub(crate) fn show_in_recordings(shown: bool) {
+    if let Some((panel, pill)) = MEETING_CAPSULES.get() {
+        panel.set_exclude_from_capture(!shown);
+        pill.set_exclude_from_capture(!shown);
+    }
+}
+
 pub(crate) struct MeetingCapsules {
     panel: OverlayHandle<Capsule>,
     /// Who currently owns the recording window (`pill.handle`) outside an active
@@ -696,6 +715,8 @@ impl MeetingCapsules {
         save_anchor: impl Fn(MeetingIndicatorCorner, Option<&str>) + Send + Sync + 'static,
         open_meeting: impl Fn(String) + Send + Sync + 'static,
     ) -> Self {
+        #[cfg(target_os = "linux")]
+        let _ = screen::primary_screen_size(1.0);
         let choose: Choose = Arc::new(choose);
         let open_meeting: OpenMeeting = Arc::new(open_meeting);
         let save_anchor: SaveAnchor = Arc::new(save_anchor);
@@ -714,7 +735,16 @@ impl MeetingCapsules {
             // lines, a finished meeting's summary): a screen share or a
             // recording of the screen leaves them out, as far as the OS can.
             .options(rune::OverlayOptions {
-                exclude_from_capture: true,
+                exclude_from_capture: {
+                    #[cfg(hex_capture)]
+                    {
+                        !crate::capture_host::own_windows_recorded()
+                    }
+                    #[cfg(not(hex_capture))]
+                    {
+                        true
+                    }
+                },
                 ..Default::default()
             })
             // Hidden meeting capsules hold no GPU surface, swapchain, or HWND
@@ -735,6 +765,7 @@ impl MeetingCapsules {
                     live: Live::default(),
                     radar: Default::default(),
                     waveform: None,
+                    deadlines: Default::default(),
                     commands: commands.clone(),
                     hide: None,
                     show: None,
@@ -813,6 +844,8 @@ impl MeetingCapsules {
         panel.update(move |capsule, _| {
             capsule.keep_recording = Some(Arc::new(move || kept.keep_recording()));
         });
+        #[cfg(hex_capture)]
+        let _ = MEETING_CAPSULES.set((panel.clone(), pill.handle.clone()));
         Self {
             panel,
             host: Default::default(),
@@ -964,14 +997,12 @@ impl MeetingCapsules {
         }
         let panel = self.panel_handle().clone();
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let reminder = matches!(kind, Kind::Reminder { .. });
         // The call app whose icon the capsule's icon slot loads.
-        let (stops_at, icon_app) = match &kind {
-            Kind::CallEnded {
-                stops, application, ..
-            } => (stops.as_ref().map(|(at, _)| *at), application.clone()),
-            Kind::AutoStarted { application, .. } => (None, application.clone()),
-            _ => (None, None),
+        let icon_app = match &kind {
+            Kind::CallEnded { application, .. } | Kind::AutoStarted { application, .. } => {
+                application.clone()
+            }
+            _ => None,
         };
         // The saved corner and display, and a finished meeting its
         // recording's own.
@@ -1026,85 +1057,9 @@ impl MeetingCapsules {
                 }
             });
         }
-        if let Some(stops_at) = stops_at {
-            // Recount "Recording stops in N s" as each second passes; the
-            // drain moves on its own on the frame clock.
-            let (panel, current) = (panel.clone(), self.generation.clone());
-            std::thread::spawn(move || {
-                while current.load(Ordering::SeqCst) == generation {
-                    let left = stops_at.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        break;
-                    }
-                    let fraction = left.as_secs_f64().fract();
-                    std::thread::sleep(Duration::from_secs_f64(if fraction > 0.0 {
-                        fraction
-                    } else {
-                        1.0
-                    }));
-                    if current.load(Ordering::SeqCst) != generation {
-                        break;
-                    }
-                    panel.update(|_, _| {});
-                }
-            });
-        }
-        if reminder && let Some(timeout) = timeout {
-            // Recount "Starts in N min" while this reminder may show.
-            let (panel, current) = (self.panel.clone(), self.generation.clone());
-            let until = Instant::now() + timeout;
-            std::thread::spawn(move || {
-                while current.load(Ordering::SeqCst) == generation && Instant::now() < until {
-                    std::thread::sleep(REMINDER_TICK);
-                    panel.update(|_, _| {});
-                }
-            });
-        }
         if let Some(timeout) = timeout {
-            self.timeout(self.panel.clone(), generation, timeout);
+            self.timeout(panel, generation, timeout);
         }
-    }
-
-    /// Closes the capsule shown for `generation` after `timeout`, unless a
-    /// newer one replaced it or the pointer holds a ready panel open.
-    fn timeout(&self, panel: OverlayHandle<Capsule>, generation: u64, timeout: Duration) {
-        let current = self.generation.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(timeout);
-            if current.load(Ordering::SeqCst) == generation {
-                panel.update(move |capsule, _| {
-                    // Checked again when applied: a newer capsule may
-                    // have been shown since.
-                    if current.load(Ordering::SeqCst) != generation {
-                        return;
-                    }
-                    // A ready panel waits for the pointer to leave it.
-                    capsule.expire_panel();
-                });
-            }
-        });
-    }
-
-    /// Linux: calls `unshown` with Rune's reason when the offer just shown
-    /// could not open its overlay (GNOME on Wayland has no layer-shell for
-    /// interactive overlays, #1271), unless a newer capsule replaced it.
-    #[cfg(target_os = "linux")]
-    pub(crate) fn when_offer_unshown(&self, unshown: impl FnOnce(String) + Send + 'static) {
-        let (panel, current) = (self.panel_handle().clone(), self.generation.clone());
-        let generation = current.load(Ordering::SeqCst);
-        std::thread::spawn(move || {
-            std::thread::sleep(OFFER_CHECK);
-            if current.load(Ordering::SeqCst) != generation
-                || panel.availability() != rune::Availability::Unavailable
-            {
-                return;
-            }
-            unshown(
-                panel
-                    .failure()
-                    .unwrap_or_else(|| "no reason given".to_owned()),
-            );
-        });
     }
 
     // The capsule hides its own window once its surface has gone, and only
@@ -1164,6 +1119,7 @@ fn poll(capsule: &mut Capsule, now: f64, tx: &mut Tx) -> bool {
     let staged = capsule.step_stage(now, tx);
     capsule.dock();
     let mut changed = staged;
+    changed |= capsule.poll_deadlines(Instant::now(), tx);
     changed |= waveform::poll(capsule, now, tx);
     changed |= radar::poll(capsule, tx);
     // Windows: once the surface has landed, a window kept large for a
@@ -1538,7 +1494,7 @@ mod tests {
         }
     }
 
-    fn runtime(
+    pub(super) fn runtime(
         kind: Kind,
         more_open: bool,
         dark: bool,
@@ -1562,6 +1518,7 @@ mod tests {
             live: Live::default(),
             radar: Default::default(),
             waveform: None,
+            deadlines: Default::default(),
             commands,
             hide: None,
             show: None,
@@ -1932,7 +1889,7 @@ mod tests {
         })
     }
 
-    fn call() -> Arc<[TranscriptEntry]> {
+    pub(super) fn call() -> Arc<[TranscriptEntry]> {
         let entry = |source, start_ms, text: &str| TranscriptEntry {
             source,
             start_ms,

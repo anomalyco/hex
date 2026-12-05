@@ -58,8 +58,13 @@ pub(crate) fn plan(
             | MeetingMenuState::Starting { stopping: true },
             true,
         ) => Err(ControlReply::unchanged("The meeting is already stopping")),
+        // The recorder checks the id again when it stops: the meeting may
+        // end, and another start, before it reads this request.
         (MeetingMenuState::Starting { .. } | MeetingMenuState::Recording { .. }, true) => {
-            Ok(MeetingRequest::Stop)
+            Ok(match expected_id {
+                Some(id) => MeetingRequest::StopMeeting { id: id.to_owned() },
+                None => MeetingRequest::Stop,
+            })
         }
     }
 }
@@ -267,7 +272,9 @@ mod tests {
         let ours = Some("1700000000000");
         assert_eq!(
             plan(&recording(false), true, None, ours).unwrap(),
-            MeetingRequest::Stop
+            MeetingRequest::StopMeeting {
+                id: "1700000000000".into()
+            }
         );
         // A late stop for the last meeting leaves the next one recording.
         for state in [

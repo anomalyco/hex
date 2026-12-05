@@ -15,16 +15,19 @@
 #[cfg(target_os = "macos")]
 mod sck;
 
-#[cfg(any(target_os = "macos", test))]
-use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 #[cfg(target_os = "macos")]
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 #[cfg(target_os = "macos")]
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, Mutex};
 #[cfg(target_os = "macos")]
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::thread::{self, JoinHandle};
+use std::time::Instant;
+#[cfg(target_os = "macos")]
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(any(target_os = "macos", test))]
 use anyhow::Context as _;
@@ -65,6 +68,8 @@ const EXPORT_WAIT: Duration = Duration::from_secs(8);
 const CANDIDATE_SAMPLE_MS: u64 = 220;
 #[cfg(target_os = "macos")]
 const CANDIDATE_MAX_EDGE: u32 = 640;
+#[cfg(target_os = "macos")]
+const WORKER_QUEUE_CAP: usize = 32;
 
 /// Whether the running OS supports `SCClipBufferingOutput` (macOS 27+).
 pub fn available() -> bool {
@@ -118,16 +123,95 @@ struct ExportTicket {
 }
 
 #[cfg(target_os = "macos")]
+struct NarrationCollector {
+    press_at: CaptureInstant,
+    wav_path: PathBuf,
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<super::Timeline>,
+}
+
+#[cfg(target_os = "macos")]
+impl NarrationCollector {
+    fn spawn(
+        press_at: CaptureInstant,
+        wav_path: PathBuf,
+        chunks: Receiver<CaptureAudio>,
+    ) -> std::io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let path = wav_path.clone();
+        let thread = thread::Builder::new()
+            .name("capture-replay-audio".into())
+            .spawn(move || {
+                let mut timeline = super::Timeline::new(press_at, path);
+                while !stop_flag.load(Ordering::Acquire) {
+                    match chunks.recv_timeout(Duration::from_millis(50)) {
+                        Ok(chunk) => apply_audio_chunk(&mut timeline, chunk),
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                while let Ok(chunk) = chunks.try_recv() {
+                    apply_audio_chunk(&mut timeline, chunk);
+                }
+                timeline
+            })?;
+        Ok(Self {
+            press_at,
+            wav_path,
+            stop,
+            thread,
+        })
+    }
+
+    fn finish(
+        self,
+        release_at: CaptureInstant,
+        closed: Option<super::CaptureSinkClosed>,
+    ) -> RecordedAudio {
+        self.stop.store(true, Ordering::Release);
+        let Ok(timeline) = self.thread.join() else {
+            return RecordedAudio::default();
+        };
+        if release_at.duration_since(self.press_at) >= MIN_NARRATION_HOLD {
+            let audio = timeline.finish(release_at, closed);
+            narration_on_clock(&self.wav_path, audio)
+        } else {
+            timeline.discard();
+            RecordedAudio::default()
+        }
+    }
+
+    fn discard(self) {
+        self.stop.store(true, Ordering::Release);
+        if let Ok(timeline) = self.thread.join() {
+            timeline.discard();
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn apply_audio_chunk(timeline: &mut super::Timeline, chunk: CaptureAudio) {
+    match chunk {
+        CaptureAudio::Samples {
+            samples,
+            sample_rate,
+            captured_through,
+        } => timeline.push(&samples, sample_rate, captured_through),
+        CaptureAudio::Gap { from, through } => timeline.gap(from, through),
+    }
+}
+
+#[cfg(target_os = "macos")]
 struct NarratingReplay {
     bundle: PathBuf,
     press_at: CaptureInstant,
-    anchor_ns: u64,
-    started_at_iso: String,
-    chunks: Receiver<CaptureAudio>,
-    ticket: ExportTicket,
+    export_wall: SystemTime,
+    duration_secs: f64,
+    collector: NarrationCollector,
+    ticket: Receiver<Result<ExportTicket, String>>,
     route_context: RouteContext,
     frontmost: Option<(i32, String, Option<String>)>,
-    prepared_look: Option<routing::Look>,
     _quiet: Option<super::Quiet>,
 }
 
@@ -191,7 +275,7 @@ impl Controller {
                 },
                 (true, false) => {
                     self.cancel_narration(CaptureInstant::now(), audio, outcomes);
-                    self.stop_worker();
+                    self.stop_worker(None);
                     tracing::info!("Annotate last 15 seconds buffer stopped");
                 }
                 (true, true) => {
@@ -214,35 +298,57 @@ impl Controller {
     pub fn shutdown(
         &mut self,
         now: CaptureInstant,
+        deadline: Instant,
         audio: &impl AudioTimeline,
         outcomes: &SharedOutcomes,
     ) {
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (now, audio, outcomes);
+            let _ = (now, deadline, audio, outcomes);
         }
         #[cfg(target_os = "macos")]
         {
             self.cancel_narration(now, audio, outcomes);
-            self.stop_worker();
+            self.stop_worker(Some(deadline));
         }
     }
 
+    /// Stops the rolling worker. When `deadline` is `Some` (shutdown), joins
+    /// within that shared deadline; when `None` (runtime Lab toggle), retires
+    /// the worker on a background thread so `recognition` never blocks.
     #[cfg(target_os = "macos")]
-    fn stop_worker(&mut self) {
+    fn stop_worker(&mut self, deadline: Option<Instant>) {
         self.last_exclusions = None;
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.commands.send(WorkerCmd::Stop);
-            super::join_by(
-                worker.thread,
-                Instant::now() + Duration::from_secs(2),
-                "capture-replay",
-            );
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        let _ = worker.commands.try_send(WorkerCmd::Stop);
+        drop(worker.commands);
+        match deadline {
+            Some(deadline) => super::join_by(worker.thread, deadline, "capture-replay"),
+            None if cfg!(test) => {
+                super::join_by(
+                    worker.thread,
+                    Instant::now() + Duration::from_secs(2),
+                    "capture-replay",
+                );
+            }
+            None => {
+                let _ = thread::Builder::new()
+                    .name("capture-replay-stop".into())
+                    .spawn(move || {
+                        super::join_by(
+                            worker.thread,
+                            Instant::now() + Duration::from_secs(2),
+                            "capture-replay",
+                        );
+                    });
+            }
         }
     }
 
-    /// `hex capture replay`: exports the last 15 s immediately with no audio,
-    /// returning the queued bundle path on success or a `ControlReply` refusal.
+    /// `hex capture replay`: enqueues a silent 15 s export onto `capture-finish`
+    /// without blocking the `recognition` event-loop thread.
     pub fn export_cli(
         &mut self,
         now: CaptureInstant,
@@ -293,6 +399,8 @@ impl Controller {
             if let Some(denied) = check_screen_permission() {
                 return Err(denied);
             }
+            let duration_secs = requested_replay_duration_secs()
+                .map_err(|msg| ControlReply::error("invalid-argument", msg))?;
             let Some(jobs) = finisher else {
                 return Err(ControlReply::error("busy", "Hex is stopping"));
             };
@@ -305,51 +413,17 @@ impl Controller {
             let dir_root = captures_dir
                 .map(Path::to_path_buf)
                 .unwrap_or_else(|| crate::app_settings::capture_settings().captures_dir());
-            let bundle = match new_bundle_dir(&dir_root) {
-                Ok(dir) => dir,
-                Err(err) => return Err(ControlReply::error("failed", format!("{err:#}"))),
-            };
-            let duration_secs = requested_replay_duration_secs();
+            let bundle = new_bundle_dir(&dir_root)
+                .map_err(|err| ControlReply::error("failed", format!("{err:#}")))?;
             let mp4 = bundle.join("recording.mp4");
-            let ticket = match self.request_export(&mp4, duration_secs) {
-                Ok(ticket) => ticket,
+            let ticket = match self.enqueue_export(&mp4, duration_secs) {
+                Ok(rx) => rx,
                 Err(err) => {
                     remove_bundle(&bundle);
                     return Err(ControlReply::error("failed", err));
                 }
             };
-            // Wait for `SCClipBufferingOutput` to write `recording.mp4` so CLI
-            // callers immediately learn of invalid durations or empty buffers,
-            // while keyframe extraction and routing run on `capture-finish`.
-            let ExportTicket {
-                done,
-                display,
-                buffered_for,
-            } = ticket;
-            match done.recv_timeout(EXPORT_WAIT) {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => {
-                    remove_bundle(&bundle);
-                    return Err(ControlReply::error(
-                        "failed",
-                        format!("replay export failed: {err}"),
-                    ));
-                }
-                Err(_) => {
-                    remove_bundle(&bundle);
-                    return Err(ControlReply::error(
-                        "failed",
-                        "timed out exporting 15 s replay clip",
-                    ));
-                }
-            }
-
-            let clip_ms = (duration_secs.clamp(0.1, DEFAULT_REPLAY_SECS) * 1_000.0) as u64;
-            let actual_clip_ms = clip_ms.min(buffered_for.as_millis() as u64).max(100);
-            let anchor_ns = now
-                .as_nanos()
-                .saturating_sub(actual_clip_ms.saturating_mul(1_000_000));
-            let started_at_iso = iso8601_utc_minus(Duration::from_millis(actual_clip_ms));
+            let export_wall = SystemTime::now();
             let (frontmost, route_context) = capture_frontmost_context();
             let prepared_look = routing::look(route_context.clone());
 
@@ -361,14 +435,12 @@ impl Controller {
                 out.release();
             }
 
-            let (already_tx, already_rx) = mpsc::sync_channel(1);
-            let _ = already_tx.send(Ok(()));
             let sealed = Box::new(SealedReplay {
                 bundle: bundle.clone(),
-                anchor_ns,
-                started_at_iso,
-                export_done: already_rx,
-                display,
+                export_at: now,
+                export_wall,
+                duration_secs,
+                ticket: Some(ticket),
                 route_context,
                 frontmost,
             });
@@ -399,9 +471,9 @@ impl Controller {
         }
     }
 
-    /// Starts a shortcut-triggered replay: freezes and exports the last 15 s
-    /// immediately while opening the dictation timeline to record narration
-    /// for as long as the shortcut stays held.
+    /// Starts a shortcut-triggered replay: enqueues the 15 s export without
+    /// blocking `recognition` and spawns a collector thread to drain the
+    /// microphone narration channel for as long as the shortcut stays held.
     #[cfg(target_os = "macos")]
     #[expect(
         clippy::too_many_arguments,
@@ -414,7 +486,7 @@ impl Controller {
         refusal: Option<ControlReply>,
         captures_dir: Option<&Path>,
         audio: &impl AudioTimeline,
-        quiet: Option<super::Quiet>,
+        make_quiet: impl FnOnce() -> Option<super::Quiet>,
         outcomes: &SharedOutcomes,
     ) {
         if !available() || !crate::labs::annotate_replay() {
@@ -426,6 +498,9 @@ impl Controller {
         if check_screen_permission().is_some() {
             return;
         }
+        let Ok(duration_secs) = requested_replay_duration_secs() else {
+            return;
+        };
         if self.worker.is_none() {
             match start_worker() {
                 Ok(handle) => self.worker = Some(handle),
@@ -441,10 +516,9 @@ impl Controller {
         let Ok(bundle) = new_bundle_dir(&dir_root) else {
             return;
         };
-        let duration_secs = requested_replay_duration_secs();
         let mp4 = bundle.join("recording.mp4");
-        let ticket = match self.request_export(&mp4, duration_secs) {
-            Ok(ticket) => ticket,
+        let ticket = match self.enqueue_export(&mp4, duration_secs) {
+            Ok(rx) => rx,
             Err(err) => {
                 tracing::warn!(error = %err, "replay shortcut export could not start");
                 remove_bundle(&bundle);
@@ -454,17 +528,24 @@ impl Controller {
         let (sink, chunks) = mpsc::sync_channel(super::SINK_CAPACITY);
         if let Err(error) = audio.open_sink(sink, press_at) {
             tracing::warn!(%error, "could not open audio sink for narrated replay");
-            remove_bundle(&bundle);
+            cleanup_export_ticket(bundle, ticket);
             return;
         }
-        let clip_ms = (duration_secs.clamp(0.1, DEFAULT_REPLAY_SECS) * 1_000.0) as u64;
-        let actual_clip_ms = clip_ms.min(ticket.buffered_for.as_millis() as u64).max(100);
-        let anchor_ns = press_at
-            .as_nanos()
-            .saturating_sub(actual_clip_ms.saturating_mul(1_000_000));
-        let started_at_iso = iso8601_utc_minus(Duration::from_millis(actual_clip_ms));
+        let collector = match NarrationCollector::spawn(press_at, bundle.join("audio.wav"), chunks)
+        {
+            Ok(collector) => collector,
+            Err(error) => {
+                tracing::warn!(%error, "could not spawn replay narration collector");
+                let _ = audio.close_sink(press_at);
+                cleanup_export_ticket(bundle, ticket);
+                return;
+            }
+        };
+        // Acquire "While dictating" only after validation, export enqueue, and
+        // microphone sink attach succeed so refused presses never flicker mute.
+        let quiet = make_quiet();
+        let export_wall = SystemTime::now();
         let (frontmost, route_context) = capture_frontmost_context();
-        let prepared_look = routing::look(route_context.clone());
 
         {
             let mut out = lock(outcomes);
@@ -477,13 +558,12 @@ impl Controller {
         self.narrating = Some(NarratingReplay {
             bundle,
             press_at,
-            anchor_ns,
-            started_at_iso,
-            chunks,
+            export_wall,
+            duration_secs,
+            collector,
             ticket,
             route_context,
             frontmost,
-            prepared_look,
             _quiet: quiet,
         });
     }
@@ -503,38 +583,28 @@ impl Controller {
             tracing::warn!(%error, "could not close replay narration sink");
             None
         });
-        let mut timeline = super::Timeline::new(active.press_at, active.bundle.join("audio.wav"));
-        while let Ok(chunk) = active.chunks.try_recv() {
-            match chunk {
-                CaptureAudio::Samples {
-                    samples,
-                    sample_rate,
-                    captured_through,
-                } => timeline.push(&samples, sample_rate, captured_through),
-                CaptureAudio::Gap { from, through } => timeline.gap(from, through),
-            }
-        }
-        let held = release_at.duration_since(active.press_at);
-        let recorded = if held >= MIN_NARRATION_HOLD {
-            let audio = timeline.finish(release_at, closed);
-            narration_on_clock(&active.bundle.join("audio.wav"), audio)
-        } else {
-            timeline.discard();
-            RecordedAudio::default()
-        };
+        let recorded = active.collector.finish(release_at, closed);
         lock(outcomes).stopped(&active.bundle, End::Finish);
         let Some(jobs) = finisher else {
-            remove_bundle(&active.bundle);
+            cleanup_export_ticket(active.bundle.clone(), active.ticket);
             lock(outcomes).settle(active.bundle, CaptureEnd::Cancelled);
             return;
         };
+        let (_, stop_context) = capture_frontmost_context();
+        let route_context =
+            if stop_context.front_bundle_id.is_some() || stop_context.app_pid.is_some() {
+                stop_context
+            } else {
+                active.route_context
+            };
+        let prepared_look = routing::look(route_context.clone());
         let sealed = Box::new(SealedReplay {
             bundle: active.bundle.clone(),
-            anchor_ns: active.anchor_ns,
-            started_at_iso: active.started_at_iso,
-            export_done: active.ticket.done,
-            display: active.ticket.display,
-            route_context: active.route_context,
+            export_at: active.press_at,
+            export_wall: active.export_wall,
+            duration_secs: active.duration_secs,
+            ticket: Some(active.ticket),
+            route_context,
             frontmost: active.frontmost,
         });
         let (give_look, look) = mpsc::sync_channel(1);
@@ -546,7 +616,7 @@ impl Controller {
         };
         match jobs.try_send(job) {
             Ok(()) => {
-                if let Some(look) = active.prepared_look {
+                if let Some(look) = prepared_look {
                     let _ = give_look.send(look);
                 }
             }
@@ -579,13 +649,18 @@ impl Controller {
             return;
         };
         let _ = audio.close_sink(now);
+        active.collector.discard();
         lock(outcomes).stopped(&active.bundle, end);
-        remove_bundle(&active.bundle);
+        cleanup_export_ticket(active.bundle.clone(), active.ticket);
         lock(outcomes).settle(active.bundle, CaptureEnd::Cancelled);
     }
 
     #[cfg(target_os = "macos")]
-    fn request_export(&self, mp4: &Path, duration_secs: f64) -> Result<ExportTicket, String> {
+    fn enqueue_export(
+        &self,
+        mp4: &Path,
+        duration_secs: f64,
+    ) -> Result<Receiver<Result<ExportTicket, String>>, String> {
         let worker = self
             .worker
             .as_ref()
@@ -593,34 +668,96 @@ impl Controller {
         let (tx, rx) = mpsc::sync_channel(1);
         worker
             .commands
-            .send(WorkerCmd::Export {
+            .try_send(WorkerCmd::Export {
                 output_mp4: mp4.to_path_buf(),
                 duration_secs,
                 reply: tx,
             })
-            .map_err(|_| "Annotate replay worker stopped".to_string())?;
-        rx.recv_timeout(EXPORT_WAIT)
-            .map_err(|_| "timed out waiting for Annotate replay buffer".to_string())?
+            .map_err(|err| match err {
+                mpsc::TrySendError::Full(_) => {
+                    "Annotate replay worker is busy; try again shortly".to_string()
+                }
+                mpsc::TrySendError::Disconnected(_) => "Annotate replay worker stopped".to_string(),
+            })?;
+        Ok(rx)
+    }
+}
+
+/// Waits for an in-flight `SCClipBufferingOutput` export to settle on a
+/// background thread before removing `bundle`, preventing `remove_dir_all`
+/// from racing `replayd` writing `recording.mp4` and keeping `recognition`
+/// non-blocking.
+#[cfg(target_os = "macos")]
+fn cleanup_export_ticket(bundle: PathBuf, ticket: Receiver<Result<ExportTicket, String>>) {
+    let slot = Arc::new(Mutex::new(Some((bundle, ticket))));
+    let worker_slot = Arc::clone(&slot);
+    let spawned = thread::Builder::new()
+        .name("capture-replay-clean".into())
+        .spawn(move || {
+            if let Some((bundle, ticket)) =
+                worker_slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+            {
+                if let Ok(Ok(export)) = ticket.recv_timeout(EXPORT_WAIT) {
+                    let _ = export.done.recv_timeout(EXPORT_WAIT);
+                }
+                remove_bundle(&bundle);
+            }
+        });
+    if spawned.is_err()
+        && let Some((bundle, ticket)) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+    {
+        if let Ok(Ok(export)) = ticket.recv_timeout(Duration::from_secs(2)) {
+            let _ = export.done.recv_timeout(Duration::from_secs(2));
+        }
+        remove_bundle(&bundle);
     }
 }
 
 #[cfg(target_os = "macos")]
-fn requested_replay_duration_secs() -> f64 {
+fn cleanup_export_done(bundle: PathBuf, done: Receiver<Result<(), String>>) {
+    let slot = Arc::new(Mutex::new(Some((bundle, done))));
+    let worker_slot = Arc::clone(&slot);
+    let spawned = thread::Builder::new()
+        .name("capture-replay-clean".into())
+        .spawn(move || {
+            if let Some((bundle, done)) =
+                worker_slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+            {
+                let _ = done.recv_timeout(EXPORT_WAIT);
+                remove_bundle(&bundle);
+            }
+        });
+    if spawned.is_err()
+        && let Some((bundle, done)) = slot.lock().unwrap_or_else(|e| e.into_inner()).take()
+    {
+        let _ = done.recv_timeout(Duration::from_secs(2));
+        remove_bundle(&bundle);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn requested_replay_duration_secs() -> Result<f64, String> {
     if crate::dev_build::is_dev_build()
         && let Ok(raw) = std::env::var("HEX_REPLAY_DURATION_SECS")
         && let Ok(parsed) = raw.parse::<f64>()
     {
-        return parsed;
+        if !parsed.is_finite() || parsed <= 0.0 || parsed > DEFAULT_REPLAY_SECS {
+            return Err(format!(
+                "HEX_REPLAY_DURATION_SECS ({parsed}) must be in (0, {DEFAULT_REPLAY_SECS}]"
+            ));
+        }
+        return Ok(parsed);
     }
-    DEFAULT_REPLAY_SECS
+    Ok(DEFAULT_REPLAY_SECS)
 }
 
 #[cfg(target_os = "macos")]
 fn check_screen_permission() -> Option<ControlReply> {
-    if cfg!(test) {
+    if cfg!(test) || scrawl_capture::capture::screen_capture_usable(false) {
         return None;
     }
-    match super::screen_access::screen_access_now() {
+    // Non-blocking watched cache: never spawn a 5 s helper on `recognition`.
+    match super::screen_access::screen_access_watched() {
         super::screen_access::ScreenAccess::Allowed => None,
         super::screen_access::ScreenAccess::NeedsRestart => Some(ControlReply::error(
             "permission",
@@ -659,7 +796,7 @@ fn capture_frontmost_context() -> (Option<(i32, String, Option<String>)>, RouteC
 
 #[cfg(target_os = "macos")]
 fn start_worker() -> Result<WorkerHandle, String> {
-    let (commands_tx, commands_rx) = mpsc::sync_channel(8);
+    let (commands_tx, commands_rx) = mpsc::sync_channel(WORKER_QUEUE_CAP);
     let thread = thread::Builder::new()
         .name("capture-replay".into())
         .spawn(move || run_worker(commands_rx))
@@ -685,8 +822,6 @@ fn run_worker(commands: Receiver<WorkerCmd>) {
     let mut next_open_attempt = Instant::now();
 
     loop {
-        // Open the stream only once Screen Recording is already granted, so
-        // flipping the Labs switch never triggers a surprise TCC dialog.
         if session.is_none() && Instant::now() >= next_open_attempt {
             if super::screen_access::screen_access_now()
                 == super::screen_access::ScreenAccess::Allowed
@@ -719,7 +854,6 @@ fn run_worker(commands: Receiver<WorkerCmd>) {
             }
         }
 
-        // Drain async delegate & display-reconfiguration signals before parking.
         let mut reopen = false;
         while let Ok(signal) = sig_rx.try_recv() {
             match signal {
@@ -749,10 +883,6 @@ fn run_worker(commands: Receiver<WorkerCmd>) {
             continue;
         }
 
-        // When the buffer is healthy, block indefinitely until a command
-        // arrives (or check display/delegate queues if woken). Only use a
-        // bounded wait when recovering or waiting on permissions, or to notice
-        // async delegate signals cleanly (2 s idle poll costs 0.00% CPU).
         let wait = if session.is_some() {
             Duration::from_secs(2)
         } else {
@@ -816,28 +946,37 @@ fn run_worker(commands: Receiver<WorkerCmd>) {
 #[cfg(target_os = "macos")]
 struct SealedReplay {
     bundle: PathBuf,
-    anchor_ns: u64,
-    started_at_iso: String,
-    export_done: Receiver<Result<(), String>>,
-    display: sck::BufferDisplay,
+    export_at: CaptureInstant,
+    export_wall: SystemTime,
+    duration_secs: f64,
+    ticket: Option<Receiver<Result<ExportTicket, String>>>,
     route_context: RouteContext,
     frontmost: Option<(i32, String, Option<String>)>,
 }
 
 #[cfg(target_os = "macos")]
 impl Sealed for SealedReplay {
-    fn cancel(self: Box<Self>) {
-        let _ = self.export_done.recv_timeout(Duration::from_secs(2));
-        remove_bundle(&self.bundle);
+    fn cancel(mut self: Box<Self>) {
+        if let Some(ticket) = self.ticket.take() {
+            cleanup_export_ticket(self.bundle, ticket);
+        } else {
+            remove_bundle(&self.bundle);
+        }
     }
 
-    fn finish(self: Box<Self>, audio: Option<RecordedAudio>) -> anyhow::Result<Written> {
-        // A replay always copies the dictation timeline.
+    fn finish(mut self: Box<Self>, audio: Option<RecordedAudio>) -> anyhow::Result<Written> {
         let audio = audio
             .unwrap_or_else(|| RecordedAudio::new(Vec::new(), super::SAMPLE_RATE, 0, Vec::new()));
-        let result = self.finish_inner(audio);
+        let mut pending_done: Option<Receiver<Result<(), String>>> = None;
+        let result = self.finish_inner(audio, &mut pending_done);
         if result.is_err() {
-            remove_bundle(&self.bundle);
+            if let Some(done) = pending_done {
+                cleanup_export_done(self.bundle, done);
+            } else if let Some(ticket) = self.ticket.take() {
+                cleanup_export_ticket(self.bundle, ticket);
+            } else {
+                remove_bundle(&self.bundle);
+            }
         }
         result
     }
@@ -849,12 +988,45 @@ impl Sealed for SealedReplay {
 
 #[cfg(target_os = "macos")]
 impl SealedReplay {
-    fn finish_inner(&self, audio: RecordedAudio) -> anyhow::Result<Written> {
-        match self.export_done.recv_timeout(EXPORT_WAIT) {
+    fn finish_inner(
+        &mut self,
+        audio: RecordedAudio,
+        pending_done: &mut Option<Receiver<Result<(), String>>>,
+    ) -> anyhow::Result<Written> {
+        let ticket_rx = self
+            .ticket
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("missing replay export ticket"))?;
+        let ExportTicket {
+            done,
+            display,
+            buffered_for,
+        } = match ticket_rx.recv_timeout(EXPORT_WAIT) {
+            Ok(Ok(ticket)) => ticket,
+            Ok(Err(err)) => bail!("replay export could not start: {err}"),
+            Err(_) => {
+                // Keep `ticket_rx` for async cleanup so `remove_bundle` waits.
+                self.ticket = Some(ticket_rx);
+                bail!("timed out waiting for Annotate replay buffer");
+            }
+        };
+        match done.recv_timeout(EXPORT_WAIT) {
             Ok(Ok(())) => {}
             Ok(Err(err)) => bail!("SCClipBufferingOutput export failed: {err}"),
-            Err(_) => bail!("timed out waiting for SCClipBufferingOutput clip export"),
+            Err(_) => {
+                *pending_done = Some(done);
+                bail!("timed out waiting for SCClipBufferingOutput clip export");
+            }
         }
+
+        let clip_ms = (self.duration_secs.clamp(0.1, DEFAULT_REPLAY_SECS) * 1_000.0) as u64;
+        let actual_clip_ms = clip_ms.min(buffered_for.as_millis() as u64).max(100);
+        let anchor_ns = self
+            .export_at
+            .as_nanos()
+            .saturating_sub(actual_clip_ms.saturating_mul(1_000_000));
+        let started_at_iso =
+            iso8601_utc_at(self.export_wall, Duration::from_millis(actual_clip_ms));
 
         let video_path = self.bundle.join("recording.mp4");
         let probed = helper::probe(&video_path)
@@ -863,12 +1035,12 @@ impl SealedReplay {
         let width = if probed.width > 0 {
             probed.width
         } else {
-            self.display.width
+            display.width
         };
         let height = if probed.height > 0 {
             probed.height
         } else {
-            self.display.height
+            display.height
         };
 
         let candidates = helper::frames(
@@ -893,11 +1065,11 @@ impl SealedReplay {
         write_capture_manifest(
             &self.bundle,
             &ManifestParams {
-                anchor_ns: self.anchor_ns,
-                started_at: Some(self.started_at_iso.clone()),
-                display_id: self.display.display_id,
-                frame: self.display.frame,
-                scale: self.display.scale,
+                anchor_ns,
+                started_at: Some(started_at_iso),
+                display_id: display.display_id,
+                frame: display.frame,
+                scale: display.scale,
                 width,
                 height,
                 video_duration_ms,
@@ -917,13 +1089,13 @@ impl SealedReplay {
             bundle_id: self.frontmost.as_ref().and_then(|(_, _, bid)| bid.clone()),
             window_title: None,
             window_id: None,
-            display_id: self.display.display_id,
+            display_id: display.display_id,
             frame: TargetFrame {
-                x: self.display.frame[0],
-                y: self.display.frame[1],
-                width: self.display.frame[2],
-                height: self.display.frame[3],
-                scale: self.display.scale,
+                x: display.frame[0],
+                y: display.frame[1],
+                width: display.frame[2],
+                height: display.frame[3],
+                scale: display.scale,
             },
         };
 
@@ -961,7 +1133,6 @@ impl SealedReplay {
             video_duration_ms,
             total_duration_ms,
             words,
-            // Counts only: the summary holds the capture's transcript.
             summary_chars = summary.chars().count(),
             "15 s replay capture written"
         );
@@ -974,10 +1145,6 @@ impl SealedReplay {
     }
 }
 
-/// The replay's narration moves later by the exported clip's length, which
-/// needs samples: read the streamed partial back. A narration hold is seconds
-/// long, so this does not grow with anything. Reading it consumes the partial,
-/// so the build's shifted narration is the only audio the bundle keeps.
 #[cfg(target_os = "macos")]
 fn narration_on_clock(path: &Path, audio: RecordedAudio) -> RecordedAudio {
     match audio.into_memory() {
@@ -989,9 +1156,6 @@ fn narration_on_clock(path: &Path, audio: RecordedAudio) -> RecordedAudio {
     }
 }
 
-/// Aligns optional post-press voice narration after the frozen replay video on
-/// the bundle clock, returning `None` when no narration samples were captured
-/// so silent replays never write a 44-byte empty `audio.wav`.
 #[cfg(any(target_os = "macos", test))]
 fn shift_audio_after_video(
     audio: RecordedAudio,
@@ -1173,15 +1337,14 @@ fn write_capture_manifest(bundle_dir: &Path, params: &ManifestParams<'_>) -> any
     let mut json = serde_json::to_vec_pretty(&manifest)?;
     json.push(b'\n');
     let path = bundle_dir.join("capture.json");
-    let tmp = bundle_dir.join(".capture.json.tmp");
-    fs::write(&tmp, &json).with_context(|| format!("could not write {}", tmp.display()))?;
-    fs::rename(&tmp, &path).with_context(|| format!("could not rename {}", path.display()))?;
+    crate::durable::write_private(&path, &json)
+        .with_context(|| format!("could not write {}", path.display()))?;
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
-fn iso8601_utc_minus(rewind: Duration) -> String {
-    let total_ms = SystemTime::now()
+fn iso8601_utc_at(wall: SystemTime, rewind: Duration) -> String {
+    let total_ms = wall
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .saturating_sub(rewind)
@@ -1193,7 +1356,6 @@ fn iso8601_utc_minus(rewind: Duration) -> String {
     let hour = day_secs / 3_600;
     let minute = (day_secs % 3_600) / 60;
     let second = day_secs % 60;
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
@@ -1229,8 +1391,10 @@ pub struct ReplayShortcut {
 
 #[cfg(target_os = "macos")]
 impl ReplayShortcut {
-    pub fn reset(&mut self) {
-        self.held = None;
+    /// Clears any held replay shortcut; returns `true` if a live narration hold
+    /// was interrupted and must be cancelled on the host.
+    pub fn reset(&mut self) -> bool {
+        self.held.take().is_some()
     }
 
     pub fn takes_escape(&self) -> bool {
@@ -1309,6 +1473,7 @@ impl ReplayShortcut {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn empty_audio_produces_no_wav_and_narrated_audio_shifts_after_video() {
@@ -1423,6 +1588,44 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn narrated_replay_drains_beyond_sink_capacity_without_audio_loss() {
+        let dir =
+            std::env::temp_dir().join(format!("hex-replay-drain-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let press_at = CaptureInstant::now();
+        let (tx, rx) = mpsc::sync_channel(super::super::SINK_CAPACITY);
+        let collector =
+            NarrationCollector::spawn(press_at, dir.join("audio.wav"), rx).expect("collector");
+
+        // Feed 1,500 chunks (Nearly 3x SINK_CAPACITY = 512, 15.0 s at 10 ms/chunk).
+        let mut sink = super::super::CaptureSink::new(tx, press_at);
+        let chunk_frames = 160_usize; // 10 ms @ 16 kHz
+        let total_chunks = 1_500_usize;
+        for i in 1..=total_chunks {
+            let through = press_at + crate::audio::duration_for_frames(i * chunk_frames, 16_000);
+            assert!(sink.offer(&vec![0.12_f32; chunk_frames], 16_000, through));
+            if i % 64 == 0 {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let release_at =
+            press_at + crate::audio::duration_for_frames(total_chunks * chunk_frames, 16_000);
+        let closed = sink.close();
+        let recorded = collector.finish(release_at, Some(closed));
+        let _ = fs::remove_dir_all(&dir);
+
+        assert!(
+            recorded.gaps.is_empty(),
+            "continuous collector must drain chunks without dropping gaps: {:?}",
+            recorded.gaps
+        );
+        assert_eq!(recorded.sample_count(), total_chunks * chunk_frames);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn replay_shortcut_begins_on_press_finishes_on_release_and_cancels_on_escape() {
         use crate::app_settings::{
             HotkeyBinding, HotkeyKey, HotkeyModifiers, ModifierSide, OPTION_KEY_MASK,
@@ -1474,7 +1677,6 @@ mod tests {
             ReplayShortcutAction::Begin
         );
         assert!(sc.takes_escape());
-        // Key repeat while held does nothing.
         assert_eq!(
             sc.input(
                 InputEvent::Key {
@@ -1526,5 +1728,22 @@ mod tests {
             ),
             ReplayShortcutAction::Cancel
         );
+
+        // Reset while held reports true so the host cancels active narration.
+        assert!(!sc.reset());
+        assert_eq!(
+            sc.input(
+                InputEvent::Key {
+                    code: 15,
+                    down: true,
+                    flags
+                },
+                hotkeys,
+                true,
+            ),
+            ReplayShortcutAction::Begin
+        );
+        assert!(sc.reset());
+        assert!(!sc.reset());
     }
 }

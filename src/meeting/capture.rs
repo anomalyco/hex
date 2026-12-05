@@ -745,37 +745,12 @@ fn defer_system_silence(sink: &PacketSink) {
     }
 }
 
-/// 16 kHz samples each output's audio is held back before mixing, so two
-/// outputs playing at once line up instead of following each other. Linux and
-/// Windows mix their outputs; macOS hears one tap and compiles this only for
-/// the mixer's test.
 #[cfg(any(not(target_os = "macos"), test))]
-pub(super) const MIX_HOLD: usize = SAMPLE_RATE as usize / 20;
-
-/// Mixes each output's pending audio up to the latest output's position less
-/// `hold`, leaving the rest for the next call. An output that delivered
-/// nothing (nothing plays on it) adds nothing. Linux and Windows mix their
-/// outputs; macOS hears one tap and compiles this only for the mixer's test.
-#[cfg(any(not(target_os = "macos"), test))]
-pub(super) fn mix(pending: &mut [&mut Vec<f32>], hold: usize) -> Vec<f32> {
-    let length = pending
-        .iter()
-        .map(|samples| samples.len())
-        .max()
-        .unwrap_or(0)
-        .saturating_sub(hold);
-    let mut mixed = vec![0.0f32; length];
-    for samples in pending.iter_mut() {
-        let take = samples.len().min(length);
-        for (out, sample) in mixed.iter_mut().zip(samples.drain(..take)) {
-            *out += sample;
-        }
-    }
-    for sample in &mut mixed {
-        *sample = sample.clamp(-1.0, 1.0);
-    }
-    mixed
-}
+mod mixer;
+#[cfg(not(target_os = "macos"))]
+pub(super) use mixer::Mixer;
+#[cfg(any(target_os = "windows", test))]
+pub(super) use mixer::{MIX_HOLD, mix};
 
 /// Converts any device rate to the 16 kHz meeting tracks so a reopened
 /// device with a different rate never changes a track's format.
@@ -1510,8 +1485,8 @@ mod tests {
         let mut speakers = vec![0.5; 8];
         let mut headset = vec![0.75; 6];
         let mixed = mix(&mut [&mut speakers, &mut headset], 2);
-        assert_eq!(mixed, vec![1.0; 6]);
-        assert_eq!((speakers.len(), headset.len()), (2, 0));
+        assert_eq!(mixed, vec![1.0; 4]);
+        assert_eq!((speakers.len(), headset.len()), (4, 2));
 
         // Nothing plays: nothing is sent.
         let mut idle = Vec::new();

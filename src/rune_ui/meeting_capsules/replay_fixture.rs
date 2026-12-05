@@ -775,7 +775,7 @@ fn replayed(name: &str) -> Vec<Shot> {
 
 /// The replayed call has words, so its open panel ends in the foot they give it.
 fn replay_open_height() -> f32 {
-    panel::open_height_without_notice() + panel::WORDS_FOOT
+    panel::open_height_without_notice() + panel::LINK_FOOT
 }
 
 /// How much farther that panel opens than the 178 pt one the bounds below

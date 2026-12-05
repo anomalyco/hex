@@ -232,6 +232,11 @@ pub(super) fn excerpt(
         text.push_str(&lines[range.clone()].join("\n"));
         previous_end = range.end;
     }
+    if text.is_empty() {
+        let joined = lines.join("\n");
+        let budget = max_chars.saturating_sub(GAP_MARKER.len() + 1);
+        text.push_str(&joined[..joined.floor_char_boundary(budget)]);
+    }
     if previous_end < lines.len() {
         text.push('\n');
         text.push_str(GAP_MARKER);
@@ -394,12 +399,14 @@ fn clean_summary(summary: &str) -> String {
     let mut end = text.len();
     let mut sentences = 0;
     for (index, character) in text.char_indices() {
-        if matches!(character, '.' | '!' | '?')
-            && text[index + 1..].starts_with(|next: char| next.is_whitespace())
+        if matches!(character, '。' | '！' | '？')
+            || (matches!(character, '.' | '!' | '?')
+                && text[index + character.len_utf8()..]
+                    .starts_with(|next: char| next.is_whitespace()))
         {
             sentences += 1;
             if sentences == MAX_SUMMARY_SENTENCES {
-                end = index + 1;
+                end = index + character.len_utf8();
                 break;
             }
         }
@@ -410,7 +417,7 @@ fn clean_summary(summary: &str) -> String {
     }
     let cut = text[..text.floor_char_boundary(MAX_SUMMARY_CHARS)]
         .rfind(' ')
-        .unwrap_or(MAX_SUMMARY_CHARS);
+        .unwrap_or_else(|| text.floor_char_boundary(MAX_SUMMARY_CHARS));
     format!("{}…", text[..cut].trim_end_matches([',', ';', ':']))
 }
 
@@ -707,7 +714,12 @@ pub(super) fn apply_notes(
     let mut lines = markdown.split_inclusive('\n').peekable();
     let mut heading_seen = false;
     let mut inserted = false;
-    let has_markers = markdown.contains(NOTES_START) && markdown.contains(NOTES_END);
+    let markers = markdown
+        .lines()
+        .position(|line| line.trim() == NOTES_START)
+        .zip(markdown.lines().position(|line| line.trim() == NOTES_END))
+        .filter(|(start, end)| start < end);
+    let has_markers = markers.is_some();
     while let Some(line) = lines.next() {
         let bare = line.trim_end_matches(['\n', '\r']);
         if !heading_seen && bare.starts_with("# ") {
@@ -717,9 +729,9 @@ pub(super) fn apply_notes(
                 continue;
             }
         }
-        if !inserted && has_markers && bare == NOTES_START {
+        if !inserted && has_markers && bare.trim() == NOTES_START {
             for skipped in lines.by_ref() {
-                if skipped.trim_end_matches(['\n', '\r']) == NOTES_END {
+                if skipped.trim() == NOTES_END {
                     break;
                 }
             }
@@ -1121,6 +1133,33 @@ pub fn spawn_summary(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cjk_summary_is_bounded_without_panicking() {
+        let summary = super::clean_summary(&"会議の議事録".repeat(100));
+        assert!(summary.len() <= super::MAX_SUMMARY_CHARS + '…'.len_utf8());
+        assert!(!summary.is_empty());
+    }
+
+    #[test]
+    fn reversed_or_unclosed_markers_never_delete_user_text() {
+        for text in [
+            "<!-- /hex:notes -->\n## Transcript\nkeep\n<!-- hex:notes -->\n",
+            "<!-- hex:notes -->\n## Transcript\nkeep\n",
+        ] {
+            let updated = super::apply_notes(text, "Meeting", "Meeting", "new\n");
+            assert!(updated.contains("## Transcript\nkeep\n"));
+        }
+    }
+
+    #[test]
+    fn notes_markers_with_whitespace_preserve_transcript() {
+        let text =
+            "# Meeting\n<!-- hex:notes -->\nold\n<!-- /hex:notes --> \n## Transcript\nkeep me\n";
+        let updated = super::apply_notes(text, "Meeting", "Meeting", "new\n");
+        assert!(updated.contains("## Transcript\nkeep me\n"));
+        assert!(!updated.contains("old"));
+    }
+
     use super::*;
     use crate::meeting::MeetingSource;
 

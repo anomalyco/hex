@@ -407,10 +407,11 @@ impl Pump {
         let now = Instant::now();
         self.meeting_waiters.retain(|waiter| {
             let answer = match (event, waiter.stop) {
-                (Some(ControllerEvent::RecordingStarted { title, .. }), false) => {
-                    ControlReply::done(format!(
+                (Some(ControllerEvent::RecordingStarted { id, title, .. }), false) => {
+                    let message = format!(
                         "Recording “{title}”; `hex meetings stop` stops and transcribes it"
-                    ))
+                    );
+                    ControlReply::done_with_id(message, id.clone())
                 }
                 // A stop replies once the recorder has begun transcribing,
                 // as `hex meetings stop` documents, or once it discarded a

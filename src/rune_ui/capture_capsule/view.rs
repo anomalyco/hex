@@ -104,7 +104,7 @@ pub(super) fn capsule(p: Paint, s: &CapsuleState, cx: &mut Cx<CapsuleState>) -> 
         .dissolve();
     for shown in &surface.items {
         let transition = presence(surface, shown.rect, reduced);
-        content = content.child(item(p, s, shown, caret_on).transition(transition));
+        content = content.child(item(p, s, shown).transition(transition));
     }
     let clip = el()
         .key("clip")
@@ -205,7 +205,7 @@ pub(super) fn press(id: Id) -> impl Fn(&mut CapsuleState, &mut Tx) + 'static {
     move |s: &mut CapsuleState, tx: &mut Tx| s.click(id, tx)
 }
 
-pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) -> El {
+pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown) -> El {
     let surface = &s.surface;
     let live = &s.live;
     let c = &p.k.c;
@@ -557,27 +557,6 @@ pub(super) fn item(p: Paint, s: &CapsuleState, shown: &Shown, caret_on: bool) ->
                 .hit()
                 .on_press_tx(press(id)),
         ),
-        Id::Field => {
-            let empty = rune::TextEdit::default();
-            let typed = match &surface.pres {
-                Pres::Done(Done {
-                    open: Some((typed, _)),
-                    ..
-                }) => s.search_edit(typed),
-                _ => &empty,
-            };
-            let text = field(p, base, typed, caret_on);
-            // Windows takes the field's clicks in the overlay's input shape
-            // (Rune's native regions): without a hit box there, the window
-            // stays click-through over it and a click lands on the app in
-            // front. Elsewhere the tap feeds the field and a click is the
-            // app's, so its regions stay the buttons' and the list's.
-            if cfg!(target_os = "windows") {
-                text.hit()
-            } else {
-                text
-            }
-        }
         // Rows and popover actions live outside the capsule bar.
         Id::Row(_)
         | Id::QuickSend
@@ -650,39 +629,6 @@ pub(super) fn hint_width<S: AsRef<str>>(copy: &str, keys: &[S]) -> f32 {
 
 pub(super) fn key_parts<S: AsRef<str>>(keys: &[S]) -> Vec<String> {
     keys.iter().map(|key| key.as_ref().to_owned()).collect()
-}
-
-/// The open capsule's field: the kit's search field over the typed
-/// text. The capsule never takes key focus, so the field always reads as
-/// focused and Hex's tap feeds it ([`flow::Input::Type`]).
-pub(super) fn field(p: Paint, base: El, typed: &rune::TextEdit, caret_on: bool) -> El {
-    let c = &p.k.c;
-    let mut edit = typed.clone();
-    edit.set_single_line(true);
-    edit.focused = true;
-    let caret = p.k.alpha(c.text_base, if caret_on { 1.0 } else { 0.0 });
-    let input = rune::text_input(&edit, p.k.ty.ui_compact)
-        .single_line()
-        .key("input")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .color(c.text_base)
-        .placeholder(tr("Send to…"), c.text_faint)
-        .caret(caret, p.k.selection())
-        .label(tr("Send to"))
-        .on_edit(CapsuleState::search_edit_mut);
-    base.role("textbox")
-        .cursor(rune::Cursor::Text)
-        .trace_name("field")
-        .gap(BADGE_GAP)
-        .px(ROW_PX)
-        .child(
-            rune::icon(p.k.glyph.search, 16.0)
-                .color(p.muted())
-                .a11y_hidden(),
-        )
-        .child(input)
 }
 
 /// The finished capsule's check, or its warning: its ink spans 12…20,

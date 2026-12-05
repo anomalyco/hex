@@ -218,7 +218,14 @@ struct DictationSettingsPage: View {
                     detail: String(localized: "Drops ums, repeats and corrected words"),
                     isOn: toggleBinding(
                         { CleanupTaggerSettings().isEnabled },
-                        { CleanupTaggerSettings().isEnabled = $0 }
+                        { enabled in
+                            CleanupTaggerSettings().isEnabled = enabled
+                            if enabled {
+                                CleanupV3Engine.shared.prepare()
+                            } else {
+                                CleanupV3Engine.shared.unload()
+                            }
+                        }
                     )
                 )
 

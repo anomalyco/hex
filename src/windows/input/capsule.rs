@@ -280,10 +280,11 @@ impl Keys {
         held: impl FnOnce() -> ModifierState,
         hear: impl FnOnce(CapsuleKey) -> bool,
     ) -> bool {
+        let already_taken = down && self.holds(vk);
         let kept = match self.reading(vk, scan, down, opening, held) {
             Tap::Pass => false,
             Tap::Swallow => true,
-            Tap::Key(key) => hear(key),
+            Tap::Key(key) => hear(key) || already_taken,
         };
         if down {
             if kept {
@@ -342,37 +343,47 @@ impl Keys {
         if self.held_by_app(vk) {
             return Tap::Pass;
         }
-        if self.holds(vk) {
-            return Tap::Swallow;
-        }
-        if opening.claimed {
+        let repeating = self.holds(vk);
+        if repeating {
+            if opening.mode != Some(Mode::Search) || opening.claimed {
+                return Tap::Swallow;
+            }
+        } else if opening.claimed {
             // A shortcut's own key: it stays the shortcut's, as the macOS tap
             // lets its hotkeys through.
             return Tap::Pass;
         }
         let Some(mode) = opening.mode else {
-            return Tap::Pass;
+            return if repeating { Tap::Swallow } else { Tap::Pass };
         };
         let held = held();
         let shift = held.left_shift || held.right_shift;
-        if chord(&held) {
+        let candidate = if chord(&held) {
             // Standard text-field Ctrl chords edit in the open search; Alt,
             // Win, and AltGr (Ctrl+Alt) stay the foreground app's.
             if mode == Mode::Search
                 && ctrl_only(&held)
                 && let Some(edit) = ctrl_edit(vk, shift)
             {
-                return Tap::Key(CapsuleKey::Edit(edit));
+                Tap::Key(CapsuleKey::Edit(edit))
+            } else {
+                Tap::Pass
             }
-            return Tap::Pass;
-        }
-        if opening.text {
+        } else if opening.text {
             let caps = self.caps_lock();
             Tap::read(mode, vk, scan, shift, || typed(vk, scan, shift, caps))
         } else {
             // Nothing here reads what the key types, and asking a layout moves
             // its state: a key that goes on to the app is never asked about.
             Tap::read(mode, vk, scan, shift, || None)
+        };
+        if repeating {
+            match candidate {
+                Tap::Key(key) if key.repeats_in_search() => Tap::Key(key),
+                _ => Tap::Swallow,
+            }
+        } else {
+            candidate
         }
     }
 }
@@ -829,22 +840,46 @@ mod tests {
         assert_eq!(keys.caps, Some(false));
     }
 
-    /// A release is the capsule's only when its press was.
+    /// A release is the capsule's only when its press was, and one-shot keys
+    /// such as Return and Escape never repeat.
     #[test]
     fn a_taken_key_keeps_its_release() {
         let mut keys = Keys::new();
-        let back = u32::from(VK_BACK);
-        assert!(!keys.decide(back, 0, false, SEARCH, plain, asks_nothing));
-        keys.keep(back);
+        let ret = u32::from(VK_RETURN);
+        assert!(!keys.decide(ret, 0, false, SEARCH, plain, asks_nothing));
+        keys.keep(ret);
         assert!(
-            keys.decide(back, 0, true, SEARCH, plain, asks_nothing),
-            "an autorepeat hears nothing"
+            keys.decide(ret, 0, true, SEARCH, plain, asks_nothing),
+            "a one-shot key's autorepeat hears nothing"
         );
         assert!(
-            keys.decide(back, 0, false, SEARCH, plain, asks_nothing),
+            keys.decide(ret, 0, false, SEARCH, plain, asks_nothing),
             "its release is the capsule's"
         );
-        assert!(!keys.decide(back, 0, false, SEARCH, plain, asks_nothing));
+        assert!(!keys.decide(ret, 0, false, SEARCH, plain, asks_nothing));
+    }
+
+    #[test]
+    fn search_autorepeats_editing_and_navigation_keys() {
+        let mut keys = Keys::new();
+        let back = u32::from(VK_BACK);
+        let mut heard = Vec::new();
+        assert!(keys.decide(back, 0, true, SEARCH, plain, |k| {
+            heard.push(k);
+            true
+        }));
+        assert!(keys.decide(back, 0, true, SEARCH, plain, |k| {
+            heard.push(k);
+            true
+        }));
+        assert!(keys.decide(back, 0, false, SEARCH, plain, asks_nothing));
+        assert_eq!(
+            heard,
+            vec![
+                CapsuleKey::Edit(EditKey::Backspace(TextStep::Char)),
+                CapsuleKey::Edit(EditKey::Backspace(TextStep::Char)),
+            ]
+        );
     }
 
     /// Non-editing Ctrl, Alt, AltGr and Windows chords stay the app's, while

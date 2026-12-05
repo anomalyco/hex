@@ -128,8 +128,13 @@ pub(crate) struct Shot {
     /// The PNG, or a recording's movie, both in the screenshots folder.
     pub(crate) path: PathBuf,
     pub(crate) image: rune::Image,
-    /// Its size in pixels.
+    /// Its thumbnail size in pixels (aspect ratio matches the full shot).
     pub(crate) size: [u32; 2],
+    /// The full-resolution shot's pixel dimensions and pixels-per-point scale,
+    /// so clicking a card opens the editor at its exact final layout without
+    /// waiting for disk PNG decode.
+    pub(crate) full_size: Option<[u32; 2]>,
+    pub(crate) scale: f32,
     pub(crate) recording: Option<Recording>,
 }
 
@@ -188,6 +193,11 @@ pub(crate) struct Taken {
     /// The same picture larger, for the card's first frames, when it was
     /// taken larger than the small one.
     pub(crate) sharp: Option<(u32, u32, Vec<u8>)>,
+    /// The full-resolution picture dimensions in pixels, if larger than the
+    /// card's thumbnail.
+    pub(crate) full_size: Option<[u32; 2]>,
+    /// Pixels per point of the full-resolution shot (e.g. 2.0 on Retina).
+    pub(crate) scale: f32,
     /// The macOS display ID where it was taken, so the overlay pins there.
     pub(crate) display_id: Option<u32>,
     /// The display's size in points.
@@ -224,6 +234,8 @@ pub(crate) struct Cards {
     cards: Vec<Entry>,
     /// The cards closed last, the newest last, at most [`RECENT`].
     closed: Vec<Entry>,
+    /// The macOS display ID the stack is currently pinned to.
+    display_id: Option<u32>,
     /// The display's size in points, where the cards rest in its corner.
     screen: (f32, f32),
     /// The card under the pointer.
@@ -473,11 +485,24 @@ impl Cards {
             return;
         };
         let path = card.shot.path.clone();
+        let preview = editor::CardPreview {
+            image: card.sharp.as_ref().unwrap_or(&card.shot.image).clone(),
+            size: card.shot.full_size.unwrap_or(card.shot.size),
+            scale: card.shot.scale.max(1.0),
+            display_id: self.display_id,
+            screen: [self.screen.0, self.screen.1],
+        };
         match &card.shot.recording {
             Some(recording) => {
-                editor::open_recording_from(path, recording.words.clone(), Some(from));
+                editor::open_recording_from_card(
+                    path,
+                    recording.duration_ms,
+                    recording.words.clone(),
+                    preview,
+                    from,
+                );
             }
-            None => editor::open_from(path, String::new(), Some(from)),
+            None => editor::open_from_card(path, preview, from),
         }
         tx.wake_after(Duration::ZERO);
     }
@@ -547,6 +572,14 @@ fn lend(id: u64, lent: Lent) {
     tests::LENT.with(|lent_now| lent_now.borrow_mut().push((id, lent)));
 }
 
+/// Follows `capture.show_overlays_in_recordings` on the thumbnail cards overlay.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn show_in_recordings(shown: bool) {
+    if let Some(cards) = CARDS.get() {
+        cards.set_exclude_from_capture(!shown);
+    }
+}
+
 /// Where card `id`, open in the editor, rests now; none once it's gone.
 fn home(id: u64) -> Option<[f32; 4]> {
     with_home(|home| home.filter(|(at, _)| *at == id).map(|(_, rect)| rect))
@@ -605,12 +638,13 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
         // A card the editor draws holds still in its slot for the shot to
         // fly back to.
         if reduced || card.lent == Lent::Away {
-            if card.flight.rect() != slot || card.flight.lift() < 1.0 {
+            if !card.flight.resting() || card.flight.rect() != slot || card.flight.lift() < 1.0 {
                 card.flight.jump(slot, 1.0);
                 changed = true;
             }
             card.launch = Launch::Flying;
         } else if card.lent == Lent::No {
+            let was_resting = card.flight.resting();
             if let Some(look_again) = card.launch.step(card.drawn.get(), now) {
                 // Still where it started, until it has been seen there.
                 soonest(look_again);
@@ -618,7 +652,10 @@ fn step(s: &mut Cards, now: f64, tx: &mut Tx, auto_close: bool) -> bool {
                 soonest(now);
                 flying = true;
                 changed = true;
-            } else if card.flight.rect() != slot {
+            } else if !was_resting || card.flight.rect() != slot {
+                // The landing frame snaps the flight to its slot and returns
+                // false from Flight::step; mark changed so card::view rebuilds
+                // with .hit(), hover, drag, and the Close button attached.
                 changed = true;
             }
         }
@@ -708,7 +745,7 @@ impl Thumbnail {
         }
         .options(rune::OverlayOptions {
             display: rune::DisplayTarget::UnderPointer,
-            exclude_from_capture: true,
+            exclude_from_capture: !crate::capture_host::own_windows_recorded(),
             input: rune::OverlayInput::Regions,
             ..Default::default()
         })
@@ -773,6 +810,7 @@ impl Thumbnail {
                 return;
             }
             s.leaving = None;
+            s.display_id = display_id;
             s.move_to(screen);
             s.flash = Some(shutter::Flash::over(rect, screen));
             pin_display(&handle, display_id);
@@ -806,6 +844,8 @@ impl Thumbnail {
             height,
             rgba,
             sharp,
+            full_size,
+            scale,
             display_id,
             screen,
             capture,
@@ -819,11 +859,14 @@ impl Thumbnail {
         let sharp = sharp.filter(|sharp| sharp.wait().is_ok());
         let handle = self.overlay.clone();
         self.overlay.update(move |s, tx| {
+            s.display_id = display_id;
             s.move_to(screen);
             let shot = Shot {
                 path,
                 image,
                 size: [width, height],
+                full_size,
+                scale: scale.max(1.0),
                 recording,
             };
             s.push(shot, capture, sharp);

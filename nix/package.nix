@@ -87,8 +87,8 @@ let
       hash = "sha256-MJJiug3LfbKsuHcL2+LJk95+j5kk/MWzb5ihdBlHLmE=";
     };
     "rune-0.0.1" = {
-      rev = "9d4b4636f1f7e6d172053a0b6469a334c0bfc227";
-      hash = "sha256-h7g5m6MAQ+7SjmZjLfXbKaTvbCyBLcEGwop3oFzL4qg=";
+      rev = "ba5908636fc9d4dae6a3fd40ba67d495bb36c260";
+      hash = "sha256-MvHOB1CsrDA6Qbudf8ZREz7vEhJI5f58T+sSyU40Q0w=";
     };
     "transcribe-cpp-sys-0.4.1" = {
       rev = "762cd9f9df42975a91a2690012fa12c3f34d2528";
@@ -121,19 +121,9 @@ rustPlatform.buildRustPackage (finalAttrs: {
       ../packaging
       # The Annotate skill the CLI reads into its instructions.
       ../skills
-      # The iOS cleaner's instructions and Core ML loaders, compared by tests.
+      # The iOS cleaner's instructions and Core ML loader, compared by tests.
       ../ios/HEXMobile/TranscriptCleanup.swift
-      ../ios/HEXMobile/CleanupV2/CleanupV2Engine.swift
-      ../ios/HEXShared/Formatting/CleanupTagger.swift
-      # The iOS cleanup tagger's vocabulary and fixtures: Rust tests run the
-      # desktop cleanup against them.
-      ../ios/HEXKeyboard/CleanupTagger/HexCleanupTaggerVocab.txt
-      ../ios/HEXMobileTests/Fixtures/cleanup-reconstruct.json
-      ../ios/HEXMobileTests/Fixtures/cleanup-tagger-handwritten.json
-      ../ios/HEXMobileTests/Fixtures/cleanup-tokenizer.json
-      # The iOS cleanup model download script: a Rust test checks the desktop
-      # model pin names the same release asset.
-      ../ios/scripts/fetch-cleanup-model.sh
+      ../ios/HEXMobile/CleanupV3/CleanupV3Engine.swift
       # The Labs registry's published copy: a Rust test compares it to the registry.
       ../site/src/labs.json
       ../macos/HexMicrophoneDriver/Info.plist

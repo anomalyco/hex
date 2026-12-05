@@ -3,7 +3,9 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+#[cfg(test)]
+use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -211,6 +213,12 @@ pub enum MeetingRequest {
         title: Option<String>,
     },
     Stop,
+    /// Stop the recording only if it is meeting `id`; any other recording,
+    /// or one still starting without an id, keeps going. The recorder checks
+    /// this itself, so a stop that raced a new recording never ends it.
+    StopMeeting {
+        id: String,
+    },
     /// Start a manual meeting when idle, or stop the active recording
     /// (Labs › Meeting shortcut).
     Toggle,
@@ -377,28 +385,10 @@ pub struct TrackGap {
     pub duration_ms: u64,
 }
 
-/// A source that resumes after at least this much silence is padded back
-/// onto the timeline. Ordinary callback jitter and clock drift stay below it.
-const GAP_PAD_THRESHOLD_MS: u64 = 1_000;
-
-/// Samples missing before `packet`, judged from its arrival on the shared
-/// capture clock against the samples this track already holds. Packets are
-/// stamped as they finish, so the packet's own length is subtracted; the
-/// estimate errs toward padding slightly too little rather than too much.
-fn missing_samples(track: &TrackManifest, packet: &AudioPacket) -> u64 {
-    let Some(first_arrival_us) = track.first_arrival_us else {
-        return 0;
-    };
-    let elapsed_us = packet.arrival_us.saturating_sub(first_arrival_us);
-    let expected_start = (u128::from(elapsed_us) * u128::from(packet.sample_rate) / 1_000_000)
-        .saturating_sub(packet.samples.len() as u128) as u64;
-    let missing = expected_start.saturating_sub(track.samples);
-    if missing * 1_000 >= GAP_PAD_THRESHOLD_MS * u64::from(packet.sample_rate) {
-        missing
-    } else {
-        0
-    }
-}
+#[cfg(test)]
+use audio_writer::missing_samples;
+use audio_writer::write_tracks;
+mod audio_writer;
 
 struct AudioPacket {
     source: MeetingSource,
@@ -416,6 +406,7 @@ struct AudioPacket {
 struct CaptureStats {
     system: TrackManifest,
     microphone: TrackManifest,
+    error: Option<String>,
 }
 
 struct ActiveMeeting {
@@ -480,6 +471,7 @@ pub fn record(
     let created_at_ms = now_ms();
     let id = format!("{created_at_ms}-{}", std::process::id());
     let meeting_dir = root()?.join(&id);
+    let _carryover = speakers::CarryoverScope(meeting_dir.clone());
     fs::create_dir_all(&meeting_dir).wrap_err("could not create meeting directory")?;
     set_owner_only(&meeting_dir, true)?;
     let _active = ActiveMeeting::acquire(&meeting_dir)?;
@@ -686,8 +678,9 @@ pub fn record(
             );
             return Ok(manifest);
         }
-        let capture_error =
-            (!has_recorded_audio(&manifest)).then(|| "no meeting audio was captured".to_string());
+        let capture_error = stats.error.or_else(|| {
+            (!has_recorded_audio(&manifest)).then(|| "no meeting audio was captured".to_string())
+        });
         prepare_for_transcription(
             &meeting_dir,
             &mut manifest,
@@ -801,9 +794,7 @@ fn set_title_source(manifest: &mut MeetingManifest, source: TitleSource) {
 
 /// Keeps a rename made while recording.
 fn keep_rename(directory: &Path, manifest: &mut MeetingManifest) {
-    if crate::app_settings::meeting_live_chapters() {
-        adopt_rename(directory, manifest);
-    }
+    adopt_rename(directory, manifest);
 }
 
 /// The recorder rewrites the manifest from memory, so it adopts a user
@@ -891,99 +882,6 @@ fn prepare_for_transcription(
     manifest.status = MeetingStatus::Transcribing;
     manifest.error = None;
     write_manifest(directory, manifest)
-}
-
-fn write_tracks(
-    directory: &Path,
-    receiver: Receiver<AudioPacket>,
-    mut rolling: Option<transcript::RollingFeed>,
-    first_audio: &AtomicU64,
-) -> Result<CaptureStats> {
-    let mut system = None;
-    let mut microphone = None;
-    let mut stats = CaptureStats::default();
-    let mut system_warning = warning::SystemSilenceWarning::default();
-    stats.system.file = "system.wav".into();
-    stats.microphone.file = "microphone.wav".into();
-    while let Ok(mut packet) = receiver.recv() {
-        let (writer, track, file_name) = match packet.source {
-            MeetingSource::System => (&mut system, &mut stats.system, "system.wav"),
-            MeetingSource::Microphone => (&mut microphone, &mut stats.microphone, "microphone.wav"),
-        };
-        if let Some(rate) = track.sample_rate
-            && rate != packet.sample_rate
-        {
-            return Err(eyre!(
-                "{file_name} sample rate changed from {rate} to {}",
-                packet.sample_rate
-            ));
-        }
-        track.sample_rate = Some(packet.sample_rate);
-        system_warning.observe(&packet, track);
-        if writer.is_none() {
-            let path = directory.join(file_name);
-            let created = WavWriter::create(
-                &path,
-                WavSpec {
-                    channels: 1,
-                    sample_rate: packet.sample_rate,
-                    bits_per_sample: 32,
-                    sample_format: SampleFormat::Float,
-                },
-            )?;
-            set_owner_only(&path, false)?;
-            *writer = Some(created);
-        }
-        let writer = writer
-            .as_mut()
-            .ok_or_else(|| eyre!("could not initialize {file_name}"))?;
-        if let Some(pts_us) = packet.pts_us {
-            track.first_pts_us.get_or_insert(pts_us);
-            track.last_pts_us = Some(pts_us);
-        }
-        let missing = missing_samples(track, &packet);
-        if missing > 0 {
-            let rate = u64::from(packet.sample_rate);
-            track.gaps.push(TrackGap {
-                start_ms: track.samples * 1_000 / rate,
-                duration_ms: missing * 1_000 / rate,
-            });
-            tracing::warn!(
-                source = ?packet.source,
-                gap_ms = missing * 1_000 / rate,
-                "meeting source resumed after a gap; padding silence"
-            );
-            for _ in 0..missing {
-                writer.write_sample(0.0)?;
-            }
-            track.samples += missing;
-        }
-        track.first_arrival_us.get_or_insert(packet.arrival_us);
-        first_audio.fetch_min(packet.arrival_us, Ordering::Relaxed);
-        packet.position = track.samples;
-        track.samples += packet.samples.len() as u64;
-        for &sample in &packet.samples {
-            writer.write_sample(sample)?;
-        }
-        if let Some(rolling) = &mut rolling {
-            rolling.offer(&packet);
-        }
-    }
-    if let Some(rolling) = &mut rolling {
-        rolling.flush();
-    }
-    finalize_track(directory.join("system.wav"), system)?;
-    finalize_track(directory.join("microphone.wav"), microphone)?;
-    Ok(stats)
-}
-
-fn finalize_track(path: PathBuf, writer: Option<WavWriter<BufWriter<File>>>) -> Result<()> {
-    if let Some(writer) = writer {
-        writer.finalize()?;
-        Ok(sync_file(&path)?)
-    } else {
-        create_empty_track(path)
-    }
 }
 
 fn create_empty_track(path: PathBuf) -> Result<()> {
@@ -1437,7 +1335,7 @@ fn recover_final_publication(directory: &Path) -> Result<()> {
     let markdown = directory.join("transcript.md");
     let markdown_temporary = directory.join("transcript.md.tmp");
     if ndjson.exists() && !markdown.exists() && markdown_temporary.exists() {
-        fs::rename(markdown_temporary, markdown)?;
+        crate::durable::rename_atomic(&markdown_temporary, &markdown)?;
         sync_directory(directory)?;
     }
     Ok(())
@@ -1450,24 +1348,12 @@ fn read_manifest(directory: &Path) -> Result<MeetingManifest> {
 }
 
 fn write_manifest(directory: &Path, manifest: &MeetingManifest) -> Result<()> {
-    let temporary = directory.join("manifest.json.tmp");
-    let final_path = directory.join("manifest.json");
-    let written = (|| -> Result<()> {
-        let mut file = BufWriter::new(File::create(&temporary)?);
-        set_owner_only(&temporary, false)?;
-        serde_json::to_writer_pretty(&mut file, manifest)?;
-        file.write_all(b"\n")?;
-        file.flush()?;
-        file.get_ref().sync_all()?;
-        Ok(())
-    })();
-    if let Err(error) = written
-        .and_then(|()| crate::durable::rename_atomic(&temporary, &final_path).map_err(Into::into))
-    {
-        let _ = fs::remove_file(&temporary);
-        return Err(error);
-    }
-    Ok(sync_directory(directory)?)
+    let mut data = serde_json::to_vec_pretty(manifest)?;
+    data.push(b'\n');
+    Ok(crate::durable::write_private(
+        &directory.join("manifest.json"),
+        &data,
+    )?)
 }
 
 pub fn format_duration(milliseconds: u64) -> String {

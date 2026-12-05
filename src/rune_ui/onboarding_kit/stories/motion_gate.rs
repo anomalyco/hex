@@ -25,29 +25,6 @@ const ALLOW: &[AllowRow] = &[
         "",
         "the story plays on past each window",
     ),
-    // Shared-element hand-offs: the element taking over sits in the one
-    // leaving's place on the same frame.
-    AllowRow::new(
-        "pop-out",
-        "download-progress-pill",
-        "entrance|parks",
-        "flies up as the top bar's pill",
-    )
-    .max(6),
-    AllowRow::new(
-        "pop-out",
-        "download-bar",
-        "sketch",
-        "flies up as the top bar's pill",
-    )
-    .max(3),
-    AllowRow::new(
-        "pop-out",
-        "download-pill-shell",
-        "almost-ready",
-        "flies down as the bar",
-    )
-    .max(3),
     AllowRow::new(
         "overshoot",
         "track/fill",
@@ -69,6 +46,65 @@ const ALLOW: &[AllowRow] = &[
         "a sent line arrives whole and the thread makes room",
     )
     .max(3),
+    // Cross-step hand-offs: outgoing demo fades out while permissions roll in,
+    // the allowed card floats upward off screen, and the download pill flies
+    // up from Almost ready into the top bar.
+    AllowRow::new(
+        "ink-overlap",
+        "who/app",
+        "almost-ready",
+        "outgoing demo fades out as permissions roll in",
+    )
+    .max(3),
+    AllowRow::new(
+        "ink-overlap",
+        "bubble/msg",
+        "almost-ready",
+        "outgoing demo fades out as permissions roll in",
+    )
+    .max(6),
+    AllowRow::new(
+        "ink-overlap",
+        "named/from",
+        "almost-ready",
+        "outgoing demo fades out as permissions roll in",
+    )
+    .max(3),
+    AllowRow::new(
+        "ink-overlap",
+        "skip/",
+        "almost-ready",
+        "outgoing skip fades out as privacy note arrives",
+    )
+    .max(3),
+    AllowRow::new(
+        "ink-overlap",
+        "microphone-head/title",
+        "almost-ready",
+        "allowed permission card floats up past the heading as it fades",
+    )
+    .max(3),
+    AllowRow::new(
+        "ink-overlap",
+        "download-pill-shell/",
+        "almost-ready",
+        "allowed permission card floats up past the top pill as it fades",
+    )
+    .max(6),
+    AllowRow::new(
+        "ink-overlap",
+        "lead-row/lead",
+        "sketch",
+        "download pill flies up to the top bar as Almost ready fades out",
+    )
+    .max(6),
+    AllowRow::new(
+        "ink-overlap",
+        "waiting-head/title",
+        "sketch",
+        "download pill flies up to the top bar as Almost ready fades out",
+    )
+    .max(6),
 ];
 
 /// The story as the playground opens it, before Play.

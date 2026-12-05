@@ -18,6 +18,7 @@ struct State {
     first: Option<CMTime>,
     /// The end of the last appended sample.
     end: Option<CMTime>,
+    appended: u64,
     dropped: u64,
     error: Option<String>,
     /// Where the recording stopped; later audio is not written.
@@ -28,7 +29,7 @@ struct State {
 /// What the system audio file holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SystemAudioSummary {
-    /// Whether the file exists: no file is left when no system audio arrived.
+    /// Whether a complete, non-empty file was left on disk.
     pub written: bool,
     /// Where the file's time zero sits on the host clock, in nanoseconds.
     pub start_ns: Option<u64>,
@@ -55,6 +56,7 @@ impl SystemAudioWriter {
                 writer: Some(writer),
                 first: None,
                 end: None,
+                appended: 0,
                 dropped: 0,
                 error: None,
                 cutoff: None,
@@ -95,7 +97,10 @@ impl SystemAudioWriter {
         // same object `objc2-core-media` describes.
         let native = unsafe { &*sample.as_ptr().cast::<objc2_core_media::CMSampleBuffer>() };
         match writer.append_audio(native) {
-            Ok(true) => state.end = end_of(pts, sample.duration()).or(state.end),
+            Ok(true) => {
+                state.appended += 1;
+                state.end = end_of(pts, sample.duration()).or(state.end);
+            }
             Ok(false) => state.dropped += 1,
             Err(error) => state.error = Some(error),
         }
@@ -119,12 +124,11 @@ impl SystemAudioWriter {
         let mut error = state.error.take();
         let mut written = false;
         if let Some(writer) = writer {
-            if state.first.is_none() {
+            if state.first.is_none() || state.appended == 0 {
                 writer.cancel();
                 let _ = std::fs::remove_file(&self.path);
                 tracing::debug!("no system audio arrived");
             } else {
-                written = true;
                 let end = state.end.map(|end| {
                     match state
                         .cutoff
@@ -137,8 +141,23 @@ impl SystemAudioWriter {
                 // SAFETY: Each time is valid with a positive timescale.
                 let end = end
                     .map(|end| unsafe { objc2_core_media::CMTime::new(end.value, end.timescale) });
-                if let Err(finish_error) = writer.finish(end, FINISH_TIMEOUT) {
-                    error.get_or_insert(finish_error);
+                match writer.finish(end, FINISH_TIMEOUT) {
+                    Ok(()) if error.is_none() => {
+                        written = self
+                            .path
+                            .metadata()
+                            .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+                        if !written {
+                            let _ = std::fs::remove_file(&self.path);
+                        }
+                    }
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(&self.path);
+                    }
+                    Err(finish_error) => {
+                        error.get_or_insert(finish_error);
+                        let _ = std::fs::remove_file(&self.path);
+                    }
                 }
             }
         }
@@ -147,7 +166,7 @@ impl SystemAudioWriter {
         }
         SystemAudioSummary {
             written,
-            start_ns,
+            start_ns: written.then_some(start_ns).flatten(),
             dropped: state.dropped,
             error,
         }
@@ -215,5 +234,15 @@ mod tests {
         let at = host_time_of(CMTime::new(3, 2)).unwrap();
         assert!(at.as_nanos().abs_diff(1_500_000_000) < 1_000);
         assert_eq!(host_time_of(CMTime::new(-1, 2)), None);
+    }
+
+    #[test]
+    fn empty_or_failed_system_audio_reports_unwritten() {
+        let dir = crate::test_dir::tempdir().unwrap();
+        let path = dir.path().join("system.m4a");
+        let writer = SystemAudioWriter::create(&path).unwrap();
+        let summary = writer.finish();
+        assert!(!summary.written);
+        assert!(!path.exists());
     }
 }

@@ -149,28 +149,10 @@ impl State {
         }
     }
 
-    fn between(before: Poll, after: Poll, roster: &Roster) -> Self {
+    fn between(before: Poll, after: Poll, _roster: &Roster) -> Self {
         match (before.look, after.look) {
             (Look::Blind(why), _) | (_, Look::Blind(why)) => Self::Unknown(why),
             (Look::Holder(from), Look::Holder(to)) if from == to => Self::Held(from),
-            // When the user's tile is tracked independently (as in Slack), a
-            // remote speaker dropping back to the already-speaking user is the
-            // remote mark lingering out rather than a handover that cut it
-            // short, and a remote speaker starting while the user already talks
-            // is an onset rather than a handover.
-            (Look::Holder(from), Look::Holder(to))
-                if before.local_speaking && roster.is_remote(from) && !roster.is_remote(to) =>
-            {
-                Self::Tail(from)
-            }
-            (Look::Holder(from), Look::Holder(to))
-                if before.local_speaking
-                    && after.local_speaking
-                    && !roster.is_remote(from)
-                    && roster.is_remote(to) =>
-            {
-                Self::Onset(to)
-            }
             (Look::Holder(from), Look::Holder(to)) => Self::Handover(from, to),
             (Look::Holder(from), Look::Nobody | Look::Local) => Self::Tail(from),
             (Look::Nobody | Look::Local, Look::Holder(to)) => Self::Onset(to),

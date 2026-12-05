@@ -424,6 +424,15 @@ impl CaptureOverlays {
         self.capsule.show_in_recordings(shown);
         self.picker.show_in_recordings(shown);
         self.ink.show_in_recordings(shown);
+        crate::rune_ui::meeting_capsules::show_in_recordings(shown);
+        #[cfg(target_os = "macos")]
+        {
+            crate::rune_ui::paste_picker::show_in_recordings(shown);
+            crate::rune_ui::screenshot_thumbnail::show_in_recordings(shown);
+            crate::rune_ui::screenshot_thumbnail::editor::show_in_recordings(shown);
+            crate::rune_ui::capture_capsule::toolbar::show_in_recordings(shown);
+            crate::screenshots::show_in_recordings(shown);
+        }
     }
 }
 
@@ -542,6 +551,13 @@ fn first_frame(images: &rune::ImageCache, bundle: &std::path::Path) -> Option<ru
 /// recording, the picker starts what it picked, and Record (or the
 /// shortcut) without a pick records the display under the pointer. Runs on the
 /// main thread, so it only queues the commands.
+/// Starts a live Hex Annotate capture on an explicit target (e.g. from the
+/// screenshot editor's Annotate button).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn start_target(target: CaptureTarget) {
+    act(Action::Start(target));
+}
+
 pub(crate) fn act(action: Action) {
     use crate::capture_host::CaptureControl;
     use crate::control::ScrawlCaptureAction;

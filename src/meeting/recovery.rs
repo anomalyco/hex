@@ -212,13 +212,7 @@ fn model_installed(selection: &crate::transcription::models::TranscriptionSelect
         .is_ok_and(|model| crate::transcription::models::is_installed(&model, &selection.language))
 }
 
-/// Whether one folder is waiting for the launch pass, for read-only readers
-/// that decide retention without repairing anything.
-pub(super) fn awaiting(directory: &Path) -> bool {
-    read_manifest(directory).is_ok_and(|manifest| wants_recovery(directory, &manifest))
-}
-
-fn wants_recovery(directory: &Path, manifest: &MeetingManifest) -> bool {
+pub(super) fn wants_recovery(directory: &Path, manifest: &MeetingManifest) -> bool {
     if manifest.status == MeetingStatus::Failed {
         return false;
     }
@@ -254,11 +248,7 @@ pub(super) fn recover(id: &str) -> Result<Option<MeetingManifest>> {
         return Ok(None);
     }
     let attempts = attempts(&directory);
-    if manifest.status == MeetingStatus::Complete {
-        // A finished meeting only needs a stale marker gone; a `final.pending`
-        // it still carries is finished below.
-        clear_attempt(&directory);
-    } else if attempts >= MAX_RECOVERY_ATTEMPTS {
+    if attempts >= MAX_RECOVERY_ATTEMPTS {
         settle_attempt(&directory, &mut manifest)?;
         return Ok(None);
     }
@@ -408,22 +398,44 @@ fn recover_timeline(directory: &Path, manifest: &mut MeetingManifest) -> Result<
 /// audio rather than the manifest.
 fn repair_tracks(directory: &Path, manifest: &mut MeetingManifest) -> Result<bool> {
     let mut changed = false;
+    let mut first_error = None;
     for track in [&mut manifest.system, &mut manifest.microphone] {
-        let path = directory.join(&track.file);
-        if !path.is_file() {
-            continue;
-        }
-        let Some(facts) = repair_wav(&path)? else {
-            continue;
-        };
-        if track.samples != facts.samples {
+        let repaired = (|| -> Result<bool> {
+            let path = directory.join(&track.file);
+            if !path.is_file() {
+                super::create_empty_track(path.clone())?;
+            }
+            let mut changed = false;
+            if track.first_arrival_us.is_none()
+                && let Ok(origin) = fs::read_to_string(path.with_extension("origin"))
+                && let Ok(origin) = origin.parse::<u64>()
+            {
+                track.first_arrival_us = Some(origin);
+                changed = true;
+            }
+            let Some(facts) = repair_wav(&path)? else {
+                return Err(eyre!("meeting track has an unreadable WAV header"));
+            };
+            changed |=
+                track.samples != facts.samples || track.sample_rate != Some(facts.sample_rate);
             track.samples = facts.samples;
-            changed = true;
-        }
-        if track.sample_rate != Some(facts.sample_rate) {
             track.sample_rate = Some(facts.sample_rate);
-            changed = true;
+            Ok(changed)
+        })();
+        match repaired {
+            Ok(repaired) => changed |= repaired,
+            Err(error) => {
+                tracing::warn!(track = track.file, %error, "could not repair meeting track");
+                track.samples = 0;
+                changed = true;
+                first_error.get_or_insert(error);
+            }
         }
+    }
+    if !has_recorded_audio(manifest)
+        && let Some(error) = first_error
+    {
+        return Err(error);
     }
     Ok(changed)
 }
@@ -457,7 +469,10 @@ fn repair_wav(path: &Path) -> Result<Option<WavFacts>> {
     // runs past the file, is repaired.
     let declared_end = layout.data_offset.saturating_add(layout.data_size);
     let empty = layout.data_size == 0 && file_len == layout.data_offset;
-    let unfinalised = !empty && (layout.data_size == 0 || declared_end > file_len);
+    let unfinalised = !empty
+        && (layout.data_size == 0
+            || declared_end > file_len
+            || (path.with_extension("origin").is_file() && declared_end < file_len));
     let data_size = if unfinalised {
         let available = file_len.saturating_sub(layout.data_offset);
         // A recorder's data chunk is the last one it writes, so the file
@@ -662,6 +677,41 @@ mod tests {
         file.sync_all().unwrap();
         assert_eq!(fs::metadata(path).unwrap().len(), file_len);
         assert_eq!(WavReader::open(path).unwrap().duration(), 0);
+    }
+
+    #[test]
+    fn missing_sibling_and_first_arrivals_survive_recovery() {
+        let directory = temporary("missing-sibling");
+        unfinalised_track(&directory.join("system.wav"), 16000);
+        fs::write(directory.join("system.origin"), b"2000000").unwrap();
+        let mut manifest = manifest("missing-sibling", MeetingStatus::Recording);
+        assert!(repair_tracks(&directory, &mut manifest).unwrap());
+        assert_eq!(manifest.system.samples, 16000);
+        assert_eq!(manifest.system.first_arrival_us, Some(2000000));
+        assert_eq!(
+            WavReader::open(directory.join("microphone.wav"))
+                .unwrap()
+                .len(),
+            0
+        );
+        fs::remove_dir_all(directory).unwrap();
+    }
+    #[test]
+    fn periodic_header_checkpoint_does_not_lose_crash_tail() {
+        let directory = temporary("checkpoint-tail");
+        let path = directory.join("system.wav");
+        unfinalised_track(&path, 16000);
+        let layout = read_wav_layout(&path, fs::metadata(&path).unwrap().len())
+            .unwrap()
+            .unwrap();
+        let mut file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.seek(SeekFrom::Start(layout.data_offset - 4)).unwrap();
+        file.write_all(&32000u32.to_le_bytes()).unwrap();
+        drop(file);
+        fs::write(directory.join("system.origin"), b"0").unwrap();
+        assert_eq!(repair_wav(&path).unwrap().unwrap().samples, 16000);
+        assert_eq!(WavReader::open(&path).unwrap().len(), 16000);
+        fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

@@ -22,6 +22,8 @@ pub(super) fn shot(size: [u32; 2]) -> Shot {
         path: PathBuf::from("/tmp/Hex Screenshot.png"),
         image,
         size,
+        full_size: Some(size),
+        scale: 1.0,
         recording: None,
     }
 }
@@ -57,6 +59,8 @@ fn desktop(size: [u32; 2], hue: u8) -> Shot {
         path: PathBuf::from("/tmp/Hex Screenshot.png"),
         image,
         size,
+        full_size: Some(size),
+        scale: 1.0,
         recording: None,
     }
 }
@@ -781,5 +785,46 @@ fn flying_cards_do_not_intercept_clicks_or_hover_until_resting_and_waiting_flash
     assert!(
         !step(&mut flash_cards, 0.0, &mut tx, false),
         "unseen flash waiting for first draw does not mark state changed"
+    );
+}
+
+#[test]
+fn landing_frame_without_sharp_marks_changed_so_card_becomes_closable() {
+    // Regression: when a card without a `sharp` image (small shot, restored card,
+    // or an older card pushed up a slot when another screenshot arrives) finishes
+    // its flight, Flight::step() lands it and returns false. step() must still
+    // return true on that landing frame so card::view() rebuilds with .hit() and
+    // the Close button attached instead of staying stuck non-interactive forever.
+    let mut cards = Cards {
+        screen: PREVIEW,
+        ..Cards::default()
+    };
+    let id = cards.push(shot([300, 200]), Some([20.0, 20.0, 200.0, 140.0]), None);
+    cards.cards[0].drawn.set(true);
+
+    let mut tx = Tx::default();
+    let mut now = 0.0;
+    let mut landed_changed = None;
+    for _ in 0..240 {
+        let was_resting = cards.get(id).unwrap().flight.resting();
+        let changed = step(&mut cards, now, &mut tx, false);
+        let is_resting = cards.get(id).unwrap().flight.resting();
+        if !was_resting && is_resting {
+            landed_changed = Some(changed);
+            break;
+        }
+        now += 1.0 / 60.0;
+    }
+    assert_eq!(
+        landed_changed,
+        Some(true),
+        "landing frame must return changed=true so Rune rebuilds card::view() with .hit() and Close"
+    );
+
+    // Once settled, subsequent idle polls must return false (no 120 FPS idle spin).
+    now += 1.0 / 60.0;
+    assert!(
+        !step(&mut cards, now, &mut tx, false),
+        "settled card should stay idle after landing frame"
     );
 }

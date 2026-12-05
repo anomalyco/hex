@@ -11,6 +11,7 @@
 //! heads straight back, and a card moved by a new shot is followed.
 //! Reduce Motion cross-fades the card and the panel instead.
 
+use std::cell::Cell;
 use std::time::Duration;
 
 use rune::{Anim, El, Spring, Transition, Tx, el};
@@ -19,6 +20,7 @@ use super::super::flight::{FLY, FLY_OUT, Flight, lifted, mix};
 use super::super::{Lent, RADIUS as CARD_RADIUS, home, lend};
 use super::Editor;
 use crate::rune_ui::controls::Paint;
+use crate::rune_ui::glass;
 
 /// Panel chrome entering alongside the shot (`SNAP`) and exiting faster
 /// (`SNAP_EXIT` — exits run shorter than entrances).
@@ -42,6 +44,14 @@ const GONE_SCALE: f32 = 0.92;
 const GONE: Spring = Spring::new(0.20, 0.0);
 /// The shot's corner in the panel: [`super::view`]'s inner radius.
 const SHOT_RADIUS: f32 = CARD_RADIUS - super::PAD;
+/// How long an undrawn zoom waits for the editor panel's first draw before
+/// releasing the flight anyway (matching `shutter::UNSEEN_S`).
+const UNSEEN_S: f64 = 1.0;
+/// Frame-paced wake while waiting for the editor panel's first frame to draw.
+const POLL_UNSEEN_S: f64 = 1.0 / 120.0;
+/// Cap on the very first moving frame's `dt` so a cold surface or card-hide
+/// hiccup right after frame 0 never turns into a forward lurch.
+const FIRST_STEP_MAX: f64 = 1.0 / 60.0;
 
 /// The card a shot was opened from.
 #[derive(Clone, Copy, Debug)]
@@ -66,6 +76,12 @@ pub(super) struct Zoom {
     flight: Flight,
     /// Where its card is, for how far the shot has come from it.
     card_rect: [f32; 4],
+    /// Whether `flying()` has painted frame 0 on the editor overlay yet.
+    drawn: Cell<bool>,
+    /// Animation seconds we first waited for frame 0 to draw.
+    unseen_born: Option<f64>,
+    /// True on the first spring step after frame 0 handoff, capping `dt`.
+    first_step: bool,
     stepped: Option<f64>,
     lent: bool,
     /// Animation seconds it landed, in the panel or on its card.
@@ -84,12 +100,20 @@ impl Zoom {
             way: Way::In,
             flight: Flight::at(from.rect, 1.0),
             card_rect: from.rect,
+            drawn: Cell::new(false),
+            unseen_born: None,
+            first_step: false,
             stepped: None,
             lent: false,
             landed: None,
             arrived: false,
             gone: false,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn see(&self) {
+        self.drawn.set(true);
     }
 
     /// Whether it has landed back on its card, which shows under it.
@@ -150,6 +174,15 @@ impl Editor {
             .is_some_and(|zoom| zoom.way == Way::Out && !zoom.reduced)
     }
 
+    /// Whether the flying shot is currently in transit (either entering or
+    /// exiting), so the panel's own shot and native video layer stay hidden
+    /// until it lands.
+    pub(super) fn zooming(&self) -> bool {
+        self.zoom
+            .as_ref()
+            .is_some_and(|zoom| !zoom.reduced && (zoom.way == Way::Out || zoom.landed.is_none()))
+    }
+
     /// The card the editor holds goes back to the stack, if it holds one.
     pub(super) fn give_back(&mut self) {
         if let Some(zoom) = self.zoom.take() {
@@ -184,14 +217,25 @@ impl Editor {
         let Some(zoom) = self.zoom.as_mut() else {
             return false;
         };
-        // Frame 1 draws the shot pixel-locked over the card and hands the card
-        // away; seeding `stepped = Some(now)` ensures frame 2 launches at once
-        // with a real `dt` instead of stalling extra frames.
+        // Wait until the editor overlay has actually drawn frame 0 pixel-locked
+        // over the card before hiding the card in the stack or advancing the
+        // spring. Without this gate, bringing up the editor's GPU surface can
+        // hide the card early and turn the bring-up delay into a first-frame jump.
         if zoom.way == Way::In && !zoom.lent {
+            if !zoom.reduced && !zoom.drawn.get() {
+                let born = *zoom.unseen_born.get_or_insert(now);
+                if now - born < UNSEEN_S {
+                    tx.wake_after(Duration::from_secs_f64(
+                        POLL_UNSEEN_S.min((born + UNSEEN_S - now).max(0.0)),
+                    ));
+                    return false;
+                }
+            }
             zoom.lent = true;
             lend(zoom.card, Lent::Away);
             if !zoom.reduced {
                 zoom.stepped = Some(now);
+                zoom.first_step = true;
                 tx.wake_after(Duration::ZERO);
                 return false;
             }
@@ -199,7 +243,11 @@ impl Editor {
         if zoom.reduced {
             return false;
         }
-        let dt = super::super::flight::tick(&mut zoom.stepped, now);
+        let mut dt = super::super::flight::tick(&mut zoom.stepped, now);
+        if zoom.first_step {
+            zoom.first_step = false;
+            dt = dt.min(FIRST_STEP_MAX);
+        }
         let to = match zoom.way {
             Way::In => shot,
             Way::Out => match home(zoom.card).filter(|_| !zoom.gone) {
@@ -288,10 +336,11 @@ pub(super) fn chrome(s: &Editor, panel: El) -> El {
         .opacity_motion(spring)
 }
 
-/// The panel's own shot, hidden while its flying copy goes back to the
-/// card, so no copy of it fades in place.
+/// The panel's own shot, hidden while its flying copy is in transit (both
+/// zooming in and zooming back out) so no duplicate copy fades in at the
+/// destination before the shot lands.
 pub(super) fn panel_shot(s: &Editor, shot: El) -> El {
-    shot.opacity(if s.zooming_out() { 0.0 } else { 1.0 })
+    shot.opacity(if s.zooming() { 0.0 } else { 1.0 })
 }
 
 /// The shot in flight, over everything, from its card's corner and
@@ -299,6 +348,7 @@ pub(super) fn panel_shot(s: &Editor, shot: El) -> El {
 pub(super) fn flying(p: Paint, s: &Editor) -> Option<El> {
     let zoom = s.zoom.as_ref().filter(|zoom| zoom.flies(s.now))?;
     let picture = s.picture()?;
+    zoom.drawn.set(true);
     let k = p.k;
     let rect = zoom.flight.rect();
     let [x, y, w, h] = rect;
@@ -310,17 +360,32 @@ pub(super) fn flying(p: Paint, s: &Editor) -> Option<El> {
         .size(w, h)
         .radius(radius)
         .fill(k.c.bg_base);
-    for shadow in &k.elevation.floating {
-        shot = shot.box_shadow(lifted(*shadow, 1.0 - t));
+    let is_glass = glass::on();
+    if is_glass {
+        for shadow in glass::shadows(glass::Lift::Card) {
+            shot = shot.box_shadow(lifted(shadow, 1.0 - t));
+        }
+    } else {
+        for shadow in &k.elevation.floating {
+            shot = shot.box_shadow(lifted(*shadow, 1.0 - t));
+        }
     }
+    let card_edge = el().absolute(0.0, 0.0).size(w, h).radius(radius);
+    let card_edge = if is_glass {
+        glass::rim(card_edge).opacity(1.0 - t)
+    } else {
+        card_edge.border(p.hair, k.c.border_weak).opacity(1.0 - t)
+    };
+    let panel_edge = el()
+        .absolute(0.0, 0.0)
+        .size(w, h)
+        .radius(radius)
+        .border(p.hair, k.alpha(k.c.text_base, 0.14))
+        .opacity(t);
     Some(
         shot.pixels_fit(picture.image.pixels(), rune::SurfaceFit::Fit)
-            .child(
-                el().absolute(0.0, 0.0)
-                    .size(w, h)
-                    .radius(radius)
-                    .border(p.hair, k.c.border_weak),
-            )
+            .child(card_edge)
+            .child(panel_edge)
             .opacity(if zoom.dissolving() { 0.0 } else { 1.0 })
             .opacity_motion(Anim::from(if zoom.gone { GONE } else { HAND_BACK }))
             .motion(Spring::NONE)

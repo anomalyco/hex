@@ -331,12 +331,12 @@ impl Watcher {
     /// The microphone users now. Before the first dump, or while a restarted
     /// `pw-dump` has not answered yet, this reports none: origin/dev answered
     /// from an empty graph then, and this keeps that answer.
-    fn microphone_users(&self, own_pid: i32) -> Vec<ActiveMicrophoneApplication> {
+    fn microphone_users(&self, own_pid: i32) -> Result<Vec<ActiveMicrophoneApplication>> {
         let graph = self.graph();
         if !graph.ready {
-            return Vec::new();
+            return Err(eyre!("PipeWire is awaiting a fresh graph"));
         }
-        graph.microphone_users(own_pid)
+        Ok(graph.microphone_users(own_pid))
     }
 
     /// The apps playing now, or `None` before the first dump: an empty graph
@@ -352,11 +352,7 @@ impl Watcher {
     fn output_running(&self, canonical_bundle_id: &str) -> Result<bool> {
         let graph = self.graph();
         if !graph.ready {
-            return if self.unavailable.load(Ordering::Acquire) {
-                Err(eyre!("PipeWire is not being watched"))
-            } else {
-                Ok(false)
-            };
+            return Err(eyre!("PipeWire is awaiting a fresh graph"));
         }
         Ok(graph.playing_output(canonical_bundle_id))
     }
@@ -485,7 +481,7 @@ fn dump(watcher: &Watcher) -> Result<Duration> {
 /// The applications whose PipeWire capture streams are running now: none
 /// before the first dump, as origin/dev answered.
 pub fn active_microphone_applications() -> Result<Vec<ActiveMicrophoneApplication>> {
-    Ok(watcher().microphone_users(std::process::id() as i32))
+    watcher().microphone_users(std::process::id() as i32)
 }
 
 /// The applications playing through PipeWire now, for Labs › Choose meeting
@@ -617,12 +613,12 @@ mod tests {
             graph: Mutex::new(Graph::default()),
             unavailable: AtomicBool::new(false),
         };
-        assert!(watcher.microphone_users(7).is_empty());
-        assert!(!watcher.output_running("us.zoom.xos").unwrap());
+        assert!(watcher.microphone_users(7).is_err());
+        assert!(watcher.output_running("us.zoom.xos").is_err());
         assert!(watcher.playing_applications(7).is_none());
 
         watcher.unavailable.store(true, Ordering::Release);
-        assert!(watcher.microphone_users(7).is_empty());
+        assert!(watcher.microphone_users(7).is_err());
         assert!(watcher.output_running("us.zoom.xos").is_err());
         assert!(watcher.playing_applications(7).is_none());
     }
