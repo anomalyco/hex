@@ -81,6 +81,32 @@ nonisolated enum ResearchDrop {
 
 nonisolated enum ResearchKeychain {
     enum Failure: Error { case unavailable }
+    private struct Receiver: Codable {
+        let endpoint: String
+        let token: String
+        /// The label the user confirmed with the receiver; absent for older or manual setups.
+        var label: String?
+    }
+    static func saveReceiver(_ config: ResearchSetupLink.Config) throws {
+        let receiver = Receiver(endpoint: config.endpoint.absoluteString, token: config.token, label: config.label)
+        let data = try JSONEncoder().encode(receiver)
+        // One atomic Keychain item: a failed save cannot pair a new host with an old token.
+        try save(String(decoding: data, as: UTF8.self), account: "receiver")
+    }
+    static func loadReceiver() throws -> (endpoint: String, token: String, label: String?)? {
+        if let value = try load("receiver") {
+            let receiver = try JSONDecoder().decode(Receiver.self, from: Data(value.utf8))
+            return (receiver.endpoint, receiver.token, receiver.label)
+        }
+        // Preserve receivers configured before setup links were added.
+        guard let endpoint = try load("endpoint"), let token = try load("bearer") else { return nil }
+        return (endpoint, token, nil)
+    }
+    /// Where uploads go, for status rows. Never includes the token.
+    static func receiverStatus() -> ResearchFlow.Receiver? {
+        guard let saved = try? loadReceiver() else { return nil }
+        return ResearchFlow.Receiver(endpoint: saved.endpoint, label: saved.label)
+    }
     static func load(_ account: String) throws -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -130,14 +156,15 @@ nonisolated final class ResearchTransport: NSObject, URLSessionTaskDelegate, Sen
     }
     static func endpoint(_ value: String) throws -> URL {
         guard let parts = URLComponents(string: value), parts.scheme == "https",
-              parts.host != nil, parts.user == nil, parts.password == nil,
+              let host = parts.host, !host.isEmpty, parts.user == nil, parts.password == nil,
               parts.query == nil, parts.fragment == nil,
-              parts.path == "/v1/drops/keyboard.touch", let url = parts.url else { throw Failure.configuration }
+              parts.percentEncodedPath == "/v1/drops/keyboard.touch", let url = parts.url else { throw Failure.configuration }
         return url
     }
     func send(_ bytes: Data) async throws {
-        guard let endpoint = try ResearchKeychain.load("endpoint"),
-              let token = try ResearchKeychain.load("bearer"), !token.isEmpty,
+        guard let receiver = try ResearchKeychain.loadReceiver() else { throw Failure.configuration }
+        let endpoint = receiver.endpoint, token = receiver.token
+        guard !token.isEmpty,
               !token.contains("\r"), !token.contains("\n") else { throw Failure.configuration }
         var request = URLRequest(url: try Self.endpoint(endpoint))
         request.httpMethod = "POST"

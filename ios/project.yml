@@ -234,6 +234,10 @@ targets:
             CFBundleURLName: anomaly.hex.mobile.keyboard-session
             CFBundleURLSchemes:
               - hex-research-dictation
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: anomaly.hex.mobile.research.setup
+            CFBundleURLSchemes:
+              - hexresearch
         # Hex words files (docs/specs/hex-words.md): AirDrop, Files and Open in Hex copy them
         # into Documents/Inbox, and the review sheet reads them (HexInbox).
         CFBundleDocumentTypes:

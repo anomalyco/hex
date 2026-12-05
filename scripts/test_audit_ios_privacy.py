@@ -13,6 +13,42 @@ spec.loader.exec_module(audit)
 
 
 class PrivacyGateTests(unittest.TestCase):
+    def test_debug_object_checkout_path_is_not_a_research_symbol(self):
+        audit.audit_binary(
+            b"0000000000000000 - 00 0001 OSO /build/hex-research-feature/Objects/ContentView.o\n"
+            b"0000000000000000 a /build/hex-research-feature/Objects/HEX.swiftmodule\n",
+            b"Keyboard settings", "HEX.app",
+        )
+        for symbols, strings in (
+            (b"0000000000000000 - 00 0001 OSO /build/Objects/ResearchDrop.o", b""),
+            (b"0000000000000000 - 00 0000 SO /build/HEXResearch/", b""),
+            (b"0000000000000000 t _$s3HEX12ResearchDrop", b""),
+            (b"0000000000000000 a /build/Objects/HEXResearch.swiftmodule", b""),
+            (b"", b"hexresearch://configure"),
+            (b"", b"/build/hex-research-feature/file"),
+        ):
+            with self.subTest(symbols=symbols, strings=strings), self.assertRaises(AssertionError):
+                audit.audit_binary(symbols, strings, "HEX.app")
+
+    def test_setup_scheme_is_rejected_in_public_plist(self):
+        audit.audit_public_url_schemes({})
+        audit.audit_public_url_schemes({"CFBundleURLTypes": [{"CFBundleURLSchemes": ["hex-dictation"]}]})
+        for scheme in ("hexresearch", "HexResearch", "HEXRESEARCH"):
+            with self.subTest(scheme=scheme), self.assertRaises(AssertionError):
+                audit.audit_public_url_schemes({"CFBundleURLTypes": [
+                    {"CFBundleURLSchemes": ["hex-dictation"]},
+                    {"CFBundleURLSchemes": [scheme]},
+                ]})
+
+    def test_setup_scheme_is_rejected_in_binary_resource(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = pathlib.Path(directory) / "Info.plist"
+            path.write_bytes(plistlib.dumps({"CFBundleURLTypes": [
+                {"CFBundleURLSchemes": ["hexresearch"]},
+            ]}, fmt=plistlib.FMT_BINARY))
+            with self.assertRaises(AssertionError):
+                audit.audit_resource(path)
+
     def test_commented_endif_does_not_hide_public_code(self):
         with self.assertRaises(AssertionError):
             audit.audit_source(

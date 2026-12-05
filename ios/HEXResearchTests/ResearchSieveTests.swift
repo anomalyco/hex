@@ -227,6 +227,7 @@ final class ResearchSieveTests: XCTestCase {
                 .init(targetIdx: vocabulary.index(word), committedIdx: 0, startMS: 999, endMS: 1030)
             ], vocabulary: vocabulary)
             XCTAssertEqual(payload.events[0].vocabRef?.vocabSha256, vocabulary.sha256)
+            XCTAssertEqual(ResearchSummary(payload, vocabulary: vocabulary).words, 1)
         }
     }
 
@@ -310,5 +311,8 @@ final class ResearchSieveTests: XCTestCase {
         XCTAssertEqual(summary.undos, 1)
         XCTAssertEqual(summary.p50Us, 765)
         XCTAssertEqual(summary.p95Us, 1234)
+        XCTAssertEqual(summary.words, 0, "A free-typing session has no prompted words.")
+        XCTAssertGreaterThan(summary.touches, 0)
+        XCTAssertGreaterThanOrEqual(summary.durationMS, 0)
     }
 }
