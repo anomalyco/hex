@@ -343,10 +343,10 @@ fn meeting(stop: bool, title: Option<String>, expected_id: Option<&str>) -> Cont
     while started.elapsed() < CONFIRM_WAIT {
         std::thread::sleep(Duration::from_millis(100));
         match (crate::meeting::runtime::state(), stop) {
-            (MeetingMenuState::Recording { title, .. }, false) => {
-                return ControlReply::done(format!(
-                    "Recording “{title}”; `hex meetings stop` stops and transcribes it"
-                ));
+            (MeetingMenuState::Recording { id, title, .. }, false) => {
+                let message =
+                    format!("Recording “{title}”; `hex meetings stop` stops and transcribes it");
+                return ControlReply::done_with_id(message, id);
             }
             (MeetingMenuState::Transcribing { .. } | MeetingMenuState::Idle, true) => {
                 return ControlReply::done("Stopped recording; transcribing the meeting");

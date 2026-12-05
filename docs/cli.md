@@ -368,7 +368,10 @@ id yet), is left running and the stop answers `meeting-mismatch` (exit 1), so a
 caller's late stop never ends the next meeting. The recorder checks the id
 again when it stops, so a meeting that ends and is followed by another between
 the two checks keeps the new one running. Without `--id` it stops
-whatever is recording, as before.
+whatever is recording, as before. A `meetings record` reply sent once the
+recording has started carries that id as `"id"` (`--json`), ready for
+`meetings stop --id`; the reply sent after 8 s without a confirmed recording
+has no `"id"`.
 
 `meetings delete <id>` is the Meetings pane's Delete, carried out by the
 running Hex on every OS: it moves the meeting's exported Markdown, any
@@ -549,7 +552,8 @@ it sends the WAV itself to `POST /transcriptions` (see Transport above).
 Replies are tagged by `status`:
 
 ```json
-{"version": 6, "status": "done", "message": "Recording “Design sync”; …", "changed": true}
+{"version": 6, "status": "done", "message": "Recording “Design sync”; …", "changed": true,
+  "id": "1790000500000-1002"}
 {"version": 6, "status": "error", "code": "feature-off", "message": "Meetings are off; …"}
 {"version": 6, "status": "settings", "settings": [{"key": "sound_effects", "value": true,
   "kind": "bool", "writable": true, "about": "Play recording and error tones"}]}
