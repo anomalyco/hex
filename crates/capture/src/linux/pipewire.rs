@@ -561,6 +561,9 @@ struct Listener {
     /// Views whose buffer was removed: the recorder may still be copying from one, so they're
     /// unmapped on its thread at its next [`Stream::newest`], never under it.
     retired: Mutex<Vec<(usize, usize)>>,
+    /// Buffer fds removed by PipeWire since the recorder last drained them, so VA-API evicts any
+    /// cached imported `VASurfaceID` before the kernel reuses the fd number.
+    evicted_fds: Mutex<Vec<i64>>,
     /// The buffer the recorder holds. Touched only under the loop's lock (callbacks run
     /// under it), and cleared when PipeWire removes that buffer so it's never queued again.
     held: AtomicPtr<PwBuffer>,
@@ -621,6 +624,13 @@ unsafe extern "C" fn on_remove_buffer(data: *mut c_void, buffer: *mut PwBuffer) 
     let Some(data) = (unsafe { first_data(buffer) }) else {
         return;
     };
+    if data.fd >= 0 {
+        listener
+            .evicted_fds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(data.fd);
+    }
     if let Some(view) = listener
         .maps
         .lock()
@@ -673,6 +683,9 @@ pub struct Frame {
     pub size: u32,
     /// Bytes the CPU may read from the first pixel on.
     readable: usize,
+    /// Inline `DATA_MEM_PTR` bytes copied while holding the PipeWire thread-loop lock, so a
+    /// buffer removed after unlock cannot be freed under the recorder.
+    owned: Option<Vec<u8>>,
     /// Where the CPU reads its first row, or why it can't (a DMA-BUF that won't map).
     rows: std::result::Result<*const u8, String>,
 }
@@ -681,7 +694,10 @@ impl Frame {
     /// Rows in memory, `stride` apart, starting at the frame's first pixel, checked to hold
     /// `height` rows of `row` bytes.
     pub fn rows(&self, row: usize, height: usize) -> Result<*const u8> {
-        let rows = self.rows.clone().map_err(|why| anyhow!("{why}"))?;
+        let rows = match &self.owned {
+            Some(bytes) => bytes.as_ptr(),
+            None => self.rows.clone().map_err(|why| anyhow!("{why}"))?,
+        };
         let needed = (self.stride as usize)
             .checked_mul(height.saturating_sub(1))
             .and_then(|n| n.checked_add(row));
@@ -745,6 +761,7 @@ impl Stream {
                 shared: Mutex::default(),
                 maps: Mutex::default(),
                 retired: Mutex::default(),
+                evicted_fds: Mutex::default(),
                 held: AtomicPtr::new(ptr::null_mut()),
             }),
             hook: Box::new(SpaHook([0; 6])),
@@ -920,26 +937,59 @@ impl Stream {
             reported
         };
         // The GPU encoder imports a DMA-BUF without reading it, so one the CPU can't map
-        // still records there; only the CPU path needs `rows`.
-        let (base, mapped) = if data.data.is_null() {
-            (
-                self.map(data, object),
-                object.saturating_sub(data.mapoffset),
-            )
-        } else {
-            (Ok(data.data.cast::<u8>().cast_const()), data.maxsize)
-        };
+        // still records there; only the CPU path needs `rows`. Inline `DATA_MEM_PTR` memory is
+        // copied here under `pw_thread_loop_lock` so PipeWire cannot free it under the reader.
         let planes = unsafe { (*(*newest).buffer).n_datas };
-        Some(Frame {
-            fd: data.fd,
-            dmabuf,
-            planes,
-            offset: chunk.offset,
-            stride,
-            size: object,
-            readable: mapped.saturating_sub(chunk.offset) as usize,
-            rows: base.map(|base| unsafe { base.add(chunk.offset as usize) }),
-        })
+        if data.data.is_null() {
+            let mapped = object.saturating_sub(data.mapoffset);
+            let base = self.map(data, object);
+            Some(Frame {
+                fd: data.fd,
+                dmabuf,
+                planes,
+                offset: chunk.offset,
+                stride,
+                size: object,
+                readable: mapped.saturating_sub(chunk.offset) as usize,
+                owned: None,
+                rows: base.map(|base| unsafe { base.add(chunk.offset as usize) }),
+            })
+        } else {
+            let readable = data.maxsize.saturating_sub(chunk.offset) as usize;
+            let copied = unsafe {
+                std::slice::from_raw_parts(
+                    data.data
+                        .cast::<u8>()
+                        .cast_const()
+                        .add(chunk.offset as usize),
+                    readable,
+                )
+            }
+            .to_vec();
+            Some(Frame {
+                fd: data.fd,
+                dmabuf,
+                planes,
+                offset: chunk.offset,
+                stride,
+                size: object,
+                readable: copied.len(),
+                owned: Some(copied),
+                rows: Ok(ptr::null()),
+            })
+        }
+    }
+
+    /// Buffer fds PipeWire removed since the last call, so the hardware encoder can destroy any
+    /// imported `VASurfaceID`s cached for those fds.
+    pub fn take_evicted_fds(&self) -> Vec<i64> {
+        std::mem::take(
+            &mut *self
+                .listener
+                .evicted_fds
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
     }
 
     /// A CPU view of a buffer (a DMA-BUF or shared memory), kept until it's removed.
@@ -1054,6 +1104,7 @@ mod tests {
             stride: 16,
             size: 64,
             readable: 64,
+            owned: None,
             rows: Ok(pixels.as_ptr()),
         };
         assert!(frame.rows(12, 4).is_ok());

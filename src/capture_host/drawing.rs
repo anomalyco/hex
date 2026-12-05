@@ -65,11 +65,15 @@ struct PenTransition {
 #[derive(Default)]
 struct Drawing {
     mode: Mode,
+    attached: bool,
 }
 
 impl Drawing {
     const fn new() -> Self {
-        Self { mode: Mode::Off }
+        Self {
+            mode: Mode::Off,
+            attached: false,
+        }
     }
 
     fn drawing(&self, armed: bool, now: Instant) -> bool {
@@ -236,25 +240,31 @@ impl Drawing {
 
     fn reset(&mut self) {
         self.mode = Mode::Off;
+        self.attached = false;
     }
 
     /// Called when the capture engine attaches its input sink. Returns `true`
     /// if a pending `hex annotate draw` pen just turned on.
     fn on_attach(&mut self) -> bool {
-        if matches!(self.mode, Mode::PendingPen) {
-            self.mode = Mode::Pen { button_down: false };
-            true
-        } else {
-            self.mode = Mode::Off;
-            false
+        self.attached = true;
+        match self.mode {
+            Mode::PendingPen => {
+                self.mode = Mode::Pen { button_down: false };
+                true
+            }
+            Mode::Pen { .. } => false,
+            _ => {
+                self.mode = Mode::Off;
+                false
+            }
         }
     }
 
     /// Requests the pen once the starting capture attaches, or turns it on at
     /// once if the capture is already attached.
     #[cfg(any(target_os = "linux", test))]
-    fn arm_pen_on_attach(&mut self, armed: bool) -> bool {
-        if armed {
+    fn arm_pen_on_attach(&mut self) -> bool {
+        if self.attached {
             self.set_pen(true, true).changed
         } else {
             self.mode = Mode::PendingPen;
@@ -371,7 +381,8 @@ pub(super) fn await_shift_on_attach(mods: Modifiers, shift_start: bool) -> bool 
 /// immediately if the engine already attached.
 #[cfg(target_os = "linux")]
 pub(super) fn arm_pen_on_attach() {
-    if state().arm_pen_on_attach(wants_input()) {
+    let activated = state().arm_pen_on_attach();
+    if activated {
         tracing::info!(on = true, "Annotate pen");
     }
 }
@@ -634,15 +645,22 @@ mod tests {
         let now = Instant::now();
         let mut d = Drawing::new();
 
-        assert!(!d.arm_pen_on_attach(false));
+        // Order 1: arm_pen_on_attach runs before on_attach.
+        assert!(!d.arm_pen_on_attach());
         assert!(!d.drawing(false, now));
         assert!(d.on_attach());
         assert!(d.drawing(true, now));
         assert!(!d.inking(true, now));
 
+        // Order 2: on_attach runs before arm_pen_on_attach.
+        d.reset();
+        assert!(!d.on_attach());
+        assert!(d.arm_pen_on_attach());
+        assert!(d.drawing(true, now));
+
         // Failed start resets PendingPen so a later capture doesn't inherit it.
         d.reset();
-        assert!(!d.arm_pen_on_attach(false));
+        assert!(!d.arm_pen_on_attach());
         d.reset();
         assert!(!d.on_attach());
         assert!(!d.drawing(true, now));

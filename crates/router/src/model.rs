@@ -335,6 +335,29 @@ pub struct TargetFrame {
     pub scale: f64,
 }
 
+impl TargetFrame {
+    /// Logical size in points (`width` and `height` on macOS/Linux; `width / scale` and
+    /// `height / scale` on Windows, where frames are stored in physical pixels).
+    pub fn logical_size(self) -> (f64, f64) {
+        #[cfg(target_os = "windows")]
+        {
+            let scale = if self.scale.is_finite() && self.scale > 0.0 {
+                self.scale
+            } else {
+                1.0
+            };
+            (
+                (self.width / scale).max(1.0),
+                (self.height / scale).max(1.0),
+            )
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            (self.width.max(1.0), self.height.max(1.0))
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranscriptData {

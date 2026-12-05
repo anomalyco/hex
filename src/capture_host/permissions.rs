@@ -94,10 +94,12 @@ pub fn missing_for(
         (CaptureNeed::Microphone, microphone),
         (CaptureNeed::Accessibility, accessibility),
     ];
+    // Never spawn a blocking helper on the recognition thread: use the
+    // non-blocking watched cache (refreshed asynchronously in the background).
     order
         .into_iter()
         .filter(|(_, needed)| *needed)
-        .find_map(|(need, _)| state_of(need, true).map(|state| (need, state)))
+        .find_map(|(need, _)| state_of(need, false).map(|state| (need, state)))
 }
 
 /// How `need` stands now: `None` once a capture can use it. Never blocks

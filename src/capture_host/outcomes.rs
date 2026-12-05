@@ -4,6 +4,7 @@
 //! `Recording` -> `Finishing` (or `Discarded`) -> settled and removed.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -151,6 +152,8 @@ impl SettledCapture {
 pub(super) struct Feed {
     snapshot: Mutex<CaptureSnapshot>,
     pub(super) watchers: Mutex<Vec<SyncSender<()>>>,
+    next_owner: AtomicU64,
+    active_owner: AtomicU64,
 }
 
 impl Feed {
@@ -164,16 +167,28 @@ impl Feed {
                 phone: None,
             }),
             watchers: Mutex::new(Vec::new()),
+            next_owner: AtomicU64::new(0),
+            active_owner: AtomicU64::new(0),
         }
     }
 
-    fn publish(&self, mut next: CaptureSnapshot) {
+    pub(super) fn claim_owner(&self) -> u64 {
+        let owner = self.next_owner.fetch_add(1, Ordering::Relaxed) + 1;
+        self.active_owner.store(owner, Ordering::Release);
+        owner
+    }
+
+    fn publish(&self, owner: u64, mut next: CaptureSnapshot) {
         #[cfg_attr(not(all(target_os = "macos", hex_capture)), allow(unused_variables))]
         let recording_changed = {
             let mut snapshot = self
                 .snapshot
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
+            let active = self.active_owner.load(Ordering::Acquire);
+            if owner != 0 && active != owner {
+                return;
+            }
             next.generation = snapshot.generation;
             if *snapshot == next {
                 return;
@@ -265,6 +280,8 @@ pub(super) struct Outcomes {
     /// [`super::CaptureHost::reap`] finishes the capture.
     pub(super) phone_ended: bool,
     pub(super) feed: &'static Feed,
+    owner: u64,
+    retired: bool,
     /// A switch is between its discard and its start: views see neither
     /// half alone ([`super::CaptureCommand::Switch`]).
     pub(super) held: bool,
@@ -307,8 +324,26 @@ impl Outcomes {
             phone: None,
             phone_ended: false,
             feed,
+            owner: 0,
+            retired: false,
             held: false,
         }
+    }
+
+    /// Creates an [`Outcomes`] fenced as the active owner of `feed`, so stale
+    /// worker threads from an earlier [`super::CaptureHost`] cannot overwrite
+    /// `feed` after a toggle or restart.
+    pub(super) fn owned_by_host(feed: &'static Feed) -> Self {
+        Self {
+            owner: feed.claim_owner(),
+            ..Self::on(feed)
+        }
+    }
+
+    /// Retires this host's [`Outcomes`] so lingering background threads never
+    /// publish stale snapshots after shutdown.
+    pub(super) fn retire(&mut self) {
+        self.retired = true;
     }
 
     pub(super) fn idle(&self) -> bool {
@@ -459,6 +494,18 @@ impl Outcomes {
         }
     }
 
+    /// Records a copy or paste hand-off failure on the settled capture so the
+    /// capsule surfaces what went wrong.
+    pub(super) fn copy_failed(&mut self, bundle: &Path, error: String) {
+        if let Some(last) = self.last.as_mut()
+            && last.bundle == bundle
+            && last.copy_error.as_ref() != Some(&error)
+        {
+            last.copy_error = Some(error);
+            self.publish();
+        }
+    }
+
     fn find(&mut self, bundle: &Path) -> Option<&mut Unfinished> {
         self.unfinished
             .iter_mut()
@@ -502,8 +549,8 @@ impl Outcomes {
     }
 
     fn publish(&self) {
-        if !self.held {
-            self.feed.publish(self.snapshot());
+        if !self.held && !self.retired {
+            self.feed.publish(self.owner, self.snapshot());
         }
     }
 
@@ -522,4 +569,42 @@ pub(super) type SharedOutcomes = Arc<Mutex<Outcomes>>;
 
 pub(super) fn lock(outcomes: &Mutex<Outcomes>) -> std::sync::MutexGuard<'_, Outcomes> {
     outcomes.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_host_outcomes_cannot_clobber_newer_host_on_feed() {
+        let feed: &'static Feed = Box::leak(Box::new(Feed::new()));
+        let mut old_host = Outcomes::owned_by_host(feed);
+        let t0 = CaptureInstant::now();
+        old_host.start(
+            PathBuf::from("/tmp/old.scrawl"),
+            t0,
+            TargetKind::Pointer,
+            false,
+        );
+        assert!(feed.snapshot().recording.is_some());
+
+        let mut new_host = Outcomes::owned_by_host(feed);
+        let new_bundle = PathBuf::from("/tmp/new.scrawl");
+        new_host.start(new_bundle.clone(), t0, TargetKind::Display, false);
+
+        old_host.settle(PathBuf::from("/tmp/old.scrawl"), CaptureEnd::Cancelled);
+        let snap = feed.snapshot();
+        assert_eq!(
+            snap.recording.as_ref().map(|r| &r.bundle),
+            Some(&new_bundle),
+            "stale host worker must not overwrite active recording on feed"
+        );
+
+        new_host.retire();
+        new_host.settle(new_bundle.clone(), CaptureEnd::Failed("late".into()));
+        assert_eq!(
+            feed.snapshot().recording.as_ref().map(|r| &r.bundle),
+            Some(&new_bundle)
+        );
+    }
 }

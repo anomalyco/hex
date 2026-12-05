@@ -5,8 +5,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
-use std::time::Duration;
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use objc2_core_foundation::CFType;
 use objc2_core_graphics::{CGColorSpace, kCGColorSpaceSRGB};
@@ -28,7 +28,9 @@ struct State {
     writer: Option<AvWriter>,
     /// Whether `AVAssetWriter::startWriting` has succeeded.
     started: bool,
-    /// Frames composited before this are left out, as the cursor collector leaves them out.
+    /// The session start time passed to `startSessionAtSourceTime:`, called at most once.
+    session_start: Option<CMTime>,
+    /// Frames composited before this are left out.
     attached: Option<HostTime>,
     /// The first written frame's presentation time: the movie's time zero.
     first: Option<CMTime>,
@@ -43,6 +45,7 @@ pub(crate) struct VideoWriter {
     path: PathBuf,
     events: Sender<RecordingEvent>,
     state: Mutex<State>,
+    finish_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl VideoWriter {
@@ -62,12 +65,14 @@ impl VideoWriter {
             state: Mutex::new(State {
                 writer: Some(writer),
                 started: false,
+                session_start: None,
                 attached: None,
                 first: None,
                 end: None,
                 dropped: 0,
                 failed: false,
             }),
+            finish_thread: Mutex::new(None),
         }))
     }
 
@@ -129,12 +134,15 @@ impl VideoWriter {
                 state.dropped += 1;
                 return;
             }
-            // SAFETY: A valid, positive-timescale time.
-            let start = unsafe { objc2_core_media::CMTime::new(pts.value, pts.timescale) };
-            writer.start_session(start);
+            if state.session_start.is_none() {
+                // SAFETY: A valid, positive-timescale time; `start_session` is called once.
+                let start = unsafe { objc2_core_media::CMTime::new(pts.value, pts.timescale) };
+                writer.start_session(start);
+                state.session_start = Some(pts);
+            }
             match writer.append_video(native) {
                 Ok(true) => {
-                    state.first = Some(pts);
+                    state.first = Some(state.session_start.unwrap_or(pts));
                     let _ = self.events.send(RecordingEvent::Started);
                 }
                 Ok(false) => state.dropped += 1,
@@ -173,7 +181,7 @@ impl VideoWriter {
         };
         let events = self.events.clone();
         let path = self.path.clone();
-        thread::Builder::new()
+        let handle = thread::Builder::new()
             .name("capture-video-finish".into())
             .spawn(move || {
                 if first.is_none() {
@@ -193,8 +201,35 @@ impl VideoWriter {
                     Err(error) => RecordingEvent::Failed(error),
                 });
             })
-            .map(drop)
-            .map_err(|error| error.to_string())
+            .map_err(|error| error.to_string())?;
+        *self
+            .finish_thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(handle);
+        Ok(())
+    }
+
+    /// Ensures the writer is no longer open and joins `capture-video-finish` within `deadline`
+    /// (`AvWriter::finish` already enforces [`FINISH_TIMEOUT`] internally).
+    pub(crate) fn join_finish(&self, deadline: Instant) {
+        self.cancel();
+        let handle = self
+            .finish_thread
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(handle) = handle else {
+            return;
+        };
+        let cap = (Instant::now() + FINISH_TIMEOUT + Duration::from_secs(1)).max(deadline);
+        while !handle.is_finished() && Instant::now() < cap {
+            thread::sleep(Duration::from_millis(5));
+        }
+        if handle.is_finished() {
+            let _ = handle.join();
+        } else {
+            tracing::warn!("capture-video-finish did not exit within deadline");
+        }
     }
 
     /// From the first frame to the end, once detached.
@@ -204,7 +239,7 @@ impl VideoWriter {
         MediaTime::new(end.value.checked_sub(first.value)?, first.timescale)
     }
 
-    /// Abandons the movie, for a source that failed to start.
+    /// Abandons the movie, for a source that failed to start or skipped detach.
     pub(crate) fn cancel(&self) {
         if let Some(writer) = self.lock().writer.take() {
             writer.cancel();
@@ -295,67 +330,6 @@ mod tests {
         assert_eq!(status, 0);
         // SAFETY: A successful create returned a non-null +1 sample buffer.
         unsafe { CFRetained::from_raw(NonNull::new(sample).unwrap()) }
-    }
-
-    /// Driven by `python3 perf/run-encoder-memory.py <out.json> <pool:0|1> <label>`.
-    #[test]
-    #[ignore = "opt-in native memory probe; requires HEX_MEMORY_OUT"]
-    fn headless_encoder_memory() {
-        let out = PathBuf::from(std::env::var("HEX_MEMORY_OUT").unwrap());
-        let pooled = std::env::var("HEX_MEMORY_POOL").as_deref() == Ok("1");
-        std::fs::create_dir_all(&out).unwrap();
-        for cycle in 0..=50 {
-            let encode = || {
-                let dir = crate::test_dir::tempdir().unwrap();
-                let writer = AvWriter::hevc(
-                    &dir.path().join("recording.mp4"),
-                    640,
-                    360,
-                    60,
-                    crate::HEVC_QUALITY,
-                )
-                .unwrap();
-                // SAFETY: Exact positive-timescale media times.
-                writer
-                    .start(unsafe { objc2_core_media::CMTime::new(0, 60_000) })
-                    .unwrap();
-                for index in 0..30 {
-                    let sample = frame(index);
-                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-                    while !writer.append_video(&sample).unwrap() {
-                        assert!(std::time::Instant::now() < deadline);
-                        thread::sleep(Duration::from_millis(2));
-                    }
-                }
-                // SAFETY: Exact positive-timescale media time.
-                writer
-                    .finish(
-                        Some(unsafe { objc2_core_media::CMTime::new(30_000, 60_000) }),
-                        FINISH_TIMEOUT,
-                    )
-                    .unwrap();
-            };
-            if pooled {
-                objc2::rc::autoreleasepool(|_| encode());
-            } else {
-                encode();
-            }
-            if cycle % 10 == 0 {
-                for (tool, flag) in [("footprint", "-p"), ("vmmap", "-summary")] {
-                    let result = std::process::Command::new(tool)
-                        .args([flag, &std::process::id().to_string()])
-                        .output()
-                        .unwrap();
-                    assert!(result.status.success());
-                    std::fs::write(
-                        out.join(format!("encoder-{cycle:03}-{tool}.txt")),
-                        result.stdout,
-                    )
-                    .unwrap();
-                }
-                println!("encoder cycle={cycle} pooled={pooled}");
-            }
-        }
     }
 
     #[test]

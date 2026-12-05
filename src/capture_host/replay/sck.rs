@@ -9,8 +9,9 @@
 use std::ffi::{CStr, c_void};
 use std::path::Path;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use block2::{ManualBlockEncoding, RcBlock};
@@ -273,24 +274,39 @@ fn make_delegate(signals: SyncSender<StreamSignal>) -> Result<Retained<AnyObject
         .instance_variable(c"_state")
         .ok_or_else(|| "missing _state ivar on HexClipBufferingDelegate".to_string())?;
     let boxed = Box::into_raw(Box::new(DelegateBox { signals })).cast::<c_void>();
+    // Convert `Retained` into a raw mutable pointer before writing `_state` at
+    // `ivar.offset()`, avoiding any shared-reference-to-mutable-pointer cast.
+    let raw = Retained::into_raw(obj);
     unsafe {
-        let slot = ivar.load::<*mut c_void>(&obj) as *const *mut c_void as *mut *mut c_void;
-        slot.write(boxed);
+        raw.byte_offset(ivar.offset())
+            .cast::<*mut c_void>()
+            .write(boxed);
+        Ok(Retained::from_raw(raw).expect("non-null NSObject from +new"))
     }
-    Ok(obj)
+}
+
+struct ReconfigContext {
+    active: AtomicBool,
+    nudge: SyncSender<()>,
 }
 
 /// CoreGraphics display reconfiguration listener (resolution, scale, sleep/wake,
 /// mirror, plug/unplug).
 pub(super) struct DisplayReconfigWatch {
-    context: *mut c_void,
+    state: Arc<ReconfigContext>,
+    raw: *mut c_void,
 }
 
-// SAFETY: `context` points to a thread-safe `SyncSender<()>` registered with CoreGraphics
-// until `Drop` removes the callback before freeing it.
+// SAFETY: `state` is `Send + Sync`; `raw` is an `Arc::into_raw` handle released
+// on the main dispatch queue after removing the CoreGraphics callback.
 unsafe impl Send for DisplayReconfigWatch {}
 
 const CG_DISPLAY_BEGIN_CONFIGURATION_FLAG: u32 = 1 << 0;
+
+#[repr(C)]
+struct DispatchQueueOpaque {
+    _private: [u8; 0],
+}
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -304,38 +320,68 @@ unsafe extern "C" {
     ) -> i32;
 }
 
+unsafe extern "C" {
+    static _dispatch_main_q: DispatchQueueOpaque;
+    fn dispatch_async_f(
+        queue: *const DispatchQueueOpaque,
+        context: *mut c_void,
+        work: unsafe extern "C" fn(*mut c_void),
+    );
+}
+
 unsafe extern "C" fn on_display_reconfigured(display: u32, flags: u32, user_info: *mut c_void) {
     let _ = display;
     if flags & CG_DISPLAY_BEGIN_CONFIGURATION_FLAG != 0 || user_info.is_null() {
         return;
     }
-    let sender = unsafe { &*(user_info.cast::<SyncSender<()>>()) };
-    let _ = sender.try_send(());
+    let ctx = unsafe { &*(user_info.cast::<ReconfigContext>()) };
+    if ctx.active.load(Ordering::Acquire) {
+        let _ = ctx.nudge.try_send(());
+    }
+}
+
+unsafe extern "C" fn release_reconfig_context(context: *mut c_void) {
+    if !context.is_null() {
+        unsafe { drop(Arc::from_raw(context.cast::<ReconfigContext>())) };
+    }
 }
 
 impl DisplayReconfigWatch {
     pub fn register(nudge: SyncSender<()>) -> Option<Self> {
-        let context = Box::into_raw(Box::new(nudge)).cast::<c_void>();
-        let err =
-            unsafe { CGDisplayRegisterReconfigurationCallback(on_display_reconfigured, context) };
+        let state = Arc::new(ReconfigContext {
+            active: AtomicBool::new(true),
+            nudge,
+        });
+        let raw = Arc::into_raw(Arc::clone(&state))
+            .cast_mut()
+            .cast::<c_void>();
+        let err = unsafe { CGDisplayRegisterReconfigurationCallback(on_display_reconfigured, raw) };
         if err != 0 {
-            unsafe { drop(Box::from_raw(context.cast::<SyncSender<()>>())) };
+            unsafe { drop(Arc::from_raw(raw.cast::<ReconfigContext>())) };
             tracing::warn!(err, "could not register display reconfiguration callback");
             return None;
         }
-        Some(Self { context })
+        Some(Self { state, raw })
     }
 }
 
 impl Drop for DisplayReconfigWatch {
     fn drop(&mut self) {
-        if !self.context.is_null() {
+        self.state.active.store(false, Ordering::Release);
+        let raw = std::mem::replace(&mut self.raw, ptr::null_mut());
+        if !raw.is_null() {
             unsafe {
-                let _ =
-                    CGDisplayRemoveReconfigurationCallback(on_display_reconfigured, self.context);
-                drop(Box::from_raw(self.context.cast::<SyncSender<()>>()));
+                let _ = CGDisplayRemoveReconfigurationCallback(on_display_reconfigured, raw);
+                // CoreGraphics invokes display reconfiguration callbacks on the
+                // main runloop. Enqueueing final release onto `_dispatch_main_q`
+                // after removing the callback guarantees any in-flight main-thread
+                // callback finishes before `Arc::from_raw` drops, without blocking.
+                dispatch_async_f(
+                    ptr::addr_of!(_dispatch_main_q),
+                    raw,
+                    release_reconfig_context,
+                );
             }
-            self.context = ptr::null_mut();
         }
     }
 }
@@ -417,10 +463,6 @@ impl ClipBufferSession {
             let clip_output = clip_output
                 .ok_or_else(|| "could not initialize SCClipBufferingOutput".to_string())?;
 
-            // Attach before startCapture so ScreenCaptureKit serializes
-            // `clientOutputType |= 0x10` in the initial XPC stream start; keep
-            // a post-start fallback in case a future OS revision requires an
-            // already-capturing stream.
             let attached_pre_start = match add_clip_output(&stream, &clip_output) {
                 Ok(()) => true,
                 Err(pre_err) => {
@@ -520,10 +562,7 @@ impl Drop for ClipBufferSession {
 struct ErrorBlockEncoding;
 
 // SAFETY: Matches Clang's `void (^)(NSError * _Nullable)` block signature on
-// 64-bit Darwin (`v16@?0@"NSError"8`). `SCClipBufferingOutput` passes
-// `exportClipToURL:duration:completionHandler:`'s block directly through
-// `RPDaemonProxy` to `NSXPCConnection`, which throws an Objective-C
-// `NSInvalidArgumentException` unless `BLOCK_HAS_SIGNATURE` is populated.
+// 64-bit Darwin (`v16@?0@"NSError"8`).
 unsafe impl ManualBlockEncoding for ErrorBlockEncoding {
     type Arguments = (*mut NSError,);
     type Return = ();
@@ -770,7 +809,7 @@ fn stop_capture(stream: &AnyObject) -> Result<(), String> {
 mod tests {
     use std::ffi::{CStr, c_char, c_void};
 
-    use super::error_completion_channel;
+    use super::{delegate_class, error_completion_channel, make_delegate};
 
     unsafe extern "C" {
         fn _Block_has_signature(block: *const c_void) -> bool;
@@ -784,5 +823,21 @@ mod tests {
         assert!(unsafe { _Block_has_signature(raw) });
         let sig = unsafe { CStr::from_ptr(_Block_signature(raw)) };
         assert_eq!(sig, cr#"v16@?0@"NSError"8"#);
+    }
+
+    #[test]
+    fn delegate_roundtrips_state_without_aliasing_ub() {
+        let _ = delegate_class();
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        let delegate = make_delegate(tx).expect("delegate allocates");
+        super::send_signal(
+            objc2::rc::Retained::as_ptr(&delegate).cast_mut(),
+            super::StreamSignal::BufferingStarted,
+        );
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(super::StreamSignal::BufferingStarted)
+        ));
+        drop(delegate);
     }
 }

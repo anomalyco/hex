@@ -7,7 +7,6 @@ pub mod clipboard;
 pub mod media;
 pub mod privacy;
 pub mod shell;
-pub mod uia;
 
 use std::ffi::c_void;
 use std::path::PathBuf;
@@ -224,7 +223,7 @@ fn describe_window(handle: HWND) -> Option<WindowInfo> {
     };
     let owner = unsafe { GetWindow(handle, GW_OWNER) }.unwrap_or_default();
     Some(WindowInfo {
-        hwnd: handle.0 as isize,
+        hwnd: (handle.0 as usize) as isize,
         pid,
         title: window_text(handle),
         class: class_name(handle),

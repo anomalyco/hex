@@ -7,8 +7,6 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::error::Error;
-use crate::frames::FrameTap;
-use crate::input::HostInputReceiver;
 
 /// The manifest's name unless [`Names::manifest`] picks another. Every other file name comes
 /// from [`Names`].
@@ -23,9 +21,6 @@ pub struct Plan {
     pub sources: Vec<SourcePlan>,
     pub cursor: CursorDrawing,
     pub audio: AudioPlan,
-    pub input: Input,
-    /// Low-rate RGBA frames for the host while recording, such as for a contact sheet.
-    pub frames: Option<FrameTap>,
     /// Windows and apps to keep out of display sources. The core excludes nothing on its own.
     pub exclude: Exclusions,
     /// Frames per second for every source.
@@ -206,7 +201,7 @@ pub(crate) fn output_size(
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CursorDrawing {
-    /// Left out of the pixels; its positions can still be sampled into [`Names::cursor`].
+    /// Left out of the pixels.
     #[default]
     Hidden,
     /// Drawn into the pixels by `ScreenCaptureKit`.
@@ -231,42 +226,6 @@ pub enum Mic {
     /// usually [`MIC_WARMUP`], so the microphone is already delivering audio; `start` blocks for
     /// it.
     Device { id: String, warmup: Duration },
-    /// The host already owns the microphone and pushes PCM through
-    /// [`Recording::external_audio`](crate::Recording::external_audio). The core never opens one.
-    External(ExternalMic),
-}
-
-/// Microphone PCM the host pushes, written to [`Names::microphone`] as 16-bit WAV.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ExternalMic {
-    /// Mono frames per second of every chunk the host offers.
-    pub sample_rate: u32,
-    /// Chunks the sink holds before it starts recording drops as gaps.
-    pub capacity: usize,
-    /// How long after stop the core waits for audio the host captured before stop.
-    pub tail_grace: Duration,
-}
-
-impl Default for ExternalMic {
-    fn default() -> Self {
-        Self {
-            sample_rate: 16_000,
-            capacity: 256,
-            tail_grace: Duration::from_millis(250),
-        }
-    }
-}
-
-/// Where pointer and keyboard events come from.
-#[derive(Default)]
-pub enum Input {
-    /// No input log and no click telemetry.
-    #[default]
-    None,
-    /// The host forwards events from its own tap through a bounded queue.
-    Host(HostInputReceiver),
-    /// The core runs its own listen-only `CGEventTap` for mouse buttons. It needs Input Monitoring.
-    Tap,
 }
 
 /// What display and region sources leave out. Window sources capture only their window, so
@@ -279,20 +238,13 @@ pub struct Exclusions {
     pub apps: Vec<i32>,
 }
 
-/// File names inside [`Plan::dir`], one per artifact the host wants. An artifact without a name
-/// is not written, though its data still comes back in [`Finished`](crate::Finished).
+/// File names inside [`Plan::dir`], one per artifact the host wants.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Names {
     /// One MP4 per source, in source order.
     pub videos: Vec<String>,
-    /// The WAV for [`Mic::External`].
-    pub microphone: Option<String>,
     /// A separate AAC file of system audio.
     pub system_audio: Option<String>,
-    /// Cursor positions and clicks per source, as JSON. Naming it turns on the pointer sampler.
-    pub cursor: Option<String>,
-    /// The input log, as JSON.
-    pub input: Option<String>,
     /// The manifest, [`MANIFEST_NAME`] when unset. Hosts that share one directory between
     /// recordings name it per recording.
     pub manifest: Option<String>,
@@ -311,11 +263,6 @@ impl Names {
                 "{} video names for {sources} sources",
                 self.videos.len()
             )));
-        }
-        if matches!(plan_audio.mic, Mic::External(_)) && self.microphone.is_none() {
-            return Err(Error::InvalidNames(
-                "an external microphone needs a microphone file name".into(),
-            ));
         }
         if self.system_audio.is_some() && !plan_audio.system {
             return Err(Error::InvalidNames(
@@ -346,16 +293,10 @@ impl Names {
     }
 
     pub(crate) fn all(&self) -> impl Iterator<Item = &str> {
-        self.videos.iter().map(String::as_str).chain(
-            [
-                &self.microphone,
-                &self.system_audio,
-                &self.cursor,
-                &self.input,
-            ]
-            .into_iter()
-            .filter_map(Option::as_deref),
-        )
+        self.videos
+            .iter()
+            .map(String::as_str)
+            .chain(self.system_audio.as_deref())
     }
 }
 
@@ -408,7 +349,6 @@ mod tests {
     #[test]
     fn output_size_caps_the_long_edge_and_keeps_the_aspect() {
         let system = Encoder::System;
-        // A 2x 1728×1117 display: 2560 px long edge, never above its 3456 px.
         assert_eq!(
             output_size((1_728.0, 1_117.0), 2.0, Some(2_560), system),
             Some((2_560, 1_654))
@@ -417,17 +357,14 @@ mod tests {
             output_size((1_728.0, 1_117.0), 2.0, None, system),
             Some((3_456, 2_234))
         );
-        // A 1x 1920×1080 display is not upscaled.
         assert_eq!(
             output_size((1_920.0, 1_080.0), 1.0, Some(2_560), system),
             Some((1_920, 1_080))
         );
-        // A 2x 480×320 region at 1280.
         assert_eq!(
             output_size((480.0, 320.0), 2.0, Some(1_280), system),
             Some((960, 640))
         );
-        // A tall window keeps its long side at the cap.
         assert_eq!(
             output_size((600.0, 1_600.0), 2.0, Some(1_280), system),
             Some((480, 1_280))
@@ -439,22 +376,18 @@ mod tests {
     #[test]
     fn hevc_records_native_pixels_up_to_the_hardware_limit() {
         let hevc = Encoder::Hevc;
-        // A region of a 2x 5K display keeps every pixel.
         assert_eq!(
             output_size((2_545.0, 1_286.0), 2.0, None, hevc),
             Some((5_090, 2_572))
         );
-        // A 2x 6K display keeps every pixel too.
         assert_eq!(
             output_size((3_008.0, 1_692.0), 2.0, None, hevc),
             Some((6_016, 3_384))
         );
-        // A larger area is scaled to fit 8192×4320, keeping its shape.
         assert_eq!(
             output_size((6_016.0, 3_384.0), 2.0, None, hevc),
             Some((7_680, 4_320))
         );
-        // Tall: the short side is the width.
         assert_eq!(
             output_size((2_400.0, 4_400.0), 2.0, None, hevc),
             Some((4_320, 7_920))
@@ -519,17 +452,19 @@ mod tests {
 
     #[test]
     fn audio_files_need_the_audio_they_hold() {
-        let external = AudioPlan {
-            mic: Mic::External(ExternalMic::default()),
-            system: false,
-        };
-        assert!(names(&["recording.mp4"]).validate(1, &external).is_err());
-        let mut with_wav = names(&["recording.mp4"]);
-        with_wav.microphone = Some("audio.wav".into());
-        assert!(with_wav.validate(1, &external).is_ok());
-
         let mut system_file = names(&["recording.mp4"]);
         system_file.system_audio = Some("system.m4a".into());
         assert!(system_file.validate(1, &AudioPlan::default()).is_err());
+        assert!(
+            system_file
+                .validate(
+                    1,
+                    &AudioPlan {
+                        mic: Mic::None,
+                        system: true,
+                    }
+                )
+                .is_ok()
+        );
     }
 }

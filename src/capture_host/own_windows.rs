@@ -124,3 +124,136 @@ pub fn record_own_windows(recorded: bool) {
 pub fn own_windows_recorded() -> bool {
     OWN_WINDOWS_RECORDED.load(Ordering::Acquire)
 }
+
+// ---------------------------------------------------------------------------
+// Capsule pill geometry & per-display DPI scaling.
+
+/// The capsule's pill `[x, y, w, h]` in its panel's points while it shows.
+static CAPSULE_PILL: Mutex<Option<[f32; 4]>> = Mutex::new(None);
+
+/// Where the capsule's pill is in its panel while it shows, `None` when it
+/// hides: the capsule's panel is far larger than the pill and lets clicks
+/// through everywhere else.
+pub fn set_capsule_pill(pill: Option<[f32; 4]>) {
+    *CAPSULE_PILL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = pill;
+}
+
+/// The capsule's pill in its panel's points, while it shows.
+#[cfg(target_os = "linux")]
+pub fn capsule_pill() -> Option<[f32; 4]> {
+    *CAPSULE_PILL
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
+/// The engine's units per overlay point on the primary display: Windows'
+/// targets, windows, and pointer are physical pixels; elsewhere both are points.
+pub fn pixels_per_point() -> f64 {
+    #[cfg(target_os = "windows")]
+    return scrawl_capture::win::primary_monitor().map_or(1.0, |monitor| monitor.scale);
+    #[cfg(not(target_os = "windows"))]
+    1.0
+}
+
+/// Whether a click lands on the capsule's pill, which takes it, rather than
+/// the app beneath. Queries window placement outside [`super::LiveInput`]'s
+/// mutex at most every 250 ms and uses the panel's own monitor DPI scale.
+#[derive(Clone, Copy)]
+struct CachedPanel {
+    at: std::time::Instant,
+    window: u32,
+    placement: Option<([f64; 2], f64)>,
+}
+
+#[derive(Default)]
+pub(super) struct CapsulePill {
+    panel: Option<CachedPanel>,
+}
+
+impl CapsulePill {
+    pub(super) fn contains(&mut self, x: f64, y: f64) -> bool {
+        let Some(pill) = *CAPSULE_PILL
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+        else {
+            return false;
+        };
+        let Some(window) = OWN_WINDOWS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .capsule
+        else {
+            return false;
+        };
+        let placement = match self.panel {
+            Some(cached)
+                if cached.window == window
+                    && cached.at.elapsed() < std::time::Duration::from_millis(250) =>
+            {
+                cached.placement
+            }
+            _ => {
+                let placement =
+                    panel_origin_and_scale(&scrawl_capture::windows::raw_windows(), window);
+                self.panel = Some(CachedPanel {
+                    at: std::time::Instant::now(),
+                    window,
+                    placement,
+                });
+                placement
+            }
+        };
+        placement.is_some_and(|(origin, scale)| on_pill(origin, pill, scale, x, y))
+    }
+}
+
+#[cfg(test)]
+pub(super) fn panel_origin(
+    windows: &[scrawl_capture::windows::RawWindow],
+    window: u32,
+) -> Option<[f64; 2]> {
+    panel_origin_and_scale(windows, window).map(|(origin, _)| origin)
+}
+
+fn panel_origin_and_scale(
+    windows: &[scrawl_capture::windows::RawWindow],
+    window: u32,
+) -> Option<([f64; 2], f64)> {
+    let w = windows.iter().find(|w| w.id == window)?;
+    let origin = [w.bounds[0], w.bounds[1]];
+    let center = [
+        w.bounds[0] + w.bounds[2] * 0.5,
+        w.bounds[1] + w.bounds[3] * 0.5,
+    ];
+    Some((origin, scale_at_point(center[0], center[1])))
+}
+
+fn scale_at_point(x: f64, y: f64) -> f64 {
+    #[cfg(target_os = "windows")]
+    {
+        scrawl_capture::screens::displays()
+            .into_iter()
+            .find(|d| {
+                x >= d.frame[0]
+                    && x < d.frame[0] + d.frame[2]
+                    && y >= d.frame[1]
+                    && y < d.frame[1] + d.frame[3]
+            })
+            .map(|d| d.scale)
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or_else(pixels_per_point)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (x, y);
+        1.0
+    }
+}
+
+pub(super) fn on_pill(origin: [f64; 2], pill: [f32; 4], scale: f64, x: f64, y: f64) -> bool {
+    let [px, py, pw, ph] = pill.map(|v| f64::from(v) * scale);
+    let (left, top) = (origin[0] + px, origin[1] + py);
+    x >= left && x <= left + pw && y >= top && y <= top + ph
+}

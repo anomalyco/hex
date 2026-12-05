@@ -1,9 +1,6 @@
 use std::io::Cursor;
-use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result, anyhow, bail, ensure};
-#[cfg(feature = "mic")]
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use anyhow::{Context, Result, bail, ensure};
 
 const SAMPLE_RATE: u32 = 16_000;
 
@@ -32,7 +29,6 @@ pub struct RecordedAudio {
     pub(crate) sample_count: usize,
     pub(crate) duration_ms: u64,
     pub(crate) wav_bytes: Vec<u8>,
-    pub(crate) live: crate::live_transcribe::Slot,
 }
 
 impl RecordedAudio {
@@ -59,7 +55,6 @@ impl RecordedAudio {
             sample_count,
             duration_ms,
             wav_bytes: Vec::new(),
-            live: Default::default(),
         }
     }
 
@@ -89,7 +84,6 @@ impl RecordedAudio {
             sample_count,
             duration_ms: start_offset_ms + (sample_count as u64 * 1_000) / u64::from(rate),
             wav_bytes: Vec::new(),
-            live: Default::default(),
         }
     }
 
@@ -106,11 +100,7 @@ impl RecordedAudio {
         self.audio_stopped_at_ms
     }
 
-    /// Gives a streamed recording its final `audio.wav` name in `bundle_dir`,
-    /// now that its bundle is journaled. A folder on the same filesystem
-    /// renames; anything else copies. The partial file stays if this fails, so
-    /// the caller can read it back itself. On success the recording points at
-    /// the published file from then on.
+    /// Gives a streamed recording its final `audio.wav` name in `bundle_dir`.
     pub fn publish_audio(&mut self, bundle_dir: &std::path::Path) -> bool {
         let Some(streamed) = &self.streamed else {
             return false;
@@ -123,8 +113,6 @@ impl RecordedAudio {
             self.streamed = Some(path);
             return true;
         }
-        // A copy that lands is a published audio.wav even if the partial cannot
-        // be deleted: the file is there, and a stale partial is harmless.
         match std::fs::copy(streamed, &path) {
             Ok(_) => {
                 if let Err(error) = std::fs::remove_file(streamed) {
@@ -156,10 +144,7 @@ impl RecordedAudio {
     }
 
     /// Its samples in memory, read back from the streamed file when they are
-    /// on disk and kept as they are otherwise. A streamed recording is decoded
-    /// in full into memory, so only a path that must shift or rewrite the
-    /// audio (an iPhone narration, a replay) asks for this. Once read, the
-    /// partial file is removed: its samples are this recording's now.
+    /// on disk and kept as they are otherwise.
     pub fn into_memory(self) -> Result<Self> {
         let Some(path) = self.streamed.clone() else {
             return Ok(self);
@@ -169,9 +154,7 @@ impl RecordedAudio {
         Ok(audio)
     }
 
-    /// The same samples as [`Self::into_memory`], without touching the file: a
-    /// build that must write them elsewhere removes the partial only after its
-    /// own write succeeded, so a failed write never leaves the audio nowhere.
+    /// The same samples as [`Self::into_memory`], without touching the file.
     pub fn read_streamed(&self) -> Result<Self> {
         let Some(path) = &self.streamed else {
             return Ok(self.clone());
@@ -187,6 +170,7 @@ impl RecordedAudio {
         }
         Ok(audio)
     }
+
     pub fn sample_count(&self) -> usize {
         if !self.samples.is_empty() {
             self.samples.len()
@@ -249,8 +233,7 @@ impl RecordedAudio {
     }
 
     /// The same audio on a clock that starts `ms` later (a phone movie's first frame): what came
-    /// before is dropped, and the gaps move with the clock. A streamed recording is decoded into
-    /// memory to do it, and its partial file is removed once read.
+    /// before is dropped, and the gaps move with the clock.
     pub fn since(self, ms: u64) -> Result<Self> {
         if let Some(path) = self.streamed.clone() {
             let start_offset_ms = self.start_offset_ms;
@@ -261,8 +244,6 @@ impl RecordedAudio {
                     consume_partial(&path);
                     Ok(audio)
                 }
-                // No audio to shift (gone or unreadable): a phone capture still
-                // finishes with its video and transcript.
                 Err(error) => {
                     crate::log::scrawl_log(format!(
                         "audio: could not read {}: {error:#}",
@@ -300,10 +281,6 @@ impl RecordedAudio {
         Ok(Self::new(samples, rate, start_offset_ms, gaps).stopping_audio_at(stopped))
     }
 
-    /// [`Self::since`] for a recording streamed to `path`: reads it back into
-    /// memory and drops the audio before `ms`, exactly as the in-memory shift
-    /// does. A file that cannot be read or decoded is an error; each caller
-    /// decides whether that is no audio (an iPhone) or a failed read (a build).
     fn shifted_from_file(self, path: &std::path::Path, ms: u64) -> Result<Self> {
         let bytes =
             std::fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
@@ -318,14 +295,6 @@ impl RecordedAudio {
         let stopped = self.audio_stopped_at_ms.map(|at| at.saturating_sub(ms));
         Ok(Self::new(samples, SAMPLE_RATE, start_offset_ms, gaps).stopping_audio_at(stopped))
     }
-
-    pub fn set_live(&self, live: Option<crate::live_transcribe::Live>) {
-        self.live.set(live);
-    }
-
-    pub fn take_live(&self) -> Option<crate::live_transcribe::Live> {
-        self.live.take()
-    }
 }
 
 fn shifted_gaps(gaps: Vec<GapSpan>, ms: u64) -> Vec<GapSpan> {
@@ -338,8 +307,6 @@ fn shifted_gaps(gaps: Vec<GapSpan>, ms: u64) -> Vec<GapSpan> {
         .collect()
 }
 
-/// Removes a streamed recording's file once its samples were read into memory.
-/// Only the partial name goes: a published `audio.wav` is the bundle's.
 fn consume_partial(path: &std::path::Path) {
     if path
         .file_name()
@@ -380,271 +347,6 @@ fn resample_to_16k(samples: &[f32], rate: u32) -> Vec<f32> {
     output
 }
 
-pub struct AudioRecorder {
-    worker: Option<std::thread::JoinHandle<Result<()>>>,
-    stop_sender: Option<std::sync::mpsc::Sender<()>>,
-    samples: Arc<Mutex<Vec<f32>>>,
-    error: Arc<Mutex<Option<String>>>,
-    live: Option<crate::live_transcribe::Live>,
-}
-
-impl AudioRecorder {
-    #[cfg(not(feature = "mic"))]
-    pub fn start() -> Result<Self> {
-        bail!("Built-in microphone recording requires the `mic` feature")
-    }
-
-    #[cfg(feature = "mic")]
-    pub fn start() -> Result<Self> {
-        let started = std::time::Instant::now();
-        let samples = Arc::new(Mutex::new(Vec::new()));
-        let error = Arc::new(Mutex::new(None));
-        let (stop_sender, stop_receiver) = std::sync::mpsc::channel();
-        let worker_samples = Arc::clone(&samples);
-        let worker_error = Arc::clone(&error);
-        let worker = std::thread::Builder::new()
-            .name("scrawl-audio".into())
-            .spawn(move || {
-                let stream =
-                    Self::open_stream(worker_samples, worker_error).inspect_err(|error| {
-                        crate::log::scrawl_log(format!("Microphone startup failed: {error:#}"));
-                    })?;
-                crate::log::start_metric("audio_ready_ms", started);
-                // Stream never crosses threads. Disconnect also stops abandoned recorders.
-                let _ = stop_receiver.recv();
-                drop(stream);
-                Ok(())
-            })
-            .context("Could not spawn microphone worker")?;
-        let live = crate::live_transcribe::wanted()
-            .then(|| crate::live_transcribe::Live::start(Arc::clone(&samples)))
-            .and_then(|live| {
-                live.inspect_err(|error| {
-                    crate::log::scrawl_log(format!("Live transcription: {error:#}"));
-                })
-                .ok()
-            });
-        Ok(Self {
-            worker: Some(worker),
-            stop_sender: Some(stop_sender),
-            samples,
-            error,
-            live,
-        })
-    }
-
-    /// The chosen microphone (`mic`), else the macOS default. A chosen device that is missing or
-    /// won't open never stops the recording.
-    #[cfg(feature = "mic")]
-    fn open_stream(
-        samples: Arc<Mutex<Vec<f32>>>,
-        error: Arc<Mutex<Option<String>>>,
-    ) -> Result<cpal::Stream> {
-        let choice = crate::mic::choice();
-        if let Some(choice) = &choice {
-            if let Some(device) = crate::mic::device(&choice.id) {
-                let input = crate::mic::Input {
-                    id: choice.id.clone(),
-                    name: device_name(&device).unwrap_or_else(|| choice.name.clone()),
-                };
-                crate::mic::note_pick(&crate::mic::Pick::Chosen(&input));
-                match Self::open_device(&device, samples.clone(), error.clone()) {
-                    Ok(stream) => {
-                        crate::log::scrawl_log(format!("Microphone: {}", input.name));
-                        return Ok(stream);
-                    }
-                    Err(e) => crate::log::scrawl_log(format!(
-                        "Microphone: could not open {} ({e:#}); using the default",
-                        input.name
-                    )),
-                }
-            } else {
-                let default = cpal::default_host()
-                    .default_input_device()
-                    .and_then(|device| {
-                        Some(crate::mic::Input {
-                            id: device.id().ok()?.id().to_owned(),
-                            name: device_name(&device)?,
-                        })
-                    });
-                let inputs = crate::mic::Inputs {
-                    default: default.as_ref().map(|d| d.id.clone()),
-                    devices: default.into_iter().collect(),
-                };
-                crate::mic::note_pick(&crate::mic::Pick::new(Some(choice), &inputs));
-            }
-        }
-        let device = cpal::default_host()
-            .default_input_device()
-            .context("No microphone is available")?;
-        let stream = Self::open_device(&device, samples, error)?;
-        crate::log::scrawl_log(format!(
-            "Microphone: {} (default)",
-            device_name(&device).unwrap_or_default()
-        ));
-        Ok(stream)
-    }
-
-    #[cfg(feature = "mic")]
-    fn open_device(
-        device: &cpal::Device,
-        samples: Arc<Mutex<Vec<f32>>>,
-        error: Arc<Mutex<Option<String>>>,
-    ) -> Result<cpal::Stream> {
-        let supported = device.default_input_config()?;
-        let config = supported.config();
-        crate::log::scrawl_log(format!(
-            "Microphone: {} Hz, {} ch, {:?}",
-            config.sample_rate,
-            config.channels,
-            supported.sample_format()
-        ));
-        ensure!(
-            config.channels > 0 && config.sample_rate > 0,
-            "Invalid microphone format"
-        );
-        macro_rules! stream {
-            ($ty:ty) => {
-                input_stream::<$ty>(&device, config, samples.clone(), error.clone())?
-            };
-        }
-        let stream = match supported.sample_format() {
-            cpal::SampleFormat::F32 => stream!(f32),
-            cpal::SampleFormat::F64 => stream!(f64),
-            cpal::SampleFormat::I8 => stream!(i8),
-            cpal::SampleFormat::I16 => stream!(i16),
-            cpal::SampleFormat::I24 => stream!(cpal::I24),
-            cpal::SampleFormat::I32 => stream!(i32),
-            cpal::SampleFormat::I64 => stream!(i64),
-            cpal::SampleFormat::U8 => stream!(u8),
-            cpal::SampleFormat::U16 => stream!(u16),
-            cpal::SampleFormat::U24 => stream!(cpal::U24),
-            cpal::SampleFormat::U32 => stream!(u32),
-            cpal::SampleFormat::U64 => stream!(u64),
-            format => bail!("Unsupported microphone format: {format}"),
-        };
-        stream.play().context("Could not start microphone")?;
-        Ok(stream)
-    }
-
-    fn join_worker(&mut self) -> Result<()> {
-        self.stop_sender.take();
-        if let Some(worker) = self.worker.take() {
-            worker
-                .join()
-                .map_err(|_| anyhow!("Microphone worker panicked"))??;
-        }
-        Ok(())
-    }
-
-    pub fn stop(mut self) -> Result<RecordedAudio> {
-        // Joining drops the stream and stops its callback before taking the buffer,
-        // including a stop requested while the device was still being initialized.
-        self.join_worker()?;
-        let error = self
-            .error
-            .lock()
-            .map_err(|_| anyhow!("Microphone error lock poisoned"))?
-            .take();
-        let samples_16k = std::mem::take(
-            &mut *self
-                .samples
-                .lock()
-                .map_err(|_| anyhow!("Microphone buffer lock poisoned"))?,
-        );
-        // An overload, or a device unplugged partway, keeps what was heard before it.
-        if let Some(error) = error {
-            if samples_16k.is_empty() {
-                bail!("Microphone capture failed: {error}");
-            }
-            crate::log::scrawl_log(format!("Microphone: {error}; keeping what it heard"));
-        }
-        let sample_count = samples_16k.len();
-        let duration_ms = sample_count as u64 * 1_000 / SAMPLE_RATE as u64;
-        let wav_bytes = encode_wav_16k(&samples_16k)?;
-        Ok(RecordedAudio {
-            samples: Vec::new(),
-            sample_rate: SAMPLE_RATE,
-            start_offset_ms: 0,
-            gaps: Vec::new(),
-            streamed: None,
-            audio_stopped_at_ms: None,
-            sample_count,
-            duration_ms,
-            wav_bytes,
-            live: crate::live_transcribe::Slot::new(self.live.take()),
-        })
-    }
-}
-
-impl Drop for AudioRecorder {
-    fn drop(&mut self) {
-        let _ = self.join_worker();
-    }
-}
-
-#[cfg(feature = "mic")]
-fn device_name(device: &cpal::Device) -> Option<String> {
-    Some(device.description().ok()?.name().to_owned())
-}
-
-#[cfg(feature = "mic")]
-fn input_stream<T>(
-    device: &cpal::Device,
-    config: cpal::StreamConfig,
-    samples: Arc<Mutex<Vec<f32>>>,
-    error: Arc<Mutex<Option<String>>>,
-) -> Result<cpal::Stream>
-where
-    T: cpal::SizedSample,
-    f32: cpal::FromSample<T>,
-{
-    let channels = usize::from(config.channels);
-    let rate = config.sample_rate;
-    let mut phase = 0_u32;
-    let mut sum = 0.0_f64;
-    Ok(device.build_input_stream::<T, _, _>(
-        config,
-        move |data, _| {
-            let Ok(mut output) = samples.lock() else {
-                return;
-            };
-            for frame in data.chunks_exact(channels) {
-                let mono = frame
-                    .iter()
-                    .map(|sample| sample.to_sample::<f32>() as f64)
-                    .sum::<f64>()
-                    / channels as f64;
-                let mono = if mono.is_finite() { mono } else { 0.0 };
-                // Area averaging gives a continuous-phase downmix/decimator,
-                // including non-integer ratios such as 44.1 kHz -> 16 kHz.
-                let mut remaining = SAMPLE_RATE;
-                while remaining > 0 {
-                    let weight = remaining.min(rate - phase);
-                    sum += mono * weight as f64;
-                    phase += weight;
-                    remaining -= weight;
-                    if phase == rate {
-                        output.push((sum / rate as f64) as f32);
-                        phase = 0;
-                        sum = 0.0;
-                    }
-                }
-            }
-        },
-        move |err| {
-            // A buffer under- or overrun drops a few samples; the recording goes on.
-            if err.kind() == cpal::ErrorKind::Xrun {
-                return;
-            }
-            if let Ok(mut error) = error.lock() {
-                *error = Some(err.to_string());
-            }
-        },
-        None,
-    )?)
-}
-
 /// Reads a 16 kHz mono WAV (as written by `scrawl-helper audio`) back into a recording.
 pub fn recorded_audio_from_wav(wav_bytes: Vec<u8>) -> Result<RecordedAudio> {
     let sample_count = wav_16k_reader(&wav_bytes)?.duration() as usize;
@@ -658,7 +360,6 @@ pub fn recorded_audio_from_wav(wav_bytes: Vec<u8>) -> Result<RecordedAudio> {
         sample_count,
         duration_ms: sample_count as u64 * 1_000 / u64::from(SAMPLE_RATE),
         wav_bytes,
-        live: Default::default(),
     })
 }
 
@@ -692,19 +393,11 @@ fn wav_16k_reader(wav_bytes: &[u8]) -> Result<hound::WavReader<Cursor<&[u8]>>> {
 
 const ISLAND_WINDOW_MS: u64 = 50;
 const ISLAND_MERGE_SILENCE_MS: u64 = 350;
-/// The lowest speech threshold (about -56 dBFS): a quiet microphone's speech can sit well under
-/// the old 0.005 floor while still being clearly above its own silence.
 const ISLAND_MIN_THRESHOLD: f64 = 0.0015;
 const ISLAND_MAX_THRESHOLD: f64 = 0.02;
-/// Never speech, whatever the recording's levels (about -66 dBFS): keeps a recording that is
-/// mostly digital silence (padded gaps) from counting faint hiss as speech.
 const ISLAND_SILENCE_RMS: f64 = 0.0005;
 
-/// Energy-based speech spans in milliseconds, quantized to 50 ms. These are not recognizer
-/// timestamps. The speech threshold follows the recording's own noise floor (10th percentile of
-/// window energy) so a quiet microphone and a noisy room both find their speech, and never sits
-/// above half the recording's speech level (90th percentile), so quiet speech is not dropped,
-/// while staying at least twice the floor.
+/// Energy-based speech spans in milliseconds, quantized to 50 ms.
 pub fn speech_islands(samples_16k: &[f32]) -> Vec<(u64, u64)> {
     let window = (u64::from(SAMPLE_RATE) * ISLAND_WINDOW_MS / 1_000) as usize;
     let rms: Vec<f64> = samples_16k
@@ -791,78 +484,13 @@ pub fn encode_wav_16k(samples_16k: &[f32]) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
-
-    #[test]
-    fn stop_joins_worker_before_reading_its_last_samples() {
-        let samples = Arc::new(Mutex::new(Vec::new()));
-        let output = Arc::clone(&samples);
-        let (stop_sender, stop_receiver) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            // Model a final callback flushed while the worker drops its stream.
-            assert!(matches!(
-                stop_receiver.recv_timeout(Duration::from_secs(2)),
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
-            ));
-            output.lock().unwrap().extend([0.1, 0.2, 0.3]);
-            Ok(())
-        });
-        let audio = AudioRecorder {
-            worker: Some(worker),
-            stop_sender: Some(stop_sender),
-            samples,
-            error: Arc::new(Mutex::new(None)),
-            live: None,
-        }
-        .stop()
-        .unwrap();
-        assert_eq!(audio.sample_count(), 3);
-        let wav = audio.wav_bytes_16k().unwrap();
-        assert_eq!(
-            hound::WavReader::new(Cursor::new(&*wav))
-                .unwrap()
-                .duration(),
-            3
-        );
-    }
-
-    #[test]
-    fn a_device_lost_partway_keeps_what_it_heard() {
-        let recorder = |samples: Vec<f32>| AudioRecorder {
-            worker: None,
-            stop_sender: None,
-            samples: Arc::new(Mutex::new(samples)),
-            error: Arc::new(Mutex::new(Some("Device disconnected".into()))),
-            live: None,
-        };
-        assert_eq!(recorder(vec![0.1; 160]).stop().unwrap().sample_count(), 160);
-        assert!(recorder(Vec::new()).stop().is_err());
-    }
-
-    #[test]
-    fn stop_propagates_background_initialization_failure() {
-        let recorder = AudioRecorder {
-            worker: Some(std::thread::spawn(|| bail!("device unavailable"))),
-            stop_sender: None,
-            samples: Arc::new(Mutex::new(Vec::new())),
-            error: Arc::new(Mutex::new(None)),
-            live: None,
-        };
-        assert!(
-            recorder
-                .stop()
-                .unwrap_err()
-                .to_string()
-                .contains("device unavailable")
-        );
-    }
 
     #[test]
     fn speech_islands_merge_only_short_silences() {
         let mut samples = vec![0.0; 32_000];
-        samples[1_600..4_800].fill(0.2); // 100..300
-        samples[8_800..12_800].fill(0.2); // 550..800: merge 250 ms gap
-        samples[18_400..20_800].fill(0.2); // 1150..1300: keep 350 ms gap
+        samples[1_600..4_800].fill(0.2);
+        samples[8_800..12_800].fill(0.2);
+        samples[18_400..20_800].fill(0.2);
         assert_eq!(speech_islands(&samples), vec![(100, 800), (1_150, 1_300)]);
         assert!(speech_islands(&[0.001; 800]).is_empty());
         assert!(speech_islands(&[]).is_empty());
@@ -881,7 +509,6 @@ mod tests {
 
     #[test]
     fn speech_islands_keep_quiet_speech() {
-        // A quiet microphone: hiss at 0.0003, speech at 0.003, under the old 0.005 minimum.
         let mut samples: Vec<f32> = (0..32_000)
             .map(|i| if i % 2 == 0 { 0.0003 } else { -0.0003 })
             .collect();
@@ -889,7 +516,6 @@ mod tests {
             .iter_mut()
             .for_each(|s| *s = if *s > 0.0 { 0.003 } else { -0.003 });
         assert_eq!(speech_islands(&samples), vec![(500, 1_000)]);
-        // Mostly digital silence with faint hiss is still not speech.
         let mut padded = vec![0.0_f32; 32_000];
         padded[8_000..9_600].fill(0.0002);
         assert!(speech_islands(&padded).is_empty());
@@ -953,7 +579,6 @@ mod tests {
         let audio = RecordedAudio::new(vec![0.5; 160], 16_000, 100, Vec::new());
         let wav = audio.wav_bytes_16k().unwrap();
         let decoded = decode_wav_16k(&wav).unwrap();
-        // 100 ms of leading silence (1_600 samples) + 160 samples = 1_760 samples.
         assert_eq!(decoded.len(), 1_760);
         assert!(decoded[..1_600].iter().all(|&s| s == 0.0));
         assert!(decoded[1_600..].iter().all(|&s| (s - 0.5).abs() < 0.01));
@@ -965,11 +590,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(crate::recover::PARTIAL_AUDIO);
-        // 250 ms of leading silence and 1 s of audio at 16 kHz.
         let mut padded = vec![0.0_f32; 4_000];
         padded.extend(vec![0.5_f32; 16_000]);
-        // Each read consumes the file, so a fresh one is written before every
-        // case, as a later capture would.
         let write = || std::fs::write(&path, encode_wav_16k(&padded).unwrap()).unwrap();
         let streamed = || {
             RecordedAudio::on_disk(
@@ -988,7 +610,6 @@ mod tests {
         assert!(audio.is_on_disk());
         assert!(audio.samples.is_empty() && audio.wav_bytes.is_empty());
         assert_eq!(audio.sample_count(), 16_000);
-        // 250 ms before the first sample + 1 s of samples.
         assert_eq!(audio.duration_ms(), 1_250);
         assert_eq!(audio.gaps.len(), 1);
 
@@ -998,8 +619,6 @@ mod tests {
         assert_eq!(read_back.start_offset_ms, 250);
         assert!(!path.exists(), "reading it consumed the partial file");
 
-        // A zero shift still reads it back, because the caller rewrites the
-        // file (the phone path) rather than keeping the streamed one.
         write();
         let unchanged = streamed().since(0).unwrap();
         assert!(!unchanged.is_on_disk());
@@ -1007,8 +626,6 @@ mod tests {
         assert_eq!(unchanged.start_offset_ms, 250);
         assert!(!path.exists(), "reading it consumed the partial file");
 
-        // The phone path drops the first 300 ms: 50 ms of samples go, and the
-        // gaps move with the clock.
         write();
         let shifted = streamed().since(300).unwrap();
         assert!(!shifted.is_on_disk());
@@ -1031,16 +648,12 @@ mod tests {
         let missing =
             std::env::temp_dir().join(format!("hex-audio-gone-{}.wav", std::process::id()));
         let _ = std::fs::remove_file(&missing);
-        // A phone capture's narration can outlive its streamed file (or never
-        // have one): that is no audio, not a failed capture.
         let shifted = RecordedAudio::on_disk(&missing, 16_000, 16_000, 0, Vec::new())
             .since(500)
             .unwrap();
         assert!(shifted.samples.is_empty());
         assert!(!shifted.is_on_disk());
         assert_eq!(shifted.sample_count(), 0);
-        // A build that needs the audio itself is told the read failed, so it
-        // can keep the partial instead of writing an empty `audio.wav`.
         assert!(
             RecordedAudio::on_disk(&missing, 16_000, 16_000, 0, Vec::new())
                 .into_memory()
