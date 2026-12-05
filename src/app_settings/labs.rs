@@ -376,6 +376,9 @@ pub struct LabsSettings {
     /// arrow keys, Return and Escape work them (macOS; Labs › Arrow keys
     /// pick a session).
     pub annotate_arrow_suggestions: bool,
+    /// `GET /annotations/events` on the local API names each written
+    /// Annotate capture by its id (Labs › Capture events for other apps).
+    pub annotate_events: bool,
     /// A screenshot card left alone in the corner closes by itself after a
     /// few seconds, as macOS's own thumbnail does (macOS; Labs › Auto-close
     /// screenshot cards).
@@ -662,6 +665,7 @@ impl Default for LabsSettings {
             annotate_last_session: false,
             annotate_repeat_send: false,
             annotate_arrow_suggestions: false,
+            annotate_events: false,
             screenshot_auto_close: false,
             unified_capture: false,
             api_processing: false,

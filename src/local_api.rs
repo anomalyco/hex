@@ -14,6 +14,9 @@ use serde::Serialize;
 use crate::app_settings::AppSettings;
 use crate::desktop::events::{EventLog, VoiceEvent, now_ms};
 
+mod annotation_events;
+#[cfg_attr(not(hex_capture), allow(unused_imports))]
+pub(crate) use annotation_events::publish as publish_annotation_finished;
 mod developer;
 mod dictation;
 mod discovery;
@@ -118,6 +121,7 @@ struct HttpContext {
     /// dictation engine to stream on.
     serves_streams: bool,
     meeting_events: meeting_events::Source,
+    annotation_events: annotation_events::Source,
     processing: processing::Processing,
     timestamps: timestamps::Timestamps,
     /// Admitted long-lived responses, each on its own thread; `serve` joins
@@ -213,6 +217,8 @@ pub struct LocalApiOptions {
     /// A `hex service` process, which has no dictation engine: `/streams`
     /// answers `503 engine-unavailable` and capabilities say so.
     pub(crate) without_streams: bool,
+    /// Where `GET /annotations/events` subscribes, and its Labs gate.
+    pub(crate) annotation_events: annotation_events::Source,
 }
 
 impl LocalApi {
@@ -352,6 +358,7 @@ impl LocalApi {
             stream_engine,
             serves_streams: !options.without_streams,
             meeting_events,
+            annotation_events: options.annotation_events,
             processing: options.processing,
             timestamps: options.timestamps,
             stream_threads: Mutex::default(),
@@ -929,6 +936,15 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
                     }),
                 );
             }
+            RequestAction::AnnotationEvents(subscription) => {
+                spawn_streaming(
+                    &context,
+                    stream,
+                    Box::new(move |stream: &mut TcpStream, context: &HttpContext| {
+                        annotation_events::stream(stream, subscription, context);
+                    }),
+                );
+            }
         }
     }
 }
@@ -967,6 +983,9 @@ fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction 
     }
     if path == meeting_events::PATH {
         return meeting_events::action(&request, context);
+    }
+    if path == annotation_events::PATH {
+        return annotation_events::action(&request, context);
     }
     if path == meeting_levels::PATH {
         return meeting_levels::action(&request);
@@ -1336,6 +1355,7 @@ enum RequestAction {
     },
     Stream(streams::StreamAction),
     MeetingEvents(crate::meeting::finished_events::Subscription),
+    AnnotationEvents(annotation_events::Subscription),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -2145,6 +2165,7 @@ mod tests {
             stream_engine: Arc::new(crate::transcription::stream::shared_engine),
             serves_streams: true,
             meeting_events: meeting_events::Source::default(),
+            annotation_events: annotation_events::Source::default(),
             processing: Processing::default(),
             timestamps: Timestamps::default(),
             stream_threads: Mutex::default(),
