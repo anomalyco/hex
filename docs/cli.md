@@ -815,7 +815,8 @@ support this lab.
 - `meetings.audio_retention` is `day`, `week`, `month`, `forever`, or `none`
   (the default; Meetings › Settings › After a meeting › Keep audio). A
   finished meeting's WAVs move to the Trash on that window while its
-  transcript, notes, summary, and Markdown stay; `none` follows
+  transcript, notes, summary, and Markdown stay; a meeting whose final
+  transcript is missing keeps its WAVs. `none` follows
   `meetings.retention`.
 - `transcription.model` and `transcription.language` are read-only here: use
   `hex model use`. `transcription_recents` and `meetings.calendar.connected`

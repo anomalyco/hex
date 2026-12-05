@@ -977,6 +977,8 @@ fn audio_expiry_keeps_a_rename_that_lands_while_the_wavs_move() {
     write_manifest(&directory, &manifest).unwrap();
     fs::write(directory.join("system.wav"), b"system").unwrap();
     fs::write(directory.join("microphone.wav"), b"microphone").unwrap();
+    fs::write(directory.join("transcript.ndjson"), b"{}\n").unwrap();
+    fs::write(directory.join("transcript.md"), b"# Design sync\n").unwrap();
     let mut renamed = None;
     trash_audio_tracks(
         &directory,
@@ -1010,6 +1012,8 @@ fn audio_expiry_keeps_a_rename_that_lands_while_the_wavs_move() {
 fn audio_expiry_leaves_unfinished_pending_locked_or_annotated_meetings() {
     let (base, directory) = finished_meeting("audio-skip", "Design sync");
     fs::write(directory.join("system.wav"), b"system").unwrap();
+    fs::write(directory.join("transcript.ndjson"), b"{}\n").unwrap();
+    fs::write(directory.join("transcript.md"), b"# Design sync\n").unwrap();
     let mut trashed = Vec::new();
     fn try_audio(directory: &Path, notes_busy: bool, trashed: &mut Vec<PathBuf>) -> Result<()> {
         trash_audio_tracks(
@@ -1052,10 +1056,29 @@ fn audio_expiry_leaves_unfinished_pending_locked_or_annotated_meetings() {
         assert!(trashed.is_empty());
     }
 
-    // Once it is Complete with no pending transcript, only its audio moves.
+    // A Complete meeting whose final transcript is missing keeps its audio,
+    // the only way left to rebuild that transcript.
     let mut manifest = read_manifest(&directory).unwrap();
     manifest.status = MeetingStatus::Complete;
     write_manifest(&directory, &manifest).unwrap();
+    fs::remove_file(directory.join("transcript.md")).unwrap();
+    assert!(
+        try_audio(&directory, false, &mut trashed)
+            .unwrap_err()
+            .to_string()
+            .contains("missing")
+    );
+    assert!(trashed.is_empty());
+    assert!(directory.join("system.wav").exists());
+    assert!(
+        read_manifest(&directory)
+            .unwrap()
+            .audio_removed_at_ms
+            .is_none()
+    );
+
+    // Once it is Complete with its transcript published, only its audio moves.
+    fs::write(directory.join("transcript.md"), b"# Design sync\n").unwrap();
     try_audio(&directory, false, &mut trashed).unwrap();
     assert_eq!(trashed, [directory.join("system.wav")]);
     fs::remove_dir_all(base).unwrap();
