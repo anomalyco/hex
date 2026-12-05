@@ -14,8 +14,8 @@ use rune::{El, LineCap, Shape, canvas, col, row, text};
 
 use super::Ui;
 use super::controls::{
-    ButtonKind, DESCRIPTION, METRICS, Paint, card, page, pulsing_dot, segmented, setting_row,
-    toggle_row,
+    ButtonKind, DESCRIPTION, METRICS, Paint, button, card, page, pulsing_dot, segmented,
+    setting_row, toggle_row,
 };
 use super::lists::{Tone, slider, small_button, tone_tag};
 use super::platform::{DemoRequest, PlatformRequest};
@@ -272,7 +272,13 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> El {
                 p,
                 "effect",
                 tr("What callers hear"),
-                vec![effect_grid(ui, p), try_it(ui, p)],
+                // One row, so no rule parts the effects from their preview.
+                vec![
+                    col()
+                        .key("effects-and-preview")
+                        .child(effect_grid(ui, p))
+                        .child(try_it(ui, p)),
+                ],
             ))
             .child(card(p, "fun-hex-microphone", vec![setup]));
         if ui.platform.tuning.mode != VoiceFilterMode::Normal {
@@ -542,7 +548,8 @@ fn try_it(ui: &Ui, p: Paint) -> El {
         record = record.child(pulsing_dot(p.danger()));
     }
     let recording = demo.is_recording;
-    record = record.child(small_button(
+    // As tall as the Example / Your voice switch on the same line.
+    record = record.child(button(
         p,
         "fun-demo-record",
         if recording {
@@ -550,7 +557,8 @@ fn try_it(ui: &Ui, p: Paint) -> El {
         } else {
             tr("Record 5s")
         },
-        move |ui, _| {
+        ButtonKind::Secondary,
+        move |ui: &mut Ui, _| {
             ask_demo(
                 ui,
                 if recording {
@@ -595,30 +603,34 @@ fn waveforms(p: Paint, demo: &DemoSnapshot, applied: VoiceFilterMode) -> El {
     );
     // Original plays from its own row, as each effect plays from its tile.
     let original = demo.playing == Some(DemoPlaybackTrack::You);
-    let play_original = rune_kit::IconButton::new(if original {
-        &rune_theme_opencode::icons::STOP
-    } else {
-        &super::controls::PLAY
-    })
-    .variant(rune_kit::IconButtonVariant::Neutral)
-    .control_size(rune_kit::ControlSize::Small)
-    .label(if original {
-        tr("Stop")
-    } else {
-        tr("Play original")
-    })
-    .on_press(move |ui: &mut Ui| {
-        ask_demo(
-            ui,
-            if original {
-                DemoRequest::StopPlayback
-            } else {
-                DemoRequest::Play(DemoPlaybackTrack::You)
-            },
-        )
-    })
-    .build(p.k)
-    .key("fun-play-you");
+    // A quiet glyph, not a boxed button: the track is the thing, and the
+    // effects above already carry the page's play buttons.
+    let play_original = super::list_detail::quiet_action(
+        p,
+        "fun-play-you",
+        if original {
+            &rune_theme_opencode::icons::STOP
+        } else {
+            &super::controls::PLAY
+        },
+        None,
+        if original {
+            tr("Stop")
+        } else {
+            tr("Play original")
+        },
+        None,
+        move |ui: &mut Ui, _| {
+            ask_demo(
+                ui,
+                if original {
+                    DemoRequest::StopPlayback
+                } else {
+                    DemoRequest::Play(DemoPlaybackTrack::You)
+                },
+            )
+        },
+    );
     let track = |key: &str, label: &str, accent: bool, peaks: &[f32], play: Option<El>| {
         row()
             .key(key)
