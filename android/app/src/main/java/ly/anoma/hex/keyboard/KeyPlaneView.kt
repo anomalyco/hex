@@ -163,6 +163,10 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private val deleteGesture = DeleteGesture(KeyboardMetrics.DELETE_START * density, KeyboardMetrics.DELETE_STEP * density,
         KeyboardMetrics.DELETE_CANCEL * density, slop.toFloat())
     private var deleteSlide: DeleteSlide? = null
+    /** Labs › Keyboard › Tick while sliding: a release tick for each step of a space bar or Delete slide, with Haptics on. */
+    private fun slideTick() {
+        if (ime.feedback.slideTicks && ime.feedback.haptics) tap(context, true, Tap.Release, ime.feedback.vibrationPercent)
+    }
     // Keyboard › Swipe typing: the letter touch that may become a swipe (the latest finger down on a letter), the
     // swipe it became, and its trail over the keys.
     private var stroke: SwipeStroke? = null
@@ -275,7 +279,8 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                         if (!spaceGesture.still) removeCallbacks(holdSpace)
                         // After a hold the trackpad starts at the first whole character, not on a drift under one.
                         if (characters != null && !searching && (characters != 0 || cursorSlide != null)) {
-                            (cursorSlide ?: ime.engine.cursorSlide().also { cursorSlide = it }).moveTo(characters)
+                            val moved = (cursorSlide ?: ime.engine.cursorSlide().also { cursorSlide = it }).moveTo(characters)
+                            if (moved) slideTick()
                         }
                     }
                 }
@@ -729,7 +734,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                         // A thumb that drifted off the key stops the repeat before it starts; once it repeats, only the
                         // lift or the cancel does (a finger held on a key moves a little).
                         if (!repeated && !deleteGesture.still) removeCallbacks(repeatDelete)
-                        deleteSlide?.select(words)
+                        if (deleteSlide?.select(words) == true) slideTick()
                     }
                 }
                 MotionEvent.ACTION_POINTER_UP -> {

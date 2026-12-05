@@ -234,6 +234,8 @@
     <string name="marks_keep_space_detail">Seçilen kelimenin hemen ardından yazılan virgül veya nokta kelimeye bitişir ve arkasına bir boşluk gelir</string>
     <string name="hold_click">Basılı tutma açılınca tık sesi</string>
     <string name="hold_click_detail">Dokunsal geri bildirim açıkken, basılı tutulan tuş simgeleri veya aksanlı harfleri göründüğünde tıklar</string>
+    <string name="slide_ticks">Kaydırırken tık</string>
+    <string name="slide_ticks_detail">Dokunsal geri bildirim açıkken, boşluk tuşunda kaydırma imlecin geçtiği her karakterde, Delete\'ten kaydırma seçilen her kelimede tıklar</string>
     <string name="closing_quote_takes_space">Kapanış tırnağı boşluğu alır</string>
     <string name="closing_quote_takes_space_detail">Açık bir tırnak varken yazılan kapanış tırnağı önceki kelimeye bitişir</string>
     <string name="swiftkey_layout">SwiftKey düzeni</string>

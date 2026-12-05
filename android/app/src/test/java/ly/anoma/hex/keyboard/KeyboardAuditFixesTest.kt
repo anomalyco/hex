@@ -301,6 +301,19 @@ class KeyboardAuditFixesTest {
         assertEquals(3 to 7, selEditor.selections.last())
     }
 
+    @Test fun slidesReportOnlyRealStepsForTheirTicks() {
+        // Labs › Keyboard › Tick while sliding (#3453) ticks only when a step changed something.
+        val editor = FakeEditor("ab cd", selStart = 5, selEnd = 5)
+        val cursor = CursorSlide(editor, start = 5, end = 5, readable = true)
+        assertTrue(cursor.moveTo(-1)); assertFalse(cursor.moveTo(-1))
+        assertTrue(cursor.moveTo(-5)); assertFalse(cursor.moveTo(-9))  // already at the start
+        assertFalse(cursor.moveTo(-5)); assertTrue(cursor.moveTo(0)); assertFalse(cursor.moveTo(3))  // at the end
+        val delete = DeleteSlide(editor, cursor = 5, before = "ab cd")
+        assertTrue(delete.select(1)); assertFalse(delete.select(1))
+        assertTrue(delete.select(2)); assertFalse(delete.select(5))  // no more words
+        assertTrue(delete.select(0))
+    }
+
     @Test fun shiftPlusSymbolsChordNeverJumpsToMoreSymbolsOrLocksAllCaps() {
         val h = Harness("hello ")
         assertFalse(h.engine.uppercase)

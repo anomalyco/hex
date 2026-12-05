@@ -29,12 +29,14 @@ internal class DeleteSlide(private val target: KeyboardTextTarget, cursor: Int, 
     var words = 0
         private set
 
-    fun select(count: Int) {
+    /** Selects [count] words back from the cursor; true when the number of selected words changed. */
+    fun select(count: Int): Boolean {
         val next = count.coerceIn(0, lengths.size)
-        if (next == words) return
+        if (next == words) return false
         words = next
         val from = if (next == 0) anchor else (anchor - lengths[next - 1]).coerceIn(0, anchor)
         target.setSelection(from, anchor)
+        return true
     }
 
     companion object {
