@@ -606,12 +606,13 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
         }
     };
     let mut last_shown = own_windows_recorded.load(Ordering::Acquire);
+    let mut last_allowed = crate::ALLOWED_OWN_WINDOW.load(Ordering::Acquire);
     let initial_excluded = hidden(last_shown);
     let (mut recording, mut filter_and_config, shot_edge) = objc2::rc::autoreleasepool(|_| {
         let content = shareable_content();
         let recording = match (content.as_ref(), video_output_path) {
             (Some(content), Some(path)) => {
-                let exclude = exclusions(content, &initial_excluded, !last_shown);
+                let exclude = exclusions(content, &initial_excluded, !last_shown, last_allowed);
                 match start_recording(
                     content,
                     &sampler_target,
@@ -643,7 +644,13 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
             .then_some(())
             .and_then(|()| content.as_ref())
             .and_then(|content| {
-                screenshot_filter(content, &sampler_target, &initial_excluded, !last_shown)
+                screenshot_filter(
+                    content,
+                    &sampler_target,
+                    &initial_excluded,
+                    !last_shown,
+                    last_allowed,
+                )
             })
             .map(|filter| (filter, sck_config(&sampler_target, shot_edge)));
         (recording, filter_and_config, shot_edge)
@@ -664,6 +671,7 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
         }
         objc2::rc::autoreleasepool(|_| {
             let shown = own_windows_recorded.load(Ordering::Acquire);
+            let allowed = crate::ALLOWED_OWN_WINDOW.load(Ordering::Acquire);
             let mut cur_excluded = hidden(shown);
             if prompts.check(started_at) && sample_candidates {
                 thread_frames
@@ -672,20 +680,30 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
                     .drop_since(prompts.clear_until_ms);
             }
             cur_excluded.extend(&prompts.ids);
-            if cur_excluded != last_excluded || shown != last_shown {
+            if cur_excluded != last_excluded || shown != last_shown || allowed != last_allowed {
                 last_excluded.clone_from(&cur_excluded);
                 last_shown = shown;
+                last_allowed = allowed;
                 prompts.hidden = sck_lists_windows(&prompts.ids);
                 if let Some(content) = shareable_content() {
                     if let Some((ref recording, _)) = recording
-                        && let Err(error) =
-                            recording.set_exclusions(&exclusions(&content, &cur_excluded, !shown))
+                        && let Err(error) = recording.set_exclusions(&exclusions(
+                            &content,
+                            &cur_excluded,
+                            !shown,
+                            allowed,
+                        ))
                     {
                         scrawl_log(format!("Recording filter update failed: {error}"));
                     }
                     if sample_candidates
-                        && let Some(new_filter) =
-                            screenshot_filter(&content, &sampler_target, &cur_excluded, !shown)
+                        && let Some(new_filter) = screenshot_filter(
+                            &content,
+                            &sampler_target,
+                            &cur_excluded,
+                            !shown,
+                            allowed,
+                        )
                     {
                         filter_and_config =
                             Some((new_filter, sck_config(&sampler_target, shot_edge)));
@@ -750,13 +768,18 @@ fn excluded_windows(
     content: &SCShareableContent,
     excluded_window_ids: &[u32],
     own_chrome: bool,
+    allowed_own_window: u32,
 ) -> Vec<SCWindow> {
     let our_pid = std::process::id() as i32;
     content
         .windows()
         .into_iter()
         .filter(|w| {
-            excluded_window_ids.contains(&w.window_id())
+            let wid = w.window_id();
+            if allowed_own_window != 0 && wid == allowed_own_window {
+                return false;
+            }
+            excluded_window_ids.contains(&wid)
                 || (own_chrome
                     && w.owning_application()
                         .as_ref()
@@ -770,9 +793,10 @@ fn exclusions(
     content: &SCShareableContent,
     excluded_window_ids: &[u32],
     own_chrome: bool,
+    allowed_own_window: u32,
 ) -> capture_core::Exclusions {
     capture_core::Exclusions {
-        windows: excluded_windows(content, excluded_window_ids, own_chrome)
+        windows: excluded_windows(content, excluded_window_ids, own_chrome, allowed_own_window)
             .iter()
             .map(SCWindow::window_id)
             .collect(),
@@ -785,6 +809,7 @@ fn screenshot_filter(
     target: &TargetInfo,
     excluded_window_ids: &[u32],
     own_chrome: bool,
+    allowed_own_window: u32,
 ) -> Option<SCContentFilter> {
     if let Some(window_id) = target.window_id
         && let Some(window) = content
@@ -799,7 +824,8 @@ fn screenshot_filter(
         .find(|d| d.display_id() == target.display_id)
         .or_else(|| content.displays().into_iter().next())
     {
-        let excluded_overlays = excluded_windows(content, excluded_window_ids, own_chrome);
+        let excluded_overlays =
+            excluded_windows(content, excluded_window_ids, own_chrome, allowed_own_window);
         let excluded_refs: Vec<&SCWindow> = excluded_overlays.iter().collect();
         SCContentFilter::create()
             .with_display(&display)

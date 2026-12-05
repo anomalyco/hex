@@ -321,6 +321,14 @@ fn toolbar(p: Paint, s: &Editor, w: f32) -> El {
                 .on_press_tx(|s: &mut Editor, tx| s.retry(tx)),
         ));
     }
+    if cfg!(target_os = "macos") && s.clip.is_none() && crate::app_settings::capture_on_now() {
+        bar = bar.child(push(
+            k,
+            Button::new(tr("Annotate"))
+                .variant(ButtonVariant::Ghost)
+                .on_press_tx(|s: &mut Editor, tx| s.annotate(tx)),
+        ));
+    }
     // A recording's size is picked beside it, so its save says what it does.
     let save = if s.clip.is_some() {
         tr("Export")
@@ -470,6 +478,8 @@ fn words_el(p: Paint, s: &Editor, layout: Layout) -> El {
         text(&s.words).color(p.text())
     } else if let Some(status) = status {
         text(status).color(p.muted())
+    } else if cfg!(target_os = "macos") {
+        text(tr("Talk over it")).color(p.faint())
     } else {
         text(tr("Hold your dictation shortcut to talk over it")).color(p.faint())
     };

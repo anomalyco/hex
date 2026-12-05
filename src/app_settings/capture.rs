@@ -184,6 +184,12 @@ impl CaptureTranscriber {
 
 /// The saved capture settings (`cfg(hex_capture)` builds).
 #[cfg(hex_capture)]
+/// Whether Annotate is currently enabled in the running app.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn capture_on_now() -> bool {
+    super::CAPTURE_ON.load(std::sync::atomic::Ordering::Acquire)
+}
+
 pub fn capture_settings() -> CaptureSettings {
     CAPTURE_SETTINGS
         .get_or_init(Default::default)

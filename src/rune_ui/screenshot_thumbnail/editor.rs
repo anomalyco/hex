@@ -24,7 +24,7 @@ mod zoom;
 
 use std::borrow::Cow;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -145,6 +145,8 @@ pub(crate) struct Editor {
     /// A recording's export under way: the button pressed and the share
     /// done. Another waits until it's over.
     exporting: Option<(Pressed, f32)>,
+    /// The macOS display ID the editor is currently pinned to.
+    display_id: Option<u32>,
     /// The display's size in points.
     screen: [f32; 2],
     /// The panel's top-left, once it's been moved.
@@ -332,6 +334,7 @@ impl Editor {
 
     fn close(&mut self, tx: &mut Tx) {
         if self.on {
+            clear_self_annotate();
             *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if let Some(clip) = &mut self.clip {
                 clip.pause();
@@ -454,6 +457,43 @@ impl Editor {
                 }
             }
         }
+    }
+
+    /// Starts a live Hex Annotate capture scoped to the screenshot canvas so
+    /// the user can draw and narrate over the image as a separate annotation.
+    fn annotate(&mut self, tx: &mut Tx) {
+        self.finish_typing();
+        self.send = None;
+        if !self.on || self.clip.is_some() || self.picture().is_none() {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let layout = self.layout();
+            let [px, py, ..] = layout.panel;
+            let [ix, iy, iw, ih] = layout.image;
+            let origin = display_origin(self.display_id);
+            let rect = [
+                f64::from(origin[0] + px + ix),
+                f64::from(origin[1] + py + iy),
+                f64::from(iw),
+                f64::from(ih),
+            ];
+            ANNOTATING_SELF.store(true, Ordering::Release);
+            if let Some(overlay) = EDITOR.get() {
+                overlay.set_exclude_from_capture(false);
+            }
+            let win = EDITOR_WINDOW.load(Ordering::Acquire);
+            if win != 0 {
+                crate::capture_host::allow_own_window_in_capture(Some(win));
+            }
+            crate::rune_ui::capture_capsule::feed::start_target(
+                crate::capture_host::CaptureTarget::Area { rect },
+            );
+            tx.animated();
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = tx;
     }
 
     fn open_send(&mut self) {
@@ -1011,6 +1051,41 @@ fn poll(s: &mut Editor, now: f64, tx: &mut Tx) -> bool {
 // ─── Opening, exporting, sending ─────────────────────────────────────────────
 
 static EDITOR: OnceLock<OverlayHandle<Editor>> = OnceLock::new();
+static EDITOR_WINDOW: AtomicU32 = AtomicU32::new(0);
+static ANNOTATING_SELF: AtomicBool = AtomicBool::new(false);
+
+fn clear_self_annotate() {
+    if ANNOTATING_SELF.swap(false, Ordering::AcqRel) {
+        crate::capture_host::allow_own_window_in_capture(None);
+        if let Some(overlay) = EDITOR.get() {
+            overlay.set_exclude_from_capture(!crate::capture_host::own_windows_recorded());
+        }
+    }
+}
+
+/// Follows `capture.show_overlays_in_recordings` on the editor overlay.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn show_in_recordings(shown: bool) {
+    if let Some(overlay) = EDITOR.get()
+        && !ANNOTATING_SELF.load(Ordering::Acquire)
+    {
+        overlay.set_exclude_from_capture(!shown);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn display_origin(display_id: Option<u32>) -> [f32; 2] {
+    use scrawl_capture::screens;
+    let displays = screens::displays();
+    let found = display_id
+        .and_then(|id| displays.iter().find(|d| d.id == id))
+        .or_else(|| {
+            screens::pointer()
+                .and_then(|at| screens::index_at(&displays, at))
+                .map(|i| &displays[i])
+        });
+    found.map_or([0.0, 0.0], |d| [d.frame[0] as f32, d.frame[1] as f32])
+}
 
 /// What the microphone chip and Escape ask of the listener.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1038,7 +1113,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
         .options(OverlayOptions {
             placement: Some(OverlayPlacement::FullScreen),
             display: DisplayTarget::UnderPointer,
-            exclude_from_capture: true,
+            exclude_from_capture: !crate::capture_host::own_windows_recorded(),
             input: OverlayInput::Regions,
             keys: KeyPolicy::OnDemand,
             prewarm: cfg!(target_os = "macos"),
@@ -1048,7 +1123,12 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
         .on_key(on_key)
         .poll(poll);
     #[cfg(target_os = "macos")]
-    let spec = spec.on_created(|created| mac_drop::attach(created.window_number));
+    let spec = spec.on_created(|created| {
+        if let Some(window) = created.window_number {
+            EDITOR_WINDOW.store(window, Ordering::Release);
+        }
+        mac_drop::attach(created.window_number);
+    });
     let overlay = app.overlay(spec, Editor::default());
     let handle = overlay.clone();
     overlay.update(move |s, _| s.overlay = Some(handle));
@@ -1176,6 +1256,7 @@ pub(crate) fn open_recording_from_card(
     overlay.update(move |s, tx| {
         *OPEN.lock().unwrap_or_else(|e| e.into_inner()) = None;
         s.load_clip(initial_clip, preview.screen);
+        s.display_id = preview.display_id;
         s.generation = generation;
         s.zoom = Some(zoom::Zoom::new(from));
         if let Some(clip) = &mut s.clip {
@@ -1252,6 +1333,7 @@ pub(crate) fn open_from_card(path: PathBuf, preview: CardPreview, from: From) {
     let file_for_ui = path.clone();
     overlay.update(move |s, tx| {
         s.load(preview_shot, preview.screen);
+        s.display_id = preview.display_id;
         s.zoom = Some(zoom::Zoom::new(from));
         s.file = Some(file_for_ui.clone());
         s.words.clear();

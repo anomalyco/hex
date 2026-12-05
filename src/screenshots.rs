@@ -100,7 +100,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
         PickerRole {
             name: "Hex screenshot picker",
             screen_label: crate::desktop::i18n::tr("Full screen · Click to capture"),
-            exclude_from_capture: true,
+            exclude_from_capture: !crate::capture_host::own_windows_recorded(),
             prewarm: crate::labs::screenshots(),
             created: |window| PICKER_WINDOW.store(window, Ordering::Release),
         },
@@ -111,6 +111,13 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
     dim::install(app);
     let _ = OVERLAYS.set(Overlays { picker, thumbnail });
     crate::capture_host::on_clip_written(recording::written);
+}
+
+/// Follows `capture.show_overlays_in_recordings` on the screenshot picker.
+pub(crate) fn show_in_recordings(shown: bool) {
+    if let Some(overlays) = OVERLAYS.get() {
+        overlays.picker.show_in_recordings(shown);
+    }
 }
 
 /// Opens the picker on an area, unless one is open or Screen Recording is

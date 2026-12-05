@@ -119,8 +119,8 @@ use own_windows::OwnWindowIds;
 pub use own_windows::capsule_pill;
 use own_windows::{CapsulePill, OWN_WINDOWS, own_windows_of};
 pub use own_windows::{
-    OwnWindow, exclude_window, own_windows_recorded, pixels_per_point, record_own_windows,
-    set_capsule_pill,
+    OwnWindow, allow_own_window_in_capture, exclude_window, own_windows_recorded, pixels_per_point,
+    record_own_windows, set_capsule_pill,
 };
 #[cfg(test)]
 use own_windows::{on_pill, panel_origin};

@@ -572,6 +572,14 @@ fn lend(id: u64, lent: Lent) {
     tests::LENT.with(|lent_now| lent_now.borrow_mut().push((id, lent)));
 }
 
+/// Follows `capture.show_overlays_in_recordings` on the thumbnail cards overlay.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn show_in_recordings(shown: bool) {
+    if let Some(cards) = CARDS.get() {
+        cards.set_exclude_from_capture(!shown);
+    }
+}
+
 /// Where card `id`, open in the editor, rests now; none once it's gone.
 fn home(id: u64) -> Option<[f32; 4]> {
     with_home(|home| home.filter(|(at, _)| *at == id).map(|(_, rect)| rect))
@@ -737,7 +745,7 @@ impl Thumbnail {
         }
         .options(rune::OverlayOptions {
             display: rune::DisplayTarget::UnderPointer,
-            exclude_from_capture: true,
+            exclude_from_capture: !crate::capture_host::own_windows_recorded(),
             input: rune::OverlayInput::Regions,
             ..Default::default()
         })
