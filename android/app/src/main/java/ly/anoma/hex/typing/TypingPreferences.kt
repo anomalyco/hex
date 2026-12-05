@@ -123,6 +123,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var holdClick: Boolean
         get() = prefs.getBoolean(HOLD_CLICK, false)
         set(value) { prefs.edit().putBoolean(HOLD_CLICK, value).apply() }
+    /** Labs › Keyboard › Tick while sliding: with Haptics on, a space bar slide (or the Hold space trackpad) ticks for
+     * each character the cursor moves, and a Delete slide for each word its selection gains or loses (#3453). Off by default. */
+    var slideTicks: Boolean
+        get() = prefs.getBoolean(SLIDE_TICKS, false)
+        set(value) { prefs.edit().putBoolean(SLIDE_TICKS, value).apply() }
     /** Labs › Keyboard › Closing quotes take the space: a " or ” typed while a quote is open in the paragraph takes
      * the space before it, however it got there (#3001). Off by default. */
     var closingQuoteTakesSpace: Boolean
@@ -283,6 +288,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val MARKS_TAKE_FIX_SPACE = "marksTakeFixSpace"
         const val MARKS_KEEP_SPACE = "marksKeepSpace"
         const val HOLD_CLICK = "holdClick"
+        const val SLIDE_TICKS = "slideTicks"
         const val CLOSING_QUOTE_TAKES_SPACE = "closingQuoteTakesSpace"
         const val SWIFTKEY_LAYOUT = "swiftKeyLayout"
         const val COMPACT_GERMAN = "compactGerman"

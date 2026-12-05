@@ -70,14 +70,17 @@ internal class CursorSlide(private val target: KeyboardTextTarget, start: Int, e
         right = if (arrows) IntArray(0) else boundaries(afterText, backwards = false)
     }
 
-    fun moveTo(characters: Int) {
+    /** Moves to [characters] from the origin; true when the cursor moved (false at the text's start or end, or
+     * already there). With arrow keys the text's ends can't be read, so any step counts as a move. */
+    fun moveTo(characters: Int): Boolean {
         if (arrows) {
+            if (characters == at) return false
             while (at > characters) { target.sendKey(KeyEvent.KEYCODE_DPAD_LEFT); at-- }
             while (at < characters) { target.sendKey(KeyEvent.KEYCODE_DPAD_RIGHT); at++ }
-            return
+            return true
         }
         val next = characters.coerceIn(-left.size, right.size)
-        if (next == at) return
+        if (next == at) return false
         at = next
         when {
             next < 0 -> {
@@ -90,6 +93,7 @@ internal class CursorSlide(private val target: KeyboardTextTarget, start: Int, e
             }
             else -> target.setSelection(originStart, originEnd)
         }
+        return true
     }
 
     private companion object {
