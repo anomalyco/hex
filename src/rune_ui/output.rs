@@ -514,7 +514,6 @@ fn labeled(p: Paint, key: &str, title: &str, hint: &str, rows: Vec<CardRow>) -> 
         .child(
             row()
                 .key("header-row")
-                .mx(METRICS.row_px)
                 .gap(8.0)
                 .center_y()
                 .child(p.section_label(title).grow(1.0))

@@ -10,9 +10,13 @@ use rune_kit::ScrollBar;
 use super::Ui;
 use super::controls::{DESCRIPTION, METRICS, Paint};
 
-/// How far boxes (fields, row fills, the card) hang past the gutter, so the
-/// text inside them lands on the title's edge.
-pub(super) const HANG: f32 = METRICS.gutter - METRICS.row_px;
+/// The page's edge: where the search field, row fills, and the pane title
+/// start, and where the detail's last action ends under the header's.
+pub(super) const HANG: f32 = METRICS.edge();
+/// A list row's text inset inside its fill: where the search field's icon
+/// sits inside the field (the kit's 8 pt padding and the glyph's own 2), so
+/// the icon, the group labels, and the rows share one left edge.
+pub(super) const ROW_X: f32 = 10.0;
 /// The list column's width, its hanging edge included.
 const LIST_W: f32 = METRICS.list_w;
 /// How far a list fades as rows slide under the search field.
@@ -22,11 +26,13 @@ const LIST_FADE: (f32, f32) = (18.0, 28.0);
 const PANE_THUMB: f32 = 4.0;
 const PANE_THUMB_HOVER: f32 = 6.0;
 /// The list column's inset on both sides, so row fills sit as far from the
-/// divider as from the panel's edge and row text lands on the title's rail.
+/// divider as from the panel's edge, under the title.
 const LIST_X: f32 = HANG;
-/// The detail's inset: the gutter, so its right edge matches the header's
-/// actions and its text rail matches the title's rhythm.
+/// The detail's inset from the divider.
 const DETAIL_X: f32 = METRICS.gutter;
+/// The detail's inset from the panel's right edge: the page's edge, so its
+/// last action ends where the header's does.
+const DETAIL_END: f32 = HANG;
 /// From the rule under the header to the search field and the detail's title.
 pub(super) const BODY_TOP: f32 = 16.0;
 /// The search field's height (the kit's `TextInput`). The detail's first row
@@ -68,7 +74,8 @@ pub(super) fn body(p: Paint, key: &str, list: El, detail: El) -> El {
                     .grow(1.0)
                     .shrink()
                     .min_w(0.0)
-                    .px(DETAIL_X)
+                    .pl(DETAIL_X)
+                    .pr(DETAIL_END)
                     .pt(BODY_TOP)
                     .clip_soft(0.0)
                     .child(detail),
@@ -112,8 +119,8 @@ pub(super) fn notices(children: Vec<El>) -> El {
         .children(children)
 }
 
-/// A group heading inside a list (a task, a day), on the rows' text rail
-/// over any leading icons, as section labels sit over settings rows.
+/// A group heading inside a list (a task, a day), on the rows' text edge
+/// over any leading icons, under the search field's icon.
 pub(super) fn group(p: Paint, key: &str, label: &str, first: bool) -> El {
     text(label)
         .key(key)
@@ -121,7 +128,7 @@ pub(super) fn group(p: Paint, key: &str, label: &str, first: bool) -> El {
         .level(3)
         .font(p.k.ty.small_medium)
         .color(p.faint())
-        .px(METRICS.row_px)
+        .px(ROW_X)
         .pt(if first { 0.0 } else { 16.0 })
         .pb(6.0)
 }
@@ -249,7 +256,7 @@ pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) ->
         .label(item.title)
         .description(described)
         .min_h(METRICS.item_h)
-        .px(METRICS.row_px)
+        .px(ROW_X)
         .py(8.0)
         .gap(LEADING_GAP)
         .items_start()
@@ -305,7 +312,7 @@ pub(super) fn card_header(title: El, meta: Vec<El>, actions: Vec<El>) -> El {
 /// A detail's utility bar: what the item is on the left, its quiet actions
 /// on the right. The bar is as tall as the search field and starts where it
 /// does, so both sides of the divider share one centre line, and the last
-/// action ends on the gutter, under the pane header's. The title is left to
+/// action ends on the page's edge, under the pane header's. The title is left to
 /// the document under it.
 pub(super) fn utility_bar(meta: Vec<El>, actions: Vec<El>) -> El {
     row()
@@ -441,7 +448,15 @@ pub(super) fn card_scroll(p: Paint, key: &str, content: El) -> El {
 pub(super) fn card_scroll_sticky(p: Paint, key: &str, content: El, stick_bottom: bool) -> El {
     // The viewport spans the detail's whole width, so its bar runs down the
     // panel's right edge; the content keeps the detail's inset.
-    faded_body_sticky(p.k, key, content.px(DETAIL_X), LIST_FADE, stick_bottom).mx(-DETAIL_X)
+    faded_body_sticky(
+        p.k,
+        key,
+        content.pl(DETAIL_X).pr(DETAIL_END),
+        LIST_FADE,
+        stick_bottom,
+    )
+    .ml(-DETAIL_X)
+    .mr(-DETAIL_END)
 }
 
 /// The window's faded scroll body (`super::faded_body`); with
@@ -512,7 +527,7 @@ pub(super) fn scroll_gutter(k: &rune_kit::Kit) -> f32 {
 /// The right inset a row's hover actions take: the row's own padding already
 /// clears the bar, so their right edge stays on the text's edge.
 pub(super) fn row_action_inset(p: Paint) -> f32 {
-    (scroll_gutter(p.k) - METRICS.row_px).max(0.0)
+    (scroll_gutter(p.k) - ROW_X).max(0.0)
 }
 
 /// A quiet empty state: an icon, a short title, and at most one line.

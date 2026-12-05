@@ -63,11 +63,11 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
     let query = store.query();
     let newest = rows.iter().map(|row| row.lab.added()).max().unwrap_or(0);
     let is_new = |row: &Row| newest > 0 && row.lab.added() == newest;
-    // Cards hang `row_px` past the gutter, as a settings page's do; headings
-    // and the footer stay on it.
+    // Headings, cards, and the footer share the page's edge, as a settings
+    // page's do.
     let mut content = col()
         .key("content")
-        .px(METRICS.gutter - METRICS.row_px)
+        .px(METRICS.edge())
         .gap(METRICS.section_gap);
     let browsing = store.tab == Tab::Discover && store.group.is_none() && query.is_empty();
     // Labs in New in Labs aren't repeated in the grid below.
@@ -80,7 +80,7 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         if !featured.is_empty() {
             content = content.child(
                 section("new")
-                    .child(heading(p, "new-heading", tr("New in Labs")).mx(METRICS.row_px))
+                    .child(heading(p, "new-heading", tr("New in Labs")))
                     .child(pair(
                         "featured",
                         featured
@@ -206,11 +206,7 @@ fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
         .center_y()
         .child(heading(p, "label", name).a11y_hidden());
     if filtering {
-        return header
-            .role("heading")
-            .level(2)
-            .label(name)
-            .mx(METRICS.row_px);
+        return header.role("heading").level(2).label(name);
     }
     header = header
         .child(
@@ -235,7 +231,7 @@ fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
         .role("none")
         .mt(-2.0)
         .mb(-2.0)
-        .ml(METRICS.row_px - 4.0)
+        .ml(-4.0)
         .child(header.px(4.0).py(2.0))
 }
 
@@ -253,7 +249,7 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
     let all = tr("All");
     let mut bar = row()
         .key("chips")
-        .px(METRICS.gutter)
+        .px(METRICS.edge())
         // As much room under the chips as over them, so the first heading
         // doesn't crowd the row.
         .py(super::super::list_detail::BODY_TOP)
@@ -266,7 +262,7 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
             groups.push((group, CHIP_GAP + pill_width(group::name(group))));
         }
     }
-    let mut room = width - 2.0 * METRICS.gutter - pill_width(all);
+    let mut room = width - 2.0 * METRICS.edge() - pill_width(all);
     let overflow = groups.iter().map(|g| g.1).sum::<f32>() > room;
     if overflow {
         room -= CHIP_GAP + frame + label_width(&more);
@@ -495,7 +491,6 @@ fn footer(p: Paint) -> El {
         .key("restart-onboarding");
     row()
         .key("footer")
-        .mx(METRICS.row_px)
         .gap(8.0)
         .center_y()
         .child(

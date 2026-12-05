@@ -79,13 +79,17 @@ by a Rune overlay's compositor on every OS, hand-tuned in HUD Lab.
 
 Base 4 pt. Allowed steps: **2** (title to its description, row to row), **4, 8,
 12, 16, 24, 32, 48**. 6, 10, and 14 exist only as derived concentric capsule
-values and inside kit controls. Two rails per side govern the window: card edge
-(16) and text/control rail (32). Modals reuse the same rails.
+values and inside kit controls. Two rails per side govern the window: the page's
+edge (16), where the pane title, the header's actions, section labels, cards,
+and fields sit, and the text rail (32), where a row's icon, text, and control
+sit inside its card. A modal keeps its title, labels, and footer on the text
+rail. A list + detail row's text sits 10 in from its fill, under the search
+field's icon (the kit field's own inset).
 
 | Token | Value | Use |
 |---|---:|---|
-| `METRICS.gutter` | 32 | Text rail: pane title, section labels, row text, modal titles and footers |
-| `METRICS.row_px` | 16 | Row inset inside cards; card edge = `gutter - row_px` (16) |
+| `METRICS.gutter` | 32 | Text rail: row icons, text, and controls inside cards; modal titles, labels, and footers |
+| `METRICS.row_px` / `edge()` | 16 / 16 | Row inset inside cards; the page's edge = `gutter - row_px`: pane title, header actions, section labels, cards, fields |
 | `METRICS.section_gap` | 24 | Between sections on a page |
 | `METRICS.label_gap` | 8 | Section label to its card |
 | `METRICS.header_h` | 52 | Pane header height |
@@ -174,8 +178,8 @@ These live in [`rune_ui/controls.rs`](../src/rune_ui/controls.rs) and
 
 | Job | Piece |
 |---|---|
-| Settings page (the gutter and the rhythm between sections) | `page` (cards hang `row_px` past the gutter so row text sits on the title's edge) or `bare_page` (free-standing content on the gutter); their numbers are `METRICS`, the one set of layout tokens |
-| Settings card, titled card, a card whose label line carries a control | `card`, `section`, `section_with` (a status, an add button). Every setting shows under a titled section: no pane folds settings behind an Advanced link |
+| Settings page (the gutter and the rhythm between sections) | `page` (labels and cards on the page's edge, under the title; row text `row_px` inside) or `bare_page` (free-standing content on the page's edge); their numbers are `METRICS`, the one set of layout tokens |
+| Settings card, titled card, a card whose label line carries a control | `card`, `section`, `section_with` (a status, an add button; `modal_section_with` in a modal, on its text rail). Every setting shows under a titled section: no pane folds settings behind an Advanced link |
 | Settings row (title, description, control) | `setting_row`, `described_row`, `link_row` (a one-line link under the title, at the plain row height), `toggle_row`; a row that toggles shows `row_switch`; any other row pressed as a whole: `pressable_row`; a row led by something other than a line icon (a step's number in `lists::step_badge`, an app's icon, a status dot) wraps it in `lists::lead_mark`, so its title starts where an icon row's does; a how-to's numbered steps are `step_row` |
 | A few exclusive choices / a dropdown | `segmented`, `select` (the value and a chevron, no field, in rows and modals alike) |
 | A value whose choices open in a sheet, not a menu | `sheet_button` (the value and a trailing chevron) |
@@ -188,7 +192,7 @@ These live in [`rune_ui/controls.rs`](../src/rune_ui/controls.rs) and
 | Wrapped text | Rune's pretty wrapping is on for every window (`rune::text::set_pretty_wrap`, set in `rune_ui::build` and `offscreen::runtime`), so no paragraph ends on a lone short word. Text cut with `max_lines` wraps greedily, so show a description whole where it fits; text that grows while it's read opts out with `wrap_greedy` |
 | Text entry saved when typing pauses | `text_field` |
 | Keyboard highlight in a search popover | `Highlight` |
-| List + detail (Commands, Meetings, History) | `list_detail`: `list_column` (search over the rows, on the title's edge, no divider) and `item` rows (no hover fill, time on the right, a hover action in its place via `row_action`), grouped by `group`; the selected item in `body`'s raised card with `card_header`, `card_title`, `meta_text`, `ghost_icon` actions (muted glyphs, the look of `quiet_action`; the last glyph ends on the control rail), `card_scroll`, and `facts`; `empty_state` for nothing to show |
+| List + detail (Commands, Meetings, History) | `list_detail`: `list_column` (search over the rows, starting under the title, no divider; group labels and row text start under the search icon) and `item` rows (no hover fill, time on the right, a hover action in its place via `row_action`), grouped by `group`; the selected item in `body`'s raised card with `card_header`, `card_title`, `meta_text`, `ghost_icon` actions (muted glyphs, the look of `quiet_action`; the last glyph ends on the control rail), `card_scroll`, and `facts`; `empty_state` for nothing to show |
 | List + detail (Activity) | `split` with `list_row`, `group_label`, `detail_header`, `detail_title`, `section_label`, `fact` |
 | Keyboard-selectable list (sidebar, list + detail, picker languages) | `source_list` around rows made with `list_row` or `source_item` |
 | Nothing to show, errors | `message`, `placeholder`, `error_panel` |

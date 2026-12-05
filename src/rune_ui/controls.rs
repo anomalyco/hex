@@ -38,18 +38,18 @@ pub(super) const DEVICE_SELECT_WIDTH: f32 = 320.0;
 const COPY_MIN_WIDTH: f32 = 100.0;
 
 /// A settings page's and split pane's measurements: raised cards of rows under
-/// muted labels. The title, section labels, and row text share the gutter;
-/// cards hang outward by `row_px` on both sides, so row controls end where the
-/// title bar's actions do.
+/// muted labels. The title, section labels, cards, and fields share one edge
+/// ([`Metrics::edge`]) on each side, where the title bar's actions end too;
+/// row text sits `row_px` inside its card, on the gutter.
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 pub(super) struct Metrics {
-    /// The page's text edge: the title's, section labels', and rows'.
+    /// The text edge inside cards: a row's icon, text, and control.
     pub(super) gutter: f32,
     pub(super) section_gap: f32,
     /// From a section label to its card.
     pub(super) label_gap: f32,
-    /// A row's text inset inside its card, and how far cards hang past the
+    /// A row's text inset inside its card: from the page's edge to the
     /// gutter.
     pub(super) row_px: f32,
     pub(super) row_h: f32,
@@ -98,8 +98,9 @@ pub(super) const METRICS: Metrics = Metrics {
     setup_w: 480.0,
 };
 
-/// Standard modal sheet widths. A modal is a small page and reuses the page's
-/// rails: card edge at `gutter - row_px` (16), title and footer on `gutter` (32).
+/// Standard modal sheet widths. A modal keeps its title, labels, and footer
+/// on its rows' text rail: card edge at `gutter - row_px` (16), title, labels,
+/// and footer on `gutter` (32).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ModalWidth {
     /// Sounds, Dictation stats.
@@ -198,18 +199,24 @@ const _: () = assert!(CAPSULE.inner(CAPSULE.row_inset) == 8.0); // radius.lg
 const _: () = assert!(CAPSULE.inner(CAPSULE.button_inset) == 8.0); // radius.lg
 const _: () = assert!(CAPSULE.text_rail() == METRICS.row_px);
 
-/// A settings page's column of sections: cards hang `row_px` past the
-/// gutter, so their rows' text lands on it.
-pub(super) fn page(key: &str) -> El {
-    col()
-        .key(key)
-        .px(METRICS.gutter - METRICS.row_px)
-        .gap(METRICS.section_gap)
+impl Metrics {
+    /// The page's edge: where the pane title, section labels, cards, and
+    /// fields start, and where the header's actions end.
+    pub(super) const fn edge(self) -> f32 {
+        self.gutter - self.row_px
+    }
 }
 
-/// A page of free-standing content with no cards, on the gutter itself.
+/// A settings page's column of sections, on the page's edge: labels and
+/// cards start on it, and rows' text sits `row_px` inside.
+pub(super) fn page(key: &str) -> El {
+    col().key(key).px(METRICS.edge()).gap(METRICS.section_gap)
+}
+
+/// A page of free-standing content with no cards, on the page's edge as
+/// the title is.
 pub(super) fn bare_page(key: &str) -> El {
-    col().key(key).px(METRICS.gutter).gap(METRICS.section_gap)
+    col().key(key).px(METRICS.edge()).gap(METRICS.section_gap)
 }
 
 /// Everything a control needs to paint itself.
@@ -337,20 +344,42 @@ pub(super) fn section(p: Paint, key: &str, title: &str, rows: Vec<impl Into<Card
     col()
         .key(key)
         .gap(METRICS.label_gap)
-        .child(p.section_label(title).mx(METRICS.row_px))
+        .child(p.section_label(title))
         .child(card(p, "card", rows))
 }
 
-/// A [`section`] with a control on its label's line (Advanced, Add). The
+/// A [`section`] with a control on its label's line (a status, Add). The
 /// line keeps the label's height, so a taller control overhangs it rather
-/// than pushing the card down, and the control ends where the rows'
-/// controls do.
+/// than pushing the card down, and the control ends on the card's edge.
 pub(super) fn section_with(
     p: Paint,
     key: &str,
     title: &str,
     accessory: El,
     rows: Vec<impl Into<CardRow>>,
+) -> El {
+    section_line(p, key, title, accessory, rows, 0.0)
+}
+
+/// A [`section_with`] in a modal, whose label line sits on the modal's text
+/// rail, under its title.
+pub(super) fn modal_section_with(
+    p: Paint,
+    key: &str,
+    title: &str,
+    accessory: El,
+    rows: Vec<impl Into<CardRow>>,
+) -> El {
+    section_line(p, key, title, accessory, rows, METRICS.row_px)
+}
+
+fn section_line(
+    p: Paint,
+    key: &str,
+    title: &str,
+    accessory: El,
+    rows: Vec<impl Into<CardRow>>,
+    inset: f32,
 ) -> El {
     col()
         .key(key)
@@ -359,7 +388,7 @@ pub(super) fn section_with(
             row()
                 .key("header-row")
                 .h(SECTION_LABEL_LINE)
-                .mx(METRICS.row_px)
+                .mx(inset)
                 .gap(8.0)
                 .center_y()
                 .child(p.section_label(title).grow(1.0))

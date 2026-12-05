@@ -567,7 +567,15 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     if ui.settings.capture.enabled || ui.settings.labs.screenshots {
         actions.push(types(ui, p, layer));
     }
-    actions.extend(header_actions(ui, p));
+    let more = header_actions(ui, p);
+    if more.is_empty()
+        && let Some(menu) = actions.pop()
+    {
+        // Last in the header: its chevron, not its hover fill, ends on the
+        // page's edge, over the detail's last action.
+        actions.push(menu.mr(-8.0));
+    }
+    actions.extend(more);
     let all_rows = rows(ui);
     let n = all_rows.len();
     let searching = !ui.history.search.text.trim().is_empty();

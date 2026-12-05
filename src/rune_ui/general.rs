@@ -14,7 +14,7 @@ use rune_kit::{Placement, Select, SelectAppearance};
 #[cfg(target_os = "macos")]
 use super::controls::icon_button;
 use super::controls::{
-    self, ButtonKind, CardRow, DEVICE_SELECT_WIDTH, KeySize, METRICS, Paint, card, folding,
+    self, ButtonKind, CardRow, DEVICE_SELECT_WIDTH, KeySize, Paint, card, folding,
     icon_described_row, icon_row, icon_toggle_row, key_tray, keycap, note, pressable_row,
     quiet_button, row_switch, value_button, value_font,
 };
@@ -1145,7 +1145,8 @@ pub(super) fn disclosure_link(
         .expanded(open)
         .h(18.0)
         .px(6.0)
-        .ml(METRICS.row_px - 6.0)
+        // The label, not its hover fill, starts on the page's edge.
+        .ml(-6.0)
         .gap(2.0)
         .center_y()
         .self_start()
