@@ -255,7 +255,16 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
             s.shown = false;
             s.placed = None;
             s.scene = Scene::default();
+            s.drawing = false;
+            s.pointer = [0.0; 2];
+            s.pressed_at = [0.0; 2];
             if let Some(overlay) = &s.overlay {
+                overlay.release_keys();
+                overlay.set_input(if s.xwayland {
+                    rune::OverlayInput::Regions
+                } else {
+                    rune::OverlayInput::None
+                });
                 overlay.hide();
             }
             return true;
@@ -263,7 +272,7 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
         return false;
     };
     let telemetry = &source.telemetry;
-    let ink = telemetry.ink_snapshot();
+    let ink = visible_snapshot(telemetry, source.now_ms());
     let tip = telemetry.shift_held.load(Ordering::Acquire).then(|| {
         *telemetry
             .pointer_screen
@@ -316,6 +325,8 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
             // (see `asks_for_keys`).
             if drawing && asks_for_keys(s.xwayland) {
                 overlay.request_keys();
+            } else if !drawing {
+                overlay.release_keys();
             }
         }
         if let Some(changed) = ON_DRAWING.get() {
@@ -358,6 +369,53 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
     }
     s.scene = scene;
     changed
+}
+
+fn visible_strokes(
+    strokes: &[scrawl_capture::model::Stroke],
+    now_ms: u64,
+) -> Vec<scrawl_capture::model::Stroke> {
+    strokes
+        .iter()
+        .filter(|stroke| {
+            now_ms.saturating_sub(stroke.t1)
+                < if stroke.laser {
+                    TAIL_MS
+                } else {
+                    INK_HOLD_MS + INK_FADE_MS
+                }
+        })
+        .cloned()
+        .collect()
+}
+
+/// The recording keeps every stroke for export; the overlay needs only
+/// those still visible. Filter while borrowed, before cloning their points.
+fn visible_snapshot(
+    telemetry: &scrawl_capture::capture::SharedCaptureTelemetry,
+    now_ms: u64,
+) -> InkSnapshot {
+    InkSnapshot {
+        target: *telemetry
+            .target_frame
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()),
+        strokes: visible_strokes(
+            &telemetry.strokes.lock().unwrap_or_else(|e| e.into_inner()),
+            now_ms,
+        ),
+        live: telemetry
+            .live_ink
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+        laser: telemetry
+            .active_laser
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+        glow: telemetry.start_glow.load(Ordering::Acquire),
+    }
 }
 
 /// Moves the pen to the output the portal records, when it names one: the
@@ -803,6 +861,29 @@ pub(crate) mod tests {
             assert!(last - now < 0.06, "ink fades {last} → {now} at {ms} ms");
             last = now;
         }
+    }
+
+    #[test]
+    fn overlay_profile_expired_stroke_payload() {
+        let points = wave([0.1, 0.5], [0.9, 0.5], 240, 0.1);
+        let strokes = (0..1_200)
+            .map(|i| stroke(&points, i * 1_000, 1, i % 2 == 0))
+            .collect::<Vec<_>>();
+        let bytes = |strokes: &[Stroke]| {
+            strokes
+                .iter()
+                .map(|s| s.pts.len() * size_of::<i32>())
+                .sum::<usize>()
+        };
+        let before = bytes(&strokes);
+        let after = bytes(&visible_strokes(&strokes, 1_202_000));
+        assert_eq!((before, after), (3_456_000, 0));
+        for now in [0, 1_000, 1_200, 10_000, 1_200_000, 1_202_000] {
+            let full = snapshot(strokes.clone(), None, false);
+            let filtered = snapshot(visible_strokes(&strokes, now), None, false);
+            assert_eq!(Scene::at(&full, now, None), Scene::at(&filtered, now, None));
+        }
+        eprintln!("METRIC overlay.stroke_point_bytes_per_poll full={before} visible={after}");
     }
 
     #[test]

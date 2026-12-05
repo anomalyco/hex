@@ -38,14 +38,6 @@ pub(super) const REST_PX: f32 = CAPSULE.text_rail();
 /// as the time's last digit does from the right.
 pub(super) const REST_PL: f32 = REST_PX - FIELD_TUCK;
 pub(super) const FIELD_TUCK: f32 = 4.0;
-/// No red dot before the time: the live waveform already says it records.
-pub(super) const SHOWS_REC_DOT: bool = false;
-/// The dot and its gap before the time, when it shows.
-pub(super) const DOT_ROOM: f32 = if SHOWS_REC_DOT {
-    REC_DOT + METER_GAP
-} else {
-    0.0
-};
 /// Between the listening field and the time.
 pub(super) const METER_GAP: f32 = 6.0;
 /// "00:00" in `Paint::clock()` (13 pt tabular medium), reserved as an exact
@@ -54,13 +46,10 @@ pub(super) const TIMER_TEXT_WIDTH: f32 = 38.0;
 /// Extra width when `format_elapsed` steps from `MM:SS` to `H:MM:SS`
 /// (`0:00:00`: one tabular hour digit and a second colon).
 pub(super) const TIMER_HOUR_WIDTH: f32 = 12.0;
-/// `TIMER_TEXT_WIDTH` plus the recording dot and its gap before it.
-pub(super) const TIMER_WIDTH: f32 = TIMER_TEXT_WIDTH + DOT_ROOM;
+pub(super) const TIMER_WIDTH: f32 = TIMER_TEXT_WIDTH;
 /// The fewest points the listening field is drawn across, used at rest beside
 /// a header notice so `"Microphone is silent"` and `"1:00:55"` fit whole.
 pub(super) const NOTICE_FIELD_WIDTH: f32 = 40.0;
-/// The recording dot before the elapsed time, a status dot's size.
-pub(super) const REC_DOT: f32 = 8.0;
 /// The open recording pill and the ready panel.
 pub(super) const PANEL_WIDTH: f32 = CAPSULE.panel_w;
 pub(super) const PANEL_RADIUS: f32 = CAPSULE.radius;

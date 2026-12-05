@@ -33,6 +33,34 @@ const KEYCAP_INSET: f32 = (toolbar::TOOL_H - KEYCAP) * 0.5;
 #[cfg(target_os = "macos")]
 const PURPOSE_PX: f32 = 12.0;
 
+/// These three labels change only with the UI language. In particular the
+/// 10 Hz dock poll must not reshape them to rediscover an unchanged width.
+#[cfg(target_os = "macos")]
+fn label_widths() -> [f32; 3] {
+    type Cached = Option<([&'static str; 3], [f32; 3])>;
+    thread_local! {
+        static WIDTHS: std::cell::RefCell<Cached> = const { std::cell::RefCell::new(None) };
+    }
+    let labels = [tr("Screenshot"), tr("Record"), tr("Annotate")];
+    WIDTHS.with_borrow_mut(|cached| {
+        if let Some((saved, widths)) = cached
+            && *saved == labels
+        {
+            return *widths;
+        }
+        let widths = std::array::from_fn(|i| {
+            let style = if i == 2 {
+                Paint::new(true, 2.0).row_title()
+            } else {
+                surface::medium()
+            };
+            surface::measure(labels[i], style).ceil()
+        });
+        *cached = Some((labels, widths));
+        widths
+    })
+}
+
 #[cfg(not(target_os = "macos"))]
 pub(super) fn bar(_p: Paint, _s: &PickerState, _bar: &Bar) -> El {
     el()
@@ -48,8 +76,9 @@ pub(super) fn bar_width(bar: &Bar) -> f32 {
     if !bar.annotate {
         return w;
     }
-    let shot_w = surface::measure(tr("Screenshot"), surface::medium()).ceil() + 2.0 * PURPOSE_PX;
-    let rec_w = surface::measure(tr("Record"), surface::medium()).ceil() + 2.0 * PURPOSE_PX;
+    let [shot, record, annotate] = label_widths();
+    let shot_w = shot + 2.0 * PURPOSE_PX;
+    let rec_w = record + 2.0 * PURPOSE_PX;
     w += group_step + 2.0 * toolbar::TRACK_PAD + shot_w + rec_w;
     if bar.purpose == Purpose::Record {
         let wave_w = if bar.system_audio {
@@ -59,9 +88,7 @@ pub(super) fn bar_width(bar: &Bar) -> f32 {
         };
         w += group_step + 16.0 + toolbar::ICON + wave_w + 4.0 + toolbar::CHEVRON;
     }
-    let row_title = Paint::new(true, 2.0).row_title();
-    let annotate_w =
-        2.0 * KEYCAP_INSET + KEYCAP + surface::measure(tr("Annotate"), row_title).ceil() + 12.0;
+    let annotate_w = 2.0 * KEYCAP_INSET + KEYCAP + annotate + 12.0;
     w + group_step + annotate_w
 }
 
