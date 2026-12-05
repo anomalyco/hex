@@ -241,6 +241,7 @@ mod tests {
     fn recorded(stopping: bool) -> MeetingMenuState {
         MeetingMenuState::Recording {
             started: Instant::now(),
+            started_at_ms: 1_700_000_000_000,
             id: "1700000000000".into(),
             title: "Design sync".into(),
             chapters: Vec::new(),

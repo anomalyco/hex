@@ -5,7 +5,6 @@
 //! here too.
 
 use std::sync::Mutex;
-use std::time::Instant;
 
 use crate::meeting::watcher::{ControllerEvent, MeetingMenuState};
 
@@ -30,14 +29,7 @@ pub(crate) fn mirror(state: &mut MeetingMenuState, event: &ControllerEvent) {
     match event {
         ControllerEvent::Starting(_) => *state = MeetingMenuState::Starting { stopping: false },
         ControllerEvent::RecordingStarted { id, title, .. } => {
-            *state = MeetingMenuState::Recording {
-                started: Instant::now(),
-                id: id.clone(),
-                title: title.clone(),
-                chapters: Vec::new(),
-                warning: None,
-                stopping: false,
-            };
+            *state = MeetingMenuState::recording_started(id.clone(), title.clone());
         }
         ControllerEvent::SourceWarning { warning } => state.source_warning(*warning),
         ControllerEvent::Retitled { title } => {

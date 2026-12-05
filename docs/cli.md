@@ -620,6 +620,9 @@ meeting.state       idle | starting | recording | stopping | transcribing
 meeting.id          the recording's meeting id while recording or stopping (and, with Labs ›
                     Meeting events for other apps on, while transcribing), else null;
                     older Hex omits it
+meeting.started_at_ms  Unix epoch milliseconds the recording started, the same on every poll,
+                    while recording or stopping with Labs › Meeting status in the API on;
+                    absent otherwise
 meeting.transcription  {"transcribed_ms", "total_ms"} while transcribing with Labs › Meeting
                     status in the API on and audio left to read; absent otherwise
 model               the saved selection; installed is about that model

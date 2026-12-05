@@ -1448,6 +1448,7 @@ mod tests {
         let recording_state =
             |title: &str, chapters, warning, stopping| MeetingMenuState::Recording {
                 started,
+                started_at_ms: 1_700_000_000_000,
                 id: "1".into(),
                 title: title.into(),
                 chapters,
@@ -1646,6 +1647,7 @@ mod tests {
         use crate::meeting::watcher::MeetingMenuState;
         let recording = MeetingMenuState::Recording {
             started: std::time::Instant::now() - std::time::Duration::from_secs(754),
+            started_at_ms: 1_700_000_000_000,
             id: "1".into(),
             title: "Team sync".into(),
             chapters: Vec::new(),
