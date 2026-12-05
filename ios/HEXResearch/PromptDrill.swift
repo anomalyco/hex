@@ -13,19 +13,19 @@ nonisolated enum PromptDrill {
     }
     // Independently authored, non-sensitive words. Holdout tokens never enter a training pack.
     static let packs: [Pack] = [
-        .init(id: "core", title: "English QWERTY", hint: "Type each word naturally.",
+        .init(id: "core", title: "QWERTY", hint: "Type each word naturally, then tap space.",
               train: ["quick", "brown", "jump", "velvet", "water"],
               holdout: ["bright", "cloud", "frost", "jungle", "moss"]),
-        .init(id: "accuracy", title: "Fast thumbs", hint: "Keep your usual speed. Don’t repair a miss.",
+        .init(id: "accuracy", title: "Fast thumbs", hint: "Keep your usual speed. Don’t fix a miss.",
               train: ["minimum", "parallel", "rhythm", "necessary", "separate"],
               holdout: ["millennium", "accommodate", "committee", "occurred", "liaison"]),
-        .init(id: "swipe", title: "Swipe paths", hint: "Swipe once per word, then finish the word.",
+        .init(id: "swipe", title: "Swipe", hint: "Swipe each word in one stroke, then tap space.",
               train: ["people", "question", "zigzag", "always", "tomorrow"],
               holdout: ["knowledge", "yesterday", "awkward", "puzzle", "withdraw"]),
-        .init(id: "bilingual", title: "Switch languages", hint: "Alternate English with es, de, fr and nb. Use the space bar to switch.",
+        .init(id: "bilingual", title: "Bilingual", hint: "English mixed with Spanish, German, French and Norwegian.",
               train: ["hello", "gracias", "garden", "danke", "morning", "bonjour", "evening", "takk"],
               holdout: ["welcome", "mañana", "flower", "straße", "sunrise", "bientôt", "winter", "blå"]),
-        .init(id: "oov", title: "Developer words", hint: "Keep spelling and capitals. Watch autocorrect.",
+        .init(id: "oov", title: "Code", hint: "Keep the exact spelling and capitals. Watch autocorrect.",
               train: ["camelCase", "serde", "bunx", "useMemo", "xcodegen"],
               holdout: ["snake_case", "tokio", "useEffect", "rustfmt", "swiftlint"]),
     ]
@@ -132,6 +132,12 @@ nonisolated enum PromptDrill {
 }
 
 nonisolated struct ResearchSummary {
+    /// Prompted words with a known target; 0 for a free-typing session.
+    var words = 0
+    /// Finger-downs across every event.
+    var touches = 0
+    /// First touch to last, in milliseconds.
+    var durationMS = 0
     var offsetPoints: Double?
     var swipeTop1: Int = 0
     var swipeTop4: Int = 0
@@ -143,7 +149,11 @@ nonisolated struct ResearchSummary {
     init(_ payload: KeyboardTouchPayload, vocabulary: PromptDrill.Vocabulary? = nil, tapDecodeUs: [Int] = []) {
         var offsets: [Double] = []
         var decode = tapDecodeUs
+        let times = payload.events.flatMap(\.touches).map(\.tRelMs)
+        durationMS = (times.max() ?? 0) - (times.min() ?? 0)
         for event in payload.events {
+            if event.vocabRef != nil { words += 1 }
+            touches += event.touches.filter { $0.phase == .began }.count
             if let swipe = event.swipe {
                 decode.append(swipe.decodeUs)
                 // Only known prompt targets support accuracy denominators.

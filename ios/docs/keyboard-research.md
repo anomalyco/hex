@@ -40,7 +40,7 @@ scripts/audit-ios-privacy.sh --source-only
 scripts/audit-ios-privacy.sh /path/to/HEX.app
 ```
 
-## First sprint on an iPhone
+## First round on an iPhone
 
 1. Install the development-signed `HEXResearch.app`. With an unlocked, paired
    iPhone, the install command for the fetched build is:
@@ -53,26 +53,42 @@ scripts/audit-ios-privacy.sh /path/to/HEX.app
    Developer Mode and an Apple development profile covering that device are required.
    Unsigned simulator builds cannot be installed on an iPhone.
 
-2. Add **Hex Research Keyboard** in Settings → General → Keyboard → Keyboards.
-   Allow Full Access so the extension can write local files to the shared App Group.
-3. Open **Hex Research**, enable local typing logs, choose a pack, and start.
-   Use the globe key to select **Hex Research Keyboard** in the native text input.
-4. Type or swipe one word, then tap **Finish word**. **Finish sprint** dismisses
-   the keyboard and reads its flushed log. Missing touches or incomplete writes
-   fail closed; **Read sprint again** retries the file read without sending.
-   Empty input cannot finish a word. Windowed exports ignore fingers already down
-   at the start and discard fingers still down at the end, retaining only complete
-   gestures; at least one complete gesture must remain.
-5. Inspect the measured summary, then **Preview & drop to Crucible**. Export
-   locally or explicitly approve the request. No upload happens on completion,
-   app launch, backgrounding, or opening a preview.
-6. Turn local logging off when finished. The existing raw day files remain local,
-   with their existing 14-day retention and Delete all control.
+2. Open **Hex Research**. Until setup is done it shows a two-step checklist that
+   checks itself off from live state and shows only the step that's missing:
+   - **Turn on the keyboard.** **Open iOS Settings** goes to the app's page; tap
+     Keyboards, turn on **Hex Research Keyboard** and **Allow Full Access** (so the
+     extension can write local files to the shared App Group). Back in the app,
+     switch to the keyboard once in the try box with the globe key; it confirms
+     Full Access itself (`KeyboardSetupMonitor`).
+   - **Connect uploads** (optional). Scan the invite QR, **Paste invite link**, or
+     **Type it in instead**; every path ends in the receiver confirmation below.
+     **Skip, practice without uploading** keeps rounds on the iPhone.
+3. Choose a pack (QWERTY, Fast thumbs, Swipe, Bilingual, Code) and tap **Start
+   training**. Starting turns on local typing logs; the home screen says so before
+   the tap, and **Settings › Record typing logs** turns them off.
+4. Type or swipe the word, then tap space or return: the next word appears. The
+   arrow button does the same for swipe or voice input; empty input never ends a
+   word. Each word's window ends at the commit, so the space or return touch and
+   any autocorrect it triggers belong to that word. After the last word the field
+   resigns, flushing the keyboard's log, and the round is read. Missing touches or
+   incomplete writes fail closed with **Read again**. Windowed exports ignore
+   fingers already down at the start and discard fingers still down at the end,
+   retaining only complete gestures; at least one complete gesture must remain.
+5. The finished round shows words, touches and median decode time. **Review &
+   Send** opens the review sheet: summary and destination first, then **Approve &
+   Send**, with the exact request body under **Inspect full JSON** and Export in
+   the toolbar. **Keep training** starts a fresh round of the same pack without
+   sending. No upload happens on completion, app launch, backgrounding, or opening
+   a review.
+6. Turn local logging off in Settings when finished. The existing raw day files
+   remain local, with their existing 14-day retention and Delete all control.
 
 The five packs cover QWERTY, fast/fat-finger taps, swipe paths, English alternating
 with Spanish/German/French/Norwegian, and developer-word autocorrect traps.
-Configure languages and swipe settings through **Keyboard settings** before a
-bilingual/swipe sprint. Leaving the app cancels the current sprint.
+Configure languages and swipe through **Settings › Keyboard behavior** before a
+Bilingual or Swipe round; turning the keyboard on stays in iOS Settings. Leaving
+the app ends the current round. **Settings › Prompt set** switches Train and
+Holdout; a Holdout badge shows on the home screen while it's on.
 
 Training and holdout prompts are disjoint in pack metadata. Both splits use the
 single committed `HEXResearch/vocabulary.json` index table: a UTF-8 JSON array,
@@ -84,13 +100,13 @@ hashes or exports a free-typed word as a label. Holdout drops have
 
 ## Session drops and wire contract
 
-**Drop last 60s session**, also available in the research build's Typing logs
-screen, selects the latest **research** session with touches in that wall-clock
+**Settings › Review last 60 seconds** (also **Drop last 60s session** in the
+research build's Typing logs screen) selects the latest **research** session with touches in that wall-clock
 interval and honors the selected Train/Holdout split. The log screen has its own
 split picker, initialized from the lab selection.
 The previous day's file is also read for midnight crossings. The day-file layout
 dictionary is retained so a slice can refer to geometry logged earlier. NDJSON
-is parsed once per sprint or session drop; all attempts and summary calculations
+is parsed once per round or session drop; all attempts and summary calculations
 reuse the parsed rows.
 
 `ResearchSieve` constructs fresh typed values matching Crucible's
@@ -138,8 +154,9 @@ licence and consent restrictions.
 
 1. Install **Hex Research** from the **Hex Internal** TestFlight group.
 2. Scan the team's setup QR with the iPhone **Camera** app and tap its link.
-   Alternatively, open **Configure Crucible → Setup link**, paste the full link,
-   and tap **Review setup link**. The paste field masks the credential.
+   Alternatively, copy the link and tap **Paste invite link** (setup checklist,
+   Settings, or a review sheet), or **Type it in instead** and tap **Review invite
+   link**. The typed field masks the credential; the app never shows the clipboard.
 3. Check the exact HTTPS receiver host and path, masked token tail, and receiver
    policy digest. Tap **Save to Keychain**, or **Cancel** to leave settings alone.
    Opening a URL never saves credentials or sends a request. Saving replaces the
@@ -239,11 +256,17 @@ confirmation identity, replay refusal, and explicit retry after a Keychain error
 Run the privacy-gate regressions with
 `python3 -m unittest discover -s scripts -p 'test_audit_ios_privacy.py'`.
 
-`HEXResearchUITests` waits for the native setup controls and captures the screen
-as an XCTest attachment. The checked-in visual reference is
-`HEXResearchUITests/Goldens/typing-lab.png`. The setup-link test captures
-`HEXResearchUITests/Goldens/research-setup-confirmation.png` after pasting a
-synthetic link and verifies that Cancel exits without saving. These are for human review, not a
+`ResearchFlowTests` cover the checklist state from live keyboard and receiver
+status, Space/Return word commits, contiguous attempt windows, split-only
+prompts, the receiver label/host display and the daily sent count.
+
+`HEXResearchUITests` launch with `--research-reset` and a faked keyboard state
+(`--snap-state`). They check that the checklist shows only the missing step,
+that a ready keyboard goes straight to training, that Space and Return advance
+words and Keep training starts the next round, and that a typed setup link
+still needs the confirmation (Cancel exits without saving). The checked-in
+visual references are `HEXResearchUITests/Goldens/research-setup-checklist.png`,
+`research-home.png` and `research-setup-confirmation.png`. These are for human review, not a
 pixel-tolerance assertion. The reference JSON fixtures also compare the Swift
 projection and complete envelope with Crucible's bridge, closed schema and
 admission gate (the fixture README records the reference commit).

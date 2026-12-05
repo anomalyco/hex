@@ -84,21 +84,28 @@ nonisolated enum ResearchKeychain {
     private struct Receiver: Codable {
         let endpoint: String
         let token: String
+        /// The label the user confirmed with the receiver; absent for older or manual setups.
+        var label: String?
     }
     static func saveReceiver(_ config: ResearchSetupLink.Config) throws {
-        let receiver = Receiver(endpoint: config.endpoint.absoluteString, token: config.token)
+        let receiver = Receiver(endpoint: config.endpoint.absoluteString, token: config.token, label: config.label)
         let data = try JSONEncoder().encode(receiver)
         // One atomic Keychain item: a failed save cannot pair a new host with an old token.
         try save(String(decoding: data, as: UTF8.self), account: "receiver")
     }
-    static func loadReceiver() throws -> (endpoint: String, token: String)? {
+    static func loadReceiver() throws -> (endpoint: String, token: String, label: String?)? {
         if let value = try load("receiver") {
             let receiver = try JSONDecoder().decode(Receiver.self, from: Data(value.utf8))
-            return (receiver.endpoint, receiver.token)
+            return (receiver.endpoint, receiver.token, receiver.label)
         }
         // Preserve receivers configured before setup links were added.
         guard let endpoint = try load("endpoint"), let token = try load("bearer") else { return nil }
-        return (endpoint, token)
+        return (endpoint, token, nil)
+    }
+    /// Where uploads go, for status rows. Never includes the token.
+    static func receiverStatus() -> ResearchFlow.Receiver? {
+        guard let saved = try? loadReceiver() else { return nil }
+        return ResearchFlow.Receiver(endpoint: saved.endpoint, label: saved.label)
     }
     static func load(_ account: String) throws -> String? {
         let query: [String: Any] = [
