@@ -22,8 +22,11 @@ alone: another key, or a modifier the shortcut doesn't include, joining it
 makes an ordinary chord for the app in front (Alt-tab, Alt+F4, Alt+Shift for
 the input language, or Ctrl on the way to Ctrl+Alt+V), which cancels the
 press before anything is transcribed, and AltGr keeps typing on the layouts
-that use it. With Labs › Hold through other keys, a hold that is already a
-second old keeps recording through those keys instead. Windows opens its
+that use it. A mouse click or a modifier joining a hold that is already 300 ms
+old keeps recording instead, as on macOS (a modifier that starts another Hex
+shortcut, such as Ctrl toward Paste Last, still hands the hold over), and a
+click keeps Alt's release swallowed. With Labs › Hold through other keys, a hold that is already a
+second old keeps recording through other keys too. Windows opens its
 menus on an Alt tap, so Hex swallows Alt's release when nothing joined it,
 the way macOS keeps Option from opening its menus. A hold another key or
 modifier joined leaves the release to the app, unless Hex swallowed a key of
