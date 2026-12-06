@@ -55,7 +55,7 @@ const RETRY_EVERY: Duration = Duration::from_secs(15);
 const UNDO_DEADLINE: Duration = Duration::from_secs(10);
 /// How long a rule's send waits for Undo before it goes. The capsule's
 /// Undo ring drains over this same time, from when the rule shows.
-pub const SEND_HOLD: Duration = Duration::from_secs(3);
+pub const SEND_HOLD: Duration = Duration::from_millis(1500);
 /// A held send resumes with at least this long left, so it never goes the
 /// instant the pointer leaves the capsule.
 const RESUME_LEFT: Duration = Duration::from_secs(1);
@@ -2310,14 +2310,15 @@ mod tests {
                 .set_paused(Instant::now(), Duration::ZERO);
             worker.prepared();
             assert_eq!(POSTS.load(Ordering::Relaxed), 0, "held, it waits");
-            // Held 10 s with 2 s left: it goes 2 s after the pointer leaves.
+            // Held 10 s: preserve the remaining countdown when the pointer leaves.
             let current = worker.current.as_mut().unwrap();
             let since = Instant::now() - Duration::from_secs(10);
+            let remaining = SEND_HOLD - Duration::from_millis(250);
             current
                 .send
                 .clock_mut()
                 .unwrap()
-                .set_paused(since, Duration::from_secs(2));
+                .set_paused(since, remaining);
             worker.hold(false);
             let current = worker.current.as_ref().unwrap();
             let clock = current.send.clock().unwrap();
@@ -2326,7 +2327,7 @@ mod tests {
                 .due()
                 .unwrap()
                 .saturating_duration_since(Instant::now());
-            assert!(left > Duration::from_millis(1900) && left <= Duration::from_secs(2));
+            assert!(left > remaining - Duration::from_millis(100) && left <= remaining);
             worker.prepared();
             assert_eq!(POSTS.load(Ordering::Relaxed), 0, "not before its time");
             drop(found);

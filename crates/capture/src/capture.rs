@@ -1426,7 +1426,7 @@ pub fn write_bundle_files(
                 })
             })
             .collect();
-        crate::render::save_png(contact_sheet, &out_dir.join(&bundle.contact_sheet))?;
+        crate::contact_sheet::save(contact_sheet, &out_dir.join(&bundle.contact_sheet))?;
         for worker in workers {
             worker
                 .join()
@@ -2641,6 +2641,12 @@ mod tests {
         assert!(dir.join("scrawl.json").is_file());
         assert!(dir.join("summary.md").is_file());
         assert!(dir.join("audio.wav").is_file());
+        let bundle = crate::bundle::read_manifest(&dir).unwrap();
+        assert_eq!(bundle.contact_sheet, "contact-sheet.webp");
+        let sheet = std::fs::read(dir.join(&bundle.contact_sheet)).unwrap();
+        assert_eq!(&sheet[8..12], b"WEBP");
+        assert!(!dir.join("frames-full").exists());
+        assert!(!dir.join("contact-sheet-full.png").exists());
         assert_eq!(
             *host.stages.lock().unwrap(),
             vec![Stage::Stopping, Stage::Transcribing, Stage::Done]

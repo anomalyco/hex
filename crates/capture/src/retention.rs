@@ -1,6 +1,6 @@
 //! Keeps Hex's annotation folder from growing forever.
 //!
-//! A bundle's prompt (`summary.md`, `annotation.json`, `contact-sheet.png`, `frames/`) is small;
+//! A bundle's prompt (summary, manifest, WebP or legacy PNG sheet, `frames/`) is small;
 //! its video, audio and full-size frames are nearly all of its size. After `mediaDays` the heavy
 //! media (and `zoom/` sheets made from it) goes to the Trash and the prompt stays; after
 //! `bundleDays` the whole bundle goes.

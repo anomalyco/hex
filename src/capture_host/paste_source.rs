@@ -518,7 +518,7 @@ impl<'a> Scope<'a> {
         if !bundle.keyframes.is_empty() {
             // The Annotate writer emits this name; never follow paths supplied
             // by an edited manifest outside the bundle.
-            if bundle.contact_sheet != "contact-sheet.png"
+            if bundle.contact_sheet_mime().is_none()
                 || !fs::symlink_metadata(id.dir.join(&bundle.contact_sheet))
                     .ok()?
                     .is_file()
@@ -538,6 +538,36 @@ impl<'a> Scope<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_captures_resolve_legacy_png_and_webp_sheets() {
+        let root = std::env::temp_dir().join(scrawl_capture::pipeline::make_bundle_id());
+        fs::create_dir_all(&root).unwrap();
+        let scope = Scope::new(&root, Some(7));
+        for name in ["contact-sheet.png", "contact-sheet.webp"] {
+            let dir = root.join(format!("{name}.hexannotation"));
+            fs::create_dir_all(&dir).unwrap();
+            let mut bundle: ScrawlBundle = serde_json::from_slice(include_bytes!(
+                "../../tests/fixtures/annotations/marked-v1.json"
+            ))
+            .unwrap();
+            bundle.contact_sheet = name.into();
+            bundle.id = name.into();
+            fs::write(dir.join(name), b"image fixture").unwrap();
+            scrawl_capture::bundle::publish(&dir, &bundle).unwrap();
+            mark_ready(&dir, 5_000).unwrap();
+        }
+        let rows = scope.rows(2, 6_000);
+        assert_eq!(rows.len(), 2);
+        for (id, _, _) in rows {
+            let (dir, bundle) = scope.resolve(&id, 6_000).unwrap();
+            assert_eq!(
+                Scope::picture(&dir, &bundle),
+                Some(dir.join(&bundle.contact_sheet))
+            );
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn rows_sorts_ready_stamps_before_resolving_and_caches_root_scans() {

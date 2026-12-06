@@ -1014,16 +1014,20 @@ pub fn send_bundle(bundle_dir: &Path, session: &str) -> Result<Posted> {
     } else if agent_host().is_some() && configured_agent_opencode().is_some() {
         vec![serde_json::json!({
             "uri": file_uri(&directory.join(&bundle.contact_sheet)),
-            "name": "contact-sheet.png",
+            "name": bundle.contact_sheet,
+            "mime": bundle.contact_sheet_mime(),
             "description": "Hex contact sheet: the capture's keyframes in order",
         })]
     } else {
         inline_contact_sheet(&directory, &bundle)
     };
     let attached = if files.is_empty() {
-        "No images."
+        "No images.".to_owned()
     } else {
-        "Attached: the contact sheet (every keyframe in order). Full-size keyframes are in frames/ and frames-full/ in that folder if you need a closer look."
+        format!(
+            "Attached: {} (every keyframe in order). Keyframes are in frames/ in that folder if you need a closer look.",
+            bundle.contact_sheet
+        )
     };
     let availability = if agent_host().is_some() && configured_agent_opencode().is_none() {
         " Folder files are copied in the background and may not have arrived yet; the attached image is ready now."
@@ -1095,9 +1099,9 @@ const MAX_INLINE_BYTES: usize = 12 << 20;
 /// The contact sheet as a `data:` URL, so an OpenCode server on another machine gets the
 /// picture without the bundle's folder. Unreadable or oversized, it is left out.
 fn inline_contact_sheet(directory: &Path, bundle: &ScrawlBundle) -> Vec<serde_json::Value> {
-    if bundle.contact_sheet.is_empty() {
+    let Some(mime) = bundle.contact_sheet_mime() else {
         return Vec::new();
-    }
+    };
     let Ok(bytes) = fs::read(directory.join(&bundle.contact_sheet)) else {
         return Vec::new();
     };
@@ -1106,8 +1110,9 @@ fn inline_contact_sheet(directory: &Path, bundle: &ScrawlBundle) -> Vec<serde_js
         return Vec::new();
     }
     vec![serde_json::json!({
-        "uri": format!("data:image/png;base64,{encoded}"),
-        "name": "contact-sheet.png",
+        "uri": format!("data:{mime};base64,{encoded}"),
+        "name": bundle.contact_sheet,
+        "mime": mime,
         "description": "Hex contact sheet: the capture's keyframes in order",
     })]
 }
@@ -1864,12 +1869,22 @@ mod host_transport {
         std::fs::write(bundle.join("contact-sheet.png"), b"\x89PNG\r\n\x1a\n").unwrap();
         let mut with_sheet: ScrawlBundle =
             serde_json::from_slice(&std::fs::read(bundle.join("scrawl.json")).unwrap()).unwrap();
-        with_sheet.contact_sheet = "contact-sheet.png".into();
-        let files = inline_contact_sheet(&bundle, &with_sheet);
-        assert_eq!(
-            files[0]["description"],
-            "Hex contact sheet: the capture's keyframes in order"
-        );
+        for (name, mime) in [
+            ("contact-sheet.png", "image/png"),
+            ("contact-sheet.webp", "image/webp"),
+        ] {
+            std::fs::write(bundle.join(name), b"image fixture").unwrap();
+            with_sheet.contact_sheet = name.into();
+            let files = inline_contact_sheet(&bundle, &with_sheet);
+            assert_eq!(files[0]["name"], name);
+            assert_eq!(files[0]["mime"], mime);
+            assert!(
+                files[0]["uri"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("data:{mime};base64,"))
+            );
+        }
         std::fs::remove_dir_all(root).unwrap();
     }
 }

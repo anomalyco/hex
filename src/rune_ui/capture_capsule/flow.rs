@@ -1880,7 +1880,7 @@ mod tests {
         // the Undo chip's ring drains to the window's end.
         assert_eq!(done(&flow, 10.0).why.as_deref(), Some("Rule"));
         assert!(done(&flow, 10.0).strong_text);
-        for t in [10.0, 11.0, 12.0] {
+        for t in [10.0, 10.0 + send_hold_s() / 2.0, 10.0 + send_hold_s() - 0.1] {
             assert_eq!(done(&flow, t).countdown, Some(10.0 + send_hold_s()));
         }
         let actions = flow.input(Input::Undo, 11.0);
@@ -1952,25 +1952,25 @@ mod tests {
     fn hover_holds_the_undo_countdown_and_leaving_resumes_it() {
         let mut flow = Flow::new();
         flow.input(Input::Routed(rule()), 10.0);
-        assert!(flow.hover(true, 11.5).is_empty(), "not until it moves");
-        assert_eq!(flow.pointer_moved(11.5).actions, [Action::Hold(true)]);
+        assert!(flow.hover(true, 10.25).is_empty(), "not until it moves");
+        assert_eq!(flow.pointer_moved(10.25).actions, [Action::Hold(true)]);
         for t in [12.0, 15.0, 30.0] {
             let held = done(&flow, t);
             assert!(held.undo, "Undo never runs out under the pointer");
             assert_eq!(held.countdown, Some(10.0 + send_hold_s()));
             assert_eq!(
                 held.held,
-                Some(send_hold_s() - 1.5),
+                Some(send_hold_s() - 0.25),
                 "the ring stands still"
             );
         }
         assert_eq!(flow.next_due(30.0), None);
         // Two seconds held, it ends two seconds later than it would have.
-        assert_eq!(flow.hover(false, 13.5), [Action::Hold(false)]);
-        let going = done(&flow, 13.5);
+        assert_eq!(flow.hover(false, 12.25), [Action::Hold(false)]);
+        let going = done(&flow, 12.25);
         assert_eq!(going.countdown, Some(10.0 + send_hold_s() + 2.0));
         assert_eq!(going.held, None);
-        assert_eq!(flow.next_due(13.5), Some(10.0 + send_hold_s() + 2.0));
+        assert_eq!(flow.next_due(12.25), Some(10.0 + send_hold_s() + 2.0));
 
         // A pick's window too, the capsule's alone; one let go near its
         // end keeps a second.
@@ -2460,7 +2460,10 @@ mod tests {
     fn an_undo_window_wakes_only_when_it_ends() {
         let mut flow = Flow::new();
         flow.input(Input::Routed(rule()), 10.0);
-        assert_eq!(flow.pres(10.5), flow.pres(10.0 + send_hold_s() - 0.5));
+        assert_eq!(
+            flow.pres(10.0 + send_hold_s() - 0.5),
+            flow.pres(10.0 + send_hold_s() - 0.25)
+        );
         assert_eq!(flow.next_due(10.5), Some(10.0 + send_hold_s()));
         assert_ne!(flow.pres(10.0), flow.pres(10.0 + send_hold_s()));
 

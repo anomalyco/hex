@@ -743,7 +743,7 @@ fn context_value(raw: &str) -> String {
 }
 
 /// Agents given only the text fix what was said and skip the pictures, missing what only shows there.
-pub const LOOK_AT_IMAGES: &str = "Open contact-sheet.png and frames/ in that folder before changing anything: the marks and words only make sense on the images, which can show more than the text does.";
+pub const LOOK_AT_IMAGES: &str = "Open {contact_sheet} and frames/ in that folder before changing anything: the marks and words only make sense on the images, which can show more than the text does.";
 
 pub fn summary_markdown(bundle: &ScrawlBundle, bundle_dir: &std::path::Path) -> String {
     summary_markdown_for_config(bundle, bundle_dir, &crate::handoff::engine_config())
@@ -816,7 +816,7 @@ pub fn summary_markdown_with(
             "No screen: {reason}. Only the voice and marks were captured.\n"
         ));
     } else if !bundle.keyframes.is_empty() {
-        out.push_str(LOOK_AT_IMAGES);
+        out.push_str(&LOOK_AT_IMAGES.replace("{contact_sheet}", &bundle.contact_sheet));
         out.push('\n');
     }
     if let Some(at) = bundle.audio_stopped_at_ms {
@@ -847,10 +847,7 @@ pub fn summary_markdown_with(
         out.push_str(&format!("Note: {}\n", note.trim()));
     }
     if let Some(crop) = &bundle.autocrop {
-        out.push_str(&format!(
-            "Cropped to: {} (full frames in {}/)\n",
-            crop.label, crop.full_frames
-        ));
+        out.push_str(&format!("Cropped to: {}\n", crop.label));
     }
     if let Some(missing) = &bundle.transcript.missing
         && bundle.transcript.text.trim().is_empty()
@@ -960,6 +957,16 @@ pub fn summary_markdown_with(
                     "- #{} ({clock}){screen_marker}{flag_marker} {}\n",
                     frame.index, frame.event
                 )),
+            }
+            let shown = marks_on(frame, &bundle.marks);
+            if shown.len() >= 2 {
+                for (n, mark) in shown.iter().enumerate() {
+                    out.push_str(&format!(
+                        "  {} {}\n",
+                        crate::agent_context::circled(n + 1),
+                        describe_mark(mark)
+                    ));
+                }
             }
             let next = bundle.keyframes.get(i + 1).map_or(u64::MAX, |k| k.t);
             for (t, label) in &app_events {
@@ -2125,6 +2132,7 @@ mod tests {
 
     #[test]
     fn summary_interleaves_speech_marks_and_events() {
+        let images = LOOK_AT_IMAGES.replace("{contact_sheet}", "contact.png");
         let strokes = vec![stroke(&[[0.5, 0.5]], 5000)];
         let mut marks = marks_of(&strokes);
         marks[0].frame = Some("frames/frame-01.png".into());
@@ -2277,7 +2285,7 @@ mod tests {
             summary,
             format!(
                 "[hex-annotate 0:14 · iPhone · dev.example.App (42) · /recordings/phone]\n\
-                 {LOOK_AT_IMAGES}\n\
+                 {images}\n\
                  \x20 · 0:01 app: launched\n\
                  - #1 (0:05) “This row is too dense.”\n\
                  \x20 · 0:06 app: rest started\n\
@@ -2350,6 +2358,7 @@ mod tests {
 
     #[test]
     fn summary_shows_app_version_context_and_screen_changes() {
+        let images = LOOK_AT_IMAGES.replace("{contact_sheet}", "c.png");
         let mut bundle: ScrawlBundle = serde_json::from_value(serde_json::json!({
             "version": 1, "id": "t", "createdAtMs": 0, "durationMs": 25_000,
             "target": {"mode": "device", "app": "OpenCode", "bundleId": "ai.opencode.mobilecode",
@@ -2429,7 +2438,7 @@ mod tests {
             summary,
             format!(
                 "[hex-annotate 0:25 · iPhone · OpenCode 1.4 (354) · /recordings/phone]\n\
-                 {LOOK_AT_IMAGES}\n\
+                 {images}\n\
                  Screen: Sessions · server: studio · session: {session}\n\
                  - #1 (0:01) “So here.”\n\
                  - #2 (0:03) tapped “Settings” (x 0.10, y 0.90)\n\
@@ -2446,7 +2455,7 @@ mod tests {
         bundle.device.as_mut().unwrap().app_short_version = None;
         let summary = summary_markdown(&bundle, std::path::Path::new("/recordings/phone"));
         assert!(summary.starts_with(&format!(
-            "[hex-annotate 0:25 · iPhone · OpenCode (354) · /recordings/phone]\n{LOOK_AT_IMAGES}\n- #1 (0:01) “So here.”\n"
+            "[hex-annotate 0:25 · iPhone · OpenCode (354) · /recordings/phone]\n{images}\n- #1 (0:01) “So here.”\n"
         )));
     }
 }
