@@ -149,6 +149,7 @@ final class SystemAudioManager: AudioManaging {
     private static let log = Logger(subsystem: "anomaly.hex.mobile", category: "audio")
     private let session: any AudioSessionControlling
     private let voiceIsolation: VoiceIsolationSettings
+    private let whileDictating: WhileDictatingAudioSettings
     private var engine = AVAudioEngine()
     private var tapInstalled = false
     private var suppressedAlertInterruptions = false
@@ -156,7 +157,13 @@ final class SystemAudioManager: AudioManaging {
     private var sessionActive = false
 
     var sessionNeedsDeactivationToRestoreOtherAudio: Bool {
-        sessionActive && (session.mode == .voiceChat || session.categoryOptions.contains(.allowBluetoothHFP))
+        sessionActive && (
+            session.mode == .voiceChat
+                || session.categoryOptions.contains(.allowBluetoothHFP)
+                || session.categoryOptions.contains(.duckOthers)
+                || session.categoryOptions.contains(.interruptSpokenAudioAndMixWithOthers)
+                || !session.categoryOptions.contains(.mixWithOthers)
+        )
     }
     private var lastHighQualityBluetoothInputUID: String?
     private var routeAddedNewDevice = false
@@ -172,10 +179,12 @@ final class SystemAudioManager: AudioManaging {
 
     init(
         session: any AudioSessionControlling = AVAudioSession.sharedInstance(),
-        voiceIsolation: VoiceIsolationSettings = VoiceIsolationSettings()
+        voiceIsolation: VoiceIsolationSettings = VoiceIsolationSettings(),
+        whileDictating: WhileDictatingAudioSettings = WhileDictatingAudioSettings()
     ) {
         self.session = session
         self.voiceIsolation = voiceIsolation
+        self.whileDictating = whileDictating
         installNotifications()
     }
 
@@ -333,9 +342,9 @@ final class SystemAudioManager: AudioManaging {
         )
     }
 
-    /// Captures and the warm keepalive record alongside other audio: `.mixWithOthers` never
-    /// interrupts another app, so its video or music keeps playing (over A2DP in a car or
-    /// headphones) with nothing to resume, and no `.duckOthers`.
+    /// The default capture and every idle keepalive mix with other audio. Labs › While
+    /// dictating changes only active capture; restoration deactivates before idle mixing.
+    /// This policy lives in HEXMobile, never in the keyboard's category options.
     ///
     /// A dictation records from Settings › Microphone's input for this route
     /// (`MicrophoneRoute.capture`): with Automatic (the default) a wired headset's
@@ -371,6 +380,11 @@ final class SystemAudioManager: AudioManaging {
             // iOS refuses interrupting category transitions from the background. Keep the
             // live mixing route, or activate a plain built-in mixing route if it changed.
             Self.log.notice("audio_session_background_fallback code=560557684")
+            // setCategory may have succeeded on the live warm session before setActive
+            // refused. Release its duck/pause assertion before falling back to mixing.
+            if sessionNeedsDeactivationToRestoreOtherAudio {
+                try releaseSession()
+            }
             try configureRequestedSession(recordingFrom: choice == nil ? nil : .iPhone, fallback: true)
         }
     }
@@ -396,11 +410,12 @@ final class SystemAudioManager: AudioManaging {
             && currentBluetoothUID == lastHighQualityBluetoothInputUID
 
         var effectiveHighQuality = wantsHighQualityBluetooth && !(sameSettledBluetoothDevice && fellBackFromHighQualityBluetooth)
-        let options = MicrophoneRoute.categoryOptions(
+        let behavior: WhileDictatingAudioBehavior = choice == nil || fallback ? .doNothing : whileDictating.behavior
+        let options = captureOptions(MicrophoneRoute.categoryOptions(
             allowingBluetooth: allowingBluetooth,
             voiceIsolation: voiceIsolationEnabled,
             highQualityAvailable: effectiveHighQuality
-        )
+        ), behavior: behavior)
         let mode = MicrophoneRoute.mode(
             allowingBluetooth: allowingBluetooth,
             voiceIsolation: voiceIsolationEnabled,
@@ -426,11 +441,11 @@ final class SystemAudioManager: AudioManaging {
                     voiceIsolation: false,
                     highQualityAvailable: false
                 )
-                let fallbackOptions = MicrophoneRoute.categoryOptions(
+                let fallbackOptions = captureOptions(MicrophoneRoute.categoryOptions(
                     allowingBluetooth: allowingBluetooth,
                     voiceIsolation: false,
                     highQualityAvailable: false
-                )
+                ), behavior: behavior)
                 try session.setCategory(.playAndRecord, mode: fallbackMode, options: fallbackOptions)
                 effectiveHighQuality = false
                 fellBackFromHighQualityBluetooth = true
@@ -451,6 +466,21 @@ final class SystemAudioManager: AudioManaging {
             lastHighQualityBluetoothInputUID = input?.uid
         }
         try? session.prefer(input)
+    }
+
+    /// Kept in the app target: no caller in HEXKeyboard can enable this policy.
+    private func captureOptions(
+        _ base: AVAudioSession.CategoryOptions,
+        behavior: WhileDictatingAudioBehavior
+    ) -> AVAudioSession.CategoryOptions {
+        switch behavior {
+        case .doNothing:
+            return base
+        case .lowerAudio:
+            return base.union([.duckOthers, .interruptSpokenAudioAndMixWithOthers])
+        case .pauseMedia:
+            return base.subtracting(.mixWithOthers)
+        }
     }
 
     /// Whether an `.oldDeviceUnavailable` route change actually removed an active input device.

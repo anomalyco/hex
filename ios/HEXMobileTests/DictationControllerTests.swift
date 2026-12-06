@@ -29,6 +29,9 @@ private final class FakeAudioCapture: ActiveAudioCapture {
 @MainActor
 private final class FakeAudioManager: AudioManaging {
     var isKeepaliveRunning = false
+    var captureChangesOtherAudio = false
+    var sessionNeedsDeactivationToRestoreOtherAudio = false
+    var audioEvents: [String] = []
     var permissionGranted = true
     var keepaliveShouldThrow = false
     var keepaliveError: Error = CocoaError(.coderInvalidValue)
@@ -52,6 +55,7 @@ private final class FakeAudioManager: AudioManaging {
     }
 
     func startKeepalive() throws {
+        audioEvents.append("keepalive")
         keepaliveStarts += 1
         if keepaliveShouldThrow {
             isKeepaliveRunning = false
@@ -65,6 +69,8 @@ private final class FakeAudioManager: AudioManaging {
     }
 
     func deactivateSession() {
+        audioEvents.append("deactivate")
+        sessionNeedsDeactivationToRestoreOtherAudio = false
         isKeepaliveRunning = false
         deactivateCount += 1
     }
@@ -75,6 +81,8 @@ private final class FakeAudioManager: AudioManaging {
         microphone: MicrophoneChoice
     ) throws -> any ActiveAudioCapture {
         captureMicrophones.append(microphone)
+        sessionNeedsDeactivationToRestoreOtherAudio = captureChangesOtherAudio
+        audioEvents.append("capture")
         isKeepaliveRunning = false
         if captureShouldThrow {
             throw CocoaError(.fileWriteUnknown)
@@ -513,6 +521,60 @@ final class DictationControllerTests: XCTestCase {
         controller.finishRecording()
         try await settle()
         XCTAssertFalse(UIApplication.shared.isIdleTimerDisabled, "failed")
+    }
+
+    func testEveryCaptureExitReleasesOtherAudioBeforeWarmKeepalive() async throws {
+        for exit in ["done", "cancel", "short", "start-error", "interruption", "recorder-error", "keepalive-error"] {
+            let audio = FakeAudioManager()
+            audio.captureChangesOtherAudio = true
+            let transcriber = ControlledTranscriber()
+            let controller = DictationController(
+                audio: audio,
+                keyboardBridge: KeyboardBridge(defaults: defaults),
+                transcriber: transcriber,
+                transcriberFactory: { transcriber },
+                now: { 8_000 },
+                autoPrepareOnInit: false
+            )
+            controller.prepareModel()
+            try await settle()
+            controller.selectWarmDuration(.fiveMinutes)
+            try await settle()
+            audio.audioEvents.removeAll()
+            audio.captureShouldThrow = exit == "start-error"
+            if exit == "short" { audio.nextCaptureDuration = 0.1 }
+            controller.startRecording(keyboardJobID: exit)
+            try await settle()
+            if exit != "start-error" { audio.audioEvents.removeAll() }
+            switch exit {
+            case "start-error": break
+            case "cancel": controller.cancelCurrentJob()
+            case "interruption": controller.handleAudioSystemEvent(.interruptionBegan)
+            case "recorder-error":
+                let url = try XCTUnwrap(audio.createdCaptures.last?.url)
+                audio.onUnexpectedCaptureEnd?(url, false)
+            case "keepalive-error":
+                audio.keepaliveShouldThrow = true
+                controller.finishRecording()
+            default: controller.finishRecording()
+            }
+            // These calls are synchronous: no await before checking the release bracket.
+            let events = audio.audioEvents.filter { $0 != "capture" }
+            XCTAssertEqual(events.first, "deactivate", exit)
+            XCTAssertFalse(audio.sessionNeedsDeactivationToRestoreOtherAudio, exit)
+            if exit == "interruption" {
+                XCTAssertFalse(events.contains("keepalive"))
+                XCTAssertTrue(controller.warmSession.isSuspendedOnInterruption)
+            } else {
+                XCTAssertEqual(events.dropFirst().first, "keepalive", exit)
+            }
+            if exit == "keepalive-error" {
+                XCTAssertFalse(controller.warmSession.isWarm)
+                XCTAssertFalse(audio.isKeepaliveRunning)
+            }
+            controller.selectWarmDuration(.off)
+            try await settle()
+        }
     }
 
     func testAudioInterruptionsAndRouteChangesNeverLeaveStuckListeningState() async throws {

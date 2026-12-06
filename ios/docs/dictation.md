@@ -985,7 +985,7 @@ app, a warm session and the Action Button each kept 59.8 s.
   and resume warm keepalive when iOS signals `.shouldResume` (or iOS 27’s
   `resumptionRecommendationNotification`). Hex's own
   recording (the app, a warm session's keepalive and captures) is
-  `playAndRecord` with `mixWithOthers` and A2DP output, never `duckOthers`,
+  `playAndRecord` with `mixWithOthers` and A2DP output by default,
   so it doesn't interrupt another app's video or music, and ending a session
   deactivates with `notifyOthersOnDeactivation`. It sets no preferred sample
   rate: `playAndRecord` runs the microphone and the output at one rate, and
@@ -1052,3 +1052,28 @@ can pause music, and resumption depends on the player. With it on, keyboard
 requests go through Hex’s mixing app session, keeping music playing with
 Automatic or iPhone microphone. iOS shows its orange microphone indicator for
 the entire warm window. This setting is available only in Settings.
+
+### Labs › Dictation › While dictating
+
+**Do nothing** (default), **Lower audio**, and **Pause media** match desktop Hex.
+The App Group stores `experiments.whileDictating`; an absent or unknown value
+means Do nothing without writing a default. Simulator launch argument:
+`--experiment-while-dictating do-nothing|lower-audio|pause-media`.
+
+Only active capture in HEXMobile applies the choice (app, Action Button,
+Control Center, and keyboard dictation through Keep mic warm). Lower audio
+adds `duckOthers` and `interruptSpokenAudioAndMixWithOthers`; music ducks and
+spoken-audio players may pause. Pause media removes `mixWithOthers`. iOS chooses
+the attenuation, and each player decides whether to resume.
+
+Idle keepalive always mixes, with neither ducking nor Voice Isolation. Stop,
+cancel, failure and interruption deactivate with `notifyOthersOnDeactivation`
+before keepalive restarts; interruption waits until the call ends. If background
+reactivation fails, the warm session becomes cold after audio has been released.
+If iOS refuses a background interrupting capture transition with
+`cannotInterruptOthers` (`!int`, 560557684), capture falls back to plain mixing
+on the iPhone microphone. The preference is not changed.
+
+HEXKeyboard never reads this policy for its audio session and never activates
+ducking. Without Keep mic warm, WebKit may still pause media regardless of this
+setting. There is no “Only on speakers” control.
