@@ -132,7 +132,7 @@ fn report_with(state: &MeetingMenuState, transcribing_id: bool, api_status: bool
             state: (if *stopping { "stopping" } else { "recording" }).into(),
             title: Some(title.clone()),
             elapsed_seconds: Some(started.elapsed().as_secs()),
-            started_at_ms: Some(*started_at_ms).filter(|_| api_status),
+            started_at_ms: api_status.then_some(*started_at_ms),
             transcription: None,
         },
         MeetingMenuState::Transcribing { id } => MeetingReport {
@@ -387,7 +387,10 @@ mod tests {
         for state in [recording(false), recording(true)] {
             let first = report_with(&state, false, true);
             assert_eq!(first.started_at_ms, Some(1_700_000_000_000));
-            assert_eq!(report_with(&state, false, true).started_at_ms, first.started_at_ms);
+            assert_eq!(
+                report_with(&state, false, true).started_at_ms,
+                first.started_at_ms
+            );
             let json = serde_json::to_value(&first).unwrap();
             assert_eq!(json["started_at_ms"], 1_700_000_000_000_u64);
             // Off, status is the JSON it always was.
