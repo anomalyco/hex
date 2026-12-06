@@ -507,11 +507,13 @@ not be there.
   the keyboard), on its own serial queue (`anomaly.hex.keyboard-neural-lm`), after the keys
   are up, with Full Access, and never while the speech model loads
   (`KeyboardViewController.syncTypingLM`). Memory decides the rest (`TypingLMBudget`): a
-  load needs 48 MB of room, and the first load in a process, when Core ML compiles the model
-  again whatever the app did, needs its measured rise and 8 MB more, by how the release
-  stores its weights (`metadata.json`): 48 MB with 16-bit weights, which any iPhone that
-  runs it has, but 140 MB with 8-bit ones, which only a keyboard with a 177 MB limit has,
-  and only before it has dictated. Once loaded 24 MB must stay. A memory warning lets the
+  load needs 48 MB of room. That covers the first load in a process too, when Core ML
+  compiles the model again whatever the app did: with the 16-bit weights Hex ships it
+  rises 21 MB, which any iPhone that runs it has. The same weights packed in 8 bits are
+  half the download but rise 129 MB that first time, 140 MB of room with the margin, which
+  only a keyboard with a 177 MB limit has before it has dictated; that is why the release
+  isn't packed that way, and the budget still reads the packing from `metadata.json`
+  rather than assume it. Once loaded 24 MB must stay. A memory warning lets the
   model go at once and nothing loads for 300 s; where the keyboard's limit is under 160 MB
   it steps aside while the keyboard dictates and loads again after. A load that failed or
   wasn't planned for the Neural Engine is not tried again in that keyboard, and one the

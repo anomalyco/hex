@@ -31,9 +31,9 @@ nonisolated enum TypingLMInstaller {
 
     /// A model package is a handful of files; anything past these is not the release.
     static let archiveLimits = CleanupV3Archive.Limits(entries: 128, bytes: 256 << 20)
-    /// Free space a download needs: the zip, what it unpacks to and the compiled copy beside
-    /// it for a moment, with room to spare.
-    static let freeSpaceNeeded: Int64 = 250_000_000
+    /// Free space a download needs: the zip (70 MB), what it unpacks to (79 MB) and the
+    /// compiled copy (72 MB) are all there for a moment, 221 MB, with room to spare.
+    static let freeSpaceNeeded: Int64 = 300_000_000
 
     static func partialURL(for release: TypingLMModelStore.Release, in root: URL) -> URL {
         root.appendingPathComponent("\(release.asset).partial", isDirectory: false)

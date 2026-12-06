@@ -789,7 +789,7 @@ final class CleanupV3Tests: XCTestCase {
         let zip = try archive()
         func release(_ data: Data, sha256: String? = nil) -> TypingLMModelStore.Release {
             TypingLMModelStore.Release(
-                tag: "ios-typing-lm-v1", asset: "HexTypingLM-38M-v1.zip", bytes: Int64(data.count),
+                tag: "ios-typing-lm-v1", asset: "HexTypingLM-38M-v1-fp16.zip", bytes: Int64(data.count),
                 sha256: sha256 ?? SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
             )
         }
@@ -894,7 +894,8 @@ final class CleanupV3Tests: XCTestCase {
     /// The release itself, through everything a download goes through after its last byte: the
     /// zip Hex pins must be this file (its size and digest), unpack with nothing left over,
     /// compile, and load in the keyboard's runtime, which then answers a word boundary and a
-    /// clause. Opt-in: `HEX_TYPING_LM_ZIP` is the path of `HexTypingLM-38M-v1.zip`.
+    /// clause. Opt-in: `HEX_TYPING_LM_ZIP` is the path of the release's zip
+    /// (`HexTypingLM-38M-v1-fp16.zip`).
     @MainActor
     func testTypingModelReleaseInstallsFromItsZipAndAnswers() async throws {
         guard let path = ProcessInfo.processInfo.environment["HEX_TYPING_LM_ZIP"], !path.isEmpty else {
@@ -910,7 +911,12 @@ final class CleanupV3Tests: XCTestCase {
         let installSeconds = CACurrentMediaTime() - started
         let installed = try XCTUnwrap(TypingLMModelStore.installed(in: target, release: release, requiresMarker: true))
         XCTAssertEqual(installed.model.lastPathComponent, release.compiledName)
-        XCTAssertNotNil(installed.quantization, "the release says how its weights are stored")
+        // 16-bit weights, so the keyboard's first load fits even a 6 GB iPhone's 131 MB
+        // keyboard, just opened or after it has dictated.
+        XCTAssertEqual(installed.quantization, "fp16")
+        let mb = TypingLMBudget.megabyte
+        XCTAssertTrue(TypingLMBudget.allowsLoad(footprint: 33 * mb, available: 98 * mb, firstLoad: true, quantization: installed.quantization))
+        XCTAssertTrue(TypingLMBudget.allowsLoad(footprint: 56 * mb, available: 75 * mb, firstLoad: true, quantization: installed.quantization))
         XCTAssertEqual(
             Set(try FileManager.default.contentsOfDirectory(atPath: target.path)),
             [release.compiledName, "tokenizer.json", "tokenizer.hxtk", "metadata.json", "LICENSES.md", ".complete"]
@@ -950,7 +956,7 @@ final class CleanupV3Tests: XCTestCase {
             KeyboardParakeetDownload.bytesOnDisk(target)
         ))
         model.unload()
-        XCTAssertGreaterThan(TypingLMInstaller.remove(release: release, root: root), 30_000_000)
+        XCTAssertGreaterThan(TypingLMInstaller.remove(release: release, root: root), 60_000_000)
         XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
     }
     // MARK: - 7. Engine Budget, Gating & DictationController Integration

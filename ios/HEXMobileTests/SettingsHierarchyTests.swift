@@ -75,11 +75,15 @@ final class SettingsHierarchyTests: XCTestCase {
         // Without the App Group (no Full Access) it reads off.
         XCTAssertFalse(FullKeyboardSettings(defaults: nil).smartContextAutocorrect)
 
-        // The line under the switch, state by state.
+        // The line under the switch, state by state, with the release's own size.
         func line(_ state: TypingLMDownload.State, installed: Int64? = nil, eligible: Bool = true) -> String {
-            SmartContextStatus.line(eligible: eligible, state: state, installedBytes: installed, downloadBytes: 35_000_000)
+            SmartContextStatus.line(eligible: eligible, state: state, installedBytes: installed)
         }
-        XCTAssertEqual(line(.idle), "Not downloaded · 35\u{00A0}MB")
+        XCTAssertEqual(line(.idle), "Not downloaded · 69.5\u{00A0}MB")
+        XCTAssertEqual(
+            SmartContextStatus.line(eligible: true, state: .idle, installedBytes: nil, downloadBytes: 35_000_000),
+            "Not downloaded · 35\u{00A0}MB"
+        )
         XCTAssertEqual(line(.downloading(0.4)), "Downloading…")
         XCTAssertEqual(line(.preparing), "Preparing model…")
         XCTAssertEqual(line(.idle, installed: 72_000_000), "Ready")
@@ -89,8 +93,12 @@ final class SettingsHierarchyTests: XCTestCase {
 
         // The release Hex downloads is one pinned file from Hex's own releases.
         let release = TypingLMModelStore.release
-        XCTAssertEqual(release.downloadURL.absoluteString, "https://github.com/anomalyco/hex/releases/download/ios-typing-lm-v1/HexTypingLM-38M-v1.zip")
+        XCTAssertEqual(release.downloadURL.absoluteString, "https://github.com/anomalyco/hex/releases/download/ios-typing-lm-v1/HexTypingLM-38M-v1-fp16.zip")
+        XCTAssertEqual(release.bytes, 69_548_524)
         XCTAssertEqual(release.sha256.count, 64)
+        // Room for the zip, what it unpacks to and the compiled copy at once.
+        XCTAssertGreaterThanOrEqual(TypingLMInstaller.freeSpaceNeeded, 300_000_000)
+        XCTAssertGreaterThan(TypingLMInstaller.freeSpaceNeeded, 3 * release.bytes)
         XCTAssertTrue(release.compiledName.hasSuffix(".mlmodelc"))
         XCTAssertEqual(TypingLMModelStore.archiveEntries, ["HexTypingLM.mlpackage", "tokenizer.json", "metadata.json", "LICENSES.md"])
     }

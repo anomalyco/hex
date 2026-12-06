@@ -29,13 +29,15 @@ nonisolated enum TypingLMModelStore {
 
     // RELEASE STAMP. These name the published asset
     // (https://github.com/anomalyco/hex/releases/tag/ios-typing-lm-v1): `bytes` is the zip's
-    // exact size and `sha256` its digest, from `HexTypingLM-38M-v1.zip.sha256`. A download
-    // that differs in either is deleted unread.
+    // exact size and `sha256` its digest, from `HexTypingLM-38M-v1-fp16.zip.sha256`. A
+    // download that differs in either is deleted unread. The release's 16-bit weights are
+    // the ones every keyboard has room to load the first time (`TypingLMBudget`); the same
+    // weights packed in 8 bits are half the download and are not what Hex ships.
     static let release = Release(
         tag: "ios-typing-lm-v1",
-        asset: "HexTypingLM-38M-v1.zip",
-        bytes: 34_831_925,
-        sha256: "a428076dae2b1ff6a5e1cbe666f4476e99f0f20fb18a828ba007f904c855b593"
+        asset: "HexTypingLM-38M-v1-fp16.zip",
+        bytes: 69_548_524,
+        sha256: "0e305a0231f344c31b68a06c29a582238e9c19a96b97f27f9ed21a2e3d4ba9a6"
     )
 
     static let folderName = "typing-lm-v1"
@@ -158,9 +160,10 @@ nonisolated enum TypingLMHardwareGate {
 /// loaded, the model adds 13 MB to the footprint (its weights sit with the Neural Engine,
 /// outside the limit). The first load in a process is another matter: Core ML keeps its compiled
 /// copy in each process's own Caches, so the keyboard's first load compiles again whatever Hex
-/// did, and rises 21 MB with 16-bit weights but 129 MB with 8-bit ones (`firstLoadRise`): those
-/// fit only a keyboard with the highest limit that has just opened (33 MB of 177), and one
-/// that iOS ends anyway is not tried again (`KeyboardNeuralLM.interruptedFor`).
+/// did, and rises 21 MB with the release's 16-bit weights but 129 MB with 8-bit ones
+/// (`firstLoadRise`): those would fit only a keyboard with the highest limit that has just
+/// opened (33 MB of 177), which is why the release is not packed that way. A load that iOS
+/// ends anyway is not tried again (`KeyboardNeuralLM.interruptedFor`).
 nonisolated enum TypingLMBudget {
     static let megabyte = 1_048_576
     /// The keyboard limit below which it never loads, as the speech model's.

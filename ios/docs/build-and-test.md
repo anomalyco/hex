@@ -29,9 +29,13 @@ holding a compiled `HexTypingLM.mlmodelc`, the release's `tokenizer.json` and
 tests run against the real model: `CleanupV3Tests` checks the tokenizer against the
 trainer's on every case of the exporter's `tokenizer-parity.json`,
 `KeyboardRuntimeFixesTests` the model's answers against its `reference.json`, and
-`RetroactiveRepairTests` the repair corpus with the model answering. `scripts/typing-gate.py`'s
+`RetroactiveRepairTests` the repair corpus with the model answering. `HEX_TYPING_LM_ZIP`
+names the release's own zip (`HexTypingLM-38M-v1-fp16.zip`): `CleanupV3Tests` then puts it
+through the installer as a download would be (its size and digest must be the pinned ones),
+compiles it, loads it and asks it a word boundary and a clause. `scripts/typing-gate.py`'s
 replay types with the switch on when `TEST_RUNNER_HEX_TYPING_GATE_SMART_CONTEXT=1` is set
-beside it.
+beside `HEX_TYPING_LM_DIR`.
+
 ### Replaying real typing
 
 `TypingReplayTests` runs converted swipe or tap recordings through the live key plane,

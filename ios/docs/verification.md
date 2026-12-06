@@ -54,18 +54,19 @@ What the simulator proves and what only a physical iPhone can.
   `.cpuAndNeuralEngine`: loaded, the model adds 13 MB to a process's footprint; the first
   load in a process rises 21 MB and takes 1.3 s with 16-bit weights, 129 MB and 2.0 s with
   8-bit ones, because Core ML keeps its compiled copy per process, so the app compiling
-  first doesn't spare the keyboard its own. The release (8-bit weights, 34.8 MB) installs
-  from its zip in the simulator and answers (`HEX_TYPING_LM_ZIP`). On the typing gate's
-  held-out sentences with its weights, the switch takes noisy word errors from 83 to 73 of
-  2,131 words in English (the first 300 sentences), 100 to 93 of 1,350 in Spanish, 80 to 77
-  of 1,368 in German and 125 to 119 of 1,365 in French (the first 200 each), with the clean
-  sets unchanged in all four; with the switch off every output is the build before it's. **Requires a physical
-  iPhone:** that the model runs on the Neural Engine there and how long a word boundary
-  takes, the first load's rise inside the keyboard's limit (131 to 177 MB: with 8-bit
-  weights it fits a 177 MB keyboard by about 15 MB on these numbers, and no smaller one),
-  what iOS does on a memory warning with both models loaded, and the download over a real
-  connection. The keyboard's probe log says each time it loads the model or why it didn't,
-  with its limit, footprint and room.- **Apple Speech hint:** Custom vocabulary's contextual strings are best effort
+  first doesn't spare the keyboard its own. That is why the release is the 16-bit package
+  (69.5 MB), not the 8-bit one at half the size: a keyboard's limit is 131 to 177 MB. The
+  release installs from its zip in the simulator and answers (`HEX_TYPING_LM_ZIP`). On the
+  typing gate's held-out sentences with its weights, the switch takes noisy word errors
+  from 83 to 73 of 2,131 words in English (the first 300 sentences), 100 to 93 of 1,350 in
+  Spanish, 80 to 77 of 1,368 in German and 125 to 119 of 1,365 in French (the first 200
+  each), with the clean sets unchanged in all four; with the switch off every output is
+  the build before it's. **Requires a physical iPhone:** that the model runs on the Neural
+  Engine there and how long a word boundary takes, the first load's rise inside the
+  keyboard's limit, what iOS does on a memory warning with both models loaded, and the
+  download over a real connection. The keyboard's probe log says each time it loads the
+  model or why it didn't, with its limit, footprint and room.
+- **Apple Speech hint:** Custom vocabulary's contextual strings are best effort
   and unverified on a physical iPhone. Apple documents contextual strings only
   for `DictationTranscriber`; Hex sets them on both modules, and Parakeet's
   batch path gets no hint. On macOS 27.2.1 `SpeechTranscriber`'s text didn't
