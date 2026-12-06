@@ -482,6 +482,26 @@ pub fn browser_pages(pid: i32) -> crate::dictation::browser_page::BrowserPages {
     pages
 }
 
+/// Every page a browser and its installed web apps show (`browser_pages`
+/// of each), the browser's own first. An installed app such as Google Meet
+/// can show its window from its own process (#3417).
+pub fn browser_and_web_app_pages(
+    pid: i32,
+    browser_bundle_id: &str,
+) -> crate::dictation::browser_page::BrowserPages {
+    let mut pages = browser_pages(pid);
+    for web_app in crate::microphone_activity::web_app_pids(browser_bundle_id) {
+        let app_pages = browser_pages(web_app);
+        for url in app_pages.urls {
+            pages.push_url(Some(url));
+        }
+        for title in app_pages.titles {
+            pages.push_title(Some(title));
+        }
+    }
+    pages
+}
+
 /// Asks a Chromium browser for its web accessibility tree, once per
 /// process. Other apps ignore the attribute.
 fn request_web_accessibility(pid: i32, application: &CfObject) {

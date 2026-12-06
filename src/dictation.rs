@@ -1135,6 +1135,11 @@ impl DictationCapture {
         self.start_from_timeline(occurred_at, PRE_ROLL_DURATION, true)
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn start_programmatic_from(&mut self, occurred_at: CaptureInstant) {
+        self.start_from_timeline(occurred_at, Duration::ZERO, true)
+    }
+
     fn start_from_timeline(
         &mut self,
         occurred_at: CaptureInstant,
@@ -2903,13 +2908,13 @@ mod tests {
             "dropping unused pause chunks sends no CancelChunks"
         );
 
-        // Long capture (~14 s with a 600 ms pause after 11 s): seals 1 chunk
+        // Long capture (~16 s with an 800 ms pause after 13 s): seals 1 chunk
         // while recording and respects limit_stream_to on release.
         capture.start(through + Duration::from_secs(1));
         let long_start = through + Duration::from_secs(1);
         assert!(capture.become_intentional(long_start + MINIMUM_HOLD_DURATION));
         capture.begin_stream(&engine);
-        let long_audio = utterance(&[(11_000, 600), (2_500, 0)], -70.0);
+        let long_audio = utterance(&[(13_000, 800), (2_500, 0)], -70.0);
         let mut through = long_start;
         for chunk in long_audio.chunks(1_600) {
             through = through + Duration::from_millis(100);

@@ -1,5 +1,7 @@
 package ly.anoma.hex.typing
 
+import java.util.Locale
+
 /** What a space or closing mark does to the text before the cursor: [original], which that text
  * ends with, becomes [replacement]; the space or mark goes in after it. [original] may hold the
  * word before too ("well se" ... "well see" -> "we'll see"). */
@@ -53,6 +55,11 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     // has them ([personalized]); these decide which of its corrections space may make, and every join.
     private val drawn = ArrayList<SpatialDecoder.Tap>()
     private var personalized = false
+    // Where each of [drawn] landed, on [pointGrid] (the drawn keys), and how loosely it was read: Labs › Keyboard › Whole
+    // word one key off reads them again moved by one key.
+    private val points = ArrayList<KeyPoint>()
+    private val loosening = ArrayList<Double>()
+    private var pointGrid: KeyGrid? = null
     // How fast each of [taps] came (FastTaps.fast), while Labs › Keyboard › Looser fast taps is on.
     private val speeds = ArrayList<Double>()
     private var decision: SpatialDecoder.Decision? = null
@@ -77,6 +84,12 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         set(value) {
             if (value != field) { field = value; decision = null }
         }
+    /** Labs › Keyboard › Whole word one key off (#3378): a spelling no dictionary knows is also read with all its taps
+     * moved by one key ([ShiftedHand]). */
+    var shiftedWords = false
+        set(value) {
+            if (value != field) { field = value; decision = null }
+        }
     /** Settings › Keyboard › Auto-capitalisation (iOS AutocorrectEngine.addsCapitals). Off, nothing adds a
      * capital you didn't type: "i" stays "i", "monday" "monday", German nouns as typed, the strip and its
      * predictions lowercase; your own words and shortcuts keep theirs. */
@@ -96,7 +109,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     /** Starts a word after `before`. The word a space just finished stays revisable only when
      * `before` is still the text it left; an empty `before` keeps it for the next call. */
     fun reset(before: String = "") {
-        token = ""; taps.clear(); drawn.clear(); speeds.clear(); personalized = false; decision = null; literalOnly = false
+        token = ""; taps.clear(); drawn.clear(); points.clear(); loosening.clear(); speeds.clear(); personalized = false; decision = null; literalOnly = false
         this.before = before
         previousText = previousWord(before).takeIf { it.isNotEmpty() }
         previous = model.context(previousText.orEmpty())
@@ -140,12 +153,9 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         return out
     }
 
-    // A model word as the strip shows it: English "i" and its contractions with their capital, and
-    // a name the books nearly always capitalise ("monday" -> "Monday").
-    private fun displayed(word: String): String {
-        if (model.language == "en" && (word == "i" || word.startsWith("i'"))) return "I" + word.drop(1)
-        return capitalisedName(word) ?: word
-    }
+    // A model word as the strip shows it: English "i" and its contractions with their capital, own
+    // spellings ("ChatGPT", "iPhone"), and a name the books nearly always capitalise ("monday" -> "Monday").
+    private fun displayed(word: String): String = modelCased(word, allowDeterminer = false) ?: word
 
     // An Italian or French elision typed without its apostrophe, joined back up ("laltro" ->
     // "l'altro", "dellanno" -> "dell'anno", "lheure" -> "l'heure"), or null. The longest elision the
@@ -217,7 +227,10 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
                 !blocked(s)) pool.add(s)
         }
         fix?.let { pool.add(it) }
-        near?.let(::add)
+        near?.let {
+            val s = if (lowered && decoder.personal?.owns(it) != true) it.lowercase(Locale.ROOT) else it
+            if (pool.size < size && s != token && pool.none { p -> p.equals(s, ignoreCase = true) } && !blocked(s)) pool.add(s)
+        }
         if (nearWords && fix == null && !standIn && model.language == "en") suggestOnly[lower]?.let { add(matchCase(token, it)) }
         // An elision typed without its apostrophe ("laltro", "dellanno"): Italian and French write the
         // article against the word, so the strip offers the two joined up, as English's contractions are.
@@ -248,8 +261,8 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         return if (showTyped) listOf(typed) + words else words
     }
 
-    // A candidate cased as the word was typed, with the capital the strip shows for names.
-    private fun shown(word: String) = matchCase(token, if (token.firstOrNull()?.isUpperCase() == true) word else displayed(word))
+    // A candidate cased as the word was typed, with the capital the strip shows for names and brand spellings.
+    private fun shown(word: String) = matchCase(token, displayed(word))
     /** A letter tapped at (x, y); [fast] is how fast it came after the last key (FastTaps.fast), read only while
      * Labs › Keyboard › Looser fast taps is on. */
     fun letter(text: String, x: Double, y: Double, grid: KeyGrid, fast: Double = 0.0) {
@@ -260,23 +273,40 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             val personal = adaptive?.personal(grid)
             taps.add(if (personal != null) decoder.score(personal, x, y, loose) else tap)
             drawn.add(tap)
+            if (pointGrid !== grid) { pointGrid = grid; points.clear(); loosening.clear() }
+            points.add(KeyPoint(x, y)); loosening.add(loose)
             if (fastTaps != null) speeds.add(fast)
             if (personal != null) personalized = true
         }
     }
+    /** An apostrophe typed inside a contraction ("don't", "o'clock") keeps the word and its earlier letter taps. */
+    fun apostrophe(mark: String) {
+        token += mark; decision = null
+    }
     fun explicit(text: String) {
-        token += text; taps.clear(); drawn.clear(); speeds.clear(); decision = null; literalOnly = true
+        token += text; taps.clear(); drawn.clear(); points.clear(); loosening.clear(); speeds.clear(); decision = null; literalOnly = true
     }
     fun pop() {
         if (token.isEmpty()) return
-        if (taps.size == token.length) {
+        val last = token.last()
+        val letterCount = token.count { it != '\'' && it != '\u2019' }
+        if (last != '\'' && last != '\u2019' && taps.size == letterCount) {
             taps.removeAt(taps.lastIndex); drawn.removeAt(drawn.lastIndex)
+            if (points.isNotEmpty()) { points.removeAt(points.lastIndex); loosening.removeAt(loosening.lastIndex) }
             if (speeds.size > taps.size) speeds.removeAt(speeds.lastIndex)
         }
         token = token.dropLast(1); decision = null
     }
-    private fun decision() = decision ?: guarded(decoder.decide(lookup(token.lowercase()), taps, previous, suggestSwearWords, letterSpaces))
-        .also { decision = it }
+    private fun decision() = decision ?: guarded(decoder.decide(lookup(token.lowercase()), taps, previous, suggestSwearWords,
+        letterSpaces, shifted())).also { decision = it }
+    // The word's taps moved by one key, read on the drawn keys whether or not Adaptive touch reads [taps] on your own, made
+    // only when the decoder asks; null while Whole word one key off is off or a tap's place on the keys isn't known.
+    private fun shifted(): (() -> List<List<SpatialDecoder.Tap>>)? {
+        val grid = pointGrid
+        if (!shiftedWords || grid == null || points.size != drawn.size || drawn.size != token.length) return null
+        var made: List<List<SpatialDecoder.Tap>>? = null
+        return { made ?: ShiftedHand.taps(decoder, grid, points, loosening).also { made = it } }
+    }
     // Adaptive touch's centres rank the readings, but space corrects a word only when the drawn centres would correct it
     // too, and puts in their reading unless yours also clears their margin: never a correction the keyboard wouldn't make
     // without them. Stricter than iPhone's AutocorrectEngine.decoderBaselineKeys, whose margin check alone let a reading
@@ -285,7 +315,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         val replace = personal.replace
         if (!personalized || replace == null || adaptive?.guards == false) return personal
         val typed = lookup(token.lowercase())
-        val own = decoder.decide(typed, drawn, previous, suggestSwearWords, letterSpaces).replace
+        val own = decoder.decide(typed, drawn, previous, suggestSwearWords, letterSpaces, shifted()).replace
         val kept = when {
             own == null -> null
             own.equals(replace, ignoreCase = true) -> replace
@@ -334,11 +364,15 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
      * an opening mark (`boundary`), and in French and Italian also right after an elided article
      * or pronoun ("l'", "qu'", "dell'"), so "l'hpmme" is read as "homme" after "l'". */
     fun startsWord(before: String): Boolean {
-        if (boundary(before.lastOrNull())) return true
-        val elisions = ELISIONS[model.language] ?: return false
-        if (before.lastOrNull() != '\'' && before.lastOrNull() != '\u2019') return false
-        val prefix = before.dropLast(1).takeLastWhile { it.isLetter() }.lowercase()
-        return prefix in elisions && before.dropLast(1 + prefix.length).lastOrNull().let { boundary(it) }
+        val last = before.lastOrNull()
+        if (last == '\'' || last == '\u2019') {
+            val prev = before.getOrNull(before.length - 2)
+            if (prev == null || !prev.isLetterOrDigit()) return true
+            val elisions = ELISIONS[model.language] ?: return false
+            val prefix = before.dropLast(1).takeLastWhile { it.isLetter() }.lowercase(Locale.ROOT)
+            return prefix in elisions && before.dropLast(1 + prefix.length).lastOrNull().let { boundary(it) }
+        }
+        return boundary(last)
     }
 
     /** Your text replacement whose shortcut ends `before` (the text before the cursor), from the personal
@@ -354,12 +388,15 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
     fun literalChip(suggestions: List<String>) = token.takeIf { it.isNotEmpty() && (suggestions.isEmpty() || blocked(it)) }
     private fun protected() = token.drop(1).any { it.isUpperCase() } ||
         (model.language == "en" && token.lowercase() in shorthand)
-    private fun cased(s: String) = if (token.firstOrNull()?.isUpperCase() == true) s.replaceFirstChar { it.uppercase() } else s
+    private fun cased(s: String) =
+        if (token.firstOrNull()?.isUpperCase() == true && s.drop(1).none { it.isUpperCase() })
+            s.replaceFirstChar { it.uppercase(Locale.ROOT) }
+        else s
     /** What space puts in place of the word alone, or null. */
     fun replacement(): String? {
         val fix = withCapitals() ?: return null
         if (addsCapitals || token.any { it.isUpperCase() } || decoder.personal?.owns(fix) == true) return fix
-        return fix.lowercase().takeIf { it != token }
+        return fix.lowercase(Locale.ROOT).takeIf { it != token }
     }
     private fun withCapitals(): String? {
         // A stand-in changes nothing on space or a mark: English's fixes and your own spellings alike wait
@@ -370,7 +407,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         // Your own word: never corrected into another, and spelled your way ("github" -> "GitHub").
         personal?.index(lookup(token))?.takeIf { it >= 0 }?.let { return yours(personal.text(it)).takeIf { s -> s != token } }
         if (literalOnly || blocked(token)) return null
-        val lower = lookup(token.lowercase())
+        val lower = lookup(token.lowercase(Locale.ROOT))
         val allCaps = token.length >= 2 && token.all { it.isUpperCase() }
         if (token.drop(1).any { it.isUpperCase() } && !allCaps) return null
         if (model.language == "en" && lower in shorthand) return null
@@ -380,26 +417,24 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             ?.takeUnless(::blocked)?.let { return it }
         if (model.language == "en") {
             englishFixes[lower]?.takeUnless(::blocked)?.let { return if (allCaps) {
-                if (token.length >= 3) it.uppercase() else null
+                if (token.length >= 3) it.uppercase(Locale.ROOT) else null
             } else cased(it) }
         }
-        if (allCaps || !spatial) return null
-        // A name, day or place typed in lowercase takes its capital ("mary" -> "Mary"), and so does a
-        // German noun ("haus" -> "Haus"), as the capitals list beside the model says, and a word with a
-        // spelling of its own takes it ("github" -> "GitHub").
+        if (allCaps) return null
+        if (!spatial) return capitalised(token)
+        // A name, day or place typed in lowercase takes its capital ("mary" -> "Mary", "paros" -> "Paris"),
+        // a German noun takes its capital ("haus" -> "Haus"), English "i'm"/"i'll" take "I", and a word with
+        // a spelling of its own takes it ("github" -> "GitHub", "Chatgpt" -> "ChatGPT").
         val fix = decision().replace?.let { if (decoder.personal?.owns(it) == true) yours(it) else cased(it) } ?: return capitalised(token)
-        // A missed space after English "i" ("iwant") gives "I want", as "i" alone does.
-        if (model.language == "en" && ' ' in fix) return fix.split(' ').joinToString(" ") { if (it == "i") "I" else it }
-        // With Letters over the space bar as spaces, a German noun among the words a missed space split takes its
-        // capital too ("das auto" -> "das Auto"), each after the word before it.
-        if (letterSpaces && model.language == "de" && ' ' in fix) {
+        if (' ' in fix) {
             val words = fix.split(' ')
-            return words.mapIndexed { i, w -> capitalised(w, if (i == 0) previousText else words[i - 1].lowercase()) ?: w }
-                .joinToString(" ")
+            return words.mapIndexed { i, w ->
+                val prev = if (i == 0) previousText else words[i - 1].lowercase(Locale.ROOT)
+                val allowDet = letterSpaces && model.language == "de"
+                modelCased(w, prev, allowDeterminer = allowDet) ?: w
+            }.joinToString(" ")
         }
-        // The German and English models are lowercase: a name or German noun they correct to takes its
-        // capital ("mray" -> "Mary", "hsus" -> "Haus"), a word with a spelling its spelling.
-        return if ((model.language == "de" || model.language == "en") && ' ' !in fix) capitalised(fix) ?: fix else fix
+        return capitalised(fix) ?: fix
     }
 
     /** A swiped reading ([SwipeReader]'s: the model's lowercase spelling, a contraction such as "I'm", or your own
@@ -409,37 +444,28 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
      * With Auto-capitalisation off, no capital you didn't type, your own spellings aside. */
     fun swiped(reading: String, previous: String?): String {
         val own = decoder.personal?.owns(reading) == true
-        if (!addsCapitals) return if (own) reading else reading.lowercase()
-        if (own) return if (reading.drop(1).none { it.isUpperCase() } && ordinary(reading)) reading.lowercase() else reading
-        val lower = reading.lowercase()
-        if (model.language == "en" && (lower == "i" || lower.startsWith("i'"))) return "I" + lower.drop(1)
-        if (lower.length < 2) return lower
-        model.spellings?.of(lower)?.let { return it }
-        val share = model.capitals?.percent(lower) ?: return lower
-        val capital = share >= 95 || (model.language == "de" && share >= 50 && previous in germanDeterminers)
-        val first = lower.first().uppercase()
-        return if (capital && first.length == 1) first + lower.drop(1) else lower
+        if (!addsCapitals) return if (own) reading else reading.lowercase(Locale.ROOT)
+        if (own) return if (reading.drop(1).none { it.isUpperCase() } && ordinary(reading)) reading.lowercase(Locale.ROOT) else reading
+        val lower = reading.lowercase(Locale.ROOT)
+        return modelCased(lower, previous, allowDeterminer = true) ?: lower
     }
 
-    private fun capitalisedName(word: String): String? {
-        if (word.length < 2 || word != word.lowercase()) return null
-        model.spellings?.of(word)?.let { return it }
-        if ((model.capitals?.percent(word) ?: -1) < 95) return null
-        val first = word.first().uppercase()
-        return if (first.length == 1) first + word.drop(1) else null
+    // Canonical mid-sentence model casing across display, tap autocorrect, multi-word splits and swipes.
+    private fun modelCased(word: String, before: String? = previousText, allowDeterminer: Boolean = true): String? {
+        val lower = lookup(word.lowercase(Locale.ROOT))
+        if (model.language == "en" && (lower == "i" || lower.startsWith("i'")))
+            return ("I" + word.drop(1)).takeIf { it != word }
+        if (lower.length < 2) return null
+        model.spellings?.of(lower)?.let { return it.takeIf { s -> s != word } }
+        if (word != word.lowercase(Locale.ROOT)) return null
+        val share = model.capitals?.percent(lower) ?: return null
+        if (share < 95 && !(allowDeterminer && model.language == "de" && share >= 50 && before in germanDeterminers)) return null
+        val first = word.first().uppercase(Locale.ROOT)
+        return if (first.length == 1) (first + word.drop(1)).takeIf { it != word } else null
     }
 
-    // `word` with its capital when it is all lowercase and the books nearly always write it with one
-    // (95%), or, in German, half the time after an article or determiner ("das leben"); its own spelling
-    // when it has one ("chatgpt" -> "ChatGPT"); else null.
-    private fun capitalised(word: String, before: String? = previousText): String? {
-        if (word.length < 2 || word != word.lowercase()) return null
-        model.spellings?.of(word)?.let { return it }
-        val share = model.capitals?.percent(word) ?: return null
-        if (share < 95 && !(model.language == "de" && share >= 50 && before in germanDeterminers)) return null
-        val first = word.first().uppercase()
-        return if (first.length == 1) first + word.drop(1) else null
-    }
+    private fun capitalised(word: String, before: String? = previousText): String? =
+        modelCased(word, before, allowDeterminer = true)
 
     /** What a space (or a closing mark, [ending]) does as it finishes the word: the word's own fix,
      * the word before revised now that this one follows ("well see" -> "we'll see"), or both words
@@ -448,33 +474,39 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
      * [commit] spells a replacement as it will actually go in (Labs › Keyboard › Smart quotes turns
      * its apostrophes into ’), so the word kept for the next word's revision is the one inserted.
      * Call it once per space or mark, then `reset` with the text after it. */
+    @JvmOverloads
     fun finish(ending: Char = ' ', space: KeyPoint? = null, grid: KeyGrid? = null,
-               commit: (String) -> String = { it }): Correction? {
+               commit: (String) -> String = { it },
+               blocked: (String, String) -> Boolean = { _, _ -> false }): Correction? {
         val word = finished
         finished = null; pending = null
-        if (standIn || token.isEmpty() || (ending == '.' && token.lowercase() in abbreviations)) return null
+        if (standIn || token.isEmpty() || (ending == '.' && token.lowercase(Locale.ROOT) in abbreviations)) return null
         var result: Correction? = null
         // Joins read the taps on the drawn keys alone: Adaptive touch never joins two words its own way.
         if (word?.taps != null && word.space != null && spatial && !literalOnly && drawn.size == token.length &&
-            listOf(word.typed, token).none { it.lowercase() in shorthand || decoder.personal?.owns(it) == true }) {
+            listOf(word.typed, token).none { it.lowercase(Locale.ROOT) in shorthand || decoder.personal?.owns(it) == true }) {
             val prev = previousWord(before.dropLast(word.text.length + 1)).takeIf { it.isNotEmpty() }
-            decoder.merge(word.typed.lowercase(), word.taps, word.space, word.reach, token.lowercase(), drawn,
+            decoder.merge(word.typed.lowercase(Locale.ROOT), word.taps, word.space, word.reach, token.lowercase(Locale.ROOT), drawn,
                 model.context(prev.orEmpty()), knows(word.typed), knows(token), suggestSwearWords)?.let { merged ->
-                result = Correction(word.text + " " + token, matchCase(word.typed, merged))
+                val joined = Correction(word.text + " " + token, matchCase(word.typed, merged))
+                if (!blocked(joined.original, commit(joined.replacement))) result = joined
             }
         }
         if (result == null) {
-            val fix = replacement()
+            val fix = replacement()?.takeUnless { blocked(token, commit(it)) }
             val now = fix ?: token
             // A word typed or corrected with an apostrophe is left as it is, whether that apostrophe
             // is straight or the smart ’ (Labs › Keyboard › Smart quotes), and so is a Portuguese word
             // typed with an accent held for it.
             val revised = if (word != null && '\'' !in lookup(word.typed) &&
-                !ContextWords.keepsTypedAccent(model.language, word.typed)) revision(word.text, now) else null
+                !ContextWords.keepsTypedAccent(model.language, word.typed))
+                revision(word.text, now)?.takeUnless { blocked(word.text + " " + token, commit("$it $now")) }
+            else null
             if (fix != null || revised != null)
                 result = Correction((if (revised != null) word!!.text + " " else "") + token, (revised?.let { "$it " } ?: "") + now)
         }
         result = result?.let { Correction(it.original, commit(it.replacement)) }
+            ?.takeUnless { blocked(it.original, it.replacement) }
         if (ending == ' ') remember(result, space, grid)
         return result
     }
@@ -583,10 +615,11 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         // Hosts give a window of the text: compare its last 64 characters once both are that long.
         private fun sameText(a: String, b: String) =
             if (a.length >= 64 && b.length >= 64) a.takeLast(64) == b.takeLast(64) else a == b
-        // `target` cased as `typed` was: all capitals, or a capital first letter.
+        // `target` cased as `typed` was: all capitals, or a capital first letter unless `target` has internal capitals ("iPhone").
         private fun matchCase(typed: String, target: String) = when {
-            typed.length >= 2 && typed.all { it.isUpperCase() } -> target.uppercase()
-            typed.firstOrNull()?.isUpperCase() == true -> target.replaceFirstChar { it.uppercase() }
+            typed.length >= 2 && typed.all { it.isUpperCase() } -> target.uppercase(Locale.ROOT)
+            typed.firstOrNull()?.isUpperCase() == true && target.drop(1).none { it.isUpperCase() } ->
+                target.replaceFirstChar { it.uppercase(Locale.ROOT) }
             else -> target
         }
         private val shorthand = "ok okay ty thx pls plz tmrw tbh idk imo imho lol lmao omg brb btw afaik fyi nvm rn irl jk np yw smh ikr ngl fr gg dm pr prs ci ui ux ios macos api apis url urls json sql ssh cli gpu cpu ram sdk hex wisp seer rune kit gonna wanna gotta kinda sorta yeah yep nope nah hey yo".split(' ').toSet()
@@ -595,7 +628,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
         private fun lookup(text: String) = text.replace('\u2019', '\'')
         // The word before the cursor, lowercase; an elided one without its apostrophe ("l'" as "l").
         fun previousWord(before: String) = before.trimEnd().takeLastWhile { it.isLetter() || it == '\'' || it == '\u2019' }
-            .lowercase().replace('\u2019', '\'').trimEnd('\'')
+            .lowercase(Locale.ROOT).replace('\u2019', '\'').trimEnd('\'')
         // The remainder of an elision must be one of the model's reasonably common words: its unigram
         // cost in eighths of a nat at most this. "uva" (93) and "insalata" (98) fit; the junk report's
         // "om" (99), "ae" (100), "ol" (104) and the rest (114 to 120) do not.
@@ -612,7 +645,7 @@ internal class TypingWord(val decoder: SpatialDecoder, val spatial: Boolean) {
             "fr" to setOf("c", "d", "j", "l", "m", "n", "s", "t", "qu", "jusqu", "lorsqu", "puisqu", "quoiqu", "presqu"),
             "it" to setOf("c", "d", "l", "m", "n", "s", "t", "v", "un", "all", "dall", "dell", "nell", "sull", "coll",
                 "quest", "quell", "bell", "sant", "tutt", "nessun", "buon"))
-        fun boundary(c: Char?) = c == null || c.isWhitespace() || c in "([{“‘\",;!?"
+        fun boundary(c: Char?) = c == null || c.isWhitespace() || c in "([{“‘'«‹„¿¡\",;!?—–"
         /** Whether [before] ends in a word with no space after it yet ("up to", "you'll"): next words
          * follow it as if the space were typed, and a next word picked there puts that space in first. */
         fun endsBareWord(before: String) = before.lastOrNull()?.let { it.isLetter() || it == '\'' || it == '\u2019' } == true

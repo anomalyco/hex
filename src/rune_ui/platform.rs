@@ -83,6 +83,9 @@ pub(super) struct Capabilities {
     /// Import audio: decode a local audio file into a meeting in Meetings
     /// (macOS AVFoundation bridge).
     pub(super) meeting_import: bool,
+    /// Labs › AirPods direct microphone: direct Linux Bluetooth L2CAP/DoAP
+    /// dictation capture without switching A2DP into hands-free call audio.
+    pub(super) airpods_direct_capture: bool,
 }
 
 impl Capabilities {
@@ -107,6 +110,7 @@ impl Capabilities {
         learn_from_corrections: false,
         meeting_speaker_names: false,
         meeting_import: false,
+        airpods_direct_capture: true,
     };
 
     pub(super) const MACOS: Self = Self {
@@ -130,6 +134,7 @@ impl Capabilities {
         learn_from_corrections: true,
         meeting_speaker_names: true,
         meeting_import: true,
+        airpods_direct_capture: false,
     };
 
     pub(super) const WINDOWS: Self = Self {
@@ -153,6 +158,7 @@ impl Capabilities {
         learn_from_corrections: false,
         meeting_speaker_names: true,
         meeting_import: false,
+        airpods_direct_capture: false,
     };
 
     /// This OS's capabilities, with the rows its window host decides.
@@ -276,8 +282,6 @@ pub(super) struct ScrawlView {
     pub(super) folder_error: Option<String>,
     /// Turning captures on or off failed (the pane sets it).
     pub(super) enable_error: Option<String>,
-    /// How it works is open (the pane sets it).
-    pub(super) how_it_works: bool,
 }
 
 #[cfg(hex_capture)]
@@ -1002,12 +1006,18 @@ const DIFFERENCES: &[(&str, Difference)] = &[
         "meeting_import",
         Difference::Pending("only macOS links the AVFoundation audio-import decoder bridge so far"),
     ),
+    (
+        "airpods_direct_capture",
+        Difference::OsPattern(
+            "direct userspace Bluetooth L2CAP/DoAP capture uses Linux AF_BLUETOOTH sockets and BlueZ; macOS negotiates high-quality AirPods capture in CoreAudio",
+        ),
+    ),
 ];
 
 impl Capabilities {
     /// Every capability by name. Destructuring makes a new capability a
     /// compile error here until it is named.
-    pub(super) fn fields(self) -> [(&'static str, bool); 19] {
+    pub(super) fn fields(self) -> [(&'static str, bool); 20] {
         let Self {
             os: _,
             meetings,
@@ -1029,6 +1039,7 @@ impl Capabilities {
             learn_from_corrections,
             meeting_speaker_names,
             meeting_import,
+            airpods_direct_capture,
         } = self;
         [
             ("meetings", meetings),
@@ -1050,6 +1061,7 @@ impl Capabilities {
             ("learn_from_corrections", learn_from_corrections),
             ("meeting_speaker_names", meeting_speaker_names),
             ("meeting_import", meeting_import),
+            ("airpods_direct_capture", airpods_direct_capture),
         ]
     }
 }

@@ -6,7 +6,7 @@ with ALSA compatibility. Inference uses Vulkan when available and can fall back
 to the CPU. A GPU that hangs or fails while transcribing is remembered for
 its current driver, and Auto transcribes on the CPU on it until the driver
 changes. An integrated GPU slow enough to miss streaming deadlines is timed
-against the CPU once, and Auto keeps whichever is faster. General › Advanced ›
+against the CPU once, and Auto keeps whichever is faster. General ›
 **Speech engine** picks Auto, GPU, or CPU
 (`hex settings set transcription_device cpu`). The window still needs a Vulkan driver, even with CPU
 inference; `vulkan-icd-loader` alone is not a driver. Install a driver for your GPU
@@ -444,7 +444,7 @@ only. Pick that microphone in General's **Microphone** list, or make it the
 system's default input (for example with `wpctl set-default`), so nothing
 opens the headset's microphone.
 
-General › Advanced's Bluetooth option (`avoid_bluetooth_microphone`, on by
+General › Dictation's Bluetooth option (`avoid_bluetooth_microphone`, on by
 default) helps only part of the way:
 
 - It applies only while the microphone is **System default** and the default
@@ -462,6 +462,18 @@ default) helps only part of the way:
   system default.
 
 To avoid the switch entirely, use the recommended setup above.
+
+With **Labs › AirPods direct microphone** on (`labs.airpods_direct_capture`,
+off by default), Hex captures wideband 16 kHz speech directly from paired Apple
+AirPods over Bluetooth L2CAP/DoAP without opening the hands-free `bluez_input.*`
+source, so stereo A2DP playback stays untouched while dictating. Between
+dictations the L2CAP channels stay armed with microphone streaming off, keeping
+AirPods stem media and noise-control gestures intact and capturing pre-press
+words from AirPods' hardware ring buffer on shortcut press. **System default**
+uses connected AirPods unless an external USB or FireWire microphone is the
+system default, and General › **Microphone** also lists `<Name> (AirPods Direct)`
+for explicit selection. Turning the lab off closes every socket and background
+worker immediately.
 
 ## Shortcuts
 

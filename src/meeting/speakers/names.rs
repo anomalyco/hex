@@ -40,23 +40,40 @@ impl Named {
         let mut taken = vec![false; known.0.len()];
         let mut ids: Vec<(SpeakerId, SpeakerId)> = Vec::new();
         let mut speakers = Speakers::default();
-        for Speaker { id, name, from } in self.speakers.0 {
+        for Speaker {
+            id,
+            name,
+            from,
+            key,
+        } in self.speakers.0
+        {
             // Two people of one name each keep an id of their own.
             let before = known.0.iter().enumerate().find(|(index, before)| {
-                !taken[*index] && before.name == name && before.from == from
+                !taken[*index]
+                    && match (key, before.key) {
+                        (Some(key), Some(previous)) => key == previous,
+                        (None, None) => before.name == name && before.from == from,
+                        _ => false,
+                    }
             });
             let kept = match before {
                 Some((index, before)) => {
                     taken[index] = true;
-                    before.id.clone()
+                    let kept = before.id.clone();
+                    known.0[index].name = name.clone();
+                    known.0[index].from = from;
+                    kept
                 }
                 None => {
                     taken.push(true);
-                    known.add(name.clone(), from)
+                    let kept = known.add(name.clone(), from);
+                    known.0.last_mut().expect("just added").key = key;
+                    kept
                 }
             };
             ids.push((id, kept.clone()));
             speakers.0.push(Speaker {
+                key,
                 id: kept,
                 name,
                 from,
@@ -137,7 +154,11 @@ fn name_lines_with(
                 if let Some((_, id)) = ids.iter().find(|(known, _)| *known == who) {
                     return id.clone();
                 }
-                let id = shown(who).map(|(name, from)| speakers.add(name, from));
+                let id = shown(who).map(|(name, from)| {
+                    let id = speakers.add(name, from);
+                    speakers.0.last_mut().expect("just added").key = Some(who);
+                    id
+                });
                 ids.push((who, id.clone()));
                 id
             });
@@ -333,8 +354,8 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&named.speakers).unwrap(),
             serde_json::json!([
-                {"id": "s1", "name": "Priya Nair", "from": "call_app"},
-                {"id": "s2", "name": "Marcus Webb", "from": "call_app"},
+                {"id": "s1", "name": "Priya Nair", "key": "p2", "from": "call_app"},
+                {"id": "s2", "name": "Marcus Webb", "key": "p3", "from": "call_app"},
             ])
         );
         // Nothing but the speaker changes on a line.
@@ -425,8 +446,8 @@ mod tests {
         assert_eq!(
             ids(&again),
             serde_json::json!([
-                {"id": "s2", "name": "Alice", "from": "call_app"},
-                {"id": "s1", "name": "Bob", "from": "call_app"},
+                {"id": "s2", "name": "Alice", "key": "p2", "from": "call_app"},
+                {"id": "s1", "name": "Bob", "key": "p3", "from": "call_app"},
             ])
         );
         // So either table reads either set of lines without a wrong name.
@@ -442,7 +463,7 @@ mod tests {
         let newcomer = name_lines(&one, &[by(4, 5_000, 5_900)], &huddle).keeping_ids(&mut known);
         assert_eq!(
             ids(&newcomer),
-            serde_json::json!([{"id": "s3", "name": "Carol", "from": "call_app"}])
+            serde_json::json!([{"id": "s3", "name": "Carol", "key": "p4", "from": "call_app"}])
         );
         let back = name_lines(&both, &attributions, &huddle).keeping_ids(&mut known);
         assert_eq!(back, again);
@@ -454,7 +475,12 @@ mod tests {
         let pair = name_lines(&both, &attributions, &twins).keeping_ids(&mut known);
         assert_eq!(labels(&pair), ["Alice", "Alice"]);
         assert_ne!(pair.entries[0].speaker, pair.entries[1].speaker);
-        assert_eq!(pair.entries[0].speaker, again.entries[0].speaker);
+        assert_eq!(pair.entries[1].speaker, again.entries[0].speaker);
+        assert_ne!(pair.entries[0].speaker, again.entries[0].speaker);
+        let serialized = serde_json::to_value(&known).unwrap();
+        let mut reloaded: Speakers = serde_json::from_value(serialized).unwrap();
+        let repeated = name_lines(&both, &attributions, &twins).keeping_ids(&mut reloaded);
+        assert_eq!(repeated, pair);
     }
 
     #[test]
@@ -486,8 +512,8 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&named.speakers).unwrap(),
             serde_json::json!([
-                {"id": "s1", "name": "Priya", "from": "user"},
-                {"id": "s2", "name": "Sam", "from": "user"},
+                {"id": "s1", "name": "Priya", "key": "p2", "from": "user"},
+                {"id": "s2", "name": "Sam", "key": "p4", "from": "user"},
             ])
         );
     }

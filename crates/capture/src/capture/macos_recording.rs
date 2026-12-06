@@ -27,7 +27,9 @@ impl FinishingMovie {
     }
 
     /// Blocks until the movie is finished (the core bounds this). Returns when its first frame
-    /// was shown on the frames' clock, or `None` when finishing failed or was lost.
+    /// was shown on the frames' clock, or `None` when finishing the video source failed or was
+    /// lost. Non-fatal ancillary errors (`system.m4a` or `capture.json`) are logged while keeping
+    /// the valid `recording.mp4`.
     pub(crate) fn wait(self) -> Option<u64> {
         let finished = match self.finishing.wait() {
             Ok(finished) => finished,
@@ -36,14 +38,16 @@ impl FinishingMovie {
                 return None;
             }
         };
-        if let Some(error) = finished.error() {
+        for error in &finished.errors {
+            scrawl_log(format!(
+                "The screen recording had an ancillary error: {error}"
+            ));
+        }
+        let source = finished.manifest.sources.first()?;
+        if let Some(error) = &source.error {
             scrawl_log(format!(
                 "The screen recording finished with an error: {error}"
             ));
-            return None;
-        }
-        let source = finished.manifest.sources.first()?;
-        if source.error.is_some() {
             return None;
         }
         Some(offset_ms(self.started_host, source.start_ns))
@@ -160,8 +164,6 @@ pub(super) fn start_recording(
             system: system_audio,
             ..capture_core::AudioPlan::default()
         },
-        input: capture_core::Input::None,
-        frames: None,
         exclude,
         fps,
         dir: dir.to_path_buf(),

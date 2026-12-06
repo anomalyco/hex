@@ -257,6 +257,8 @@
     <string name="marks_keep_space_detail">A comma or period right after a picked word goes against it with a space after it</string>
     <string name="hold_click">Click when a hold opens</string>
     <string name="hold_click_detail">With Haptics on, a held key clicks as its symbols or accents appear</string>
+    <string name="slide_ticks">Tick while sliding</string>
+    <string name="slide_ticks_detail">With Haptics on, sliding on the space bar ticks for each character the cursor moves, and sliding from Delete for each word selected</string>
     <string name="closing_quote_takes_space">Closing quotes take the space</string>
     <string name="closing_quote_takes_space_detail">A closing quote typed while a quote is open goes against the word before it</string>
     <string name="swiftkey_layout">SwiftKey layout</string>
@@ -269,6 +271,8 @@
     <string name="fast_taps_detail">Reads quick taps with more room around each key. Tunes itself from the autocorrections you undo and the fixes you pick, on this phone.</string>
     <string name="letter_spaces">Letters over the space bar as spaces</string>
     <string name="letter_spaces_detail">A letter tapped just above the space bar can be the space you missed, even several times in one word</string>
+    <string name="shifted_words">Whole word one key off</string>
+    <string name="shifted_words_detail">A word typed with your whole hand one key to the side can still be read as the word you meant</string>
     <string name="adaptive_touch">Adaptive touch</string>
     <string name="adaptive_touch_detail">Learns where you tap each key. Stays on this phone and keeps averages, never what you type.</string>
     <string name="adaptive_touch_learning">Learning: %1$d of %2$d taps</string>

@@ -260,10 +260,8 @@ final class HexKeyRecordingPanel: UIView {
     var palette = FullKeyboardPalette(isDark: false) { didSet { if palette != oldValue { applyPalette() } } }
     var onDone: (() -> Void)?
     var onCancel: (() -> Void)?
-    var onCycleStyle: (() -> Void)?
 
     let scope: DotScopeHostView
-    private let styleButton = UIButton(type: .custom)
     private let well = UIView()
     private let cancelButton = PanelKeyButton()
     private let doneButton = PanelKeyButton()
@@ -294,11 +292,6 @@ final class HexKeyRecordingPanel: UIView {
         scope.hostFades = true
         scope.useDemoVoice = ProcessInfo.processInfo.arguments.contains("--snap-state")
 
-        styleButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
-        styleButton.semanticContentAttribute = .forceRightToLeft
-        styleButton.addTarget(self, action: #selector(cycleStyle), for: .touchUpInside)
-        styleButton.accessibilityHint = "Changes the dictation style"
-
         well.layer.cornerRadius = 20
         well.layer.cornerCurve = .continuous
         well.clipsToBounds = true
@@ -315,7 +308,7 @@ final class HexKeyRecordingPanel: UIView {
         doneSpinner.hidesWhenStopped = true
         doneSpinner.color = palette.keyText
         doneSpinner.isUserInteractionEnabled = false
-        for view in [styleButton, well, cancelButton, doneButton, doneSpinner] {
+        for view in [well, cancelButton, doneButton, doneSpinner] {
             addSubview(view)
         }
         applyPalette()
@@ -329,7 +322,8 @@ final class HexKeyRecordingPanel: UIView {
         scope.tearDown()
     }
 
-    func update(phase: DotScopePhase, style: DictationStyle) {
+    func update(phase: DotScopePhase, style _: DictationStyle = .polished) {
+        guard phase != currentPhase else { return }
         let wasShowingSpinner = showsSpinner
         let firstUpdate = currentPhase == nil
         currentPhase = phase
@@ -360,15 +354,6 @@ final class HexKeyRecordingPanel: UIView {
         } else {
             doneButton.symbol = showsSpinner ? nil : "checkmark"
         }
-        let config = UIImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
-        styleButton.setImage(
-            UIImage(systemName: "chevron.down", withConfiguration: config)?
-                .withTintColor(palette.textMuted, renderingMode: .alwaysOriginal),
-            for: .normal
-        )
-        styleButton.setTitle(style.label + " ", for: .normal)
-        styleButton.accessibilityLabel = "Style: \(style.label)"
-        setNeedsLayout()
     }
 
     /// ✕ and ✓ at rest (shown), or gone: ✓ a little smaller in the Hex key's spot, and ✕ tucked
@@ -434,7 +419,6 @@ final class HexKeyRecordingPanel: UIView {
     }
 
     private func applyPalette() {
-        styleButton.setTitleColor(palette.textMuted, for: .normal)
         scope.isDark = palette.isDark
         cancelButton.palette = palette
         doneButton.palette = palette
@@ -468,8 +452,6 @@ final class HexKeyRecordingPanel: UIView {
         }
         doneSpinner.center = CGPoint(x: doneRect.midX, y: doneRect.midY)
 
-        // No room for the style chip in the strip; the Hex key's menu sets the style.
-        styleButton.isHidden = true
         let wellLeft = hexOnLeading ? cancelRect.maxX + 6 : innerLeft
         let wellRight = hexOnLeading ? innerRight : cancelRect.minX - 6
         well.frame = CGRect(x: wellLeft, y: rowY, width: max(24, wellRight - wellLeft), height: rowH)
@@ -478,7 +460,6 @@ final class HexKeyRecordingPanel: UIView {
 
     @objc private func done() { onDone?() }
     @objc private func cancel() { onCancel?() }
-    @objc private func cycleStyle() { onCycleStyle?() }
 
     func debugMotionSample() -> [String: Double] {
         func layer(_ view: UIView) -> CALayer { view.layer.presentation() ?? view.layer }

@@ -12,6 +12,7 @@ use crate::meeting::NO_AUDIO_YET;
 use crate::meeting::speakers::SpeakerName;
 use crate::meeting::speakers::adapter::{AppParticipantId, Observation, ObservedParticipant};
 use crate::meeting::speakers::reader::{CaptureClock, Wait};
+use crate::meeting::speakers::registry::CallApp;
 use crate::meeting::transcript::FloorTransitions;
 
 fn folder(name: &str) -> std::path::PathBuf {
@@ -100,8 +101,9 @@ fn the_clock_stops_with_the_recording_or_the_lab() {
 
 #[test]
 fn only_a_call_app_hex_can_read_gets_a_reader() {
-    let (bundle_id, _) = readable("com.tinyspeck.slackmacgap").unwrap();
-    assert_eq!(bundle_id, "com.tinyspeck.slackmacgap");
+    let slack = readable("com.tinyspeck.slackmacgap").unwrap();
+    assert_eq!(slack.bundle_id, "com.tinyspeck.slackmacgap");
+    assert_eq!(slack.app, CallApp::Bundle("com.tinyspeck.slackmacgap"));
     for other in [
         "us.zoom.xos",
         "com.google.Chrome",

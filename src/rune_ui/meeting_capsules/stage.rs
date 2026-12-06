@@ -553,7 +553,16 @@ impl Capsule {
             self.stage.step(&target, reduced, now)
         };
         if matches!(self.state, State::Recording { .. }) {
+            let inherited = self.presentation.inherits_offer_window();
             self.presentation.arrived(&self.stage);
+            if inherited && !self.presentation.inherits_offer_window() {
+                #[cfg(target_os = "windows")]
+                self.fit_recording_window();
+                #[cfg(not(target_os = "windows"))]
+                if let Some(resize) = &self.resize {
+                    resize(self.window_size());
+                }
+            }
         }
         if stepped != Stepped::Still {
             tx.wake_after(Duration::ZERO);

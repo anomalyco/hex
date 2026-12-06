@@ -1004,9 +1004,15 @@ final class DictationControllerTests: XCTestCase {
     /// Intelligence's cleanup), so every style and Lowercase come out the same on both paths,
     /// with Clean up what I say off and on.
     func testInKeyboardDictationWritesEachStyleAsTheAppDoes() async throws {
-        let tagger = CleanupTaggerSettings()
-        let wasEnabled = tagger.isEnabled
-        defer { tagger.isEnabled = wasEnabled }
+        let tagger = CleanupTaggerSettings(defaults: defaults)
+        let emptyCleanupDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hex-empty-cleanup-\(UUID().uuidString)", isDirectory: true)
+        let unloadedCleanup = CleanupV3Engine(
+            directory: emptyCleanupDir,
+            modelsDirectory: emptyCleanupDir,
+            usesDefaultDirectory: false,
+            observeMemoryWarnings: false
+        )
         let heard = "Um, buy milk. Call the dentist about the iphone, no wait, the ipad."
         let audio = FakeAudioManager()
         let transcriber = ControlledTranscriber()
@@ -1023,6 +1029,8 @@ final class DictationControllerTests: XCTestCase {
             now: { 97_000 },
             autoPrepareOnInit: false,
             cleanupSettings: AppleIntelligenceCleanupSettings(defaults: defaults),
+            cleanupTagger: unloadedCleanup,
+            cleanupTaggerSettings: tagger,
             customVocabularySettings: vocabulary,
             lowercaseSettings: lowercase,
             typingJournalSettings: TypingJournalSettings(defaults: defaults)
@@ -1044,7 +1052,8 @@ final class DictationControllerTests: XCTestCase {
                     style: style,
                     language: "en-US",
                     vocabulary: vocabulary.activeTerms,
-                    lowercase: lower
+                    lowercase: lower,
+                    cleanupTagger: cleanup
                 ).run(heard).formatted
                 XCTAssertEqual(keyboard, controller.transcript, "\(style), cleanup \(cleanup), lowercase \(lower)")
                 outputs.append(keyboard)
@@ -1073,9 +1082,7 @@ final class DictationControllerTests: XCTestCase {
     /// say and Format lists on (TestFlight, Nov 20: "Test three." in the keyboard, "test 123"
     /// in the app).
     func testACountReadsTheSameFromTheAppAndTheKeyboard() async throws {
-        let tagger = CleanupTaggerSettings()
-        let wasEnabled = tagger.isEnabled
-        defer { tagger.isEnabled = wasEnabled }
+        let tagger = CleanupTaggerSettings(defaults: defaults)
         tagger.isEnabled = true
         let audio = FakeAudioManager()
         let transcriber = ControlledTranscriber()
@@ -1089,6 +1096,7 @@ final class DictationControllerTests: XCTestCase {
             now: { 97_500 },
             autoPrepareOnInit: false,
             cleanupSettings: AppleIntelligenceCleanupSettings(defaults: defaults),
+            cleanupTaggerSettings: tagger,
             customVocabularySettings: CustomVocabularySettings(defaults: defaults),
             lowercaseSettings: lowercase,
             listSettings: DictationListSettings(defaults: defaults),
@@ -1302,12 +1310,25 @@ final class DictationControllerTests: XCTestCase {
     /// Clean up what I say reads its switch from the App Group at the call site, so this
     /// sets the real switch and puts it back.
     func testCleanupTaggerRunsAfterLearnedFixesAndSkipsVerbatim() async throws {
-        let tagger = CleanupTaggerSettings()
-        let wasEnabled = tagger.isEnabled
-        defer { tagger.isEnabled = wasEnabled }
-        CleanupTagger.shared.unload()
-        XCTAssertFalse(CleanupTagger.shared.isLoaded)
+        final class RecordingCleaner: CleanupV3Cleaning, @unchecked Sendable {
+            private let lock = NSLock()
+            private(set) var prepareCalls = 0
+            private(set) var inputs: [String] = []
+            func prepare() { lock.withLock { prepareCalls += 1 } }
+            func unload() {}
+            func clean(
+                _ text: String,
+                engine _: DictationEngine,
+                style _: DictationStyle,
+                protectedTerms _: [String]
+            ) async -> String? {
+                lock.withLock { inputs.append(text) }
+                return text.replacingOccurrences(of: "Tuesday, no wait, ", with: "")
+            }
+        }
 
+        let tagger = CleanupTaggerSettings(defaults: defaults)
+        let spy = RecordingCleaner()
         let now = 95_000.0
         let audio = FakeAudioManager()
         let transcriber = ControlledTranscriber()
@@ -1320,6 +1341,8 @@ final class DictationControllerTests: XCTestCase {
             now: { now },
             autoPrepareOnInit: false,
             cleanupSettings: AppleIntelligenceCleanupSettings(defaults: defaults),
+            cleanupTagger: spy,
+            cleanupTaggerSettings: tagger,
             customVocabularySettings: CustomVocabularySettings(defaults: defaults),
             typingJournalSettings: TypingJournalSettings(defaults: defaults),
             learnedDictationCorrections: { _ in [DictationCorrection(heard: "ship", meant: "send")] }
@@ -1327,30 +1350,26 @@ final class DictationControllerTests: XCTestCase {
         controller.prepareModel()
         try await settle()
 
-        // Off first: recording start must not load the model.
-        for (style, enabled, spoken) in [
-            (DictationStyle.polished, false, "Let's send it Tuesday, no wait, Thursday."),
-            (.polished, true, "Let's send it Thursday."),
-            (.verbatim, true, "Let's send it Tuesday, no wait, Thursday."),
+        for (style, enabled, expectedPrepares, expectedCleans, spoken) in [
+            (DictationStyle.polished, false, 0, 0, "Let's send it Tuesday, no wait, Thursday."),
+            (.polished, true, 1, 1, "Let's send it Thursday."),
+            (.verbatim, true, 1, 1, "Let's send it Tuesday, no wait, Thursday."),
         ] {
             tagger.isEnabled = enabled
             controller.clearTranscript()
             controller.startRecording(keyboardJobID: "tagger-\(style)-\(enabled)", styleOverride: style)
-            if enabled, style == .polished {
-                XCTAssertTrue(CleanupTagger.shared.isLoaded, "recording start loads the model")
-            }
+            XCTAssertEqual(spy.prepareCalls, expectedPrepares, "\(style), enabled \(enabled)")
             try await settle()
             controller.finishRecording()
             try await settle()
+            XCTAssertEqual(spy.inputs.count, expectedCleans)
             XCTAssertEqual(
                 controller.transcript,
                 TranscriptFormatter.format(spoken, style: style),
-                "\(style), experiment \(enabled ? "on" : "off")"
+                "\(style), cleanup \(enabled ? "on" : "off")"
             )
-            if !enabled {
-                XCTAssertFalse(CleanupTagger.shared.isLoaded, "nothing loads while the experiment is off")
-            }
         }
+        XCTAssertEqual(spy.inputs, ["Let's send it Tuesday, no wait, Thursday."])
     }
 
     func testDictationLanguageChangeWaitsForTheDictationInFlight() async throws {
@@ -3900,6 +3919,7 @@ private final class FakeAudioSession: AudioSessionControlling {
         case category(AVAudioSession.Category, AVAudioSession.Mode, AVAudioSession.CategoryOptions)
         case preferredInput(AVAudioSession.Port?)
         case active(Bool, AVAudioSession.SetActiveOptions)
+        case prefersNoInterruptionsFromSystemAlerts(Bool)
     }
 
     var calls: [Call] = []
@@ -3909,6 +3929,10 @@ private final class FakeAudioSession: AudioSessionControlling {
     private(set) var categoryOptions: AVAudioSession.CategoryOptions = []
     /// What iOS offers: Bluetooth hands-free inputs only in a category that allows them.
     var connected: [Microphone] = []
+    /// Simulates a headset or Bluetooth car kit that doesn't support iOS 26's
+    /// `.bluetoothHighQualityRecording` and falls back to HFP.
+    var routeSupportsHighQualityBluetooth = true
+    private(set) var prefersNoInterruptionsFromSystemAlerts = false
     private var allowsBluetooth = false
 
     var microphones: [Microphone] {
@@ -3917,6 +3941,16 @@ private final class FakeAudioSession: AudioSessionControlling {
 
     var currentInputs: [Microphone] {
         microphones
+    }
+
+    var isBluetoothHighQualityRecordingEnabled: Bool? {
+        guard #available(iOS 26.0, *),
+              microphones.contains(where: { $0.port == .bluetoothHFP || $0.port == .bluetoothLE }) else {
+            return nil
+        }
+        return mode == .default
+            && categoryOptions.contains(.bluetoothHighQualityRecording)
+            && routeSupportsHighQualityBluetooth
     }
 
     func setCategory(
@@ -3930,7 +3964,11 @@ private final class FakeAudioSession: AudioSessionControlling {
         // iOS adds the active mode's implicit options: `.voiceChat` records
         // Bluetooth hands-free itself, whether or not it was asked for.
         let implicit: AVAudioSession.CategoryOptions = mode == .voiceChat ? [.allowBluetoothHFP] : []
-        categoryOptions = options.union(implicit)
+        var effective = options.union(implicit)
+        if #available(iOS 26.0, *), !routeSupportsHighQualityBluetooth {
+            effective.remove(.bluetoothHighQualityRecording)
+        }
+        categoryOptions = effective
         allowsBluetooth = categoryOptions.contains(.allowBluetoothHFP)
     }
 
@@ -3940,6 +3978,11 @@ private final class FakeAudioSession: AudioSessionControlling {
 
     func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
         calls.append(.active(active, options))
+    }
+
+    func setPrefersNoInterruptionsFromSystemAlerts(_ inValue: Bool) throws {
+        prefersNoInterruptionsFromSystemAlerts = inValue
+        calls.append(.prefersNoInterruptionsFromSystemAlerts(inValue))
     }
 }
 
@@ -4020,7 +4063,7 @@ final class AudioSessionSetupTests: XCTestCase {
                 return XCTFail("the category is set first")
             }
             XCTAssertEqual(category, .playAndRecord)
-            XCTAssertEqual(mode, .measurement)
+            XCTAssertEqual(mode, MicrophoneRoute.mode(allowingBluetooth: choice == .bluetooth))
             XCTAssertTrue(options.contains(.mixWithOthers), "never interrupts another app's video or music")
             XCTAssertFalse(options.contains(.duckOthers))
             XCTAssertTrue(options.contains(.allowBluetoothA2DP))
@@ -4028,8 +4071,94 @@ final class AudioSessionSetupTests: XCTestCase {
                 options.contains(.allowBluetoothHFP), choice == .bluetooth,
                 "Bluetooth hands-free microphones only for a dictation with Bluetooth chosen, never the keepalive"
             )
+            if #available(iOS 26.0, *) {
+                XCTAssertEqual(
+                    options.contains(.bluetoothHighQualityRecording), choice == .bluetooth,
+                    "iOS 26+ requests full-bandwidth Bluetooth recording alongside HFP fallback only for Bluetooth"
+                )
+            }
             XCTAssertEqual(session.calls[1], .active(true, []))
         }
+    }
+
+    func testBluetoothHighQualityRecordingUsesDefaultModeWithFallbackAndResetsAlerts() throws {
+        // Pre-iOS 26 fallback contract: `.measurement` mode and `.allowBluetoothHFP` alone.
+        XCTAssertEqual(
+            MicrophoneRoute.mode(allowingBluetooth: true, voiceIsolation: false, highQualityAvailable: false),
+            .measurement
+        )
+        let fallbackOptions = MicrophoneRoute.categoryOptions(
+            allowingBluetooth: true,
+            voiceIsolation: false,
+            highQualityAvailable: false
+        )
+        XCTAssertTrue(fallbackOptions.contains(.allowBluetoothHFP))
+        if #available(iOS 26.0, *) {
+            XCTAssertFalse(fallbackOptions.contains(.bluetoothHighQualityRecording))
+        }
+
+        guard #available(iOS 26.0, *) else { return }
+
+        // Supporting AirPods on iOS 26+: `.default` mode, both `.bluetoothHighQualityRecording`
+        // and `.allowBluetoothHFP`, alert interruptions suppressed while active and reset when
+        // returning to the warm keepalive or deactivating.
+        let session = FakeAudioSession()
+        session.connected = [iPhoneMic, airPods]
+        let audio = SystemAudioManager(session: session)
+        try audio.configureAudioSession(recordingFrom: .bluetooth)
+        XCTAssertEqual(session.mode, .default)
+        XCTAssertTrue(session.categoryOptions.contains(.bluetoothHighQualityRecording))
+        XCTAssertTrue(session.categoryOptions.contains(.allowBluetoothHFP))
+        XCTAssertTrue(session.prefersNoInterruptionsFromSystemAlerts)
+        XCTAssertEqual(session.isBluetoothHighQualityRecordingEnabled, true)
+
+        // Back-to-back Bluetooth dictations keep the category untouched (TestFlight 129 guard).
+        try audio.configureAudioSession(recordingFrom: .bluetooth)
+        XCTAssertEqual(
+            session.calls.filter { if case .category = $0 { true } else { false } }.count,
+            1
+        )
+
+        // Returning to the warm keepalive resets alert suppression and drops HFP/HQ.
+        try audio.configureAudioSession(recordingFrom: nil)
+        XCTAssertEqual(session.mode, .measurement)
+        XCTAssertFalse(session.categoryOptions.contains(.allowBluetoothHFP))
+        XCTAssertFalse(session.categoryOptions.contains(.bluetoothHighQualityRecording))
+        XCTAssertFalse(session.prefersNoInterruptionsFromSystemAlerts)
+
+        // Non-supporting Bluetooth car kit: falls back to HFP without repeating `setCategory`
+        // on consecutive captures, and `deactivateSession()` resets alert suppression.
+        let carSession = FakeAudioSession()
+        carSession.connected = [iPhoneMic, bluetoothCar]
+        carSession.routeSupportsHighQualityBluetooth = false
+        let carAudio = SystemAudioManager(session: carSession)
+        try carAudio.configureAudioSession(recordingFrom: .bluetooth)
+        XCTAssertTrue(carSession.categoryOptions.contains(.allowBluetoothHFP))
+        XCTAssertFalse(carSession.categoryOptions.contains(.bluetoothHighQualityRecording))
+        XCTAssertEqual(carSession.isBluetoothHighQualityRecordingEnabled, false)
+        try carAudio.configureAudioSession(recordingFrom: .bluetooth)
+        XCTAssertEqual(
+            carSession.calls.filter { if case .category = $0 { true } else { false } }.count,
+            1,
+            "HFP fallback stripping .bluetoothHighQualityRecording does not re-set the category"
+        )
+        carAudio.deactivateSession()
+        XCTAssertFalse(carSession.prefersNoInterruptionsFromSystemAlerts)
+
+        // Voice Isolation keeps `.voiceChat` and omits `.bluetoothHighQualityRecording`
+        // (which is compatible only with `.default` mode).
+        let suite = "hex.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let voiceSettings = VoiceIsolationSettings(defaults: defaults)
+        voiceSettings.isEnabled = true
+        let isolatedSession = FakeAudioSession()
+        isolatedSession.connected = [iPhoneMic, airPods]
+        try SystemAudioManager(session: isolatedSession, voiceIsolation: voiceSettings)
+            .configureAudioSession(recordingFrom: .bluetooth)
+        XCTAssertEqual(isolatedSession.mode, .voiceChat)
+        XCTAssertFalse(isolatedSession.categoryOptions.contains(.bluetoothHighQualityRecording))
+        XCTAssertFalse(isolatedSession.prefersNoInterruptionsFromSystemAlerts)
     }
 
     /// Ryan's car: in CarPlay, Automatic (the default) records from the car's microphone, not

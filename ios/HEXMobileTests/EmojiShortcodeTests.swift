@@ -102,7 +102,7 @@ final class EmojiShortcodeTests: XCTestCase {
     func testTheClosingColonTakesTheTokenBackAndTypesTheEmoji() throws {
         let target = FixtureTextTarget()
         target.insertText(":pizza")
-        let engine = FullKeyboardEngine(target: target)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target)
         let library = try library()
         engine.emojiShortcode = { before in
             guard let completion = EmojiShortcode.completion(before: before, library: library) else { return nil }

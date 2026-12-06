@@ -55,6 +55,8 @@ pub(crate) enum ControllerCommand {
     /// offered again once its app releases and retakes the microphone.
     OfferTimedOut(OfferId),
     Stop,
+    /// Stop only the recording of meeting `id` (`hex meetings stop --id`).
+    StopMeeting(String),
     /// Labs › Meeting shortcut: start a manual meeting when idle, or stop the
     /// active recording.
     Toggle,
@@ -170,6 +172,9 @@ pub(crate) enum ControllerEvent {
 }
 
 struct ActiveRecording {
+    /// The meeting's id once capture reports it started; `None` while the
+    /// recording is still starting.
+    id: Option<String>,
     title: String,
     application: Option<String>,
     app_label: String,
@@ -228,6 +233,10 @@ pub enum MeetingMenuState {
     },
     Recording {
         started: Instant,
+        /// When it started, in Unix epoch milliseconds, read once so every
+        /// `hex status` names the same instant (Labs › Meeting status in
+        /// the API).
+        started_at_ms: u64,
         id: String,
         title: String,
         /// Live chapters, for Copy Section (Labs).
@@ -240,10 +249,32 @@ pub enum MeetingMenuState {
         /// transcribing, so nothing new can start yet.
         stopping: bool,
     },
-    Transcribing,
+    /// The final pass runs; `id` names the recording it came from, when the
+    /// recorder reported one.
+    Transcribing {
+        id: Option<String>,
+    },
 }
 
 impl MeetingMenuState {
+    /// A recording that starts now, as `RecordingStarted` leaves it.
+    pub(crate) fn recording_started(id: String, title: String) -> Self {
+        let started_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
+        Self::Recording {
+            started: Instant::now(),
+            started_at_ms,
+            id,
+            title,
+            chapters: Vec::new(),
+            warning: None,
+            stopping: false,
+        }
+    }
+
     /// Sets the recording's microphone warning; other states have none.
     pub(crate) fn source_warning(&mut self, warning: Option<TrackWarning>) {
         if let Self::Recording { warning: shown, .. } = self {
@@ -258,8 +289,23 @@ impl MeetingMenuState {
     pub(crate) fn stopping_requested(&mut self) {
         match self {
             Self::Starting { stopping } | Self::Recording { stopping, .. } => *stopping = true,
-            Self::Idle | Self::Transcribing => {}
+            Self::Idle | Self::Transcribing { .. } => {}
         }
+    }
+
+    /// The recording or transcribing meeting's id, if the recorder reported one.
+    pub(crate) fn meeting_id(&self) -> Option<&str> {
+        match self {
+            Self::Recording { id, .. } => Some(id),
+            Self::Transcribing { id } => id.as_deref(),
+            Self::Idle | Self::Starting { .. } => None,
+        }
+    }
+
+    /// Capture ended and the final pass runs, keeping the recording's id.
+    pub(crate) fn transcribing(&mut self) {
+        let id = self.meeting_id().map(str::to_owned);
+        *self = Self::Transcribing { id };
     }
 }
 
@@ -302,6 +348,7 @@ pub(crate) fn controller_loop(
                     ControllerCommand::Record(MeetingCandidate::manual_titled(title), None)
                 }
                 MeetingRequest::Stop => ControllerCommand::Stop,
+                MeetingRequest::StopMeeting { id } => ControllerCommand::StopMeeting(id),
                 MeetingRequest::Toggle => ControllerCommand::Toggle,
                 MeetingRequest::Summarize(id) => ControllerCommand::Summarize(id),
                 MeetingRequest::Import(path) => ControllerCommand::Import(path),
@@ -400,13 +447,21 @@ pub(crate) fn controller_loop(
     crate::desktop::process_exit::begin_quitting();
     if let Some(active) = recording {
         active.stop.store(true, Ordering::Relaxed);
-        let manifest = active
-            .worker
-            .join()
-            .map_err(|_| eyre!("meeting recorder panicked"))??;
-        // The drain publishes a kept final pass exactly as the running
-        // controller would; it starts no notes.
-        meeting::keep_or_discard(&manifest);
+        // Disconnect before joining: the recorder may be blocked sending
+        // its final update into this bounded channel.
+        drop(active.updates);
+        match active.worker.join() {
+            Ok(Ok(manifest)) if active.discard.load(Ordering::Relaxed) => {
+                if let Err(error) = meeting::trash(&manifest.id) {
+                    tracing::warn!(%error, "could not trash discarded recording during shutdown");
+                }
+            }
+            Ok(Ok(manifest)) => {
+                meeting::keep_or_discard(&manifest);
+            }
+            Ok(Err(error)) => tracing::warn!(%error, "meeting recorder failed during shutdown"),
+            Err(_) => tracing::error!("meeting recorder panicked during shutdown"),
+        }
     }
     if let Some(importing) = importing {
         // A failed import during shutdown is reported, not propagated: it
@@ -587,6 +642,17 @@ fn handle_command(
                 active.end(detector, events);
             }
         }
+        ControllerCommand::StopMeeting(expected) => match recording.as_ref() {
+            Some(active) if active.id.as_deref() == Some(expected.as_str()) => {
+                active.end(detector, events);
+            }
+            Some(active) => tracing::info!(
+                expected,
+                recording = active.id.as_deref().unwrap_or("starting"),
+                "ignored a stop for a meeting that is no longer recording"
+            ),
+            None => {}
+        },
         ControllerCommand::Toggle if !enabled || !crate::labs::meeting_shortcut() => {}
         ControllerCommand::Toggle => match recording.as_ref() {
             Some(active) => active.end(detector, events),
@@ -637,7 +703,10 @@ fn handle_command(
         }
         ControllerCommand::Summarize(id) => start_notes(id, events),
         ControllerCommand::OfferTimedOut(id) => detector.offer_timed_out(id),
-        ControllerCommand::Dismiss | ControllerCommand::Record(..) => {}
+        ControllerCommand::Dismiss => {
+            detector.withdraw_offer();
+        }
+        ControllerCommand::Record(..) => {}
     }
 }
 
@@ -929,6 +998,7 @@ fn start_recording(
     // recording. Every recording begins with the microphone in.
     reminders.scheduler.clear();
     crate::meeting::capture::set_microphone_muted(false);
+    crate::meeting::capture::reset_track_activity();
     crate::meeting::radar::set_playback_muted(false);
     if automatic {
         tracing::info!(
@@ -961,6 +1031,7 @@ fn start_recording(
     });
     let _ = events.send(ControllerEvent::Starting(offer));
     *recording = Some(ActiveRecording {
+        id: None,
         title: start.title,
         application,
         app_label,
@@ -990,6 +1061,7 @@ fn poll_recording(
             match update {
                 meeting::RecordingUpdate::Started { id, title } => {
                     active.reported_started = true;
+                    active.id = Some(id.clone());
                     active.title = title.clone();
                     if !active.stop.load(Ordering::Relaxed) {
                         let _ = events.send(ControllerEvent::RecordingStarted {
@@ -1270,26 +1342,38 @@ fn detect_meeting(
         tracing::info!(?applications, "microphone application activity changed");
         *observed_microphone_apps = observed;
     }
-    let application = microphone_apps
+    if microphone_apps.iter().any(|application| {
+        application
+            .canonical_bundle_id()
+            .is_some_and(|id| detector.is_application_snoozed(id))
+    }) {
+        detector.keep_snooze_alive();
+    }
+    let mut applications = microphone_apps
         .into_iter()
         .filter(|application| application.is_supported_meeting_app())
-        .min_by_key(|application| application.detection_priority());
-    let context = browser.context(application.as_ref(), |bundle_id| {
-        detector.is_application_snoozed(bundle_id)
-    });
-    let candidate =
-        application.and_then(|application| candidate_from_microphone(&application, &context));
-    // A Don't offer call shows nothing, but Settings still lists where it was.
-    let unoffered = candidate
-        .as_ref()
-        .filter(|candidate| {
-            candidate.policy(choices, default) == crate::app_settings::MeetingPolicy::NeverOffer
+        .filter(|application| {
+            application
+                .canonical_bundle_id()
+                .is_none_or(|id| !detector.is_application_snoozed(id))
         })
-        .cloned();
+        .collect::<Vec<_>>();
+    applications.sort_by_key(|application| application.detection_priority());
+    let mut candidate = None;
+    for application in applications {
+        let context = browser.context(Some(&application), |_| false);
+        let Some(found) = candidate_from_microphone(&application, &context) else {
+            continue;
+        };
+        if found.policy(choices, default) == crate::app_settings::MeetingPolicy::NeverOffer {
+            seen_calls.note(&found, crate::calendar::wall_clock_ms());
+            continue;
+        }
+        candidate = Some(found);
+        break;
+    }
     let detection = detector.detect(candidate, choices, default);
     if let Some(Detection::Offer(seen) | Detection::Record(seen)) = &detection {
-        seen_calls.note(seen, crate::calendar::wall_clock_ms());
-    } else if let Some(seen) = &unoffered {
         seen_calls.note(seen, crate::calendar::wall_clock_ms());
     }
     if let Some(Detection::Offer(candidate)) = &detection {
@@ -1447,6 +1531,7 @@ mod tests {
         let (events, _received) = mpsc::sync_channel(4);
         let (_update_sender, updates) = mpsc::sync_channel(1);
         let mut recording = Some(ActiveRecording {
+            id: None,
             title: "WhatsApp call".into(),
             application: Some("net.whatsapp.WhatsApp".into()),
             app_label: "WhatsApp".into(),
@@ -1489,6 +1574,7 @@ mod tests {
     ) -> ActiveRecording {
         let (_update_sender, updates) = mpsc::sync_channel(1);
         ActiveRecording {
+            id: Some("1700000000000".into()),
             title: "Meet - Design sync".into(),
             application: application.map(str::to_string),
             app_label: "Google Meet".into(),
@@ -1534,6 +1620,42 @@ mod tests {
         assert!(read.try_recv().is_err());
         finish.send(()).unwrap();
         assert!(active.unwrap().worker.join().unwrap().is_err());
+    }
+
+    #[test]
+    fn a_stop_naming_another_meeting_leaves_the_recording_running() {
+        let stop = |recording: ActiveRecording, command| {
+            let (events, _received) = mpsc::sync_channel(4);
+            let mut recording = Some(recording);
+            handle_command(
+                &mut recording,
+                &mut None,
+                &mut MeetingDetector::default(),
+                &mut Reminders::default(),
+                command,
+                true,
+                &events,
+            );
+            recording.unwrap().stop.load(Ordering::Relaxed)
+        };
+        let ours = || active_recording(None, false, None);
+        // A late stop for the last meeting never ends the next one.
+        assert!(!stop(
+            ours(),
+            ControllerCommand::StopMeeting("1690000000000".into())
+        ));
+        // Nor one still starting, which has no id yet.
+        let mut starting = ours();
+        starting.id = None;
+        assert!(!stop(
+            starting,
+            ControllerCommand::StopMeeting("1700000000000".into())
+        ));
+        assert!(stop(
+            ours(),
+            ControllerCommand::StopMeeting("1700000000000".into())
+        ));
+        assert!(stop(ours(), ControllerCommand::Stop));
     }
 
     #[test]
@@ -1983,6 +2105,7 @@ mod tests {
         let (events, received) = mpsc::sync_channel(4);
         let (_update_sender, updates) = mpsc::sync_channel(1);
         let mut recording = Some(ActiveRecording {
+            id: None,
             title: "Zoom call".into(),
             application: None,
             app_label: "Zoom".into(),

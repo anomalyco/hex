@@ -1,3 +1,4 @@
+#if DEBUG
 import Foundation
 import SwiftUI
 
@@ -303,3 +304,4 @@ extension DictationController {
         }
     }
 }
+#endif

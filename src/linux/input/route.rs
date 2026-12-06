@@ -7,7 +7,6 @@
 //! silence). The streams are marked so
 //! WirePlumber never remembers the move for the next launch.
 
-use std::process::Command;
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -34,7 +33,9 @@ pub(crate) fn mark_streams() {
 /// The stream properties: a stable `hex` application and node name (the
 /// ALSA plugin otherwise names it after the binary with spaces, which
 /// varies by packaging), so tools such as audio idle inhibitors can tell
-/// Hex's microphone stream apart and ignore it.
+/// Hex's microphone stream apart and ignore it. `media.role` is deliberately
+/// left unset so WirePlumber's communication policy never forces an A2DP
+/// headset into hands-free mode on its own.
 fn stream_properties(pid: u32) -> String {
     format!(
         "{{ state.restore-target = false, application.name = \"{STREAM_NAME}\", \
@@ -199,7 +200,10 @@ fn own_streams_on(source: u32) -> Vec<u32> {
 /// missing or fails. Shared with the output route, which names and lists
 /// the default sink the same way.
 pub(crate) fn pactl(args: &[&str]) -> Option<String> {
-    let output = Command::new("pactl").args(args).output().ok()?;
+    let output = crate::desktop::background_process::command("pactl")
+        .args(args)
+        .output()
+        .ok()?;
     output
         .status
         .success()
@@ -237,6 +241,7 @@ mod tests {
         assert!(properties.contains("node.name = \"hex\""));
         assert!(properties.contains("state.restore-target = false"));
         assert!(properties.contains("hex.process.id = 42"));
+        assert!(!properties.contains("media.role"));
     }
 
     #[test]

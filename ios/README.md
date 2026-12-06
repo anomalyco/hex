@@ -26,6 +26,7 @@ the area you touch is the spec for it.
 | [`docs/releasing.md`](docs/releasing.md) | TestFlight releases: marketing version, App Store versions, tags and the Xcode Cloud workflow |
 | [`docs/acknowledgements.md`](docs/acknowledgements.md) | Third-party data, models and their licences, shown in Settings › Acknowledgements |
 | [`docs/typing-logs.md`](docs/typing-logs.md) | Record typing logs: files, NDJSON schema and events |
+| [`docs/keyboard-research.md`](docs/keyboard-research.md) | Internal typing drills, zero-prose session drops, and public binary privacy gate |
 
 ## Layout
 
@@ -36,7 +37,7 @@ the area you touch is the spec for it.
 | `HEXShared/` | Shared by both: the full keyboard engine, layouts, typing models, cleanup, Dot Scope |
 | `HEXActivity/`, `HEXWidgets/` | ActivityKit attributes and intents, the Live Activity and Control Center widgets |
 | `HEXMobileTests/` | Unit tests, run with `xcodebuild test` |
-| `benchmark/`, `scripts/` | Typing replays; build-time helpers for the cleanup model, emoji index and typing models |
+| `benchmark/`, `scripts/` | Typing replays; build-time helpers for the emoji index and typing models |
 | `ci_scripts/` | Xcode Cloud's post-clone step |
 
 ## Build and test
@@ -45,7 +46,6 @@ Prerequisites: Xcode 26+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen) 2
 
 ```sh
 cd ios
-scripts/fetch-cleanup-model.sh   # the cleanup tagger's Core ML model, kept out of git
 xcodegen generate
 xcodebuild test -project HEXMobile.xcodeproj -scheme HEXMobile -destination "id=<SIM_UDID>"
 ```

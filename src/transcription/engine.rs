@@ -38,6 +38,17 @@ pub(crate) type Model = crate::transcription::WarmTranscriber;
 #[cfg(not(target_os = "macos"))]
 pub(crate) type Model = crate::transcription::local_transcriber::LocalTranscriber;
 
+fn model_id(model: &Model) -> Option<crate::transcription::models::TranscriptionModelId> {
+    #[cfg(target_os = "macos")]
+    {
+        model.model_id()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Some(model.model_id())
+    }
+}
+
 /// Transcribes a complete 16 kHz clip offline on the engine thread.
 pub(crate) type Offline = Box<dyn FnOnce(&mut Model, Vec<f32>) -> Result<String, String> + Send>;
 
@@ -252,6 +263,7 @@ enum Reply {
 
 #[derive(Debug)]
 pub struct Transcribed {
+    pub model: Option<crate::transcription::models::TranscriptionModelId>,
     pub text: String,
     pub source: Source,
     /// Time from the finish request to the final text.
@@ -602,6 +614,13 @@ impl TranscriptionEngine {
     /// clip samples: Hex's own sounds at the capture's head, never a lost
     /// opening.
     pub fn begin_ignoring_head(&self, head_ignored: usize) -> Option<LiveStream> {
+        self.begin_where(
+            head_ignored,
+            std::env::var("HEX_STREAMING").as_deref() == Ok("1"),
+        )
+    }
+
+    fn begin_where(&self, head_ignored: usize, forced: bool) -> Option<LiveStream> {
         if !self.streams() {
             return None;
         }
@@ -609,7 +628,7 @@ impl TranscriptionEngine {
         let held = self.held.lock().unwrap_or_else(|error| error.into_inner());
         let skip = held.skips_stream_without_live_text();
         drop(held);
-        if partials.is_none() && skip {
+        if !forced && partials.is_none() && skip {
             return None;
         }
         let id = self.next_stream.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1426,6 +1445,7 @@ impl Worker {
                 let result = result.and_then(|text| check_closing_mark(text, closing_mark));
                 match result {
                     Ok(text) => job.finish(Ok(Transcribed {
+                        model: model_id(model),
                         text,
                         source: Source::Stream,
                         finish_ms: started.elapsed().as_millis() as u64,
@@ -1507,6 +1527,7 @@ impl Worker {
             offline(model, clip)
         })
         .map(|text| Transcribed {
+            model: model_id(model),
             text: text.trim().to_string(),
             source,
             finish_ms: started.elapsed().as_millis() as u64,
@@ -1670,6 +1691,7 @@ mod tests {
             text: "streamed 8".into(),
             source: Source::Stream,
             finish_ms: 0,
+            model: None,
         }));
         assert_eq!(dictation.wait().unwrap().source, Source::Stream);
         // The chunk waits to run after the stream.
@@ -1898,6 +1920,46 @@ mod tests {
         assert_eq!(
             finish_with_text_bounds(&clip, Some(500), 4_200),
             Ok(format!("streamed {}", clip.len()))
+        );
+    }
+
+    #[test]
+    fn steady_quiet_noise_before_the_text_is_not_a_lost_opening() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        // #3455: the capture opens on digital silence, then 1.2 s of hiss at
+        // about -48 dBFS precedes the speech. The floor rises too slowly to
+        // catch the hiss, yet it is steady noise, not speech the stream lost.
+        let mut seed = 2_344;
+        let mut clip = vec![0.0; 4_800]; // 300 ms
+        clip.extend(noise(1_200, -48.0, &mut seed));
+        clip.extend(tone(16_000)); // the text's own speech, 1500-2500 ms
+        clip.extend(vec![0.0; 3_200]);
+        assert_eq!(
+            finish_with_text_bounds(&clip, Some(1_500), 2_500),
+            Ok(format!("streamed {}", clip.len()))
+        );
+    }
+
+    #[test]
+    fn a_quiet_spoken_opening_the_stream_lost_still_falls_back() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        // Syllables at the same -48 dBFS, rising and falling as speech does,
+        // then a pause and the text: the stream lost a quiet opening.
+        let mut seed = 2_344;
+        let mut clip = vec![0.0; 4_800]; // 300 ms
+        for _ in 0..6 {
+            clip.extend(noise(120, -48.0, &mut seed));
+            clip.extend(vec![0.0; 960]); // a 60 ms dip between syllables
+        }
+        clip.resize(32_000, 0.0); // a pause to 2 s
+        clip.extend(tone(16_000)); // the text's own speech, 2000-3000 ms
+        clip.extend(vec![0.0; 3_200]);
+        let result = finish_with_text_bounds(&clip, Some(2_000), 3_000);
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|reason| reason.contains("precedes")),
+            "{result:?}"
         );
     }
 
@@ -2880,6 +2942,7 @@ mod tests {
                 text: "late but fine".into(),
                 source: Source::Offline,
                 finish_ms: 0,
+                model: None,
             }));
         });
         assert_eq!(pending.wait().unwrap().text, "late but fine");
@@ -3338,6 +3401,24 @@ mod tests {
                 partials: Some(_),
                 ..
             })
+        ));
+    }
+
+    /// `HEX_STREAMING=1` forces a live stream for diagnostics and CI even when
+    /// live words are off.
+    #[test]
+    fn forced_streaming_still_opens_unified_english_without_live_text() {
+        let (engine, commands) = TranscriptionEngine::for_test();
+        hold_streaming(
+            &engine,
+            crate::transcription::models::TranscriptionModelId::ParakeetUnifiedEnglish,
+        );
+        let _stream = engine
+            .begin_where(0, true)
+            .expect("HEX_STREAMING=1 forces the stream");
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::Begin { partials: None, .. })
         ));
     }
 

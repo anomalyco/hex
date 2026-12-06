@@ -99,6 +99,13 @@ targets:
         OTHER_SWIFT_FLAGS: $(inherited) -Xfrontend -disable-autolink-framework -Xfrontend FoundationModels
         PRODUCT_BUNDLE_IDENTIFIER: anomaly.hex.mobile
         PRODUCT_NAME: HEX
+    postBuildScripts:
+      - name: Audit public privacy boundary
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$CONFIGURATION" = "Release" ]; then
+            "$SRCROOT/../scripts/audit-ios-privacy.sh" "$TARGET_BUILD_DIR/$WRAPPER_NAME"
+          fi
     scheme:
       gatherCoverageData: false
       testTargets:
@@ -181,7 +188,7 @@ targets:
       - path: ../tests/fixtures/hex-words
         type: folder
         buildPhase: resources
-      # Cleanup v2 parity fixtures shared with Rust (CleanupV2Tests).
+      # Cleanup BPE tokenizer parity fixtures shared with Rust (CleanupV3Tests).
       - path: ../src/dictation/cleanup/v2/fixtures
         type: folder
         buildPhase: resources
@@ -194,3 +201,166 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         PRODUCT_BUNDLE_IDENTIFIER: anomaly.hex.mobile.tests
         TEST_HOST: $(BUILT_PRODUCTS_DIR)/HEX.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HEX
+  # Internal-only host. Neither public target includes HEXResearch sources or its flag.
+  HEXMobileResearch:
+    type: application
+    platform: iOS
+    sources:
+      - path: HEXMobile
+        excludes: [Info.plist, PrivacyInfo.xcprivacy]
+      - HEXResearch
+      - HEXShared
+      - HEXActivity
+      - path: ../app/AppIcon.icon
+        buildPhase: resources
+    dependencies:
+      - package: FluidAudio
+      - target: HEXKeyboardResearch
+        embed: true
+    configFiles:
+      Debug: HEXMobile/Feedback.xcconfig
+      Release: HEXMobile/Feedback.xcconfig
+    info:
+      path: HEXResearch/Info.plist
+      properties:
+        CFBundleDisplayName: Hex Research
+        # Send feedback's report key, from the build setting (HEXMobile/Feedback.xcconfig).
+        BellhopReportKey: $(BELLHOP_REPORT_KEY)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CADisableMinimumFrameDurationOnPhone: true
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: anomaly.hex.mobile.keyboard-session
+            CFBundleURLSchemes:
+              - hex-research-dictation
+        # Hex words files (docs/specs/hex-words.md): AirDrop, Files and Open in Hex copy them
+        # into Documents/Inbox, and the review sheet reads them (HexInbox).
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Hex words file
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - anomaly.hex.words
+        LSSupportsOpeningDocumentsInPlace: false
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: anomaly.hex.words
+            UTTypeDescription: Hex words file
+            UTTypeConformsTo:
+              - public.json
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - hexwords
+              public.mime-type:
+                - application/vnd.anomaly.hex-words+json
+        NSMicrophoneUsageDescription: Hex turns what you say into text on this iPhone. Audio never leaves it and is deleted once it's transcribed.
+        NSSpeechRecognitionUsageDescription: Hex uses Apple's on-device speech recognition to turn what you say into text. Nothing you say is sent to a server.
+        NSSupportsLiveActivities: true
+        ITSAppUsesNonExemptEncryption: false
+        UIBackgroundModes:
+          - audio
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME: AccentColor
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: HEXMobile/HEXMobile.entitlements
+        CURRENT_PROJECT_VERSION: 1
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: 9.0.0
+        TARGETED_DEVICE_FAMILY: "1"
+        OTHER_LDFLAGS: $(inherited) -weak_framework FoundationModels
+        OTHER_SWIFT_FLAGS: $(inherited) -Xfrontend -disable-autolink-framework -Xfrontend FoundationModels
+        PRODUCT_BUNDLE_IDENTIFIER: anomaly.hex.mobile.research
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) HEX_RESEARCH
+        PRODUCT_NAME: HEXResearch
+        SWIFT_EMIT_LOC_STRINGS: NO
+    scheme:
+      gatherCoverageData: false
+      testTargets:
+        - HEXResearchTests
+        - HEXResearchUITests
+  HEXKeyboardResearch:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: HEXKeyboard
+        excludes: [Info.plist]
+      - HEXShared
+      # The app's String Catalog, so the keyboard's words (the Hex key menu first) follow
+      # the iPhone's language where Hex is translated.
+      - HEXMobile/Localizable.xcstrings
+    dependencies:
+      # Dictation › Speech model in keyboard: Parakeet in the keyboard (KeyboardParakeet).
+      - package: FluidAudio
+    info:
+      path: HEXResearchKeyboard/Info.plist
+      properties:
+        CFBundleDisplayName: Hex Research Keyboard
+        NSMicrophoneUsageDescription: Hex turns what you say into text on this iPhone. Audio never leaves it and is deleted once it's transcribed.
+        NSSpeechRecognitionUsageDescription: Hex uses Apple's on-device speech recognition to turn what you say into text. Nothing you say is sent to a server.
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionAttributes:
+            IsASCIICapable: true
+            PrefersRightToLeft: false
+            PrimaryLanguage: mul
+            RequestsOpenAccess: true
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
+    settings:
+      base:
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_ENTITLEMENTS: HEXKeyboard/HEXKeyboard.entitlements
+        COREML_CODEGEN_LANGUAGE: None
+        CODE_SIGN_STYLE: Automatic
+        CURRENT_PROJECT_VERSION: 1
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: 9.0.0
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_BUNDLE_IDENTIFIER: anomaly.hex.mobile.research.keyboard
+        PRODUCT_NAME: HEXKeyboardResearch
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) HEX_RESEARCH
+        SWIFT_EMIT_LOC_STRINGS: NO
+        SKIP_INSTALL: YES
+  HEXResearchTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - HEXResearchTests
+    dependencies:
+      - target: HEXMobileResearch
+    settings:
+      base:
+        BUNDLE_LOADER: $(TEST_HOST)
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: anomaly.hex.mobile.research.tests
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) HEX_RESEARCH
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/HEXResearch.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/HEXResearch
+  HEXResearchUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - HEXResearchUITests
+    dependencies:
+      - target: HEXMobileResearch
+    settings:
+      base:
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: anomaly.hex.mobile.research.uitests
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) HEX_RESEARCH
+        TEST_TARGET_NAME: HEXMobileResearch

@@ -15,7 +15,7 @@ struct AdaptiveTouchSettings {
 
     private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = UserDefaults(suiteName: KeyboardBridge.appGroup)) {
+    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults) {
         self.defaults = defaults
     }
 
@@ -338,13 +338,6 @@ final class AdaptiveTouch {
         return out
     }
 
-    /// Optional per-key Gaussian spreads in points; nil keeps stock isotropic spreads so
-    /// personal key centres translate Voronoi boundaries cleanly without variance skew.
-    func perKeySpread(for layout: KeyboardLayout) -> [Character: CGSize]? {
-        _ = layout
-        return nil
-    }
-
     private func sync(_ layout: KeyboardLayout) {
         let next = AdaptiveTouchGeometry(layout: layout)
         guard next != geometry else { return }
@@ -399,7 +392,7 @@ final class AdaptiveTouch {
         settings.summary = (Int(model.contexts.map(\.accepted).max() ?? 0), model.contexts.contains(where: \.inUse))
         let latestResetAt = resetDefaults.resetAt
         Self.writer.async {
-            let groupReset = UserDefaults(suiteName: KeyboardBridge.appGroup)?.double(forKey: AdaptiveTouchSettings.Key.resetAt) ?? 0
+            let groupReset = KeyboardBridge.sharedDefaults?.double(forKey: AdaptiveTouchSettings.Key.resetAt) ?? 0
             guard max(latestResetAt, groupReset) <= generation else {
                 try? FileManager.default.removeItem(at: url)
                 return

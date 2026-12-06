@@ -386,12 +386,35 @@ pub enum EvidenceUpdate {
 #[derive(Default)]
 pub struct EvidenceReader {
     directory: Option<std::path::PathBuf>,
-    #[cfg(unix)]
     file_id: Option<(u64, u64)>,
     head_sample: Vec<u8>,
     tail_sample: Vec<u8>,
     offset: u64,
     evidence: Vec<Evidence>,
+}
+
+fn file_identity(file: &File) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = file.metadata().ok()?;
+        Some((meta.dev(), meta.ino()))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: `file` owns a live Win32 handle and `info` is valid writable storage.
+        let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+        if ok == 0 {
+            return None;
+        }
+        let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+        Some((u64::from(info.dwVolumeSerialNumber), index))
+    }
 }
 
 impl EvidenceReader {
@@ -423,12 +446,11 @@ impl EvidenceReader {
         }
         #[cfg(not(unix))]
         {
-            if meta.len() != self.offset {
-                return true;
-            }
-            File::open(&path)
-                .ok()
-                .is_none_or(|mut file| !self.prefix_matches(&mut file).unwrap_or(false))
+            File::open(&path).ok().is_none_or(|mut file| {
+                file_identity(&file) != self.file_id
+                    || meta.len() != self.offset
+                    || !self.prefix_matches(&mut file).unwrap_or(false)
+            })
         }
     }
 
@@ -490,7 +512,12 @@ impl EvidenceReader {
             Err(error) => return Err(error.into()),
         };
 
-        if meta.len() < self.offset || !self.prefix_matches(&mut file)? {
+        let same_file = file_identity(&file) == self.file_id;
+        if !same_file
+            || (self.offset == 0 && meta.len() > 0)
+            || meta.len() < self.offset
+            || !self.prefix_matches(&mut file)?
+        {
             drop(file);
             self.read_from_zero(&path)?;
             return Ok(EvidenceUpdate::Reset);
@@ -565,10 +592,7 @@ impl EvidenceReader {
         let mut file = match File::open(path) {
             Ok(file) => file,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                #[cfg(unix)]
-                {
-                    self.file_id = None;
-                }
+                self.file_id = None;
                 self.head_sample.clear();
                 self.tail_sample.clear();
                 self.offset = 0;
@@ -578,11 +602,7 @@ impl EvidenceReader {
             Err(error) => return Err(error.into()),
         };
         let meta = file.metadata()?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            self.file_id = Some((meta.dev(), meta.ino()));
-        }
+        self.file_id = file_identity(&file);
         let mut contents = Vec::with_capacity(meta.len() as usize);
         file.read_to_end(&mut contents)?;
         let complete_len = contents

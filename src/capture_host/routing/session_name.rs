@@ -12,16 +12,24 @@ fn is_session_id(name: &str) -> bool {
 
 /// `name` when it is a real name: never the raw `ses…` id the router falls
 /// back to when a session's title wasn't read.
-fn titled(name: &str) -> Option<String> {
+pub(super) fn titled(name: &str) -> Option<String> {
     let name = name.trim();
     (!name.is_empty() && !is_session_id(name)).then(|| name.to_owned())
 }
 
-/// The name the capsule shows for `session`: the router's name when that is
-/// one, else the title from this capture's sessions, else the title OpenCode
-/// knows it by, else "session". What the capsule shows is never a raw
-/// `ses…` id (Kit, t1311: a rule that named a session by id put one in the
-/// pill).
+/// Names `session` without any network call (`capture-route` thread): uses
+/// `name` when already a title, else `candidates`, else `"session"`.
+pub(super) fn session_name_local(
+    session: &str,
+    name: &str,
+    candidates: &[smart::Candidate],
+) -> String {
+    session_name_by(session, name, candidates, |_| None)
+}
+
+/// The name the capsule shows for `session`, including a bounded server title
+/// lookup inside the active [`Router::run`] context when needed. Must only be
+/// called on background worker threads inside `router.run(...)`.
 pub(super) fn session_name(session: &str, name: &str, candidates: &[smart::Candidate]) -> String {
     session_name_by(session, name, candidates, server_title)
 }
@@ -44,9 +52,9 @@ pub(super) fn session_name_by(
         .unwrap_or_else(|| SESSION.to_owned())
 }
 
-/// A session's title from OpenCode, for a route that had only its id (the
-/// early local read, or a saved rule). One bounded request; `None` when it
-/// can't answer (tests never ask).
+/// A session's title from OpenCode, for a route that had only its id. Runs
+/// inside the caller's `router.run(...)` scope so `opencode_service` and SSH
+/// `agent_host` settings apply.
 fn server_title(session: &str) -> Option<String> {
     if cfg!(test) {
         return None;
@@ -57,16 +65,30 @@ fn server_title(session: &str) -> Option<String> {
         .map(|session| session.title)
 }
 
-/// Names every session an answer lists, and a send's own destination, so
-/// the capsule and the bundle read titles: a rule, or a list read without a
-/// title, would otherwise show the session's `ses…` id.
+/// Populates any missing candidate title on a background judgement's winning
+/// destination while already running on `capture-judge` inside `router.run(...)`,
+/// so `capture-route` never blocks on a network lookup.
+pub(super) fn hydrate_judgement_titles(
+    judgement: &mut smart::Judgement,
+    candidates: &[smart::Candidate],
+) {
+    if let smart::Decision::Send { to, .. } = &mut judgement.decision
+        && titled(&to.candidate.title).is_none()
+    {
+        to.candidate.title = session_name(&to.candidate.id, &to.candidate.title, candidates);
+    }
+}
+
+/// Names every session an answer lists, and a send's own destination, using
+/// only in-memory candidate data so `capture-route` stays non-blocking.
 pub(super) fn name_answer(
     answer: &mut RouteAnswer,
     send: Option<&mut Destination>,
     candidates: &[smart::Candidate],
 ) {
-    let fix =
-        |dest: &mut RouteDest| dest.name = session_name(&dest.session, &dest.name, candidates);
+    let fix = |dest: &mut RouteDest| {
+        dest.name = session_name_local(&dest.session, &dest.name, candidates);
+    };
     match answer {
         RouteAnswer::Looking | RouteAnswer::Unreachable { .. } => {}
         RouteAnswer::Rule {
@@ -84,11 +106,9 @@ pub(super) fn name_answer(
         RouteAnswer::Nothing { recent } | RouteAnswer::NoAnswer { recent } => {
             recent.iter_mut().for_each(fix);
         }
-        // Its folder's name is already a name; a session found later is named
-        // by its own answer.
         RouteAnswer::ResolvingRule { .. } => {}
     }
     if let Some(send) = send {
-        send.title = session_name(&send.session, &send.title, candidates);
+        send.title = session_name_local(&send.session, &send.title, candidates);
     }
 }

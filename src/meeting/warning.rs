@@ -16,14 +16,17 @@ use super::{MeetingManifest, RecordingUpdate};
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrackWarning {
-    /// The microphone stream delivered only exact zeros, as a call app
-    /// holding the device with voice processing does (#1518).
+    /// A captured track delivered sustained exact zeros. The microphone's
+    /// recovery policy and the system track's longer warning timeout differ.
     DigitalSilence,
 }
 
 /// Exact-zero samples from stream open that mean a newly opened microphone
 /// stream is digitally silent (#1518) rather than someone joining quietly.
 const SILENCE_TIMEOUT: Duration = Duration::from_secs(15);
+/// System audio may legitimately be silent during an intro or a muted pause.
+/// Warn after five uninterrupted minutes, including streams silent from open.
+const SYSTEM_WARNING_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// How many times one recording reopens a digitally silent microphone before
 /// keeping the stream open and warning instead.
 const SILENCE_REOPENS: u8 = 2;
@@ -118,7 +121,7 @@ pub(super) enum SilenceAction {
 /// Counts consecutive exact-zero samples from the microphone so a stream
 /// that keeps delivering digital silence while its chunks keep arriving, as
 /// a call app holding the device with voice processing does, is noticed.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct SilenceWatch {
     rate: u32,
     zeros: u64,
@@ -150,6 +153,45 @@ impl SilenceWatch {
     fn is_silent(&self) -> bool {
         self.rate > 0
             && self.zeros >= u64::from(self.rate).saturating_mul(SILENCE_TIMEOUT.as_secs())
+    }
+}
+
+/// Recording-wide system warning, independent of the capture supervisor's
+/// short recovery watchdog: reopening a source must not reset this count.
+/// Logs each episode once and keeps evidence in the track's final manifest.
+#[derive(Default)]
+pub(super) struct SystemSilenceWarning {
+    watch: SilenceWatch,
+    live: bool,
+}
+
+impl SystemSilenceWarning {
+    pub(super) fn observe(
+        &mut self,
+        packet: &super::AudioPacket,
+        track: &mut super::TrackManifest,
+    ) {
+        if packet.source != super::MeetingSource::System || packet.samples.is_empty() {
+            return;
+        }
+        if self.watch.rate != packet.sample_rate {
+            self.watch.reset(packet.sample_rate);
+        }
+        self.watch.observe(&packet.samples);
+        let silent = self.watch.rate > 0
+            && self.watch.zeros >= u64::from(self.watch.rate) * SYSTEM_WARNING_TIMEOUT.as_secs();
+        if silent {
+            track.warning = Some(TrackWarning::DigitalSilence);
+        }
+        if silent && !self.live {
+            tracing::warn!(
+                silent_seconds = SYSTEM_WARNING_TIMEOUT.as_secs(),
+                "meeting system audio has delivered only digital silence; check the call audio source"
+            );
+        } else if self.live && !silent {
+            tracing::info!("meeting system audio resumed after digital silence");
+        }
+        self.live = silent;
     }
 }
 
@@ -447,6 +489,72 @@ pub(super) fn persist_warning(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_silence_warns_after_five_minutes_and_keeps_recovery_evidence() {
+        let mut watch = SystemSilenceWarning::default();
+        let mut track = super::super::TrackManifest::default();
+        let mut packet = super::super::AudioPacket {
+            source: super::super::MeetingSource::System,
+            pts_us: None,
+            arrival_us: 0,
+            position: 0,
+            sample_rate: 10,
+            samples: vec![0.0; 2_999],
+        };
+        watch.observe(&packet, &mut track);
+        assert_eq!(
+            track.warning, None,
+            "quiet intros and muted pauses are allowed"
+        );
+        packet.samples = vec![0.0];
+        watch.observe(&packet, &mut track);
+        assert!(watch.live);
+        assert_eq!(track.warning, Some(TrackWarning::DigitalSilence));
+        packet.samples = vec![0.01];
+        watch.observe(&packet, &mut track);
+        assert!(!watch.live);
+        assert_eq!(track.warning, Some(TrackWarning::DigitalSilence));
+        packet.samples = vec![0.0; 2_999];
+        watch.observe(&packet, &mut track);
+        assert!(!watch.live);
+        packet.samples = vec![0.0];
+        watch.observe(&packet, &mut track);
+        assert!(
+            watch.live,
+            "a stream that previously carried audio is still watched"
+        );
+    }
+
+    #[test]
+    fn system_warning_counts_only_consecutive_system_zeros() {
+        let mut watch = SystemSilenceWarning::default();
+        let mut track = super::super::TrackManifest::default();
+        let mut packet = super::super::AudioPacket {
+            source: super::super::MeetingSource::Microphone,
+            pts_us: None,
+            arrival_us: 0,
+            position: 0,
+            sample_rate: 10,
+            samples: vec![0.0; 3_000],
+        };
+        watch.observe(&packet, &mut track);
+        assert_eq!(track.warning, None);
+        packet.source = super::super::MeetingSource::System;
+        packet.samples = vec![0.0; 2_999];
+        for _ in 0..10 {
+            packet.samples[1_500] = f32::MIN_POSITIVE;
+            watch.observe(&packet, &mut track);
+            assert_eq!(
+                track.warning, None,
+                "even quiet nonzero audio resets the watch"
+            );
+        }
+        packet.sample_rate = 20;
+        packet.samples = vec![0.0; 3_000];
+        watch.observe(&packet, &mut track);
+        assert_eq!(track.warning, None, "rate changes reset sample accounting");
+    }
 
     const SILENT_WINDOW: usize = 1_000 * SILENCE_TIMEOUT.as_secs() as usize;
 

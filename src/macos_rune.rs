@@ -318,6 +318,7 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
     // Never a silent launch failure: invalid settings start with defaults
     // and the window says why (#744).
     let launch = AppSettings::load_for_launch();
+    crate::audio::airpods_stereo::start();
     let mut settings = launch.settings;
     let settings_error = launch
         .note
@@ -613,6 +614,7 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
             }
         }
         crate::audio::recording_environment::wait_until_restored(Duration::from_secs(2));
+        crate::audio::airpods_stereo::shutdown_sync();
         if let Err(error) = drained_event_log.flush_within(Duration::from_millis(500)) {
             tracing::warn!(%error, "could not flush the event log before quitting");
         }
@@ -1181,6 +1183,9 @@ impl Pump {
 
     fn controller_event(&mut self, event: ControllerEvent) {
         self.capsules.event(&event);
+        crate::meeting::finished_events::follow(&self.meeting_state, &event);
+        // The shared recording state the local API reads.
+        crate::meeting::active::mirror_event(&event);
         match event {
             ControllerEvent::Offer(..)
             | ControllerEvent::OfferWithdrawn(_)
@@ -1191,14 +1196,7 @@ impl Pump {
                 self.meeting_state = MeetingMenuState::Starting { stopping: false }
             }
             ControllerEvent::RecordingStarted { id, title, .. } => {
-                self.meeting_state = MeetingMenuState::Recording {
-                    started: Instant::now(),
-                    id,
-                    title,
-                    chapters: Vec::new(),
-                    warning: None,
-                    stopping: false,
-                };
+                self.meeting_state = MeetingMenuState::recording_started(id, title);
             }
             ControllerEvent::SourceWarning { warning } => {
                 self.meeting_state.source_warning(warning)
@@ -1224,7 +1222,7 @@ impl Pump {
                 }
             }
             ControllerEvent::Stopping => self.meeting_state.stopping_requested(),
-            ControllerEvent::Transcribing => self.meeting_state = MeetingMenuState::Transcribing,
+            ControllerEvent::Transcribing => self.meeting_state.transcribing(),
             ControllerEvent::Finished(manifest) => {
                 tracing::info!(id = %manifest.id, "meeting transcript ready");
                 self.meeting_state = MeetingMenuState::Idle;

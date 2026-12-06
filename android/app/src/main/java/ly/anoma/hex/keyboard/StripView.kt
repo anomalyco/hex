@@ -170,7 +170,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             }
             slotViews[i].apply {
                 isFocusable = true
-                setOnClickListener { offered[i]?.let(ime.engine::pickSuggestion) }
+                setOnClickListener { host.flushRollover(); offered[i]?.let(ime.engine::pickSuggestion) }
                 addView(words[i], LayoutParams(LayoutParams.WRAP_CONTENT, dp(30), Gravity.CENTER))
             }
             slotRow.addView(slotViews[i], LinearLayout.LayoutParams(0, -1, 1f))
@@ -201,7 +201,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
                 setCompoundDrawablesRelativeWithIntrinsicBounds(context.getDrawable(R.drawable.ic_undo)?.mutate()?.apply {
                     setTint(ink); setBounds(0, 0, dp(16), dp(16))
                 }, null, null, null)
-                setOnClickListener { ime.engine.undoDictation() }
+                setOnClickListener { host.flushRollover(); ime.engine.undoDictation() }
             }
             addView(undoChip, LayoutParams(LayoutParams.WRAP_CONTENT, dp(30), Gravity.CENTER))
             visibility = GONE
@@ -216,7 +216,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
             setCompoundDrawablesRelativeWithIntrinsicBounds(context.getDrawable(R.drawable.ic_clipboard)?.mutate()?.apply {
                 setTint(ink); setBounds(0, 0, dp(16), dp(16))
             }, null, null, null)
-            setOnClickListener { copy?.let { ClipboardHistory.offered(it.copiedAt); copy = null; ime.pasteCopied(it.text); update() } }
+            setOnClickListener { host.flushRollover(); copy?.let { ClipboardHistory.offered(it.copiedAt); copy = null; ime.pasteCopied(it.text); update() } }
         }
         copyClose.apply {
             isFocusable = true; contentDescription = context.getString(R.string.keyboard_note_dismiss)
@@ -232,7 +232,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         idleRow.addView(copyRow, LinearLayout.LayoutParams(0, -1, 1f))
         menuKey.apply {
             useInter(550); gravity = Gravity.CENTER; setTextSize(TypedValue.COMPLEX_UNIT_DIP, 14f); setTextColor(ink)
-            setOnClickListener { if (choosing) host.closeMenu() else host.openMenu() }
+            setOnClickListener { host.flushRollover(); if (choosing) host.closeMenu() else host.openMenu() }
             setPadding(dp(8), 0, dp(8), 0); isFocusable = true; minimumWidth = dp(40)
         }
         idleRow.addView(menuKey, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, -1))
@@ -296,12 +296,20 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
     private fun hexTouch(v: View, e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                host.flushRollover()
                 held = false; tracking = true; originX = e.x; originY = e.y; v.isPressed = true
-                postDelayed(hold, 350)
+                if (!recording) postDelayed(hold, 350)
             }
-            MotionEvent.ACTION_MOVE -> if (!held && tracking && hypot(originX - e.x, originY - e.y) > slide) {
-                removeCallbacks(hold); host.openMenu()
-                tracking = false; v.isPressed = false
+            MotionEvent.ACTION_MOVE -> if (tracking) {
+                if (recording) {
+                    val slop = android.view.ViewConfiguration.get(context).scaledTouchSlop
+                    if (e.x < -slop || e.x > v.width + slop || e.y < -slop || e.y > v.height + slop) {
+                        tracking = false; v.isPressed = false
+                    }
+                } else if (!held && hypot(originX - e.x, originY - e.y) > slide) {
+                    removeCallbacks(hold); host.openMenu()
+                    tracking = false; v.isPressed = false
+                }
             }
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(hold); v.isPressed = false
@@ -430,7 +438,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         val tools = if (fresh != null) emptyList() else KeyboardTools.tools(enabled = ime.feedback.keyboardTools,
             busy = busy, secure = { ime.engine.secure },
             emoji = { ime.engine.emojiAvailable }, canUndo = { ime.engine.canUndoAutocorrection },
-            clipboard = { clipboard.hasPrimaryClip() }, history = { ime.feedback.clipboardHistory })
+            clipboard = { ime.hasClipboard() }, history = { ime.feedback.clipboardHistory })
         noticeRow.visibility = if (noted) VISIBLE else GONE
         undoBox.visibility = if (undo) VISIBLE else GONE
         // A note that came with text ("Stopped at 1 minute") shares the line with Undo, which then takes only its width,
@@ -543,6 +551,11 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
                     else Rect((w * (1 - f)).roundToInt(), 0, w, well.height)
                 cancelKey.alpha = f
             }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (reveal === animation) { well.clipBounds = null; cancelKey.alpha = 1f; reveal = null }
+                }
+            })
             start()
         }
     }
@@ -551,6 +564,13 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         removeCallbacks(hold)
         held = false; tracking = false
         hexKey.isPressed = false
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(copyExpired)
+        cancelGestures()
+        reveal?.cancel(); reveal = null; well.clipBounds = null
+        super.onDetachedFromWindow()
     }
 
     /** A slot's word: [StripText.SIZE] when it fits, smaller (down to [StripText.MIN]) before the
@@ -578,7 +598,7 @@ internal class StripView(context: Context, private val ime: HexKeyboard, private
         addView(View(context).apply { isDuplicateParentStateEnabled = true; background = pressable(android.graphics.Color.TRANSPARENT) },
             LayoutParams(pill, pill, Gravity.CENTER))
         addView(icon(res), LayoutParams(dp(19), dp(19), Gravity.CENTER))
-        setOnClickListener { action() }
+        setOnClickListener { host.flushRollover(); action() }
     }
     private fun icon(res: Int) = ImageView(context).apply { setImageResource(res); imageTintList = ColorStateList.valueOf(ink) }
     private fun shape(fill: Int, radius: Float) = GradientDrawable().apply { setColor(fill); cornerRadius = radius }

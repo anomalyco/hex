@@ -48,8 +48,82 @@ pub(super) fn reuse_connection(command: &mut Command) {
 
 /// Drain both pipes while waiting, keeping their byte limits and one wall-clock
 /// deadline. A remote command that never closes a pipe cannot extend the wait.
+#[cfg(test)]
 pub(super) fn bounded_output(mut command: Command, timeout: Duration) -> Result<Output> {
     bounded_input(&mut command, None, timeout)
+}
+
+/// Pipes `stdin_pipe` (e.g. a local `tar` child) into `command` under one wall-clock
+/// `timeout`, killing `command`'s process group if the deadline expires.
+pub(super) fn bounded_stream(
+    command: &mut Command,
+    stdin_pipe: std::process::ChildStdout,
+    timeout: Duration,
+) -> Result<Output> {
+    let deadline = Instant::now() + timeout;
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command
+        .stdin(stdin_pipe)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("Could not reach the agent host")?;
+    let stdout = child.stdout.take().context("No agent host output")?;
+    let stderr = child.stderr.take().context("No agent host stderr")?;
+    let (output_tx, output_rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let res = stdout
+            .take(SERVER_RESPONSE_LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map(|_| bytes);
+        let _ = output_tx.send(res);
+    });
+    let (error_tx, error_rx) = mpsc::sync_channel(1);
+    std::thread::spawn(move || {
+        let mut stderr = stderr;
+        let mut kept = Vec::new();
+        let _ = (&mut stderr).take(CLI_STDERR_LIMIT).read_to_end(&mut kept);
+        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
+        let _ = error_tx.send(kept);
+    });
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let result = (|| {
+        let stdout = output_rx
+            .recv_timeout(left())
+            .context("Agent host transfer timed out")??;
+        let stderr = error_rx
+            .recv_timeout(left())
+            .context("Agent host transfer timed out")?;
+        let status = loop {
+            if let Some(status) = child
+                .try_wait()
+                .context("Could not wait for the agent host")?
+            {
+                break status;
+            }
+            ensure!(!left().is_zero(), "Agent host transfer timed out");
+            std::thread::park_timeout(left().min(Duration::from_millis(10)));
+        };
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
+    })();
+    if result.is_err() {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(-(child.id() as i32), libc::SIGKILL);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
 }
 
 pub(crate) fn bounded_input(
@@ -314,6 +388,97 @@ mod tests {
         let start = Instant::now();
         assert!(bounded_output(command, Duration::from_millis(80)).is_err());
         assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn skips_stale_service_json_and_accepts_wildcard_bind_in_channel_file() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let root = std::env::temp_dir().join(format!("hex-remote-stale-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("opencode")).unwrap();
+        // Stale primary service.json pointing to wrong PID on same port.
+        std::fs::write(
+            root.join("opencode/service.json"),
+            serde_json::json!({
+                "url": format!("http://127.0.0.1:{port}"), "password": "stale", "pid": 999999
+            })
+            .to_string(),
+        )
+        .unwrap();
+        // Live beta channel service bound on 0.0.0.0.
+        std::fs::write(
+            root.join("opencode/service-beta.json"),
+            serde_json::json!({
+                "url": format!("http://0.0.0.0:{port}"), "password": "live-password", "pid": 77
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let server = std::thread::spawn(move || {
+            // 1. Stale service.json /api/info -> returns pid 77 != 999999.
+            // 2. Live service-beta.json /api/info -> returns pid 77 == 77.
+            for expected_probe in 0..2 {
+                let (mut info, _) = listener.accept().unwrap();
+                info.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut req = Vec::new();
+                while !req.ends_with(b"\r\n\r\n") {
+                    let mut b = [0];
+                    info.read_exact(&mut b).unwrap();
+                    req.push(b[0]);
+                }
+                assert!(req.starts_with(b"GET /api/info "), "probe {expected_probe}");
+                let body = r#"{"pid":77}"#;
+                write!(
+                    info,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+            // 3. Actual API request using live-password.
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut req = Vec::new();
+            while !req.ends_with(b"\r\n\r\n") {
+                let mut b = [0];
+                stream.read_exact(&mut b).unwrap();
+                req.push(b[0]);
+            }
+            let headers = String::from_utf8_lossy(&req);
+            assert!(headers.starts_with("GET /api/session/active "));
+            let expected_auth = super::super::base64(b"opencode:live-password");
+            assert!(headers.contains(&format!("Authorization: Basic {expected_auth}")));
+            let body = r#"{"data":{}}"#;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let mut command = Command::new("python3");
+        command
+            .args(["-c", include_str!("request.py")])
+            .env_clear()
+            .env("HOME", &root)
+            .env("XDG_STATE_HOME", &root);
+        let input = serde_json::to_vec(&serde_json::json!({
+            "method": "GET", "path": "/api/session/active", "timeout": 3.0, "body": null
+        }))
+        .unwrap();
+        let output = bounded_input(&mut command, Some(input), Duration::from_secs(5)).unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let response: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(response["status"], 200);
+        server.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

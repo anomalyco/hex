@@ -76,20 +76,6 @@ enum RetroactiveWordRepair {
             selectionEpoch &+= 1
         }
 
-        mutating func hostDidChange(typingContext: String?, afterInput: String?, selectedText: String?) {
-            guard (selectedText ?? "").isEmpty else {
-                cursorMoved()
-                return
-            }
-            if let undo = liveUndo, typingContext == undo.expectedBefore, afterInput == undo.after {
-                return
-            }
-            if let reapply = reapplyUnit, typingContext == reapply.restoredExpectedBefore, afterInput == reapply.after {
-                return
-            }
-            clearTransient()
-        }
-
         mutating func suppress(wrong: String, right: String) {
             let pair = SuppressedPair(wrong: wrong.lowercased(), right: right.lowercased())
             suppressed.removeAll { $0 == pair }
@@ -150,32 +136,10 @@ enum RetroactiveWordRepair {
               let litCodes = model.encode(lower),
               !litCodes.contains(where: { $0 == model.apostropheCode }) else { return [] }
 
-        var centres = [CGPoint?](repeating: nil, count: model.characters.count)
-        for (ch, pt) in keys.centres {
-            if let code = model.codes[ch] { centres[Int(code)] = pt }
-        }
-        let sx = Double(keys.pitch.width) * parameters.sigmaX
-        let sy = Double(keys.pitch.height) * parameters.sigmaY
-        guard sx > 0, sy > 0 else { return [] }
-
-        let costs: [[Double]] = taps.map { p in
-            var row = centres.map { centre -> Double in
-                guard let c = centre else { return .infinity }
-                let dx = (Double(p.x) - Double(c.x)) / sx
-                let dy = (Double(p.y) - Double(c.y)) / sy
-                return 0.5 * (dx * dx + dy * dy)
-            }
-            let raw = row
-            for code in row.indices where code > 0 {
-                let base = Int(model.baseCodes[code])
-                if base != code, raw[base].isFinite {
-                    row[code] = min(raw[code], raw[base] + parameters.accentCost)
-                }
-            }
-            let best = row.filter(\.isFinite).min() ?? 0
-            for i in row.indices { row[i] -= best }
-            return row
-        }
+        guard let costs = TypingDecoder.tapCostMatrix(
+            taps: taps, model: model, keys: keys, parameters: parameters,
+            gaussians: SwipeDecoder.KeyGaussians.bundled(model.language)
+        ) else { return [] }
 
         var litSpatial = 0.0
         for (i, code) in litCodes.enumerated() {
@@ -274,13 +238,7 @@ enum RetroactiveWordRepair {
     }
 
     private static func calibratedLM(of word: String, after previous: String?, model: TypingDecoderModel) -> Double {
-        guard let idx = model.index(of: word) else { return 15.0 }
-        let unigram = word.count >= 4 ? min(15.0, model.unigramCost(idx)) : model.unigramCost(idx)
-        let backoff = 0.92 + unigram
-        guard let previous, let prevIdx = model.index(of: previous), let pair = model.bigramCost(prevIdx, idx) else {
-            return backoff
-        }
-        return min(pair, backoff)
+        model.calibratedPairCost(of: word, after: previous)
     }
 
     static func chooseCandidate(
@@ -355,20 +313,8 @@ extension FullKeyboardEngine {
         var candidates: [RetroactiveWordRepair.Candidate]
     }
 
-    func hostEchoed(_ finished: FinishedWord) -> Bool {
-        guard (target.selectedText ?? "").isEmpty else { return false }
-        return typingContext == finished.before
-            && target.documentContextAfterInput == finished.after
-            && target.documentIdentifier == finished.document
-    }
-
-    var isHostLagging: Bool {
-        guard let expected = expectedTypingContext, clock() <= expected.until else { return false }
-        return textBefore != expected.expected
-    }
-
     func rememberFinishedWord(typed: String?, taps: [CGPoint]?, space: CGPoint?) {
-        guard let typed, let before = textBefore, before.last == " ",
+        guard let typed, let before = typingContext, before.last == " ",
               let word = AutocorrectEngine.currentToken(in: String(before.dropLast())) else {
             finishedWord = nil
             return
@@ -447,7 +393,7 @@ extension FullKeyboardEngine {
         }
         // ALL-CAPS, camelCase, or mid-sentence capitalized proper nouns stay untouched.
         if word.dropFirst().contains(where: \.isUppercase) { return true }
-        if word.first?.isUppercase == true, !finished.startsSentence,
+        if word.first?.isUppercase == true, !finished.startsSentence, word.count > 1,
            word != "I", !word.hasPrefix("I'"), !word.hasPrefix("I\u{2019}") {
             return true
         }
@@ -465,7 +411,7 @@ extension FullKeyboardEngine {
         guard field == .text,
               target.isSecureTextEntry != true,
               target.autocorrectionType != .no,
-              ending.isEmpty || ending == " " || [",", ".", "!", "?", ";", ":", ")"].contains(ending) else {
+              ending.isEmpty || ending == " " || (ending.count == 1 && SmartPunctuation.clauseClosing.contains(ending.first!)) else {
             return nil
         }
         if let kt = target.keyboardType,
@@ -563,6 +509,13 @@ extension FullKeyboardEngine {
         }
 
         let beforeFirstWord = String(finished.before.dropLast())
+        if ending == " ", let pronoun = autocorrect.shiftedPronounRepair(
+            finished.text, next: nextWord, taps: finished.taps,
+            keys: autocorrect.decoderBaselineKeys ?? autocorrect.decoderKeys
+        ) {
+            autocorrect.lastRevisionLanguage = .english
+            return (finished.text, pronoun, verified.rawBefore, verified.oldRawSpan, verified.charBeforeSpan)
+        }
         if let contextFixed = autocorrect.revision(
             of: finished.text, before: beforeFirstWord, next: nextWord,
             field: field, autocorrectionType: target.autocorrectionType
@@ -665,12 +618,7 @@ extension FullKeyboardEngine {
         let deleteCount = revised.oldRawSpan.count - shared
         let insertSlice = String(renderedCorrectedFull.dropFirst(shared))
 
-        rememberTypingContext(before: prefixPlain, inserted: correctedPlain + ending)
-        for _ in 0..<deleteCount { target.deleteBackward() }
-        if let afterDel = target.documentContextBeforeInput, !isHostLagging,
-           afterDel.utf16.count != revised.rawBefore.utf16.count - deleteCount {
-            forgetTypingContext()
-        }
+        rememberTypingContext(before: prefixPlain, inserted: renderedCorrectedFull)
         tokenTaps.removeAll()
         var fields = [
             TypingLogField("from", .string(fix?.original ?? token)),
@@ -678,10 +626,19 @@ extension FullKeyboardEngine {
             TypingLogField("deleted", .string(original)),
             TypingLogField("inserted", .string(correctedPlain + ending)),
             TypingLogField("revised", .strings([revised.from, revised.to])),
+            TypingLogField("decode_us", .int(spaceDecodeUs)),
         ]
+        fields += correctionFeatures(from: original, to: correctedPlain)
         if ending != " " { fields.append(TypingLogField("ending", .string(ending))) }
         typingLog?.edit("autocorrect", fields)
-        if !insertSlice.isEmpty { target.insertText(insertSlice) }
+        withOwnEdit {
+            for _ in 0..<deleteCount { target.deleteBackward() }
+            if let afterDel = target.documentContextBeforeInput, !isHostLagging,
+               afterDel.utf16.count != revised.rawBefore.utf16.count - deleteCount {
+                forgetTypingContext()
+            }
+            if !insertSlice.isEmpty { target.insertText(insertSlice) }
+        }
 
         let revLanguage = autocorrect.lastRevisionLanguage ?? autocorrect.language
         var changes: [AutocorrectEngine.AppliedCorrection.Change] = [
@@ -708,10 +665,13 @@ extension FullKeyboardEngine {
 
     private func replaceRetroactiveSpan(from oldFull: String, to newFull: String, plainInserted: String, prefixPlain: String, prefixCap: Int) {
         let shared = RetroactiveWordRepair.sharedASCIIPrefixLength(oldFull, newFull, limit: prefixCap)
-        rememberTypingContext(before: prefixPlain, inserted: plainInserted)
-        for _ in 0..<(oldFull.count - shared) { target.deleteBackward() }
+        let _ = plainInserted
+        rememberTypingContext(before: prefixPlain, inserted: newFull)
         let slice = String(newFull.dropFirst(shared))
-        if !slice.isEmpty { target.insertText(slice) }
+        withOwnEdit {
+            for _ in 0..<(oldFull.count - shared) { target.deleteBackward() }
+            if !slice.isEmpty { target.insertText(slice) }
+        }
     }
 
     /// 1-tap Backspace or strip-pill undo of the just-applied retroactive `t-1` repair.

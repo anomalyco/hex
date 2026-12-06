@@ -100,6 +100,8 @@ public func hexCleanupTaggerLoad(
         return nil
     }
     let configuration = MLModelConfiguration()
+    // Weight-only INT8 ModernBERT/GeGLU gives only 44% fixture agreement on
+    // GPU/ANE versus 100% on CPU_ONLY. This is a correctness lock, not a preference.
     configuration.computeUnits = .cpuOnly
     do {
         let model = try MLModel(
@@ -117,53 +119,6 @@ public func hexCleanupTaggerLoad(
 /// [SEP] zero-padded to a length the model takes, and the first `length` are
 /// real. Writes the DELETE logit of each real token to `logits`, which holds
 /// `length` values.
-@_cdecl("hex_cleanup_tagger_run")
-public func hexCleanupTaggerRun(
-    _ tagger: UnsafeMutableRawPointer?,
-    _ inputIDs: UnsafePointer<Int32>?,
-    _ paddedLength: Int32,
-    _ length: Int32,
-    _ logits: UnsafeMutablePointer<Float>?,
-    _ errorOutput: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
-) -> Bool {
-    guard let tagger, let inputIDs, let logits, length > 0, length <= paddedLength else {
-        writeError(TaggerError("The cleanup model was given no words."), to: errorOutput)
-        return false
-    }
-    let model = Unmanaged<Tagger>.fromOpaque(tagger).takeUnretainedValue().model
-    let padded = Int(paddedLength)
-    let count = Int(length)
-    do {
-        let ids = try MLMultiArray(shape: [1, NSNumber(value: padded)], dataType: .int32)
-        ids.withUnsafeMutableBufferPointer(ofType: Int32.self) { buffer, strides in
-            let step = strides[1]
-            for position in 0..<padded {
-                buffer[position * step] = inputIDs[position]
-            }
-        }
-        let realLength = try MLMultiArray(shape: [1], dataType: .int32)
-        realLength[0] = NSNumber(value: count)
-        let input = try MLDictionaryFeatureProvider(dictionary: [
-            "input_ids": MLFeatureValue(multiArray: ids),
-            "length": MLFeatureValue(multiArray: realLength),
-        ])
-        let output = try model.prediction(from: input)
-        guard let scores = output.featureValue(for: "delete_logit")?.multiArrayValue,
-              scores.count >= count else {
-            throw TaggerError("The cleanup model answered fewer words than it was given.")
-        }
-        for position in 0..<count {
-            logits[position] = scores[[0, NSNumber(value: position)]].floatValue
-        }
-        return true
-    } catch {
-        writeError(error, to: errorOutput)
-        return false
-    }
-}
-
-/// Copies one `[1, length, classes]` head into `destination`, row by row,
-/// whatever its strides.
 private func copyHead(
     _ output: MLFeatureProvider,
     _ name: String,
@@ -173,6 +128,7 @@ private func copyHead(
 ) throws {
     guard let scores = output.featureValue(for: name)?.multiArrayValue,
           scores.shape.count == 3,
+          scores.shape[0].intValue == 1,
           scores.shape[1].intValue == length,
           scores.shape[2].intValue == classes else {
         throw TaggerError("The cleanup model's \(name) has the wrong shape.")
@@ -238,6 +194,55 @@ public func hexCleanupTaggerV2Run(
         let output = try model.prediction(from: input)
         try copyHead(output, "action_logits", length: count, classes: 5, into: action)
         try copyHead(output, "punct_logits", length: count, classes: 8, into: punct)
+        try copyHead(output, "case_logits", length: count, classes: 4, into: casing)
+        try copyHead(output, "span_logits", length: count, classes: 11, into: span)
+        return true
+    } catch {
+        writeError(error, to: errorOutput)
+        return false
+    }
+}
+
+/// Schema v3: 15 action states and surviving-pair projections.
+@_cdecl("hex_cleanup_tagger_v3_run")
+public func hexCleanupTaggerV3Run(
+    _ tagger: UnsafeMutableRawPointer?,
+    _ inputIDs: UnsafePointer<Int32>?,
+    _ length: Int32,
+    _ action: UnsafeMutablePointer<Float>?,
+    _ left: UnsafeMutablePointer<Float>?,
+    _ right: UnsafeMutablePointer<Float>?,
+    _ casing: UnsafeMutablePointer<Float>?,
+    _ span: UnsafeMutablePointer<Float>?,
+    _ errorOutput: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?
+) -> Bool {
+    guard let tagger, let inputIDs, let action, let left, let right, let casing, let span, length > 0 else {
+        writeError(TaggerError("The cleanup model was given no words."), to: errorOutput)
+        return false
+    }
+    let model = Unmanaged<Tagger>.fromOpaque(tagger).takeUnretainedValue().model
+    let count = Int(length)
+    do {
+        let ids = try MLMultiArray(shape: [1, NSNumber(value: count)], dataType: .int32)
+        let mask = try MLMultiArray(shape: [1, NSNumber(value: count)], dataType: .int32)
+        ids.withUnsafeMutableBufferPointer(ofType: Int32.self) { buffer, strides in
+            for position in 0..<count {
+                buffer[position * strides[1]] = inputIDs[position]
+            }
+        }
+        mask.withUnsafeMutableBufferPointer(ofType: Int32.self) { buffer, strides in
+            for position in 0..<count {
+                buffer[position * strides[1]] = 1
+            }
+        }
+        let input = try MLDictionaryFeatureProvider(dictionary: [
+            "input_ids": MLFeatureValue(multiArray: ids),
+            "attention_mask": MLFeatureValue(multiArray: mask),
+        ])
+        let output = try model.prediction(from: input)
+        try copyHead(output, "action_logits", length: count, classes: 15, into: action)
+        try copyHead(output, "left_punct_proj", length: count, classes: 64, into: left)
+        try copyHead(output, "right_punct_proj", length: count, classes: 64, into: right)
         try copyHead(output, "case_logits", length: count, classes: 4, into: casing)
         try copyHead(output, "span_logits", length: count, classes: 11, into: span)
         return true

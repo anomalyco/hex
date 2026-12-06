@@ -22,6 +22,18 @@ use crate::transcription::engine::TranscriptionEngine;
 mod bluetooth_policy;
 use bluetooth_policy::BluetoothPolicy;
 
+static POLICY_LISTENERS: Mutex<Vec<Sender<Command>>> = Mutex::new(Vec::new());
+
+/// Wakes any live `DictationAudio` owner when a runtime Labs policy (such as
+/// `KeepBluetoothMicWarm`, `VoiceIsolation`, or `KeepMicrophoneOpen`) changes.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+pub(crate) fn notify_policy_changed() {
+    POLICY_LISTENERS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .retain(|commands| commands.send(Command::ReconcilePolicy).is_ok());
+}
+
 const RECOGNITION_QUEUE_CAPACITY: usize = 64;
 const MAX_RECOGNITION_BACKLOG: Duration = Duration::from_millis(500);
 /// The capture's rate while no input is open: a placeholder, since opening
@@ -166,6 +178,7 @@ enum Command {
     /// that reason closes at once instead of waiting out Labs › Keep mic
     /// open after dictating's window.
     SetAway(bool),
+    ReconcilePolicy,
     Shutdown,
     #[cfg(test)]
     InvalidateRecognition {
@@ -338,6 +351,10 @@ impl DictationAudio {
             release_while_idle,
             engine,
         );
+        POLICY_LISTENERS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(audio.commands.clone());
         audio.worker = Some(
             thread::Builder::new()
                 .name("dictation-audio".into())
@@ -402,6 +419,10 @@ impl DictationAudio {
     /// microphone at once rather than after the lab's linger window.
     pub fn set_away(&self, away: bool) {
         let _ = self.commands.send(Command::SetAway(away));
+    }
+
+    pub fn reconcile_policy(&self) {
+        let _ = self.commands.send(Command::ReconcilePolicy);
     }
 
     pub fn recognition_generation(&self) -> u64 {
@@ -819,8 +840,8 @@ impl Owner {
             }
             #[cfg(hex_capture)]
             Command::CancelSpoken { at, reply } => {
-                let environment = self
-                    .is_bluetooth()
+                let bluetooth = self.teardowns_bluetooth();
+                let environment = bluetooth
                     .then(|| self.capture.take_recording_environment())
                     .flatten();
                 let samples = match self.slot {
@@ -840,7 +861,7 @@ impl Owner {
                     CaptureSlot::Idle => Vec::new(),
                 };
                 self.leave();
-                if self.is_bluetooth() {
+                if bluetooth {
                     self.teardown_bluetooth_environment(environment, false);
                 }
                 let _ = reply.send(samples);
@@ -849,13 +870,13 @@ impl Owner {
                 if !self.input.is_open() && !self.capture_sink_open() {
                     self.input.cancel_open();
                 }
-                let environment = self
-                    .is_bluetooth()
+                let bluetooth = self.teardowns_bluetooth();
+                let environment = bluetooth
                     .then(|| self.capture.take_recording_environment())
                     .flatten();
                 self.capture.cancel();
                 self.leave();
-                if self.is_bluetooth() {
+                if bluetooth {
                     self.teardown_bluetooth_environment(environment, false);
                 }
                 let _ = reply.send(());
@@ -863,22 +884,7 @@ impl Owner {
             Command::SelectMicrophone { revision, device } => {
                 let was_bluetooth = self.is_bluetooth();
                 self.input.request_selection(revision, device.as_deref());
-                if was_bluetooth
-                    && !self.release_while_idle
-                    && self.input_idle()
-                    && !self.input.is_active()
-                {
-                    if let Some(name) = crate::audio::bluetooth_idle_device(None, device.as_deref())
-                    {
-                        *self
-                            .state
-                            .device_name
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner()) = name;
-                    } else {
-                        self.input.request_open();
-                    }
-                }
+                self.after_selecting_microphone(was_bluetooth, device.as_deref());
             }
             Command::SetReleaseWhileIdle(release) => {
                 let turning_warm = self.release_while_idle && !release;
@@ -886,8 +892,13 @@ impl Owner {
                 // A policy-driven reopen is a plain open, not a failed
                 // stream's recovery: a press during it becomes a pending
                 // capture and starts when the stream does (#1953). Bluetooth
-                // stays closed until a press.
-                if turning_warm && !self.is_bluetooth() && !self.capture_sink_open() {
+                // stays closed until a press unless Keep Bluetooth microphone
+                // warm is on.
+                if turning_warm
+                    && !self.closes_for_bluetooth()
+                    && !self.away
+                    && !self.capture_sink_open()
+                {
                     self.input.request_open();
                 }
             }
@@ -897,6 +908,7 @@ impl Owner {
                 self.linger.clear();
                 self.bluetooth_policy.clear();
             }
+            Command::ReconcilePolicy => {}
             #[cfg(test)]
             Command::InvalidateRecognition { reply } => {
                 let _ = reply.send(self.next_recognition_generation());
@@ -1019,6 +1031,7 @@ impl Owner {
     /// `State::recording = false`.
     fn leave(&mut self) {
         debug_assert!(!self.capture.is_recording());
+        crate::audio::airpods_stereo::note_dictation_finished();
         self.first_audio = FirstAudio::default();
         self.slot = CaptureSlot::Idle;
         self.state.recording.store(false, Ordering::Release);
@@ -1061,7 +1074,7 @@ impl Owner {
     }
 
     fn releases_while_idle(&self) -> bool {
-        self.release_while_idle || self.is_bluetooth()
+        self.release_while_idle || self.away || self.closes_for_bluetooth()
     }
 
     fn reconcile_input(&mut self) {
@@ -1292,7 +1305,7 @@ impl Owner {
             }
             RecoveringAudioInputEvent::OpenFailed(error) => {
                 let was_pending = self.leave_pending();
-                self.reconcile_input();
+                self.on_open_failed(&error);
                 if was_pending {
                     let _ = self.events.send(DictationAudioEvent::OpenFailed {
                         capture_generation: self.state.capture_generation.load(Ordering::Acquire),
@@ -1367,6 +1380,8 @@ impl Owner {
     }
 
     fn start_capture_at(&mut self, kind: CaptureKind, at: CaptureInstant) {
+        crate::audio::airpods_stereo::note_dictation_started();
+        crate::audio::airpods_stereo::note_dictation_activity();
         let while_dictating = crate::app_settings::recording_audio_behavior();
         match kind {
             CaptureKind::Hotkey => self
@@ -1440,7 +1455,7 @@ impl Owner {
             // leave a gap in the capture: leave the stream as always-open
             // mode does.
             if self.capture_sink_open()
-                || (!self.is_bluetooth() && crate::audio::linger::window().is_none())
+                || (!self.closes_for_bluetooth() && crate::audio::linger::window().is_none())
             {
                 return;
             }

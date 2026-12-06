@@ -219,7 +219,7 @@ final class SwipeHumanEvalTests: XCTestCase {
         target.autocapitalizationType = .sentences
         let ac = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults))
         ac.setVocabulary(["zephyrword"])
-        let engine = FullKeyboardEngine(target: target, autocorrect: ac)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: ac)
         engine.width = 402
         engine.configureForField()
         let swipe = SwipeTyping(engine: engine, model: try XCTUnwrap(TypingDecoderModel.bundled("en")))
@@ -503,8 +503,6 @@ final class SwipeHumanEvalTests: XCTestCase {
             stock.startProjectionWeight = 0
             stock.projectionWeight = 0
             stock.overshootWeight = 0
-            stock.transitWeight = 0
-            stock.cornerPull = 0
             stock.returnSymmetryBonus = 0
             stock.contextWeight = 0
             stock.contextMissingPair = 0

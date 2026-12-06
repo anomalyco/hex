@@ -377,6 +377,7 @@ pub fn is_known_language(language: &str) -> bool {
 pub(crate) fn known_language(language: &str) -> Option<&'static str> {
     LANGUAGES
         .iter()
+        .chain(super::languages::OTHER_LANGUAGES)
         .map(|(code, _)| *code)
         .chain(WHISPER_LANGUAGES.iter().copied())
         .find(|code| *code == language)

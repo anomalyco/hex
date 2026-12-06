@@ -9,6 +9,7 @@ use super::super::fbank::SAMPLE_RATE;
 
 pub(super) struct WavSpanReader {
     file: File,
+    offset_ms: u64,
     data_offset: u64,
     total_frames: usize,
     channels: usize,
@@ -67,7 +68,10 @@ impl WavSpanReader {
                 if sample_rate != SAMPLE_RATE as u32 || channels == 0 {
                     return None;
                 }
-                let data_bytes = if size == 0 || body + size > file_len {
+                let data_bytes = if size == 0
+                    || body + size > file_len
+                    || path.with_extension("origin").is_file()
+                {
                     file_len.saturating_sub(body)
                 } else {
                     size
@@ -79,6 +83,7 @@ impl WavSpanReader {
                 let frame_bytes = channels * bytes_per_sample;
                 return Some(Self {
                     file,
+                    offset_ms: track_offset(path),
                     data_offset: body,
                     total_frames: (data_bytes as usize) / frame_bytes,
                     channels,
@@ -91,7 +96,9 @@ impl WavSpanReader {
     }
 
     pub(super) fn covers_ms(&self, end_ms: u64) -> bool {
-        (end_ms as usize).saturating_mul(SAMPLE_RATE / 1_000) <= self.total_frames
+        end_ms.checked_sub(self.offset_ms).is_some_and(|end| {
+            (end as usize).saturating_mul(SAMPLE_RATE / 1_000) <= self.total_frames
+        })
     }
 
     /// Maximum audio window read per span (12 s covers CAM++'s three 2.0 s crops).
@@ -100,6 +107,10 @@ impl WavSpanReader {
     /// Reads `[start_ms, end_ms)` mono samples (capped to a centered 12 s window
     /// on multi-minute turns) and whether `end_ms` was fully covered on disk.
     pub(super) fn read_range_ms(&mut self, start_ms: u64, end_ms: u64) -> Option<(Vec<f32>, bool)> {
+        let Some(end_ms) = end_ms.checked_sub(self.offset_ms) else {
+            return Some((Vec::new(), false));
+        };
+        let start_ms = start_ms.saturating_sub(self.offset_ms);
         let frames_per_ms = SAMPLE_RATE / 1_000;
         let wanted_end = (end_ms as usize).saturating_mul(frames_per_ms);
         let complete = wanted_end <= self.total_frames;
@@ -142,6 +153,34 @@ impl WavSpanReader {
         };
         Some((samples, complete))
     }
+}
+
+fn track_offset(path: &Path) -> u64 {
+    let Some(directory) = path.parent() else {
+        return 0;
+    };
+    let manifest = crate::meeting::read_manifest(directory).ok();
+    let origin = |name: &str, saved: Option<u64>| {
+        saved.or_else(|| {
+            std::fs::read_to_string(directory.join(name).with_extension("origin"))
+                .ok()?
+                .parse()
+                .ok()
+        })
+    };
+    let system = origin(
+        "system.wav",
+        manifest.as_ref().and_then(|m| m.system.first_arrival_us),
+    );
+    let mic = origin(
+        "microphone.wav",
+        manifest
+            .as_ref()
+            .and_then(|m| m.microphone.first_arrival_us),
+    );
+    system
+        .zip(mic)
+        .map_or(0, |(sys, mic)| sys.saturating_sub(mic) / 1_000)
 }
 
 #[cfg(test)]

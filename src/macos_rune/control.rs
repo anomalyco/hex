@@ -172,8 +172,8 @@ impl Pump {
                 "Transform typed text is Linux only",
             )),
             ControlCommand::Screenshot { pick } => screenshot(pick, reply),
-            ControlCommand::MeetingRecord { title } => self.meeting(false, title, reply),
-            ControlCommand::MeetingStop => self.meeting(true, None, reply),
+            ControlCommand::MeetingRecord { title } => self.meeting(false, title, None, reply),
+            ControlCommand::MeetingStop { id } => self.meeting(true, None, id.as_deref(), reply),
             ControlCommand::MeetingDelete { id } => {
                 Some(control::meeting_deleted(crate::meeting::delete(&id)))
             }
@@ -377,6 +377,7 @@ impl Pump {
         &mut self,
         stop: bool,
         title: Option<String>,
+        expected_id: Option<&str>,
         reply: &SyncSender<ControlResponse>,
     ) -> Option<ControlReply> {
         if !crate::app_settings::meetings_enabled() {
@@ -385,7 +386,7 @@ impl Pump {
                 crate::app_settings::meetings_off_reason(),
             ));
         }
-        let request = match control::meetings::plan(&self.meeting_state, stop, title) {
+        let request = match control::meetings::plan(&self.meeting_state, stop, title, expected_id) {
             Ok(request) => request,
             Err(reply) => return Some(reply),
         };
@@ -406,10 +407,11 @@ impl Pump {
         let now = Instant::now();
         self.meeting_waiters.retain(|waiter| {
             let answer = match (event, waiter.stop) {
-                (Some(ControllerEvent::RecordingStarted { title, .. }), false) => {
-                    ControlReply::done(format!(
+                (Some(ControllerEvent::RecordingStarted { id, title, .. }), false) => {
+                    let message = format!(
                         "Recording “{title}”; `hex meetings stop` stops and transcribes it"
-                    ))
+                    );
+                    ControlReply::done_with_id(message, id.clone())
                 }
                 // A stop replies once the recorder has begun transcribing,
                 // as `hex meetings stop` documents, or once it discarded a

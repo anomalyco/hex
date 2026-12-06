@@ -1,11 +1,7 @@
-//! Transcription: Apple's SpeechAnalyzer through `scrawl-helper` (measured word and segment
-//! timings), Hex when `"transcriber": "hex"` is set and Hex is connected (`crate::hex`; word
-//! times estimated), or a program of the user's when `"transcriber": "command"`
-//! (`crate::command_transcriber`). Any Hex or command trouble falls back to Apple for that
-//! recording.
+//! Transcription helpers: host [`Transcriber`] trait, Apple's SpeechAnalyzer via `scrawl-helper`,
+//! word spreading, and capture-clock timestamp normalization.
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::path::Path;
 
 use anyhow::Result;
 
@@ -35,19 +31,6 @@ const MERGE_GAP_MS: u64 = 700;
 const MAX_MERGED_MS: u64 = 30_000;
 const MAX_FORCED_MERGE_MS: u64 = 8 * 60_000;
 pub const MAX_CLIPS: usize = 24;
-
-/// Hex's support folder, as Hex's `app_paths::support_dir` resolves it: `~/Library/Application
-/// Support/hex` on macOS, `%APPDATA%\hex` on Windows.
-pub fn hex_support_dir() -> PathBuf {
-    std::env::var_os("HEX_APPLICATION_SUPPORT_DIR")
-        .map(PathBuf::from)
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or_else(|| {
-            scrawl_router::user_dirs::data_dir()
-                .unwrap_or_else(|| PathBuf::from("."))
-                .join("hex")
-        })
-}
 
 /// Speech spans worth one request each: tiny blips dropped, near neighbours joined so a clip
 /// holds whole phrases, and never more than `MAX_CLIPS`.
@@ -184,8 +167,11 @@ pub fn word_count(transcript: &TranscriptData) -> usize {
     }
 }
 
+/// Writes `audio.samples_16k()` WITHOUT `start_offset_ms` padding so [`Transcriber::transcribe`]
+/// returns times relative to `audio.samples[0]` and [`transcribe_with`] shifts them once.
 fn with_temp_wav<T>(audio: &RecordedAudio, f: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
-    let wav = audio.wav_bytes_16k()?;
+    let samples = audio.samples_16k()?;
+    let wav = crate::audio::encode_wav_16k(&samples)?;
     let path = std::env::temp_dir().join(format!(
         "scrawl-transcribe-{}-{}.wav",
         std::process::id(),
@@ -194,7 +180,7 @@ fn with_temp_wav<T>(audio: &RecordedAudio, f: impl FnOnce(&Path) -> Result<T>) -
             .unwrap_or_default()
             .as_nanos()
     ));
-    std::fs::write(&path, &*wav)?;
+    crate::routing::undo::write_private(&path, &wav)?;
     let out = f(&path);
     let _ = std::fs::remove_file(&path);
     out
@@ -235,42 +221,11 @@ impl Transcriber for AppleTranscriber {
     }
 }
 
-#[derive(Clone, Debug)]
-pub struct CommandTranscriber {
-    pub program: crate::command_transcriber::Program,
-}
-
-impl Transcriber for CommandTranscriber {
-    fn transcribe(&self, audio: &RecordedAudio) -> Result<Option<TranscriptData>> {
-        let duration_ms = audio
-            .total_duration_ms()
-            .saturating_sub(audio.start_offset_ms);
-        with_temp_wav(audio, |wav_path| self.transcribe_wav(wav_path, duration_ms))
-    }
-
-    fn transcribe_wav(&self, wav_path: &Path, duration_ms: u64) -> Result<Option<TranscriptData>> {
-        let sample_count = (duration_ms.saturating_mul(16)) as usize;
-        match crate::command_transcriber::transcribe(
-            &self.program,
-            wav_path,
-            sample_count,
-            &mut |line| crate::log::scrawl_log(line),
-        ) {
-            Ok(transcript) => Ok(Some(transcript)),
-            Err(error) => {
-                crate::log::scrawl_log(format!("Command transcription failed: {error:#}"));
-                Err(error.into())
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Engine {
     #[default]
     Apple,
     Hex,
-    Command,
 }
 
 impl Engine {
@@ -278,67 +233,23 @@ impl Engine {
         match name.trim().to_ascii_lowercase().as_str() {
             "apple" => Some(Self::Apple),
             "hex" => Some(Self::Hex),
-            "command" => Some(Self::Command),
             _ => None,
         }
     }
 
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Apple => "apple",
-            Self::Hex => "hex",
-            Self::Command => "command",
-        }
-    }
-
-    /// The configured engine in `config`: `"transcriber"` in the config file, Apple when missing
-    /// or unknown.
-    pub fn configured_in(config: &crate::handoff::EngineConfig) -> Self {
-        config
+    pub fn configured() -> Self {
+        crate::handoff::engine_config()
             .transcriber
             .as_deref()
             .and_then(Self::parse)
             .unwrap_or_default()
     }
-
-    /// The configured engine: `"transcriber"` in the config file, Apple when missing or unknown.
-    pub fn configured() -> Self {
-        Self::configured_in(&crate::handoff::engine_config())
-    }
-
-    /// What recordings use now: a command-line `--transcriber`, else the configured engine.
-    pub fn preferred() -> Self {
-        match OVERRIDE.load(Ordering::Relaxed) {
-            1 => Self::Apple,
-            2 => Self::Hex,
-            3 => Self::Command,
-            _ => Self::configured(),
-        }
-    }
 }
 
-/// The on-device engine's name in menus: Apple's SpeechAnalyzer on macOS; on Windows, Parakeet
-/// through `transcribe.cpp` (`crate::win::speech`). Both are `Engine::Apple` in the config.
 #[cfg(target_os = "macos")]
 pub const LOCAL_ENGINE_TITLE: &str = "Apple Speech";
 #[cfg(not(target_os = "macos"))]
 pub const LOCAL_ENGINE_TITLE: &str = "Parakeet (on this PC)";
-
-static OVERRIDE: AtomicU8 = AtomicU8::new(0);
-static LOGGED_NOT_CONNECTED: std::sync::Once = std::sync::Once::new();
-static LOGGED_NO_COMMAND: std::sync::Once = std::sync::Once::new();
-
-/// Pins the engine for this process (`scrawl reprocess --transcriber`).
-pub fn set_override(engine: Engine) {
-    OVERRIDE.store(
-        match engine {
-            Engine::Apple => 1,
-            Engine::Hex => 2,
-            Engine::Command => 3,
-        },
-        Ordering::Relaxed,
-    );
-}
 
 fn has_audio_samples(audio: &RecordedAudio) -> bool {
     audio.sample_count() > 0
@@ -346,32 +257,7 @@ fn has_audio_samples(audio: &RecordedAudio) -> bool {
 
 /// Missing microphones and a failed transcriber never prevent saving a bundle.
 pub fn transcribe(wav: Option<&Path>, audio: Option<&RecordedAudio>) -> TranscriptData {
-    let (Some(wav), Some(audio)) = (wav, audio.filter(|a| has_audio_samples(a))) else {
-        return TranscriptData {
-            source: "none".into(),
-            ..Default::default()
-        };
-    };
-    let live = audio.take_live();
-    let engine = Engine::preferred();
-    let on_disk = audio.is_on_disk();
-    let transcript = run(
-        engine,
-        || match engine {
-            Engine::Apple => Ok(None),
-            // A streamed recording's samples are in `wav`, which the fallback reads.
-            Engine::Hex if on_disk => Ok(None),
-            Engine::Hex => try_hex(audio),
-            Engine::Command => try_command(wav, audio),
-        },
-        || {
-            live.and_then(|live| finish_live(live, audio))
-                .unwrap_or_else(|| apple(wav))
-        },
-    );
-    // WAV times already start at 0 on the capture's clock, leading silence included.
-    let shift = if on_disk { 0 } else { audio.start_offset_ms };
-    shift_transcript(transcript, shift)
+    transcribe_with(wav, audio, &AppleTranscriber::default())
 }
 
 /// Transcribes `audio` (or `wav` when only a WAV file on disk is available) using an explicit
@@ -383,9 +269,6 @@ pub fn transcribe_with(
     transcriber: &dyn Transcriber,
 ) -> TranscriptData {
     if let Some(audio) = audio.filter(|a| has_audio_samples(a) && !a.is_on_disk()) {
-        if let Some(live) = audio.take_live().and_then(|live| finish_live(live, audio)) {
-            return normalize_transcript(live, audio.start_offset_ms);
-        }
         let missing = match transcriber.transcribe(audio) {
             Ok(Some(transcript)) => return normalize_transcript(transcript, audio.start_offset_ms),
             Ok(None) => transcriber_unavailable(),
@@ -431,85 +314,6 @@ fn transcriber_failed(error: &anyhow::Error) -> crate::model::MissingTranscript 
     }
 }
 
-/// The transcript made while recording, or `None` (logged) to transcribe the WAV instead.
-fn finish_live(
-    live: crate::live_transcribe::Live,
-    audio: &RecordedAudio,
-) -> Option<TranscriptData> {
-    let wav_bytes = audio.wav_bytes_16k().ok()?;
-    match live.finish(&wav_bytes) {
-        Ok(done) => {
-            crate::log::scrawl_log(format!(
-                "Live transcription: {} words, {} of {} ms streamed, tail {} ms",
-                word_count(&done.transcript),
-                done.streamed_samples as u64 * 1_000 / 16_000,
-                audio.duration_ms(),
-                done.tail_ms
-            ));
-            Some(done.transcript)
-        }
-        Err(error) => {
-            crate::log::scrawl_log(format!(
-                "Live transcription failed, transcribing the recording: {error:#}"
-            ));
-            None
-        }
-    }
-}
-
-/// The preferred engine when it isn't Apple, with Apple as the answer to anything it can't do.
-/// `other` returns `Ok(None)` when that engine isn't there at all (Hex not connected or without a
-/// ready model, no usable `transcribeCommand`).
-fn run(
-    engine: Engine,
-    other: impl FnOnce() -> Result<Option<TranscriptData>>,
-    apple: impl FnOnce() -> TranscriptData,
-) -> TranscriptData {
-    let name = match engine {
-        Engine::Apple => return apple(),
-        Engine::Hex => "Hex",
-        Engine::Command => "Command",
-    };
-    match other() {
-        Ok(Some(transcript)) => return transcript,
-        Ok(None) => {}
-        Err(error) => crate::log::scrawl_log(format!(
-            "{name} transcription failed, using {LOCAL_ENGINE_TITLE}: {error:#}"
-        )),
-    }
-    apple()
-}
-
-/// Runs `transcribeCommand`. Its errors are fixed reasons (`command_transcriber::Failure`),
-/// never what the program printed or was given.
-fn try_command(wav: &Path, audio: &RecordedAudio) -> Result<Option<TranscriptData>> {
-    let program = match crate::handoff::transcribe_command() {
-        Ok(program) => program,
-        Err(unusable) => {
-            LOGGED_NO_COMMAND.call_once(|| {
-                crate::log::scrawl_log(format!(
-                    "Command transcriber preferred but {unusable}; using {LOCAL_ENGINE_TITLE}"
-                ));
-            });
-            return Ok(None);
-        }
-    };
-    let transcript =
-        crate::command_transcriber::transcribe(&program, wav, audio.sample_count(), &mut |line| {
-            crate::log::scrawl_log(line)
-        })?;
-    Ok(Some(transcript))
-}
-
-fn try_hex(_audio: &RecordedAudio) -> Result<Option<TranscriptData>> {
-    LOGGED_NOT_CONNECTED.call_once(|| {
-        crate::log::scrawl_log(format!(
-            "Hex preferred but unavailable; using {LOCAL_ENGINE_TITLE}"
-        ));
-    });
-    Ok(None)
-}
-
 fn apple(wav: &Path) -> TranscriptData {
     let transcript = crate::helper::transcribe(wav).unwrap_or_else(|error| {
         crate::log::scrawl_log(format!("{LOCAL_ENGINE_TITLE} failed: {error:#}"));
@@ -546,49 +350,24 @@ mod tests {
     fn engine_names_parse_and_unknown_is_not_an_engine() {
         assert_eq!(Engine::parse("hex"), Some(Engine::Hex));
         assert_eq!(Engine::parse(" Apple "), Some(Engine::Apple));
-        assert_eq!(Engine::parse("Command"), Some(Engine::Command));
         assert_eq!(Engine::parse("whisper"), None);
         assert_eq!(Engine::default(), Engine::Apple);
     }
 
     #[test]
-    fn apple_preference_never_asks_another_engine() {
-        let result = run(
-            Engine::Apple,
-            || panic!("no other engine may be asked"),
-            || named("speech-analyzer"),
-        );
-        assert_eq!(result.source, "speech-analyzer");
-    }
-
-    #[test]
-    fn the_preferred_engine_is_used_when_it_answers() {
-        for (engine, source) in [
-            (Engine::Hex, "hex:parakeet_v3"),
-            (Engine::Command, "command:whisper-scrawl"),
-        ] {
-            let result = run(
-                engine,
-                || Ok(Some(named(source))),
-                || panic!("Apple must not be asked"),
-            );
-            assert_eq!(result.source, source);
-        }
-    }
-
-    #[test]
-    fn an_unavailable_or_failing_engine_falls_back_to_apple() {
-        for engine in [Engine::Hex, Engine::Command] {
-            let apple = || named("speech-analyzer");
-            assert_eq!(run(engine, || Ok(None), apple).source, "speech-analyzer");
-            let failed = run(engine, || Err(anyhow::anyhow!("took too long")), apple);
-            assert_eq!(failed.source, "speech-analyzer");
-        }
-    }
-
-    #[test]
     fn no_audio_is_none_without_asking_any_engine() {
         assert_eq!(transcribe(None, None).source, "none");
+    }
+
+    #[test]
+    fn with_temp_wav_encodes_unshifted_samples_so_offset_is_applied_once() {
+        let audio = RecordedAudio::new(vec![0.25; 1_600], 16_000, 500, Vec::new());
+        let samples = with_temp_wav(&audio, |wav| {
+            let bytes = std::fs::read(wav)?;
+            crate::audio::decode_wav_16k(&bytes)
+        })
+        .unwrap();
+        assert_eq!(samples.len(), 1_600);
     }
 
     #[test]
@@ -640,8 +419,6 @@ mod tests {
         assert_eq!(tr.segments[0].text, "hello world.");
     }
 
-    /// A model that gives no word times (GigaAM v3) still said words, so the
-    /// count comes from the text and only silence counts none.
     #[test]
     fn a_transcript_without_word_times_counts_the_words_it_says() {
         let untimed = TranscriptData {

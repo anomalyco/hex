@@ -47,26 +47,37 @@ pub(crate) fn pointer_screen(
                 && pointer.y <= frame.origin.y + frame.size.height
         })
         .or_else(|| NSScreen::mainScreen(mtm))?;
+    Some((
+        screen_metrics(&screen),
+        primary.frame().origin.y + primary.frame().size.height,
+        screen.backingScaleFactor(),
+        screen_number(&screen),
+    ))
+}
+
+fn screen_metrics(screen: &NSScreen) -> hud_placement::Screen {
     let rect = |r: NSRect| hud_placement::Rect {
         x: r.origin.x,
         y: r.origin.y,
         width: r.size.width,
         height: r.size.height,
     };
-    let metrics = hud_placement::Screen {
+    hud_placement::Screen {
         frame: rect(screen.frame()),
         visible: rect(screen.visibleFrame()),
         safe_top: screen.safeAreaInsets().top,
         aux_left: screen.auxiliaryTopLeftArea().size.width,
         aux_right: screen.auxiliaryTopRightArea().size.width,
         bar: NSStatusBar::systemStatusBar().thickness(),
-    };
-    Some((
-        metrics,
-        primary.frame().origin.y + primary.frame().size.height,
-        screen.backingScaleFactor(),
-        screen_number(&screen),
-    ))
+    }
+}
+
+/// Metrics for the display whose `NSScreenNumber` (`CGDirectDisplayID`) is `id`.
+pub(crate) fn screen_by_id(mtm: MainThreadMarker, id: u32) -> Option<hud_placement::Screen> {
+    NSScreen::screens(mtm)
+        .iter()
+        .find(|screen| screen_number(screen) == Some(id))
+        .map(|screen| screen_metrics(&screen))
 }
 
 /// The screen's `NSScreenNumber` (`CGDirectDisplayID`), the id Rune's

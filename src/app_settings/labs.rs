@@ -130,6 +130,19 @@ pub struct LabsSettings {
     /// default.
     #[serde(deserialize_with = "deserialize_keep_microphone_open_seconds")]
     pub keep_microphone_open_seconds: u32,
+    /// Keep a Bluetooth dictation microphone open between dictations on macOS
+    /// instead of closing it on media playback or after the 20 s burst window;
+    /// headset audio stays in call quality while the microphone is open.
+    pub keep_bluetooth_mic_warm: bool,
+    /// Capture dictation audio directly from connected AirPods over Bluetooth
+    /// L2CAP/DoAP on Linux, keeping stereo A2DP playback active without
+    /// switching into hands-free call audio (Linux; Labs › AirPods direct
+    /// microphone).
+    pub airpods_direct_capture: bool,
+    /// Keep supported AirPods in 48 kHz stereo with faster microphone startup
+    /// while Hex uses them to dictate on macOS 26 or later, instead of
+    /// switching to call-quality mono (Labs › Keep AirPods in stereo).
+    pub airpods_stereo: bool,
     /// A pasted dictation stays on the clipboard, not the previous one (macOS and Windows, issue 200).
     pub keep_on_clipboard: bool,
     /// A dictation is put on the clipboard and never pasted (macOS and Windows, issue 629).
@@ -248,6 +261,9 @@ pub struct LabsSettings {
     /// The dictation HUD draws Hex's classic slim red recording bar and
     /// processing orb instead of Dot scope (Labs › Classic indicator).
     pub classic_indicator: bool,
+    /// General › Sounds lists Rise and fall, and a saved choice of it plays
+    /// (Labs › Rise and fall sounds); off, it plays Classic keys.
+    pub rise_and_fall_sounds: bool,
     /// Dictation's microphone opens through Apple's voice processing, so
     /// Control Center's Mic Mode can offer Voice Isolation (macOS, Labs ›
     /// Voice isolation).
@@ -273,6 +289,9 @@ pub struct LabsSettings {
     /// reminder's on macOS) 30 s after its call app leaves the microphone, as
     /// Always record's Stop when the call ends does.
     pub stop_any_call_recording: bool,
+    /// The local API reports a recording meeting's levels and its final
+    /// transcript's progress (Labs › Meeting status in the API).
+    pub meeting_api_status: bool,
     /// A meeting recording can leave the microphone out of its track while
     /// the call's own audio keeps recording and transcribing (macOS; Labs ›
     /// Mute the microphone while recording).
@@ -281,6 +300,16 @@ pub struct LabsSettings {
     /// meeting records; the recording icon and the timer inside the menu stay
     /// (macOS; Labs › Hide meeting timer in menu bar).
     pub hide_meeting_menu_bar_timer: bool,
+    /// While a meeting records a call in the installed Google Meet app, Hex
+    /// reads who the app's window shows speaking, as Speaker names does for
+    /// Slack, and names remote speakers (Windows; Labs › Google Meet
+    /// speaker names).
+    pub meet_app_speaker_names: bool,
+    /// The local API names the meeting being recorded in `hex status` and
+    /// streams its start, stop, transcribing, discard, and failure on
+    /// `GET /meetings/events?events=lifecycle` (every OS; Labs › Meeting
+    /// events for other apps).
+    pub meeting_lifecycle_events: bool,
     /// The meeting recording indicator stays on the display it was dragged
     /// to, instead of only the primary display (macOS and Windows).
     pub meeting_indicator_display: bool,
@@ -566,6 +595,9 @@ impl Default for LabsSettings {
             unload_idle_minutes: 15,
             keep_microphone_open: false,
             keep_microphone_open_seconds: Self::DEFAULT_KEEP_MICROPHONE_OPEN_SECONDS,
+            keep_bluetooth_mic_warm: false,
+            airpods_direct_capture: false,
+            airpods_stereo: false,
             keep_on_clipboard: false,
             copy_only: false,
             return_to_app: false,
@@ -613,6 +645,7 @@ impl Default for LabsSettings {
             indicator_follows_mouse: false,
             liquid_glass_hud: false,
             classic_indicator: false,
+            rise_and_fall_sounds: false,
             voice_isolation: false,
             voice_remote: false,
             annotate_replay: false,
@@ -659,8 +692,11 @@ impl Default for LabsSettings {
             screenshots: false,
             copy_capture_zip: false,
             stop_any_call_recording: false,
+            meeting_api_status: false,
             meeting_microphone_mute: false,
             hide_meeting_menu_bar_timer: false,
+            meet_app_speaker_names: false,
+            meeting_lifecycle_events: false,
             meeting_indicator_display: false,
             meeting_audio_source: false,
             meeting_audio_source_choice: crate::meeting::audio_source::SourceChoice::All,

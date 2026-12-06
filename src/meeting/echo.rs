@@ -21,7 +21,7 @@ const DISCONTINUITY_MS: u64 = 40;
 /// acoustic path adds tens of milliseconds; the margins absorb the arrival
 /// latency of each source's first packet, which anchors its timeline.
 const LAG_MIN_FRAMES: i64 = -15;
-const LAG_MAX_FRAMES: i64 = 30;
+const LAG_MAX_FRAMES: i64 = 60;
 /// Bleed gain and the noise floor are estimated over this much audio on
 /// each side of a segment.
 const CONTEXT_MS: u64 = 5_000;
@@ -190,6 +190,9 @@ impl EchoEnvelope {
         if system.frames.is_empty() && microphone.frames.is_empty() {
             return u64::MAX;
         }
+        if microphone.frames.is_empty() {
+            return (system.frames.len() as u64 * FRAME_MS).saturating_sub(CONTEXT_MS + FRAME_MS);
+        }
         let mic_ctx_ms =
             (microphone.frames.len() as u64 * FRAME_MS).saturating_sub(CONTEXT_MS + FRAME_MS);
         if !system_advancing && system.frames.is_empty() {
@@ -285,7 +288,7 @@ impl EchoEnvelope {
             .clone()
             .map(|frame| microphone.at(frame))
             .collect::<Vec<_>>();
-        let floor = percentile(&mut floor, 0.1)?;
+        let floor = percentile(&mut floor, 0.1)?.min(-50.0);
         let active = (first..last)
             .filter(|&frame| microphone.at(frame) >= floor + ACTIVE_ABOVE_FLOOR_DB)
             .collect::<Vec<_>>();
@@ -331,7 +334,7 @@ impl EchoEnvelope {
         ]
         .into_iter()
         .flatten()
-        .reduce(f32::max)
+        .reduce(f32::min)
         .or_else(|| span_gain(context, 1))?;
 
         let local = active
@@ -494,6 +497,22 @@ pub(super) mod tests {
         let envelope = envelope(&system, &microphone);
         assert_eq!(envelope.assess(2_000, 5_000), Some(Signal::Bleed));
         assert_eq!(envelope.assess(6_000, 9_500), Some(Signal::Bleed));
+    }
+
+    #[test]
+    fn bluetooth_lag_is_bleed_but_simultaneous_speech_is_local() {
+        let system = speech(14.0, 11);
+        let mut microphone = bleed(&system, 780, 0.08);
+        let delayed = envelope(&system, &microphone);
+        assert_eq!(delayed.coupling(100, 250).unwrap().1, 39);
+        assert_eq!(delayed.assess(2_000, 5_000), Some(Signal::Bleed));
+        for (offset, sample) in speech(3.0, 29).iter().enumerate() {
+            microphone[7 * RATE as usize + offset] += sample * 0.9;
+        }
+        assert_eq!(
+            envelope(&system, &microphone).assess(7_000, 10_000),
+            Some(Signal::Local)
+        );
     }
 
     #[test]

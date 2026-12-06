@@ -71,6 +71,7 @@ pub fn retry(queue: &Path, root: &Path, now: u64, forward: Forward) -> Report {
     let Ok(items) = fs::read_dir(queue) else {
         return report;
     };
+    let canonical_root = fs::canonicalize(root).ok();
     for item in items.flatten() {
         if item.path().extension().is_none_or(|e| e != "json")
             || !item.file_type().is_ok_and(|t| t.is_file())
@@ -83,7 +84,14 @@ pub fn retry(queue: &Path, root: &Path, now: u64, forward: Forward) -> Report {
         else {
             continue;
         };
-        if r.path.parent() != Some(root) {
+        let in_root = r.path.parent() == Some(root)
+            || canonical_root.as_ref().is_some_and(|canon| {
+                r.path
+                    .parent()
+                    .and_then(|parent| fs::canonicalize(parent).ok())
+                    .is_some_and(|parent| parent == *canon)
+            });
+        if !in_root {
             continue;
         }
         if manifest_name(&r.path) != Some(MANIFEST)
@@ -108,6 +116,7 @@ pub fn retry(queue: &Path, root: &Path, now: u64, forward: Forward) -> Report {
             let _ = fs::remove_file(item.path());
         }
         report.given_up += one.given_up;
+        report.given_up_bundles.extend(one.given_up_bundles);
         report.retrying += one.retrying;
         report.sent.extend(one.sent);
     }
@@ -159,6 +168,24 @@ mod tests {
         assert_eq!(queue.read_dir().unwrap().count(), 1);
         forget(&queue, &own);
         assert_eq!(queue.read_dir().unwrap().count(), 0);
+
+        #[cfg(unix)]
+        {
+            let link = tmp.join("symlinked-root");
+            std::os::unix::fs::symlink(&root, &link).unwrap();
+            let canonical_own = fs::canonicalize(&own).unwrap();
+            Pending::new("chosen", "example", None, "offline", 1000)
+                .write(&canonical_own)
+                .unwrap();
+            remember(&queue, &canonical_own, "chosen").unwrap();
+            let report = retry(&queue, &link, 30_000, |_, _| Ok(()));
+            assert_eq!(
+                report.sent.len(),
+                1,
+                "canonicalized receipt matches symlinked root"
+            );
+        }
+
         fs::remove_dir_all(tmp).unwrap();
     }
 }

@@ -1,11 +1,16 @@
 //! One app's windows through UI Automation, read again and again: what the
 //! meeting speaker reader looks at on Windows (Labs › Speaker names).
 //!
-//! A Chromium or Electron app's page is far too big to read whole every half
-//! second, so a look does not walk a window. It asks UI Automation once per
-//! window for the elements whose AutomationId (the page's DOM id) holds the
-//! adapter's anchor, a call's tiles, with each one's whole subtree cached in
-//! the same answer. What comes back is put into the plain [`Snapshot`] that
+//! A Chromium or Electron app's page is most often far too big to read whole
+//! every half second, so a look does not walk a window. It asks UI
+//! Automation once per window for the elements whose AutomationId (the
+//! page's DOM id) holds the adapter's anchor, a call's tiles, with each
+//! one's whole subtree cached in the same answer. A call app whose tiles
+//! have no DOM id but whose page is small, like the installed Google Meet
+//! app, is read whole instead: only its own windows, told by their title,
+//! each read in one cached answer from the window's page (its render
+//! widget), since the top-level window's answer leaves the page empty.
+//! What comes back is put into the plain [`Snapshot`] that
 //! macOS's Accessibility walk fills, in the same vocabulary: a UIA class
 //! name is the element's DOM class list, its AutomationId its DOM id, and
 //! the control types a call's tiles are drawn with take the Accessibility
@@ -50,8 +55,19 @@ use windows::core::Interface;
 
 use super::tree::{Budgets, Cut, Node, Snapshot};
 
+/// How a look finds a call's tiles in the app's windows.
+#[derive(Clone, Copy)]
+pub(crate) enum Find {
+    /// The elements whose DOM id holds this text, each with its subtree.
+    DomId(&'static str),
+    /// The whole page of each window whose title this accepts.
+    PageOfWindowsTitled(fn(&str) -> bool),
+}
+
 /// The window class of every Chromium and Electron top-level window.
 const CHROMIUM_WINDOW: &str = "Chrome_WidgetWin_1";
+/// The window class of the child window a Chromium window draws its page in.
+const RENDER_WIDGET: &str = "Chrome_RenderWidgetHostHWND";
 /// The most of the app's windows one look searches. An Electron app keeps a
 /// few hidden windows besides the ones it shows.
 const MAX_WINDOWS: usize = 8;
@@ -65,11 +81,11 @@ const MAX_STRING_CHARS: usize = 512;
 /// The most DOM classes kept for one element.
 const MAX_CLASSES: usize = 64;
 
-/// The windows of the app with one canonical id, searched for the elements
-/// whose DOM id holds `anchor`.
+/// The windows of the app with one canonical id, searched for a call's
+/// tiles as `find` says.
 pub(crate) struct AppWindows {
     app: &'static str,
-    anchor: &'static str,
+    find: Find,
     budgets: Budgets,
     helper: Helper,
 }
@@ -92,10 +108,10 @@ impl AppWindows {
     /// The windows of a Chromium or Electron app (`app`, a canonical bundle
     /// id), each asked for its web accessibility tree. Each look stops at
     /// `budgets`.
-    pub(crate) fn of_web_app(app: &'static str, anchor: &'static str, budgets: Budgets) -> Self {
+    pub(crate) fn of_web_app(app: &'static str, find: Find, budgets: Budgets) -> Self {
         Self {
             app,
-            anchor,
+            find,
             budgets,
             helper: Helper::Idle,
         }
@@ -106,7 +122,7 @@ impl AppWindows {
     /// snapshot cut short while a look is late.
     pub(crate) fn snapshot(&mut self) -> Snapshot {
         if matches!(self.helper, Helper::Idle) {
-            self.helper = spawn(self.app, self.anchor, self.budgets);
+            self.helper = spawn(self.app, self.find, self.budgets);
         }
         let Helper::Running {
             looks,
@@ -150,12 +166,12 @@ fn late() -> Snapshot {
     snapshot
 }
 
-fn spawn(app: &'static str, anchor: &'static str, budgets: Budgets) -> Helper {
+fn spawn(app: &'static str, find: Find, budgets: Budgets) -> Helper {
     let (looks, asked) = mpsc::channel();
     let (answer, answers) = mpsc::channel();
     let spawned = thread::Builder::new()
         .name("meeting-speakers-uia".into())
-        .spawn(move || serve(app, anchor, budgets, &asked, &answer));
+        .spawn(move || serve(app, find, budgets, &asked, &answer));
     match spawned {
         Ok(_) => Helper::Running {
             looks,
@@ -172,14 +188,14 @@ fn spawn(app: &'static str, anchor: &'static str, budgets: Budgets) -> Helper {
 /// The helper: one look for each one asked, until the reader goes away.
 fn serve(
     app: &'static str,
-    anchor: &'static str,
+    find: Find,
     budgets: Budgets,
     asked: &Receiver<()>,
     answer: &Sender<Snapshot>,
 ) {
     // SAFETY: initializes COM for this thread alone; balanced below.
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    match Reader::new(anchor) {
+    match Reader::new(find) {
         Some(mut reader) => {
             while asked.recv().is_ok() {
                 if answer.send(reader.look(app, budgets)).is_err() {
@@ -199,8 +215,8 @@ fn serve(
 /// UI Automation, set up once for a helper's life.
 struct Reader {
     automation: IUIAutomation,
-    /// Elements whose AutomationId holds the anchor.
-    anchored: IUIAutomationCondition,
+    /// Which windows are read, and how.
+    mode: Mode,
     /// Every element below a found one, raw view, attributes only.
     cache: IUIAutomationCacheRequest,
     /// Windows already asked for their web tree.
@@ -208,7 +224,7 @@ struct Reader {
 }
 
 impl Reader {
-    fn new(anchor: &str) -> Option<Self> {
+    fn new(find: Find) -> Option<Self> {
         // SAFETY: plain COM calls on this thread's own, initialized
         // apartment; every argument is owned here.
         unsafe {
@@ -220,13 +236,18 @@ impl Reader {
                 let _ = timeouts.SetConnectionTimeout(PROVIDER_TIMEOUT_MS);
                 let _ = timeouts.SetTransactionTimeout(PROVIDER_TIMEOUT_MS);
             }
-            let anchored = automation
-                .CreatePropertyConditionEx(
-                    UIA_AutomationIdPropertyId,
-                    &VARIANT::from(anchor),
-                    PropertyConditionFlags_MatchSubstring,
-                )
-                .ok()?;
+            let mode = match find {
+                Find::DomId(anchor) => Mode::Anchored(
+                    automation
+                        .CreatePropertyConditionEx(
+                            UIA_AutomationIdPropertyId,
+                            &VARIANT::from(anchor),
+                            PropertyConditionFlags_MatchSubstring,
+                        )
+                        .ok()?,
+                ),
+                Find::PageOfWindowsTitled(accepts) => Mode::Pages(accepts),
+            };
             let cache = automation.CreateCacheRequest().ok()?;
             cache.SetTreeScope(TreeScope_Subtree).ok()?;
             // A page's plain containers, where a speaking mark sits, are
@@ -247,7 +268,7 @@ impl Reader {
             }
             Some(Self {
                 automation,
-                anchored,
+                mode,
                 cache,
                 asked: HashSet::new(),
             })
@@ -257,7 +278,11 @@ impl Reader {
     fn look(&mut self, app: &str, budgets: Budgets) -> Snapshot {
         let started = Instant::now();
         let mut snapshot = Snapshot::default();
-        for window in app_windows(app) {
+        let titled = match self.mode {
+            Mode::Anchored(_) => None,
+            Mode::Pages(accepts) => Some(accepts),
+        };
+        for window in app_windows(app, titled) {
             if started.elapsed() >= budgets.deadline {
                 snapshot.cut(Cut::Deadline);
                 break;
@@ -265,33 +290,28 @@ impl Reader {
             if self.asked.insert(window as isize) {
                 request_web_accessibility(window);
             }
-            // SAFETY: a window handle EnumWindows gave; UI Automation copes
-            // with one that has closed since.
-            let found = unsafe {
-                self.automation
-                    .ElementFromHandle(HWND(window))
-                    .and_then(|root| {
-                        root.FindAllBuildCache(TreeScope_Descendants, &self.anchored, &self.cache)
-                    })
+            let read = match &self.mode {
+                Mode::Anchored(anchored) => tiles_of(
+                    &self.automation,
+                    anchored,
+                    &self.cache,
+                    window,
+                    budgets,
+                    &mut snapshot,
+                ),
+                Mode::Pages(_) => pages_of(
+                    &self.automation,
+                    &self.cache,
+                    &mut self.asked,
+                    window,
+                    budgets,
+                    &mut snapshot,
+                ),
             };
-            let Ok(found) = found else {
-                snapshot.unreadable += 1;
-                continue;
-            };
-            // SAFETY: an element array UI Automation just returned.
-            let count = unsafe { found.Length() }.unwrap_or(0);
-            let mut tiles = Vec::new();
-            for index in 0..count {
-                // SAFETY: an index below the array's own length.
-                match unsafe { found.GetElement(index) } {
-                    Ok(element) => tiles.extend(cached(&element, 0, budgets, &mut snapshot)),
-                    Err(_) => snapshot.unreadable += 1,
-                }
-            }
-            if !tiles.is_empty() {
+            if !read.is_empty() {
                 snapshot.windows.push(Node {
                     role: Some("AXWindow".into()),
-                    children: tiles,
+                    children: read,
                     ..Default::default()
                 });
             }
@@ -301,6 +321,79 @@ impl Reader {
         }
         snapshot
     }
+}
+
+/// How a helper reads the windows it looks at.
+enum Mode {
+    /// The elements whose AutomationId holds the anchor ([`Find::DomId`]).
+    Anchored(IUIAutomationCondition),
+    /// Each accepted window's whole page ([`Find::PageOfWindowsTitled`]).
+    Pages(fn(&str) -> bool),
+}
+
+/// The call tiles in one window: the elements `anchored` finds, each with
+/// its subtree, in one cached answer.
+fn tiles_of(
+    automation: &IUIAutomation,
+    anchored: &IUIAutomationCondition,
+    cache: &IUIAutomationCacheRequest,
+    window: windows_sys::Win32::Foundation::HWND,
+    budgets: Budgets,
+    snapshot: &mut Snapshot,
+) -> Vec<Node> {
+    // SAFETY: a window handle EnumWindows gave; UI Automation copes with
+    // one that has closed since.
+    let found = unsafe {
+        automation
+            .ElementFromHandle(HWND(window))
+            .and_then(|root| root.FindAllBuildCache(TreeScope_Descendants, anchored, cache))
+    };
+    let Ok(found) = found else {
+        snapshot.unreadable += 1;
+        return Vec::new();
+    };
+    // SAFETY: an element array UI Automation just returned.
+    let count = unsafe { found.Length() }.unwrap_or(0);
+    let mut tiles = Vec::new();
+    for index in 0..count {
+        // SAFETY: an index below the array's own length.
+        match unsafe { found.GetElement(index) } {
+            Ok(element) => tiles.extend(cached(&element, 0, budgets, snapshot)),
+            Err(_) => snapshot.unreadable += 1,
+        }
+    }
+    tiles
+}
+
+/// One window's whole page, read from the render widget it draws its page
+/// in, each widget asked once for its web tree. Nothing for a window that
+/// shows no page.
+fn pages_of(
+    automation: &IUIAutomation,
+    cache: &IUIAutomationCacheRequest,
+    asked: &mut HashSet<isize>,
+    window: windows_sys::Win32::Foundation::HWND,
+    budgets: Budgets,
+    snapshot: &mut Snapshot,
+) -> Vec<Node> {
+    let mut pages = Vec::new();
+    for widget in render_widgets(window) {
+        if asked.insert(widget as isize) {
+            request_web_accessibility(widget);
+        }
+        // SAFETY: a child window handle EnumChildWindows gave; UI
+        // Automation copes with one that has closed since.
+        let page = unsafe {
+            automation
+                .ElementFromHandle(HWND(widget))
+                .and_then(|root| root.BuildUpdatedCache(cache))
+        };
+        match page {
+            Ok(page) => pages.extend(cached(&page, 0, budgets, snapshot)),
+            Err(_) => snapshot.unreadable += 1,
+        }
+    }
+    pages
 }
 
 /// One found element and everything below it, from the cache its search
@@ -430,8 +523,13 @@ fn request_web_accessibility(window: windows_sys::Win32::Foundation::HWND) {
 
 /// The app's top-level Chromium windows, in z-order: shown, minimized or
 /// hidden alike, since a call keeps its tiles in a window the user has put
-/// away.
-fn app_windows(app: &str) -> Vec<windows_sys::Win32::Foundation::HWND> {
+/// away. With `titled`, only the windows whose title it accepts, chosen
+/// before the limit, so a browser's many other windows never crowd out the
+/// one wanted.
+fn app_windows(
+    app: &str,
+    titled: Option<fn(&str) -> bool>,
+) -> Vec<windows_sys::Win32::Foundation::HWND> {
     use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumWindows, GetClassNameW, GetWindowThreadProcessId,
@@ -450,26 +548,78 @@ fn app_windows(app: &str) -> Vec<windows_sys::Win32::Foundation::HWND> {
         EnumWindows(Some(collect), (&raw mut every) as LPARAM);
     }
     let mut owner: HashMap<u32, bool> = HashMap::new();
-    every
+    first_wanted(every, |window| {
+        let mut class = [0_u16; 64];
+        // SAFETY: the handle came from EnumWindows and is only queried; the
+        // buffer holds `class.len()` units.
+        let length = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+        if length <= 0 || String::from_utf16_lossy(&class[..length as usize]) != CHROMIUM_WINDOW {
+            return false;
+        }
+        if titled.is_some_and(|accepts| !accepts(&window_title(window))) {
+            return false;
+        }
+        let mut pid = 0_u32;
+        // SAFETY: the handle came from EnumWindows and is only queried.
+        unsafe { GetWindowThreadProcessId(window, &mut pid) };
+        pid != 0
+            && *owner.entry(pid).or_insert_with(|| {
+                crate::microphone_activity::process_canonical_bundle_id(pid) == Some(app)
+            })
+    })
+}
+
+/// The first [`MAX_WINDOWS`] of `windows` that `wanted` keeps, in their
+/// order: the limit counts only windows that are wanted.
+fn first_wanted<W: Copy>(
+    windows: impl IntoIterator<Item = W>,
+    mut wanted: impl FnMut(W) -> bool,
+) -> Vec<W> {
+    windows
         .into_iter()
-        .filter(|&window| {
-            let mut class = [0_u16; 64];
-            // SAFETY: the handle came from EnumWindows and is only queried;
-            // the buffer holds `class.len()` units.
-            let length = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
-            length > 0 && String::from_utf16_lossy(&class[..length as usize]) == CHROMIUM_WINDOW
-        })
-        .filter(|&window| {
-            let mut pid = 0_u32;
-            // SAFETY: the handle came from EnumWindows and is only queried.
-            unsafe { GetWindowThreadProcessId(window, &mut pid) };
-            pid != 0
-                && *owner.entry(pid).or_insert_with(|| {
-                    crate::microphone_activity::process_canonical_bundle_id(pid) == Some(app)
-                })
-        })
+        .filter(|&window| wanted(window))
         .take(MAX_WINDOWS)
         .collect()
+}
+
+/// A window's title, or nothing when it has none.
+fn window_title(window: windows_sys::Win32::Foundation::HWND) -> String {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+
+    let mut title = [0_u16; 256];
+    // SAFETY: the handle came from EnumWindows and is only queried; the
+    // buffer holds `title.len()` units.
+    let length = unsafe { GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32) };
+    String::from_utf16_lossy(&title[..length.max(0) as usize])
+}
+
+/// The child windows a Chromium window draws its pages in.
+fn render_widgets(
+    window: windows_sys::Win32::Foundation::HWND,
+) -> Vec<windows_sys::Win32::Foundation::HWND> {
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{EnumChildWindows, GetClassNameW};
+
+    unsafe extern "system" fn collect(window: HWND, widgets: LPARAM) -> i32 {
+        let mut class = [0_u16; 64];
+        // SAFETY: the handle came from EnumChildWindows and is only queried;
+        // the buffer holds `class.len()` units.
+        let length = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+        if length > 0 && String::from_utf16_lossy(&class[..length as usize]) == RENDER_WIDGET {
+            // SAFETY: `render_widgets` passes the address of its own vector.
+            let widgets = unsafe { &mut *(widgets as *mut Vec<HWND>) };
+            widgets.push(window);
+        }
+        1
+    }
+    let mut widgets: Vec<HWND> = Vec::new();
+    // SAFETY: `collect` only appends the handles EnumChildWindows yields, and
+    // `widgets` outlives the call.
+    unsafe {
+        EnumChildWindows(window, Some(collect), (&raw mut widgets) as LPARAM);
+    }
+    widgets.truncate(MAX_WINDOWS);
+    widgets
 }
 
 #[cfg(test)]

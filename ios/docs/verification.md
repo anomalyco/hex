@@ -172,21 +172,12 @@ What the simulator proves and what only a physical iPhone can.
   synthetic samples fed to the same path `UITouch`es take; real touch radii,
   sampling rates, how often hosts call `textDidChange`, and the extension's
   write cost on an iPhone are unmeasured.
-- **Clean up what I say:** `CleanupTaggerTests` check, in the simulator
-  (CPU only), the tokenizer against Hugging Face on 1,891 words,
-  reconstruction against `reconstruct.js` on 670 cases, and the model on the
-  137 hand-written sentences at 0.98. Its labels match the fp32 checkpoint's
-  on all 1,128 words, and 136 of 137 outputs match the ONNX int8 pipeline.
-  The other sentence differs on two words within 0.01 of the threshold,
-  which ONNX's int8 activations keep and the checkpoint deletes. In the
-  simulator the model loads in about 150 ms, cleans a sentence in about
-  3 ms (p95 under 8 ms), and adds about 3 MB to the process footprint,
-  because the CPU leaves the int8 weights memory-mapped from the bundle. The
-  simulator's GPU path took 0.8 s to load and added 30 MB, so Hex doesn't use
-  the GPU. Neural Engine load time, latency, and the keyboard extension's
-  footprint next to Apple Speech are unmeasured on an iPhone;
-  `keyboard-capture-probe.log` records the footprint around each in-keyboard
-  dictation.
+- **Clean up what I say:** `CleanupV3Tests` and `CleanupTaggerTests` verify
+  schema-3 atomization, byte-level BPE + prefix-token overlapping window stitching,
+  15-state Span-CRF posterior gating, surviving-pair punctuation readout, pure safety
+  invariants, ITN + 24-hour/split-range clock formatting, post-tagger compound/email/developer
+  token passes, safe zip unpacking + resumable `.pin` installation, `CleanupReconstruction`
+  (670 cases), and `DictationPipeline` / `DictationController` gating.
 - **In-keyboard dictation memory:** Measured only in the simulator (Release,
   iPhone 13, iOS 27.2, which enforces no limit and leaves out GPU memory; three
   runs each, the same before and after the full keyboard became the default):
@@ -223,9 +214,8 @@ What the simulator proves and what only a physical iPhone can.
   out (30/30, top-1 27; written by the same hand as the chat words, so optimistic),
   and 40 written by a separate agent that saw no code or word lists (37/40, top-1 28
   before any change; 38/40, top-1 29, now). CLDR's words alone scored 26, 22 and 30.
-  Apple's on-device word embedding (`EmojiSemanticIndex`, app and tests only) changed
-  none of these, cost 5.3 MB that stayed after release and 100–120 ms to build, so the
-  keyboard doesn't use it; Apple's sentence embedding scored 18/40. In the keyboard
+  Apple's on-device word embedding changed none of these, cost 5.3 MB that stayed after
+  release and 100–120 ms to build, so it was retired; Apple's sentence embedding scored 18/40. In the keyboard
   extension (Release, iPhone 17 Pro simulator, iOS 27.2, Full Access, a hosted field, no
   GPU memory, no headroom reading, `footprint` resident and peak): drawn as text, each
   emoji's image (about 48 KB) stayed in a cache of the shared emoji font that nothing

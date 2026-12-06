@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -20,22 +21,41 @@ static std::atomic<int> failure{TRANSCRIBE_OK};
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_ly_anoma_hex_speech_Parakeet_load(JNIEnv *env, jobject, jstring file, jint threads) {
-    // Nothing transcribe.cpp logs reaches logcat: some of it names words it heard.
-    static const bool quiet = [] { transcribe_log_set([](transcribe_log_level, const char *, void *) {}, nullptr); return true; }();
-    (void) quiet;
-    const char *path = env->GetStringUTFChars(file, nullptr);
-    if (!path) { failure.store(TRANSCRIBE_ERR_OOM); return 0; }
-    transcribe_model_load_params load;
-    transcribe_model_load_params_init(&load);
-    load.backend = TRANSCRIBE_BACKEND_CPU;
-    transcribe_session_params options;
-    transcribe_session_params_init(&options);
-    options.n_threads = std::clamp<int>(threads, 1, 4);
-    transcribe_session *session = nullptr;
-    const transcribe_status status = transcribe_open(path, &load, &options, &session);
-    env->ReleaseStringUTFChars(file, path);
-    failure.store(status);
-    return status == TRANSCRIBE_OK ? reinterpret_cast<jlong>(session) : 0;
+    try {
+        // Nothing transcribe.cpp logs reaches logcat: some of it names words it heard.
+        static const bool quiet = [] { transcribe_log_set([](transcribe_log_level, const char *, void *) {}, nullptr); return true; }();
+        (void) quiet;
+        const char *path = env->GetStringUTFChars(file, nullptr);
+        if (!path) { failure.store(TRANSCRIBE_ERR_OOM); return 0; }
+        transcribe_model_load_params load;
+        transcribe_model_load_params_init(&load);
+        load.backend = TRANSCRIBE_BACKEND_CPU;
+        transcribe_session_params options;
+        transcribe_session_params_init(&options);
+        options.n_threads = std::clamp<int>(threads, 1, 4);
+        transcribe_session *session = nullptr;
+        transcribe_status status = TRANSCRIBE_ERR_OOM;
+        try {
+            status = transcribe_open(path, &load, &options, &session);
+        } catch (const std::bad_alloc &) {
+            env->ReleaseStringUTFChars(file, path);
+            failure.store(TRANSCRIBE_ERR_OOM);
+            return 0;
+        } catch (...) {
+            env->ReleaseStringUTFChars(file, path);
+            failure.store(-1);
+            return 0;
+        }
+        env->ReleaseStringUTFChars(file, path);
+        failure.store(status);
+        return status == TRANSCRIBE_OK ? reinterpret_cast<jlong>(session) : 0;
+    } catch (const std::bad_alloc &) {
+        failure.store(TRANSCRIBE_ERR_OOM);
+        return 0;
+    } catch (...) {
+        failure.store(-1);
+        return 0;
+    }
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -43,7 +63,7 @@ Java_ly_anoma_hex_speech_Parakeet_outOfMemory(JNIEnv *, jobject) { return failur
 
 extern "C" JNIEXPORT void JNICALL
 Java_ly_anoma_hex_speech_Parakeet_free(JNIEnv *, jobject, jlong handle) {
-    transcribe_close(reinterpret_cast<transcribe_session *>(handle));
+    try { transcribe_close(reinterpret_cast<transcribe_session *>(handle)); } catch (...) {}
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -52,8 +72,9 @@ Java_ly_anoma_hex_speech_Parakeet_abort(JNIEnv *, jobject, jlong job) { abandone
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jshortArray samples, jint count,
                                           jobjectArray vocabulary, jlong job) {
+    try {
     auto session = reinterpret_cast<transcribe_session *>(handle);
-    if (!session || count < 1 || count > env->GetArrayLength(samples)) return nullptr;
+    if (!session || !samples || count < 1 || count > env->GetArrayLength(samples)) return nullptr;
     std::vector<float> pcm(count);
     jshort page[2048];
     for (int i = 0; i < count; i += 2048) {
@@ -82,12 +103,15 @@ Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jsh
     // Each word's start and end, for SentenceEnds (Kotlin): the text is the same with or without them, and they cost
     // no measurable time.
     params.timestamps = TRANSCRIBE_TIMESTAMPS_WORD;
+    struct AbortGuard {
+        transcribe_session *s;
+        ~AbortGuard() { transcribe_set_abort_callback(s, nullptr, nullptr); }
+    } clear_abort{session};
     transcribe_set_abort_callback(session, [](void *mine) { return abandoned.load() == *static_cast<const jlong *>(mine); }, &job);
 #ifndef NDEBUG
     const auto started = std::chrono::steady_clock::now();
 #endif
     const transcribe_status status = transcribe_run(session, pcm.data(), count, &params);
-    transcribe_set_abort_callback(session, nullptr, nullptr);
 #ifndef NDEBUG
     // As hexspeech.cpp's line: the engine and outcome only, never audio or words.
     const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
@@ -112,4 +136,7 @@ Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jsh
     auto result = env->NewByteArray(static_cast<jsize>(bytes.size()));
     if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(bytes.size()), reinterpret_cast<const jbyte *>(bytes.data()));
     return result;
+    } catch (...) {
+        return nullptr;
+    }
 }

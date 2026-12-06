@@ -54,8 +54,8 @@ pub(crate) use microphone_key::{MicrophoneKey, MicrophoneKeyTap};
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub use screenshots::{
     ExportSize, MaxResolution, RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind,
-    RecordingQuality, SCREENSHOT_FRAME_RATES, ScreenshotSettings, screenshot_hotkey,
-    screenshot_record_hotkey, screenshot_settings,
+    RecordingQuality, SCREENSHOT_FRAME_RATES, ScreenshotSettings, screenshot_annotate_hotkey,
+    screenshot_hotkey, screenshot_record_hotkey, screenshot_settings,
 };
 #[cfg(target_os = "macos")]
 pub use screenshots::{
@@ -887,6 +887,8 @@ impl AppSettings {
                 .unwrap_or_else(|error| error.into_inner()) = self.capture.clone();
             CAPTURE_ON.store(self.capture_on(), Ordering::Release);
             crate::capture_host::record_own_windows(self.capture.show_overlays_in_recordings);
+            #[cfg(target_os = "macos")]
+            crate::screenshots::reconcile_settings();
         }
         HEX_MICROPHONE_ENABLED.store(self.experimental.hex_microphone, Ordering::Release);
         crate::audio::hex_microphone::sync_from_settings(

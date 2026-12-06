@@ -146,7 +146,7 @@ impl CallProvider {
             Self::GoogleMeet => Some("meet.google.com"),
             Self::Teams => Some("com.microsoft.teams2"),
             Self::Slack => Some("com.tinyspeck.slackmacgap"),
-            Self::Webex => None,
+            Self::Webex => Some("com.webex.meetingmanager"),
         }
     }
 
@@ -157,7 +157,8 @@ impl CallProvider {
             Self::Zoom => Some("us.zoom.xos"),
             Self::Teams => Some("com.microsoft.teams2"),
             Self::Slack => Some("com.tinyspeck.slackmacgap"),
-            Self::GoogleMeet | Self::Webex => None,
+            Self::Webex => Some("com.webex.meetingmanager"),
+            Self::GoogleMeet => None,
         }
     }
 
@@ -174,7 +175,7 @@ impl CallProvider {
                 "teams.live.com",
             ],
             Self::Slack => &["com.tinyspeck.slackmacgap", "app.slack.com"],
-            Self::Webex => &["webex.com"],
+            Self::Webex => &["com.webex.meetingmanager", "webex.com"],
         }
     }
 
@@ -274,6 +275,7 @@ pub fn meetings(events: &[CalendarEvent], includes: impl Fn(&str) -> bool) -> Ve
         .map(CalendarMeeting::from_event)
         .collect::<Vec<_>>();
     meetings.sort_by_key(|meeting| meeting.start_ms);
+    meetings.truncate(MAX_EVENTS as usize);
     meetings
 }
 
@@ -300,7 +302,10 @@ fn links(text: &str) -> impl Iterator<Item = Url> + '_ {
     let mut rest = text;
     std::iter::from_fn(move || {
         loop {
-            let start = rest.find("http")?;
+            let start = rest
+                .as_bytes()
+                .windows(4)
+                .position(|bytes| bytes.eq_ignore_ascii_case(b"http"))?;
             let candidate = &rest[start..];
             let end = candidate
                 .find(|character: char| {
@@ -693,19 +698,15 @@ mod native {
     }
 
     pub fn open_privacy_settings() {
-        if let Err(error) = std::process::Command::new("/usr/bin/open")
-            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
-            .spawn()
-        {
-            tracing::warn!(%error, "could not open Calendars privacy settings");
-        }
+        super::open_in_background(
+            "/usr/bin/open",
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars",
+        );
     }
 
     /// Opens a meeting's call link in its app or the browser.
     pub fn open_link(url: &str) {
-        if let Err(error) = std::process::Command::new("/usr/bin/open").arg(url).spawn() {
-            tracing::warn!(%error, "could not open the meeting link");
-        }
+        super::open_in_background("/usr/bin/open", url);
     }
 }
 
@@ -732,12 +733,27 @@ mod native {
     /// Opens a meeting's call link in its app or the browser.
     pub fn open_link(url: &str) {
         #[cfg(target_os = "linux")]
-        let opened = std::process::Command::new("xdg-open").arg(url).spawn();
+        super::open_in_background("xdg-open", url);
         #[cfg(target_os = "windows")]
-        let opened = std::process::Command::new("explorer.exe").arg(url).spawn();
-        if let Err(error) = opened {
-            tracing::warn!(%error, "could not open the meeting link");
-        }
+        super::open_in_background("explorer.exe", url);
+    }
+}
+
+/// Reap launchers off the UI thread, including ones that wait for a browser.
+fn open_in_background(program: &'static str, argument: &str) {
+    let argument = argument.to_owned();
+    if let Err(error) = std::thread::Builder::new()
+        .name("calendar-open".into())
+        .spawn(move || {
+            if let Err(error) = crate::desktop::background_process::command(program)
+                .arg(argument)
+                .status()
+            {
+                tracing::warn!(%error, "could not open the calendar link");
+            }
+        })
+    {
+        tracing::warn!(%error, "could not start the calendar launcher");
     }
 }
 

@@ -15,22 +15,30 @@
 //! edge of the display around the target, so it moves with the target in
 //! one piece.
 
+mod badge_layout;
+pub(crate) mod bar_place;
+mod canvas;
+#[cfg(all(test, target_os = "macos"))]
+mod perf_tests;
+mod presentation;
 pub(crate) mod unified;
+mod unified_bar;
 #[cfg(all(test, target_os = "macos"))]
 mod unified_tests;
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rune::{
-    Cursor, Cx, El, Live, OverlayHandle, OverlayInput, Phase, Spring, TextStyle, Transition, Tx,
-    el, row, text,
-};
+use rune::{Live, OverlayHandle, OverlayInput, Phase, Spring, TextStyle, Tx};
 
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use self::canvas::desk;
+#[cfg(target_os = "macos")]
+pub(super) use self::canvas::dim;
+pub(crate) use self::canvas::view;
+pub(super) use self::canvas::{DimStyle, badge_pill};
 use super::flow::{Action, Mode};
-use super::surface::{ellipsize, measure};
 use crate::capture_host::CaptureTarget;
-use crate::rune_ui::controls::Paint;
 
 /// The dim outside the target, as Scrawl's.
 const DIM: f32 = 0.32;
@@ -79,9 +87,12 @@ pub(crate) struct Window {
 }
 
 impl Window {
-    fn from_target(target: &scrawl_capture::model::TargetInfo) -> Option<Self> {
+    /// `target`'s window, at `scale` engine units per point.
+    pub(super) fn from_target(
+        target: &scrawl_capture::model::TargetInfo,
+        scale: f64,
+    ) -> Option<Self> {
         let f = target.frame;
-        let scale = crate::capture_host::pixels_per_point();
         let frame = [f.x, f.y, f.width, f.height].map(|v| (v / scale) as f32);
         Some(Self {
             id: target.window_id?,
@@ -238,8 +249,6 @@ pub(crate) struct Scene {
     pub(crate) kind: Kind,
     pub(crate) target: [f32; 4],
     pub(crate) badge: Option<Badge>,
-    /// Over windows, a camera stands in for the pointer.
-    pub(crate) camera: bool,
 }
 
 impl Default for Scene {
@@ -250,7 +259,6 @@ impl Default for Scene {
             kind: Kind::None,
             target: [720.0, 450.0, 0.0, 0.0],
             badge: None,
-            camera: false,
         }
     }
 }
@@ -266,6 +274,9 @@ pub(crate) struct Aim {
     /// The pointer and a drag's start, in the display's points.
     pub(crate) pointer: Option<[f32; 2]>,
     pub(crate) drag: Option<[f32; 2]>,
+    /// The engine's units per point on the display: global points are the
+    /// engine's units over this display's scale.
+    pub(crate) scale: f64,
 }
 
 impl Aim {
@@ -312,7 +323,7 @@ impl Aim {
             }
             Mode::Screen | Mode::Iphone => Some(CaptureTarget::Display { at }),
         };
-        target.map(in_engine_units)
+        target.map(|target| in_engine_units(target, self.scale))
     }
 
     /// What the capture shortcut records: what a click would, else (an
@@ -320,9 +331,12 @@ impl Aim {
     pub(crate) fn shortcut(&self) -> Option<CaptureTarget> {
         self.target().or_else(|| {
             (self.mode == Mode::Area).then(|| {
-                in_engine_units(CaptureTarget::Display {
-                    at: self.global(self.pointer.unwrap_or([0.0, 0.0])),
-                })
+                in_engine_units(
+                    CaptureTarget::Display {
+                        at: self.global(self.pointer.unwrap_or([0.0, 0.0])),
+                    },
+                    self.scale,
+                )
             })
         })
     }
@@ -342,6 +356,17 @@ impl Scene {
         screen_label: &str,
         look: unified::Look,
     ) -> Self {
+        Self::labelled_with(aim, rest, screen_label, look, &mut Default::default())
+    }
+
+    fn labelled_with(
+        aim: &Aim,
+        rest: [f32; 2],
+        screen_label: &str,
+        look: unified::Look,
+        layout: &mut badge_layout::BadgeLayout,
+    ) -> Self {
+        use std::borrow::Cow;
         let size = aim.size();
         let empty = [rest[0], rest[1], 0.0, 0.0];
         let screen = || (Kind::Screen, [0.0, 0.0, size[0], size[1]]);
@@ -362,9 +387,9 @@ impl Scene {
         };
         let label = match kind {
             Kind::None => None,
-            Kind::Window => aim.hovered().map(|w| w.label.clone()),
-            Kind::Area => Some(size_label(target[2], target[3])),
-            Kind::Screen => Some(screen_label.to_owned()),
+            Kind::Window => aim.hovered().map(|w| Cow::Borrowed(w.label.as_str())),
+            Kind::Area => Some(Cow::Owned(size_label(target[2], target[3]))),
+            Kind::Screen => Some(Cow::Borrowed(screen_label)),
         };
         let (style, bh, px, gap) = match look {
             unified::Look::Classic => (BADGE_TEXT, BADGE_H, BADGE_PX, POINTER_GAP),
@@ -372,8 +397,8 @@ impl Scene {
         };
         let badge = label.map(|label| {
             let max = (size[0] - 2.0 * (BADGE_MARGIN + px) - 2.0).min(BADGE_MAX);
-            let text = ellipsize(&label, style, max);
-            let w = measure(&text, style).ceil() + 2.0 * px;
+            let (text, width) = layout.get(&label, style, max);
+            let w = width + 2.0 * px;
             // An area is drawn only while a drag has a pointer.
             let anchor = match aim.pointer {
                 Some(pointer) if kind == Kind::Area => Anchor::Pointer(pointer),
@@ -387,9 +412,9 @@ impl Scene {
                 key: if kind == Kind::Area {
                     "size".into()
                 } else {
-                    text.clone()
+                    text.to_owned()
                 },
-                text,
+                text: text.to_owned(),
             }
         });
         Self {
@@ -398,7 +423,6 @@ impl Scene {
             kind,
             target,
             badge,
-            camera: aim.mode == Mode::Window,
         }
     }
 }
@@ -448,6 +472,17 @@ impl Lifecycle {
     }
 }
 
+/// Shared snapshot published from the UI thread for the session tap / controller.
+#[derive(Default)]
+pub(super) struct PickerShared {
+    /// What the capture shortcut records, for the capsule.
+    pub(super) shortcut: Option<CaptureTarget>,
+    /// Window under the pointer for Shift-to-Annotate when unified is active.
+    pub(super) annotate: unified::AnnotateAim,
+    /// Active picker display target (`CaptureTarget::Display { at }`) for Return.
+    pub(super) display: Option<CaptureTarget>,
+}
+
 /// The picker overlay's state.
 pub(crate) struct PickerState {
     /// What the capsule picks; `None` closes the picker.
@@ -462,6 +497,7 @@ pub(crate) struct PickerState {
     /// Its fade is presentation-only, so it still fades in while a drag's
     /// instant commits move it.
     badge: Badge,
+    badge_layout: badge_layout::BadgeLayout,
     badge_alpha: Live<f32>,
     /// Enter, active, pick-handoff, and exit lifecycle.
     lifecycle: Lifecycle,
@@ -470,8 +506,11 @@ pub(crate) struct PickerState {
     now: f64,
     /// Window lists asked for; a reply to an older one is dropped.
     loads: u64,
-    /// What the capture shortcut records, for the capsule.
-    shortcut: Arc<Mutex<Option<CaptureTarget>>>,
+    /// Monotonic Screenshots session token staged on this overlay.
+    pub(super) session_id: u64,
+    /// Whether the unified bar's popup menu is currently open.
+    pub(super) menu_open: bool,
+    pub(super) shared: Arc<Mutex<PickerShared>>,
     act: Option<super::Act>,
     overlay: Option<OverlayHandle<PickerState>>,
     /// Draws a plain desktop with its windows under the picker (stills and
@@ -481,8 +520,8 @@ pub(crate) struct PickerState {
     screen_label: &'static str,
     /// Labs › Unified capture bar state; `None` draws the classic picker.
     pub(super) unified: Option<unified::Bar>,
-    /// Window under the pointer for Shift-to-Annotate when unified is active.
-    pub(super) annotate: Arc<Mutex<Option<CaptureTarget>>>,
+    /// Where that bar rests on its display.
+    pub(super) bar_place: bar_place::BarPlace,
 }
 
 impl PickerState {
@@ -494,18 +533,21 @@ impl PickerState {
             rest: [720.0, 450.0],
             camera: Live::new([0.0, 0.0]),
             badge: Badge::empty([720.0, 450.0]),
+            badge_layout: Default::default(),
             badge_alpha: Live::new(0.0),
             lifecycle: Lifecycle::Closed,
             looked: f64::NEG_INFINITY,
             now: 0.0,
             loads: 0,
-            shortcut: Arc::default(),
+            session_id: 0,
+            menu_open: false,
+            shared: Arc::default(),
             act: None,
             overlay: None,
             backdrop: false,
             screen_label: FULL_SCREEN,
             unified: None,
-            annotate: Arc::default(),
+            bar_place: bar_place::BarPlace::default(),
         }
     }
 
@@ -558,17 +600,40 @@ impl PickerState {
         let Some(aim) = &self.aim else {
             return false;
         };
-        *self.shortcut.lock().unwrap_or_else(|e| e.into_inner()) = aim.shortcut();
-        if self.unified.as_ref().is_some_and(|b| !b.over) {
-            *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) =
-                aim.hovered().map(|w| CaptureTarget::Window { id: w.id });
+        {
+            let mut shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            shared.shortcut = aim.shortcut();
+            shared.display = Some(in_engine_units(
+                CaptureTarget::Display {
+                    at: aim.global([aim.display[2] * 0.5, aim.display[3] * 0.5]),
+                },
+                aim.scale,
+            ));
+            if self.unified.as_ref().is_some_and(|b| !b.over) && aim.windows.is_some() {
+                shared.annotate = match aim.hovered() {
+                    Some(w) => unified::AnnotateAim::Window(w.id),
+                    None => unified::AnnotateAim::Desktop,
+                };
+            }
         }
         let look = self.look();
-        let mut scene = Scene::labelled(aim, self.rest, self.screen_label, look);
+        let mut scene = Scene::labelled_with(
+            aim,
+            self.rest,
+            self.screen_label,
+            look,
+            &mut self.badge_layout,
+        );
         if scene.kind == Kind::None && self.scene.kind != Kind::None {
             // The target closes onto the pointer, and grows from it next.
             self.rest = aim.pointer.unwrap_or(self.rest);
-            scene = Scene::labelled(aim, self.rest, self.screen_label, look);
+            scene = Scene::labelled_with(
+                aim,
+                self.rest,
+                self.screen_label,
+                look,
+                &mut self.badge_layout,
+            );
         }
         scene.on = self.scene.on;
         match &scene.badge {
@@ -621,6 +686,9 @@ impl PickerState {
             (Mode::Area, Phase::Down) => {
                 aim.drag = Some(at);
                 self.rest = at;
+                if let Some(bar) = &mut self.unified {
+                    bar.over = false;
+                }
                 self.set_unified_drag(true);
                 // The target lands at the press, closed, and opens with
                 // the drag.
@@ -663,9 +731,12 @@ impl PickerState {
         tx.wake_after(Duration::ZERO);
     }
 
+    fn clear_shared(&self) {
+        *self.shared.lock().unwrap_or_else(|e| e.into_inner()) = PickerShared::default();
+    }
+
     fn picked(&mut self) {
-        *self.shortcut.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.clear_shared();
         self.set_unified_drag(false);
         self.lifecycle = Lifecycle::PickedHold {
             at: self.now,
@@ -680,12 +751,14 @@ impl PickerState {
     /// pose lands on it now and fades in next poll. True when it moved, so
     /// the poll commits that pose.
     fn place(&mut self, mode: Mode, tx: &mut Tx) -> bool {
-        pointer_display()
-            .is_some_and(|(display, pointer)| self.place_on(mode, display, pointer, tx))
+        pointer_display().is_some_and(|(id, space, display, pointer)| {
+            self.place_on_display(Some(id), &space, mode, display, pointer, tx)
+        })
     }
 
     /// [`Self::place`] on `display`, a global frame, with the pointer at
     /// the global `pointer`.
+    #[cfg(all(test, target_os = "macos"))]
     pub(super) fn place_on(
         &mut self,
         mode: Mode,
@@ -693,36 +766,76 @@ impl PickerState {
         pointer: [f32; 2],
         tx: &mut Tx,
     ) -> bool {
-        let fresh = self.aim.as_ref().is_none_or(|aim| aim.display != display);
+        let space = crate::capture_host::DisplaySpace::default();
+        self.place_on_display(None, &space, mode, display, pointer, tx)
+    }
+
+    /// `display` and `pointer` are global points at `space`'s scale.
+    fn place_on_display(
+        &mut self,
+        display_id: Option<u32>,
+        space: &crate::capture_host::DisplaySpace,
+        mode: Mode,
+        display: [f32; 4],
+        pointer: [f32; 2],
+        tx: &mut Tx,
+    ) -> bool {
+        let fresh = self
+            .aim
+            .as_ref()
+            .is_none_or(|aim| aim.display != display || aim.scale != space.scale);
         if !fresh {
             return false;
         }
-        let windows = self.aim.take().and_then(|aim| aim.windows);
+        // Windows listed at another display's scale are in other points.
+        let windows = self
+            .aim
+            .take()
+            .filter(|aim| aim.scale == space.scale)
+            .and_then(|aim| aim.windows);
         let pointer = [pointer[0] - display[0], pointer[1] - display[1]];
         self.rest = pointer;
         self.badge = Badge::empty(pointer);
-        self.camera.set(self.pointer_offset(pointer));
         self.aim = Some(Aim {
             mode,
             display,
             windows,
             pointer: Some(pointer),
             drag: None,
+            scale: space.scale,
         });
-        if self.unified.is_some() && self.aim.as_ref().is_some_and(|a| a.windows.is_none()) {
+        self.camera.set(self.pointer_offset(pointer));
+        if (mode == Mode::Window || self.unified.is_some())
+            && self.aim.as_ref().is_some_and(|a| a.windows.is_none())
+        {
             self.load_windows();
         }
         if let Some(overlay) = &self.overlay {
-            overlay.set_placement(Some(placement(display)));
+            // On the display itself, from its top-left, so the overlay takes
+            // that display's scale.
+            let [ox, oy] = space.origin.map(|v| (v / space.scale) as f32);
+            overlay.set_display(space.target.clone());
+            overlay.set_placement(Some(placement([
+                display[0] - ox,
+                display[1] - oy,
+                display[2],
+                display[3],
+            ])));
             overlay.resize((display[2], display[3]));
         }
         // On another display it starts over: hidden there now, fading in
         // next poll.
         self.set_unified_drag(false);
         self.reset_unified_over();
-        self.scene.on = false;
+        self.place_bar(display_id, display);
+        self.scene.on = self.unified.is_some();
         self.restage();
-        self.lifecycle = Lifecycle::Opening;
+        self.lifecycle = if self.unified.is_some() {
+            Lifecycle::Open
+        } else {
+            Lifecycle::Opening
+        };
+        self.looked = self.now;
         tx.instant();
         tx.wake_after(Duration::ZERO);
         true
@@ -735,12 +848,16 @@ impl PickerState {
         let Some(overlay) = self.overlay.clone() else {
             return;
         };
+        let scale = self
+            .aim
+            .as_ref()
+            .map_or_else(crate::capture_host::pixels_per_point, |aim| aim.scale);
         let spawned = std::thread::Builder::new()
             .name("capture-picker-windows".into())
             .spawn(move || {
                 let windows: Vec<Window> = scrawl_capture::capture::list_selectable_windows()
                     .iter()
-                    .filter_map(Window::from_target)
+                    .filter_map(|target| Window::from_target(target, scale))
                     .collect();
                 overlay.update(move |s, tx| {
                     if s.loads != load {
@@ -775,9 +892,15 @@ impl PickerState {
         self.set_unified_drag(false);
         match want {
             Some(Mode::Iphone) | None => {
-                *self.shortcut.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                *self.annotate.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                if let Some(overlay) = &self.overlay {
+                    overlay.set_input(OverlayInput::None);
+                }
+                self.clear_shared();
                 self.reset_unified_over();
+                self.bar_act(unified::BarAction::Dock(None));
+                // Keep `self.bar_place` intact during `Closing` so the bar fades
+                // out in place instead of springing up into the menu bar / notch;
+                // `poll` resets `bar_place` once the overlay hides.
                 self.scene.on = false;
                 self.lifecycle = match self.lifecycle {
                     Lifecycle::Closed | Lifecycle::PickedHidden { .. } => Lifecycle::Closed,
@@ -799,35 +922,41 @@ impl PickerState {
                 if let Some(overlay) = &self.overlay {
                     overlay.set_input(OverlayInput::All);
                 }
-                let was = self.aim.as_ref().map(|aim| aim.mode);
-                if (mode == Mode::Window && was != Some(Mode::Window))
-                    || (self.unified.is_some()
-                        && self.aim.as_ref().is_some_and(|a| a.windows.is_none()))
-                {
-                    if mode == Mode::Window
-                        && was != Some(Mode::Window)
-                        && let Some(aim) = &mut self.aim
-                    {
-                        aim.windows = None;
-                    }
-                    self.load_windows();
-                }
                 let needs_open = have.is_none()
                     || matches!(
                         self.lifecycle,
                         Lifecycle::PickedFade { .. } | Lifecycle::PickedHidden { .. }
                     );
+                if needs_open && self.overlay.is_some() {
+                    self.aim = None;
+                    self.place(mode, tx);
+                    return true;
+                }
+                let was = self.aim.as_ref().map(|aim| aim.mode);
+                if (mode == Mode::Window && was != Some(Mode::Window))
+                    || (self.unified.is_some()
+                        && self.aim.as_ref().is_some_and(|a| a.windows.is_none()))
+                {
+                    self.load_windows();
+                }
                 if needs_open {
-                    if self.overlay.is_some() {
-                        self.aim = None;
-                        self.place(mode, tx);
-                    } else if let Some(aim) = &mut self.aim {
+                    if let Some(display) = self.aim.as_ref().map(|aim| aim.display) {
                         // Headless: the display stays.
-                        aim.mode = mode;
-                        aim.drag = None;
-                        self.scene.on = false;
+                        self.place_bar(None, display);
+                        if let Some(aim) = &mut self.aim {
+                            aim.mode = mode;
+                            aim.drag = None;
+                        }
+                        if let Some(pointer) = self.aim.as_ref().and_then(|a| a.pointer) {
+                            self.camera.set(self.pointer_offset(pointer));
+                        }
+                        self.scene.on = self.unified.is_some();
                         self.restage();
-                        self.lifecycle = Lifecycle::Opening;
+                        self.lifecycle = if self.unified.is_some() {
+                            Lifecycle::Open
+                        } else {
+                            Lifecycle::Opening
+                        };
                         tx.instant();
                         tx.wake_after(Duration::ZERO);
                     }
@@ -840,6 +969,9 @@ impl PickerState {
                     aim.mode = mode;
                     aim.drag = None;
                 }
+                if let Some(pointer) = self.aim.as_ref().and_then(|a| a.pointer) {
+                    self.camera.set(self.pointer_offset(pointer));
+                }
                 self.restage();
                 tx.animated();
                 true
@@ -848,23 +980,27 @@ impl PickerState {
     }
 }
 
-/// The global frame of the display under the pointer, and the pointer, in
-/// the overlay's points.
-fn pointer_display() -> Option<([f32; 4], [f32; 2])> {
+/// The display under the pointer: its id, where overlays go on it, and its
+/// global frame and the pointer in global points at its scale.
+fn pointer_display() -> Option<(u32, crate::capture_host::DisplaySpace, [f32; 4], [f32; 2])> {
     use scrawl_capture::screens;
     let pointer = screens::pointer()?;
     let displays = screens::displays();
     let display = &displays[screens::index_at(&displays, pointer)?];
-    let scale = crate::capture_host::pixels_per_point();
+    let [x, y, w, h] = display.frame;
+    let space = crate::capture_host::display_space_at(x + w / 2.0, y + h / 2.0);
+    let scale = space.scale;
     Some((
+        display.id,
+        space,
         display.frame.map(|v| (v / scale) as f32),
         pointer.map(|v| (v / scale) as f32),
     ))
 }
 
-/// `target`, picked in the overlay's points, in the engine's units.
-fn in_engine_units(target: CaptureTarget) -> CaptureTarget {
-    let scale = crate::capture_host::pixels_per_point();
+/// `target`, picked in global points, in the engine's units, `scale` of
+/// them per point.
+fn in_engine_units(target: CaptureTarget, scale: f64) -> CaptureTarget {
     match target {
         CaptureTarget::Display { at } => CaptureTarget::Display {
             at: at.map(|v| v * scale),
@@ -920,13 +1056,20 @@ pub(crate) fn poll(s: &mut PickerState, now: f64, tx: &mut Tx) -> bool {
     // It follows the pointer to another display, between drags.
     if s.overlay.is_some()
         && s.lifecycle == Lifecycle::Open
+        && !s.unified_menu_open()
         && let Some(aim) = &s.aim
         && aim.drag.is_none()
     {
         let mode = aim.mode;
-        if !s.unified_menu_open() && now - s.looked >= DISPLAY_EVERY.as_secs_f64() {
+        if now - s.looked >= DISPLAY_EVERY.as_secs_f64() {
             s.looked = now;
-            changed |= s.place(mode, tx);
+            let crossed = s.place(mode, tx);
+            changed |= crossed;
+            // The bar steps below a capsule that came up in its place.
+            if !crossed && s.dock_bar() {
+                tx.animated();
+                changed = true;
+            }
         }
         tx.wake_after(DISPLAY_EVERY);
     }
@@ -951,28 +1094,32 @@ pub(crate) fn poll(s: &mut PickerState, now: f64, tx: &mut Tx) -> bool {
         _ => {}
     }
     let shown = s.lifecycle.overlay_up();
-    if was_shown != shown
-        && let Some(overlay) = &s.overlay
-    {
-        if shown {
-            overlay.show();
-        } else {
-            overlay.hide();
-            if s.want.is_none() || s.want == Some(Mode::Iphone) {
-                s.aim = None;
+    if was_shown != shown {
+        if !shown {
+            s.bar_place = bar_place::BarPlace::default();
+        }
+        if let Some(overlay) = &s.overlay {
+            if shown {
+                presentation::observe(overlay);
+                overlay.show();
+            } else {
+                overlay.hide();
+                if s.want.is_none() || s.want == Some(Mode::Iphone) {
+                    s.aim = None;
+                }
             }
         }
     }
     changed
 }
 
-/// Where the picker covers `display`, a global frame (top-left origin, as
-/// Scrawl's screens give it). Rune reads a rect from its display's
-/// top-left, so the overlay targets the primary display (whose top-left is
-/// the global origin), never the one under the pointer, which would add
-/// that display's origin a second time.
+/// The display the picker opens on. Rune reads a rect from its display's
+/// top-left, at that display's scale: each placement then moves the overlay
+/// to the display it covers (`DisplaySpace`), with the rect from that
+/// display's top-left, so a display of another scale draws at its own.
 pub(super) const DISPLAY: rune::DisplayTarget = rune::DisplayTarget::Primary;
 
+/// Where the picker covers `display`, a frame in its display's points.
 pub(super) fn placement(display: [f32; 4]) -> rune::OverlayPlacement {
     rune::OverlayPlacement::Rect {
         x: display[0],
@@ -997,8 +1144,7 @@ pub(crate) struct PickerRole {
 #[derive(Clone)]
 pub(crate) struct PickerOverlay {
     overlay: OverlayHandle<PickerState>,
-    shortcut: Arc<Mutex<Option<CaptureTarget>>>,
-    annotate: Arc<Mutex<Option<CaptureTarget>>>,
+    shared: Arc<Mutex<PickerShared>>,
     /// Where a Linux window pick goes: straight to the portal's own picker.
     #[cfg(target_os = "linux")]
     act: super::Act,
@@ -1017,7 +1163,7 @@ impl PickerOverlay {
             act,
             PickerRole {
                 name: "Hex capture picker",
-                screen_label: FULL_SCREEN,
+                screen_label: crate::desktop::i18n::tr("Full screen · Click to record"),
                 exclude_from_capture: !crate::capture_host::own_windows_recorded(),
                 prewarm: true,
                 created: |window| {
@@ -1061,8 +1207,7 @@ impl PickerOverlay {
         state.screen_label = role.screen_label;
         let act: super::Act = Arc::new(act);
         state.act = Some(act.clone());
-        let shortcut = state.shortcut.clone();
-        let annotate = state.annotate.clone();
+        let shared = state.shared.clone();
         let overlay = app.overlay(spec, state);
         let handle = overlay.clone();
         overlay.update(move |s, _| s.overlay = Some(handle));
@@ -1070,8 +1215,7 @@ impl PickerOverlay {
         drop(act);
         Self {
             overlay,
-            shortcut,
-            annotate,
+            shared,
             #[cfg(target_os = "linux")]
             act,
         }
@@ -1083,24 +1227,8 @@ impl PickerOverlay {
         self.overlay.set_exclude_from_capture(!shown);
     }
 
-    /// Changes the whole display's badge from the next time it shows, as
-    /// the screenshot picker does to record rather than shoot.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub(crate) fn set_screen_label(&self, label: &'static str) {
-        self.overlay.update(move |s, _| s.screen_label = label);
-    }
-
     /// Shows the picker for `mode`, or closes it; safe from any thread.
     pub(crate) fn set(&self, mode: Option<Mode>) {
-        self.set_if(mode, || true);
-    }
-
-    /// Check request ownership when the queued update reaches the UI too.
-    pub(crate) fn set_if(
-        &self,
-        mode: Option<Mode>,
-        current: impl FnOnce() -> bool + Send + 'static,
-    ) {
         // Wayland lists no windows to pick from: the portal's picker does.
         #[cfg(target_os = "linux")]
         if mode == Some(Mode::Window) {
@@ -1116,9 +1244,6 @@ impl PickerOverlay {
                 .set_xwayland_input(crate::linux::annotate_overlays::on_xwayland());
         }
         self.overlay.update(move |s, tx| {
-            if !current() {
-                return;
-            }
             s.want = mode;
             tx.wake_after(Duration::ZERO);
         });
@@ -1138,7 +1263,11 @@ impl PickerOverlay {
     /// What the capture shortcut records now, and the picker fades as a
     /// click's pick would. `None` while windows load.
     fn take_shortcut(&self) -> Option<CaptureTarget> {
-        let target = *self.shortcut.lock().unwrap_or_else(|e| e.into_inner());
+        let target = self
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shortcut;
         if target.is_some() {
             self.overlay.update(|s, tx| {
                 s.picked();
@@ -1147,274 +1276,6 @@ impl PickerOverlay {
         }
         target
     }
-}
-
-// ─── View ────────────────────────────────────────────────────────────────────
-
-pub(crate) fn view(s: &PickerState, cx: &mut Cx<PickerState>) -> El {
-    let p = Paint::new(cx.system_dark(), cx.env().scale);
-    let k = p.k;
-    let scene = &s.scene;
-    let [w, h] = scene.size;
-    let mode = s.aim.as_ref().map(|aim| aim.mode);
-    let cursor = match &s.unified {
-        Some(bar) => {
-            if bar.over {
-                Cursor::Default
-            } else {
-                Cursor::Hidden
-            }
-        }
-        None => match mode {
-            Some(Mode::Area) => Cursor::Crosshair,
-            Some(Mode::Window) => Cursor::Hidden,
-            _ => Cursor::Pointer,
-        },
-    };
-    let mut root = el()
-        .key("picker")
-        .size(w, h)
-        .cursor(cursor)
-        .hover_motion_within(rune::Anim::INSTANT, rune::Anim::INSTANT)
-        .on_pointer_move_local(|s: &mut PickerState, e, tx| s.moved([e.x, e.y], tx))
-        .on_drag(|s: &mut PickerState, d, tx| {
-            s.dragged(d.phase, [d.x, d.y], d.cancelled(), tx);
-        });
-    if s.backdrop {
-        root = root.child(desktop(p, s));
-    }
-    let reduced = cx.is_reduced_motion();
-    let look = s.look();
-    let layer = el()
-        .key("layer")
-        .trace_name("picker")
-        .absolute(0.0, 0.0)
-        .size(w, h)
-        .opacity(if scene.on { 1.0 } else { 0.0 })
-        .opacity_motion(FADE)
-        .motion(if s.unified.is_some() {
-            unified::MOVE
-        } else {
-            MOVE
-        })
-        .child(dim(p, scene.kind, scene.target, true, look));
-    if let Some(bar) = &s.unified {
-        let gp = super::glass::paint(cx.system_dark(), cx.env().scale);
-        return unified::finish_view(root, layer, p, gp, s, bar, reduced);
-    }
-    let badge = &s.badge;
-    let [bx, by, bw, bh] = badge.rect;
-    let swap = Transition::blur(if reduced { 0.0 } else { super::PRESENCE_BLUR })
-        .combined(Transition::scale(if reduced { 1.0 } else { 0.96 }))
-        .springs(rune::SpringPair::new(
-            FADE,
-            super::tuning::get().content_out,
-        ));
-    let mut pill = row()
-        .key("badge")
-        .trace_name("badge")
-        .absolute(bx, by)
-        .size(bw, bh)
-        .radius(bh * 0.5)
-        .fill(k.c.bg_base)
-        .border(p.hair, k.c.border_base)
-        .live_opacity(s.badge_alpha.smooth(FADE));
-    for shadow in &k.elevation.floating {
-        pill = pill.box_shadow(*shadow);
-    }
-    root = root.child(
-        layer.child(
-            pill.child(
-                el().key("badge-clip")
-                    .absolute(0.0, 0.0)
-                    .size(bw, bh)
-                    .clip_rounded(bh * 0.5)
-                    .child(
-                        el().key(format!("text:{}", badge.key))
-                            .absolute(BADGE_PX, 0.0)
-                            .size(bw - 2.0 * BADGE_PX, bh)
-                            .child(
-                                row()
-                                    .center()
-                                    .size(bw - 2.0 * BADGE_PX, bh)
-                                    .child(text(&badge.text).font(BADGE_TEXT).color(p.text())),
-                            )
-                            .transition(swap),
-                    ),
-            ),
-        ),
-    );
-    // Beside the layer rather than in it, as the pointer it stands in for.
-    if scene.camera {
-        root = root.child(
-            camera(p)
-                .live_offset(&s.camera)
-                .opacity(if scene.on { 1.0 } else { 0.0 })
-                .opacity_motion(FADE),
-        );
-    }
-    root
-}
-
-/// The dim around `target` (`[x, y, w, h]` in the overlay's points) and
-/// the outline `kind` gives it: one border reaching past every edge of the
-/// display, so it moves with the target in one piece. A window is tinted
-/// only while `tinted`, as the picker aims; the recording dim
-/// ([`super::recording_dim`]) draws the same hole and outline untinted.
-pub(super) fn dim(
-    p: Paint,
-    kind: Kind,
-    [x, y, tw, th]: [f32; 4],
-    tinted: bool,
-    look: unified::Look,
-) -> El {
-    if look == unified::Look::Unified {
-        return unified::dim(p, kind, [x, y, tw, th], tinted);
-    }
-    let k = p.k;
-    let (radius, ring, ring_color, edge_color, tint) = match kind {
-        Kind::Window => (
-            WINDOW_RADIUS,
-            WINDOW_RING,
-            k.alpha(k.c.border_focus, 0.93),
-            k.alpha(k.c.black, 0.0),
-            k.alpha(k.c.border_focus, if tinted { TINT } else { 0.0 }),
-        ),
-        Kind::Area | Kind::Screen => (
-            0.0,
-            AREA_RING,
-            k.alpha(k.c.white, 0.92),
-            k.alpha(k.c.black, AREA_EDGE),
-            k.alpha(k.c.white, 0.0),
-        ),
-        Kind::None => (
-            0.0,
-            AREA_RING,
-            k.alpha(k.c.white, 0.0),
-            k.alpha(k.c.black, 0.0),
-            k.alpha(k.c.white, 0.0),
-        ),
-    };
-    el().key("dim")
-        .trace_name("dim")
-        .absolute(x - REACH, y - REACH)
-        .size(tw + 2.0 * REACH, th + 2.0 * REACH)
-        .radius(radius + REACH)
-        .border(REACH, k.alpha(k.c.black, DIM))
-        .child(
-            el().key("target")
-                .trace_name("target")
-                .absolute(REACH, REACH)
-                .size(tw, th)
-                .radius(radius)
-                .fill(tint)
-                .child(
-                    el().trace_name("edge")
-                        .absolute(-AREA_RING, -AREA_RING)
-                        .size(tw + 2.0 * AREA_RING, th + 2.0 * AREA_RING)
-                        .radius(radius + AREA_RING)
-                        .border(AREA_RING, edge_color)
-                        .child(
-                            el().trace_name("ring")
-                                .absolute(AREA_RING, AREA_RING)
-                                .size(tw, th)
-                                .radius(radius)
-                                .border(ring, ring_color),
-                        ),
-                ),
-        )
-}
-
-/// Scrawl's camera cursor: a dark disc with a camera on it.
-fn camera(p: Paint) -> El {
-    let k = p.k;
-    let mut disc = el()
-        .key("camera")
-        .trace_name("camera")
-        .absolute(0.0, 0.0)
-        .size(CAMERA, CAMERA)
-        .radius(CAMERA * 0.5)
-        .fill(k.c.bg_base)
-        .border(p.hair, k.c.border_base);
-    for shadow in &k.elevation.floating {
-        disc = disc.box_shadow(*shadow);
-    }
-    let ink = p.text();
-    disc.child(
-        el().absolute(15.5, 10.5)
-            .size(9.0, 2.5)
-            .corners([1.5, 1.5, 0.0, 0.0])
-            .fill(ink),
-    )
-    .child(
-        el().trace_name("camera-body")
-            .absolute(9.5, 13.0)
-            .size(21.0, 14.5)
-            .radius(3.5)
-            .fill(ink)
-            .child(
-                el().absolute(6.0, 2.75)
-                    .size(9.0, 9.0)
-                    .radius(4.5)
-                    .fill(k.c.bg_base)
-                    .child(
-                        el().absolute(2.25, 2.25)
-                            .size(4.5, 4.5)
-                            .radius(2.25)
-                            .fill(ink),
-                    ),
-            ),
-    )
-}
-
-/// A plain desktop with the aim's windows on it, back to front.
-fn desktop(p: Paint, s: &PickerState) -> El {
-    let Some(aim) = &s.aim else {
-        return el()
-            .size(s.scene.size[0], s.scene.size[1])
-            .fill(p.k.c.layer_03);
-    };
-    desk(p, aim.display, aim.windows.as_deref().unwrap_or_default())
-}
-
-/// A plain desktop for stills: `display` (global points) with `windows`,
-/// front first.
-pub(super) fn desk(p: Paint, display: [f32; 4], windows: &[Window]) -> El {
-    let k = p.k;
-    let mut desk = el().size(display[2], display[3]).fill(k.c.layer_03);
-    for window in windows.iter().rev() {
-        let [x, y, ww, wh] = window.frame;
-        let mut pane = el()
-            .absolute(x - display[0], y - display[1])
-            .size(ww, wh)
-            .radius(WINDOW_RADIUS)
-            .fill(k.c.bg_base)
-            .border(p.hair, k.c.border_base);
-        for shadow in &k.elevation.floating {
-            pane = pane.box_shadow(*shadow);
-        }
-        desk = desk.child(
-            pane.child(
-                el().absolute(0.0, 0.0)
-                    .size(ww, 28.0)
-                    .corners([WINDOW_RADIUS, WINDOW_RADIUS, 0.0, 0.0])
-                    .fill(k.c.layer_01),
-            )
-            .child(
-                el().absolute(16.0, 44.0)
-                    .size((ww - 32.0).max(0.0) * 0.6, 10.0)
-                    .radius(5.0)
-                    .fill(k.c.layer_02),
-            )
-            .child(
-                el().absolute(16.0, 64.0)
-                    .size((ww - 32.0).max(0.0) * 0.4, 10.0)
-                    .radius(5.0)
-                    .fill(k.c.layer_02),
-            ),
-        );
-    }
-    desk
 }
 
 #[cfg(test)]
@@ -1443,6 +1304,7 @@ pub(crate) mod tests {
             windows: Some(windows()),
             pointer: Some(pointer),
             drag: None,
+            scale: 1.0,
         }
     }
 
@@ -1586,7 +1448,6 @@ pub(crate) mod tests {
             (window.kind, window.target),
             (Kind::Window, [120.0, 90.0, 520.0, 340.0])
         );
-        assert!(window.camera);
         let badge = window.badge.unwrap();
         assert_eq!(badge.text, "Brave Browser — example.com");
         // Centred on the window.
@@ -1608,7 +1469,6 @@ pub(crate) mod tests {
         area.drag = Some([100.0, 120.0]);
         let drag = Scene::at(&area, rest);
         assert_eq!(drag.badge.unwrap().text, "200 × 80");
-        assert!(!drag.camera);
     }
 
     #[test]

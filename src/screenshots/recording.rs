@@ -33,7 +33,7 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
     let folder = crate::app_settings::screenshot_settings().folder();
     let sound = sound(bundle);
     // Read the recorded area before cleaning up the staging bundle.
-    let (screen, capture) = recorded_area(bundle);
+    let (display_id, screen, capture) = recorded_area(bundle);
     // A failed save still shows the card, on the staged copy.
     let (movie, saved_copy) = match save(&recorded, &sound, &folder) {
         Ok((movie, mux_failed)) => {
@@ -86,6 +86,20 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
         },
         (width, height, &small),
     );
+    let display_scale = {
+        use scrawl_capture::screens;
+        let displays = screens::displays();
+        display_id
+            .and_then(|id| displays.iter().find(|d| d.id == id))
+            .map_or(2.0_f32, |d| (d.scale as f32).clamp(1.0, 3.0))
+    };
+    let poster_scale = if frame.width.max(frame.height)
+        > crate::rune_ui::screenshot_thumbnail::editor::clip::FRAME_PX
+    {
+        display_scale
+    } else {
+        1.0
+    };
     if let Some(overlays) = super::OVERLAYS.get() {
         overlays.thumbnail.show_recording(
             Taken {
@@ -94,6 +108,9 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
                 height,
                 rgba: small,
                 sharp,
+                full_size: Some([frame.width, frame.height]),
+                scale: poster_scale,
+                display_id,
                 screen,
                 capture,
             },
@@ -103,11 +120,11 @@ fn show(bundle: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The display a recording was made on, in points, and the area it
-/// recorded there, from its bundle's manifest: where its card flies in
+/// The display a recording was made on (its id and point size), and the area
+/// it recorded there, from its bundle's manifest: where its card flies in
 /// from. The display under the pointer, and no area, when the manifest
 /// doesn't say.
-fn recorded_area(bundle: &Path) -> ((f32, f32), Option<[f32; 4]>) {
+fn recorded_area(bundle: &Path) -> (Option<u32>, (f32, f32), Option<[f32; 4]>) {
     use scrawl_capture::screens;
     let frame = capture_core::Manifest::read(bundle)
         .ok()
@@ -125,13 +142,17 @@ fn recorded_area(bundle: &Path) -> ((f32, f32), Option<[f32; 4]>) {
         let [x, y] = screens::to_local(display.frame, [frame.x, frame.y]);
         let screen = (display.frame[2] as f32, display.frame[3] as f32);
         Some((
+            display.id,
             screen,
             [x as f32, y as f32, frame.width as f32, frame.height as f32],
         ))
     });
     match placed {
-        Some((screen, area)) => (screen, Some(area)),
-        None => (super::screen_under_pointer(), None),
+        Some((id, screen, area)) => (Some(id), screen, Some(area)),
+        None => {
+            let (id, screen) = super::display_under_pointer();
+            (id, screen, None)
+        }
     }
 }
 

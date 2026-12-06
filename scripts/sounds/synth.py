@@ -18,6 +18,9 @@ Each set is a folder of start, stop, done, cancel, error and success WAVs:
   macOS Basso for errors, and signature's success for this set).
 - click: mechanical key clicks.
 - soft: warm sine blips in A major.
+- rise_and_fall: soft's rising start with a stop an octave under soft's,
+  A4 falling to E4 (only the stop is its own file; start is soft's, and
+  cancel and error are classic's).
 - wood: a soft-mallet marimba and hollow wood blocks in G major pentatonic.
 - analog: a warm analogue synth, two detuned saws through a closing low-pass
   filter, in F major.
@@ -232,6 +235,14 @@ def soft():
           (0.21, 0.25 * warm(E6, 0.75, 0.2))]
     s["success"] = mix(ev, 0.96)
     return s
+
+
+def rise_and_fall():
+    """Soft's stop an octave lower, so the stop falls below the start: A4 to
+    E4, 205 ms. Hex plays soft's start and classic's cancel and error with it,
+    and no done sound."""
+    A4, E4 = map(hz, ["A4", "E4"])
+    return {"stop": mix([(0, 0.85 * warm(A4, 0.07, 0.025)), (0.055, warm(E4, 0.15, 0.045))], 0.205)}
 
 
 # ---------------------------------------------------------------- wood
@@ -469,7 +480,8 @@ def thock():
     }
 
 
-SETS = {"signature": signature, "click": click, "soft": soft, "wood": wood, "analog": analog, "thock": thock}
+SETS = {"signature": signature, "click": click, "soft": soft, "rise_and_fall": rise_and_fall, "wood": wood,
+        "analog": analog, "thock": thock}
 
 # ---------------------------------------------------------------- onboarding
 

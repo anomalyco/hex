@@ -28,14 +28,12 @@ extension FullKeyboardEngine {
         typingLog?.keyboardState(layout: layout, shift: shift, cause: cause)
     }
 
-    /// Whether a finger going down at `point`, in the strip above the keys, belongs to the
-    /// keys: in the strip's lower half while you type (a key is down, or one went down or came
-    /// up within `stripTouchGuard`) it is a row-1 key aimed high, not a pick. Nobody reads a
-    /// new suggestion and taps it that fast; Record typing logs showed such picks were the e
-    /// below the left slot, which kept "th" and typed a space where "the" was meant.
+    /// Whether a finger going down at `point`, in the strip's bottom 8 pt rim just above row 1,
+    /// belongs to the keys while you type (a key is down, or one went down or came up within
+    /// `stripTouchGuard`). Keeps the 25 pt suggestion label centerline free for picks.
     func takesStripTouch(at point: CGPoint) -> Bool {
         let strip = layout.stripFrame
-        guard point.y < layout.touchAreaFrame.minY, point.y >= strip.midY,
+        guard point.y < layout.touchAreaFrame.minY, point.y >= strip.maxY - 8,
               point.x >= strip.minX, point.x < strip.maxX else { return false }
         if !touches.isEmpty { return true }
         guard let last = lastKeyTouchAt else { return false }
@@ -73,9 +71,8 @@ extension FullKeyboardEngine {
         return layout.language == .korean ? HangulComposer.shifted(character) : character.uppercased()
     }
 
-    /// Whether the letter keys read as capitals: as `isUppercase`, except while a press that
-    /// turns shift on is still down (`ShiftStateMachine.pressShowsOff`).
-    var keycapsUppercase: Bool { isUppercase && !shift.pressShowsOff }
+    /// Whether the letter keys read as capitals.
+    var keycapsUppercase: Bool { isUppercase }
 
     /// A key's label as its keycap shows it (`keycapsUppercase`); pop-ups use `displayLabel`.
     func keycapLabel(for key: KeyboardKey) -> String {
@@ -161,21 +158,47 @@ extension FullKeyboardEngine {
         return under
     }
 
+    /// Whether the user is actively mid-word via taps (not after a just-swiped word or held space).
+    var isMidTappedWord: Bool {
+        guard swipedWord == nil, !spacePending else { return false }
+        if !tokenTaps.isEmpty { return true }
+        guard let last = typingContext?.last else { return false }
+        return last.isLetter || last == "'"
+    }
+
+    /// Replays a swipe touch that was rescued back to a tap without double-logging its tap offset.
+    func commitRescuedSwipeTap(id: Int, at point: CGPoint) {
+        touchBegan(id: id, at: point, recordsTap: false)
+        touchEnded(id: id, at: point)
+    }
+
+    /// Marks any held `123`/`#+=` touch as a two-thumb chord so lifting it returns to `returnLayer`.
+    func noteTypedDuringHeldLayerSwitch() {
+        for (otherID, var held) in touches where held.returnLayer != nil && !held.typedWhileHeld {
+            held.typedWhileHeld = true
+            touches[otherID] = held
+        }
+    }
+
     /// A 123 or shift touch lifted: slid onto a character, it types that character and goes
-    /// back; slid back to the page key, it just goes back; off the keys it types nothing.
+    /// back; used in a two-thumb chord or slid back to the page key, it goes back; off the keys
+    /// it types nothing.
     func layerSwitchEnded(_ touch: ActiveTouch, at point: CGPoint) {
         guard let returnLayer = touch.returnLayer else { return }
-        if let under = slideTarget(for: touch, at: point), let character = under.character {
+        if !touch.typedWhileHeld, let under = slideTarget(for: touch, at: point), let character = under.character {
             if dropsSuggestionSpace(before: character) || !correctWord(endingWith: character) {
                 insert(character, source: "slide")
             }
             layerState.switchTo(returnLayer)
             rebuildLayout(cause: "layer_slide")
             refreshAutoCapitalization()
-        } else if touch.hasSlid, layout.hitTest(point)?.kind == .layerSwitch(returnLayer) {
+        } else if touch.typedWhileHeld || (touch.hasSlid && layout.hitTest(point)?.kind == .layerSwitch(returnLayer)) {
+            if touch.typedWhileHeld {
+                commitHeldRolloverTouches()
+            }
             layerState.switchTo(returnLayer)
-            if returnLayer == .letters { shift.reset() }
-            rebuildLayout(cause: "layer_slide_back")
+            if returnLayer == .letters, shift.state != .locked { shift.reset() }
+            rebuildLayout(cause: touch.typedWhileHeld ? "layer_chord" : "layer_slide_back")
             if returnLayer == .letters { refreshAutoCapitalization() }
         }
     }

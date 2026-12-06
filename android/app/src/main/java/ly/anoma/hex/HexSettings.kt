@@ -187,6 +187,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val marksTakeFixSpace = remember(revision) { typing.marksTakeFixSpace }
     val marksKeepSpace = remember(revision) { typing.marksKeepSpace }
     val holdClick = remember(revision) { typing.holdClick }
+    val slideTicks = remember(revision) { typing.slideTicks }
     val closingQuoteTakesSpace = remember(revision) { typing.closingQuoteTakesSpace }
     val swiftKeyLayout = remember(revision) { typing.swiftKeyLayout }
     val compactGerman = remember(revision) { typing.compactGerman }
@@ -194,6 +195,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val adaptiveTouch = remember(revision) { typing.adaptiveTouch }
     val fastTaps = remember(revision) { typing.fastTaps }
     val letterSpaces = remember(revision) { typing.letterSpaces }
+    val shiftedWords = remember(revision) { typing.shiftedWords }
     // Labs › Keyboard › Adaptive touch: how far it has learned (labelled taps on one key plane, and whether any reads your
     // own centres), and whether the phone keeps averages, which Reset touch learning removes even with the lab off.
     val touchStatus = remember(revision, adaptiveTouch) {
@@ -421,7 +423,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                             Rule(); Toggle(stringResource(R.string.settings_swear_words), stringResource(R.string.settings_swear_words_detail), swearWords) { typing.suggestSwearWords = it }
                             // The words the keyboard keeps and suggests are Android's own personal dictionary.
                             Rule(); Entry(stringResource(R.string.settings_personal_dictionary), stringResource(R.string.settings_personal_dictionary_detail), "↗",
-                                { context.startActivity(Intent(Settings.ACTION_USER_DICTIONARY_SETTINGS)) })
+                                { try { context.startActivity(Intent(Settings.ACTION_USER_DICTIONARY_SETTINGS)) } catch (_: android.content.ActivityNotFoundException) {} })
                             Rule(); Toggle(stringResource(R.string.settings_popups), stringResource(R.string.settings_popups_detail), popups) { typing.popups = it }
                             Rule(); Toggle(stringResource(R.string.settings_haptics), stringResource(R.string.settings_haptics_detail), haptics) { typing.haptics = it }
                         }
@@ -647,6 +649,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Toggle(stringResource(R.string.hold_click), stringResource(R.string.hold_click_detail),
                                     holdClick) { typing.holdClick = it }
                                 Rule()
+                                Toggle(stringResource(R.string.slide_ticks), stringResource(R.string.slide_ticks_detail),
+                                    slideTicks) { typing.slideTicks = it }
+                                Rule()
                                 Toggle(stringResource(R.string.closing_quote_takes_space), stringResource(R.string.closing_quote_takes_space_detail),
                                     closingQuoteTakesSpace) { typing.closingQuoteTakesSpace = it }
                                 Rule()
@@ -666,6 +671,9 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 Rule()
                                 Toggle(stringResource(R.string.letter_spaces), stringResource(R.string.letter_spaces_detail),
                                     letterSpaces) { typing.letterSpaces = it }
+                                Rule()
+                                Toggle(stringResource(R.string.shifted_words), stringResource(R.string.shifted_words_detail),
+                                    shiftedWords) { typing.shiftedWords = it }
                                 Rule()
                                 // Labs › Keyboard › Adaptive touch: off, the keys read the drawn centres and learn nothing;
                                 // what was learned stays on the phone until Reset touch learning or Delete what Hex learned.

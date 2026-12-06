@@ -130,7 +130,7 @@
         "windows",
         "linux"
       ],
-      "summary": "Frees the speech model's memory after a while unused; the next dictation reloads it",
+      "summary": "Frees the speech model's memory after a while unused. The next dictation reloads it.",
       "title": "Free memory when idle"
     },
     {
@@ -323,7 +323,7 @@
         "macos",
         "linux"
       ],
-      "summary": "In Toggle mode, hold the shortcut to dictate until you let go; a short tap still starts and stops",
+      "summary": "In Toggle mode, hold the shortcut to dictate until you let go. A short tap still starts and stops.",
       "title": "Tap or hold"
     },
     {
@@ -483,7 +483,7 @@
         "macos",
         "linux"
       ],
-      "summary": "Use the key left of 1 on ISO keyboards, § or a dead key such as ^, alone as a shortcut; Hex takes it from every app while it's bound",
+      "summary": "Use the key left of 1 on ISO keyboards, § or a dead key such as ^, alone as a shortcut. Hex takes it from every app while it's bound.",
       "title": "§ key alone"
     },
     {
@@ -494,7 +494,7 @@
       "oses": [
         "macos"
       ],
-      "summary": "Use the mic key in F5's spot on Mac laptops as a shortcut; once set, only Hex gets it",
+      "summary": "Use the mic key in F5's spot on Mac laptops as a shortcut. Once set, only Hex gets it.",
       "title": "Microphone key alone"
     },
     {
@@ -531,7 +531,7 @@
       "oses": [
         "macos"
       ],
-      "summary": "Hide Hex's icon from the menu bar. Shortcuts keep working; open Hex again from Finder or Spotlight for Settings",
+      "summary": "Hide Hex's icon from the menu bar. Shortcuts keep working. Open Hex again from Finder or Spotlight for Settings.",
       "title": "Hide menu bar icon"
     },
     {
@@ -586,7 +586,7 @@
       "oses": [
         "linux"
       ],
-      "summary": "On GNOME, show Annotate's recording controls and drawing over your screen. Works only while XWayland is already running; Esc can't stop drawing there, so use the pen button or let go of the Annotate key",
+      "summary": "On GNOME, show Annotate's recording controls and drawing over your screen. Works only while XWayland is already running. Esc can't stop drawing there, so use the pen button or let go of the Annotate key.",
       "title": "Annotate on GNOME"
     },
     {
@@ -658,7 +658,7 @@
       "oses": [
         "macos"
       ],
-      "summary": "Show your next calendar meetings in the menu bar menu. Choosing one with a call link opens it; that click doesn't start a recording.",
+      "summary": "Show your next calendar meetings in the menu bar menu. Choosing one with a call link opens it. That click doesn't start a recording.",
       "title": "Upcoming meetings in menu bar"
     },
     {
@@ -704,7 +704,7 @@
         "windows",
         "linux"
       ],
-      "summary": "Say \"rewrite this\" and then what you want; Hex redoes the text with the mode's AI model",
+      "summary": "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model.",
       "title": "Rewrite by voice"
     },
     {
@@ -741,7 +741,7 @@
         "windows",
         "linux"
       ],
-      "summary": "Copy a kept dictation's audio as a file from History, the menu bar, or the tray; needs Keep recordings",
+      "summary": "Copy a kept dictation's audio as a file from History, the menu bar, or the tray. Needs Keep recordings.",
       "title": "Copy dictation audio"
     },
     {
@@ -754,7 +754,7 @@
         "windows",
         "linux"
       ],
-      "summary": "Say a phrase to finish a hands-free dictation; the phrase isn't added to the text",
+      "summary": "Say a phrase to finish a hands-free dictation. The phrase isn't added to the text.",
       "title": "Stop phrase"
     },
     {
@@ -766,7 +766,7 @@
         "macos",
         "windows"
       ],
-      "summary": "If a shortcut is made only of Option, Command, Shift, Control, or Globe, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation; let go to finish",
+      "summary": "If a shortcut is made only of Option, Command, Shift, Control, or Globe, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation. Let go to finish.",
       "title": "Hold through other keys"
     },
     {
@@ -954,6 +954,19 @@
       "title": "Choose meeting audio"
     },
     {
+      "added": "2026-12-04",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-api-status",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Apps that use Hex's local API can read a recording meeting's microphone and system audio levels, and how far its transcript has got",
+      "title": "Meeting status in the API"
+    },
+    {
       "added": "2026-11-25",
       "group": "dictation",
       "groupTitle": "Dictation",
@@ -1035,6 +1048,76 @@
       ],
       "summary": "Show Hex's classic slim red recording bar instead of the dot indicator",
       "title": "Classic indicator"
+    },
+    {
+      "added": "2026-12-04",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "rise-and-fall-sounds",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Add Rise and fall to Sounds: a rising start and a lower, falling stop",
+      "title": "Rise and fall sounds"
+    },
+    {
+      "added": "2026-12-03",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meet-app-speaker-names",
+      "oses": [
+        "windows"
+      ],
+      "summary": "Name remote speakers in calls you take in the installed Google Meet app, from who its window shows speaking",
+      "title": "Google Meet speaker names"
+    },
+    {
+      "added": "2026-12-03",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "keep-bluetooth-mic-warm",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Keep a Bluetooth headset's microphone open between dictations so recording starts right away. Headset audio stays in call quality while it's open.",
+      "title": "Keep Bluetooth microphone warm"
+    },
+    {
+      "added": "2026-12-03",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "airpods-direct-capture",
+      "oses": [
+        "linux"
+      ],
+      "summary": "Use your AirPods microphone directly over Bluetooth without switching headphones into call-quality audio.",
+      "title": "AirPods direct microphone"
+    },
+    {
+      "added": "2026-12-04",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "airpods-stereo",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Keep supported AirPods in 48 kHz stereo with faster mic startup while dictating",
+      "title": "Keep AirPods in stereo"
+    },
+    {
+      "added": "2026-12-04",
+      "group": "meetings",
+      "groupTitle": "Meetings",
+      "id": "meeting-lifecycle-events",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Let apps on this computer see which meeting Hex is recording and when it starts, stops, or fails",
+      "title": "Meeting events for other apps"
     }
   ]
 }

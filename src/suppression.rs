@@ -679,8 +679,10 @@ unsafe extern "C" fn event_callback(
     ) {
         // The key and modifier taps share this callback.
         reenable_disabled_taps(context, event_type, "session");
-        // A middle-button release may have gone missing with the tap.
+        // A middle-button or screenshot release may have gone missing with the tap.
         crate::middle_mouse_dictation::reset();
+        #[cfg(hex_capture)]
+        crate::screenshots::reset_tap();
         send_input(context, InputEvent::TapDisabled, CaptureInstant::ZERO);
         return event;
     }
@@ -920,20 +922,26 @@ fn list_takes_keys(capture_on: bool, open: bool, suspended: bool) -> bool {
 fn screenshot_tap(event_type: u32, event: EventRef) -> crate::screenshots::Take {
     if event_type == EVENT_FLAGS_CHANGED {
         // SAFETY: CoreGraphics supplied a valid flags-changed event.
-        crate::screenshots::modifiers(unsafe { CGEventGetFlags(event) });
+        let flags = crate::app_settings::normalized_modifier_flags(
+            unsafe { CGEventGetFlags(event) },
+            physical_keys::snapshot(),
+        );
+        crate::screenshots::modifiers(flags);
         return crate::screenshots::Take::No;
     }
     if !matches!(event_type, EVENT_KEY_DOWN | EVENT_KEY_UP) {
         return crate::screenshots::Take::No;
     }
     // SAFETY: CoreGraphics supplied a valid keyboard event.
-    let (code, repeat, flags) = unsafe {
+    let (code, repeat, raw_flags) = unsafe {
         (
             CGEventGetIntegerValueField(event, KEYBOARD_EVENT_KEYCODE) as u16,
             CGEventGetIntegerValueField(event, KEYBOARD_EVENT_AUTOREPEAT) != 0,
             CGEventGetFlags(event),
         )
     };
+    let flags =
+        crate::app_settings::normalized_modifier_flags(raw_flags, physical_keys::snapshot());
     crate::screenshots::key(crate::screenshots::Key {
         code,
         down: event_type == EVENT_KEY_DOWN,
@@ -985,6 +993,30 @@ fn list_tap(event_type: u32, event: EventRef) -> ListSwallow {
         };
     }
     if *taken & bit != 0 {
+        if !crate::paste::browse::active()
+            && list_takes_keys(
+                crate::app_settings::capture_on(),
+                list_open(),
+                crate::app_settings::shortcuts_suspended(),
+            )
+        {
+            // SAFETY: CoreGraphics supplied a valid event.
+            let flags = unsafe { CGEventGetFlags(event) };
+            let mut typed = [0u16; 8];
+            let mut length = 0usize;
+            // SAFETY: the buffer holds `typed.len()` UTF-16 units; CoreGraphics
+            // writes at most that many and reports how many in `length`.
+            unsafe {
+                CGEventKeyboardGetUnicodeString(event, typed.len(), &mut length, typed.as_mut_ptr())
+            };
+            let typed = String::from_utf16_lossy(&typed[..length.min(typed.len())]);
+            if let ListTap::Key(key) = list_key(code, flags, &typed)
+                && key.repeats_in_search()
+            {
+                drop(taken);
+                capsule_key(key);
+            }
+        }
         return ListSwallow::Only;
     }
     if crate::paste::browse::active() && !crate::app_settings::shortcuts_suspended() {

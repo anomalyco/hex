@@ -36,16 +36,21 @@ pub(crate) fn view(s: &Cards, cx: &mut Cx<Cards>) -> El {
             reduced,
         ));
     }
-    if any_dragging {
-        root = root.child(super::trash_zone::view(p, s, reduced));
+    if any_dragging || s.trash.swallowing() {
+        root = root.child(super::trash_view::view(p, s, reduced));
+    }
+    root = root.children(super::trash_view::ghosts(p, s));
+    // Above everything, over exactly what was shot.
+    if let Some(flash) = s.flash.as_ref().filter(|_| !reduced) {
+        root = root.child(super::shutter::view(p, flash));
     }
     root
 }
 
 /// One card where its flight has it: flat and square as the shot it was
 /// on the display, a card with its corner and shadow once it has lifted
-/// off. A card the editor draws stays in its slot, unseen and out of the
-/// pointer's way.
+/// off. Flying, dragged, and editor-lent cards stay non-hit so clicks and
+/// card shortcuts only act on settled, visible cards.
 fn entry(
     p: Paint,
     card: &Entry,
@@ -56,6 +61,7 @@ fn entry(
 ) -> El {
     let k = p.k;
     let id = card.id;
+    card.drawn.set(true);
     let rect = card.flight.rect();
     let [x, y, w, h] = rect;
     let lift = card.flight.lift();
@@ -74,8 +80,6 @@ fn entry(
         });
     let glass = glass::on();
     if glass {
-        // The picture is the card's body; glass gives it the family's
-        // shadow and rim.
         for shadow in glass::shadows(glass::Lift::Card) {
             shell = shell.box_shadow(lifted(shadow, lift));
         }
@@ -97,26 +101,20 @@ fn entry(
     let shell = shell
         .pixels_fit(image.pixels(), rune::SurfaceFit::Fit)
         .child(edge.opacity(lift))
-        // Its flight places it each frame; Reduce Motion fades it.
         .motion(Spring::NONE)
         .transition(travel(rect, reduced));
     if away {
-        return shell;
+        return shell.a11y_hidden();
     }
-    // Its labels come in as it arrives: none while it's still twice its
-    // card's width.
+    if dragged {
+        // Keep `on_drag_end` attached on the dragged node so Rune dispatches
+        // the OS drag session's completion without keeping a hit region.
+        return shell
+            .on_drag_end(move |s: &mut Cards, _, tx| s.drag_ended(id, tx))
+            .a11y_hidden();
+    }
     let tw = card.flight.target()[2].max(1.0);
     let arrived = (2.0 - w / tw).clamp(0.0, 1.0);
-    let close = IconButton::new(CLOSE)
-        .variant(IconButtonVariant::Ghost)
-        .control_size(ControlSize::Small)
-        .label(tr("Close"))
-        .on_press_tx(move |s: &mut Cards, tx| s.close(id, tx))
-        .build(k)
-        .key("close")
-        .absolute(CLOSE_INSET, CLOSE_INSET)
-        .opacity(if hovered && !any_dragging { 1.0 } else { 0.0 })
-        .opacity_motion(FADE);
     // A note ("Copied") stands in for a recording's length while it shows.
     let pill = match (&card.note, &card.shot.recording) {
         (Some((note, _)), _) => Some(label(p, note.clone())),
@@ -130,9 +128,37 @@ fn entry(
         pill.key("pill")
             .absolute(CLOSE_INSET, h - CLOSE_INSET - PILL_H)
             .opacity(arrived)
+            .a11y_hidden()
     });
+    if !card.flight.resting() {
+        let shell = match pill {
+            Some(pill) => shell.child(pill),
+            None => shell,
+        };
+        return shell.a11y_hidden();
+    }
+    let close = IconButton::new(CLOSE)
+        .variant(IconButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .label(tr("Close"))
+        .on_press_tx(move |s: &mut Cards, tx| s.close(id, tx))
+        .build(k)
+        .key("close")
+        .absolute(CLOSE_INSET, CLOSE_INSET)
+        .opacity(if hovered && !any_dragging { 1.0 } else { 0.0 })
+        .opacity_motion(FADE);
+    let a11y_name = match &card.shot.recording {
+        Some(recording) => format!(
+            "{} · {}",
+            tr("Recording"),
+            super::editor::clip::duration_label(recording.duration_ms)
+        ),
+        None => tr("Screenshot").to_owned(),
+    };
     let recording = card.shot.recording.is_some();
     let shell = shell
+        .role("button")
+        .label(a11y_name)
         .cursor(Cursor::Pointer)
         .on_press_tx(move |s: &mut Cards, tx| s.open(id, tx))
         .on_secondary_press(move |_: &mut Cards, press, tx| menu(id, recording, press, tx))
@@ -153,8 +179,6 @@ fn entry(
                 s.hover(None);
             }
             tx.animated();
-            // Labs › Auto-close screenshot cards counts down from when the
-            // pointer leaves.
             tx.wake_after(std::time::Duration::ZERO);
         })
         .child(close);

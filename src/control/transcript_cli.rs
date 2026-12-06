@@ -161,6 +161,10 @@ pub enum MeetingsCommand {
     },
     /// Stop the recording meeting and transcribe it (Stop & Transcribe).
     Stop {
+        /// Stop only this meeting (the id `hex status --json` prints); another
+        /// meeting recording is left running and the command exits 1.
+        #[arg(long)]
+        id: Option<String>,
         #[command(flatten)]
         output: crate::control::cli::Output,
     },

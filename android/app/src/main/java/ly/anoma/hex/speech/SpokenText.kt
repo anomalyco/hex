@@ -378,7 +378,7 @@ internal object SpokenText {
     private fun capitalizeFirstLetter(text: String): String {
         val i = text.indexOfFirst(Char::isLetter)
         if (i < 0 || isAddress(text.toCharArray(), i)) return text
-        return text.substring(0, i) + text[i].uppercase() + text.substring(i + 1)
+        return text.substring(0, i) + text[i].uppercase(Locale.ROOT) + text.substring(i + 1)
     }
 
     /** The dictation as it goes in after [before] (iOS insertionText's case rule): mid-sentence, its
@@ -399,7 +399,7 @@ internal object SpokenText {
         if (letters.length >= 2 && letters == letters.uppercase(Locale.ROOT)) return text
         if (letters.drop(1).any(Char::isUpperCase)) return text
         if (!isWord(word.lowercase(Locale.ROOT))) return text
-        return first.lowercase() + text.substring(1)
+        return first.lowercase(Locale.ROOT) + text.substring(1)
     }
 
     /** Words that are never names, so a capital on them only came from Whisper starting a segment.

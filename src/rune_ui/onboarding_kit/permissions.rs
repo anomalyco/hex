@@ -255,6 +255,7 @@ fn microphone_stage(p: Paint, e: f64, mic: PermState, reduced: bool) -> El {
     if (MIC_ASK..MIC_GRANT).contains(&e) {
         stage = stage.child(
             microphone_prompt(p, e >= MIC_PRESS)
+                .motion_intent(MotionIntent::BOUNCE)
                 .absolute((COL_W - PROMPT_W) * 0.5, ROW_H + 18.0)
                 .transition(arrives()),
         );
@@ -640,6 +641,7 @@ fn perm_row(
     // Longer copy (Windows' switch, other languages) wraps in the row.
     row()
         .key(key)
+        .motion_intent(MotionIntent::COMPOSITE)
         .min_h(ROW_H)
         .py(8.0)
         .px(16.0)

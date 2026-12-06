@@ -21,6 +21,7 @@ use crate::continuation::{Continuation, InputActivity};
 use crate::keyboard;
 
 mod chromium;
+mod promise;
 
 /// Every paste into another app since this process started, bumped before
 /// the app is touched. A watch that outlives its paste compares it to tell a
@@ -430,23 +431,38 @@ impl Paster {
             }
             // Read as the paste commits, so the toggle applies at once.
             let keep = crate::labs::keep_on_clipboard();
-            if let Err(error) = write_clipboard_text(&self.clipboard, text, !keep) {
-                // Without a snapshot the clipboard held Hex's own transcript:
-                // the pending restore's original comes back now instead.
-                let previous = previous.or_else(|| restore.take_pending(|_| true));
-                if let Some(previous) = &previous
-                    && let Err(restore_error) = restore_clipboard(&self.clipboard, previous)
-                {
-                    tracing::error!(%restore_error, "could not recover the clipboard after a failed write");
+            // A restored paste is offered lazily whenever AppKit can serve the
+            // read, so its restore can wait for the target to ask for it.
+            let written = if !keep && promise::reads_can_be_served() {
+                promise::offer_lazily(&self.clipboard, text).map(Some)
+            } else {
+                write_clipboard_text(&self.clipboard, text, !keep).map(|()| None)
+            };
+            let lazy = match written {
+                Ok(lazy) => lazy,
+                Err(error) => {
+                    // Without a snapshot the clipboard held Hex's own transcript:
+                    // the pending restore's original comes back now instead.
+                    let previous = previous.or_else(|| restore.take_pending(|_| true));
+                    if let Some(previous) = &previous
+                        && let Err(restore_error) = restore_clipboard(&self.clipboard, previous)
+                    {
+                        tracing::error!(%restore_error, "could not recover the clipboard after a failed write");
+                    }
+                    return Err(error);
                 }
-                return Err(error);
-            }
+            };
             if keep {
                 restore.keep();
                 None
             } else {
                 let inserted_change_count = self.clipboard.changeCount();
-                Some(restore.register(previous, previous_change_count, inserted_change_count))
+                // A lazy paste nobody reads is written out as the text itself,
+                // so the restore thread keeps its own copy.
+                Some((
+                    restore.register(previous, previous_change_count, inserted_change_count),
+                    lazy.map(|lazy| (lazy, text.to_owned())),
+                ))
             }
         };
 
@@ -461,26 +477,60 @@ impl Paster {
                     Err(eyre!("paste target changed"))
                 }
             },
-            move || {
-                let Some(generation) = generation else {
+            move |posted| {
+                let Some((generation, lazy)) = generation else {
                     return;
                 };
+                let deadline = Instant::now() + promise::PASTE_READ_DEADLINE;
                 thread::spawn(move || {
                     thread::sleep(CLIPBOARD_RESTORE_DELAY);
+                    let after = after_paste(posted, lazy.is_some(), || {
+                        lazy.as_ref().is_some_and(|(paste, _)| {
+                            promise::await_read(
+                                &paste.asked,
+                                deadline,
+                                promise::reads_can_be_served,
+                            )
+                        })
+                    });
                     let mut restore = clipboard_restore
                         .lock()
                         .unwrap_or_else(|error| error.into_inner());
                     let mut clipboard = None;
-                    if let RestoreDecision::Restore(previous) =
-                        restore.decide_restore(generation, |&count| {
-                            let pb = clipboard.get_or_insert_with(NSPasteboard::generalPasteboard);
-                            pb.changeCount() == count
-                        })
-                    {
-                        let pb = clipboard.unwrap_or_else(NSPasteboard::generalPasteboard);
-                        if let Err(error) = restore_clipboard(&pb, &previous) {
-                            tracing::warn!(%error, "could not restore clipboard after paste");
+                    let decision = restore.decide_restore(generation, |&count| {
+                        let pb = clipboard.get_or_insert_with(NSPasteboard::generalPasteboard);
+                        pb.changeCount() == count
+                    });
+                    let ours_is_gone = match decision {
+                        RestoreDecision::Restore(previous) => {
+                            let pb = clipboard.unwrap_or_else(NSPasteboard::generalPasteboard);
+                            match (after, &lazy) {
+                                (AfterPaste::KeepDictation, Some((_, text))) => {
+                                    // Written out, not left lazy: the text then
+                                    // outlives Hex, and the next paste snapshots
+                                    // it without asking Hex's main thread.
+                                    tracing::warn!(
+                                        "nothing read the paste; left the dictation on the clipboard"
+                                    );
+                                    if let Err(error) = write_clipboard_text(&pb, text, true) {
+                                        tracing::warn!(%error, "could not leave the dictation on the clipboard");
+                                    }
+                                }
+                                _ => {
+                                    if let Err(error) = restore_clipboard(&pb, &previous) {
+                                        tracing::warn!(%error, "could not restore clipboard after paste");
+                                    }
+                                }
+                            }
+                            true
                         }
+                        RestoreDecision::ChangedExternally => true,
+                        // A newer paste or capture owns the clipboard now; a
+                        // newer lazy paste replaces this supplier itself.
+                        RestoreDecision::Superseded | RestoreDecision::NothingToRestore => false,
+                    };
+                    if ours_is_gone && let Some((paste, _)) = &lazy {
+                        paste.release();
                     }
                 });
             },
@@ -524,17 +574,39 @@ pub(super) fn ensure_keystroke_access() -> Result<()> {
     Ok(())
 }
 
+/// What a paste's restore does once the paste is over.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AfterPaste {
+    /// Put the user's previous clipboard back.
+    Restore,
+    /// Nothing read the dictation: keep it on the clipboard instead.
+    KeepDictation,
+}
+
+/// A failed ⌘V or a plainly written paste restores on the timer, without
+/// waiting for a read. A lazily offered paste whose ⌘V went restores only if
+/// `read` hears the target ask for it, and otherwise keeps the dictation, so
+/// a late reader never gets the old clipboard.
+fn after_paste(posted: bool, lazy: bool, read: impl FnOnce() -> bool) -> AfterPaste {
+    if !posted || !lazy || read() {
+        AfterPaste::Restore
+    } else {
+        AfterPaste::KeepDictation
+    }
+}
+
 /// Posts ⌘V and schedules the restore, returning as soon as the key went.
 /// The settle window starts once the post returns, even a failed one, since a
 /// key that went may still be read: the next paste waits out what is left.
+/// `schedule_restore` learns whether the key went.
 fn complete_paste(
     settle: &mut PasteSettleGate,
     post_paste: impl FnOnce() -> Result<()>,
-    schedule_restore: impl FnOnce(),
+    schedule_restore: impl FnOnce(bool),
 ) -> Result<()> {
     let posted = post_paste();
     settle.posted(Instant::now());
-    schedule_restore();
+    schedule_restore(posted.is_ok());
     posted
 }
 
@@ -905,7 +977,10 @@ mod tests {
                     steps.borrow_mut().push("post");
                     Ok(())
                 },
-                || steps.borrow_mut().push("restore"),
+                |posted| {
+                    assert!(posted, "the ⌘V went");
+                    steps.borrow_mut().push("restore");
+                },
             )
             .map(|()| waited)
         };
@@ -924,6 +999,27 @@ mod tests {
     }
 
     #[test]
+    fn only_a_posted_lazy_paste_nothing_read_keeps_the_dictation() {
+        assert_eq!(
+            after_paste(true, true, || true),
+            AfterPaste::Restore,
+            "read"
+        );
+        assert_eq!(
+            after_paste(true, true, || false),
+            AfterPaste::KeepDictation,
+            "unread"
+        );
+        for (posted, lazy) in [(false, true), (true, false), (false, false)] {
+            assert_eq!(
+                after_paste(posted, lazy, || panic!("no read to wait for")),
+                AfterPaste::Restore,
+                "posted {posted}, lazy {lazy}"
+            );
+        }
+    }
+
+    #[test]
     fn restoration_is_scheduled_after_a_stalled_post_completes() {
         let mut settle = PasteSettleGate::default();
         let posted = Cell::new(false);
@@ -935,7 +1031,7 @@ mod tests {
                 posted.set(true);
                 Ok(())
             },
-            || restore_after_post.set(posted.get()),
+            |went| restore_after_post.set(went && posted.get()),
         )
         .unwrap();
 
@@ -953,7 +1049,10 @@ mod tests {
                 steps.borrow_mut().push("post");
                 Err(eyre!("post failed"))
             },
-            || steps.borrow_mut().push("restore"),
+            |posted| {
+                assert!(!posted, "a failed ⌘V is reported as not posted");
+                steps.borrow_mut().push("restore");
+            },
         );
 
         assert_eq!(result.unwrap_err().to_string(), "post failed");
@@ -1152,6 +1251,39 @@ mod tests {
                 .to_string(),
             "kept text"
         );
+    }
+
+    #[test]
+    fn a_promised_transcript_is_marked_transient_and_reports_its_read() {
+        let _test = PASTEBOARD_TEST.lock().unwrap();
+        let clipboard = NSPasteboard::pasteboardWithUniqueName();
+
+        let lazy = promise::offer_lazily(&clipboard, "the dictation").unwrap();
+
+        let types = clipboard
+            .types()
+            .unwrap()
+            .iter()
+            .map(|data_type| data_type.to_string())
+            .collect::<Vec<_>>();
+        for marker in CLIPBOARD_MANAGER_MARKERS {
+            assert!(types.iter().any(|t| t == marker), "{marker} in {types:?}");
+        }
+        assert!(lazy.asked.try_recv().is_err(), "nothing has read it yet");
+
+        assert_eq!(
+            clipboard
+                .stringForType(unsafe { NSPasteboardTypeString })
+                .unwrap()
+                .to_string(),
+            "the dictation"
+        );
+        assert!(promise::await_read(
+            &lazy.asked,
+            Instant::now() + Duration::from_secs(1),
+            || true
+        ));
+        lazy.release();
     }
 
     #[test]

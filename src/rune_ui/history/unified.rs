@@ -10,6 +10,7 @@ use crate::rune_ui::{
     captures::{self, Listed},
 };
 use rune::el;
+use rune_kit::{Menu as KitMenu, MenuItem, Placement};
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
@@ -403,7 +404,7 @@ fn empty(ui: &Ui, p: Paint) -> El {
             p,
             "history-empty",
             ld::HISTORY_ICON,
-            tr("History is off."),
+            tr("History is off"),
             Some(tr("Choose how long to keep dictations to see them here.")),
         )
     } else {
@@ -531,10 +532,10 @@ fn file_detail(ui: &Ui, p: Paint, entry: &Listed) -> El {
     let mut facts = Vec::new();
     if let Listed::Annotated(annotation) = entry {
         if let Some(app) = &annotation.app {
-            facts.push((tr("Application"), app.clone()));
+            facts.push((tr("Application"), app.clone(), None));
         }
         if let Some(sent) = &annotation.sent_to {
-            facts.push((tr("Sent to"), sent.clone()));
+            facts.push((tr("Sent to"), sent.clone(), None));
         }
     }
     body = body.child(ld::facts(p, facts));
@@ -566,7 +567,15 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     if ui.settings.capture.enabled || ui.settings.labs.screenshots {
         actions.push(types(ui, p, layer));
     }
-    actions.extend(header_actions(ui, p, layer));
+    let more = header_actions(ui, p);
+    if more.is_empty()
+        && let Some(menu) = actions.pop()
+    {
+        // Last in the header: its chevron, not its hover fill, ends on the
+        // page's edge, over the detail's last action.
+        actions.push(menu.mr(-8.0));
+    }
+    actions.extend(more);
     let all_rows = rows(ui);
     let n = all_rows.len();
     let searching = !ui.history.search.text.trim().is_empty();
@@ -587,7 +596,6 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                         title: e.title(),
                         meta: captures::meta(e),
                         meta_ink: None,
-                        note: None,
                         time: event_age(e.at_ms()),
                         hover: vec![captures::copy_action(ui, p, id, true)],
                         selected: picked,
@@ -619,7 +627,6 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                         // A cancelled dictation is History-only; its kind
                         // line says so, faint, under the words it kept.
                         meta_ink: e.cancelled.then(|| p.faint()),
-                        note: None,
                         time: event_age(e.timestamp_ms),
                         hover: vec![copy_action(ui, p, id, true)],
                         selected: ui.history.is_selected(id),
@@ -629,15 +636,6 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             }
         };
         list = list.child(el.position_in_set(i + 1, n));
-    }
-    if n == 0 {
-        list = list.child(ld::empty_state(
-            p,
-            "history-empty",
-            ld::HISTORY_ICON,
-            tr("No matching items"),
-            None,
-        ));
     }
     let search = TextInput::new(&ui.history.search)
         .placeholder(tr("Search history"))
@@ -658,12 +656,25 @@ pub(super) fn view(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     let detail = match picked {
         Some(entry) => file_detail(ui, p, entry),
         None if chosen => detail(ui, p, layer),
+        // Nothing matches: said once, where a meeting search says it.
+        None if n == 0 => ld::empty_state(
+            p,
+            "history-empty",
+            ld::SEARCH_ICON,
+            tr("No matching items"),
+            // The search hid them, or else the type filter did.
+            Some(if searching {
+                tr("Try another search")
+            } else {
+                tr("Try another type")
+            }),
+        ),
         None => ld::empty_state(
             p,
             "history-detail",
             ld::HISTORY_ICON,
-            tr("Select a history entry."),
-            None,
+            tr("Select a history entry"),
+            Some(tr("Its text and details show here")),
         ),
     };
     // One empty state for a History with nothing at all; every other state

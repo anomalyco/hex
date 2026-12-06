@@ -9,9 +9,39 @@ struct TypingLogsView: View {
     @State private var counts: [String: Int] = [:]
     @State private var confirmingDelete = false
 
+    #if HEX_RESEARCH
+    @State var researchSplit = PromptDrill.Split.train
+    @State private var researchPreview: ResearchPreviewItem?
+    @State private var researchError: String?
+    @State private var readingResearch = false
+    #endif
+
     var body: some View {
         NavigationStack {
             List {
+                #if HEX_RESEARCH
+                Section {
+                    Picker("Dataset split", selection: $researchSplit) {
+                        Text("Train").tag(PromptDrill.Split.train)
+                        Text("Holdout").tag(PromptDrill.Split.holdout)
+                    }
+                    Button("Drop last 60s session") {
+                        readingResearch = true
+                        researchError = nil
+                        Task {
+                            do { researchPreview = try await ResearchSession.lastMinute(split: researchSplit) }
+                            catch let failure as ResearchSieve.Failure { researchError = failure.localizedDescription }
+                            catch { researchError = "Couldn’t read the local session. Dismiss the keyboard and try again." }
+                            readingResearch = false
+                        }
+                    }
+                    .disabled(readingResearch)
+                    if readingResearch { ProgressView("Reading local touches…") }
+                    if let researchError { Text(researchError).foregroundStyle(.red) }
+                } footer: {
+                    Text("Preview the latest research keyboard session. Key codes and coordinates can reveal what you typed.")
+                }
+                #endif
                 Section {
                     if days.isEmpty {
                         Text("No logs yet")
@@ -58,6 +88,9 @@ struct TypingLogsView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear(perform: reload)
+        #if HEX_RESEARCH
+        .sheet(item: $researchPreview) { ResearchPreview(item: $0) }
+        #endif
     }
 
     private func row(_ day: TypingLogDay) -> some View {
@@ -136,6 +169,7 @@ enum ShareSheet {
     }
 }
 
+#if DEBUG
 /// `--snap-state experiments` (Settings › Labs) and `--snap-state typing-logs`
 /// (the Typing logs screen) on Simulator; pass `--experiment-typing-logs` to show it on.
 struct ExperimentsSnapshotStage: View {
@@ -160,3 +194,4 @@ struct ExperimentsSnapshotStage: View {
         }
     }
 }
+#endif

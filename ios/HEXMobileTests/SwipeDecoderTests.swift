@@ -197,6 +197,7 @@ final class SwipeDecoderTests: XCTestCase {
         let target = FixtureTextTarget()
         let defaults = UserDefaults(suiteName: "SwipeCoalesced-\(UUID().uuidString)")!
         let engine = FullKeyboardEngine(
+            suggestionExecution: .immediate,
             target: target,
             autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
         )
@@ -263,6 +264,7 @@ final class SwipeDecoderTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let target = FixtureTextTarget()
         let engine = FullKeyboardEngine(
+            suggestionExecution: .immediate,
             target: target,
             autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
         )
@@ -303,7 +305,7 @@ final class SwipeDecoderTests: XCTestCase {
         XCTAssertFalse(plCandidates.contains("dzień"), "skip bitset must filter blocked word on 150k-word model")
 
         let target = FixtureTextTarget()
-        let engine = FullKeyboardEngine(target: target, autocorrect: AutocorrectEngine())
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: AutocorrectEngine())
         engine.width = 402
         engine.orientation = .portrait
         engine.language = .english

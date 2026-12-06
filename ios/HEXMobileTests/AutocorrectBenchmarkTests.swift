@@ -53,7 +53,7 @@ final class AutocorrectBenchmarkTests: XCTestCase {
         checker.warmUp()
         let store = LearnedWordsStore(defaults: defaults)
         let autocorrect = AutocorrectEngine(checker: checker, learnedWords: store)
-        let engine = FullKeyboardEngine(target: target, autocorrect: autocorrect)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
         engine.width = width
         engine.language = language
         var now: TimeInterval = 1_000

@@ -59,11 +59,12 @@ impl ActivityLog {
         if !(0.0..=w).contains(&x_pt) || !(0.0..=h).contains(&y_pt) {
             return false;
         }
+        let (lw, lh) = frame.logical_size();
         let nx = round4(x_pt / w);
         let ny = round4(y_pt / h);
         if let Some(CursorSample(_, px, py)) = self.cursor.last() {
-            let dx = (nx - px) as f64 * w;
-            let dy = (ny - py) as f64 * h;
+            let dx = (nx - px) as f64 * lw;
+            let dy = (ny - py) as f64 * lh;
             if dx.hypot(dy) < CURSOR_MIN_MOVE_PT {
                 return false;
             }
@@ -223,6 +224,24 @@ pub fn filter_windows(
         });
     }
     out
+}
+
+/// `items` front to back by their windows' places in `raw` (the window server's list, front to
+/// back). ScreenCaptureKit documents no order for its windows, and can list a hidden window of
+/// an app (another Chrome profile) ahead of the one in front. Windows `raw` doesn't list keep
+/// their order, behind the rest.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn in_z_order<T>(
+    items: impl IntoIterator<Item = T>,
+    raw: &[RawWindow],
+    id: impl Fn(&T) -> u32,
+) -> Vec<T> {
+    let mut items: Vec<T> = items.into_iter().collect();
+    items.sort_by_cached_key(|item| {
+        let id = id(item);
+        raw.iter().position(|w| w.id == id).unwrap_or(usize::MAX)
+    });
+    items
 }
 
 /// Apps whose windows are macOS asking the user something, never what a capture is about:
@@ -415,9 +434,13 @@ pub fn snapshot(
 /// virtual desktop) or minimized windows have no alpha.
 #[cfg(target_os = "windows")]
 pub fn raw_windows() -> Vec<RawWindow> {
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_TRANSPARENT;
     let mut names: HashMap<u32, String> = HashMap::new();
     crate::win::top_level_windows()
         .into_iter()
+        // Click-through overlays (`WS_EX_TRANSPARENT`, such as Rune's `Hex ink` layer) pass all
+        // pointer input to the app beneath and never register `window_number` in `OWN_WINDOWS`.
+        .filter(|w| w.ex_style & WS_EX_TRANSPARENT.0 == 0)
         .map(|w| {
             let taskbar = matches!(w.class.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd");
             let owner = if taskbar {
@@ -440,7 +463,7 @@ pub fn raw_windows() -> Vec<RawWindow> {
                 3
             };
             RawWindow {
-                id: w.hwnd as u32,
+                id: (w.hwnd as usize) as u32,
                 pid: w.pid as i32,
                 owner,
                 title: w.title.clone(),
@@ -1058,5 +1081,21 @@ mod tests {
             settings[0].clone(),
         ];
         assert!(!macos_is_asking(&behind));
+    }
+
+    #[test]
+    fn windows_sort_front_to_back_by_the_window_servers_order() {
+        let window = |id| RawWindow {
+            id,
+            pid: 7,
+            owner: "Google Chrome".into(),
+            title: String::new(),
+            bounds: [0.0, 39.0, 1710.0, 1073.0],
+            layer: 0,
+            alpha: 1.0,
+        };
+        // The window server has 2 in front of 1; 9 isn't in its list.
+        let raw = [window(3), window(2), window(1)];
+        assert_eq!(in_z_order([9, 1, 2], &raw, |id| *id), vec![2, 1, 9]);
     }
 }

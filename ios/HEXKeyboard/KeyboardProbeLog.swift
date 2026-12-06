@@ -4,21 +4,25 @@ import os
 final class KeyboardProbeLog: @unchecked Sendable {
     static let shared = KeyboardProbeLog()
 
+    #if DEBUG
     private let logger = Logger(subsystem: "anomaly.hex.mobile.keyboard", category: "capture-probe")
     private let lock = NSLock()
     private let url = FileManager.default
         .containerURL(forSecurityApplicationGroupIdentifier: KeyboardBridge.appGroup)?
         .appendingPathComponent("keyboard-capture-probe.log")
+    #endif
 
     /// Past this size the log keeps only its newest `trimmedBytes`, so it never grows
     /// without limit in the App Group.
     static let maximumBytes: UInt64 = 512 * 1024
     static let trimmedBytes = 256 * 1024
 
-    func write(_ message: String) {
-        logger.notice("\(message, privacy: .public)")
+    func write(_ message: @autoclosure () -> String) {
+        #if DEBUG
+        let resolved = message()
+        logger.notice("\(resolved, privacy: .public)")
         guard let url else { return }
-        let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(resolved)\n"
         lock.withLock {
             if let handle = try? FileHandle(forWritingTo: url) {
                 let size = handle.seekToEndOfFile()
@@ -31,6 +35,7 @@ final class KeyboardProbeLog: @unchecked Sendable {
                 try? Data(line.utf8).write(to: url)
             }
         }
+        #endif
     }
 
     /// Keeps the newest `trimmedBytes`, from the first whole line in them.
@@ -44,6 +49,7 @@ final class KeyboardProbeLog: @unchecked Sendable {
     }
 
     static func memory() -> String {
+        #if DEBUG
         var info = task_vm_info_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
         let result = withUnsafeMutablePointer(to: &info) {
@@ -52,9 +58,11 @@ final class KeyboardProbeLog: @unchecked Sendable {
             }
         }
         let footprint = result == KERN_SUCCESS ? Double(info.phys_footprint) / 1_048_576 : -1
-        // The highest footprint this keyboard process has reached, for what iOS's limit saw.
         let peak = result == KERN_SUCCESS ? Double(info.ledger_phys_footprint_peak) / 1_048_576 : -1
         let available = Double(os_proc_available_memory()) / 1_048_576
         return String(format: "[footprint %.1f MB, peak %.1f MB, headroom %.1f MB]", footprint, peak, available)
+        #else
+        return ""
+        #endif
     }
 }

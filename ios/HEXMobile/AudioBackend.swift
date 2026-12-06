@@ -1,5 +1,6 @@
 import AVFAudio
 import Foundation
+import os
 
 nonisolated enum AudioSystemEvent: Equatable, Sendable {
     case interruptionBegan
@@ -80,16 +81,19 @@ final class RetiredRecorders {
 private final class RecorderCaptureAdapter: NSObject, ActiveAudioCapture, AVAudioRecorderDelegate {
     let url: URL
     private let recorder: AVAudioRecorder
+    private let onTeardown: @MainActor () -> Void
     private let onFinish: @MainActor (URL, Bool) -> Void
     private var explicitlyStopped = false
 
     init(
         url: URL,
         recorder: AVAudioRecorder,
+        onTeardown: @escaping @MainActor () -> Void,
         onFinish: @escaping @MainActor (URL, Bool) -> Void
     ) {
         self.url = url
         self.recorder = recorder
+        self.onTeardown = onTeardown
         self.onFinish = onFinish
         super.init()
         recorder.delegate = self
@@ -118,6 +122,7 @@ private final class RecorderCaptureAdapter: NSObject, ActiveAudioCapture, AVAudi
         explicitlyStopped = true
         recorder.delegate = nil
         recorder.stop()
+        onTeardown()
         // The controller drops this capture next; its queue may still be calling back.
         RetiredRecorders.shared.hold(recorder)
     }
@@ -128,6 +133,7 @@ private final class RecorderCaptureAdapter: NSObject, ActiveAudioCapture, AVAudi
     ) {
         Task { @MainActor [weak self] in
             guard let self, !self.explicitlyStopped else { return }
+            self.onTeardown()
             self.onFinish(self.url, flag)
         }
     }
@@ -135,10 +141,16 @@ private final class RecorderCaptureAdapter: NSObject, ActiveAudioCapture, AVAudi
 
 @MainActor
 final class SystemAudioManager: AudioManaging {
+    private static let log = Logger(subsystem: "anomaly.hex.mobile", category: "audio")
     private let session: any AudioSessionControlling
     private let voiceIsolation: VoiceIsolationSettings
     private var engine = AVAudioEngine()
     private var tapInstalled = false
+    private var suppressedAlertInterruptions = false
+    private var activeCaptureToken: UInt64 = 0
+    private var lastHighQualityBluetoothInputUID: String?
+    private var routeAddedNewDevice = false
+    private var fellBackFromHighQualityBluetooth = false
     nonisolated(unsafe) private var observers: [NSObjectProtocol] = []
 
     var onSystemEvent: ((AudioSystemEvent) -> Void)?
@@ -217,8 +229,26 @@ final class SystemAudioManager: AudioManaging {
         engine.reset()
     }
 
+    private func resetAlertInterruptionPreference() {
+        guard suppressedAlertInterruptions else { return }
+        suppressedAlertInterruptions = false
+        if #available(iOS 26.0, *) {
+            try? session.setPrefersNoInterruptionsFromSystemAlerts(false)
+        }
+    }
+
+    private func teardownCapture(token: UInt64) {
+        guard activeCaptureToken == token else { return }
+        resetAlertInterruptionPreference()
+    }
+
     func deactivateSession() {
+        activeCaptureToken &+= 1
         stopKeepalive()
+        lastHighQualityBluetoothInputUID = nil
+        routeAddedNewDevice = false
+        fellBackFromHighQualityBluetooth = false
+        resetAlertInterruptionPreference()
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
     }
 
@@ -227,6 +257,8 @@ final class SystemAudioManager: AudioManaging {
         maxDuration: TimeInterval,
         microphone: MicrophoneChoice
     ) throws -> any ActiveAudioCapture {
+        activeCaptureToken &+= 1
+        let captureToken = activeCaptureToken
         stopKeepalive()
         try configureAudioSession(recordingFrom: microphone)
 
@@ -238,7 +270,13 @@ final class SystemAudioManager: AudioManaging {
             AVLinearPCMIsBigEndianKey: false,
             AVLinearPCMIsFloatKey: false,
         ]
-        let recorder = try AVAudioRecorder(url: url, settings: settings)
+        let recorder: AVAudioRecorder
+        do {
+            recorder = try AVAudioRecorder(url: url, settings: settings)
+        } catch {
+            resetAlertInterruptionPreference()
+            throw error
+        }
         recorder.isMeteringEnabled = true
         recorder.prepareToRecord()
         guard recorder.record(forDuration: maxDuration) else {
@@ -246,13 +284,28 @@ final class SystemAudioManager: AudioManaging {
             // The recorder's queue made it this far and is still winding down: freeing the
             // recorder here crashed Hex on the queue's thread.
             recorder.stop()
+            resetAlertInterruptionPreference()
             RetiredRecorders.shared.hold(recorder)
             throw CocoaError(.fileWriteUnknown)
         }
 
-        return RecorderCaptureAdapter(url: url, recorder: recorder) { [weak self] finishedURL, ok in
-            self?.onUnexpectedCaptureEnd?(finishedURL, ok)
+        if #available(iOS 26.0, *),
+           MicrophoneRoute.usesHighQualityBluetooth(allowingBluetooth: microphone.allowsBluetooth, voiceIsolation: voiceIsolation.isEnabled),
+           let highQualityEnabled = session.isBluetoothHighQualityRecordingEnabled {
+            let portRaw = session.currentInputs.first?.port.rawValue ?? "default"
+            Self.log.notice(
+                "Bluetooth capture port=\(portRaw, privacy: .public) highQualityRecording.isEnabled=\(highQualityEnabled, privacy: .public)"
+            )
         }
+
+        return RecorderCaptureAdapter(
+            url: url,
+            recorder: recorder,
+            onTeardown: { [weak self] in self?.teardownCapture(token: captureToken) },
+            onFinish: { [weak self] finishedURL, ok in
+                self?.onUnexpectedCaptureEnd?(finishedURL, ok)
+            }
+        )
     }
 
     /// Captures and the warm keepalive record alongside other audio: `.mixWithOthers` never
@@ -262,9 +315,10 @@ final class SystemAudioManager: AudioManaging {
     /// A dictation records from Settings › Microphone's input for this route
     /// (`MicrophoneRoute.capture`): with Automatic (the default) a wired headset's
     /// microphone, the car's in CarPlay, else the iPhone's; Bluetooth hands-free microphones
-    /// only with Bluetooth, the one choice that adds `.allowBluetoothHFP`. The keepalive
-    /// (`choice` nil) stays on the iPhone's microphone without HFP, so a warm session never
-    /// holds a car or headset in call audio between dictations. The input is always set,
+    /// only with Bluetooth, the one choice that adds `.allowBluetoothHFP` (and on iOS 26+
+    /// without Voice Isolation, `.bluetoothHighQualityRecording` in `.default` mode). The
+    /// keepalive (`choice` nil) stays on the iPhone's microphone without HFP, so a warm session
+    /// never holds a car or headset in call audio between dictations. The input is always set,
     /// never left to an earlier preference or to iOS, which routes HFP and CarPlay first.
     ///
     /// No preferred sample rate: `.playAndRecord` runs the microphone and the output at one
@@ -273,30 +327,88 @@ final class SystemAudioManager: AudioManaging {
     /// at its end. The hardware keeps its own rate: the recorder writes 16 kHz itself, and the
     /// keepalive taps whatever format the hardware reports.
     ///
-    /// Labs › Voice isolation is the one exception to `.measurement`: with it on the
-    /// session records in `.voiceChat` mode, whose voice processing lets Control Center's Mic
-    /// Mode offer Voice Isolation while Hex records. Off, the mode and every option are exactly
-    /// as before, so Hex records as it always has.
+    /// Labs › Voice isolation records in `.voiceChat` mode, whose voice processing lets
+    /// Control Center's Mic Mode offer Voice Isolation while Hex records; high-quality
+    /// Bluetooth recording on iOS 26+ uses `.default` mode (the only mode it supports), and
+    /// every other path keeps `.measurement`.
     ///
     /// The category is set only when it changes: on iOS 27 setting it again, even unchanged,
     /// while Hex is in the background asks iOS to interrupt others, which it refuses there
     /// ("can't stop others because it is in the background"), so a warm session's dictation
     /// failed with "Another app is using audio" (cannotInterruptOthers, TestFlight build 129).
     func configureAudioSession(recordingFrom choice: MicrophoneChoice?) throws {
-        let options = MicrophoneRoute.categoryOptions(allowingBluetooth: choice?.allowsBluetooth ?? false)
-        let mode: AVAudioSession.Mode = voiceIsolation.isEnabled ? .voiceChat : .measurement
-        // `.voiceChat` adds `.allowBluetoothHFP` itself, so comparing the raw
-        // options would see a change on every recording and set the category
-        // again — the TestFlight 129 background cannotInterruptOthers failure.
-        let implicit: AVAudioSession.CategoryOptions = mode == .voiceChat ? [.allowBluetoothHFP] : []
+        let allowingBluetooth = choice?.allowsBluetooth ?? false
+        let voiceIsolationEnabled = voiceIsolation.isEnabled
+        let wantsHighQualityBluetooth = MicrophoneRoute.usesHighQualityBluetooth(
+            allowingBluetooth: allowingBluetooth,
+            voiceIsolation: voiceIsolationEnabled
+        )
+        if !wantsHighQualityBluetooth {
+            lastHighQualityBluetoothInputUID = nil
+            fellBackFromHighQualityBluetooth = false
+        }
+        let currentBluetoothUID = wantsHighQualityBluetooth
+            ? MicrophoneRoute.capture(.bluetooth, from: session.microphones)?.uid
+            : nil
+        let sameSettledBluetoothDevice = wantsHighQualityBluetooth
+            && !routeAddedNewDevice
+            && lastHighQualityBluetoothInputUID != nil
+            && currentBluetoothUID == lastHighQualityBluetoothInputUID
+
+        var effectiveHighQuality = wantsHighQualityBluetooth && !(sameSettledBluetoothDevice && fellBackFromHighQualityBluetooth)
+        let options = MicrophoneRoute.categoryOptions(
+            allowingBluetooth: allowingBluetooth,
+            voiceIsolation: voiceIsolationEnabled,
+            highQualityAvailable: effectiveHighQuality
+        )
+        let mode = MicrophoneRoute.mode(
+            allowingBluetooth: allowingBluetooth,
+            voiceIsolation: voiceIsolationEnabled,
+            highQualityAvailable: effectiveHighQuality
+        )
+        // `.voiceChat` adds `.allowBluetoothHFP` itself. On iOS 26+, a non-HQ Bluetooth car kit
+        // may strip `.bluetoothHighQualityRecording` from `categoryOptions` while keeping
+        // `.default` mode: tolerate that omission ONLY while staying on the same Bluetooth input
+        // so switching from a car kit to AirPods re-applies `setCategory` instead of pinning HFP.
+        var implicit: AVAudioSession.CategoryOptions = mode == .voiceChat ? [.allowBluetoothHFP] : []
+        if #available(iOS 26.0, *), effectiveHighQuality, sameSettledBluetoothDevice {
+            implicit.insert(.bluetoothHighQualityRecording)
+        }
         if session.category != .playAndRecord || session.mode != mode
             || session.categoryOptions.subtracting(implicit) != options.subtracting(implicit) {
-            try session.setCategory(.playAndRecord, mode: mode, options: options)
+            routeAddedNewDevice = false
+            do {
+                try session.setCategory(.playAndRecord, mode: mode, options: options)
+                fellBackFromHighQualityBluetooth = false
+            } catch where effectiveHighQuality {
+                let fallbackMode = MicrophoneRoute.mode(
+                    allowingBluetooth: allowingBluetooth,
+                    voiceIsolation: false,
+                    highQualityAvailable: false
+                )
+                let fallbackOptions = MicrophoneRoute.categoryOptions(
+                    allowingBluetooth: allowingBluetooth,
+                    voiceIsolation: false,
+                    highQualityAvailable: false
+                )
+                try session.setCategory(.playAndRecord, mode: fallbackMode, options: fallbackOptions)
+                effectiveHighQuality = false
+                fellBackFromHighQualityBluetooth = true
+            }
         }
         try session.setActive(true, options: [])
         try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+        if #available(iOS 26.0, *), effectiveHighQuality {
+            try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
+            suppressedAlertInterruptions = true
+        } else {
+            resetAlertInterruptionPreference()
+        }
         let inputs = session.microphones
         let input = choice.map { MicrophoneRoute.capture($0, from: inputs) } ?? MicrophoneRoute.keepalive(from: inputs)
+        if wantsHighQualityBluetooth {
+            lastHighQualityBluetoothInputUID = input?.uid
+        }
         try? session.prefer(input)
     }
 
@@ -376,6 +488,7 @@ final class SystemAudioManager: AudioManaging {
                         )
                         self.onSystemEvent?(.routeOldDeviceUnavailable(lostInput: lostInput))
                     case .newDeviceAvailable:
+                        self.routeAddedNewDevice = true
                         self.onSystemEvent?(.routeNewDeviceAvailable)
                     default:
                         break
@@ -393,6 +506,10 @@ final class SystemAudioManager: AudioManaging {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.tapInstalled = false
+                    self.suppressedAlertInterruptions = false
+                    self.lastHighQualityBluetoothInputUID = nil
+                    self.routeAddedNewDevice = false
+                    self.fellBackFromHighQualityBluetooth = false
                     self.engine = AVAudioEngine()
                     self.onSystemEvent?(.mediaServicesReset)
                 }

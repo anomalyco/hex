@@ -1,52 +1,165 @@
 //! Shift-to-Annotate guard for Labs › Unified capture (macOS).
 //!
-//! Runs on every modifier flags change while the lab is enabled so a Shift
-//! held as part of the opening shortcut (`⌘⇧4` / `⌘⇧5`) sets `await_release`
-//! and cannot fire Annotate until Shift is released and pressed alone again.
+//! Requires a brief bare-Shift hold (`HOLD`, 150 ms) with no other modifiers
+//! (`⌘`, `⌥`, `⌃`, `Fn`) and no keys or area drags arriving meanwhile, so
+//! pressing `⇧` slightly ahead of `⌘⇧4`/`⌘⇧5`/`⌘⇧6` or `Shift+Tab` never
+//! hijacks into Annotate.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-/// `kCGEventFlagMaskShift`.
-const SHIFT_MASK: u64 = 1 << 17;
-/// Control, Option, and Command in CGEvent flags.
-const OTHER_MODIFIERS_MASK: u64 = (1 << 18) | (1 << 19) | (1 << 20);
+use crate::app_settings::{
+    COMMAND_KEY_MASK, CONTROL_KEY_MASK, FUNCTION_KEY_MASK, OPTION_KEY_MASK, SHIFT_KEY_MASK,
+};
+
+/// Bare-Shift hold duration required before launching Shift-to-Annotate,
+/// disambiguating deliberate hold-to-annotate from Shift-leading chords.
+pub(super) const HOLD: Duration = Duration::from_millis(150);
+
+/// Control, Option, Command, and Function/Globe in CGEvent flags.
+const OTHER_MODIFIERS_MASK: u64 =
+    CONTROL_KEY_MASK | OPTION_KEY_MASK | COMMAND_KEY_MASK | FUNCTION_KEY_MASK;
 
 /// Whether an area drag is currently in progress in the unified picker.
 static PICKER_DRAGGING: AtomicBool = AtomicBool::new(false);
 static WATCH: Mutex<ShiftWatch> = Mutex::new(ShiftWatch::new());
 
+struct HoldTimer {
+    pending: Mutex<Option<(u64, Instant)>>,
+    wake: Condvar,
+}
+
+static TIMER: OnceLock<Option<Arc<HoldTimer>>> = OnceLock::new();
+
+fn timer() -> Option<&'static Arc<HoldTimer>> {
+    TIMER
+        .get_or_init(|| {
+            let state = Arc::new(HoldTimer {
+                pending: Mutex::new(None),
+                wake: Condvar::new(),
+            });
+            let worker = Arc::clone(&state);
+            std::thread::Builder::new()
+                .name("hex-shift-hold".into())
+                .spawn(move || run_hold_timer(&worker))
+                .inspect_err(|error| {
+                    tracing::warn!(%error, "could not spawn Shift-to-Annotate hold timer");
+                })
+                .ok()?;
+            Some(state)
+        })
+        .as_ref()
+}
+
+fn run_hold_timer(timer: &HoldTimer) {
+    let mut guard = timer.pending.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        let Some((token, deadline)) = *guard else {
+            guard = timer.wake.wait(guard).unwrap_or_else(|e| e.into_inner());
+            continue;
+        };
+        let now = Instant::now();
+        if now < deadline {
+            let (next, _) = timer
+                .wake
+                .wait_timeout(guard, deadline - now)
+                .unwrap_or_else(|e| e.into_inner());
+            guard = next;
+            continue;
+        }
+        *guard = None;
+        drop(guard);
+        super::on_shift_hold(token);
+        guard = timer.pending.lock().unwrap_or_else(|e| e.into_inner());
+    }
+}
+
+fn schedule_hold(next: Option<(u64, Instant)>) {
+    match next {
+        Some(target) => {
+            if let Some(t) = timer() {
+                *t.pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(target);
+                t.wake.notify_one();
+            }
+        }
+        None => {
+            if let Some(Some(t)) = TIMER.get() {
+                let mut pending = t.pending.lock().unwrap_or_else(|e| e.into_inner());
+                if pending.take().is_some() {
+                    t.wake.notify_one();
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn set_dragging(dragging: bool) {
     PICKER_DRAGGING.store(dragging, Ordering::Release);
+    if dragging {
+        WATCH
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .cancel_on_activity();
+        schedule_hold(None);
+    }
 }
 
 pub(super) fn is_dragging() -> bool {
     PICKER_DRAGGING.load(Ordering::Acquire)
 }
 
-/// Seeds the guard when the unified picker opens so a Shift already held at
-/// open time (for example from the opening shortcut or before the lab was
-/// enabled) requires a full release before bare Shift can fire Annotate.
+/// Cancels any pending bare-Shift hold when any non-modifier key is pressed
+/// (such as `Shift+Tab`), requiring a full Shift release before Annotate can arm.
+pub(super) fn note_key_down() {
+    WATCH
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .cancel_on_activity();
+    schedule_hold(None);
+}
+
+/// Seeds the guard when the unified picker opens (or tap resets) so a Shift
+/// already held requires a full release before bare Shift can fire Annotate.
 pub(super) fn arm(current_flags: u64) {
     WATCH
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .arm(current_flags);
+    schedule_hold(None);
 }
 
-/// Processes a CGEvent modifier flags update. Returns `true` when Shift alone
-/// was freshly pressed while `ready` is true.
-pub(super) fn watch_flags(flags: u64, ready: bool) -> bool {
+/// Processes a normalized CGEvent modifier flags update on the tap thread.
+/// Schedules or cancels the off-thread `HOLD` check without blocking the tap.
+pub(super) fn watch_flags(flags: u64, ready: bool) {
+    let now = Instant::now();
+    let (started, active) = {
+        let mut watch = WATCH.lock().unwrap_or_else(|e| e.into_inner());
+        let started = watch.update(flags, ready, now);
+        (started, watch.has_hold())
+    };
+    if let Some(target) = started {
+        schedule_hold(Some(target));
+    } else if !active {
+        schedule_hold(None);
+    }
+}
+
+/// Completes a scheduled bare-Shift hold `token` on the timer thread once `HOLD`
+/// has elapsed and `flags` / `ready` still confirm pure Shift alone.
+pub(super) fn complete_hold(token: u64, flags: u64, ready: bool) -> bool {
     WATCH
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .update(flags, ready)
+        .complete(token, flags, ready, Instant::now())
 }
 
 #[derive(Default)]
 pub(super) struct ShiftWatch {
     await_release: bool,
     was_pure: bool,
+    token: u64,
+    hold: Option<(u64, Instant)>,
 }
 
 impl ShiftWatch {
@@ -54,21 +167,77 @@ impl ShiftWatch {
         Self {
             await_release: false,
             was_pure: false,
+            token: 0,
+            hold: None,
+        }
+    }
+
+    pub(super) fn has_hold(&self) -> bool {
+        self.hold.is_some()
+    }
+
+    fn cancel_hold(&mut self) {
+        if self.hold.take().is_some() {
+            self.token += 1;
         }
     }
 
     pub(super) fn arm(&mut self, current_flags: u64) {
-        self.await_release = current_flags & SHIFT_MASK != 0;
+        self.await_release = current_flags & SHIFT_KEY_MASK != 0;
         self.was_pure = false;
+        self.cancel_hold();
     }
 
-    pub(super) fn update(&mut self, flags: u64, ready: bool) -> bool {
-        let shift = flags & SHIFT_MASK != 0;
+    pub(super) fn cancel_on_activity(&mut self) {
+        if self.was_pure || self.hold.is_some() {
+            self.await_release = true;
+            self.was_pure = false;
+        }
+        self.cancel_hold();
+    }
+
+    /// Updates modifier state at `now`. Returns `Some((token, deadline))` when
+    /// a fresh bare-Shift hold begins while `ready` is true.
+    pub(super) fn update(
+        &mut self,
+        flags: u64,
+        ready: bool,
+        now: Instant,
+    ) -> Option<(u64, Instant)> {
+        let shift = flags & SHIFT_KEY_MASK != 0;
         let other = flags & OTHER_MODIFIERS_MASK != 0;
         let pure = scrawl_capture::capture::pure_shift_state(shift, other, &mut self.await_release);
         let rising = pure && !self.was_pure;
         self.was_pure = pure;
-        if rising && ready {
+        if !pure || !ready {
+            self.cancel_hold();
+            return None;
+        }
+        if rising {
+            self.token += 1;
+            let token = self.token;
+            self.hold = Some((token, now));
+            Some((token, now + HOLD))
+        } else {
+            None
+        }
+    }
+
+    /// Fires Annotate once `token` is still pending at `now >= started + HOLD`
+    /// and `flags` / `ready` still show bare Shift held alone.
+    pub(super) fn complete(&mut self, token: u64, flags: u64, ready: bool, now: Instant) -> bool {
+        let Some((active, started)) = self.hold else {
+            return false;
+        };
+        if active != token || now.saturating_duration_since(started) < HOLD {
+            return false;
+        }
+        let shift = flags & SHIFT_KEY_MASK != 0;
+        let other = flags & OTHER_MODIFIERS_MASK != 0;
+        let pure = scrawl_capture::capture::pure_shift_state(shift, other, &mut self.await_release);
+        self.was_pure = pure;
+        self.hold = None;
+        if pure && ready {
             self.await_release = true;
             true
         } else {
@@ -80,110 +249,129 @@ impl ShiftWatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app_settings::RecordKind;
 
-    const CMD: u64 = 1 << 20;
-    const OPT: u64 = 1 << 19;
+    const CMD: u64 = COMMAND_KEY_MASK;
+    const OPT: u64 = OPTION_KEY_MASK;
 
     #[test]
-    fn opening_chord_shift_cannot_fire_until_released_and_pressed_alone() {
+    fn bare_shift_requires_hold_and_cancels_on_chord_modifiers_fn_key_or_early_release() {
+        let t0 = Instant::now();
         let mut watch = ShiftWatch::new();
-        // User presses Cmd+Shift+4 before picker opens.
-        assert!(!watch.update(CMD, false));
-        assert!(!watch.update(CMD | SHIFT_MASK, false));
-        // Picker opens; user releases Cmd while still holding Shift.
-        assert!(!watch.update(SHIFT_MASK, true));
-        // User releases Shift.
-        assert!(!watch.update(0, true));
-        // Fresh pure Shift press fires Annotate.
-        assert!(watch.update(SHIFT_MASK, true));
-        // Still held does not fire twice.
-        assert!(!watch.update(SHIFT_MASK, true));
+
+        // Pressing Shift slightly ahead of Cmd+Shift+4 does NOT fire at 0 ms,
+        // and Cmd arriving 20 ms later cancels the hold and blocks the release tail.
+        let (tok, _) = watch
+            .update(SHIFT_KEY_MASK, true, t0)
+            .expect("hold starts on bare Shift");
+        assert!(!watch.complete(tok, SHIFT_KEY_MASK, true, t0 + Duration::from_millis(20)));
+        assert_eq!(
+            watch.update(CMD | SHIFT_KEY_MASK, true, t0 + Duration::from_millis(20)),
+            None
+        );
+        assert!(!watch.has_hold());
+        assert!(!watch.complete(tok, SHIFT_KEY_MASK, true, t0 + HOLD));
+        // Cmd lifts first while Shift stays held: still blocked until full Shift release.
+        assert_eq!(watch.update(SHIFT_KEY_MASK, true, t0 + HOLD), None);
+        assert_eq!(
+            watch.update(0, true, t0 + HOLD + Duration::from_millis(10)),
+            None
+        );
+
+        // Fn+Shift (`FUNCTION_KEY_MASK`) never arms or completes a bare-Shift hold.
+        assert_eq!(
+            watch.update(FUNCTION_KEY_MASK | SHIFT_KEY_MASK, true, t0),
+            None
+        );
+        assert_eq!(watch.update(SHIFT_KEY_MASK, true, t0), None);
+        assert_eq!(watch.update(0, true, t0), None);
+
+        // Shift+Tab: pressing a non-modifier key during the hold cancels it and
+        // requires releasing Shift before bare Shift can arm again.
+        let (tab_tok, _) = watch.update(SHIFT_KEY_MASK, true, t0).unwrap();
+        watch.cancel_on_activity();
+        assert!(!watch.has_hold());
+        assert!(!watch.complete(tab_tok, SHIFT_KEY_MASK, true, t0 + HOLD));
+        assert_eq!(watch.update(SHIFT_KEY_MASK, true, t0 + HOLD), None);
+        assert_eq!(watch.update(0, true, t0 + HOLD), None);
+
+        // Quick tap (< 150 ms) cancels on release without firing.
+        let (tap_tok, _) = watch.update(SHIFT_KEY_MASK, true, t0).unwrap();
+        assert_eq!(watch.update(0, true, t0 + Duration::from_millis(80)), None);
+        assert!(!watch.complete(tap_tok, 0, true, t0 + HOLD));
+
+        // Clean bare-Shift hold >= 150 ms fires exactly once.
+        let (hold_tok, deadline) = watch.update(SHIFT_KEY_MASK, true, t0).unwrap();
+        assert_eq!(deadline, t0 + HOLD);
+        assert!(watch.complete(hold_tok, SHIFT_KEY_MASK, true, deadline));
+        assert!(!watch.complete(hold_tok, SHIFT_KEY_MASK, true, deadline));
+        assert_eq!(watch.update(SHIFT_KEY_MASK, true, deadline), None);
     }
 
     #[test]
-    fn shift_pressed_before_command_in_chord_still_blocks_release_tail() {
+    fn opening_chord_and_arm_block_until_released_and_held_alone() {
+        let t0 = Instant::now();
         let mut watch = ShiftWatch::new();
-        // Shift down before Cmd while picker is closed.
-        assert!(!watch.update(SHIFT_MASK, false));
-        assert!(!watch.update(CMD | SHIFT_MASK, false));
-        // Picker opens, Cmd lifts before Shift.
-        assert!(!watch.update(SHIFT_MASK, true));
-        assert!(!watch.update(0, true));
-        assert!(watch.update(SHIFT_MASK, true));
-    }
+        assert_eq!(watch.update(CMD, false, t0), None);
+        assert_eq!(watch.update(CMD | SHIFT_KEY_MASK, false, t0), None);
+        assert_eq!(watch.update(SHIFT_KEY_MASK, true, t0), None);
+        assert_eq!(watch.update(0, true, t0), None);
+        let (tok, at) = watch.update(SHIFT_KEY_MASK, true, t0).unwrap();
+        assert!(watch.complete(tok, SHIFT_KEY_MASK, true, at));
 
-    #[test]
-    fn shift_held_when_not_ready_or_during_drag_does_not_fire() {
-        let mut watch = ShiftWatch::new();
-        // Held while dragging (ready = false).
-        assert!(!watch.update(SHIFT_MASK, false));
-        // Drag ends (ready = true), redundant flags event while still held.
-        assert!(!watch.update(SHIFT_MASK, true));
-        // Released, then pressed cleanly.
-        assert!(!watch.update(0, true));
-        assert!(watch.update(SHIFT_MASK, true));
-    }
+        // Held while dragging (`ready = false`) never arms.
+        let mut drag_watch = ShiftWatch::new();
+        assert_eq!(drag_watch.update(SHIFT_KEY_MASK, false, t0), None);
+        assert_eq!(drag_watch.update(SHIFT_KEY_MASK, true, t0), None);
+        assert_eq!(drag_watch.update(0, true, t0), None);
+        assert!(drag_watch.update(SHIFT_KEY_MASK, true, t0).is_some());
 
-    #[test]
-    fn shift_with_another_modifier_never_fires() {
-        let mut watch = ShiftWatch::new();
-        assert!(!watch.update(OPT | SHIFT_MASK, true));
-        assert!(!watch.update(SHIFT_MASK, true));
-        assert!(!watch.update(0, true));
-        assert!(watch.update(SHIFT_MASK, true));
-    }
+        // Shift with Option never arms.
+        let mut opt_watch = ShiftWatch::new();
+        assert_eq!(opt_watch.update(OPT | SHIFT_KEY_MASK, true, t0), None);
+        assert_eq!(opt_watch.update(SHIFT_KEY_MASK, true, t0), None);
+        assert_eq!(opt_watch.update(0, true, t0), None);
+        assert!(opt_watch.update(SHIFT_KEY_MASK, true, t0).is_some());
 
-    #[test]
-    fn arm_with_shift_already_held_blocks_until_released_and_pressed_alone() {
-        // Picker opens while Shift alone was already held (no prior flags events seen).
-        let mut watch = ShiftWatch::new();
-        watch.arm(SHIFT_MASK);
-        assert!(!watch.update(SHIFT_MASK, true));
-        assert!(!watch.update(0, true));
-        assert!(watch.update(SHIFT_MASK, true));
-
-        // Picker opens while Cmd+Shift is held; Cmd lifts first, Shift stays held.
-        let mut watch = ShiftWatch::new();
-        watch.arm(CMD | SHIFT_MASK);
-        assert!(!watch.update(SHIFT_MASK, true));
-        assert!(!watch.update(0, true));
-        assert!(watch.update(SHIFT_MASK, true));
-
-        // Picker opens with no Shift held: a fresh bare Shift fires immediately.
-        let mut watch = ShiftWatch::new();
-        watch.arm(0);
-        assert!(watch.update(SHIFT_MASK, true));
+        // `arm` with Shift already held blocks until full release.
+        let mut armed = ShiftWatch::new();
+        armed.arm(SHIFT_KEY_MASK);
+        assert_eq!(armed.update(SHIFT_KEY_MASK, true, t0), None);
+        assert_eq!(armed.update(0, true, t0), None);
+        let (tok2, at2) = armed.update(SHIFT_KEY_MASK, true, t0).unwrap();
+        assert!(armed.complete(tok2, SHIFT_KEY_MASK, true, at2));
     }
 
     #[test]
     fn cancel_vs_open_race_cannot_leave_shift_firing() {
-        use super::super::picker::{Front, PermissionOutcome, PickMode, Purpose};
+        use super::super::picker::{Front, PermissionOutcome, Purpose};
 
+        let t0 = Instant::now();
         let mut front = Front::new();
         let mut watch = ShiftWatch::new();
-        let id = front.begin_picker(Purpose::Shot, PickMode::Area).unwrap();
-        // Cancel lands before permission finishes.
+        let id = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
         assert_eq!(front.cancel_picker(), Some(id));
         assert_eq!(
-            front.picker_permission(id, true, true),
+            front.picker_permission(id, true, true, true),
             PermissionOutcome::Stale
         );
-        // Front is Closed, so unified_ready is false and bare Shift cannot fire.
-        assert!(!front.unified_ready(|| false));
-        assert!(!watch.update(SHIFT_MASK, front.unified_ready(|| false)));
-        assert!(!watch.update(0, front.unified_ready(|| false)));
-        assert!(!watch.update(SHIFT_MASK, front.unified_ready(|| false)));
+        assert!(!front.unified_ready());
+        assert_eq!(
+            watch.update(SHIFT_KEY_MASK, front.unified_ready(), t0),
+            None
+        );
 
-        // Open completes cleanly, then cancel closes it before Shift is pressed.
-        let id2 = front.begin_picker(Purpose::Shot, PickMode::Area).unwrap();
+        let id2 = front.begin_picker(Purpose::Shot, RecordKind::Area).unwrap();
         assert!(matches!(
-            front.picker_permission(id2, true, true),
+            front.picker_permission(id2, true, true, true),
             PermissionOutcome::Allowed(_)
         ));
         watch.arm(0);
-        assert!(front.unified_ready(|| false));
+        let (tok, at) = watch
+            .update(SHIFT_KEY_MASK, front.unified_ready(), t0)
+            .unwrap();
         assert_eq!(front.cancel_picker(), Some(id2));
-        assert!(!front.unified_ready(|| false));
-        assert!(!watch.update(SHIFT_MASK, front.unified_ready(|| false)));
+        assert!(!front.unified_ready());
+        assert!(!watch.complete(tok, SHIFT_KEY_MASK, front.unified_ready(), at));
     }
 }

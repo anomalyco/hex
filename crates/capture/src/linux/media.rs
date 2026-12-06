@@ -4,7 +4,9 @@
 
 use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -41,10 +43,26 @@ fn spawn(mut command: Command) -> Result<Child> {
         .context("Linux captures need ffmpeg (install the ffmpeg package)")
 }
 
+fn wait_bounded(child: &mut Child, timeout: Duration) -> std::io::Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+}
+
 /// A running `ffmpeg` that writes a movie from what its stdin receives.
 pub struct Writer {
     child: Child,
     stdin: Option<ChildStdin>,
+    errors: Option<JoinHandle<String>>,
 }
 
 impl Writer {
@@ -89,17 +107,31 @@ impl Writer {
             use std::os::fd::AsRawFd as _;
             unsafe { libc::fcntl(stdin.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20) };
         }
-        Ok(Self { child, stdin })
+        // Drain stderr concurrently so ffmpeg warnings never block while stdin writes frames.
+        let errors = child.stderr.take().map(|mut stderr| {
+            std::thread::spawn(move || {
+                let mut text = String::new();
+                let _ = stderr.read_to_string(&mut text);
+                text
+            })
+        });
+        Ok(Self {
+            child,
+            stdin,
+            errors,
+        })
     }
 
-    /// Closes the input and waits for the movie to be written.
+    /// Closes the input and waits (bounded) for the movie to be written.
     pub fn finish(mut self) -> Result<()> {
         drop(self.stdin.take());
-        let mut errors = String::new();
-        if let Some(mut stderr) = self.child.stderr.take() {
-            let _ = stderr.read_to_string(&mut errors);
-        }
-        let status = self.child.wait()?;
+        let status = wait_bounded(&mut self.child, Duration::from_secs(30))?
+            .context("ffmpeg timed out finishing the recording")?;
+        let errors = self
+            .errors
+            .take()
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
         ensure!(status.success(), "ffmpeg failed: {}", errors.trim());
         Ok(())
     }
@@ -121,21 +153,37 @@ impl Write for Writer {
 impl Drop for Writer {
     fn drop(&mut self) {
         drop(self.stdin.take());
-        let _ = self.child.wait();
+        let _ = wait_bounded(&mut self.child, Duration::from_secs(2));
+        if let Some(errors) = self.errors.take() {
+            let _ = errors.join();
+        }
     }
 }
 
-fn output(command: &mut Command) -> Result<Vec<u8>> {
-    let out = command
+fn output(command: &mut Command, timeout: Duration) -> Result<Vec<u8>> {
+    let mut child = command
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .context("Linux captures need ffmpeg (install the ffmpeg package)")?;
-    ensure!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
-    Ok(out.stdout)
+    let mut stdout = child.stdout.take().context("no ffmpeg stdout")?;
+    let mut stderr = child.stderr.take().context("no ffmpeg stderr")?;
+    let out_reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.read_to_end(&mut bytes);
+        bytes
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text);
+        text
+    });
+    let status = wait_bounded(&mut child, timeout)?.context("ffmpeg timed out")?;
+    let bytes = out_reader.join().unwrap_or_default();
+    let errors = err_reader.join().unwrap_or_default();
+    ensure!(status.success(), "{}", errors.trim());
+    Ok(bytes)
 }
 
 pub fn probe(movie: &Path) -> Result<Probe> {
@@ -170,6 +218,7 @@ pub fn probe(movie: &Path) -> Result<Probe> {
                 "-show_format",
             ])
             .arg(movie),
+        Duration::from_secs(30),
     )?;
     let probed: Probed = serde_json::from_slice(&json)?;
     let video = probed.streams.iter().find(|s| s.codec_type == "video");
@@ -205,8 +254,9 @@ fn fit(width: u32, height: u32, max_edge: u32) -> (u32, u32) {
     )
 }
 
-fn frame_at(movie: &Path, ms: u64, size: (u32, u32)) -> Result<RgbaFrame> {
-    let rgba = output(
+fn frame_at(movie: &Path, ms: u64, size: (u32, u32)) -> Result<Option<RgbaFrame>> {
+    let expected = size.0 as usize * size.1 as usize * 4;
+    let mut rgba = output(
         ffmpeg()
             .args(["-ss", &format!("{:.3}", ms as f64 / 1000.0), "-i"])
             .arg(movie)
@@ -217,12 +267,31 @@ fn frame_at(movie: &Path, ms: u64, size: (u32, u32)) -> Result<RgbaFrame> {
                 &format!("scale={}:{}", size.0, size.1),
             ])
             .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]),
+        Duration::from_secs(60),
     )?;
-    ensure!(
-        rgba.len() == size.0 as usize * size.1 as usize * 4,
-        "no frame at {ms} ms"
-    );
-    Ok(RgbaFrame::new(ms, size.0, size.1, rgba))
+    // `format.duration` can sit past the last video packet's PTS; step back from EOF before
+    // treating a trailing timestamp as empty so a single EOF request never aborts all keyframes.
+    if rgba.is_empty() && ms > 0 {
+        rgba = output(
+            ffmpeg()
+                .args(["-sseof", "-0.1", "-i"])
+                .arg(movie)
+                .args([
+                    "-frames:v",
+                    "1",
+                    "-vf",
+                    &format!("scale={}:{}", size.0, size.1),
+                ])
+                .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"]),
+            Duration::from_secs(60),
+        )
+        .unwrap_or_default();
+    }
+    if rgba.is_empty() {
+        return Ok(None);
+    }
+    ensure!(rgba.len() == expected, "truncated frame at {ms} ms");
+    Ok(Some(RgbaFrame::new(ms, size.0, size.1, rgba)))
 }
 
 pub fn frames(movie: &Path, times: FrameTimes, max_edge: u32) -> Result<Vec<RgbaFrame>> {
@@ -238,6 +307,9 @@ pub fn frames(movie: &Path, times: FrameTimes, max_edge: u32) -> Result<Vec<Rgba
             .step_by(ms.max(1) as usize)
             .collect(),
     };
+    if times.is_empty() {
+        return Ok(Vec::new());
+    }
     std::thread::scope(|scope| {
         let workers: Vec<_> = times
             .chunks(times.len().div_ceil(4).max(1))
@@ -246,7 +318,11 @@ pub fn frames(movie: &Path, times: FrameTimes, max_edge: u32) -> Result<Vec<Rgba
                     chunk
                         .iter()
                         .map(|&ms| {
-                            frame_at(movie, ms.min(probed.duration_ms.saturating_sub(1)), size)
+                            let clamped = ms.min(probed.duration_ms.saturating_sub(1));
+                            Ok(frame_at(movie, clamped, size)?.map(|mut f| {
+                                f.t_ms = ms;
+                                f
+                            }))
                         })
                         .collect::<Result<Vec<_>>>()
                 })
@@ -255,35 +331,12 @@ pub fn frames(movie: &Path, times: FrameTimes, max_edge: u32) -> Result<Vec<Rgba
         let mut out = Vec::with_capacity(times.len());
         for worker in workers {
             match worker.join() {
-                Ok(frames) => out.extend(frames?),
+                Ok(frames) => out.extend(frames?.into_iter().flatten()),
                 Err(_) => bail!("a frame reader panicked"),
             }
         }
-        for (frame, &ms) in out.iter_mut().zip(&times) {
-            frame.t_ms = ms;
-        }
+        ensure!(!out.is_empty(), "no frames decoded from movie");
         Ok(out)
-    })
-}
-
-pub fn shrink(movie: &Path, out: &Path, max_edge: u32) -> Result<crate::retention::Shrunk> {
-    let before = std::fs::metadata(movie)?.len();
-    let probed = probe(movie)?;
-    let (width, height) = fit(probed.width, probed.height, max_edge);
-    output(
-        ffmpeg()
-            .arg("-i")
-            .arg(movie)
-            .args(["-vf", &format!("scale={width}:{height}"), "-c:v", "libx264"])
-            .args(["-preset", "veryfast", "-crf", "26", "-c:a", "copy", "-y"])
-            .arg(out),
-    )?;
-    Ok(crate::retention::Shrunk {
-        before,
-        after: std::fs::metadata(out)?.len(),
-        width,
-        height,
-        ms: probed.duration_ms,
     })
 }
 
@@ -294,6 +347,7 @@ pub fn export_audio(movie: &Path, wav: &Path) -> Result<()> {
             .arg(movie)
             .args(["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-y"])
             .arg(wav),
+        Duration::from_secs(120),
     )?;
     Ok(())
 }

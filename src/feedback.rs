@@ -601,19 +601,40 @@ pub enum SoundSet {
     Analog = 5,
     /// The team vote's winner (2026-10): one mechanical key's thock.
     Thock = 6,
+    /// Soft tone's rising start and a stop an octave under Soft tone's,
+    /// with Classic's cancel and error and no done sound. Listed and played
+    /// only while Labs › Rise and fall sounds is on; Classic plays instead.
+    RiseAndFall = 7,
 }
 
 impl SoundSet {
     /// In picker order, not the numeric order used by the playback worker.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Classic,
         Self::Signature,
         Self::Click,
         Self::Soft,
+        Self::RiseAndFall,
         Self::Wood,
         Self::Analog,
         Self::Thock,
     ];
+
+    /// Whether the sound picker lists it and dictation plays it: every set
+    /// but Rise and fall, which needs Labs › Rise and fall sounds.
+    pub fn available(self, rise_and_fall: bool) -> bool {
+        self != Self::RiseAndFall || rise_and_fall
+    }
+
+    /// The set that plays for a saved choice: Classic while the saved set
+    /// isn't available, keeping the choice for when it is.
+    pub fn playing(self, rise_and_fall: bool) -> Self {
+        if self.available(rise_and_fall) {
+            self
+        } else {
+            Self::Classic
+        }
+    }
 
     /// The English name Settings shows, translated where it is shown.
     pub fn name(self) -> &'static str {
@@ -625,6 +646,7 @@ impl SoundSet {
             Self::Wood => "Wood",
             Self::Analog => "Warm synth",
             Self::Thock => "Thock",
+            Self::RiseAndFall => "Rise and fall",
         }
     }
 
@@ -638,11 +660,12 @@ impl SoundSet {
             Self::Wood => "Soft marimba and hollow wood blocks",
             Self::Analog => "A mellow analogue synth",
             Self::Thock => "A deep, creamy keyboard key",
+            Self::RiseAndFall => "A rising start and a lower, falling stop",
         }
     }
 
-    /// Whether the set plays a sound for `cue`. Classic and Thock have no done
-    /// sound.
+    /// Whether the set plays a sound for `cue`. Classic, Thock and Rise and
+    /// fall have no done sound.
     #[cfg(test)]
     pub fn has(self, cue: Cue) -> bool {
         cue != Cue::Done || BUNDLED_SETS[self as usize].done.is_some()
@@ -707,8 +730,10 @@ pub fn set_sound_set(set: SoundSet) {
     SOUND_SET.store(set as u8, Ordering::Relaxed);
 }
 
+/// The saved set, or Classic while Labs › Rise and fall sounds is off and
+/// it saved Rise and fall.
 fn sound_set() -> SoundSet {
-    SoundSet::decode(SOUND_SET.load(Ordering::Relaxed))
+    SoundSet::decode(SOUND_SET.load(Ordering::Relaxed)).playing(crate::labs::rise_and_fall_sounds())
 }
 
 /// How long the current set's stop sound lasts, or zero while sounds are
@@ -808,18 +833,6 @@ impl Auditioning {
     }
 }
 
-/// One set's bundled files, in `resources/audio/sounds/<set>/`. A missing
-/// done tone stays silent, a missing error (macOS only) plays Basso, and a missing
-/// success plays the set's own stop sound.
-struct BundledSet {
-    start: &'static [u8],
-    stop: &'static [u8],
-    cancel: &'static [u8],
-    done: Option<&'static [u8]>,
-    error: Option<&'static [u8]>,
-    success: Option<&'static [u8]>,
-}
-
 macro_rules! bundled_sound {
     ($set:literal, $name:literal) => {
         include_bytes!(concat!(
@@ -848,61 +861,8 @@ macro_rules! synthesized_set {
     };
 }
 
-/// Indexed by the stable `SoundSet` discriminant, not its picker position.
-const BUNDLED_SETS: [BundledSet; 7] = [
-    synthesized_set!("signature"),
-    BundledSet {
-        start: bundled_sound!("classic", "start"),
-        stop: bundled_sound!("classic", "stop"),
-        cancel: bundled_sound!("classic", "cancel"),
-        done: None,
-        // macOS plays Basso; elsewhere Classic borrows Signature's error.
-        error: if cfg!(target_os = "macos") {
-            None
-        } else {
-            Some(bundled_sound!("signature", "error"))
-        },
-        success: None,
-    },
-    synthesized_set!("click"),
-    synthesized_set!("soft"),
-    synthesized_set!("wood"),
-    synthesized_set!("analog"),
-    // No done sound: the stop already says it (Kit, 2026-10-30).
-    BundledSet {
-        start: bundled_sound!("thock", "start"),
-        stop: bundled_sound!("thock", "stop"),
-        cancel: bundled_sound!("thock", "cancel"),
-        done: None,
-        error: Some(bundled_sound!("thock", "error")),
-        success: Some(bundled_sound!("thock", "success")),
-    },
-];
-
-/// One set, decoded.
-struct SetSounds {
-    start: SamplesBuffer,
-    stop: SamplesBuffer,
-    cancel: SamplesBuffer,
-    done: Option<SamplesBuffer>,
-    /// Played for failures; `None` plays macOS Basso.
-    error: Option<SamplesBuffer>,
-    success: Option<SamplesBuffer>,
-}
-
-impl SetSounds {
-    fn load(bundled: &BundledSet) -> Result<Self> {
-        let optional = |bytes: Option<&'static [u8]>| bytes.map(decode_wav).transpose();
-        Ok(Self {
-            start: decode_wav(bundled.start)?,
-            stop: decode_wav(bundled.stop)?,
-            cancel: decode_wav(bundled.cancel)?,
-            done: optional(bundled.done)?,
-            error: optional(bundled.error)?,
-            success: optional(bundled.success)?,
-        })
-    }
-}
+mod sets;
+use sets::{BUNDLED_SETS, SetSounds};
 
 mod onboarding;
 use onboarding::OnboardingSounds;
@@ -1547,17 +1507,23 @@ mod tests {
     }
 
     /// Every bundled sound of `set` with the longest it may run. The
-    /// classic sounds keep their original lengths.
+    /// classic sounds keep their original lengths, Rise and fall's cancel
+    /// among them.
     fn bundled(set: SoundSet) -> Vec<(&'static str, &'static [u8], Duration)> {
         let bundled = &BUNDLED_SETS[set as usize];
         let classic = set == SoundSet::Classic;
         let budget = |synthesized: u64, classic_ms: u64| {
             Duration::from_millis(if classic { classic_ms } else { synthesized })
         };
+        let cancel = if set == SoundSet::RiseAndFall {
+            Duration::from_millis(2_100)
+        } else {
+            budget(250, 2_100)
+        };
         let mut sounds = vec![
             ("start", bundled.start, budget(130, 300)),
             ("stop", bundled.stop, budget(250, 450)),
-            ("cancel", bundled.cancel, budget(250, 2_100)),
+            ("cancel", bundled.cancel, cancel),
         ];
         let optional = [
             ("done", bundled.done, budget(350, 0)),
@@ -1583,8 +1549,8 @@ mod tests {
         Duration::from_secs_f64((first / channels) as f64 / f64::from(rate))
     }
 
-    /// Every start sounds at once. The classic stop keeps its original soft
-    /// onset.
+    /// Every start sounds at once. The classic stop and cancel keep their
+    /// original soft onsets, and Rise and fall plays Classic's cancel.
     #[test]
     fn bundled_sounds_are_short_and_sound_immediately() {
         for set in SoundSet::ALL {
@@ -1595,7 +1561,12 @@ mod tests {
                     length <= budget,
                     "{set:?} {name} runs {length:?}, over {budget:?}"
                 );
-                if set == SoundSet::Classic && name != "start" {
+                let classic_sound = match set {
+                    SoundSet::Classic => name != "start",
+                    SoundSet::RiseAndFall => name == "cancel",
+                    _ => false,
+                };
+                if classic_sound {
                     continue;
                 }
                 let silence = leading_silence(sound);
@@ -1609,12 +1580,35 @@ mod tests {
 
     #[test]
     fn every_set_but_classic_has_every_sound() {
+        let classic_like = [SoundSet::Classic, SoundSet::RiseAndFall];
         for set in SoundSet::ALL {
             let bundled = &BUNDLED_SETS[set as usize];
             let own = bundled.error.is_some() && bundled.success.is_some();
-            assert_eq!(own, set != SoundSet::Classic, "{set:?}");
-            let done = ![SoundSet::Classic, SoundSet::Thock].contains(&set);
+            assert_eq!(own, !classic_like.contains(&set), "{set:?}");
+            let done = ![SoundSet::Classic, SoundSet::Thock, SoundSet::RiseAndFall].contains(&set);
             assert_eq!(bundled.done.is_some(), done, "{set:?}");
+        }
+        // Rise and fall plays Soft tone's start and Classic's cancel and error.
+        let rise = &BUNDLED_SETS[SoundSet::RiseAndFall as usize];
+        let soft = &BUNDLED_SETS[SoundSet::Soft as usize];
+        let classic = &BUNDLED_SETS[SoundSet::Classic as usize];
+        assert_eq!(rise.start, soft.start);
+        assert_eq!(rise.cancel, classic.cancel);
+        assert_eq!(rise.error, classic.error);
+        assert_ne!(rise.stop, soft.stop);
+    }
+
+    /// Rise and fall is listed and plays only with its lab on; a saved
+    /// choice of it plays Classic meanwhile and is kept.
+    #[test]
+    fn rise_and_fall_needs_its_lab() {
+        for set in SoundSet::ALL {
+            assert!(set.available(true), "{set:?}");
+            assert_eq!(set.playing(true), set);
+            let off = set != SoundSet::RiseAndFall;
+            assert_eq!(set.available(false), off, "{set:?}");
+            let plays = if off { set } else { SoundSet::Classic };
+            assert_eq!(set.playing(false), plays);
         }
     }
 
@@ -1761,6 +1755,7 @@ mod tests {
             (0, "signature"),
             (2, "click"),
             (3, "soft"),
+            (7, "rise_and_fall"),
             (4, "wood"),
             (5, "analog"),
             (6, "thock"),

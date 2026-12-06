@@ -117,7 +117,13 @@ pub enum ControlCommand {
         #[serde(default)]
         title: Option<String>,
     },
-    MeetingStop,
+    /// Stop & Transcribe. With `id` (the id `hex status` and
+    /// `hex meetings list --json` print), only that meeting: another one
+    /// recording answers `meeting-mismatch` and keeps recording.
+    MeetingStop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     MeetingCopyLast,
     /// Move a finished meeting to the Trash, as the Meetings pane's Delete
     /// does: its exported Markdown and notes file, then its recording folder.
@@ -232,6 +238,10 @@ pub enum ControlReply {
     Done {
         message: String,
         changed: bool,
+        /// `meeting-record`: the recording's id, once it is confirmed
+        /// recording (absent on a reply sent before then).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
     Status(Box<StatusReport>),
     Settings {
@@ -266,6 +276,17 @@ impl ControlReply {
         Self::Done {
             message: message.into(),
             changed: true,
+            id: None,
+        }
+    }
+
+    /// A done reply naming what it acted on, such as the recording a
+    /// `meeting-record` confirmed.
+    pub fn done_with_id(message: impl Into<String>, id: impl Into<String>) -> Self {
+        Self::Done {
+            message: message.into(),
+            changed: true,
+            id: Some(id.into()),
         }
     }
 
@@ -273,6 +294,7 @@ impl ControlReply {
         Self::Done {
             message: message.into(),
             changed: false,
+            id: None,
         }
     }
 
@@ -689,8 +711,29 @@ impl From<CaptureSnapshot> for CaptureReport {
 pub struct MeetingReport {
     /// idle, starting, recording, stopping, or transcribing.
     pub state: String,
+    /// The recording's meeting id (recording or stopping, and with Labs ›
+    /// Meeting events for other apps transcribing), as
+    /// `hex meetings list --json` prints it.
+    pub id: Option<String>,
     pub title: Option<String>,
     pub elapsed_seconds: Option<u64>,
+    /// While recording or stopping with Labs › Meeting status in the API
+    /// on: when the recording started, in Unix epoch milliseconds, the same
+    /// on every poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    /// While `transcribing` with Labs › Meeting status in the API on: how
+    /// much of the recording the final transcript has covered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcription: Option<TranscriptionProgress>,
+}
+
+/// The audio a meeting's final transcript has covered, out of what it reads
+/// again after the stop (tracks the live transcript finished count for none).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct TranscriptionProgress {
+    pub transcribed_ms: u64,
+    pub total_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -1334,7 +1377,10 @@ mod tests {
             ControlCommand::MeetingRecord {
                 title: Some("Design sync".into()),
             },
-            ControlCommand::MeetingStop,
+            ControlCommand::MeetingStop { id: None },
+            ControlCommand::MeetingStop {
+                id: Some("1790000500000-1002".into()),
+            },
             ControlCommand::MeetingCopyLast,
             ControlCommand::MeetingDelete {
                 id: "1790000500000-1002".into(),
@@ -1438,6 +1484,19 @@ mod tests {
             serde_json::json!({"version": CONTROL_VERSION, "command": "meeting-record",
                 "title": "Standup"})
         );
+        // A plain stop stays as it was; one naming a meeting adds its id.
+        let stop: ControlRequest = serde_json::from_value(
+            serde_json::json!({"version": CONTROL_VERSION, "command": "meeting-stop"}),
+        )
+        .unwrap();
+        assert_eq!(stop.command, ControlCommand::MeetingStop { id: None });
+        assert_eq!(
+            serde_json::to_value(ControlRequest::new(ControlCommand::MeetingStop {
+                id: None
+            }))
+            .unwrap(),
+            serde_json::json!({"version": CONTROL_VERSION, "command": "meeting-stop"})
+        );
         // A meeting delete names its id, and nothing else.
         let json = serde_json::to_value(ControlRequest::new(ControlCommand::MeetingDelete {
             id: "1790000500000-1002".into(),
@@ -1521,10 +1580,30 @@ mod tests {
     }
 
     #[test]
+    fn done_names_an_id_only_when_it_has_one() {
+        let plain = ControlResponse::from(ControlReply::done("Started"));
+        let plain = serde_json::to_value(plain).unwrap();
+        assert_eq!(plain.get("id"), None);
+        let named = serde_json::to_value(ControlResponse::from(ControlReply::done_with_id(
+            "Recording “Design sync”",
+            "1790000500000-1002",
+        )))
+        .unwrap();
+        assert_eq!(named["id"], "1790000500000-1002");
+        assert_eq!(named["changed"], true);
+        let old: ControlResponse = serde_json::from_value(serde_json::json!(
+            {"version": CONTROL_VERSION, "status": "done", "message": "Started", "changed": true}
+        ))
+        .unwrap();
+        assert_eq!(old.reply, ControlReply::done("Started"));
+    }
+
+    #[test]
     fn every_reply_round_trips() {
         for reply in [
             ControlReply::done("Started dictation"),
             ControlReply::unchanged("Already recording"),
+            ControlReply::done_with_id("Recording “Design sync”", "1790000500000-1002"),
             ControlReply::Status(Box::default()),
             ControlReply::Settings {
                 settings: vec![settings::SettingValue {
