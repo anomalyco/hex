@@ -265,6 +265,14 @@ struct ExperimentsSettingsPage: View {
 
                 SettingsDivider()
 
+                SettingsToggleRow(
+                    title: String(localized: "Shift key targets"),
+                    detail: String(localized: "Moves each key's tap area slightly to match where your thumbs land"),
+                    isOn: keyboardBinding(\.adaptiveTouchHitTest)
+                )
+
+                SettingsDivider()
+
                 Button {
                     confirmingTouchReset = true
                 } label: {

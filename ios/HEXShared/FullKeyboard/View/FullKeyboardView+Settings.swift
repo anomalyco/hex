@@ -96,6 +96,7 @@ extension FullKeyboardView {
             if engine.adaptiveTouch !== adaptive {
                 engine.adaptiveTouch = adaptive
             }
+            engine.adaptiveHitTest = kbSettings.adaptiveTouchHitTest
             engine.korean.isEnabled = kbSettings.koreanKeyboard
             engine.showsKeyPopups = kbSettings.keyPopups
             StripMotion.animatesSuggestions = kbSettings.animateSuggestions

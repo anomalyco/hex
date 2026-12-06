@@ -388,8 +388,9 @@ could not tell a switch turned off from one never touched
 (`AdaptiveTouchSettings.isEnabled(fullAccess:)`). Its row still sits in Labs. The
 keyboard learns where you land on each physical
 letter key, on this device, and Spatial autocorrect's decoder and the strip read your
-taps with those personal centres (`AdaptiveTouch.swift`). Keycaps, hit rectangles,
-the next-letter claims and Swipe typing are unchanged, and it never makes an automatic
+taps with those personal centres (`AdaptiveTouch.swift`). Keycaps, hit rectangles
+(unless Shift key targets, below, is on), the next-letter claims and Swipe typing are
+unchanged, and it never makes an automatic
 correction the keyboard wouldn't make with it off: space puts in a personal reading
 only when the centres read without it also clear it by the margin
 (`AutocorrectEngine.decoderBaselineKeys`, `TypingDecoder.replaces`), else their own
@@ -463,6 +464,19 @@ their place at once). Once one is in use those offsets stop moving the decoder's
   it fits worse (a new grip, another hand), the keyboard goes back to them at once and
   labels teach the second profile; a grip that comes back gets its profile back. Before
   the first 150 taps nothing is in use, and a new grip just mixes into what is learned.
+- **Shift key targets (Labs, `experiments.adaptiveTouchHitTest`, off by default; its row
+  shows under Adaptive touch while that is on):** with it on, the keys themselves read a
+  touch near a border with your personal centres
+  (`FullKeyboardEngine.personalKey`), so a thumb that lands low stops typing the row
+  below, also where nothing reads the taps again (a word the typing model lacks, a
+  language without one). Anchored: three quarters of each learned offset is used; only a
+  touch within a fifth of a pitch of the neighbouring key's hit frame can be read as that
+  neighbour, and only when its centre fits the touch better by half a nat, so the middle
+  of every key always types that key; and nothing moves until Adaptive touch has a
+  profile in use, or with Adaptive touch off. The next-letter odds still have the last
+  word, such a touch teaches Adaptive touch nothing (as one the odds claimed), and it
+  keeps its key through the usual few points of drift from where it came down. Off, every
+  touch types the key drawn under it, as before.
 
 ## Offensive words (Settings › Keyboard › Suggest swear words)
 

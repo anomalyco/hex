@@ -592,6 +592,55 @@ extension FullKeyboardEngineTests {
         settings.summary = (900, false)
         XCTAssertEqual(AdaptiveTouchStatus.current(settings: settings, fullAccessConfirmed: true), .learning(taps: AdaptiveTouchModel.activeTaps))
     }
+
+    /// Labs › Shift key targets: with it on, a touch in the band along a border is read with
+    /// your own centres. The middle of a key, a keyboard with no profile in use and the
+    /// switch off all read as the keys are drawn.
+    func testShiftKeyTargetsMovesOnlyTouchesNearABorderOnceAProfileIsInUse() throws {
+        let touch = adaptive()
+        let geometry = try XCTUnwrap(touch.geometry)
+        let f = try XCTUnwrap(engine.layout.key(.character("f")))
+        // Just inside f at the d border: where a thumb that lands a quarter key right puts d.
+        let nearBorder = CGPoint(x: f.hitFrame.minX + 1, y: f.frame.midY)
+        let middle = CGPoint(x: f.frame.midX, y: f.frame.midY)
+        engine.adaptiveHitTest = true
+        XCTAssertEqual(engine.key(at: nearBorder)?.character, "f", "no profile in use: as drawn")
+        try teach(touch, dx: 0.25)
+        XCTAssertGreaterThan(try XCTUnwrap(engine.hitOffsets["d"]).dx, 0.12 * geometry.pitch.width)
+        XCTAssertEqual(engine.key(at: nearBorder)?.character, "d", "your d lands there")
+        XCTAssertEqual(engine.key(at: middle)?.character, "f", "the middle of a key is always that key")
+        for key in engine.layout.keys where key.character?.first?.isLetter == true {
+            XCTAssertEqual(engine.key(at: CGPoint(x: key.frame.midX, y: key.frame.midY))?.kind, key.kind)
+        }
+        // Typed through the keys it is a claimed touch: it types d and teaches nothing.
+        let before = learned(touch).weak
+        tapAt(nearBorder)
+        XCTAssertEqual(target.text, "d")
+        type("o is it ok ")
+        XCTAssertEqual(target.text, "do is it ok ")
+        XCTAssertEqual(learned(touch).weak - before, 1 + 2 + 2, "the o of \"do\", \"is\" and \"it\"; never the claimed d")
+        engine.adaptiveHitTest = false
+        XCTAssertTrue(engine.hitOffsets.isEmpty)
+        XCTAssertEqual(engine.key(at: nearBorder)?.character, "f", "off: as drawn")
+        // Adaptive touch itself turned off: nothing to read with, whatever the switch says.
+        engine.adaptiveHitTest = true
+        XCTAssertEqual(engine.key(at: nearBorder)?.character, "d")
+        engine.adaptiveTouch = nil
+        XCTAssertTrue(engine.hitOffsets.isEmpty)
+        XCTAssertEqual(engine.key(at: nearBorder)?.character, "f", "Adaptive touch off: as drawn")
+    }
+
+    func testShiftKeyTargetsIsOffUntilTurnedOn() {
+        let settings = FullKeyboardSettings(defaults: defaults)
+        XCTAssertFalse(settings.adaptiveTouchHitTest, "off, like every experiment")
+        XCTAssertFalse(FullKeyboardSettings(defaults: nil).adaptiveTouchHitTest, "and without the App Group")
+        XCTAssertFalse(engine.adaptiveHitTest, "the keys read touches as drawn until told otherwise")
+        settings.adaptiveTouchHitTest = true
+        XCTAssertTrue(FullKeyboardSettings(defaults: defaults).adaptiveTouchHitTest)
+        XCTAssertEqual(defaults.object(forKey: "experiments.adaptiveTouchHitTest") as? Bool, true)
+        settings.adaptiveTouchHitTest = false
+        XCTAssertEqual(defaults.object(forKey: "experiments.adaptiveTouchHitTest") as? Bool, false)
+    }
 }
 
 // MARK: - Adaptive touch (Settings › Labs)

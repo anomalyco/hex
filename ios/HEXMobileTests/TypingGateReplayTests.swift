@@ -18,6 +18,8 @@ import XCTest
 ///   as a phone keeps them from one message to the next. The journal's tap offsets reach the
 ///   decoder at the start of each item, as the keyboard's view hands them over.
 /// - `HEX_TYPING_GATE_ADAPTIVE=1`: Adaptive touch learning across the run.
+/// - `HEX_TYPING_GATE_HITTEST=1`: with it, Labs › Shift key targets on: the keys read touches
+///   with its personal centres too (`FullKeyboardEngine.adaptiveHitTest`).
 /// - `HEX_TYPING_GATE_BIAS=lx,ly,rx,ry`: key pitches added to every letter tap, by thumb zone
 ///   (a typist whose thumbs land off-centre).
 /// - `HEX_TYPING_GATE_ENDER=/`: each space typed as that mark from the 123 page.
@@ -58,6 +60,7 @@ final class TypingGateReplayTests: XCTestCase {
     private struct Options {
         var persists = false
         var adaptive = false
+        var hitTest = false
         var bias: (left: CGVector, right: CGVector)?
         var ender: String?
         var sets: Set<String>?
@@ -67,6 +70,7 @@ final class TypingGateReplayTests: XCTestCase {
         init(_ environment: [String: String]) {
             persists = environment["HEX_TYPING_GATE_PERSIST"] == "1"
             adaptive = environment["HEX_TYPING_GATE_ADAPTIVE"] == "1"
+            hitTest = environment["HEX_TYPING_GATE_HITTEST"] == "1"
             if let values = environment["HEX_TYPING_GATE_BIAS"]?.split(separator: ",").compactMap({ Double($0) }), values.count == 4 {
                 bias = (CGVector(dx: values[0], dy: values[1]), CGVector(dx: values[2], dy: values[3]))
             }
@@ -87,6 +91,7 @@ final class TypingGateReplayTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("TypingGateReplay-\(UUID().uuidString)")
         var journal: TypingJournal?
         var adaptive: AdaptiveTouch?
+        var hitTest = false
         var session: String?
         var rig: (target: FixtureTextTarget, engine: FullKeyboardEngine)?
         var now: TimeInterval = 1000
@@ -124,6 +129,7 @@ final class TypingGateReplayTests: XCTestCase {
             }
             if options.adaptive {
                 made.adaptive = AdaptiveTouch(storage: .memory, settings: AdaptiveTouchSettings(defaults: made.defaults))
+                made.hitTest = options.hitTest
             }
             world = made
         }
@@ -216,6 +222,7 @@ final class TypingGateReplayTests: XCTestCase {
             engine.clock = { world.now }
             engine.journal = world.journal
             engine.adaptiveTouch = world.adaptive
+            engine.adaptiveHitTest = world.hitTest
             engine.configureForField()
             syncTapOffsets(engine, journal: world.journal, model: model)
             world.rig = (target, engine)

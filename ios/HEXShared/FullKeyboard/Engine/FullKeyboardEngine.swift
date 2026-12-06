@@ -128,6 +128,15 @@ final class FullKeyboardEngine {
 
     /// Adaptive touch where this field lets it learn (text or web search allowing autocorrect).
     var adaptiveLearning: AdaptiveTouch?
+    /// Settings › Labs › Shift key targets: the keys themselves read a touch with Adaptive
+    /// touch's personal centres, in a band along each border (`personalKey`). Off, only the
+    /// decoder reads them.
+    var adaptiveHitTest = false {
+        didSet { if adaptiveHitTest != oldValue { syncDecoderKeys() } }
+    }
+    /// The personal centres' offsets by letter, in points, while `adaptiveHitTest` is on and
+    /// a profile is in use; else none.
+    var hitOffsets: [Character: CGVector] = [:]
 
     private func syncAdaptiveField() {
         adaptiveLearning = adaptiveTouch.flatMap { AdaptiveTouch.allows(field: field, target: target) ? $0 : nil }
@@ -617,6 +626,7 @@ final class FullKeyboardEngine {
             returnLayer: nil
         )
         touch.claimed = !key.takes(point)
+        touch.claimReach = touch.claimed ? Self.distance(from: point, to: key.hitFrame) : 0
         touch.downPoint = downPoint
         // A claimed key is not where the finger went down: its tap would teach the journal an
         // offset toward a neighbour instead of this key's own grip.
@@ -790,7 +800,10 @@ final class FullKeyboardEngine {
             let elapsed = now - downTime
             return elapsed > 0 && elapsed < 0.14
         }()
-        let borderCushion: CGFloat = touch.claimed ? letterReach : Self.characterBorderCushion
+        // A touch your own centres claimed came down farther from its key than the letter
+        // odds reach: it keeps the key through the same few points of drift from there.
+        let borderCushion: CGFloat = touch.claimed
+            ? max(letterReach, adaptiveHitTest ? touch.claimReach + letterReach : 0) : Self.characterBorderCushion
         if !fastMidWordRoll, touch.key.character != nil, !touch.committed,
            let under = layout.hitTest(point), under.character != nil, under.kind != touch.key.kind,
            Self.distance(from: point, to: touch.key.hitFrame) >= borderCushion {
