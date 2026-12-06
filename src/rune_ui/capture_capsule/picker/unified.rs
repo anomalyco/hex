@@ -291,7 +291,7 @@ pub(crate) fn resolve_window_under_pointer() -> Option<u32> {
     let at = pointer.map(|v| (v / scale) as f32);
     let windows: Vec<super::Window> = scrawl_capture::capture::list_selectable_windows()
         .iter()
-        .filter_map(super::Window::from_target)
+        .filter_map(|target| super::Window::from_target(target, scale))
         .collect();
     super::window_at(&windows, at).map(|w| w.id)
 }
