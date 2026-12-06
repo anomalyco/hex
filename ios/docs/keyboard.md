@@ -330,34 +330,67 @@ their place at once). Once one is in use those offsets stop moving the decoder's
 (they stay that baseline), and Learn how I type's word-level learning carries on.
 
 - **What teaches it (`AdaptiveTouchLabels.swift`):** only taps with evidence of the
-  letter meant, and only once the next word shows the word stood: a word left as typed
-  (letters the key under the finger typed, not ones the next-letter odds claimed), a
-  picked suggestion of the same length (at most two letters changed), a word kept over
-  an autocorrection by reverting it from the strip or tapping it, and a letter erased and retyped as a
-  neighbour (the erased tap is labelled with the letter that replaced it). Never an
-  autocorrection left in place (or a word before it revised, or two joined), a swipe, a
+  letter meant, and only once the next word shows the word stood: a word the language's
+  word lists know, left as typed (letters the key under the finger typed, not ones the
+  next-letter odds claimed), a picked suggestion of the same length (at most two letters
+  changed), a word kept over an autocorrection by tapping it in the strip, and a letter
+  erased and retyped as a neighbour (the erased tap is labelled with the letter that
+  replaced it). Never an autocorrection left in place or taken back (or a word before it
+  revised, or two joined), a word no list knows, a swipe, a
   slide, a strip touch, an accent pick, or a password, code, email, URL, secure or
-  no-autocorrect field. Taps and words wait in
+  no-autocorrect field. A tap counts in full within 0.55 key pitch of its keycap's centre,
+  less out to 0.85, and not at all beyond. Taps and words wait in
   memory for at most two words and 30 s, and are dropped when the cursor moves, the
   host changes the text, the field or the keyboard's size changes.
-- **What it keeps:** sums per physical key in four rotating bins of 200 labelled taps,
-  for each context (letters, posture, orientation, split, Hex key side, width) and one
-  of two grip profiles: offsets in keycaps (so a new key plane of the same size keeps
-  them), shrunk toward the row and the keyboard, at most 0.3 keycap and 0.05 per
-  update, fixed spread. No letters, words, times or sequences: 23,588 bytes, in a file
-  in the keyboard's own container with Full Access (protected, excluded from backup,
-  never in the App Group or its exports, written in batches off the main thread), in
-  memory only without it. Settings shows that it resets without Full Access, Learning (n of 400 taps) or
+- **What it keeps:** for each of up to four contexts (a key plane: letters, posture,
+  orientation, split, Hex key side, width, rows and inset; and one of two grip
+  profiles), a weighted average and count for each thumb's half of the keys and for each
+  physical key (with its spread), and the offsets in use, in key pitches (key width plus
+  gap, row height plus gap) so a key plane of the same shape keeps them. A key's offset is
+  its own average shrunk toward its thumb's and the keyboard's, moved at most 0.04 pitch
+  every 25 labelled taps. No letters, words, times or sequences: 1,728 bytes, in a
+  file in the App Group with Full Access (`adaptive-touch-v2.bin`, protected, excluded
+  from backup, written in batches off the main thread), in
+  memory only without it. Settings shows that it resets without Full Access, Learning (n of 150 taps) or
   Active from counts the keyboard reports; Reset touch learning, and Delete what Hex
-  learned, bump a reset generation that drops it from memory and disk (the file is
-  the keyboard's, so it goes the next time the keyboard runs) and that a write
-  queued before can't undo.
-- **When the decoder uses it:** a profile is used only after 400 labelled taps over
-  three sessions, while it fits your recent taps better than the centres read without
-  it (log-likelihood per tap, each axis, over 32 labels). Once it fits worse (a new
-  grip, another hand), the keyboard goes back to them at once and labels teach the
-  second profile; a grip that comes back gets its profile back. Before the first 400
-  taps nothing is in use, and a new grip just mixes into what is learned.
+  learned, bump a reset generation that drops it from memory and disk and that a write
+  queued before can't undo. A file an earlier build wrote (its offsets in half the unit)
+  still loads.
+- **How far a centre may move, and why keys never trade places (`AdaptiveTouchModel.separate`):**
+  an offset is at most 0.32 pitch across and 0.40 down or up (0.22 and 0.24 before,
+  short of a thumb that lands a third of a key low or high), in whole 1/256ths
+  of a pitch, in memory as on disk. Both bounds are under half a pitch, so (1) a centre
+  never leaves its own key's cell and never reaches a neighbour's keycap centre, and (2)
+  two keys' centres never trade places on either axis: keys k pitches apart on a row end
+  up at least k - 0.64 apart, keys k rows apart at least k - 0.80. On top of the bounds,
+  no gap between neighbours shrinks by more than a set amount: keys side by side keep at
+  least 0.75 of a pitch between their centres (`o_right - o_left >= -0.25`), and a key
+  and each key under it at least 0.70 of a row (`o_lower - o_upper >= -0.30`; each
+  letter's one or two keys on the row below, `AdaptiveTouchGeometry.stackedPairs`). So the
+  closest two centres can ever come is 0.75 pitch across or 0.70 down, 2.6 and 2.7 times
+  the decoder's touch spread (0.29 and 0.26 pitch), against 3.4 and 3.8 on the stock keys.
+  The repair is exact and needs no iteration. On one axis, write `z = offset + rank *
+  slack` with `rank` a key's place along its row (or its row) and `slack` the 0.25 (or
+  0.30): a pair keeps its distance exactly when `z` doesn't fall from its first key to its
+  second. Each key then takes the midpoint, rounded down, of the highest `z` among the
+  keys that lead to it through pairs (itself included) and the lowest among the keys it
+  leads to. Both of those rise along every pair, so the midpoint does: every pair keeps
+  its distance. Offsets that already do come back unchanged (the highest and the lowest
+  are then the key's own), so a typist whose centres squeeze nothing is not touched; a
+  key moves at most half the worst squeeze it is part of; and none leaves the bounds,
+  since the midpoint lies between the key's own offset and a value still inside them.
+  The same check runs on what the decoder is handed (`AdaptiveTouch.offsets`), whatever a
+  file held. `FullKeyboardEngineTests` try it on every language's key plane at four
+  widths with random and worst-case offsets.
+- **When the decoder uses it:** a profile forms once a thumb's half of the keys, or the
+  keys' own offsets together (their tap-weighted RMS, so a thumb that lands low on its
+  top row and high on its bottom row counts though its half averages out), is at least
+  0.08 pitch off-centre; someone who lands on the centres never gets one. It is used only
+  after 150 labelled taps over two sessions, while it fits your recent taps better than
+  the centres read without it (log-likelihood per tap, each axis, over 32 labels). Once
+  it fits worse (a new grip, another hand), the keyboard goes back to them at once and
+  labels teach the second profile; a grip that comes back gets its profile back. Before
+  the first 150 taps nothing is in use, and a new grip just mixes into what is learned.
 
 ## Offensive words (Settings › Keyboard › Suggest swear words)
 

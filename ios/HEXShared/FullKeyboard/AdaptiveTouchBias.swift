@@ -47,6 +47,14 @@ nonisolated struct AdaptiveTouchSlotStats: Equatable, Sendable {
 /// Serializes to a fixed 1,728-byte binary record containing zero characters, words, key
 /// sequences, or timestamps; slots with fewer than 8 weighted taps serialize their raw moments
 /// as zero (k-anonymity).
+///
+/// What a promoted snapshot always holds, for every key, in key pitches (`promote`,
+/// `separate`; the proofs are in `docs/keyboard.md`, Adaptive touch):
+/// - its centre stays inside its own key's cell: at most `boundX` across and `boundY` down
+///   or up, both under half a pitch, so no centre ever reaches a neighbour's keycap centre
+///   and no two centres ever trade places on either axis;
+/// - keys side by side keep at least 0.75 of their stock gap, and keys on rows above one
+///   another at least 0.70 of a row.
 nonisolated struct AdaptiveTouchModel: Equatable, Sendable {
     static let contextLimit = 4
     static let slotLimit = 40
@@ -57,12 +65,19 @@ nonisolated struct AdaptiveTouchModel: Equatable, Sendable {
     /// and beats stock centres on the recent log-likelihood monitor.
     static let activeTaps = 150
     static let activeSessions = 2
-    /// Hard geometric pitch bounds per axis, plus pairwise horizontal anti-compression guard.
-    static let boundX: Float = 0.22
-    static let boundY: Float = 0.24
-    static let bound: Float = 0.24
+    /// How far a learned centre may sit from its keycap's, per axis: under half a pitch, so
+    /// it never leaves its own key's cell, and wide enough for a thumb that lands a third of
+    /// a key low or high (0.22 and 0.24 clipped those).
+    static let boundX: Float = 0.32
+    static let boundY: Float = 0.40
+    /// The most a gap between neighbours may shrink: keys side by side (`adjacentPairs`) and
+    /// keys on rows above one another (`stackedPairs`).
     static let minNeighborDeltaX: Float = -0.25
+    static let minStackedDeltaY: Float = -0.30
     static let step: Float = 0.04
+    /// Snapshot offsets are whole 1/256ths of a pitch, in memory as on disk, so what the
+    /// decoder reads is exactly what was checked and saved.
+    static let snapScale: Float = 256
     /// Saturating effective sample weight and per-tap EMA floors (~4% per 5-tap word on zones).
     static let maxWeight: Float = 375
     static let zoneAlpha: Float = 0.00813
@@ -71,8 +86,11 @@ nonisolated struct AdaptiveTouchModel: Equatable, Sendable {
     static let globalPrior: Float = 25
     static let zonePrior: Float = 15
     static let keyPrior: Float = 40
-    /// Minimum per-slot weight persisted to disk (k-anonymity), minimum meaningful zone bias
-    /// above zero-mean sampling noise, and unimodal variance ceiling over Huber-gated support.
+    /// Minimum per-slot weight persisted to disk (k-anonymity), minimum meaningful bias above
+    /// zero-mean sampling noise (the larger of a thumb zone's shift and the keys' own
+    /// tap-weighted RMS offset, so a thumb that lands low on one row and high on another
+    /// counts though its zone averages out), and unimodal variance ceiling over Huber-gated
+    /// support.
     static let minSerializedSlotWeight: Float = 8
     static let minEffectiveZoneShift: Float = 0.08
     static let maxUnimodalVariance: Float = 0.20
@@ -169,7 +187,7 @@ nonisolated struct AdaptiveTouchModel: Equatable, Sendable {
 
     /// Computes 3-stage Empirical Bayes posterior offsets (Global -> HandZone -> Key), checks
     /// unimodal spread, steps at most `step` pitch, clamps to `[-boundX, boundX] x [-boundY, boundY]`,
-    /// and enforces pairwise horizontal neighbor anti-compression (`o_right - o_left >= -0.25`).
+    /// rounds toward the keycap to 1/256 pitch and keeps neighbours apart (`separate`).
     mutating func promote(context c: Int, geometry: AdaptiveTouchGeometry) {
         let count = min(geometry.letters.count, Self.slotLimit)
         let base = Self.slotIndex(c, 0)
@@ -204,9 +222,25 @@ nonisolated struct AdaptiveTouchModel: Equatable, Sendable {
         let rightX = (zr.weight * zr.meanX + Self.zonePrior * globalX) / (zr.weight + Self.zonePrior)
         let rightY = (zr.weight * zr.meanY + Self.zonePrior * globalY) / (zr.weight + Self.zonePrior)
 
+        var muX = [Float](repeating: 0, count: count)
+        var muY = [Float](repeating: 0, count: count)
+        var spreadSum: Float = 0
+        var spreadWeight: Float = 0
+        for s in 0..<count {
+            let isRight = geometry.isRightZone[s]
+            let hx = isRight ? rightX : leftX
+            let hy = isRight ? rightY : leftY
+            let st = slots[base + s]
+            muX[s] = (st.weight * st.meanX + Self.keyPrior * hx) / (st.weight + Self.keyPrior)
+            muY[s] = (st.weight * st.meanY + Self.keyPrior * hy) / (st.weight + Self.keyPrior)
+            spreadSum += st.weight * (muX[s] * muX[s] + muY[s] * muY[s])
+            spreadWeight += st.weight
+        }
+        let keysMag = spreadWeight > 0 ? (spreadSum / spreadWeight).squareRoot() : 0
+
         let leftMag = (leftX * leftX + leftY * leftY).squareRoot()
         let rightMag = (rightX * rightX + rightY * rightY).squareRoot()
-        if max(leftMag, rightMag) < Self.minEffectiveZoneShift {
+        if max(leftMag, rightMag, keysMag) < Self.minEffectiveZoneShift {
             for s in 0..<count {
                 slots[base + s].snapX = 0
                 slots[base + s].snapY = 0
@@ -217,34 +251,17 @@ nonisolated struct AdaptiveTouchModel: Equatable, Sendable {
             return
         }
 
-        var nextX = [Float](repeating: 0, count: count)
-        var nextY = [Float](repeating: 0, count: count)
+        var nextX = [Int](repeating: 0, count: count)
+        var nextY = [Int](repeating: 0, count: count)
         for s in 0..<count {
-            let isRight = geometry.isRightZone[s]
-            let hx = isRight ? rightX : leftX
-            let hy = isRight ? rightY : leftY
             let st = slots[base + s]
-            let muX = (st.weight * st.meanX + Self.keyPrior * hx) / (st.weight + Self.keyPrior)
-            let muY = (st.weight * st.meanY + Self.keyPrior * hy) / (st.weight + Self.keyPrior)
-            nextX[s] = Self.clamp(Self.clamp(muX, -Self.boundX, Self.boundX), st.snapX - Self.step, st.snapX + Self.step)
-            nextY[s] = Self.clamp(Self.clamp(muY, -Self.boundY, Self.boundY), st.snapY - Self.step, st.snapY + Self.step)
+            nextX[s] = Self.quantized(Self.clamp(muX[s], st.snapX - Self.step, st.snapX + Self.step), bound: Self.boundX)
+            nextY[s] = Self.quantized(Self.clamp(muY[s], st.snapY - Self.step, st.snapY + Self.step), bound: Self.boundY)
         }
-
-        // Pairwise neighbor anti-compression guard: keep adjacent horizontal centers >= 0.75 pitch apart.
-        for _ in 0..<2 {
-            for pair in geometry.adjacentPairs where pair.left < count && pair.right < count {
-                let delta = nextX[pair.right] - nextX[pair.left]
-                if delta < Self.minNeighborDeltaX {
-                    let excess = Self.minNeighborDeltaX - delta
-                    nextX[pair.left] = Self.clamp(nextX[pair.left] - 0.5 * excess, -Self.boundX, Self.boundX)
-                    nextX[pair.right] = Self.clamp(nextX[pair.right] + 0.5 * excess, -Self.boundX, Self.boundX)
-                }
-            }
-        }
-
+        Self.separate(x: &nextX, y: &nextY, geometry: geometry)
         for s in 0..<count {
-            slots[base + s].snapX = nextX[s]
-            slots[base + s].snapY = nextY[s]
+            slots[base + s].snapX = Float(nextX[s]) / Self.snapScale
+            slots[base + s].snapY = Float(nextY[s]) / Self.snapScale
         }
         contexts[c].hasSnapshot = true
         contexts[c].sincePromotion = 0
@@ -255,17 +272,73 @@ nonisolated struct AdaptiveTouchModel: Equatable, Sendable {
         min(hi, max(lo, v))
     }
 
-    // MARK: - Fixed 1,728-Byte Binary Schema (v2)
+    /// `offset` (key pitches) inside `bound`, as whole 1/256ths rounded toward the keycap.
+    static func quantized(_ offset: Float, bound: Float) -> Int {
+        Int((clamp(offset, -bound, bound) * snapScale).rounded(.towardZero))
+    }
+
+    /// Moves a snapshot's offsets (whole 1/256ths of a pitch, inside the bounds) as little
+    /// as it takes for every pair of neighbours to keep its distance: along a row no right
+    /// key's offset more than 0.25 pitch left of its left neighbour's, and down the rows no
+    /// lower key's more than 0.30 pitch above the key over it. Offsets that already do are
+    /// returned as they are, none leaves the bounds, and a key moves at most half the
+    /// worst squeeze it is part of.
+    static func separate(x: inout [Int], y: inout [Int], geometry: AdaptiveTouchGeometry) {
+        let count = min(x.count, y.count, geometry.letters.count)
+        keepApart(
+            &x, count: count, rank: geometry.columns, slack: Int((-minNeighborDeltaX * snapScale).rounded(.down)),
+            pairs: geometry.adjacentPairs.map { ($0.left, $0.right) }
+        )
+        keepApart(
+            &y, count: count, rank: geometry.rows, slack: Int((-minStackedDeltaY * snapScale).rounded(.down)),
+            pairs: geometry.stackedPairs.map { ($0.upper, $0.lower) }
+        )
+    }
+
+    /// One axis of `separate`. A pair `(a, b)` asks `values[b] - values[a] >= -slack`, and
+    /// `rank` rises by exactly one from `a` to `b`, so with `z = value + rank * slack` it asks
+    /// only that `z` never falls from `a` to `b`. Each key then takes the midpoint (rounded
+    /// down) of the highest `z` among the keys that lead to it, itself included, and the
+    /// lowest among the keys it leads to: both rise along every pair, so the midpoint does.
+    private static func keepApart(_ values: inout [Int], count: Int, rank: [Int], slack: Int, pairs: [(Int, Int)]) {
+        guard count > 0, rank.count >= count, slack >= 0 else { return }
+        var before = [[Int]](repeating: [], count: count)
+        var after = [[Int]](repeating: [], count: count)
+        for (a, b) in pairs where a < count && b < count && rank[b] == rank[a] + 1 {
+            before[b].append(a)
+            after[a].append(b)
+        }
+        let z = (0..<count).map { values[$0] + rank[$0] * slack }
+        let order = (0..<count).sorted { rank[$0] == rank[$1] ? $0 < $1 : rank[$0] < rank[$1] }
+        var highest = z
+        var lowest = z
+        for i in order {
+            for a in before[i] { highest[i] = max(highest[i], highest[a]) }
+        }
+        for i in order.reversed() {
+            for b in after[i] { lowest[i] = min(lowest[i], lowest[b]) }
+        }
+        for i in 0..<count {
+            values[i] = ((highest[i] + lowest[i]) >> 1) - rank[i] * slack
+        }
+    }
+
+    // MARK: - Fixed 1,728-Byte Binary Schema (v3; v2 differs only in its snapshots' scale)
 
     static let magic: UInt32 = 0x5441_5848 // "HXAT"
-    static let version: UInt16 = 2
+    static let version: UInt16 = 3
+    /// Version 2 kept snapshots in 1/512ths of a pitch, inside its own tighter bounds
+    /// (0.22 across, 0.24 down); they are read at half scale, rounded toward the keycap.
+    private static let legacyVersion: UInt16 = 2
+    private static let legacySnapMaxX = 112
+    private static let legacySnapMaxY = 122
     static let headerBytes = 32
     static let contextBytes = 24
     static let slotBytes = 10
     static let byteCount = headerBytes + contextLimit * contextBytes + contextLimit * slotLimit * slotBytes // 1,728 B
 
-    private static let snapMaxQ9X: Int = Int((boundX * 512).rounded(.towardZero)) // 112
-    private static let snapMaxQ9Y: Int = Int((boundY * 512).rounded(.towardZero)) // 122
+    static let snapMaxX: Int = Int((boundX * snapScale).rounded(.towardZero)) // 81
+    static let snapMaxY: Int = Int((boundY * snapScale).rounded(.towardZero)) // 102
 
     func serialized() -> Data {
         var bytes = [UInt8](repeating: 0, count: Self.byteCount)
@@ -295,7 +368,7 @@ nonisolated struct AdaptiveTouchModel: Equatable, Sendable {
             UInt16(clamping: Int((Self.clamp(v, 0, 4) * 1024).rounded()))
         }
         func quantizeSnap(_ s: Float, maxAbs: Float) -> Int8 {
-            Int8(clamping: Int((Self.clamp(s, -maxAbs, maxAbs) * 512).rounded(.towardZero)))
+            Int8(clamping: Self.quantized(s, bound: maxAbs))
         }
 
         // Header (32 B)
@@ -382,8 +455,10 @@ nonisolated struct AdaptiveTouchModel: Equatable, Sendable {
                 UInt64(u32(at)) | (UInt64(u32(at + 4)) << 32)
             }
 
+            let fileVersion = u16(4)
+            let isLegacy = fileVersion == Self.legacyVersion
             guard u32(0) == Self.magic,
-                  u16(4) == Self.version,
+                  fileVersion == Self.version || isLegacy,
                   Int(u16(6)) == Self.headerBytes,
                   Int(u16(16)) == Self.contextLimit,
                   Int(u16(18)) == Self.slotLimit,
@@ -436,18 +511,23 @@ nonisolated struct AdaptiveTouchModel: Equatable, Sendable {
                     let w = Float(u16(at)) / 16
                     let mx = Float(i16(at + 2)) / 1024
                     let my = Float(i16(at + 4)) / 1024
-                    let sxQ9 = Int(i8(at + 6))
-                    let syQ9 = Int(i8(at + 7))
+                    var sx = Int(i8(at + 6))
+                    var sy = Int(i8(at + 7))
                     let v = Float(u16(at + 8)) / 1024
                     guard w <= Self.maxWeight, abs(mx) <= 2, abs(my) <= 2, v <= 4,
-                          abs(sxQ9) <= Self.snapMaxQ9X, abs(syQ9) <= Self.snapMaxQ9Y else { return nil }
+                          abs(sx) <= (isLegacy ? Self.legacySnapMaxX : Self.snapMaxX),
+                          abs(sy) <= (isLegacy ? Self.legacySnapMaxY : Self.snapMaxY) else { return nil }
+                    if isLegacy {
+                        sx /= 2
+                        sy /= 2
+                    }
                     m.slots[Self.slotIndex(cIdx, sIdx)] = AdaptiveTouchSlotStats(
                         weight: w,
                         meanX: mx,
                         meanY: my,
                         variance: v,
-                        snapX: Float(sxQ9) / 512,
-                        snapY: Float(syQ9) / 512
+                        snapX: Float(sx) / Self.snapScale,
+                        snapY: Float(sy) / Self.snapScale
                     )
                 }
             }
