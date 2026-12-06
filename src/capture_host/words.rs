@@ -2,6 +2,8 @@
 //! in-memory samples for a short capture, or `audio.wav` read in pieces for a
 //! streamed one.
 
+pub(super) mod rolling;
+
 use std::path::Path;
 use std::sync::Weak;
 #[cfg(not(target_os = "macos"))]
@@ -226,7 +228,9 @@ fn heard_words(
 /// capture's clock by the audio before it and joining their text with one
 /// space. A piece with text but no word times is spread over that piece's own
 /// audio, never the whole capture, and `true` says an estimate was made.
+#[derive(Default)]
 struct TranscribedPieces {
+    total_frames: usize,
     text: String,
     words: Vec<TimedWord>,
     duration_ms: u64,
@@ -238,36 +242,38 @@ fn transcribe_pieces(
     pieces: &mut Pieces,
     mut transcribe: impl FnMut(Vec<f32>) -> Result<HeardPiece>,
 ) -> Result<TranscribedPieces> {
-    let mut texts = Vec::new();
-    let mut words = Vec::new();
-    let mut total_frames = 0_usize;
-    let mut estimated = false;
-    let mut actual_model = None;
+    let mut joined = TranscribedPieces::default();
     loop {
         let piece = match pieces.next() {
             Ok(Some(piece)) => piece,
             Ok(None) => break,
             Err(error) => return Err(eyre!("could not read the capture's audio: {error:?}")),
         };
-        let piece_frames = piece.len();
-        // One running frame total, so a piece's truncated milliseconds never
-        // accumulate into drift.
-        let offset_ms = (total_frames as i64) * 1_000 / i64::from(SAMPLE_RATE);
-        let heard = transcribe(piece)?;
-        if actual_model.is_none() {
-            actual_model = heard.model;
+        let frames = piece.len();
+        joined.append(frames, transcribe(piece)?);
+    }
+    Ok(joined)
+}
+
+impl TranscribedPieces {
+    /// Both batch and rolling pieces use the same non-overlapping join.
+    /// Repeated words are real audio, not speculative overlaps to deduplicate.
+    fn append(&mut self, frames: usize, heard: HeardPiece) {
+        let offset_ms = (self.total_frames as i64) * 1_000 / i64::from(SAMPLE_RATE);
+        let next_ms = ((self.total_frames + frames) as i64) * 1_000 / i64::from(SAMPLE_RATE);
+        if self.actual_model.is_none() {
+            self.actual_model = heard.model;
         }
-        estimated |= heard.estimated;
+        self.estimated |= heard.estimated;
         let text = heard.text.trim();
         if !text.is_empty() {
-            texts.push(text.to_string());
+            if !self.text.is_empty() {
+                self.text.push(' ');
+            }
+            self.text.push_str(text);
         }
         if heard.words.is_empty() && !text.is_empty() {
-            // A model that gives no word times (GigaAM v3) still said this
-            // piece: its text goes over the piece's own audio, so a long
-            // capture's words stay where they were said.
-            let next_ms = ((total_frames + piece_frames) as i64) * 1_000 / i64::from(SAMPLE_RATE);
-            words.extend(
+            self.words.extend(
                 scrawl_capture::transcribe::spread_words(text, 0, (next_ms - offset_ms) as u64)
                     .1
                     .into_iter()
@@ -277,25 +283,27 @@ fn transcribe_pieces(
                         text: word.text,
                     }),
             );
-            estimated = true;
+            self.estimated = true;
         }
-        for word in heard.words {
-            words.push(TimedWord {
+        self.words
+            .extend(heard.words.into_iter().map(|word| TimedWord {
                 start_ms: word.start_ms + offset_ms,
                 end_ms: word.end_ms + offset_ms,
                 text: word.text,
-            });
-        }
-        total_frames += piece_frames;
+            }));
+        self.total_frames += frames;
+        self.duration_ms = next_ms as u64;
     }
-    let duration_ms = (total_frames as u64) * 1_000 / u64::from(SAMPLE_RATE);
-    Ok(TranscribedPieces {
-        text: texts.join(" "),
-        words,
-        duration_ms,
-        estimated,
-        actual_model,
-    })
+
+    fn into_transcript(self, model: TranscriptionModelId) -> TranscriptData {
+        transcript(
+            self.text,
+            self.words,
+            self.duration_ms,
+            self.estimated,
+            self.actual_model.unwrap_or(model),
+        )
+    }
 }
 
 /// Whether `error` is Apple Speech reporting that a non-silent audio window
