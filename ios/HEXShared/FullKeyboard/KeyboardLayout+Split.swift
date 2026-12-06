@@ -22,8 +22,8 @@ extension KeyboardLayout {
         typealias G = SplitGeometry
         // Dvorak splits like the other layouts, delete ending row 3 (Apple's split Dvorak unobserved).
         let rows = characterRows(for: layer, language: language, letters: letters)
-        // Settings › Labs › Dvorak punctuation, as on the joined keyboard: a URL, email or
-        // web search field keeps its own `.` key, so its row 1 stays Apple's.
+        // Settings › Labs › Dvorak punctuation: on the split keyboard, a URL, email or web search
+        // field keeps its field-specific punctuation beside space, so its row 1 stays Apple's.
         let punctuation = layer == .letters && letters == .dvorak && dvorakPunctuation
         let punctuationRow = punctuation && field == .text
         let left = inset + m.side
@@ -163,13 +163,7 @@ extension KeyboardLayout {
             }
         }
         if placement.isInStrip {
-            let height = m.stripPillHeight
-            let hexWidth: CGFloat = 44
-            let hx = placement == .stripLeading ? left : right - hexWidth
-            let frame = CGRect(x: hx, y: m.stripTop + m.stripInset, width: hexWidth, height: height)
-            let target = frame.insetBy(dx: -4, dy: -4)
-            let hitFrame = CGRect(x: target.minX, y: target.minY, width: target.width, height: top - target.minY)
-            keys.append(KeyboardKey(kind: .hex, row: -1, frame: frame, hitFrame: hitFrame, label: "hex"))
+            keys.append(stripHexKey(width: width, metrics: m, inset: inset, placement: placement))
         }
         return (keys, SplitGeometry(leftEdge: leftEdge, rightEdge: rightEdge))
     }

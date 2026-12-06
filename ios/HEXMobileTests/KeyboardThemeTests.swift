@@ -133,6 +133,10 @@ final class KeyboardThemeTests: XCTestCase {
                 assertSameColor(themed.stripText, system.stripText, label)
                 assertSameColor(themed.stripPillFill, system.stripPillFill, label)
                 assertSameColor(themed.chipFill, system.chipFill, label)
+                assertSameColor(themed.stripHexFill, system.stripHexFill, label)
+                assertSameColor(themed.stripHexPressedFill, system.stripHexPressedFill, label)
+                assertSameColor(themed.stripHexWarmFill, system.stripHexWarmFill, label)
+                assertSameColor(themed.stripHexWarmPressedFill, system.stripHexWarmPressedFill, label)
                 assertSameColor(themed.functionFill, system.functionFill, label)
                 assertSameColor(themed.systemPressedFill, system.keyPressedFill, label)
                 // The keys are the theme's, the same in light and dark.

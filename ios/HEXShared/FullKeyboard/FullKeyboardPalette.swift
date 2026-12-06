@@ -91,6 +91,11 @@ struct FullKeyboardPalette: Equatable {
     var popupShadow: UIColor { UIColor(white: 0, alpha: isDark ? 0.42 : 0.18) }
 
     var chipFill: UIColor { isDark ? UIColor(white: 1, alpha: 0.11) : UIColor(white: 0, alpha: 0.065) }
+    /// The strip's Hex capsule on iOS's glass: subtle at rest, brighter when pressed, warm when a session is ready.
+    var stripHexFill: UIColor { isDark ? UIColor(white: 1, alpha: 0.10) : UIColor(white: 0, alpha: 0.065) }
+    var stripHexPressedFill: UIColor { isDark ? UIColor(white: 1, alpha: 0.24) : UIColor(white: 0, alpha: 0.13) }
+    var stripHexWarmFill: UIColor { Self.rgb(0xFF9500, alpha: isDark ? 0.16 : 0.14) }
+    var stripHexWarmPressedFill: UIColor { Self.rgb(0xFF9500, alpha: isDark ? 0.28 : 0.24) }
     var separator: UIColor { isDark ? UIColor(white: 1, alpha: 0.12) : UIColor(white: 0, alpha: 0.10) }
     var selectFill: UIColor { isDark ? UIColor(white: 1, alpha: 0.18) : UIColor(white: 0, alpha: 0.075) }
     var selectText: UIColor { textBase }
