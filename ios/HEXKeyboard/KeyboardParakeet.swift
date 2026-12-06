@@ -51,6 +51,9 @@ final class KeyboardParakeet {
     private var releasesAfterTranscription = false
     private var lastNote = ""
 
+    /// A load is under way (the first one compiles the model, and its footprint rises).
+    var isLoading: Bool { loadTask != nil }
+
     /// A load past this is logged; it goes on, and Hex's row stops saying it's getting ready.
     static let loadPatience: TimeInterval = 180
     /// Evidence the model is on the Neural Engine: the keyboard's Neural Engine memory, which

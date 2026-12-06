@@ -253,6 +253,7 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillDisappear(animated)
         bridge.recordKeyboardHidden(at: Date().timeIntervalSince1970)
         switchGuess.keyboardHid(in: currentDocument, at: Date().timeIntervalSince1970)
+        KeyboardNeuralLM.shared.clearPrefetch()
         autoStartPending = false
         isRetired = false
         if dictationEdits.isTracking { dictationEdits.finish(editContext) }
@@ -287,6 +288,8 @@ final class KeyboardViewController: UIInputViewController {
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         memoryWarned = true
+        // First: it is the cheapest of the keyboard's models to load again.
+        KeyboardNeuralLM.shared.handleMemoryWarning()
         fullKeyboard?.handleMemoryWarning()
         barCoreHaptics?.tearDown()
         barCoreHaptics = nil
@@ -959,7 +962,10 @@ final class KeyboardViewController: UIInputViewController {
             }
             fullKeyboard?.syncSettings()
             syncTypingLogEnabled()
+            syncTypingLM(shown: isShown, memoryWarned: memoryWarned)
         }
+        // The keyboard's own dictation is over: a typing model set aside for it comes back.
+        if !localDictation.isActive { KeyboardNeuralLM.shared.resumeAfterDictation(memoryWarned: memoryWarned) }
         let effectiveFullAccess = dictationAccess(now: now)
         syncLocalDictationAvailability(access: effectiveFullAccess)
 
@@ -1284,6 +1290,8 @@ final class KeyboardViewController: UIInputViewController {
         localDictationAvailable = available
         viewModel.onLocalDictateTap = available ? { [weak self] in
             guard let self else { return }
+            // Where the keyboard's memory is tight, the typing model makes room for dictation.
+            KeyboardNeuralLM.shared.yieldForDictation()
             self.localDictation.start(
                 in: self.view,
                 microphone: self.bridge.microphone,

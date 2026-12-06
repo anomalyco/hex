@@ -41,8 +41,9 @@ struct AcknowledgementsView: View {
     }
 
     /// Spatial autocorrect's word lists (`scripts/build-typing-model.py`), the keyboard's
-    /// never-suggest list (`OffensiveWords`), and the speech models Hex downloads (Parakeet V2,
-    /// and Parakeet Ultra for Settings › Dictation › Model: Multilingual); keep in step with ios/README.md.
+    /// never-suggest list (`OffensiveWords`), the speech models Hex downloads (Parakeet V2,
+    /// and Parakeet Ultra for Settings › Dictation › Model: Multilingual), and what Labs › Smart
+    /// context autocorrect's typing model was trained on; keep in step with ios/README.md.
     static let entries: [Entry] = [
         Entry(
             title: "Google Books Ngram data",
@@ -216,6 +217,21 @@ struct AcknowledgementsView: View {
             (huggingface.co/FluidInference/parakeet-ultra-coreml, revision 95eaa59), which \
             stores the encoder's weights as 8-bit integers and re-exports the decoder and \
             joint; Hex uses its files unchanged.
+            """
+        ),
+        Entry(
+            title: "FineWeb, OpenAssistant and Aya",
+            body: """
+            Settings › Labs › Smart context autocorrect downloads a typing model that Hex trained \
+            from scratch on text from FineWeb, FineWeb-Edu and FineWeb-2 by Hugging Face \
+            (huggingface.co/datasets/HuggingFaceFW/fineweb, fineweb-edu and fineweb-2), made \
+            available under the Open Data Commons Attribution License v1.0 \
+            (opendatacommons.org/licenses/by/1-0), and on the human-written messages of \
+            OpenAssistant's oasst1 and oasst2 (huggingface.co/datasets/OpenAssistant/oasst1 and \
+            oasst2) and of the Aya Dataset by Cohere Labs \
+            (huggingface.co/datasets/CohereLabs/aya_dataset), licensed under the Apache License, \
+            Version 2.0 (apache.org/licenses/LICENSE-2.0). Hex cleaned and sampled the text; the \
+            model holds what it learned from it, not the text itself.
             """
         ),
         Entry(
