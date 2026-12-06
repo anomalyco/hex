@@ -500,11 +500,40 @@ struct KeyboardBridge {
         suiteName == appGroup ? sharedDefaults : UserDefaults(suiteName: suiteName)
     }
     /// Posted by the keyboard each time it reports Full Access (`recordFullAccess`).
+    #if HEX_RESEARCH
+    nonisolated static let fullAccessDarwinNotification = "anomaly.hex.mobile.research.keyboard.fullAccess"
+    #else
     nonisolated static let fullAccessDarwinNotification = "anomaly.hex.mobile.keyboard.fullAccess"
+    #endif
     /// The keyboard's Darwin notification, forwarded on the main thread once
     /// `forwardFullAccessReports()` has run in the app.
     nonisolated static let fullAccessReported = Notification.Name("KeyboardBridge.fullAccessReported")
 
+    #if HEX_RESEARCH
+    /// Hex Research shares Hex's App Group, so every key here is its own: nothing Hex's
+    /// keyboard reports (Full Access, presence) makes Hex Research look set up, and nothing
+    /// Hex Research or its keyboard writes reaches Hex.
+    private enum Key {
+        static let command = "research.keyboard.command"
+        static let modelInstalled = "research.model.installed"
+        static let snapshot = "research.keyboard.snapshot"
+        static let warmDuration = "research.settings.warmDuration"
+        static let warmDurationReviewed = "research.settings.warmDuration.reviewedForKeyboardDictation"
+        static let style = "research.settings.dictationStyle"
+        static let microphone = "research.settings.microphone"
+        static let allowBluetoothMic = "research.settings.allowBluetoothMic"
+        static let lastInsertedResultID = "research.keyboard.lastInsertedResultID"
+        static let fullAccessSeenAt = "research.keyboard.fullAccessSeenAt"
+        static let fullAccessOn = "research.keyboard.fullAccessOn"
+        static let fullAccessOff = "research.keyboard.fullAccessOff"
+        static let appMicrophoneAllowed = "research.app.microphoneAllowed"
+        static let lastEmptyDictationAt = "research.keyboard.lastEmptyDictationAt"
+        static let heldDictation = "research.keyboard.heldDictation"
+        static let shownAt = "research.keyboard.shownAt"
+        static let hiddenAt = "research.keyboard.hiddenAt"
+        static let successfulDictationCount = "research.successful_dictation_count"
+    }
+    #else
     private enum Key {
         static let command = "keyboard.command"
         static let modelInstalled = "model.installed"
@@ -527,6 +556,7 @@ struct KeyboardBridge {
         static let hiddenAt = "keyboard.hiddenAt"
         static let successfulDictationCount = "successful_dictation_count"
     }
+    #endif
 
     private let defaults: UserDefaults?
     private let encoder = JSONEncoder()
