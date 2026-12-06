@@ -79,6 +79,82 @@ final class MobileTypingPolicyTests: XCTestCase {
         XCTAssertTrue(LearnedWordsStore(defaults: defaults).contains("anotherword"))
     }
 
+    func testLearnedWordsByteBudgetKeepsNewestSuffixWithJSONEscapes() throws {
+        XCTAssertEqual(LearnedWordsStore.maxBytes, 256 * 1024)
+        let name = "KeepBytes-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let words = (0..<10_000).map { "keptword\($0)" }
+        defaults.set(try JSONEncoder().encode(words), forKey: LearnedWordsStore.defaultsKey)
+        let store = LearnedWordsStore(defaults: defaults)
+        // A large imported word forces thousands of evictions in one save. UTF-8 and JSON
+        // escaping must both count, without encoding the remaining array per eviction.
+        let newest = String(repeating: "é\"\\/\u{0001}", count: 12_000)
+        store.learn(newest)
+        let data = try XCTUnwrap(defaults.data(forKey: LearnedWordsStore.defaultsKey))
+        XCTAssertLessThanOrEqual(data.count, 256 * 1024)
+        XCTAssertLessThan(store.words.count, 9_000)
+        XCTAssertGreaterThan(store.words.count, 1)
+        XCTAssertEqual(store.words.last, newest)
+        XCTAssertEqual(Array(store.words.dropLast()), Array(words.suffix(store.words.count - 1)))
+        XCTAssertFalse(store.contains(words[0]))
+        XCTAssertEqual(LearnedWordsStore(defaults: defaults).words, store.words)
+        store.learn(String(repeating: "x", count: LearnedWordsStore.maxBytes))
+        XCTAssertTrue(store.words.isEmpty)
+        XCTAssertEqual(defaults.data(forKey: LearnedWordsStore.defaultsKey), Data("[]".utf8))
+    }
+
+    func testNewModelOffensiveWordsStayBlockedUnlessSwearingIsAllowed() throws {
+        for (language, slur, swear) in [("fr", "pédé", "merde"), ("it", "frocio", "cazzo"), ("pt", "viado", "porra")] {
+            let model = try XCTUnwrap(TypingDecoderModel.bundled(language))
+            let words = OffensiveWords.bundled(language)
+            for word in [slur, swear] {
+                XCTAssertNotNil(model.index(of: word), "\(language): \(word) must exercise a bundled model word")
+                XCTAssertTrue(words.blocks(word, allowSwearing: false))
+            }
+            XCTAssertEqual(words.kind(of: slur), .slur)
+            XCTAssertEqual(words.kind(of: swear), .swear)
+            XCTAssertTrue(words.blocks(slur.uppercased(), allowSwearing: true))
+            XCTAssertFalse(words.blocks(swear, allowSwearing: true))
+        }
+    }
+
+    func testLanguageModelChangeDiscardsQueuedCompletionAndContinuationMass() async throws {
+        let english = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        let italian = try XCTUnwrap(TypingDecoderModel.bundled("it"))
+        // Also cover the empty-completions snapshot queued before letterOdds is installed.
+        for oldModel in [italian, nil] as [TypingDecoderModel?] {
+            let target = FixtureTextTarget(text: "ca")
+            target.autocapitalizationType = UITextAutocapitalizationType.none
+            let corrector = autocorrect()
+            corrector.decoder = TypingDecoder(model: italian)
+            let engine = FullKeyboardEngine(target: target, autocorrect: corrector)
+            engine.letterOdds = oldModel
+            engine.refreshSuggestions()
+            // Finish the serial search while holding the main actor. Its completion is now
+            // queued, but cannot run until after we change the model below.
+            engine.suggestionWorker.queue.sync {}
+            if let oldModel {
+                XCTAssertNotNil(oldModel.continuations(after: try XCTUnwrap(oldModel.encode("ca"))))
+            }
+            let pending = engine.suggestions
+            engine.letterOdds = english
+            let stale = expectation(description: "old language must not publish")
+            stale.isInverted = true
+            engine.onChange = { stale.fulfill() }
+            await fulfillment(of: [stale], timeout: 0.1)
+            XCTAssertEqual(engine.suggestions, pending)
+            XCTAssertNil(engine.continuationMass(oldModel ?? english))
+
+            let fresh = expectation(description: "new language publishes")
+            engine.onChange = { fresh.fulfill() }
+            engine.refreshSuggestions()
+            await fulfillment(of: [fresh], timeout: 5)
+            XCTAssertNotNil(engine.continuationMass(english))
+            XCTAssertGreaterThan(engine.suggestions.count, 1, "stale empty completions must not mask the new model")
+        }
+    }
+
     func testValidityListsSurviveDisablingSpatialDecoder() throws {
         for language in [KeyboardLanguage.french, .polish, .italian, .portuguese, .norwegian] {
             let checker = SystemTextChecker()

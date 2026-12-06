@@ -32,14 +32,14 @@ nonisolated struct KeyboardSuggestion: Equatable, Sendable {
     }
 }
 
-/// Persists words on the first explicit keep, bounded to 10,000 words / 2 MB in the App Group.
+/// Persists words on the first explicit keep, bounded to 10,000 words / 256 KiB per list in the App Group.
 /// Delete what Hex learned removes them, and a keyboard that loaded them earlier drops its copy.
 @MainActor
 final class LearnedWordsStore {
     nonisolated static let defaultsKey = "keyboard.learnedWords"
     nonisolated static let scopedPrefix = defaultsKey + "."
     static let maxWords = 10_000
-    static let maxBytes = 2 * 1024 * 1024
+    static let maxBytes = 256 * 1024
 
     private let defaults: UserDefaults?
     /// The language this list belongs to (`Learn each language separately`); nil is the
@@ -132,15 +132,30 @@ final class LearnedWordsStore {
 
     private func save() {
         guard let defaults else { return }
-        while true {
-            guard let data = try? JSONEncoder().encode(storage) else { return }
-            if data.count <= Self.maxBytes || storage.isEmpty {
-                defaults.set(data, forKey: storageKey)
-                return
+        // Keep the newest suffix in one pass. Include JSON quotes, separators and escapes
+        // before encoding, rather than re-encoding the whole list for each evicted word.
+        var bytes = 2 // []
+        var kept = 0
+        for word in storage.reversed() {
+            let cost = 2 + (kept == 0 ? 0 : 1) + word.utf8.reduce(0) { size, byte in
+                switch byte {
+                case 0..<32: size + 6 // Conservative: budget a six-byte Unicode escape for every control byte.
+                case 34, 92: size + 2
+                default: size + 1
+                }
             }
-            let evicted = storage.removeFirst()
-            wordSet.remove(evicted)
+            guard bytes + cost <= Self.maxBytes else { break }
+            bytes += cost
+            kept += 1
         }
+        if kept < storage.count {
+            storage.removeFirst(storage.count - kept)
+            wordSet = Set(storage)
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        guard let data = try? encoder.encode(storage), data.count <= Self.maxBytes else { return }
+        defaults.set(data, forKey: storageKey)
     }
 }
 

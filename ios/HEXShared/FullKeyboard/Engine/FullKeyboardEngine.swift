@@ -71,6 +71,7 @@ final class FullKeyboardEngine {
     var letterOdds: TypingDecoderModel? {
         didSet {
             if letterOdds !== oldValue {
+                suggestionWorker.invalidate()
                 continuationCache = nil
                 wordStartMass = nil
                 autocorrect.contextModel = letterOdds
@@ -422,7 +423,8 @@ final class FullKeyboardEngine {
             let mass = prefix.flatMap { model?.continuations(after: $0) }
             return (results, mass, Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000))
         }, completion: { [weak self] result in
-            guard let self, self.stripBefore == before, self.layoutRevision == layoutRevision else { return }
+            guard let self, self.stripBefore == before, self.layoutRevision == layoutRevision,
+                  self.letterOdds === model, self.autocorrect.workingPartner === partner else { return }
             self.stripDecodeUs = result.2
             if let prefix { self.continuationCache = (prefix, result.1) }
             self.autocorrect.preparedSuggestions = result.0.0

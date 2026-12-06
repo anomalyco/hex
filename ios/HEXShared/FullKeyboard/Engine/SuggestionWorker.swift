@@ -82,7 +82,7 @@ nonisolated struct SuggestionSearch: Sendable {
 /// searches are skipped before decoding; a running search can finish but cannot publish.
 nonisolated final class SuggestionWorker: @unchecked Sendable {
     enum Execution: Sendable { case background, immediate }
-    private let queue = DispatchQueue(label: "ly.anoma.hex.suggestions", qos: .userInitiated)
+    let queue = DispatchQueue(label: "ly.anoma.hex.suggestions", qos: .userInitiated)
     private let lock = NSLock()
     private var generation: UInt64 = 0
     let execution: Execution
