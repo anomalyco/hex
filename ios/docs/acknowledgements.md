@@ -110,7 +110,19 @@ The app shows these under Settings › Acknowledgements (`HEXMobile/Acknowledgem
   as FluidInference's [Core ML conversion](https://huggingface.co/FluidInference/parakeet-ultra-coreml)
   (revision `95eaa59`: 8-bit integer encoder weights, decoder and joint re-exported), used
   unchanged.
-- **RLA-ES:** Spanish words are checked against RLA-ES, the Spanish spelling dictionaries
+- **FineWeb, OpenAssistant and Aya:** Settings › Labs › Smart context autocorrect downloads
+  a typing model that Hex trained from scratch on text from
+  [FineWeb](https://huggingface.co/datasets/HuggingFaceFW/fineweb),
+  [FineWeb-Edu](https://huggingface.co/datasets/HuggingFaceFW/fineweb-edu) and
+  [FineWeb-2](https://huggingface.co/datasets/HuggingFaceFW/fineweb-2) by Hugging Face, made
+  available under the [Open Data Commons Attribution License v1.0](https://opendatacommons.org/licenses/by/1-0/),
+  and on the human-written messages of OpenAssistant's
+  [oasst1](https://huggingface.co/datasets/OpenAssistant/oasst1) and
+  [oasst2](https://huggingface.co/datasets/OpenAssistant/oasst2) and of the
+  [Aya Dataset](https://huggingface.co/datasets/CohereLabs/aya_dataset) by Cohere Labs,
+  licensed under the [Apache License, Version 2.0](https://www.apache.org/licenses/LICENSE-2.0).
+  Hex cleaned and sampled the text; the model holds what it learned from it, not the text
+  itself. The release's `LICENSES.md` travels with the model.- **RLA-ES:** Spanish words are checked against RLA-ES, the Spanish spelling dictionaries
   for LibreOffice by Santiago Bosio and contributors (Spain and Mexico), used under the
   [Mozilla Public License 1.1](https://www.mozilla.org/en-US/MPL/1.1/)
   (<https://github.com/sbosio/rla-es>).
