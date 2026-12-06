@@ -1037,10 +1037,14 @@ final class FullKeyboardEngine {
 
     /// Punctuation right after a word corrects it as space does ("teh," becomes "the,"), and
     /// goes in after the fix. Delete right after takes only the mark, as after a space.
-    /// False when there is nothing to fix: the caller types the mark as usual.
+    /// False when there is nothing to fix: the caller types the mark as usual. A "/" ends a
+    /// word too ("teh/the"), with a sure fix only and no text replacement: it also joins
+    /// paths and names in code (`AutocorrectEngine.replacementBeforeSlash`).
     func correctWord(endingWith text: String) -> Bool {
-        guard text.count == 1, let mark = text.first, Self.wordEnders.contains(mark), swipedWord == nil else { return false }
-        if applyTextReplacement(ending: text) { return true }
+        guard text.count == 1, let mark = text.first, swipedWord == nil else { return false }
+        let beforeSlash = mark == "/"
+        guard beforeSlash || Self.wordEnders.contains(mark) else { return false }
+        if !beforeSlash, applyTextReplacement(ending: text) { return true }
         let before = typingContext
         guard let last = before?.last, last.isLetter || last == "'", let token = AutocorrectEngine.currentToken(in: before) else { return false }
         // "approx." and "etc." are abbreviations, not typos.
@@ -1048,7 +1052,7 @@ final class FullKeyboardEngine {
         learning?.didFinish(word: token, language: autocorrect.language.rawValue)
         syncLearning()
         autocorrect.decoderTaps = currentTokenTaps
-        guard finishWord(ending: text) else { return false }
+        guard finishWord(ending: text, sureOnly: beforeSlash) else { return false }
         finishedWord = nil
         lastSpaceAt = nil
         layerState.didInsert(text, field: field)
@@ -1107,7 +1111,8 @@ final class FullKeyboardEngine {
 
     /// Corrects the word before the cursor as `ending` (a space or a closing mark) finishes
     /// it, and revises the word before it now that this one follows (`RetroactiveWordRepair`).
-    private func finishWord(ending: String) -> Bool {
+    /// `sureOnly` (a "/"): only this word, and only a sure fix; nothing joined or revised.
+    private func finishWord(ending: String, sureOnly: Bool = false) -> Bool {
         let decodeStarted = DispatchTime.now().uptimeNanoseconds
         defer { spaceDecodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000) }
         let before = typingContext ?? ""
@@ -1120,7 +1125,7 @@ final class FullKeyboardEngine {
             }
             return false
         }
-        if let finished = finishedWord, before == finished.before + token,
+        if !sureOnly, let finished = finishedWord, before == finished.before + token,
            let taps = finished.taps, let space = finished.space, field.takesWords, target.autocorrectionType != .no,
            let merged = autocorrect.merge(
                first: finished.typed, firstTaps: taps, space: space, second: token,
@@ -1154,10 +1159,12 @@ final class FullKeyboardEngine {
             swipedWord = nil
             return true
         }
-        let fix = autocorrect.replacementOnSpace(beforeInput: before, field: field, autocorrectionType: target.autocorrectionType)
+        let fix = sureOnly
+            ? autocorrect.replacementBeforeSlash(beforeInput: before, field: field, autocorrectionType: target.autocorrectionType)
+            : autocorrect.replacementOnSpace(beforeInput: before, field: field, autocorrectionType: target.autocorrectionType)
         let fixLanguage = autocorrect.lastFixLanguage
         let word = fix?.replacement ?? token
-        if let finished = finishedWord,
+        if !sureOnly, let finished = finishedWord,
            let revised = evaluateRetroactiveRevision(finished: finished, plainToken: token, nextWord: word, ending: ending, before: before) {
             spaceDecodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000)
             swipedWord = nil

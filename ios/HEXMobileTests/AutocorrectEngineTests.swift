@@ -1646,6 +1646,74 @@ final class AutocorrectEngineTests: XCTestCase {
         tap(.space)
     }
 
+    /// A slash takes one of Spatial autocorrect's readings only when the taps landed near
+    /// enough the fix's keys to have meant them: a tap squarely on a key may be a name.
+    func testASlashTakesAReadingOnlyWhenItsTapsLandedNearItsKeys() throws {
+        try useDecoder()
+        func typed(_ word: String, slip: (index: Int, toward: Character, by: CGFloat)? = nil) -> String {
+            while target.hasText { target.deleteBackward() }
+            engine.configureForField()
+            for (i, ch) in word.enumerated() {
+                let key = engine.layout.key(.character(String(ch)))!.frame
+                var point = CGPoint(x: key.midX, y: key.midY)
+                if let slip, slip.index == i {
+                    let other = engine.layout.key(.character(String(slip.toward)))!.frame
+                    point = CGPoint(x: point.x + (other.midX - point.x) * slip.by, y: point.y + (other.midY - point.y) * slip.by)
+                }
+                tap(at: point)
+            }
+            tap(.layerSwitch(.numbers))
+            tap(.character("/"))
+            return target.text
+        }
+        XCTAssertEqual(typed("wotk", slip: (2, "r", 0.45)), "work/", "the t tap landed almost on r")
+        XCTAssertEqual(typed("wotk"), "wotk/", "squarely on t")
+        XCTAssertEqual(typed("src"), "src/")
+        XCTAssertEqual(typed("usr"), "usr/", "never a letter added")
+        XCTAssertEqual(typed("alot"), "alot/", "never a missed space")
+        XCTAssertEqual(typed("teh"), "the/", "English's own table of sure fixes still applies")
+        XCTAssertEqual(typed("dont"), "don't/")
+    }
+
+    /// A misspelling typed as it was meant: the letter meant is nowhere near the one typed, so
+    /// no reading of the taps is a word, and the dictionary's first guess, one letter changed
+    /// and a common word, goes in. Short words, names and words near no common word stay.
+    func testSpatialAutocorrectHandsAMisspellingItCantReadToTheDictionary() throws {
+        try useDecoder()
+        func typed(_ text: String) -> String {
+            while target.hasText { target.deleteBackward() }
+            engine.configureForField()
+            for ch in text {
+                // Marks come from the 123 page; a space after one goes back to the letters.
+                let onLetters = ch.isLetter || ch == " "
+                if onLetters, engine.layout.layer != .letters, ch != " " { tap(.layerSwitch(.letters)) }
+                if !onLetters, engine.layout.layer == .letters { tap(.layerSwitch(.numbers)) }
+                if onLetters { typeWord(String(ch)) } else { tap(.character(String(ch))) }
+            }
+            return target.text
+        }
+        XCTAssertEqual(typed("independant "), "independent ")
+        XCTAssertEqual(typed("irrelivant "), "irrelevant ")
+        XCTAssertEqual(typed("Independant "), "Independent ", "cased as typed")
+        XCTAssertEqual(typed("so (independant "), "so (independent ", "after an opening mark too")
+        // Nothing near a common word: left as typed, as before.
+        XCTAssertEqual(typed("zorblatix "), "zorblatix ")
+        XCTAssertEqual(typed("kubectl "), "kubectl ")
+        // Under eight letters a word has too many neighbours, and so has a name: left alone.
+        XCTAssertEqual(typed("fadil "), "fadil ")
+        XCTAssertEqual(typed("casilda "), "casilda ")
+        XCTAssertEqual(typed("see Independant "), "see Independant ", "a capital typed by hand mid-sentence says a name")
+        // Glued to a mark before it, it may be part of something else.
+        XCTAssertEqual(typed("ok,independant "), "ok,independant ")
+        // Kept once: never again this session.
+        XCTAssertEqual(typed("independant "), "independent ")
+        tap(.delete)
+        engine.acceptSuggestion(engine.suggestions[0])
+        tap(.space)
+        XCTAssertEqual(target.text, "independant ")
+        typeWord("independant ")
+        XCTAssertEqual(target.text, "independant independant ", "kept: left alone for the session")
+    }
     func testSpatialAutocorrectReadsTapsWithTheWordBefore() throws {
         try useDecoder()
         for word in ["we", "need", "t^"] { typeTaps(word) }

@@ -258,6 +258,27 @@ together ("seeyoutomorrow" -> "see you tomorrow"), when the words without their 
 spaces are no less likely than the run; those can replace a run the whole-word margin
 would keep. Deutsch keeps the ordinary readings: its lowercase model cannot give a
 split's nouns their capitals.
+A misspelling typed as it was meant ("independant", "irrelivant") has no reading on the
+keys, since the letter meant is nowhere near the one typed, and with the decoder deciding
+alone it stayed. When the decoder finds no reading at all for a word of eight letters or
+more that nothing knows, standing by itself (after a space, a new line or an opening
+mark) and given no capital by hand, the dictionary's first guess goes in if it is the same
+length with one letter changed or two swapped, starts with the same letter and is among
+the model's 30,000 or so commonest words (`AutocorrectEngine.spellingFix`). Shorter words
+and names have too many such neighbours ("Fadil" and "fail", "Casilda" and "casilla": both
+were wrong fixes when the rule began at five letters), and a letter added or dropped is the
+decoder's to weigh. Any reading of the taps, even one short of its margin, leaves the
+decision with the decoder.
+
+The language model weighs the model's `TypingDecoder.Parameters.candidates` nearest words
+for a word (5: with 12 or 16 it read more held-out words wrong than it fixed, in four of
+five languages). Many words are equally near (every word one added letter away, for one),
+and which of them made the cut used to follow a dictionary's own order, which changes
+from launch to launch: the same taps could read differently on two days, and two runs of
+the typing gate disagreed (25 of 44,575 held-out inputs). The cut now follows a set order
+scattered over the model's list (`TypingDecoder.tieOrder`), so it is as arbitrary as
+before but the same every time. The list's own order would be the same every time too,
+but always keeps the words that sort first ("toma" over "tomo").
 Shortcuts, learned fixes, contractions, and words you kept still come first. Other
 layouts (Norsk, Svenska, Deutsch, Italiano, Français (Canada), Français (Suisse), Português, Polski, Română, Nederlands, Русский, Українська, Ελληνικά) keep the dictionary
 engine in their own language, and Srpski (no iOS dictionary) none, never the English
@@ -1309,6 +1330,22 @@ both off: Apple's keyboard types straight quotes and -- there). The keys reason 
 text with straight quotes (`SmartPunctuation.plain`). A mark that ends a clause (, . ! ? ;
 : )) right after a picked suggestion takes the space the suggestion typed ("Hello,"), as
 Apple's does with `smartInsertDeleteType` on or off.
+
+A mark that closes a word (, . ! ? ; : ) ") corrects it as space does. A "/" ends a word
+too ("teh/the" becomes "the/the"), but a slash also joins paths, repositories and names in
+code, whose parts are no words and must stay as typed ("src/main", "octocat/hello"). So
+before a slash only a sure fix goes in (`AutocorrectEngine.replacementBeforeSlash`): in a
+plain text field (never a URL, email or search field), for a word nothing knows that
+starts its own run of text (after a space, a new line or an opening mark, never after a
+dot, another slash, a digit, "@", "#", "_", "-" or ":"), and only when the fix is one word
+that differs in capitals, accents or an apostrophe alone ("dont", "tambien"), is a fix you
+taught (Learn how I type) or one of English's unambiguous ones ("teh"), or is a reading
+whose taps landed near enough its letters to have meant them (at most 3 nats above the
+keys they hit: a tap in the quarter of its key nearest the fix's). Never a missed space, a
+letter added, dropped or swapped, or a letter typed squarely on its key: at a space those
+are slips, before a slash they may be `usr` and `tmp`. The word after a slash is read as
+before: not at all. Delete after such a fix takes the slash and offers the word back, as
+after a mark.
 
 ## Delete after an autocorrection (full keyboard)
 
