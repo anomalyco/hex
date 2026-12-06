@@ -14,9 +14,6 @@ extension DictationController {
         }
     }
 
-    /// Settings › Dictation › Keep mic warm, unless it would say Off where the keyboard
-    /// dictates by itself: a duration in effect always shows, so it can be turned off.
-    var showsKeepMicWarm: Bool {
-        warmDuration != .off || !keyboardBridge.keyboardDictatesItself()
-    }
+    /// Always visible: users can choose seamless keyboard audio with the orange mic indicator.
+    var showsKeepMicWarm: Bool { true }
 }

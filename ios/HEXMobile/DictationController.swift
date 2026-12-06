@@ -896,6 +896,9 @@ final class DictationController {
         // Leave an interruption-suspended warm session alone until `.interruptionEnded`
         // arrives: reactivating the audio session during a phone call fails and would
         // destroy the warm session before the resume guard ever runs.
+        if audio.sessionNeedsDeactivationToRestoreOtherAudio {
+            audio.deactivateSession()
+        }
         if suspended {
             audio.stopKeepalive()
             return

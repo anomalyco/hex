@@ -92,11 +92,11 @@ export function renderIphone(origin: string): string {
 <h3>Which languages does Hex speak?</h3>
 <p>On iOS 26 or later, every language Apple can transcribe on the iPhone. Hex picks your iPhone's language, and you can switch from the keyboard. Before iOS 26, Hex dictates in English.</p>
 <h3>Does my music keep playing?</h3>
-<p>Yes. With <strong>Always use iPhone microphone</strong> on (the default), Hex records with the iPhone's own microphone, so your music keeps playing.</p>
+<p>With <strong>Keep mic warm</strong> on and <strong>Microphone</strong> set to Automatic or iPhone, keyboard dictation keeps your music playing. Keep mic warm is off by default on iOS 26 and later: in-keyboard dictation can pause music and asks it to resume afterwards. Whether it resumes depends on the player.</p>
 <h3>Does Hex work offline?</h3>
 <p>Yes, once the speech model for your language has downloaded. That happens once, the first time you use a language.</p>
 <h3>Why does the orange microphone dot stay on?</h3>
-<p>After a dictation that goes through the Hex app, Hex keeps the microphone ready so the next one starts at once. Choose how long in Hex under <strong>Keep mic warm</strong>, or turn it off.</p>
+<p><strong>Keep mic warm</strong> keeps the microphone ready after a dictation through the Hex app, so the next one starts at once. Choose Off, 5m, 15m or 1h in Settings › Dictation › Microphone. While active, iOS shows its orange microphone indicator.</p>
 <h3>Why does my iPhone still sleep while I dictate?</h3>
 <p>iOS does not let a custom keyboard keep the screen awake while another app is open, so your iPhone's Auto-Lock still applies when you dictate from Hex Keyboard. If your iPhone locks, dictation stops and keeps what you said up to that point. For longer dictations, raise <strong>Settings › Display &amp; Brightness › Auto-Lock</strong>, or turn on <strong>Attention Aware Features</strong> under <strong>Settings › Face ID &amp; Passcode</strong> so the screen stays on while you're looking at it.</p>
 </section>

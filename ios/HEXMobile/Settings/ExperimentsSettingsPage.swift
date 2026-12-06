@@ -88,6 +88,9 @@ struct ExperimentsSettingsPage: View {
         SettingsSectionHeader(title: "Dictation")
 
         SettingsCard {
+            whileDictatingRow
+            SettingsDivider()
+
             SettingsToggleRow(
                 title: String(localized: "Two-language dictation"),
                 detail: String(localized: "Checks a second keyboard language and keeps the better match"),
@@ -120,6 +123,39 @@ struct ExperimentsSettingsPage: View {
             )
             .disabled(!cleanupAvailability.isAvailable)
         }
+    }
+
+    private var whileDictatingRow: some View {
+        let _ = revision
+        let selected = WhileDictatingAudioSettings().behavior
+        return VStack(alignment: .leading, spacing: 4) {
+            SettingsAdaptiveRow(title: String(localized: "While dictating")) {
+                Menu {
+                    ForEach(WhileDictatingAudioBehavior.allCases, id: \.self) { candidate in
+                        Button {
+                            WhileDictatingAudioSettings().behavior = candidate
+                            revision += 1
+                        } label: {
+                            if selected == candidate {
+                                Label(candidate.label, systemImage: "checkmark")
+                            } else {
+                                Text(candidate.label)
+                            }
+                        }
+                    }
+                } label: {
+                    SettingsMenuValue(value: selected.label)
+                }
+                .accessibilityLabel(String(localized: "While dictating"))
+            }
+            Text("Controls other apps’ audio when Hex records in the app, with the Action Button, or with Keep mic warm on. Without Keep mic warm, in-keyboard dictation may pause other audio.")
+                .font(.footnote)
+                .foregroundStyle(HexTheme.textMuted)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+        .frame(minHeight: 50)
     }
 
     @ViewBuilder
