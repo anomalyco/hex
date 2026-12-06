@@ -75,7 +75,8 @@ extension FullKeyboardEngineTests {
 
     /// With the number row on, digits type straight from the letters page beside letters, and
     /// nothing corrects a word holding them: "12b", "9pm," and "0199" stay as typed, with
-    /// Spatial autocorrect reading the letters around them.
+    /// Spatial autocorrect reading the letters around them. On the 123 page the band types its
+    /// symbols ("+1").
     func testNumberRowTypesDigitsBesideLettersAndNothingCorrectsThem() throws {
         engine.showsNumberRow = true
         let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
@@ -87,12 +88,16 @@ extension FullKeyboardEngineTests {
         type("flat 12b at 9pm")
         XCTAssertEqual(engine.layout.layer, .letters, "the digits never leave the letters page")
         tap(.layerSwitch(.numbers))
-        XCTAssertTrue(engine.layout.keys.filter(\.isNumberRow).isEmpty, "the 123 page's row 1 is the digits")
+        XCTAssertEqual(engine.layout.keys.filter(\.isNumberRow).map(\.label), ["[", "]", "{", "}", "#", "%", "^", "*", "+", "="], "the 123 page's row 1 is the digits")
         tap(.character(","))
-        type(" call 555 0199")
-        XCTAssertEqual(target.text, "Flat 12b at 9pm, call 555 0199")
+        type(" call ")
+        tap(.layerSwitch(.numbers))
+        tap(.character("+"))
+        XCTAssertEqual(engine.layout.layer, .numbers, "a symbol from the band stays on the 123 page")
+        type("1 555 0199")
+        XCTAssertEqual(target.text, "Flat 12b at 9pm, call +1 555 0199")
         tap(.space)
-        XCTAssertEqual(target.text, "Flat 12b at 9pm, call 555 0199 ")
+        XCTAssertEqual(target.text, "Flat 12b at 9pm, call +1 555 0199 ")
         let keys = try XCTUnwrap(engine.autocorrect.decoderKeys)
         XCTAssertFalse(keys.centres.keys.contains { $0.isNumber }, "digits aren't in the decoder's letters")
     }

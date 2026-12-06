@@ -3064,7 +3064,9 @@ final class KeyboardLayoutTests: XCTestCase {
     /// On, 1 to 0 sit above row 1 on the 123 page's digit columns, 0.85 of a letter row's pitch
     /// tall with the row gap under them: the keyboard grows upward by that pitch (45.05 pt on a
     /// 17 Pro, 34 pt turned) and every other key keeps its place counted from the bottom, which
-    /// is where iOS keeps a keyboard, so the strip moves up with the keyboard's top.
+    /// is where iOS keeps a keyboard, so the strip moves up with the keyboard's top. On the 123
+    /// page, whose row 1 is the digits, the band holds the #+= page's row 1 in the same columns,
+    /// none of it a key the page already has.
     func testNumberRowGrowsTheKeyboardUpwardAndLeavesEveryOtherKeyInPlace() {
         XCTAssertEqual(KeyboardLayout.height(for: .portrait, numberRow: true), 253 + 0.85 * 53, accuracy: 0.001)
         XCTAssertEqual(KeyboardLayout.height(for: .landscape, numberRow: true), 204 + 34, accuracy: 0.001)
@@ -3087,12 +3089,11 @@ final class KeyboardLayoutTests: XCTestCase {
             }
 
             let digits = on.keys.filter(\.isNumberRow)
-            guard on.layer != .numbers else {
-                XCTAssertTrue(digits.isEmpty, "the 123 page's own row 1 is the digits: \(describe(on))")
-                continue
-            }
-            XCTAssertEqual(digits.map(\.label), KeyboardLayout.numberRowDigits, describe(on))
-            XCTAssertEqual(digits.map(\.kind), KeyboardLayout.numberRowDigits.map { .character($0) }, describe(on))
+            let band = on.layer == .numbers ? ["[", "]", "{", "}", "#", "%", "^", "*", "+", "="] : KeyboardLayout.numberRowDigits
+            XCTAssertEqual(digits.map(\.label), band, describe(on))
+            XCTAssertEqual(digits.map(\.kind), band.map { .character($0) }, describe(on))
+            let own = on.keys.filter { !$0.isNumberRow }.compactMap(\.character)
+            XCTAssertTrue(Set(own).isDisjoint(with: band), "nothing in the band twice: \(describe(on))")
             for key in digits {
                 XCTAssertEqual(key.frame.minY, m.stripArea, accuracy: 0.001, describe(on))
                 XCTAssertEqual(key.frame.height, m.numberRowHeight, accuracy: 0.001, describe(on))
@@ -3137,16 +3138,15 @@ final class KeyboardLayoutTests: XCTestCase {
         XCTAssertEqual(french.hitTest(CGPoint(x: delete.frame.midX, y: delete.frame.maxY + 1))?.kind, .delete, "AZERTY: delete above return")
     }
 
-    /// With the number row the touch targets still tile the keys with no gaps: the digits take
-    /// the gap under the strip, as row 1 did, and row 1 starts halfway down the gap under them.
-    /// On the 123 page the band stays (the keyboard keeps its height) and its row 1, the same
-    /// digits, reaches up through it, so a tap where a digit was types that digit.
-    func testNumberRowTargetsTileAndThe123PageReachesUpThroughItsBand() {
+    /// With the number row the touch targets still tile the keys with no gaps: the band's keys take
+    /// the gap under the strip, as row 1 did, and row 1 starts halfway down the gap under them,
+    /// on the 123 page too, where the band's symbols take taps above its digits.
+    func testNumberRowTargetsTileOnEveryPage() {
         var generator = SystemRandomNumberGenerator()
         for (layout, _, _) in numberRowLayouts() {
             let area = layout.touchAreaFrame
             XCTAssertEqual(area.minY, layout.metrics.stripArea - layout.rowOneReach, accuracy: 0.001, describe(layout))
-            let top = layout.hasNumberRow && layout.layer != .numbers ? KeyboardLayout.numberRowIndex : 0
+            let top = layout.hasNumberRow ? KeyboardLayout.numberRowIndex : 0
             for key in layout.keys where key.row == top {
                 XCTAssertEqual(key.hitFrame.minY, area.minY, accuracy: 0.001, "\(describe(layout)) \(key.label)")
             }
@@ -3174,7 +3174,8 @@ final class KeyboardLayoutTests: XCTestCase {
             if layout.layer == .numbers, !layout.isSplit {
                 let three = layout.key(.character("3"))!
                 let band = CGPoint(x: three.frame.midX, y: layout.metrics.stripArea + layout.metrics.numberRowHeight / 2)
-                XCTAssertEqual(layout.hitTest(band)?.kind, .character("3"), describe(layout))
+                XCTAssertEqual(layout.hitTest(band)?.kind, .character("{"), describe(layout))
+                XCTAssertEqual(layout.hitTest(CGPoint(x: three.frame.midX, y: three.frame.minY + 1))?.kind, .character("3"), describe(layout))
             }
             for (i, a) in layout.keys.enumerated() {
                 if a.kind != .emoji {
@@ -3187,7 +3188,8 @@ final class KeyboardLayoutTests: XCTestCase {
         }
     }
 
-    /// The Duo's split keyboard splits the number row over row 1's halves: 1 to 5 and 6 to 0.
+    /// The Duo's split keyboard splits the number row over row 1's halves: 1 to 5 and 6 to 0, and
+    /// on the 123 page [ ] { } # and % ^ * + = over its digits.
     func testNumberRowSplitsWithTheKeyboard() {
         let layout = KeyboardLayout(width: 801, showsGlobe: true, posture: .unfoldedWide, windowInset: 75, numberRow: true)
         guard let split = layout.split else { return XCTFail("not split") }
@@ -3196,6 +3198,11 @@ final class KeyboardLayoutTests: XCTestCase {
         XCTAssertEqual(digits.filter { $0.frame.midX > split.middle }.map(\.label), ["6", "7", "8", "9", "0"])
         XCTAssertEqual(layout.key(.character("5"))?.frame.maxX ?? 0, split.leftEdge, accuracy: 0.001)
         XCTAssertEqual(layout.key(.character("6"))?.frame.minX ?? 0, split.rightEdge, accuracy: 0.001)
+        let numbers = KeyboardLayout(width: 801, layer: .numbers, showsGlobe: true, posture: .unfoldedWide, windowInset: 75, numberRow: true)
+        let band = numbers.keys.filter(\.isNumberRow)
+        XCTAssertEqual(band.filter { $0.frame.midX < split.middle }.map(\.label), ["[", "]", "{", "}", "#"])
+        XCTAssertEqual(band.filter { $0.frame.midX > split.middle }.map(\.label), ["%", "^", "*", "+", "="])
+        XCTAssertEqual(band.map(\.frame.minX), digits.map(\.frame.minX))
     }
 
     /// Where iOS gives the keyboard less room than it asked for, the number row shrinks with the

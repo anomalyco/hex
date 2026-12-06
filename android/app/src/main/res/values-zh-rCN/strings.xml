@@ -133,6 +133,7 @@
     <string name="settings_privacy_lab_words">你选择导入的文件中的词语。关闭后不再用于建议；点按“移除导入的词语”即可删除。</string>
     <string name="settings_privacy_lab_learned">你保留原样输入的词，会加入 Android 的个人词典，其他键盘也能读取。可在那里删除，或在 Hex 添加时轻点提示行删除；卸载 Hex 不会删除它们。</string>
     <string name="settings_privacy_updates"></string>
+    <string name="settings_privacy_speech_requests">开启实验室中的“响应应用的语音输入请求”后，当某个应用或其他键盘请求语音输入时，Hex 会在这台手机上听写，并把文字交给发出请求的应用，由它按自己的政策处理。Hex 不保存录音或副本。</string>
     <string name="settings_privacy_feedback">只有在“发送反馈”中点按“发送”时，反馈才会离开这台手机：你的留言、保留的图片、你填写的邮箱（如有），以及 Hex 和这台手机的相关信息会发送到 Anomaly 的反馈收件箱（Bellhop）。你的听写、录音、词汇和更正都不会包含在内。</string>
     <string name="settings_privacy_policy">隐私政策</string>
     <string name="settings_licences">开源许可</string>
