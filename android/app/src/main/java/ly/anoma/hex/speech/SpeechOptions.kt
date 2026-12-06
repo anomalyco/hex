@@ -165,9 +165,9 @@ internal class SpeechPreferences(private val context: Context) {
     val phoneLanguage: PhoneLanguage
         get() = phoneLanguage(language, Spoken.matching(typing.getString("layout", null)), systemLocales(context))
             .copy(listensAmong = candidates.takeIf { it.size > 1 } ?: emptyList())
-    // Labs › Automatic listens for the language, off by default.
+    // Labs › Automatic listens for the language, on by default unless Faster English dictation is on.
     var listenForLanguage: Boolean
-        get() = prefs.getBoolean("listenForLanguage", false)
+        get() = prefs.getBoolean("listenForLanguage", !fastEnglish)
         set(value) { prefs.edit().putBoolean("listenForLanguage", value).apply() }
     /** What Automatic chooses among, whether or not it is the language chosen now: [automaticLanguage] alone with the
      * lab off. */
