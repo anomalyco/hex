@@ -1675,13 +1675,10 @@ fn a_connected_calendar_saves_reminders_and_lists_meetings() {
     ] {
         assert!(shown.iter().any(|shown| shown == text), "shows {text}");
     }
-    // Each meeting is a row like the ones above it, its call's mark in
-    // the icon column; one with no link names no service.
-    assert!(rt.find("upcoming0/lead/icon").is_some());
-    assert!(rt.find("upcoming2/lead/icon").is_some());
+    assert!(rt.find("upcoming2").is_some());
     assert!(
         rt.find("upcoming2/provider/icon").is_none(),
-        "no link, no service mark beside the name"
+        "no link, no icon"
     );
     pick(&mut rt, "calendar-lead", 3);
     assert_eq!(rt.state.settings.meetings.calendar.lead_minutes, 5);

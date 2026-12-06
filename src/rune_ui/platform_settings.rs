@@ -10,7 +10,7 @@ use rune::{El, Icon, row, text};
 
 use super::controls::{
     ButtonKind, CardRow, Choice, DESCRIPTION, Paint, card, folder_label, folding, icon_row,
-    icon_toggle_row, note, section, select, setting_row,
+    icon_toggle_row, nested, note, section, select, setting_row,
 };
 use super::lists::{PermissionControl, permission_control, small_button};
 use super::paste_access::PasteAccess;
@@ -1003,27 +1003,32 @@ fn calendar_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>, rows: &mut Vec<El>) {
             ));
         }
         rows.extend(view.upcoming.iter().enumerate().map(|(index, meeting)| {
-            // A row like the ones above it: the call's mark in the icon
-            // column, as the Meetings list shows it (a plain calendar mark
-            // for an event with no call link), and its service's name where
-            // a row's value sits.
-            let name = meeting.provider.map_or_else(
-                || row().key("provider"),
-                |provider| {
-                    text(provider.label())
-                        .key("provider")
-                        .font(DESCRIPTION)
-                        .color(p.muted())
-                },
-            );
-            icon_row(
+            let provider = meeting.provider.map(|provider| {
+                row()
+                    .key("provider")
+                    .gap(6.0)
+                    .center_y()
+                    .label(provider.label())
+                    .child(
+                        rune::icon(provider_icon(provider), 16.0)
+                            .key("icon")
+                            .color(p.muted()),
+                    )
+                    .child(
+                        text(provider.label())
+                            .key("name")
+                            .font(DESCRIPTION)
+                            .color(p.muted()),
+                    )
+            });
+            // Under Calendars, on its title's edge.
+            nested(setting_row(
                 p,
                 &format!("upcoming{index}"),
-                meeting.provider.map_or(&icons::CALENDAR, provider_icon),
                 &meeting.title,
                 Some(&meeting.when),
-                name,
-            )
+                provider.unwrap_or_else(|| row().key("provider")),
+            ))
         }));
     }
     if let Some(error) = &view.error {
