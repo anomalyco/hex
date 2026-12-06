@@ -131,28 +131,35 @@ nonisolated extension KeyboardLayout {
         return keys
     }
 
-    /// The Hex key in the strip, at its leading or trailing end: a bare mark in a target wider
-    /// than tall, inset like the suggestion pills; in Apple's bar the same mark, centred in its
-    /// cell on the words' line.
+    /// The Hex key in the strip, at its leading or trailing end: a subtle capsule centred on the
+    /// words' line, with a 4 pt dead buffer on its suggestion-adjacent edge so tapping the adjacent
+    /// word never starts dictation.
     static func stripHexKey(width: CGFloat, metrics m: KeyboardMetrics, inset: CGFloat, placement: HexKeyPlacement) -> KeyboardKey {
         let left = inset + m.side
         let right = width - inset - m.side
-        let height = m.appleBar ? KeyboardMetrics.barHexKeyHeight : m.stripPillHeight
-        let hexWidth: CGFloat = 44
+        let height = min(KeyboardMetrics.barHexKeyHeight, m.stripPillHeight)
+        let hexWidth: CGFloat = m.appleBar ? KeyboardMetrics.barHexKeyWidth : 44
         let cell = KeyboardMetrics.appleIconCellWidth
+        let buffer = KeyboardMetrics.stripHexDeadBuffer
         let x = m.appleBar
             ? (placement == .stripLeading ? inset + (cell - hexWidth) / 2 : width - inset - (cell + hexWidth) / 2)
             : (placement == .stripLeading ? left : right - hexWidth)
-        let y = m.appleBar ? m.stripTop + m.stripTextCenter - height / 2 : m.stripTop + m.stripInset
+        let y = m.stripTop + m.stripTextCenter - height / 2
         let frame = CGRect(x: x, y: y, width: hexWidth, height: height)
-        // In Apple's bar the key takes its whole cell across, up to the slot beside it.
-        let target = m.appleBar
-            ? CGRect(x: x - (cell - hexWidth) / 2, y: frame.minY - 4, width: cell, height: frame.height + 8)
-            : frame.insetBy(dx: -4, dy: -4)
+        let hitMinX: CGFloat
+        let hitMaxX: CGFloat
+        if m.appleBar {
+            hitMinX = placement == .stripLeading ? inset : width - inset - (cell - buffer)
+            hitMaxX = placement == .stripLeading ? inset + (cell - buffer) : width - inset
+        } else {
+            let innerOutset = max(0, m.gap - buffer)
+            hitMinX = placement == .stripLeading ? inset : frame.minX - innerOutset
+            hitMaxX = placement == .stripLeading ? frame.maxX + innerOutset : width - inset
+        }
         // Up to the strip's top at least: the room above the pill belongs to the key too.
-        let targetTop = min(target.minY, m.stripTop)
+        let targetTop = min(frame.minY - 4, m.stripTop)
         let top = m.stripArea - max(m.stripBottom, stripTouchBand)
-        let hitFrame = CGRect(x: target.minX, y: targetTop, width: target.width, height: top - targetTop)
+        let hitFrame = CGRect(x: hitMinX, y: targetTop, width: hitMaxX - hitMinX, height: top - targetTop)
         return KeyboardKey(kind: .hex, row: -1, frame: frame, hitFrame: hitFrame, label: "hex")
     }
 }

@@ -163,13 +163,7 @@ extension KeyboardLayout {
             }
         }
         if placement.isInStrip {
-            let height = m.stripPillHeight
-            let hexWidth: CGFloat = 44
-            let hx = placement == .stripLeading ? left : right - hexWidth
-            let frame = CGRect(x: hx, y: m.stripTop + m.stripInset, width: hexWidth, height: height)
-            let target = frame.insetBy(dx: -4, dy: -4)
-            let hitFrame = CGRect(x: target.minX, y: target.minY, width: target.width, height: top - target.minY)
-            keys.append(KeyboardKey(kind: .hex, row: -1, frame: frame, hitFrame: hitFrame, label: "hex"))
+            keys.append(stripHexKey(width: width, metrics: m, inset: inset, placement: placement))
         }
         return (keys, SplitGeometry(leftEdge: leftEdge, rightEdge: rightEdge))
     }

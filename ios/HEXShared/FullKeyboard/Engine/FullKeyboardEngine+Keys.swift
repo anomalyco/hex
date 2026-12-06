@@ -77,13 +77,16 @@ extension FullKeyboardEngine {
         typingLog?.keyboardState(layout: layout, shift: shift, cause: cause)
     }
 
-    /// Whether a finger going down at `point`, in the strip's bottom 8 pt rim just above row 1,
-    /// belongs to the keys while you type (a key is down, or one went down or came up within
-    /// `stripTouchGuard`). Keeps the 25 pt suggestion label centerline free for picks.
+    /// Whether a finger going down at `point`, in the strip's bottom rim just above row 1 (8 pt
+    /// under suggestions, 6 pt under the Hex cell), belongs to the keys while you type (a key is
+    /// down, or one went down or came up within `stripTouchGuard`). Keeps the 25 pt centerline free.
     func takesStripTouch(at point: CGPoint) -> Bool {
         let strip = layout.stripFrame
-        guard point.y < layout.touchAreaFrame.minY, point.y >= strip.maxY - 8,
-              point.x >= strip.minX, point.x < strip.maxX else { return false }
+        let bar = layout.stripBarFrame
+        let inSuggestions = point.x >= strip.minX && point.x < strip.maxX
+        let rimTop = inSuggestions ? strip.maxY - 8 : bar.maxY - 6
+        guard point.y < layout.touchAreaFrame.minY, point.y >= rimTop,
+              point.x >= bar.minX, point.x < bar.maxX else { return false }
         if !touches.isEmpty { return true }
         guard let last = lastKeyTouchAt else { return false }
         let elapsed = clock() - last

@@ -295,8 +295,10 @@ extension FullKeyboardEngineTests {
         up(1, .character("a"))
     }
 
-    /// With the Hex key on the left the strip runs to the right side, so the keys take its
-    /// lower half over p too, and the Hex key, not the keys, keeps the spot over q.
+    /// While actively typing (< 0.12 s), the bottom 6 pt rim under the Hex cell yields to row 1
+    /// (so a high mid-word tap on P or Q types the letter instead of opening the mic), while the
+    /// capsule's 25 pt centerline keeps triggering Hex and the full 44 pt Hex height returns after
+    /// >= 0.12 s idle.
     func testTheStripsLowerHalfRuleFollowsTheHexKeyToTheLeft() {
         engine.hexPlacement = .stripLeading
         type("on t")
@@ -307,13 +309,17 @@ extension FullKeyboardEngineTests {
         let hex = engine.layout.key(.hex)!
         let overP = CGPoint(x: p.frame.midX, y: strip.maxY - 6)
         let overQ = CGPoint(x: q.frame.midX, y: strip.maxY - 6)
+        let hexCenter = CGPoint(x: hex.frame.midX, y: hex.frame.midY)
         now += 0.08
         XCTAssertTrue(engine.takesStripTouch(at: overP))
         XCTAssertEqual(engine.key(at: overP)?.kind, .character("p"))
-        XCTAssertFalse(engine.takesStripTouch(at: overQ), "the Hex key's, not the strip's")
-        XCTAssertTrue(hex.hitFrame.contains(overQ))
+        XCTAssertTrue(engine.takesStripTouch(at: overQ), "0.12 s rim guard protects high Q taps mid-word")
+        XCTAssertEqual(engine.key(at: overQ)?.kind, .character("q"))
+        XCTAssertFalse(engine.takesStripTouch(at: hexCenter), "the Hex capsule's centre stays Hex's even mid-word")
         now += 0.3
         XCTAssertFalse(engine.takesStripTouch(at: overP), "after a pause a pick is a pick")
+        XCTAssertFalse(engine.takesStripTouch(at: overQ), "after >= 0.12 s idle Hex regains its full 44 pt height")
+        XCTAssertTrue(hex.hitFrame.contains(overQ))
     }
 
     /// Left: ✓ where the Hex key was, ✕ after it, then the Dot Scope well; Right mirrors it.
@@ -455,8 +461,15 @@ extension FullKeyboardEngineTests {
         view.plane.ended(id: 3, sample: sample)
         XCTAssertEqual(target.text, "the")
 
+        let p = layout.key(.character("p"))!
+        let overP = CGPoint(x: p.frame.midX, y: layout.stripBarFrame.maxY - 5)
+        let hexCenter = CGPoint(x: view.hexKey.frame.midX, y: layout.metrics.stripTextCenter)
+        XCTAssertTrue(view.hitTest(overP, with: nil) === view.plane, "mid-word high P tap routes through plane instead of Hex")
+        XCTAssertTrue(view.hitTest(hexCenter, with: nil) === view.hexKey, "Hex capsule centre still hits Hex")
+
         clock += 1
         XCTAssertFalse(view.hitTest(aimedHigh, with: nil) === view.plane, "the strip's again after a pause")
+        XCTAssertTrue(view.hitTest(overP, with: nil) === view.hexKey, "after >= 0.12 s idle Hex regains its full 44 pt height")
     }
 
     /// Holding the space bar still starts the trackpad, as Apple's does, so letting go types

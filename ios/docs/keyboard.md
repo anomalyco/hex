@@ -1035,8 +1035,9 @@ than Apple's. Inside the bar Hex draws what Apple's does: the words, SF 17 pt, c
 down; a pending autocorrection in Apple's bubble, its whole cell across and a 38 pt capsule
 from 6 pt down to the bar's bottom; 1 × 24 pt dividers between filled cells, hidden beside the
 bubble; and the Hex key in a 59 pt cell of its own at its end of the bar, as Apple's writing
-tools icon has at the other (a TestFlight screenshot, iPhone 17 Pro Max, iOS 27.2.1), with a
-divider between it and the word beside it; the three cells share the rest. iOS 18 is
+tools icon has at the other (a TestFlight screenshot, iPhone 17 Pro Max, iOS 27.2.1), drawing a
+subtle 48 × 34 pt capsule and 30 pt mark inside a 55 × 44 pt touch target with a 4 pt dead
+buffer beside the divider and the word next to it; the three cells share the rest. iOS 18 is
 unmeasured and keeps the 38 pt strip it had (247, 254 and 266 pt). Apple's keyboard draws other rows before iOS 27 (iOS 26.2 and
 26.5 simulators, iPhone 12, 16, 17 Pro, Air and 17 Pro Max, beside Hex in the same field):
 the same keycaps, but upright its panel is 7 pt taller under the keys on an 844 to 874 pt
@@ -1324,7 +1325,8 @@ pills, `KeyboardLayout.stripTouchBand`), so a tap just above a keycap types it
 rather than picking a suggestion (Apple's keys reach about 8 pt above theirs,
 measured in the simulator). While you type (a
 key is down, or one went down or came up in the last 0.12 s) the strip's bottom
-8 pt rim goes to the row-1 key below the finger
+8 pt rim under the suggestions — and bottom 6 pt rim under the Hex cell — goes to
+the row-1 key below the finger
 (`FullKeyboardEngine.takesStripTouch`): Record typing logs showed every strip
 pick that soon after a key was an e aimed high landing on the left slot, which
 kept "th" and typed a space where "the" was meant; nobody reads a new suggestion

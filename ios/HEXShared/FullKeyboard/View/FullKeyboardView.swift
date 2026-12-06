@@ -274,6 +274,10 @@ final class FullKeyboardView: UIView {
         }
         hexKey.onMenuDrag = { [weak self] point in self?.forwardMenuPoint(point, release: false) }
         hexKey.onMenuRelease = { [weak self] point in self?.forwardMenuPoint(point, release: true) }
+        hexKey.yieldsTouch = { [weak self] point in
+            guard let self, self.hexKey.inStrip else { return false }
+            return self.engine.takesStripTouch(at: self.hexKey.convert(point, to: self.plane))
+        }
 
         plane.onKeyDown = { [weak self] _ in self?.keyFeedback() }
         plane.onAccentMenuOpened = { [weak self] in self?.selectionFeedback() }
@@ -732,12 +736,14 @@ final class FullKeyboardView: UIView {
         stripView.hexOnLeading = layout.hexOnLeading
         stripView.hintBand = layout.stripHintBand.offsetBy(dx: -layout.stripFrame.minX, dy: -layout.stripFrame.minY)
         stripView.barMidX = layout.stripBarFrame.midX - layout.stripFrame.minX
-        // The bar from the keyboard's top to the strip's bottom, up to the Hex key beside it.
+        // The bar from the keyboard's top to the strip's bottom, stopping before the Hex cell's buffer.
         var bar = CGRect(x: layout.stripBarFrame.minX, y: 0, width: layout.stripBarFrame.width, height: layout.stripBarFrame.maxY)
         if let hex = layout.key(.hex), hex.row < 0 {
+            let leadingEnd = max(layout.stripFrame.minX, hex.hitFrame.maxX)
+            let trailingEnd = min(layout.stripFrame.maxX, hex.hitFrame.minX)
             bar = layout.hexOnLeading
-                ? CGRect(x: hex.hitFrame.maxX, y: bar.minY, width: bar.maxX - hex.hitFrame.maxX, height: bar.height)
-                : CGRect(x: bar.minX, y: bar.minY, width: hex.hitFrame.minX - bar.minX, height: bar.height)
+                ? CGRect(x: leadingEnd, y: bar.minY, width: bar.maxX - leadingEnd, height: bar.height)
+                : CGRect(x: bar.minX, y: bar.minY, width: trailingEnd - bar.minX, height: bar.height)
         }
         stripView.barTouchFrame = bar.offsetBy(dx: -layout.stripFrame.minX, dy: -layout.stripFrame.minY)
 

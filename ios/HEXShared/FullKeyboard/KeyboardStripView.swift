@@ -981,8 +981,10 @@ nonisolated extension KeyboardMetrics {
     /// equal cells (iPhone 17 Pro Max, iOS 27.2.1, a TestFlight tester's screenshot; the simulator
     /// shows no icon). Hex's key takes that cell at its own end of the bar.
     static let appleIconCellWidth: CGFloat = 59
-    /// Hex's key in Apple's bar keeps the 44 × 28 pt mark it had in the 38 pt strip.
-    static let barHexKeyHeight: CGFloat = 28
+    /// Hex's key in Apple's 59 pt cell: a 48 × 34 pt capsule with a 4 pt buffer beside the words.
+    static let barHexKeyWidth: CGFloat = 48
+    static let barHexKeyHeight: CGFloat = 34
+    static let stripHexDeadBuffer: CGFloat = 4
     /// Apple's bar was measured on iOS 26 and 27 (`KeyboardLanguage.systemMajorVersion`); iOS 18
     /// is unmeasured (no simulator runtime) and keeps the 38 pt strip it always had.
     static var appleBarIsMeasured: Bool { KeyboardLanguage.systemMajorVersion >= 26 }

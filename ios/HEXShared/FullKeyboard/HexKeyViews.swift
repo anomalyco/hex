@@ -35,6 +35,8 @@ final class HexKeyControl: UIControl {
     var onMenuOpen: ((CGPoint) -> Void)?
     var onMenuDrag: ((CGPoint) -> Void)?
     var onMenuRelease: ((CGPoint) -> Void)?
+    /// Yields a new touch in the strip's bottom rim to row 1 while actively typing.
+    var yieldsTouch: ((CGPoint) -> Bool)?
 
     private var gesture = HexKeyGesture()
     private var holdWork: DispatchWorkItem?
@@ -72,6 +74,21 @@ final class HexKeyControl: UIControl {
     override func accessibilityActivate() -> Bool {
         onHold?()
         return true
+    }
+
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        guard super.point(inside: point, with: event) else { return false }
+        if !isTracking, yieldsTouch?(point) == true { return false }
+        return true
+    }
+
+    /// Drawn mark size: 30 pt in Apple's 34 pt strip capsule, 25–26 pt on docked iPad keycaps,
+    /// and 22 pt on 42–45 pt phone keycaps.
+    nonisolated static func markSize(inStrip: Bool, room: CGFloat) -> CGFloat {
+        if inStrip {
+            return min(30, min(room, max(room * 0.85, room - 4)))
+        }
+        return room >= 50 ? min(26, max(25, room * 0.44)) : min(22, room * 0.53)
     }
 
     override func beginTracking(_ touch: UITouch, with event: UIEvent?) -> Bool {
@@ -151,13 +168,17 @@ final class HexKeyControl: UIControl {
                 shadow: palette.keyShadow,
                 radius: cornerRadius
             )
-        } else if isHighlighted {
-            // In the strip the chip is on iOS's glass, not a key: the system's pressed grey.
-            palette.systemPressedFill.setFill()
+        } else {
+            let fill = if isWarm {
+                isHighlighted ? palette.stripHexWarmPressedFill : palette.stripHexWarmFill
+            } else {
+                isHighlighted ? palette.stripHexPressedFill : palette.stripHexFill
+            }
+            fill.setFill()
             let chip = CGRect(x: cap.minX, y: markMidY - room / 2, width: cap.width, height: room)
             UIBezierPath(roundedRect: chip, cornerRadius: room / 2).fill()
         }
-        let markSize: CGFloat = inStrip ? min(27, room) : min(19, cap.height * 0.56)
+        let markSize = Self.markSize(inStrip: inStrip, room: room)
         let markRect = CGRect(x: cap.midX - markSize / 2, y: markMidY - markSize / 2, width: markSize, height: markSize)
         if isWarm {
             HexMarkPath.draw(in: context, rect: markRect, color: ink, coreColor: palette.warmCore)
@@ -184,7 +205,7 @@ final class HexKeyControl: UIControl {
         let width = max(height, ceil(size.width) + 6)
         // Inside the keycap, clear of its corner radius; in the strip (no keycap) beside the mark.
         let x = inStrip ? mark.maxX - width / 2 : min(cap.maxX - width - 2, mark.maxX - 3)
-        let y = inStrip ? mark.minY - height / 2 : cap.minY + 2
+        let y = inStrip ? max(0, mark.minY - height / 2) : cap.minY + 2
         let badge = CGRect(x: x, y: y, width: width, height: height)
         ink.setFill()
         UIBezierPath(roundedRect: badge, cornerRadius: height / 2).fill()
@@ -449,6 +470,17 @@ final class HexKeyRecordingPanel: UIView {
         for (button, rect) in [(doneButton, doneRect), (cancelButton, cancelRect)] {
             button.bounds = CGRect(origin: .zero, size: rect.size)
             button.center = CGPoint(x: rect.midX, y: rect.midY)
+        }
+        let hitTop = max(0, rowY)
+        let hitBottom = max(0, bounds.height - (rowY + rowH))
+        let innerHit: CGFloat = 2
+        let outerHit = max(6, 44 - rowH - innerHit)
+        if hexOnLeading {
+            doneButton.hitOutsets = UIEdgeInsets(top: hitTop, left: outerHit, bottom: hitBottom, right: innerHit)
+            cancelButton.hitOutsets = UIEdgeInsets(top: hitTop, left: innerHit, bottom: hitBottom, right: outerHit)
+        } else {
+            doneButton.hitOutsets = UIEdgeInsets(top: hitTop, left: innerHit, bottom: hitBottom, right: outerHit)
+            cancelButton.hitOutsets = UIEdgeInsets(top: hitTop, left: outerHit, bottom: hitBottom, right: innerHit)
         }
         doneSpinner.center = CGPoint(x: doneRect.midX, y: doneRect.midY)
 

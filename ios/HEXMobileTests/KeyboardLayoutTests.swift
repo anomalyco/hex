@@ -148,8 +148,9 @@ final class KeyboardLayoutTests: XCTestCase {
         }
         let layout = KeyboardLayout(width: 402)
         let hex = layout.key(.hex)!
-        XCTAssertEqual(hex.frame.minY, 11, accuracy: 0.001, "the 28 pt mark on the words' line")
-        XCTAssertEqual(hex.hitFrame.minY, 0, accuracy: 0.001, "the room above the mark still presses the key")
+        XCTAssertEqual(hex.frame.size, CGSize(width: 48, height: 34))
+        XCTAssertEqual(hex.frame.minY, 8, accuracy: 0.001, "the 34 pt capsule on the words' line")
+        XCTAssertEqual(hex.hitFrame.minY, 0, accuracy: 0.001, "the room above the capsule still presses the key")
         // Where the words centre in the strip, the band is the whole strip and nothing moved.
         for m in [KeyboardMetrics.landscape, KeyboardMetrics.for(.portrait, posture: .cover), KeyboardMetrics.for(.portrait, posture: .unfoldedTall)] {
             XCTAssertEqual(m.stripTextCenter, m.stripHeight / 2)
@@ -654,15 +655,29 @@ final class KeyboardLayoutTests: XCTestCase {
     }
 
     func testHexKeySitsAtTheStripsTrailingEdge() {
-        let layout = KeyboardLayout(width: 402)
-        let hex = layout.key(.hex)!
-        XCTAssertEqual(hex.row, -1)
-        // Centred in its 59 pt cell, as Apple's writing tools icon is in its own at the other end.
-        XCTAssertEqual(hex.frame.midX, 402 - 29.5, accuracy: 0.001)
-        XCTAssertEqual(hex.frame.midY, layout.metrics.stripTextCenter, accuracy: 0.001)
-        XCTAssertEqual(layout.stripFrame.maxX, 402 - 59, accuracy: 0.001)
-        XCTAssertEqual(hex.hitFrame.minX, layout.stripFrame.maxX, accuracy: 0.001, "the key takes its whole cell")
-        XCTAssertLessThanOrEqual(layout.stripFrame.maxX, hex.frame.minX)
+        for (width, size, orientation) in [
+            (CGFloat(375), KeyboardPhoneSize.homeButton, KeyboardOrientation.portrait),
+            (402, .regular, .portrait),
+            (440, .large, .portrait),
+            (874, .regular, .landscape),
+        ] {
+            let layout = KeyboardLayout(width: width, orientation: orientation, phoneSize: size)
+            let hex = layout.key(.hex)!
+            XCTAssertEqual(hex.row, -1)
+            XCTAssertEqual(hex.frame.width, 48, accuracy: 0.001)
+            XCTAssertEqual(hex.frame.height, 34, accuracy: 0.001)
+            XCTAssertEqual(hex.frame.midX, width - 29.5, accuracy: 0.001)
+            XCTAssertEqual(hex.frame.midY, layout.metrics.stripTextCenter, accuracy: 0.001)
+            XCTAssertEqual(layout.stripFrame.maxX, width - 59, accuracy: 0.001)
+            XCTAssertEqual(hex.hitFrame.minX, layout.stripFrame.maxX + 4, accuracy: 0.001, "4 pt dead buffer beside the 3rd suggestion")
+            XCTAssertEqual(hex.hitFrame.size, CGSize(width: 55, height: 44))
+            XCTAssertNil(layout.hitTest(CGPoint(x: layout.stripFrame.maxX + 2, y: layout.stripFrame.midY)), "dead zone starts no dictation")
+            XCTAssertLessThanOrEqual(layout.stripFrame.maxX, hex.frame.minX)
+        }
+        XCTAssertEqual(HexKeyControl.markSize(inStrip: true, room: 34), 30, accuracy: 0.001)
+        XCTAssertEqual(HexKeyControl.markSize(inStrip: false, room: 55.5), 25, accuracy: 0.001, "docked iPad mini / 11-inch")
+        XCTAssertEqual(HexKeyControl.markSize(inStrip: false, room: 61.17), 26, accuracy: 0.001, "docked iPad 13-inch")
+        XCTAssertEqual(HexKeyControl.markSize(inStrip: false, room: 42), 22, accuracy: 0.001, "phone keycap")
     }
 
     /// Apple's bar is its icon's 59 pt cell and three equal cells in the rest; Hex's is its key's
@@ -702,6 +717,9 @@ final class KeyboardLayoutTests: XCTestCase {
         XCTAssertEqual(hex.row, -1)
         XCTAssertEqual(hex.frame.midX, 29.5, accuracy: 0.001)
         XCTAssertEqual(hex.frame.size, right.key(.hex)!.frame.size)
+        XCTAssertEqual(hex.hitFrame, CGRect(x: 0, y: 0, width: 55, height: 44))
+        XCTAssertEqual(layout.stripFrame.minX - hex.hitFrame.maxX, 4, accuracy: 0.001, "4 pt dead buffer on leading side too")
+        XCTAssertNil(layout.hitTest(CGPoint(x: hex.hitFrame.maxX + 2, y: layout.stripFrame.midY)))
         XCTAssertGreaterThanOrEqual(layout.stripFrame.minX, hex.frame.maxX)
         XCTAssertEqual(layout.stripFrame.maxX, 402, accuracy: 0.001)
         XCTAssertEqual(layout.stripFrame.width, right.stripFrame.width, accuracy: 0.001)
