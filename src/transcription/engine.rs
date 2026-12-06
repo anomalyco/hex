@@ -826,6 +826,17 @@ impl TranscriptionEngine {
         &self,
         work: impl FnOnce(&mut Model) -> R + Send + 'static,
     ) -> Result<Option<R>> {
+        self.background_pending(work)?
+            .recv()
+            .map_err(|_| eyre!("transcription engine stopped"))
+    }
+
+    /// Queues yielding work without waiting on inference. The caller owns
+    /// cancellation and bounds its outstanding requests.
+    pub(crate) fn background_pending<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Model) -> R + Send + 'static,
+    ) -> Result<Receiver<Option<R>>> {
         let (reply, receiver) = mpsc::channel();
         let generation = self.requests.load(Ordering::Acquire);
         self.commands
@@ -836,9 +847,7 @@ impl TranscriptionEngine {
                 }),
             })
             .map_err(|_| eyre!("transcription engine stopped"))?;
-        receiver
-            .recv()
-            .map_err(|_| eyre!("transcription engine stopped"))
+        Ok(receiver)
     }
 
     /// Replaces the model with `selection` after every command already sent:
@@ -3515,5 +3524,26 @@ mod tests {
             engine.stream_refusal(),
             Some("the selected speech model doesn't stream")
         );
+    }
+}
+
+#[cfg(test)]
+mod rolling_priority_tests {
+    use super::*;
+
+    #[test]
+    fn asynchronous_capture_work_uses_the_background_generation_and_refusal() {
+        let (engine, commands) = TranscriptionEngine::for_test();
+        let reply = engine
+            .background_pending(|_| panic!("refused work must not run"))
+            .unwrap();
+        let Some(Command::Background { generation, work }) = commands.try_iter().next() else {
+            panic!("capture work must be background, never foreground");
+        };
+        let _dictation = engine.begin().unwrap();
+        assert_ne!(generation, engine.requests.load(Ordering::Acquire));
+        // This is the worker's response to a stale generation or live stream.
+        work(None);
+        assert!(reply.recv().unwrap().is_none());
     }
 }
