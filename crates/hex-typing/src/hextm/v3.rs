@@ -47,21 +47,30 @@ impl<'a> HextmV3<'a> {
         }
         let alphabet = Alphabet::parse(data, 28, letters)?;
 
-        let offsets_at = 28usize
-            .checked_add(8 * letters)
+        let words_plus_one = words.checked_add(1).ok_or(HextmError::SizeMismatch)?;
+        let word_index_bytes = words_plus_one
+            .checked_mul(4)
+            .ok_or(HextmError::SizeMismatch)?;
+        let offsets_at = letters
+            .checked_mul(8)
+            .and_then(|n| 28usize.checked_add(n))
             .ok_or(HextmError::SizeMismatch)?;
         let unigram_at = offsets_at
-            .checked_add(4 * (words + 1))
+            .checked_add(word_index_bytes)
             .ok_or(HextmError::SizeMismatch)?;
         let rows_unaligned = unigram_at
             .checked_add(words)
             .ok_or(HextmError::SizeMismatch)?;
-        let pair_rows_at = (rows_unaligned + 3) & !3;
+        let pair_rows_at = rows_unaligned
+            .checked_add(3)
+            .ok_or(HextmError::SizeMismatch)?
+            & !3;
         let pair_words_at = pair_rows_at
-            .checked_add(4 * (words + 1))
+            .checked_add(word_index_bytes)
             .ok_or(HextmError::SizeMismatch)?;
-        let pair_costs_at = pair_words_at
-            .checked_add(4 * bigrams)
+        let pair_costs_at = bigrams
+            .checked_mul(4)
+            .and_then(|n| pair_words_at.checked_add(n))
             .ok_or(HextmError::SizeMismatch)?;
         let blob_at = pair_costs_at
             .checked_add(bigrams)

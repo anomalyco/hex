@@ -7,7 +7,9 @@ use super::{
 /// Zero-copy `.hextm` v4 reader:
 /// - Front-coded 4-word lexicon blocks (`u24` offsets) across frequency-tiered sorted ranges
 ///   (`0 = <s>`, `[1..tier1_end)` top-20k `.hxnm`-aligned, `[tier1_end..tier2_end)` top-65k `u16`)
-/// - Per-word Modified Kneser-Ney backoff `α(u)` (`u8`, eighths-of-nat)
+/// - Per-word Modified Kneser-Ney backoff `α(u)` (`u8`, eighths-of-nat; Stanley F. Chen and
+///   Joshua Goodman, "An empirical study of smoothing techniques for language modeling,"
+///   *Computer Speech & Language*, 13(4):359–394, 1999)
 /// - `u24` CSR bigram tables
 /// - Packed `(u16 w1, u16 w2, u16 w3, u8 cost_q3)` sorted trigram table
 /// - Packed `(u64 hash, u24 w1, u24 w2, u8 cost_q3)` missed-space join table
@@ -81,11 +83,14 @@ impl<'a> HextmV4<'a> {
         let alphabet = Alphabet::parse(data, V4_HEADER_BYTES, letters)?;
 
         let num_blocks = words.div_ceil(4);
-        let block_offsets_at = V4_HEADER_BYTES
-            .checked_add(8 * letters)
+        let block_offsets_at = letters
+            .checked_mul(8)
+            .and_then(|n| V4_HEADER_BYTES.checked_add(n))
             .ok_or(HextmError::SizeMismatch)?;
-        let lex_blob_at = block_offsets_at
-            .checked_add(3 * (num_blocks + 1))
+        let lex_blob_at = num_blocks
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(3))
+            .and_then(|n| block_offsets_at.checked_add(n))
             .ok_or(HextmError::SizeMismatch)?;
         let unigram_at = lex_blob_at
             .checked_add(lex_blob_len)
@@ -96,28 +101,41 @@ impl<'a> HextmV4<'a> {
         let pair_rows_at = backoff_at
             .checked_add(words)
             .ok_or(HextmError::SizeMismatch)?;
-        let pair_words_at = pair_rows_at
-            .checked_add(3 * (words + 1))
+        let pair_words_at = words
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(3))
+            .and_then(|n| pair_rows_at.checked_add(n))
             .ok_or(HextmError::SizeMismatch)?;
-        let pair_costs_at = pair_words_at
-            .checked_add(3 * bigrams)
+        let pair_costs_at = bigrams
+            .checked_mul(3)
+            .and_then(|n| pair_words_at.checked_add(n))
             .ok_or(HextmError::SizeMismatch)?;
         let trigrams_at = pair_costs_at
             .checked_add(bigrams)
             .ok_or(HextmError::SizeMismatch)?;
-        let joins_at = trigrams_at
-            .checked_add(V4_TRIGRAM_RECORD_BYTES * trigrams)
+        let joins_at = trigrams
+            .checked_mul(V4_TRIGRAM_RECORD_BYTES)
+            .and_then(|n| trigrams_at.checked_add(n))
             .ok_or(HextmError::SizeMismatch)?;
-        let total = joins_at
-            .checked_add(V4_JOIN_RECORD_BYTES * joins)
+        let total = joins
+            .checked_mul(V4_JOIN_RECORD_BYTES)
+            .and_then(|n| joins_at.checked_add(n))
             .ok_or(HextmError::SizeMismatch)?;
         if total != data.len() {
             return Err(HextmError::SizeMismatch);
         }
-        if read_u24_le(data, block_offsets_at + 3 * num_blocks) as usize != lex_blob_len {
+        let last_block_off = num_blocks
+            .checked_mul(3)
+            .and_then(|n| block_offsets_at.checked_add(n))
+            .ok_or(HextmError::SizeMismatch)?;
+        if read_u24_le(data, last_block_off) as usize != lex_blob_len {
             return Err(HextmError::CorruptOffsets);
         }
-        if read_u24_le(data, pair_rows_at + 3 * words) as usize != bigrams {
+        let last_row_off = words
+            .checked_mul(3)
+            .and_then(|n| pair_rows_at.checked_add(n))
+            .ok_or(HextmError::SizeMismatch)?;
+        if read_u24_le(data, last_row_off) as usize != bigrams {
             return Err(HextmError::CorruptOffsets);
         }
 

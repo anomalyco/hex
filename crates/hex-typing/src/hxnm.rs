@@ -1,5 +1,9 @@
 //! `.hxnm` v1 Tiny Int8 Pre-Word 2-Layer CIFG-LSTM Neural Language Model (`2.25 MiB` mmap,
 //! `<0.2 MB` dirty RAM, 100% bit-exact ARM64 NEON `vdotq_s32` + scalar reference).
+//!
+//! Recurrent cell uses Coupled Input and Forget Gate LSTM (`f_t = 1 - i_t`):
+//! Klaus Greff, Rupesh K. Srivastava, Jan Koutník, Bas R. Steunebrink, and Jürgen Schmidhuber,
+//! "LSTM: A Search Space Odyssey," *IEEE Trans. Neural Netw. Learn. Syst.*, 28(10):2222–2232, 2017.
 
 #[cfg(feature = "std")]
 mod builder;
@@ -129,29 +133,63 @@ impl<'a> Hxnm<'a> {
             HXNM_VOCAB * 4
         };
         let word_emb_at = sec_emb;
-        let word_scales_at = word_emb_at + HXNM_VOCAB * HXNM_D_EMB;
-        let unigram_bias_at = word_scales_at + word_scale_bytes;
-        let oov_emb_at = unigram_bias_at + HXNM_VOCAB * 2;
-        let oov_scales_at = oov_emb_at + HXNM_OOV * HXNM_D_EMB;
-        let up_w_at = oov_scales_at + HXNM_OOV * 4;
-        let up_scales_at = up_w_at + HXNM_D_IN * HXNM_D_EMB;
-        let up_bias_at = up_scales_at + HXNM_D_IN * 4;
-        let emb_end = up_bias_at + HXNM_D_IN * 4;
+        let word_scales_at = word_emb_at
+            .checked_add(HXNM_VOCAB * HXNM_D_EMB)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let unigram_bias_at = word_scales_at
+            .checked_add(word_scale_bytes)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let oov_emb_at = unigram_bias_at
+            .checked_add(HXNM_VOCAB * 2)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let oov_scales_at = oov_emb_at
+            .checked_add(HXNM_OOV * HXNM_D_EMB)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let up_w_at = oov_scales_at
+            .checked_add(HXNM_OOV * 4)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let up_scales_at = up_w_at
+            .checked_add(HXNM_D_IN * HXNM_D_EMB)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let up_bias_at = up_scales_at
+            .checked_add(HXNM_D_IN * 4)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let emb_end = up_bias_at
+            .checked_add(HXNM_D_IN * 4)
+            .ok_or(HxnmError::SizeMismatch)?;
 
         let l1_w_at = sec_l1;
-        let l1_scales_at = l1_w_at + HXNM_GATE_ROWS * HXNM_L1_COLS;
-        let l1_bias_at = l1_scales_at + HXNM_GATE_ROWS * 4;
-        let l1_end = l1_bias_at + HXNM_GATE_ROWS * 4;
+        let l1_scales_at = l1_w_at
+            .checked_add(HXNM_GATE_ROWS * HXNM_L1_COLS)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let l1_bias_at = l1_scales_at
+            .checked_add(HXNM_GATE_ROWS * 4)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let l1_end = l1_bias_at
+            .checked_add(HXNM_GATE_ROWS * 4)
+            .ok_or(HxnmError::SizeMismatch)?;
 
         let l2_w_at = sec_l2;
-        let l2_scales_at = l2_w_at + HXNM_GATE_ROWS * HXNM_L2_COLS;
-        let l2_bias_at = l2_scales_at + HXNM_GATE_ROWS * 4;
-        let l2_end = l2_bias_at + HXNM_GATE_ROWS * 4;
+        let l2_scales_at = l2_w_at
+            .checked_add(HXNM_GATE_ROWS * HXNM_L2_COLS)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let l2_bias_at = l2_scales_at
+            .checked_add(HXNM_GATE_ROWS * 4)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let l2_end = l2_bias_at
+            .checked_add(HXNM_GATE_ROWS * 4)
+            .ok_or(HxnmError::SizeMismatch)?;
 
         let head_w_at = sec_head;
-        let head_scales_at = head_w_at + HXNM_D_EMB * HXNM_H;
-        let head_bias_at = head_scales_at + HXNM_D_EMB * 4;
-        let head_end = head_bias_at + HXNM_D_EMB * 4;
+        let head_scales_at = head_w_at
+            .checked_add(HXNM_D_EMB * HXNM_H)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let head_bias_at = head_scales_at
+            .checked_add(HXNM_D_EMB * 4)
+            .ok_or(HxnmError::SizeMismatch)?;
+        let head_end = head_bias_at
+            .checked_add(HXNM_D_EMB * 4)
+            .ok_or(HxnmError::SizeMismatch)?;
 
         if emb_end > sec_l1 || l1_end > sec_l2 || l2_end > sec_head || head_end > total {
             return Err(HxnmError::SizeMismatch);
@@ -234,9 +272,9 @@ impl<'a> Hxnm<'a> {
 
     #[inline]
     fn score_from_dot(&self, dot: i32, q_scale_q16: u32, w_scale_q16: i32, bias_q8: i32) -> i32 {
-        let prod_q32 = i64::from(q_scale_q16) * i64::from(w_scale_q16);
-        let logit_q8 = (i64::from(dot) * prod_q32) >> 24;
-        (logit_q8 + i64::from(bias_q8)).clamp(i64::from(i32::MIN / 2), i64::from(i32::MAX / 2))
+        let prod_q32 = i128::from(q_scale_q16) * i128::from(w_scale_q16);
+        let logit_q8 = (i128::from(dot) * prod_q32) >> 24;
+        (logit_q8 + i128::from(bias_q8)).clamp(i128::from(i32::MIN / 2), i128::from(i32::MAX / 2))
             as i32
     }
 
@@ -496,7 +534,7 @@ impl<'a> Hxnm<'a> {
         for (d, (&dot, dst)) in dots.iter().zip(raw_q16.iter_mut()).enumerate() {
             let bias = read_i32_le(self.data, self.head_bias_at + 4 * d);
             let scale_q28 = f32_bits_to_q28(read_u32_le(self.data, self.head_scales_at + 4 * d));
-            let prod = i64::from(dot.saturating_add(bias)) * scale_q28;
+            let prod = i128::from(dot.saturating_add(bias)) * i128::from(scale_q28);
             let v_q16 = if prod >= 0 {
                 (prod + 2048) >> 12
             } else {
@@ -627,7 +665,7 @@ fn q14_to_q7_i8(v_q14: i16) -> i8 {
 
 #[inline]
 fn scaled_to_q4(val: i32, scale_q28: i64) -> i32 {
-    let prod = i64::from(val) * scale_q28;
+    let prod = i128::from(val) * i128::from(scale_q28);
     let q4 = if prod >= 0 {
         (prod + (1 << 23)) >> 24
     } else {

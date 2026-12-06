@@ -14,7 +14,7 @@ struct WordSpec {
 }
 
 /// Builder & binary writer for `.hextm` v4 (supports both direct quantized tables and
-/// Chen & Goodman Interpolated Modified Kneser-Ney count estimation).
+/// Chen & Goodman 1999 Interpolated Modified Kneser-Ney count estimation).
 pub struct HextmV4Builder {
     language: String,
     letters: Vec<(char, char)>,
@@ -84,8 +84,10 @@ impl HextmV4Builder {
             .insert((String::from(w1), String::from(w2)), cost_q3);
     }
 
-    /// Estimate exact Chen & Goodman (1998) Interpolated Modified Kneser-Ney continuation
-    /// unigram costs, per-word backoff penalties `α(u)`, and bigram costs from raw pair counts.
+    /// Estimate Interpolated Modified Kneser-Ney continuation unigram costs, per-word backoff
+    /// penalties `α(u)`, and bigram costs from raw pair counts (Stanley F. Chen and Joshua
+    /// Goodman, "An empirical study of smoothing techniques for language modeling," *Computer
+    /// Speech & Language*, 13(4):359–394, 1999).
     pub fn fit_mkn_from_counts(
         &mut self,
         unigram_counts: &[(&str, u64)],

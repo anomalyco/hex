@@ -22,8 +22,14 @@ impl Kernel {
     }
 }
 
+/// Returns `true` when ARMv8.2 `FEAT_DotProd` (`sdot` / `vdotq_s32`) is available.
+///
+/// On Apple `aarch64` targets (`target_vendor = "apple"`), `dotprod` is assumed unconditionally
+/// because Hex requires Apple A12 Bionic+ (iOS 18+ deployment target, Armv8.3-A+) or Apple Silicon
+/// M1+ (macOS, Armv8.5-A+), all of which implement hardware `dotprod`.
 #[inline]
 pub fn has_aarch64_sdot() -> bool {
+    // Apple A12+ (iOS 18+) and all Apple Silicon Macs guarantee hardware `FEAT_DotProd`.
     #[cfg(all(
         target_arch = "aarch64",
         any(target_feature = "dotprod", target_vendor = "apple")
@@ -197,7 +203,7 @@ pub fn f32_bits_to_q16(bits: u32) -> i32 {
 /// Portable scalar `int8 × int8 -> int32` dot product (length 32).
 #[inline]
 pub fn dot32_i8_scalar(a: &[i8; 32], b: &[u8]) -> i32 {
-    debug_assert!(b.len() >= 32);
+    assert!(a.as_slice().len() >= 32 && b.len() >= 32);
     let mut sum = 0i32;
     for (&av, &bv) in a.iter().zip(b[..32].iter()) {
         sum += i32::from(av) * i32::from(bv as i8);
@@ -207,9 +213,10 @@ pub fn dot32_i8_scalar(a: &[i8; 32], b: &[u8]) -> i32 {
 
 #[inline]
 pub fn dot32_i8(a: &[i8; 32], b: &[u8], kernel: Kernel) -> i32 {
+    assert!(a.as_slice().len() >= 32 && b.len() >= 32);
     #[cfg(target_arch = "aarch64")]
     if kernel.use_neon_sdot() {
-        // SAFETY: `has_aarch64_sdot()` checked above and `b` has at least 32 bytes.
+        // SAFETY: `has_aarch64_sdot()` checked above and `a`/`b` have at least 32 bytes.
         return unsafe { dot32_i8_neon(a, b) };
     }
     let _ = kernel;
@@ -218,9 +225,10 @@ pub fn dot32_i8(a: &[i8; 32], b: &[u8], kernel: Kernel) -> i32 {
 
 #[inline]
 pub fn dot_rows4_32(q: &[i8; 32], rows_128b: &[u8], kernel: Kernel) -> [i32; 4] {
+    assert!(q.as_slice().len() >= 32 && rows_128b.len() >= 128);
     #[cfg(target_arch = "aarch64")]
     if kernel.use_neon_sdot() {
-        // SAFETY: `has_aarch64_sdot()` checked above and `rows_128b` has 128 bytes.
+        // SAFETY: `has_aarch64_sdot()` checked above, `q` is 32 bytes, and `rows_128b` has >= 128 bytes.
         return unsafe { dot_rows4_32_neon(q, rows_128b) };
     }
     let _ = kernel;
@@ -235,13 +243,15 @@ pub fn dot_rows4_32(q: &[i8; 32], rows_128b: &[u8], kernel: Kernel) -> [i32; 4] 
 /// Matrix-vector product `out[r] = dot(weights[r * cols .. (r + 1) * cols], x[0..cols])`.
 /// `cols` must be a multiple of 32 (`32`, `384`, `480`, `768`).
 pub fn gemv_i8(weights: &[u8], cols: usize, x: &[i8], out: &mut [i32], kernel: Kernel) {
-    debug_assert!(cols.is_multiple_of(32));
-    debug_assert_eq!(x.len(), cols);
-    debug_assert_eq!(weights.len(), out.len() * cols);
+    assert!(
+        cols.is_multiple_of(32)
+            && x.len() == cols
+            && out.len().checked_mul(cols) == Some(weights.len())
+    );
 
     #[cfg(target_arch = "aarch64")]
     if kernel.use_neon_sdot() {
-        // SAFETY: `has_aarch64_sdot()` checked and slice lengths verified above.
+        // SAFETY: `has_aarch64_sdot()` checked and slice lengths verified by release `assert!` above.
         unsafe { gemv_i8_neon(weights, cols, x, out) };
         return;
     }
@@ -250,6 +260,11 @@ pub fn gemv_i8(weights: &[u8], cols: usize, x: &[i8], out: &mut [i32], kernel: K
 }
 
 pub fn gemv_i8_scalar(weights: &[u8], cols: usize, x: &[i8], out: &mut [i32]) {
+    assert!(
+        cols.is_multiple_of(32)
+            && x.len() == cols
+            && out.len().checked_mul(cols) == Some(weights.len())
+    );
     for (r, slot) in out.iter_mut().enumerate() {
         let row = &weights[r * cols..(r + 1) * cols];
         let mut acc = 0i32;

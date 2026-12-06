@@ -57,7 +57,10 @@ impl Alphabet {
         if letters == 0 || letters >= 255 {
             return Err(HextmError::InvalidAlphabet);
         }
-        let end = at.checked_add(letters * 8).ok_or(HextmError::TooShort)?;
+        let end = letters
+            .checked_mul(8)
+            .and_then(|n| at.checked_add(n))
+            .ok_or(HextmError::TooShort)?;
         if end > data.len() {
             return Err(HextmError::TooShort);
         }

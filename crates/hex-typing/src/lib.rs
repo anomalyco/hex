@@ -34,6 +34,11 @@ pub mod mmap {
     unsafe impl Send for ReadOnlyMmap {}
     unsafe impl Sync for ReadOnlyMmap {}
 
+    #[cfg(all(unix, target_pointer_width = "32"))]
+    type OffT = isize;
+    #[cfg(all(unix, target_pointer_width = "64"))]
+    type OffT = i64;
+
     #[cfg(unix)]
     unsafe extern "C" {
         fn mmap(
@@ -42,7 +47,7 @@ pub mod mmap {
             prot: i32,
             flags: i32,
             fd: i32,
-            offset: i64,
+            offset: OffT,
         ) -> *mut core::ffi::c_void;
         fn munmap(addr: *mut core::ffi::c_void, len: usize) -> i32;
     }
@@ -52,7 +57,9 @@ pub mod mmap {
             let file = File::open(path.as_ref())?;
             let meta = file.metadata()?;
             let len = usize::try_from(meta.len())
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "file too large"))?;
+                .ok()
+                .filter(|&n| n <= isize::MAX as usize)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "file too large"))?;
             if len == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,

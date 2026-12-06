@@ -430,3 +430,324 @@ fn ffi_lifecycle_and_operations_work_end_to_end() {
         hx_hxnm_close(core::ptr::null_mut());
     }
 }
+
+#[test]
+fn hxnm_hostile_extreme_scales_and_biases_saturate_deterministically() {
+    use hex_typing::hxnm::{
+        HXNM_D_EMB, HXNM_D_IN, HXNM_GATE_ROWS, HXNM_H, HXNM_L1_COLS, HXNM_L2_COLS, HXNM_OOV,
+        HXNM_VOCAB, PreWordQuery,
+    };
+
+    let base_img = build_synthetic_hxnm_v1(0xDEAD_BEEF, "en", false);
+    let sec_emb = u32::from_le_bytes(base_img[40..44].try_into().unwrap()) as usize;
+    let sec_l1 = u32::from_le_bytes(base_img[44..48].try_into().unwrap()) as usize;
+    let sec_l2 = u32::from_le_bytes(base_img[48..52].try_into().unwrap()) as usize;
+    let sec_head = u32::from_le_bytes(base_img[52..56].try_into().unwrap()) as usize;
+
+    let word_scales_at = sec_emb + HXNM_VOCAB * HXNM_D_EMB;
+    let unigram_bias_at = word_scales_at + HXNM_VOCAB * 4;
+    let oov_emb_at = unigram_bias_at + HXNM_VOCAB * 2;
+    let oov_scales_at = oov_emb_at + HXNM_OOV * HXNM_D_EMB;
+    let up_w_at = oov_scales_at + HXNM_OOV * 4;
+    let up_scales_at = up_w_at + HXNM_D_IN * HXNM_D_EMB;
+    let up_bias_at = up_scales_at + HXNM_D_IN * 4;
+
+    let l1_scales_at = sec_l1 + HXNM_GATE_ROWS * HXNM_L1_COLS;
+    let l1_bias_at = l1_scales_at + HXNM_GATE_ROWS * 4;
+    let l2_scales_at = sec_l2 + HXNM_GATE_ROWS * HXNM_L2_COLS;
+    let l2_bias_at = l2_scales_at + HXNM_GATE_ROWS * 4;
+    let head_scales_at = sec_head + HXNM_D_EMB * HXNM_H;
+    let head_bias_at = head_scales_at + HXNM_D_EMB * 4;
+
+    let write_f32_slice = |buf: &mut [u8], at: usize, count: usize, val: f32| {
+        let bits = val.to_bits().to_le_bytes();
+        for i in 0..count {
+            buf[at + 4 * i..at + 4 * (i + 1)].copy_from_slice(&bits);
+        }
+    };
+    let write_i32_slice = |buf: &mut [u8], at: usize, count: usize, val: i32| {
+        let le = val.to_le_bytes();
+        for i in 0..count {
+            buf[at + 4 * i..at + 4 * (i + 1)].copy_from_slice(&le);
+        }
+    };
+
+    let hostile_scales = [
+        f32::MAX,
+        -f32::MAX,
+        f32::MIN_POSITIVE,
+        -f32::MIN_POSITIVE,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ];
+
+    for &scale in &hostile_scales {
+        for &bias in &[0i32, i32::MAX, i32::MIN] {
+            let mut img = base_img.clone();
+            write_f32_slice(&mut img, word_scales_at, 64, scale);
+            write_f32_slice(&mut img, oov_scales_at, 64, scale);
+            write_f32_slice(&mut img, up_scales_at, HXNM_D_IN, scale);
+            write_i32_slice(&mut img, up_bias_at, HXNM_D_IN, bias);
+            write_f32_slice(&mut img, l1_scales_at, HXNM_GATE_ROWS, scale);
+            write_i32_slice(&mut img, l1_bias_at, HXNM_GATE_ROWS, bias);
+            write_f32_slice(&mut img, l2_scales_at, HXNM_GATE_ROWS, scale);
+            write_i32_slice(&mut img, l2_bias_at, HXNM_GATE_ROWS, bias);
+            write_f32_slice(&mut img, head_scales_at, HXNM_D_EMB, scale);
+            write_i32_slice(&mut img, head_bias_at, HXNM_D_EMB, bias);
+
+            let neon = Hxnm::open(&img)
+                .expect("open hostile hxnm")
+                .with_kernel(Kernel::Neon);
+            let scalar = Hxnm::open(&img)
+                .expect("open hostile hxnm")
+                .with_kernel(Kernel::Scalar);
+
+            let mut st_n = HxnmState::zeroed();
+            let mut st_s = HxnmState::zeroed();
+            neon.init_state(&mut st_n);
+            scalar.init_state(&mut st_s);
+            assert_eq!(st_n.query, st_s.query);
+
+            for &wid in &[0u32, 1, 2, 15, 20_005] {
+                let prev_n = st_n;
+                let prev_s = st_s;
+                neon.step(&prev_n, wid, &mut st_n);
+                scalar.step(&prev_s, wid, &mut st_s);
+                assert_eq!(st_n.h1, st_s.h1);
+                assert_eq!(st_n.c1, st_s.c1);
+                assert_eq!(st_n.h2, st_s.h2);
+                assert_eq!(st_n.c2, st_s.c2);
+                assert_eq!(st_n.query, st_s.query);
+            }
+
+            let prev_n = st_n;
+            let prev_s = st_s;
+            neon.step_oov_bytes(&prev_n, b"hostilescaleword", &mut st_n);
+            scalar.step_oov_bytes(&prev_s, b"hostilescaleword", &mut st_s);
+            assert_eq!(st_n.query, st_s.query);
+
+            let extreme_q_pos = PreWordQuery {
+                q: [127; HXNM_D_EMB],
+                scale_q16: u32::MAX,
+            };
+            let extreme_q_neg = PreWordQuery {
+                q: [-128; HXNM_D_EMB],
+                scale_q16: u32::MAX,
+            };
+            let cands = [1u32, 2, 3, 20_001];
+            assert_eq!(
+                neon.score_candidates(&extreme_q_pos, &cands),
+                scalar.score_candidates(&extreme_q_pos, &cands)
+            );
+            assert_eq!(
+                neon.score_candidates(&extreme_q_neg, &cands),
+                scalar.score_candidates(&extreme_q_neg, &cands)
+            );
+
+            let mut top_n = [(0u32, 0i32); 4];
+            let mut top_s = [(0u32, 0i32); 4];
+            assert_eq!(neon.next_word_top_k(&extreme_q_pos, 4, &mut top_n), 4);
+            assert_eq!(scalar.next_word_top_k(&extreme_q_pos, 4, &mut top_s), 4);
+            assert_eq!(top_n, top_s);
+
+            let (rn, _) = neon.score_retroactive_2word(&st_n, &[1, 2, 20_001], 3);
+            let (rs, _) = scalar.score_retroactive_2word(&st_s, &[1, 2, 20_001], 3);
+            assert_eq!(rn, rs);
+        }
+    }
+
+    // Also verify hostile f16 word scales (max finite 0x7BFF, -max 0xFBFF, +Inf 0x7C00, NaN 0x7E00).
+    let mut img_f16 = build_synthetic_hxnm_v1(0xCAFE_1234, "en", true);
+    let f16_scales_at =
+        u32::from_le_bytes(img_f16[40..44].try_into().unwrap()) as usize + HXNM_VOCAB * HXNM_D_EMB;
+    for (i, &bits) in [0x7BFFu16, 0xFBFF, 0x7C00, 0xFC00, 0x7E00, 0x0001]
+        .iter()
+        .enumerate()
+    {
+        let off = f16_scales_at + 2 * (i + 1);
+        img_f16[off..off + 2].copy_from_slice(&bits.to_le_bytes());
+    }
+    let m16 = Hxnm::open(&img_f16).expect("open f16 hostile hxnm");
+    let q_max = PreWordQuery {
+        q: [127; HXNM_D_EMB],
+        scale_q16: u32::MAX,
+    };
+    for wid in 1..=6u32 {
+        let sc = m16.score_single(&q_max, wid);
+        assert!((i32::MIN / 2..=i32::MAX / 2).contains(&sc));
+    }
+}
+
+#[test]
+fn hextm_v3_and_v4_reject_overflowing_and_malformed_headers() {
+    use hex_typing::hextm::{HEXTM_MAGIC, HEXTM_V3, HEXTM_V4, HextmError, V4_HEADER_BYTES};
+
+    let make_v3_header = |words: u32, bigrams: u32, blob_len: u32| -> Vec<u8> {
+        let mut buf = vec![0u8; 36]; // 28 B header + 1 valid 8 B alphabet entry
+        buf[0..4].copy_from_slice(&HEXTM_MAGIC.to_le_bytes());
+        buf[4..8].copy_from_slice(&HEXTM_V3.to_le_bytes());
+        buf[8..12].copy_from_slice(&words.to_le_bytes());
+        buf[12..16].copy_from_slice(&bigrams.to_le_bytes());
+        buf[16..20].copy_from_slice(&blob_len.to_le_bytes());
+        buf[20..24].copy_from_slice(&1u32.to_le_bytes());
+        buf[24..26].copy_from_slice(b"en");
+        buf[28..32].copy_from_slice(&u32::from('a').to_le_bytes());
+        buf[32] = 1;
+        buf[33] = 1;
+        buf
+    };
+
+    for (words, bigrams, blob_len) in [
+        (u32::MAX, 0, 0),
+        (0x4000_0000, 0, 0),
+        (1, u32::MAX, 0),
+        (1, 0x4000_0000, 0),
+        (1, 1, u32::MAX),
+        (u32::MAX, u32::MAX, u32::MAX),
+    ] {
+        let hdr = make_v3_header(words, bigrams, blob_len);
+        assert_eq!(HextmV3::open(&hdr).err(), Some(HextmError::SizeMismatch));
+        assert_eq!(Hextm::open(&hdr).err(), Some(HextmError::SizeMismatch));
+    }
+
+    let make_v4_header = |words: u32, bigrams: u32, trigrams: u32, joins: u32, lex_blob: u32| {
+        let mut buf = vec![0u8; V4_HEADER_BYTES + 8]; // 64 B header + 1 valid 8 B alphabet entry
+        buf[0..4].copy_from_slice(&HEXTM_MAGIC.to_le_bytes());
+        buf[4..8].copy_from_slice(&HEXTM_V4.to_le_bytes());
+        buf[8..12].copy_from_slice(&words.to_le_bytes());
+        buf[12..16].copy_from_slice(&bigrams.to_le_bytes());
+        buf[16..20].copy_from_slice(&trigrams.to_le_bytes());
+        buf[20..24].copy_from_slice(&joins.to_le_bytes());
+        buf[24..28].copy_from_slice(&lex_blob.to_le_bytes());
+        buf[28..32].copy_from_slice(&0u32.to_le_bytes());
+        buf[32..36].copy_from_slice(&words.min(4).to_le_bytes());
+        buf[36..40].copy_from_slice(&words.min(4).to_le_bytes());
+        buf[40..44].copy_from_slice(&1u32.to_le_bytes());
+        buf[44..46].copy_from_slice(b"en");
+        buf[64..68].copy_from_slice(&u32::from('a').to_le_bytes());
+        buf[68] = 1;
+        buf[69] = 1;
+        buf
+    };
+
+    for (words, bigrams, trigrams, joins, lex_blob) in [
+        (0, 0, 0, 0, 0),
+        (u32::MAX, 0, 0, 0, 0),
+        (0x0100_0000, 0, 0, 0, 0),
+        (4, 0x0100_0000, 0, 0, 0),
+        (4, 0, u32::MAX, 0, 0),
+        (4, 0, 0x2492_4925, 0, 0), // 7 * 0x2492_4925 wraps mod 2^32
+        (4, 0, 0, u32::MAX, 0),
+        (4, 0, 0, 0x1111_1112, 0), // 15 * 0x1111_1112 wraps mod 2^32
+        (4, 0, 0, 0, u32::MAX),
+        (0x00FF_FFFF, 0x00FF_FFFF, u32::MAX, u32::MAX, u32::MAX),
+    ] {
+        let hdr = make_v4_header(words, bigrams, trigrams, joins, lex_blob);
+        assert!(HextmV4::open(&hdr).is_err());
+        assert!(Hextm::open(&hdr).is_err());
+    }
+}
+
+#[test]
+fn ffi_rejects_null_zero_and_oversized_lengths() {
+    let bytes = build_synthetic_hxnm_v1(13, "en", false);
+    unsafe {
+        assert!(hx_hxnm_open_bytes(core::ptr::null(), 0).is_null());
+        assert!(hx_hxnm_open_bytes(core::ptr::null(), bytes.len()).is_null());
+        assert!(hx_hxnm_open_bytes(bytes.as_ptr(), 0).is_null());
+        assert!(hx_hxnm_open_bytes(bytes.as_ptr(), (isize::MAX as usize) + 1).is_null());
+        assert!(hx_hxnm_open_bytes(bytes.as_ptr(), usize::MAX).is_null());
+
+        let handle = hx_hxnm_open_bytes(bytes.as_ptr(), bytes.len());
+        assert!(!handle.is_null());
+
+        let cands = [1u32, 2, 3, 4];
+        let mut scores = [0i32; 4];
+        let mut word_ids = [0u32; 4];
+        let mut out_count = 0usize;
+
+        for bad_len in [0usize, (isize::MAX as usize) + 1, usize::MAX] {
+            assert_eq!(
+                hx_hxnm_score_candidates(handle, 0, cands.as_ptr(), bad_len, scores.as_mut_ptr()),
+                HX_TYPING_ERR_INVALID_ARG
+            );
+            assert_eq!(
+                hx_hxnm_next_words(
+                    handle,
+                    0,
+                    bad_len,
+                    word_ids.as_mut_ptr(),
+                    scores.as_mut_ptr(),
+                    &mut out_count
+                ),
+                HX_TYPING_ERR_INVALID_ARG
+            );
+            assert_eq!(
+                hx_hxnm_retro_score(handle, 0, cands.as_ptr(), bad_len, 1, scores.as_mut_ptr()),
+                HX_TYPING_ERR_INVALID_ARG
+            );
+        }
+
+        hx_hxnm_close(handle);
+    }
+}
+
+#[test]
+#[should_panic]
+fn dot32_i8_panics_on_short_slice_neon() {
+    let a = [1i8; 32];
+    let short_b = [2u8; 31];
+    let _ = hex_typing::hxnm::kernel::dot32_i8(&a, &short_b, Kernel::Neon);
+}
+
+#[test]
+#[should_panic]
+fn dot32_i8_panics_on_short_slice_scalar() {
+    let a = [1i8; 32];
+    let short_b = [2u8; 31];
+    let _ = hex_typing::hxnm::kernel::dot32_i8(&a, &short_b, Kernel::Scalar);
+}
+
+#[test]
+#[should_panic]
+fn dot_rows4_32_panics_on_short_slice_neon() {
+    let q = [1i8; 32];
+    let short_rows = [2u8; 127];
+    let _ = hex_typing::hxnm::kernel::dot_rows4_32(&q, &short_rows, Kernel::Neon);
+}
+
+#[test]
+#[should_panic]
+fn dot_rows4_32_panics_on_short_slice_scalar() {
+    let q = [1i8; 32];
+    let short_rows = [2u8; 127];
+    let _ = hex_typing::hxnm::kernel::dot_rows4_32(&q, &short_rows, Kernel::Scalar);
+}
+
+#[test]
+#[should_panic]
+fn gemv_i8_panics_on_short_weights_neon() {
+    let weights = [1u8; 127]; // 4 * 32 - 1
+    let x = [1i8; 32];
+    let mut out = [0i32; 4];
+    hex_typing::hxnm::kernel::gemv_i8(&weights, 32, &x, &mut out, Kernel::Neon);
+}
+
+#[test]
+#[should_panic]
+fn gemv_i8_panics_on_short_x_neon() {
+    let weights = [1u8; 128];
+    let x = [1i8; 31];
+    let mut out = [0i32; 4];
+    hex_typing::hxnm::kernel::gemv_i8(&weights, 32, &x, &mut out, Kernel::Neon);
+}
+
+#[test]
+#[should_panic]
+fn gemv_i8_panics_on_unaligned_cols_neon() {
+    let weights = [1u8; 48];
+    let x = [1i8; 48];
+    let mut out = [0i32; 1];
+    hex_typing::hxnm::kernel::gemv_i8(&weights, 48, &x, &mut out, Kernel::Neon);
+}

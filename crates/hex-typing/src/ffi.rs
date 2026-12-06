@@ -24,6 +24,12 @@ unsafe extern "C" {
     fn free(ptr: *mut core::ffi::c_void);
 }
 
+#[inline]
+fn valid_slice_len<T>(count: usize) -> bool {
+    const { assert!(core::mem::size_of::<T>() > 0) };
+    count > 0 && count <= (isize::MAX as usize) / core::mem::size_of::<T>()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn hx_typing_version() -> u32 {
     HX_TYPING_ABI_VERSION
@@ -35,10 +41,11 @@ pub extern "C" fn hx_typing_version() -> u32 {
 /// `bytes` must point to at least `len` initialized immutable bytes that outlive the returned handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn hx_hxnm_open_bytes(bytes: *const u8, len: usize) -> *mut HxHxnmHandle {
-    if bytes.is_null() || len == 0 {
+    if bytes.is_null() || !valid_slice_len::<u8>(len) {
         return core::ptr::null_mut();
     }
-    // SAFETY: Caller guarantees `bytes[0..len]` is valid and immutable until `hx_hxnm_close`.
+    // SAFETY: `bytes` is non-null, `len <= isize::MAX`, and caller guarantees `bytes[0..len]`
+    // remains valid and immutable until `hx_hxnm_close`.
     let slice: &'static [u8] = unsafe { core::slice::from_raw_parts(bytes, len) };
     let Ok(model) = Hxnm::open(slice) else {
         return core::ptr::null_mut();
@@ -112,15 +119,22 @@ pub unsafe extern "C" fn hx_hxnm_score_candidates(
     if handle.is_null() || candidate_ids.is_null() || out_scores.is_null() {
         return HX_TYPING_ERR_NULL;
     }
-    if count == 0 || count > 32 || (slot as usize) >= HXNM_RING_SLOTS {
+    if !valid_slice_len::<u32>(count)
+        || !valid_slice_len::<i32>(count)
+        || count > 32
+        || (slot as usize) >= HXNM_RING_SLOTS
+        || !handle.is_aligned()
+        || !candidate_ids.is_aligned()
+        || !out_scores.is_aligned()
+    {
         return HX_TYPING_ERR_INVALID_ARG;
     }
-    // SAFETY: Pointers and bounds validated above.
+    // SAFETY: Pointers, alignments, and `isize::MAX` byte-size bounds validated above.
     let h = unsafe { &*handle };
     let Some(st) = h.ring.slot(slot as usize) else {
         return HX_TYPING_ERR_INVALID_ARG;
     };
-    // SAFETY: `candidate_ids` and `out_scores` each point to `count` valid elements.
+    // SAFETY: `candidate_ids` and `out_scores` are non-null, aligned, and bounded by `isize::MAX`.
     let cands = unsafe { core::slice::from_raw_parts(candidate_ids, count) };
     let scores = unsafe { core::slice::from_raw_parts_mut(out_scores, count) };
     h.model.score_candidates_slice(&st.query, cands, scores);
@@ -169,22 +183,33 @@ pub unsafe extern "C" fn hx_hxnm_next_words(
     if handle.is_null() || out_word_ids.is_null() || out_scores.is_null() || out_count.is_null() {
         return HX_TYPING_ERR_NULL;
     }
-    if k == 0 || k > 16 || (slot as usize) >= HXNM_RING_SLOTS {
+    if !valid_slice_len::<u32>(k)
+        || !valid_slice_len::<i32>(k)
+        || k > 16
+        || (slot as usize) >= HXNM_RING_SLOTS
+        || !handle.is_aligned()
+        || !out_word_ids.is_aligned()
+        || !out_scores.is_aligned()
+        || !out_count.is_aligned()
+    {
         return HX_TYPING_ERR_INVALID_ARG;
     }
-    // SAFETY: Pointers and `slot` validated above.
+    // SAFETY: Pointers, alignments, and `isize::MAX` byte-size bounds validated above.
     let h = unsafe { &*handle };
     let Some(st) = h.ring.slot(slot as usize) else {
         return HX_TYPING_ERR_INVALID_ARG;
     };
     let mut pairs = [(0u32, 0i32); 16];
     let n = h.model.next_word_top_k(&st.query, k, &mut pairs[..k]);
-    // SAFETY: `out_word_ids` and `out_scores` have capacity `k >= n`, and `out_count` is valid.
+    // SAFETY: `out_word_ids` and `out_scores` are non-null, aligned, and have `k <= 16` valid slots.
+    let word_ids_out = unsafe { core::slice::from_raw_parts_mut(out_word_ids, k) };
+    let scores_out = unsafe { core::slice::from_raw_parts_mut(out_scores, k) };
+    for (i, &(wid, sc)) in pairs[..n].iter().enumerate() {
+        word_ids_out[i] = wid;
+        scores_out[i] = sc;
+    }
+    // SAFETY: `out_count` is non-null and aligned.
     unsafe {
-        for (i, &(wid, sc)) in pairs[..n].iter().enumerate() {
-            *out_word_ids.add(i) = wid;
-            *out_scores.add(i) = sc;
-        }
         *out_count = n;
     }
     HX_TYPING_OK
@@ -206,14 +231,22 @@ pub unsafe extern "C" fn hx_hxnm_retro_score(
     if handle.is_null() || prev_candidates.is_null() || out_joint_scores.is_null() {
         return HX_TYPING_ERR_NULL;
     }
-    if count == 0 || count > HXNM_MAX_RETRO || (slot_t_minus_2 as usize) >= HXNM_RING_SLOTS {
+    if !valid_slice_len::<u32>(count)
+        || !valid_slice_len::<i32>(count)
+        || count > HXNM_MAX_RETRO
+        || (slot_t_minus_2 as usize) >= HXNM_RING_SLOTS
+        || !handle.is_aligned()
+        || !prev_candidates.is_aligned()
+        || !out_joint_scores.is_aligned()
+    {
         return HX_TYPING_ERR_INVALID_ARG;
     }
-    // SAFETY: Pointers and bounds validated above.
+    // SAFETY: Pointers, alignments, and `isize::MAX` byte-size bounds validated above.
     let h = unsafe { &*handle };
     let Some(st) = h.ring.slot(slot_t_minus_2 as usize) else {
         return HX_TYPING_ERR_INVALID_ARG;
     };
+    // SAFETY: `prev_candidates` and `out_joint_scores` are non-null, aligned, and bounded by `isize::MAX`.
     let cands = unsafe { core::slice::from_raw_parts(prev_candidates, count) };
     let out = unsafe { core::slice::from_raw_parts_mut(out_joint_scores, count) };
     let (scores, n) = h.model.score_retroactive_2word(st, cands, curr_word_id);
