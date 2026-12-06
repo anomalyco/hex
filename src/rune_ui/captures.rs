@@ -16,7 +16,7 @@ use rune::{Align, Cursor, El, Icon, TextEdit, Tx, col, el, row, text};
 use rune_kit::TextInput;
 
 use super::Ui;
-use super::controls::{METRICS, Paint};
+use super::controls::Paint;
 use super::list_detail as ld;
 use crate::desktop::i18n::{event_age, tr};
 use crate::history::annotations::{self, Annotation};
@@ -717,6 +717,10 @@ pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
         .confirm_trash
         .as_ref()
         .is_some_and(|(armed, _)| *armed == id);
+    // The actions keep their room whether or not they show, so a long title
+    // trims before them rather than running under them; a confirmation's two
+    // actions keep the three's room, so the title holds still.
+    let width = ld::row_actions_width(actions.len());
     let actions = if confirming {
         vec![
             ld::row_action(
@@ -748,24 +752,19 @@ pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
     } else {
         time_el.group_opacity(1.0, 0.0)
     };
-    let hover_el = row()
-        .key("hover")
-        .gap(2.0)
-        .center_y()
-        .pin(None, Some(-5.0), Some(ld::row_action_inset(p)), None)
-        .children(actions);
+    let hover_el = row().key("hover").gap(2.0).center_y().children(actions);
     let hover_el = if confirming {
         hover_el.opacity(1.0)
     } else {
         hover_el.group_opacity(0.0, 1.0)
     };
-    let end = el().key("end").child(time_el).child(hover_el);
+    let end = ld::row_end(p, width, time_el, hover_el);
     let row_el = row()
         .key(format!("capture{id}"))
         .role("listitem")
         .label(title.clone())
         .description(format!("{meta} · {time}"))
-        .px(METRICS.row_px)
+        .px(ld::ROW_X)
         .py(8.0)
         .gap(12.0)
         .center_y()

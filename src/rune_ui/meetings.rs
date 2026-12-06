@@ -205,6 +205,12 @@ pub(super) fn available(ui: &Ui) -> bool {
         && (ui.settings.meetings.enabled || ui.platform.developer)
 }
 
+/// Whether the pane shows its setup screen, which names itself: no pane
+/// header sits above it. A managed Meetings shows its locked row instead.
+pub(super) fn setup_shown(ui: &Ui) -> bool {
+    !available(ui) && !crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
+}
+
 /// Whether something can write a meeting's notes when asked: OpenCode once
 /// Summaries chooses it, otherwise Apple Intelligence on a Mac that has it.
 fn notes_available(ui: &Ui) -> bool {

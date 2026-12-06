@@ -816,6 +816,12 @@ pub(super) fn has_list(ui: &Ui) -> bool {
     ui.settings.capture.enabled || ui.settings.labs.screenshots
 }
 
+/// Whether the pane shows its setup screen, which names itself: no pane
+/// header sits above it. A managed Annotate shows its locked row instead.
+pub(super) fn setup_shown(ui: &Ui) -> bool {
+    !has_list(ui) && !crate::policy::Policy::current().locks(crate::policy::Lock::Annotate)
+}
+
 /// Polls the Annotations/Captures list only while its tab is visible.
 pub(super) fn poll_list(ui: &mut Ui) -> bool {
     let visible = ui.pane == Pane::Annotate
@@ -1124,6 +1130,8 @@ mod tests {
     fn off_shows_the_setup_screen() {
         let mut rt = pane("mac-scrawl-off");
         assert!(rt.find("annotate-setup").is_some());
+        // The setup screen names itself: no header stands above it.
+        assert!(rt.find("pane-header").is_none());
         assert!(rt.find("capture-enabled").is_none());
         assert!(rt.find("capture-shortcut").is_some());
         assert!(rt.find("how-start").is_some());
@@ -1133,6 +1141,7 @@ mod tests {
         assert!(rt.state.settings.capture.enabled);
         assert!(rt.find("annotate-setup").is_none());
         assert!(rt.find("capture-enabled").is_some());
+        assert!(rt.find("pane-header").is_some());
     }
 
     #[cfg(target_os = "macos")]

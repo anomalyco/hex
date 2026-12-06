@@ -757,6 +757,7 @@ pub(super) fn setup_header(p: Paint, glyph: &'static rune::Icon, title: &str, hi
             text(title)
                 .key("title")
                 .role("heading")
+                .level(1)
                 .font(p.display())
                 .color(p.text()),
         )

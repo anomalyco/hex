@@ -207,12 +207,14 @@ pub(super) fn item_body(p: Paint, item: Item, leading: Option<&'static Icon>) ->
     let end = if item.hover.is_empty() {
         time
     } else {
-        el().key("end").child(time.group_opacity(1.0, 0.0)).child(
+        row_end(
+            p,
+            row_actions_width(item.hover.len()),
+            time.group_opacity(1.0, 0.0),
             row()
                 .key("hover")
                 .gap(2.0)
                 .center_y()
-                .pin(None, Some(-5.0), Some(row_action_inset(p)), None)
                 .group_opacity(0.0, 1.0)
                 .children(item.hover),
         )
@@ -528,6 +530,26 @@ pub(super) fn scroll_gutter(k: &rune_kit::Kit) -> f32 {
 /// clears the bar, so their right edge stays on the text's edge.
 pub(super) fn row_action_inset(p: Paint) -> f32 {
     (scroll_gutter(p.k) - ROW_X).max(0.0)
+}
+
+/// How wide a row's hover actions are: a quiet action square each, 2 apart.
+pub(super) fn row_actions_width(actions: usize) -> f32 {
+    if actions == 0 {
+        return 0.0;
+    }
+    actions as f32 * QUIET_H + (actions - 1) as f32 * 2.0
+}
+
+/// A row's right end: its time, and over it the actions that take its place
+/// under the pointer. It keeps the actions' width whether or not they show,
+/// so a long title trims before them instead of running under them.
+pub(super) fn row_end(p: Paint, width: f32, time: El, hover: El) -> El {
+    row()
+        .key("end")
+        .min_w(width)
+        .justify_end()
+        .child(time)
+        .child(hover.pin(None, Some(-5.0), Some(row_action_inset(p)), None))
 }
 
 /// A quiet empty state: an icon, a short title, and at most one line.

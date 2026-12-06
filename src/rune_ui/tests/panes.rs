@@ -1491,6 +1491,8 @@ fn meetings_off_offers_the_opt_in_and_keeps_the_pane() {
     let mut rt = runtime("meetings-off", true, PANE_SIZE);
     assert!(rt.find("meetings-view").is_none());
     assert!(rt.find("start-meeting").is_none());
+    // The setup screen names itself: no header stands above it.
+    assert!(rt.find("pane-header").is_none());
     tap(&mut rt, "meetings-turn-on");
     assert!(rt.state.settings.meetings.enabled);
     refresh(&mut rt);
@@ -1499,6 +1501,7 @@ fn meetings_off_offers_the_opt_in_and_keeps_the_pane() {
         "on, it joins the sidebar"
     );
     assert!(rt.find("meetings-view").is_some());
+    assert!(rt.find("pane-header").is_some());
 }
 
 /// Labs › Choose meeting audio puts Computer audio in Meetings › Settings:
