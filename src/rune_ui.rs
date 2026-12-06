@@ -1490,7 +1490,16 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         Pane::Activity => activity::pane(ui, p),
         Pane::WhatsNew => (Vec::new(), whats_new::feed(ui, p)),
     };
-    let panel = col()
+    // A feature that is off names itself on its setup screen: no pane
+    // header sits above it.
+    let setup = !ui.labs_open
+        && match ui.pane {
+            Pane::Meetings => meetings::setup_shown(ui),
+            #[cfg(hex_capture)]
+            Pane::Annotate => scrawl::setup_shown(ui),
+            _ => false,
+        };
+    let mut panel = col()
         .key("panel")
         .role("main")
         .grow(1.0)
@@ -1503,29 +1512,38 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         .border(p.hair, p.k.c.border_weak)
         // Children sit inside the border, so their fills never paint over it.
         .padding(p.hair)
-        .clip_soft(0.0)
-        .child(pane_header(
-            p,
-            if ui.labs_open {
-                tr("Labs")
-            } else {
-                ui.pane.title()
-            },
-            // A pane's views switch beside its title, in every pane.
-            if ui.labs_open {
-                Some(labs::tabs(ui, p))
-            } else {
-                match ui.pane {
-                    Pane::Meetings => meetings::view_switch(ui, p),
-                    #[cfg(hex_capture)]
-                    Pane::Annotate => scrawl::view_switch(ui, p),
-                    _ => None,
-                }
-            },
-            actions,
-        ))
-        .child(pane_header_rule(p))
-        .child(body);
+        .clip_soft(0.0);
+    if !setup {
+        panel = panel
+            .child(pane_header(
+                p,
+                if ui.labs_open {
+                    tr("Labs")
+                } else {
+                    ui.pane.title()
+                },
+                // A pane's views switch beside its title, in every pane.
+                if ui.labs_open {
+                    Some(labs::tabs(ui, p))
+                } else {
+                    match ui.pane {
+                        Pane::Meetings => meetings::view_switch(ui, p),
+                        #[cfg(hex_capture)]
+                        Pane::Annotate => scrawl::view_switch(ui, p),
+                        _ => None,
+                    }
+                },
+                actions,
+            ))
+            .child(pane_header_rule(p));
+    }
+    // With no header, the setup screen's empty top still moves the window.
+    let body = if setup {
+        sidebar::title_bar(body)
+    } else {
+        body
+    };
+    let panel = panel.child(body);
     // The OS window is the accessibility tree's root; this box adds nothing
     // to it.
     let window = row()

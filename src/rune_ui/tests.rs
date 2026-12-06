@@ -2446,6 +2446,28 @@ fn a_rows_copy_leaves_the_selection() {
     assert_eq!(rt.state.history.selected, Some(2));
 }
 
+/// A long row title trims before the time's place, which the hover actions
+/// take, so the icons never paint over the words.
+#[test]
+fn a_long_row_title_ends_before_the_hover_actions() {
+    let rt = runtime("captures", true, PANE_SIZE);
+    let part = |key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.path.contains("capture4/") && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("capture4 has no {key}"))
+            .rect
+    };
+    let title = part("title");
+    let actions = part("hover");
+    assert!(
+        title[0] + title[2] <= actions[0],
+        "the title ends at {} but its hover actions start at {}",
+        title[0] + title[2],
+        actions[0]
+    );
+}
+
 /// A hovered row's Copy, pressed a point inside its right edge, copies
 /// rather than scrolling when the list overflows under the scroll bar. The
 /// row fill still reaches the search field's edge, so selection stays flush.
