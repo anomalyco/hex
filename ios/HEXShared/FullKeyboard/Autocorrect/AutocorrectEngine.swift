@@ -163,8 +163,22 @@ final class AutocorrectEngine {
         didSet { partner?.addsCapitals = addsCapitals }
     }
     var preparedSuggestions: SuggestionSearch.Result?
+    /// Labs › Smart context autocorrect: the neural typing model the decoder may read
+    /// (`AutocorrectEngine+NeuralLM`). Nil, as while the switch is off, types as without it.
+    var typingLM: (any TypingLMScoring)? {
+        didSet {
+            guard typingLM !== oldValue else { return }
+            decoderCache = nil
+            partner?.typingLM = typingLM
+        }
+    }
+    /// Whether the field being typed in is one that model may read at all
+    /// (`FullKeyboardEngine.syncTypingLM`): never a password, code or address field.
+    var typingLMReadsField = false {
+        didSet { partner?.typingLMReadsField = typingLMReadsField }
+    }
 
-    private var decoderCache: (before: String, taps: [CGPoint], partnerWord: Bool, decision: TypingDecoder.Decision?)?
+    private var decoderCache: (before: String, taps: [CGPoint], partnerWord: Bool, neural: String?, decision: TypingDecoder.Decision?)?
 
     init(
         checker: TextChecking? = nil,
@@ -410,6 +424,8 @@ final class AutocorrectEngine {
         engine.decoderKeys = decoderKeys
         engine.decoderBaselineKeys = decoderBaselineKeys
         engine.decoderTaps = decoderTaps
+        engine.typingLM = typingLM
+        engine.typingLMReadsField = typingLMReadsField
         partner = engine
     }
 
@@ -1188,10 +1204,12 @@ final class AutocorrectEngine {
         guard let decoder, decoderKeys != nil, let taps = decoderTaps, decoder.model.language == language.rawValue,
               token.count >= 2, taps.count == token.count, !token.contains("'") else { return nil }
         let before = beforeInput ?? ""
-        if let cache = decoderCache, cache.before == before, cache.taps == taps, cache.partnerWord == partnerWord { return cache.decision }
+        let neural = neuralSnapshot(before: before, token: token)?.contextKey
+        if let cache = decoderCache, cache.before == before, cache.taps == taps, cache.partnerWord == partnerWord,
+           cache.neural == neural { return cache.decision }
         let search = suggestionSearch(token: token, before: before, predictionModel: nil)
         let decision = search.decide(valid: search.valid || partnerWord)
-        decoderCache = (before, taps, partnerWord, decision)
+        decoderCache = (before, taps, partnerWord, search.decoder?.neural?.contextKey, decision)
         return decision
     }
 
@@ -1199,7 +1217,7 @@ final class AutocorrectEngine {
     /// value snapshots and immutable mmap models.
     func suggestionSearch(token: String, before: String?, predictionModel: TypingDecoderModel?) -> SuggestionSearch {
         syncUserWords()
-        return SuggestionSearch(
+        var search = SuggestionSearch(
             decoder: decoder?.model.language == language.rawValue ? decoder : nil,
             keys: decoderKeys, baseline: decoderBaselineKeys, taps: decoderTaps ?? [],
             token: token, previous: Self.previousWord(before ?? "", token: token),
@@ -1210,6 +1228,8 @@ final class AutocorrectEngine {
             offensive: offensiveWords, swearing: allowsSwearing,
             ownTerms: lexiconTerms + Array(lexiconShortcuts.values)
         )
+        search.decoder?.neural = neuralSnapshot(before: before, token: token)
+        return search
     }
 
     /// `token` capitalised when it is all lowercase and the dictionary knows it only that way

@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Settings › Labs: unfinished features grouped by domain (Dictation, Languages,
 /// Keyboard layout, Typing), off until turned on, except Adaptive touch, which is on until
-/// turned off. They live in the App Group so the keyboard reads them too.
+/// turned off. They live in the App Group so the keyboard reads them too. Smart context
+/// autocorrect is the one with a download (`TypingLMDownload`), shown under its switch.
 struct ExperimentsSettingsPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revision = 0
@@ -45,6 +46,12 @@ struct ExperimentsSettingsPage: View {
         return FullKeyboardSettings().keyboardThemesEnabled
     }
 
+    /// Smart context autocorrect as the keyboard runs it: its switch, on an iPhone that runs it.
+    private var smartContextOn: Bool {
+        _ = revision
+        return FullKeyboardSettings().smartContextAutocorrect && TypingLMHardwareGate.isEligible()
+    }
+
     private var spatialAutocorrectOn: Bool {
         _ = revision
         let settings = FullKeyboardSettings()
@@ -68,6 +75,7 @@ struct ExperimentsSettingsPage: View {
         }
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: adaptiveTouchOn)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: keyboardThemesOn)
+        .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: smartContextOn)
         .onAppear {
             cleanupAvailability = AppleIntelligenceCleanupAvailability.current
             refreshAdaptiveTouchStatus()
@@ -242,6 +250,31 @@ struct ExperimentsSettingsPage: View {
         SettingsSectionHeader(title: "Typing")
 
         SettingsCard {
+            SettingsToggleRow(
+                title: String(localized: "Smart context autocorrect"),
+                detail: String(localized: "Understands the sentence to catch wrong words across languages"),
+                isOn: toggleBinding(
+                    { FullKeyboardSettings().smartContextAutocorrect && TypingLMHardwareGate.isEligible() },
+                    { enabled in
+                        FullKeyboardSettings().smartContextAutocorrect = enabled
+                        if enabled {
+                            TypingLMDownload.shared.switchTurnedOn()
+                        } else {
+                            TypingLMDownload.shared.switchTurnedOff()
+                        }
+                    }
+                )
+            )
+            .disabled(!TypingLMHardwareGate.isEligible())
+
+            // Its model's state while it is on, and wherever the model is still on the
+            // iPhone, so Remove is always in reach; on an iPhone that can't run it, why.
+            if smartContextOn || !TypingLMHardwareGate.isEligible() || TypingLMDownload.shared.isInstalled {
+                SmartContextStatus(download: TypingLMDownload.shared)
+            }
+
+            SettingsDivider()
+
             SettingsToggleRow(
                 title: String(localized: "Adaptive touch"),
                 detail: String(localized: "Learns where you tap each key"),

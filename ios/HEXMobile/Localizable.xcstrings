@@ -2535,6 +2535,96 @@
         }
       }
     },
+    "Smart context autocorrect" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "智能语境自动纠错"
+          }
+        }
+      }
+    },
+    "Understands the sentence to catch wrong words across languages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "理解整句语境，在多种语言中纠正用错的词"
+          }
+        }
+      }
+    },
+    "Not downloaded · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未下载 · %@"
+          }
+        }
+      }
+    },
+    "Downloading…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在下载…"
+          }
+        }
+      }
+    },
+    "Needs an iPhone with 6 GB of memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要配备 6 GB 内存的 iPhone"
+          }
+        }
+      }
+    },
+    "Download" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载"
+          }
+        }
+      }
+    },
+    "The typing model didn't download. Check your connection and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入模型未能下载。请检查网络连接，然后再试一次。"
+          }
+        }
+      }
+    },
+    "The typing model couldn't be prepared. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法准备输入模型。请再试一次。"
+          }
+        }
+      }
+    },
+    "Free up %@ to download the typing model." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请腾出 %@ 的可用空间，以便下载输入模型。"
+          }
+        }
+      }
+    },
     "Live words" : {
       "localizations" : {
         "zh-Hans" : {

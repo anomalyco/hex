@@ -28,6 +28,9 @@ import XCTest
 /// - `HEX_TYPING_GATE_CONTEXT_MARGIN=7`: `TypingDecoder.Parameters.contextualValidMargin`.
 /// - `HEX_TYPING_GATE_REVERTS=1`: where an item lists each word's `truth`, a word typed right
 ///   that space changed is taken back as people do it: delete, the strip's revert, space.
+/// - `HEX_TYPING_GATE_SMART_CONTEXT=1`: Labs › Smart context autocorrect on, with the typing
+///   model in the folder `HEX_TYPING_LM_DIR` names. Its answers are worked out on the test's
+///   own thread, so each is there by the next key (and the decode times include them).
 /// With any of them, `report-<lang>.json` also holds the words learned, Adaptive touch's state
 /// and the decode times. An item may carry `context` (the text already before the cursor),
 /// `session`, `at` (its time in seconds) and `ender` (the mark, or "\n" for return, typed in place
@@ -66,6 +69,7 @@ final class TypingGateReplayTests: XCTestCase {
         var sets: Set<String>?
         var reverts = false
         var pool: Int?
+        var smartContext = false
 
         init(_ environment: [String: String]) {
             persists = environment["HEX_TYPING_GATE_PERSIST"] == "1"
@@ -78,10 +82,11 @@ final class TypingGateReplayTests: XCTestCase {
             sets = environment["HEX_TYPING_GATE_SETS"].map { Set($0.split(separator: ",").map(String.init)) }
             reverts = environment["HEX_TYPING_GATE_REVERTS"] == "1"
             pool = environment["HEX_TYPING_GATE_POOL"].flatMap { Int($0) }
+            smartContext = environment["HEX_TYPING_GATE_SMART_CONTEXT"] == "1"
         }
 
         var keepsAWorld: Bool { persists || adaptive }
-        var reports: Bool { keepsAWorld || bias != nil || ender != nil || reverts || pool != nil }
+        var reports: Bool { keepsAWorld || bias != nil || ender != nil || reverts || pool != nil || smartContext }
     }
 
     /// What a run with options keeps from item to item.
@@ -106,6 +111,8 @@ final class TypingGateReplayTests: XCTestCase {
     private var spaceUs: [Int] = []
     private var letterUs: [Int] = []
     private var takenBack = 0
+    /// `HEX_TYPING_GATE_SMART_CONTEXT`: the typing model every keyboard of the run reads.
+    private var typingModel: KeyboardNeuralLM?
 
     func testReplaysTheHeldOutGate() throws {
         let environment = ProcessInfo.processInfo.environment
@@ -120,6 +127,16 @@ final class TypingGateReplayTests: XCTestCase {
         let checker = SystemTextChecker()
         checker.warmUp()
         let options = Options(environment)
+        if options.smartContext {
+            let installed = try XCTUnwrap(TypingLMModelStore.installed(), "HEX_TYPING_LM_DIR names no typing model")
+            let suite = "TypingGateReplayTests-model-\(UUID().uuidString)"
+            let own = try XCTUnwrap(UserDefaults(suiteName: suite))
+            addTeardownBlock { own.removePersistentDomain(forName: suite) }
+            let model = KeyboardNeuralLM(execution: .immediate, locate: { installed }, shared: nil, local: own, requiresNeuralEngine: false)
+            model.warmUp()
+            XCTAssertEqual(model.status, .ready)
+            typingModel = model
+        }
         var world: World?
         if options.keepsAWorld {
             let made = World()
@@ -162,6 +179,7 @@ final class TypingGateReplayTests: XCTestCase {
                     "mean": Double(sorted.reduce(0, +)) / Double(sorted.count)]
         }
         var out: [String: Any] = ["spaceUs": spread(spaceUs), "letterUs": spread(letterUs), "takenBack": takenBack]
+        if typingModel != nil { out["smartContext"] = true }
         if let world {
             out["learned"] = world.learned
             if let adaptive = world.adaptive, let engine = world.rig?.engine {
@@ -215,6 +233,7 @@ final class TypingGateReplayTests: XCTestCase {
             store.now = { world.now }
             let autocorrect = AutocorrectEngine(checker: checker, learnedWords: store)
             autocorrect.decoder = decoder(model, pool: pool)
+            autocorrect.typingLM = typingModel
             let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
             engine.width = CGFloat(width)
             engine.letterOdds = model
@@ -235,6 +254,7 @@ final class TypingGateReplayTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suite)!
         let autocorrect = AutocorrectEngine(checker: checker, learnedWords: LearnedWordsStore(defaults: defaults))
         autocorrect.decoder = decoder(model, pool: pool)
+        autocorrect.typingLM = typingModel
         let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
         engine.width = CGFloat(width)
         engine.letterOdds = model

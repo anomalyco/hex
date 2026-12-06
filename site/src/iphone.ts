@@ -6,7 +6,9 @@
 // their social cards at build, in the Labs pages' look (src/labs.ts).
 //
 // Every claim here is checked against ios/: Hex makes no network request of
-// its own except FluidAudio's English model download (ParakeetTranscriber)
+// its own except FluidAudio's English model download (ParakeetTranscriber),
+// the typing model's from GitHub Releases while Labs › Smart context
+// autocorrect is on (HEXMobile/TypingLMDownload; the app only, never the keyboard),
 // and Send feedback's one POST to Bellhop, made only when the person taps Send
 // (HEXMobile/Feedback; Android's form says the same), Hex Keyboard makes none, and the Experiments that keep data are off by
 // default and write only to the App Group. The Android page is checked
@@ -234,7 +236,7 @@ export function renderPrivacy(origin: string): string {
 </section>
 <section>
 <h2>Downloads</h2>
-<p>Hex downloads a speech model the first time you use a language: Apple's, through iOS, or, where Apple's isn't available (such as before iOS 26), Hex's own English model from Hugging Face. Apple Intelligence and translation languages also download through iOS.</p>
+<p>Hex downloads a speech model the first time you use a language: Apple's, through iOS, or, where Apple's isn't available (such as before iOS 26), Hex's own English model from Hugging Face. Apple Intelligence and translation languages also download through iOS. If you turn on Smart context autocorrect in Labs, the Hex app downloads its typing model, a public file from Hex's releases on GitHub; the model then runs on your iPhone, and Hex Keyboard itself makes no network requests.</p>
 <p>These downloads never include your audio or text. Like any download, the server that sends it sees your IP address.</p>
 </section>
 <section>

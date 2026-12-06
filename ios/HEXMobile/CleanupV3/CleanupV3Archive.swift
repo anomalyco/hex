@@ -54,10 +54,21 @@ nonisolated enum CleanupV3Archive {
         root: String,
         limits: Limits
     ) throws {
+        try unpack(archive: archive, destination: destination, roots: [root], limits: limits)
+    }
+
+    /// As above for an archive with several things at its top level (the typing model's):
+    /// every entry must be one of `roots` or inside one, and anything else fails the whole.
+    static func unpack(
+        archive: URL,
+        destination: URL,
+        roots: [String],
+        limits: Limits
+    ) throws {
         let handle = try FileHandle(forReadingFrom: archive)
         defer { try? handle.close() }
 
-        let parsedEntries = try readEntries(from: handle, root: root, limits: limits)
+        let parsedEntries = try readEntries(from: handle, roots: roots, limits: limits)
         let fm = FileManager.default
         for entry in parsedEntries {
             let target = destination.appendingPathComponent(entry.relativePath, isDirectory: entry.isDirectory)
@@ -94,7 +105,7 @@ nonisolated enum CleanupV3Archive {
 
     private static func readEntries(
         from handle: FileHandle,
-        root: String,
+        roots: [String],
         limits: Limits
     ) throws -> [Entry] {
         let length = try handle.seekToEnd()
@@ -165,8 +176,8 @@ nonisolated enum CleanupV3Archive {
             guard let text = String(data: rawName, encoding: .utf8) else {
                 throw ArchiveError.invalid("the archive names a file in no known encoding")
             }
-            guard let relativePath = pathUnder(text, root: root) else {
-                throw ArchiveError.invalid("the archive holds a file outside \(root)")
+            guard let relativePath = roots.lazy.compactMap({ pathUnder(text, root: $0) }).first else {
+                throw ArchiveError.invalid("the archive holds a file outside \(roots.joined(separator: ", "))")
             }
 
             let isDir = text.hasSuffix("/")

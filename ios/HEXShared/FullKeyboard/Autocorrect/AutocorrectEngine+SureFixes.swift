@@ -70,6 +70,11 @@ extension AutocorrectEngine {
         if let model = contextModel ?? decoder?.model, model.language == language.rawValue, model.index(of: lower) != nil { return nil }
         self.beforeInput = before
         partner?.beforeInput = before
+        // A slash's fix is judged by its taps against the typing model's own costs
+        // (`isSureBeforeSlash`): the neural model stays out of this one decision.
+        let reads = typingLMReadsField
+        typingLMReadsField = false
+        defer { typingLMReadsField = reads }
         guard let fix = cautiousReplacement(for: token), !fix.contains(" "), isSureBeforeSlash(fix, for: token) else { return nil }
         return (token, fix)
     }

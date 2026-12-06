@@ -409,6 +409,7 @@ final class FullKeyboardEngine {
         }
         autocorrect.decoderTaps = currentTokenTaps
         let before = stripBefore
+        syncTypingLM(before: before)
         let field = field
         let type = target.autocorrectionType
         let capitalizes = AutoCapitalization.shouldCapitalize(
@@ -1165,6 +1166,8 @@ final class FullKeyboardEngine {
 
     var finishedWord: FinishedWord?
     var retroactiveRepair = RetroactiveWordRepair.State()
+    /// Labs › Smart context autocorrect (`FullKeyboardEngine+NeuralLM`).
+    var neuralTyping = NeuralTyping()
     /// A word typed as it is that may be your own, until the next word shows it stood
     /// (`FullKeyboardEngine+OwnWords`).
     var stagedOwnWord: StagedOwnWord?

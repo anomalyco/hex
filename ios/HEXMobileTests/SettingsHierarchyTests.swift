@@ -59,6 +59,49 @@ final class SettingsHierarchyTests: XCTestCase {
         XCTAssertEqual(LiveDictationMode.read(from: settings), .typeIntoField)
     }
 
+    // MARK: - Labs › Smart context autocorrect
+
+    @MainActor
+    func testSmartContextAutocorrectIsOffUntilTurnedOnAndSaysWhereItsModelStands() {
+        let settings = FullKeyboardSettings(defaults: defaults)
+        XCTAssertFalse(settings.smartContextAutocorrect, "off by default, like every experiment")
+        settings.applyLaunchArguments(["HEX", "--experiment-quick-accents"])
+        XCTAssertFalse(settings.smartContextAutocorrect)
+        settings.applyLaunchArguments(["HEX", FullKeyboardSettings.smartContextLaunchArgument])
+        XCTAssertTrue(settings.smartContextAutocorrect)
+        XCTAssertEqual(defaults.object(forKey: "experiments.smartContextAutocorrect") as? Bool, true)
+        settings.smartContextAutocorrect = false
+        XCTAssertFalse(FullKeyboardSettings(defaults: defaults).smartContextAutocorrect)
+        // Without the App Group (no Full Access) it reads off.
+        XCTAssertFalse(FullKeyboardSettings(defaults: nil).smartContextAutocorrect)
+
+        // The line under the switch, state by state, with the release's own size.
+        func line(_ state: TypingLMDownload.State, installed: Int64? = nil, eligible: Bool = true) -> String {
+            SmartContextStatus.line(eligible: eligible, state: state, installedBytes: installed)
+        }
+        XCTAssertEqual(line(.idle), "Not downloaded · 69.5\u{00A0}MB")
+        XCTAssertEqual(
+            SmartContextStatus.line(eligible: true, state: .idle, installedBytes: nil, downloadBytes: 35_000_000),
+            "Not downloaded · 35\u{00A0}MB"
+        )
+        XCTAssertEqual(line(.downloading(0.4)), "Downloading…")
+        XCTAssertEqual(line(.preparing), "Preparing model…")
+        XCTAssertEqual(line(.idle, installed: 72_000_000), "Ready")
+        XCTAssertEqual(line(.failed("It didn't download."), installed: nil), "It didn't download.")
+        XCTAssertEqual(line(.idle, eligible: false), "Needs an iPhone with 6 GB of memory")
+        XCTAssertEqual(line(.downloading(0.4), eligible: false), "Needs an iPhone with 6 GB of memory")
+
+        // The release Hex downloads is one pinned file from Hex's own releases.
+        let release = TypingLMModelStore.release
+        XCTAssertEqual(release.downloadURL.absoluteString, "https://github.com/anomalyco/hex/releases/download/ios-typing-lm-v1/HexTypingLM-38M-v1-fp16.zip")
+        XCTAssertEqual(release.bytes, 69_548_524)
+        XCTAssertEqual(release.sha256.count, 64)
+        // Room for the zip, what it unpacks to and the compiled copy at once.
+        XCTAssertGreaterThanOrEqual(TypingLMInstaller.freeSpaceNeeded, 300_000_000)
+        XCTAssertGreaterThan(TypingLMInstaller.freeSpaceNeeded, 3 * release.bytes)
+        XCTAssertTrue(release.compiledName.hasSuffix(".mlmodelc"))
+        XCTAssertEqual(TypingLMModelStore.archiveEntries, ["HexTypingLM.mlpackage", "tokenizer.json", "metadata.json", "LICENSES.md"])
+    }
     // MARK: - What's new
 
     private func list(_ version: String) -> WhatsNewRelease {

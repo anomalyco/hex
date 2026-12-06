@@ -637,6 +637,328 @@ final class CleanupV3Tests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: firstCompiled.path))
     }
 
+    // MARK: - 6b. Typing model (Labs › Smart context autocorrect): tokenizer table and install
+
+    /// A small tokenizer in the typing model's format: its four special tokens, the 256 byte
+    /// tokens, then one token a merge, in rank order.
+    private static func typingTokenizerJSON(
+        merges: [(String, String)], normalizer: String = "NFC", pattern: String = TypingLMTokenizer.pattern
+    ) throws -> Data {
+        let specials = ["<|begin_of_text|>", "<|end_of_text|>", "<|pad|>", "<|endoftext|>"]
+        var vocab: [String: Int] = [:]
+        for special in specials { vocab[special] = vocab.count }
+        for scalar in BpeTokenizer.byteChars { vocab[String(scalar)] = vocab.count }
+        for (left, right) in merges where vocab[left + right] == nil { vocab[left + right] = vocab.count }
+        let payload: [String: Any] = [
+            "version": "1.0",
+            "added_tokens": specials.enumerated().map { ["id": $0.offset, "content": $0.element, "special": true] },
+            "normalizer": ["type": normalizer],
+            "pre_tokenizer": [
+                "type": "Sequence",
+                "pretokenizers": [
+                    ["type": "Split", "pattern": ["Regex": pattern], "behavior": "Isolated", "invert": false],
+                    ["type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true, "use_regex": false],
+                ],
+            ],
+            "model": ["type": "BPE", "vocab": vocab, "merges": merges.map { [$0.0, $0.1] }],
+        ]
+        return try JSONSerialization.data(withJSONObject: payload)
+    }
+
+    func testTypingTokenizerTableSplitsAndMergesAsTheTrainerDoes() throws {
+        func char(_ byte: Int) -> String { String(BpeTokenizer.byteChars[byte]) }
+        let space = char(0x20), tab = char(0x0B)
+        let merges: [(String, String)] = [
+            ("t", "h"), (space, "th"), (space + "th", "e"), ("h", "e"), ("'", "s"),
+            ("a", "b"), ("b", "c"), ("ab", "c"), ("x", "x"),
+            ("c", "a"), ("ca", "f"), (char(0xC3), char(0xA9)), ("caf", char(0xC3) + char(0xA9)),
+            (tab, "!"),
+        ]
+        let json = try Self.typingTokenizerJSON(merges: merges)
+        let table = try TypingLMTokenizer.compile(tokenizerJSON: json)
+        let tokenizer = try XCTUnwrap(TypingLMTokenizer(table: table))
+        // Ids: the specials, then a byte's is 4 more than the byte, then the merges in order.
+        func byte(_ character: Character) -> Int32 { Int32(4 + Int(character.asciiValue!)) }
+        let merged: (Int) -> Int32 = { Int32(260 + $0) }
+        XCTAssertEqual(tokenizer.vocabSize, 260 + merges.count)
+        XCTAssertEqual(tokenizer.bos, 0)
+        XCTAssertEqual(tokenizer.eos, 1)
+        XCTAssertEqual(tokenizer.pad, 2)
+
+        // A word after a space is one piece with its space; at the start of a text it has none.
+        XCTAssertEqual(tokenizer.encode(" the"), [merged(2)])
+        XCTAssertEqual(tokenizer.encode(word: "the"), [merged(2)])
+        XCTAssertEqual(tokenizer.encode(word: "the", startsText: true), [merged(0), byte("e")], "th wins the tie on rank, he comes later")
+        XCTAssertEqual(tokenizer.text(of: merged(2)), " the")
+        // The lowest-ranked pair merges first, the leftmost of equals first.
+        XCTAssertEqual(tokenizer.encode("abcb"), [merged(7), byte("b")])
+        XCTAssertEqual(tokenizer.encode("bcab"), [merged(6), merged(5)])
+        XCTAssertEqual(tokenizer.encode("xxx"), [merged(8), byte("x")])
+        // A contraction's ending is its own piece, so its token never joins the word.
+        XCTAssertEqual(tokenizer.encode(word: "ab's"), [Int32(4 + 0x20), merged(5), merged(4)])
+        XCTAssertEqual(tokenizer.encode("the the"), [merged(0), byte("e"), merged(2)])
+        // Decomposed accents read as composed ones (NFC).
+        XCTAssertEqual(tokenizer.encode("cafe\u{301}"), [merged(12)])
+        XCTAssertEqual(tokenizer.encode("caf\u{E9}"), [merged(12)])
+        // A vertical tab is a space to the trainer's pattern: a piece of its own, never merged
+        // with the mark after it, though that pair is a merge.
+        XCTAssertEqual(tokenizer.encode("\u{0B}!"), [Int32(4 + 0x0B), byte("!")])
+        // Special tokens are never read out of text: only their characters.
+        let literal = tokenizer.encode("<|pad|>")
+        XCTAssertGreaterThan(literal.count, 1)
+        XCTAssertFalse(literal.contains(2))
+        XCTAssertEqual(tokenizer.encode(""), [])
+        XCTAssertEqual(tokenizer.encode(word: ""), [])
+
+        // The keyboard maps the table from a file; it reads the same.
+        let scratch = try Self.tempDir("typing-tokenizer")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let file = scratch.appendingPathComponent(TypingLMModelStore.tokenizerTableName)
+        try table.write(to: file)
+        let mapped = try XCTUnwrap(TypingLMTokenizer(url: file))
+        for text in [" the", "abcb", "bcab", "xxx", "the the", "cafe\u{301} ab's", "<|pad|>", "\u{0B}!"] {
+            XCTAssertEqual(mapped.encode(text), tokenizer.encode(text), text)
+        }
+        // A cut or foreign file is no table.
+        try table.prefix(table.count - 3).write(to: file)
+        XCTAssertNil(TypingLMTokenizer(url: file))
+        XCTAssertNil(TypingLMTokenizer(table: Data(repeating: 0, count: 64)))
+
+        // A tokenizer that normalizes or splits another way is refused, not guessed at.
+        XCTAssertThrowsError(try TypingLMTokenizer.compile(tokenizerJSON: Self.typingTokenizerJSON(merges: merges, normalizer: "NFKC")))
+        XCTAssertThrowsError(try TypingLMTokenizer.compile(tokenizerJSON: Self.typingTokenizerJSON(merges: merges, pattern: "\\s+")))
+        XCTAssertThrowsError(try TypingLMTokenizer.compile(tokenizerJSON: Data("{}".utf8)))
+    }
+
+    /// The real vocabulary against the trainer's own tokenizer: every case in
+    /// `tokenizer-parity.json` (written beside the release by its exporter) must come out
+    /// with the same ids. Opt-in: `HEX_TYPING_LM_DIR` names the model's folder.
+    func testTypingTokenizerMatchesTheTrainerOnTheRealVocabulary() throws {
+        guard let folder = ProcessInfo.processInfo.environment["HEX_TYPING_LM_DIR"], !folder.isEmpty else {
+            throw XCTSkip("set HEX_TYPING_LM_DIR to a folder with tokenizer.json and tokenizer-parity.json")
+        }
+        struct Cases: Decodable {
+            struct Context: Decodable { let text: String; let ids: [Int32] }
+            struct Candidate: Decodable { let word: String; let is_start: Bool; let ids: [Int32] }
+            let context_cases: [Context]
+            let candidate_cases: [Candidate]
+            let eval_cases: [Context]
+        }
+        let directory = URL(fileURLWithPath: folder, isDirectory: true)
+        let json = try Data(contentsOf: directory.appendingPathComponent(TypingLMModelStore.tokenizerName))
+        let table = try TypingLMTokenizer.compile(tokenizerJSON: json)
+        let tokenizer = try XCTUnwrap(TypingLMTokenizer(table: table))
+        XCTAssertEqual(tokenizer.vocabSize, 48_128)
+        XCTAssertEqual(tokenizer.bos, 0)
+        XCTAssertEqual(tokenizer.pad, 2)
+        let cases = try JSONDecoder().decode(
+            Cases.self, from: Data(contentsOf: directory.appendingPathComponent("tokenizer-parity.json"))
+        )
+        var mismatches: [String] = []
+        for item in cases.context_cases + cases.eval_cases where tokenizer.encode(item.text) != item.ids {
+            // The trainer's tokenizer reads a special token out of text; Hex never does.
+            if item.text.contains("<|") {
+                XCTAssertFalse(tokenizer.encode(item.text).contains { $0 < 4 }, item.text)
+                continue
+            }
+            mismatches.append(item.text)
+        }
+        for item in cases.candidate_cases where tokenizer.encode(word: item.word, startsText: item.is_start) != item.ids {
+            mismatches.append("\(item.is_start ? "^" : "_")\(item.word)")
+        }
+        let total = cases.context_cases.count + cases.eval_cases.count + cases.candidate_cases.count
+        print("HEX-TYPING-TOKENIZER cases=\(total) mismatches=\(mismatches.count) table=\(table.count) bytes")
+        XCTAssertGreaterThan(total, 1_500)
+        XCTAssertEqual(mismatches, [])
+    }
+
+    func testTypingModelInstallVerifiesBeforeUnpackingCompilesAndMarksCompleteLast() async throws {
+        let scratch = try Self.tempDir("typing-model")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let fm = FileManager.default
+        let tokenizerJSON = try Self.typingTokenizerJSON(merges: [("t", "h")])
+        func archive(extra: [PackedEntry] = []) throws -> Data {
+            try Self.buildZip([
+                PackedEntry(name: Data("HexTypingLM.mlpackage/Manifest.json".utf8), contents: Data("{\"v\":1}".utf8), deflate: false),
+                PackedEntry(name: Data("HexTypingLM.mlpackage/Data/weights.bin".utf8), contents: Data(repeating: 7, count: 8192)),
+                PackedEntry(name: Data("tokenizer.json".utf8), contents: tokenizerJSON),
+                PackedEntry(name: Data("metadata.json".utf8), contents: Data("{\"quantization\":\"fp16\"}".utf8)),
+                PackedEntry(name: Data("LICENSES.md".utf8), contents: Data("ODC-By 1.0, Apache 2.0".utf8)),
+            ] + extra)
+        }
+        let zip = try archive()
+        func release(_ data: Data, sha256: String? = nil) -> TypingLMModelStore.Release {
+            TypingLMModelStore.Release(
+                tag: "ios-typing-lm-v1", asset: "HexTypingLM-38M-v1-fp16.zip", bytes: Int64(data.count),
+                sha256: sha256 ?? SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            )
+        }
+        let pinned = release(zip)
+        let root = scratch.appendingPathComponent("models", isDirectory: true)
+        let target = root.appendingPathComponent(TypingLMModelStore.folderName, isDirectory: true)
+        let partial = TypingLMInstaller.partialURL(for: pinned, in: root)
+        var compiles = 0
+        let compile: (URL) async throws -> URL = { package in
+            compiles += 1
+            XCTAssertTrue(fm.fileExists(atPath: package.appendingPathComponent("Data/weights.bin").path))
+            let compiled = scratch.appendingPathComponent("compiled-\(compiles).mlmodelc", isDirectory: true)
+            try fm.createDirectory(at: compiled, withIntermediateDirectories: true)
+            try Data("mil".utf8).write(to: compiled.appendingPathComponent("model.mil"))
+            return compiled
+        }
+        func assertNothingInstalled(_ message: String) {
+            XCTAssertNil(TypingLMModelStore.installed(in: target, release: pinned, requiresMarker: true), message)
+            XCTAssertFalse(fm.fileExists(atPath: target.path), message)
+            XCTAssertEqual(compiles, 0, message)
+        }
+
+        // 1. A file of another size is deleted before anything is read from it.
+        do {
+            try await TypingLMInstaller.install(release: pinned, root: root, fetch: { try (zip + Data([0])).write(to: $0) }, compile: compile)
+            XCTFail("a longer file installed")
+        } catch let error as TypingLMInstaller.InstallError {
+            XCTAssertEqual(error, .sizeMismatch(got: Int64(zip.count) + 1, expected: Int64(zip.count)))
+        }
+        XCTAssertFalse(fm.fileExists(atPath: partial.path))
+        assertNothingInstalled("wrong size")
+
+        // 2. So is one of the right size with another digest.
+        let other = release(zip, sha256: String(repeating: "0", count: 64))
+        do {
+            try await TypingLMInstaller.install(release: other, root: root, fetch: { try zip.write(to: $0) }, compile: compile)
+            XCTFail("another digest installed")
+        } catch let error as TypingLMInstaller.InstallError {
+            XCTAssertEqual(error, .checksumMismatch)
+        }
+        XCTAssertFalse(fm.fileExists(atPath: TypingLMInstaller.partialURL(for: other, in: root).path))
+        assertNothingInstalled("wrong digest")
+
+        // 3. A zip with anything beside the release's four entries unpacks nothing.
+        let padded = try archive(extra: [PackedEntry(name: Data("extra.sh".utf8), contents: Data("echo".utf8))])
+        do {
+            try await TypingLMInstaller.install(release: release(padded), root: root, fetch: { try padded.write(to: $0) }, compile: compile)
+            XCTFail("a zip with a stray file installed")
+        } catch is CleanupV3Archive.ArchiveError {}
+        assertNothingInstalled("stray entry")
+
+        // 4. A package that doesn't compile leaves nothing behind either.
+        struct CompileError: Error {}
+        do {
+            try await TypingLMInstaller.install(release: pinned, root: root, fetch: { try zip.write(to: $0) }, compile: { _ in throw CompileError() })
+            XCTFail("an uncompiled package installed")
+        } catch let error as TypingLMInstaller.InstallError {
+            guard case .compileFailed = error else { return XCTFail("\(error)") }
+        }
+        assertNothingInstalled("compile failed")
+        XCTAssertEqual(try fm.contentsOfDirectory(atPath: root.path), [], "no staging folder or zip is left")
+
+        // 5. The release itself: verified, unpacked, compiled here, marked complete last.
+        var saidPreparing = false
+        let installed = try await TypingLMInstaller.install(
+            release: pinned, root: root, fetch: { try zip.write(to: $0) }, compile: compile, preparing: { saidPreparing = true }
+        )
+        XCTAssertEqual(installed, target)
+        XCTAssertTrue(saidPreparing)
+        XCTAssertEqual(compiles, 1)
+        let found = try XCTUnwrap(TypingLMModelStore.installed(in: target, release: pinned, requiresMarker: true))
+        XCTAssertEqual(found.model.lastPathComponent, pinned.compiledName)
+        XCTAssertTrue(pinned.compiledName.hasPrefix("HexTypingLM.") && pinned.compiledName.hasSuffix(".mlmodelc"))
+        XCTAssertEqual(found.tokenizer.lastPathComponent, TypingLMModelStore.tokenizerTableName)
+        XCTAssertEqual(found.quantization, "fp16")
+        XCTAssertNotNil(TypingLMTokenizer(url: found.tokenizer), "the keyboard's tokenizer table was written")
+        XCTAssertEqual(
+            try String(contentsOf: target.appendingPathComponent(TypingLMModelStore.completeMarker), encoding: .utf8), pinned.sha256
+        )
+        XCTAssertFalse(fm.fileExists(atPath: target.appendingPathComponent(TypingLMModelStore.packageName).path), "the raw package is deleted")
+        XCTAssertFalse(fm.fileExists(atPath: partial.path), "the zip is deleted")
+        XCTAssertEqual(
+            Set(try fm.contentsOfDirectory(atPath: target.path)),
+            [pinned.compiledName, "tokenizer.json", "tokenizer.hxtk", "metadata.json", "LICENSES.md", ".complete"]
+        )
+        // Installed already: nothing is fetched or compiled again.
+        try await TypingLMInstaller.install(release: pinned, root: root, fetch: { _ in XCTFail("fetched again") }, compile: compile)
+        XCTAssertEqual(compiles, 1)
+        // Another release never loads this copy, and a folder without its marker is no model.
+        XCTAssertNil(TypingLMModelStore.installed(in: target, release: other, requiresMarker: true))
+        try fm.removeItem(at: target.appendingPathComponent(TypingLMModelStore.completeMarker))
+        XCTAssertNil(TypingLMModelStore.installed(in: target, release: pinned, requiresMarker: true))
+        // An override folder (the simulator's) is taken as it is, whatever its compiled copy is called.
+        XCTAssertEqual(TypingLMModelStore.installed(in: target, release: other, requiresMarker: false)?.model.lastPathComponent, pinned.compiledName)
+
+        // 6. Remove frees what it took and leaves nothing to load.
+        let freed = TypingLMInstaller.remove(release: pinned, root: root)
+        XCTAssertGreaterThan(freed, Int64(tokenizerJSON.count))
+        XCTAssertFalse(fm.fileExists(atPath: target.path))
+        XCTAssertEqual(TypingLMInstaller.remove(release: pinned, root: root), 0)
+    }
+    /// The release itself, through everything a download goes through after its last byte: the
+    /// zip Hex pins must be this file (its size and digest), unpack with nothing left over,
+    /// compile, and load in the keyboard's runtime, which then answers a word boundary and a
+    /// clause. Opt-in: `HEX_TYPING_LM_ZIP` is the path of the release's zip
+    /// (`HexTypingLM-38M-v1-fp16.zip`).
+    @MainActor
+    func testTypingModelReleaseInstallsFromItsZipAndAnswers() async throws {
+        guard let path = ProcessInfo.processInfo.environment["HEX_TYPING_LM_ZIP"], !path.isEmpty else {
+            throw XCTSkip("set HEX_TYPING_LM_ZIP to the release's zip")
+        }
+        let scratch = try Self.tempDir("typing-release")
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let release = TypingLMModelStore.release
+        let root = scratch.appendingPathComponent("models", isDirectory: true)
+        let started = CACurrentMediaTime()
+        let copy: @Sendable (URL) async throws -> Void = { try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: $0) }
+        let target = try await TypingLMInstaller.install(release: release, root: root, fetch: copy)
+        let installSeconds = CACurrentMediaTime() - started
+        let installed = try XCTUnwrap(TypingLMModelStore.installed(in: target, release: release, requiresMarker: true))
+        XCTAssertEqual(installed.model.lastPathComponent, release.compiledName)
+        // 16-bit weights, so the keyboard's first load fits even a 6 GB iPhone's 131 MB
+        // keyboard, just opened or after it has dictated.
+        XCTAssertEqual(installed.quantization, "fp16")
+        let mb = TypingLMBudget.megabyte
+        XCTAssertTrue(TypingLMBudget.allowsLoad(footprint: 33 * mb, available: 98 * mb, firstLoad: true, quantization: installed.quantization))
+        XCTAssertTrue(TypingLMBudget.allowsLoad(footprint: 56 * mb, available: 75 * mb, firstLoad: true, quantization: installed.quantization))
+        XCTAssertEqual(
+            Set(try FileManager.default.contentsOfDirectory(atPath: target.path)),
+            [release.compiledName, "tokenizer.json", "tokenizer.hxtk", "metadata.json", "LICENSES.md", ".complete"]
+        )
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: root.path), [TypingLMModelStore.folderName], "the zip and the staging folder are gone")
+        let tokenizer = try XCTUnwrap(TypingLMTokenizer(url: installed.tokenizer))
+        XCTAssertEqual(tokenizer.vocabSize, 48_128)
+
+        let suite = "CleanupV3Tests-typing-release-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = KeyboardNeuralLM(execution: .immediate, locate: { installed }, shared: defaults, local: defaults, requiresNeuralEngine: false)
+        let loadStarted = CACurrentMediaTime()
+        model.warmUp()
+        XCTAssertEqual(model.status, .ready)
+        let loadSeconds = CACurrentMediaTime() - loadStarted
+
+        // Going forward: after "how can we fix", "this" far ahead of "thus".
+        model.prefetchBoundary(leftContext: "how can we fix ")
+        let odds = try XCTUnwrap(model.snapshot(leftContext: "how can we fix "))
+        let this = try XCTUnwrap(odds.logProb(of: "this")), thus = try XCTUnwrap(odds.logProb(of: "thus"))
+        XCTAssertGreaterThan(this - thus, 6)
+        // Looking back: the apostrophe the letters leave out, once the next word says so.
+        let answered = expectation(description: "clause")
+        final class Answer: @unchecked Sendable { var gain = 0.0 }
+        let answer = Answer()
+        model.scoreClause(left: "it was my ", candidates: ["moms", "mom's"], right: "birthday") { scores in
+            answer.gain = (scores?["mom's"] ?? -.infinity) - (scores?["moms"] ?? 0)
+            answered.fulfill()
+        }
+        await fulfillment(of: [answered], timeout: 10)
+        let gain = answer.gain
+        XCTAssertGreaterThan(gain, 3)
+        print(String(
+            format: "HEX-TYPING-LM-RELEASE bytes=%lld quantization=%@ install=%.2fs load=%.2fs this-thus=%.1f moms=%.1f on-disk=%lld",
+            release.bytes, installed.quantization ?? "?", installSeconds, loadSeconds, this - thus, gain,
+            KeyboardParakeetDownload.bytesOnDisk(target)
+        ))
+        model.unload()
+        XCTAssertGreaterThan(TypingLMInstaller.remove(release: release, root: root), 60_000_000)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: target.path))
+    }
     // MARK: - 7. Engine Budget, Gating & DictationController Integration
 
     func testEngineTimeoutBudgetAndConsistentCleanupTaggerSettingsGating() async throws {

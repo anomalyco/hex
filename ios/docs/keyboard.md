@@ -478,6 +478,78 @@ their place at once). Once one is in use those offsets stop moving the decoder's
   keeps its key through the usual few points of drift from where it came down. Off, every
   touch types the key drawn under it, as before.
 
+## Smart context autocorrect (Settings › Labs › Smart context autocorrect)
+
+Off until turned on (`experiments.smartContextAutocorrect`, `--experiment-smart-context`), on
+an iPhone with 6 GB of memory or more (`TypingLMHardwareGate`; below that the switch is
+greyed and its line says why). With it on, a multilingual neural typing model (38 million
+parameters, a 32-token window) reads the line before the word being typed, where the typing
+models (`.hextm`) read one word back. With it off, nothing downloaded, the model not loaded
+or no answer ready yet, the keyboard types exactly as before: everything below starts from
+`AutocorrectEngine.typingLM` (nil without the switch) and a snapshot or an answer that may
+not be there.
+
+- **The download (the app only, `TypingLMDownload`):** turning the switch on downloads one
+  release asset from Hex's GitHub Releases, pinned by size and SHA-256
+  (`TypingLMModelStore.release`), by itself on Wi-Fi with room on the iPhone, and anywhere
+  else from the row's Download button. `TypingLMInstaller` checks the size and digest before
+  it reads the zip (a wrong file is deleted), unpacks only the release's four entries
+  (`HexTypingLM.mlpackage`, `tokenizer.json`, `metadata.json`, `LICENSES.md`) with the
+  cleanup model's safe unzip, compiles the package in the app, writes the tokenizer as the
+  table the keyboard maps (`tokenizer.hxtk`, `TypingLMTokenizer.compile`: the keyboard never
+  parses the 3.4 MB JSON), deletes the package and the zip, and marks the folder complete
+  last (`Application Support/models/typing-lm-v1/.complete` in the App Group, holding the
+  release's digest). Turning the switch off stops a download and keeps what is on the
+  iPhone; Remove, under the switch while the model is there, deletes it. Hex Keyboard makes
+  no network request and compiles no package.
+- **In the keyboard (`KeyboardNeuralLM`):** loads only a folder marked complete for this
+  build's release, with `.cpuAndNeuralEngine` (never the GPU, whose copy would count against
+  the keyboard), on its own serial queue (`anomaly.hex.keyboard-neural-lm`), after the keys
+  are up, with Full Access, and never while the speech model loads
+  (`KeyboardViewController.syncTypingLM`). Memory decides the rest (`TypingLMBudget`): a
+  load needs 48 MB of room. That covers the first load in a process too, when Core ML
+  compiles the model again whatever the app did: with the 16-bit weights Hex ships it
+  rises 21 MB, which any iPhone that runs it has. The same weights packed in 8 bits are
+  half the download but rise 129 MB that first time, 140 MB of room with the margin, which
+  only a keyboard with a 177 MB limit has before it has dictated; that is why the release
+  isn't packed that way, and the budget still reads the packing from `metadata.json`
+  rather than assume it. Once loaded 24 MB must stay. A memory warning lets the
+  model go at once and nothing loads for 300 s; where the keyboard's limit is under 160 MB
+  it steps aside while the keyboard dictates and loads again after. A load that failed or
+  wasn't planned for the Neural Engine is not tried again in that keyboard, and one the
+  keyboard did not live through (a note in the App Group) not for a week, or until the
+  switch is turned off and on.
+- **Going forward (`FullKeyboardEngine.syncTypingLM`, `TypingDecoder+NeuralLM`):** at each
+  word boundary the keys hand the model the current line before the cursor (at most 160
+  characters, `TypingLMContext.key`), and it works out the next word's odds off the main
+  thread; a newer boundary replaces a question not yet answered, and the odds go when the
+  keyboard hides. A keystroke only looks them up. At space the decoder mixes a reading's
+  typing-model cost with the neural model's (`TypingLMBlend`: 0.65 of the language cost, at
+  most 18 nats) for a word the model writes as one token that stands for the word itself: a
+  token far commoner than its word mostly begins longer words ("ro", "con", "mart"), and
+  its odds are left unread (`TypingLMSnapshot.logProb`, by the word's rarity in the typing
+  model against the token's place among the tokenizer's pieces). Each reading's gain is
+  taken against one measure, what you typed when it is a word with odds of its own, else
+  the typing model's best reading; a real word is replaced only past the decoder's own
+  margin and when the neural model itself prefers the reading by 3.0 nats (1.8 for accents
+  alone). Mixing never takes a correction away: one the typing model alone would make
+  stands unless the neural model objects. Your own words are never argued with, and the
+  `/` sure fixes run without it.
+- **The word before (`stageNeuralRepair`, `applyNeuralRepair`):** when a word is finished
+  and none of `RetroactiveWordRepair`'s own fixes took the one before it, the keys ask the
+  model which of that word's readings fits with the new word after it: the other readings
+  of its own taps, and for English the apostrophe its letters leave out ("were" and
+  "we're", "moms" and "mom's", `AutocorrectEngine.apostropheAlternates`). Never anything
+  else. The answer comes a moment later and is applied only if the field still reads
+  exactly as it did (nothing typed, moved or selected, within the repair's five seconds)
+  and the model prefers the reading by 5.5 nats, or 3.2 for the same letters, with the
+  taps' count against it taken off (`NeuralRepairPolicy`). Delete or the strip takes it back
+  in one tap and it is left alone for the session, as the keyboard's own repairs.
+- **Never read:** a secure, password, one-time code, card, address or username field, or one
+  that turns autocorrection off (`FullKeyboardEngine.allowsTypingLM`, the fields Learn how I
+  type stays out of): there nothing is handed over and what was held is dropped. The first
+  word of a text or a line stays with the typing model both ways: a model that reads left
+  to right has nothing to read there.
 ## Offensive words (Settings › Keyboard › Suggest swear words)
 
 Like Apple's
