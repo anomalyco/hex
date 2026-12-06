@@ -176,6 +176,7 @@ mod tests {
         );
         history.clear().unwrap();
         assert!(history.resolve_paste(key, now_ms()).is_none());
+        drop(history);
         std::fs::remove_dir_all(root).unwrap();
     }
 

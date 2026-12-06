@@ -33,6 +33,14 @@ const RETRANSCRIBE_DEADLINE: Duration = Duration::from_secs(10 * 60);
 pub struct Recording(Vec<f32>);
 
 impl Recording {
+    pub(super) fn memory_bytes(&self) -> usize {
+        self.0.capacity() * std::mem::size_of::<f32>()
+    }
+
+    pub(super) fn wav_bytes(&self) -> u64 {
+        44 + self.0.len() as u64 * 2
+    }
+
     /// A copy of `samples` while Labs › Keep recordings is on; nothing
     /// otherwise, so dictation audio is never kept by default.
     pub fn keep(samples: &[f32]) -> Option<Self> {
@@ -271,6 +279,7 @@ mod tests {
                 .contains("no dictation with kept audio is in History")
         );
 
+        history.flush();
         labs.keep_recordings = true;
         labs.copy_dictation_audio = true;
         crate::labs::apply(&labs);

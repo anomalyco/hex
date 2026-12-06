@@ -845,9 +845,7 @@ impl LocalTranscriber {
         if let Some(device) = &gpu.gpu {
             gpu_health::record_slow(
                 device,
-                &format!(
-                    "a warm 8 s run took {gpu_ms} ms on the GPU and {cpu_ms} ms on the CPU"
-                ),
+                &format!("a warm 8 s run took {gpu_ms} ms on the GPU and {cpu_ms} ms on the CPU"),
             );
         }
         cpu
@@ -856,7 +854,9 @@ impl LocalTranscriber {
     /// Times `samples` of silence through the warm model, in milliseconds,
     /// capped at the longest clip the model takes in one run.
     fn time_silence(&mut self, samples: usize) -> Result<u128> {
-        let samples = self.max_audio_samples.map_or(samples, |max| samples.min(max));
+        let samples = self
+            .max_audio_samples
+            .map_or(samples, |max| samples.min(max));
         let started = Instant::now();
         self.warm_on_silence_for(samples)?;
         Ok(started.elapsed().as_millis())

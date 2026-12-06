@@ -178,7 +178,7 @@ impl Usage {
     }
 
     /// Merges a whole day's counts into this rollup.
-    fn merge(&mut self, day: UsageDay) {
+    pub(super) fn merge(&mut self, day: UsageDay) {
         let position = self.days.partition_point(|usage| usage.day < day.day);
         if let Some(existing) = self
             .days
@@ -272,7 +272,7 @@ pub fn count(path: &Path, timestamp_ms: u64, words: u64, audio_ms: u64) -> io::R
 /// [`read`] for a write: only NotFound is an empty rollup. Any other failure
 /// preserves the file beside it before starting fresh, and a file that
 /// cannot be moved is an error rather than an overwrite.
-fn read_for_count(path: &Path) -> io::Result<Usage> {
+pub(super) fn read_for_count(path: &Path) -> io::Result<Usage> {
     match read(path) {
         Ok(usage) => Ok(usage),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Usage::default()),
