@@ -4,6 +4,7 @@
 #[cfg(feature = "std")]
 extern crate alloc;
 
+pub mod decoder;
 pub mod ffi;
 pub mod hextm;
 pub mod hxkg;

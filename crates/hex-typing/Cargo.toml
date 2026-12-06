@@ -17,6 +17,11 @@ name = "hex-typing-bench"
 path = "src/bin/hex-typing-bench.rs"
 required-features = ["std"]
 
+[[bin]]
+name = "hex-typing-cli"
+path = "src/bin/hex-typing-cli.rs"
+required-features = ["std"]
+
 [features]
 default = ["std"]
 std = []
