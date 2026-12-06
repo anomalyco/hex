@@ -961,7 +961,16 @@ fn process_button(
                 state.mask_release = false;
                 return Handled::PASS;
             }
-            if !modifier_event && is_down {
+            // A click joining a held modifier-only dictation past its chord
+            // window is no chord: recording goes on, and Alt's release stays
+            // masked so it never opens the menu bar of the app in front.
+            let held_click = is_down
+                && hold_through::is_mouse_button(vk)
+                && state.trigger_vk.is_none()
+                && state.capture.is_down()
+                && state.capture.flavour().normal()
+                && state.capture.holds_past_chord_window(time);
+            if !modifier_event && is_down && !held_click {
                 state.mask_release = false;
             }
             // A dictation shortcut's modifiers are down and its key may
@@ -1173,8 +1182,10 @@ fn process_button(
                 // A key or button joining a held modifier-only shortcut makes
                 // a chord meant for another application, such as Alt+Tab,
                 // unless Labs › Hold through other keys keeps the long hold
-                // and leaves the key to the app in front.
+                // and leaves the key to the app in front. A click past the
+                // chord window always keeps it, as on macOS (#3481).
                 if is_down
+                    && !held_click
                     && state.trigger_vk.is_none()
                     && state.capture.is_down()
                     && state.capture.flavour().normal()

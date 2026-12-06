@@ -351,7 +351,7 @@ pub(super) fn benchmark_detail(record: &BenchmarkRecord) -> String {
                 .map_or_else(|| tr("Hardware unknown").to_owned(), str::to_owned),
         );
     }
-    parts.push(tr("Speed: upstream figure; hardware and method unknown").to_owned());
+    parts.push(tr("Speed: upstream figure. Hardware and method unknown.").to_owned());
     parts.join(" · ")
 }
 

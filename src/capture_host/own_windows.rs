@@ -164,6 +164,67 @@ pub fn pixels_per_point() -> f64 {
     1.0
 }
 
+/// The display an overlay over a global engine point goes on, and how that
+/// display's points map to the engine's units. Rune reads an overlay's rect
+/// in points from its display's top-left, at that display's own scale; on
+/// Windows each monitor has its own, so an overlay over a secondary display
+/// of another scale must target that display rather than the primary one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DisplaySpace {
+    pub target: rune::DisplayTarget,
+    /// The display's top-left, in the engine's units.
+    pub origin: [f64; 2],
+    /// The engine's units per point on the display.
+    pub scale: f64,
+}
+
+impl Default for DisplaySpace {
+    fn default() -> Self {
+        Self {
+            target: rune::DisplayTarget::Primary,
+            origin: [0.0, 0.0],
+            scale: 1.0,
+        }
+    }
+}
+
+impl DisplaySpace {
+    /// `rect`, a global frame in the engine's units, in the display's points
+    /// from its top-left: the rect an overlay on [`Self::target`] covers it at.
+    pub fn local_points(&self, rect: [f64; 4]) -> [f32; 4] {
+        let [x, y, w, h] = rect;
+        [
+            (x - self.origin[0]) / self.scale,
+            (y - self.origin[1]) / self.scale,
+            w / self.scale,
+            h / self.scale,
+        ]
+        .map(|v| v as f32)
+    }
+}
+
+/// The [`DisplaySpace`] of the display holding the global engine point
+/// `(x, y)`, else the nearest one. Off Windows overlays keep the primary
+/// display, whose top-left is the global origin.
+pub fn display_space_at(x: f64, y: f64) -> DisplaySpace {
+    #[cfg(target_os = "windows")]
+    if let Some(monitor) = scrawl_capture::win::monitor_at(x, y)
+        && monitor.scale.is_finite()
+        && monitor.scale > 0.0
+    {
+        return DisplaySpace {
+            target: rune::DisplayTarget::Native(rune::NativeDisplayId::Windows(monitor.handle)),
+            origin: [monitor.rect[0], monitor.rect[1]],
+            scale: monitor.scale,
+        };
+    }
+    let _ = (x, y);
+    DisplaySpace {
+        scale: pixels_per_point(),
+        ..DisplaySpace::default()
+    }
+}
+
 /// Whether a click lands on the capsule's pill, which takes it, rather than
 /// the app beneath. Queries window placement outside [`super::LiveInput`]'s
 /// mutex at most every 250 ms and uses the panel's own monitor DPI scale.

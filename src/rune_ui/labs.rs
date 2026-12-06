@@ -1,6 +1,6 @@
 //! Labs: one sidebar item that opens a store of every Labs feature
 //! (`crate::labs`), each off by default. Discover shows what's new, then
-//! every lab as a card under its group's collapsible header, and Turned on
+//! every lab as a card under its group's collapsible header, and Enabled
 //! what's on. Each card shows its description and switch, and while on any
 //! settings the lab has of its own. A feature with its own pane (Voice Filter,
 //! Modes editor) joins the main sidebar while on and is hidden
@@ -183,7 +183,7 @@ impl Lab {
     }
 }
 
-/// Discover lists every lab; Turned on only those that are on.
+/// Discover lists every lab; Enabled only those that are on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Tab {
     #[default]
@@ -473,7 +473,7 @@ impl Store {
 pub(crate) struct LabsLink {
     /// The lab to show, by its id: its group's chip is selected.
     pub(crate) lab: Option<String>,
-    /// Turned on instead of Discover (`?tab=on`).
+    /// Enabled instead of Discover (`?tab=on`).
     pub(crate) turned_on: bool,
     /// The chip selected (`?category=<id>`).
     pub(crate) category: Option<String>,
@@ -1055,11 +1055,11 @@ fn live_text_note_for(
         .collect();
     match streaming.as_slice() {
         [first, second, ..] => Some(tr_named(
-            "This speech model doesn't show live words; pick {first} or {second}",
+            "This speech model doesn't show live words. Pick {first} or {second}.",
             &[("first", first), ("second", second)],
         )),
         [only] => Some(tr_fill(
-            "This speech model doesn't show live words; pick {}",
+            "This speech model doesn't show live words. Pick {}.",
             only,
         )),
         [] => Some(tr("The selected speech model doesn't show live words").to_owned()),

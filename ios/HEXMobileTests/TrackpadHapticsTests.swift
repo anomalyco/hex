@@ -306,7 +306,7 @@ final class TrackpadHapticsTests: XCTestCase {
     func testUTF16MultiScalarEmojiCrossesCleanlyInFullEngine() {
         let utf16Field = TrackpadUTF16Field(text: "hi 👍🏽 there")
         let ac = AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
-        let engine = FullKeyboardEngine(target: utf16Field, autocorrect: ac)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: utf16Field, autocorrect: ac)
         engine.width = 393
         engine.clock = { [unowned self] in self.now }
         engine.trackpadSelectionState.hapticsEnabled = true
@@ -609,7 +609,7 @@ final class TrackpadHapticsTests: XCTestCase {
             let field = LaggingField(text: "hello world")
             field.lag = lag
             let ac = AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
-            let engine = FullKeyboardEngine(target: field, autocorrect: ac)
+            let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: field, autocorrect: ac)
             engine.width = 393
             engine.clock = { [unowned self] in self.now }
             engine.trackpadSelectionState.hapticsEnabled = true

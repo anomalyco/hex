@@ -1,4 +1,4 @@
-//! General's always-visible basics and per-window Advanced fold.
+//! General's basics, then every other setting under its own section.
 use super::*;
 use crate::rune_ui::controls::section;
 use crate::rune_ui::{platform_settings as os, scroll_body};
@@ -13,21 +13,117 @@ pub(in crate::rune_ui) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     if !ui.records_shortcuts() {
         content = content.child(s::desktop_commands(ui, p));
     }
-    content = content
-        .children(basics(ui, p, layer))
-        .child(advanced_toggle(ui, p, Pane::General));
-    if advanced_open(ui, Pane::General) {
-        for (key, title, rows) in [
-            ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
-            ("output", tr("Output"), output(ui, p, layer)),
-            ("application", tr("Application"), application(ui, p, layer)),
-        ] {
-            if !rows.is_empty() {
-                content = content.child(section(p, key, title, rows));
-            }
+    content = content.children(basics(ui, p, layer));
+    for (key, title, rows) in [
+        ("more-dictation", tr("Dictation"), dictation(ui, p, layer)),
+        ("output", tr("Output"), output(ui, p, layer)),
+    ] {
+        if !rows.is_empty() {
+            content = content.child(section(p, key, title, rows));
         }
     }
+    content = content.child(history_section(ui, p, layer));
+    let application = application(ui, p, layer);
+    if !application.is_empty() {
+        content = content.child(section(p, "application", tr("Application"), application));
+    }
     scroll_body(p.k, "scroll", content)
+}
+
+/// History's settings: how long dictations are kept, Labs › Keep recordings
+/// where that lab shows, and Clear all, which asks before it clears.
+fn history_section(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
+    use crate::history::HistoryRetention;
+    use crate::rune_ui::history;
+    use crate::rune_ui::lists::{Tone, tone_tag};
+    let saved = ui.settings.history_retention;
+    let selected = HistoryRetention::ALL
+        .iter()
+        .position(|retention| *retention == saved)
+        .unwrap_or(0);
+    let mut rows = vec![icon_row(
+        p,
+        "history-retention-row",
+        &CLOCK,
+        tr("Retention"),
+        saved.is_off().then(|| tr("Keeps no new dictations")),
+        pick_select(
+            ui,
+            p,
+            "history-retention",
+            tr("History retention"),
+            HistoryRetention::ALL
+                .iter()
+                .map(|retention| tr(retention.label()))
+                .collect(),
+            selected,
+            |ui: &mut Ui, index| history::set_retention(ui, HistoryRetention::ALL[index]),
+            layer,
+        ),
+    )];
+    let keep_audio = crate::labs::Feature::KeepRecordings;
+    if keep_audio
+        .audience()
+        .reaches(crate::dev_build::is_dev_build())
+        && keep_audio.managed().is_none()
+    {
+        let on = ui.settings.labs.keep_recordings;
+        rows.push(
+            controls::pressable_row(
+                controls::icon_row_tagged(
+                    p,
+                    "history-keep-audio",
+                    &crate::rune_ui::icons::SPEAKER,
+                    tr("Keep audio too"),
+                    Some(tone_tag(p, "lab", tr("Lab"), Tone::Accent)),
+                    Some(tr("Lets you transcribe a dictation again")),
+                    controls::row_switch(p, on),
+                ),
+                on,
+            )
+            .on_press(move |ui: &mut Ui| {
+                ui.update(|settings| keep_audio.set(settings, !on));
+            }),
+        );
+    }
+    let (title, confirm) = history::clear_labels(ui);
+    let control = if ui.history.clear_armed {
+        row()
+            .key("history-clear-asking")
+            .gap(8.0)
+            .center_y()
+            .child(row_button(
+                p,
+                "history-cancel-clear",
+                tr("Cancel"),
+                ButtonKind::Secondary,
+                |ui: &mut Ui, _| ui.history.clear_armed = false,
+            ))
+            .child(row_button(
+                p,
+                "history-confirm-clear",
+                confirm,
+                ButtonKind::Danger,
+                |ui: &mut Ui, _| history::clear(ui),
+            ))
+    } else {
+        row_button(
+            p,
+            "history-clear",
+            tr("Clear…"),
+            ButtonKind::Danger,
+            |ui: &mut Ui, _| history::clear(ui),
+        )
+    };
+    rows.push(icon_row(
+        p,
+        "history-clear-row",
+        &rune_theme_opencode::icons::TRASH,
+        title,
+        None,
+        control,
+    ));
+    section(p, "history", tr("History"), rows)
 }
 
 /// Toggle's cancel shortcut. A shortcuts portal would hold its key from

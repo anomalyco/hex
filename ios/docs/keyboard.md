@@ -135,45 +135,45 @@ autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
   down twice never applies again (`TypingLearning`, read by `AutocorrectEngine`).
 - **Your own words (`LearnedWordsStore`, `keyboard.learnedWords` in the App Group):**
   words space leaves alone and reads your slips as ("moonquikl" becomes "moonquill"),
-  2,000 at most. A word gets there two ways. Kept twice over an autocorrection (tapping
-  what you typed in the strip, taking a correction back, or erasing it and typing the word
-  again): while Learn how I type is on the count is kept beside the list
-  (`keyboard.learnedWords.pending`), so the second keep counts whenever it comes. Before,
-  the count lived in the keyboard's memory, and iOS ends the keyboard between two keeps
-  more often than not, so most second keeps counted as first ones; with Learn how I type
-  off it still lives there, and nothing new is stored. Or, while Learn how I type is on,
-  typed as it is and left to stand in three keyboard sessions (one each time the keys meet
-  a field): a word no dictionary, typing model, Contacts name, text replacement or
-  vocabulary entry knows (`AutocorrectEngine.isOwnWordCandidate`), three to 32 letters of
-  any script with apostrophes only inside ("o'brien", "п'ять"), not all capitals and no
-  letter three times running, in a field Learn how I type may learn from (never a
-  password, code, email, URL, secure or no-autocorrect field), in a language whose typing
-  model reads your taps (Spatial autocorrect; `AutocorrectEngine.readsTaps`). There a slip
-  of a word Hex knows is corrected, so a word that stands is likely meant; without a model
-  the commonest words' slips stood every time ("sknl" for "sono", from a thumb off its
-  keys), and nothing is learned unasked. It stood when the next word was finished with it
-  still in place before a space or a new line (`FullKeyboardEngine+OwnWords`; a swiped
-  word finishes the word before it as a space does): a word erased or changed, the last
-  word of a message, and a word right against a dot, a slash, a hyphen or a digit (an
-  address, a path) never count. Nor does an elision or a contraction of a word the keys
-  know ("l'effet", "y'all"): with an apostrophe inside, the longest part must be unknown
-  too ("d'artagnan"). A word one edit from the dictionary's own guess for it, whatever
-  accents either leaves out ("definitly", "recieve", "nazkonalita" for "nazionalità"), is
-  more likely a slip than a word of yours and is never learned this way, only by keeping
-  it (`looksLikeASlip`). And each of the word's taps must be likeliest the letter it
-  typed, by the centres the decoder reads (Adaptive touch's, else the keys' moved by Learn
-  how I type's tap offsets; `AutocorrectEngine.tapsFit`): a thumb that lands off its keys
-  types the same wrong letters every time ("zjrj" for Ziri, a name no list has), and such
-  a word standing in three sessions would say nothing, while its taps sit nearer the
-  letters meant. Three sessions, not two: a slip left in a message is one session, the
-  same slip again in a second is uncommon, and in a third rarer than the word being yours;
-  and the word itself, typed far more often than any one slip of it, gets there first,
-  after which its slips are corrected to it instead of counted. A word on its way keeps
-  only its two counts and the day it was last seen (300 of them at most, the longest
-  unseen dropped first), and starts over after 60 days without it. Dictated words don't
-  count: a dictation's text is never handed to the keys for this. With Learn each language
-  separately each language has its own list and its own counts. Delete what Hex learned
-  erases the words and the counts, in a running keyboard too.
+  10,000 at most. A word gets there two ways. Kept over an autocorrection (tapping what
+  you typed in the strip, taking a correction back, or erasing it and typing the word
+  again): the first keep stores it, with Learn how I type on or off. Or, while Learn how I
+  type is on, typed as it is and left to stand in three keyboard sessions (one each time
+  the keys meet a field): a word no dictionary, typing model, Contacts name, text
+  replacement or vocabulary entry knows (`AutocorrectEngine.isOwnWordCandidate`), three to
+  32 letters of any script with apostrophes only inside ("o'brien", "п'ять"), not all
+  capitals and no letter three times running, in a field Learn how I type may learn from
+  (never a password, code, email, URL, secure or no-autocorrect field), in a language
+  whose typing model reads your taps (Spatial autocorrect; `AutocorrectEngine.readsTaps`).
+  There a slip of a word Hex knows is corrected, so a word that stands is likely meant;
+  without a model the commonest words' slips stood every time ("sknl" for "sono" in
+  Italian, before it had one, from a thumb off its keys), and nothing is learned unasked.
+  It stood when the next word was finished with it still in place before a space or a new
+  line (`FullKeyboardEngine+OwnWords`; a swiped word finishes the word before it as a
+  space does): a word erased or changed, the last word of a message, and a word right
+  against a dot, a slash, a hyphen or a digit (an address, a path) never count. Nor does
+  an elision or a contraction of a word the keys know ("l'effet", "y'all"): with an
+  apostrophe inside, the longest part must be unknown too ("d'artagnan"). A word one edit
+  from the dictionary's own guess for it, whatever accents either leaves out ("definitly",
+  "recieve", "nazkonalita" for "nazionalità"), is more likely a slip than a word of yours
+  and is never learned this way, only by keeping it (`looksLikeASlip`). And each of the
+  word's taps must be likeliest the letter it typed, by the centres the decoder reads
+  (Adaptive touch's, else the keys' moved by Learn how I type's tap offsets;
+  `AutocorrectEngine.tapsFit`): a thumb that lands off its keys types the same wrong
+  letters every time ("zjrj" for Ziri, a name no list has), and such a word standing in
+  three sessions would say nothing, while its taps sit nearer the letters meant. Three
+  sessions, not two: a slip left in a message is one session, the same slip again in a
+  second is uncommon, and in a third rarer than the word being yours; and the word itself,
+  typed far more often than any one slip of it, gets there first, after which its slips
+  are corrected to it instead of counted. The sessions are counted beside the list
+  (`keyboard.learnedWords.pending`), so they add up from one keyboard launch to the next
+  (iOS ends the keyboard between them more often than not): for a word on its way only
+  that count and the day it was last seen, 300 words at most (the longest unseen dropped
+  first), starting over after 60 days without it. Keeping the word learns it at once and
+  ends its count. Dictated words don't count: a dictation's text is never handed to the
+  keys for this. With Learn each language separately each language has its own list and
+  its own counts. Delete what Hex learned erases the words and the counts, in a running
+  keyboard too.
 - **Dictation:** from the full keyboard and the dictation bar alike, the
   keyboard remembers each dictation by the text around it
   (`DictationEditTracker`), finds it again after edits through Hex's keys and
@@ -210,7 +210,8 @@ autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
   learned in en-US applies in en-GB). Learned words are one list per keyboard
   language (`keyboard.learnedWords.<code>`), started from the shared
   `keyboard.learnedWords` list the first time that language is used; bilingual
-  autocorrect's partner keeps its own list and its own fixes. Where fingers land and
+  autocorrect's partner keeps its own list and its own fixes. Each list keeps at most
+  10,000 words and 256 KiB of JSON, dropping the oldest words first. Where fingers land and
   Adaptive touch stay shared. Delete what Hex learned erases the shared list and every
   language's. Two limits: a dictation fix you kept as heard in one language still
   counts against that fix in every language, and retyped words and picked suggestions
@@ -242,7 +243,8 @@ with Autocorrect on). Stored as `experiments.spatialAutocorrect` from when it wa
 experiment off by default: unset or true is on, false off, so testers who turned it
 off keep it off. A noisy-channel decoder
 (`TypingDecoder`) replaces `UITextChecker`'s one-edit guesses on space and in the
-strip for English, Spanish and French (France): each tap is scored against every letter with a 2D
+strip for English, Spanish, French (France), Polish, Italian, Portuguese and Norwegian Bokmål:
+each tap is scored against every letter with a 2D
 Gaussian around the key (shifted by Learn how I type's tap offsets when it has 20
 or more taps on a letter), words are found with a beam search over a memory-mapped
 word list and over your own words (Contacts names and other `UILexicon` terms,
@@ -280,7 +282,7 @@ scattered over the model's list (`TypingDecoder.tieOrder`), so it is as arbitrar
 before but the same every time. The list's own order would be the same every time too,
 but always keeps the words that sort first ("toma" over "tomo").
 Shortcuts, learned fixes, contractions, and words you kept still come first. Other
-layouts (Norsk, Svenska, Deutsch, Italiano, Français (Canada), Français (Suisse), Português, Polski, Română, Nederlands, Русский, Українська, Ελληνικά) keep the dictionary
+layouts (Svenska, Deutsch, Français (Canada), Français (Suisse), Română, Nederlands, Русский, Українська, Ελληνικά) keep the dictionary
 engine in their own language, and Srpski (no iOS dictionary) none, never the English
 model, except as bilingual autocorrect's second language (below). The
 models (`HEXKeyboard/TypingModel/en.hextm` and `es.hextm`, about 3.6 MB each) are
@@ -304,7 +306,8 @@ the raw taps (35.3% with `UITextChecker` alone), changes 0.10% of correctly type
 (0.56%) and restores 81.1% of the accents left out where the plain spelling is in neither
 the model nor `fr.valid` (78.7%), short of the gate's 85%. Canada's and Switzerland's French don't read it yet (`fr-CA`, `fr-CH`).
 Beside a model, a language with its own word list (`HEXKeyboard/TypingModel/<code>.valid`,
-Android's `android/benchmark/typing/build-valid-words.py` output: today French's) takes what
+Android's `android/benchmark/typing/build-valid-words.py` output for French, Italian,
+Portuguese and Norwegian Bokmål; Polish's packed list is `pl.validb`) takes what
 is a word from the model and that list alone, not from `UITextChecker` (`HexWordList`,
 memory-mapped and searched in place; `SystemTextChecker.ownWords`), and a missing system
 dictionary no longer turns its model off (`AutocorrectEngine.hasWords`). `UITextChecker`
@@ -316,8 +319,15 @@ word typed all lowercase, so it takes its capital as `UITextChecker` gives one (
 German's `de.capitals` is read in place through the same reader (`GermanCapitals`). With `fr.valid` French
 restores 86.1% of the accents the gate counts (81.1% with `UITextChecker`). English, Spanish
 and German keep `UITextChecker`: their own lists moved a gate number the wrong way.
-Polish reads `pl.hextm` (150,000 words, 184,327 pairs, 3.60 MB) and `pl.valid` (525,084 words,
-8.29 MB), both built by `scripts/build-typing-model.py pl` from NKJP's n-grams, ParlaMint and
+English's [typing policy checks](typing-policy-h1.md) protect technical tokens and precise
+unknown names, recover a missed space before a shifted proper name, and restore unknown
+proper-name possessives. `en.names` copies Android's capitalization shares solely for these
+policy decisions; it does not change English's dictionary validity or capitalization rules.
+An ambiguous shifted neighbour of `I` waits for the following word's Space. The real-word
+margin stays at seven nats except for a lowercase, spatially ambiguous substitution backed
+by a strong explicit bigram, where it is 5.5 nats.
+Polish reads `pl.hextm` (150,000 words, 184,327 pairs, 3.60 MB) and `pl.validb` (525,084 words,
+1,277,076 bytes, packed from the original 8.29 MB `pl.valid`), built from NKJP's n-grams, ParlaMint and
 PoliMorf (Settings › Acknowledgements). Its letters are held on their base keys, so the model
 puts them back ("zolw" -> "żółw", "wiem ze" -> "wiem że"). iOS's own Polish dictionary is no
 use without Apple's word data (it takes any letters for a word), and the list replaces it. On
@@ -477,7 +487,7 @@ is on, false off, so testers who turned it off keep it off), for the
 English and Spanish layouts (every other layout keeps a drag as a slide to
 another key), and with Settings › Labs › Swipe typing in more languages on
 (`experiments.swipeMoreLanguages`, off by default) for every language with a typing
-model too: French (France), Polish, and German while Spatial autocorrect and German
+model too: French (France), Polish, Italian, Portuguese, Norwegian Bokmål, and German while Spatial autocorrect and German
 spatial autocorrect are on. Off under VoiceOver. A touch that goes down on a letter and
 travels more than a key's pitch (width plus gap) is a swipe (`SwipeTyping`): its key
 no longer types, a light trail (a shape layer, the last 0.45 s of the path) follows the finger,
@@ -541,11 +551,11 @@ touch moves and a `swipe_end` line (points, decode time, readings) for fitting i
 real fingers.
 Known gaps in these languages:
 
-- A word with ß (German) or œ/æ (French) has no key, so a swipe drops it from its
-  candidates ("groß", "Straße", "cœur").
+- French œ/æ have no key, so a swipe drops those words from its candidates ("cœur").
+  German ß follows the s key ("groß", "Straße").
 - A swiped German noun goes in lowercase: the noun capitalisation applies to tapped
   words only.
-- French and Polish have no language-specific never-suggest rows (only the shared
+- Polish has no language-specific never-suggest rows (only the shared
   ones), so a swipe's top reading isn't filtered for language-specific offensive
   words there.
 - The decoder's parameters are tuned on English and Spanish, so French, Polish and
