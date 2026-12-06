@@ -38,9 +38,10 @@ nonisolated struct SuggestionSearch: Sendable {
     }
 
     func decide(valid: Bool) -> TypingDecoder.Decision? {
-        guard let decoder, let keys, token.count >= 2, taps.count == token.count,
+        guard var decoder, let keys, token.count >= 2, taps.count == token.count,
               !token.contains("'") else { return nil }
         let lower = token.lowercased()
+        if token != lower { decoder.parameters.contextualValidMargin = decoder.parameters.validMargin }
         func ownCapitals(_ word: String) -> Bool {
             word.dropFirst().contains(where: \.isUppercase)
                 && !token.dropFirst().contains(where: \.isUppercase)

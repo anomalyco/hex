@@ -257,6 +257,13 @@ word typed all lowercase, so it takes its capital as `UITextChecker` gives one (
 German's `de.capitals` is read in place through the same reader (`GermanCapitals`). With `fr.valid` French
 restores 86.1% of the accents the gate counts (81.1% with `UITextChecker`). English, Spanish
 and German keep `UITextChecker`: their own lists moved a gate number the wrong way.
+English's [typing policy checks](typing-policy-h1.md) protect technical tokens and precise
+unknown names, recover a missed space before a shifted proper name, and restore unknown
+proper-name possessives. `en.names` copies Android's capitalization shares solely for these
+policy decisions; it does not change English's dictionary validity or capitalization rules.
+An ambiguous shifted neighbour of `I` waits for the following word's Space. The real-word
+margin stays at seven nats except for a lowercase, spatially ambiguous substitution backed
+by a strong explicit bigram, where it is 5.5 nats.
 Polish reads `pl.hextm` (150,000 words, 184,327 pairs, 3.60 MB) and `pl.validb` (525,084 words,
 1,277,076 bytes, packed from the original 8.29 MB `pl.valid`), built from NKJP's n-grams, ParlaMint and
 PoliMorf (Settings › Acknowledgements). Its letters are held on their base keys, so the model

@@ -48,7 +48,7 @@ struct AcknowledgementsView: View {
             title: "Google Books Ngram data",
             body: """
             English, Spanish, German, French and Italian keyboard word and word-pair frequencies \
-            (.hextm), German, French and Italian capitalization shares (.capitals), and French and \
+            (.hextm), English, German, French and Italian capitalization shares (.names/.capitals), and French and \
             Italian validity lists (.valid) come from Google Books Ngram Viewer, version 3 \
             (2020-02-17), by Google and the Google Books Ngram contributors \
             (https://storage.googleapis.com/books/ngrams/books/datasetsv3.html), licensed under \
