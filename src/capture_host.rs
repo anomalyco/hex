@@ -119,8 +119,8 @@ use own_windows::OwnWindowIds;
 pub use own_windows::capsule_pill;
 use own_windows::{CapsulePill, OWN_WINDOWS, own_windows_of};
 pub use own_windows::{
-    OwnWindow, allow_own_window_in_capture, exclude_window, own_windows_recorded, pixels_per_point,
-    record_own_windows, set_capsule_pill,
+    DisplaySpace, OwnWindow, allow_own_window_in_capture, display_space_at, exclude_window,
+    own_windows_recorded, pixels_per_point, record_own_windows, set_capsule_pill,
 };
 #[cfg(test)]
 use own_windows::{on_pill, panel_origin};
@@ -3058,6 +3058,32 @@ mod tests {
             "under the ink overlay and a recording's dim only"
         );
         assert_eq!(panel_origin(&windows, 99), None, "a panel not on screen");
+    }
+
+    /// On Windows a target's frame is in global pixels; an overlay over it
+    /// goes on its display, in that display's points from its top-left. A
+    /// 2560×1600 display at 125% left of a 100% primary is 2048×1280 points,
+    /// never the 2560×1600 the primary's scale would make it.
+    #[test]
+    fn an_overlay_covers_its_target_in_its_own_displays_points() {
+        let secondary = DisplaySpace {
+            target: rune::DisplayTarget::Native(rune::NativeDisplayId::Windows(7)),
+            origin: [-2560.0, 548.0],
+            scale: 1.25,
+        };
+        assert_eq!(
+            secondary.local_points([-2560.0, 548.0, 2560.0, 1600.0]),
+            [0.0, 0.0, 2048.0, 1280.0]
+        );
+        assert_eq!(
+            secondary.local_points([-1280.0, 1348.0, 640.0, 400.0]),
+            [1024.0, 640.0, 512.0, 320.0]
+        );
+        // The primary display's top-left is the global origin.
+        assert_eq!(
+            DisplaySpace::default().local_points([100.0, 50.0, 800.0, 600.0]),
+            [100.0, 50.0, 800.0, 600.0]
+        );
     }
 
     fn t(ms: u64) -> CaptureInstant {
