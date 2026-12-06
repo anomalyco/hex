@@ -374,10 +374,14 @@ follows on the keyboard, else the iPhone's first. Picking it never takes
 dictation away: until Ultra is ready, Hex and the keyboard dictate as they would
 with it off, and Hex switches to Ultra once it has loaded (a dictation in flight
 isn't interrupted). Picking it downloads
-FluidInference's Core ML build (632 MB, pinned to revision `95eaa59`, each file
-checked against its SHA-256 and resumed from its `.partial`) into Application
-Support, out of backups, beside that engine (`ParakeetUltraDownload`): home and the
-switch say "Downloading the multilingual model: 123.4 MB of 632.2 MB" with a bar. A
+FluidInference's Core ML build (`Repo.parakeetUltra`, 632 MB, each file streamed into
+`.partial` and resumed by byte range through FluidAudio `0.18.5`'s `ModelHub`) into the
+shared App Group (`SpeechModelStore.parakeetUltra`, `parakeet-ultra`), out of backups,
+beside that engine (`ParakeetUltraDownload`): home and the switch say "Downloading the
+multilingual model: 123.4 MB of 632.2 MB" with a bar. Earlier `0.15.5` installs at
+`parakeet-ultra-coreml-95eaa59` (in the App Group or the app's Application Support) are
+renamed in place at launch (`moveLegacyDownloads`), and `SpeechModelStore.availableParakeetUltra`
+lets the keyboard still load a complete `0.15.5` folder before Hex next opens. A
 dropped connection, or bytes that stop for 20 s, tries again by itself after 2, 4, 8,
 16, then 30 s, starting over whenever it got further; in the background it waits for
 Hex to come back to the front, which picks it up at once (and starts a fresh
@@ -388,10 +392,9 @@ more) runs beside the usual engine too, except where Parakeet V2 dictates and le
 no room for it (English before iOS 26), where Ultra takes V2's place for that load;
 later launches load it directly when Core ML has compiled it for this iOS. Picking English stops the download, then deletes it
 unless it is complete; a launch deletes a part-way leftover only when English reads as
-stored, never when the App Group can't be read (a launch before the first unlock). FluidAudio 0.15.5 has no
-`.ultra`, so `ParakeetUltraModel` loads the four models itself and hands
-FluidAudio v3 `AsrModels` (its own loader would replace a folder it can't load
-with v3's download). It is chosen only with 1.5 GB left to load it
+stored, never when the App Group can't be read (a launch before the first unlock). Both
+the host app (`AsrModels.load(version: .ultra)`) and the keyboard (`AsrModelVersion.ultra`
+with per-bundle cancellation checks) load it natively as `.ultra`. It is chosen only with 1.5 GB left to load it
 (`os_proc_available_memory`), and never again after a load that ended Hex
 (`ParakeetLoadGuard`, its own keys) until Try again beside the status, or English
 picked and Multilingual again. The keyboard dictates its languages itself, as it does English: with
@@ -449,7 +452,7 @@ first frame and launch work, off the main thread (the preprocessor on the CPU, t
 on the CPU and Neural Engine, one chunk at a time, never the GPU, which iOS gives a
 keyboard only in the background role), and keeps it while its process lives, until a
 memory warning. Its first load compiles it for the Neural Engine in the keyboard's own
-Caches (17 s for V2, 12 s for Ultra on an iPhone 17 Pro); a dictation never waits for
+Caches (17 s for V2, 12 s for Ultra on an iPhone 17 Pro on FluidAudio 0.15.5; re-measure on 0.18.5); a dictation never waits for
 that, and uses Apple's speech recognition exactly as with the switch off whenever
 the model isn't loaded, isn't on the Neural Engine (the keyboard's Neural Engine memory,
 else Core ML's compute plan before iOS 27), another transcription runs, the keyboard's
@@ -503,7 +506,8 @@ downloaded: Apple's speech recognition takes that dictation whatever the keyboar
 (build 147 said "Ready in the keyboard", which reads as Parakeet taking Hinglish). Each dictation logs
 its engine, the keyboard's limit, footprint before and at peak, load and transcription
 time to `keyboard-capture-probe.log`. Measured in Hex's keyboard on an iPhone 17 Pro
-(iOS 27.2, keyboard limit 177 MB) with the app force-quit: V2's first load 15.4 s, the
+(iOS 27.2, FluidAudio 0.15.5, keyboard limit 177 MB; re-measure on a physical iPhone on
+FluidAudio 0.18.5) with the app force-quit: V2's first load 15.4 s, the
 keyboard recording at 56 MB and peaking at 72 MB while V2 transcribed 9.4 s of audio in
 0.28 s (Apple's speech recognition, same clip: 0.34 s), with 468 MB on the Neural Engine
 outside the footprint. Twenty dictations in one keyboard process stayed on V2 with a
@@ -511,8 +515,9 @@ peak of 96 MB, ten hide-and-show cycles and a five-minute hide kept the process 
 model, a new process reloaded it in 0.3 s, and Ultra peaked at 66 MB (607 MB on the
 Neural Engine). A probe keyboard
 put 60 s of audio at 0.25–0.5 s; on the CPU, four chunks at once passed the limit
-there, so the keyboard never runs that. Linking FluidAudio into the keyboard grows its binary from
-5.9 to 12.6 MB and, with the switch off, its footprint at launch by about 0.2 MB
+there, so the keyboard never runs that. On 0.15.5, linking FluidAudio into the keyboard grew its binary from
+5.9 to 12.6 MB (`project.yml` passes `traits: []` on 0.18.5 so TTS, G2P, diarizer and
+`NemoTextProcessing` stay out) and, with the switch off, its footprint at launch by about 0.2 MB
 (writable data dyld fixes up), with no change to its first frame.
 
 ## Clean up what I say (Settings › Dictation › Clean up what I say)

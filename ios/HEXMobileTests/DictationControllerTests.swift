@@ -1,4 +1,5 @@
 import AVFAudio
+import FluidAudio
 import Speech
 import UIKit
 import XCTest
@@ -2176,8 +2177,8 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(ParakeetUltraModel.directory, SpeechModelStore.parakeetUltra)
         XCTAssertEqual(
             SpeechModelStore.parakeetUltraFolder,
-            "parakeet-ultra-coreml-\(ParakeetUltraModel.revision.prefix(7))",
-            "the keyboard looks for Ultra under its pinned revision"
+            Repo.parakeetUltra.folderName,
+            "FluidAudio's native .ultra loader resolves Repo.parakeetUltra.folderName"
         )
         let files = FileManager.default
         let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -2204,6 +2205,35 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertTrue(SpeechModelStore.isComplete(new), "a complete copy in the App Group stays")
         XCTAssertFalse(files.fileExists(atPath: old.path), "and the old, partial one goes")
         XCTAssertTrue(compiled.isCurrent, "nothing moved: what Core ML compiled still holds")
+
+        // 0.15.5 -> 0.18.5 migration: a complete `parakeet-ultra-coreml-95eaa59` folder stays
+        // readable by the keyboard before Hex opens, then renames in place to `parakeet-ultra`
+        // without re-downloading, even over an interrupted partial at the new path.
+        let speechModels = root.appendingPathComponent("SpeechModels", isDirectory: true)
+        let legacyUltra = speechModels.appendingPathComponent(SpeechModelStore.legacyParakeetUltraFolder, isDirectory: true)
+        let currentUltra = speechModels.appendingPathComponent(SpeechModelStore.parakeetUltraFolder, isDirectory: true)
+        try ParakeetUltraModel.writeStubCompleteModel(in: legacyUltra)
+        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: legacyUltra))
+        XCTAssertEqual(
+            SpeechModelStore.availableParakeetUltra(in: speechModels),
+            legacyUltra,
+            "the keyboard still finds a complete 0.15.5 Ultra folder before Hex opens to rename it"
+        )
+        try partial(in: currentUltra)
+        XCTAssertFalse(ParakeetUltraModel.isDownloaded(in: currentUltra))
+        compiled.markCurrent()
+        SpeechModelStore.move(
+            from: legacyUltra,
+            to: currentUltra,
+            isComplete: { ParakeetUltraModel.isDownloaded(in: $0) },
+            forgetting: compiled,
+            fileManager: files
+        )
+        XCTAssertFalse(files.fileExists(atPath: legacyUltra.path))
+        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: currentUltra))
+        XCTAssertTrue(AsrModels.modelsExist(at: currentUltra, version: .ultra))
+        XCTAssertEqual(SpeechModelStore.availableParakeetUltra(in: speechModels), currentUltra)
+        XCTAssertFalse(compiled.isCurrent)
     }
 
     func testTheMultilingualDownloadResumesFromItsPartialFileAndSaysItsBytes() async throws {
@@ -2213,7 +2243,8 @@ final class DictationControllerTests: XCTestCase {
         let partial = model.folder.appendingPathComponent(first.path).appendingPathExtension("partial")
         try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
         try model.bodies[first.path]!.prefix(1000).write(to: partial)
-        XCTAssertEqual(ParakeetUltraModel.bytesOnDisk(in: model.folder, files: model.files), 1000)
+        try Data("\"stub-etag\"".utf8).write(to: partial.appendingPathExtension("etag"))
+        XCTAssertEqual(ParakeetUltraModel.bytesOnDisk(in: model.folder), 1000, ".partial counts, .partial.etag sidecar does not")
 
         let download = model.download()
         download.start()
@@ -2225,7 +2256,7 @@ final class DictationControllerTests: XCTestCase {
         XCTAssertEqual(download.status, "Downloading the multilingual model: 1\u{00A0}KB of 5\u{00A0}KB")
         try await waitUntil { download.state == .loading }
 
-        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder, files: model.files))
+        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder))
         XCTAssertEqual(UltraStubProtocol.requested.first ?? nil, "bytes=1000-", "resumed with a range")
     }
 
@@ -2259,7 +2290,7 @@ final class DictationControllerTests: XCTestCase {
         network.allowMobileData(for: .multilingual)
         download.start()
         try await waitUntil { download.state == .loading }
-        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder, files: model.files))
+        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder))
 
         // On Wi-Fi: at once, with no Use mobile data.
         let wifi = SpeechModelDownloadNetwork(defaults: defaults, isUnmetered: true, watchesConnection: false)
@@ -2287,7 +2318,7 @@ final class DictationControllerTests: XCTestCase {
         download.start()
         XCTAssertTrue(download.isWaitingForWiFi)
         network.report(unmetered: true)
-        try await waitUntil { ParakeetUltraModel.bytesOnDisk(in: model.folder, files: model.files) == 800 }
+        try await waitUntil { ParakeetUltraModel.bytesOnDisk(in: model.folder) == 800 }
         XCTAssertTrue(download.isRunning, "Wi-Fi came back: started by itself")
 
         network.report(unmetered: false)
@@ -2325,7 +2356,7 @@ final class DictationControllerTests: XCTestCase {
         try await waitUntil(seconds: 10) { download.state == .loading }
 
         XCTAssertEqual(finished, 1)
-        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder, files: model.files))
+        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder))
         XCTAssertEqual(
             Array(UltraStubProtocol.requested.prefix(3)),
             [nil, "bytes=1200-", "bytes=2000-"],
@@ -2341,7 +2372,7 @@ final class DictationControllerTests: XCTestCase {
         download.start()
         try await waitUntil(seconds: 10) { download.state == .loading || download.isFailed }
         XCTAssertEqual(download.state, .loading, "each drop came after more bytes, so it kept going")
-        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder, files: model.files))
+        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder))
     }
 
     func testTheMultilingualDownloadRestartsOnlyAfterALongBackgroundTrip() async throws {
@@ -2375,7 +2406,7 @@ final class DictationControllerTests: XCTestCase {
             [nil, "bytes=1200-"],
             "the suspended transfer resumed from its partial file"
         )
-        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder, files: model.files))
+        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder))
     }
 
     func testAMultilingualDownloadThatKeepsFailingSaysWhatHappened() async throws {
@@ -2397,6 +2428,18 @@ final class DictationControllerTests: XCTestCase {
             ParakeetUltraDownload.message(for: URLError(.notConnectedToInternet)),
             "The multilingual model's download stopped. Check your connection and try again."
         )
+        XCTAssertEqual(
+            ParakeetUltraDownload.message(for: DownloadError.stalled(path: "Encoder.mlmodelc", window: 20)),
+            "The multilingual model's download stopped. Check your connection and try again."
+        )
+        XCTAssertEqual(
+            ParakeetUltraDownload.message(for: DownloadError.rateLimited(statusCode: 429, message: "slow down")),
+            "Hugging Face is limiting downloads right now. Try again in a few minutes."
+        )
+        XCTAssertEqual(
+            ParakeetUltraDownload.message(for: DownloadError.invalidArtifact(path: "weight.bin", reason: "short")),
+            "Part of the multilingual model arrived damaged. Try again."
+        )
         XCTAssertTrue(ParakeetUltraDownload.message(for: CocoaError(.fileWriteOutOfSpace)).contains("free space"))
         XCTAssertEqual(ParakeetUltraDownload.backoff(1), 2)
         XCTAssertEqual(ParakeetUltraDownload.backoff(4), 16)
@@ -2409,7 +2452,7 @@ final class DictationControllerTests: XCTestCase {
         UltraStubProtocol.script([.hang(800)])
         let download = model.download(stallLimit: .seconds(30))
         download.start()
-        try await waitUntil { ParakeetUltraModel.bytesOnDisk(in: model.folder, files: model.files) == 800 }
+        try await waitUntil { ParakeetUltraModel.bytesOnDisk(in: model.folder) == 800 }
 
         await download.stop()
         XCTAssertEqual(download.state, .idle)
@@ -2427,7 +2470,7 @@ final class DictationControllerTests: XCTestCase {
         let partial = model.folder.appendingPathComponent(first.path).appendingPathExtension("partial")
         try FileManager.default.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
         try model.bodies[first.path]!.prefix(1000).write(to: partial)
-        XCTAssertTrue(ParakeetUltraModel.removeUnlessComplete(from: model.folder, files: model.files))
+        XCTAssertTrue(ParakeetUltraModel.removeUnlessComplete(from: model.folder))
         XCTAssertFalse(FileManager.default.fileExists(atPath: model.folder.path), "a part-way download goes")
 
         for file in model.files {
@@ -2435,35 +2478,37 @@ final class DictationControllerTests: XCTestCase {
             try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
             try model.bodies[file.path]!.write(to: destination)
         }
-        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder, files: model.files))
-        XCTAssertFalse(ParakeetUltraModel.removeUnlessComplete(from: model.folder, files: model.files))
-        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder, files: model.files), "a complete one stays")
+        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder))
+        XCTAssertFalse(ParakeetUltraModel.removeUnlessComplete(from: model.folder))
+        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: model.folder), "a complete one stays")
     }
 
-    func testParakeetUltrasFilesArePinnedAndComplete() throws {
-        let files = ParakeetUltraModel.files
-        XCTAssertEqual(Set(files.map(\.path)).count, files.count)
-        for model in ["Preprocessor", "Encoder", "Decoder", "JointDecisionv3"] {
-            XCTAssertTrue(files.contains { $0.path == "\(model).mlmodelc/weights/weight.bin" }, model)
-            XCTAssertTrue(files.contains { $0.path == "\(model).mlmodelc/model.mil" }, model)
-        }
-        XCTAssertTrue(files.allSatisfy { $0.sha256.count == 64 })
-        XCTAssertEqual(ParakeetUltraModel.totalBytes, 632_162_964)
-        for file in files {
-            XCTAssertTrue(ParakeetUltraModel.url(for: file).absoluteString.contains("/resolve/\(ParakeetUltraModel.revision)/"))
-        }
+    func testParakeetUltraUsesFluidAudiosNativeUltraRepoAndDetectsIncompleteBundles() throws {
+        XCTAssertEqual(Repo.parakeetUltra.remotePath, "FluidInference/parakeet-ultra-coreml")
+        XCTAssertEqual(Repo.parakeetUltra.folderName, SpeechModelStore.parakeetUltraFolder)
+        XCTAssertEqual(AsrModelVersion.ultra.blankId, 8192)
+        XCTAssertTrue(AsrModelVersion.ultra.isV3Family)
+        XCTAssertEqual(ParakeetUltraModel.expectedBytes, 632_162_964)
 
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = root.appendingPathComponent(SpeechModelStore.parakeetUltraFolder, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
+        defer { try? FileManager.default.removeItem(at: root) }
         XCTAssertFalse(ParakeetUltraModel.isDownloaded(in: folder))
-        let vocabulary = folder.appendingPathComponent("vocab.json")
-        try Data(#"{"0": "<unk>", "8191": "▁ja"}"#.utf8).write(to: vocabulary)
-        XCTAssertEqual(try ParakeetUltraModel.vocabulary(at: vocabulary), [0: "<unk>", 8191: "▁ja"])
-        XCTAssertEqual(
-            try ParakeetUltraModel.sha256(of: vocabulary),
-            "ec2185c71d79a203174eba2b46e5d20431bdc1d0f275735d1f22f284d1759b24"
-        )
+
+        try ParakeetUltraModel.writeStubCompleteModel(in: folder)
+        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: folder))
+
+        // A lingering `.partial` file marks the folder incomplete even with bundles present.
+        let strayPartial = folder.appendingPathComponent("Encoder.mlmodelc/weights/weight.bin.partial")
+        try Data("p".utf8).write(to: strayPartial)
+        XCTAssertFalse(ParakeetUltraModel.isDownloaded(in: folder))
+        try FileManager.default.removeItem(at: strayPartial)
+        XCTAssertTrue(ParakeetUltraModel.isDownloaded(in: folder))
+
+        // Removing the vocabulary file marks the folder incomplete too.
+        try FileManager.default.removeItem(at: folder.appendingPathComponent(ModelNames.ASR.vocabularyFile))
+        XCTAssertFalse(ParakeetUltraModel.isDownloaded(in: folder))
     }
 
     func testTurningMultilingualParakeetOnOrOffPreparesAgainOnceIdle() async throws {
@@ -3069,23 +3114,44 @@ final class DictationControllerTests: XCTestCase {
     }
 }
 
-/// Two small files standing in for Parakeet Ultra's, served by `UltraStubProtocol`.
+/// Complete v3-family `.mlmodelc` stub layout (5,000 bytes total) in a `parakeet-ultra` folder,
+/// served over HTTP byte ranges by `UltraStubProtocol` so `ParakeetUltraDownload` and
+/// `AsrModels.modelsExist(at:version: .ultra)` are exercised together.
 @MainActor
 private struct UltraStubModel {
-    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ultra-\(UUID().uuidString)")
+    struct StubFile: Sendable {
+        let path: String
+        let size: Int
+    }
+
+    private let root = FileManager.default.temporaryDirectory.appendingPathComponent("ultra-\(UUID().uuidString)", isDirectory: true)
+    var folder: URL { root.appendingPathComponent(SpeechModelStore.parakeetUltraFolder, isDirectory: true) }
     let bodies: [String: Data]
-    let files: [ParakeetUltraModel.File]
+    let files: [StubFile]
 
     init() throws {
+        let mil = Data(#"program() { "@model_path/weights/weight.bin" }"#.utf8) // 46 bytes
+        let coremlData = Data(repeating: 0x01, count: 10)
+        var entries: [(String, Data)] = [
+            ("Encoder.mlmodelc/weights/weight.bin", Data((0..<3000).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) })),
+            ("Encoder.mlmodelc/coremldata.bin", coremlData),
+            ("Encoder.mlmodelc/model.mil", mil),
+        ]
+        for bundle in ["Preprocessor.mlmodelc", "Decoder.mlmodelc", "JointDecisionv3.mlmodelc"] {
+            entries.append(("\(bundle)/coremldata.bin", coremlData))
+            entries.append(("\(bundle)/model.mil", mil))
+            entries.append(("\(bundle)/weights/weight.bin", Data(repeating: 0x02, count: 200)))
+        }
+        let usedBytes = entries.reduce(0) { $0 + $1.1.count }
+        let vocabPrefix = #"{"0":"<unk>"}"#
+        let vocabPadding = String(repeating: " ", count: max(0, 5000 - usedBytes - vocabPrefix.utf8.count))
+        entries.append((ModelNames.ASR.vocabularyFile, Data((vocabPrefix + vocabPadding).utf8)))
+
         var bodies: [String: Data] = [:]
-        var files: [ParakeetUltraModel.File] = []
-        let scratch = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: scratch) }
-        for (path, size) in [("Encoder.mlmodelc/weights/weight.bin", 3000), ("parakeet_vocab.json", 2000)] {
-            let body = Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ path.count) })
-            try body.write(to: scratch)
+        var files: [StubFile] = []
+        for (path, body) in entries {
             bodies[path] = body
-            files.append(.init(path: path, size: Int64(size), sha256: try ParakeetUltraModel.sha256(of: scratch)))
+            files.append(StubFile(path: path, size: body.count))
         }
         self.bodies = bodies
         self.files = files
@@ -3096,21 +3162,104 @@ private struct UltraStubModel {
         stallLimit: Duration = .seconds(1),
         now: @escaping () -> Date = { Date() }
     ) -> ParakeetUltraDownload {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [UltraStubProtocol.self]
+        let files = self.files
         return ParakeetUltraDownload(
             directory: folder,
-            files: files,
-            base: "https://stub.invalid/model",
-            session: URLSession(configuration: configuration),
+            expectedBytes: 5000,
             stallLimit: stallLimit,
             backoff: { _ in 0 },
-            now: now
+            now: now,
+            transfer: { directory, progress in
+                try await Self.transfer(files: files, to: directory, progress: progress)
+            }
         )
     }
 
+    nonisolated private static func transfer(
+        files: [StubFile],
+        to directory: URL,
+        progress: @escaping @Sendable (Int64) -> Void
+    ) async throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+        progress(ParakeetUltraModel.bytesOnDisk(in: directory))
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [UltraStubProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+
+        for file in files {
+            try Task.checkCancellation()
+            let destination = directory.appendingPathComponent(file.path)
+            if let existing = (try? fm.attributesOfItem(atPath: destination.path)[.size] as? NSNumber)?.intValue,
+               existing == file.size {
+                continue
+            }
+            let partial = destination.appendingPathExtension("partial")
+            try fm.createDirectory(at: partial.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let offset = (try? fm.attributesOfItem(atPath: partial.path)[.size] as? NSNumber)?.intValue ?? 0
+            var request = URLRequest(url: URL(string: "https://stub.invalid/model/\(file.path)")!)
+            if offset > 0 {
+                request.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
+            }
+            let (bytes, response) = try await session.bytes(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw DownloadError.invalidResponse
+            }
+            if http.statusCode == 429 || http.statusCode >= 500 {
+                throw DownloadError.rateLimited(statusCode: http.statusCode, message: "HTTP \(http.statusCode)")
+            }
+            guard (200..<300).contains(http.statusCode) else {
+                throw DownloadError.downloadFailed(
+                    path: file.path,
+                    underlying: NSError(domain: "HTTP", code: http.statusCode)
+                )
+            }
+            if !fm.fileExists(atPath: partial.path) {
+                fm.createFile(atPath: partial.path, contents: nil)
+            }
+            let handle = try FileHandle(forWritingTo: partial)
+            if http.statusCode == 206 {
+                try handle.seekToEnd()
+            } else {
+                try handle.truncate(atOffset: 0)
+            }
+            var buffer = Data()
+            do {
+                for try await byte in bytes {
+                    buffer.append(byte)
+                    if buffer.count >= 200 {
+                        try handle.write(contentsOf: buffer)
+                        buffer.removeAll(keepingCapacity: true)
+                        progress(ParakeetUltraModel.bytesOnDisk(in: directory))
+                    }
+                }
+                if !buffer.isEmpty {
+                    try handle.write(contentsOf: buffer)
+                    progress(ParakeetUltraModel.bytesOnDisk(in: directory))
+                }
+                try handle.close()
+            } catch {
+                if !buffer.isEmpty {
+                    try? handle.write(contentsOf: buffer)
+                    progress(ParakeetUltraModel.bytesOnDisk(in: directory))
+                }
+                try? handle.close()
+                throw error
+            }
+            if fm.fileExists(atPath: destination.path) {
+                try? fm.removeItem(at: destination)
+            }
+            try fm.moveItem(at: partial, to: destination)
+            try? fm.removeItem(at: partial.appendingPathExtension("etag"))
+            progress(ParakeetUltraModel.bytesOnDisk(in: directory))
+        }
+        SpeechModelStore.markComplete(directory)
+    }
+
     func remove() {
-        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.removeItem(at: root)
     }
 }
 

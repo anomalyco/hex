@@ -185,7 +185,9 @@ extension DictationController {
             multilingualDownload.settle()
             return
         }
-        if (error as? ParakeetUltraTranscriber.TranscriberError) == .notDownloaded {
+        if (error as? ParakeetUltraTranscriber.TranscriberError) == .notDownloaded
+            || !ParakeetUltraModel.isDownloaded() {
+            SpeechModelStore.clearComplete(ParakeetUltraModel.directory)
             multilingualDownload.settle()
             startMultilingualDownloadIfWanted()
             return

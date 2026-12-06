@@ -173,8 +173,12 @@ actor ParakeetTranscriber: LocalTranscribing {
                     let vocabulary = Self.cacheDirectory.appendingPathComponent(ModelNames.ASR.vocabularyFile)
                     if !FileManager.default.fileExists(atPath: vocabulary.path) {
                         // The repo's listing brings it; this is for one that didn't.
+                        let remoteVocabulary = try ModelRegistry.resolveModel(
+                            Repo.parakeetV2.remotePath,
+                            ModelNames.ASR.vocabularyFile
+                        )
                         let data = try await ModelHub.fetchFile(
-                            from: ModelRegistry.resolveModel(Repo.parakeetV2.remotePath, ModelNames.ASR.vocabularyFile),
+                            from: remoteVocabulary,
                             description: ModelNames.ASR.vocabularyFile
                         )
                         try data.write(to: vocabulary, options: .atomic)
@@ -185,7 +189,7 @@ actor ParakeetTranscriber: LocalTranscribing {
         } catch let error as DownloadError {
             // FluidAudio's descriptions carry Hugging Face paths and HTML; say it plainly.
             switch error {
-            case .invalidResponse, .rateLimited, .downloadFailed, .htmlErrorResponse, .invalidArtifact:
+            case .invalidResponse, .rateLimited, .downloadFailed, .htmlErrorResponse, .invalidArtifact, .stalled:
                 throw TranscriberError.downloadFailed
             default:
                 throw error
