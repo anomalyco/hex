@@ -224,7 +224,11 @@ fn a_click_or_modifier_past_the_chord_window_keeps_the_hold() {
     rig.down(VK_LMENU);
     assert_eq!(rig.next(), Some(HotkeyAction::Start));
     assert_eq!(rig.down(LEFT_BUTTON), Disposition::Pass);
-    assert_eq!(rig.next(), Some(HotkeyAction::Cancel), "Alt+Click is a chord");
+    assert_eq!(
+        rig.next(),
+        Some(HotkeyAction::Cancel),
+        "Alt+Click is a chord"
+    );
     rig.up(LEFT_BUTTON);
     assert_eq!(rig.up(VK_LMENU), Disposition::Pass);
     assert_eq!(rig.next(), None);
