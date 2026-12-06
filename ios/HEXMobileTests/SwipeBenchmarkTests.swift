@@ -259,7 +259,7 @@ final class SwipeBenchmarkTests: XCTestCase {
         let target = FixtureTextTarget()
         target.autocapitalizationType = .sentences
         let ac = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults))
-        let engine = FullKeyboardEngine(target: target, autocorrect: ac)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: ac)
         engine.width = 402
         engine.configureForField()
         let plane = KeyboardKeyPlaneView(engine: engine)

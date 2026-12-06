@@ -17,7 +17,7 @@ final class KeyboardRuntimeFixesTests: XCTestCase {
 
     func testEngineBatchUpdatesCoalesceMultipleGeometryChangesIntoOneLayoutRebuild() {
         let target = FixtureTextTarget(text: "")
-        let engine = FullKeyboardEngine(target: target)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target)
         let startRevision = engine.layoutRevision
 
         engine.performBatchUpdates {

@@ -58,7 +58,7 @@ final class TypingGateReplayTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let autocorrect = AutocorrectEngine(checker: checker, learnedWords: LearnedWordsStore(defaults: defaults))
         autocorrect.decoder = model.map { TypingDecoder(model: $0) }
-        let engine = FullKeyboardEngine(target: target, autocorrect: autocorrect)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
         engine.width = CGFloat(width)
         engine.letterOdds = model
         engine.language = language

@@ -114,7 +114,7 @@ final class RetroactiveRepairTests: XCTestCase {
         let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
         autocorrect.contextModel = model
         autocorrect.decoder = TypingDecoder(model: model)
-        let engine = FullKeyboardEngine(target: target, autocorrect: autocorrect)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
         engine.width = 402
         engine.letterOdds = model
         var now: TimeInterval = 1_000
@@ -555,7 +555,7 @@ final class RetroactiveRepairTests: XCTestCase {
         proxy.autocapitalizationType = .sentences
         proxy.smartQuotesType = .yes
         let ac = AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: UserDefaults(suiteName: "hex.emptyLag.\(UUID().uuidString)")!))
-        let engine = FullKeyboardEngine(target: proxy, autocorrect: ac)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: proxy, autocorrect: ac)
         engine.width = 393
         var t: TimeInterval = 50
         engine.clock = { t }

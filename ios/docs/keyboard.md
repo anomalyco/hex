@@ -169,7 +169,8 @@ autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
   learned in en-US applies in en-GB). Learned words are one list per keyboard
   language (`keyboard.learnedWords.<code>`), started from the shared
   `keyboard.learnedWords` list the first time that language is used; bilingual
-  autocorrect's partner keeps its own list and its own fixes. Where fingers land and
+  autocorrect's partner keeps its own list and its own fixes. Each list keeps at most
+  10,000 words and 256 KiB of JSON, dropping the oldest words first. Where fingers land and
   Adaptive touch stay shared. Delete what Hex learned erases the shared list and every
   language's. Two limits: a dictation fix you kept as heard in one language still
   counts against that fix in every language, and retyped words and picked suggestions
@@ -201,7 +202,8 @@ with Autocorrect on). Stored as `experiments.spatialAutocorrect` from when it wa
 experiment off by default: unset or true is on, false off, so testers who turned it
 off keep it off. A noisy-channel decoder
 (`TypingDecoder`) replaces `UITextChecker`'s one-edit guesses on space and in the
-strip for English, Spanish and French (France): each tap is scored against every letter with a 2D
+strip for English, Spanish, French (France), Polish, Italian, Portuguese and Norwegian Bokmål:
+each tap is scored against every letter with a 2D
 Gaussian around the key (shifted by Learn how I type's tap offsets when it has 20
 or more taps on a letter), words are found with a beam search over a memory-mapped
 word list and over your own words (Contacts names and other `UILexicon` terms,
@@ -218,7 +220,7 @@ spaces are no less likely than the run; those can replace a run the whole-word m
 would keep. Deutsch keeps the ordinary readings: its lowercase model cannot give a
 split's nouns their capitals.
 Shortcuts, learned fixes, contractions, and words you kept still come first. Other
-layouts (Norsk, Svenska, Deutsch, Italiano, Français (Canada), Français (Suisse), Português, Polski, Română, Nederlands, Русский, Українська, Ελληνικά) keep the dictionary
+layouts (Svenska, Deutsch, Français (Canada), Français (Suisse), Română, Nederlands, Русский, Українська, Ελληνικά) keep the dictionary
 engine in their own language, and Srpski (no iOS dictionary) none, never the English
 model, except as bilingual autocorrect's second language (below). The
 models (`HEXKeyboard/TypingModel/en.hextm` and `es.hextm`, about 3.6 MB each) are
@@ -242,7 +244,8 @@ the raw taps (35.3% with `UITextChecker` alone), changes 0.10% of correctly type
 (0.56%) and restores 81.1% of the accents left out where the plain spelling is in neither
 the model nor `fr.valid` (78.7%), short of the gate's 85%. Canada's and Switzerland's French don't read it yet (`fr-CA`, `fr-CH`).
 Beside a model, a language with its own word list (`HEXKeyboard/TypingModel/<code>.valid`,
-Android's `android/benchmark/typing/build-valid-words.py` output: today French's) takes what
+Android's `android/benchmark/typing/build-valid-words.py` output for French, Italian,
+Portuguese and Norwegian Bokmål; Polish's packed list is `pl.validb`) takes what
 is a word from the model and that list alone, not from `UITextChecker` (`HexWordList`,
 memory-mapped and searched in place; `SystemTextChecker.ownWords`), and a missing system
 dictionary no longer turns its model off (`AutocorrectEngine.hasWords`). `UITextChecker`
@@ -254,8 +257,8 @@ word typed all lowercase, so it takes its capital as `UITextChecker` gives one (
 German's `de.capitals` is read in place through the same reader (`GermanCapitals`). With `fr.valid` French
 restores 86.1% of the accents the gate counts (81.1% with `UITextChecker`). English, Spanish
 and German keep `UITextChecker`: their own lists moved a gate number the wrong way.
-Polish reads `pl.hextm` (150,000 words, 184,327 pairs, 3.60 MB) and `pl.valid` (525,084 words,
-8.29 MB), both built by `scripts/build-typing-model.py pl` from NKJP's n-grams, ParlaMint and
+Polish reads `pl.hextm` (150,000 words, 184,327 pairs, 3.60 MB) and `pl.validb` (525,084 words,
+1,277,076 bytes, packed from the original 8.29 MB `pl.valid`), built from NKJP's n-grams, ParlaMint and
 PoliMorf (Settings › Acknowledgements). Its letters are held on their base keys, so the model
 puts them back ("zolw" -> "żółw", "wiem ze" -> "wiem że"). iOS's own Polish dictionary is no
 use without Apple's word data (it takes any letters for a word), and the list replaces it. On
@@ -372,7 +375,7 @@ is on, false off, so testers who turned it off keep it off), for the
 English and Spanish layouts (every other layout keeps a drag as a slide to
 another key), and with Settings › Labs › Swipe typing in more languages on
 (`experiments.swipeMoreLanguages`, off by default) for every language with a typing
-model too: French (France), Polish, and German while Spatial autocorrect and German
+model too: French (France), Polish, Italian, Portuguese, Norwegian Bokmål, and German while Spatial autocorrect and German
 spatial autocorrect are on. Off under VoiceOver. A touch that goes down on a letter and
 travels more than a key's pitch (width plus gap) is a swipe (`SwipeTyping`): its key
 no longer types, a light trail (a shape layer, the last 0.45 s of the path) follows the finger,
@@ -436,11 +439,11 @@ touch moves and a `swipe_end` line (points, decode time, readings) for fitting i
 real fingers.
 Known gaps in these languages:
 
-- A word with ß (German) or œ/æ (French) has no key, so a swipe drops it from its
-  candidates ("groß", "Straße", "cœur").
+- French œ/æ have no key, so a swipe drops those words from its candidates ("cœur").
+  German ß follows the s key ("groß", "Straße").
 - A swiped German noun goes in lowercase: the noun capitalisation applies to tapped
   words only.
-- French and Polish have no language-specific never-suggest rows (only the shared
+- Polish has no language-specific never-suggest rows (only the shared
   ones), so a swipe's top reading isn't filtered for language-specific offensive
   words there.
 - The decoder's parameters are tuned on English and Spanish, so French, Polish and

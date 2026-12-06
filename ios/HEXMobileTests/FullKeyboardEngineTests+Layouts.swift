@@ -173,8 +173,7 @@ extension FullKeyboardEngineTests {
         XCTAssertNotNil(engine.layout.key(.character("ü")))
     }
 
-    /// Spatial autocorrect has English, Spanish and French models only: Italian falls back to
-    /// the dictionary engine in Italian, never to the English model, and French reads its own.
+    /// Each supported language reads its own model, never another language's.
     func testSpatialAutocorrectNeverUsesAnotherLanguagesModel() {
         let settings = FullKeyboardSettings()
         let wasOn = settings.spatialAutocorrect
@@ -185,7 +184,7 @@ extension FullKeyboardEngineTests {
         XCTAssertEqual(view.engine.autocorrect.decoder?.model.language, "es")
         view.languageOverride = .italian
         XCTAssertEqual(view.engine.autocorrect.language, .italian)
-        XCTAssertNil(view.engine.autocorrect.decoder)
+        XCTAssertEqual(view.engine.autocorrect.decoder?.model.language, "it")
         // Nor do Russian, Serbian (Latin), and Canada's and Switzerland's French, which have no
         // model of their own yet; nor do English's or Spanish's next-letter odds move their
         // targets. French (France) and Polish read their own models, for the decoder and the letter odds.

@@ -126,7 +126,7 @@ final class HangulKeyboardTests: XCTestCase {
     private func configure(_ field: FixtureTextTarget) {
         target = field
         target.autocapitalizationType = UITextAutocapitalizationType.none
-        engine = FullKeyboardEngine(target: target)
+        engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target)
         engine.width = 393
         engine.korean.isEnabled = true
         engine.language = .korean
