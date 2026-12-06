@@ -593,10 +593,10 @@ extension FullKeyboardEngineTests {
         XCTAssertEqual(AdaptiveTouchStatus.current(settings: settings, fullAccessConfirmed: true), .learning(taps: AdaptiveTouchModel.activeTaps))
     }
 
-    /// Experiment: with `adaptiveHitTest`, a touch in the band along a border is read with
+    /// Labs › Shift key targets: with it on, a touch in the band along a border is read with
     /// your own centres. The middle of a key, a keyboard with no profile in use and the
-    /// experiment off all read as the keys are drawn.
-    func testAdaptiveHitTestMovesOnlyTouchesNearABorderOnceAProfileIsInUse() throws {
+    /// switch off all read as the keys are drawn.
+    func testShiftKeyTargetsMovesOnlyTouchesNearABorderOnceAProfileIsInUse() throws {
         let touch = adaptive()
         let geometry = try XCTUnwrap(touch.geometry)
         let f = try XCTUnwrap(engine.layout.key(.character("f")))
@@ -622,6 +622,24 @@ extension FullKeyboardEngineTests {
         engine.adaptiveHitTest = false
         XCTAssertTrue(engine.hitOffsets.isEmpty)
         XCTAssertEqual(engine.key(at: nearBorder)?.character, "f", "off: as drawn")
+        // Adaptive touch itself turned off: nothing to read with, whatever the switch says.
+        engine.adaptiveHitTest = true
+        XCTAssertEqual(engine.key(at: nearBorder)?.character, "d")
+        engine.adaptiveTouch = nil
+        XCTAssertTrue(engine.hitOffsets.isEmpty)
+        XCTAssertEqual(engine.key(at: nearBorder)?.character, "f", "Adaptive touch off: as drawn")
+    }
+
+    func testShiftKeyTargetsIsOffUntilTurnedOn() {
+        let settings = FullKeyboardSettings(defaults: defaults)
+        XCTAssertFalse(settings.adaptiveTouchHitTest, "off, like every experiment")
+        XCTAssertFalse(FullKeyboardSettings(defaults: nil).adaptiveTouchHitTest, "and without the App Group")
+        XCTAssertFalse(engine.adaptiveHitTest, "the keys read touches as drawn until told otherwise")
+        settings.adaptiveTouchHitTest = true
+        XCTAssertTrue(FullKeyboardSettings(defaults: defaults).adaptiveTouchHitTest)
+        XCTAssertEqual(defaults.object(forKey: "experiments.adaptiveTouchHitTest") as? Bool, true)
+        settings.adaptiveTouchHitTest = false
+        XCTAssertEqual(defaults.object(forKey: "experiments.adaptiveTouchHitTest") as? Bool, false)
     }
 }
 

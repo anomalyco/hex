@@ -224,7 +224,16 @@ What the simulator proves and what only a physical iPhone can.
   less, and 24 fewer of some 15,500 word errors at the last row's. Italian and Bokmål
   had no typing model then, so nothing read the personal centres there. With them merged
   in, the as-recorded row reads 530, 531 in English, 1,062, 1,062 in Spanish and 820, 827
-  in Polish. Real iPhones, real grips and
+  in Polish.
+  Shift key targets (Labs, off by default): `FullKeyboardEngineTests` cover that it moves
+  only a touch near a border, only once a profile is in use and with Adaptive touch on,
+  never the middle of a key, that such a touch teaches nothing, and the switch's default.
+  With the switch off the keyboard types input for input as without the change (the noisy
+  sentences of English, Spanish and Polish typed in order as above, and English's standard
+  gate). With it on the as-recorded row reads 512, 1,050 and 817 (50 sentences set right
+  and 14 set wrong), and with the left thumb 0.15 of a pitch high and the right 0.25 low
+  1,373, 1,902 and 1,476 become 1,260, 1,771 and 1,370: it helps far more often than it
+  hurts, and stays an experiment because it does hurt. Real iPhones, real grips and
   hands, host apps' text reports, Full Access off on a device (whether the switch is
   readable, the extension's own container), and how often people retype or undo are
   unverified.

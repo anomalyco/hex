@@ -128,7 +128,7 @@ final class FullKeyboardEngine {
 
     /// Adaptive touch where this field lets it learn (text or web search allowing autocorrect).
     var adaptiveLearning: AdaptiveTouch?
-    /// Experiment (no switch in Settings): the keys themselves read a touch with Adaptive
+    /// Settings › Labs › Shift key targets: the keys themselves read a touch with Adaptive
     /// touch's personal centres, in a band along each border (`personalKey`). Off, only the
     /// decoder reads them.
     var adaptiveHitTest = false {

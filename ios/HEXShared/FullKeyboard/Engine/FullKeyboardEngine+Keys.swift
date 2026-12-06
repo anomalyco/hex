@@ -39,7 +39,7 @@ extension FullKeyboardEngine {
         return letter
     }
 
-    /// Experiment (`adaptiveHitTest`): the letter key a touch at `point` is read as when
+    /// Labs › Shift key targets (`adaptiveHitTest`): the letter key a touch at `point` is read as when
     /// your own centres (Adaptive touch, three quarters of each offset) put it nearer a
     /// neighbouring letter than the key under it, `stock`. Anchored: only a touch within
     /// `hitReach` of the neighbour's hit frame can move, so the middle of every key always

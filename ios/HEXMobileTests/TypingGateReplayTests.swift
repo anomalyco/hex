@@ -18,8 +18,8 @@ import XCTest
 ///   as a phone keeps them from one message to the next. The journal's tap offsets reach the
 ///   decoder at the start of each item, as the keyboard's view hands them over.
 /// - `HEX_TYPING_GATE_ADAPTIVE=1`: Adaptive touch learning across the run.
-/// - `HEX_TYPING_GATE_HITTEST=1`: with it, the keys read touches with its personal centres too
-///   (`FullKeyboardEngine.adaptiveHitTest`).
+/// - `HEX_TYPING_GATE_HITTEST=1`: with it, Labs › Shift key targets on: the keys read touches
+///   with its personal centres too (`FullKeyboardEngine.adaptiveHitTest`).
 /// - `HEX_TYPING_GATE_BIAS=lx,ly,rx,ry`: key pitches added to every letter tap, by thumb zone
 ///   (a typist whose thumbs land off-centre).
 /// - `HEX_TYPING_GATE_ENDER=/`: each space typed as that mark from the 123 page.

@@ -97,6 +97,7 @@ struct FullKeyboardSettings {
         static let swipeDeleteLetterByLetter = "experiments.swipeDeleteLetterByLetter"
         static let twoThumbSelection = "experiments.twoThumbSelection"
         static let trackpadHaptics = "experiments.trackpadHaptics"
+        static let adaptiveTouchHitTest = "experiments.adaptiveTouchHitTest"
         static let coreHapticsKeyTicks = "experiments.coreHapticsKeyTicks"
         static let hideWordSuggestions = "experiments.hideWordSuggestions"
         static let hexKeyOnLeft = "settings.keyboardHexKeyLeft"
@@ -287,6 +288,16 @@ struct FullKeyboardSettings {
     /// turned on, whatever theme is stored.
     var effectiveKeyboardTheme: KeyboardTheme {
         keyboardThemesEnabled ? keyboardTheme : .automatic
+    }
+
+    /// Settings › Labs › Shift key targets: while Adaptive touch has a profile in use, a touch
+    /// near a key's border is read with your own centres, so a thumb that lands off a key
+    /// still types it (`FullKeyboardEngine.personalKey`). Off by default. Stored as
+    /// `experiments.adaptiveTouchHitTest`; off, or with Adaptive touch off, every touch
+    /// types the key drawn under it, as it always did.
+    var adaptiveTouchHitTest: Bool {
+        get { defaults?.object(forKey: Key.adaptiveTouchHitTest) as? Bool ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.adaptiveTouchHitTest) }
     }
 
     /// Settings › Labs › Two-thumb selection: while the space bar is the trackpad, a
