@@ -3,9 +3,11 @@ import Foundation
 
 nonisolated enum ResearchSieve {
     enum Failure: Error, LocalizedError {
-        case invalid, noTouches, multipleSessions, incomplete, tooLarge, missingLayout
+        case invalid, noTouches, multipleSessions, incomplete, tooLarge, missingLayout, noLog, unreadable
         var errorDescription: String? {
             switch self {
+            case .noLog: "No log from Hex Research Keyboard yet. Switch to it with the globe key, type, then try again."
+            case .unreadable: "Couldn’t read Hex Research Keyboard’s log. Try again in a moment."
             case .invalid: "The log contains unsupported data. Choose another session."
             case .noTouches: "No touches from Hex Research Keyboard. Switch to it with the globe key, type the words, then try again."
             case .multipleSessions: "Choose a single keyboard session."
@@ -25,6 +27,53 @@ nonisolated enum ResearchSieve {
         var startMS: Double?
         var endMS: Double?
         var latestSession = false
+        /// Prompt drills: touches go by the moment their finger came down, whole gestures
+        /// included, within (gestureStartMS, gestureEndMS]. A touch that starts in one word's
+        /// window and lifts in the next (two thumbs overlapping) belongs to exactly one word.
+        var gestureStartMS: Double?
+        var gestureEndMS: Double?
+    }
+
+    /// How far back a word boundary can move onto the Space (or Return) touch that ended the
+    /// word: the app sees the space a moment after the finger came down, and with two thumbs
+    /// the next word's first key can come down in between.
+    static let snapReachMS: Double = 400
+
+    /// Where words end in the log: Space and Return finger-downs, and swipe ends, by wall clock.
+    struct Boundaries: Sendable {
+        var terminators: [Double] = []
+        var swipeEnds: [Double] = []
+
+        init(_ rows: [Row]) {
+            for row in rows {
+                guard let t = row.t else { continue }
+                if row.type == "touch", row.phase == .began, row.key == "space" || row.key == "return" {
+                    terminators.append(t)
+                } else if row.type == "ui", row.action == "swipe_end" {
+                    swipeEnds.append(t)
+                }
+            }
+            terminators.sort()
+            swipeEnds.sort()
+        }
+
+        /// The Space or Return finger-down at most `snapReachMS` before `ms` and after `floor`,
+        /// or `ms` itself. Never across a swipe: a swiped word ends where the app saw it.
+        func snap(_ ms: Double, after floor: Double = -.infinity) -> Double {
+            guard let t = Self.last(in: terminators, atOrBefore: ms), t > floor, ms - t <= ResearchSieve.snapReachMS
+            else { return ms }
+            if let swipe = Self.last(in: swipeEnds, atOrBefore: ms), swipe > t { return ms }
+            return t
+        }
+
+        private static func last(in sorted: [Double], atOrBefore ms: Double) -> Double? {
+            var low = 0, high = sorted.count
+            while low < high {
+                let mid = (low + high) / 2
+                if sorted[mid] <= ms { low = mid + 1 } else { high = mid }
+            }
+            return low > 0 ? sorted[low - 1] : nil
+        }
     }
 
     /// This input type intentionally has no context, document, dictation, or arbitrary fields.
@@ -75,20 +124,61 @@ nonisolated enum ResearchSieve {
         }
     }
 
-    static func rows(_ data: Data) throws -> [Row] {
+    /// Decodes the log's lines. `live` reads a log the keyboard may be writing right now: a
+    /// last line without its newline is still being written and waits for the next read, and
+    /// a damaged line that isn't a touch or a layout is passed over instead of failing it all.
+    static func rows(_ data: Data, live: Bool = false) throws -> [Row] {
         guard data.count <= 64 * 1024 * 1024 else { throw Failure.tooLarge }
+        var body = data[...]
+        if live {
+            guard let end = body.lastIndex(of: 10) else { return [] }
+            body = body[...end]
+        }
+        struct Kind: Decodable { var type: String? }
         let decoder = JSONDecoder()
-        do {
-            return try data.split(separator: 10).filter { !$0.allSatisfy { $0 == 32 || $0 == 13 } }
-                .map { try decoder.decode(Row.self, from: Data($0)) }
-        } catch { throw Failure.invalid } // Parser diagnostics can contain input text.
+        var rows: [Row] = []
+        for line in body.split(separator: 10) where !line.allSatisfy({ $0 == 32 || $0 == 13 }) {
+            do {
+                rows.append(try decoder.decode(Row.self, from: Data(line)))
+            } catch {
+                // Parser diagnostics can contain input text: never pass them on.
+                guard live else { throw Failure.invalid }
+                // Not even JSON: an interrupted write. Pass it over.
+                guard let kind = try? decoder.decode(Kind.self, from: Data(line)) else { continue }
+                // A touch or layout this app can't read means the format changed: say so.
+                if kind.type == "touch" || kind.type == "layout" { throw Failure.invalid }
+            }
+        }
+        return rows
     }
 
     static func selected(_ rows: [Row], options: Options) throws -> [Row] {
-        let window = rows.filter {
-            if let start = options.startMS, ($0.t ?? -.infinity) < start { return false }
-            if let end = options.endMS, ($0.t ?? .infinity) > end { return false }
+        func inWindow(_ row: Row) -> Bool {
+            if let start = options.startMS, (row.t ?? -.infinity) < start { return false }
+            if let end = options.endMS, (row.t ?? .infinity) > end { return false }
             return true
+        }
+        let window: [Row]
+        if let gestureStart = options.gestureStartMS, let gestureEnd = options.gestureEndMS {
+            struct Finger: Hashable { let session: String?; let id: Int }
+            // No real gesture lasts this long; it bounds the scan.
+            let reach = 15_000.0
+            var open: [Finger: Bool] = [:]
+            var picked: [Row] = []
+            for row in rows {
+                guard row.type == "touch" else {
+                    if inWindow(row) { picked.append(row) }
+                    continue
+                }
+                guard let t = row.t, t > gestureStart - reach, t <= gestureEnd + reach, let id = row.id else { continue }
+                let finger = Finger(session: row.session, id: id)
+                if row.phase == .began { open[finger] = t > gestureStart && t <= gestureEnd }
+                if open[finger] == true { picked.append(row) }
+                if row.phase == .ended || row.phase == .cancelled { open[finger] = nil }
+            }
+            window = picked
+        } else {
+            window = rows.filter(inWindow)
         }
         let touches = window.filter { $0.type == "touch" }
         guard !touches.isEmpty else { throw Failure.noTouches }
@@ -104,7 +194,7 @@ nonisolated enum ResearchSieve {
     }
 
     static func convert(_ all: [Row], options: Options = Options()) throws -> KeyboardTouchPayload {
-        let windowed = options.startMS != nil || options.endMS != nil
+        let windowed = options.startMS != nil || options.endMS != nil || options.gestureEndMS != nil
         let selected = try selected(all, options: options)
         guard let first = selected.first(where: { $0.type == "touch" && $0.phase == .began }) else { throw Failure.noTouches }
         let origin = try clock(first)

@@ -306,6 +306,22 @@ enum ResearchSession {
         return data
     }
 
+    /// The log while the keyboard may still be writing it: each day file's last line counts
+    /// only once its newline is down. Says so when there's no log at all, or it can't be read.
+    nonisolated static func readLiveLogs(directory: URL? = TypingLogStore.defaultDirectory) throws -> Data {
+        let days = TypingLogStore.days(in: directory).prefix(2)
+        var data = Data()
+        for day in days.reversed() {
+            let bytes: Data
+            do { bytes = try Data(contentsOf: day.url) } catch { throw ResearchSieve.Failure.unreadable }
+            guard let end = bytes.lastIndex(of: 10) else { continue }
+            guard data.count + end + 1 <= 64 * 1024 * 1024 else { throw ResearchSieve.Failure.tooLarge }
+            data.append(bytes[...end])
+        }
+        guard !data.isEmpty else { throw ResearchSieve.Failure.noLog }
+        return data
+    }
+
     @MainActor static func currentDevice() -> KeyboardTouchPayload.Device {
         KeyboardTouchPayload.Device(family: UIDevice.current.userInterfaceIdiom == .pad ? .tablet : .phone,
                                     hz: UIScreen.main.maximumFramesPerSecond)
@@ -337,7 +353,8 @@ enum ResearchSession {
         func encode(giveUp: Bool) async -> [DrillBatch.Output?] {
             let jobs = batches.map { DrillBatch.Job(attempts: $0, split: split, giveUp: giveUp) }
             return await Task.detached(priority: .userInitiated) {
-                DrillBatch.encode(jobs, vocabulary: vocabulary, device: device, participant: participant, autoSent: false)
+                DrillBatch.encode(jobs, rows: DrillBatch.readRows(), vocabulary: vocabulary, device: device,
+                                  participant: participant, autoSent: false)
             }.value
         }
         var outputs = await encode(giveUp: false)
@@ -347,7 +364,11 @@ enum ResearchSession {
             outputs = await encode(giveUp: true)
         }
         let pieces = outputs.compactMap { $0 }.flatMap(\.pieces)
-        guard !pieces.isEmpty else { throw ResearchSieve.Failure.noTouches }
+        guard !pieces.isEmpty else {
+            // Say why: no log at all reads differently from a log without these words.
+            if case .failure(let error as ResearchSieve.Failure) = DrillBatch.readRows() { throw error }
+            throw ResearchSieve.Failure.noTouches
+        }
         return ResearchPreviewItem(parts: pieces.map(\.bytes),
                                    summary: ResearchSummary(pieces.map(\.payload), vocabulary: vocabulary),
                                    kind: .drill, split: split)

@@ -159,19 +159,21 @@ nonisolated enum ResearchKeychain {
 
 nonisolated final class ResearchTransport: NSObject, URLSessionTaskDelegate, Sendable {
     enum Failure: Error, LocalizedError {
-        case configuration, refused(Int)
+        /// `reason` is the receiver's own word for it (`{"error": "unpinned_policy_hash"}`).
+        case configuration, refused(Int, reason: String? = nil)
         /// A refusal that would repeat on every retry: a bad token, an unpinned policy, a
         /// malformed or oversized drop. Timeouts, rate limits and server errors are worth retrying.
         var isFinal: Bool {
             switch self {
             case .configuration: true
-            case .refused(let status): (400..<500).contains(status) && status != 408 && status != 429
+            case .refused(let status, _): (400..<500).contains(status) && status != 408 && status != 429
             }
         }
         var errorDescription: String? {
             switch self {
             case .configuration: "Save an HTTPS drop endpoint and a write-only token."
-            case .refused(let status): "Crucible refused the drop (HTTP \(status)). Check the token and pinned policy, or export the JSON."
+            case .refused(let status, let reason):
+                "Crucible refused the drop (HTTP \(status)\(reason.map { " · \($0)" } ?? "")). Check the token and pinned policy, or export the JSON."
             }
         }
     }
@@ -198,10 +200,21 @@ nonisolated final class ResearchTransport: NSObject, URLSessionTaskDelegate, Sen
         configuration.urlCache = nil
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         defer { session.invalidateAndCancel() }
-        let (_, response) = try await session.data(for: request)
+        let (body, response) = try await session.data(for: request)
         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-            throw Failure.refused((response as? HTTPURLResponse)?.statusCode ?? 0)
+            throw Failure.refused((response as? HTTPURLResponse)?.statusCode ?? 0, reason: Self.reason(body))
         }
+    }
+
+    /// The receiver's `{"error": "..."}`, cut to at most 256 printable ASCII characters so
+    /// a hostile or broken body can't put anything else on screen. Nil when there isn't one.
+    static func reason(_ body: Data) -> String? {
+        guard body.count <= 4096,
+              let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+              let error = object["error"] as? String else { return nil }
+        let printable = String(String.UnicodeScalarView(error.unicodeScalars.filter { (0x20...0x7E).contains($0.value) }))
+        let trimmed = String(printable.trimmingCharacters(in: .whitespaces).prefix(256))
+        return trimmed.isEmpty ? nil : trimmed
     }
     /// Never forward credentials or a previewed payload to a redirected destination.
     func urlSession(_ session: URLSession, task: URLSessionTask,

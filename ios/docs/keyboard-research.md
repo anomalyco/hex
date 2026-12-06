@@ -74,28 +74,51 @@ scripts/audit-ios-privacy.sh /path/to/HEX.app
    **Start typing**. Starting turns on local typing logs; the home screen says so
    before the tap, and **Settings › Record typing logs** turns them off.
 4. Type. The current sentence (or a line of six words) shows large, with the next
-   one muted under it. Space or Return commits a word and moves on, from the last
-   word of one sentence straight into the next; a swiped word's held space arrives
-   with the next swipe and still counts. There's no next button: the only other
-   control is **Done**. Each word's window ends at the commit, so the space or
-   return touch and any autocorrect it triggers belong to that word. Windowed
+   one muted under it. The whole line goes into one text field, so Backspace
+   crosses spaces (fix `ad dress` by deleting the space), double spaces are
+   harmless, and the keyboard sees the line's earlier words as it would in
+   Messages. Space after the line's last word, or Return, finishes it: the field
+   clears once per line and the next line takes its place; a swiped word's held
+   space arrives with the next swipe and still counts. There's no next button: the
+   only other control is **Done**. `ResearchFlow.LineInput` keeps each word's
+   window from the end of the word before it to the space that followed it, and
+   updates it when Backspace reopens a word; a word edited behind the cursor (and
+   the next word typed after that edit) is left out. Finished lines are aligned
+   word by word against the prompt (`ResearchFlow.align`, a minimum-cost
+   alignment where a substitution costs its letters' dissimilarity): a typo or
+   autocorrect miss (`juno` for `jump`) stays paired with its target, while a
+   skipped word, a word split by a stray space and a stray extra word are left out
+   without shifting the rest of the line onto the wrong targets. The prompt shows
+   a skipped word struck through and faint, so the highlight visibly stays on the
+   word being typed. In the log, a word's boundary moves back onto the Space (or
+   Return) finger-down that ended it, and touches go to the word their finger came
+   down in, whole gestures included, so a two-thumb overlap (the next word's first
+   key down before Space lifts) keeps every touch in exactly one word. Windowed
    exports ignore fingers already down at the start and discard fingers still down
    at the end, retaining only complete gestures.
 5. With a receiver connected and **Settings › Auto-send practice drills** on (the
-   default), finished words upload in the background while you keep typing: each
-   finished sentence of up to 8 words, or every 5 words of a word pack. A batch is
-   read only once its last word is 2.6 s old, after `TypingLogger`'s 2-second flush,
-   so a gesture is never caught half-written; if the log hasn't caught up the batch
-   waits for the next pass instead of showing an error. An envelope over 30,000
-   bytes is halved, down to single words, so swipe-heavy batches stay under the
-   receiver's 32 KiB limit. A word that still can't be read or fit is left out and
-   counted. Failed sends stay queued and retry; refusals that would repeat (4xx
-   other than 408/429) are dropped and reported. A quiet counter (`24 words · 3
-   sent ✓`) shows progress, amber when batches are waiting for a connection.
-   **Done** dismisses the keyboard (flushing its log), waits 400 ms and sends what's
-   left, then shows words, accuracy, words per minute and batches sent, with
-   **Keep going**. With auto-send off or no receiver, nothing leaves the iPhone
-   while you type: Done reads the session into one review (several request bodies
+   default), each finished line uploads in the background while you keep typing.
+   A batch is read only once its last word is 2.6 s old, after `TypingLogger`'s
+   2-second flush, so a gesture is never caught half-written; a live read ignores a
+   log line whose newline isn't down yet. If the log hasn't caught up the batch
+   waits for the next pass, and after a few passes (or once the keyboard is
+   dismissed) it gives up, counting its words as skipped with the reason (no log
+   file from Hex Research Keyboard yet, an unreadable log, or no touches for those
+   words). An envelope over 30,000 bytes is halved, down to single words, so
+   swipe-heavy batches stay under the receiver's 32 KiB limit. Encoded envelopes
+   wait in `Application Support/HEXResearchPendingDrops/` (owner-only, readable
+   after first unlock, at most 200 files / 10 MB) until the receiver answers, so a
+   send cut short by iOS or a lost connection goes out on the next launch or
+   return to the foreground. Refusals that would repeat (4xx other than 408/429)
+   are deleted and reported with the receiver's own reason (`HTTP 400 ·
+   unpinned_policy_hash`). A quiet counter (`24 words · 18 sent ✓`, `sending…`,
+   `1 skipped`) shows progress, amber when something needs a look. **Done**
+   (or leaving the app, which holds a background task at once) dismisses the
+   keyboard, flushing its log, and sends what's left; the summary never says
+   "Session sent" unless every word went out: otherwise it says Sending…, Partially
+   sent, Upload refused or Nothing sent, with the reason. It also shows words,
+   accuracy and words per minute, with
+   **Keep going**. With auto-send off or no receiver, nothing leaves the iPhone   while you type: Done reads the session into one review (several request bodies
    if it's long) behind **Review & Send**, which opens the review sheet with
    **Approve & Send**, the exact bodies under **Inspect full JSON**, Export, or
    connect uploads. **Review last 60 seconds** and real-typing drops always need
@@ -214,7 +237,7 @@ Both are stored in this app's device-only Keychain. There is no default endpoint
 embedded token or GET/list client. Redirects are refused. Export remains
 available without a connection. The only automatic uploads are practice drills
 while **Auto-send practice drills** is on; those retry a failed send in the
-background. Nothing else is sent without a review.
+background and wait on disk until the receiver answers. Nothing else is sent without a review.
 
 The receiver must explicitly pin both digests shown under **Receiver policy**:
 `ResearchDrop.policy` (`hex-keyboard-zero-prose/v1`, `preview-required`, SHA-256
@@ -290,10 +313,16 @@ Run the privacy-gate regressions with
 `python3 -m unittest discover -s scripts -p 'test_audit_ios_privacy.py'`.
 
 `ResearchFlowTests` cover the checklist state from live keyboard and receiver
-status, Space/Return word commits, held-space swipes arriving together,
-contiguous attempt windows, sentence rollover, the endless shuffled deck,
-split-only prompts, upload batch boundaries, words per minute, the receiver
-label/host display and the daily sent count. `DrillAutoSendTests` pin both
+status, the shuffled deck, the receiver label/host display and the daily sent
+count. `ResearchAlignmentTests` cover word alignment (typos kept, skipped, split,
+joined and stray words left out without shifting), word windows through double
+spaces, Backspace across a space and edits behind the cursor, held-space swipes
+arriving together, line rollover on Space after the last word or Return, one
+batch per finished line, and words per minute. `DrillUploaderTests` cover the
+disk outbox (saved before sending, reloaded on launch, deleted on 2xx or a final
+4xx), the receiver's refusal reason, giving up on an unreadable log instead of
+retrying forever, the summary headline and live counter, live log reads that
+skip a half-written line, and two-thumb overlaps keeping every touch in one word. `DrillAutoSendTests` pin both
 policy digests, check that only auto-sent prompt drills carry the v2 policy, and
 split a swipe-heavy batch under the envelope limit with the real encoders.
 `ResearchSieveTests` check that `vocabulary.json` is byte-for-byte the encoder's
@@ -301,8 +330,9 @@ table for every pack word, with no unknown targets.
 
 `HEXResearchUITests` launch with `--research-reset` and a faked keyboard state
 (`--snap-state`). They check that the checklist shows only the missing step,
-that a ready keyboard goes straight to training, that Space and Return advance
-words across sentences with no next button, that Done shows the summary and Keep
+that a ready keyboard goes straight to training, that a whole sentence typed into
+one field counts word by word and rolls into the next on Space after its last
+word (a skipped word left out) with no next button, that Done shows the summary and Keep
 going starts the next session, and that a typed setup link
 still needs the confirmation (Cancel exits without saving). The checked-in
 visual references are `HEXResearchUITests/Goldens/research-setup-checklist.png`,

@@ -3,8 +3,9 @@ import SwiftUI
 import UIKit
 
 /// The research app's one screen: a setup checklist until the keyboard is on, then pick a
-/// pack and type. Typing is one endless stream: Space moves word to word and sentence to
-/// sentence until Done. With a receiver connected and auto-send on, finished words upload
+/// pack and type. Typing is one endless stream: each sentence is typed whole into one field
+/// (Backspace crosses spaces), and Space after its last word, or Return, rolls on to the next
+/// until Done. With a receiver connected and auto-send on, finished words upload
 /// in the background while you keep going; otherwise Done opens a review before anything
 /// is sent. A real system text input: no replica keyboard or synthesized touch measurements.
 struct TypingLabView: View {
@@ -55,9 +56,6 @@ struct TypingLabView: View {
     @State private var autoSends = false
     @State private var vocabulary: PromptDrill.Vocabulary?
     @State private var input = ""
-    /// When `input` last changed without committing: where a word ends when the next one
-    /// arrives with its space, so the next word's touches stay out of its window.
-    @State private var lastEditMS: Double = 0
     @State private var uploader = DrillUploader()
     @State private var finished: Finished?
     @State private var review: Review?
@@ -128,13 +126,18 @@ struct TypingLabView: View {
                 }
             }
             .onOpenURL(perform: openSetupLink)
-            .onAppear { uploader.onSent = recordSent }
+            .onAppear {
+                uploader.onSent = recordSent
+                // Drops a previous launch couldn't finish sending.
+                if willAutoSend { uploader.resume() }
+            }
             .onChange(of: scenePhase) { _, phase in
                 // Leaving the app ends the session; its words still go out.
                 if phase == .background, stage == .typing { finish() }
                 if phase == .active {
                     logsOn = TypingLogSettings().isEnabled
                     refreshReceiver()
+                    if willAutoSend { uploader.resume() }
                 }
             }
         }
@@ -297,10 +300,11 @@ struct TypingLabView: View {
     @ViewBuilder
     private var typing: some View {
         if let stream {
+            let states = stream.wordStates()
             VStack(alignment: .leading, spacing: 0) {
                 typingBar(stream).padding(.top, 6)
                 Spacer(minLength: 12)
-                Text(lineText(stream))
+                Text(lineText(stream, states))
                     .font(.system(size: 30, weight: .medium, design: .rounded))
                     .lineSpacing(8)
                     .fixedSize(horizontal: false, vertical: true)
@@ -322,31 +326,28 @@ struct TypingLabView: View {
                     .accessibilityLabel("Next: \(stream.nextLine.joined(separator: " "))")
                     .accessibilityIdentifier("research-next-line")
                 Spacer(minLength: 16)
+                // One field for the whole line: Backspace crosses spaces, and the keyboard
+                // sees the words before the cursor as it would in Messages.
                 TextField("", text: $input,
                           prompt: Text(stream.words == 0 ? "Start typing" : "").foregroundStyle(HexTheme.textFaint),
                           axis: .vertical)
-                    .lineLimit(1)
+                    .lineLimit(1...3)
                     .focused($focused)
                     .textInputAutocapitalization(.never)
                     .font(.system(size: 22, weight: .regular, design: .rounded))
                     .foregroundStyle(HexTheme.textBase)
                     .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
                     .frame(minHeight: 48)
                     .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .accessibilityLabel("Type the highlighted word with Hex Research Keyboard")
+                    .accessibilityLabel("Type the sentence with Hex Research Keyboard")
                     .accessibilityIdentifier("research-input")
                     .padding(.bottom, 10)
             }
             .padding(.horizontal, HexTheme.pageMargin + 4)
-            // Space or Return commits the word, and so does the next swipe arriving with it.
             .onChange(of: input) { _, text in
                 guard stage == .typing else { return }
-                if !text.isEmpty { self.stream?.noteInput(at: nowMS) }
-                guard let next = ResearchFlow.commitment(text) else {
-                    lastEditMS = nowMS
-                    return
-                }
-                commit(text, at: next.rest.isEmpty ? nowMS : lastEditMS)
+                type(text)
             }
             .task {
                 focused = true
@@ -358,24 +359,21 @@ struct TypingLabView: View {
 
     private func typingBar(_ stream: ResearchFlow.Stream) -> some View {
         let stats = uploader.stats(session)
-        let waitingOffline = autoSends && uploader.offline && stats.waitingBatches > 0
+        let status = autoSends ? stats.pill(offline: uploader.offline) : nil
+        // Warm only when something needs a look: offline, refused, or nothing capturing.
+        let warns = autoSends && ((uploader.offline && stats.waitingBatches > 0) || stats.refusedBatches > 0
+                                  || (stats.skippedWords > 0 && stats.sentWords == 0))
         return HStack(spacing: 10) {
             HStack(spacing: 6) {
-                if autoSends && uploader.working {
-                    ProgressView().controlSize(.mini).tint(HexTheme.textMuted)
-                }
                 Text(stream.words == 1 ? "1 word" : "\(stream.words) words")
-                if autoSends {
+                if let status {
                     Text("·")
-                    Text(waitingOffline ? "\(stats.waitingBatches) queued" : "\(stats.sentBatches) sent")
-                    if !waitingOffline && stats.sentBatches > 0 {
-                        Image(systemName: "checkmark").font(.caption2.weight(.bold))
-                    }
+                    Text(status)
                 }
             }
             .font(.footnote.weight(.medium))
             .monospacedDigit()
-            .foregroundStyle(waitingOffline ? HexTheme.warmMic : HexTheme.textMuted)
+            .foregroundStyle(warns ? HexTheme.warmMic : HexTheme.textMuted)
             .padding(.horizontal, 11)
             .frame(height: 28)
             .background(Color.white.opacity(0.07), in: Capsule())
@@ -397,19 +395,26 @@ struct TypingLabView: View {
         }
     }
 
-    /// The current line: typed words dimmed (a miss faintly warm), the active word bright
-    /// and underlined, the rest waiting.
-    private func lineText(_ stream: ResearchFlow.Stream) -> AttributedString {
+    /// The current line: typed words dimmed (a miss faintly warm), a skipped word struck
+    /// through and faint so it's clear the highlight stayed on the word being typed, the
+    /// active word bright and underlined, the rest waiting.
+    private func lineText(_ stream: ResearchFlow.Stream, _ states: [ResearchFlow.Stream.WordState]) -> AttributedString {
         var text = AttributedString()
         for (index, word) in stream.line.enumerated() {
             if index > 0 { text += AttributedString(" ") }
             var run = AttributedString(word)
-            if index < stream.wordIndex {
-                run.foregroundColor = stream.lineMatches[index] ? HexTheme.textFaint : HexTheme.warmMic.opacity(0.38)
-            } else if index == stream.wordIndex {
+            switch states[index] {
+            case .matched:
+                run.foregroundColor = HexTheme.textFaint
+            case .missed:
+                run.foregroundColor = HexTheme.warmMic.opacity(0.38)
+            case .skipped:
+                run.foregroundColor = HexTheme.warmMic.opacity(0.26)
+                run.strikethroughStyle = Text.LineStyle(pattern: .solid, color: HexTheme.warmMic.opacity(0.3))
+            case .active:
                 run.foregroundColor = HexTheme.textBase
                 run.underlineStyle = Text.LineStyle(pattern: .solid, color: HexTheme.textMuted)
-            } else {
+            case .waiting:
                 run.foregroundColor = HexTheme.textMuted
             }
             text += run
@@ -467,9 +472,7 @@ struct TypingLabView: View {
     }
 
     private func headline(_ finished: Finished, _ stats: DrillUploader.Stats) -> String {
-        if finished.autoSends {
-            return stats.waitingBatches > 0 ? "Sending the last words…" : "Session sent"
-        }
+        if finished.autoSends { return stats.headline(offline: uploader.offline) }
         if case .ready(let item) = review, reviewSentParts == item.parts.count { return "Session sent" }
         return "Session complete"
     }
@@ -482,20 +485,15 @@ struct TypingLabView: View {
                     if stats.waitingBatches > 0 && !uploader.offline {
                         ProgressView().controlSize(.mini).tint(HexTheme.textMuted)
                     }
-                    Text(batchLine(stats))
-                        .foregroundStyle(stats.waitingBatches > 0 && uploader.offline ? HexTheme.warmMic
-                                         : stats.waitingBatches == 0 && stats.sentBatches > 0 ? HexTheme.success
-                                         : HexTheme.textMuted)
+                    if let line = batchLine(stats) {
+                        Text(line)
+                            .foregroundStyle(stats.waitingBatches > 0 && uploader.offline ? HexTheme.warmMic
+                                             : stats.waitingBatches == 0 && stats.sentBatches > 0 ? HexTheme.success
+                                             : HexTheme.textMuted)
+                    }
                 }
-                if stats.refusedBatches > 0 {
-                    Text(stats.refusal == 0
-                         ? "Uploads aren’t set up, so \(plural(stats.refusedBatches, "batch", "batches")) weren’t sent."
-                         : "The receiver refused \(plural(stats.refusedBatches, "batch", "batches")) (HTTP \(stats.refusal ?? 0)). It must pin the drill policy shown in Settings.")
-                        .foregroundStyle(HexTheme.danger)
-                }
-                if stats.skippedWords > 0 {
-                    Text("\(plural(stats.skippedWords, "word", "words")) had no readable touches from Hex Research Keyboard.")
-                        .foregroundStyle(HexTheme.textFaint)
+                ForEach(stats.problems, id: \.self) { problem in
+                    Text(problem).foregroundStyle(stats.refusedBatches > 0 ? HexTheme.danger : HexTheme.textMuted)
                 }
             }
         } else {
@@ -519,10 +517,10 @@ struct TypingLabView: View {
         }
     }
 
-    private func batchLine(_ stats: DrillUploader.Stats) -> String {
-        let sent = "\(plural(stats.sentBatches, "batch", "batches")) sent"
-        guard stats.waitingBatches > 0 else { return stats.sentBatches > 0 ? sent + " ✓" : "Nothing to send" }
-        if uploader.offline { return "\(sent) · \(stats.waitingBatches) waiting for a connection, retrying" }
+    private func batchLine(_ stats: DrillUploader.Stats) -> String? {
+        let sent = "\(plural(stats.sentWords, "word", "words")) sent"
+        guard stats.waitingBatches > 0 else { return stats.sentBatches > 0 ? sent + " ✓" : nil }
+        if uploader.offline { return "\(sent) · \(stats.waitingBatches) saved, sending when you’re back online" }
         return "\(sent) · sending \(stats.waitingBatches) more"
     }
 
@@ -558,20 +556,24 @@ struct TypingLabView: View {
         review = nil
         reviewSentParts = 0
         input = ""
-        lastEditMS = nowMS
         session = UUID()
         autoSends = willAutoSend
-        stream = ResearchFlow.Stream(pack: pack, split: split, startMS: lastEditMS)
+        #if DEBUG
+        stream = ResearchFlow.dealsInOrder
+            ? ResearchFlow.Stream(pack: pack, split: split, startMS: nowMS, seed: 1, shuffle: false)
+            : ResearchFlow.Stream(pack: pack, split: split, startMS: nowMS)
+        #else
+        stream = ResearchFlow.Stream(pack: pack, split: split, startMS: nowMS)
+        #endif
         stage = .typing
         focused = true
     }
 
-    /// Closes the current word's window at `endMS` and keeps any next word that came with it.
-    private func commit(_ text: String, at endMS: Double) {
-        guard var current = stream, let vocabulary, let next = ResearchFlow.commitment(text) else { return }
-        guard current.commit(next.word, vocabulary: vocabulary, at: endMS) else { return }
-        lastEditMS = endMS
-        input = next.rest
+    /// Follows the field after every edit. A finished line leaves for upload at once, and the
+    /// field keeps only what came in after its last word.
+    private func type(_ text: String) {
+        guard var current = stream, let vocabulary else { return }
+        let carry = current.type(text, vocabulary: vocabulary, at: nowMS)
         if autoSends {
             while let batch = current.takeBatch() {
                 uploader.enqueue(batch, session: session, split: current.split, vocabulary: vocabulary)
@@ -582,32 +584,40 @@ struct TypingLabView: View {
         } else {
             stream = current
         }
+        if let carry, carry != input { input = carry }
     }
 
     /// Ends the session: dismissing the keyboard flushes its logger, then whatever's left
     /// goes out in the background, or into one review when auto-send is off.
     private func finish() {
         guard stage == .typing, var current = stream, let vocabulary else { return }
+        let id = session, sends = autoSends, split = current.split
+        // Before anything waits: iOS suspends an app moments after it leaves the screen, and
+        // the last words still have to be read from the log, encoded and sent.
+        if sends { uploader.holdBackground() }
+        let batches = current.takeRest(vocabulary: vocabulary)
+        stream = current
         focused = false
         input = ""
-        let batches = current.takeRest()
-        stream = current
         guard current.words > 0 else {
             stage = .idle
+            if sends { uploader.finish(id) }
             return
         }
-        let id = session, sends = autoSends, split = current.split
         finished = Finished(session: id, pack: current.pack.title, words: current.words,
                             accuracy: current.accuracy, wordsPerMinute: current.wordsPerMinute, autoSends: sends)
         review = sends ? nil : .reading
         stage = .summary
+        if sends {
+            // Queued now, so the summary counts them; each still waits for its words to reach the log.
+            for batch in batches {
+                uploader.enqueue(batch, session: id, split: split, vocabulary: vocabulary)
+            }
+        }
         Task {
             // TypingLogger writes on dismiss; give its serial writer a turn.
             try? await Task.sleep(for: .milliseconds(400))
             if sends {
-                for batch in batches {
-                    uploader.enqueue(batch, session: id, split: split, vocabulary: vocabulary)
-                }
                 uploader.finish(id)
                 return
             }

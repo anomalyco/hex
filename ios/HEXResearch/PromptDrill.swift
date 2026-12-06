@@ -21,7 +21,7 @@ nonisolated enum PromptDrill {
     // Independently authored, non-sensitive prompts. Holdout words never enter a training pack,
     // in this pack or any other. Sentences avoid punctuation so Space alone moves on.
     static let packs: [Pack] = [
-        .init(id: "sentences", title: "Sentences", hint: "Type each sentence naturally. Space moves on.", sentences: true,
+        .init(id: "sentences", title: "Sentences", hint: "Type each sentence naturally. Space after the last word moves on.", sentences: true,
               train: [
                 "the quick brown fox can jump over the fence",
                 "we should grab coffee before the meeting tomorrow morning",
@@ -199,10 +199,16 @@ nonisolated enum PromptDrill {
         var language: KeyboardTouchPayload.Language?
         var origin: Double?
         var previousLanguage: KeyboardTouchPayload.LanguageCode?
+        let boundaries = ResearchSieve.Boundaries(raw)
         for attempt in attempts {
             guard vocabulary.words.indices.contains(attempt.targetIdx), attempt.targetIdx > 0,
                   vocabulary.words.indices.contains(attempt.committedIdx) else { throw ResearchSieve.Failure.invalid }
-            let options = ResearchSieve.Options(device: device, startMS: attempt.startMS, endMS: attempt.endMS, latestSession: true)
+            var options = ResearchSieve.Options(device: device, startMS: attempt.startMS, endMS: attempt.endMS, latestSession: true)
+            // A word runs from the Space that ended the word before to the Space that ends it,
+            // so the next word's first key, down before this word's Space lifts, is never lost.
+            let start = boundaries.snap(attempt.startMS)
+            options.gestureStartMS = start
+            options.gestureEndMS = max(boundaries.snap(attempt.endMS, after: start), start)
             let payload = try ResearchSieve.convert(raw, options: options)
             let selected = try ResearchSieve.selected(raw, options: options)
             guard let first = selected.first(where: { $0.type == "touch" && $0.phase == .began }) else {
@@ -211,7 +217,9 @@ nonisolated enum PromptDrill {
             let clock = try ResearchSieve.clock(first)
             if origin == nil { origin = clock }
             let relativeBase = try ResearchSieve.count(clock - origin!)
-            if let previous = events.last?.touches.last, relativeBase < previous.tRelMs {
+            // Words start in order. Two thumbs overlap, so a word's first key may come down
+            // before the last word's Space lifts: that's real typing, not a reason to drop it.
+            if let previous = events.last?.touches.first, relativeBase < previous.tRelMs {
                 throw ResearchSieve.Failure.invalid
             }
             let swipeRows = selected.filter { $0.type == "ui" && $0.action == "swipe_end" && !($0.readings ?? []).isEmpty }

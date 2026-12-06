@@ -98,7 +98,7 @@ final class TypingLabUITests: XCTestCase {
 
     @MainActor
     func testSpaceAloneKeepsTheStreamGoingUntilDone() throws {
-        let app = launch(["--snap-state", "research-ready", "--research-skip-upload"])
+        let app = launch(["--snap-state", "research-ready", "--research-skip-upload", "--research-ordered"])
         let start = app.buttons["research-start"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
         XCTAssertTrue(app.buttons["Sentences"].isSelected, "Sentences is the default pack.")
@@ -113,15 +113,18 @@ final class TypingLabUITests: XCTestCase {
 
         let input = app.descendants(matching: .any)["research-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
+        // The whole sentence goes in one field; the count moves word by word.
         input.typeText("the ")
         XCTAssertTrue(wait(progress, labelStartsWith: "1 word"))
-        input.typeText("quick\n")
-        XCTAssertTrue(wait(progress, labelStartsWith: "2 words"))
-        input.typeText("brown fox ")
+        input.typeText("quick brown fox ")
         XCTAssertTrue(wait(progress, labelStartsWith: "4 words"))
         attach(app, "research-typing")
-        // Sentences run 6 to 10 words: twelve words always cross into the next one.
-        for word in ["can", "jump", "over", "the", "fence", "we", "should", "grab"] { input.typeText(word + " ") }
+        // Space after the last word rolls into the next sentence.
+        input.typeText("can jump over the fence ")
+        XCTAssertTrue(wait(progress, labelStartsWith: "9 words"))
+        XCTAssertTrue(element(app, labelContaining: "we should grab coffee").waitForExistence(timeout: 5))
+        // A skipped word is left out without shifting the rest onto the wrong targets.
+        input.typeText("we should coffee ")
         XCTAssertTrue(wait(progress, labelStartsWith: "12 words"))
         XCTAssertTrue(app.staticTexts["research-prompt"].exists)
 
