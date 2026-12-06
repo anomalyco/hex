@@ -10,7 +10,8 @@ import Foundation
 /// Ultra. Both load from the App Group (`SpeechModelStore`), after the keyboard's first frame
 /// and launch work (`warmUp`), and stay loaded while the keyboard's process lives, until a
 /// memory warning. The first load compiles the model for the Neural Engine (17 s for V2, 12 s
-/// for Ultra on an iPhone 17 Pro); dictation never waits for it. Whenever the experiment is off
+/// for Ultra on an iPhone 17 Pro on FluidAudio 0.15.5; re-measure on 0.18.x); dictation never
+/// waits for it. Whenever the experiment is off
 /// or the model isn't loaded, on the Neural Engine and within the keyboard's memory
 /// (`KeyboardParakeetBudget`), `KeyboardTranscription` uses Apple's speech recognition,
 /// exactly as with the experiment off.
@@ -23,7 +24,7 @@ final class KeyboardParakeet {
         /// BCP 47: the language the text goes through Hex's steps in.
         let language: String
 
-        var directory: URL { multilingual ? SpeechModelStore.parakeetUltra : SpeechModelStore.parakeetV2 }
+        var directory: URL { multilingual ? SpeechModelStore.availableParakeetUltra : SpeechModelStore.parakeetV2 }
         var engineName: String { multilingual ? "Parakeet Ultra (keyboard)" : "Parakeet V2 (keyboard)" }
         var label: String { multilingual ? "parakeet-ultra" : "parakeet-v2" }
     }
@@ -57,12 +58,13 @@ final class KeyboardParakeet {
     /// A load past this is logged; it goes on, and Hex's row stops saying it's getting ready.
     static let loadPatience: TimeInterval = 180
     /// Evidence the model is on the Neural Engine: the keyboard's Neural Engine memory, which
-    /// rose 468 MB (V2) and 607 MB (Ultra) on the iPhone 17 Pro.
+    /// rose 468 MB (V2) and 607 MB (Ultra) on the iPhone 17 Pro (measured on FluidAudio 0.15.5;
+    /// re-measure on a physical iPhone on 0.18.5).
     static let neuralEngineEvidence = 100 * KeyboardParakeetBudget.megabyte
     /// After a memory warning, no new load in this process for this long.
     static let reloadAfterWarning: TimeInterval = 300
-    /// A load this long compiled the model: on an iPhone 17 Pro a load Core ML had compiled
-    /// before took 0.3 s, one that compiled 11.6 s (Ultra) to 16.5 s (V2).
+    /// A load this long compiled the model: on an iPhone 17 Pro on FluidAudio 0.15.5 a load
+    /// Core ML had compiled before took 0.3 s, one that compiled 11.6 s (Ultra) to 16.5 s (V2).
     static let compilingLoad: TimeInterval = 5
 
     /// The model the keyboard would transcribe with, or nil for Apple's speech recognition,
@@ -341,8 +343,12 @@ final class KeyboardParakeet {
         return manager
     }
 
+    /// Mirrors `AsrModels.loadLocal(from:version:)` with `AsrModelVersion.ultra` / `.v2`,
+    /// checking `Task.checkCancellation()` before each `.mlmodelc` bundle so a memory warning
+    /// during encoder compilation stops before loading the decoder and joint.
     nonisolated private static func loadModels(_ choice: Choice) throws -> AsrModels {
         let directory = choice.directory
+        let version: AsrModelVersion = choice.multilingual ? .ultra : .v2
         func model(_ name: String, _ units: MLComputeUnits) throws -> MLModel {
             try Task.checkCancellation()
             let configuration = AsrModels.defaultConfiguration()
@@ -358,6 +364,9 @@ final class KeyboardParakeet {
         for (key, token) in (try JSONSerialization.jsonObject(with: data) as? [String: String]) ?? [:] {
             if let id = Int(key) { vocabulary[id] = token }
         }
+        guard (0..<version.blankId).allSatisfy({ vocabulary[$0] != nil }) else {
+            throw AsrModelsError.loadingFailed("Local vocabulary must contain every token before the blank ID")
+        }
         let configuration = AsrModels.defaultConfiguration()
         return AsrModels(
             encoder: encoder,
@@ -366,7 +375,7 @@ final class KeyboardParakeet {
             joint: joint,
             configuration: configuration,
             vocabulary: vocabulary,
-            version: choice.multilingual ? .v3 : .v2
+            version: version
         )
     }
 

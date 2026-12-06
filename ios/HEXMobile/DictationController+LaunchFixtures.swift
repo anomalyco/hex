@@ -289,15 +289,8 @@ extension DictationController {
         case "downloading":
             multilingualDownload.applyFixture(share: 0.42)
         case "ready":
-            // Files of the right sizes (sparse), so it reads as on the iPhone; nothing loads them.
-            for file in ParakeetUltraModel.files {
-                let url = ParakeetUltraModel.directory.appendingPathComponent(file.path)
-                try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-                FileManager.default.createFile(atPath: url.path, contents: nil)
-                let handle = try? FileHandle(forWritingTo: url)
-                try? handle?.truncate(atOffset: UInt64(file.size))
-                try? handle?.close()
-            }
+            // Minimal load-ready bundles, so it reads as on the iPhone; nothing loads them.
+            try? ParakeetUltraModel.writeStubCompleteModel()
             KeyboardParakeetSettings().setKeyboardState(.ready, multilingual: true)
         default:
             startMultilingualDownloadIfWanted()
