@@ -71,7 +71,7 @@ final class ThumbOffsetBenchmarkTests: XCTestCase {
         target.autocapitalizationType = UITextAutocapitalizationType.none
         let store = LearnedWordsStore(defaults: defaults)
         let autocorrect = AutocorrectEngine(checker: sharedChecker, learnedWords: store)
-        let engine = FullKeyboardEngine(target: target, autocorrect: autocorrect)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
         engine.width = width
         engine.orientation = orientation
         engine.horizontalInset = horizontalInset

@@ -26,7 +26,7 @@ final class FullKeyboardEngineTests: XCTestCase {
         target = FixtureTextTarget()
         target.autocapitalizationType = UITextAutocapitalizationType.none
         let ac = AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
-        engine = FullKeyboardEngine(target: target, autocorrect: ac)
+        engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: ac)
         engine.width = 393
         engine.clock = { [unowned self] in self.now }
         engine.configureForField()
@@ -81,6 +81,7 @@ final class FullKeyboardEngineTests: XCTestCase {
         let field = FixtureTextTarget(text: text)
         field.autocapitalizationType = UITextAutocapitalizationType.none
         let keys = FullKeyboardEngine(
+            suggestionExecution: .immediate,
             target: field,
             autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
         )
@@ -122,7 +123,7 @@ final class FullKeyboardEngineTests: XCTestCase {
         target.autocapitalizationType = UITextAutocapitalizationType.none
         target.smartQuotesType = quotes
         target.smartDashesType = dashes
-        engine = FullKeyboardEngine(target: target, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
+        engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
         engine.width = 393
         engine.clock = { [unowned self] in self.now }
         engine.language = language
@@ -137,6 +138,7 @@ final class FullKeyboardEngineTests: XCTestCase {
         let field = target ?? FixtureTextTarget(text: text)
         field.autocapitalizationType = UITextAutocapitalizationType.none
         let keys = FullKeyboardEngine(
+            suggestionExecution: .immediate,
             target: field,
             autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
         )
@@ -860,6 +862,7 @@ final class FullKeyboardEngineTests: XCTestCase {
             let padField = FixtureTextTarget()
             padField.keyboardType = .numberPad
             let padEngine = FullKeyboardEngine(
+                suggestionExecution: .immediate,
                 target: padField,
                 autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
             )

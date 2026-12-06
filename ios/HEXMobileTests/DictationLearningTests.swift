@@ -471,7 +471,7 @@ final class TypingJournalLearningTests: XCTestCase {
             correction(.undone, "Bob", "bpb"),
         ])
         XCTAssertEqual(learning.typos, ["thw": "the"], "completions, single fixes, and two-way typos aren't learned")
-        XCTAssertEqual(learning.rejected, ["kit"])
+        XCTAssertEqual(learning.rejected, ["kit", "bpb"])
     }
 
     /// TestFlight (build 142): Learn how I type listed "Sunda → Saturday" beside real fixes, a
@@ -515,6 +515,7 @@ final class TypingJournalLearningTests: XCTestCase {
         let wordsDefaults = UserDefaults(suiteName: suiteName + "-words")!
         defer { wordsDefaults.removePersistentDomain(forName: suiteName + "-words") }
         let engine = FullKeyboardEngine(
+            suggestionExecution: .immediate,
             target: target,
             autocorrect: AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: wordsDefaults))
         )

@@ -216,7 +216,7 @@ extension FullKeyboardEngineTests {
         for mark in [",", ".", "!", "?", ";", ":", ")", "\""] {
             target = FixtureTextTarget()
             target.autocapitalizationType = UITextAutocapitalizationType.none
-            engine = FullKeyboardEngine(target: target, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
+            engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
             engine.width = 393
             engine.clock = { [unowned self] in self.now }
             engine.configureForField()
@@ -254,7 +254,7 @@ extension FullKeyboardEngineTests {
         for language in [KeyboardLanguage.french, .frenchCanadian, .frenchSwiss] {
             target = FixtureTextTarget()
             target.autocapitalizationType = UITextAutocapitalizationType.none
-            engine = FullKeyboardEngine(target: target, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
+            engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
             engine.width = 393
             engine.clock = { [unowned self] in self.now }
             engine.language = language

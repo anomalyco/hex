@@ -85,7 +85,7 @@ final class ModernVocabularyAndGaussiansTests: XCTestCase {
         let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
         ac.contextModel = model
         ac.decoder = TypingDecoder(model: model)
-        let engine = FullKeyboardEngine(target: target, autocorrect: ac)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: ac)
         engine.width = 402
         engine.letterOdds = model
         var now: TimeInterval = 500
