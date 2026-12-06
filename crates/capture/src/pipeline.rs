@@ -80,14 +80,12 @@ pub struct StageTimings {
     pub transcribe_ms: Option<u64>,
 }
 
-/// Pre-rendered keyframe visuals and encoded PNGs computed while transcription is running.
+/// Pre-rendered keyframe PNGs and a WebP sheet computed while transcription is running.
 pub struct PreparedVisuals {
     pub keyframes: Vec<model::Keyframe>,
     pub autocrop: Option<model::AutocropInfo>,
-    pub contact_sheet_png: Vec<u8>,
+    pub contact_sheet_webp: Vec<u8>,
     pub frame_pngs: Vec<(String, Vec<u8>)>,
-    pub full_sheet_png: Option<Vec<u8>>,
-    pub full_frame_pngs: Vec<(String, Vec<u8>)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -105,7 +103,7 @@ pub fn prepare_visuals(
     if selected.is_empty() {
         return None;
     }
-    let (mut annotated_frames, mut cropped) = autocrop::annotate_and_crop(
+    let (mut annotated_frames, autocrop) = autocrop::annotate_and_crop(
         selected,
         baseline,
         crop_settings,
@@ -119,18 +117,9 @@ pub fn prepare_visuals(
     );
     let keyframes: Vec<model::Keyframe> =
         annotated_frames.iter().map(|(kf, _)| kf.clone()).collect();
-    let (full_sheet, contact_sheet) = std::thread::scope(|scope| {
-        let full_handle = cropped.as_ref().map(|(_, full)| {
-            scope.spawn(|| render::render_contact_sheet_for_duration(duration_ms, full))
-        });
-        let sheet = render::render_contact_sheet_for_duration(duration_ms, &annotated_frames);
-        (full_handle.and_then(|h| h.join().ok()), sheet)
-    });
+    let contact_sheet = render::render_contact_sheet_for_duration(duration_ms, &annotated_frames);
     render::stamp_keyframe_badges(&mut annotated_frames);
-    if let Some((_, full)) = &mut cropped {
-        render::stamp_keyframe_badges(full);
-    }
-    let contact_sheet_png = render::encode_png(&contact_sheet).ok()?;
+    let contact_sheet_webp = crate::contact_sheet::encode(&contact_sheet).ok()?;
     let frame_pngs: Vec<(String, Vec<u8>)> = std::thread::scope(|scope| {
         let workers: Vec<_> = annotated_frames
             .iter()
@@ -143,38 +132,11 @@ pub fn prepare_visuals(
             .map(|w| w.join().ok().flatten())
             .collect::<Option<Vec<_>>>()
     })?;
-    let (autocrop, full_sheet_png, full_frame_pngs) = match (cropped, full_sheet) {
-        (Some((info, full)), Some(sheet)) => {
-            let sheet_png = render::encode_png(&sheet).ok()?;
-            let full_pngs: Vec<(String, Vec<u8>)> = std::thread::scope(|scope| {
-                let workers: Vec<_> = full
-                    .iter()
-                    .map(|(kf, frame)| {
-                        scope.spawn(move || {
-                            let name = std::path::Path::new(&kf.file)
-                                .file_name()
-                                .and_then(|n| n.to_str())?
-                                .to_owned();
-                            render::encode_png(frame).ok().map(|b| (name, b))
-                        })
-                    })
-                    .collect();
-                workers
-                    .into_iter()
-                    .map(|w| w.join().ok().flatten())
-                    .collect::<Option<Vec<_>>>()
-            })?;
-            (Some(info), Some(sheet_png), full_pngs)
-        }
-        _ => (None, None, Vec::new()),
-    };
     Some(PreparedVisuals {
         keyframes,
         autocrop,
-        contact_sheet_png,
+        contact_sheet_webp,
         frame_pngs,
-        full_sheet_png,
-        full_frame_pngs,
     })
 }
 
@@ -358,7 +320,7 @@ pub fn finalize_capture_bundle_with_flags(
 
 /// Fast-path finalizer for plain video clips (Screenshots `⌘⇧5`): waits for the movie and
 /// transcribes narration in parallel, skipping candidate selection, autocrop, keyframe decoding,
-/// and PNG contact-sheet generation. Returns an error if the movie did not finish cleanly.
+/// and WebP contact-sheet generation. Returns an error if the movie did not finish cleanly.
 pub fn finalize_clip_bundle(
     bundle_dir: &Path,
     target: TargetInfo,
@@ -760,8 +722,6 @@ pub fn build_bundle_from_parts(
         Prepared(PreparedVisuals),
         Rendered {
             annotated: Vec<(model::Keyframe, RgbaFrame)>,
-            cropped: Option<(model::AutocropInfo, Vec<(model::Keyframe, RgbaFrame)>)>,
-            full_sheet: Option<RgbaFrame>,
             contact_sheet: RgbaFrame,
         },
     }
@@ -819,7 +779,7 @@ pub fn build_bundle_from_parts(
             None if target.mode == CaptureMode::Display => Some(autocrop::Settings::default()),
             None => None,
         };
-        let (mut annotated_frames, mut cropped) = autocrop::annotate_and_crop(
+        let (mut annotated_frames, autocrop) = autocrop::annotate_and_crop(
             selected,
             baseline.as_ref(),
             crop_settings.as_ref(),
@@ -835,19 +795,10 @@ pub fn build_bundle_from_parts(
             annotated_frames.iter().map(|(kf, _)| kf.clone()).collect();
         let annotated_at = std::time::Instant::now();
 
-        let (full_sheet, contact_sheet) = std::thread::scope(|scope| {
-            let full_handle = cropped.as_ref().map(|(_, full)| {
-                scope.spawn(|| render::render_contact_sheet_for_duration(duration_ms, full))
-            });
-            let sheet = render::render_contact_sheet_for_duration(duration_ms, &annotated_frames);
-            (full_handle.map(|h| h.join().unwrap()), sheet)
-        });
+        let contact_sheet =
+            render::render_contact_sheet_for_duration(duration_ms, &annotated_frames);
         render::stamp_keyframe_badges(&mut annotated_frames);
-        if let Some((_, full)) = &mut cropped {
-            render::stamp_keyframe_badges(full);
-        }
         let rendered_at = std::time::Instant::now();
-        let autocrop = cropped.as_ref().map(|(info, _)| info.clone());
         (
             keyframes,
             autocrop,
@@ -856,8 +807,6 @@ pub fn build_bundle_from_parts(
             rendered_at,
             BundleOutput::Rendered {
                 annotated: annotated_frames,
-                cropped,
-                full_sheet,
                 contact_sheet,
             },
         )
@@ -890,7 +839,7 @@ pub fn build_bundle_from_parts(
         marks,
         events,
         keyframes,
-        contact_sheet: "contact-sheet.png".into(),
+        contact_sheet: "contact-sheet.webp".into(),
         video: video_rel,
         video_offset_ms: extras.video_offset_ms,
         audio: audio_rel,
@@ -927,21 +876,10 @@ pub fn build_bundle_from_parts(
             }
             crate::routing::undo::write_private(
                 &bundle_dir.join(&bundle.contact_sheet),
-                &prep.contact_sheet_png,
+                &prep.contact_sheet_webp,
             )?;
             for (rel, bytes) in &prep.frame_pngs {
                 crate::routing::undo::write_private(&bundle_dir.join(rel), bytes)?;
-            }
-            if let (Some(info), Some(full_sheet_png)) = (&bundle.autocrop, &prep.full_sheet_png) {
-                let full_dir = bundle_dir.join(&info.full_frames);
-                std::fs::create_dir_all(&full_dir)?;
-                crate::routing::undo::write_private(
-                    &bundle_dir.join(&info.full_contact_sheet),
-                    full_sheet_png,
-                )?;
-                for (name, bytes) in &prep.full_frame_pngs {
-                    crate::routing::undo::write_private(&full_dir.join(name), bytes)?;
-                }
             }
             crate::routing::undo::write_private(
                 &bundle_dir.join("summary.md"),
@@ -951,31 +889,9 @@ pub fn build_bundle_from_parts(
         }
         BundleOutput::Rendered {
             annotated,
-            cropped,
-            full_sheet,
             contact_sheet,
         } => {
-            std::thread::scope(|scope| -> Result<()> {
-                let full_write = match (&cropped, &full_sheet) {
-                    (Some((info, full)), Some(sheet)) => Some(
-                        scope.spawn(|| autocrop::write_full_frames(bundle_dir, info, full, sheet)),
-                    ),
-                    _ => None,
-                };
-                let written = capture::write_bundle_files(
-                    bundle_dir,
-                    &bundle,
-                    &annotated,
-                    &contact_sheet,
-                    &summary,
-                );
-                if let Some(handle) = full_write {
-                    handle
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("Full-frame writer panicked"))??;
-                }
-                written
-            })?;
+            capture::write_bundle_files(bundle_dir, &bundle, &annotated, &contact_sheet, &summary)?;
             // Last, once everything else is on disk: a bundle with a manifest is complete.
             capture::publish_manifest(bundle_dir, &bundle)?;
         }

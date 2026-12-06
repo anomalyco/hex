@@ -98,7 +98,7 @@ fn run_hand_off(how: HandOff, bundle: &Path) -> anyhow::Result<()> {
             let (dir, loaded) = scrawl_capture::handoff::load_bundle(bundle)?;
             let summary = scrawl_capture::sketch::summary_markdown(&loaded, &dir);
             let sheet = (!loaded.keyframes.is_empty())
-                .then(|| std::fs::read(dir.join(&loaded.contact_sheet)));
+                .then(|| scrawl_capture::contact_sheet::read_png(&dir.join(&loaded.contact_sheet)));
             with_linux_paster(|paster| {
                 match &sheet {
                     None => {}

@@ -536,14 +536,22 @@ fn watch_grant(capsule: CaptureCapsule, need: CaptureNeed) {
 /// the image cache's worker while this thread waits; `None` when neither
 /// reads or decodes.
 fn first_frame(images: &rune::ImageCache, bundle: &std::path::Path) -> Option<rune::Image> {
-    ["frames/frame-01.png", "contact-sheet.png"]
-        .into_iter()
-        .find_map(|name| {
-            let bytes = std::fs::read(bundle.join(name)).ok()?;
-            let image = images.load(bytes);
-            image.wait().ok()?;
-            Some(image)
-        })
+    let loaded = scrawl_capture::handoff::load_bundle(bundle).ok()?.1;
+    [
+        loaded
+            .keyframes
+            .first()
+            .map(|f| f.file.as_str())
+            .unwrap_or(""),
+        &loaded.contact_sheet,
+    ]
+    .into_iter()
+    .find_map(|name| {
+        let bytes = std::fs::read(bundle.join(name)).ok()?;
+        let image = images.load(bytes);
+        image.wait().ok()?;
+        Some(image)
+    })
 }
 
 /// Carries out a press or key on the capsule: Finish and Cancel end the

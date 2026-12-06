@@ -228,7 +228,7 @@ fn copy_loaded_bundle_to_clipboard(
     #[cfg(target_os = "windows")]
     if experiment("clipboardImage")
         && !bundle.keyframes.is_empty()
-        && let Ok(image) = fs::read(directory.join(&bundle.contact_sheet))
+        && let Ok(image) = crate::contact_sheet::read_png(&directory.join(&bundle.contact_sheet))
         && crate::win::clipboard::set_png_and_text(&image, Some(&summary)).is_ok()
     {
         return Ok(());
@@ -276,7 +276,7 @@ fn paste_loaded_bundle_image_and_text(
         std::thread::sleep(std::time::Duration::from_millis(20));
         return paste();
     }
-    let image = fs::read(&sheet_path).context("Could not read contact sheet")?;
+    let image = crate::contact_sheet::read_png(&sheet_path)?;
 
     crate::capture::wait_for_modifiers_released(350);
 

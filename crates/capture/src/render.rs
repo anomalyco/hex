@@ -2,6 +2,9 @@
 use crate::model::*;
 use crate::sketch::{FreehandOptions, freehand_outline, slice_laser_window, smooth_laser_points};
 use std::path::Path;
+mod mark_badges;
+mod sheet_layout;
+use sheet_layout::plan_contact_sheet_rows;
 
 type Color = [u8; 4];
 const RED: Color = [255, 59, 48, 255];
@@ -344,6 +347,7 @@ pub fn annotate_keyframe_in_place(
     events: &[InteractionEvent],
 ) {
     annotate_keyframe_marks_in_place(frame, keyframe, strokes, marks, events);
+    mark_badges::stamp(frame, [0.0, 0.0, frame.width as f32, frame.height as f32]);
     stamp_keyframe_badge_in_place(frame, keyframe);
 }
 
@@ -376,6 +380,7 @@ pub fn annotate_keyframe_marks_in_place(
     // A mark keyframe shows every mark drawn on its screen. Flags carry no ink, so a flagged
     // keyframe still shows the strokes of its moment.
     let shown = crate::sketch::marks_on(keyframe, marks);
+    frame.mark_badges = mark_badges::positions(&shown);
     for (index, stroke) in strokes.iter().enumerate() {
         if stroke.laser {
             continue;
@@ -383,6 +388,7 @@ pub fn annotate_keyframe_marks_in_place(
         let belongs = shown.iter().any(|m| m.strokes.contains(&index));
         let active = belongs
             || (shown.is_empty()
+                && !marks.iter().any(|m| m.strokes.contains(&index))
                 && stroke.t0 <= keyframe.t
                 && keyframe.t.saturating_sub(stroke.t1) <= MARK_GAP_MS);
         if !active {
@@ -504,6 +510,7 @@ pub fn stamp_keyframe_badge_in_place(frame: &mut RgbaFrame, keyframe: &Keyframe)
 
 pub fn stamp_keyframe_badges(frames: &mut [(Keyframe, RgbaFrame)]) {
     for (kf, frame) in frames {
+        mark_badges::stamp(frame, [0.0, 0.0, frame.width as f32, frame.height as f32]);
         stamp_keyframe_badge_in_place(frame, kf);
     }
 }
@@ -716,186 +723,11 @@ const SHEET_CHIP_K: f32 = 0.9;
 const SHEET_MAX_EDGE: f32 = 1600.0;
 const SHEET_MAX_PIXELS: f32 = 1_560_000.0;
 
-/// Partition `aspects` (in chronological order) into justified rows of 1..=6 frames so that
-/// per-frame displayed areas are balanced across wide and tall crops and the overall sheet aspect
-/// ratio sits near the vision-model sweet spot.
-#[allow(clippy::single_range_in_vec_init)]
-fn plan_contact_sheet_rows(aspects: &[f32]) -> Vec<std::ops::Range<usize>> {
-    let n = aspects.len();
-    if n == 0 {
-        return Vec::new();
-    }
-    if n == 1 {
-        return vec![0..1];
-    }
-    if n == 2 {
-        return if aspects[0] + aspects[1] > 3.6 {
-            vec![0..1, 1..2]
-        } else {
-            vec![0..2]
-        };
-    }
-
-    let avg_a = aspects.iter().sum::<f32>() / n as f32;
-    let total_a = aspects.iter().sum::<f32>();
-    let target_sheet = if avg_a < 0.7 { 1.05 } else { 1.25 };
-    let target_row_a = (total_a * target_sheet).sqrt().max(avg_a);
-    let max_cols = 6usize;
-
-    let mut best_rows = Vec::new();
-    let mut best_cost = f32::INFINITY;
-    let mut current = Vec::with_capacity(n);
-
-    #[allow(clippy::too_many_arguments)]
-    fn search(
-        idx: usize,
-        n: usize,
-        max_cols: usize,
-        aspects: &[f32],
-        avg_a: f32,
-        target_sheet: f32,
-        target_row_a: f32,
-        current: &mut Vec<std::ops::Range<usize>>,
-        best_cost: &mut f32,
-        best_rows: &mut Vec<std::ops::Range<usize>>,
-    ) {
-        if idx == n {
-            let r_count = current.len() as f32;
-            let mut row_aspects = [0.0f32; MAX_KEYFRAMES];
-            let mut inv_sum = 0.0f32;
-            let mut log_row_sum = 0.0f32;
-            for (r_idx, row) in current.iter().enumerate() {
-                let a: f32 = aspects[row.clone()].iter().sum();
-                row_aspects[r_idx] = a;
-                inv_sum += 1.0 / a;
-                log_row_sum += a.ln();
-            }
-            let sheet_aspect = 1.0 / inv_sum;
-            let sheet_pen = (sheet_aspect / target_sheet).ln().powi(2) * 1.8;
-
-            // Relative displayed area of frame `i` in row `r` is `a_i / A_r^2`.
-            let mut areas = [0.0f32; MAX_KEYFRAMES];
-            let mut log_areas = [0.0f32; MAX_KEYFRAMES];
-            let mut log_area_sum = 0.0f32;
-            for (r_idx, row) in current.iter().enumerate() {
-                let a_r = row_aspects[r_idx];
-                let inv_a_r2 = 1.0 / (a_r * a_r);
-                for i in row.clone() {
-                    let ar = aspects[i] * inv_a_r2;
-                    areas[i] = ar;
-                    let la = ar.ln();
-                    log_areas[i] = la;
-                    log_area_sum += la;
-                }
-            }
-            let mean_log_area = log_area_sum / n as f32;
-            let area_var = log_areas[..n]
-                .iter()
-                .map(|&la| (la - mean_log_area).powi(2))
-                .sum::<f32>()
-                / n as f32;
-
-            let mut sorted_areas = areas;
-            sorted_areas[..n].sort_by(f32::total_cmp);
-            let median_area = (sorted_areas[(n - 1) / 2] + sorted_areas[n / 2]).max(1e-6) * 0.5;
-            let mut under_pen = 0.0f32;
-            for &ar in &areas[..n] {
-                let ratio = ar / median_area;
-                if ratio < 0.58 {
-                    under_pen += ((0.58 - ratio) / 0.58).powi(2) * 18.0;
-                }
-                if ratio > 2.3 {
-                    under_pen += ((ratio - 2.3) / 2.3).powi(2) * 4.0;
-                }
-            }
-
-            let mean_log_a = log_row_sum / r_count;
-            let mut row_var = 0.0f32;
-            let mut row_pen = 0.0f32;
-            let mut cramp_pen = 0.0f32;
-            if current.len() > 4 {
-                cramp_pen += (current.len() - 4) as f32 * 2.5;
-            }
-            let mut tie = 0.0f32;
-
-            for (r_idx, row) in current.iter().enumerate() {
-                let a_r = row_aspects[r_idx];
-                let dl = a_r.ln() - mean_log_a;
-                row_var += dl * dl;
-                let dt = (a_r / target_row_a).ln();
-                row_pen += dt * dt;
-
-                for &a_i in &aspects[row.clone()] {
-                    let w_frac = (a_i / a_r) * sheet_aspect.min(1.0);
-                    if w_frac < 0.16 {
-                        cramp_pen += ((0.16 - w_frac) / 0.16).powi(2) * 8.0;
-                    }
-                }
-                let cols = row.len();
-                if cols > 4 && avg_a > 0.75 {
-                    cramp_pen += (cols - 4) as f32 * 2.0;
-                }
-                if cols > 3 && avg_a > 1.15 {
-                    cramp_pen += (cols - 3) as f32 * 2.0;
-                }
-                tie += r_idx as f32 * 1e-4 * cols as f32;
-            }
-            let cost = sheet_pen
-                + area_var * 8.0
-                + under_pen
-                + (row_var / r_count) * 0.6
-                + (row_pen / r_count) * 0.4
-                + cramp_pen
-                + tie;
-            if cost < *best_cost {
-                *best_cost = cost;
-                *best_rows = current.clone();
-            }
-            return;
-        }
-
-        let limit = max_cols.min(n - idx);
-        for k in 1..=limit {
-            if k == 1 && n >= 3 && aspects[idx] < 1.85 {
-                continue;
-            }
-            current.push(idx..idx + k);
-            search(
-                idx + k,
-                n,
-                max_cols,
-                aspects,
-                avg_a,
-                target_sheet,
-                target_row_a,
-                current,
-                best_cost,
-                best_rows,
-            );
-            current.pop();
-        }
-    }
-
-    search(
-        0,
-        n,
-        max_cols,
-        aspects,
-        avg_a,
-        target_sheet,
-        target_row_a,
-        &mut current,
-        &mut best_cost,
-        &mut best_rows,
-    );
-    best_rows
-}
-
 pub fn render_contact_sheet_for_duration(
     duration_ms: u64,
     annotated_frames: &[(Keyframe, RgbaFrame)],
 ) -> RgbaFrame {
-    let frames = &annotated_frames[..annotated_frames.len().min(MAX_KEYFRAMES)];
+    let frames = annotated_frames;
     if frames.is_empty() {
         let mut sheet = solid(640, 360, SHEET_BG);
         sheet.t_ms = duration_ms;
@@ -1007,8 +839,11 @@ pub fn render_contact_sheet_for_duration(
     for (i, rect) in cells {
         let (kf, image) = &frames[i];
         blit_scaled(&mut sheet, image, rect, 0.0);
+        sheet.mark_badges.clone_from(&image.mark_badges);
+        mark_badges::stamp(&mut sheet, rect);
         draw_keyframe_badge(&mut sheet, rect, kf, SHEET_CHIP_K, image.badge_top_right);
     }
+    sheet.mark_badges.clear();
     sheet
 }
 
@@ -1823,15 +1658,15 @@ mod tests {
         assert!(red_rows(115..125) > 0 && red_rows(145..155) > 0);
         assert_eq!(red_rows(175..185), 0, "another keyframe's mark");
 
-        // No numbered badges beside the marks (the text numbers them): below the corner badge,
-        // every pixel is the backdrop or red ink.
+        // Shared marks now have circled badges, in the summary's drawing order.
+        assert_eq!(result.mark_badges.len(), 2);
         let foreign = result.rgba[60 * 320 * 4..]
             .as_chunks::<4>()
             .0
             .iter()
             .filter(|p| p[..3] != [20, 20, 20] && !(p[0] > p[1] && p[0] > p[2]))
             .count();
-        assert_eq!(foreign, 0, "pixels that are neither backdrop nor ink");
+        assert!(foreign > 100, "high-contrast badges beside the ink");
         // Tests run with experiments off, so also check the images never depend on agentContext.
         assert!(!include_str!("render.rs").contains(concat!("handoff::", "AGENT_CONTEXT")));
     }

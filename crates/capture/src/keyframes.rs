@@ -175,7 +175,8 @@ const COVERAGE_MS: f32 = 35_000.0;
 
 /// Marks in drawing order, grouped while they were drawn on the same screen with no click or drag
 /// (`actions`, sorted times) between them; then neighbouring groups merge until they fit `budget`,
-/// same-screen pairs with the least ink first, else the most alike. Flags stay on their own.
+/// same-screen pairs with the least ink first. Distinct screens and flags never merge.
+/// The budget is soft: preserving ink on its own screen takes precedence.
 fn group_marks(
     frames: &[&RgbaFrame],
     marks: &[Mark],
@@ -214,30 +215,20 @@ fn group_marks(
     // How far the screen around the marks' ink was, as each was drawn, from the screen at
     // `last`, where the keyframe will be.
     let spread = |group: &[usize], last: usize| {
-        let [x0, y0, x1, y1] =
-            group
-                .iter()
-                .chain([&last])
-                .fold([1.0_f32, 1.0, 0.0, 0.0], |r, &j| {
-                    let b = marks[j].box_norm;
-                    [
-                        r[0].min(b[0]),
-                        r[1].min(b[1]),
-                        r[2].max(b[2]),
-                        r[3].max(b[3]),
-                    ]
-                });
-        let around = [
-            (x0 - INK_CONTEXT).max(0.0),
-            (y0 - INK_CONTEXT).max(0.0),
-            (x1 + INK_CONTEXT).min(1.0),
-            (y1 + INK_CONTEXT).min(1.0),
-        ];
         group
             .iter()
-            .map(|&j| match (grid(j), grid(last)) {
-                (Some(a), Some(b)) => region_diff(a, b, around),
-                _ => 1.0,
+            .map(|&j| {
+                let [x0, y0, x1, y1] = marks[j].box_norm;
+                let around = [
+                    (x0 - INK_CONTEXT).max(0.0),
+                    (y0 - INK_CONTEXT).max(0.0),
+                    (x1 + INK_CONTEXT).min(1.0),
+                    (y1 + INK_CONTEXT).min(1.0),
+                ];
+                match (grid(j), grid(last)) {
+                    (Some(a), Some(b)) => region_diff(a, b, around),
+                    _ => 1.0,
+                }
             })
             .fold(0.0, f32::max)
     };
@@ -263,26 +254,20 @@ fn group_marks(
             _ => groups.push(vec![i]),
         }
     }
-    // `costs[k]` ranks merging group `k` into `k - 1`: on one screen by the ink they'd carry
-    // together, so same-screen merges stay balanced, else by how far the screens differ. Flags
-    // never merge.
+    // Rank only safe, same-screen merges by their combined ink.
     let cost = |groups: &[Vec<usize>], k: usize| {
         if k == 0 || !drawn(&groups[k - 1]) || !drawn(&groups[k]) {
             return None;
         }
         let merged = [&groups[k - 1][..], &groups[k]].concat();
         let spread = spread(&merged, *groups[k].last().unwrap());
-        Some(if spread < SAME_SCREEN {
-            (false, ink(&merged) as f32)
-        } else {
-            (true, spread)
-        })
+        (spread < SAME_SCREEN).then(|| ink(&merged))
     };
-    let mut costs: Vec<Option<(bool, f32)>> = (0..groups.len()).map(|k| cost(&groups, k)).collect();
+    let mut costs: Vec<Option<usize>> = (0..groups.len()).map(|k| cost(&groups, k)).collect();
     while groups.len() > budget {
         let Some(k) = (1..groups.len())
             .filter_map(|k| costs[k].map(|cost| (k, cost)))
-            .min_by(|(_, a), (_, b)| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+            .min_by_key(|(_, cost)| *cost)
             .map(|(k, _)| k)
         else {
             break;
@@ -544,7 +529,8 @@ pub fn said_per_keyframe(
 }
 
 /// Select representative captured frames. Callers use `keyframe_budget` for the
-/// default limit; an explicit zero requests no keyframes.
+/// default soft limit; distinct marked screens are preserved even when it is exceeded.
+/// An explicit zero requests no keyframes.
 pub fn select_keyframes(
     frames: &[RgbaFrame],
     strokes: &[Stroke],
@@ -589,29 +575,36 @@ pub fn select_keyframes(
             _ => None,
         })
         .collect();
-    let mut candidates: Vec<Candidate> = group_marks(&frames, marks, &actions, max_keyframes)
-        .into_iter()
-        .map(|group| {
-            let (first, last) = (&marks[group[0]], &marks[*group.last().unwrap()]);
-            Candidate {
-                frame: nearest_frame(&frames, last.t1),
-                span: (first.t0, last.t1),
-                score: 100.0,
-                reason: KeyframeReason::Mark,
-                event: group
-                    .iter()
-                    .map(|&i| describe_mark(&marks[i]))
-                    .collect::<Vec<_>>()
-                    .join("; "),
-                marks: group,
-                cursor: None,
-            }
-        })
-        .collect();
     let deltas: Vec<_> = thumbnails
         .windows(2)
         .map(|pair| scene_transition_diff(&pair[0], &pair[1]))
         .collect();
+    // Leave a third of the ordinary budget for navigation, compressing redundant ink first.
+    let navigation_slots = if !actions.is_empty() || deltas.iter().any(|&d| d > 0.08) {
+        max_keyframes.div_ceil(3)
+    } else {
+        0
+    };
+    let mut candidates: Vec<Candidate> =
+        group_marks(&frames, marks, &actions, max_keyframes - navigation_slots)
+            .into_iter()
+            .map(|group| {
+                let (first, last) = (&marks[group[0]], &marks[*group.last().unwrap()]);
+                Candidate {
+                    frame: nearest_frame(&frames, last.t1),
+                    span: (first.t0, last.t1),
+                    score: 100.0,
+                    reason: KeyframeReason::Mark,
+                    event: group
+                        .iter()
+                        .map(|&i| describe_mark(&marks[i]))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                    marks: group,
+                    cursor: None,
+                }
+            })
+            .collect();
     for event in settled {
         match &event {
             InteractionEvent::Click { t, x, y, .. }
@@ -774,8 +767,10 @@ pub fn select_keyframes(
         // Too close to a chosen frame, or among the marks drawn into one, whose screen it repeats.
         let t = frames[candidate.frame].t_ms;
         if selected.iter().any(|other| {
-            frames[other.frame].t_ms.abs_diff(t) < FRAME_GAP_MS
-                || (other.marks.len() > 1 && other.span.0 <= t && t <= other.span.1)
+            (frames[other.frame].t_ms.abs_diff(t) < FRAME_GAP_MS
+                || (other.marks.len() > 1 && other.span.0 <= t && t <= other.span.1))
+                && scene_transition_diff(&thumbnails[other.frame], &thumbnails[candidate.frame])
+                    < CUE_NOVELTY
         }) {
             return false;
         }
@@ -790,10 +785,30 @@ pub fn select_keyframes(
     let mut pending: Vec<Option<Candidate>> = candidates.into_iter().map(Some).collect();
     let mut selected: Vec<Candidate> = Vec::new();
     for slot in pending.iter_mut() {
-        if selected.len() == max_keyframes || slot.as_ref().is_none_or(|c| c.marks.is_empty()) {
+        if slot.as_ref().is_none_or(|c| c.marks.is_empty()) {
             break;
         }
         selected.extend(slot.take());
+    }
+    // Distinct marked screens may overflow the soft budget. Never discard their ink; the
+    // contact sheet has an overflow layout. Navigation still gets its reserved slots.
+    let mark_count = selected.len();
+    let max_keyframes = max_keyframes.max(mark_count + navigation_slots);
+    let navigation_end = (mark_count + navigation_slots).min(max_keyframes);
+    for slot in &mut pending {
+        if selected.len() >= navigation_end {
+            break;
+        }
+        if let Some(candidate) = slot.take_if(|c| {
+            (matches!(
+                c.reason,
+                KeyframeReason::Click | KeyframeReason::SceneChange
+            ) || (c.reason == KeyframeReason::Speech
+                && c.event.ends_with("as the screen changed")))
+                && admissible(c, &selected)
+        }) {
+            selected.push(candidate);
+        }
     }
     cover_long_stretches(
         &mut selected,
@@ -805,7 +820,7 @@ pub fn select_keyframes(
     );
     // Past the base, keyframes are only for marks and coverage.
     for slot in pending.iter_mut() {
-        if selected.len() >= max_keyframes.min(BASE_KEYFRAMES) {
+        if selected.len() >= max_keyframes.min(BASE_KEYFRAMES.max(navigation_end)) {
             break;
         }
         if let Some(candidate) = slot.take_if(|c| admissible(c, &selected)) {
@@ -1040,6 +1055,84 @@ mod tests {
             role: None,
             button: None,
         }
+    }
+
+    #[test]
+    fn distinct_marked_screens_overflow_instead_of_smearing() {
+        let frames = vec![frame(1_000, 0), frame(2_000, 255)];
+        let mut marks = vec![mark("m1", 1_000), mark("m2", 2_000)];
+        let selected =
+            select_keyframes(&frames, &[], &mut marks, &[], &TranscriptData::default(), 1);
+        assert_eq!(
+            selected.len(),
+            2,
+            "the budget must not erase or relocate ink"
+        );
+        assert_ne!(marks[0].frame, marks[1].frame);
+        for (mark, (key, image)) in marks.iter().zip(&selected) {
+            assert_eq!(mark.frame.as_deref(), Some(key.file.as_str()));
+            assert_eq!(mark.t1, image.t_ms);
+        }
+    }
+
+    #[test]
+    fn dense_ink_keeps_distinct_click_and_navigation_screens() {
+        let mut frames: Vec<_> = (0..30).map(|i| frame(i * 1_000, 40)).collect();
+        frames.extend([
+            frame(31_000, 160),
+            frame(32_000, 160),
+            frame(34_000, 255),
+            frame(35_000, 255),
+        ]);
+        let mut marks: Vec<_> = (1..29).map(|i| mark(&format!("m{i}"), i * 1_000)).collect();
+        let selected = select_keyframes(
+            &frames,
+            &[],
+            &mut marks,
+            &[click(30_750)],
+            &TranscriptData::default(),
+            3,
+        );
+        assert!(marks.iter().all(|m| m.frame.is_some()));
+        assert!(
+            selected
+                .iter()
+                .any(|(k, _)| k.reason == KeyframeReason::Click && k.t == 31_000)
+        );
+        // Two reserved slots keep both the click and the subsequent navigation transition.
+        let selected = select_keyframes(
+            &frames,
+            &[],
+            &mut marks,
+            &[click(30_750)],
+            &TranscriptData::default(),
+            6,
+        );
+        assert!(
+            selected
+                .iter()
+                .any(|(k, _)| k.reason == KeyframeReason::SceneChange && k.t == 34_000)
+        );
+    }
+
+    #[test]
+    fn more_than_twelve_distinct_marked_screens_keep_every_mark() {
+        let frames: Vec<_> = (0..15)
+            .map(|i| frame(i * 1_000, if i % 2 == 0 { 0 } else { 255 }))
+            .collect();
+        let mut marks: Vec<_> = (0..15).map(|i| mark(&format!("m{i}"), i * 1_000)).collect();
+        let selected = select_keyframes(
+            &frames,
+            &[],
+            &mut marks,
+            &[],
+            &TranscriptData::default(),
+            MAX_KEYFRAMES,
+        );
+        assert_eq!(selected.len(), 15);
+        assert!(marks.iter().all(|m| m.frame.is_some()));
+        let sheet = crate::render::render_contact_sheet_for_duration(15_000, &selected);
+        assert!(sheet.width <= 1600 && sheet.height <= 1600);
     }
 
     #[test]
@@ -1613,7 +1706,7 @@ mod tests {
 
     #[test]
     fn same_screen_merges_stay_balanced() {
-        // Six marks on one screen, kept apart by clicks, merged to fit three slots.
+        // Six marks on one screen, kept apart by clicks, merged to fit three ink slots plus two navigation slots.
         let frames: Vec<_> = (0..=60).map(|i| frame(i * 250, 128)).collect();
         let mut marks: Vec<_> = (0..6)
             .map(|i| mark(&format!("m{}", i + 1), 1_000 + i * 2_000))
@@ -1625,7 +1718,7 @@ mod tests {
             &mut marks,
             &clicks,
             &TranscriptData::default(),
-            3,
+            5,
         );
         let frames_of: Vec<_> = marks.iter().map(|m| m.frame.clone().unwrap()).collect();
         assert_eq!(frames_of[0], frames_of[1]);
