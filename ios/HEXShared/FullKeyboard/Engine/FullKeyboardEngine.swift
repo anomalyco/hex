@@ -301,6 +301,8 @@ final class FullKeyboardEngine {
         swipedWord = nil
         swipeRetries.forget()
         finishedWord = nil
+        stagedOwnWord = nil
+        LearnedWordsStore.beginSession()
         retroactiveRepair.resetForField()
         autocorrect.forgetCorrection()
         adaptiveTouch?.beginSession()
@@ -334,6 +336,7 @@ final class FullKeyboardEngine {
         tokenTaps.removeAll()
         swipedWord = nil
         finishedWord = nil
+        stagedOwnWord = nil
         retroactiveRepair.cursorMoved()
         syncAdaptiveField()
         adaptiveTouch?.forget()
@@ -351,6 +354,7 @@ final class FullKeyboardEngine {
     func forgetTextAroundKeys() {
         forgetTypingContext()
         finishedWord = nil
+        stagedOwnWord = nil
         retroactiveRepair.cursorMoved()
         swipedWord = nil
         swipeRetries.forget()
@@ -770,6 +774,7 @@ final class FullKeyboardEngine {
         forgetTypingContext()
         tokenTaps.removeAll()
         finishedWord = nil
+        stagedOwnWord = nil
         retroactiveRepair.cursorMoved()
         adaptiveTouch?.forget()
         suggestionSpaceBefore = nil
@@ -1066,6 +1071,7 @@ final class FullKeyboardEngine {
         let decodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000)
         adaptiveLearning?.finish(token: replaced.typed, corrected: replaced.replacement, before: before)
         let prefix = before.map { String($0.dropLast(replaced.typed.count)) }
+        ownWordEnded(nil, before: prefix)
         let rendered = replaced.replacement + smartened(ending, after: replaced.replacement.last)
         rememberTypingContext(before: prefix, inserted: rendered)
         typingLog?.edit("autocorrect", [
@@ -1095,6 +1101,9 @@ final class FullKeyboardEngine {
 
     var finishedWord: FinishedWord?
     var retroactiveRepair = RetroactiveWordRepair.State()
+    /// A word typed as it is that may be your own, until the next word shows it stood
+    /// (`FullKeyboardEngine+OwnWords`).
+    var stagedOwnWord: StagedOwnWord?
 
     /// Corrects the word before the cursor as `ending` (a space or a closing mark) finishes
     /// it, and revises the word before it now that this one follows (`RetroactiveWordRepair`).
@@ -1119,6 +1128,7 @@ final class FullKeyboardEngine {
            ) {
             let decodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000)
             adaptiveTouch?.forget()
+            stagedOwnWord = nil
             retroactiveRepair.clearTransient()
             let original = finished.text + " " + token
             let prefix = String(before.dropLast(original.count))
@@ -1151,6 +1161,7 @@ final class FullKeyboardEngine {
            let revised = evaluateRetroactiveRevision(finished: finished, plainToken: token, nextWord: word, ending: ending, before: before) {
             spaceDecodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000)
             swipedWord = nil
+            stagedOwnWord = nil
             return commitRetroactiveRevision(
                 revised: revised, token: token, word: word, fix: fix, fixLanguage: fixLanguage, ending: ending, before: before
             )
@@ -1161,6 +1172,7 @@ final class FullKeyboardEngine {
         adaptiveLearning?.finish(token: token, corrected: fix.replacement, previousRevised: false, before: before)
         let inserted = word + ending
         let prefix = String(before.dropLast(fix.original.count))
+        ownWordEnded(nil, before: prefix)
         let rendered = smartened(inserted, after: .some(prefix.last))
         rememberTypingContext(before: prefix, inserted: rendered)
         tokenTaps.removeAll()
@@ -1293,11 +1305,12 @@ final class FullKeyboardEngine {
             // Spatial autocorrect reads taps as on the unsplit keyboard (`KeyboardLayout.unsplitX`).
             tokenTaps.append(point.map { CGPoint(x: layout.unsplitX($0.x), y: $0.y) })
         } else {
+            let taps = tokenTaps
             tokenTaps.removeAll()
-            if let adaptive = adaptiveLearning {
-                let before = typingContext
-                adaptive.finish(token: AutocorrectEngine.currentToken(in: before), before: before)
-            }
+            let before = typingContext
+            let token = AutocorrectEngine.currentToken(in: before)
+            adaptiveLearning?.finish(token: token, before: before)
+            ownWordEnded(token, taps: taps, before: before)
         }
         let contextBefore = typingContext
         typeIntoField(text, source: source, before: contextBefore)

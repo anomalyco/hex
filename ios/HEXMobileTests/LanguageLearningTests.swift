@@ -76,6 +76,37 @@ final class LanguageLearningTests: XCTestCase {
         XCTAssertEqual(blended.rejected, ["and", "chat", "from"])
     }
 
+    /// Words on their way to a list (kept once, or typed and left to stand) are counted per
+    /// language too, and Delete what Hex learned takes every language's counts with its words.
+    func testWordsOnTheirWayStayInTheirLanguage() {
+        let shared = LearnedWordsStore(defaults: defaults)
+        let french = shared.scoped(to: "fr")
+        let english = shared.scoped(to: "en")
+        french.recordExplicitKeep("quoi")
+        english.recordExplicitKeep("quoi")
+        XCTAssertFalse(french.contains("quoi"), "one keep in each language is not two in either")
+        XCTAssertFalse(english.contains("quoi"))
+        XCTAssertNotNil(defaults.data(forKey: "keyboard.learnedWords.fr.pending"))
+        XCTAssertNotNil(defaults.data(forKey: "keyboard.learnedWords.en.pending"))
+        XCTAssertNil(defaults.data(forKey: "keyboard.learnedWords.pending"), "the shared list has none of its own")
+        french.recordExplicitKeep("quoi")
+        XCTAssertTrue(french.contains("quoi"))
+        XCTAssertFalse(english.contains("quoi"))
+        XCTAssertFalse(shared.contains("quoi"))
+        for _ in 0..<3 {
+            LearnedWordsStore.beginSession()
+            english.recordStood("zephyrterm")
+        }
+        XCTAssertTrue(english.contains("zephyrterm"))
+        XCTAssertFalse(shared.scoped(to: "fr").contains("zephyrterm"), "English's word, not French's")
+
+        TypingJournal.delete(in: directory, settings: settings)
+        for key in defaults.dictionaryRepresentation().keys {
+            XCTAssertFalse(LearnedWordsStore.isScopedKey(key), key)
+        }
+        XCTAssertFalse(french.contains("quoi"))
+        XCTAssertNil(english.pendingCounts(for: "quoi"))
+    }
     func testDictationFixesStayInTheLanguageTheyWereDictatedIn() {
         settings.learnsPerLanguage = true
         let journal = TypingJournal(directory: directory, settings: settings)

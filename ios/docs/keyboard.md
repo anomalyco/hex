@@ -133,6 +133,47 @@ autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
   twice (never a completion, never fixed two ways) becomes a fix on space, only
   a suggestion when what you typed is a real word; an autocorrection you turned
   down twice never applies again (`TypingLearning`, read by `AutocorrectEngine`).
+- **Your own words (`LearnedWordsStore`, `keyboard.learnedWords` in the App Group):**
+  words space leaves alone and reads your slips as ("moonquikl" becomes "moonquill"),
+  2,000 at most. A word gets there two ways. Kept twice over an autocorrection (tapping
+  what you typed in the strip, taking a correction back, or erasing it and typing the word
+  again): while Learn how I type is on the count is kept beside the list
+  (`keyboard.learnedWords.pending`), so the second keep counts whenever it comes. Before,
+  the count lived in the keyboard's memory, and iOS ends the keyboard between two keeps
+  more often than not, so most second keeps counted as first ones; with Learn how I type
+  off it still lives there, and nothing new is stored. Or, while Learn how I type is on,
+  typed as it is and left to stand in three keyboard sessions (one each time the keys meet
+  a field): a word no dictionary, typing model, Contacts name, text replacement or
+  vocabulary entry knows (`AutocorrectEngine.isOwnWordCandidate`), three to 32 letters of
+  any script with apostrophes only inside ("o'brien", "п'ять"), not all capitals and no
+  letter three times running, in a field Learn how I type may learn from (never a
+  password, code, email, URL, secure or no-autocorrect field), in a language whose typing
+  model reads your taps (Spatial autocorrect; `AutocorrectEngine.readsTaps`). There a slip
+  of a word Hex knows is corrected, so a word that stands is likely meant; without a model
+  the commonest words' slips stood every time ("sknl" for "sono", from a thumb off its
+  keys), and nothing is learned unasked. It stood when the next word was finished with it
+  still in place before a space or a new line (`FullKeyboardEngine+OwnWords`; a swiped
+  word finishes the word before it as a space does): a word erased or changed, the last
+  word of a message, and a word right against a dot, a slash, a hyphen or a digit (an
+  address, a path) never count. Nor does an elision or a contraction of a word the keys
+  know ("l'effet", "y'all"): with an apostrophe inside, the longest part must be unknown
+  too ("d'artagnan"). A word one edit from the dictionary's own guess for it, whatever
+  accents either leaves out ("definitly", "recieve", "nazkonalita" for "nazionalità"), is
+  more likely a slip than a word of yours and is never learned this way, only by keeping
+  it (`looksLikeASlip`). And each of the word's taps must be likeliest the letter it
+  typed, by the centres the decoder reads (Adaptive touch's, else the keys' moved by Learn
+  how I type's tap offsets; `AutocorrectEngine.tapsFit`): a thumb that lands off its keys
+  types the same wrong letters every time ("zjrj" for Ziri, a name no list has), and such
+  a word standing in three sessions would say nothing, while its taps sit nearer the
+  letters meant. Three sessions, not two: a slip left in a message is one session, the
+  same slip again in a second is uncommon, and in a third rarer than the word being yours;
+  and the word itself, typed far more often than any one slip of it, gets there first,
+  after which its slips are corrected to it instead of counted. A word on its way keeps
+  only its two counts and the day it was last seen (300 of them at most, the longest
+  unseen dropped first), and starts over after 60 days without it. Dictated words don't
+  count: a dictation's text is never handed to the keys for this. With Learn each language
+  separately each language has its own list and its own counts. Delete what Hex learned
+  erases the words and the counts, in a running keyboard too.
 - **Dictation:** from the full keyboard and the dictation bar alike, the
   keyboard remembers each dictation by the text around it
   (`DictationEditTracker`), finds it again after edits through Hex's keys and

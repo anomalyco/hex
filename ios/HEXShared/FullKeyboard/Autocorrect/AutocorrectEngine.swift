@@ -32,124 +32,6 @@ nonisolated struct KeyboardSuggestion: Equatable, Sendable {
     }
 }
 
-/// Persists words the user explicitly kept twice, bounded to 2,000 words / 64 KB in the App Group.
-/// Delete what Hex learned removes them, and a keyboard that loaded them earlier drops its copy.
-@MainActor
-final class LearnedWordsStore {
-    nonisolated static let defaultsKey = "keyboard.learnedWords"
-    nonisolated static let scopedPrefix = defaultsKey + "."
-    static let maxWords = 2_000
-    static let maxBytes = 64 * 1024
-
-    private let defaults: UserDefaults?
-    /// The language this list belongs to (`Learn each language separately`); nil is the
-    /// shared list every language uses while the experiment is off.
-    private let language: String?
-    private var storage: [String] = []
-    private var wordSet: Set<String> = []
-    private var sessionKeepCounts: [String: Int] = [:]
-    private var loadedAt = Date().timeIntervalSince1970
-
-    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults, language: String? = nil) {
-        self.defaults = defaults
-        self.language = language
-        load()
-    }
-
-    /// This list's words for one language, made on first use and seeded from the shared list.
-    func scoped(to language: String) -> LearnedWordsStore {
-        LearnedWordsStore(defaults: defaults, language: language)
-    }
-
-    nonisolated static func key(for language: String) -> String {
-        defaultsKey + "." + language
-    }
-
-    /// Whether `key` is a language's own list (`keyboard.learnedWords.<code>`).
-    nonisolated static func isScopedKey(_ key: String) -> Bool {
-        key.hasPrefix(scopedPrefix)
-    }
-
-    private var storageKey: String {
-        language.map { Self.key(for: $0) } ?? Self.defaultsKey
-    }
-
-    var words: [String] {
-        dropIfErased()
-        return storage
-    }
-
-    func contains(_ word: String) -> Bool {
-        dropIfErased()
-        return wordSet.contains(word.lowercased())
-    }
-
-    /// Records an explicit keep (via `"quoted"` chip or Backspace-revert). Two keeps persist the word.
-    func recordExplicitKeep(_ raw: String) {
-        dropIfErased()
-        let key = raw.lowercased()
-        guard key.count >= 2, key.count <= 40 else { return }
-        let count = (sessionKeepCounts[key] ?? 0) + 1
-        sessionKeepCounts[key] = count
-        if count >= 2 {
-            learn(key)
-        }
-    }
-
-    func learn(_ raw: String) {
-        dropIfErased()
-        let key = raw.lowercased()
-        guard !key.isEmpty, !wordSet.contains(key) else { return }
-        storage.append(key)
-        wordSet.insert(key)
-        while storage.count > Self.maxWords {
-            let evicted = storage.removeFirst()
-            wordSet.remove(evicted)
-        }
-        save()
-    }
-
-    private func dropIfErased() {
-        let erasedAt = TypingJournalSettings(defaults: defaults).erasedAt
-        guard erasedAt > loadedAt else { return }
-        storage = []
-        wordSet = []
-        sessionKeepCounts = [:]
-        loadedAt = erasedAt
-    }
-
-    private func load() {
-        if let data = defaults?.data(forKey: storageKey), data.count <= Self.maxBytes,
-           let decoded = try? JSONDecoder().decode([String].self, from: data) {
-            storage = Array(decoded.suffix(Self.maxWords))
-            wordSet = Set(storage)
-            return
-        }
-        guard language != nil else { return }
-        // A language's list starts with the shared words, and remembers that it was made so a
-        // later shared keep doesn't leak into it.
-        if let data = defaults?.data(forKey: Self.defaultsKey), data.count <= Self.maxBytes,
-           let decoded = try? JSONDecoder().decode([String].self, from: data) {
-            storage = Array(decoded.suffix(Self.maxWords))
-            wordSet = Set(storage)
-        }
-        save()
-    }
-
-    private func save() {
-        guard let defaults else { return }
-        while true {
-            guard let data = try? JSONEncoder().encode(storage) else { return }
-            if data.count <= Self.maxBytes || storage.isEmpty {
-                defaults.set(data, forKey: storageKey)
-                return
-            }
-            let evicted = storage.removeFirst()
-            wordSet.remove(evicted)
-        }
-    }
-}
-
 /// Cautious on-device suggestions and replace-on-space engine combining `UILexicon`,
 /// deterministic contractions/transpositions, QWERTY-ranked `UITextChecker`, and `LearnedWordsStore`.
 @MainActor
@@ -571,6 +453,15 @@ final class AutocorrectEngine {
         // The partner never learns this keep itself; it only drops its copy of your words.
         partner?.suppressedInSession.insert(word.lowercased())
         partner?.userWordsRevision += 1
+    }
+
+    /// Your learned words changed (`AutocorrectEngine+OwnWords`): the decoder's copy, Swipe
+    /// typing's and the partner's are rebuilt before they are next read.
+    func learnedWordsChanged() {
+        userWordsRevision += 1
+        decoderCache = nil
+        partner?.userWordsRevision += 1
+        partner?.decoderCache = nil
     }
 
     // MARK: - Token inspection
