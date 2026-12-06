@@ -1,0 +1,10 @@
+[package]
+name = "screenshot-png-bench"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+png = "=0.18.1"

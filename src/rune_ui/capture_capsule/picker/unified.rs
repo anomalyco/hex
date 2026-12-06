@@ -89,6 +89,37 @@ pub(super) const READOUT_PX: f32 = 6.0;
 pub(super) const READOUT_GAP: f32 = 12.0;
 
 impl PickerState {
+    /// Configure and place unified capture in the same update, without an
+    /// aim-less staging frame. Classic keeps its hidden-pose/fade sequence.
+    pub(super) fn open_session(
+        &mut self,
+        id: u64,
+        mode: Mode,
+        screen_label: &'static str,
+        bar: Option<Bar>,
+        tx: &mut rune::Tx,
+    ) {
+        self.session_id = id;
+        self.menu_open = false;
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .annotate = AnnotateAim::Unresolved;
+        self.screen_label = screen_label;
+        self.unified = bar;
+        self.want = Some(mode);
+        // Poll includes placement AND the overlay's show transition. Calling
+        // follow alone would lose that transition on the next poll. Only
+        // unified opens opaque: keep classic's existing hidden-pose poll so
+        // the host's poll cannot advance its fade in this same update/frame.
+        if self.unified.is_some() {
+            super::poll(self, self.now, tx);
+        } else {
+            self.restage();
+        }
+        tx.wake_after(Duration::ZERO);
+    }
+
     pub(super) fn look(&self) -> Look {
         if self.unified.is_some() {
             Look::Unified
@@ -152,23 +183,18 @@ impl super::PickerOverlay {
     pub(crate) fn open_session_with(
         &self,
         id: u64,
+        opened: std::time::Instant,
+        fast_path: bool,
         prepare: impl FnOnce() -> Option<(Mode, &'static str, Option<Bar>)> + Send + 'static,
     ) {
         self.overlay.update(move |s, tx| {
             let Some((mode, screen_label, bar)) = prepare() else {
                 return;
             };
-            s.session_id = id;
-            s.menu_open = false;
-            {
-                let mut shared = s.shared.lock().unwrap_or_else(|e| e.into_inner());
-                shared.annotate = AnnotateAim::Unresolved;
-            }
-            s.screen_label = screen_label;
-            s.unified = bar;
-            s.want = Some(mode);
-            s.restage();
-            tx.wake_after(Duration::ZERO);
+            s.open_session(id, mode, screen_label, bar, tx);
+            tracing::info!(target: "hex::screenshots",
+                open_ms = opened.elapsed().as_secs_f64() * 1000.0,
+                fast_path, placed = s.aim.is_some(), "screenshot picker staged");
         });
     }
 
