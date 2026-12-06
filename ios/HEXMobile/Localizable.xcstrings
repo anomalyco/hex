@@ -1869,12 +1869,12 @@
         }
       }
     },
-    "Learns on this iPhone from your taps and the words you fix in Hex" : {
+    "Learns on this iPhone from your taps and the words you use and fix in Hex" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在这台 iPhone 上从你的轻点和你在 Hex 中修正的词中学习"
+            "value" : "在这台 iPhone 上从你的轻点以及你在 Hex 中使用和修正的词中学习"
           }
         }
       }

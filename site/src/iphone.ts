@@ -30,7 +30,7 @@ export const IPHONE_CARD_PATH = withBase(`/iphone.png?v=${CARD_VERSION}`)
 export const PRIVACY_CARD_PATH = withBase(`/privacy.png?v=${CARD_VERSION}`)
 export const ANDROID_CARD_PATH = withBase(`/android.png?v=${CARD_VERSION}`)
 // The date the privacy policy last changed in substance; change it with the policy.
-export const PRIVACY_UPDATED = "December 3, 2026"
+export const PRIVACY_UPDATED = "December 5, 2026"
 const ISSUES = "https://github.com/anomalyco/hex/issues"
 // Each Hex Preview build's SHA-256 and signing certificate, beside its download.
 const ANDROID_BUILDS = "https://github.com/anomalyco/hex/blob/android-preview/README.md"
@@ -210,6 +210,7 @@ export function renderPrivacy(origin: string): string {
 <li><strong>Settings.</strong> Your choices, like style, language, and keyboard options, are stored on your iPhone and shared between the Hex app and Hex Keyboard.</li>
 <li><strong>Full Access.</strong> Hex Keyboard asks for Full Access so it can record with the microphone you allowed for Hex and share settings and dictations with the Hex app. Hex Keyboard makes no network requests.</li>
 <li><strong>Clean up and translation.</strong> Clean up what I say, Clean up with Apple Intelligence, and Translate what I say run on your iPhone, with Hex's own model or Apple's on-device models.</li>
+<li><strong>Learning how you type.</strong> Unless you turn off Learn how I type in Hex's settings, Hex Keyboard learns on your iPhone from how you type and dictate with it. It keeps an average of where your taps land on each key, never their order; the words you corrected, with what you changed them to; and words of your own that no dictionary knows. A word of your own is counted when you keep it over a correction or type it and leave it in place, becomes one of your words once you have kept it twice or typed it in three separate sessions, and is forgotten after 60 days if it never does. These are single words and counts: Hex never keeps your sentences or messages. It learns nothing in password, one-time code, card number, email, web address, or phone number fields, or where an app turns autocorrection off. Delete what Hex learned erases all of it.</li>
 </ul>
 </section>
 <section>
@@ -217,7 +218,6 @@ export function renderPrivacy(origin: string): string {
 <p>These are off until you turn them on in Hex's settings. What they keep stays on your iPhone.</p>
 <ul>
 <li><strong>Custom vocabulary</strong> keeps the names and terms you add.</li>
-<li><strong>Learn how I type</strong> keeps where you tap on each key and the words you corrected, with what you changed them to. It never keeps what you write. Delete what Hex learned erases it.</li>
 <li><strong>Record typing logs</strong> keeps a detailed log of your typing in Hex Keyboard, including the text around your cursor, for 14 days, for testing the keyboard. It never logs password, one-time code, or card fields. The logs leave your iPhone only if you share them yourself, and you can delete them at any time.</li>
 </ul>
 </section>

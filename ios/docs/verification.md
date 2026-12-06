@@ -145,11 +145,41 @@ What the simulator proves and what only a physical iPhone can.
   `textDidChange` after the keyboard's own edits, varies by app and is
   unverified on a physical iPhone; when the context is cut short or missing,
   the dictation is settled on where it was last seen or not learned from.
+- **Your own words:** `AutocorrectEngineTests`, `LanguageLearningTests` and
+  `FullKeyboardEngineTests` cover the counts on the way (across keyboard processes, per
+  language, 300 at most, stale after 60 days, in memory only with Learn how I type off),
+  the three sessions, what never counts (the last word of a message, a word erased or
+  changed, one against a dot, slash, hyphen or digit, an elision of a known word, a slip
+  of a dictionary word, a word whose taps sit nearer other letters, any word where no
+  typing model reads the taps), a next word that was swiped, every field that must not
+  learn, and Delete what Hex learned. The typing gate's held-out inputs typed in order on
+  one learned-words list (`TypingGateReplayTests` with `HEX_TYPING_GATE_PERSIST=1`: 6,002
+  to 6,505 inputs a language, 2,000 of them noisy; iPhone 17 simulator, iOS 27.2) learned
+  37 words in the five languages with a typing model (English 1, Spanish 7, German 9,
+  French 7, Polish 13; none in Italian or Bokmål, which have none): every one a word of
+  the reference sentences that the dictionaries lack, mostly names ("Itztli", "Markku",
+  "Tiziri"), with "żebyś", "Walkürenritt" and "catamaranes" among them; no misspelling.
+  The outputs of the clean, lowercase and accent sets were the same as before, typed the
+  same way.
+  Typing only the noisy sentences of those five languages, as recorded or with the thumbs
+  off-centre (below), learned no word with Adaptive touch on. With it turned off, the
+  strongest tilt taught one ("zjrj", for the name Ziri in English): Learn how I type's
+  own tap offsets stop at a quarter of a key, so the taps still looked like those letters.
+  Before the typing-model rule the same runs taught Italian slips of its commonest words
+  ("sknl" for "sono"). How often people leave the same slip standing in three sessions,
+  hosts that report little of the text before the cursor, and the list on an iPhone over
+  weeks are unverified.
 - **Adaptive touch:** `FullKeyboardEngineTests` and `AutocorrectEngineTests` cover what
   teaches it (words that stood, picks, undone fixes, retypes; never autocorrections,
   swipes, claimed letters, strip touches or sensitive fields), contexts, the evidence
-  floor, the grip fallback, the file (size, backup exclusion, damage, reset) and the guard
-  (no new rewrite, no new join, names and your words kept). The autocorrect benchmark's
+  floor, the grip fallback, the file (size, backup exclusion, damage, reset, a version 2
+  file read at half scale), the guard (no new rewrite, no new join, names and your words
+  kept), the default (on until turned off, following Learn how I type; without Full Access
+  only once turned on by hand), that the keys read as with it off until a profile is in
+  use, and that no offsets, random or worst-case, bring two neighbouring centres nearer
+  than 0.75 pitch across or 0.70 down on any language's key plane at four widths.
+  Measured while it was off by default, with centres bound to 0.22 and 0.24 pitch: the
+  autocorrect benchmark's
   held-out sentences (Tatoeba text, synthetic taps; iPhone 17 simulator, iOS 27.2) with the
   Experiment off, or on without evidence, match the keyboard without it item for item
   (2,000 of 2,000 outputs and strip hits, English and Spanish). With a profile learned from
@@ -162,10 +192,47 @@ What the simulator proves and what only a physical iPhone can.
   typed 6 pt left), the profile without the fallback broke 38 English words stock got
   right; the fallback stops at the stock centres and breaks none, and then learns the new
   grip. Per-letter engine p95 changed by -0.09 to +0.04 ms against the Experiment off
-  (simulator noise), peak footprint by at most +0.25 MB. Real iPhones, real grips and
+  (simulator noise), peak footprint by at most +0.25 MB.
+  Measured again on by default, on the typing gate's 2,000 noisy held-out sentences a
+  language (`TypingGateReplayTests`, the same simulator), typed in order on one keyboard
+  that keeps what it learns, so Learn how I type's own tap offsets are in use as on an
+  iPhone (`HEX_TYPING_GATE_PERSIST=1`), as recorded and with every letter tap moved by a
+  part of a key pitch for each thumb (`HEX_TYPING_GATE_BIAS`). Word errors with Adaptive
+  touch off and on:
+
+  | Taps | English | Spanish | German | French | Polish |
+  | --- | --- | --- | --- | --- | --- |
+  | As recorded | 586, 583 | 1,062, 1,062 | 799, 798 | 1,149, 1,150 | 820, 827 |
+  | Both thumbs 0.2 right, 0.1 low | 870, 860 | 1,314, 1,301 | 1,080, 1,080 | 1,741, 1,732 | 1,047, 1,051 |
+  | Left 0.15 high, right 0.25 low | 1,453, 1,408 | 1,927, 1,902 | 1,755, 1,720 | 2,530, 2,513 | 1,498, 1,476 |
+  | Left 0.2 high, right 0.35 low | 2,355, 2,264 | 2,771, 2,714 | 2,783, 2,682 | 3,827, 3,733 | 2,321, 2,219 |
+
+  of 13,870, 13,301, 13,550, 13,661 and 10,735 words. With nothing learned at all the
+  last three rows start at 957, 1,645 and 2,799 in English: Learn how I type's offsets
+  take most of an off-centre thumb's errors, and Adaptive touch a further part that grows
+  with the offset. Near the centres it changes a handful of sentences either way (as
+  recorded, 13 fixed and 13 broken over the five languages; Polish 1 and 4). The wider
+  bounds by themselves change little: against centres bound to 0.22 and 0.24 (both
+  without Learn how I type's offsets), nothing measurable at a quarter-pitch tilt or
+  less, and 24 fewer of some 15,500 word errors at the last row's. Italian and Bokmål
+  have no typing model, so nothing reads the personal centres there. Real iPhones, real grips and
   hands, host apps' text reports, Full Access off on a device (whether the switch is
   readable, the extension's own container), and how often people retype or undo are
   unverified.
+- **Typing gate (`scripts/typing-gate.py`):** two launches give the same outputs input for
+  input (English and Spanish, 12,504 inputs, the hash seed left to chance). Before, words
+  the taps fit equally well were cut in a dictionary's own order, and five launches of one
+  build gave 609 to 612 word errors on the English noisy set, 1,093 to 1,096 on the
+  Spanish, 844 to 847 on the German, 1,180 to 1,182 on the French and 840 to 842 on the
+  Polish (25 of 44,575 inputs differed between two of them); the set order gives 611,
+  1,096, 844, 1,176 and 846, the clean, lowercase and accent sets as before in all seven
+  languages. With every space of the noisy sets typed as "/"
+  (`HEX_TYPING_GATE_ENDER=/`), the word before the slash against the keyboard before:
+  1,001 slips fixed, 4 right words changed (three names in English, one Polish word) and
+  198 changed otherwise, of 77,352. `TypingGateReplayTests`' other options (a keyboard
+  that keeps what it learns, thumbs off-centre, reverts) are listed in its header; with
+  none set it types as it did (English and Polish, identical outputs with the test as it
+  was).
 - **Record typing logs:** `TypingLogTests` cover the line format, day files,
   the cap, retention, the skip rule, and a real `FullKeyboardView` typing
   through the logger, whose edits replay to the field's text. Touches there are
