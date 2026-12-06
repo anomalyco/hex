@@ -605,13 +605,16 @@ learned fix for words a replacement already covers is left out. `madeBy.version`
 **Opening a file** (`.hexwords`, `docs/specs/hex-words.md`, code in `HEXShared/HexWords/`).
 Hex declares `anomaly.hex.words` (conforming to `public.json`, extension `hexwords`, MIME type
 `application/vnd.anomaly.hex-words+json`) and owns it as a document type that is copied in
-(`LSSupportsOpeningDocumentsInPlace` NO), so AirDrop, Files and Open in Hex all arrive in
+(`LSSupportsOpeningDocumentsInPlace` NO), so AirDrop, Files and Open in Hex arrive in
 `onOpenURL` as a copy iOS makes in Hex's container (`Documents/Inbox`, or `tmp/<bundle id>-Inbox`
-on iOS 27); Open a words file… arrives the same way.
-`HexInbox` copies the file to a private temporary folder under a name Hex picks, reads it there
-(the spec's check pass, then `JSONSerialization`), shows the review sheet over whatever is on
-screen and deletes both copies when the sheet closes: after Add, Cancel or a refusal (a launch
-also clears copies a sheet never got to delete; Inbox copies only once an hour old). It logs
+on iOS 27). **Open a words file…** (`WordsFilePage`'s `.fileImporter`) instead hands Hex a
+security-scoped URL in place, including from remote File Providers such as Tailscale Taildrive
+or iCloud Drive: `HexInbox` coordinates reading it off `@MainActor` with `NSFileCoordinator`
+while holding the security scope, checks the 8 MB limit and copies the coordinated URL into its
+private temporary folder inside the accessor, reads it there, and presents the sheet back on
+`@MainActor`. Local Inbox copies delete both copies when the sheet closes (after Add, Cancel or
+a refusal), while in-place picker URLs delete only Hex's temporary copy (a launch also clears
+copies a sheet never got to delete; Inbox copies only once an hour old). It logs
 counts and reasons only. A refused file shows one sentence and Done, and so does one that can't
 be opened at all ("Hex couldn’t open that file."). Otherwise the sheet
 (`HexWordsReviewSheet`) shows the file's claimed maker, a Vocabulary and a Word replacements
