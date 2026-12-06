@@ -51,10 +51,10 @@ extension KeyboardLayout {
             return (leftStart + CGFloat(l.count) * p - G.gap, rStart)
         }
 
-        // The number row: 1 to 5 and 6 to 0 over row 1's halves.
-        let numberRow = drawsNumberRow(m, layer: layer)
+        // The number row over row 1's halves: 1 to 5 and 6 to 0 (the 123 page's symbols alike).
+        let numberRow = drawsNumberRow(m)
         if numberRow {
-            _ = addRow(numberRowDigits, row: numberRowIndex, leftStart: left, rightEnd: right)
+            _ = addRow(numberRowKeys(for: layer, language: language), row: numberRowIndex, leftStart: left, rightEnd: right)
         }
 
         // Rows 1 and 2: row 2 sits half a key in from each side. With the experiment, comma and
