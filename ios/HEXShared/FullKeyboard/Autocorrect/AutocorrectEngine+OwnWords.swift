@@ -4,8 +4,8 @@ import Foundation
 /// (`LearnedWordsStore.recordStood`): a word no dictionary knows that you type as it is and
 /// leave to stand, in three keyboard sessions, is one of yours from then on. Space no longer
 /// tries to fix it, and a slip of it is read as it ("moonquikl" -> "moonquill") as for a
-/// word you kept twice. Letters of any script, with apostrophes inside, in every language
-/// whose typing model reads your taps (`readsTaps`).
+/// word you kept. Letters of any script, with apostrophes inside, in every language whose
+/// typing model reads your taps (`readsTaps`).
 @MainActor
 extension AutocorrectEngine {
     /// Whether `token` has the shape of a word worth learning: three to thirty-two letters of

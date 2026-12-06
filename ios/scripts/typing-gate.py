@@ -105,7 +105,7 @@ def model_words(path):
 
 
 def lists_dir(lang):
-    return MODELS if (MODELS / (lang + '.valid')).exists() else ANDROID_MODELS
+    return MODELS if any((MODELS / (lang + ext)).exists() for ext in ('.valid', '.validb')) else ANDROID_MODELS
 
 
 def prepare(out, langs):
@@ -197,7 +197,14 @@ def score(out, langs):
         outputs = json.loads((out / f'output-{lang}.json').read_text(encoding='utf-8'))
         lists = lists_dir(lang)
         scored = model_words(lists / (lang + '.hextm'))
-        lexicon = scored | {line.split('\t')[0] for line in (lists / (lang + '.valid')).read_text(encoding='utf-8').splitlines()}
+        packed = lists / (lang + '.validb')
+        if packed.exists():
+            import runpy
+            unpack = runpy.run_path(str(IOS / 'scripts' / 'pack-valid-words.py'))['unpack']
+            valid = {word.decode('utf-8') for word in unpack(packed.read_bytes())}
+        else:
+            valid = {line.split('\t')[0] for line in (lists / (lang + '.valid')).read_text(encoding='utf-8').splitlines()}
+        lexicon = scored | valid
         subs = {c: s['substitute'] if isinstance(s, dict) else s for c, s in maps[lang].items()}
         table = str.maketrans(subs)
         ambiguous_forms = set()

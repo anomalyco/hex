@@ -33,7 +33,7 @@ pub(super) static FINDER_ICON: &Icon = &rune_theme_opencode::icons::FOLDER;
 
 /// A row's thumbnail, the shape of a display.
 const THUMB: (f32, f32) = (72.0, 45.0);
-/// How far the list fades as rows slide under the search field.
+/// How far the list fades as rows slide under the pane header.
 const FADE: (f32, f32) = (18.0, 28.0);
 /// The most thumbnails kept decoded.
 const MAX_THUMBS: usize = 240;
@@ -543,7 +543,33 @@ pub(super) fn trash(ui: &mut Ui, id: u64) {
     }
 }
 
-/// The search over the list, or the empty state.
+/// The list's search, at the pane header's end as Labs' is: a pane that is
+/// one full-width list searches from its header. None while there is
+/// nothing to search.
+pub(super) fn search_field(ui: &Ui, p: Paint) -> Option<El> {
+    let pane = &ui.captures;
+    if pane.entries.is_empty() && pane.searched.trim().is_empty() {
+        return None;
+    }
+    Some(
+        TextInput::new(&pane.search)
+            .placeholder(if ui.settings.labs.screenshots {
+                tr("Search captures")
+            } else {
+                tr("Search annotations")
+            })
+            .width(Some(SEARCH_WIDTH))
+            .leading_icon(p.k.glyph.search)
+            .on_edit(|ui: &mut Ui| &mut ui.captures.search)
+            .build(p.k)
+            .key("captures-search"),
+    )
+}
+
+/// As wide as Labs' search.
+const SEARCH_WIDTH: f32 = 220.0;
+
+/// The list, or the empty state.
 pub(super) fn pane(ui: &Ui, p: Paint) -> El {
     let pane = &ui.captures;
     let screenshots = ui.settings.labs.screenshots;
@@ -602,23 +628,11 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> El {
                 },
             )
     };
-    let search = TextInput::new(&pane.search)
-        .placeholder(if screenshots {
-            tr("Search captures")
-        } else {
-            tr("Search annotations")
-        })
-        .width(None)
-        .leading_icon(p.k.glyph.search)
-        .on_edit(|ui: &mut Ui| &mut ui.captures.search)
-        .build(p.k)
-        .key("captures-search");
     col()
         .key("captures-pane")
         .grow(1.0)
         .shrink()
         .px(ld::HANG)
-        .child(search)
         .child(super::faded_body(
             p.k,
             "captures-scroll",

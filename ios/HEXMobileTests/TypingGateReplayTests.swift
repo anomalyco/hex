@@ -23,6 +23,7 @@ import XCTest
 /// - `HEX_TYPING_GATE_ENDER=/`: each space typed as that mark from the 123 page.
 /// - `HEX_TYPING_GATE_SETS=noisy,clean`: only those sets.
 /// - `HEX_TYPING_GATE_POOL=12`: `TypingDecoder.Parameters.candidates`.
+/// - `HEX_TYPING_GATE_CONTEXT_MARGIN=7`: `TypingDecoder.Parameters.contextualValidMargin`.
 /// - `HEX_TYPING_GATE_REVERTS=1`: where an item lists each word's `truth`, a word typed right
 ///   that space changed is taken back as people do it: delete, the strip's revert, space.
 /// With any of them, `report-<lang>.json` also holds the words learned, Adaptive touch's state
@@ -179,6 +180,11 @@ final class TypingGateReplayTests: XCTestCase {
         guard let model else { return nil }
         var decoder = TypingDecoder(model: model)
         if let pool { decoder.parameters.candidates = pool }
+        // Opt-in ablation of the context-only real-word margin; production defaults are
+        // unchanged. The identical inputs/geometry isolate its WER and clean-change effect.
+        if let raw = ProcessInfo.processInfo.environment["HEX_TYPING_GATE_CONTEXT_MARGIN"], let margin = Double(raw) {
+            decoder.parameters.contextualValidMargin = margin
+        }
         return decoder
     }
 
@@ -203,7 +209,7 @@ final class TypingGateReplayTests: XCTestCase {
             store.now = { world.now }
             let autocorrect = AutocorrectEngine(checker: checker, learnedWords: store)
             autocorrect.decoder = decoder(model, pool: pool)
-            let engine = FullKeyboardEngine(target: target, autocorrect: autocorrect)
+            let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
             engine.width = CGFloat(width)
             engine.letterOdds = model
             engine.language = language
@@ -222,7 +228,7 @@ final class TypingGateReplayTests: XCTestCase {
         let defaults = UserDefaults(suiteName: suite)!
         let autocorrect = AutocorrectEngine(checker: checker, learnedWords: LearnedWordsStore(defaults: defaults))
         autocorrect.decoder = decoder(model, pool: pool)
-        let engine = FullKeyboardEngine(target: target, autocorrect: autocorrect)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
         engine.width = CGFloat(width)
         engine.letterOdds = model
         engine.language = language

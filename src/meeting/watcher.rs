@@ -261,7 +261,9 @@ impl MeetingMenuState {
     pub(crate) fn recording_started(id: String, title: String) -> Self {
         let started_at_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX));
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
         Self::Recording {
             started: Instant::now(),
             started_at_ms,
@@ -1638,12 +1640,21 @@ mod tests {
         };
         let ours = || active_recording(None, false, None);
         // A late stop for the last meeting never ends the next one.
-        assert!(!stop(ours(), ControllerCommand::StopMeeting("1690000000000".into())));
+        assert!(!stop(
+            ours(),
+            ControllerCommand::StopMeeting("1690000000000".into())
+        ));
         // Nor one still starting, which has no id yet.
         let mut starting = ours();
         starting.id = None;
-        assert!(!stop(starting, ControllerCommand::StopMeeting("1700000000000".into())));
-        assert!(stop(ours(), ControllerCommand::StopMeeting("1700000000000".into())));
+        assert!(!stop(
+            starting,
+            ControllerCommand::StopMeeting("1700000000000".into())
+        ));
+        assert!(stop(
+            ours(),
+            ControllerCommand::StopMeeting("1700000000000".into())
+        ));
         assert!(stop(ours(), ControllerCommand::Stop));
     }
 

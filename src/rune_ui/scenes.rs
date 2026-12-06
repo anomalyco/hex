@@ -85,18 +85,6 @@ pub(super) const SCENES: &[Scene] = &[
         ui.history = history::HistoryPane::fixture();
         ui.pane = Pane::History;
     }),
-    ("history-menu", |ui| {
-        *ui = portal_fixture();
-        ui.history = history::HistoryPane::fixture();
-        ui.pane = Pane::History;
-        ui.open = Some(Menu::HistoryRetention);
-    }),
-    ("history-clear", |ui| {
-        *ui = portal_fixture();
-        ui.history = history::HistoryPane::fixture();
-        ui.history.clear_armed = true;
-        ui.pane = Pane::History;
-    }),
     // Labs › Dictation stats: the Stats button with its dialog open, the
     // year heatmap, and the hourly strip.
     ("history-stats", |ui| {
@@ -848,7 +836,7 @@ pub(super) const SCENES: &[Scene] = &[
     }),
     #[cfg(hex_capture)]
     ("mac-scrawl-open", |ui| {
-        scrawl_fixture(ui, true, |view| view.how_it_works = true);
+        scrawl_fixture(ui, true, |_| {});
         ui.advanced.push(Pane::Annotate);
         ui.settings.labs.annotate_replay = true;
     }),

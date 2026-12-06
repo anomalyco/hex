@@ -1,0 +1,38 @@
+[workspace]
+
+[package]
+name = "hex-typing"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Clean-room no_std mobile typing engine: .hextm v3/v4, .hxkg anisotropic Gaussians, and .hxnm int8 pre-word CIFG-LSTM"
+
+[lib]
+name = "hex_typing"
+crate-type = ["rlib", "staticlib"]
+
+[[bin]]
+name = "hex-typing-bench"
+path = "src/bin/hex-typing-bench.rs"
+required-features = ["std"]
+
+[[bin]]
+name = "hex-typing-cli"
+path = "src/bin/hex-typing-cli.rs"
+required-features = ["std"]
+
+[features]
+default = ["std"]
+std = []
+
+[dependencies]
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

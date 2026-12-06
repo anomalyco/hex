@@ -138,7 +138,7 @@ extension FullKeyboardEngineTests {
         func learnedTyping(_ configure: (TraitField) -> Void) -> Int {
             let field = TraitField()
             configure(field)
-            let keys = FullKeyboardEngine(target: field, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
+            let keys = FullKeyboardEngine(suggestionExecution: .immediate, target: field, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
             keys.width = 393
             keys.configureForField()
             let touch = adaptive(on: keys)
@@ -337,7 +337,7 @@ extension FullKeyboardEngineTests {
         func typing(adaptive: Bool) -> [String] {
             let field = FixtureTextTarget()
             field.autocapitalizationType = UITextAutocapitalizationType.none
-            let keys = FullKeyboardEngine(target: field, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
+            let keys = FullKeyboardEngine(suggestionExecution: .immediate, target: field, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
             keys.width = 402
             keys.letterOdds = model
             keys.autocorrect.decoder = TypingDecoder(model: model)

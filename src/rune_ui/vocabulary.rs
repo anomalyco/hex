@@ -262,7 +262,7 @@ pub(super) fn unused_note(ui: &Ui) -> Option<String> {
     let model = crate::transcription::models::definition(ui.settings.transcription.model);
     (!model.uses_vocabulary()).then(|| {
         tr_fill(
-            "{} doesn't use these terms; rewriting and search still do",
+            "{} doesn't use these terms. Rewriting and search still do.",
             &model.name,
         )
     })
@@ -544,7 +544,7 @@ fn merge_status(summary: MergeSummary) -> String {
         return if skipped == 0 {
             tr("No new terms in that file").to_string()
         } else {
-            tr_fill("No terms added; skipped {}", &skipped.to_string())
+            tr_fill("No terms added, skipped {}", &skipped.to_string())
         };
     }
     let (added_text, updated_text, skipped_text) =
@@ -1260,7 +1260,7 @@ mod tests {
         assert_eq!(status(1, 2, 1), "Added 1 term, updated 2, skipped 1");
         assert_eq!(status(3, 2, 1), "Added 3 terms, updated 2, skipped 1");
         assert_eq!(status(3, 0, 1), "Added 3 terms, skipped 1");
-        assert_eq!(status(0, 0, 2), "No terms added; skipped 2");
+        assert_eq!(status(0, 0, 2), "No terms added, skipped 2");
         assert_eq!(status(0, 0, 0), "No new terms in that file");
     }
 

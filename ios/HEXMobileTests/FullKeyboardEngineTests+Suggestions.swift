@@ -117,7 +117,7 @@ extension FullKeyboardEngineTests {
 
         let field = FixtureTextTarget()
         field.autocapitalizationType = UITextAutocapitalizationType.none
-        let keys = FullKeyboardEngine(target: field, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
+        let keys = FullKeyboardEngine(suggestionExecution: .immediate, target: field, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
         keys.width = 393
         keys.configureForField()
         let p = keys.layout.key(.character("p"))!.frame
@@ -245,7 +245,7 @@ extension FullKeyboardEngineTests {
         for mark in [",", "!", "?", ";", ":", ")", "\"", "'", "’", "”"] {
             let field = FixtureTextTarget(text: "word" + mark)
             field.adjustTextPosition(byCharacterOffset: -1)
-            let keys = FullKeyboardEngine(target: field, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
+            let keys = FullKeyboardEngine(suggestionExecution: .immediate, target: field, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
             XCTAssertTrue(keys.textAfterSeparates, mark)
         }
     }

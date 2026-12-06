@@ -60,6 +60,7 @@ mod turkish;
 mod unified_capture;
 mod voice_isolation;
 mod voice_remote;
+mod window_refresh;
 
 pub(crate) use clock::{clock_time, twelve_hour_clock};
 
@@ -461,6 +462,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(meeting_events::TRANSLATIONS)
         .chain(rise_and_fall::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
+        .chain(window_refresh::TRANSLATIONS)
 }
 
 #[cfg(test)]

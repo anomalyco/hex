@@ -5,11 +5,12 @@
 //! state is [`PlatformState`](super::platform::PlatformState)
 //! data and their actions are [`PlatformRequest`]s.
 
+use crate::rune_ui::lists::row_button;
 use rune::{El, Icon, row, text};
 
 use super::controls::{
-    ButtonKind, CardRow, Choice, DESCRIPTION, Paint, button, card, folder_label, folding, icon_row,
-    icon_toggle_row, note, section, select, setting_row,
+    ButtonKind, CardRow, Choice, DESCRIPTION, Paint, card, folder_label, folding, icon_row,
+    icon_toggle_row, nested, note, section, select, setting_row,
 };
 use super::lists::{PermissionControl, permission_control, small_button};
 use super::paste_access::PasteAccess;
@@ -104,7 +105,7 @@ pub(super) fn permissions_section(ui: &Ui, p: Paint) -> Option<El> {
                     key,
                     name,
                     Some(tr("Turns on when Hex restarts")),
-                    button(
+                    row_button(
                         p,
                         &format!("{key}-restart"),
                         tr("Restart Hex"),
@@ -478,7 +479,6 @@ pub(super) fn meetings_toggle(ui: &Ui, p: Paint) -> El {
 /// export folder and file choices; behind Advanced the indicator and the
 /// granted permission.
 pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<El> {
-    use super::general::advanced_toggle;
     let meetings = &ui.settings.meetings;
     let mut rows: Vec<CardRow> = vec![meetings_toggle(ui, p).into()];
     let mut more = Vec::new();
@@ -544,7 +544,7 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                 icon_toggle_row(
                     p,
                     "meeting-speaker-names",
-                    &icons::WAVE,
+                    &icons::TAG,
                     tr("Speaker names"),
                     tr(
                         "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts",
@@ -562,7 +562,7 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
             icon_toggle_row(
                 p,
                 "meeting-live-chapters",
-                &icons::PLAIN_BOOK,
+                &icons::LIST,
                 tr("Live chapters"),
                 tr("Split a meeting's text into chapters while it records"),
                 meetings.live_chapters,
@@ -609,16 +609,18 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                     .key("controls")
                     .gap(8.0)
                     .center_y()
-                    .child(button(
+                    .child(super::list_detail::quiet_action(
                         p,
                         "reveal-meeting-folder",
+                        &rune_theme_opencode::icons::OUTLINE_ARROW_UP_RIGHT,
+                        None,
                         tr("Reveal"),
-                        ButtonKind::Secondary,
+                        None,
                         |ui: &mut Ui, _| {
                             ui.ask(PlatformRequest::Meeting(MeetingRequest::RevealFolder))
                         },
                     ))
-                    .child(button(
+                    .child(row_button(
                         p,
                         "choose-meeting-folder",
                         &folder_label(&ui.settings.meetings.resolved_output_folder()),
@@ -669,9 +671,8 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
         sections.push(call_start_section(ui, p, layer));
         sections.push(section(p, "after-meeting", tr("After a meeting"), after));
         sections.push(section(p, "meeting-export", tr("Export"), export));
-        sections.push(advanced_toggle(ui, p, Pane::Meetings));
-        if super::general::advanced_open(ui, Pane::Meetings) {
-            sections.push(card(p, "advanced", more));
+        if !more.is_empty() {
+            sections.push(section(p, "advanced", tr("Advanced"), more));
         }
     }
     sections
@@ -706,11 +707,11 @@ fn retention_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         tr("Keep meetings"),
         match chosen {
             None => Some(tr(
-                "Moves new meetings in Hex to the Trash; exported Markdown stays",
+                "Moves new meetings in Hex to the Trash. Exported Markdown stays.",
             )),
             Some(MeetingRetention::Forever) => None,
             Some(_) => Some(tr(
-                "Moves meetings in Hex to the Trash; exported Markdown stays",
+                "Moves meetings in Hex to the Trash. Exported Markdown stays.",
             )),
         },
         control,
@@ -808,7 +809,7 @@ fn audio_retention_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     icon_row(
         p,
         "meeting-audio-retention",
-        &icons::CLOCK,
+        &icons::WAVE,
         tr("Keep audio"),
         match chosen {
             None => Some(tr(
@@ -886,8 +887,9 @@ pub(super) fn provider_icon(provider: CallProvider) -> &'static Icon {
     }
 }
 
-/// The filled generic call icon for apps without a dedicated service mark,
-/// matching the brand icons' filled style.
+/// The filled generic call mark for apps without a dedicated service mark,
+/// matching the service marks' filled style. A settings row about calls
+/// leads with the outline `icons::CALL` instead, like the rows around it.
 pub(super) fn call_icon() -> &'static Icon {
     &CALL_ICON
 }
@@ -916,7 +918,7 @@ fn calendar_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>, rows: &mut Vec<El>) {
             Some(tr(
                 "Allow Hex under Privacy & Security › Calendars to get meeting reminders",
             )),
-            button(
+            row_button(
                 p,
                 "calendar-privacy",
                 tr("Open settings"),
@@ -935,7 +937,7 @@ fn calendar_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>, rows: &mut Vec<El>) {
             &icons::CALENDAR,
             tr("Remind me before meetings"),
             Some(tr("Names each recording after its calendar event")),
-            button(
+            row_button(
                 p,
                 "calendar-connect-button",
                 if view.connecting {
@@ -1019,13 +1021,14 @@ fn calendar_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>, rows: &mut Vec<El>) {
                             .color(p.muted()),
                     )
             });
-            setting_row(
+            // Under Calendars, on its title's edge.
+            nested(setting_row(
                 p,
                 &format!("upcoming{index}"),
                 &meeting.title,
                 Some(&meeting.when),
                 provider.unwrap_or_else(|| row().key("provider")),
-            )
+            ))
         }));
     }
     if let Some(error) = &view.error {
@@ -1132,7 +1135,14 @@ fn calendars_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     } else {
         select
     };
-    setting_row(p, "calendar-calendars", tr("Calendars"), None, control)
+    icon_row(
+        p,
+        "calendar-calendars",
+        &icons::CALENDAR,
+        tr("Calendars"),
+        None,
+        control,
+    )
 }
 
 /// Whether Labs › Select all calendars adds the Calendars row's bulk button.
@@ -1156,7 +1166,7 @@ pub(super) fn driver_row(ui: &Ui, p: Paint) -> El {
         );
     };
     let action = |key: &str, label: &str, request: PlatformRequest| {
-        button(
+        row_button(
             p,
             key,
             label,
