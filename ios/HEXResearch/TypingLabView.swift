@@ -2,11 +2,13 @@
 import SwiftUI
 import UIKit
 
-/// The research app's one screen: a setup checklist until the keyboard is on, then
-/// pick a pack and type. Rounds loop; every upload goes through `ResearchPreview`.
-/// A real system text input: no replica keyboard or synthesized touch measurements.
+/// The research app's one screen: a setup checklist until the keyboard is on, then pick a
+/// pack and type. Typing is one endless stream: Space moves word to word and sentence to
+/// sentence until Done. With a receiver connected and auto-send on, finished words upload
+/// in the background while you keep going; otherwise Done opens a review before anything
+/// is sent. A real system text input: no replica keyboard or synthesized touch measurements.
 struct TypingLabView: View {
-    private enum Stage: Equatable { case idle, typing, reading, done, failed }
+    private enum Stage: Equatable { case idle, typing, summary }
 
     private enum Sheet: Identifiable {
         case preview(ResearchPreviewItem), settings, setup(ResearchSetupLink.Config)
@@ -17,6 +19,21 @@ struct TypingLabView: View {
             case .setup(let config): "setup-\(config.id)"
             }
         }
+    }
+
+    /// The session that just ended, for the summary card.
+    private struct Finished: Equatable {
+        let session: UUID
+        let pack: String
+        let words: Int
+        let accuracy: Double?
+        let wordsPerMinute: Int?
+        let autoSends: Bool
+    }
+
+    /// The review of a session typed with auto-send off.
+    private enum Review {
+        case reading, ready(ResearchPreviewItem), failed(String)
     }
 
     @Environment(\.scenePhase) private var scenePhase
@@ -30,18 +47,22 @@ struct TypingLabView: View {
     @AppStorage(ResearchFlow.Key.pack) private var packID = PromptDrill.packs[0].id
     @AppStorage(ResearchFlow.Key.sentDay) private var sentDay = ""
     @AppStorage(ResearchFlow.Key.sentCount) private var sentCount = 0
+    @AppStorage(ResearchFlow.Key.autoSendDrills) private var autoSendDrills = true
     @State private var stage = Stage.idle
-    @State private var round: ResearchFlow.Round?
+    @State private var stream: ResearchFlow.Stream?
+    @State private var session = UUID()
+    /// Whether this session uploads as you type; fixed when it starts.
+    @State private var autoSends = false
     @State private var vocabulary: PromptDrill.Vocabulary?
     @State private var input = ""
     /// When `input` last changed without committing: where a word ends when the next one
     /// arrives with its space, so the next word's touches stay out of its window.
     @State private var lastEditMS: Double = 0
-    @State private var completed: ResearchPreviewItem?
-    @State private var sentIDs: Set<UUID> = []
-    @State private var failure: String?
+    @State private var uploader = DrillUploader()
+    @State private var finished: Finished?
+    @State private var review: Review?
+    @State private var reviewSentParts = 0
     @State private var notice: String?
-    @State private var roundsThisSession = 0
     @State private var sheet: Sheet?
     @State private var startAfterSheet = false
     @State private var setupLink = ResearchSetupConfirmation()
@@ -60,12 +81,13 @@ struct TypingLabView: View {
         ResearchFlow.step(keyboard: keyboard, uploadConnected: receiver != nil,
                           skippedKeyboard: skippedKeyboard, skippedUpload: skippedUpload)
     }
-    /// Never pull the checklist over a round in progress.
+    /// Never pull the checklist over a session in progress.
     private var showsSetup: Bool { step != .train && stage == .idle }
     private var sentToday: Int {
         ResearchFlow.sentToday(storedDay: sentDay, count: sentCount, today: ResearchFlow.day())
     }
-    private var completedSent: Bool { completed.map { sentIDs.contains($0.id) } ?? false }
+    /// Practice uploads as you type only with somewhere to send them.
+    private var willAutoSend: Bool { autoSendDrills && receiver != nil }
     private var nowMS: Double { Date().timeIntervalSince1970 * 1000 }
     private var motion: Animation { HexMotion.stageAnimation(reduceMotion: reduceMotion) }
 
@@ -88,12 +110,16 @@ struct TypingLabView: View {
             .navigationTitle("Hex Research")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(HexTheme.bgDeep, for: .navigationBar)
+            // Typing has its own two-item bar; nothing else above the words.
+            .toolbar(stage == .typing ? .hidden : .visible, for: .navigationBar)
             .toolbar { toolbar }
             .sheet(item: $sheet, onDismiss: sheetClosed) { destination in
                 switch destination {
                 case .preview(let item):
-                    ResearchPreview(item: item, onSent: { recordSent(item.id) },
-                                    onKeepTraining: { startAfterSheet = true })
+                    ResearchPreview(item: item, onSent: {
+                        reviewSentParts += 1
+                        recordSent()
+                    }, onKeepTraining: { startAfterSheet = true })
                 case .settings:
                     ResearchSettingsView(keyboard: keyboard, fullAccessOn: keyboardSetup.fullAccessOn,
                                          split: $split, receiverChanged: refreshReceiver)
@@ -102,11 +128,10 @@ struct TypingLabView: View {
                 }
             }
             .onOpenURL(perform: openSetupLink)
+            .onAppear { uploader.onSent = recordSent }
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background, stage == .typing {
-                    endRound()
-                    notice = "Paused when you left the app. Start again when you’re ready."
-                }
+                // Leaving the app ends the session; its words still go out.
+                if phase == .background, stage == .typing { finish() }
                 if phase == .active {
                     logsOn = TypingLogSettings().isEnabled
                     refreshReceiver()
@@ -119,22 +144,17 @@ struct TypingLabView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
-            if stage == .typing {
-                Button("End") { endRound() }
-                    .accessibilityIdentifier("research-end-round")
-            } else {
-                Button { sheet = .settings } label: {
-                    Image(systemName: "gearshape")
-                        .overlay(alignment: .topTrailing) {
-                            // Only when training without a working keyboard.
-                            if !showsSetup && keyboard != .ready {
-                                HexStatusDot(color: HexTheme.warmMic, size: 7).offset(x: 3, y: -2)
-                            }
+            Button { sheet = .settings } label: {
+                Image(systemName: "gearshape")
+                    .overlay(alignment: .topTrailing) {
+                        // Only when training without a working keyboard.
+                        if !showsSetup && keyboard != .ready {
+                            HexStatusDot(color: HexTheme.warmMic, size: 7).offset(x: 3, y: -2)
                         }
-                }
-                .accessibilityLabel("Settings")
-                .accessibilityIdentifier("research-settings")
+                    }
             }
+            .accessibilityLabel("Settings")
+            .accessibilityIdentifier("research-settings")
         }
     }
 
@@ -143,12 +163,7 @@ struct TypingLabView: View {
         switch stage {
         case .idle: home
         case .typing: typing
-        case .reading:
-            ProgressView("Reading your round…")
-                .tint(HexTheme.textMuted)
-                .foregroundStyle(HexTheme.textMuted)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        case .done, .failed: finished
+        case .summary: summary
         }
     }
 
@@ -176,7 +191,8 @@ struct TypingLabView: View {
                     .foregroundStyle(HexTheme.textMuted)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                Text("\(pack.words(split).count) words")
+                Text(pack.sentences ? "\(pack.prompts(split).count) sentences · type until Done"
+                                    : "\(pack.prompts(split).count) words · type until Done")
                     .font(.footnote)
                     .foregroundStyle(HexTheme.textFaint)
                 if let notice {
@@ -190,22 +206,28 @@ struct TypingLabView: View {
             .padding(.horizontal, 28)
             Spacer(minLength: 24)
             VStack(spacing: 12) {
-                Button("Start training", action: startRound)
+                Button("Start typing", action: startSession)
                     .buttonStyle(ResearchPrimaryButtonStyle())
                     .accessibilityIdentifier("research-start")
-                Text(logsOn
-                     ? "Nothing leaves this iPhone until you review and send it."
-                     : "Starting turns on local typing logs. Nothing leaves this iPhone until you review and send it.")
+                Text(disclosure)
                     .font(.footnote)
                     .foregroundStyle(HexTheme.textMuted)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("research-disclosure")
                 if keyboard != .ready { keyboardStatus }
                 uploadStatus
             }
             .padding(.horizontal, HexTheme.pageMargin + 4)
             .padding(.bottom, 12)
         }
+    }
+
+    private var disclosure: String {
+        let sending = willAutoSend
+            ? "Practice drills auto-send touch coordinates as you type (no messages or personal text)."
+            : "Nothing leaves this iPhone until you review and send it."
+        return logsOn ? sending : "Starting turns on local typing logs. " + sending
     }
 
     private var packPills: some View {
@@ -256,7 +278,7 @@ struct TypingLabView: View {
         Button { sheet = .settings } label: {
             HStack(spacing: 6) {
                 HexStatusDot(color: receiver == nil ? HexTheme.textFaint : HexTheme.success, size: 6)
-                Text(receiver.map { "Uploads to \($0.name)" } ?? "Uploads off · rounds stay on this iPhone")
+                Text(receiver.map { "Uploads to \($0.name)" } ?? "Uploads off · practice stays on this iPhone")
                 if sentToday > 0 { Text("· \(sentToday) sent today") }
             }
             .font(.caption)
@@ -274,84 +296,52 @@ struct TypingLabView: View {
 
     @ViewBuilder
     private var typing: some View {
-        if let round {
-            let isLast = round.attempts.count + 1 == round.prompts.count
-            VStack(spacing: 0) {
-                HStack(spacing: 10) {
-                    Text(round.pack.title)
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(HexTheme.textMuted)
-                    if round.split == .holdout {
-                        Text("Holdout").font(.caption.weight(.semibold)).foregroundStyle(HexTheme.warmMic)
-                    }
-                    Spacer()
-                    HStack(spacing: 5) {
-                        ForEach(round.prompts.indices, id: \.self) { index in
-                            Circle()
-                                .fill(index < round.attempts.count ? HexTheme.textBase
-                                      : index == round.attempts.count ? HexTheme.textMuted : Color.white.opacity(0.14))
-                                .frame(width: 6, height: 6)
-                        }
-                    }
-                    .accessibilityHidden(true)
-                    Text("\(round.position) / \(round.prompts.count)")
-                        .font(.subheadline)
-                        .monospacedDigit()
-                        .foregroundStyle(HexTheme.textMuted)
-                }
-                .padding(.top, 8)
+        if let stream {
+            VStack(alignment: .leading, spacing: 0) {
+                typingBar(stream).padding(.top, 6)
                 Spacer(minLength: 12)
-                Text(round.target ?? "")
-                    .font(.system(size: 56, weight: .semibold, design: .rounded))
-                    .foregroundStyle(HexTheme.textBase)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.4)
-                    .id(round.position)
-                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: reduceMotion ? 0 : 10)),
+                Text(lineText(stream))
+                    .font(.system(size: 30, weight: .medium, design: .rounded))
+                    .lineSpacing(8)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .id(stream.lineNumber)
+                    .transition(.asymmetric(insertion: .opacity.combined(with: .offset(y: reduceMotion ? 0 : 14)),
                                             removal: .opacity))
-                    .accessibilityLabel("Type \(round.target ?? "")")
+                    .accessibilityLabel(stream.line.joined(separator: " "))
+                    .accessibilityValue("Type \(stream.target)")
                     .accessibilityIdentifier("research-prompt")
-                Text(round.pack.hint)
-                    .font(.callout)
-                    .foregroundStyle(HexTheme.textMuted)
-                    .multilineTextAlignment(.center)
-                    .padding(.top, 10)
-                Spacer(minLength: 12)
-                HStack(spacing: 10) {
-                    TextField("", text: $input, prompt: Text("Type, then space").foregroundStyle(HexTheme.textFaint),
-                              axis: .vertical)
-                        .lineLimit(1...2)
-                        .focused($focused)
-                        .textInputAutocapitalization(.never)
-                        .font(.title3)
-                        .foregroundStyle(HexTheme.textBase)
-                        .padding(.horizontal, 16)
-                        .frame(minHeight: 52)
-                        .background(HexTheme.bgBase, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .strokeBorder(focused ? HexTheme.borderStrong : HexTheme.borderWeak)
-                        }
-                        .accessibilityLabel("Type the word with Hex Research Keyboard")
-                        .accessibilityIdentifier("research-input")
-                    Button { commit(input + " ", at: nowMS) } label: {
-                        Image(systemName: isLast ? "checkmark" : "arrow.right")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(HexTheme.textContrast)
-                            .frame(width: 52, height: 52)
-                            .background(HexTheme.bgContrast, in: Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .opacity(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.35 : 1)
-                    .accessibilityLabel(isLast ? "Finish round" : "Next word")
-                    .accessibilityIdentifier("research-next")
-                }
-                .padding(.bottom, 12)
+                Text(stream.nextLine.joined(separator: " "))
+                    .font(.system(size: 20, weight: .regular, design: .rounded))
+                    .foregroundStyle(HexTheme.textFaint.opacity(0.7))
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 16)
+                    .id("next-\(stream.lineNumber)")
+                    .transition(.opacity)
+                    .accessibilityLabel("Next: \(stream.nextLine.joined(separator: " "))")
+                    .accessibilityIdentifier("research-next-line")
+                Spacer(minLength: 16)
+                TextField("", text: $input,
+                          prompt: Text(stream.words == 0 ? "Start typing" : "").foregroundStyle(HexTheme.textFaint),
+                          axis: .vertical)
+                    .lineLimit(1)
+                    .focused($focused)
+                    .textInputAutocapitalization(.never)
+                    .font(.system(size: 22, weight: .regular, design: .rounded))
+                    .foregroundStyle(HexTheme.textBase)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 48)
+                    .background(Color.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .accessibilityLabel("Type the highlighted word with Hex Research Keyboard")
+                    .accessibilityIdentifier("research-input")
+                    .padding(.bottom, 10)
             }
             .padding(.horizontal, HexTheme.pageMargin + 4)
-            // Space or Return commits the word; the arrow button does the same for swipe or voice.
+            // Space or Return commits the word, and so does the next swipe arriving with it.
             .onChange(of: input) { _, text in
+                guard stage == .typing else { return }
+                if !text.isEmpty { self.stream?.noteInput(at: nowMS) }
                 guard let next = ResearchFlow.commitment(text) else {
                     lastEditMS = nowMS
                     return
@@ -366,82 +356,184 @@ struct TypingLabView: View {
         }
     }
 
-    // MARK: Finished round
+    private func typingBar(_ stream: ResearchFlow.Stream) -> some View {
+        let stats = uploader.stats(session)
+        let waitingOffline = autoSends && uploader.offline && stats.waitingBatches > 0
+        return HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                if autoSends && uploader.working {
+                    ProgressView().controlSize(.mini).tint(HexTheme.textMuted)
+                }
+                Text(stream.words == 1 ? "1 word" : "\(stream.words) words")
+                if autoSends {
+                    Text("·")
+                    Text(waitingOffline ? "\(stats.waitingBatches) queued" : "\(stats.sentBatches) sent")
+                    if !waitingOffline && stats.sentBatches > 0 {
+                        Image(systemName: "checkmark").font(.caption2.weight(.bold))
+                    }
+                }
+            }
+            .font(.footnote.weight(.medium))
+            .monospacedDigit()
+            .foregroundStyle(waitingOffline ? HexTheme.warmMic : HexTheme.textMuted)
+            .padding(.horizontal, 11)
+            .frame(height: 28)
+            .background(Color.white.opacity(0.07), in: Capsule())
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("research-progress")
+            Spacer()
+            if stream.words >= 5, let wpm = stream.wordsPerMinute {
+                Text("\(wpm) wpm")
+                    .font(.footnote.weight(.medium))
+                    .monospacedDigit()
+                    .foregroundStyle(HexTheme.textFaint)
+                    .contentTransition(.numericText())
+            }
+            Button("Done", action: finish)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(HexTheme.textBase)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("research-done")
+        }
+    }
 
-    private var finished: some View {
+    /// The current line: typed words dimmed (a miss faintly warm), the active word bright
+    /// and underlined, the rest waiting.
+    private func lineText(_ stream: ResearchFlow.Stream) -> AttributedString {
+        var text = AttributedString()
+        for (index, word) in stream.line.enumerated() {
+            if index > 0 { text += AttributedString(" ") }
+            var run = AttributedString(word)
+            if index < stream.wordIndex {
+                run.foregroundColor = stream.lineMatches[index] ? HexTheme.textFaint : HexTheme.warmMic.opacity(0.38)
+            } else if index == stream.wordIndex {
+                run.foregroundColor = HexTheme.textBase
+                run.underlineStyle = Text.LineStyle(pattern: .solid, color: HexTheme.textMuted)
+            } else {
+                run.foregroundColor = HexTheme.textMuted
+            }
+            text += run
+        }
+        return text
+    }
+
+    // MARK: Summary
+
+    private var summary: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 24)
-            if stage == .done, let completed {
+            if let finished {
+                let stats = uploader.stats(finished.session)
                 VStack(spacing: 20) {
                     VStack(spacing: 6) {
-                        Image(systemName: completedSent ? "checkmark.circle.fill" : "checkmark.circle")
-                            .font(.system(size: 34, weight: .regular))
-                            .foregroundStyle(HexTheme.success)
-                        Text(completedSent ? "Round sent" : "Round complete")
-                            .font(.title2.weight(.semibold))
-                            .foregroundStyle(HexTheme.textBase)
-                        Text("Round \(roundsThisSession) · \(round?.pack.title ?? pack.title)")
+                        Text(finished.pack)
                             .font(.subheadline)
                             .foregroundStyle(HexTheme.textMuted)
+                        Text(headline(finished, stats))
+                            .font(.title2.weight(.semibold))
+                            .foregroundStyle(HexTheme.textBase)
                     }
                     HStack(spacing: 0) {
-                        ResearchStat(value: "\(completed.summary.words)", label: "Words")
-                        ResearchStat(value: "\(completed.summary.touches)", label: "Touches")
-                        ResearchStat(value: ResearchFormat.milliseconds(completed.summary.p50Us), label: "Median decode")
+                        ResearchStat(value: "\(finished.words)", label: "Words")
+                        ResearchStat(value: ResearchFormat.percent(finished.accuracy), label: "Accuracy")
+                        ResearchStat(value: finished.wordsPerMinute.map(String.init) ?? "–", label: "WPM")
                     }
                     .researchCard(padding: 16)
-                }
-                .padding(.horizontal, HexTheme.pageMargin + 4)
-            } else {
-                VStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.circle")
-                        .font(.system(size: 30))
-                        .foregroundStyle(HexTheme.warmMic)
-                    Text("Couldn’t read this round")
-                        .font(.title3.weight(.semibold))
-                        .foregroundStyle(HexTheme.textBase)
-                    Text(failure ?? "")
-                        .font(.callout)
-                        .foregroundStyle(HexTheme.textMuted)
+                    uploadLine(finished, stats)
+                        .font(.footnote)
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("research-upload-line")
                 }
-                .padding(.horizontal, 28)
+                .padding(.horizontal, HexTheme.pageMargin + 4)
             }
             Spacer(minLength: 24)
             VStack(spacing: 10) {
-                if stage == .done, let completed, !completedSent {
-                    Button("Review & Send") { sheet = .preview(completed) }
+                if case .ready(let item) = review, reviewSentParts < item.parts.count {
+                    Button(reviewSentParts == 0 ? "Review & Send" : "Send the rest") { sheet = .preview(item) }
                         .buttonStyle(ResearchPrimaryButtonStyle())
                         .accessibilityIdentifier("research-review")
-                    keepTraining(prominent: false)
-                    Text("Keep training without review and this round isn’t sent.")
-                        .font(.footnote)
-                        .foregroundStyle(HexTheme.textFaint)
-                        .multilineTextAlignment(.center)
-                } else if stage == .done {
-                    keepTraining(prominent: true)
+                    keepGoing(prominent: false)
                 } else {
-                    Button("Read again", action: readRound)
-                        .buttonStyle(ResearchPrimaryButtonStyle())
-                    keepTraining(prominent: false)
+                    keepGoing(prominent: true)
                 }
-                if sentToday > 0 {
-                    Text(sentToday == 1 ? "1 round sent today" : "\(sentToday) rounds sent today")
-                        .font(.caption)
-                        .foregroundStyle(HexTheme.textMuted)
-                        .padding(.top, 2)
-                }
+                Button("Change pack") { stage = .idle }
+                    .buttonStyle(ResearchQuietButtonStyle())
+                    .accessibilityIdentifier("research-change-pack")
             }
             .padding(.horizontal, HexTheme.pageMargin + 4)
             .padding(.bottom, 12)
         }
     }
 
-    private func keepTraining(prominent: Bool) -> some View {
-        Button(action: startRound) {
+    private func headline(_ finished: Finished, _ stats: DrillUploader.Stats) -> String {
+        if finished.autoSends {
+            return stats.waitingBatches > 0 ? "Sending the last words…" : "Session sent"
+        }
+        if case .ready(let item) = review, reviewSentParts == item.parts.count { return "Session sent" }
+        return "Session complete"
+    }
+
+    @ViewBuilder
+    private func uploadLine(_ finished: Finished, _ stats: DrillUploader.Stats) -> some View {
+        if finished.autoSends {
+            VStack(spacing: 4) {
+                HStack(spacing: 6) {
+                    if stats.waitingBatches > 0 && !uploader.offline {
+                        ProgressView().controlSize(.mini).tint(HexTheme.textMuted)
+                    }
+                    Text(batchLine(stats))
+                        .foregroundStyle(stats.waitingBatches > 0 && uploader.offline ? HexTheme.warmMic
+                                         : stats.waitingBatches == 0 && stats.sentBatches > 0 ? HexTheme.success
+                                         : HexTheme.textMuted)
+                }
+                if stats.refusedBatches > 0 {
+                    Text(stats.refusal == 0
+                         ? "Uploads aren’t set up, so \(plural(stats.refusedBatches, "batch", "batches")) weren’t sent."
+                         : "The receiver refused \(plural(stats.refusedBatches, "batch", "batches")) (HTTP \(stats.refusal ?? 0)). It must pin the drill policy shown in Settings.")
+                        .foregroundStyle(HexTheme.danger)
+                }
+                if stats.skippedWords > 0 {
+                    Text("\(plural(stats.skippedWords, "word", "words")) had no readable touches from Hex Research Keyboard.")
+                        .foregroundStyle(HexTheme.textFaint)
+                }
+            }
+        } else {
+            switch review {
+            case .reading:
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.mini).tint(HexTheme.textMuted)
+                    Text("Reading your session…").foregroundStyle(HexTheme.textMuted)
+                }
+            case .ready(let item):
+                Text(reviewSentParts == item.parts.count
+                     ? "Sent after your review."
+                     : receiver == nil ? "Uploads are off. Review to export the JSON or connect uploads."
+                     : "Nothing is sent until you review it.")
+                    .foregroundStyle(reviewSentParts == item.parts.count ? HexTheme.success : HexTheme.textMuted)
+            case .failed(let message):
+                Text(message).foregroundStyle(HexTheme.textMuted)
+            case nil:
+                EmptyView()
+            }
+        }
+    }
+
+    private func batchLine(_ stats: DrillUploader.Stats) -> String {
+        let sent = "\(plural(stats.sentBatches, "batch", "batches")) sent"
+        guard stats.waitingBatches > 0 else { return stats.sentBatches > 0 ? sent + " ✓" : "Nothing to send" }
+        if uploader.offline { return "\(sent) · \(stats.waitingBatches) waiting for a connection, retrying" }
+        return "\(sent) · sending \(stats.waitingBatches) more"
+    }
+
+    private func plural(_ count: Int, _ one: String, _ many: String) -> String {
+        "\(count) \(count == 1 ? one : many)"
+    }
+
+    private func keepGoing(prominent: Bool) -> some View {
+        Button(action: startSession) {
             HStack(spacing: 6) {
-                Text("Keep training")
+                Text("Keep going")
                 Image(systemName: "arrow.right").font(.footnote.weight(.semibold))
             }
         }
@@ -451,7 +543,7 @@ struct TypingLabView: View {
 
     // MARK: Actions
 
-    private func startRound() {
+    private func startSession() {
         do {
             if vocabulary == nil { vocabulary = try PromptDrill.vocabulary() }
         } catch {
@@ -463,61 +555,76 @@ struct TypingLabView: View {
         if !TypingLogSettings().isEnabled { TypingLogSettings().isEnabled = true }
         logsOn = true
         notice = nil
-        failure = nil
-        completed = nil
+        review = nil
+        reviewSentParts = 0
         input = ""
         lastEditMS = nowMS
-        round = ResearchFlow.Round(pack: pack, split: split, startMS: lastEditMS)
+        session = UUID()
+        autoSends = willAutoSend
+        stream = ResearchFlow.Stream(pack: pack, split: split, startMS: lastEditMS)
         stage = .typing
         focused = true
     }
 
     /// Closes the current word's window at `endMS` and keeps any next word that came with it.
     private func commit(_ text: String, at endMS: Double) {
-        guard var current = round, let vocabulary, let next = ResearchFlow.commitment(text) else { return }
+        guard var current = stream, let vocabulary, let next = ResearchFlow.commitment(text) else { return }
         guard current.commit(next.word, vocabulary: vocabulary, at: endMS) else { return }
         lastEditMS = endMS
-        input = current.isFinished ? "" : next.rest
-        withAnimation(motion) { round = current }
-        if current.isFinished { readRound() }
+        input = next.rest
+        if autoSends {
+            while let batch = current.takeBatch() {
+                uploader.enqueue(batch, session: session, split: current.split, vocabulary: vocabulary)
+            }
+        }
+        if current.lineNumber != stream?.lineNumber {
+            withAnimation(motion) { stream = current }
+        } else {
+            stream = current
+        }
     }
 
-    private func endRound() {
+    /// Ends the session: dismissing the keyboard flushes its logger, then whatever's left
+    /// goes out in the background, or into one review when auto-send is off.
+    private func finish() {
+        guard stage == .typing, var current = stream, let vocabulary else { return }
         focused = false
-        round = nil
         input = ""
-        stage = .idle
-    }
-
-    private func readRound() {
-        guard let round, let vocabulary, round.isFinished else { return }
-        focused = false
-        failure = nil
-        stage = .reading
+        let batches = current.takeRest()
+        stream = current
+        guard current.words > 0 else {
+            stage = .idle
+            return
+        }
+        let id = session, sends = autoSends, split = current.split
+        finished = Finished(session: id, pack: current.pack.title, words: current.words,
+                            accuracy: current.accuracy, wordsPerMinute: current.wordsPerMinute, autoSends: sends)
+        review = sends ? nil : .reading
+        stage = .summary
         Task {
-            // Resigning the field flushes the keyboard's logger. Give its serial writer a turn;
-            // an incomplete write fails closed and offers Read again.
-            try? await Task.sleep(for: .milliseconds(350))
+            // TypingLogger writes on dismiss; give its serial writer a turn.
+            try? await Task.sleep(for: .milliseconds(400))
+            if sends {
+                for batch in batches {
+                    uploader.enqueue(batch, session: id, split: split, vocabulary: vocabulary)
+                }
+                uploader.finish(id)
+                return
+            }
             do {
-                let item = try await ResearchSession.round(round, vocabulary: vocabulary)
-                roundsThisSession += 1
-                completed = item
-                stage = .done
+                let item = try await ResearchSession.drill(batches, split: split, vocabulary: vocabulary)
+                if session == id { review = .ready(item) }
             } catch let error as ResearchSieve.Failure {
-                failure = error.localizedDescription
-                stage = .failed
+                if session == id { review = .failed(error.localizedDescription) }
             } catch is ResearchKeychain.Failure {
-                failure = "Couldn’t open this app’s Keychain. Unlock your iPhone, then read again."
-                stage = .failed
+                if session == id { review = .failed("Couldn’t open this app’s Keychain. Unlock your iPhone, then type again.") }
             } catch {
-                failure = "Couldn’t read the keyboard’s log. Wait a moment, then read again."
-                stage = .failed
+                if session == id { review = .failed("Couldn’t read the keyboard’s log.") }
             }
         }
     }
 
-    private func recordSent(_ id: UUID) {
-        sentIDs.insert(id)
+    private func recordSent() {
         let today = ResearchFlow.day()
         sentCount = ResearchFlow.sentToday(storedDay: sentDay, count: sentCount, today: today) + 1
         sentDay = today
@@ -530,7 +637,7 @@ struct TypingLabView: View {
         logsOn = TypingLogSettings().isEnabled
         if startAfterSheet {
             startAfterSheet = false
-            startRound()
+            startSession()
         }
     }
 

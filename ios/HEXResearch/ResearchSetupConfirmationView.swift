@@ -18,10 +18,8 @@ struct ResearchSetupConfirmationView: View {
                     LabeledContent("Write-only token", value: config.maskedToken)
                 }
                 Section("Receiver policy") {
-                    Text(ResearchDrop.policyHash)
-                        .font(.system(.caption, design: .monospaced))
-                        .textSelection(.enabled)
-                    Text("The receiver must pin this digest. Saving only configures the receiver; every upload still needs your preview and approval.")
+                    ResearchPolicyDigests()
+                    Text("The receiver must pin both digests. Saving only configures the receiver. Practice drills then auto-send touch coordinates as you type (no messages or personal text), unless you turn that off in Settings; every other upload needs your preview and approval.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let error = confirmation.error {

@@ -2,11 +2,19 @@
 import Foundation
 import Security
 
-/// Versioned local policy: only the typed projection crosses the network boundary.
-/// The receiver must pin this policy's digest before admitting these drops.
+/// Versioned local policies: only the typed projection crosses the network boundary.
+/// The receiver must pin each policy's digest before admitting drops that carry it.
 nonisolated enum ResearchDrop {
+    /// Every upload the user previewed and approved: real-typing drops, and practice drills
+    /// while auto-send is off.
     static let policy = "hex-keyboard-zero-prose/v1\nclosed-keyboard-contract;no-media;no-words;preview-required\n"
     static var policyHash: String { ResearchGeometry.sha256(Data(policy.utf8)) }
+    /// Practice drills sent while the user keeps typing, without a preview. Only prompt
+    /// drills qualify: the app wrote every target, so no personal text can be in them.
+    static let drillAutoPolicy = "hex-keyboard-zero-prose/v2\nclosed-keyboard-contract;no-media;no-words;drill-auto-send\n"
+    static var drillAutoPolicyHash: String { ResearchGeometry.sha256(Data(drillAutoPolicy.utf8)) }
+    /// The receiver's envelope limit (`MAX_ENVELOPE_BYTES`).
+    static let maxEnvelopeBytes = 32 * 1024
 
     struct Envelope: Encodable, Sendable {
         struct Provenance: Encodable, Sendable {
@@ -44,11 +52,14 @@ nonisolated enum ResearchDrop {
         let edgeScreen: Screen
     }
 
+    /// `autoSent` marks a practice drill sent without a preview; it is refused for anything else.
     static func encode(_ payload: KeyboardTouchPayload, split: PromptDrill.Split,
-                       participantHash: String, now: Date = Date()) throws -> Data {
+                       participantHash: String, autoSent: Bool = false, now: Date = Date()) throws -> Data {
         guard participantHash.count == 64, participantHash.allSatisfy({ "0123456789abcdef".contains($0) }) else {
             throw ResearchSieve.Failure.invalid
         }
+        // A real-typing drop is never sent without a preview.
+        guard !autoSent || payload.mode == .promptDrill else { throw ResearchSieve.Failure.invalid }
         // All payload numbers are integers and all keys/strings ASCII, so sortedKeys is RFC 8785.
         let canonical = try payload.json()
         let contentHash = ResearchGeometry.sha256(Data("crucible/drop-payload/v1\n".utf8) + canonical)
@@ -65,17 +76,19 @@ nonisolated enum ResearchDrop {
                            trainingAllowed: split == .train),
             consent: .init(mode: payload.mode == .promptDrill ? "prompt-drill" : "per-drop-previewed",
                            scope: split == .train ? ["train"] : ["eval", "arena"]),
-            edgeScreen: .init(policyHash: policyHash, scannedBytes: canonical.count)
+            edgeScreen: .init(policyHash: autoSent ? drillAutoPolicyHash : policyHash, scannedBytes: canonical.count)
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let compact = try encoder.encode(envelope)
-        guard compact.count <= 32 * 1024 else { throw ResearchSieve.Failure.tooLarge }
+        guard compact.count <= maxEnvelopeBytes else { throw ResearchSieve.Failure.tooLarge }
+        // Nobody reads an auto-sent drill, so it goes compact and fits more words per request.
+        if autoSent { return compact }
         encoder.outputFormatting.insert(.prettyPrinted)
         let pretty = try encoder.encode(envelope)
         // Small drops are easier to inspect line by line; the preview always shows the
         // same bytes as the request, including this whitespace choice.
-        return pretty.count <= 32 * 1024 ? pretty : compact
+        return pretty.count <= maxEnvelopeBytes ? pretty : compact
     }
 }
 
@@ -147,6 +160,14 @@ nonisolated enum ResearchKeychain {
 nonisolated final class ResearchTransport: NSObject, URLSessionTaskDelegate, Sendable {
     enum Failure: Error, LocalizedError {
         case configuration, refused(Int)
+        /// A refusal that would repeat on every retry: a bad token, an unpinned policy, a
+        /// malformed or oversized drop. Timeouts, rate limits and server errors are worth retrying.
+        var isFinal: Bool {
+            switch self {
+            case .configuration: true
+            case .refused(let status): (400..<500).contains(status) && status != 408 && status != 429
+            }
+        }
         var errorDescription: String? {
             switch self {
             case .configuration: "Save an HTTPS drop endpoint and a write-only token."

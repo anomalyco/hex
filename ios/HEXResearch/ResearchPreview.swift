@@ -4,12 +4,39 @@ import UniformTypeIdentifiers
 import UIKit
 
 nonisolated struct ResearchPreviewItem: Identifiable, Sendable {
-    enum Kind: Sendable { case round, lastMinute }
+    enum Kind: Sendable { case drill, lastMinute }
     let id = UUID()
-    let bytes: Data
+    /// One request body per upload, sent in order. A long practice session is split so each
+    /// stays under the receiver's limit; a 60-second drop is always one.
+    let parts: [Data]
     let summary: ResearchSummary
     var kind: Kind = .lastMinute
     var split: PromptDrill.Split = .train
+
+    init(bytes: Data, summary: ResearchSummary, kind: Kind = .lastMinute, split: PromptDrill.Split = .train) {
+        self.init(parts: [bytes], summary: summary, kind: kind, split: split)
+    }
+
+    init(parts: [Data], summary: ResearchSummary, kind: Kind, split: PromptDrill.Split) {
+        self.parts = parts
+        self.summary = summary
+        self.kind = kind
+        self.split = split
+    }
+
+    var byteCount: Int { parts.reduce(0) { $0 + $1.count } }
+
+    /// What Export writes: the one body, or every body in a JSON array.
+    var exportBytes: Data {
+        guard parts.count > 1 else { return parts.first ?? Data() }
+        var data = Data("[\n".utf8)
+        for (index, part) in parts.enumerated() {
+            if index > 0 { data.append(contentsOf: Array(",\n".utf8)) }
+            data.append(part)
+        }
+        data.append(contentsOf: Array("\n]\n".utf8))
+        return data
+    }
 }
 
 struct ResearchJSONDocument: FileDocument {
@@ -31,7 +58,9 @@ struct ResearchPreview: View {
     @Environment(\.dismiss) private var dismiss
     @State private var export = false
     @State private var sending = false
-    @State private var sent = false
+    /// Parts accepted so far; a failed send resumes from the first one not accepted.
+    @State private var sentParts = 0
+    private var sent: Bool { sentParts == item.parts.count }
     @State private var error: String?
     @State private var receiver: ResearchFlow.Receiver?
     @State private var showJSON = false
@@ -42,22 +71,33 @@ struct ResearchPreview: View {
                 Section { hero }
                 Section { action } footer: {
                     if !sent && receiver != nil {
-                        Text("Sends exactly the JSON below, once. Nothing else leaves this iPhone.")
+                        Text(item.parts.count == 1
+                             ? "Sends exactly the JSON below, once. Nothing else leaves this iPhone."
+                             : "Sends exactly the \(item.parts.count) JSON uploads below, once each. Nothing else leaves this iPhone.")
                     }
                 }
                 Section {
                     DisclosureGroup(isExpanded: $showJSON) {
                         ScrollView(.vertical) {
-                            Text(verbatim: String(decoding: item.bytes, as: UTF8.self))
-                                .font(.system(.caption, design: .monospaced))
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.vertical, 8)
+                            LazyVStack(alignment: .leading, spacing: 12) {
+                                ForEach(item.parts.indices, id: \.self) { index in
+                                    if item.parts.count > 1 {
+                                        Text("Upload \(index + 1) of \(item.parts.count)")
+                                            .font(.caption.weight(.semibold))
+                                            .foregroundStyle(HexTheme.textMuted)
+                                    }
+                                    Text(verbatim: String(decoding: item.parts[index], as: UTF8.self))
+                                        .font(.system(.caption, design: .monospaced))
+                                        .textSelection(.enabled)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            .padding(.vertical, 8)
                         }
                         .frame(height: 360)
                         .accessibilityIdentifier("research-json")
                     } label: {
-                        LabeledContent("Inspect full JSON", value: ResearchFormat.bytes(item.bytes.count))
+                        LabeledContent("Inspect full JSON", value: ResearchFormat.bytes(item.byteCount))
                     }
                 } header: { Text("What’s inside") } footer: {
                     Text("Each touch’s key and position, with timing. These can reveal what you typed. No text, dictation, document IDs or suggestions.")
@@ -66,7 +106,7 @@ struct ResearchPreview: View {
             }
             .scrollContentBackground(.hidden)
             .background(HexTheme.bgDeep)
-            .navigationTitle(item.kind == .round ? "Review round" : "Review last 60 seconds")
+            .navigationTitle(item.kind == .drill ? "Review session" : "Review last 60 seconds")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
@@ -75,7 +115,7 @@ struct ResearchPreview: View {
                         .accessibilityLabel("Export JSON")
                 }
             }
-            .fileExporter(isPresented: $export, document: ResearchJSONDocument(bytes: item.bytes),
+            .fileExporter(isPresented: $export, document: ResearchJSONDocument(bytes: item.exportBytes),
                           contentType: .json, defaultFilename: "keyboard-drop") { result in
                 if case .failure = result { error = "Couldn’t export the file. Choose another location." }
             }
@@ -121,13 +161,14 @@ struct ResearchPreview: View {
                 .accessibilityIdentifier("research-keep-training")
             }
         } else if receiver == nil {
-            Text("Connect uploads to send this round. You can still export the JSON.")
+            Text("Connect uploads to send this session. You can still export the JSON.")
                 .font(.callout).foregroundStyle(HexTheme.textMuted)
             ResearchConnectButtons(changed: reloadReceiver)
         } else {
             Button(action: send) {
                 HStack {
-                    Text("Approve & Send")
+                    Text(item.parts.count > 1 && sentParts > 0
+                         ? "Send the rest (\(item.parts.count - sentParts) of \(item.parts.count))" : "Approve & Send")
                     if sending { ProgressView().tint(HexTheme.textContrast) }
                 }
             }
@@ -144,9 +185,12 @@ struct ResearchPreview: View {
         error = nil
         Task {
             do {
-                try await ResearchTransport().send(item.bytes)
-                sent = true
-                onSent()
+                let transport = ResearchTransport()
+                while sentParts < item.parts.count {
+                    try await transport.send(item.parts[sentParts])
+                    sentParts += 1
+                    onSent()
+                }
             }
             catch let failure as ResearchTransport.Failure { error = failure.localizedDescription }
             catch { self.error = "Couldn’t send. Check your connection, or export the JSON." }
@@ -194,9 +238,9 @@ struct ResearchConnectionView: View {
                 } header: { Text("Or enter it by hand") }
                 footer: { Text("Stored only in this app’s Keychain on this iPhone. Nothing sends until you approve a review.") }
                 Section {
-                    Text(ResearchDrop.policyHash).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                    ResearchPolicyDigests()
                 } header: { Text("Receiver policy") } footer: {
-                    Text("The receiver must pin this digest. Holdout uploads are for evaluation only.")
+                    Text("The receiver must pin both digests. Holdout uploads are for evaluation only.")
                 }
                 if let error { Section { Text(error).foregroundStyle(HexTheme.danger) } }
             }
@@ -284,25 +328,28 @@ enum ResearchSession {
         }.value
     }
 
-    /// Reads a finished round's touches from the flushed log and encodes its upload.
-    @MainActor static func round(_ round: ResearchFlow.Round,
+    /// Encodes a finished practice session for review: the keyboard's log is flushed, so a
+    /// word still unreadable after one more look is left out rather than holding up the rest.
+    @MainActor static func drill(_ batches: [[PromptDrill.Attempt]], split: PromptDrill.Split,
                                  vocabulary: PromptDrill.Vocabulary) async throws -> ResearchPreviewItem {
         let participant = try ResearchKeychain.participant()
         let device = currentDevice()
-        let attempts = round.attempts, split = round.split
-        return try await Task.detached(priority: .userInitiated) {
-            let rows = try ResearchSieve.rows(readLogs())
-            let payload = try PromptDrill.encode(rows, attempts: attempts, vocabulary: vocabulary, device: device)
-            let latencies = rows.filter { row in
-                row.type == "edit" && row.op == "insert" && row.src == "key"
-                    && attempts.contains { (row.t ?? 0) >= $0.startMS && (row.t ?? .infinity) <= $0.endMS }
-            }.compactMap(\.decode_us)
-            return try ResearchPreviewItem(
-                bytes: ResearchDrop.encode(payload, split: split, participantHash: participant),
-                summary: ResearchSummary(payload, vocabulary: vocabulary, tapDecodeUs: latencies),
-                kind: .round, split: split
-            )
-        }.value
-    }
-}
+        func encode(giveUp: Bool) async -> [DrillBatch.Output?] {
+            let jobs = batches.map { DrillBatch.Job(attempts: $0, split: split, giveUp: giveUp) }
+            return await Task.detached(priority: .userInitiated) {
+                DrillBatch.encode(jobs, vocabulary: vocabulary, device: device, participant: participant, autoSent: false)
+            }.value
+        }
+        var outputs = await encode(giveUp: false)
+        if outputs.contains(where: { $0 == nil }) {
+            // Give the keyboard's serial writer another turn, then take what reads.
+            try? await Task.sleep(for: .milliseconds(600))
+            outputs = await encode(giveUp: true)
+        }
+        let pieces = outputs.compactMap { $0 }.flatMap(\.pieces)
+        guard !pieces.isEmpty else { throw ResearchSieve.Failure.noTouches }
+        return ResearchPreviewItem(parts: pieces.map(\.bytes),
+                                   summary: ResearchSummary(pieces.map(\.payload), vocabulary: vocabulary),
+                                   kind: .drill, split: split)
+    }}
 #endif

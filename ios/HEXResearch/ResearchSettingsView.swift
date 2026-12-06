@@ -12,6 +12,7 @@ struct ResearchSettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @AppStorage(ResearchFlow.Key.skippedKeyboard) private var skippedKeyboard = false
+    @AppStorage(ResearchFlow.Key.autoSendDrills) private var autoSendDrills = true
     @State private var receiver = ResearchKeychain.receiverStatus()
     @State private var logsOn = TypingLogSettings().isEnabled
     @State private var logs = false
@@ -55,7 +56,7 @@ struct ResearchSettingsView: View {
                     Text("Logs stay on this iPhone for 14 days. Training turns them on; turn them off here.")
                 }
                 Section {
-                    Text("Every upload is reviewed first and sent only when you tap Approve & Send. It holds each touch’s key, position and timing, which can reveal what you typed, but no text, dictation, document IDs or suggestions.")
+                    Text("Uploads hold each touch’s key, position and timing, plus which prompt word you were typing. No text, dictation, document IDs or suggestions. Practice drills send while you type when Auto-send is on: the app wrote every prompt, so they hold none of your own words. Everything else, including Review last 60 seconds, is sent only when you tap Approve & Send.")
                         .font(.footnote).foregroundStyle(HexTheme.textMuted)
                 } header: { Text("Privacy") }
             }
@@ -85,11 +86,16 @@ struct ResearchSettingsView: View {
                     Text(verbatim: receiver.host).font(.system(.callout, design: .monospaced))
                 }
             }
+            Toggle("Auto-send practice drills", isOn: $autoSendDrills)
+                .disabled(receiver == nil)
+                .accessibilityIdentifier("research-auto-send")
             ResearchConnectButtons(changed: refreshReceiver)
         } header: { Text("Uploads") } footer: {
             Text(receiver == nil
-                 ? "Scan your invite QR with the iPhone Camera app, or paste the invite link. Without it, rounds stay on this iPhone."
-                 : "Paste a new invite link to switch receivers.")
+                 ? "Scan your invite QR with the iPhone Camera app, or paste the invite link. Without it, practice stays on this iPhone."
+                 : autoSendDrills
+                    ? "Practice drills auto-send touch coordinates as you type (no messages or personal text). Paste a new invite link to switch receivers."
+                    : "You review each practice session before it’s sent. Paste a new invite link to switch receivers.")
         }
     }
 

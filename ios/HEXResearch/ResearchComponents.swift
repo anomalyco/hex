@@ -103,6 +103,24 @@ extension View {
     }
 }
 
+/// The two policy digests a receiver pins: reviewed uploads, and auto-sent practice drills.
+struct ResearchPolicyDigests: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            digest("Reviewed uploads", ResearchDrop.policyHash)
+            digest("Auto-sent practice drills", ResearchDrop.drillAutoPolicyHash)
+        }
+    }
+
+    private func digest(_ title: String, _ hash: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(HexTheme.textMuted)
+            Text(verbatim: hash).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 enum ResearchFormat {
     static func milliseconds(_ us: Int?) -> String {
         guard let us else { return "–" }
@@ -111,6 +129,11 @@ enum ResearchFormat {
 
     static func duration(_ ms: Int) -> String {
         ms < 60_000 ? String(format: "%.1f s", Double(ms) / 1000) : HexTheme.formatClock(Double(ms) / 1000)
+    }
+
+    /// "92%" for a 0...1 share; a dash before there's anything to measure.
+    static func percent(_ share: Double?) -> String {
+        share.map { "\(Int(($0 * 100).rounded()))%" } ?? "–"
     }
 
     static func bytes(_ count: Int) -> String {

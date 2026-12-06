@@ -70,34 +70,50 @@ scripts/audit-ios-privacy.sh /path/to/HEX.app
    - **Connect uploads** (optional). Scan the invite QR, **Paste invite link**, or
      **Type it in instead**; every path ends in the receiver confirmation below.
      **Skip, practice without uploading** keeps rounds on the iPhone.
-3. Choose a pack (QWERTY, Fast thumbs, Swipe, Bilingual, Code) and tap **Start
-   training**. Starting turns on local typing logs; the home screen says so before
-   the tap, and **Settings › Record typing logs** turns them off.
-4. Type or swipe the word, then tap space or return: the next word appears. The
-   arrow button does the same for swipe or voice input; empty input never ends a
-   word. Each word's window ends at the commit, so the space or return touch and
-   any autocorrect it triggers belong to that word. After the last word the field
-   resigns, flushing the keyboard's log, and the round is read. Missing touches or
-   incomplete writes fail closed with **Read again**. Windowed exports ignore
-   fingers already down at the start and discard fingers still down at the end,
-   retaining only complete gestures; at least one complete gesture must remain.
-5. The finished round shows words, touches and median decode time. **Review &
-   Send** opens the review sheet: summary and destination first, then **Approve &
-   Send**, with the exact request body under **Inspect full JSON** and Export in
-   the toolbar. **Keep training** starts a fresh round of the same pack without
-   sending. No upload happens on completion, app launch, backgrounding, or opening
-   a review.
-6. Turn local logging off in Settings when finished. The existing raw day files
+3. Choose a pack (Sentences, QWERTY, Fast thumbs, Swipe, Bilingual, Code) and tap
+   **Start typing**. Starting turns on local typing logs; the home screen says so
+   before the tap, and **Settings › Record typing logs** turns them off.
+4. Type. The current sentence (or a line of six words) shows large, with the next
+   one muted under it. Space or Return commits a word and moves on, from the last
+   word of one sentence straight into the next; a swiped word's held space arrives
+   with the next swipe and still counts. There's no next button: the only other
+   control is **Done**. Each word's window ends at the commit, so the space or
+   return touch and any autocorrect it triggers belong to that word. Windowed
+   exports ignore fingers already down at the start and discard fingers still down
+   at the end, retaining only complete gestures.
+5. With a receiver connected and **Settings › Auto-send practice drills** on (the
+   default), finished words upload in the background while you keep typing: each
+   finished sentence of up to 8 words, or every 5 words of a word pack. A batch is
+   read only once its last word is 2.6 s old, after `TypingLogger`'s 2-second flush,
+   so a gesture is never caught half-written; if the log hasn't caught up the batch
+   waits for the next pass instead of showing an error. An envelope over 30,000
+   bytes is halved, down to single words, so swipe-heavy batches stay under the
+   receiver's 32 KiB limit. A word that still can't be read or fit is left out and
+   counted. Failed sends stay queued and retry; refusals that would repeat (4xx
+   other than 408/429) are dropped and reported. A quiet counter (`24 words · 3
+   sent ✓`) shows progress, amber when batches are waiting for a connection.
+   **Done** dismisses the keyboard (flushing its log), waits 400 ms and sends what's
+   left, then shows words, accuracy, words per minute and batches sent, with
+   **Keep going**. With auto-send off or no receiver, nothing leaves the iPhone
+   while you type: Done reads the session into one review (several request bodies
+   if it's long) behind **Review & Send**, which opens the review sheet with
+   **Approve & Send**, the exact bodies under **Inspect full JSON**, Export, or
+   connect uploads. **Review last 60 seconds** and real-typing drops always need
+   that review.6. Turn local logging off in Settings when finished. The existing raw day files
    remain local, with their existing 14-day retention and Delete all control.
 
-The five packs cover QWERTY, fast/fat-finger taps, swipe paths, English alternating
-with Spanish/German/French/Norwegian, and developer-word autocorrect traps.
+The six packs cover everyday sentences (the default), QWERTY words, fast/fat-finger
+taps and double letters, swipe paths, English alternating with
+Spanish/German/French/Norwegian, and developer-word autocorrect traps. Sentences
+are lowercase with no punctuation, so Space alone moves on. A pack deals its
+prompts in shuffled passes: everything comes up once before anything repeats.
 Configure languages and swipe through **Settings › Keyboard behavior** before a
-Bilingual or Swipe round; turning the keyboard on stays in iOS Settings. Leaving
-the app ends the current round. **Settings › Prompt set** switches Train and
+Bilingual or Swipe session; turning the keyboard on stays in iOS Settings. Leaving
+the app ends the session the same way as **Done**. **Settings › Prompt set** switches Train and
 Holdout; a Holdout badge shows on the home screen while it's on.
 
-Training and holdout prompts are disjoint in pack metadata. Both splits use the
+Training and holdout prompt *words* are disjoint in pack metadata, within each pack
+and across all of them (so holdout sentences use their own function words). Both splits use the
 single committed `HEXResearch/vocabulary.json` index table: a UTF-8 JSON array,
 sorted by UTF-16 code units, plus one newline. Its exact bytes are SHA-256 hashed;
 unit tests check that every pack token is covered and both splits use the same
@@ -168,7 +184,8 @@ licence and consent restrictions.
    policy digest. Tap **Save to Keychain**, or **Cancel** to leave settings alone.
    Opening a URL never saves credentials or sends a request. Saving replaces the
    receiver/token together in one device-only Keychain item. Every drop still
-   requires its separate preview and approval.
+   requires its separate preview and approval, except practice drills while
+   auto-send is on (the confirmation sheet says so).
 
 The QR contains a `hexresearch://configure` URL with percent-encoded query values:
 
@@ -194,11 +211,20 @@ the displayed destination. Only **Hex Research** registers `hexresearch`.
 Configure the **complete** HTTPS endpoint ending in
 `/v1/drops/keyboard.touch` and a **write-only** Bearer token in the research UI.
 Both are stored in this app's device-only Keychain. There is no default endpoint,
-embedded token, GET/list client, automatic upload or automatic retry. Redirects
-are refused. Export remains available without a connection.
+embedded token or GET/list client. Redirects are refused. Export remains
+available without a connection. The only automatic uploads are practice drills
+while **Auto-send practice drills** is on; those retry a failed send in the
+background. Nothing else is sent without a review.
 
-The receiver must explicitly pin the digest shown under **Receiver policy** for
-the versioned closed, zero-prose projection in `ResearchDrop.policy`. This is an
+The receiver must explicitly pin both digests shown under **Receiver policy**:
+`ResearchDrop.policy` (`hex-keyboard-zero-prose/v1`, `preview-required`, SHA-256
+`af3707125c169826d6fdc854cedf2fd0a8e6fe4743e8668f6131f3cb5abb67b9`) for every
+previewed upload, and `ResearchDrop.drillAutoPolicy` (`hex-keyboard-zero-prose/v2`,
+`drill-auto-send`, SHA-256
+`f28bb587707c59f480dad1bba5b3e9c9e9e3e62e9165eff20f5ea958b0c1d0d5`) for practice
+drills sent without one. The encoder refuses the v2 policy for anything but a
+`prompt_drill` payload, and `consent.mode` stays `prompt-drill` either way. Both
+describe the versioned closed, zero-prose projection. This is an
 internal feature-only policy, not an attestation that an unrelated server policy
 or an audio/prose scanner ran. Do not copy an arbitrary server policy hash into
 this collector. A receiver with a different pinned policy should reject it.
@@ -264,13 +290,20 @@ Run the privacy-gate regressions with
 `python3 -m unittest discover -s scripts -p 'test_audit_ios_privacy.py'`.
 
 `ResearchFlowTests` cover the checklist state from live keyboard and receiver
-status, Space/Return word commits, contiguous attempt windows, split-only
-prompts, the receiver label/host display and the daily sent count.
+status, Space/Return word commits, held-space swipes arriving together,
+contiguous attempt windows, sentence rollover, the endless shuffled deck,
+split-only prompts, upload batch boundaries, words per minute, the receiver
+label/host display and the daily sent count. `DrillAutoSendTests` pin both
+policy digests, check that only auto-sent prompt drills carry the v2 policy, and
+split a swipe-heavy batch under the envelope limit with the real encoders.
+`ResearchSieveTests` check that `vocabulary.json` is byte-for-byte the encoder's
+table for every pack word, with no unknown targets.
 
 `HEXResearchUITests` launch with `--research-reset` and a faked keyboard state
 (`--snap-state`). They check that the checklist shows only the missing step,
 that a ready keyboard goes straight to training, that Space and Return advance
-words and Keep training starts the next round, and that a typed setup link
+words across sentences with no next button, that Done shows the summary and Keep
+going starts the next session, and that a typed setup link
 still needs the confirmation (Cancel exits without saving). The checked-in
 visual references are `HEXResearchUITests/Goldens/research-setup-checklist.png`,
 `research-home.png` and `research-setup-confirmation.png`. These are for human review, not a

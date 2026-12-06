@@ -24,7 +24,7 @@ struct ResearchSetupGate: View {
                     Text("Two steps, then just type.")
                         .font(.title2.weight(.semibold))
                         .foregroundStyle(HexTheme.textBase)
-                    Text("Hex Research measures how you type on its own keyboard. You review everything before it’s sent.")
+                    Text("Hex Research measures how you type on its own keyboard. Nothing you type yourself is sent without your review.")
                         .font(.subheadline)
                         .foregroundStyle(HexTheme.textMuted)
                         .fixedSize(horizontal: false, vertical: true)
@@ -113,7 +113,7 @@ struct ResearchSetupGate: View {
 
     @ViewBuilder
     private var uploadStep: some View {
-        Text("Rounds you approve are sent here. Scan your invite QR with the iPhone Camera app, or paste the invite link.")
+        Text("Practice drills auto-send touch coordinates here as you type (no messages or personal text). Scan your invite QR with the iPhone Camera app, or paste the invite link.")
             .font(.subheadline)
             .foregroundStyle(HexTheme.textMuted)
             .fixedSize(horizontal: false, vertical: true)

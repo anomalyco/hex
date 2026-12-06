@@ -202,8 +202,8 @@ final class ResearchSieveTests: XCTestCase {
         XCTAssertEqual(try PromptDrill.Vocabulary(words: ["beta", "alpha", "alpha"]).sha256,
                        "7c93b3993c49b4df563a1421dc9d9cba71b0f2ed5a6321532ac7c70aaa325ac6")
         let vocabulary = try PromptDrill.vocabulary()
-        let train = Set(PromptDrill.packs.flatMap(\.train))
-        let holdout = Set(PromptDrill.packs.flatMap(\.holdout))
+        let train = Set(PromptDrill.packs.flatMap { $0.words(.train) })
+        let holdout = Set(PromptDrill.packs.flatMap { $0.words(.holdout) })
         XCTAssertTrue(train.isDisjoint(with: holdout), "Split membership belongs to prompt packs, not index tables")
         XCTAssertEqual(Set(vocabulary.words), train.union(holdout).union([""]))
         XCTAssertEqual(vocabulary.index("pAssword-FAKE-9z!"), 0)
@@ -211,6 +211,50 @@ final class ResearchSieveTests: XCTestCase {
             for word in PromptDrill.packs.flatMap({ $0.words(split) }) {
                 XCTAssertGreaterThan(vocabulary.index(word), 0)
             }
+        }
+    }
+
+    func testEveryPromptWordIsInTheCommittedVocabulary() throws {
+        let url = try XCTUnwrap(Bundle.main.url(forResource: "vocabulary", withExtension: "json"))
+        let bytes = try Data(contentsOf: url)
+        // vocabulary.json is exactly the encoder's table for the packs' words: byte for byte.
+        let expected = try PromptDrill.Vocabulary(words: Array(PromptDrill.allWords))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        XCTAssertEqual(bytes, try encoder.encode(expected.words) + Data([10]))
+        XCTAssertEqual(ResearchGeometry.sha256(bytes), expected.sha256)
+        XCTAssertEqual(try PromptDrill.vocabulary().sha256, expected.sha256)
+        XCTAssertEqual(Set(expected.words.dropFirst()), PromptDrill.allWords)
+
+        var oov: [String] = []
+        for pack in PromptDrill.packs {
+            for split in PromptDrill.Split.allCases {
+                for word in pack.words(split) where expected.index(word) == 0 { oov.append("\(pack.id)/\(split): \(word)") }
+            }
+            // Within each pack too, not only across them.
+            XCTAssertTrue(Set(pack.words(.train)).isDisjoint(with: pack.words(.holdout)), pack.id)
+            XCTAssertEqual(Set(pack.train).count, pack.train.count, "\(pack.id) repeats a train prompt")
+            XCTAssertEqual(Set(pack.holdout).count, pack.holdout.count, "\(pack.id) repeats a holdout prompt")
+        }
+        XCTAssertEqual(oov, [], "Every target has an index; none is ever unknown.")
+    }
+
+    func testPromptBankIsBigEnoughToKeepGoing() {
+        let sentences = PromptDrill.packs[0]
+        XCTAssertEqual(sentences.id, "sentences")
+        XCTAssertGreaterThanOrEqual(sentences.train.count, 36)
+        XCTAssertGreaterThanOrEqual(sentences.holdout.count, 12)
+        for sentence in sentences.train + sentences.holdout {
+            let words = sentence.split(separator: " ", omittingEmptySubsequences: false)
+            XCTAssertTrue((6...10).contains(words.count), sentence)
+            // Space alone moves on: lowercase letters and single spaces, no punctuation.
+            XCTAssertNotNil(sentence.range(of: "^[a-z]+( [a-z]+)*$", options: .regularExpression), sentence)
+        }
+        for pack in PromptDrill.packs.dropFirst() {
+            XCTAssertFalse(pack.sentences)
+            XCTAssertGreaterThanOrEqual(pack.train.count, 30, pack.id)
+            XCTAssertGreaterThanOrEqual(pack.holdout.count, 14, pack.id)
+            XCTAssertTrue(pack.prompts(.train).allSatisfy { !$0.contains(" ") }, pack.id)
         }
     }
 

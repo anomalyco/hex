@@ -18,6 +18,12 @@ final class TypingLabUITests: XCTestCase {
         app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
     }
 
+    /// Waits for the element's label to start with `prefix` ("1 word" never matches "11 words").
+    private func wait(_ element: XCUIElement, labelStartsWith prefix: String, timeout: TimeInterval = 5) -> Bool {
+        let predicate = NSPredicate(format: "label BEGINSWITH %@", prefix)
+        return XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: predicate, object: element)], timeout: timeout) == .completed
+    }
+
     private func attach(_ app: XCUIApplication, _ name: String) {
         let image = XCTAttachment(screenshot: app.screenshot())
         image.name = name
@@ -74,7 +80,7 @@ final class TypingLabUITests: XCTestCase {
         let app = launch(["--snap-state", "research-ready", "--research-skip-upload"])
         let start = app.buttons["research-start"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
-        for pack in ["QWERTY", "Fast thumbs", "Swipe", "Bilingual", "Code"] {
+        for pack in ["Sentences", "QWERTY", "Fast thumbs", "Swipe", "Bilingual", "Code"] {
             XCTAssertTrue(app.buttons[pack].exists, pack)
         }
         XCTAssertFalse(app.descendants(matching: .any)["research-holdout-badge"].exists)
@@ -91,38 +97,49 @@ final class TypingLabUITests: XCTestCase {
     }
 
     @MainActor
-    func testSpaceAndReturnAdvanceAndRoundsKeepGoing() throws {
+    func testSpaceAloneKeepsTheStreamGoingUntilDone() throws {
         let app = launch(["--snap-state", "research-ready", "--research-skip-upload"])
         let start = app.buttons["research-start"]
         XCTAssertTrue(start.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["Sentences"].isSelected, "Sentences is the default pack.")
         start.tap()
         XCTAssertTrue(app.staticTexts["research-prompt"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["1 / 5"].exists)
+        XCTAssertTrue(app.staticTexts["research-next-line"].exists, "The next sentence waits under this one.")
+        let progress = app.descendants(matching: .any)["research-progress"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        XCTAssertTrue(wait(progress, labelStartsWith: "0 words"))
+        // Space is the only way on: no arrow or next button beside the field.
+        XCTAssertFalse(app.buttons["research-next"].exists)
+
         let input = app.descendants(matching: .any)["research-input"]
         XCTAssertTrue(input.waitForExistence(timeout: 5))
-        input.typeText("quick ")
-        XCTAssertTrue(app.staticTexts["2 / 5"].waitForExistence(timeout: 5))
-        input.typeText("brown\n")
-        XCTAssertTrue(app.staticTexts["3 / 5"].waitForExistence(timeout: 5))
-        // The arrow does the same for swipe or voice input.
-        input.typeText("jump")
-        app.buttons["research-next"].tap()
-        XCTAssertTrue(app.staticTexts["4 / 5"].waitForExistence(timeout: 5))
+        input.typeText("the ")
+        XCTAssertTrue(wait(progress, labelStartsWith: "1 word"))
+        input.typeText("quick\n")
+        XCTAssertTrue(wait(progress, labelStartsWith: "2 words"))
+        input.typeText("brown fox ")
+        XCTAssertTrue(wait(progress, labelStartsWith: "4 words"))
         attach(app, "research-typing")
+        // Sentences run 6 to 10 words: twelve words always cross into the next one.
+        for word in ["can", "jump", "over", "the", "fence", "we", "should", "grab"] { input.typeText(word + " ") }
+        XCTAssertTrue(wait(progress, labelStartsWith: "12 words"))
+        XCTAssertTrue(app.staticTexts["research-prompt"].exists)
 
-        // The simulator's system keyboard logs no Hex touches, so the round fails closed
-        // with nothing to review, and Keep training starts the next round in place.
-        input.typeText("water ")
-        XCTAssertTrue(app.staticTexts["5 / 5"].waitForExistence(timeout: 5))
-        input.typeText("velvet ")
-        let keepTraining = app.buttons["research-keep-training"]
-        XCTAssertTrue(keepTraining.waitForExistence(timeout: 10))
-        XCTAssertFalse(app.buttons["research-review"].exists, "No review without a readable round.")
-        attach(app, "research-round-end")
-        keepTraining.tap()
-        XCTAssertTrue(app.staticTexts["1 / 5"].waitForExistence(timeout: 5))
-        app.buttons["research-end-round"].tap()
+        // The simulator's system keyboard logs no Hex touches, so there's nothing to review,
+        // and Keep going starts the next session in place.
+        app.buttons["research-done"].tap()
+        let keepGoing = app.buttons["research-keep-training"]
+        XCTAssertTrue(keepGoing.waitForExistence(timeout: 10))
+        XCTAssertTrue(element(app, labelContaining: "12").exists, "The summary counts the words.")
+        let reading = element(app, labelContaining: "Reading your session")
+        let doneReading = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: reading)
+        XCTAssertEqual(XCTWaiter().wait(for: [doneReading], timeout: 15), .completed)
+        XCTAssertFalse(app.buttons["research-review"].exists, "No review without readable touches.")
+        attach(app, "research-session-summary")
+        keepGoing.tap()
+        XCTAssertTrue(wait(progress, labelStartsWith: "0 words"))
+        // Done before any word goes straight home.
+        app.buttons["research-done"].tap()
         XCTAssertTrue(start.waitForExistence(timeout: 5))
-    }
-}
+    }}
 #endif
