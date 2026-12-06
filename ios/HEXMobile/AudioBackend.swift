@@ -32,6 +32,7 @@ extension ActiveAudioCapture {
 @MainActor
 protocol AudioManaging: AnyObject {
     var isKeepaliveRunning: Bool { get }
+    var sessionNeedsDeactivationToRestoreOtherAudio: Bool { get }
     var onSystemEvent: ((AudioSystemEvent) -> Void)? { get set }
     var onUnexpectedCaptureEnd: ((URL, Bool) -> Void)? { get set }
 
@@ -42,6 +43,10 @@ protocol AudioManaging: AnyObject {
     func deactivateSession()
     /// Records from `microphone`'s input for this route (`MicrophoneRoute.capture`).
     func beginCapture(at url: URL, maxDuration: TimeInterval, microphone: MicrophoneChoice) throws -> any ActiveAudioCapture
+}
+
+extension AudioManaging {
+    var sessionNeedsDeactivationToRestoreOtherAudio: Bool { false }
 }
 
 /// Keeps AVAudioRecorders that stopped or failed to start alive until their audio queue is
@@ -148,6 +153,11 @@ final class SystemAudioManager: AudioManaging {
     private var tapInstalled = false
     private var suppressedAlertInterruptions = false
     private var activeCaptureToken: UInt64 = 0
+    private var sessionActive = false
+
+    var sessionNeedsDeactivationToRestoreOtherAudio: Bool {
+        sessionActive && (session.mode == .voiceChat || session.categoryOptions.contains(.allowBluetoothHFP))
+    }
     private var lastHighQualityBluetoothInputUID: String?
     private var routeAddedNewDevice = false
     private var fellBackFromHighQualityBluetooth = false
@@ -249,7 +259,22 @@ final class SystemAudioManager: AudioManaging {
         routeAddedNewDevice = false
         fellBackFromHighQualityBluetooth = false
         resetAlertInterruptionPreference()
-        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        do {
+            try releaseSession()
+        } catch {
+            // releaseSession logs the error; keepalive must not reactivate over a failed release.
+        }
+    }
+
+    private func releaseSession() throws {
+        do {
+            try session.setActive(false, options: .notifyOthersOnDeactivation)
+            sessionActive = false
+        } catch {
+            let code = (error as NSError).code
+            Self.log.error("audio_session_deactivation_failed code=\(code, privacy: .public)")
+            throw error
+        }
     }
 
     func beginCapture(
@@ -337,8 +362,23 @@ final class SystemAudioManager: AudioManaging {
     /// ("can't stop others because it is in the background"), so a warm session's dictation
     /// failed with "Another app is using audio" (cannotInterruptOthers, TestFlight build 129).
     func configureAudioSession(recordingFrom choice: MicrophoneChoice?) throws {
-        let allowingBluetooth = choice?.allowsBluetooth ?? false
-        let voiceIsolationEnabled = voiceIsolation.isEnabled
+        if choice == nil, sessionNeedsDeactivationToRestoreOtherAudio {
+            try releaseSession()
+        }
+        do {
+            try configureRequestedSession(recordingFrom: choice)
+        } catch where (error as NSError).code == 560_557_684 {
+            // iOS refuses interrupting category transitions from the background. Keep the
+            // live mixing route, or activate a plain built-in mixing route if it changed.
+            Self.log.notice("audio_session_background_fallback code=560557684")
+            try configureRequestedSession(recordingFrom: choice == nil ? nil : .iPhone, fallback: true)
+        }
+    }
+
+    private func configureRequestedSession(recordingFrom choice: MicrophoneChoice?, fallback: Bool = false) throws {
+        let allowingBluetooth = !fallback && (choice?.allowsBluetooth ?? false)
+        // Voice processing belongs to the dictation, never the idle warm window.
+        let voiceIsolationEnabled = !fallback && choice != nil && voiceIsolation.isEnabled
         let wantsHighQualityBluetooth = MicrophoneRoute.usesHighQualityBluetooth(
             allowingBluetooth: allowingBluetooth,
             voiceIsolation: voiceIsolationEnabled
@@ -380,7 +420,7 @@ final class SystemAudioManager: AudioManaging {
             do {
                 try session.setCategory(.playAndRecord, mode: mode, options: options)
                 fellBackFromHighQualityBluetooth = false
-            } catch where effectiveHighQuality {
+            } catch where effectiveHighQuality && (error as NSError).code != 560_557_684 {
                 let fallbackMode = MicrophoneRoute.mode(
                     allowingBluetooth: allowingBluetooth,
                     voiceIsolation: false,
@@ -397,6 +437,7 @@ final class SystemAudioManager: AudioManaging {
             }
         }
         try session.setActive(true, options: [])
+        sessionActive = true
         try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
         if #available(iOS 26.0, *), effectiveHighQuality {
             try? session.setPrefersNoInterruptionsFromSystemAlerts(true)
@@ -437,6 +478,23 @@ final class SystemAudioManager: AudioManaging {
     private func installNotifications() {
         let center = NotificationCenter.default
 
+        // Xcode 27's SDK ships with Swift 6.4. Older SDKs keep the legacy observer below.
+        #if compiler(>=6.4)
+        if #available(iOS 27.0, *) {
+            observers.append(center.addObserver(
+                forName: AVAudioSession.resumptionRecommendationNotification,
+                object: AVAudioSession.sharedInstance(), queue: .main
+            ) { [weak self] notification in
+                let context = notification.userInfo?[AVAudioSession.resumptionContextKey]
+                    as? AVAudioSession.ResumptionContext
+                MainActor.assumeIsolated {
+                    guard let context else { return }
+                    self?.onSystemEvent?(.interruptionEnded(shouldResume: context.recommendation == .shouldResume))
+                }
+            })
+        }
+        #endif
+
         observers.append(
             center.addObserver(
                 forName: AVAudioSession.interruptionNotification,
@@ -455,6 +513,9 @@ final class SystemAudioManager: AudioManaging {
                     case .began:
                         self.onSystemEvent?(.interruptionBegan)
                     case .ended:
+                        #if compiler(>=6.4)
+                        if #available(iOS 27.0, *) { return }
+                        #endif
                         let options = AVAudioSession.InterruptionOptions(rawValue: optionsRaw ?? 0)
                         self.onSystemEvent?(.interruptionEnded(shouldResume: options.contains(.shouldResume)))
                     @unknown default:
@@ -506,6 +567,7 @@ final class SystemAudioManager: AudioManaging {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.tapInstalled = false
+                    self.sessionActive = false
                     self.suppressedAlertInterruptions = false
                     self.lastHighQualityBluetoothInputUID = nil
                     self.routeAddedNewDevice = false

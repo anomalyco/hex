@@ -783,7 +783,7 @@ final class DictationControllerTests: XCTestCase {
         controller.prepareModel()
         try await settle()
         XCTAssertEqual(controller.warmDuration, .off)
-        XCTAssertFalse(controller.showsKeepMicWarm)
+        XCTAssertTrue(controller.showsKeepMicWarm)
 
         let record = KeyboardSelfDictation(defaults: defaults)
         XCTAssertNil(record.handedToHex)
@@ -805,7 +805,7 @@ final class DictationControllerTests: XCTestCase {
         controller.refreshWarmDuration()
         XCTAssertEqual(controller.warmDuration, .off)
         XCTAssertFalse(controller.keyboardSessionEnabled, "an idle warm session ends")
-        XCTAssertFalse(controller.showsKeepMicWarm)
+        XCTAssertTrue(controller.showsKeepMicWarm)
     }
 
     func testMeterRecoversAfterCaptureStartsTemporarilyNotRecording() async throws {
@@ -3923,6 +3923,8 @@ private final class FakeAudioSession: AudioSessionControlling {
     }
 
     var calls: [Call] = []
+    var categoryError: Error?
+    var deactivationError: Error?
     var isOtherAudioPlaying = false
     private(set) var category = AVAudioSession.Category.soloAmbient
     private(set) var mode = AVAudioSession.Mode.default
@@ -3959,6 +3961,10 @@ private final class FakeAudioSession: AudioSessionControlling {
         options: AVAudioSession.CategoryOptions
     ) throws {
         calls.append(.category(category, mode, options))
+        if let error = categoryError {
+            categoryError = nil
+            throw error
+        }
         self.category = category
         self.mode = mode
         // iOS adds the active mode's implicit options: `.voiceChat` records
@@ -3978,6 +3984,7 @@ private final class FakeAudioSession: AudioSessionControlling {
 
     func setActive(_ active: Bool, options: AVAudioSession.SetActiveOptions) throws {
         calls.append(.active(active, options))
+        if !active, let deactivationError { throw deactivationError }
     }
 
     func setPrefersNoInterruptionsFromSystemAlerts(_ inValue: Bool) throws {
@@ -3994,6 +4001,49 @@ private let wiredHeadset = Microphone(uid: "Wired Headset Microphone", name: "He
 
 @MainActor
 final class AudioSessionSetupTests: XCTestCase {
+    func testBackgroundCategoryRefusalKeepsTheMixingWarmRoute() throws {
+        let session = FakeAudioSession()
+        let audio = SystemAudioManager(session: session)
+        try audio.configureAudioSession(recordingFrom: nil)
+        session.calls.removeAll()
+        session.categoryError = NSError(domain: NSOSStatusErrorDomain, code: 560_557_684)
+        try audio.configureAudioSession(recordingFrom: .bluetooth)
+        XCTAssertEqual(session.mode, .measurement)
+        XCTAssertEqual(session.categoryOptions, [.mixWithOthers, .allowBluetoothA2DP, .defaultToSpeaker])
+        XCTAssertTrue(session.calls.contains(.active(true, [])))
+        XCTAssertFalse(session.calls.contains(.active(false, .notifyOthersOnDeactivation)))
+    }
+
+    func testVoiceAndBluetoothReleaseBeforeReturningToIdleMixing() throws {
+        let suite = "hex.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let voice = VoiceIsolationSettings(defaults: defaults)
+        for microphone in [MicrophoneChoice.automatic, .bluetooth] {
+            voice.isEnabled = microphone == .automatic
+            let session = FakeAudioSession()
+            let audio = SystemAudioManager(session: session, voiceIsolation: voice)
+            try audio.configureAudioSession(recordingFrom: microphone)
+            XCTAssertTrue(audio.sessionNeedsDeactivationToRestoreOtherAudio)
+            session.calls.removeAll()
+            try audio.configureAudioSession(recordingFrom: nil)
+            XCTAssertEqual(session.calls.first, .active(false, .notifyOthersOnDeactivation))
+            XCTAssertEqual(session.mode, .measurement)
+            XCTAssertEqual(session.categoryOptions, [.mixWithOthers, .allowBluetoothA2DP, .defaultToSpeaker])
+            XCTAssertFalse(audio.sessionNeedsDeactivationToRestoreOtherAudio)
+        }
+    }
+
+    func testFailedDeactivationNeverRestartsKeepaliveOverTheOldRoute() throws {
+        let session = FakeAudioSession()
+        let audio = SystemAudioManager(session: session)
+        try audio.configureAudioSession(recordingFrom: .bluetooth)
+        session.calls.removeAll()
+        session.deactivationError = NSError(domain: NSOSStatusErrorDomain, code: -1)
+        XCTAssertThrowsError(try audio.configureAudioSession(recordingFrom: nil))
+        XCTAssertEqual(session.calls, [.active(false, .notifyOthersOnDeactivation)])
+    }
+
     /// TestFlight build 129 (iOS 27.3): a warm session's dictation began in the background
     /// with the category set again, unchanged, and iOS 27 refused it ("Another app is using
     /// audio"). The category is set only when it changes; a choice that needs another one
@@ -4047,8 +4097,8 @@ final class AudioSessionSetupTests: XCTestCase {
         try audio.configureAudioSession(recordingFrom: nil)
         XCTAssertEqual(
             onSession.calls.filter { if case .category = $0 { true } else { false } }.count,
-            1,
-            "the implicit option doesn't set the category again while the mode stays the same"
+            2,
+            "idle keepalive leaves voiceChat and releases its implicit HFP route"
         )
     }
 
@@ -4245,14 +4295,20 @@ final class AudioSessionSetupTests: XCTestCase {
     }
 
     func testTheKeyboardAsksAudioItsCaptureStoppedToResume() throws {
-        XCTAssertTrue(InterruptedAudio.shouldAskToResume(playingAtStart: true, playingNow: false))
-        XCTAssertFalse(InterruptedAudio.shouldAskToResume(playingAtStart: true, playingNow: true), "audio that mixed kept playing")
-        XCTAssertFalse(InterruptedAudio.shouldAskToResume(playingAtStart: false, playingNow: false), "nothing was playing")
-
         let session = FakeAudioSession()
-        try InterruptedAudio.askToResume(session)
+        try InterruptedAudio.restoreAfterWebCapture(session, playingAtStart: false)
+        XCTAssertTrue(session.calls.isEmpty)
+        try InterruptedAudio.restoreAfterWebCapture(session, playingAtStart: true)
         XCTAssertEqual(session.calls, [
             .category(.playback, .default, []),
+            .active(true, []),
+            .active(false, .notifyOthersOnDeactivation),
+        ])
+        session.calls.removeAll()
+        session.isOtherAudioPlaying = true
+        try InterruptedAudio.restoreAfterWebCapture(session, playingAtStart: true)
+        XCTAssertEqual(session.calls, [
+            .category(.playback, .default, [.mixWithOthers]),
             .active(true, []),
             .active(false, .notifyOthersOnDeactivation),
         ])

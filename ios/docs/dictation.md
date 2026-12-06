@@ -30,9 +30,8 @@ keyboard on, with Parakeet on the Neural Engine in the keyboard's own process
 (`HEXKeyboard/KeyboardParakeet.swift`, below). With Full Access, the web view
 and its page load as the keyboard shows (unless memory is already short), without
 the microphone, so no orange dot shows until you dictate; the full keyboard's
-Hex key then starts capture as the finger lands, before the touch is a tap or
-a hold, and a slide to the style menu or a cancelled touch drops it with
-nothing transcribed (its orange dot shows for that moment). Until the first
+Hex key prepares only the page on touch-down. Capture starts when the tap or
+hold commits; sliding to the style menu never opens the microphone. Until the first
 real PCM audio buffer arrives, the keyboard shows a calm starting state
 (dim resting dots and a spinner in Done's spot, with ✕ active to cancel) and
 switches to active recording only once audio is flowing. iOS ends a keyboard that passes
@@ -54,15 +53,14 @@ Picking a duration on **Keep
 mic warm** starts an `AVAudioEngine` input session immediately so
 subsequent taps on **Dictate** record directly inside the keyboard with zero
 app switches; picking `Off` or tapping the header timer ends it. Unless
-chosen, it is `Off`, with the row hidden, where the keyboard dictates by
+chosen, it is `Off` where the keyboard dictates by
 itself (`KeyboardSelfDictation`: iOS 26, and the keyboard hasn't opened Hex
 for a dictation in the last 7 days, for any reason: the keyboard records its
 own (memory, a missing speech model) and Hex records
 every keyboard launch, since TestFlight build 129 showed keyboards that opened
 Hex for reasons they left no record of; a dictation the keyboard finishes by
 itself clears it), and `15m` elsewhere; worked out on each read, never
-stored. The row shows whenever a duration is in effect, and stays on the
-page once picked. Once on iOS 26, a stored `15m` (which tapping the old
+stored. The row is always visible in Settings › Dictation › Microphone. Once on iOS 26, a stored `15m` (which tapping the old
 default to warm the mic also stored) was taken for not chosen where the
 keyboard dictates by itself. A Dictate that opens Hex there brings the `15m`
 default back from that launch, so it warms as before 129.
@@ -984,7 +982,8 @@ app, a warm session and the Action Button each kept 59.8 s.
   notification on a phone, with the ringer on and on silent, is unverified.
 - Phone/FaceTime/Siri audio interruptions finalize captures `>= 300 ms` so
   spoken words are not lost, cancel shorter taps cleanly out of `Listening`,
-  and resume warm keepalive when iOS signals `.shouldResume`. Hex's own
+  and resume warm keepalive when iOS signals `.shouldResume` (or iOS 27’s
+  `resumptionRecommendationNotification`). Hex's own
   recording (the app, a warm session's keepalive and captures) is
   `playAndRecord` with `mixWithOthers` and A2DP output, never `duckOthers`,
   so it doesn't interrupt another app's video or music, and ending a session
@@ -1011,7 +1010,10 @@ app, a warm session and the Action Button each kept 59.8 s.
   Voice Isolation keeps `.voiceChat`. Only Bluetooth adds `allowBluetoothHFP`,
   and the input is always set explicitly. The warm keepalive stays on the
   iPhone's microphone whatever the
-  choice, so a warm session never holds a car or headset in call audio between
+  choice and uses `.measurement`, even with Voice Isolation on. Leaving a
+  voice-chat or Bluetooth capture deactivates with `notifyOthersOnDeactivation`
+  before restarting keepalive. A background `cannotInterruptOthers` category
+  transition falls back to plain mixing on the built-in microphone. Thus a warm session never holds a car or headset in call audio between
   dictations; a dictation moves to its input as it starts (a Bluetooth
   headset's call link can take 0.5–2 s, unmeasured here). The setting replaced
   Always use iPhone microphone: left on it reads as Automatic, turned off as
@@ -1021,9 +1023,12 @@ app, a warm session and the Action Button each kept 59.8 s.
   headphones play over A2DP. Its capture session (`playAndRecord`,
   `videoChat`, no `mixWithOthers`) no app can change: other apps' video and
   music pause while it records and WebKit ends it without telling them, so
-  once it has ended the keyboard activates and deactivates its own session with
-  `notifyOthersOnDeactivation` (`InterruptedAudio`), for players that resume
-  on `.shouldResume`. Unverified on an iPhone: the simulator has no audio
+  after track teardown the keyboard pulses its own playback session with
+  `notifyOthersOnDeactivation` (`InterruptedAudio`). If audio is still playing,
+  the pulse mixes, so unducking never pauses it. If it stopped, the pulse is
+  non-mixable, for players that honor resume notifications. Done retains the
+  final buffer; cancellation and hide skip it. Cleanup follows `.stopped` with
+  a 150 ms GPU settle (300 ms teardown fallback); hide uses a 60 ms fast path. Unverified on an iPhone: the simulator has no audio
   interruptions.
 
 ## Action Button, Control Center, Back Tap & Live Activity
@@ -1038,3 +1043,12 @@ app, a warm session and the Action Button each kept 59.8 s.
   can't leave it behind (`LiveActivityCoordinator`). Every end also ends any
   other Hex activity, and launch, returning to Hex, and ending the warm
   session (Keep mic warm › Off) end any no dictation owns.
+
+### Keep mic warm and other audio
+
+Settings › Dictation › Microphone always offers **Keep mic warm**: Off, 5m, 15m,
+or 1h. The iOS 26+ default stays **Off**. With it off, in-keyboard WebKit capture
+can pause music, and resumption depends on the player. With it on, keyboard
+requests go through Hex’s mixing app session, keeping music playing with
+Automatic or iPhone microphone. iOS shows its orange microphone indicator for
+the entire warm window. This setting is available only in Settings.

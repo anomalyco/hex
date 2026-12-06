@@ -1759,12 +1759,12 @@
         }
       }
     },
-    "Keeps the mic open after a dictation so the next starts at once" : {
+    "Keeps the mic ready in Hex so keyboard dictation starts at once and your music keeps playing. Shows iOS’s orange mic indicator while active." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "听写后保持麦克风开启，下次听写可立即开始"
+            "value" : "让 Hex 的麦克风保持就绪，键盘听写即刻开始，音乐继续播放。启用期间，iOS 会显示橙色麦克风指示灯。"
           }
         }
       }
