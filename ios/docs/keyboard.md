@@ -845,8 +845,10 @@ narrow to start at the left margin and end at the same delete key, puts `;` just
 space bar where it can give up a letter's width, and types `<`, `>` and `:` with a shift you
 press or caps lock (auto-capitalization leaves the comma); on the split Duo the two
 punctuation keys join only the left half, on a pitch narrowed so it keeps its right edge (its
-top-row keys are narrower), and `;` takes from the left space bar. A URL, email or web search
-field keeps its own `.` key instead of row 1's, and Labs › Comma and period keys adds no second pair
+top-row keys are narrower), and `;` takes from the left space bar. On the joined keyboard, web
+search, URL and email fields keep row 1's `,` and `.` (with `/` beside space in URL fields and
+`@` in email fields, and no second `.`), while the split Duo keeps each field's punctuation
+beside space; Labs › Comma and period keys adds no second pair
 beside the space bar where this experiment put them on row 1. Off, every layout is key for key
 the one it was. Kept per
 language in the App Group

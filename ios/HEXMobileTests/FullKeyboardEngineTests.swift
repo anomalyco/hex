@@ -295,21 +295,57 @@ final class FullKeyboardEngineTests: XCTestCase {
         XCTAssertNotEqual(try XCTUnwrap(AdaptiveTouchGeometry(layout: engine.layout)).key, punctuation)
     }
 
-    /// Settings › Labs › Dvorak punctuation keys: a URL or email field already has its own
-    /// `.` key on the bottom row, so its Dvorak row 1 stays Apple's rather than have two keys
-    /// that type the same character, while the semicolon still joins the space bar.
+    /// Settings › Labs › Dvorak punctuation keys (#3405): on the joined keyboard, web search, URL
+    /// and email fields keep row 1's `,` and `.` (never moving `.` beside space), while URL keeps
+    /// `/` and email keeps `@` beside space; on the split Duo, non-text fields keep their
+    /// field-specific punctuation beside space.
     func testDvorakPunctuationKeepsFieldsOwnPeriodKey() throws {
         engine.width = 402
         engine.letterLayout = .dvorak
         engine.dvorakPunctuation = true
         for keyboardType in [UIKeyboardType.URL, .emailAddress, .webSearch] {
+            while !target.text.isEmpty { target.deleteBackward() }
             target.keyboardType = keyboardType
             engine.configureForField()
             XCTAssertNotEqual(engine.layout.field, .text, "\(keyboardType.rawValue)")
-            XCTAssertEqual(engine.layout.keys.filter { $0.kind == .character(".") }.count, 1, "the field's own . only")
-            XCTAssertNil(engine.layout.key(.character(",")), "row 1 stays Apple's")
-            XCTAssertEqual(engine.layout.key(.character("."))?.row, 3)
+            XCTAssertEqual(engine.layout.keys.filter { $0.kind == .character(".") }.count, 1, "one period key only")
+            XCTAssertEqual(engine.layout.key(.character(","))?.row, 0, "joined row 1 keeps comma")
+            XCTAssertEqual(engine.layout.key(.character("."))?.row, 0, "joined row 1 keeps period")
+            XCTAssertEqual(engine.layout.key(.character("."))?.shifted, ">")
             XCTAssertEqual(engine.layout.key(.character(";"))?.shifted, ":")
+            XCTAssertEqual(engine.layout.key(.character(";"))?.row, 3)
+            if keyboardType == .URL {
+                XCTAssertEqual(engine.layout.key(.character("/"))?.row, 3)
+                tap(.character("a"))
+                tap(.character("."))
+                tap(.character("/"))
+                XCTAssertEqual(target.text, "a./")
+            } else if keyboardType == .emailAddress {
+                XCTAssertEqual(engine.layout.key(.character("@"))?.row, 3)
+                tap(.character("a"))
+                tap(.character("@"))
+                tap(.character("."))
+                XCTAssertEqual(target.text, "a@.")
+            } else {
+                XCTAssertNil(engine.layout.key(.character("/")))
+                XCTAssertNil(engine.layout.key(.character("@")))
+                tap(.character("a"))
+                tap(.character("."))
+                XCTAssertEqual(target.text, "a.")
+            }
+        }
+
+        // Split Duo keeps field-specific punctuation beside the right space bar.
+        engine.posture = .unfoldedWide
+        engine.windowInset = 75
+        engine.width = 801
+        for keyboardType in [UIKeyboardType.URL, .emailAddress, .webSearch] {
+            target.keyboardType = keyboardType
+            engine.configureForField()
+            XCTAssertTrue(engine.layout.isSplit)
+            XCTAssertEqual(engine.layout.keys.filter { $0.kind == .character(".") }.count, 1)
+            XCTAssertNil(engine.layout.key(.character(",")), "split non-text keeps Apple's row 1")
+            XCTAssertEqual(engine.layout.key(.character("."))?.row, 3)
             XCTAssertEqual(engine.layout.key(.character(";"))?.row, 3)
         }
     }
