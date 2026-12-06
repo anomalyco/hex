@@ -1,31 +1,25 @@
 //! The agent card's copy: its title over a prompt to an agent, cycling
 //! through examples in a shuffled order. A case is written the way it
-//! asks, title included: "all lowercase" in lowercase, "ALL CAPS" in caps.
-//! Each change is a letter-by-letter edit: the prompt changes first, then
-//! the title, a wave running left to right. Only the letters that change
-//! move, each popping in in the accent colour and cooling to ink, while
-//! its neighbours slide to make room. The window's poll steps the wave
-//! from the clock, and Rune's springs carry each letter's entrance, exit
-//! and slide. Reduce Motion holds the first example.
+//! asks: "all lowercase" in lowercase, "ALL CAPS" in caps; the title
+//! stays as written. Each change is a letter-by-letter edit of the prompt,
+//! a wave running left to right. Only the letters that change move, each
+//! popping in in the accent colour and cooling to ink, while its
+//! neighbours slide to make room. The window's poll steps the wave from
+//! the clock, and Rune's springs carry each letter's entrance, exit and
+//! slide. Reduce Motion holds the first example.
 
 use rune::{Color, El, Spring, SpringPair, TextStyle, Transition, col, row, text};
 
 use super::super::controls::{DESCRIPTION, Paint};
-use super::super::spark;
 use crate::desktop::i18n::tr;
 use crate::personal_commands::apply_builtin_transformation;
 
-/// Seconds each example shows: one flip of the spark.
-const SLOT: f64 = spark::PERIOD as f64;
-/// When in its slot an example starts changing into the next, so the
-/// title's wave crosses its middle as the spark turns edge-on.
-const CHANGE: f64 = spark::EDGE_ON as f64 - 0.62;
+/// Seconds each example shows.
+const SLOT: f64 = 3.6;
+/// When in its slot an example starts changing into the next.
+const CHANGE: f64 = 2.26;
 /// Seconds between one request letter changing and the next.
 const REQUEST_STEP: f64 = 0.022;
-/// When the title's wave starts, after the request's.
-const TITLE_DELAY: f64 = 0.28;
-/// Seconds between one title letter changing and the next.
-const TITLE_STEP: f64 = 0.018;
 /// How long a changed letter keeps the accent colour.
 const TINT: f64 = 0.32;
 /// How often the poll steps the wave while it runs.
@@ -84,7 +78,6 @@ impl Order {
 pub(in super::super) struct Moment {
     slot: usize,
     request: Wave,
-    title: Wave,
 }
 
 /// How many letters of a line have changed, and how many have cooled from
@@ -135,7 +128,6 @@ impl Moment {
         Self {
             slot,
             request: Wave::at(elapsed, 0.0, REQUEST_STEP),
-            title: Wave::at(elapsed, TITLE_DELAY, TITLE_STEP),
         }
     }
 }
@@ -157,14 +149,8 @@ pub(in super::super) fn poll(moment: &mut Moment, clock: f64) -> (bool, f64) {
     (changed, wait)
 }
 
-/// One example: the title and the request, both written the way it asks.
-struct Example {
-    title: String,
-    request: String,
-}
-
-/// What to ask for: a case written the way it asks, title included, or a
-/// request written plainly under the plain title.
+/// What to ask for: a case written the way it asks, or a request written
+/// plainly.
 enum Ask {
     Written(&'static str, fn(&str) -> String),
     Plain(&'static str),
@@ -197,17 +183,11 @@ fn title() -> &'static str {
     tr("Tell your agent how Hex should write")
 }
 
-fn example(index: usize) -> Example {
-    let title = title();
+/// An example's request, written the way it asks.
+fn example(index: usize) -> String {
     match &asks()[index] {
-        Ask::Written(request, style) => Example {
-            title: style(title),
-            request: style(request),
-        },
-        Ask::Plain(request) => Example {
-            title: title.to_string(),
-            request: (*request).to_string(),
-        },
+        Ask::Written(request, style) => style(request),
+        Ask::Plain(request) => (*request).to_string(),
     }
 }
 
@@ -233,25 +213,19 @@ pub(super) fn copy(p: Paint, moment: Moment, order: &Order, reduced: bool) -> El
     let moment = if reduced { Moment::default() } else { moment };
     let from = example(order.example(moment.slot));
     let to = example(order.example(moment.slot + 1));
-    let title = line(
-        "example-title",
-        LineStyle {
-            font: p.k.ty.ui_medium,
-            ink: p.text(),
-            accent: p.accent(),
-            space: p.k.ty.ui_medium.size * 0.27,
-        },
-        &from.title,
-        &to.title,
-        moment.title,
-    );
     col()
         .key("copy")
         .grow(1.0)
         .shrink()
         .gap(6.0)
-        .child(title)
-        .child(prompt(p, &from.request, &to.request, moment.request))
+        .child(
+            text(title())
+                .key("example-title")
+                .font(p.k.ty.ui_medium)
+                .color(p.text())
+                .wrap(),
+        )
+        .child(prompt(p, &from, &to, moment.request))
 }
 
 /// The request as a prompt typed to an agent: a mono line behind a `›`, in
@@ -365,16 +339,15 @@ pub(super) fn copied(p: Paint) -> El {
 mod tests {
     use super::*;
 
-    /// A change runs the request's wave, then the title's, and ends
-    /// holding the next example exactly as the next slot starts it.
+    /// A change runs the request's wave and ends holding the next example
+    /// exactly as the next slot starts it.
     #[test]
-    fn a_change_runs_the_request_then_the_title() {
+    fn a_change_runs_the_request() {
         let rest = Moment::at(1.0);
         assert_eq!(rest, Moment::default());
         let early = Moment::at(CHANGE + 0.1);
-        assert!(early.request.changed > 0 && early.title.changed == 0);
+        assert!(early.request.changed > 0 && early.request.cooled == 0);
         let late = Moment::at(CHANGE + 1.3);
-        assert!(late.title.changed >= 31 && late.title.cooled >= 31);
         assert!(late.request.changed >= 45 && late.request.cooled >= 45);
         assert_eq!(Moment::at(SLOT + 0.1).slot, 1);
     }

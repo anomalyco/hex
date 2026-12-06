@@ -21,8 +21,6 @@ pub(crate) enum Menu {
     InputSourceModel(usize),
     /// An input source's language in keyboard model switching.
     InputSourceLanguage(usize),
-    /// How long History keeps dictations.
-    HistoryRetention,
     /// The installed models History's Transcribe again offers.
     HistoryAgain,
     /// The language of Transcribe again's chosen model, for that run.

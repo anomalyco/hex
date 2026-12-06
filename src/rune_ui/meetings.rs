@@ -256,11 +256,10 @@ pub(super) struct MeetingsPane {
     pub(super) local: super::meetings_host::LocalMeetings,
 }
 
-/// `42 min`, `1 h 05 min`, or `< 1 min`.
+/// `42 min` or `1 h 05 min`; anything under a minute reads `1 min`.
 pub(super) fn length(milliseconds: u64) -> String {
-    let minutes = milliseconds / 60_000;
+    let minutes = (milliseconds / 60_000).max(1);
     match minutes {
-        0 => tr("< 1 min").into(),
         1..=59 => tr_fill("{} min", &minutes.to_string()),
         _ => tr_named(
             "{hours} h {minutes} min",
@@ -657,6 +656,12 @@ fn row_meta(pane: &MeetingsPane, meeting: &Meeting, p: Paint) -> (String, Option
         Status::Complete => (None, None),
     };
     let mut parts: Vec<String> = state.map(String::from).into_iter().collect();
+    // A failed row says why in place of its app and length, on the same
+    // line, so every row stays two lines.
+    if let Some(reason) = failure_reason(meeting) {
+        parts.push(reason);
+        return (parts.join(" · "), ink);
+    }
     parts.extend(meeting.app.clone());
     if !meeting.status.is_active() {
         parts.push(length(meeting.duration_ms));
@@ -695,21 +700,18 @@ fn is_default_call(prefix: &str, app: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(app))
 }
 
-/// One concise muted line under a failed meeting row's status, falling back
-/// to `"Couldn't record"` when no error text was stored.
+/// Why a failed meeting failed, in one concise line for its row's state
+/// line; none when no error text was stored.
 fn failure_reason(meeting: &Meeting) -> Option<String> {
     if meeting.status != Status::Failed {
         return None;
     }
-    let reason = meeting
+    meeting
         .error
         .as_deref()
         .and_then(|error| error.lines().map(str::trim).find(|line| !line.is_empty()))
-        .map(|line| line.strip_suffix('.').unwrap_or(line));
-    Some(match reason {
-        Some(line) if !line.is_empty() => line.to_owned(),
-        _ => tr("Couldn't record").to_owned(),
-    })
+        .map(|line| line.strip_suffix('.').unwrap_or(line).to_owned())
+        .filter(|line| !line.is_empty())
 }
 
 /// The icon before a row's title: the call service's when its app names
@@ -832,7 +834,6 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
                         title: shown_title(meeting).to_owned(),
                         meta,
                         meta_ink,
-                        note: failure_reason(meeting),
                         time: meeting.clock.clone(),
                         hover: completed
                             .then(|| copy_action(p, pane, meeting, "row"))
@@ -1169,7 +1170,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_rows_show_one_line_reason_or_fallback() {
+    fn failed_rows_show_one_line_reason() {
         let pane = MeetingsPane::fixture();
         assert_eq!(
             failure_reason(pane.meeting("preview-failed").unwrap()).as_deref(),
@@ -1177,7 +1178,7 @@ mod tests {
         );
         let mut bare = pane.meeting("preview-failed").unwrap().clone();
         bare.error = None;
-        assert_eq!(failure_reason(&bare).as_deref(), Some("Couldn't record"));
+        assert_eq!(failure_reason(&bare), None);
         assert_eq!(failure_reason(pane.meeting("preview-notes").unwrap()), None);
     }
 

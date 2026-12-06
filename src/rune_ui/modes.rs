@@ -955,7 +955,7 @@ fn basics(
             Some(if ui.modes.focused_app_known {
                 tr("Switch when an app is frontmost")
             } else {
-                tr("Wayland doesn't report the frontmost app; these apply under X11")
+                tr("Wayland doesn't report the frontmost app. These apply under X11.")
             }),
             chips,
         ),
@@ -1083,7 +1083,7 @@ pub(super) fn application_picker(
                 .on_press(move |ui: &mut Ui| add_application(ui, name.clone()))
                 .child(match ui.modes.icon(&application.path) {
                     Some(icon) => application_icon("icon", &icon, ICON_SIZE),
-                    None => monogram(p, &application.name),
+                    None => monogram(p, &application.name, ICON_SIZE),
                 })
                 .child(
                     col()
@@ -1186,14 +1186,14 @@ pub(super) fn application_icon(key: impl Into<String>, icon: &rune::Pixels, size
 
 /// An app's initial on a tinted square, while its icon loads or when it has
 /// none.
-pub(super) fn monogram(p: Paint, name: &str) -> El {
+pub(super) fn monogram(p: Paint, name: &str, size: f32) -> El {
     let letter = name
         .chars()
         .find(|c| c.is_alphanumeric())
         .map_or("?".into(), |c| c.to_uppercase().to_string());
     row()
         .key("monogram")
-        .size(24.0, 24.0)
+        .size(size, size)
         .center()
         .radius(p.k.radius.sm)
         .fill(p.k.c.layer_03)

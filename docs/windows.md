@@ -33,7 +33,7 @@ modifier joined leaves the release to the app, unless Hex swallowed a key of
 that chord too (Paste Last's V, say), which brings the mask back. Rebind it in
 Settings if you rely on a bare Alt elsewhere. To let another app use the same
 key, such as a Discord push-to-talk key, turn on **Share dictation shortcut
-with other apps** under Advanced: Hex still reacts to it but passes its
+with other apps** in General: Hex still reacts to it but passes its
 key-down and key-up on, which can also trigger that binding in other apps. A
 key Hex swallows while Alt or Windows is held (Paste Last, Annotate, the model
 switch, or another dictation shortcut) still masks that release when shared.
