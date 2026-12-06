@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import QuartzCore
 
-/// Settings › Labs › Adaptive touch, off by default. In the App Group so the app and
+/// Settings › Labs › Adaptive touch, on until turned off. In the App Group so the app and
 /// the keyboard both see the switch and the reset; only quantized bias statistics live in
 /// `adaptive-touch-v2.bin`.
 struct AdaptiveTouchSettings {
@@ -19,9 +19,24 @@ struct AdaptiveTouchSettings {
         self.defaults = defaults
     }
 
+    /// On until you turn it off. Only a switch you set is saved, so a tester who turned it
+    /// off stays off (and one who turned it on stays on); while it was never touched it
+    /// follows Learn how I type, Privacy's switch for learning from your taps, which is on
+    /// until turned off too.
     var isEnabled: Bool {
-        get { defaults?.bool(forKey: Key.enabled) ?? false }
+        get {
+            guard let defaults else { return false }
+            return defaults.object(forKey: Key.enabled) as? Bool ?? TypingJournalSettings(defaults: defaults).isEnabled
+        }
         nonmutating set { defaults?.set(newValue, forKey: Key.enabled) }
+    }
+
+    /// Whether Adaptive touch runs in a keyboard with Full Access (`fullAccess`) or without:
+    /// without it, only once you turned the switch on yourself. A keyboard without Full
+    /// Access may not be able to read the App Group at all (`docs/verification.md`), and then
+    /// could not tell a switch you turned off from one never touched.
+    func isEnabled(fullAccess: Bool) -> Bool {
+        fullAccess ? isEnabled : defaults?.object(forKey: Key.enabled) as? Bool == true
     }
 
     /// When Reset touch learning (or Delete what Hex learned) last ran: any keyboard holding
@@ -94,8 +109,21 @@ nonisolated struct AdaptiveTouchGeometry: Equatable, Sendable {
     var groups: [Int]
     /// True for keys in the right-thumb zone (split right half, or right of `touchAreaFrame.midX`).
     var isRightZone: [Bool]
+    /// Slots on rows above one another whose keys overlap across (centres within 0.75 pitch):
+    /// each letter's one or two keys on the row below.
+    struct StackedPair: Equatable, Sendable {
+        var upper: Int
+        var lower: Int
+    }
+
     /// Horizontally adjacent slot pairs on the same row for pairwise anti-compression clamping.
     var adjacentPairs: [AdjacentPair]
+    /// Vertically neighbouring slot pairs, for the same guard down the rows.
+    var stackedPairs: [StackedPair]
+    /// Each slot's row among the letter rows, the top one 0, and its place along that row,
+    /// the leftmost 0: both rise by one across every pair (`AdaptiveTouchModel.separate`).
+    var rows: [Int]
+    var columns: [Int]
     /// Letters on two keys (a split layout's G and V): learned per key, never moved in the decoder.
     var duplicated: [Bool]
     var pitch: CGSize
@@ -145,9 +173,11 @@ nonisolated struct AdaptiveTouchGeometry: Equatable, Sendable {
         }
 
         var pairs: [AdjacentPair] = []
+        var columns = [Int](repeating: 0, count: letters.count)
         let byRow = Dictionary(grouping: letters.indices, by: { rowsSeen[$0] })
         for rowIndices in byRow.values {
             let sorted = rowIndices.sorted { frames[$0].midX < frames[$1].midX }
+            for (column, slot) in sorted.enumerated() { columns[slot] = column }
             guard sorted.count >= 2 else { continue }
             for k in 0..<(sorted.count - 1) {
                 let l = sorted[k], r = sorted[k + 1]
@@ -159,6 +189,16 @@ nonisolated struct AdaptiveTouchGeometry: Equatable, Sendable {
         }
         pairs.sort { $0.left == $1.left ? $0.right < $1.right : $0.left < $1.left }
 
+        let rowOrder = Set(rowsSeen).sorted()
+        let rows = rowsSeen.map { rowOrder.firstIndex(of: $0) ?? 0 }
+        var stacked: [StackedPair] = []
+        for upper in letters.indices {
+            for lower in letters.indices where rows[lower] == rows[upper] + 1
+                && abs(frames[lower].midX - frames[upper].midX) <= 0.75 * pitchWidth {
+                stacked.append(StackedPair(upper: upper, lower: lower))
+            }
+        }
+
         self.language = layout.language.rawValue
         self.letters = letters
         self.frames = frames
@@ -166,6 +206,9 @@ nonisolated struct AdaptiveTouchGeometry: Equatable, Sendable {
         self.groups = groups
         self.isRightZone = isRightZone
         self.adjacentPairs = pairs
+        self.stackedPairs = stacked
+        self.rows = rows
+        self.columns = columns
         self.duplicated = duplicated
         self.key = Self.hash(signature)
         self.pitch = CGSize(width: pitchWidth, height: pitchHeight)
@@ -239,8 +282,11 @@ final class AdaptiveTouch {
 
     private static var shared: AdaptiveTouch?
 
+    /// `persistent`: the keyboard has Full Access, so the switch is read where it is kept and
+    /// the averages can be saved; without it Adaptive touch runs (in memory) only once
+    /// turned on by hand (`AdaptiveTouchSettings.isEnabled(fullAccess:)`).
     static func sharedIfEnabled(settings: AdaptiveTouchSettings = AdaptiveTouchSettings(), persistent: Bool) -> AdaptiveTouch? {
-        guard settings.isEnabled else {
+        guard settings.isEnabled(fullAccess: persistent) else {
             shared?.save()
             shared = nil
             return nil
@@ -325,12 +371,17 @@ final class AdaptiveTouch {
         }
         var out: [Character: CGVector] = [:]
         if let c = model.contexts.firstIndex(where: { $0.geometry == geometry.key && $0.inUse && $0.hasSnapshot && !$0.bimodal }) {
+            // Whatever the file held (a version 2 snapshot, read at half scale), what the
+            // decoder reads is inside the bounds and keeps every neighbour apart; a snapshot
+            // promoted by this build already does, and passes through unchanged.
+            var x = geometry.letters.indices.map { AdaptiveTouchModel.quantized(model.offset(context: c, slot: $0).x, bound: AdaptiveTouchModel.boundX) }
+            var y = geometry.letters.indices.map { AdaptiveTouchModel.quantized(model.offset(context: c, slot: $0).y, bound: AdaptiveTouchModel.boundY) }
+            AdaptiveTouchModel.separate(x: &x, y: &y, geometry: geometry)
             for s in geometry.letters.indices where !geometry.duplicated[s] {
-                let o = model.offset(context: c, slot: s)
-                guard o.x != 0 || o.y != 0 else { continue }
+                guard x[s] != 0 || y[s] != 0 else { continue }
                 out[Character(geometry.letters[s])] = CGVector(
-                    dx: CGFloat(o.x) * geometry.pitch.width,
-                    dy: CGFloat(o.y) * geometry.pitch.height
+                    dx: CGFloat(Float(x[s]) / AdaptiveTouchModel.snapScale) * geometry.pitch.width,
+                    dy: CGFloat(Float(y[s]) / AdaptiveTouchModel.snapScale) * geometry.pitch.height
                 )
             }
         }
@@ -454,7 +505,7 @@ final class AdaptiveTouch {
             let learning = learningContext(for: geometry.key)
             if model.contexts[learning].sessionStamp != model.session {
                 model.contexts[learning].sessionStamp = model.session
-                model.contexts[learning].sessions &+= 1
+                if model.contexts[learning].sessions < .max { model.contexts[learning].sessions += 1 }
             }
             model.add(
                 context: learning,
@@ -490,7 +541,11 @@ final class AdaptiveTouch {
             model.contexts[c].lastUsed = model.clock
             return c
         }
+        let isNew = model.context(geometry: geometry, regime: 0) == nil
         let c = model.ensureContext(geometry: geometry, regime: 0)
+        // A slot taken over from another key plane starts its fit monitor empty: the gains
+        // left in it were measured on that plane's profile.
+        if isNew { resetGains(c) }
         model.contexts[c].learning = true
         return c
     }

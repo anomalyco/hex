@@ -32,133 +32,6 @@ nonisolated struct KeyboardSuggestion: Equatable, Sendable {
     }
 }
 
-/// Persists words on the first explicit keep, bounded to 10,000 words / 256 KiB per list in the App Group.
-/// Delete what Hex learned removes them, and a keyboard that loaded them earlier drops its copy.
-@MainActor
-final class LearnedWordsStore {
-    nonisolated static let defaultsKey = "keyboard.learnedWords"
-    nonisolated static let scopedPrefix = defaultsKey + "."
-    static let maxWords = 10_000
-    static let maxBytes = 256 * 1024
-
-    private let defaults: UserDefaults?
-    /// The language this list belongs to (`Learn each language separately`); nil is the
-    /// shared list every language uses while the experiment is off.
-    private let language: String?
-    private var storage: [String] = []
-    private var wordSet: Set<String> = []
-    private var loadedAt = Date().timeIntervalSince1970
-
-    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults, language: String? = nil) {
-        self.defaults = defaults
-        self.language = language
-        load()
-    }
-
-    /// This list's words for one language, made on first use and seeded from the shared list.
-    func scoped(to language: String) -> LearnedWordsStore {
-        LearnedWordsStore(defaults: defaults, language: language)
-    }
-
-    nonisolated static func key(for language: String) -> String {
-        defaultsKey + "." + language
-    }
-
-    /// Whether `key` is a language's own list (`keyboard.learnedWords.<code>`).
-    nonisolated static func isScopedKey(_ key: String) -> Bool {
-        key.hasPrefix(scopedPrefix)
-    }
-
-    private var storageKey: String {
-        language.map { Self.key(for: $0) } ?? Self.defaultsKey
-    }
-
-    var words: [String] {
-        dropIfErased()
-        return storage
-    }
-
-    func contains(_ word: String) -> Bool {
-        dropIfErased()
-        return wordSet.contains(word.lowercased())
-    }
-
-    /// Records an explicit keep (via `"quoted"` chip or Backspace-revert). The first keep persists the word.
-    func recordExplicitKeep(_ raw: String) {
-        dropIfErased()
-        let key = raw.lowercased()
-        guard key.count >= 2, key.count <= 40 else { return }
-        learn(key)
-    }
-
-    func learn(_ raw: String) {
-        dropIfErased()
-        let key = raw.lowercased()
-        guard !key.isEmpty, !wordSet.contains(key) else { return }
-        storage.append(key)
-        wordSet.insert(key)
-        while storage.count > Self.maxWords {
-            let evicted = storage.removeFirst()
-            wordSet.remove(evicted)
-        }
-        save()
-    }
-
-    private func dropIfErased() {
-        let erasedAt = TypingJournalSettings(defaults: defaults).erasedAt
-        guard erasedAt > loadedAt else { return }
-        storage = []
-        wordSet = []
-        loadedAt = erasedAt
-    }
-
-    private func load() {
-        if let data = defaults?.data(forKey: storageKey), data.count <= Self.maxBytes,
-           let decoded = try? JSONDecoder().decode([String].self, from: data) {
-            storage = Array(decoded.suffix(Self.maxWords))
-            wordSet = Set(storage)
-            return
-        }
-        guard language != nil else { return }
-        // A language's list starts with the shared words, and remembers that it was made so a
-        // later shared keep doesn't leak into it.
-        if let data = defaults?.data(forKey: Self.defaultsKey), data.count <= Self.maxBytes,
-           let decoded = try? JSONDecoder().decode([String].self, from: data) {
-            storage = Array(decoded.suffix(Self.maxWords))
-            wordSet = Set(storage)
-        }
-        save()
-    }
-
-    private func save() {
-        guard let defaults else { return }
-        // Keep the newest suffix in one pass. Include JSON quotes, separators and escapes
-        // before encoding, rather than re-encoding the whole list for each evicted word.
-        var bytes = 2 // []
-        var kept = 0
-        for word in storage.reversed() {
-            let cost = 2 + (kept == 0 ? 0 : 1) + word.utf8.reduce(0) { size, byte in
-                switch byte {
-                case 0..<32: size + 6 // Conservative: budget a six-byte Unicode escape for every control byte.
-                case 34, 92: size + 2
-                default: size + 1
-                }
-            }
-            guard bytes + cost <= Self.maxBytes else { break }
-            bytes += cost
-            kept += 1
-        }
-        if kept < storage.count {
-            storage.removeFirst(storage.count - kept)
-            wordSet = Set(storage)
-        }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = .withoutEscapingSlashes
-        guard let data = try? encoder.encode(storage), data.count <= Self.maxBytes else { return }
-        defaults.set(data, forKey: storageKey)
-    }
-}
-
 /// Cautious on-device suggestions and replace-on-space engine combining `UILexicon`,
 /// deterministic contractions/transpositions, QWERTY-ranked `UITextChecker`, and `LearnedWordsStore`.
 @MainActor
@@ -262,7 +135,10 @@ final class AutocorrectEngine {
         if !germanCapitalsRead { germanCapitals = GermanCapitals.bundled() }
         return germanCapitals
     }
-    private var beforeInput: String?
+    var beforeInput: String?
+    /// The dictionary's guesses `spellingFix` asked for in this pass, kept for the strip's own
+    /// list right after it (`rankedGuesses`): one question a keystroke, as before.
+    var spellingGuesses: (token: String, guesses: [String])?
     /// Bumped whenever a source of your own words changes, so the decoder's copy is rebuilt.
     private var userWordsRevision = 0
     private var userWordsBuilt: (revision: Int, model: ObjectIdentifier)?
@@ -585,6 +461,15 @@ final class AutocorrectEngine {
         partner?.userWordsRevision += 1
     }
 
+    /// Your learned words changed (`AutocorrectEngine+OwnWords`): the decoder's copy, Swipe
+    /// typing's and the partner's are rebuilt before they are next read.
+    func learnedWordsChanged() {
+        userWordsRevision += 1
+        decoderCache = nil
+        partner?.userWordsRevision += 1
+        partner?.decoderCache = nil
+    }
+
     // MARK: - Predictions between words
 
     /// The empty field, or after a sentence's end and a space, or a new line. In Greek, ; is
@@ -698,6 +583,7 @@ final class AutocorrectEngine {
         capitalizesNext: Bool = false
     ) -> [KeyboardSuggestion] {
         lastFixLanguage = nil
+        spellingGuesses = nil
         guard field.takesWords, autocorrectionType != .no else { return [] }
         // Your text replacement shows as Apple's keyboard shows it ("myem": "myem", then the
         // address Space puts in), in any language and whatever the word's history.
@@ -936,7 +822,7 @@ final class AutocorrectEngine {
     /// can, the fix in the language of the words before it, else the cheaper slip on these
     /// keys, else the keyboard's own language's. Held-out English benchmark, French beside it:
     /// 7.56% WER before, 5.79% now, against 5.75% alone.
-    private func cautiousReplacement(for token: String) -> String? {
+    func cautiousReplacement(for token: String) -> String? {
         if let shortcut = shortcut(for: token) {
             lastFixLanguage = nil
             return shortcut
@@ -1182,6 +1068,11 @@ final class AutocorrectEngine {
                 }
                 return withoutAddedCapitals(cased, typed: token)
             }
+            // Nothing on these keys reads as a word at all: a misspelling typed as it was
+            // meant is the dictionary's to name (`spellingFix`: "independant" -> "independent").
+            if decision.readings.isEmpty, let spelled = spellingFix(for: token) {
+                return withoutAddedCapitals(spelled, typed: token)
+            }
             // A word the model knows lowercase that the dictionary knows only capitalised
             // (a name, day or place), or that German's `de.capitals` calls a noun, typed in
             // lowercase, is capitalised as the dictionary path does ("mary" -> "Mary",
@@ -1249,7 +1140,7 @@ final class AutocorrectEngine {
 
     /// `candidate` cased as `token` was typed (`matchCase`), less a capital it only has
     /// from where it was learned (`withoutStrayCapital`).
-    private func cased(_ candidate: String, typed token: String) -> String {
+    func cased(_ candidate: String, typed token: String) -> String {
         withoutStrayCapital(Self.matchCase(of: token, onto: candidate), typed: token)
     }
 
@@ -1289,7 +1180,7 @@ final class AutocorrectEngine {
     /// another language's model, an apostrophe or one letter typed, a letter the model lacks,
     /// or taps that don't match the word.
     /// `partnerWord`: the bilingual partner knows `token` as typed, so it counts as a word.
-    private func decoderDecision(for token: String, partnerWord: Bool = false) -> TypingDecoder.Decision? {
+    func decoderDecision(for token: String, partnerWord: Bool = false) -> TypingDecoder.Decision? {
         if let preparedSuggestions {
             return partnerWord ? preparedSuggestions.partnerDecision ?? preparedSuggestions.decision : preparedSuggestions.decision
         }
@@ -1324,7 +1215,7 @@ final class AutocorrectEngine {
     /// `token` capitalised when it is all lowercase and the dictionary knows it only that way
     /// (a name, day or place: "mary" -> "Mary", "monday" -> "Monday"; a German noun:
     /// "haus" -> "Haus"), else nil.
-    private func properNoun(for token: String) -> String? {
+    func properNoun(for token: String) -> String? {
         guard token.count >= 2, token == token.lowercased(), let first = token.first else { return nil }
         let capitalised = first.uppercased() + token.dropFirst()
         guard checker.isWordValid(capitalised), !checker.isWordValid(token) else { return nil }
@@ -1409,7 +1300,7 @@ final class AutocorrectEngine {
     /// "upto") is used only as two words with a space, never hyphenated, and only when its
     /// letters are exactly yours (a missed space), both parts are words, and the checker
     /// offers the spaced form itself.
-    private func usableGuess(_ guess: String, typed token: String, among guesses: [String]) -> String? {
+    func usableGuess(_ guess: String, typed token: String, among guesses: [String]) -> String? {
         let plainGuess = SmartPunctuation.plain(guess)
         let isSeparator: (Character) -> Bool = { $0 == " " || $0 == "-" }
         guard plainGuess.contains(where: isSeparator) else {
@@ -1445,7 +1336,7 @@ final class AutocorrectEngine {
         let requiresApostrophe = token.contains("'")
         let language = layoutLanguage
         let letters = layoutLetters
-        let guesses = checker.guesses(for: token)
+        let guesses = spellingGuesses.flatMap { $0.token == token ? $0.guesses : nil } ?? checker.guesses(for: token)
         return guesses
             .compactMap { usableGuess($0, typed: token, among: guesses) }
             .filter { !requiresApostrophe || $0.contains("'") }

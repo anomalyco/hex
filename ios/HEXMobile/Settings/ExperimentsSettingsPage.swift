@@ -1,8 +1,8 @@
 import SwiftUI
 
 /// Settings › Labs: unfinished features grouped by domain (Dictation, Languages,
-/// Keyboard layout, Typing), off until turned on. They live in the App Group so the keyboard
-/// reads them too.
+/// Keyboard layout, Typing), off until turned on, except Adaptive touch, which is on until
+/// turned off. They live in the App Group so the keyboard reads them too.
 struct ExperimentsSettingsPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revision = 0
@@ -33,9 +33,11 @@ struct ExperimentsSettingsPage: View {
         )
     }
 
+    /// Adaptive touch as the keyboard runs it: on until turned off, though without Full
+    /// Access only once turned on here (`AdaptiveTouchSettings.isEnabled(fullAccess:)`).
     private var adaptiveTouchOn: Bool {
         _ = revision
-        return AdaptiveTouchSettings().isEnabled
+        return AdaptiveTouchSettings().isEnabled(fullAccess: KeyboardBridge().fullAccessSeenAt != nil)
     }
 
     private var keyboardThemesOn: Bool {
@@ -244,7 +246,7 @@ struct ExperimentsSettingsPage: View {
                 title: String(localized: "Adaptive touch"),
                 detail: String(localized: "Learns where you tap each key"),
                 isOn: toggleBinding(
-                    { AdaptiveTouchSettings().isEnabled },
+                    { AdaptiveTouchSettings().isEnabled(fullAccess: KeyboardBridge().fullAccessSeenAt != nil) },
                     { enabled in
                         AdaptiveTouchSettings().isEnabled = enabled
                         refreshAdaptiveTouchStatus()

@@ -373,6 +373,9 @@ nonisolated struct TypingDecoder: Sendable {
         var mergeReach = 3.0
         var maxEdits = 1
         var beam = 48
+        /// How many of the model's words, the nearest to the taps first, the language model
+        /// weighs for a word (the search finds more than it hands on).
+        var candidates = 5
         /// Nats the best reading must beat what you typed by to replace it on space.
         var autoMargin = 2.0
         /// The same when what you typed is itself a word.
@@ -571,7 +574,7 @@ nonisolated struct TypingDecoder: Sendable {
         literalCost += parameters.lmWeight * literalLM
 
         var readings: [Reading] = []
-        for (word, spatial) in search(model, costs, range: 0..<costs.count, limit: 5, maxEdits: parameters.maxEdits, skipping: neverSuggest.words)
+        for (word, spatial) in search(model, costs, range: 0..<costs.count, limit: parameters.candidates, maxEdits: parameters.maxEdits, skipping: neverSuggest.words)
         where word != literalIndex && !neverSuggest.follows(word, after: prev) {
             readings.append(Reading(text: model.word(word), cost: spatial + parameters.lmWeight * lmCost(word, after: prev)))
         }
@@ -840,7 +843,18 @@ nonisolated struct TypingDecoder: Sendable {
                 }
             }
         }
-        return found.sorted { $0.value < $1.value }.prefix(limit).map { ($0.key, $0.value) }
+        // Nearest first. Between equally near words a dictionary's own order used to decide
+        // which made the cut, and that order changes from launch to launch: now a set one
+        // that favours no spelling (`tieOrder`).
+        return found.sorted { $0.value == $1.value ? Self.tieOrder($0.key) < Self.tieOrder($1.key) : $0.value < $1.value }
+            .prefix(limit).map { ($0.key, $0.value) }
+    }
+
+    /// A set order for the words the taps fit equally well, the same at every launch and
+    /// scattered over the list: the list's own order would always keep the word nearer the
+    /// start of the alphabet ("toma" over "tomo").
+    private static func tieOrder(_ index: Int) -> UInt32 {
+        UInt32(truncatingIfNeeded: index) &* 2_654_435_761
     }
 
     /// Two words where the taps had no space, or one meant for space ("seehow", "seenhow").
@@ -1049,7 +1063,8 @@ nonisolated struct TypingDecoder: Sendable {
                 }
             }
             guard !ends.isEmpty else { continue }
-            for (key, path) in states[start] {
+            // In a set order, so equally likely paths settle the same way at every launch.
+            for (key, path) in states[start].sorted(by: { ($0.key.last, $0.key.count) < ($1.key.last, $1.key.count) }) {
                 for (end, word) in ends {
                     if neverSuggest.follows(word, after: key.last >= 0 ? key.last : prev) { continue }
                     var words = path.words

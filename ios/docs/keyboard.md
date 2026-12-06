@@ -133,6 +133,47 @@ autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
   twice (never a completion, never fixed two ways) becomes a fix on space, only
   a suggestion when what you typed is a real word; an autocorrection you turned
   down twice never applies again (`TypingLearning`, read by `AutocorrectEngine`).
+- **Your own words (`LearnedWordsStore`, `keyboard.learnedWords` in the App Group):**
+  words space leaves alone and reads your slips as ("moonquikl" becomes "moonquill"),
+  10,000 at most. A word gets there two ways. Kept over an autocorrection (tapping what
+  you typed in the strip, taking a correction back, or erasing it and typing the word
+  again): the first keep stores it, with Learn how I type on or off. Or, while Learn how I
+  type is on, typed as it is and left to stand in three keyboard sessions (one each time
+  the keys meet a field): a word no dictionary, typing model, Contacts name, text
+  replacement or vocabulary entry knows (`AutocorrectEngine.isOwnWordCandidate`), three to
+  32 letters of any script with apostrophes only inside ("o'brien", "п'ять"), not all
+  capitals and no letter three times running, in a field Learn how I type may learn from
+  (never a password, code, email, URL, secure or no-autocorrect field), in a language
+  whose typing model reads your taps (Spatial autocorrect; `AutocorrectEngine.readsTaps`).
+  There a slip of a word Hex knows is corrected, so a word that stands is likely meant;
+  without a model the commonest words' slips stood every time ("sknl" for "sono" in
+  Italian, before it had one, from a thumb off its keys), and nothing is learned unasked.
+  It stood when the next word was finished with it still in place before a space or a new
+  line (`FullKeyboardEngine+OwnWords`; a swiped word finishes the word before it as a
+  space does): a word erased or changed, the last word of a message, and a word right
+  against a dot, a slash, a hyphen or a digit (an address, a path) never count. Nor does
+  an elision or a contraction of a word the keys know ("l'effet", "y'all"): with an
+  apostrophe inside, the longest part must be unknown too ("d'artagnan"). A word one edit
+  from the dictionary's own guess for it, whatever accents either leaves out ("definitly",
+  "recieve", "nazkonalita" for "nazionalità"), is more likely a slip than a word of yours
+  and is never learned this way, only by keeping it (`looksLikeASlip`). And each of the
+  word's taps must be likeliest the letter it typed, by the centres the decoder reads
+  (Adaptive touch's, else the keys' moved by Learn how I type's tap offsets;
+  `AutocorrectEngine.tapsFit`): a thumb that lands off its keys types the same wrong
+  letters every time ("zjrj" for Ziri, a name no list has), and such a word standing in
+  three sessions would say nothing, while its taps sit nearer the letters meant. Three
+  sessions, not two: a slip left in a message is one session, the same slip again in a
+  second is uncommon, and in a third rarer than the word being yours; and the word itself,
+  typed far more often than any one slip of it, gets there first, after which its slips
+  are corrected to it instead of counted. The sessions are counted beside the list
+  (`keyboard.learnedWords.pending`), so they add up from one keyboard launch to the next
+  (iOS ends the keyboard between them more often than not): for a word on its way only
+  that count and the day it was last seen, 300 words at most (the longest unseen dropped
+  first), starting over after 60 days without it. Keeping the word learns it at once and
+  ends its count. Dictated words don't count: a dictation's text is never handed to the
+  keys for this. With Learn each language separately each language has its own list and
+  its own counts. Delete what Hex learned erases the words and the counts, in a running
+  keyboard too.
 - **Dictation:** from the full keyboard and the dictation bar alike, the
   keyboard remembers each dictation by the text around it
   (`DictationEditTracker`), finds it again after edits through Hex's keys and
@@ -219,6 +260,27 @@ together ("seeyoutomorrow" -> "see you tomorrow"), when the words without their 
 spaces are no less likely than the run; those can replace a run the whole-word margin
 would keep. Deutsch keeps the ordinary readings: its lowercase model cannot give a
 split's nouns their capitals.
+A misspelling typed as it was meant ("independant", "irrelivant") has no reading on the
+keys, since the letter meant is nowhere near the one typed, and with the decoder deciding
+alone it stayed. When the decoder finds no reading at all for a word of eight letters or
+more that nothing knows, standing by itself (after a space, a new line or an opening
+mark) and given no capital by hand, the dictionary's first guess goes in if it is the same
+length with one letter changed or two swapped, starts with the same letter and is among
+the model's 30,000 or so commonest words (`AutocorrectEngine.spellingFix`). Shorter words
+and names have too many such neighbours ("Fadil" and "fail", "Casilda" and "casilla": both
+were wrong fixes when the rule began at five letters), and a letter added or dropped is the
+decoder's to weigh. Any reading of the taps, even one short of its margin, leaves the
+decision with the decoder.
+
+The language model weighs the model's `TypingDecoder.Parameters.candidates` nearest words
+for a word (5: with 12 or 16 it read more held-out words wrong than it fixed, in four of
+five languages). Many words are equally near (every word one added letter away, for one),
+and which of them made the cut used to follow a dictionary's own order, which changes
+from launch to launch: the same taps could read differently on two days, and two runs of
+the typing gate disagreed (25 of 44,575 held-out inputs). The cut now follows a set order
+scattered over the model's list (`TypingDecoder.tieOrder`), so it is as arbitrary as
+before but the same every time. The list's own order would be the same every time too,
+but always keeps the words that sort first ("toma" over "tomo").
 Shortcuts, learned fixes, contractions, and words you kept still come first. Other
 layouts (Svenska, Deutsch, Français (Canada), Français (Suisse), Română, Nederlands, Русский, Українська, Ελληνικά) keep the dictionary
 engine in their own language, and Srpski (no iOS dictionary) none, never the English
@@ -316,8 +378,15 @@ typing never reads German, even with Swipe typing in more languages on.
 
 ## Adaptive touch (Settings › Labs › Adaptive touch)
 
-Off by default
-(`experiments.adaptiveTouch`). The keyboard learns where you land on each physical
+On until turned off
+(`experiments.adaptiveTouch`): only a switch someone set is saved, so a tester who turned
+it off stays off and one who turned it on stays on, and while it was never touched it
+follows Learn how I type, Privacy's switch for learning from taps (also on until turned
+off). In a keyboard without Full Access it runs, in memory, only once turned on by hand:
+such a keyboard may not be able to read the App Group (unverified on an iPhone), and then
+could not tell a switch turned off from one never touched
+(`AdaptiveTouchSettings.isEnabled(fullAccess:)`). Its row still sits in Labs. The
+keyboard learns where you land on each physical
 letter key, on this device, and Spatial autocorrect's decoder and the strip read your
 taps with those personal centres (`AdaptiveTouch.swift`). Keycaps, hit rectangles,
 the next-letter claims and Swipe typing are unchanged, and it never makes an automatic
@@ -325,39 +394,75 @@ correction the keyboard wouldn't make with it off: space puts in a personal read
 only when the centres read without it also clear it by the margin
 (`AutocorrectEngine.decoderBaselineKeys`, `TypingDecoder.replaces`), else their own
 decision, and joining two words at the space bar's edge is theirs alone to decide;
-what only the personal centres read better is offered in the strip. While
-on, Learn how I type's per-letter offsets stop moving the decoder's centres (they stay
-that baseline), and its word-level learning carries on.
+what only the personal centres read better is offered in the strip. Until a
+profile is in use the keys read exactly as with it off, Learn how I type's per-letter
+offsets included: on for everyone, it must cost no one what was already learned
+(`FullKeyboardEngine.syncDecoderKeys`; before, turning it on put the stock centres in
+their place at once). Once one is in use those offsets stop moving the decoder's centres
+(they stay that baseline), and Learn how I type's word-level learning carries on.
 
 - **What teaches it (`AdaptiveTouchLabels.swift`):** only taps with evidence of the
-  letter meant, and only once the next word shows the word stood: a word left as typed
-  (letters the key under the finger typed, not ones the next-letter odds claimed), a
-  picked suggestion of the same length (at most two letters changed), a word kept over
-  an autocorrection by reverting it from the strip or tapping it, and a letter erased and retyped as a
-  neighbour (the erased tap is labelled with the letter that replaced it). Never an
-  autocorrection left in place (or a word before it revised, or two joined), a swipe, a
+  letter meant, and only once the next word shows the word stood: a word the language's
+  word lists know, left as typed (letters the key under the finger typed, not ones the
+  next-letter odds claimed), a picked suggestion of the same length (at most two letters
+  changed), a word kept over an autocorrection by tapping it in the strip, and a letter
+  erased and retyped as a neighbour (the erased tap is labelled with the letter that
+  replaced it). Never an autocorrection left in place or taken back (or a word before it
+  revised, or two joined), a word no list knows, a swipe, a
   slide, a strip touch, an accent pick, or a password, code, email, URL, secure or
-  no-autocorrect field. Taps and words wait in
+  no-autocorrect field. A tap counts in full within 0.55 key pitch of its keycap's centre,
+  less out to 0.85, and not at all beyond. Taps and words wait in
   memory for at most two words and 30 s, and are dropped when the cursor moves, the
   host changes the text, the field or the keyboard's size changes.
-- **What it keeps:** sums per physical key in four rotating bins of 200 labelled taps,
-  for each context (letters, posture, orientation, split, Hex key side, width) and one
-  of two grip profiles: offsets in keycaps (so a new key plane of the same size keeps
-  them), shrunk toward the row and the keyboard, at most 0.3 keycap and 0.05 per
-  update, fixed spread. No letters, words, times or sequences: 23,588 bytes, in a file
-  in the keyboard's own container with Full Access (protected, excluded from backup,
-  never in the App Group or its exports, written in batches off the main thread), in
-  memory only without it. Settings shows that it resets without Full Access, Learning (n of 400 taps) or
+- **What it keeps:** for each of up to four contexts (a key plane: letters, posture,
+  orientation, split, Hex key side, width, rows and inset; and one of two grip
+  profiles), a weighted average and count for each thumb's half of the keys and for each
+  physical key (with its spread), and the offsets in use, in key pitches (key width plus
+  gap, row height plus gap) so a key plane of the same shape keeps them. A key's offset is
+  its own average shrunk toward its thumb's and the keyboard's, moved at most 0.04 pitch
+  every 25 labelled taps. No letters, words, times or sequences: 1,728 bytes, in a
+  file in the App Group with Full Access (`adaptive-touch-v2.bin`, protected, excluded
+  from backup, written in batches off the main thread), in
+  memory only without it. Settings shows that it resets without Full Access, Learning (n of 150 taps) or
   Active from counts the keyboard reports; Reset touch learning, and Delete what Hex
-  learned, bump a reset generation that drops it from memory and disk (the file is
-  the keyboard's, so it goes the next time the keyboard runs) and that a write
-  queued before can't undo.
-- **When the decoder uses it:** a profile is used only after 400 labelled taps over
-  three sessions, while it fits your recent taps better than the centres read without
-  it (log-likelihood per tap, each axis, over 32 labels). Once it fits worse (a new
-  grip, another hand), the keyboard goes back to them at once and labels teach the
-  second profile; a grip that comes back gets its profile back. Before the first 400
-  taps nothing is in use, and a new grip just mixes into what is learned.
+  learned, bump a reset generation that drops it from memory and disk and that a write
+  queued before can't undo. A file an earlier build wrote (its offsets in half the unit)
+  still loads.
+- **How far a centre may move, and why keys never trade places (`AdaptiveTouchModel.separate`):**
+  an offset is at most 0.32 pitch across and 0.40 down or up (0.22 and 0.24 before,
+  short of a thumb that lands a third of a key low or high), in whole 1/256ths
+  of a pitch, in memory as on disk. Both bounds are under half a pitch, so (1) a centre
+  never leaves its own key's cell and never reaches a neighbour's keycap centre, and (2)
+  two keys' centres never trade places on either axis: keys k pitches apart on a row end
+  up at least k - 0.64 apart, keys k rows apart at least k - 0.80. On top of the bounds,
+  no gap between neighbours shrinks by more than a set amount: keys side by side keep at
+  least 0.75 of a pitch between their centres (`o_right - o_left >= -0.25`), and a key
+  and each key under it at least 0.70 of a row (`o_lower - o_upper >= -0.30`; each
+  letter's one or two keys on the row below, `AdaptiveTouchGeometry.stackedPairs`). So the
+  closest two centres can ever come is 0.75 pitch across or 0.70 down, 2.6 and 2.7 times
+  the decoder's touch spread (0.29 and 0.26 pitch), against 3.4 and 3.8 on the stock keys.
+  The repair is exact and needs no iteration. On one axis, write `z = offset + rank *
+  slack` with `rank` a key's place along its row (or its row) and `slack` the 0.25 (or
+  0.30): a pair keeps its distance exactly when `z` doesn't fall from its first key to its
+  second. Each key then takes the midpoint, rounded down, of the highest `z` among the
+  keys that lead to it through pairs (itself included) and the lowest among the keys it
+  leads to. Both of those rise along every pair, so the midpoint does: every pair keeps
+  its distance. Offsets that already do come back unchanged (the highest and the lowest
+  are then the key's own), so a typist whose centres squeeze nothing is not touched; a
+  key moves at most half the worst squeeze it is part of; and none leaves the bounds,
+  since the midpoint lies between the key's own offset and a value still inside them.
+  The same check runs on what the decoder is handed (`AdaptiveTouch.offsets`), whatever a
+  file held. `FullKeyboardEngineTests` try it on every language's key plane at four
+  widths with random and worst-case offsets.
+- **When the decoder uses it:** a profile forms once a thumb's half of the keys, or the
+  keys' own offsets together (their tap-weighted RMS, so a thumb that lands low on its
+  top row and high on its bottom row counts though its half averages out), is at least
+  0.08 pitch off-centre; someone who lands on the centres never gets one. It is used only
+  after 150 labelled taps over two sessions, while it fits your recent taps better than
+  the centres read without it (log-likelihood per tap, each axis, over 32 labels). Once
+  it fits worse (a new grip, another hand), the keyboard goes back to them at once and
+  labels teach the second profile; a grip that comes back gets its profile back. Before
+  the first 150 taps nothing is in use, and a new grip just mixes into what is learned.
 
 ## Offensive words (Settings › Keyboard › Suggest swear words)
 
@@ -1237,6 +1342,22 @@ both off: Apple's keyboard types straight quotes and -- there). The keys reason 
 text with straight quotes (`SmartPunctuation.plain`). A mark that ends a clause (, . ! ? ;
 : )) right after a picked suggestion takes the space the suggestion typed ("Hello,"), as
 Apple's does with `smartInsertDeleteType` on or off.
+
+A mark that closes a word (, . ! ? ; : ) ") corrects it as space does. A "/" ends a word
+too ("teh/the" becomes "the/the"), but a slash also joins paths, repositories and names in
+code, whose parts are no words and must stay as typed ("src/main", "octocat/hello"). So
+before a slash only a sure fix goes in (`AutocorrectEngine.replacementBeforeSlash`): in a
+plain text field (never a URL, email or search field), for a word nothing knows that
+starts its own run of text (after a space, a new line or an opening mark, never after a
+dot, another slash, a digit, "@", "#", "_", "-" or ":"), and only when the fix is one word
+that differs in capitals, accents or an apostrophe alone ("dont", "tambien"), is a fix you
+taught (Learn how I type) or one of English's unambiguous ones ("teh"), or is a reading
+whose taps landed near enough its letters to have meant them (at most 3 nats above the
+keys they hit: a tap in the quarter of its key nearest the fix's). Never a missed space, a
+letter added, dropped or swapped, or a letter typed squarely on its key: at a space those
+are slips, before a slash they may be `usr` and `tmp`. The word after a slash is read as
+before: not at all. Delete after such a fix takes the slash and offers the word back, as
+after a mark.
 
 ## Delete after an autocorrection (full keyboard)
 

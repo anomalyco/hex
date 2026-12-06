@@ -270,8 +270,11 @@ extension FullKeyboardEngine {
         let word = swipeCased(first, capital: capital)
         let inserted = (space ? " " : "") + word
         if space { learning?.didFinish(word: AutocorrectEngine.currentToken(in: before), language: autocorrect.language.rawValue) }
+        let taps = tokenTaps
         tokenTaps.removeAll()
         adaptiveTouch?.forget()
+        // The swipe ends a word typed right before it, and shows the one before that stood.
+        ownWordEnded(space ? AutocorrectEngine.currentToken(in: before) : nil, taps: taps, before: before)
         typingLog?.edit("insert", [
             TypingLogField("inserted", .string(inserted)),
             TypingLogField("src", .string("swipe")),

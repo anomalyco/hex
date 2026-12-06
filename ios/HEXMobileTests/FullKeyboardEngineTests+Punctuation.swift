@@ -246,6 +246,52 @@ extension FullKeyboardEngineTests {
         XCTAssertTrue(target.text.hasSuffix(" a,"))
     }
 
+    /// A "/" between two words ends the first as a closing mark does ("teh/the"), but only
+    /// with a sure fix: it joins paths, repositories and names in code too, whose parts are
+    /// no words and stay as typed.
+    func testASlashFixesASureTypoBeforeItAndLeavesPathsAlone() {
+        func typed(_ text: String, configure: (FixtureTextTarget) -> Void = { _ in }) -> String {
+            target = FixtureTextTarget()
+            target.autocapitalizationType = UITextAutocapitalizationType.none
+            configure(target)
+            engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
+            engine.width = 393
+            engine.clock = { [unowned self] in self.now }
+            engine.configureForField()
+            keys(text)
+            return target.text
+        }
+        XCTAssertEqual(typed("teh/the "), "the/the ")
+        XCTAssertEqual(typed("see teh/"), "see the/")
+        XCTAssertEqual(typed("(teh/"), "(the/", "after an opening mark too")
+        XCTAssertEqual(typed("dont/"), "don't/")
+        XCTAssertEqual(typed("and/or "), "and/or ", "words stay words")
+        XCTAssertEqual(typed("red/blakc "), "red/blakc ", "after the slash nothing is read as a word, as before")
+
+        // A guess a space would take isn't sure enough for a slash: it may be a name in code.
+        XCTAssertEqual(typed("definitly "), "definitely ")
+        XCTAssertEqual(typed("definitly/"), "definitly/")
+        XCTAssertEqual(typed("src/main"), "src/main")
+        XCTAssertEqual(typed("usr/tmp/"), "usr/tmp/")
+        XCTAssertEqual(typed("octocat/hello "), "octocat/hello ")
+        // Part of an address or a path already: never.
+        XCTAssertEqual(typed("example.com/teh/"), "example.com/teh/")
+        XCTAssertEqual(typed("a/teh/"), "a/teh/")
+        XCTAssertEqual(typed("x-teh/"), "x-teh/")
+        // Fields that take addresses, and a field that turns autocorrect off.
+        XCTAssertEqual(typed("teh/") { $0.keyboardType = .webSearch }, "teh/")
+        XCTAssertEqual(typed("teh/") { $0.keyboardType = .URL }, "teh/")
+        XCTAssertEqual(typed("teh/") { $0.autocorrectionType = .no }, "teh/")
+
+        // Delete takes the slash and the strip offers the typo back, as after a mark; kept, it stays.
+        XCTAssertEqual(typed("teh/"), "the/")
+        tap(.delete)
+        XCTAssertEqual(target.text, "the")
+        XCTAssertEqual(engine.suggestions.first?.kind, .revert)
+        engine.acceptSuggestion(engine.suggestions[0])
+        keys("/")
+        XCTAssertEqual(target.text, "teh/")
+    }
     /// X (Philippe): French puts a space before ? ! ; and :, but Apple's French keyboards type
     /// none (black box, iOS 27.2 simulator, Français (France) AZERTY: "Salut" then ? gave
     /// "Salut?", and "salut ?" kept the plain space typed before it). Hex types the marks as

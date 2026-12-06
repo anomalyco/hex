@@ -672,6 +672,25 @@ extension FullKeyboardEngineTests {
         tap(.character("\""), on: plane)
         XCTAssertEqual(field.text, "\u{201C}hello\u{201D}", "closing quote attaches without space and curls closed")
     }
+
+    /// A word of your own typed with taps has stood when the words after it are swiped
+    /// (`FullKeyboardEngine.ownWordEnded`): a swipe ends the word before it as a space does.
+    func testATappedOwnWordStandsWhenTheNextWordsAreSwiped() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("own-words-swipe-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (field, plane) = try swipeKeyboard()
+        plane.engine.journal = TypingJournal(directory: directory, settings: TypingJournalSettings(defaults: defaults))
+        plane.engine.autocorrect.decoder = TypingDecoder(model: try XCTUnwrap(TypingDecoderModel.bundled("en")))
+        for letter in "zorblatix" { tap(.character(String(letter)), on: plane) }
+        swipe("hello", on: plane)
+        XCTAssertEqual(field.text, "zorblatix hello")
+        XCTAssertEqual(plane.engine.stagedOwnWord?.word, "zorblatix", "ended by the swipe, as by a space")
+        XCTAssertNil(LearnedWordsStore(defaults: defaults).pendingCounts(for: "zorblatix"), "nothing was finished after it yet")
+        swipe("the", on: plane)
+        XCTAssertEqual(field.text, "zorblatix hello the")
+        XCTAssertEqual(LearnedWordsStore(defaults: defaults).pendingCounts(for: "zorblatix")?.sessions, 1)
+    }
 }
 
 /// A host whose proxy keeps reporting `stale` until it is cleared, as one that has not caught

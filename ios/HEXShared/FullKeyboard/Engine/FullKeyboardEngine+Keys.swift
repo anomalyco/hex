@@ -6,14 +6,16 @@ import UIKit
 @MainActor
 extension FullKeyboardEngine {
     /// The letter keys Spatial autocorrect scores taps against: this layout's, moved by
-    /// `tapOffsets`; with Adaptive touch on, by its personal centres instead (none while it
-    /// has too little evidence), with the others beside them as the baseline no correction
-    /// may go past (`AutocorrectEngine.decoderBaselineKeys`). Off the letters page the last
-    /// letters page's stay: a closing mark from the 123 page still reads the word's taps
-    /// ("ofthe." -> "of the.").
+    /// `tapOffsets`; once Adaptive touch has a profile in use, by its personal centres
+    /// instead, with the others beside them as the baseline no correction may go past
+    /// (`AutocorrectEngine.decoderBaselineKeys`). Until it has one (too little evidence, a
+    /// typist who lands on the centres, a grip it doesn't know) the keys read exactly as with
+    /// it off: it is on for everyone, and must cost no one what Learn how I type already
+    /// learned. Off the letters page the last letters page's stay: a closing mark from the
+    /// 123 page still reads the word's taps ("ofthe." -> "of the.").
     func syncDecoderKeys() {
         guard let keys = TypingDecoder.Keys(layout: layout, offsets: tapOffsets) else { return }
-        guard let adaptive = adaptiveTouch?.offsets(for: layout),
+        guard let adaptive = adaptiveTouch?.offsets(for: layout), !adaptive.isEmpty,
               let personal = TypingDecoder.Keys(layout: layout, offsets: adaptive) else {
             autocorrect.decoderKeys = keys
             autocorrect.decoderBaselineKeys = nil
