@@ -306,8 +306,15 @@ typing never reads German, even with Swipe typing in more languages on.
 
 ## Adaptive touch (Settings › Labs › Adaptive touch)
 
-Off by default
-(`experiments.adaptiveTouch`). The keyboard learns where you land on each physical
+On until turned off
+(`experiments.adaptiveTouch`): only a switch someone set is saved, so a tester who turned
+it off stays off and one who turned it on stays on, and while it was never touched it
+follows Learn how I type, Privacy's switch for learning from taps (also on until turned
+off). In a keyboard without Full Access it runs, in memory, only once turned on by hand:
+such a keyboard may not be able to read the App Group (unverified on an iPhone), and then
+could not tell a switch turned off from one never touched
+(`AdaptiveTouchSettings.isEnabled(fullAccess:)`). Its row still sits in Labs. The
+keyboard learns where you land on each physical
 letter key, on this device, and Spatial autocorrect's decoder and the strip read your
 taps with those personal centres (`AdaptiveTouch.swift`). Keycaps, hit rectangles,
 the next-letter claims and Swipe typing are unchanged, and it never makes an automatic
@@ -315,9 +322,12 @@ correction the keyboard wouldn't make with it off: space puts in a personal read
 only when the centres read without it also clear it by the margin
 (`AutocorrectEngine.decoderBaselineKeys`, `TypingDecoder.replaces`), else their own
 decision, and joining two words at the space bar's edge is theirs alone to decide;
-what only the personal centres read better is offered in the strip. While
-on, Learn how I type's per-letter offsets stop moving the decoder's centres (they stay
-that baseline), and its word-level learning carries on.
+what only the personal centres read better is offered in the strip. Until a
+profile is in use the keys read exactly as with it off, Learn how I type's per-letter
+offsets included: on for everyone, it must cost no one what was already learned
+(`FullKeyboardEngine.syncDecoderKeys`; before, turning it on put the stock centres in
+their place at once). Once one is in use those offsets stop moving the decoder's centres
+(they stay that baseline), and Learn how I type's word-level learning carries on.
 
 - **What teaches it (`AdaptiveTouchLabels.swift`):** only taps with evidence of the
   letter meant, and only once the next word shows the word stood: a word left as typed

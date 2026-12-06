@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import QuartzCore
 
-/// Settings › Labs › Adaptive touch, off by default. In the App Group so the app and
+/// Settings › Labs › Adaptive touch, on until turned off. In the App Group so the app and
 /// the keyboard both see the switch and the reset; only quantized bias statistics live in
 /// `adaptive-touch-v2.bin`.
 struct AdaptiveTouchSettings {
@@ -19,9 +19,24 @@ struct AdaptiveTouchSettings {
         self.defaults = defaults
     }
 
+    /// On until you turn it off. Only a switch you set is saved, so a tester who turned it
+    /// off stays off (and one who turned it on stays on); while it was never touched it
+    /// follows Learn how I type, Privacy's switch for learning from your taps, which is on
+    /// until turned off too.
     var isEnabled: Bool {
-        get { defaults?.bool(forKey: Key.enabled) ?? false }
+        get {
+            guard let defaults else { return false }
+            return defaults.object(forKey: Key.enabled) as? Bool ?? TypingJournalSettings(defaults: defaults).isEnabled
+        }
         nonmutating set { defaults?.set(newValue, forKey: Key.enabled) }
+    }
+
+    /// Whether Adaptive touch runs in a keyboard with Full Access (`fullAccess`) or without:
+    /// without it, only once you turned the switch on yourself. A keyboard without Full
+    /// Access may not be able to read the App Group at all (`docs/verification.md`), and then
+    /// could not tell a switch you turned off from one never touched.
+    func isEnabled(fullAccess: Bool) -> Bool {
+        fullAccess ? isEnabled : defaults?.object(forKey: Key.enabled) as? Bool == true
     }
 
     /// When Reset touch learning (or Delete what Hex learned) last ran: any keyboard holding
@@ -239,8 +254,11 @@ final class AdaptiveTouch {
 
     private static var shared: AdaptiveTouch?
 
+    /// `persistent`: the keyboard has Full Access, so the switch is read where it is kept and
+    /// the averages can be saved; without it Adaptive touch runs (in memory) only once
+    /// turned on by hand (`AdaptiveTouchSettings.isEnabled(fullAccess:)`).
     static func sharedIfEnabled(settings: AdaptiveTouchSettings = AdaptiveTouchSettings(), persistent: Bool) -> AdaptiveTouch? {
-        guard settings.isEnabled else {
+        guard settings.isEnabled(fullAccess: persistent) else {
             shared?.save()
             shared = nil
             return nil

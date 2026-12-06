@@ -249,8 +249,8 @@ extension FullKeyboardEngineTests {
         engine.tapOffsets = ["e": CGVector(dx: -4, dy: 2)]
         let journal = try XCTUnwrap(TypingDecoder.Keys(layout: engine.layout, offsets: engine.tapOffsets))
         let touch = adaptive()
-        XCTAssertEqual(engine.autocorrect.decoderKeys, TypingDecoder.Keys(layout: engine.layout), "too little evidence: the stock centres")
-        XCTAssertEqual(engine.autocorrect.decoderBaselineKeys, journal)
+        XCTAssertEqual(engine.autocorrect.decoderKeys, journal, "too little evidence: Learn how I type's offsets, as with it off")
+        XCTAssertNil(engine.autocorrect.decoderBaselineKeys)
         try teach(touch, dx: 0.2)
         XCTAssertGreaterThan(try XCTUnwrap(engine.autocorrect.decoderKeys?.centres["e"]).x, e.midX)
         XCTAssertEqual(engine.autocorrect.decoderBaselineKeys, journal)
@@ -412,11 +412,31 @@ extension FullKeyboardEngineTests {
         XCTAssertTrue(AdaptiveTouch(storage: .file(url), settings: settings).model.contexts.allSatisfy { $0.geometry == 0 })
     }
 
-    func testAdaptiveTouchIsOffByDefaultAndOnlyInMemoryWithoutFullAccess() {
+    func testAdaptiveTouchIsOnUntilTurnedOffAndOnlyInMemoryWithoutFullAccess() {
         let settings = AdaptiveTouchSettings(defaults: defaults)
+        XCTAssertNil(defaults.object(forKey: "experiments.adaptiveTouch"))
+        XCTAssertTrue(settings.isEnabled, "never touched: on")
+        XCTAssertTrue(settings.isEnabled(fullAccess: true))
+        XCTAssertFalse(settings.isEnabled(fullAccess: false), "without Full Access only a switch turned on by hand")
+        XCTAssertNil(AdaptiveTouch.sharedIfEnabled(settings: settings, persistent: false))
+        XCTAssertNil(defaults.object(forKey: "experiments.adaptiveTouch"), "reading the default saves nothing")
+
+        // Never touched, it follows Learn how I type, Privacy's switch for learning from taps.
+        TypingJournalSettings(defaults: defaults).isEnabled = false
         XCTAssertFalse(settings.isEnabled)
+        XCTAssertFalse(settings.isEnabled(fullAccess: true))
+        TypingJournalSettings(defaults: defaults).isEnabled = true
+        XCTAssertTrue(settings.isEnabled)
+
+        // A switch someone set stays as they set it, whatever the default or Learn how I type say.
+        defaults.set(false, forKey: "experiments.adaptiveTouch")
+        XCTAssertFalse(settings.isEnabled, "turned off before the default changed: still off")
+        XCTAssertFalse(settings.isEnabled(fullAccess: true))
         XCTAssertNil(AdaptiveTouch.sharedIfEnabled(settings: settings, persistent: true))
+        XCTAssertNil(AdaptiveTouch.sharedIfEnabled(settings: settings, persistent: false))
         settings.isEnabled = true
+        TypingJournalSettings(defaults: defaults).isEnabled = false
+        XCTAssertTrue(settings.isEnabled, "turned on by hand: on, with Learn how I type off too")
         XCTAssertEqual(AdaptiveTouch.sharedIfEnabled(settings: settings, persistent: false)?.storage, .memory)
         settings.isEnabled = false
         XCTAssertNil(AdaptiveTouch.sharedIfEnabled(settings: settings, persistent: false))

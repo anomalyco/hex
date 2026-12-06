@@ -78,7 +78,8 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
   layout**: Comma and period keys, Dvorak punctuation keys, Quick accents, ABC under the
   emoji key, Key colors (its Color menu below the switch while it's on) and Join the
   keyboard when unfolded (only on a foldable iPhone, `FullKeyboardView.isFoldable`);
-  **Typing**: Adaptive touch (its status and Reset touch learning below the switch),
+  **Typing**: Adaptive touch (the one switch here that is on until turned off; its status
+  and Reset touch learning below it),
   Two-thumb selection, Delete swiped words letter by letter, Hide word suggestions, Emoji
   shortcodes and Learn each language separately. 21 switches, 20 on an iPhone that doesn't fold.
   Last, **Send feedback**, for testers to say how an experiment went (only with a report key).
@@ -93,7 +94,8 @@ dictation and no keyboard limit, so nothing downloads),
 Dictation › Model with that model picked and its download in that state; waiting wants
 `--simulate-cellular`, which makes Hex read the connection as off Wi-Fi). Each settings scene writes
 its page's switches to the App Group: off by default, on with `-on`; switches that are
-on by default (Spatial autocorrect, Swipe typing, Emoji key, Emoji suggestions) stay on.
+on by default (Spatial autocorrect, Swipe typing, Emoji key, Emoji suggestions) stay on,
+except Adaptive touch, written off without `-on` so Labs renders as before.
 `-end` starts the page scrolled to the bottom. `settings-privacy-confirm`
 opens Record typing logs' consent dialog. `--experiment-keyboard-themes` turns
 Key colors on, and `--keyboard-theme automatic|black|white|navy|forest|ember|burgundy`
