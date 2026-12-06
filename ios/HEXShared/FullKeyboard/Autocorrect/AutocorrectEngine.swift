@@ -585,43 +585,6 @@ final class AutocorrectEngine {
         partner?.userWordsRevision += 1
     }
 
-    // MARK: - Token inspection
-
-    /// Extracts the active word right before the caret, returning `nil` inside URLs, handles, paths, or numbers.
-    static func currentToken(in beforeInput: String?) -> String? {
-        guard let beforeInput, !beforeInput.isEmpty else { return nil }
-        var end = beforeInput.endIndex
-        var start = end
-        while start > beforeInput.startIndex {
-            let prev = beforeInput.index(before: start)
-            let ch = beforeInput[prev]
-            if ch.isLetter || (ch == "'" && prev > beforeInput.startIndex && beforeInput[beforeInput.index(before: prev)].isLetter) {
-                start = prev
-            } else {
-                break
-            }
-        }
-        // Exclude matched closing single quotes around a quoted word (e.g. 'hi' -> "hi").
-        if start < end,
-           start > beforeInput.startIndex,
-           beforeInput[beforeInput.index(before: start)] == "'",
-           beforeInput[beforeInput.index(before: end)] == "'" {
-            end = beforeInput.index(before: end)
-        }
-        guard start < end else { return nil }
-        // Guard against tokens attached to `@`, `/`, `.`, `#`, `_`, `-`, or digits.
-        if start > beforeInput.startIndex {
-            let boundary = beforeInput[beforeInput.index(before: start)]
-            if boundary == "@" || boundary == "/" || boundary == "." || boundary == "#"
-                || boundary == "_" || boundary == "-" || boundary == ":" || boundary.isNumber {
-                return nil
-            }
-        }
-        let token = String(beforeInput[start..<end])
-        guard token.first?.isLetter == true else { return nil }
-        return token
-    }
-
     // MARK: - Predictions between words
 
     /// The empty field, or after a sentence's end and a space, or a new line. In Greek, ; is
@@ -1166,7 +1129,7 @@ final class AutocorrectEngine {
         let isAllCaps = token.count >= 2 && token == token.uppercased() && token != token.lowercased()
         // Leave camelCase / PascalCase identifiers (`HexKey`, `iOS`) alone.
         let hasInternalCaps = token.dropFirst().contains(where: \.isUppercase) && !isAllCaps
-        if hasInternalCaps { return nil }
+        if hasInternalCaps { return properNameSplit(token, before: beforeInput ?? token) }
 
         // A word the same letters spell with an apostrophe ("id", "I'd"), chosen by the word
         // before when it says so clearly ("yes id" -> "yes I'd", "the id" stays). The next
@@ -1187,9 +1150,23 @@ final class AutocorrectEngine {
 
         if isAllCaps { return nil }
 
+        if let possessive = properNamePossessive(token) { return possessive }
+        // With no spatial evidence of a slip, an unknown title-case name is intentional.
+        // Deterministic spelling fixes and explicit Shift/possessive evidence above still work.
+        if language == .english, token.first?.isUppercase == true, !knowsAsTyped(token),
+           let keys = decoderBaselineKeys ?? decoderKeys,
+           let taps = decoderTaps, TypingDecoder.areCentered(taps, on: token, keys: keys) {
+            return addsCapitals ? nounCapitalised(for: token, typed: token) : nil
+        }
+
         // Spatial autocorrect, when on, decides alone: your taps, the word before, and a margin.
         if let decision = decoderDecision(for: token) {
             if let replacement = decision.replacement, mayOffer(replacement, replacing: token) {
+                // A precise initial letter may be an identifier's prefix, not an accidental
+                // insertion. Preserve it rather than deleting it to make a familiar word.
+                if language == .english, replacement == String(token.dropFirst()), !knowsAsTyped(token),
+                   let keys = decoderBaselineKeys ?? decoderKeys, let taps = decoderTaps,
+                   TypingDecoder.areCentered(taps, on: token, keys: keys) { return nil }
                 var cased = self.cased(replacement, typed: token)
                 // A missed space after English "i" ("iwant") gives "I want", as "i" alone does.
                 if language.usesEnglishFixes, cased.contains(" ") {

@@ -57,6 +57,9 @@ extension AutocorrectEngine {
         "in", "on", "at", "of", "with", "by", "from", "into", "within", "without",
         "during", "despite", "the", "a", "an", "my", "your", "his", "her", "our",
         "their", "its", "these", "those",
+        // A modal or infinitival marker takes a bare verb, never a second finite
+        // subject+verb contraction ("will wed her", "can well imagine", "to wed").
+        "can", "could", "will", "would", "shall", "should", "may", "might", "must", "to",
     ]
 
     /// Whether `token`, at the end of `before`, starts a sentence.
