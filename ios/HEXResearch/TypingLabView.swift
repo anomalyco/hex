@@ -34,6 +34,9 @@ struct TypingLabView: View {
     @State private var round: ResearchFlow.Round?
     @State private var vocabulary: PromptDrill.Vocabulary?
     @State private var input = ""
+    /// When `input` last changed without committing: where a word ends when the next one
+    /// arrives with its space, so the next word's touches stay out of its window.
+    @State private var lastEditMS: Double = 0
     @State private var completed: ResearchPreviewItem?
     @State private var sentIDs: Set<UUID> = []
     @State private var failure: String?
@@ -197,6 +200,7 @@ struct TypingLabView: View {
                     .foregroundStyle(HexTheme.textMuted)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
+                if keyboard != .ready { keyboardStatus }
                 uploadStatus
             }
             .padding(.horizontal, HexTheme.pageMargin + 4)
@@ -227,6 +231,25 @@ struct TypingLabView: View {
             .padding(.horizontal, HexTheme.pageMargin + 4)
         }
         .hexHorizontalEdgeFade()
+    }
+
+    /// Training after Skip for now: says the keyboard isn't ready and reopens the checklist.
+    private var keyboardStatus: some View {
+        Button { skippedKeyboard = false } label: {
+            HStack(spacing: 6) {
+                HexStatusDot(color: HexTheme.warmMic, size: 6)
+                Text("Keyboard: \(keyboard.status) · Finish setup")
+                Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+            }
+            .font(.caption)
+            .foregroundStyle(HexTheme.textMuted)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .frame(minHeight: 32)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("research-keyboard-status")
     }
 
     private var uploadStatus: some View {
@@ -311,7 +334,7 @@ struct TypingLabView: View {
                         }
                         .accessibilityLabel("Type the word with Hex Research Keyboard")
                         .accessibilityIdentifier("research-input")
-                    Button { commit(input + " ") } label: {
+                    Button { commit(input + " ", at: nowMS) } label: {
                         Image(systemName: isLast ? "checkmark" : "arrow.right")
                             .font(.body.weight(.semibold))
                             .foregroundStyle(HexTheme.textContrast)
@@ -329,7 +352,11 @@ struct TypingLabView: View {
             .padding(.horizontal, HexTheme.pageMargin + 4)
             // Space or Return commits the word; the arrow button does the same for swipe or voice.
             .onChange(of: input) { _, text in
-                if ResearchFlow.committedWord(text) != nil { commit(text) }
+                guard let next = ResearchFlow.commitment(text) else {
+                    lastEditMS = nowMS
+                    return
+                }
+                commit(text, at: next.rest.isEmpty ? nowMS : lastEditMS)
             }
             .task {
                 focused = true
@@ -439,15 +466,18 @@ struct TypingLabView: View {
         failure = nil
         completed = nil
         input = ""
-        round = ResearchFlow.Round(pack: pack, split: split, startMS: nowMS)
+        lastEditMS = nowMS
+        round = ResearchFlow.Round(pack: pack, split: split, startMS: lastEditMS)
         stage = .typing
         focused = true
     }
 
-    private func commit(_ text: String) {
-        guard var current = round, let vocabulary, let word = ResearchFlow.committedWord(text) else { return }
-        guard current.commit(word, vocabulary: vocabulary, at: nowMS) else { return }
-        input = ""
+    /// Closes the current word's window at `endMS` and keeps any next word that came with it.
+    private func commit(_ text: String, at endMS: Double) {
+        guard var current = round, let vocabulary, let next = ResearchFlow.commitment(text) else { return }
+        guard current.commit(next.word, vocabulary: vocabulary, at: endMS) else { return }
+        lastEditMS = endMS
+        input = current.isFinished ? "" : next.rest
         withAnimation(motion) { round = current }
         if current.isFinished { readRound() }
     }

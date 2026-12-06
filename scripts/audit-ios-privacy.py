@@ -9,7 +9,8 @@ import subprocess
 import sys
 
 # Include every research type, including future additions and Swift-mangled symbols.
-FORBIDDEN = r"HEX_RESEARCH|Research[A-Za-z0-9_]*|TypingLab|PromptDrill|KeyboardTouchPayload|hex[.]keyboard[.]research|hexresearch|hex-research-|[.]research(?:[.]keyboard)?|/v1/drops/|real_drop_features|prompt_drill"
+# `research.` App Group keys keep Hex Research's switches apart from Hex's; Hex never reads them.
+FORBIDDEN = r"HEX_RESEARCH|Research[A-Za-z0-9_]*|TypingLab|PromptDrill|KeyboardTouchPayload|hex[.]keyboard[.]research|hexresearch|hex-research-|[.]research(?:[.]keyboard)?|(?<![A-Za-z0-9_])research[.][A-Za-z_]|/v1/drops/|real_drop_features|prompt_drill"
 # Research-only UI copy must not slip through the shared localization catalog.
 RESEARCH_COPY = r"Typing lab|Drop last 60s session|Preview & drop|Configure Crucible|Crucible connection|Approve & send to Crucible|Internal research build|candidate words are omitted|Per-touch key codes|Two steps, then just type|Paste invite link|Connect uploads|Inspect full JSON|Approve & Send|Review & Send|Review last 60 seconds|Keep training"
 

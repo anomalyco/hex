@@ -15,9 +15,10 @@ nonisolated enum ResearchFlow {
         case ready
 
         init(added: Bool?, fullAccess: KeyboardFullAccess) {
+            // iOS saying it isn't added wins over a Full Access report a removed keyboard left.
             switch (added, fullAccess) {
-            case (_, .on): self = .ready
             case (false?, _): self = .notAdded
+            case (_, .on): self = .ready
             case (_, .off): self = .fullAccessOff
             default: self = .unconfirmed
             }
@@ -63,9 +64,16 @@ nonisolated enum ResearchFlow {
     /// The word Space or Return just committed, or nil while the word is still being typed.
     /// Leading whitespace (a keyboard's automatic space before a swipe) never commits.
     static func committedWord(_ input: String) -> String? {
+        commitment(input)?.word
+    }
+
+    /// The committed word and what came in after its space: Hex's keyboard holds the space
+    /// after a swiped word until the next swipe, so two swipes arrive as "quick brown", and
+    /// "brown" is the next word's start, never dropped.
+    static func commitment(_ input: String) -> (word: String, rest: String)? {
         let body = input.drop { $0.isWhitespace }
         guard let end = body.firstIndex(where: \.isWhitespace) else { return nil }
-        return String(body[..<end])
+        return (String(body[..<end]), String(body[end...].drop { $0.isWhitespace }))
     }
 
     /// One round of prompts from one pack. Each committed word closes one attempt window.

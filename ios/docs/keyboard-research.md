@@ -7,6 +7,13 @@ App Group for keyboard settings. Both research targets use `ResearchTypingLogs/`
 public targets use `TypingLogs/`. Reading, sharing and deleting research logs never
 falls back to the public directory, including when no research logs exist.
 
+The research targets' typing-log switch (`research.typingLogs`) and every
+`KeyboardBridge` key (Full Access reports, presence, commands, snapshots) carry a
+`research.` prefix, and Full Access is announced on its own Darwin notification. So
+Start training never turns on logging in Hex Keyboard, and Hex Keyboard's Full
+Access never marks Hex Research Keyboard ready. Other shared keyboard settings
+(layout, swipe, languages) are still shared with Hex.
+
 ## Public builds have no research collector
 
 Only the research host includes `HEXResearch/`. Both research targets define

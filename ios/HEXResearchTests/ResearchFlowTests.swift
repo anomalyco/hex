@@ -10,6 +10,9 @@ final class ResearchFlowTests: XCTestCase {
         XCTAssertEqual(ResearchFlow.Keyboard(added: true, fullAccess: .off), .fullAccessOff)
         XCTAssertEqual(ResearchFlow.Keyboard(added: nil, fullAccess: .on), .ready)
         XCTAssertEqual(ResearchFlow.Keyboard(added: true, fullAccess: .on), .ready)
+        // A Full Access "on" outlives the keyboard: iOS listing it as missing wins.
+        XCTAssertEqual(ResearchFlow.Keyboard(added: false, fullAccess: .on), .notAdded)
+        XCTAssertEqual(ResearchFlow.Keyboard(added: false, fullAccess: .off), .notAdded)
         XCTAssertFalse(ResearchFlow.Keyboard.notAdded.needsTryBox)
         XCTAssertTrue(ResearchFlow.Keyboard.unconfirmed.needsTryBox)
         XCTAssertTrue(ResearchFlow.Keyboard.fullAccessOff.needsTryBox)
@@ -41,6 +44,16 @@ final class ResearchFlowTests: XCTestCase {
         XCTAssertEqual(ResearchFlow.committedWord(" people "), "people")
         XCTAssertEqual(ResearchFlow.committedWord("camelCase extra"), "camelCase")
         XCTAssertEqual(ResearchFlow.committedWord("mañana "), "mañana")
+    }
+
+    func testNextSwipedWordArrivingWithTheSpaceIsKept() {
+        XCTAssertNil(ResearchFlow.commitment("quick"))
+        XCTAssertEqual(ResearchFlow.commitment("quick ")?.word, "quick")
+        XCTAssertEqual(ResearchFlow.commitment("quick ")?.rest, "")
+        // Hex's keyboard holds a swiped word's space until the next swipe.
+        XCTAssertEqual(ResearchFlow.commitment("quick brown")?.word, "quick")
+        XCTAssertEqual(ResearchFlow.commitment("quick brown")?.rest, "brown")
+        XCTAssertEqual(ResearchFlow.commitment(" quick \n brown ")?.rest, "brown ")
     }
 
     func testRoundAdvancesWordByWordWithContiguousWindows() throws {

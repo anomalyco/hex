@@ -11,6 +11,7 @@ struct ResearchSettingsView: View {
     let receiverChanged: () -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
+    @AppStorage(ResearchFlow.Key.skippedKeyboard) private var skippedKeyboard = false
     @State private var receiver = ResearchKeychain.receiverStatus()
     @State private var logsOn = TypingLogSettings().isEnabled
     @State private var logs = false
@@ -101,6 +102,12 @@ struct ResearchSettingsView: View {
             }
             .accessibilityElement(children: .combine)
             if keyboard != .ready {
+                // Back to the checklist, which confirms the keyboard and says what's missing.
+                Button("Set up keyboard") {
+                    skippedKeyboard = false
+                    dismiss()
+                }
+                .accessibilityIdentifier("research-setup-keyboard")
                 Button("Open iOS Settings") {
                     if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                 }

@@ -77,6 +77,24 @@ class PrivacyGateTests(unittest.TestCase):
                 "Fixture.swift",
             )
 
+    def test_research_app_group_keys_stay_out_of_public_code(self):
+        for key in (
+            "research.typingLogs",
+            "research.keyboard.fullAccessOn",
+            "research.keyboard.fullAccessOff",
+            "anomaly.hex.mobile.research.keyboard.fullAccess",
+        ):
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                audit.audit_binary(b"", key.encode(), "HEX.app")
+            with self.subTest(source=key), self.assertRaises(AssertionError):
+                audit.audit_source(f'static let key = "{key}"', "Fixture.swift")
+        audit.audit_binary(b"", b"experiments.typingLogs\nkeyboard.fullAccessOn\nkeyboard.fullAccessOff", "HEX.app")
+        audit.audit_source(
+            '#if HEX_RESEARCH\nstatic let key = "research.typingLogs"\n'
+            '#else\nstatic let key = "experiments.typingLogs"\n#endif',
+            "Fixture.swift",
+        )
+
     def test_unclosed_condition_fails_closed(self):
         with self.assertRaises(AssertionError):
             audit.audit_source("#if HEX_RESEARCH\nResearchDrop()", "Fixture.swift")
