@@ -74,6 +74,9 @@ struct FullKeyboardSettings {
     /// Simulator scenes pass `--experiment-quick-accents` for Settings › Labs ›
     /// Quick accents.
     static let quickAccentsLaunchArgument = "--experiment-quick-accents"
+    /// Simulator scenes pass `--experiment-smart-context` for Settings › Labs ›
+    /// Smart context autocorrect.
+    static let smartContextLaunchArgument = "--experiment-smart-context"
 
     private enum Key {
         static let fullKeyboard = "experiments.fullKeyboard"
@@ -109,6 +112,7 @@ struct FullKeyboardSettings {
         static let commaPeriodKeys = "experiments.commaPeriodKeys"
         static let quickAccents = "experiments.quickAccents"
         static let emojiShortcodes = "experiments.emojiShortcodes"
+        static let smartContextAutocorrect = "experiments.smartContextAutocorrect"
     }
 
     private let defaults: UserDefaults?
@@ -442,6 +446,16 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.emojiShortcodes) }
     }
 
+    /// Settings › Labs › Smart context autocorrect: autocorrect also reads the sentence before
+    /// the word, with a typing model Hex downloads once (`TypingLMModelStore`) and the keyboard
+    /// runs on the iPhone (`KeyboardNeuralLM`). Off by default, like every experiment: a
+    /// keyboard without it, or before the model is there, corrects exactly as before. Stored as
+    /// `experiments.smartContextAutocorrect`; without Full Access the App Group reads false.
+    var smartContextAutocorrect: Bool {
+        get { defaults?.object(forKey: Key.smartContextAutocorrect) as? Bool ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.smartContextAutocorrect) }
+    }
+
     /// Settings › Keyboard › Auto-start: when the dictation bar starts dictating by itself.
     /// When switching by default.
     var dictationBarAutoStart: DictationBarAutoStart {
@@ -466,8 +480,9 @@ struct FullKeyboardSettings {
     /// `--hex-key left|right` for the Hex key's side, `--number-row on|off` for the number row,
     /// `--join-unfolded-keyboard on|off` for the joined keyboard on the Duo unfolded,
     /// `--experiment-dvorak-punctuation` for the Dvorak punctuation keys,
-    /// `--experiment-comma-period-keys` for the comma and period keys, and
-    /// `--experiment-quick-accents` for the quick accents.
+    /// `--experiment-comma-period-keys` for the comma and period keys,
+    /// `--experiment-quick-accents` for the quick accents, and
+    /// `--experiment-smart-context` for Smart context autocorrect.
     func applyLaunchArguments(_ arguments: [String] = ProcessInfo.processInfo.arguments) {
         if arguments.contains(Self.launchArgument) {
             isEnabled = true
@@ -494,6 +509,9 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.quickAccentsLaunchArgument) {
             quickAccents = true
+        }
+        if arguments.contains(Self.smartContextLaunchArgument) {
+            smartContextAutocorrect = true
         }
         if arguments.contains(Self.keyboardThemesLaunchArgument) {
             keyboardThemesEnabled = true
