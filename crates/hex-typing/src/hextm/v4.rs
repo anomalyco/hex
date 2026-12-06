@@ -474,4 +474,183 @@ impl<'a> HextmV4<'a> {
         let n = self.alphabet.encode_str(joined, &mut codes)?;
         self.lookup_missed_space_codes(&codes[..n])
     }
+
+    /// Return up to 3 lexicographically sorted `(lo, hi)` word-ID tier intervals (excluding `<s>`).
+    #[inline]
+    pub fn sorted_tiers(&self) -> ([(u32, u32); 3], usize) {
+        let start = u32::from(self.sentence_start_id == 0);
+        let total = self.word_count as u32;
+        let candidates = [
+            (start, self.tier1_end),
+            (self.tier1_end, self.tier2_end),
+            (self.tier2_end, total),
+        ];
+        let mut out = [(0u32, 0u32); 3];
+        let mut n = 0usize;
+        for (lo, hi) in candidates {
+            if lo < hi {
+                out[n] = (lo, hi);
+                n += 1;
+            }
+        }
+        (out, n)
+    }
+
+    #[inline]
+    pub fn word_code_len(&self, word_id: u32) -> Option<usize> {
+        if word_id == self.sentence_start_id {
+            return Some(0);
+        }
+        let mut codes = [0u8; MAX_WORD_CODES];
+        self.word_codes(word_id, &mut codes)
+    }
+
+    #[inline]
+    pub fn code_at(&self, word_id: u32, depth: usize) -> i32 {
+        if word_id == self.sentence_start_id {
+            return -1;
+        }
+        let mut codes = [0u8; MAX_WORD_CODES];
+        match self.word_codes(word_id, &mut codes) {
+            Some(len) if depth < len => i32::from(codes[depth]),
+            _ => -1,
+        }
+    }
+
+    /// Narrow a lexicographically sorted sub-range `[lo, hi)` within a single V4 tier at `depth`.
+    pub fn narrow(&self, lo: u32, hi: u32, depth: usize, target_code: u8) -> (u32, u32) {
+        let target = i32::from(target_code);
+        let (mut a, mut b) = (lo, hi);
+        while a < b {
+            let mid = a + (b - a) / 2;
+            if self.code_at(mid, depth) < target {
+                a = mid + 1;
+            } else {
+                b = mid;
+            }
+        }
+        let (mut c, mut d) = (a, hi);
+        while c < d {
+            let mid = c + (d - c) / 2;
+            if self.code_at(mid, depth) <= target {
+                c = mid + 1;
+            } else {
+                d = mid;
+            }
+        }
+        (a, c)
+    }
+
+    /// Top `out_ids.len()` MKN bigram followers of `prev_id` ranked by `(pair_cost_q3 * 256 + unigram_q3)`.
+    pub fn top_next_words(&self, prev_id: u32, out_ids: &mut [u32]) -> usize {
+        if out_ids.is_empty() || (prev_id as usize) >= self.word_count {
+            return 0;
+        }
+        let a = prev_id as usize;
+        let start = read_u24_le(self.data, self.pair_rows_at + 3 * a) as usize;
+        let end = read_u24_le(self.data, self.pair_rows_at + 3 * (a + 1)) as usize;
+        if start > end || end > self.bigram_count {
+            return 0;
+        }
+        let cap = out_ids.len().min(16);
+        let mut best_ranks = [u32::MAX; 16];
+        let mut count = 0usize;
+        for i in start..end {
+            let b = read_u24_le(self.data, self.pair_words_at + 3 * i);
+            if b == self.sentence_start_id || (b as usize) >= self.word_count {
+                continue;
+            }
+            let cost = u32::from(self.data[self.pair_costs_at + i]);
+            let uni = u32::from(self.data[self.unigram_at + b as usize]);
+            let rank = cost * 256 + uni;
+            if count == cap && rank >= best_ranks[count - 1] {
+                continue;
+            }
+            let mut pos = count;
+            while pos > 0 && rank < best_ranks[pos - 1] {
+                pos -= 1;
+            }
+            if count < cap {
+                count += 1;
+            }
+            let mut shift = count - 1;
+            while shift > pos {
+                best_ranks[shift] = best_ranks[shift - 1];
+                out_ids[shift] = out_ids[shift - 1];
+                shift -= 1;
+            }
+            best_ranks[pos] = rank;
+            out_ids[pos] = b;
+        }
+        count
+    }
+
+    /// Top `out_ids.len()` trigram followers `w3` of `(w1, w2)` by binary-searching the contiguous
+    /// `(w1, w2, *)` slice in the packed 7-byte trigram table.
+    pub fn top_trigram_next_words(&self, w1: u32, w2: u32, out_ids: &mut [u32]) -> usize {
+        if out_ids.is_empty() || self.trigram_count == 0 {
+            return 0;
+        }
+        let (Ok(a), Ok(b)) = (u16::try_from(w1), u16::try_from(w2)) else {
+            return 0;
+        };
+        let lo_key = pack_trigram_key(a, b, 0);
+        let hi_key = pack_trigram_key(a, b, u16::MAX);
+        let mut lo = 0usize;
+        let mut hi = self.trigram_count;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let off = self.trigrams_at + mid * V4_TRIGRAM_RECORD_BYTES;
+            let cand = pack_trigram_key(
+                read_u16_le(self.data, off),
+                read_u16_le(self.data, off + 2),
+                read_u16_le(self.data, off + 4),
+            );
+            if cand < lo_key {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let cap = out_ids.len().min(16);
+        let mut best_ranks = [u32::MAX; 16];
+        let mut count = 0usize;
+        let mut idx = lo;
+        while idx < self.trigram_count {
+            let off = self.trigrams_at + idx * V4_TRIGRAM_RECORD_BYTES;
+            let k = pack_trigram_key(
+                read_u16_le(self.data, off),
+                read_u16_le(self.data, off + 2),
+                read_u16_le(self.data, off + 4),
+            );
+            if k > hi_key {
+                break;
+            }
+            let w3 = u32::from(read_u16_le(self.data, off + 4));
+            if w3 != self.sentence_start_id && (w3 as usize) < self.word_count {
+                let cost = u32::from(self.data[off + 6]);
+                let uni = u32::from(self.data[self.unigram_at + w3 as usize]);
+                let rank = cost * 256 + uni;
+                if !(count == cap && rank >= best_ranks[count - 1]) {
+                    let mut pos = count;
+                    while pos > 0 && rank < best_ranks[pos - 1] {
+                        pos -= 1;
+                    }
+                    if count < cap {
+                        count += 1;
+                    }
+                    let mut shift = count - 1;
+                    while shift > pos {
+                        best_ranks[shift] = best_ranks[shift - 1];
+                        out_ids[shift] = out_ids[shift - 1];
+                        shift -= 1;
+                    }
+                    best_ranks[pos] = rank;
+                    out_ids[pos] = w3;
+                }
+            }
+            idx += 1;
+        }
+        count
+    }
 }
