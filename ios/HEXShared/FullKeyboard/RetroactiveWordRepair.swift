@@ -401,11 +401,15 @@ extension FullKeyboardEngine {
     }
 
     /// Runs the 8-point pre-flight `UITextDocumentProxy` safety gate before issuing any delete.
+    /// `committed`: the ending when it is already in the field after the word (the neural
+    /// model's answer comes after the keys' own edit); it is checked, then set aside, so the
+    /// gate reads the text up to the word's end as it does before an edit.
     func canRewriteFinishedWord(
         _ finished: FinishedWord,
         plainToken: String,
         ending: String,
-        before: String
+        before: String,
+        committed: String = ""
     ) -> (rawBefore: String, oldRawSpan: String, charBeforeSpan: Character?)? {
         // 1. Strict prose field & keyboard trait gate (excludes URL, email, Safari webSearch, private/code).
         guard field == .text,
@@ -448,9 +452,13 @@ extension FullKeyboardEngine {
         }
 
         // 5. Live proxy non-nil, caught up, and exact UTF-8 + UTF-16 suffix match.
-        guard let rawBefore = target.documentContextBeforeInput, !isHostLagging,
-              rawBefore.count >= plainToken.count else {
+        guard var rawBefore = target.documentContextBeforeInput, !isHostLagging,
+              rawBefore.count >= plainToken.count + committed.count else {
             return nil
+        }
+        if !committed.isEmpty {
+            guard SmartPunctuation.plain(String(rawBefore.suffix(committed.count))) == committed else { return nil }
+            rawBefore.removeLast(committed.count)
         }
         let rawToken = String(rawBefore.suffix(plainToken.count))
         guard SmartPunctuation.plain(rawToken) == plainToken else { return nil }
@@ -507,6 +515,9 @@ extension FullKeyboardEngine {
         ) else {
             return nil
         }
+        // Labs › Smart context autocorrect: the neural model is asked about this word once the
+        // keys' edit is in, unless one of the fixes below takes it first.
+        stageNeuralRepair(of: finished, next: nextWord, ending: ending)
 
         let beforeFirstWord = String(finished.before.dropLast())
         if ending == " ", let pronoun = autocorrect.shiftedPronounRepair(
@@ -606,6 +617,7 @@ extension FullKeyboardEngine {
     ) -> Bool {
         adaptiveLearning?.finish(token: token, corrected: fix?.replacement, previousRevised: true, before: before)
         retroactiveRepair.clearTransient()
+        neuralTyping.staged = nil
         let original = revised.from + " " + (fix?.original ?? token)
         let correctedPlain = revised.to + " " + word
         let restoredPlain = revised.from + " " + word
@@ -663,7 +675,7 @@ extension FullKeyboardEngine {
         return true
     }
 
-    private func replaceRetroactiveSpan(from oldFull: String, to newFull: String, plainInserted: String, prefixPlain: String, prefixCap: Int) {
+    func replaceRetroactiveSpan(from oldFull: String, to newFull: String, plainInserted: String, prefixPlain: String, prefixCap: Int) {
         let shared = RetroactiveWordRepair.sharedASCIIPrefixLength(oldFull, newFull, limit: prefixCap)
         let _ = plainInserted
         rememberTypingContext(before: prefixPlain, inserted: newFull)
