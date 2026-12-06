@@ -17,10 +17,30 @@ import firewall  # noqa: E402
 import hextm_v3  # noqa: E402
 
 SUITES_DIR = THIS_DIR / "eval-suites"
-PRIVATE_PATTERNS = re.compile(r"(/Users/|/home/|\.ts\.net\b|@gmail\.com|@icloud\.com)", re.IGNORECASE)
+PRIVATE_PATTERNS_RAW = r"(/Users/|/home/|/var/folders/|\.ts\.net\b|crucible|@gmail\.com|@icloud\.com)"
+PRIVATE_PATTERNS = re.compile(PRIVATE_PATTERNS_RAW, re.IGNORECASE)
 
 
 class EvalSuitesAndTaxonomyTest(unittest.TestCase):
+    def test_source_files_contain_no_private_paths_or_internal_codenames(self) -> None:
+        self_file = Path(__file__).resolve()
+        source_files = sorted(
+            {
+                *THIS_DIR.rglob("*.py"),
+                *THIS_DIR.rglob("*.java"),
+            }
+        )
+        self.assertGreaterEqual(len(source_files), 6)
+        for src_path in source_files:
+            text = src_path.read_text(encoding="utf-8")
+            if src_path.resolve() == self_file:
+                self.assertEqual(text.count(PRIVATE_PATTERNS_RAW), 1)
+                text = text.replace(PRIVATE_PATTERNS_RAW, "", 1)
+            hit = PRIVATE_PATTERNS.search(text)
+            if hit is not None:
+                self.fail(
+                    f"Forbidden private path or internal codename {hit.group(0)!r} in {src_path.relative_to(THIS_DIR)}"
+                )
     def _load_jsonl(self, name: str) -> list[dict]:
         path = SUITES_DIR / name
         self.assertTrue(path.is_file(), f"Missing suite {path}")

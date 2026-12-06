@@ -614,17 +614,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--markdown-out",
         type=Path,
-        default=Path("/private/var/folders/4t/_jnrck017r5f_jttbc19b7s40000gn/T/opencode/hex-typing-eval/h1-error-taxonomy.md"),
+        default=Path(tempfile.gettempdir()) / "hex-typing-eval/h1-error-taxonomy.md",
     )
     parser.add_argument(
         "--json-out",
         type=Path,
-        default=Path("/private/var/folders/4t/_jnrck017r5f_jttbc19b7s40000gn/T/opencode/hex-typing-eval/h1-error-taxonomy.json"),
+        default=Path(tempfile.gettempdir()) / "hex-typing-eval/h1-error-taxonomy.json",
     )
     parser.add_argument(
         "--cache-dir",
         type=Path,
-        default=Path("/private/var/folders/4t/_jnrck017r5f_jttbc19b7s40000gn/T/opencode/hex-typing-eval/cache"),
+        default=Path(tempfile.gettempdir()) / "hex-typing-eval/cache",
     )
     args = parser.parse_args(argv)
 

@@ -5,7 +5,8 @@ Validates training/lexicon manifests (`manifest.tsv` or `.json`) against Hex's v
 commercial-safe SPDX allowlist, blocks tainted datasets and restricted distillation
 teachers, indexes all held-out benchmarks into cryptographic exact-sentence, 8-gram, and
 rare-5-gram blocklists, scans candidate training corpora, and emits a reproducible
-`<lang>.provenance.json` certificate only when `violations == 0` and `overlap_hits == 0`.
+`<lang>.provenance.json` certificate atomically only when `violations == 0`,
+`overlap_hits == 0`, and `documents_scanned > 0`.
 """
 from __future__ import annotations
 
@@ -15,9 +16,11 @@ from dataclasses import dataclass, field
 import gzip
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unicodedata
 from typing import Any, Iterable, Iterator, Sequence
 
@@ -78,30 +81,34 @@ BANNED_LINEAGE_RULES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] =
     ("qwen2.5-72b", ("qwen2572b",), ()),
     ("gboard", ("gboard",), ("gboard",)),
     ("latinimegoogle", ("latinimegoogle", "libjnilatinimegoogle"), ("latinimegoogle",)),
+    ("latinime", ("latinime", "libjnilatinime"), ("latinime",)),
+    ("aosp", ("androidopensourceproject", "aosplatinime", "aospkeyboard", "aospdict"), ("aosp",)),
+    ("swiftkey", ("swiftkey", "microsoftswiftkey"), ("swiftkey",)),
     ("quicktype", ("quicktype", "applequicktype"), ("quicktype",)),
+    ("wikipedia", ("wikipedia",), ("wikipedia",)),
+    ("wiktionary", ("wiktionary",), ("wiktionary",)),
+    ("stackexchange", ("stackexchange",), ("stackexchange",)),
+    ("opensubtitles", ("opensubtitles", "opensubtitle"), ("opensubtitles", "opensubtitle")),
+    ("books3", ("books3",), ("books3",)),
     ("nkjp-unversioned", ("nkjp",), ("nkjp",)),
+    ("cc-by-2.0", ("ccby20",), ()),
+    ("cc-by-2.5", ("ccby25",), ()),
+    ("non-commercial", ("noncommercial", "ccbync"), ()),
 )
 
 FORBIDDEN_LICENSE_TOKENS: frozenset[str] = frozenset({
-    "nc",
-    "noncommercial",
-    "sa",
-    "sharealike",
-    "nd",
-    "noderivs",
-    "unknown",
-    "unlicensed",
-    "proprietary",
-    "custom",
-    "research",
-    "non-commercial",
-    "gpl",
-    "agpl",
-    "lgpl",
-    "sspl",
-    "cc-by-2.0",
-    "cc-by-2.5",
+    "nc", "noncommercial", "non-commercial", "sa", "sharealike", "share-alike",
+    "nd", "noderivs", "noderivatives", "no-derivs", "no-derivatives",
+    "unknown", "unlicensed", "proprietary", "custom", "research",
+    "gpl", "agpl", "lgpl", "sspl", "copyleft", "fdl", "gfdl", "odbl",
+    "cc-by-1.0", "cc-by-2.0", "cc-by-2.5",
 })
+
+FORBIDDEN_LICENSE_COMPACT_SUBSTRINGS: tuple[str, ...] = (
+    "noncommercial", "sharealike", "noderivs", "noderivatives",
+    "bync", "bysa", "bynd", "ncsa", "ncnd",
+    "ccby10", "ccby20", "ccby25", "gplv", "agpl", "lgpl", "sspl",
+)
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 TOKEN_RE = re.compile(r"[a-z0-9]+(?:'[a-z0-9]+)*|[a-z0-9_./:@+-]+")
@@ -165,6 +172,11 @@ def detect_banned_lineage(value: str) -> str | None:
     return None
 
 
+def _has_valid_attribution(attribution: str) -> bool:
+    cleaned = (attribution or "").strip()
+    return bool(cleaned and cleaned.lower() not in ("false", "0", "no", "none", "null", "n/a"))
+
+
 def validate_spdx_license(
     spdx: str,
     source_ident: str,
@@ -179,15 +191,24 @@ def validate_spdx_license(
 
     low = raw.lower()
     lic_parts = set(re.split(r"[^a-z0-9]+", low))
-    if lic_parts & FORBIDDEN_LICENSE_TOKENS or "by-nc" in low or "by-sa" in low or "nc-sa" in low:
-        return f"forbidden license '{raw}' (NC/SA/ND/unknown/proprietary/copyleft strictly banned)"
+    hyphen_norm = re.sub(r"-+", "-", re.sub(r"[\s_/]+", "-", low))
+    comp_lic = compact_alnum(low)
+    if (
+        lic_parts & FORBIDDEN_LICENSE_TOKENS
+        or any(tok in hyphen_norm for tok in FORBIDDEN_LICENSE_TOKENS if "-" in tok or "." in tok)
+        or any(sub in comp_lic for sub in FORBIDDEN_LICENSE_COMPACT_SUBSTRINGS)
+    ):
+        return f"forbidden license '{raw}' (NC/SA/ND/CC-BY-2.0/CC-BY-2.5/unknown/proprietary/copyleft strictly banned)"
+
+    has_attr = _has_valid_attribution(attribution)
 
     if raw in STRICT_SPDX_ALLOWLIST:
+        if raw != "CC0-1.0" and not has_attr:
+            return f"license '{raw}' requires non-empty attribution (only CC0-1.0 allows empty attribution)"
         return None
 
     if allow_legacy_lexicon_tail:
         comp_src = compact_alnum(source_ident)
-        has_attr = bool(attribution and attribution.strip() and attribution.strip().lower() not in ("false", "0", "no", "none"))
         if raw == "CC-BY-3.0":
             if ("googlebooks" in comp_src or "booksngrams" in comp_src) and has_attr:
                 return None
@@ -218,6 +239,36 @@ class ManifestEntry:
     lineage: str = ""
     attribution: str = ""
     corpus_path: str = ""
+    name: str = ""
+    notes: str = ""
+
+
+def _entry_from_mapping(raw_map: dict[str, Any]) -> ManifestEntry:
+    norm = {str(k or "").strip().lower(): v for k, v in raw_map.items()}
+    raw_t = norm.get("teachers", norm.get("teacher", ""))
+    teacher_items = re.split(r"[,;]", raw_t) if isinstance(raw_t, str) else [str(t) for t in (raw_t or [])]
+    teachers = [t.strip() for t in teacher_items if t.strip() and t.strip().lower() != "none"]
+
+    def pick(*keys: str, default: str = "") -> str:
+        for k in keys:
+            val = norm.get(k)
+            if val is not None and str(val).strip():
+                return str(val).strip()
+        return default
+
+    return ManifestEntry(
+        source_id=pick("source_id", "id", "name"),
+        spdx_license=pick("spdx_license", "license", "spdx"),
+        sha256=pick("sha256").lower(),
+        url=pick("url"),
+        role=pick("role", default="training"),
+        teachers=teachers,
+        lineage=" ".join(dict.fromkeys(str(norm[k]).strip() for k in ("lineage", "parent") if str(norm.get(k) or "").strip())),
+        attribution=pick("attribution", "attributed"),
+        corpus_path=pick("corpus_path", "path", "file"),
+        name=" ".join(dict.fromkeys(str(norm[k]).strip() for k in ("name", "id") if str(norm.get(k) or "").strip())),
+        notes=" ".join(dict.fromkeys(str(norm[k]).strip() for k in ("notes", "note", "description") if str(norm.get(k) or "").strip())),
+    )
 
 
 def load_manifest(manifest_path: Path) -> tuple[str | None, list[ManifestEntry]]:
@@ -233,61 +284,22 @@ def load_manifest(manifest_path: Path) -> tuple[str | None, list[ManifestEntry]]
             raw_items = payload
         else:
             raise ValueError("JSON manifest must be an object with 'sources' or an array")
-        entries: list[ManifestEntry] = []
         for item in raw_items:
             if not isinstance(item, dict):
                 raise ValueError("Each JSON manifest source must be an object")
-            raw_t = item.get("teachers", item.get("teacher", []))
-            teachers = (
-                [t.strip() for t in re.split(r"[,;]", raw_t) if t.strip()]
-                if isinstance(raw_t, str)
-                else [str(t).strip() for t in raw_t if str(t).strip()]
-            )
-            entries.append(
-                ManifestEntry(
-                    source_id=str(item.get("source_id") or item.get("id") or item.get("name") or "").strip(),
-                    spdx_license=str(item.get("spdx_license") or item.get("license") or item.get("spdx") or "").strip(),
-                    sha256=str(item.get("sha256") or "").strip().lower(),
-                    url=str(item.get("url") or "").strip(),
-                    role=str(item.get("role") or "training").strip(),
-                    teachers=teachers,
-                    lineage=str(item.get("lineage") or item.get("parent") or "").strip(),
-                    attribution=str(item.get("attribution") or item.get("attributed") or "").strip(),
-                    corpus_path=str(item.get("corpus_path") or item.get("path") or item.get("file") or "").strip(),
-                )
-            )
-        return lang, entries
+        return lang, [_entry_from_mapping(item) for item in raw_items]
 
-    # TSV format
     lines = [ln for ln in text.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     if not lines:
         return None, []
-    reader = csv.DictReader(lines, delimiter="\t")
-    entries = []
-    for row in reader:
-        norm_row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
-        raw_t = norm_row.get("teachers") or norm_row.get("teacher") or ""
-        teachers = [t.strip() for t in re.split(r"[,;]", raw_t) if t.strip() and t.strip().lower() != "none"]
-        entries.append(
-            ManifestEntry(
-                source_id=norm_row.get("source_id") or norm_row.get("id") or norm_row.get("name") or "",
-                spdx_license=norm_row.get("spdx_license") or norm_row.get("license") or norm_row.get("spdx") or "",
-                sha256=(norm_row.get("sha256") or "").lower(),
-                url=norm_row.get("url") or "",
-                role=norm_row.get("role") or "training",
-                teachers=teachers,
-                lineage=norm_row.get("lineage") or norm_row.get("parent") or "",
-                attribution=norm_row.get("attribution") or norm_row.get("attributed") or "",
-                corpus_path=norm_row.get("corpus_path") or norm_row.get("path") or norm_row.get("file") or "",
-            )
-        )
-    return None, entries
+    return None, [_entry_from_mapping(row) for row in csv.DictReader(lines, delimiter="\t")]
 
 
 def validate_manifest_entries(
     entries: Sequence[ManifestEntry],
     allow_legacy_lexicon_tail: bool,
     manifest_dir: Path | None = None,
+    manifest_only: bool = False,
 ) -> list[str]:
     """Validate all manifest rows; return list of human-readable violation strings."""
     violations: list[str] = []
@@ -303,11 +315,14 @@ def validate_manifest_entries(
         if not HEX64_RE.match(entry.sha256):
             violations.append(f"{prefix}: missing or invalid 64-hex sha256 '{entry.sha256}'")
 
-        # Check banned sources / lineages across all identifying fields
+        # Check banned sources / lineages across all identifying, attribution, and notes fields
         for field_name, val in (
             ("source_id", entry.source_id),
+            ("name", entry.name),
             ("url", entry.url),
             ("lineage", entry.lineage),
+            ("attribution", entry.attribution),
+            ("notes", entry.notes),
             ("corpus_path", entry.corpus_path),
         ):
             hit = detect_banned_lineage(val)
@@ -331,10 +346,10 @@ def validate_manifest_entries(
         if any(k in entry.role.lower() for k in ("synthetic", "distill")) and not entry.teachers:
             violations.append(f"{prefix}: synthetic/distilled role '{entry.role}' must declare approved teacher(s)")
 
-        # Validate SPDX license
+        # Validate SPDX license & attribution requirements
         lic_err = validate_spdx_license(
             entry.spdx_license,
-            f"{entry.source_id} {entry.url}",
+            f"{entry.source_id} {entry.name} {entry.url}",
             entry.role,
             entry.attribution,
             allow_legacy_lexicon_tail=allow_legacy_lexicon_tail,
@@ -342,12 +357,21 @@ def validate_manifest_entries(
         if lic_err is not None:
             violations.append(f"{prefix}: {lic_err}")
 
-        # Verify local file SHA-256 when corpus_path resolves to an existing file
-        if entry.corpus_path and HEX64_RE.match(entry.sha256):
+        # Require an existing corpus_path + verified SHA-256 unless explicitly running --manifest-only
+        if not entry.corpus_path:
+            if not manifest_only:
+                violations.append(
+                    f"{prefix}: missing required corpus_path (required for provenance certification; "
+                    "pass --manifest-only for metadata-only checks)"
+                )
+        else:
             cpath = Path(entry.corpus_path)
             if not cpath.is_absolute() and manifest_dir is not None:
                 cpath = manifest_dir / cpath
-            if cpath.is_file():
+            if not cpath.is_file():
+                if not manifest_only:
+                    violations.append(f"{prefix}: corpus_path '{cpath}' does not exist")
+            elif HEX64_RE.match(entry.sha256):
                 actual_sha = hashlib.sha256(cpath.read_bytes()).hexdigest()
                 if actual_sha != entry.sha256:
                     violations.append(
@@ -445,8 +469,6 @@ def default_holdout_paths(
     repo_root: Path = REPO_ROOT,
     arena_root: Path | None = None,
 ) -> list[Path]:
-    import os
-
     paths: list[Path] = []
     held_dir = repo_root / "android/benchmark/typing/held-out"
     if held_dir.is_dir():
@@ -502,11 +524,28 @@ def build_contamination_index(
     return index
 
 
+def _iter_json_strings(root: Any) -> Iterator[str]:
+    """Recursively yield all non-empty string leaf values from nested dicts and lists."""
+    stack: list[Any] = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, str):
+            if node.strip():
+                yield node
+        elif isinstance(node, dict):
+            for val in reversed(list(node.values())):
+                stack.append(val)
+        elif isinstance(node, list):
+            for item in reversed(node):
+                stack.append(item)
+
+
 def _iter_corpus_records(path: Path) -> Iterator[tuple[int, str]]:
     name = path.name.lower()
     is_gz = name.endswith(".gz")
     stem_name = name[:-3] if is_gz else name
     opener = gzip.open if is_gz else open
+    yielded = 0
     with opener(path, "rt", encoding="utf-8") as f:
         for line_no, raw_line in enumerate(f, start=1):
             s = raw_line.strip()
@@ -514,23 +553,20 @@ def _iter_corpus_records(path: Path) -> Iterator[tuple[int, str]]:
                 continue
             if stem_name.endswith(".jsonl"):
                 obj = json.loads(s)
-                if isinstance(obj, dict):
-                    msgs = obj.get("messages")
-                    if isinstance(msgs, list):
-                        for m in msgs:
-                            if isinstance(m, dict) and isinstance(m.get("content"), str):
-                                yield line_no, m["content"]
-                    for key in ("text", "utterance", "content", "sentence", "prompt", "expected"):
-                        val = obj.get(key)
-                        if isinstance(val, str) and val.strip():
-                            yield line_no, val
+                for leaf in _iter_json_strings(obj):
+                    yielded += 1
+                    yield line_no, leaf
                 continue
             if stem_name.endswith(".tsv"):
                 for col in raw_line.rstrip("\n").split("\t"):
                     if col.strip():
+                        yielded += 1
                         yield line_no, col
                 continue
+            yielded += 1
             yield line_no, s
+    if yielded == 0:
+        raise ValueError(f"Corpus file yielded 0 extractable text records: {path}")
 
 
 @dataclass(frozen=True)
@@ -539,6 +575,18 @@ class OverlapHit:
     line_number: int
     match_kind: str  # exact_sentence | exact_8gram | rare_5gram
     match_digest_hex: str
+
+
+def _empty_scan_summary() -> dict[str, Any]:
+    return {
+        "documents_scanned": 0,
+        "tokens_scanned": 0,
+        "overlap_hits": 0,
+        "exact_sentence_hits": 0,
+        "exact_8gram_hits": 0,
+        "rare_5gram_hits": 0,
+        "sample_hits": [],
+    }
 
 
 def scan_corpus_files(
@@ -557,6 +605,7 @@ def scan_corpus_files(
         if not cpath.is_file():
             raise FileNotFoundError(f"Corpus file does not exist: {cpath}")
         label = cpath.name
+        file_docs_scanned = 0
         for line_no, text in _iter_corpus_records(cpath):
             # Split multi-sentence turns on newlines / sentence terminators while also checking full line
             segments = [text]
@@ -570,8 +619,9 @@ def scan_corpus_files(
                     continue
                 seen_norms.add(norm)
                 tokens = tokenize_normalized(norm)
-                if idx_seg == 0:
+                if idx_seg == 0 and any(ch.isalnum() for ch in norm):
                     docs_scanned += 1
+                    file_docs_scanned += 1
                     tokens_scanned += len(tokens)
 
                 s_hash = sentence_sha256(norm)
@@ -617,6 +667,9 @@ def scan_corpus_files(
                                         "digest": dg5.hex(),
                                     })
 
+        if file_docs_scanned == 0:
+            raise ValueError(f"Corpus file yielded 0 normalized documents: {cpath}")
+
     total_hits = exact_sentence_hits + exact_8gram_hits + rare_5gram_hits
     return {
         "documents_scanned": docs_scanned,
@@ -629,6 +682,26 @@ def scan_corpus_files(
     }
 
 
+def _atomic_write_text(target: Path, content: str) -> None:
+    """Write `content` to a temp file in `target.parent`, fsync, and atomically `os.replace`."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        dir=str(target.parent),
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def run_firewall(
     manifest_path: Path,
     language: str = "en",
@@ -638,11 +711,9 @@ def run_firewall(
     holdout_paths: Sequence[Path] | None = None,
     extra_holdout_paths: Sequence[Path] = (),
     top5k_words: Iterable[str] | None = None,
+    manifest_only: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Run full manifest + cryptographic holdout scan. Returns `(exit_code, report_dict)`."""
-    if output_provenance is not None and output_provenance.exists():
-        output_provenance.unlink()
-
     manifest_bytes = manifest_path.read_bytes()
     manifest_sha = hashlib.sha256(manifest_bytes).hexdigest()
     manifest_lang, entries = load_manifest(manifest_path)
@@ -652,7 +723,44 @@ def run_firewall(
         entries,
         allow_legacy_lexicon_tail=allow_legacy_lexicon_tail,
         manifest_dir=manifest_path.parent,
+        manifest_only=manifest_only,
     )
+
+    if manifest_only and output_provenance is not None:
+        violations.append(
+            "--manifest-only refuses to emit a provenance certificate (--output/--out is forbidden with --manifest-only)"
+        )
+
+    sources_summary = [
+        {
+            "source_id": e.source_id,
+            "spdx_license": e.spdx_license,
+            "sha256": e.sha256,
+            "url": e.url,
+            "role": e.role,
+            "teachers": sorted(e.teachers),
+            "attributed": _has_valid_attribution(e.attribution),
+        }
+        for e in entries
+    ]
+
+    if manifest_only:
+        if violations:
+            return 1, {
+                "status": "FAIL",
+                "exit_code": 1,
+                "language": effective_lang,
+                "manifest_violations": violations,
+                "scan_summary": _empty_scan_summary(),
+            }
+        return 0, {
+            "status": "MANIFEST_ONLY",
+            "language": effective_lang,
+            "allow_legacy_lexicon_tail": allow_legacy_lexicon_tail,
+            "manifest_sha256": manifest_sha,
+            "sources": sources_summary,
+            "provenance_emitted": False,
+        }
 
     index = build_contamination_index(
         language=effective_lang,
@@ -678,7 +786,21 @@ def run_firewall(
             seen_corpora.add(cp.resolve())
             all_corpora.append(cp)
 
-    scan = scan_corpus_files(index, all_corpora)
+    scan = _empty_scan_summary()
+    if not all_corpora:
+        violations.append("zero corpus files provided; refusing to emit 0-document provenance certificate")
+    elif all(cp.is_file() for cp in all_corpora):
+        try:
+            scan = scan_corpus_files(index, all_corpora)
+        except (OSError, ValueError) as exc:
+            violations.append(str(exc))
+    else:
+        for cp in all_corpora:
+            if not cp.is_file():
+                violations.append(f"corpus file does not exist: '{cp}'")
+
+    if scan["documents_scanned"] <= 0 and not violations:
+        violations.append("zero documents scanned; refusing to emit PASS provenance certificate")
 
     if violations or scan["overlap_hits"] > 0:
         exit_code = 1 if violations else 2
@@ -705,18 +827,7 @@ def run_firewall(
         "allow_legacy_lexicon_tail": allow_legacy_lexicon_tail,
         "allowed_spdx": sorted(STRICT_SPDX_ALLOWLIST),
         "manifest_sha256": manifest_sha,
-        "sources": [
-            {
-                "source_id": e.source_id,
-                "spdx_license": e.spdx_license,
-                "sha256": e.sha256,
-                "url": e.url,
-                "role": e.role,
-                "teachers": sorted(e.teachers),
-                "attributed": bool(e.attribution),
-            }
-            for e in entries
-        ],
+        "sources": sources_summary,
         "holdout_index": {
             "files_indexed": len(index.indexed_files),
             "files": index.indexed_files,
@@ -740,10 +851,9 @@ def run_firewall(
     cert_body["certificate_sha256"] = hashlib.sha256(canonical_bytes).hexdigest()
 
     if output_provenance is not None:
-        output_provenance.parent.mkdir(parents=True, exist_ok=True)
-        output_provenance.write_text(
+        _atomic_write_text(
+            output_provenance,
             json.dumps(cert_body, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-            encoding="utf-8",
         )
     return 0, cert_body
 
@@ -753,7 +863,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--manifest", type=Path, required=True, help="Path to manifest.tsv or manifest.json")
     parser.add_argument("--lang", default="en", help="Language code (e.g., en, es, de, fr, pl, pt, it, nb)")
     parser.add_argument("--corpus", type=Path, nargs="*", default=(), help="Candidate training corpus files to scan")
-    parser.add_argument("--output", type=Path, default=None, help="Output <lang>.provenance.json path")
+    parser.add_argument("--output", "--out", dest="output", type=Path, default=None, help="Output <lang>.provenance.json path")
+    parser.add_argument(
+        "--manifest-only",
+        action="store_true",
+        help="Validate manifest metadata only without scanning corpora; refuses to write a provenance certificate",
+    )
     parser.add_argument(
         "--allow-legacy-lexicon-tail",
         action="store_true",
@@ -768,7 +883,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    out_path = args.output or Path(f"{args.lang}.provenance.json")
+    out_path = args.output if args.manifest_only else (args.output or Path(f"{args.lang}.provenance.json"))
     code, report = run_firewall(
         manifest_path=args.manifest,
         language=args.lang,
@@ -776,10 +891,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         output_provenance=out_path,
         allow_legacy_lexicon_tail=args.allow_legacy_lexicon_tail,
         extra_holdout_paths=args.extra_holdout,
+        manifest_only=args.manifest_only,
     )
     if code != 0:
         sys.stderr.write(json.dumps(report, indent=2, ensure_ascii=False) + "\n")
         return code
+    if args.manifest_only:
+        print(
+            f"FIREWALL MANIFEST-ONLY [{report['language']}]: {len(report['sources'])} sources verified "
+            "(no provenance certificate emitted)"
+        )
+        return 0
     print(
         f"FIREWALL PASS [{report['language']}]: {len(report['sources'])} sources verified, "
         f"{report['scan_summary']['documents_scanned']} docs scanned, overlap_hits=0 -> {out_path}"

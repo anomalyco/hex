@@ -4,7 +4,7 @@
 Supports reading `.hextm` v3 models and their `.valid`, `.capitals`, `.spellings`, and
 `never-suggest.tsv` sidecars with zero third-party dependencies, plus optional host-JVM
 delegation to the exact Kotlin `SpatialDecoder`/`TypingWord` when JDK + Kotlin stdlib
-are available. Also exposes `--batch` JSONL mode for Crucible harness evaluation.
+are available. Also exposes `--batch` JSONL mode for offline JSONL evaluation.
 """
 from __future__ import annotations
 
