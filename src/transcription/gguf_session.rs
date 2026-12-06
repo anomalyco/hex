@@ -380,13 +380,13 @@ impl OfflineGgufSession {
         self.streaming.stream()
     }
 
-    /// The tuning this model streams with: only a Parakeet buffered model has
-    /// geometry to tune.
+    /// The tuning this model streams with: only a Parakeet model (buffered or
+    /// cache-aware) has geometry to tune.
     fn tuning(&self) -> StreamTuning {
         StreamTuning::for_model(self.architecture == "parakeet", StreamTuning::current())
     }
 
-    /// Reads the model's chunk menus once, when a tuning or the first stream
+    /// Reads the model's stream menus once, when a tuning or the first stream
     /// needs them: a load with the lab off opens the header only then.
     fn read_menus(&mut self) {
         if self.stream_menus_read {

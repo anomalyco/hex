@@ -24,11 +24,13 @@ const STREAM_SCALARS: [&str; 3] = [
     "stt.frontend.hop_length",
     "stt.frontend.sample_rate",
 ];
-/// The Parakeet keys its chunk menus come from, and the only int32 arrays
-/// kept.
-const STREAM_MENUS: [&str; 2] = [
+/// The Parakeet keys its stream menus come from, and the only int32 arrays
+/// kept: a buffered model's chunk menus and a cache-aware model's flat
+/// `(left, right)` context pairs.
+const STREAM_MENUS: [&str; 3] = [
     "stt.parakeet.encoder.att_chunk_chunk_choices",
     "stt.parakeet.encoder.att_chunk_right_choices",
+    "stt.parakeet.encoder.att_context_size_choices",
 ];
 const MAX_DIMS: u32 = 8;
 const DEFAULT_ALIGNMENT: u64 = 32;
@@ -96,8 +98,8 @@ pub(crate) struct GgufHeader {
     /// The Parakeet scalars a buffered stream's frame size comes from
     /// (`STREAM_SCALARS`); empty for a model without them.
     pub(crate) u32s: BTreeMap<String, u32>,
-    /// The Parakeet chunk menus (`STREAM_MENUS`), in encoder frames; empty
-    /// for a model without them, such as a cache-aware one.
+    /// The Parakeet stream menus (`STREAM_MENUS`), in encoder frames; empty
+    /// for a model without them.
     pub(crate) int32_arrays: BTreeMap<String, Vec<i32>>,
     /// Tensor count per ggml type id.
     pub(crate) tensor_types: BTreeMap<u32, usize>,
