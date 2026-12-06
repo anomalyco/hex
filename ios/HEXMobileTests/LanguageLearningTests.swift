@@ -157,7 +157,7 @@ final class LanguageLearningTests: XCTestCase {
         engine.learnedWords.learn("the")
         engine.setPartner(.french, available: available)
 
-        let keyboard = FullKeyboardEngine(target: FixtureTextTarget(), autocorrect: engine)
+        let keyboard = FullKeyboardEngine(suggestionExecution: .immediate, target: FixtureTextTarget(), autocorrect: engine)
         keyboard.journal = journal
 
         XCTAssertEqual(engine.learning.typos, ["wrod": "word"])

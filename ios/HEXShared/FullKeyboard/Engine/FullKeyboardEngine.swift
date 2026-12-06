@@ -71,9 +71,11 @@ final class FullKeyboardEngine {
     var letterOdds: TypingDecoderModel? {
         didSet {
             if letterOdds !== oldValue {
+                suggestionWorker.invalidate()
                 continuationCache = nil
                 wordStartMass = nil
                 autocorrect.contextModel = letterOdds
+                primeWordStarts()
             }
         }
     }
@@ -93,6 +95,9 @@ final class FullKeyboardEngine {
     /// types the key's own); then the cell under the finger is the one.
     private var accentOpenCell: Int?
     private(set) var suggestions: [KeyboardSuggestion] = []
+
+    let suggestionWorker: SuggestionWorker
+    private let continuationWorker: SuggestionWorker
 
     let target: KeyboardTextTarget
     let autocorrect: AutocorrectEngine
@@ -237,7 +242,9 @@ final class FullKeyboardEngine {
     /// to the left), -1 for the one before.
     var onLanguageSwipe: ((Int) -> Void)?
 
-    init(target: KeyboardTextTarget, autocorrect: AutocorrectEngine? = nil) {
+    init(suggestionExecution: SuggestionWorker.Execution = .background, target: KeyboardTextTarget, autocorrect: AutocorrectEngine? = nil) {
+        self.suggestionWorker = SuggestionWorker(execution: suggestionExecution)
+        self.continuationWorker = SuggestionWorker(execution: suggestionExecution)
         self.target = target
         self.autocorrect = autocorrect ?? AutocorrectEngine()
         rebuildLayout()
@@ -381,32 +388,76 @@ final class FullKeyboardEngine {
             needsBatchedSuggestionRefresh = true
             return
         }
-        let decodeStarted = DispatchTime.now().uptimeNanoseconds
-        defer { stripDecodeUs = Int((DispatchTime.now().uptimeNanoseconds - decodeStarted) / 1_000) }
+        suggestionWorker.invalidate()
         syncLearning()
-        let next: [KeyboardSuggestion]
         if let swipeSuggestions {
-            next = displayed(swipeSuggestions)
-        } else {
-            autocorrect.decoderTaps = currentTokenTaps
-            next = displayed(offeringRevert(autocorrect.suggestions(
-                beforeInput: stripBefore,
-                field: field,
-                autocorrectionType: target.autocorrectionType,
-                predictionModel: letterOdds,
-                capitalizesNext: AutoCapitalization.shouldCapitalize(
-                    mode: autoCapitalizationMode,
-                    before: stripBefore,
-                    hasText: target.hasText,
-                    language: layout.language
-                )
-            )))
+            publishSuggestions(displayed(swipeSuggestions))
+            return
         }
-        if next != suggestions {
-            suggestions = next
-            typingLog?.suggestionsChanged(next)
-            onChange?()
+        autocorrect.decoderTaps = currentTokenTaps
+        let before = stripBefore
+        let field = field
+        let type = target.autocorrectionType
+        let capitalizes = AutoCapitalization.shouldCapitalize(
+            mode: autoCapitalizationMode, before: before, hasText: target.hasText, language: layout.language
+        )
+        let token = AutocorrectEngine.currentToken(in: before)
+        // No lexical search at boundaries or in non-word fields. Commit always reads its
+        // own current buffer, independently of this queued presentation work.
+        guard field.takesWords, type != .no, let token,
+              autocorrect.decoder != nil || letterOdds != nil || autocorrect.partner?.decoder != nil else {
+            finishSuggestions(before: before, field: field, type: type, capitalizes: capitalizes)
+            return
         }
+        let mine = autocorrect.suggestionSearch(token: token, before: before, predictionModel: letterOdds)
+        let partner = autocorrect.workingPartner
+        let theirs = partner?.suggestionSearch(token: token, before: before, predictionModel: partner?.decoder?.model)
+        let model = letterOdds
+        let prefix = model?.encode(token.lowercased())
+        let layoutRevision = layoutRevision
+        // A tap on a strip cell from the previous word must never replace this new buffer.
+        publishSuggestions(displayed(offeringRevert([KeyboardSuggestion(displayText: "“\(token)”", replacement: token, kind: .keepLiteral)])))
+        suggestionWorker.submit({
+            let started = DispatchTime.now().uptimeNanoseconds
+            let results = (mine.run(), theirs?.run())
+            let mass = prefix.flatMap { model?.continuations(after: $0) }
+            return (results, mass, Int((DispatchTime.now().uptimeNanoseconds - started) / 1_000))
+        }, completion: { [weak self] result in
+            guard let self, self.stripBefore == before, self.layoutRevision == layoutRevision,
+                  self.letterOdds === model, self.autocorrect.workingPartner === partner else { return }
+            self.stripDecodeUs = result.2
+            if let prefix { self.continuationCache = (prefix, result.1) }
+            self.autocorrect.preparedSuggestions = result.0.0
+            partner?.preparedSuggestions = result.0.1
+            defer {
+                self.autocorrect.preparedSuggestions = nil
+                partner?.preparedSuggestions = nil
+            }
+            self.finishSuggestions(before: before, field: field, type: type, capitalizes: capitalizes)
+        })
+    }
+
+    private func finishSuggestions(before: String?, field: KeyboardFieldKind, type: UITextAutocorrectionType?, capitalizes: Bool) {
+        publishSuggestions(displayed(offeringRevert(autocorrect.suggestions(
+            beforeInput: before, field: field, autocorrectionType: type,
+            predictionModel: letterOdds, capitalizesNext: capitalizes
+        ))))
+    }
+
+    private func publishSuggestions(_ next: [KeyboardSuggestion]) {
+        guard next != suggestions else { return }
+        suggestions = next
+        typingLog?.suggestionsChanged(next)
+        onChange?()
+    }
+
+    private func primeWordStarts() {
+        continuationWorker.invalidate()
+        guard let model = letterOdds else { return }
+        continuationWorker.submit({ model.continuations(after: []) }, completion: { [weak self] mass in
+            guard let self, self.letterOdds === model else { return }
+            self.wordStartMass = .some(mass)
+        })
     }
 
     func acceptSuggestion(_ suggestion: KeyboardSuggestion) {
@@ -497,14 +548,10 @@ final class FullKeyboardEngine {
         guard let prefix = model.encode((token ?? "").lowercased()) else { return nil }
         if prefix.isEmpty {
             if let cached = wordStartMass { return cached }
-            let mass = model.continuations(after: [])
-            wordStartMass = .some(mass)
-            return mass
+            return nil
         }
         if let cache = continuationCache, cache.prefix == prefix { return cache.mass }
-        let mass = model.continuations(after: prefix)
-        continuationCache = (prefix, mass)
-        return mass
+        return nil
     }
 
     // MARK: - Touches

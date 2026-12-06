@@ -171,10 +171,15 @@ extension FullKeyboardView {
     }
 
     func syncSpatialAutocorrect() {
+        engine.performBatchUpdates { syncSpatialAutocorrectModels() }
+    }
+
+    private func syncSpatialAutocorrectModels() {
         let settings = FullKeyboardSettings()
         let words = settings.typingModel(for: engine.language)
         if engine.letterOdds !== words {
             engine.letterOdds = words
+            engine.refreshSuggestions()
         }
         let model = settings.spatialAutocorrect ? words : nil
         if engine.autocorrect.decoder?.model !== model {

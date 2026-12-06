@@ -58,7 +58,12 @@ final class TypingGateReplayTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let autocorrect = AutocorrectEngine(checker: checker, learnedWords: LearnedWordsStore(defaults: defaults))
         autocorrect.decoder = model.map { TypingDecoder(model: $0) }
-        let engine = FullKeyboardEngine(target: target, autocorrect: autocorrect)
+        // Opt-in ablation of the context-only real-word margin; production defaults are
+        // unchanged. The identical inputs/geometry isolate its WER and clean-change effect.
+        if let raw = ProcessInfo.processInfo.environment["HEX_TYPING_GATE_CONTEXT_MARGIN"], let margin = Double(raw) {
+            autocorrect.decoder?.parameters.contextualValidMargin = margin
+        }
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
         engine.width = CGFloat(width)
         engine.letterOdds = model
         engine.language = language

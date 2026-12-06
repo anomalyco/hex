@@ -137,7 +137,8 @@ enum RetroactiveWordRepair {
               !litCodes.contains(where: { $0 == model.apostropheCode }) else { return [] }
 
         guard let costs = TypingDecoder.tapCostMatrix(
-            taps: taps, model: model, keys: keys, parameters: parameters
+            taps: taps, model: model, keys: keys, parameters: parameters,
+            gaussians: SwipeDecoder.KeyGaussians.bundled(model.language)
         ) else { return [] }
 
         var litSpatial = 0.0
@@ -392,7 +393,7 @@ extension FullKeyboardEngine {
         }
         // ALL-CAPS, camelCase, or mid-sentence capitalized proper nouns stay untouched.
         if word.dropFirst().contains(where: \.isUppercase) { return true }
-        if word.first?.isUppercase == true, !finished.startsSentence,
+        if word.first?.isUppercase == true, !finished.startsSentence, word.count > 1,
            word != "I", !word.hasPrefix("I'"), !word.hasPrefix("I\u{2019}") {
             return true
         }
@@ -508,6 +509,13 @@ extension FullKeyboardEngine {
         }
 
         let beforeFirstWord = String(finished.before.dropLast())
+        if ending == " ", let pronoun = autocorrect.shiftedPronounRepair(
+            finished.text, next: nextWord, taps: finished.taps,
+            keys: autocorrect.decoderBaselineKeys ?? autocorrect.decoderKeys
+        ) {
+            autocorrect.lastRevisionLanguage = .english
+            return (finished.text, pronoun, verified.rawBefore, verified.oldRawSpan, verified.charBeforeSpan)
+        }
         if let contextFixed = autocorrect.revision(
             of: finished.text, before: beforeFirstWord, next: nextWord,
             field: field, autocorrectionType: target.autocorrectionType

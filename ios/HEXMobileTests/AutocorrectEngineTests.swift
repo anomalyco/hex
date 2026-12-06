@@ -22,7 +22,7 @@ final class AutocorrectEngineTests: XCTestCase {
         target.autocapitalizationType = UITextAutocapitalizationType.none
         let store = LearnedWordsStore(defaults: defaults)
         let autocorrect = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: store)
-        engine = FullKeyboardEngine(target: target, autocorrect: autocorrect)
+        engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
         engine.width = 393
         engine.clock = { [unowned self] in self.now }
         engine.configureForField()
@@ -251,6 +251,7 @@ final class AutocorrectEngineTests: XCTestCase {
         let field = FixtureTextTarget()
         field.autocapitalizationType = UITextAutocapitalizationType.none
         let keys = FullKeyboardEngine(
+            suggestionExecution: .immediate,
             target: field,
             autocorrect: AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults))
         )
@@ -366,7 +367,8 @@ final class AutocorrectEngineTests: XCTestCase {
         tap(.space)
         XCTAssertEqual(target.text, "teh ")
 
-        // 4. Keeping `"teh"` a second time via Slot 0 persists it in App Group `learnedWords`.
+        // 4. The first revert already persisted it; another keep remains idempotent.
+        XCTAssertTrue(LearnedWordsStore(defaults: defaults).contains("teh"))
         typeWord("teh")
         engine.acceptSuggestion(engine.suggestions[0])
         XCTAssertEqual(target.text, "teh teh ")
@@ -383,7 +385,7 @@ final class AutocorrectEngineTests: XCTestCase {
         func fresh() {
             target = FixtureTextTarget()
             target.autocapitalizationType = UITextAutocapitalizationType.none
-            engine = FullKeyboardEngine(target: target, autocorrect: AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults)))
+            engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults)))
             engine.width = 393
             engine.clock = { [unowned self] in self.now }
             engine.configureForField()
@@ -449,10 +451,10 @@ final class AutocorrectEngineTests: XCTestCase {
 
     func testALayoutWithoutADictionaryNeverCorrectsIntoEnglish() {
         engine.autocorrect.loadLexiconEntries([("omw", "On my way!")])
-        engine.autocorrect.setLanguage(.norwegian, available: ["en_US", "en"])
+        engine.autocorrect.setLanguage(.czech, available: ["en_US", "en"])
         XCTAssertFalse(engine.autocorrect.hasDictionary)
         typeWord("teh")
-        XCTAssertTrue(engine.suggestions.isEmpty, "no English suggestions for Norwegian")
+        XCTAssertTrue(engine.suggestions.isEmpty, "no English suggestions for Czech")
         tap(.space)
         XCTAssertEqual(target.text, "teh ")
         typeWord("omw")
@@ -1163,7 +1165,9 @@ final class AutocorrectEngineTests: XCTestCase {
             typeWord(word)
             tap(.space)
         }
-        XCTAssertEqual(target.text, "Bonjour merci the meeting est dont the tomorrow demain ")
+        // French’s validity list also knows "teh" and "demian"; the English partner
+        // must not rewrite either now that validity works without Spatial autocorrect.
+        XCTAssertEqual(target.text, "Bonjour merci the meeting est dont teh tomorrow demian ")
     }
 
     func testTheSystemDictionarySplitsAMissedSpace() {
@@ -1427,7 +1431,7 @@ final class AutocorrectEngineTests: XCTestCase {
         let checker = SystemTextChecker()
         let autocorrect = AutocorrectEngine(checker: checker, learnedWords: LearnedWordsStore(defaults: defaults))
         autocorrect.setLanguage(.french, available: [])
-        XCTAssertFalse(autocorrect.hasWords, "no dictionary and no model")
+        XCTAssertTrue(autocorrect.hasWords, "validity lists work without the spatial decoder or a system dictionary")
         autocorrect.decoder = TypingDecoder(model: model)
         XCTAssertTrue(autocorrect.hasWords, "the model needs no system dictionary")
         XCTAssertNotNil(checker.ownWords)
@@ -1487,7 +1491,7 @@ final class AutocorrectEngineTests: XCTestCase {
         XCTAssertTrue(settings.swipesIn(.spanish))
         XCTAssertTrue(settings.swipesIn(.french), "French (France) reads its own model")
         XCTAssertTrue(settings.swipesIn(.polish))
-        XCTAssertFalse(settings.swipesIn(.italian), "no Italian model, so no swipe")
+        XCTAssertTrue(settings.swipesIn(.italian), "the bundled Italian model supports the multilingual swipe experiment")
         XCTAssertFalse(settings.swipesIn(.frenchCanadian), "no fr-CA model yet")
         XCTAssertFalse(settings.swipesIn(.german), "German needs its model first")
         settings.germanSpatialAutocorrect = true
@@ -1761,6 +1765,7 @@ final class AutocorrectEngineTests: XCTestCase {
         target = FixtureTextTarget()
         target.autocapitalizationType = UITextAutocapitalizationType.none
         engine = FullKeyboardEngine(
+            suggestionExecution: .immediate,
             target: target,
             autocorrect: AutocorrectEngine(checker: checker, learnedWords: LearnedWordsStore(defaults: defaults))
         )
@@ -2224,7 +2229,7 @@ extension AutocorrectEngineTests {
         func typed(profile: Bool) throws -> String {
             target = FixtureTextTarget()
             target.autocapitalizationType = UITextAutocapitalizationType.none
-            engine = FullKeyboardEngine(target: target, autocorrect: AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults)))
+            engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults)))
             engine.width = 393
             engine.clock = { [unowned self] in self.now }
             engine.configureForField()
@@ -2243,7 +2248,7 @@ extension AutocorrectEngineTests {
         func typed(profile: Bool) throws -> String {
             target = FixtureTextTarget()
             target.autocapitalizationType = UITextAutocapitalizationType.none
-            engine = FullKeyboardEngine(target: target, autocorrect: AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults)))
+            engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults)))
             engine.width = 393
             engine.clock = { [unowned self] in self.now }
             engine.configureForField()

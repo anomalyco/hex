@@ -1286,8 +1286,8 @@ fn run_for(rt: &mut Runtime<PickerState>, secs: f64) {
 }
 
 /// A second display may sit left of or above the primary, at a negative
-/// origin. The picker's rect is global, so it targets the primary display;
-/// targeting the one under the pointer would add that origin twice.
+/// origin. The picker's rect is read from its display's top-left: on the
+/// Mac, the primary display's, the global origin.
 #[test]
 fn the_picker_covers_the_display_under_the_pointer_wherever_it_sits() {
     assert_eq!(picker::DISPLAY, rune::DisplayTarget::Primary);

@@ -349,7 +349,7 @@ extension TypingDecoderModel {
 /// when known), words are searched in the model's sorted word list with a beam, and a bigram
 /// language model on the word before weighs them. A missed space is tried by splitting the
 /// taps in two. What you typed is replaced only when the best reading beats it by a margin.
-nonisolated struct TypingDecoder {
+nonisolated struct TypingDecoder: Sendable {
     struct Parameters: Equatable, Sendable {
         // Tuned on the benchmark's dev sentences (experiment folder 2026-11-20-hex-typing-logs),
         // keeping wrong corrections of correctly typed words no higher than today's engine.
@@ -377,6 +377,8 @@ nonisolated struct TypingDecoder {
         var autoMargin = 2.0
         /// The same when what you typed is itself a word.
         var validMargin = 7.0
+        /// Only an attested English pair plus ambiguous substitution taps can use this.
+        var contextualValidMargin = 5.5
         /// Language-model cost of a word the model lacks that the dictionary, your learned
         /// words or the shorthand list accept, and of one nothing accepts.
         var unknownValidCost = 15.0
@@ -539,9 +541,12 @@ nonisolated struct TypingDecoder {
         return out
     }
 
+    var keyGaussians: SwipeDecoder.KeyGaussians?
+
     init(model: TypingDecoderModel, parameters: Parameters? = nil) {
         self.model = model
         self.parameters = parameters ?? Parameters.tuned(for: model.language)
+        self.keyGaussians = SwipeDecoder.KeyGaussians.bundled(model.language)
     }
 
     /// `typed` is the lowercase letters the keys resolved, one per tap. Nil when the model
@@ -549,7 +554,7 @@ nonisolated struct TypingDecoder {
     func decide(taps: [CGPoint], typed: String, previous: String?, literalIsValid: Bool, keys: Keys) -> Decision? {
         guard taps.count == typed.count, !typed.isEmpty, let letters = model.encode(typed),
               !letters.contains(where: { $0 == model.apostropheCode }),
-              let costs = Self.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: parameters) else { return nil }
+              let costs = Self.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: parameters, gaussians: keyGaussians) else { return nil }
         let prev = previous.flatMap { model.index(of: $0) }
 
         var literalCost = 0.0
@@ -590,6 +595,10 @@ nonisolated struct TypingDecoder {
             let isKnownWord = literalIndex != nil || literalIsValid || literalIsYours
             let accentOnly = Self.withoutAccents(best.text.lowercased()) == Self.withoutAccents(typed)
             var margin = isKnownWord ? parameters.validMargin : parameters.autoMargin
+            if isKnownWord, !literalIsYours {
+                margin = contextualMargin(margin, typed: typed, reading: best.text, previous: previous,
+                                          literalLM: literalLM, costs: costs, taps: taps, keys: keys)
+            }
             if accentOnly {
                 margin = min(margin, parameters.accentMargin)
             } else if isKnownWord, readings.count >= 2, readings[1].cost - best.cost < 0.75 {
@@ -680,13 +689,14 @@ nonisolated struct TypingDecoder {
         return best
     }
 
-    /// Isotropic 2D Gaussian per-code tap costs (in nats above each tap's likeliest letter)
+    /// Gaussian per-code tap costs (in nats above each tap's likeliest letter)
     /// shared by `TypingDecoder` and `RetroactiveWordRepair`.
     static func tapCostMatrix(
         taps: [CGPoint],
         model: TypingDecoderModel,
         keys: Keys,
-        parameters: Parameters
+        parameters: Parameters,
+        gaussians: SwipeDecoder.KeyGaussians? = nil
     ) -> [[Double]]? {
         let sx = Double(keys.pitch.width) * parameters.sigmaX
         let sy = Double(keys.pitch.height) * parameters.sigmaY
@@ -695,12 +705,26 @@ nonisolated struct TypingDecoder {
         for (c, p) in keys.centres {
             if let code = model.codes[c] { centres[Int(code)] = p }
         }
+        let table = SwipeDecoder.isStandardQwerty(keys) ? gaussians : nil
+        let distributions = model.characters.map { table?.entry(for: $0) }
         return taps.map { p in
-            var out = centres.map { centre -> Double in
+            var out = centres.enumerated().map { code, centre -> Double in
                 guard let c = centre else { return .infinity }
                 let dx = (Double(p.x) - Double(c.x)) / sx
                 let dy = (Double(p.y) - Double(c.y)) / sy
-                return 0.5 * (dx * dx + dy * dy)
+                let legacy = 0.5 * (dx * dx + dy * dy)
+                guard let g = distributions[code], g.sigmaX > 0, g.sigmaY > 0 else { return legacy }
+                let fitted = gaussianCost(
+                    dx: Double(p.x - c.x) / Double(keys.pitch.width),
+                    dy: Double(p.y - c.y) / Double(keys.pitch.height),
+                    gaussian: g, parameters: parameters
+                )
+                // HXKG was fitted to swipe landings. Keep the tap-calibrated Gaussian as
+                // an equal-weight prior, so a narrower fitted key cannot erase a known
+                // neighbouring-key repair. This is a normalized Gaussian mixture in nats,
+                // not a change to the decoder's LM weight or replacement margins.
+                let best = min(legacy, fitted)
+                return best - log(0.5 * exp(best - legacy) + 0.5 * exp(best - fitted))
             }
             let raw = out
             for code in out.indices where code > 0 {
@@ -711,6 +735,16 @@ nonisolated struct TypingDecoder {
             for i in out.indices { out[i] -= best }
             return out
         }
+    }
+
+    /// Negative log Gaussian density relative to the fallback's normalizer. The 1/2
+    /// Mahalanobis factor keeps costs in nats; the determinant prevents wider keys from
+    /// winning merely because they have more spread. Row minimum subtraction is unchanged.
+    static func gaussianCost(dx: Double, dy: Double, gaussian g: SwipeDecoder.KeyGaussian, parameters p: Parameters) -> Double {
+        let sx = max(0.10, g.sigmaX), sy = max(0.10, g.sigmaY)
+        let rho = max(-0.85, min(0.85, g.rho))
+        return 0.5 * g.mahalanobisSq(dx: dx - g.muX, dy: dy - g.muY)
+            + log(sx * sy * sqrt(1 - rho * rho) / (p.sigmaX * p.sigmaY))
     }
 
     private struct State {
@@ -886,7 +920,7 @@ nonisolated struct TypingDecoder {
               let firstCodes = model.encode(first.lowercased()), let secondCodes = model.encode(second.lowercased()),
               let reach = rowCost(of: space, keys: keys), reach <= parameters.mergeReach else { return nil }
         let taps = firstTaps + [space] + secondTaps
-        guard let costs = Self.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: parameters) else { return nil }
+        guard let costs = Self.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: parameters, gaussians: keyGaussians) else { return nil }
         let prev = previous.flatMap { model.index(of: $0) }
         // The two words as space would leave them: each as typed or its likeliest reading
         // ("i dkdnt" is "I didn't", never "obedient").
@@ -1050,7 +1084,7 @@ extension TypingDecoder {
         guard taps.count == typed.count, !typed.isEmpty, let letters = model.encode(typed),
               !letters.contains(where: { $0 == model.apostropheCode }),
               let codes = model.encode(reading.lowercased()),
-              let costs = Self.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: parameters) else { return false }
+              let costs = Self.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: parameters, gaussians: keyGaussians) else { return false }
         let prev = previous.flatMap { model.index(of: $0) }
         var literalCost = 0.0
         for (i, code) in letters.enumerated() {
@@ -1072,6 +1106,10 @@ extension TypingDecoder {
         if userWords.index(of: codes) != nil { readingLM = min(readingLM, parameters.userWordCost) }
         guard readingLM.isFinite else { return false }
         var margin = (literalIndex != nil || literalIsValid || literalIsYours) ? parameters.validMargin : parameters.autoMargin
+        if (literalIndex != nil || literalIsValid), !literalIsYours {
+            margin = contextualMargin(margin, typed: typed, reading: reading, previous: previous,
+                                      literalLM: literalLM, costs: costs, taps: taps, keys: keys)
+        }
         if margin > parameters.accentMargin, Self.withoutAccents(reading.lowercased()) == Self.withoutAccents(typed) {
             margin = parameters.accentMargin
         }

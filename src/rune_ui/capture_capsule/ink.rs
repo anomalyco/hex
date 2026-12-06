@@ -186,8 +186,9 @@ fn start_glow(ms: f32) -> f32 {
 pub(crate) struct InkState {
     source: Option<InkSource>,
     scene: Scene,
-    /// The target the overlay covers, in global points.
-    placed: Option<[f32; 4]>,
+    /// The target the overlay covers, in its display's points, and that
+    /// display.
+    placed: Option<([f32; 4], rune::DisplayTarget)>,
     overlay: Option<OverlayHandle<InkState>>,
     shown: bool,
     /// The overlay takes the pointer to draw.
@@ -279,7 +280,15 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
     });
-    let scale = crate::capture_host::pixels_per_point() as f32;
+    let frame = ink.target;
+    // The display holding the target's centre: the overlay goes on it and
+    // draws in its points, at its own scale (a Windows monitor's may differ
+    // from the primary's).
+    let space = crate::capture_host::display_space_at(
+        frame.x + frame.width / 2.0,
+        frame.y + frame.height / 2.0,
+    );
+    let scale = space.scale as f32;
     #[cfg(target_os = "linux")]
     let mut scene = Scene::at(&ink, source.now_ms(), tip).in_points(scale);
     #[cfg(not(target_os = "linux"))]
@@ -290,13 +299,8 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
     {
         scene.glow = 0.0;
     }
-    let frame = ink.target;
-    let rect = [
-        frame.x as f32 / scale,
-        frame.y as f32 / scale,
-        scene.size[0],
-        scene.size[1],
-    ];
+    let local = space.local_points([frame.x, frame.y, frame.width, frame.height]);
+    let rect = [local[0], local[1], scene.size[0], scene.size[1]];
     let drawing = crate::capture_host::drawing();
     // The drawing surface's hit regions come from the view, so a change
     // must lay it out again even when no ink changed: without it, the
@@ -336,8 +340,15 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
     if let Some(overlay) = &s.overlay {
         // Linux keeps the whole screen: Wayland says nothing of where the
         // recorded screen is.
-        if cfg!(not(target_os = "linux")) && s.placed != Some(rect) {
-            s.placed = Some(rect);
+        // Elsewhere it goes on the display holding the target, in that
+        // display's points.
+        let on_display = matches!(&s.placed, Some((_, on)) if *on == space.target);
+        let moved = !on_display || matches!(&s.placed, Some((at, _)) if *at != rect);
+        if cfg!(not(target_os = "linux")) && moved {
+            if !on_display {
+                overlay.set_display(space.target.clone());
+            }
+            s.placed = Some((rect, space.target));
             overlay.set_placement(Some(rune::OverlayPlacement::Rect {
                 x: rect[0],
                 y: rect[1],

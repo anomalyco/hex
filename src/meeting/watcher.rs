@@ -233,6 +233,10 @@ pub enum MeetingMenuState {
     },
     Recording {
         started: Instant,
+        /// When it started, in Unix epoch milliseconds, read once so every
+        /// `hex status` names the same instant (Labs › Meeting status in
+        /// the API).
+        started_at_ms: u64,
         id: String,
         title: String,
         /// Live chapters, for Copy Section (Labs).
@@ -253,6 +257,22 @@ pub enum MeetingMenuState {
 }
 
 impl MeetingMenuState {
+    /// A recording that starts now, as `RecordingStarted` leaves it.
+    pub(crate) fn recording_started(id: String, title: String) -> Self {
+        let started_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX));
+        Self::Recording {
+            started: Instant::now(),
+            started_at_ms,
+            id,
+            title,
+            chapters: Vec::new(),
+            warning: None,
+            stopping: false,
+        }
+    }
+
     /// Sets the recording's microphone warning; other states have none.
     pub(crate) fn source_warning(&mut self, warning: Option<TrackWarning>) {
         if let Self::Recording { warning: shown, .. } = self {

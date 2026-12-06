@@ -535,6 +535,7 @@ final class TypingReplayTests: XCTestCase {
     private func makeKeyboard() throws -> (FixtureTextTarget, FullKeyboardEngine, KeyboardKeyPlaneView) {
         let target = FixtureTextTarget()
         let engine = FullKeyboardEngine(
+            suggestionExecution: .immediate,
             target: target,
             autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
         )
