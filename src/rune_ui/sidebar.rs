@@ -1,6 +1,8 @@
 //! The sidebar: every pane in navigation order, their items, Quit on Linux,
 //! and the footer with the version and the update check.
 
+use rune::spacer;
+
 use super::*;
 
 static SETTINGS_ICON: Icon = Icon {
@@ -254,12 +256,13 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
         .child(footer(ui, p))
 }
 
-/// Below the navigation, separated by whitespace alone: the version with a
-/// small refresh button beside it, then the OpenCode credit anchored at the
-/// foot. A check the person asks for says how it went on a line under the
-/// version, so the version never moves; what the updater is doing on its
-/// own (downloading, managed, a package manager) takes the same line. An
-/// available update is the Update button in place of that line.
+/// Below the navigation, separated by whitespace alone: the version at the
+/// left of its line with a small refresh button at the right edge, then the
+/// OpenCode credit anchored at the foot. A check the person asks for says
+/// how it went on a line under the version, so the version never moves;
+/// what the updater is doing on its own (downloading, managed, a package
+/// manager) takes the same line. An available update is the Update button
+/// in place of that line.
 fn footer(ui: &Ui, p: Paint) -> El {
     let c = &p.k.c;
     let line = |key: &str, words: &str, color| {
@@ -348,7 +351,7 @@ fn footer(ui: &Ui, p: Paint) -> El {
     };
     let version = match build {
         BuildKind::Local { version, commit } => {
-            let words = tr_fill("{} · Local build", version);
+            let words = tr_fill("{} · Local build", &version_badge(version));
             let detail = tr("Local build · updates off");
             let version = line("version", &words, c.text_muted)
                 .role("group")
@@ -362,12 +365,26 @@ fn footer(ui: &Ui, p: Paint) -> El {
         }
         _ => version_line(ui, p, line("version", &version_label(), p.faint())),
     };
+    // The refresh button pins to the right edge of the item column, so the
+    // version reads flush-left and the check flush-right, both on the same
+    // line as the words beside them.
     let version = match check {
-        Some(check) => row()
-            .key("version-and-check")
-            .center_y()
-            .child(version)
-            .child(check),
+        Some(check) => {
+            let pair = row()
+                .key("version-and-check")
+                .h(FOOTER_LINE)
+                .center_y()
+                .child(version)
+                .child(spacer())
+                .child(check);
+            // Quit shares this line where the window draws it, so there the
+            // pair takes the room Quit leaves rather than the whole column.
+            if host::QUIT_IN_WINDOW {
+                pair.grow(1.0)
+            } else {
+                pair.w_full()
+            }
+        }
         None => version,
     };
     let version = if host::QUIT_IN_WINDOW {
@@ -415,8 +432,6 @@ fn check_button(p: Paint, ready: bool) -> El {
     let button = row()
         .key("update-check")
         .size(FOOTER_LINE, FOOTER_LINE)
-        // Into the version's trailing padding: 8 pt from its last letter.
-        .ml(-2.0)
         .center()
         .radius(p.k.radius.sm)
         .role("button")
@@ -600,9 +615,15 @@ fn version_label() -> String {
     // Goldens render a fixed version.
     let version = if cfg!(test) { "0.0.0" } else { crate::VERSION };
     match option_env!("HEX_COMMIT") {
-        Some(commit) => tr_fill("Version {}", &format!("{version} (test {commit})")),
-        None => tr_fill("Version {}", version),
+        Some(commit) => version_badge(&format!("{version} (test {commit})")),
+        None => version_badge(version),
     }
+}
+
+/// The version as the footer shows it: a crisp `v` badge rather than the
+/// word "Version", translated so each language keeps its own convention.
+fn version_badge(version: &str) -> String {
+    tr_fill("v{}", version)
 }
 
 /// A sidebar item inside its slot. Slots tile the item column, each

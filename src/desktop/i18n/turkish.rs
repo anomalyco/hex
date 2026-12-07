@@ -566,6 +566,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Built-in mic is off with the lid closed. Open the lid or connect a mic.", "Kapak kapalıyken dahili mikrofon kapalıdır. Kapağı açın veya bir mikrofon bağlayın."),
     ("No microphone is available. Connect a microphone.", "Kullanılabilir mikrofon yok. Bir mikrofon bağlayın."),
     ("Version {}", "Sürüm {}"),
+    ("v{}", "v{}"),
     ("Hold", "Basılı tut"),
     ("Activity", "Etkinlik"),
     ("Voice commands", "Sesli komutlar"),

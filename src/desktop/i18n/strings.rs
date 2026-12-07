@@ -470,6 +470,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Default", ["Domyślny", "默认", "既定", "Standard", "Predeterminado", "Типово"]),
     ("Automatic", ["Automatyczny", "自动", "自動", "Automatisch", "Automático", "Автоматично"]),
     ("Version {}", ["Wersja {}", "版本 {}", "バージョン {}", "Version {}", "Versión {}", "Версія {}"]),
+    ("v{}", ["v{}", "v{}", "v{}", "v{}", "v{}", "v{}"]),
     ("Hold", ["Przytrzymaj", "按住", "押しながら", "Halte", "Mantén", "Утримувати"]),
     ("Activity", ["Aktywność", "活动", "アクティビティ", "Aktivität", "Actividad", "Активність"]),
     ("Voice commands", ["Polecenia głosowe", "语音命令", "音声コマンド", "Sprachbefehle", "Comandos de voz", "Голосові команди"]),

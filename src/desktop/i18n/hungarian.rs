@@ -566,6 +566,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Built-in mic is off with the lid closed. Open the lid or connect a mic.", "A beépített mikrofon csukott fedéllel ki van kapcsolva. Nyissa ki a fedelet, vagy csatlakoztasson mikrofont."),
     ("No microphone is available. Connect a microphone.", "Nem érhető el mikrofon. Csatlakoztasson mikrofont."),
     ("Version {}", "Verzió {}"),
+    ("v{}", "v{}"),
     ("Hold", "Tartás"),
     ("Activity", "Tevékenység"),
     ("Voice commands", "Hangparancsok"),

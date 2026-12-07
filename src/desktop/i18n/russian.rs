@@ -574,6 +574,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Built-in mic is off with the lid closed. Open the lid or connect a mic.", "Встроенный микрофон выключен, пока крышка закрыта. Откройте крышку или подключите микрофон."),
     ("No microphone is available. Connect a microphone.", "Нет доступного микрофона. Подключите микрофон."),
     ("Version {}", "Версия {}"),
+    ("v{}", "v{}"),
     ("Hold", "Удерживать"),
     ("Activity", "Активность"),
     ("Voice commands", "Голосовые команды"),
