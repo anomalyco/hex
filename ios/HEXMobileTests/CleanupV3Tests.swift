@@ -195,6 +195,7 @@ final class CleanupV3Tests: XCTestCase {
         XCTAssertEqual(CleanupV3Asr(engine: .appleSpeech), .apple)
         XCTAssertEqual(CleanupV3Asr(engine: .onDeviceRecognizer), .apple)
         XCTAssertEqual(CleanupV3Asr(engine: .undecided), .qwen3)
+        XCTAssertEqual(CleanupV3Asr(engine: .cohereNano), .qwen3)
         XCTAssertFalse(CleanupV3Asr.parakeet.punctuated)
         XCTAssertTrue(CleanupV3Asr.apple.punctuated)
         XCTAssertTrue(CleanupV3Asr.qwen3.punctuated)

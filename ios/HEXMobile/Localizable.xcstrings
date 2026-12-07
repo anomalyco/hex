@@ -6876,6 +6876,276 @@
           }
         }
       }
+    },
+    "14-language speech model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型"
+          }
+        }
+      }
+    },
+    "On-device speech model for 14 languages including Arabic, Chinese, Japanese, Korean, Vietnamese, and Greek, with automatic language detection (~418 MB on Wi-Fi)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支持阿拉伯语、中文、日语、韩语、越南语、希腊语等 14 种语言的设备端语音模型，支持自动语言检测（通过 Wi-Fi 下载，约 418 MB）。"
+          }
+        }
+      }
+    },
+    "Waiting for Wi-Fi" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待连接 Wi-Fi"
+          }
+        }
+      }
+    },
+    "Getting ready…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备…"
+          }
+        }
+      }
+    },
+    "Ready in app and keyboard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已可在 App 和键盘中使用"
+          }
+        }
+      }
+    },
+    "Getting ready in keyboard…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在键盘中准备…"
+          }
+        }
+      }
+    },
+    "Ready in app" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已可在 App 中使用"
+          }
+        }
+      }
+    },
+    "Download progress" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载进度"
+          }
+        }
+      }
+    },
+    "Use mobile data to download the 14-language speech model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用蜂窝数据下载 14 种语言语音模型"
+          }
+        }
+      }
+    },
+    "Cancel 14-language speech model download" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消下载 14 种语言语音模型"
+          }
+        }
+      }
+    },
+    "Try getting the 14-language speech model ready again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试准备 14 种语言语音模型"
+          }
+        }
+      }
+    },
+    "Download 14-language speech model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载 14 种语言语音模型"
+          }
+        }
+      }
+    },
+    "Remove 14-language speech model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除 14 种语言语音模型"
+          }
+        }
+      }
+    },
+    "Free up %@ to download the 14-language speech model." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请腾出 %@ 的可用空间，以便下载 14 种语言语音模型。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model didn't download. Check your connection and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型未能下载。请检查网络连接后再试。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model couldn't be prepared. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法准备 14 种语言语音模型。请再试一次。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model isn't ready." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型尚未就绪。"
+          }
+        }
+      }
+    },
+    "Not enough memory for the 14-language speech model." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内存不足，无法载入 14 种语言语音模型。"
+          }
+        }
+      }
+    },
+    "Not enough memory for the 14-language speech model. Hex is using its usual model." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内存不足，无法载入 14 种语言语音模型。Hex 正在使用默认模型。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model isn't downloaded yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型尚未下载。"
+          }
+        }
+      }
+    },
+    "Hex closed while getting the 14-language speech model ready, likely short of memory." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hex 在准备 14 种语言语音模型时意外关闭，可能是内存不足所致。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model files are damaged." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型文件已损坏。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model vocabulary couldn't be read." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取 14 种语言语音模型的词表。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model has an unexpected layout." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型的结构异常。"
+          }
+        }
+      }
+    },
+    "Couldn't read the recording." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取录音。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model produced an invalid result." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型返回了无效结果。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model didn't return a result." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型未返回结果。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
