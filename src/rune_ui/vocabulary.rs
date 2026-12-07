@@ -1109,7 +1109,7 @@ mod tests {
             budget_note(&ui).unwrap(),
             "This model reads the first 128 of 140 terms"
         );
-        ui.settings.transcription.model = TranscriptionModelId::SenseVoiceSmall;
+        ui.settings.transcription.model = TranscriptionModelId::GigaAmV3;
         assert!(unused_note(&ui).is_some());
     }
 

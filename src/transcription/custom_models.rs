@@ -36,11 +36,12 @@ const DIGITS: usize = 16;
 const MAX_NAME_CHARS: usize = 64;
 
 /// The model families Hex's runtime handles, with the names people know.
-const ARCHITECTURES: [(&str, &str); 6] = [
+const ARCHITECTURES: [(&str, &str); 7] = [
     ("parakeet", "Parakeet"),
     ("whisper", "Whisper"),
     ("qwen3_asr", "Qwen3-ASR"),
     ("cohere_asr", "Cohere Transcribe"),
+    ("cohere_v2", "Cohere Transcribe 2"),
     ("sensevoice", "SenseVoice"),
     ("gigaam", "GigaAM"),
 ];
@@ -1573,6 +1574,21 @@ mod tests {
         let profile = profile(&header, "file", TensorTypes::STANDARD).unwrap();
         assert_eq!(profile.architecture, "gigaam");
         assert_eq!(family(&profile.architecture), "GigaAM");
+        let cohere2_header = gguf_header::tests::read_header(gguf(
+            &[
+                ("general.architecture", "cohere_v2"),
+                ("general.name", "Cohere Transcribe 2.0"),
+                ("stt.variant", "cohere-transcribe-2.0"),
+            ],
+            &[("general.languages", &["en", "fr"])],
+            &[("stt.capability.lang_detect", true)],
+            &[("a", 0, 8), ("b", 8, 64)],
+        ));
+        let cohere2 = super::profile(&cohere2_header, "file", TensorTypes::STANDARD).unwrap();
+        assert_eq!(cohere2.architecture, "cohere_v2");
+        assert_eq!(family(&cohere2.architecture), "Cohere Transcribe 2");
+        assert!(cohere2.detects_language);
+        assert!(takes_language_hint(&cohere2.architecture, false));
         let manifest = Manifest {
             name: profile.name.clone(),
             metadata_name: profile.name,

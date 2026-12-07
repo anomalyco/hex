@@ -339,18 +339,21 @@ final class DictationSSOTTests: XCTestCase {
         XCTAssertEqual(DictationEngine.onDeviceRecognizer.displayName, "Apple Speech")
         XCTAssertEqual(DictationEngine.parakeetV2.displayName, "Parakeet V2")
         XCTAssertEqual(DictationEngine.parakeetUltra.displayName, "Parakeet Ultra")
+        XCTAssertEqual(DictationEngine.cohereNano.displayName, "Cohere Nano")
 
         XCTAssertFalse(DictationEngine.undecided.isAppleSpeech)
         XCTAssertTrue(DictationEngine.appleSpeech.isAppleSpeech)
         XCTAssertTrue(DictationEngine.onDeviceRecognizer.isAppleSpeech)
         XCTAssertFalse(DictationEngine.parakeetV2.isAppleSpeech)
         XCTAssertFalse(DictationEngine.parakeetUltra.isAppleSpeech)
+        XCTAssertFalse(DictationEngine.cohereNano.isAppleSpeech)
 
         XCTAssertTrue(DictationEngine.undecided.downloads)
         XCTAssertTrue(DictationEngine.appleSpeech.downloads)
         XCTAssertFalse(DictationEngine.onDeviceRecognizer.downloads)
         XCTAssertTrue(DictationEngine.parakeetV2.downloads)
         XCTAssertTrue(DictationEngine.parakeetUltra.downloads)
+        XCTAssertTrue(DictationEngine.cohereNano.downloads)
 
         XCTAssertFalse(DictationEngine.undecided.keyboardSpeechFollowsApp(keyboardNeedsHex: false))
         XCTAssertFalse(DictationEngine.undecided.keyboardSpeechFollowsApp(keyboardNeedsHex: true))
@@ -360,10 +363,30 @@ final class DictationSSOTTests: XCTestCase {
         // until it has the multilingual one loaded: Hex gets that model ready for it.
         XCTAssertFalse(DictationEngine.parakeetUltra.keyboardSpeechFollowsApp(keyboardNeedsHex: false))
         XCTAssertFalse(DictationEngine.parakeetUltra.keyboardSpeechFollowsApp(keyboardNeedsHex: true))
+        XCTAssertFalse(DictationEngine.cohereNano.keyboardSpeechFollowsApp(keyboardNeedsHex: false))
+        XCTAssertFalse(DictationEngine.cohereNano.keyboardSpeechFollowsApp(keyboardNeedsHex: true))
         XCTAssertTrue(DictationEngine.appleSpeech.keyboardSpeechFollowsApp(keyboardNeedsHex: false))
         XCTAssertFalse(DictationEngine.appleSpeech.keyboardSpeechFollowsApp(keyboardNeedsHex: true))
         XCTAssertTrue(DictationEngine.onDeviceRecognizer.keyboardSpeechFollowsApp(keyboardNeedsHex: false))
         XCTAssertFalse(DictationEngine.onDeviceRecognizer.keyboardSpeechFollowsApp(keyboardNeedsHex: true))
+
+        // Opt-in Labs 14-language model defaults OFF and resolves languages cleanly.
+        let suite = "hex.tests.cohere.\(UUID().uuidString)"
+        let ud = UserDefaults(suiteName: suite)!
+        defer { ud.removePersistentDomain(forName: suite) }
+        XCTAssertFalse(CohereNanoSettings(defaults: ud).isEnabled)
+        XCTAssertFalse(CohereNanoSettings(defaults: nil).isEnabled)
+        let langs = LanguageSettings(defaults: ud)
+        let auto = CohereNanoSettings.resolvedLanguage(settings: langs, preferred: ["en-US"])
+        XCTAssertEqual(auto?.tokenID, 21)
+        langs.dictationLanguage = "ja-JP"
+        let ja = CohereNanoSettings.resolvedLanguage(settings: langs)
+        XCTAssertEqual(ja?.identifier, "ja-JP")
+        XCTAssertEqual(ja?.tokenID, 98)
+        langs.dictationLanguage = "ru-RU"
+        XCTAssertNil(CohereNanoSettings.resolvedLanguage(settings: langs))
+        XCTAssertFalse(CohereNanoModelStore.isKeyboardEligible(physicalMemory: 6_000_000_000))
+        XCTAssertTrue(CohereNanoModelStore.isKeyboardEligible(physicalMemory: 8_000_000_000))
     }
 
     // MARK: - KeyboardParakeetPlan & Language Normalization

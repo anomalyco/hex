@@ -127,6 +127,8 @@ struct NarrationCollector {
     press_at: CaptureInstant,
     wav_path: PathBuf,
     stop: Arc<AtomicBool>,
+    #[cfg(test)]
+    drained: Arc<std::sync::atomic::AtomicUsize>,
     thread: JoinHandle<super::Timeline>,
 }
 
@@ -139,6 +141,10 @@ impl NarrationCollector {
     ) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
+        #[cfg(test)]
+        let drained = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        #[cfg(test)]
+        let drained_count = Arc::clone(&drained);
         let path = wav_path.clone();
         let thread = thread::Builder::new()
             .name("capture-replay-audio".into())
@@ -146,7 +152,11 @@ impl NarrationCollector {
                 let mut timeline = super::Timeline::new(press_at, path);
                 while !stop_flag.load(Ordering::Acquire) {
                     match chunks.recv_timeout(Duration::from_millis(50)) {
-                        Ok(chunk) => apply_audio_chunk(&mut timeline, chunk),
+                        Ok(chunk) => {
+                            apply_audio_chunk(&mut timeline, chunk);
+                            #[cfg(test)]
+                            drained_count.fetch_add(1, Ordering::Relaxed);
+                        }
                         Err(RecvTimeoutError::Timeout) => continue,
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
@@ -160,6 +170,8 @@ impl NarrationCollector {
             press_at,
             wav_path,
             stop,
+            #[cfg(test)]
+            drained,
             thread,
         })
     }
@@ -1603,11 +1615,21 @@ mod tests {
         let mut sink = super::super::CaptureSink::new(tx, press_at);
         let chunk_frames = 160_usize; // 10 ms @ 16 kHz
         let total_chunks = 1_500_usize;
+        let samples = vec![0.12_f32; chunk_frames];
+        let half_cap = super::super::SINK_CAPACITY / 2;
         for i in 1..=total_chunks {
             let through = press_at + crate::audio::duration_for_frames(i * chunk_frames, 16_000);
-            assert!(sink.offer(&vec![0.12_f32; chunk_frames], 16_000, through));
-            if i % 64 == 0 {
-                thread::sleep(Duration::from_millis(1));
+            assert!(sink.offer(&samples, 16_000, through));
+            if i % half_cap == 0 {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while collector.drained.load(Ordering::Relaxed) < i {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "collector failed to drain chunk {i} within 5 s (drained {})",
+                        collector.drained.load(Ordering::Relaxed)
+                    );
+                    thread::sleep(Duration::from_millis(1));
+                }
             }
         }
         let release_at =

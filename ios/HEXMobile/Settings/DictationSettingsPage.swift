@@ -318,7 +318,7 @@ struct DictationSettingsPage: View {
                         // A privacy point too: the microphone stays open for the time picked.
                         // Under the row, full width: beside the four segments it wrapped to three
                         // lines.
-                        Text("Keeps the mic ready in Hex so keyboard dictation starts at once and your music keeps playing. Shows iOS’s orange mic indicator while active.")
+                        Text("A duration warms the mic when you open Hex, so keyboard dictation starts at once and your music keeps playing. Shows iOS’s orange mic indicator while active.")
                             .font(.footnote)
                             .foregroundStyle(HexTheme.textMuted)
                             .fixedSize(horizontal: false, vertical: true)

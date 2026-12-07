@@ -1,7 +1,6 @@
 import Foundation
 
-/// Desktop's RecordingAudioBehavior labels; only HEXMobile applies this policy.
-/// The keyboard's WebKit session cannot safely hold a ducking assertion.
+/// Desktop's RecordingAudioBehavior labels. Cold WebKit capture never asserts ducking.
 nonisolated enum WhileDictatingAudioBehavior: String, CaseIterable, Sendable {
     case doNothing = "do-nothing"
     case lowerAudio = "lower-audio"

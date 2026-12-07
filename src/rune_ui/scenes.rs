@@ -311,10 +311,10 @@ pub(super) const SCENES: &[Scene] = &[
         ui.found.models = found::fixture();
         picker::all_fixture(ui);
     }),
-    // Japanese saved: Japanese models compared, SenseVoice downloading.
+    // Japanese saved: Japanese models compared, Granite Speech downloading.
     ("picker-japanese", |ui| {
         *ui = portal_fixture();
-        picker::japanese_fixture(ui, Some(TranscriptionModelId::SenseVoiceSmall));
+        picker::japanese_fixture(ui, Some(TranscriptionModelId::GraniteSpeech5));
     }),
     // Every model: the English-only ones fold away and switch the language.
     ("picker-japanese-all", |ui| {

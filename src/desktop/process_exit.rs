@@ -19,7 +19,10 @@
 //! makes leaving it running safe.
 //!
 //! Linux's service stop has the same shape with a longer bound: the host arms
-//! [`arm_deadline`] when stopping begins, and a drain still running after
+//! [`arm_deadline`] when stopping begins, runs its drain once (from Rune's
+//! `fast_exit` hook on a normal quit, or [`finish_linux`] when the event loop
+//! returned), and ends with `_exit(0)` instead of running Vulkan/Mesa teardown
+//! and C++ static destructors under live threads. A drain still running after
 //! [`STOP_DEADLINE`] ends with the same `_exit`, logging what was pending.
 //! Windows' teardown arms [`arm_windows_deadline`] with the same kind of
 //! bound, since it runs after the loop and has no other deadline.
@@ -59,8 +62,8 @@ pub(crate) fn quitting() -> bool {
     QUITTING.load(Ordering::Acquire)
 }
 
-/// Marks the process as quitting without ending it: the Linux and Windows
-/// apps, which end by returning from `main` once their workers stop.
+/// Marks the process as quitting without ending it yet (used while the Linux
+/// and Windows apps drain their workers before exit).
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn begin_quitting() {
     QUITTING.store(true, Ordering::Release);
@@ -204,6 +207,51 @@ pub(crate) fn arm_deadline() {
             tracing::warn!(%error, "could not arm Hex's exit deadline");
         }
     });
+}
+
+#[cfg(target_os = "linux")]
+static LINUX_DRAIN: Drain = Drain::new();
+#[cfg(target_os = "linux")]
+static LINUX_MEETINGS_DRAIN: Drain = Drain::new();
+
+/// Registers the running Linux meeting controller to join during the exit drain.
+#[cfg(target_os = "linux")]
+pub(crate) fn set_linux_meetings_drain(meetings: crate::meeting::runtime::Meetings) {
+    LINUX_MEETINGS_DRAIN.set(move || meetings.join());
+}
+
+/// Joins the registered Linux meeting controller once (call after setting `shutdown`).
+#[cfg(target_os = "linux")]
+pub(crate) fn join_linux_meetings() {
+    LINUX_MEETINGS_DRAIN.run();
+}
+
+/// Registers the Linux instance's once-only exit drain and hooks Rune's
+/// `fast_exit`, which releases and syncs Wayland surfaces, hands off the
+/// clipboard, removes tray icons, runs the drain, and ends with `_exit(0)`
+/// without tearing down Vulkan/Mesa drivers or C++ statics under live threads.
+#[cfg(target_os = "linux")]
+pub(crate) fn register_linux_drain(work: impl FnOnce() + Send + 'static) {
+    LINUX_DRAIN.set(work);
+    rune::fast_exit(drain_linux);
+}
+
+#[cfg(target_os = "linux")]
+fn drain_linux() {
+    begin_quitting();
+    arm_deadline();
+    LINUX_DRAIN.run();
+    tracing::info!("Hex stopped");
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+}
+
+/// Drains a stopping Linux instance once and ends the process with `_exit(0)`
+/// when the window loop returned (no display, lost display, or panic).
+#[cfg(target_os = "linux")]
+pub(crate) fn finish_linux() -> ! {
+    drain_linux();
+    end_process(0)
 }
 
 /// Bounds a Windows exit's teardown on the main thread, as Linux's stop is

@@ -190,6 +190,10 @@ final class KeyboardLocalDictation {
 
     private func setSession(_ next: Session) {
         let oldPhase = session.phase
+        if next.isHoldingAudioSession && !session.isHoldingAudioSession {
+            Self.releaseGeneration &+= 1
+            Self.warmDucking.end()
+        }
         session = next
         if next.isHoldingAudioSession {
             Self.activeAudioHolders.insert(ownerID)
@@ -229,9 +233,21 @@ final class KeyboardLocalDictation {
     private var otherAudioAtStart = false
     /// After a capture ends, long enough for WebKit to have let its audio session go.
     static let resumeOtherAudioDelay: TimeInterval = 0.15
-    private var releaseGeneration = 0
+    private static var releaseGeneration = 0
+    private static let warmDucking = KeyboardWarmDucking()
     private var keyboardHiding = false
-    private static let audioSessionQueue = DispatchQueue(label: "anomaly.hex.keyboard.audio-session", qos: .userInitiated)
+    private static let audioSessionQueue = KeyboardWarmDucking.audioSessionQueue
+
+    func syncWarmDucking(snapshot: KeyboardSnapshot, eligible: Bool, now: TimeInterval) {
+        let generation = Self.warmDucking.generation
+        Self.warmDucking.sync(owner: ownerID, snapshot: snapshot, eligible: eligible,
+                             coldCaptureActive: !Self.activeAudioHolders.isEmpty, now: now,
+                             behavior: WhileDictatingAudioSettings().behavior)
+        if generation != Self.warmDucking.generation { Self.releaseGeneration &+= 1 }
+    }
+
+    func endWarmDucking() { Self.warmDucking.end(owner: ownerID) }
+
 
     /// Keyboard dictation sets this process's audio session to record (WebKit captures for
     /// it), and iOS mutes a recording session's haptics by default: key haptics stay on. Runs
@@ -395,6 +411,7 @@ final class KeyboardLocalDictation {
     }
 
     private static func ownerDidDeinit(_ id: Int) {
+        warmDucking.end(owner: id)
         activeAudioHolders.remove(id)
         if let dedicated = dedicatedCaptures.removeValue(forKey: id) {
             dedicated.stop(discardPendingBuffer: true)
@@ -414,6 +431,7 @@ final class KeyboardLocalDictation {
             break
         }
         KeyboardParakeet.shared.handleMemoryWarning()
+        KeyboardCohereNano.shared.handleMemoryWarning()
         // Evict WebKit whenever microphone capture has already finished (including .transcribing!).
         guard !session.isHoldingAudioSession else { return }
         let current = capture
@@ -629,12 +647,13 @@ final class KeyboardLocalDictation {
         Self.pendingOtherAudioResume = Self.pendingOtherAudioResume || otherAudioAtStart
         otherAudioAtStart = false
         guard Self.pendingOtherAudioResume else { return }
-        releaseGeneration += 1
-        let generation = releaseGeneration
+        Self.releaseGeneration &+= 1
+        let generation = Self.releaseGeneration
         let settle = keyboardHiding ? 0.06 : Self.resumeOtherAudioDelay
-        let restore = { [self] in
-            DispatchQueue.main.asyncAfter(deadline: .now() + settle) { [self] in
-                guard releaseGeneration == generation, Self.activeAudioHolders.isEmpty,
+        let restore = {
+            DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
+                guard Self.releaseGeneration == generation, Self.activeAudioHolders.isEmpty,
+                      !Self.warmDucking.isActive,
                       Self.pendingOtherAudioResume else { return }
                 Self.pendingOtherAudioResume = false
                 Self.audioSessionQueue.async {
@@ -911,6 +930,7 @@ final class KeyboardLocalDictation {
     /// waiting for the page (WebKit may not answer once the keyboard is gone); and the job's
     /// text is held for the next keyboard instead of being lost with this one.
     func keyboardWillHide() {
+        endWarmDucking()
         keyboardHiding = true
         switch session {
         case .armed:

@@ -12,7 +12,9 @@ extension KeyboardViewController {
     /// aside, makes this a no-op; turned off, `FullKeyboardView.syncSmartContext` lets it go.
     func syncTypingLM(shown: Bool, memoryWarned: Bool) {
         guard shown, mayRunOptionalWork, hasFullAccess, TypingLMHardwareGate.isEligible(),
-              FullKeyboardSettings().smartContextAutocorrect, !KeyboardParakeet.shared.isLoading else { return }
+              FullKeyboardSettings().smartContextAutocorrect,
+              !KeyboardParakeet.shared.isLoading,
+              !KeyboardCohereNano.shared.isLoading else { return }
         let model = KeyboardNeuralLM.shared
         model.setLog { KeyboardProbeLog.shared.write($0) }
         model.warmUp(memoryWarned: memoryWarned)

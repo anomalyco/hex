@@ -129,6 +129,37 @@ fn a_retired_playground_switch_loads_cleanly_without_backup() {
     }
 }
 
+/// SenseVoice Small was removed from the catalog for its upstream licence. A
+/// settings file that still chooses it costs only the speech model: the rest
+/// loads, launch is not refused, and the file stays as its owner left it.
+#[test]
+fn a_removed_catalog_model_falls_back_without_blocking_launch() {
+    let raw = br#"{
+        "sound_effects": false,
+        "meetings": {"enabled": true},
+        "transcription": {"model": "sense_voice_small", "language": "zh"}
+    }"#;
+    let file = SettingsFile::new(raw);
+    let (settings, issue) = AppSettings::load_checked_from(&file.path).unwrap();
+    assert!(
+        issue.is_none(),
+        "a removed model is not unreadable settings"
+    );
+    assert_eq!(
+        settings.transcription,
+        TranscriptionSelection::default(),
+        "the removed model falls back to the default selection"
+    );
+    assert!(!settings.sound_effects);
+    assert!(settings.meetings.enabled);
+    assert_eq!(
+        fs::read(&file.path).unwrap(),
+        raw,
+        "a stale model never rewrites the file"
+    );
+    assert!(file.backups().is_empty());
+}
+
 #[test]
 fn simultaneous_updates_serialize_the_read_merge_and_write() {
     let file = SettingsFile::new(b"{}");

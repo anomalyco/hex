@@ -416,6 +416,16 @@ on the shortcut press without pre-roll. **While dictating** can mute the default
 output through `wpctl` (PipeWire) or `pactl` (PulseAudio), or pause playing
 MPRIS media players over D-Bus, once the hold passes 300 ms, so shortcut chords
 and short taps never do; Hex restores only what it changed.
+General's **Microphone** list and `hex devices` name the sound server's
+microphones when `pactl` can list them (PipeWire's PulseAudio server or
+PulseAudio), since the sound server holds the cards and ALSA's own devices for
+them would not open. Hex opens ALSA's default device and moves its own stream
+to the microphone you picked. Without `pactl`, the list names ALSA's devices.
+A microphone saved earlier under an ALSA name stays chosen and opens as before.
+While a picked microphone won't open (or Hex's stream can't be moved to it),
+System default records and Hex keeps trying the picked one every few seconds,
+warning once rather than on every try.
+
 Cancelling shortcut capture preserves the old binding unless the new binding
 has already been saved; listening resumes only if it was previously running.
 

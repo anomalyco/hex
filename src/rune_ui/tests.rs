@@ -3234,7 +3234,7 @@ fn language_always_sits_above_speech_model_and_switches_or_opens_the_picker() {
         .unwrap();
 
     // No Mandarin model installed: picking Mandarin opens the Mandarin picker
-    // with Qwen3-ASR 0.6B, SenseVoice Small, and Qwen3-ASR 1.7B ready to download.
+    // with Qwen3-ASR 0.6B and Qwen3-ASR 1.7B ready to download.
     pick(&mut rt, "transcription-language", mandarin);
     assert!(rt.state.is_modal(Modal::Picker));
     assert_eq!(
@@ -3242,7 +3242,7 @@ fn language_always_sits_above_speech_model_and_switches_or_opens_the_picker() {
         Some("Mandarin Chinese")
     );
     let shown = texts(&rt);
-    for expected in ["Qwen3-ASR 0.6B", "SenseVoice Small", "Qwen3-ASR 1.7B"] {
+    for expected in ["Qwen3-ASR 0.6B", "Qwen3-ASR 1.7B"] {
         assert!(
             shown.iter().any(|text| text == expected),
             "missing {expected} in {shown:?}"
@@ -4219,6 +4219,20 @@ fn the_microphone_field_names_the_input_in_use() {
     let texts = texts(&rt);
     assert!(texts.contains(&"not connected".to_owned()), "{texts:?}");
     assert!(texts.contains(&"Shure MV7 isn't connected. Using your Mac's input.".to_owned()));
+}
+
+#[test]
+fn a_saved_microphone_that_still_opens_unlisted_stays_chosen() {
+    let mut rt = runtime("mac-microphone-missing", true, TALL_SIZE);
+    if let Ok(devices) = &mut rt.state.microphones {
+        devices.also_opens = vec!["Shure MV7".into()];
+    }
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(microphone_value(&mut rt).as_deref(), Some("Shure MV7"));
+    let texts = texts(&rt);
+    assert!(texts.contains(&"Shure MV7".to_owned()), "{texts:?}");
+    assert!(!texts.contains(&"not connected".to_owned()), "{texts:?}");
 }
 
 #[test]

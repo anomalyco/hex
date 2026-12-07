@@ -12,7 +12,7 @@ nonisolated enum CleanupV3Asr: String, CaseIterable, Equatable, Sendable {
             self = .apple
         case .parakeetV2, .parakeetUltra:
             self = .parakeet
-        case .undecided:
+        case .undecided, .cohereNano:
             self = .qwen3
         }
     }

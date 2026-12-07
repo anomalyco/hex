@@ -123,7 +123,7 @@ impl History {
 
     /// Drains queued audio, usage, and history snapshots before the process
     /// ends, subject to the desktop host's existing exit deadline.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code))]
     pub fn flush(&self) {
         save_unsaved(&self.store, &self.io);
     }

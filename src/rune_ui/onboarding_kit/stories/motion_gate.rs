@@ -39,11 +39,21 @@ const ALLOW: &[AllowRow] = &[
         "a sent line arrives whole and the thread makes room",
     )
     .max(3),
+    // The score arriving in the finished thread: the field's caret keeps
+    // blinking, and the last sent line's text re-lays out as the thread makes
+    // room for the score.
     AllowRow::new(
-        "appear-then-jump",
-        "thread/sent-bubble",
+        "stop-start",
+        "typed/caret",
         "handoff",
-        "a sent line arrives whole and the thread makes room",
+        "the field's caret keeps blinking while the thread shows the score",
+    )
+    .max(3),
+    AllowRow::new(
+        "flash",
+        "typed/line0",
+        "handoff",
+        "the last sent line's text re-lays out as the thread makes room for the score",
     )
     .max(3),
     // Cross-step hand-offs: outgoing demo fades out while permissions roll in,
@@ -235,22 +245,6 @@ fn windows() -> Vec<(&'static str, Window)> {
                 length: 3.0,
                 act: None,
             },
-        ),
-        // Autocorrect's hit: the camera pushes in, shakes and pulls out.
-        (
-            "autocorrect",
-            beat(
-                |s| {
-                    s.typing_from().is_some_and(|from| {
-                        s.scene
-                            .slams()
-                            .next()
-                            .is_some_and(|hit| s.now - from >= hit)
-                    })
-                },
-                1.0,
-                2.5,
-            ),
         ),
         ("with-hex", beat(|s| s.step() == Step::YourTurn, 0.5, 3.0)),
         ("words", beat(|s| s.step() == Step::Hearing, 0.2, 4.0)),

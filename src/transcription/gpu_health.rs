@@ -78,13 +78,37 @@ pub(crate) fn device_key(device: &Device) -> String {
     )
 }
 
+/// The user-space GPU driver part of a [`driver`] string: on Linux, the
+/// installed Vulkan drivers' stamp after the kernel release. Anywhere else
+/// the whole string.
+fn user_space(driver: &str) -> &str {
+    match driver.rsplit_once(' ') {
+        Some((_, vulkan)) if vulkan.starts_with("vulkan-") => vulkan,
+        _ => driver,
+    }
+}
+
+/// Whether `failure` keeps its GPU off under `driver`: it happened under this
+/// very driver, or it hung under the same Vulkan drivers on another kernel.
+/// A kernel update alone is no sign that a Mesa or vendor driver hang is
+/// fixed, and retrying it resets the desktop's GPU again on every kernel
+/// update (#3541); a Vulkan driver update still tries the GPU again. Only a
+/// slow GPU (#484) is timed again on a new kernel, since that costs nothing
+/// but a slower dictation.
+fn applies(failure: &Failure, driver: &str) -> bool {
+    failure.driver == driver
+        || (!failure.slow
+            && user_space(&failure.driver) != failure.driver
+            && user_space(&failure.driver) == user_space(driver))
+}
+
 /// Whether `device` failed under the driver installed now.
 pub(crate) fn failed(device: &Device) -> bool {
     let (key, driver) = (device_key(device), driver());
     with_failures(|failures| {
         failures
             .iter()
-            .any(|failure| failure.device == key && failure.driver == driver)
+            .any(|failure| failure.device == key && applies(failure, &driver))
     })
 }
 
@@ -144,7 +168,7 @@ pub(crate) fn forget(device: &Device) {
     let (key, driver) = (device_key(device), driver());
     with_failures(|failures| {
         let before = failures.len();
-        failures.retain(|failure| failure.device != key || failure.driver != driver);
+        failures.retain(|failure| failure.device != key || !applies(failure, &driver));
         if failures.len() != before {
             tracing::info!(device = key, "the GPU worked again; Auto uses it again");
             save(failures);
@@ -173,7 +197,7 @@ pub(crate) fn current() -> Option<Failure> {
         failures
             .iter()
             .rev()
-            .find(|failure| failure.driver == driver)
+            .find(|failure| applies(failure, &driver))
             .cloned()
     })
 }
@@ -301,7 +325,8 @@ pub(crate) fn out_of_memory(error: &color_eyre::eyre::Report) -> bool {
 /// What a GPU's driver is now, so an update tries it again. Linux: the
 /// kernel (i915, xe, amdgpu, nouveau live there) and every installed Vulkan
 /// driver's library, by size and modification time (a Mesa or vendor
-/// update replaces them). Windows: this build of Hex.
+/// update replaces them); a hang only a kernel update changed stays
+/// remembered ([`applies`]). Windows: this build of Hex.
 pub(crate) fn driver() -> String {
     static DRIVER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DRIVER.get_or_init(driver_now).clone()
@@ -436,6 +461,35 @@ mod tests {
         assert_eq!(out_of_memory_fallback(), Some(failure));
         set_out_of_memory(None);
         assert!(out_of_memory_fallback().is_none());
+    }
+
+    #[test]
+    fn a_kernel_update_alone_keeps_a_hung_gpu_off() {
+        // #3541: the same Vulkan drivers hung the GPU on an older kernel.
+        let hung = Failure {
+            device: "Test GPU (vulkan, 0000:00:00.0)".into(),
+            driver: "7.2.8-9 vulkan-00000000000000aa".into(),
+            reason: "device lost".into(),
+            at: 0,
+            slow: false,
+        };
+        assert!(applies(&hung, "7.2.8-9 vulkan-00000000000000aa"));
+        assert!(applies(&hung, "7.3.6-11 vulkan-00000000000000aa"));
+        // A Mesa or vendor driver update tries it again.
+        assert!(!applies(&hung, "7.3.6-11 vulkan-00000000000000bb"));
+        // A slow GPU is timed again on a new kernel.
+        let slow = Failure {
+            slow: true,
+            ..hung.clone()
+        };
+        assert!(!applies(&slow, "7.3.6-11 vulkan-00000000000000aa"));
+        // Elsewhere the driver is Hex's version, matched whole.
+        let windows = Failure {
+            driver: "1.2.3".into(),
+            ..hung
+        };
+        assert!(applies(&windows, "1.2.3"));
+        assert!(!applies(&windows, "1.2.4"));
     }
 
     #[cfg(target_os = "linux")]

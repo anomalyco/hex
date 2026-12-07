@@ -21,6 +21,7 @@ mod classic_indicator;
 mod cleanup;
 mod clipboard_phrase;
 mod clock;
+mod cohere_v2;
 mod confirm_cancel;
 mod dictation_menu;
 mod failures;
@@ -454,6 +455,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(unified_capture::TRANSLATIONS)
         .chain(routing::TRANSLATIONS)
         .chain(chinese_output::TRANSLATIONS)
+        .chain(cohere_v2::TRANSLATIONS)
         .chain(classic_indicator::TRANSLATIONS)
         .chain(meet_app::TRANSLATIONS)
         .chain(bluetooth_warm::TRANSLATIONS)

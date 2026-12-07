@@ -1770,10 +1770,7 @@ mod tests {
         let french = pick("whisper_large_v3_turbo", Some("fr")).unwrap();
         assert_eq!(french.language, "fr");
         // Whisper's wildcard takes any language Hex knows, not any string.
-        for (model, language) in [
-            ("whisper_large_v3_turbo", "klingon"),
-            ("sense_voice_small", "de"),
-        ] {
+        for (model, language) in [("whisper_large_v3_turbo", "klingon"), ("parakeet_v2", "de")] {
             assert_eq!(
                 pick(model, Some(language)).unwrap_err().code,
                 "invalid-value",
