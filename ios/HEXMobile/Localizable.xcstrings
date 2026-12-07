@@ -3035,6 +3035,26 @@
         }
       }
     },
+    "Share diagnostic log" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分享诊断日志"
+          }
+        }
+      }
+    },
+    "%@ · Model load and memory events (no typed text)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 模型加载与内存事件（不含输入文本）"
+          }
+        }
+      }
+    },
     "Short lines, a list for several items" : {
       "localizations" : {
         "zh-Hans" : {

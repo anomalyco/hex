@@ -112,7 +112,7 @@ final class FullKeyboardEngine {
     }
     /// Record typing logs (Privacy › Advanced); nil while it is off, in fields it skips, and in the
     /// app's fixtures. Every call through it is skipped (arguments too) while nil.
-    var typingLog: TypingLogger?
+    var typingLog: TypingLogger? { didSet { autocorrect.recordsNeuralDiagnostic = typingLog != nil } }
     /// Adaptive touch (Labs): personal key centres for Spatial autocorrect, in place of
     /// `tapOffsets`, learned from taps with evidence of what you meant. Nil while off.
     var adaptiveTouch: AdaptiveTouch? {
@@ -1252,7 +1252,7 @@ final class FullKeyboardEngine {
             TypingLogField("deleted", .string(fix.original)),
             TypingLogField("inserted", .string(inserted)),
         ]
-        fields += correctionFeatures(from: fix.original, to: word)
+        fields += correctionFeatures(from: fix.original, to: word) + forwardLMFields(before: prefix, replacement: word, sureOnly: sureOnly)
         fields.append(TypingLogField("decode_us", .int(decodeUs)))
         if ending != " " { fields.append(TypingLogField("ending", .string(ending))) }
         typingLog?.edit("autocorrect", fields)

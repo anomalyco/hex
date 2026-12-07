@@ -9,7 +9,7 @@ final class KeyboardProbeLog: @unchecked Sendable {
     private let lock = NSLock()
     private let url = FileManager.default
         .containerURL(forSecurityApplicationGroupIdentifier: KeyboardBridge.appGroup)?
-        .appendingPathComponent("keyboard-capture-probe.log")
+        .appendingPathComponent(TypingLogStore.diagnosticLogFileName)
     #endif
 
     /// Past this size the log keeps only its newest `trimmedBytes`, so it never grows

@@ -641,6 +641,9 @@ extension FullKeyboardEngine {
             TypingLogField("decode_us", .int(spaceDecodeUs)),
         ]
         fields += correctionFeatures(from: original, to: correctedPlain)
+        if let fix {
+            fields += forwardLMFields(before: String(before.dropLast(fix.original.count)), replacement: word, sureOnly: false)
+        }
         if ending != " " { fields.append(TypingLogField("ending", .string(ending))) }
         typingLog?.edit("autocorrect", fields)
         withOwnEdit {

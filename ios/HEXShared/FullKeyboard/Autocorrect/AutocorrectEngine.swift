@@ -96,6 +96,8 @@ final class AutocorrectEngine {
     /// The language of the fix space would apply to the word it was asked about: the
     /// partner's when its fix won, else this engine's; nil for a text replacement.
     private(set) var lastFixLanguage: KeyboardLanguage?
+    /// Populated only while `recordsNeuralDiagnostic` is true (opt-in typing logs).
+    private(set) var lastFixNeuralDiagnostic: TypingDecoder.NeuralDiagnostic?
     /// The language of the last revision `revision(of:)` returned: the partner's for its accents.
     var lastRevisionLanguage: KeyboardLanguage?
     /// Experiment (Spatial autocorrect): reads the word's taps with a language model in place
@@ -176,6 +178,15 @@ final class AutocorrectEngine {
     /// (`FullKeyboardEngine.syncTypingLM`): never a password, code or address field.
     var typingLMReadsField = false {
         didSet { partner?.typingLMReadsField = typingLMReadsField }
+    }
+    /// Set only while opt-in typing logs record; off leaves decoder decisions free of diagnostic work.
+    var recordsNeuralDiagnostic = false {
+        didSet {
+            guard recordsNeuralDiagnostic != oldValue else { return }
+            decoderCache = nil
+            lastFixNeuralDiagnostic = nil
+            partner?.recordsNeuralDiagnostic = recordsNeuralDiagnostic
+        }
     }
 
     private var decoderCache: (before: String, taps: [CGPoint], partnerWord: Bool, neural: String?, decision: TypingDecoder.Decision?)?
@@ -426,6 +437,7 @@ final class AutocorrectEngine {
         engine.decoderTaps = decoderTaps
         engine.typingLM = typingLM
         engine.typingLMReadsField = typingLMReadsField
+        engine.recordsNeuralDiagnostic = recordsNeuralDiagnostic
         partner = engine
     }
 
@@ -809,6 +821,7 @@ final class AutocorrectEngine {
         autocorrectionType: UITextAutocorrectionType?
     ) -> (original: String, replacement: String)? {
         lastFixLanguage = nil
+        lastFixNeuralDiagnostic = nil
         guard field.takesWords, autocorrectionType != .no else { return nil }
         // Your own text replacement comes first, as on Apple's keyboard: before the chat
         // shorthand Hex leaves alone ("brb"), with Autocorrect off or no dictionary, and
@@ -839,6 +852,7 @@ final class AutocorrectEngine {
     /// keys, else the keyboard's own language's. Held-out English benchmark, French beside it:
     /// 7.56% WER before, 5.79% now, against 5.75% alone.
     func cautiousReplacement(for token: String) -> String? {
+        lastFixNeuralDiagnostic = nil
         if let shortcut = shortcut(for: token) {
             lastFixLanguage = nil
             return shortcut
@@ -872,30 +886,37 @@ final class AutocorrectEngine {
             // its accents: the other's word is spelled right ("these" stays, not French "thèse").
             guard lean <= 0, !isAllCapsOrMixed(token),
                   !(language.usesEnglishFixes && Self.unambiguousFixes[token.lowercased()] != nil),
-                  let replacement = decoderDecision(for: token, partnerWord: true)?.replacement,
+                  let decision = decoderDecision(for: token, partnerWord: true),
+                  let replacement = decision.replacement,
                   TypingDecoder.withoutAccents(replacement.lowercased()) != TypingDecoder.withoutAccents(token.lowercased()), mayOffer(replacement, replacing: token) else {
                 lastFixLanguage = nil
                 return nil
             }
             lastFixLanguage = language
+            if recordsNeuralDiagnostic { lastFixNeuralDiagnostic = decision.neuralDiagnostic }
             return withoutAddedCapitals(cased(replacement, typed: token), typed: token)
         }
         let own = ownReplacement(for: token)
+        let ownDiagnostic = lastFixNeuralDiagnostic
         // A name the other dictionary guesses ("Zuri" for "Ziri") is no fix of yours.
         guard token.count >= 2, !knowsAsTyped(token), let theirs = partner.ownReplacement(for: token),
               !partner.isName(theirs) else {
             lastFixLanguage = own == nil ? nil : language
+            lastFixNeuralDiagnostic = own == nil ? nil : ownDiagnostic
             return own
         }
         guard let own, own.caseInsensitiveCompare(theirs) != .orderedSame else {
             lastFixLanguage = own == nil ? partner.language : language
+            lastFixNeuralDiagnostic = own == nil ? partner.lastFixNeuralDiagnostic : ownDiagnostic
             return own ?? theirs
         }
         if prefersPartner(lean, token: token, own: own, theirs: theirs) {
             lastFixLanguage = partner.language
+            lastFixNeuralDiagnostic = partner.lastFixNeuralDiagnostic
             return theirs
         }
         lastFixLanguage = language
+        lastFixNeuralDiagnostic = ownDiagnostic
         return own
     }
 
@@ -1082,6 +1103,7 @@ final class AutocorrectEngine {
                 if addsCapitals, !cased.contains(" "), language == .german || language == .english {
                     cased = nounCapitalised(for: cased, typed: token) ?? cased
                 }
+                if recordsNeuralDiagnostic { lastFixNeuralDiagnostic = decision.neuralDiagnostic }
                 return withoutAddedCapitals(cased, typed: token)
             }
             // Nothing on these keys reads as a word at all: a misspelling typed as it was
@@ -1229,6 +1251,7 @@ final class AutocorrectEngine {
             ownTerms: lexiconTerms + Array(lexiconShortcuts.values)
         )
         search.decoder?.neural = neuralSnapshot(before: before, token: token)
+        search.decoder?.recordsNeuralDiagnostic = recordsNeuralDiagnostic
         return search
     }
 

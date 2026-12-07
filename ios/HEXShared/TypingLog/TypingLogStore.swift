@@ -12,6 +12,7 @@ nonisolated final class TypingLogStore: @unchecked Sendable {
     static let folderName = "TypingLogs"
     #endif
     static let fileExtension = "ndjson"
+    static let diagnosticLogFileName = "keyboard-capture-probe.log"
     static let retentionDays = 14
     static let dailyCap = 64 * 1024 * 1024
     /// Room kept under the cap so the `cap_reached` line always fits.
@@ -21,6 +22,21 @@ nonisolated final class TypingLogStore: @unchecked Sendable {
         FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: KeyboardBridge.appGroup)?
             .appendingPathComponent(folderName, isDirectory: true)
+    }
+
+    static var diagnosticLogURL: URL? {
+        FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: KeyboardBridge.appGroup)?
+            .appendingPathComponent(diagnosticLogFileName)
+    }
+
+    /// Returns the keyboard diagnostic probe log URL and size when it exists and is non-empty.
+    static func diagnosticLog(at url: URL? = diagnosticLogURL) -> (url: URL, bytes: Int)? {
+        guard let url,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let bytes = (attributes[.size] as? NSNumber)?.intValue,
+              bytes > 0 else { return nil }
+        return (url, bytes)
     }
 
     /// File names are Gregorian dates in the iPhone's time zone, whatever its calendar.

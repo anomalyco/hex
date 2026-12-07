@@ -162,32 +162,42 @@ extension FullKeyboardEngine {
               retroactiveRepair.selectionEpoch == finished.selectionEpoch,
               typingContext == finished.before + request.word + request.ending else { return }
         let left = String(finished.before.dropLast(finished.text.count + 1))
+        let started = typingLog != nil ? DispatchTime.now().uptimeNanoseconds : 0
         model.scoreClause(
             left: left, candidates: [finished.text] + request.candidates.map(\.text), right: request.word
         ) { [weak self] scores in
-            guard let self, let scores, let replacement = Self.neuralChoice(request, scores: scores) else { return }
-            self.applyNeuralRepair(request, to: replacement)
+            guard let self, let scores, let choice = Self.neuralChoiceDetail(request, scores: scores) else { return }
+            let elapsedMS: Double? = started != 0
+                ? Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+                : nil
+            self.applyNeuralRepair(request, to: choice.text, lmDelta: choice.delta, lmMS: elapsedMS)
         }
     }
 
     /// The candidate the model prefers to the word as typed by its margin, the taps' count
     /// against it taken off; nil to leave the word.
     static func neuralChoice(_ request: NeuralRepairRequest, scores: [String: Double]) -> String? {
+        neuralChoiceDetail(request, scores: scores)?.text
+    }
+
+    /// Chosen candidate plus raw neural clause `Δ log P` (`ln P(chosen) - ln P(typed)` in nats).
+    static func neuralChoiceDetail(_ request: NeuralRepairRequest, scores: [String: Double]) -> (text: String, delta: Double)? {
         guard let literal = scores[request.finished.text] else { return nil }
-        var best: (text: String, gain: Double)?
+        var best: (text: String, gain: Double, delta: Double)?
         for candidate in request.candidates {
             guard let score = scores[candidate.text] else { continue }
-            let gain = score - literal - candidate.touch
-            if gain >= candidate.margin, gain > best?.gain ?? -.infinity { best = (candidate.text, gain) }
+            let delta = score - literal
+            let gain = delta - candidate.touch
+            if gain >= candidate.margin, gain > best?.gain ?? -.infinity { best = (candidate.text, gain, delta) }
         }
-        return best?.text
+        return best.map { ($0.text, $0.delta) }
     }
 
     /// Puts `replacement` in place of the word before the one just finished, if the field
     /// still reads exactly as when the model was asked: nothing typed, moved or selected
     /// since, within `RetroactiveWordRepair`'s five seconds. Delete or the strip takes it
     /// back at once, as its own repairs.
-    func applyNeuralRepair(_ request: NeuralRepairRequest, to replacement: String) {
+    func applyNeuralRepair(_ request: NeuralRepairRequest, to replacement: String, lmDelta: Double? = nil, lmMS: Double? = nil) {
         let finished = request.finished
         let word = request.word, ending = request.ending
         let before = finished.before + word
@@ -204,14 +214,20 @@ extension FullKeyboardEngine {
         let renderedCorrectedFull = smartened(correctedPlain + ending, after: .some(verified.charBeforeSpan))
         let renderedRestoredFull = smartened(original + ending, after: .some(verified.charBeforeSpan))
         retroactiveRepair.clearTransient()
-        typingLog?.edit("autocorrect", [
-            TypingLogField("from", .string(finished.text)),
-            TypingLogField("to", .string(replacement)),
-            TypingLogField("deleted", .string(original)),
-            TypingLogField("inserted", .string(correctedPlain + ending)),
-            TypingLogField("revised", .strings([finished.text, replacement])),
-            TypingLogField("src", .string("context_model")),
-        ] + correctionFeatures(from: original, to: correctedPlain))
+        if let typingLog {
+            var fields = [
+                TypingLogField("from", .string(finished.text)),
+                TypingLogField("to", .string(replacement)),
+                TypingLogField("deleted", .string(original)),
+                TypingLogField("inserted", .string(correctedPlain + ending)),
+                TypingLogField("revised", .strings([finished.text, replacement])),
+                TypingLogField("src", .string("context_model")),
+            ]
+            if let lmMS { fields.append(TypingLogField("lm_ms", .number(lmMS, places: 2))) }
+            if let lmDelta { fields.append(TypingLogField("lm_delta", .number(lmDelta, places: 2))) }
+            fields += correctionFeatures(from: original, to: correctedPlain)
+            typingLog.edit("autocorrect", fields)
+        }
         replaceRetroactiveSpan(
             from: verified.oldRawSpan + raw.suffix(ending.count), to: renderedCorrectedFull,
             plainInserted: correctedPlain + ending, prefixPlain: prefixPlain,
