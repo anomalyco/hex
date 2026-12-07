@@ -265,6 +265,8 @@
     <string name="speech_requests_detail">当其他键盘的麦克风（例如 SwiftKey 的）或某个应用向 Android 请求语音输入时，Hex 会聆听并把文字发回。第一次时，Android 会问用哪个应用：选择 Hex 和“始终”。</string>
     <string name="voice_bar_from_menu">从 Hex 菜单切换到语音栏</string>
     <string name="voice_bar_from_menu_detail">在 Hex 菜单中加入“仅语音”，在同一个输入框里把按键收起为一个小听写栏</string>
+    <string name="voice_bar_first">以语音栏打开</string>
+    <string name="voice_bar_first_detail">开启“从 Hex 菜单切换到语音栏”后，键盘以小听写栏打开。“显示键盘”会恢复按键，直到键盘关闭。密码输入框始终显示按键。</string>
     <string name="hex_key_left">Hex 键放在左侧</string>
     <string name="hex_key_left_detail">把按住说话的 Hex 键移到建议栏的左端</string>
     <string name="volume_in_menu">Hex 菜单中的音量</string>
