@@ -84,7 +84,7 @@ extension FullKeyboardEngine {
         guard reads else { return }
         // A word under way is read against the text before it; between words, against all of
         // it. Inside something that is no word (a handle, a number, a path) nothing is asked.
-        let before = before ?? ""
+        let before = (swipedWord != nil && !isSwiping) ? swipeLeftContext : (before ?? "")
         let left: String
         if let token = AutocorrectEngine.currentToken(in: before) {
             left = String(before.dropLast(token.count))
@@ -122,10 +122,14 @@ extension FullKeyboardEngine {
               !TypingLMContext.key(String(finished.before.dropLast(finished.text.count + 1))).isEmpty,
               let model = autocorrect.decoder?.model ?? autocorrect.contextModel,
               model.language == autocorrect.language.rawValue else { return }
-        let perNat = 1 / (autocorrect.decoder?.parameters ?? TypingDecoder.Parameters.tuned(for: model.language)).lmWeight
+        let activeWeight = finished.swipeLmWeight
+            ?? (autocorrect.decoder?.parameters ?? TypingDecoder.Parameters.tuned(for: model.language)).lmWeight
+        let perNat = 1 / max(0.01, activeWeight)
         var candidates: [NeuralRepairRequest.Candidate] = []
         func add(_ raw: String, touch: Double, margin: Double) {
-            let cased = AutocorrectEngine.matchCase(of: finished.text, onto: raw)
+            let cased = finished.isSwipe
+                ? swipeCased(raw, capital: finished.swipeCapital)
+                : AutocorrectEngine.matchCase(of: finished.text, onto: raw)
             guard let text = autocorrect.withoutAddedCapitals(cased, typed: finished.typed), text != finished.text,
                   !candidates.contains(where: { $0.text == text }),
                   !retroactiveRepair.isSuppressed(wrong: finished.text, right: text),
@@ -134,7 +138,9 @@ extension FullKeyboardEngine {
         }
         let plain = TypingDecoder.withoutAccents(finished.text.lowercased())
         for candidate in finished.candidates {
-            let sameLetters = TypingDecoder.withoutAccents(candidate.word.lowercased()) == plain
+            let candLower = candidate.word.lowercased()
+            let sameLetters = TypingDecoder.withoutAccents(candLower) == plain
+                || (finished.isSwipe && candLower.replacingOccurrences(of: "'", with: "") == plain)
             add(
                 candidate.word, touch: perNat * max(0, candidate.deltaTouch),
                 margin: sameLetters ? NeuralRepairPolicy.sameLettersMargin : NeuralRepairPolicy.wordMargin
@@ -240,21 +246,28 @@ extension FullKeyboardEngine {
             original: finished.text + " " + (own?.original ?? word), corrected: correctedPlain, ending: ending,
             changes: [.init(from: finished.text, to: replacement, language: language, isRetroactiveRevision: true)] + (own?.changes ?? [])
         )
+        let expectedBefore = prefixPlain + SmartPunctuation.plain(renderedCorrectedFull)
+        let shouldHoldSpace = ending.isEmpty && textAfterSeparates
+        if var swiped = swipedWord, ending.isEmpty {
+            swiped.before = expectedBefore
+            swiped.after = target.documentContextAfterInput
+            swipedWord = swiped
+        }
         retroactiveRepair.liveUndo = RetroactiveWordRepair.UndoUnit(
             wrong: finished.text, right: replacement, next: word,
             restoredPlain: original, correctedPlain: correctedPlain, ending: ending,
             renderedCorrectedFull: renderedCorrectedFull, renderedRestoredFull: renderedRestoredFull,
             prefixPlain: prefixPlain,
-            expectedBefore: prefixPlain + SmartPunctuation.plain(renderedCorrectedFull),
+            expectedBefore: expectedBefore,
             restoredExpectedBefore: prefixPlain + SmartPunctuation.plain(renderedRestoredFull),
             charBeforeSpan: verified.charBeforeSpan, after: target.documentContextAfterInput,
-            document: target.documentIdentifier, holdsSpace: ending.isEmpty, language: language
+            document: target.documentIdentifier, holdsSpace: shouldHoldSpace, language: language
         )
         // The word just finished is read again from the text as it stands, so the next word
         // may still revise it.
         if let current { rememberFinishedWord(typed: current.typed, taps: current.taps, space: current.space) }
         didEdit()
-        if ending.isEmpty { holdSpaceAfterWord() }
+        if shouldHoldSpace { holdSpaceAfterWord() }
         typingLog?.context("autocorrect")
     }
 }

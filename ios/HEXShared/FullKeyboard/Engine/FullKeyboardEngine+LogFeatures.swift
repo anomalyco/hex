@@ -83,4 +83,62 @@ extension FullKeyboardEngine {
         }
         return fields
     }
+
+    /// Neural LM decision telemetry for a `swipe` insert edit, matching `#3512` conventions.
+    /// Returns `[]` while logging is off.
+    func swipeLMFields(
+        leftContext: String,
+        chosen: String,
+        bigramPick: String?,
+        diagnostic: SwipeNeuralBlend.Diagnostic?
+    ) -> [TypingLogField] {
+        guard typingLog != nil else { return [] }
+        guard autocorrect.typingLMReadsField, let typingLM = autocorrect.typingLM else {
+            return [
+                TypingLogField("lm_state", .string(TypingLMLookupState.off.rawValue)),
+                TypingLogField("lm_changed_pick", .bool(false)),
+            ]
+        }
+        let lookup = typingLM.lookupState(leftContext: leftContext)
+        guard lookup == .hit else {
+            return [
+                TypingLogField("lm_state", .string(lookup.rawValue)),
+                TypingLogField("lm_changed_pick", .bool(false)),
+            ]
+        }
+        guard let diagnostic, diagnostic.snapshotPresent else {
+            var fields = [TypingLogField("lm_state", .string(TypingLMLookupState.off.rawValue))]
+            if let ms = typingLM.lastPrefetchMS {
+                fields.append(TypingLogField("lm_ms", .number(ms, places: 2)))
+            }
+            fields.append(TypingLogField("lm_changed_pick", .bool(false)))
+            return fields
+        }
+        let chosenLower = chosen.lowercased()
+        let bigramLower = bigramPick?.lowercased()
+        let changed = bigramLower != nil && chosenLower != bigramLower
+        let chosenLP = diagnostic.logProbs[chosenLower]
+        let bigramLP = bigramLower.flatMap { diagnostic.logProbs[$0] }
+        let scored = diagnostic.scored && (chosenLP != nil || changed)
+        guard scored else {
+            var fields = [TypingLogField("lm_state", .string(TypingLMLookupState.multiToken.rawValue))]
+            if let ms = diagnostic.prefetchMS ?? typingLM.lastPrefetchMS {
+                fields.append(TypingLogField("lm_ms", .number(ms, places: 2)))
+            }
+            fields.append(TypingLogField("lm_changed_pick", .bool(false)))
+            return fields
+        }
+        var fields = [TypingLogField("lm_state", .string(TypingLMLookupState.hit.rawValue))]
+        if let ms = diagnostic.prefetchMS ?? typingLM.lastPrefetchMS {
+            fields.append(TypingLogField("lm_ms", .number(ms, places: 2)))
+        }
+        if let chosenLP, let bigramLP {
+            fields.append(TypingLogField("lm_delta", .number(chosenLP - bigramLP, places: 2)))
+        }
+        fields.append(TypingLogField("lm_changed_pick", .bool(changed)))
+        if changed, let bigramPick {
+            fields.append(TypingLogField("bigram_pick", .string(bigramPick)))
+        }
+        return fields
+    }
 }

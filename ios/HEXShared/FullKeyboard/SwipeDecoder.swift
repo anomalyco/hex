@@ -142,6 +142,30 @@ nonisolated struct SwipeDecoder: Sendable {
     struct Candidate: Equatable, Sendable {
         var text: String
         var cost: Double
+        /// Pure geometric + alignment/evidence cost before `.hextm` language weighting.
+        var geo: Double
+        /// Unweighted `.hextm` language cost (`lmCost(word, after: previousWord)`).
+        var lm: Double
+        /// Active `.hextm` language weight (`lmWeight`, `sentenceStartLmWeight`, or `contextLmWeight`).
+        var lmWeight: Double
+        /// True when the candidate comes from the user's own words (not bundled contractions).
+        var isOwnWord: Bool
+
+        init(
+            text: String,
+            cost: Double,
+            geo: Double? = nil,
+            lm: Double = 0,
+            lmWeight: Double = 1.0,
+            isOwnWord: Bool = false
+        ) {
+            self.text = text
+            self.cost = cost
+            self.geo = geo ?? cost
+            self.lm = lm
+            self.lmWeight = lmWeight
+            self.isOwnWord = isOwnWord
+        }
     }
 
     struct Reading: Equatable, Sendable {
@@ -544,7 +568,16 @@ nonisolated struct SwipeDecoder: Sendable {
         var candidates: [Candidate] = []
         for item in scored.prefix(limit) {
             let word = item.word
-            candidates.append(Candidate(text: word >= 0 ? model.word(word) : extraWords.texts[-1 - word], cost: item.cost))
+            let text = word >= 0 ? model.word(word) : extraWords.texts[-1 - word]
+            let isOwn = word < 0 && extraWords.heads[-1 - word] == nil
+            candidates.append(Candidate(
+                text: text,
+                cost: item.cost,
+                geo: item.geo,
+                lm: lmCost(word, after: previousWord),
+                lmWeight: activeLmWeight,
+                isOwnWord: isOwn
+            ))
         }
         return Reading(candidates: candidates, scored: words.count)
     }
