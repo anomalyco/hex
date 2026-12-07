@@ -155,6 +155,14 @@ fn the_pane_title_is_its_heading() {
 }
 
 #[test]
+fn the_footer_refresh_button_is_named() {
+    let rt = runtime("mac-settings");
+    let check = node(&rt, "update-check");
+    assert_eq!(check["role"], "button");
+    assert_eq!(name(&check), "Check for updates");
+}
+
+#[test]
 fn the_local_build_footer_keeps_its_commit_in_the_description() {
     let rt = runtime("mac-local-build");
     let version = node(&rt, "version");
@@ -164,6 +172,7 @@ fn the_local_build_footer_keeps_its_commit_in_the_description() {
         "Local build · updates off\nfc837db2a56858eeef61411c97737d2435e60a88"
     );
     assert!(rt.find("update-status").is_none());
+    assert!(rt.find("update-check").is_none());
     assert!(rt.find("build-badge").is_none());
     if host::QUIT_IN_WINDOW {
         let [x, y, w, _] = rt.presented("version").unwrap().0;

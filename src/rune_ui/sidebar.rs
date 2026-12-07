@@ -254,13 +254,12 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
         .child(footer(ui, p))
 }
 
-/// Below the navigation, separated by whitespace alone: the version paired
-/// with a manual check or what the updater is doing, then the OpenCode credit
-/// anchored at the foot. Both lines of the pair keep their place in every
-/// state, so a check never moves the version, and the status line is one
-/// element whose words change in place rather than two that cross-fade over
-/// each other. An available update is the Update button in place of the
-/// status line, still inside the pair.
+/// Below the navigation, separated by whitespace alone: the version with a
+/// small refresh button beside it, then the OpenCode credit anchored at the
+/// foot. A check the person asks for says how it went on a line under the
+/// version, so the version never moves; what the updater is doing on its
+/// own (downloading, managed, a package manager) takes the same line. An
+/// available update is the Update button in place of that line.
 fn footer(ui: &Ui, p: Paint) -> El {
     let c = &p.k.c;
     let line = |key: &str, words: &str, color| {
@@ -281,6 +280,15 @@ fn footer(ui: &Ui, p: Paint) -> El {
     };
     let build = ui.build_preview.unwrap_or_else(build_kind);
     let status = ui.view.as_ref().map(|view| &view.update_status);
+    // The refresh button stands in for "Check for updates" while nothing
+    // else is happening; a check already running can't be asked for again.
+    let check = match status {
+        Some(DesktopUpdateStatus::Current | DesktopUpdateStatus::Failed) => {
+            Some(check_button(p, true))
+        }
+        Some(DesktopUpdateStatus::Checking) => Some(check_button(p, false)),
+        _ => None,
+    };
     let status = match status {
         None
         | Some(
@@ -289,41 +297,26 @@ fn footer(ui: &Ui, p: Paint) -> El {
             | DesktopUpdateStatus::ReadyToRestart
             | DesktopUpdateStatus::SwitchAvailable { .. },
         ) => None,
-        // After a check the person asked for, the line says how it went
-        // (#1120); the hourly check alone never changes its words.
-        Some(status @ (DesktopUpdateStatus::Current | DesktopUpdateStatus::Failed)) => {
-            let words = match status {
-                DesktopUpdateStatus::Current if ui.update_asked => tr("Hex is up to date"),
-                DesktopUpdateStatus::Failed if ui.update_asked => tr("Couldn't check for updates"),
-                _ => tr("Check for updates"),
-            };
-            Some(
-                line("update-status", words, c.text_muted)
-                    .role("button")
-                    .label(tr("Check for updates"))
-                    .hover(c.hover)
-                    .press(c.pressed)
-                    .focusable(true)
-                    .focus_ring(2.0, -2.0, c.border_focus)
-                    .on_press(|ui: &mut Ui| {
-                        ui.update_asked = true;
-                        ui.send(Request::Desktop(DesktopAction::CheckForUpdates));
-                    }),
-            )
+        // Only a check the person asked for says how it went (#1120); the
+        // hourly check alone shows nothing.
+        Some(DesktopUpdateStatus::Current) if ui.update_asked => {
+            Some(line("update-status", tr("Hex is up to date"), c.text_muted))
         }
-        // Quieter while it checks; the hourly check keeps the line's words.
-        Some(DesktopUpdateStatus::Checking) => Some(
-            line(
-                "update-status",
-                if ui.update_asked {
-                    tr("Checking for updates…")
-                } else {
-                    tr("Check for updates")
-                },
-                p.faint(),
-            )
-            .label(tr("Checking for updates…")),
-        ),
+        Some(DesktopUpdateStatus::Failed) if ui.update_asked => Some(line(
+            "update-status",
+            tr("Couldn't check for updates"),
+            c.text_muted,
+        )),
+        Some(DesktopUpdateStatus::Checking) if ui.update_asked => Some(line(
+            "update-status",
+            tr("Checking for updates…"),
+            p.faint(),
+        )),
+        Some(
+            DesktopUpdateStatus::Current
+            | DesktopUpdateStatus::Failed
+            | DesktopUpdateStatus::Checking,
+        ) => None,
         Some(DesktopUpdateStatus::Managed) => Some(line(
             "update-status",
             tr("Managed by your organization"),
@@ -369,6 +362,14 @@ fn footer(ui: &Ui, p: Paint) -> El {
         }
         _ => version_line(ui, p, line("version", &version_label(), p.faint())),
     };
+    let version = match check {
+        Some(check) => row()
+            .key("version-and-check")
+            .center_y()
+            .child(version)
+            .child(check),
+        None => version,
+    };
     let version = if host::QUIT_IN_WINDOW {
         // Long build labels and translations get a second line rather than
         // crowding the badge or overlaying Quit's hit target.
@@ -405,6 +406,45 @@ fn footer(ui: &Ui, p: Paint) -> El {
         .child(about)
         .children(built_with_opencode(p))
 }
+
+/// The manual update check: a faint refresh glyph as tall as the footer's
+/// lines, named and explained for whoever can't see it. While a check runs
+/// it stays put but can't be pressed.
+fn check_button(p: Paint, ready: bool) -> El {
+    let c = &p.k.c;
+    let button = row()
+        .key("update-check")
+        .size(FOOTER_LINE, FOOTER_LINE)
+        // Into the version's trailing padding: 8 pt from its last letter.
+        .ml(-2.0)
+        .center()
+        .radius(p.k.radius.sm)
+        .role("button")
+        .label(tr("Check for updates"))
+        .help(tr("Check for updates"))
+        .help_above()
+        .child(
+            icon(&super::icons::REFRESH, CHECK_ICON)
+                .key("icon")
+                .color(p.faint())
+                .a11y_hidden(),
+        );
+    if !ready {
+        return button.disabled(true);
+    }
+    button
+        .hover(c.hover)
+        .press(c.pressed)
+        .focusable(true)
+        .focus_ring(2.0, -2.0, c.border_focus)
+        .on_press(|ui: &mut Ui| {
+            ui.update_asked = true;
+            ui.send(Request::Desktop(DesktopAction::CheckForUpdates));
+        })
+}
+
+/// The refresh glyph: small enough to sit with the version's small text.
+const CHECK_ICON: f32 = 12.0;
 
 /// Between the version/update pair and the credit: twice the air inside a
 /// group, so each reads as its own without adding a divider line.

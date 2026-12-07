@@ -84,7 +84,7 @@ fn settings_rows_follow_each_os() {
     for key in [
         "launch-at-login",
         "dock-icon",
-        "update-status",
+        "update-check",
         "screen-vocabulary",
         "learn-from-corrections",
     ] {
