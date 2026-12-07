@@ -65,23 +65,32 @@ final class ShiftStateMachineTests: XCTestCase {
         var shift = ShiftStateMachine()
         shift.shiftDown(now: 0)
         shift.shiftUp()
-        shift.shiftDown(now: 0.31)
+        shift.shiftDown(now: 0.36)
         shift.shiftUp()
         XCTAssertEqual(shift.state, .off)
     }
 
-    func testClearingAutoCapsDoesNotJumpStraightToCapsLock() {
+    func testDoubleTapFromAutoCapsLocksCapsLock() {
         var shift = ShiftStateMachine()
         shift.refreshAutoCapitalization(true)
         shift.shiftDown(now: 0)
         shift.shiftUp()
-        XCTAssertEqual(shift.state, .off, "one tap clears auto-caps without priming double-tap")
-        shift.shiftDown(now: 0.15)
+        XCTAssertEqual(shift.state, .off, "first tap clears auto-caps")
+        shift.shiftDown(now: 0.2)
         shift.shiftUp()
-        XCTAssertEqual(shift.state, .on, "tapping again turns user shift on rather than jumping to caps lock")
-        shift.shiftDown(now: 0.30)
+        XCTAssertEqual(shift.state, .locked, "quick second tap locks caps lock like iOS and Android")
+    }
+
+    func testSlowSecondTapAfterClearingAutoCapsTurnsOnOneShotShift() {
+        var shift = ShiftStateMachine()
+        shift.refreshAutoCapitalization(true)
+        shift.shiftDown(now: 0)
         shift.shiftUp()
-        XCTAssertEqual(shift.state, .locked, "double-tapping from user shift locks caps lock")
+        XCTAssertEqual(shift.state, .off)
+        shift.shiftDown(now: 0.5)
+        shift.shiftUp()
+        XCTAssertEqual(shift.state, .on, "slow second tap is one-shot user shift, not caps lock")
+        XCTAssertTrue(shift.isUserShift)
     }
 
     func testRefreshAutoCapitalizationFalsePreservesManualShift() {
@@ -128,8 +137,6 @@ final class ShiftStateMachineTests: XCTestCase {
         shift.shiftDown(now: 5)
         shift.shiftUp()
         shift.shiftDown(now: 5.1)
-        shift.shiftUp()
-        shift.shiftDown(now: 5.2)
         shift.shiftUp()
         XCTAssertEqual(shift.state, .locked)
         XCTAssertTrue(shift.isUserShift, "caps lock")

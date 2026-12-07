@@ -12,7 +12,7 @@ nonisolated enum ShiftState: Equatable, Sendable {
 /// Shift as a pure state machine. Shift changes on touch-down so a left-thumb chord
 /// (shift down, letter down) types a capital; a quick double tap locks.
 nonisolated struct ShiftStateMachine: Equatable, Sendable {
-    static let doubleTapWindow: TimeInterval = 0.3
+    static let doubleTapWindow: TimeInterval = 0.35
 
     private(set) var state: ShiftState = .off
     private(set) var isHeld = false
@@ -38,15 +38,12 @@ nonisolated struct ShiftStateMachine: Equatable, Sendable {
         if state == .locked {
             state = .off
             lastTapDown = nil
-        } else if state == .on, let last = lastTapDown, now - last < Self.doubleTapWindow {
+        } else if let last = lastTapDown, now - last < Self.doubleTapWindow {
             state = .locked
             lastTapDown = nil
-        } else if state == .off {
-            state = .on
-            lastTapDown = now
         } else {
-            state = .off
-            lastTapDown = nil
+            state = state == .off ? .on : .off
+            lastTapDown = now
         }
     }
 
