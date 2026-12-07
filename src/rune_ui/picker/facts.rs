@@ -232,7 +232,6 @@ pub(super) fn blurb(def: &ModelDefinition) -> &'static str {
         M::Qwen3Asr17B => tr("More accurate in Chinese and 29 more, and it reads your vocabulary"),
         M::QwenCleoAsr17B => tr("Egyptian Arabic, mixed with English"),
         M::IvritWhisperLargeV3Turbo => tr("Whisper, tuned for Hebrew"),
-        M::SenseVoiceSmall => tr("Chinese, Japanese, Korean and English. A small download"),
         M::UnderdogBark3Pro => tr("Parakeet, tuned for fewer wrong words in English"),
         M::UnderdogBark3Clean => tr("English, with the ums and uhs taken out"),
         M::Nemotron35Asr => tr("Writes while you talk, in 27 languages"),

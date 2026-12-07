@@ -39,7 +39,6 @@ pub enum TranscriptionModelId {
     Qwen3Asr17B,
     QwenCleoAsr17B,
     IvritWhisperLargeV3Turbo,
-    SenseVoiceSmall,
     CohereTranscribe,
     CohereTranscribe2,
     CohereTranscribe2Nano,
@@ -81,7 +80,6 @@ impl TranscriptionModelId {
             Self::Qwen3Asr17B => "qwen3_asr_1_7b",
             Self::QwenCleoAsr17B => "qwencleo_asr_1_7b",
             Self::IvritWhisperLargeV3Turbo => "ivrit_whisper_large_v3_turbo",
-            Self::SenseVoiceSmall => "sense_voice_small",
             Self::CohereTranscribe => "cohere_transcribe",
             Self::CohereTranscribe2 => "cohere_transcribe_2",
             Self::CohereTranscribe2Nano => "cohere_transcribe_2_nano",
@@ -125,7 +123,6 @@ impl FromStr for TranscriptionModelId {
             "qwen3_asr_1_7b" => Ok(Self::Qwen3Asr17B),
             "qwencleo_asr_1_7b" => Ok(Self::QwenCleoAsr17B),
             "ivrit_whisper_large_v3_turbo" => Ok(Self::IvritWhisperLargeV3Turbo),
-            "sense_voice_small" => Ok(Self::SenseVoiceSmall),
             "cohere_transcribe" => Ok(Self::CohereTranscribe),
             "cohere_transcribe_2" => Ok(Self::CohereTranscribe2),
             "cohere_transcribe_2_nano" => Ok(Self::CohereTranscribe2Nano),
@@ -250,8 +247,7 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
     use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
     use TranscriptionModelId::{
         CohereTranscribe, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, NbWhisperMedium,
-        ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B, SenseVoiceSmall,
-        WhisperLargeV3Turbo,
+        ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B, WhisperLargeV3Turbo,
     };
     let choices: &[(TranscriptionModelId, Recommendation)] = match language {
         AUTO_LANGUAGE => &[(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)],
@@ -260,11 +256,7 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
             (CohereTranscribe, MostAccurate),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
-        "zh" => &[
-            (Qwen3Asr06B, Recommended),
-            (SenseVoiceSmall, Fastest),
-            (Qwen3Asr17B, MostAccurate),
-        ],
+        "zh" => &[(Qwen3Asr06B, Recommended), (Qwen3Asr17B, MostAccurate)],
         "yue" | "ko" => &[
             (Qwen3Asr06B, Recommended),
             (WhisperLargeV3Turbo, Vocabulary),
@@ -272,10 +264,7 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
         // FLEURS Japanese test: Granite Speech 5.0 tied Whisper turbo
         // (5.04% CER against 5.02%) at 2.4 times its speed, without
         // vocabulary, so it stays unbadged (Hex's run).
-        "ja" => &[
-            (WhisperLargeV3Turbo, Recommended),
-            (SenseVoiceSmall, Fastest),
-        ],
+        "ja" => &[(WhisperLargeV3Turbo, Recommended)],
         "el" => &[
             (CohereTranscribe, Recommended),
             (WhisperLargeV3Turbo, Vocabulary),
@@ -1279,7 +1268,9 @@ mod tests {
         assert_eq!(english[1].recommendation, Recommendation::MostAccurate);
         let mandarin = choices_for_runtime("zh");
         assert_eq!(mandarin[0].model.id, TranscriptionModelId::Qwen3Asr06B);
-        assert_eq!(mandarin[1].model.id, TranscriptionModelId::SenseVoiceSmall);
+        assert_eq!(mandarin[0].recommendation, Recommendation::Recommended);
+        assert_eq!(mandarin[1].model.id, TranscriptionModelId::Qwen3Asr17B);
+        assert_eq!(mandarin[1].recommendation, Recommendation::MostAccurate);
     }
 
     #[test]
@@ -1324,11 +1315,11 @@ mod tests {
     fn only_figures_on_the_same_metric_language_and_dataset_compare() {
         use crate::transcription::model_benchmarks::ErrorMetric;
         let qwen = benchmark(&definition(TranscriptionModelId::Qwen3Asr06B)).unwrap();
-        let sensevoice = benchmark(&definition(TranscriptionModelId::SenseVoiceSmall)).unwrap();
+        let qwen_large = benchmark(&definition(TranscriptionModelId::Qwen3Asr17B)).unwrap();
         assert_eq!(qwen.rate_label(), "7.57% CER");
-        assert_eq!(sensevoice.rate_label(), "10.12% CER");
-        assert!(qwen.comparable(&sensevoice));
-        assert_eq!(sensevoice.source_revision, Some("7045d1c"));
+        assert_eq!(qwen_large.rate_label(), "7.14% CER");
+        assert!(qwen.comparable(&qwen_large));
+        assert_eq!(qwen_large.source_revision, Some("7045d1c"));
         let parakeet = benchmark(&definition(TranscriptionModelId::ParakeetV2)).unwrap();
         let cohere = benchmark(&definition(TranscriptionModelId::CohereTranscribe)).unwrap();
         assert!(
@@ -1413,12 +1404,42 @@ mod tests {
         assert_eq!(nb.local_name(), &*nb.filename);
     }
 
+    /// Every GGUF Hex downloads must carry its notice with the exact
+    /// repository and pinned revision, so a catalog addition cannot ship
+    /// undisclosed weights.
+    #[test]
+    fn third_party_notices_name_every_downloadable_artifact() {
+        let notices = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("THIRD_PARTY_NOTICES.md"),
+        )
+        .expect("THIRD_PARTY_NOTICES.md is in the repository root");
+        let artifacts = MODELS
+            .iter()
+            .filter_map(|model| match &model.runtime {
+                ModelRuntime::Gguf(artifact) => Some(artifact.as_ref()),
+                ModelRuntime::AppleSpeech => None,
+            })
+            .chain([&SPEECH_DETECTOR_ARTIFACT]);
+        for artifact in artifacts {
+            let url = format!(
+                "https://huggingface.co/{}/tree/{}",
+                artifact.repository, artifact.revision
+            );
+            assert!(
+                notices.contains(&url),
+                "{} ({}) is missing from THIRD_PARTY_NOTICES.md",
+                artifact.filename,
+                artifact.repository
+            );
+        }
+    }
+
     #[test]
     fn only_the_streaming_parakeet_artifacts_are_marked_streaming() {
         // transcribe.cpp advertises streaming for Parakeet's chunked-attention
         // (Unified English) and cache-aware (Nemotron 3.5) variants; Whisper,
-        // Qwen3-ASR, SenseVoice, Cohere, and the offline TDT checkpoints
-        // transcribe whole clips.
+        // Qwen3-ASR, Cohere, and the offline TDT checkpoints transcribe whole
+        // clips.
         let streaming = MODELS
             .iter()
             .filter(|model| model.streams)
@@ -1478,7 +1499,6 @@ mod tests {
                 TranscriptionModelId::IvritWhisperLargeV3Turbo,
                 "ivrit_whisper_large_v3_turbo",
             ),
-            (TranscriptionModelId::SenseVoiceSmall, "sense_voice_small"),
             (TranscriptionModelId::CohereTranscribe, "cohere_transcribe"),
             (
                 TranscriptionModelId::CohereTranscribe2,
@@ -1508,6 +1528,9 @@ mod tests {
             assert_eq!(serde_json::to_value(id).unwrap(), name);
         }
         assert!("unknown".parse::<TranscriptionModelId>().is_err());
+        // Removed from the catalog for its upstream licence: the wire name is
+        // unknown, so a saved choice falls back instead of blocking launch.
+        assert!("sense_voice_small".parse::<TranscriptionModelId>().is_err());
     }
 
     #[test]
@@ -1590,11 +1613,6 @@ mod tests {
                 .iter()
                 .any(|choice| choice.model.id == TranscriptionModelId::Qwen3Asr06B)
         );
-        assert!(
-            choices
-                .iter()
-                .all(|choice| choice.model.id != TranscriptionModelId::SenseVoiceSmall)
-        );
     }
 
     fn routing(language: &str) -> Vec<(TranscriptionModelId, Recommendation)> {
@@ -1608,7 +1626,7 @@ mod tests {
     fn weak_qwen_and_parakeet_languages_route_to_stronger_shipped_models() {
         use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
         use TranscriptionModelId::{
-            CohereTranscribe, ParakeetV3, Qwen3Asr06B, SenseVoiceSmall, WhisperLargeV3Turbo,
+            CohereTranscribe, ParakeetV3, Qwen3Asr06B, WhisperLargeV3Turbo,
         };
         assert_eq!(
             routing("el"),
@@ -1633,13 +1651,7 @@ mod tests {
                 [(WhisperLargeV3Turbo, Recommended), (ParakeetV3, Fastest)]
             );
         }
-        assert_eq!(
-            routing("ja"),
-            [
-                (WhisperLargeV3Turbo, Recommended),
-                (SenseVoiceSmall, Fastest)
-            ]
-        );
+        assert_eq!(routing("ja"), [(WhisperLargeV3Turbo, Recommended)]);
         assert_eq!(
             routing(AUTO_LANGUAGE),
             [(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)]
@@ -1766,11 +1778,6 @@ mod tests {
         let whisper = definition(TranscriptionModelId::WhisperLargeV3Turbo);
         assert_eq!(whisper.language_choices().len(), LANGUAGES.len());
         assert_eq!(whisper.language_choices()[0], AUTO_LANGUAGE);
-        let sensevoice = definition(TranscriptionModelId::SenseVoiceSmall);
-        assert_eq!(
-            sensevoice.language_choices(),
-            ["auto", "en", "zh", "yue", "ja", "ko"]
-        );
         for model in MODELS.iter().filter(|model| model.available()) {
             assert!(model.language_choices().contains(&model.default_language()));
             let declared = model.languages.iter().filter(|code| **code != "*");

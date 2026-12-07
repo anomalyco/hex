@@ -1041,7 +1041,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("IBM's model for seven languages, with punctuation", "IBM'in yedi dil için noktalamalı modeli"),
     ("Whisper, tuned for Norwegian by its National Library", "Ulusal Kütüphane tarafından Norveççe için ayarlanmış Whisper"),
     ("Whisper, tuned for Swedish by its National Library", "Ulusal Kütüphane tarafından İsveççe için ayarlanmış Whisper"),
-    ("Chinese, Japanese, Korean and English. A small download", "Çince, Japonca, Korece ve İngilizce. Küçük bir indirme"),
     ("Parakeet, tuned for fewer wrong words in English", "İngilizcede daha az yanlış kelime için ayarlanmış Parakeet"),
     ("English, with the ums and uhs taken out", "Eee'leri ve ııı'ları ayıklanmış İngilizce"),
     ("Writes while you talk, in 27 languages", "Siz konuşurken yazar, 27 dilde"),

@@ -103,10 +103,6 @@ const QWEN3_ASR_1_7B_RECORD: BenchmarkRecord = BenchmarkRecord {
     value: 7.14,
     ..QWEN3_ASR_RECORD
 };
-const SENSEVOICE_RECORD: BenchmarkRecord = BenchmarkRecord {
-    value: 10.12,
-    ..QWEN3_ASR_RECORD
-};
 const QWENCLEO_RECORD: BenchmarkRecord = BenchmarkRecord {
     dataset: Some("Author's Egyptian Arabic test"),
     source: Some("The model author's own evaluation"),
@@ -274,7 +270,6 @@ pub fn benchmark(model: &ModelDefinition) -> Option<BenchmarkRecord> {
     match model.id {
         TranscriptionModelId::Qwen3Asr06B => Some(QWEN3_ASR_RECORD),
         TranscriptionModelId::Qwen3Asr17B => Some(QWEN3_ASR_1_7B_RECORD),
-        TranscriptionModelId::SenseVoiceSmall => Some(SENSEVOICE_RECORD),
         TranscriptionModelId::QwenCleoAsr17B => Some(QWENCLEO_RECORD),
         TranscriptionModelId::IvritWhisperLargeV3Turbo => Some(IVRIT_WHISPER_RECORD),
         TranscriptionModelId::ParakeetUltra => Some(PARAKEET_ULTRA_RECORD),

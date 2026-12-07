@@ -18,8 +18,7 @@ use super::artifacts::{
     NEMOTRON_3_5_LOCALES, ORUKEET_ARTIFACT, PARAKEET_ULTRA_ARTIFACT,
     PARAKEET_UNIFIED_ENGLISH_ARTIFACT, PARAKEET_V2_ARTIFACT, PARAKEET_V3_ARTIFACT,
     PARAKEET_V3_LANGUAGES, QWEN_1_7B_ARTIFACT, QWEN_ARTIFACT, QWEN_LANGUAGES, QWENCLEO_ARTIFACT,
-    SENSEVOICE_ARTIFACT, UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT,
-    WHISPER_ARTIFACT,
+    UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT, WHISPER_ARTIFACT,
 };
 use super::languages::LANGUAGES;
 use super::models::TranscriptionModelId;
@@ -437,17 +436,6 @@ pub const MODELS: &[ModelDefinition] = &[
         languages: languages(&["he"]),
         accepts_language_hint: true,
         supports_language_detection: false,
-    },
-    ModelDefinition {
-        id: TranscriptionModelId::SenseVoiceSmall,
-        name: text("SenseVoice Small"),
-        realtime: "~72x",
-        word_error_rate: Some(10.11),
-        streams: false,
-        runtime: gguf(&SENSEVOICE_ARTIFACT),
-        languages: languages(&["zh", "yue", "en", "ja", "ko"]),
-        accepts_language_hint: true,
-        supports_language_detection: true,
     },
     ModelDefinition {
         id: TranscriptionModelId::CohereTranscribe,

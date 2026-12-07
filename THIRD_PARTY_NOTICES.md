@@ -1,8 +1,12 @@
 # Third-Party Notices
 
 Hex's own source is covered by the root `LICENSE`. The following notices cover
-vendored icon assets and the speech models Hex downloads under their own
-licences. Dependencies retain their respective upstream licenses.
+vendored icon assets, the speech models Hex downloads under their own licences,
+and the Rust and native components compiled into Hex's binaries. Each GGUF below
+was converted by the repository named beside it, which repackages the upstream
+weights, renaming and re-laying-out tensors, and stores them at reduced numeric
+precision (Q8_0, Q5_0, or F32 where noted); no model was retrained or fine-tuned
+by Hex. Hex downloads every model on demand and does not ship the weights.
 
 ## Parakeet Ultra
 
@@ -157,6 +161,174 @@ Notice supplied with the files:
 
 The weights are provided as-is, without warranties, as the licence states.
 
+## Parakeet Unified English
+
+NVIDIA's Parakeet Unified English 0.6B (`nvidia/parakeet-unified-en-0.6b`), the
+default English model, converted to GGUF and quantized by handy-computer.
+NVIDIA Open Model License. Hex downloads
+`parakeet-unified-en-0.6b-Q8_0.gguf` from
+https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf/tree/7e948f21b7bdbac698d3318db9d350f1096f3b6c
+and does not ship the weights.
+
+License: https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/
+
+## Parakeet v2 and v3
+
+NVIDIA's Parakeet TDT 0.6B v2 and v3 (`nvidia/parakeet-tdt-0.6b-v2` and
+`nvidia/parakeet-tdt-0.6b-v3`), converted to GGUF and quantized by
+handy-computer. Creative Commons Attribution 4.0 International (CC BY 4.0).
+Hex downloads:
+
+- `parakeet-tdt-0.6b-v2-Q8_0.gguf` from
+  https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v2-gguf/tree/07cee0616125a08ef619729bb47f40ef747e4bc4
+- `parakeet-tdt-0.6b-v3-Q8_0.gguf` from
+  https://huggingface.co/handy-computer/parakeet-tdt-0.6b-v3-gguf/tree/85ac09ea12fc4b1112fa76810059364bc6adc9de
+
+and does not ship the weights.
+
+License: https://creativecommons.org/licenses/by/4.0/legalcode.en
+
+## Whisper large-v3-turbo
+
+OpenAI's Whisper large-v3-turbo (`openai/whisper-large-v3-turbo`), converted to
+GGUF and quantized by handy-computer. The MIT License. Hex downloads
+`whisper-large-v3-turbo-Q8_0.gguf` from
+https://huggingface.co/handy-computer/whisper-large-v3-turbo-gguf/tree/d222c9f621c1128299248f2ded4d8a1820519780
+and does not ship the weights.
+
+License: https://opensource.org/license/mit
+
+## Qwen3-ASR 0.6B and 1.7B
+
+Alibaba Qwen's Qwen3-ASR 0.6B and 1.7B (`Qwen/Qwen3-ASR-0.6B` and
+`Qwen/Qwen3-ASR-1.7B`), converted to GGUF and quantized by handy-computer. The
+Apache License 2.0. Hex downloads:
+
+- `Qwen3-ASR-0.6B-Q8_0.gguf` from
+  https://huggingface.co/handy-computer/Qwen3-ASR-0.6B-gguf/tree/e4e16599b900eb0cb36e524514756bb92eb092b7
+- `Qwen3-ASR-1.7B-Q8_0.gguf` from
+  https://huggingface.co/handy-computer/Qwen3-ASR-1.7B-gguf/tree/0e0a596e3959c3f3f2ab7d443a5b6f0f4a4bba6f
+
+and does not ship the weights.
+
+License: https://www.apache.org/licenses/LICENSE-2.0
+
+## QwenCleo-ASR 1.7B
+
+Mohammed Aly's QwenCleo-ASR (`mohammedaly22/QwenCleo-ASR`), an Egyptian Arabic
+and Arabic/English code-switching fine-tune of Qwen3-ASR 1.7B, converted to GGUF
+and quantized by reomar15. The Apache License 2.0. Hex downloads
+`QwenCleo-ASR-1.7B-Q8_0.gguf` from
+https://huggingface.co/reomar15/QwenCleo-ASR-transcribe-cpp-GGUF/tree/08c66976a0496e1e3f1a88965eea123631e634fa
+and does not ship the weights.
+
+License: https://www.apache.org/licenses/LICENSE-2.0
+
+## ivrit.ai Whisper large-v3-turbo
+
+ivrit.ai's Hebrew fine-tune of Whisper large-v3-turbo
+(`ivrit-ai/whisper-large-v3-turbo`), converted to GGUF and quantized by adolan.
+The Apache License 2.0. Hex downloads `ivrit-whisper-large-v3-turbo-Q8_0.gguf`
+from
+https://huggingface.co/adolan/ivrit-whisper-large-v3-turbo-gguf/tree/a12befaff80add995ac6a8fe10cbb7f38438c7b5
+and does not ship the weights.
+
+License: https://www.apache.org/licenses/LICENSE-2.0
+
+## Cohere Transcribe
+
+Cohere's Cohere Transcribe models (`CohereLabs/cohere-transcribe-03-2026`,
+`CohereLabs/cohere-transcribe-2.0`, and `CohereLabs/cohere-transcribe-2.0-nano`),
+converted to GGUF and quantized by handy-computer. The Apache License 2.0. Hex
+downloads:
+
+- `cohere-transcribe-03-2026-Q8_0.gguf` from
+  https://huggingface.co/handy-computer/cohere-transcribe-03-2026-gguf/tree/dfa4adebb64f3076b7b6b90b721275cc069cb421
+- `cohere-transcribe-2.0-Q8_0.gguf` from
+  https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/tree/c5ee570b152bafdede71a08da15a10526d889209
+- `cohere-transcribe-2.0-nano-Q8_0.gguf` from
+  https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/tree/e964315c3683c5c767418452ccce0819f455ac11
+
+Hex does not ship the weights.
+
+License: https://www.apache.org/licenses/LICENSE-2.0
+
+## Underdog Bark 3.0 Pro and Clean
+
+Conway Research's Underdog Bark 3.0 Pro and Clean
+(`ConwayResearch/Underdog-Bark-3.0-Pro` and `-Clean`), Parakeet TDT 0.6B v3
+fine-tunes converted to GGUF and quantized by joshthomasdev. Creative Commons
+Attribution 4.0 International (CC BY 4.0). Hex downloads:
+
+- `underdog-bark-3.0-pro-Q8_0.gguf` from
+  https://huggingface.co/joshthomasdev/underdog-bark-3.0-pro-gguf/tree/5c10586263806666c0a8b4905a3346a7c679803e
+- `underdog-bark-3.0-clean-Q8_0.gguf` from
+  https://huggingface.co/joshthomasdev/underdog-bark-3.0-clean-gguf/tree/868701fd53d62c59d759ed1d79e095118f3fa7b9
+
+and does not ship the weights.
+
+License: https://creativecommons.org/licenses/by/4.0/legalcode.en
+
+## Nemotron 3.5 ASR
+
+NVIDIA's Nemotron 3.5 ASR Streaming 0.6B
+(`nvidia/nemotron-3.5-asr-streaming-0.6b`), converted to GGUF and quantized by
+handy-computer. Open Model Development Weight License 1.1 (OpenMDW-1.1). Hex
+downloads `nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf` from
+https://huggingface.co/handy-computer/nemotron-3.5-asr-streaming-0.6b-gguf/tree/53ce288f69326b415aeef030cfcb02a08a8096dd
+and does not ship the weights.
+
+License: https://openmdw.ai/license/1-1/
+
+## GigaAM v3
+
+ai-sage's GigaAM v3 e2e RNN-T (`ai-sage/GigaAM-v3`), Russian only, converted to
+GGUF and quantized by handy-computer. The MIT License. Hex downloads
+`gigaam-v3-e2e-rnnt-Q8_0.gguf` from
+https://huggingface.co/handy-computer/gigaam-v3-e2e-rnnt-gguf/tree/3efd5b39882ceadca5570a8fb9fa1a2c801d6d6d
+and does not ship the weights.
+
+License: https://opensource.org/license/mit
+
+## NB-Whisper Medium and KB-Whisper Medium
+
+The National Library of Norway's NB-Whisper Medium
+(`NbAiLab/nb-whisper-medium`) and the National Library of Sweden's KB-Whisper
+Medium (`KBLab/kb-whisper-medium`), Whisper medium fine-tunes for Norwegian and
+Swedish. Both repositories publish whisper.cpp Q5_0 files, which Hex downloads
+unchanged. The Apache License 2.0. Hex downloads:
+
+- `ggml-model-q5_0.bin` from
+  https://huggingface.co/NbAiLab/nb-whisper-medium/tree/0ed074d5985bd56ca4140159a9dbffbc3fb5117e
+- `ggml-model-q5_0.bin` from
+  https://huggingface.co/KBLab/kb-whisper-medium/tree/0abe10b9d7f75d0902656e5c06c5c4d549604dc5
+  (stored as `kb-whisper-medium-q5_0.bin`)
+
+and does not ship the weights.
+
+License: https://www.apache.org/licenses/LICENSE-2.0
+
+## Granite Speech 5.0
+
+IBM's Granite Speech 5.0 470M TurboCTC
+(`ibm-granite/granite-speech-5.0-470m-turboctc`), the multilingual release,
+converted to GGUF and quantized by 17slever17. The Apache License 2.0. Hex
+downloads `granite-speech-5.0-470m-turboctc-multilingual-Q8_0.gguf` from
+https://huggingface.co/17slever17/granite-speech-5.0-470m-turboctc-multilingual-GGUF/tree/62f64d9d5ad35989b06caf199cafe7155944a22b
+and does not ship the weights.
+
+License: https://www.apache.org/licenses/LICENSE-2.0
+
+## Silero VAD v6.2
+
+Silero VAD v6.2 by Silero (`snakers4/silero-vad`), converted to GGUF by
+handy-computer. The MIT License. Hex downloads `silero-vad-v6.2-F32.gguf` from
+https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/tree/a9b2d61c20ae4ddf3644edb34969e8185a485448
+with every speech model, so dictation and meetings can skip audio with no
+speech; it does not ship the weights.
+
+License: https://opensource.org/license/mit
+
 ## Cleanup Tagger
 
 Hex's cleanup tagger (`CleanupTaggerV3.1`) is Hex's own model, fine-tuned from
@@ -182,6 +354,89 @@ Speaker names is on; it does not ship the weights, and speaker embeddings live
 only in memory for a single meeting.
 
 License: https://www.apache.org/licenses/LICENSE-2.0
+
+## Compiled Rust And Native Third-Party Components
+
+Hex's binaries link the Rust crates locked in `Cargo.lock` and the native
+libraries below. Each keeps its own license. The MIT License text is reproduced
+under Lucide And Feather above.
+
+### MPL-2.0 Crates
+
+The locked dependency graph contains these packages that declare MPL-2.0.
+Section 3.2 of the Mozilla Public License 2.0 makes the source of each available
+from its crates.io page, which serves the published source and links the
+upstream repository (`termina` is dual-licensed MIT or MPL-2.0):
+
+| Crate | Version | Source |
+|-------|---------|--------|
+| `option-ext` | 0.2.0 | https://crates.io/crates/option-ext |
+| `opuscule` | 0.2.2 | https://crates.io/crates/opuscule |
+| `spellbook` | 0.4.2 | https://crates.io/crates/spellbook |
+| `symphonia` | 0.5.5 | https://crates.io/crates/symphonia |
+| `symphonia-bundle-flac` | 0.5.5 | https://crates.io/crates/symphonia-bundle-flac |
+| `symphonia-bundle-mp3` | 0.5.5 | https://crates.io/crates/symphonia-bundle-mp3 |
+| `symphonia-codec-aac` | 0.5.5 | https://crates.io/crates/symphonia-codec-aac |
+| `symphonia-codec-alac` | 0.5.5 | https://crates.io/crates/symphonia-codec-alac |
+| `symphonia-codec-pcm` | 0.5.5 | https://crates.io/crates/symphonia-codec-pcm |
+| `symphonia-codec-vorbis` | 0.5.5 | https://crates.io/crates/symphonia-codec-vorbis |
+| `symphonia-core` | 0.5.5 | https://crates.io/crates/symphonia-core |
+| `symphonia-format-caf` | 0.5.5 | https://crates.io/crates/symphonia-format-caf |
+| `symphonia-format-isomp4` | 0.5.5 | https://crates.io/crates/symphonia-format-isomp4 |
+| `symphonia-format-mkv` | 0.5.5 | https://crates.io/crates/symphonia-format-mkv |
+| `symphonia-format-ogg` | 0.5.5 | https://crates.io/crates/symphonia-format-ogg |
+| `symphonia-format-riff` | 0.5.5 | https://crates.io/crates/symphonia-format-riff |
+| `symphonia-metadata` | 0.5.5 | https://crates.io/crates/symphonia-metadata |
+| `symphonia-utils-xiph` | 0.5.5 | https://crates.io/crates/symphonia-utils-xiph |
+| `termina` | 0.3.3 | https://crates.io/crates/termina |
+
+License: https://www.mozilla.org/en-US/MPL/2.0/
+
+### Native Libraries
+
+- `transcribe.cpp` 0.6.0 (MIT), pinned at
+  https://github.com/anomalyco/transcribe.cpp/tree/5c01a045f55ba0068b61f1a82a2628aa7bf8919f:
+  the speech engine behind every GGUF model, statically linked through the
+  `transcribe-cpp` and `transcribe-cpp-sys` crates. It vendors ggml (MIT), the
+  Silero VAD runtime code (MIT), and miniz (MIT); its `THIRD-PARTY-LICENSES.md`
+  is the authority for those terms. The Silero VAD weights Hex downloads are a
+  separate GGUF, covered above.
+- `libwebp` 1.3.1 (BSD-3-Clause), statically linked through `libwebp-sys` 0.9.6
+  and the `webp` crate for WebP screenshots:
+
+```
+Copyright (c) 2010, Google Inc. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+  * Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+
+  * Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in
+    the documentation and/or other materials provided with the
+    distribution.
+
+  * Neither the name of Google nor the names of its contributors may
+    be used to endorse or promote products derived from this software
+    without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+Upstream: https://chromium.googlesource.com/webm/libwebp
 
 ## Wayland Input Method Protocol
 
