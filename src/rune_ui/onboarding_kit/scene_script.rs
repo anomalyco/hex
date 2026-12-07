@@ -4,9 +4,9 @@
 //!
 //! [`parse`] reports every mistake with its line number. Renders pick a
 //! scene with `HEX_ONBOARDING_SCENE` (a path) or `HEX_ONBOARDING_VARIANT`
-//! (`A`, `B`, `C`, `C+`); everyone else gets `default.scene`. Test and
-//! debug builds (`hex_dev_onboarding`) also switch scenes as they run, from
-//! the first run's replay strip.
+//! (`C`, `C+`); everyone else gets `default.scene`. Test and debug builds
+//! (`hex_dev_onboarding`) also switch scenes as they run, from the first
+//! run's replay strip.
 
 use std::fmt;
 use std::sync::OnceLock;
@@ -15,20 +15,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::fixture::{ANSWER_JAY, Take};
 use super::typing::Glyph;
 
-/// Every bundled scene, by file name. A and B swear, so only test and
-/// debug builds carry them.
-#[cfg(hex_dev_onboarding)]
-pub(crate) const SCENES: &[(&str, &str)] = &[
-    ("default.scene", include_str!("scenes/default.scene")),
-    (
-        "A-incontinence.scene",
-        include_str!("scenes/A-incontinence.scene"),
-    ),
-    ("B-dirty.scene", include_str!("scenes/B-dirty.scene")),
-    ("C-v3.scene", include_str!("scenes/C-v3.scene")),
-    ("C-plus.scene", include_str!("scenes/C-plus.scene")),
-];
-#[cfg(not(hex_dev_onboarding))]
+/// Every bundled scene, by file name.
 pub(crate) const SCENES: &[(&str, &str)] = &[
     ("default.scene", include_str!("scenes/default.scene")),
     ("C-v3.scene", include_str!("scenes/C-v3.scene")),
@@ -301,8 +288,6 @@ impl Script<'static> {
                 }
             }
             let name = match std::env::var("HEX_ONBOARDING_VARIANT").as_deref() {
-                Ok("A" | "a" | "incontinence") => "A-incontinence.scene",
-                Ok("B" | "b" | "dirty") => "B-dirty.scene",
                 Ok("C" | "c" | "v3") => "C-v3.scene",
                 Ok("C+" | "c+" | "C-plus" | "plus") => "C-plus.scene",
                 _ => "default.scene",
@@ -906,7 +891,7 @@ impl<'a> Parser<'a> {
                     .split_once("->")
                     .map(|(a, b)| (a.trim(), b.trim()))
                     .filter(|(a, b)| !a.is_empty() && !b.is_empty())
-                    .ok_or("`autocorrect` looks like `autocorrect inconvience -> incontinence`")?;
+                    .ok_or("`autocorrect` looks like `autocorrect definately -> definitely`")?;
                 let Some(at) = self.draft.rfind(from) else {
                     return Err(format!("`{from}` isn't in the draft `{}`", self.draft));
                 };

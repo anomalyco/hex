@@ -344,13 +344,10 @@ mod tests {
         }
     }
 
-    /// The swearing scenes are the only long payoff, and only test and debug
-    /// builds carry them: a release build has nothing to plan here.
-    #[cfg(hex_dev_onboarding)]
     #[test]
     fn the_cheers_cascade_and_the_effects_follow() {
         let t = Timing::default();
-        let beats = HexBeats::plan(leaked("A-incontinence.scene"), 2.0, &t);
+        let beats = HexBeats::plan(leaked("C-plus.scene"), 2.0, &t);
         let replies: Vec<f64> = beats
             .lines
             .iter()
@@ -361,7 +358,7 @@ mod tests {
         assert!((replies[1] - replies[0] - t.cheer).abs() < 1e-9);
         assert!(beats.dots.is_some_and(|(_, until)| until == replies[0]));
         assert!(beats.taps.iter().all(|&(at, _)| at > beats.send));
-        assert_eq!(beats.title(beats.done, "Launch Room"), "Bow Before You");
+        assert_eq!(beats.title(beats.done, "Launch Room"), "Ready, Not Dead");
         let [(confetti, Effect::Confetti), (fireworks, Effect::Fireworks)] = beats.effects[..]
         else {
             panic!("{:?}", beats.effects);
