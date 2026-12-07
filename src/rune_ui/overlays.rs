@@ -40,7 +40,4 @@ pub(crate) enum Menu {
     Pick(&'static str),
     /// A detected call provider's policy, by its row.
     Call(usize),
-    /// A saved Annotate auto-send rule's destination menu, by its row.
-    #[cfg(hex_capture)]
-    RoutingRule(usize),
 }
