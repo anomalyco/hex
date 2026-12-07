@@ -5,10 +5,17 @@ import Foundation
 nonisolated struct TypingLMSnapshot: Sendable {
     /// The left context the odds are for (`TypingLMContext.key`).
     let contextKey: String
+    /// Inference duration of the boundary prefetch that produced this snapshot, in ms.
+    let prefetchMS: Double?
     private let lookup: @Sendable (_ word: String, _ rarity: Double?) -> Double?
 
-    init(contextKey: String, lookup: @escaping @Sendable (_ word: String, _ rarity: Double?) -> Double?) {
+    init(
+        contextKey: String,
+        prefetchMS: Double? = nil,
+        lookup: @escaping @Sendable (_ word: String, _ rarity: Double?) -> Double?
+    ) {
         self.contextKey = contextKey
+        self.prefetchMS = prefetchMS
         self.lookup = lookup
     }
 
@@ -75,6 +82,31 @@ nonisolated protocol TypingLMScoring: AnyObject, Sendable {
     )
     /// Forgets the odds it holds (the keyboard hid, or the field is one it must not read).
     func clearPrefetch()
+    /// Duration in ms of the last completed boundary prefetch (read only while typing logs record).
+    var lastPrefetchMS: Double? { get }
+    /// Non-blocking snapshot lookup status for `leftContext` (read only while typing logs record).
+    func lookupState(leftContext: String) -> TypingLMLookupState
+}
+
+/// Non-blocking neural LM state written as `lm_state` on forward `autocorrect` typing log lines.
+nonisolated enum TypingLMLookupState: String, Equatable, Sendable {
+    case off
+    case unloaded
+    case word0
+    case stale
+    case notReady = "not_ready"
+    case multiToken = "multi_token"
+    case hit
+}
+
+extension TypingLMScoring {
+    var lastPrefetchMS: Double? { nil }
+
+    func lookupState(leftContext: String) -> TypingLMLookupState {
+        let key = TypingLMContext.key(leftContext)
+        if key.isEmpty { return .word0 }
+        return snapshot(leftContext: leftContext) != nil ? .hit : .notReady
+    }
 }
 
 /// How the decoder weighs the neural model's odds against the typing model's.

@@ -14,6 +14,48 @@ import Foundation
 /// never takes a correction away: one the typing model alone would make stands unless the
 /// neural model itself objects (`neuralAllows`, `TypingDecoder.decide`).
 extension TypingDecoder {
+    /// Non-blocking neural diagnostic captured only when `recordsNeuralDiagnostic` is true
+    /// (opt-in typing logs). Never alters scoring or the chosen replacement.
+    struct NeuralDiagnostic: Equatable, Sendable {
+        /// True when the snapshot had single-token odds for this decision's frame and chosen word
+        /// (or altered the chosen word via another single-token candidate).
+        var scored: Bool
+        /// Boundary prefetch inference duration in ms, when reported by the snapshot.
+        var prefetchMS: Double?
+        /// `ln P(chosen) - ln P(typed)` in nats when both have single-token odds.
+        var deltaLogProb: Double?
+        /// Final replacement chosen with neural scoring (`nil` if kept literal).
+        var chosen: String?
+        /// Replacement `.hextm` alone would have chosen without neural odds or `neuralAllows`.
+        var bigramPick: String?
+    }
+
+    func makeNeuralDiagnostic(
+        neural: TypingLMSnapshot,
+        frame: NeuralFrame?,
+        replacement: String?,
+        bigramPick: String?,
+        neuralApplied: Bool
+    ) -> NeuralDiagnostic {
+        let chosenLogProb = replacement.flatMap { word in
+            word.contains(" ") ? nil : neuralOdds(of: word, in: neural)
+        }
+        let changed = replacement?.lowercased() != bigramPick?.lowercased()
+        let scored = frame != nil && (chosenLogProb != nil || (neuralApplied && changed))
+        let delta: Double? = if let chosenLogProb, let literalLogProb = frame?.literalLogProb {
+            chosenLogProb - literalLogProb
+        } else {
+            nil
+        }
+        return NeuralDiagnostic(
+            scored: scored,
+            prefetchMS: neural.prefetchMS,
+            deltaLogProb: delta,
+            chosen: replacement,
+            bigramPick: bigramPick
+        )
+    }
+
     /// One decision's view of the neural model.
     struct NeuralFrame: Sendable {
         let snapshot: TypingLMSnapshot

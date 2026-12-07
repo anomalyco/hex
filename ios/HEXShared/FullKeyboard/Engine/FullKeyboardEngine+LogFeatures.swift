@@ -35,4 +35,52 @@ extension FullKeyboardEngine {
             TypingLogField("partnerLanguage", .text(autocorrect.partner?.language.rawValue)),
         ]
     }
+
+    /// Neural LM decision telemetry for a forward `autocorrect` edit. Returns `[]` while logging is off.
+    func forwardLMFields(before leftContext: String, replacement: String, sureOnly: Bool) -> [TypingLogField] {
+        guard typingLog != nil else { return [] }
+        guard !sureOnly, autocorrect.typingLMReadsField, let typingLM = autocorrect.typingLM else {
+            return [
+                TypingLogField("lm_state", .string(TypingLMLookupState.off.rawValue)),
+                TypingLogField("lm_changed_pick", .bool(false)),
+            ]
+        }
+        let lookup = typingLM.lookupState(leftContext: leftContext)
+        guard lookup == .hit else {
+            return [
+                TypingLogField("lm_state", .string(lookup.rawValue)),
+                TypingLogField("lm_changed_pick", .bool(false)),
+            ]
+        }
+        guard let diagnostic = autocorrect.lastFixNeuralDiagnostic else {
+            var fields = [TypingLogField("lm_state", .string(TypingLMLookupState.off.rawValue))]
+            if let ms = typingLM.lastPrefetchMS {
+                fields.append(TypingLogField("lm_ms", .number(ms, places: 2)))
+            }
+            fields.append(TypingLogField("lm_changed_pick", .bool(false)))
+            return fields
+        }
+        guard diagnostic.scored else {
+            var fields = [TypingLogField("lm_state", .string(TypingLMLookupState.multiToken.rawValue))]
+            if let ms = diagnostic.prefetchMS ?? typingLM.lastPrefetchMS {
+                fields.append(TypingLogField("lm_ms", .number(ms, places: 2)))
+            }
+            fields.append(TypingLogField("lm_changed_pick", .bool(false)))
+            return fields
+        }
+        var fields = [TypingLogField("lm_state", .string(TypingLMLookupState.hit.rawValue))]
+        if let ms = diagnostic.prefetchMS ?? typingLM.lastPrefetchMS {
+            fields.append(TypingLogField("lm_ms", .number(ms, places: 2)))
+        }
+        if let delta = diagnostic.deltaLogProb {
+            fields.append(TypingLogField("lm_delta", .number(delta, places: 2)))
+        }
+        let chosen = (diagnostic.chosen ?? replacement).lowercased()
+        let changed = chosen != diagnostic.bigramPick?.lowercased()
+        fields.append(TypingLogField("lm_changed_pick", .bool(changed)))
+        if changed {
+            fields.append(TypingLogField("bigram_pick", .string(diagnostic.bigramPick ?? "<none>")))
+        }
+        return fields
+    }
 }

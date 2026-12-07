@@ -481,6 +481,8 @@ nonisolated struct TypingDecoder: Sendable {
         /// missed-space fallback that costs more than the flat cost of a word nothing knows.
         var readings: [Reading]
         var literalCost: Double
+        /// Populated only while opt-in typing logs are recording (`recordsNeuralDiagnostic`).
+        var neuralDiagnostic: NeuralDiagnostic? = nil
     }
 
     /// Model words and two-word readings never offered (`OffensiveWords`): still scored as
@@ -529,6 +531,8 @@ nonisolated struct TypingDecoder: Sendable {
     /// Labs › Smart context autocorrect: the neural model's odds for the word being typed,
     /// when they are ready (`TypingDecoder+NeuralLM`). Nil decides as without it.
     var neural: TypingLMSnapshot?
+    /// When true (only while opt-in typing logs record), populates `Decision.neuralDiagnostic`.
+    var recordsNeuralDiagnostic = false
 
     /// Learn how I type's average tap offsets (in keycap widths and heights) as points, for
     /// letters with 20 taps or more, shrunk toward the centre while there are few.
@@ -612,7 +616,7 @@ nonisolated struct TypingDecoder: Sendable {
             }
         }
         /// The best of `list`, when it clears what you typed by its margin.
-        func choice(_ list: [Reading]) -> String? {
+        func choice(_ list: [Reading], checkNeural: Bool = true) -> String? {
             guard let best = list.first else { return nil }
             let accentOnly = Self.withoutAccents(best.text.lowercased()) == Self.withoutAccents(typed)
             var margin = isKnownWord ? parameters.validMargin : parameters.autoMargin
@@ -626,10 +630,11 @@ nonisolated struct TypingDecoder: Sendable {
                 // Two nearly tied rewrites of an already-valid word need slightly clearer evidence.
                 margin += 0.75
             }
-            return literalCost - best.cost >= margin && neuralAllows(best.text, accentOnly: accentOnly, frame: frame) ? best.text : nil
+            return literalCost - best.cost >= margin && (!checkNeural || neuralAllows(best.text, accentOnly: accentOnly, frame: frame)) ? best.text : nil
         }
         let every = readings
         readings = ranked(every)
+        let blendedRanked = recordsNeuralDiagnostic && neural != nil ? readings : []
         var replacement = choice(readings)
         if replacement == nil, !neuralShare.isEmpty {
             // Mixing the two models never takes a correction away: one the typing model alone
@@ -657,7 +662,28 @@ nonisolated struct TypingDecoder: Sendable {
                 readings.insert(fallback, at: 0)
             }
         }
-        return Decision(replacement: replacement, readings: Array(readings.prefix(3)), literalCost: literalCost)
+        let diagnostic: NeuralDiagnostic?
+        if recordsNeuralDiagnostic, let neural {
+            let aloneReadings = neuralShare.isEmpty
+                ? blendedRanked
+                : ranked(every.map { Reading(text: $0.text, cost: $0.cost - (neuralShare[$0.text] ?? 0)) })
+            var bigramPick = choice(aloneReadings, checkNeural: false)
+            if bigramPick == nil, literalIndex == nil, !literalIsValid, !literalIsYours,
+               model.language != "de", parameters.splits, letters.count >= 5,
+               let fallback = missedSpaceReading(costs: costs, letters: letters, prev: prev, literalCost: literalCost) {
+                let best = aloneReadings.first
+                if best == nil || fallback.cost <= best!.cost || best!.text.lowercased() == fallback.text.lowercased() {
+                    bigramPick = fallback.text
+                }
+            }
+            diagnostic = makeNeuralDiagnostic(
+                neural: neural, frame: frame, replacement: replacement, bigramPick: bigramPick,
+                neuralApplied: !neuralShare.isEmpty
+            )
+        } else {
+            diagnostic = nil
+        }
+        return Decision(replacement: replacement, readings: Array(readings.prefix(3)), literalCost: literalCost, neuralDiagnostic: diagnostic)
     }
 
     /// The text with acute, grave, circumflex and diaeresis marks removed (é -> e, ü -> u),

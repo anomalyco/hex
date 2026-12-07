@@ -9,7 +9,9 @@ sees: every touch with its position and timing, the key it pressed, what that
 did to the text, the text around the cursor, and dictations. They are for
 testing and training keyboard prediction and per-user touch models on a Mac.
 Nothing is sent anywhere; Privacy › Advanced › Typing logs shares a day's file (or
-all of them) through the share sheet, for example by AirDrop.
+all of them) through the share sheet, for example by AirDrop, plus a secondary
+**Share diagnostic log** row when `keyboard-capture-probe.log` exists in the App Group
+(model load and memory events only; no typed text).
 
 Once per App Group, the app and the keyboard turn it off at launch for anyone who
 had it on (`migrations.typingLogsOff.v1`, `TypingLogSettings.turnOffOnce`). The
@@ -87,9 +89,16 @@ The keyboard appeared (`trigger`: `appear`), the field changed while it showed
   (`iOS 26.1`), `version` and `build` of Hex, `locale`, `languages` (first
   four preferred), `keyboardLanguage` (the keyboard's `primaryLanguage`),
   `inputMode` (the field's input mode language), `fullAccess`.
-- `settings`: `autocorrect` (Hex's), `spatialAutocorrect`, `key_popups`, `haptics`, `learnHowIType`, `cleanupTagger`,
+- `settings`: `autocorrect` (Hex's), `spatialAutocorrect`, `swipeTyping`, `emoji`,
+  `emojiSuggestions`, `key_popups`, `haptics`, `learnHowIType`, `cleanupTagger`,
   `hexKeyPlacement`, `dictationLanguage` (BCP 47, or `automatic`), `keyboardLayout`
-  (`en`/`nb`/`es`/`de`, empty for the dictation bar), `style` (dictation style).
+  (`en`/`nb`/`es`/`de`, empty for the dictation bar), `style` (dictation style),
+  `adaptiveTouch` (effective enabled flag), `adaptiveTouchActive` (whether personal
+  centers are currently engaged), `adaptiveTouchHitTest` (Shift key targets),
+  `smartContextAutocorrect`, `smartContextModelInstalled`, `smartContextState`
+  (`loaded`/`loading`/`unloaded`/`yielded`/`ineligible` or a `KeyboardNeuralLM.Reason`
+  such as `notInstalled`/`shortOfMemory`/`memoryWarning`/`notOnNeuralEngine`/`loadFailed`/`loadInterrupted`),
+  `keyboardAvailMB` (instant integer MB headroom from `os_proc_available_memory`, `0` when unlimited).
 
 A `context` line follows at once with the text already in the field.
 
@@ -183,7 +192,7 @@ cursor, for every `edit` (and `dictation`) line remove `deleted` (a string;
 | `insert` | `inserted`, `src`: `key` (a character or space), `accent` (long-press pick), `slide` (hold 123, slide, let go), `flick` (a docked iPad key pulled down: the character over its letter), `bar` (the dictation bar's space) |
 | `delete` | `deleted` (the character), `src`: `key` (on press), `repeat` (held, 75 ms), `repeat_fast` (after 0.85 s, two at a time), `bar`, `selection` (Two-thumb selection's Delete), `selection_cut`, `selection_dictate` (its Dictate, when the dictation's words arrive and replace the range; `deletedCount` when the range is longer than 80 characters) |
 | `delete_word` | `deleted`, `src`: `repeat_word` (held past 1.4 s) |
-| `autocorrect` | `from`, `to`, `deleted` (= `from`), `inserted` (`to` + space). Applied on space. |
+| `autocorrect` | `from`, `to`, `deleted` (= `from`), `inserted` (`to` + space). Applied on space (or `src: "context_model"` for retroactive neural repair). Forward edits also carry `lm_state` (`off`/`unloaded`/`word0`/`stale`/`not_ready`/`multi_token`/`hit`), `lm_ms` (prefetch ms, 2 decimals, when available), `lm_delta` (`ln P(to) - ln P(from)` in nats, 2 decimals, on `hit` when both have single-token odds), `lm_changed_pick` (bool), and `bigram_pick` (only when `lm_changed_pick` is true; `.hextm`'s own pick or `"<none>"`). Retroactive `context_model` edits also carry `lm_ms` (clause rescore ms) and `lm_delta` (raw clause `Δ log P` in nats). |
 | `autocorrect_undo` | `deleted` (the correction, without its space or mark), `inserted` (what was typed), `src`: `strip`. The strip's revert, offered once delete took the correction's space or mark (or the cursor came back to its end), put back what was typed. |
 | `suggestion` | `slot` (0 left, 1 centre, 2 right), `text` (as shown), `deleted` (the word being typed), `inserted` (the replacement + space), `candidates` (as in `candidates`) |
 | `double_space_period` | `deleted`: `" "`, `inserted`: `". "` |
@@ -250,7 +259,10 @@ Taps that aren't text: `action`:
   `dictation_stop` (`from: hex_key_release` when lifting a push-to-talk hold
   ends it), `dictation_cancel`;
 - `next_keyboard` (strip chip), `globe`, `undo_dictation` (`applied: false` when
-  the text had changed), `touches_cancelled` (`count`).
+  the text had changed), `touches_cancelled` (`count`);
+- `typing_model` (`state`: `loaded`, `not_loaded`, `memory_warning`, `yield_dictation`,
+  or `resume_dictation`; optional `reason` on failure/warning, `load_ms` on `loaded`,
+  and `avail_mb`; zero typed text).
 
 ### `dictation`
 

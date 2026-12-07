@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import Foundation
 import UIKit
 
@@ -308,6 +309,33 @@ nonisolated struct TypingLogSessionInfo: Sendable {
             TypingLogField("inputMode", .text(inputMode)),
             TypingLogField("fullAccess", .bool(fullAccess)),
             TypingLogField("settings", .object(settings)),
+        ]
+    }
+
+    /// Instant process memory headroom in whole megabytes (`0` when unlimited, e.g. simulator).
+    static var availableMemoryMB: Int {
+        Int(os_proc_available_memory()) / TypingLMBudget.megabyte
+    }
+
+    /// Adaptive touch and Smart context autocorrect fields appended to `session_start.settings`.
+    static func adaptiveAndSmartContextSettings(
+        adaptiveTouch: Bool,
+        adaptiveTouchActive: Bool,
+        adaptiveTouchHitTest: Bool,
+        smartContextAutocorrect: Bool,
+        smartContextModelInstalled: Bool,
+        smartContextEligible: Bool,
+        smartContextStatus: KeyboardNeuralLM.Status,
+        keyboardAvailMB: Int = availableMemoryMB
+    ) -> [TypingLogField] {
+        [
+            TypingLogField("adaptiveTouch", .bool(adaptiveTouch)),
+            TypingLogField("adaptiveTouchActive", .bool(adaptiveTouchActive)),
+            TypingLogField("adaptiveTouchHitTest", .bool(adaptiveTouchHitTest)),
+            TypingLogField("smartContextAutocorrect", .bool(smartContextAutocorrect)),
+            TypingLogField("smartContextModelInstalled", .bool(smartContextModelInstalled)),
+            TypingLogField("smartContextState", .string(smartContextEligible ? smartContextStatus.logName : "ineligible")),
+            TypingLogField("keyboardAvailMB", .int(keyboardAvailMB)),
         ]
     }
 

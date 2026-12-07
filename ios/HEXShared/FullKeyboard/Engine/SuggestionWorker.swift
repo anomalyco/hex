@@ -75,6 +75,7 @@ nonisolated struct SuggestionSearch: Sendable {
                 result?.replacement = decision(at: baseline)?.replacement
             }
         }
+        if let chosen = result?.replacement { result?.neuralDiagnostic?.chosen = chosen } else { result?.neuralDiagnostic?.chosen = nil }
         return result
     }
 }

@@ -321,6 +321,23 @@ final class TypingLogger {
         emit("ui", [TypingLogField("action", .string(action))] + fields)
     }
 
+    /// Subscribes `logger` to `typing_model` lifecycle events while recording, or clears the
+    /// observer when nil or skipped. Runs synchronously when already on the main thread so a
+    /// `memory_warning` event lands before an immediate `flush()`.
+    static func observeTypingModel(_ logger: TypingLogger?, on model: KeyboardNeuralLM) {
+        guard let logger, logger.isRecording else {
+            model.setLifecycleObserver(nil)
+            return
+        }
+        model.setLifecycleObserver { [weak logger] event in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { logger?.ui("typing_model", event.logFields) }
+            } else {
+                Task { @MainActor in logger?.ui("typing_model", event.logFields) }
+            }
+        }
+    }
+
     /// The suggestions the strip shows. Written lazily: before the next touch goes down,
     /// with a pick, or when the session ends, so a line is what was on screen.
     func suggestionsChanged(_ suggestions: [KeyboardSuggestion]) {
