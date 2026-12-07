@@ -983,6 +983,7 @@ final class KeyboardViewController: UIInputViewController {
         syncLocalDictationAvailability(access: effectiveFullAccess)
 
         guard effectiveFullAccess else {
+            localDictation.endWarmDucking()
             viewModel.applyBridgeState(
                 hasFullAccess: false,
                 snapshot: .offline,
@@ -1005,6 +1006,9 @@ final class KeyboardViewController: UIInputViewController {
         localDictation.healIfStalled(now: now)
         let localSnapshot = localDictation.snapshot(now: now)
         let appSnapshot = bridge.snapshot()
+        localDictation.syncWarmDucking(snapshot: appSnapshot,
+            eligible: isShown && !isRetired && viewModel.pendingCommand?.kind != .stop
+                && viewModel.pendingCommand?.kind != .cancel, now: now)
         let snap = localSnapshot ?? appSnapshot
         if let timeline = warmStartTimeline, timeline.observe(snap, now: now) { warmStartTimeline = nil }
         var insertedResult = false
@@ -1405,6 +1409,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func stopWarmDictation() {
+        localDictation.endWarmDucking()
         let now = Date().timeIntervalSince1970
         guard let jobID = viewModel.currentSnapshot.jobID ?? viewModel.pendingCommand?.jobID else { return }
         viewModel.setPendingCommand(
@@ -1416,6 +1421,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func cancelWarmDictation() {
+        localDictation.endWarmDucking()
         let now = Date().timeIntervalSince1970
         guard let jobID = viewModel.currentSnapshot.jobID ?? viewModel.pendingCommand?.jobID else { return }
         viewModel.setPendingCommand(

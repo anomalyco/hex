@@ -120,7 +120,7 @@ struct HEXMobileApp: App {
             }
             dictation.handleKeyboardLaunch(request)
         }
-        .onChange(of: scenePhase) { _, phase in
+        .onChange(of: scenePhase, initial: true) { _, phase in
             if phase == .background {
                 // The next open counts as plain again unless a link comes with it.
                 WhatsNew.openedByLink = false

@@ -32,6 +32,9 @@ extension ActiveAudioCapture {
 @MainActor
 protocol AudioManaging: AnyObject {
     var isKeepaliveRunning: Bool { get }
+    var recordPermission: AVAudioApplication.recordPermission { get }
+    var delegatesLowerAudioToKeyboard: Bool { get set }
+    var appDucksOtherAudio: Bool { get }
     var sessionNeedsDeactivationToRestoreOtherAudio: Bool { get }
     var onSystemEvent: ((AudioSystemEvent) -> Void)? { get set }
     var onUnexpectedCaptureEnd: ((URL, Bool) -> Void)? { get set }
@@ -46,6 +49,9 @@ protocol AudioManaging: AnyObject {
 }
 
 extension AudioManaging {
+    var recordPermission: AVAudioApplication.recordPermission { AVAudioApplication.shared.recordPermission }
+    var delegatesLowerAudioToKeyboard: Bool { get { false } set {} }
+    var appDucksOtherAudio: Bool { false }
     var sessionNeedsDeactivationToRestoreOtherAudio: Bool { false }
 }
 
@@ -155,6 +161,11 @@ final class SystemAudioManager: AudioManaging {
     private var suppressedAlertInterruptions = false
     private var activeCaptureToken: UInt64 = 0
     private var sessionActive = false
+    var delegatesLowerAudioToKeyboard = false
+    var appDucksOtherAudio: Bool {
+        sessionActive && (session.categoryOptions.contains(.duckOthers)
+            || !session.categoryOptions.contains(.mixWithOthers))
+    }
 
     var sessionNeedsDeactivationToRestoreOtherAudio: Bool {
         sessionActive && (
@@ -344,7 +355,7 @@ final class SystemAudioManager: AudioManaging {
 
     /// The default capture and every idle keepalive mix with other audio. Labs › While
     /// dictating changes only active capture; restoration deactivates before idle mixing.
-    /// This policy lives in HEXMobile, never in the keyboard's category options.
+    /// Background keyboard Lower audio is asserted by the foreground extension.
     ///
     /// A dictation records from Settings › Microphone's input for this route
     /// (`MicrophoneRoute.capture`): with Automatic (the default) a wired headset's
@@ -371,6 +382,11 @@ final class SystemAudioManager: AudioManaging {
     /// ("can't stop others because it is in the background"), so a warm session's dictation
     /// failed with "Another app is using audio" (cannotInterruptOthers, TestFlight build 129).
     func configureAudioSession(recordingFrom choice: MicrophoneChoice?) throws {
+        // A foreground keyboard owns Lower audio for its background capture. Preserve the
+        // entire live warm route: even an unchanged setCategory can fail on iOS 27.
+        let delegated = choice != nil && delegatesLowerAudioToKeyboard && whileDictating.behavior == .lowerAudio
+        if delegated && sessionActive { return }
+        let choice = delegated ? nil : choice
         if choice == nil, sessionNeedsDeactivationToRestoreOtherAudio {
             try releaseSession()
         }
@@ -468,7 +484,7 @@ final class SystemAudioManager: AudioManaging {
         try? session.prefer(input)
     }
 
-    /// Kept in the app target: no caller in HEXKeyboard can enable this policy.
+    /// The app's own capture policy, including background system-intent recordings.
     private func captureOptions(
         _ base: AVAudioSession.CategoryOptions,
         behavior: WhileDictatingAudioBehavior
