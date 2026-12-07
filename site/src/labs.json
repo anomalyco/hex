@@ -40,6 +40,19 @@
       "title": "Failure notices"
     },
     {
+      "added": "2026-12-07",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "rewrite-skipped-notices",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "When a mode's OpenCode rewrite is skipped, show why next to the small recording indicator (Dictation HUD)",
+      "title": "Rewrite skipped notices"
+    },
+    {
       "added": "2026-11-07",
       "group": "dictation",
       "groupTitle": "Dictation",

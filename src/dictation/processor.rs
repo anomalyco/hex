@@ -757,6 +757,14 @@ impl Profiles {
                 "dictation post-processing failed; pasting the corrected transcript"
             ),
         }
+        // Labs › Rewrite skipped notices: a dictation's own rewrite that
+        // couldn't run says why beside the HUD; a cancelled one doesn't.
+        if let Some(reason) = &observation.fallback
+            && is_dictation
+            && !cancelled.load(Ordering::Acquire)
+        {
+            crate::rune_ui::live_text::show_rewrite_skipped(reason);
+        }
         with_style(
             Processed {
                 text: text.unwrap_or(corrected),

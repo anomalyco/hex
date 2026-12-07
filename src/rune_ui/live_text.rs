@@ -84,6 +84,9 @@ impl Plate {
 struct FailureNotice {
     message: Option<String>,
     expires_at: Option<Instant>,
+    /// Whether a capture records, as the HUD's own `recording` flag says
+    /// (set as it starts, cleared as it's submitted, cancelled, or fails).
+    recording: bool,
 }
 
 impl FailureNotice {
@@ -96,8 +99,26 @@ impl FailureNotice {
         deadline
     }
 
+    /// Labs › Rewrite skipped notices: [`Self::show`] unless a capture
+    /// records, so a rewrite that falls back late never covers the next
+    /// recording. A skipped notice leaves the state as it was.
+    fn show_unless_recording(
+        &mut self,
+        message: String,
+        now: Instant,
+        visible: Duration,
+    ) -> Option<Instant> {
+        (!self.recording).then(|| self.show(message, now, visible))
+    }
+
     /// A new capture dismisses the notice at once; whether one was showing.
     fn capture_started(&mut self) -> bool {
+        self.recording = true;
+        self.dismiss()
+    }
+
+    /// Dismisses any notice at once; whether one was showing.
+    fn dismiss(&mut self) -> bool {
         self.expires_at = None;
         self.message.take().is_some()
     }
@@ -175,6 +196,7 @@ static PLACE: OnceLock<Place> = OnceLock::new();
 static NOTICE: Mutex<FailureNotice> = Mutex::new(FailureNotice {
     message: None,
     expires_at: None,
+    recording: false,
 });
 
 /// The timer thread's queue: each newer notice's deadline supersedes the
@@ -219,7 +241,8 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
     .options(OverlayOptions {
         prewarm: cfg!(target_os = "macos")
             || crate::labs::live_text()
-            || crate::labs::failure_notices(),
+            || crate::labs::failure_notices()
+            || crate::labs::rewrite_skipped_notices(),
         #[cfg(not(target_os = "macos"))]
         display: crate::rune_hud::display(),
         ..Default::default()
@@ -237,7 +260,10 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>, place: Place) {
             // this is a no-op, and skipping it keeps a dictation that never
             // showed text off the update queue.
             let words = WORDS.swap(false, Ordering::AcqRel);
-            let notice_up = crate::labs::failure_notices() && notice().message.is_some();
+            // Either lab that draws a notice on this plate keeps it up.
+            let notice_up = (crate::labs::failure_notices()
+                || crate::labs::rewrite_skipped_notices())
+                && notice().message.is_some();
             if !words && !notice_up {
                 return;
             }
@@ -294,6 +320,40 @@ pub(crate) fn show_failure(message: &str) {
     show_for(&message, FAILURE_VISIBLE);
 }
 
+/// The notice beside the HUD when a mode's OpenCode rewrite was skipped and
+/// the dictation pasted without it; `{}` is the reason.
+pub(crate) const REWRITE_SKIPPED: &str = "Rewrite skipped: {}";
+
+/// Labs › Rewrite skipped notices: says why a dictation's OpenCode rewrite
+/// was skipped on the same plate for [`FAILURE_VISIBLE`]. Off, nothing shows
+/// and the reason stays in History and the log only.
+pub(crate) fn show_rewrite_skipped(reason: &str) {
+    if !crate::labs::rewrite_skipped_notices() {
+        return;
+    }
+    let (Some(overlay), Some(place)) = (LIVE.get(), PLACE.get().copied()) else {
+        return;
+    };
+    let message = crate::desktop::i18n::tr_fill(REWRITE_SKIPPED, crate::desktop::i18n::tr(reason));
+    // A rewrite that timed out while the next dictation records never
+    // covers it, as a failed job's notice never does: nothing is recorded,
+    // scheduled, or drawn.
+    let Some(deadline) =
+        notice().show_unless_recording(message.clone(), Instant::now(), FAILURE_VISIBLE)
+    else {
+        return;
+    };
+    schedule(deadline);
+    let handle = overlay.clone();
+    overlay.update(move |plate, tx| {
+        // A capture that started (or a newer notice) since keeps the plate.
+        if notice().expires_at != Some(deadline) {
+            return;
+        }
+        draw(plate, tx, &handle, place, message);
+    });
+}
+
 /// Labs › Confirm long cancels: shows `message` on the same plate for
 /// `visible`, whatever Labs › Failure notices says, so a first cancel press
 /// says the next one discards the dictation.
@@ -309,30 +369,46 @@ fn show_for(message: &str, visible: Duration) {
     let deadline = notice().show(message.clone(), Instant::now(), visible);
     schedule(deadline);
     let handle = overlay.clone();
-    overlay.update(move |plate, tx| {
-        plate.show_failure(message);
-        tx.instant();
-        if !plate.shown {
-            place().apply(&handle);
-            handle.show();
-            plate.mark_shown(true);
-        }
-    });
+    overlay.update(move |plate, tx| draw(plate, tx, &handle, place, message));
+}
+
+/// Puts `message` on the plate, showing it where it belongs if hidden.
+fn draw(
+    plate: &mut Plate,
+    tx: &mut rune::Tx,
+    handle: &OverlayHandle<Plate>,
+    place: Place,
+    message: String,
+) {
+    plate.show_failure(message);
+    tx.instant();
+    if !plate.shown {
+        place().apply(handle);
+        handle.show();
+        plate.mark_shown(true);
+    }
 }
 
 /// Hides a failure notice at once when a new capture starts; live words
 /// already on the plate stay.
 pub(crate) fn capture_started() {
-    dismiss_notice();
+    let cleared = { notice().capture_started() };
+    hide_dismissed(cleared);
+}
+
+/// The capture the HUD showed ended (submitted, discarded, cancelled, or
+/// failed): a later rewrite skipped notice may show again.
+pub(crate) fn capture_ended() {
+    notice().recording = false;
 }
 
 /// Hides a failure notice when Labs › Failure notices is turned off.
 pub(crate) fn dismiss_failure() {
-    dismiss_notice();
+    let cleared = { notice().dismiss() };
+    hide_dismissed(cleared);
 }
 
-fn dismiss_notice() {
-    let cleared = { notice().capture_started() };
+fn hide_dismissed(cleared: bool) {
     if !cleared {
         return;
     }
@@ -560,6 +636,57 @@ mod tests {
             !notice.expire(deadline, start + FAILURE_VISIBLE),
             "the old deadline cannot dismiss a later notice"
         );
+    }
+
+    #[test]
+    fn a_rewrite_skipped_notice_waits_for_no_recording() {
+        let start = Instant::now();
+        let mut notice = FailureNotice::default();
+        // Idle: it shows for six seconds.
+        let deadline = notice
+            .show_unless_recording(
+                "Rewrite skipped: OpenCode isn't running".into(),
+                start,
+                FAILURE_VISIBLE,
+            )
+            .expect("an idle HUD shows the notice");
+        assert_eq!(deadline, start + FAILURE_VISIBLE);
+        assert_eq!(
+            notice.message.as_deref(),
+            Some("Rewrite skipped: OpenCode isn't running")
+        );
+        // The next capture starts: it's dismissed, and a late one is never
+        // recorded or scheduled while it records.
+        assert!(notice.capture_started());
+        assert_eq!(
+            notice.show_unless_recording(
+                "Rewrite skipped: timed out".into(),
+                start,
+                FAILURE_VISIBLE
+            ),
+            None
+        );
+        assert_eq!((notice.message.as_deref(), notice.expires_at), (None, None));
+        // Once that capture ends, the next skipped rewrite shows again.
+        notice.recording = false;
+        assert!(
+            notice
+                .show_unless_recording("Rewrite skipped: timed out".into(), start, FAILURE_VISIBLE)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn dismissing_a_notice_keeps_the_recording_state() {
+        let mut notice = FailureNotice::default();
+        notice.capture_started();
+        notice.show(
+            "Could not open microphone".into(),
+            Instant::now(),
+            FAILURE_VISIBLE,
+        );
+        assert!(notice.dismiss());
+        assert!(notice.recording);
     }
 
     #[test]

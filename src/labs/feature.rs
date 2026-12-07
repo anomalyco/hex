@@ -148,6 +148,7 @@ define_features! {
     LiveText => labs(live_text), "live-text", Dictation, Everyone, EVERY, 20261030;
     FasterLiveText => labs(faster_live_text), "faster-live-text", Dictation, Everyone, EVERY, 20261120;
     FailureNotices => labs(failure_notices), "failure-notices", Dictation, Everyone, EVERY, 20261107;
+    RewriteSkippedNotices => labs(rewrite_skipped_notices), "rewrite-skipped-notices", Dictation, Everyone, EVERY, 20261207;
     LiveTyping => labs(live_typing), "live-typing", Dictation, Everyone, LINUX, 20261107;
     TerminalPaste => app(paste_with_shift), "terminal-paste", Output, Everyone, WINDOWS, 20261030;
     KeyboardModelSwitching => app(keyboard_model_switching.enabled), "keyboard-model-switching", Models, Everyone, EVERY, 20261030;

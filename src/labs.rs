@@ -431,6 +431,7 @@ pub fn log_launch() {
     tracing::info!(
         live_text = live_text(),
         failure_notices = failure_notices(),
+        rewrite_skipped_notices = rewrite_skipped_notices(),
         live_typing = live_typing(),
         live_chapters = crate::app_settings::meeting_live_chapters(),
         speaker_names = crate::app_settings::meeting_speaker_names(),

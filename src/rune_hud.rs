@@ -131,6 +131,7 @@ impl HudSender {
                 | HudEvent::Reset
         ) {
             self.recording.store(false, Ordering::Release);
+            crate::rune_ui::live_text::capture_ended();
         }
         match &event {
             HudEvent::Started => {
