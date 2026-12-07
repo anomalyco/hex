@@ -4,8 +4,9 @@
 //! Bluetooth Hex moves its own capture streams to the built-in microphone,
 //! else the first other hardware input, passing over any whose active port
 //! the sound server reports unplugged (an empty headset jack records only
-//! silence). The streams are marked so
-//! WirePlumber never remembers the move for the next launch.
+//! silence). A microphone picked in Settings is one of the sound server's
+//! sources, and Hex moves its streams to it the same way. The streams are
+//! marked so WirePlumber never remembers the move for the next launch.
 
 use std::time::{Duration, Instant};
 
@@ -115,10 +116,116 @@ pub(crate) struct StandIn {
 /// input exists; `None` otherwise, or without a sound server to ask.
 pub(crate) fn bluetooth_stand_in() -> Option<StandIn> {
     let default = pactl(&["get-default-source"])?;
-    let sources: Vec<Source> = serde_json::from_str(&pactl(&["-f", "json", "list", "sources"])?)
+    stand_in_for(default.trim(), &sources()?)
+}
+
+/// The sound server's sources, or `None` without a sound server to ask.
+fn sources() -> Option<Vec<Source>> {
+    serde_json::from_str(&pactl(&["-f", "json", "list", "sources"])?)
         .inspect_err(|error| tracing::debug!(%error, "could not read the sound server's sources"))
-        .ok()?;
-    stand_in_for(default.trim(), &sources)
+        .ok()
+}
+
+/// A microphone the sound server offers, which Settings can pin.
+fn is_pinnable(source: &Source) -> bool {
+    source.is_hardware_input() || source.is_bluetooth()
+}
+
+/// The microphones Settings offers on a sound server, by the names it shows
+/// for them, or `None` without one. ALSA's own devices for the same cards
+/// are left out: the sound server holds them, so they would not open (#3559).
+pub(crate) fn pinnable_inputs() -> Option<Vec<String>> {
+    Some(pinnable_names(&sources()?))
+}
+
+fn pinnable_names(sources: &[Source]) -> Vec<String> {
+    let mut names = Vec::new();
+    for source in sources.iter().filter(|source| is_pinnable(source)) {
+        if !names.contains(&source.description) {
+            names.push(source.description.clone());
+        }
+    }
+    names
+}
+
+/// The sound server's microphone a saved microphone names.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PinnedSource {
+    pub(crate) description: String,
+    name: String,
+    index: u32,
+}
+
+/// The sound server's microphone named `selected`, or `None` when it names
+/// none (an ALSA device, or no sound server to ask).
+pub(crate) fn pinned_source(selected: &str) -> Option<PinnedSource> {
+    pinned_in(selected, &sources()?)
+}
+
+fn pinned_in(selected: &str, sources: &[Source]) -> Option<PinnedSource> {
+    sources
+        .iter()
+        .filter(|source| is_pinnable(source))
+        .find(|source| source.description == selected)
+        .map(|source| PinnedSource {
+            description: source.description.clone(),
+            name: source.name.clone(),
+            index: source.index,
+        })
+}
+
+/// Moves this process's capture streams to `pinned` from whichever source
+/// they are on, waiting up to two seconds for a just-opened stream to appear
+/// when `wait_for_stream`, else looking once. Returns whether
+/// every one of them records from `pinned`: ALSA's default device is the
+/// only one that records through the sound server, so until then Hex records
+/// from another source. Called from the open, which never runs on the
+/// capture callback.
+pub(crate) fn route_streams_to(pinned: &PinnedSource, wait_for_stream: bool) -> bool {
+    let pid = std::process::id().to_string();
+    let routed = || {
+        let (to_move, on_pinned) = streams_to_move(&own_streams(&pid), pinned.index);
+        (to_move.is_empty() && on_pinned, to_move)
+    };
+    let deadline = if wait_for_stream {
+        STREAM_DEADLINE
+    } else {
+        Duration::ZERO
+    };
+    let started = Instant::now();
+    loop {
+        let (done, to_move) = routed();
+        if done {
+            return true;
+        }
+        for index in &to_move {
+            pactl(&["move-source-output", &index.to_string(), &pinned.name]);
+        }
+        if started.elapsed() >= deadline {
+            return !to_move.is_empty() && routed().0;
+        }
+        std::thread::sleep(STREAM_POLL);
+    }
+}
+
+/// This process's capture streams.
+fn own_streams(pid: &str) -> Vec<SourceOutput> {
+    pactl(&["-f", "json", "list", "source-outputs"])
+        .and_then(|json| serde_json::from_str::<Vec<SourceOutput>>(&json).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|output| output.properties.get(PID_PROPERTY).map(String::as_str) == Some(pid))
+        .collect()
+}
+
+/// The streams to move to `pinned`, and whether any already records there.
+fn streams_to_move(own: &[SourceOutput], pinned: u32) -> (Vec<u32>, bool) {
+    let to_move = own
+        .iter()
+        .filter(|output| output.source != pinned)
+        .map(|output| output.index)
+        .collect();
+    (to_move, own.iter().any(|output| output.source == pinned))
 }
 
 fn stand_in_for(default: &str, sources: &[Source]) -> Option<StandIn> {
@@ -183,15 +290,9 @@ pub(crate) fn move_streams_off_bluetooth() {
 }
 
 fn own_streams_on(source: u32) -> Vec<u32> {
-    let pid = std::process::id().to_string();
-    pactl(&["-f", "json", "list", "source-outputs"])
-        .and_then(|json| serde_json::from_str::<Vec<SourceOutput>>(&json).ok())
-        .unwrap_or_default()
+    own_streams(&std::process::id().to_string())
         .into_iter()
-        .filter(|output| {
-            output.source == source
-                && output.properties.get(PID_PROPERTY).map(String::as_str) == Some(pid.as_str())
-        })
+        .filter(|output| output.source == source)
         .map(|output| output.index)
         .collect()
 }
@@ -232,6 +333,39 @@ mod tests {
             ]"#,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn settings_offers_the_sound_servers_microphones_by_their_names() {
+        assert_eq!(
+            pinnable_names(&sources()),
+            [
+                "Yeti Stereo Microphone",
+                "Built-in Audio Analog Stereo",
+                "Alex Pods"
+            ]
+        );
+        let pinned = pinned_in("Yeti Stereo Microphone", &sources()).unwrap();
+        assert_eq!(pinned.name, "alsa_input.usb-Blue_Yeti-00.analog-stereo");
+        assert_eq!(pinned.index, 2);
+        assert_eq!(pinned_in("Monitor of Built-in Audio", &sources()), None);
+        assert_eq!(pinned_in("Blue Microphones, USB Audio", &sources()), None);
+    }
+
+    #[test]
+    fn every_own_stream_off_the_saved_microphone_moves_to_it() {
+        let own: Vec<SourceOutput> = serde_json::from_str(
+            r#"[
+              {"index": 10, "source": 3},
+              {"index": 11, "source": 4},
+              {"index": 12, "source": 2}
+            ]"#,
+        )
+        .unwrap();
+        assert_eq!(streams_to_move(&own, 2), (vec![10, 11], true));
+        assert_eq!(streams_to_move(&own[..2], 2), (vec![10, 11], false));
+        assert_eq!(streams_to_move(&own[2..], 2), (vec![], true));
+        assert_eq!(streams_to_move(&[], 2), (vec![], false));
     }
 
     #[test]

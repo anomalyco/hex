@@ -71,7 +71,10 @@ impl Presentation {
         use stage::Layer;
         if !stage.presence(Layer::Offer).shows() && !stage.presence(Layer::Pending).shows() {
             self.departure = None;
-            if !stage.travelling() {
+            // Windows keeps an offer-opened recording in its offer window while
+            // it records (see `panel.rs`), so only the drawn pill takes hits.
+            #[cfg(not(target_os = "windows"))]
+            {
                 self.inherited = false;
             }
         }

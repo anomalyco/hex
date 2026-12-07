@@ -16,8 +16,6 @@
 mod sck;
 
 use std::path::{Path, PathBuf};
-#[cfg(all(test, target_os = "macos"))]
-use std::sync::atomic::AtomicUsize;
 #[cfg(target_os = "macos")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
@@ -130,7 +128,7 @@ struct NarrationCollector {
     wav_path: PathBuf,
     stop: Arc<AtomicBool>,
     #[cfg(test)]
-    drained: Arc<AtomicUsize>,
+    drained: Arc<std::sync::atomic::AtomicUsize>,
     thread: JoinHandle<super::Timeline>,
 }
 
@@ -144,7 +142,7 @@ impl NarrationCollector {
         let stop = Arc::new(AtomicBool::new(false));
         let stop_flag = Arc::clone(&stop);
         #[cfg(test)]
-        let drained = Arc::new(AtomicUsize::new(0));
+        let drained = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         #[cfg(test)]
         let drained_count = Arc::clone(&drained);
         let path = wav_path.clone();
@@ -157,7 +155,7 @@ impl NarrationCollector {
                         Ok(chunk) => {
                             apply_audio_chunk(&mut timeline, chunk);
                             #[cfg(test)]
-                            drained_count.fetch_add(1, Ordering::Release);
+                            drained_count.fetch_add(1, Ordering::Relaxed);
                         }
                         Err(RecvTimeoutError::Timeout) => continue,
                         Err(RecvTimeoutError::Disconnected) => break,
@@ -165,8 +163,6 @@ impl NarrationCollector {
                 }
                 while let Ok(chunk) = chunks.try_recv() {
                     apply_audio_chunk(&mut timeline, chunk);
-                    #[cfg(test)]
-                    drained_count.fetch_add(1, Ordering::Release);
                 }
                 timeline
             })?;
@@ -178,11 +174,6 @@ impl NarrationCollector {
             drained,
             thread,
         })
-    }
-
-    #[cfg(test)]
-    fn drained(&self) -> usize {
-        self.drained.load(Ordering::Acquire)
     }
 
     fn finish(
@@ -1620,31 +1611,29 @@ mod tests {
         let collector =
             NarrationCollector::spawn(press_at, dir.join("audio.wav"), rx).expect("collector");
 
-        // Feed 1,500 chunks (nearly 3x SINK_CAPACITY = 512, 15.0 s at 10 ms/chunk).
-        // Pace against the collector's drained count so parallel CI disk/CPU load
-        // cannot overflow `try_send`, while bounding each wait so a stalled
-        // collector still fails loudly.
-        const CHUNK_FRAMES: usize = 160; // 10 ms @ 16 kHz
+        // Feed 1,500 chunks (Nearly 3x SINK_CAPACITY = 512, 15.0 s at 10 ms/chunk).
         let mut sink = super::super::CaptureSink::new(tx, press_at);
+        let chunk_frames = 160_usize; // 10 ms @ 16 kHz
         let total_chunks = 1_500_usize;
-        let max_in_flight = super::super::SINK_CAPACITY / 2;
-        let chunk = [0.12_f32; CHUNK_FRAMES];
+        let samples = vec![0.12_f32; chunk_frames];
+        let half_cap = super::super::SINK_CAPACITY / 2;
         for i in 1..=total_chunks {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while (i - 1).saturating_sub(collector.drained()) >= max_in_flight {
-                assert!(
-                    Instant::now() < deadline,
-                    "collector stopped draining at {} / {} chunks",
-                    collector.drained(),
-                    i - 1
-                );
-                thread::sleep(Duration::from_millis(1));
+            let through = press_at + crate::audio::duration_for_frames(i * chunk_frames, 16_000);
+            assert!(sink.offer(&samples, 16_000, through));
+            if i % half_cap == 0 {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while collector.drained.load(Ordering::Relaxed) < i {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "collector failed to drain chunk {i} within 5 s (drained {})",
+                        collector.drained.load(Ordering::Relaxed)
+                    );
+                    thread::sleep(Duration::from_millis(1));
+                }
             }
-            let through = press_at + crate::audio::duration_for_frames(i * CHUNK_FRAMES, 16_000);
-            assert!(sink.offer(&chunk, 16_000, through));
         }
         let release_at =
-            press_at + crate::audio::duration_for_frames(total_chunks * CHUNK_FRAMES, 16_000);
+            press_at + crate::audio::duration_for_frames(total_chunks * chunk_frames, 16_000);
         let closed = sink.close();
         let recorded = collector.finish(release_at, Some(closed));
         let _ = fs::remove_dir_all(&dir);
@@ -1654,7 +1643,7 @@ mod tests {
             "continuous collector must drain chunks without dropping gaps: {:?}",
             recorded.gaps
         );
-        assert_eq!(recorded.sample_count(), total_chunks * CHUNK_FRAMES);
+        assert_eq!(recorded.sample_count(), total_chunks * chunk_frames);
     }
 
     #[cfg(target_os = "macos")]

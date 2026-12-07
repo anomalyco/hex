@@ -1193,11 +1193,7 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
     let surface = if capsule.presentation.inherits_offer_window() {
         surface
     } else {
-        // `on_hover_change` already puts `surface` in Rune's internal hit table
-        // (`Handlers::takes_hit`); omitting `.hit()` keeps hover tracking across
-        // `OverlayInput::All` windows without leaking a window-sized rect into
-        // `OverlayInput::Regions` or `hit_regions()`.
-        recording_window_pointer(surface)
+        recording_window_pointer(surface).hit()
     };
     surface
 }
