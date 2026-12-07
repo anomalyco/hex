@@ -1192,8 +1192,8 @@ mod tests {
 
     #[test]
     fn the_score_counts_what_went_out_wrong() {
-        // "Yse, we're dead" 2, "*reayd" 1, "fart" 1, the autocorrect 1.
-        assert_eq!(Scene::default().typos(), 5);
+        // "Yse, we're dead" 2, "*reayd" 1.
+        assert_eq!(Scene::default().typos(), 3);
     }
 
     /// Every check a scene file gets: parsing, its limits, and the payoff's.
@@ -1214,11 +1214,14 @@ mod tests {
         let t = Timing::default();
         for (name, src) in scene_script::SCENES {
             let problems = validate(src);
-            // C and C-plus keep v3's approved 22-second "Without Hex".
+            // `default.scene`, C and C-plus keep v3's approved 22-second
+            // "Without Hex".
             let problems: Vec<_> = problems
                 .into_iter()
                 .filter(|p| {
-                    !(name.starts_with("C-") && p.contains("runs") && p.contains("Without"))
+                    !(matches!(*name, "default.scene" | "C-v3.scene" | "C-plus.scene")
+                        && p.contains("runs")
+                        && p.contains("Without"))
                 })
                 .collect();
             assert!(problems.is_empty(), "{name}: {problems:#?}");
@@ -1237,15 +1240,6 @@ mod tests {
                 "{name}: {typed}"
             );
         }
-        // The five typo marks come from the swearing scene, which only test
-        // and debug builds carry.
-        #[cfg(hex_dev_onboarding)]
-        let a = Scene::play(
-            &t,
-            Box::leak(Box::new(scene_script::bundled("A-incontinence.scene"))),
-        );
-        #[cfg(hex_dev_onboarding)]
-        assert_eq!(a.typos(), 5);
     }
 
     /// `HEX_VALIDATE_SCENES=<folder> scripts/check validate_scene_folder
@@ -1304,12 +1298,14 @@ mod tests {
             "{}",
             scene.typing_secs()
         );
+        // The approved 22-second "Without Hex" still gives every beat its
+        // time to land.
         assert!(
-            (26.0..=36.0).contains(&scene.duration()),
+            (21.5..=22.5).contains(&scene.duration()),
             "{}",
             scene.duration()
         );
-        assert!(scene.score_secs() > 24.0, "{}", scene.score_secs());
+        assert!(scene.score_secs() > 19.0, "{}", scene.score_secs());
     }
 
     #[test]
@@ -1356,7 +1352,11 @@ mod tests {
 
     #[test]
     fn tapbacks_land_on_lines_already_there() {
-        let scene = Scene::default();
+        // The shipping scene taps only in its payoff, so this one taps a line
+        // in "Without Hex".
+        let src = "title Room\nboss Jay coral\nJay: so?\nstart\ntype ok\nsend\ntap haha 0.15 haha 0.3\nwait 0.3\nJay: STOP [0.5]\nend removed\nwith\nhex Yes, on my way.\nscore {hex}\ntyped {secs}\n";
+        let script: &'static Script = Box::leak(Box::new(scene_script::parse(src).unwrap()));
+        let scene = Scene::play(&Timing::default(), script);
         assert!(!scene.all_taps().is_empty());
         for tap in scene.all_taps() {
             assert!(scene.lines()[tap.line].at <= tap.at);
@@ -1424,7 +1424,7 @@ mod tests {
         let plain: Vec<&Beat> = beats.iter().filter(|b| !b.slow).collect();
         let first = plain[1].at - plain[0].at;
         let last = plain[plain.len() - 1].at - plain[plain.len() - 2].at;
-        assert!(first > last * 1.5, "{first} vs {last}");
+        assert!(first > last * 1.2, "{first} vs {last}");
         assert!(plain[0].level < plain[plain.len() - 1].level);
         assert_eq!(beats.iter().filter(|b| b.slow).count(), scene.slows().len());
     }

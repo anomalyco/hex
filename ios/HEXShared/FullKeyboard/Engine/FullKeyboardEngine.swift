@@ -404,6 +404,7 @@ final class FullKeyboardEngine {
         suggestionWorker.invalidate()
         syncLearning()
         if let swipeSuggestions {
+            if !isSwiping { syncTypingLM(before: swipeLeftContext) }
             publishSuggestions(displayed(swipeSuggestions))
             return
         }
@@ -804,7 +805,7 @@ final class FullKeyboardEngine {
         // A touch your own centres claimed came down farther from its key than the letter
         // odds reach: it keeps the key through the same few points of drift from there.
         let borderCushion: CGFloat = touch.claimed
-            ? max(letterReach, adaptiveHitTest ? touch.claimReach + letterReach : 0) : Self.characterBorderCushion
+            ? max(letterReach, adaptiveHitTest && !hitOffsets.isEmpty ? touch.claimReach + letterReach : 0) : Self.characterBorderCushion
         if !fastMidWordRoll, touch.key.character != nil, !touch.committed,
            let under = layout.hitTest(point), under.character != nil, under.kind != touch.key.kind,
            Self.distance(from: point, to: touch.key.hitFrame) >= borderCushion {
@@ -1074,10 +1075,10 @@ final class FullKeyboardEngine {
             shift.didTypeOneShot()
             return
         }
-        spaceBeforeNextWord(character)
         // The Dvorak punctuation keys' symbols follow a shift you pressed, or caps lock, not
         // auto-capitalization; the docked iPad's two-symbol keys have always followed both.
         let shifted = layout.metrics.pad?.isDocked == true || shift.isUserShift ? key.shifted : nil
+        spaceBeforeNextWord(layerState.layer == .letters && shift.isUppercase ? shifted ?? character : character)
         var text = layerState.layer == .letters && shift.isUppercase ? shifted ?? character.uppercased() : character
         if layerState.layer == .letters {
             shift.didType()
@@ -1297,7 +1298,8 @@ final class FullKeyboardEngine {
         spaceDecodeUs = 0
         commitHangulComposition()
         // Space never autocorrects a swiped word: it is a reading, not a typo.
-        let afterSwipe = swipedWord != nil
+        let previousSwiped = swipedWord
+        let afterSwipe = previousSwiped != nil
         swipedWord = nil
         let now = clock()
         if let before = suggestionSpaceBefore {
@@ -1358,6 +1360,7 @@ final class FullKeyboardEngine {
         }
         insert(ending, source: "key")
         if !afterSwipe, let token { rememberFinishedWord(typed: token, taps: taps, space: point) }
+        else if let previousSwiped, ending == " " { rememberFinishedSwipedWord(previousSwiped) }
         lastSpaceAt = now
         typingLog?.context("space")
     }

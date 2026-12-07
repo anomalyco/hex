@@ -922,4 +922,77 @@ final class TypingLogTests: XCTestCase {
         XCTAssertEqual(found.url, file)
         XCTAssertEqual(found.bytes, payload.count)
     }
+
+    func testSwipeInsertLogsAdditiveNeuralLMFields() throws {
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        func swipeWord(_ word: String, on plane: KeyboardKeyPlaneView) {
+            let pts = SwipePath.through(word, keys: plane.engine.swipeKeys)
+            guard let first = pts.first, let last = pts.last else { return }
+            clock += 0.2
+            plane.began(id: 71, sample: TypingLogTouchSample(point: first, timestamp: clock))
+            for pt in pts.dropFirst().dropLast() { clock += 0.008; plane.moved(id: 71, sample: TypingLogTouchSample(point: pt, timestamp: clock)) }
+            clock += 0.008; plane.ended(id: 71, sample: TypingLogTouchSample(point: last, timestamp: clock))
+        }
+
+        let stub = StubTypingLM()
+        stub.prefetchMS = 1.75
+        stub.odds["talk to"] = ["mary": -2.0, "marry": -12.0, "may": -12.0]
+        stub.odds["hello"] = [:]
+        let onRig = try makeSpatialEngine(typingLM: stub, logging: true)
+        defer { onRig.cleanup() }
+        let onPlane = KeyboardKeyPlaneView(engine: onRig.engine)
+        onPlane.swipe = SwipeTyping(engine: onRig.engine, model: model)
+        swipeWord("hello", on: onPlane) // word0
+        swipeWord("world", on: onPlane) // multi_token
+        onRig.target.insertText("\ntalk to ")
+        onRig.engine.textDidChange()
+        swipeWord("mary", on: onPlane) // hit + changed (marry -> mary)
+        stub.overrideState = .unloaded
+        swipeWord("today", on: onPlane)
+        stub.overrideState = .stale
+        swipeWord("please", on: onPlane)
+        stub.overrideState = nil
+        onRig.logger?.endSession(reason: "test")
+        onRig.store?.waitUntilWritten()
+
+        let onURL = try XCTUnwrap(TypingLogStore.days(in: onRig.store?.directory).first).url
+        let swipeEdits = try lines(onURL).filter { $0["op"] as? String == "insert" && $0["src"] as? String == "swipe" }
+        XCTAssertEqual(swipeEdits.count, 5, "edits: \(swipeEdits)")
+        XCTAssertEqual(swipeEdits[0]["lm_state"] as? String, "word0")
+        XCTAssertEqual(swipeEdits[0]["lm_changed_pick"] as? Bool, false)
+        XCTAssertNil(swipeEdits[0]["bigram_pick"])
+        XCTAssertEqual(swipeEdits[1]["lm_state"] as? String, "multi_token")
+        XCTAssertEqual(swipeEdits[1]["lm_ms"] as? Double, 1.75)
+        XCTAssertEqual(swipeEdits[2]["lm_state"] as? String, "hit")
+        XCTAssertEqual(swipeEdits[2]["lm_ms"] as? Double, 1.75)
+        XCTAssertEqual(swipeEdits[2]["lm_delta"] as? Double, 10.0)
+        XCTAssertEqual(swipeEdits[2]["lm_changed_pick"] as? Bool, true)
+        XCTAssertEqual(swipeEdits[2]["bigram_pick"] as? String, "may")
+        XCTAssertEqual(swipeEdits[3]["lm_state"] as? String, "unloaded")
+        XCTAssertEqual(swipeEdits[4]["lm_state"] as? String, "stale")
+
+        // Parity with logging OFF + LM OFF path.
+        let unloggedRig = try makeSpatialEngine(typingLM: stub, logging: false)
+        defer { unloggedRig.cleanup() }
+        let unloggedPlane = KeyboardKeyPlaneView(engine: unloggedRig.engine)
+        unloggedPlane.swipe = SwipeTyping(engine: unloggedRig.engine, model: model)
+        unloggedRig.target.insertText("talk to ")
+        unloggedRig.engine.textDidChange()
+        swipeWord("mary", on: unloggedPlane)
+        XCTAssertEqual(unloggedRig.target.text, "talk to Mary")
+
+        let offRig = try makeSpatialEngine(typingLM: nil, logging: true)
+        defer { offRig.cleanup() }
+        let offPlane = KeyboardKeyPlaneView(engine: offRig.engine)
+        offPlane.swipe = SwipeTyping(engine: offRig.engine, model: model)
+        offRig.target.insertText("talk to ")
+        offRig.engine.textDidChange()
+        swipeWord("mary", on: offPlane)
+        offRig.logger?.endSession(reason: "test")
+        offRig.store?.waitUntilWritten()
+        let offURL = try XCTUnwrap(TypingLogStore.days(in: offRig.store?.directory).first).url
+        let offEdit = try XCTUnwrap(try lines(offURL).first { $0["op"] as? String == "insert" && $0["src"] as? String == "swipe" })
+        XCTAssertEqual(offEdit["lm_state"] as? String, "off"); XCTAssertEqual(offEdit["lm_changed_pick"] as? Bool, false)
+        XCTAssertNil(offEdit["lm_ms"]); XCTAssertNil(offEdit["bigram_pick"])
+    }
 }

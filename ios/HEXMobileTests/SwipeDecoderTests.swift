@@ -327,6 +327,410 @@ final class SwipeDecoderTests: XCTestCase {
         engine.letterLayout = .dvorak
         XCTAssertEqual(engine.swipeKeys.pitch.width, engine.layout.swipePitch, accuracy: 0.01)
     }
+
+    func testSwipeNeuralBlendCaseSensitiveProperNounsSpellingsAndOwnWords() throws {
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        // Case-sensitive snapshot matching HexTypingLM's BPE behaviour where proper nouns and
+        // mixed-case model spellings have far higher probability than lowercase forms.
+        let table: [String: Double] = [
+            "Monday": -3.2, "monday": -11.5,
+            "January": -3.6,
+            "Thailand": -4.8,
+            "Toronto": -5.1,
+            "London": -3.9,
+            "Mary": -4.2,
+            "iPhone": -3.4, "iphone": -10.8,
+            "the": -1.8,
+        ]
+        let snapshot = TypingLMSnapshot(contextKey: "see you on", prefetchMS: 2.1) { word, rarity in
+            // Enforce the rarity guard just like KeyboardNeuralLM: reject prefix-like "mart".
+            if word.lowercased() == "mart", let rarity, rarity > 10.0 { return nil }
+            return table[word]
+        }
+        XCTAssertEqual(SwipeNeuralBlend.logProb(of: "monday", model: model, in: snapshot), -3.2)
+        XCTAssertEqual(SwipeNeuralBlend.logProb(of: "january", model: model, in: snapshot), -3.6)
+        XCTAssertEqual(SwipeNeuralBlend.logProb(of: "thailand", model: model, in: snapshot), -4.8)
+        XCTAssertEqual(SwipeNeuralBlend.logProb(of: "toronto", model: model, in: snapshot), -5.1)
+        XCTAssertEqual(SwipeNeuralBlend.logProb(of: "london", model: model, in: snapshot), -3.9)
+        XCTAssertEqual(SwipeNeuralBlend.logProb(of: "mary", model: model, in: snapshot), -4.2)
+        XCTAssertEqual(SwipeNeuralBlend.logProb(of: "iphone", model: model, spelling: "iPhone", in: snapshot), -3.4)
+        XCTAssertNil(SwipeNeuralBlend.logProb(of: "mart", model: model, in: snapshot), "prefix-token rarity guard")
+
+        // Neural blend flips "noonday" -> "monday" and "garland" -> "thailand".
+        let dayCandidates = [
+            SwipeDecoder.Candidate(text: "noonday", cost: 16.0, geo: 2.0, lm: 14.0, lmWeight: 1.45),
+            SwipeDecoder.Candidate(text: "monday", cost: 17.5, geo: 3.0, lm: 11.8, lmWeight: 1.45),
+        ]
+        let (dayRanked, _) = SwipeNeuralBlend.rank(
+            dayCandidates, model: model, snapshot: snapshot, rareNameCost: 4.0,
+            isRareName: { _ in false }, spelling: { _ in nil }
+        )
+        XCTAssertEqual(dayRanked.first?.text, "monday")
+
+        // User's own out-of-model word at rank 1 cannot be buried by a rival's neural boost.
+        let ownCandidates = [
+            SwipeDecoder.Candidate(text: "zephyrterm", cost: 10.0, geo: 0.4, lm: 11.9, lmWeight: 1.45, isOwnWord: true),
+            SwipeDecoder.Candidate(text: "the", cost: 10.5, geo: 6.0, lm: 5.5, lmWeight: 1.45, isOwnWord: false),
+        ]
+        let (ownRanked, _) = SwipeNeuralBlend.rank(
+            ownCandidates, model: model, snapshot: snapshot, rareNameCost: 4.0,
+            isRareName: { _ in false }, spelling: { _ in nil }
+        )
+        XCTAssertEqual(ownRanked.first?.text, "zephyrterm", "custom own word stays rank 1")
+
+        // In-model own word is never penalised by an unlikely neural probability.
+        let penSnap = TypingLMSnapshot(contextKey: "ctx") { word, _ in word.lowercased() == "monday" ? -17.0 : nil }
+        let (ownInModel, _) = SwipeNeuralBlend.rank(
+            [SwipeDecoder.Candidate(text: "Monday", cost: 10.0, geo: 1.0, lm: 7.25, lmWeight: 1.45, isOwnWord: true)],
+            model: model, snapshot: penSnap, rareNameCost: 4.0,
+            isRareName: { _ in false }, spelling: { _ in nil }
+        )
+        XCTAssertEqual(ownInModel.first?.cost, 10.0, "own word is never penalised")
+    }
+
+    func testSwipeDecoderProperNounsAndModernWords() throws {
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        let decoder = SwipeDecoder(model: model)
+        let layout = KeyboardLayout(width: 402, language: .english)
+        let keys = try XCTUnwrap(TypingDecoder.Keys(layout: layout))
+        let probes: [(word: String, previous: String?)] = [
+            ("monday", "on"), ("tuesday", "on"), ("wednesday", "on"), ("thursday", "on"),
+            ("friday", "on"), ("saturday", "on"), ("sunday", "on"),
+            ("january", "in"), ("february", "in"), ("december", "in"),
+            ("thailand", "to"), ("london", "in"), ("paris", "in"), ("toronto", "in"), ("tokyo", "in"),
+            ("chatgpt", "use"), ("iphone", "my"), ("opencode", "use"),
+        ]
+        for probe in probes {
+            XCTAssertNotNil(model.index(of: probe.word), "\(probe.word) exists in en.hextm")
+            let path = SwipePath.through(probe.word, keys: keys)
+            let readings = decoder.decode(path, keys: keys, previous: probe.previous, limit: 16).map(\.text)
+            XCTAssertTrue(readings.contains(probe.word), "\(probe.word) after \(probe.previous ?? "<nil>") missing from top 16: \(readings)")
+            XCTAssertEqual(readings.first, probe.word, "\(probe.word) clean swipe should be rank 1, got \(readings.prefix(5))")
+        }
+        // "claude" & "mary"/"marry" are in the decoder's top-16 candidate pool for neural ranking.
+        let claude = decoder.decode(SwipePath.through("claude", keys: keys), keys: keys, previous: "ask", limit: 16).map(\.text)
+        XCTAssertTrue(claude.contains("claude"), "claude in top 16: \(claude)")
+        let mary = decoder.decode(SwipePath.through("mary", keys: keys), keys: keys, previous: "to", limit: 16).map(\.text)
+        XCTAssertTrue(mary.contains("mary") && mary.contains("marry"), "mary & marry in top 16: \(mary)")
+    }
+
+    /// Opt-in live `HexTypingLM-38M` swipe A/B benchmark and `α` sweep.
+    /// Set `HEX_TYPING_LM_DIR` to a compiled `.mlmodelc` + `tokenizer.json` folder, and optionally
+    /// `HEX_SWIPE_TSV` to comma-separated `lang:path:maxSentences` entries.
+    func testSwipeNeuralLMRealModelABBenchmark() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["HEX_TYPING_LM_DIR"]?.isEmpty == false,
+              let installed = TypingLMModelStore.installed() else {
+            throw XCTSkip("Set HEX_TYPING_LM_DIR to run the live HexTypingLM-38M swipe A/B benchmark")
+        }
+        let suite = "SwipeLMEval-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let lm = KeyboardNeuralLM(execution: .immediate, locate: { installed }, shared: nil, local: defaults, requiresNeuralEngine: false)
+        lm.warmUp()
+        lm.waitUntilIdle()
+        XCTAssertEqual(lm.status, .ready, "model status: \(lm.status)")
+
+        let checker = SystemTextChecker(language: "en_US")
+        checker.warmUp()
+        let enModel = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        let ac = AutocorrectEngine(checker: checker, learnedWords: LearnedWordsStore(defaults: defaults))
+        ac.contextModel = enModel
+        ac.decoder = TypingDecoder(model: enModel)
+
+        // Probe UITextChecker capitalization for B646 / B539 proper nouns on this iOS runtime.
+        let capProbes = ["london", "thailand", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "december", "paris", "toronto", "tokyo", "mary", "claude", "ruth", "kent", "york"]
+        let capResults = capProbes.map { w -> String in
+            let cap = w.prefix(1).uppercased() + w.dropFirst()
+            let lowOK = checker.isWordValid(w)
+            let capOK = checker.isWordValid(cap)
+            let rep = ac.replacementOnSpace(beforeInput: "such as: " + w, field: .text, autocorrectionType: .default)?.replacement ?? w
+            return "\(w):(low=\(lowOK),cap=\(capOK),fix=\(rep))"
+        }
+        print("CAP-PROBE " + capResults.joined(separator: " "))
+        let acNoSpatial = AutocorrectEngine(checker: checker, learnedWords: LearnedWordsStore(defaults: defaults))
+        acNoSpatial.contextModel = enModel
+        let repNoSpatial = acNoSpatial.replacementOnSpace(beforeInput: "such as: london", field: .text, autocorrectionType: .default)?.replacement ?? "<nil>"
+        let acOff = AutocorrectEngine(checker: checker, learnedWords: LearnedWordsStore(defaults: defaults))
+        acOff.isEnabled = false
+        let repACOff = acOff.replacementOnSpace(beforeInput: "such as: london", field: .text, autocorrectionType: .default)?.replacement ?? "<nil>"
+        let guessesLondon = checker.guesses(for: "london").prefix(5).joined(separator: ",")
+        let gbChecker = SystemTextChecker(language: "en_GB")
+        let gbLow = gbChecker.isWordValid("london"), gbCap = gbChecker.isWordValid("London")
+        print("B646-PROBE noSpatial=\(repNoSpatial) acOff=\(repACOff) guesses=[\(guessesLondon)] en_GB=(low=\(gbLow),cap=\(gbCap))")
+
+        // Targeted multi-sentence context & proper-noun suite (clean + drifted strokes).
+        let layout = KeyboardLayout(width: 402, language: .english)
+        let keys = try XCTUnwrap(TypingDecoder.Keys(layout: layout))
+        let decoder = SwipeDecoder(model: enModel)
+        func driftedPath(_ word: String, startShift: CGVector = .zero, endShift: CGVector = .zero, midShift: CGVector = .zero) -> [CGPoint] {
+            var pts = SwipePath.through(word, keys: keys)
+            guard pts.count >= 2 else { return pts }
+            let pw = keys.pitch.width, ph = keys.pitch.height
+            let last = pts.count - 1
+            for i in pts.indices {
+                let u = CGFloat(i) / CGFloat(last)
+                let wStart = max(0, 1 - u * 4)
+                let wEnd = max(0, (u - 0.75) * 4)
+                let wMid = sin(u * .pi)
+                pts[i].x += (startShift.dx * wStart + endShift.dx * wEnd + midShift.dx * wMid) * pw
+                pts[i].y += (startShift.dy * wStart + endShift.dy * wEnd + midShift.dy * wMid) * ph
+            }
+            return pts
+        }
+        struct ContextCase {
+            let label: String
+            let left: String
+            let expected: String
+            let path: [CGPoint]
+            let isProper: Bool
+        }
+        let contextCases: [ContextCase] = [
+            .init(label: "monday_clean", left: "see you on ", expected: "monday", path: SwipePath.through("monday", keys: keys), isProper: true),
+            .init(label: "monday_driftN", left: "see you on ", expected: "monday", path: driftedPath("monday", startShift: CGVector(dx: -0.65, dy: 0)), isProper: true),
+            .init(label: "tuesday", left: "meeting on ", expected: "tuesday", path: SwipePath.through("tuesday", keys: keys), isProper: true),
+            .init(label: "wednesday", left: "due on ", expected: "wednesday", path: SwipePath.through("wednesday", keys: keys), isProper: true),
+            .init(label: "thursday", left: "dinner on ", expected: "thursday", path: SwipePath.through("thursday", keys: keys), isProper: true),
+            .init(label: "friday", left: "ready by ", expected: "friday", path: SwipePath.through("friday", keys: keys), isProper: true),
+            .init(label: "january", left: "starting in ", expected: "january", path: SwipePath.through("january", keys: keys), isProper: true),
+            .init(label: "february", left: "born in ", expected: "february", path: SwipePath.through("february", keys: keys), isProper: true),
+            .init(label: "december", left: "snow in ", expected: "december", path: SwipePath.through("december", keys: keys), isProper: true),
+            .init(label: "thailand_clean", left: "flying to ", expected: "thailand", path: SwipePath.through("thailand", keys: keys), isProper: true),
+            .init(label: "thailand_driftG", left: "flying to ", expected: "thailand", path: driftedPath("thailand", startShift: CGVector(dx: 0.0, dy: 0.85)), isProper: true),
+            .init(label: "thailand_garland", left: "vacation in ", expected: "thailand", path: driftedPath("garland", startShift: CGVector(dx: 0.0, dy: -0.45)), isProper: true),
+            .init(label: "london_clean", left: "trip to ", expected: "london", path: SwipePath.through("london", keys: keys), isProper: true),
+            .init(label: "paris_clean", left: "flight to ", expected: "paris", path: SwipePath.through("paris", keys: keys), isProper: true),
+            .init(label: "toronto_clean", left: "driving to ", expected: "toronto", path: SwipePath.through("toronto", keys: keys), isProper: true),
+            .init(label: "tokyo_clean", left: "landing in ", expected: "tokyo", path: SwipePath.through("tokyo", keys: keys), isProper: true),
+            .init(label: "mary_context", left: "Mary called earlier so I will talk to ", expected: "mary", path: SwipePath.through("mary", keys: keys), isProper: true),
+            .init(label: "mary_talk_to", left: "talk to ", expected: "mary", path: SwipePath.through("mary", keys: keys), isProper: true),
+            .init(label: "marry_want_to", left: "I want to ", expected: "marry", path: SwipePath.through("marry", keys: keys), isProper: false),
+            .init(label: "iphone_my", left: "charging my ", expected: "iphone", path: SwipePath.through("iphone", keys: keys), isProper: true),
+            .init(label: "chatgpt_ask", left: "ask ", expected: "chatgpt", path: SwipePath.through("chatgpt", keys: keys), isProper: true),
+            .init(label: "type_this", left: "please type ", expected: "this", path: driftedPath("this", midShift: CGVector(dx: 0.35, dy: 0.0)), isProper: false),
+            .init(label: "this_message", left: "type this ", expected: "message", path: driftedPath("message", midShift: CGVector(dx: -0.35, dy: 0.35)), isProper: false),
+            .init(label: "message_with", left: "type this message ", expected: "with", path: driftedPath("with", startShift: CGVector(dx: 0.65, dy: 0)), isProper: false),
+            .init(label: "with_it", left: "type this message with ", expected: "it", path: SwipePath.through("it", keys: keys), isProper: false),
+            .init(label: "these_days", left: "things are busy ", expected: "these", path: SwipePath.through("these", keys: keys), isProper: false),
+            .init(label: "those_guys", left: "who are ", expected: "those", path: driftedPath("those", midShift: CGVector(dx: -0.2, dy: 0)), isProper: false),
+            .init(label: "monday_after_comma", left: "Thanks for the update, see you ", expected: "monday", path: driftedPath("monday", startShift: CGVector(dx: -0.5, dy: 0)), isProper: true),
+            .init(label: "january_ctx", left: "Our lease renews every year in ", expected: "january", path: SwipePath.through("january", keys: keys), isProper: true),
+            .init(label: "thailand_ctx", left: "We booked flights to Bangkok in ", expected: "thailand", path: driftedPath("thailand", startShift: CGVector(dx: 0.0, dy: 0.9)), isProper: true),
+            .init(label: "off_vs_of", left: "please turn the lights ", expected: "off", path: SwipePath.through("of", keys: keys), isProper: false),
+        ]
+        var offHit = 0, onHit = 0, offProp = 0, onProp = 0, propTotal = 0
+        for c in contextCases {
+            let prev = AutocorrectEngine.previousWord(c.left, token: "")
+            let base = decoder.decode(c.path, keys: keys, previous: prev, limit: 8)
+            let wide = decoder.decode(c.path, keys: keys, previous: prev, limit: SwipeNeuralBlend.candidateLimit)
+            lm.prefetchBoundary(leftContext: c.left)
+            let snap = lm.snapshot(leftContext: c.left)
+            let (offRanked, _) = SwipeNeuralBlend.rank(base, model: enModel, snapshot: nil, rareNameCost: 4.0, isRareName: { _ in false }, spelling: { ac.modelSpelling(of: $0) })
+            let (onRanked, _) = SwipeNeuralBlend.rank(wide, model: enModel, snapshot: snap, rareNameCost: 4.0, isRareName: { _ in false }, spelling: { ac.modelSpelling(of: $0) })
+            let o1 = offRanked.first?.text ?? "<nil>"
+            let n1 = onRanked.first?.text ?? "<nil>"
+            if c.isProper { propTotal += 1 }
+            if o1 == c.expected { offHit += 1; if c.isProper { offProp += 1 } }
+            if n1 == c.expected { onHit += 1; if c.isProper { onProp += 1 } }
+            if o1 != n1 || n1 != c.expected {
+                let topWide = wide.prefix(4).map { item -> String in
+                    let lp = snap.flatMap { SwipeNeuralBlend.logProb(of: item.text, model: enModel, spelling: ac.modelSpelling(of: item.text.lowercased()), in: $0) }
+                    return String(format: "%@(c=%.2f,g=%.2f,lm=%.2f,lp=%@)", item.text, item.cost, item.geo, item.lm, lp.map { String(format: "%.2f", $0) } ?? "M")
+                }.joined(separator: " ")
+                print("CTX-CASE \(c.label): exp=\(c.expected) off=\(o1) on=\(n1) [\(topWide)]")
+            }
+        }
+        print("CTX-SUMMARY total=\(contextCases.count) off=\(offHit)/\(contextCases.count) on=\(onHit)/\(contextCases.count) proper_off=\(offProp)/\(propTotal) proper_on=\(onProp)/\(propTotal)")
+
+        guard let tsvSpec = env["HEX_SWIPE_TSV"], !tsvSpec.isEmpty else { return }
+        let sweepMode = env["HEX_SWIPE_SWEEP"] == "1"
+        struct SweepCfg { let name: String; let weight: Double; let mode: String; let boost: Double; let pen: Double; let dz: Double }
+        let configs: [SweepCfg] = sweepMode
+            ? [
+                .init(name: "off", weight: 0, mode: "off", boost: 0, pen: 0, dz: 0),
+                .init(name: "raw_w0.55", weight: 0.55, mode: "raw", boost: 4.5, pen: 5.5, dz: 0),
+                .init(name: "raw_w0.65_p3", weight: 0.65, mode: "raw", boost: 5.0, pen: 3.0, dz: 0),
+                .init(name: "raw_w0.65_p2", weight: 0.65, mode: "raw", boost: 5.0, pen: 2.0, dz: 0),
+                .init(name: "raw_w0.65_b3p2", weight: 0.65, mode: "raw", boost: 3.0, pen: 2.0, dz: 0),
+                .init(name: "anc_w0.55", weight: 0.55, mode: "anc", boost: 18, pen: 18, dz: 99),
+                .init(name: "anc_w0.65", weight: 0.65, mode: "anc", boost: 18, pen: 18, dz: 99),
+                .init(name: "anc_w0.75", weight: 0.75, mode: "anc", boost: 18, pen: 18, dz: 99),
+                .init(name: "anc_w0.65_dz3", weight: 0.65, mode: "anc", boost: 5.0, pen: 4.0, dz: 3.0),
+                .init(name: "anc_w0.65_dz4", weight: 0.65, mode: "anc", boost: 5.0, pen: 4.0, dz: 4.0),
+                .init(name: "anc_w0.75_dz3.5", weight: 0.75, mode: "anc", boost: 5.0, pen: 4.0, dz: 3.5),
+            ]
+            : [
+                .init(name: "off", weight: 0, mode: "off", boost: 0, pen: 0, dz: 0),
+                .init(name: "on_default", weight: SwipeNeuralBlend.weight, mode: "default", boost: SwipeNeuralBlend.maxBoost, pen: SwipeNeuralBlend.maxPenalty, dz: 0),
+            ]
+        for entry in tsvSpec.split(separator: ",") {
+            let parts = entry.split(separator: ":").map(String.init)
+            guard parts.count >= 2 else { continue }
+            let langCode = parts[0]
+            let filePath = parts[1]
+            let maxSentences = parts.count >= 3 ? (Int(parts[2]) ?? 200) : 200
+            let lang: KeyboardLanguage = switch langCode {
+            case "es": .spanish
+            case "fr": .french
+            case "de": .german
+            default: .english
+            }
+            guard let model = TypingDecoderModel.bundled(langCode) else { continue }
+            var dec = SwipeDecoder(model: model)
+            if lang == .english {
+                var extra = SwipeDecoder.ExtraWords()
+                extra.add(AutocorrectEngine.englishContractions, cost: { SwipeDecoder.costOfContraction($0) }, model: model, contractions: true)
+                dec.extraWords = extra
+            }
+            let lLayout = KeyboardLayout(width: 402, language: lang)
+            guard let lKeys = TypingDecoder.Keys(layout: lLayout) else { continue }
+            let topLeftChar: Character = lang == .french ? "a" : "q"
+            guard let topLeftCentre = lKeys.centres[topLeftChar] else { continue }
+            let originX = topLeftCentre.x - 0.5 * lKeys.pitch.width
+            let originY = topLeftCentre.y - 0.5 * lKeys.pitch.height
+
+            let content = try String(contentsOfFile: filePath, encoding: .utf8)
+            var currentSent = -1
+            var sentCount = 0
+            var leftWords: [String] = []
+            var totalWords = 0
+            var midSentWords = 0
+            var hits = [Int](repeating: 0, count: configs.count)
+            var midHits = [Int](repeating: 0, count: configs.count)
+            var offMs: [Double] = []
+            var onMs: [Double] = []
+            var gains = 0, losses = 0
+            var sampleGains: [String] = [], sampleLosses: [String] = []
+            let spellingLookup: (String) -> String? = lang == .english
+                ? { HexWordList.bundled("en", "spellings")?.text(of: $0) }
+                : { _ in nil }
+
+            for rawLine in content.split(separator: "\n") {
+                if rawLine.hasPrefix("#") { continue }
+                let cols = rawLine.split(separator: "\t", omittingEmptySubsequences: false)
+                guard cols.count >= 5, let sentID = Int(cols[0]) else { continue }
+                if sentID != currentSent {
+                    if currentSent >= 0 { sentCount += 1 }
+                    if sentCount >= maxSentences { break }
+                    currentSent = sentID
+                    leftWords.removeAll(keepingCapacity: true)
+                }
+                let word = String(cols[2])
+                let prev = cols[3].isEmpty ? nil : String(cols[3])
+                let inDict = model.index(of: word.lowercased()) != nil || (lang == .english && AutocorrectEngine.englishContractions.contains(where: { $0.lowercased() == word.lowercased() }))
+                let leftStr = leftWords.isEmpty ? "" : leftWords.joined(separator: " ") + " "
+                leftWords.append(word)
+                guard inDict else { continue }
+
+                var pts: [CGPoint] = []
+                var ts: [TimeInterval] = []
+                for token in cols[4].split(separator: " ") {
+                    let xyz = token.split(separator: ",")
+                    guard xyz.count == 3, let x = Double(xyz[0]), let y = Double(xyz[1]), let t = Double(xyz[2]) else { continue }
+                    pts.append(CGPoint(x: originX + CGFloat(x) * lKeys.pitch.width, y: originY + CGFloat(y) * lKeys.pitch.height))
+                    ts.append(t)
+                }
+                guard pts.count >= 2 else { continue }
+
+                let t0 = CACurrentMediaTime()
+                let baseCands = dec.decode(pts, times: ts, keys: lKeys, previous: prev, startsSentence: prev == nil, limit: 8)
+                offMs.append((CACurrentMediaTime() - t0) * 1000)
+
+                var snap: TypingLMSnapshot?
+                if !leftStr.isEmpty {
+                    lm.prefetchBoundary(leftContext: leftStr)
+                    snap = lm.snapshot(leftContext: leftStr)
+                }
+                let t1 = CACurrentMediaTime()
+                let wideCands = snap != nil
+                    ? dec.decode(pts, times: ts, keys: lKeys, previous: prev, startsSentence: prev == nil, limit: SwipeNeuralBlend.candidateLimit)
+                    : baseCands
+                let defaultOn = SwipeNeuralBlend.rank(wideCands, model: model, snapshot: snap, rareNameCost: 0, isRareName: { _ in false }, spelling: spellingLookup).candidates
+                onMs.append((CACurrentMediaTime() - t1) * 1000)
+
+                totalWords += 1
+                let isMid = !leftStr.isEmpty
+                if isMid { midSentWords += 1 }
+                let targetLower = word.lowercased()
+                for (ci, cfg) in configs.enumerated() {
+                    let top: String?
+                    if cfg.mode == "off" {
+                        top = baseCands.first?.text.lowercased()
+                    } else if cfg.mode == "default" {
+                        top = defaultOn.first?.text.lowercased()
+                    } else if cfg.mode == "raw" {
+                        top = SwipeNeuralBlend.rank(
+                            wideCands, model: model, snapshot: snap, rareNameCost: 0,
+                            isRareName: { _ in false }, spelling: spellingLookup,
+                            weight: cfg.weight, maxBoost: cfg.boost, maxPenalty: cfg.pen
+                        ).candidates.first?.text.lowercased()
+                    } else if let snap {
+                        // Anchor-shifted single-token blend with optional deadzone residual vs multi-token.
+                        var anchorRaw: Double?
+                        var lps: [Double?] = []
+                        lps.reserveCapacity(wideCands.count)
+                        for item in wideCands {
+                            let lp = SwipeNeuralBlend.logProb(of: item.text, model: model, spelling: spellingLookup(item.text.lowercased()), in: snap)
+                            lps.append(lp)
+                            if anchorRaw == nil, let lp {
+                                anchorRaw = min(TypingLMBlend.cap, max(0, -lp)) - item.lm
+                            }
+                        }
+                        let shift: Double
+                        if let a = anchorRaw {
+                            let resid: Double = if a < -cfg.dz { max(-cfg.boost, a + cfg.dz) }
+                                else if a > cfg.dz { min(cfg.pen, a - cfg.dz) }
+                                else { 0 }
+                            shift = a - resid
+                        } else {
+                            shift = 0
+                        }
+                        var bestText: String?
+                        var bestCost = Double.infinity
+                        for (idx, item) in wideCands.enumerated() {
+                            var c = item.cost
+                            if let lp = lps[idx] {
+                                let raw = min(TypingLMBlend.cap, max(0, -lp)) - item.lm
+                                c += item.lmWeight * cfg.weight * (raw - shift)
+                            }
+                            if c < bestCost { bestCost = c; bestText = item.text.lowercased() }
+                        }
+                        top = bestText
+                    } else {
+                        top = baseCands.first?.text.lowercased()
+                    }
+                    if top == targetLower {
+                        hits[ci] += 1
+                        if isMid { midHits[ci] += 1 }
+                    }
+                }
+                let oTop = baseCands.first?.text.lowercased() ?? ""
+                let nTop = defaultOn.first?.text.lowercased() ?? ""
+                if oTop != nTop {
+                    if nTop == targetLower {
+                        gains += 1
+                        if sampleGains.count < 8 { sampleGains.append("\(oTop)->\(nTop)") }
+                    } else if oTop == targetLower {
+                        losses += 1
+                        if sampleLosses.count < 8 { sampleLosses.append("\(oTop)->\(nTop)") }
+                    }
+                }
+            }
+            offMs.sort()
+            onMs.sort()
+            func pct(_ a: [Double], _ p: Double) -> Double { a.isEmpty ? 0 : a[min(a.count - 1, Int(Double(a.count - 1) * p))] }
+            let summary = configs.enumerated().map { i, cfg in
+                let allP = totalWords > 0 ? Double(hits[i]) * 100 / Double(totalWords) : 0
+                let midP = midSentWords > 0 ? Double(midHits[i]) * 100 / Double(midSentWords) : 0
+                return String(format: "%@=%.2f%%(mid=%.2f%%,%d/%d)", cfg.name, allP, midP, hits[i], totalWords)
+            }.joined(separator: " | ")
+            print(String(format: "TSV-AB lang=%@ file=%@ sents=%d words=%d mid=%d off_p50=%.2fms off_p95=%.2fms on_p50=%.2fms on_p95=%.2fms gains=%d losses=%d %@ | +[%@] -[%@]",
+                         langCode, URL(fileURLWithPath: filePath).lastPathComponent, sentCount, totalWords, midSentWords,
+                         pct(offMs, 0.5), pct(offMs, 0.95), pct(onMs, 0.5), pct(onMs, 0.95),
+                         gains, losses, summary, sampleGains.joined(separator: ","), sampleLosses.joined(separator: ",")))
+        }
+    }
 }
 
 /// Swipes for tests: straight strokes through the centres of a word's keys.

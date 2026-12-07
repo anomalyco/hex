@@ -41,6 +41,7 @@ unsafe extern "C" {
         timeout_ms: u64,
         error: *mut *mut c_char,
     ) -> *mut c_char;
+    fn hex_apple_intelligence_prewarm(instructions: *const c_char);
     fn hex_apple_intelligence_free_string(string: *mut c_char);
 }
 
@@ -167,7 +168,8 @@ pub fn generate_chapter_lines(
 /// One plain-text answer: no guided structure, so the caller judges the text
 /// itself. `temperature` varies the wording per call (the cleanup stays at
 /// 0.2; Labs › Neutral voice asks for 0.7). Blocks the calling thread for at
-/// most `timeout`; the bridge runs at utility priority.
+/// most `timeout`; the bridge runs at user-initiated priority, since only
+/// dictation asks for plain text and the person is waiting to paste.
 pub fn generate_text(
     instructions: &str,
     prompt: &str,
@@ -187,6 +189,17 @@ pub fn generate_text(
         }
     })
     .map(|generated: GeneratedText| generated.text)
+}
+
+/// Asks the system to load the on-device model with `instructions` in the
+/// background, so a pass soon after finds it loaded. Returns at once; the
+/// model stays loaded for only a few seconds after each prewarm.
+pub fn prewarm(instructions: &str) {
+    let Ok(instructions) = CString::new(instructions) else {
+        return;
+    };
+    // SAFETY: The string outlives the call, which copies it before returning.
+    unsafe { hex_apple_intelligence_prewarm(instructions.as_ptr()) }
 }
 
 fn timeout_ms(timeout: Duration) -> u64 {

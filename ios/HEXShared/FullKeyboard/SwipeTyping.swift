@@ -231,12 +231,25 @@ final class SwipeTyping {
             engine.commitRescuedSwipeTap(id: id, at: last)
             return
         }
+        let leftContext = engine.swipeLeftContext
+        let snapshot = engine.swipeNeuralSnapshot(leftContext: leftContext)
+        let limit = snapshot != nil ? SwipeNeuralBlend.candidateLimit : 8
         let candidates = decoder.decode(
             stroke.points.map(layout.joinedForSwipe), times: stroke.times, keys: engine.swipeKeys,
-            previous: engine.swipePreviousWord, startsSentence: engine.swipeStartsSentence, limit: 8
+            previous: engine.swipePreviousWord, startsSentence: engine.swipeStartsSentence, limit: limit
         )
-        let scored = rankedCandidates(candidates)
-        let words = engine.autocorrect.readingsOfferingOwnCapitals(scored.map(\.text), capsLock: engine.shift.state == .locked, model: model)
+        let (scored, neuralDiagnostic) = rankedCandidates(
+            candidates, snapshot: snapshot, recordDiagnostic: engine.typingLog != nil
+        )
+        let capsLock = engine.shift.state == .locked
+        let words = engine.autocorrect.readingsOfferingOwnCapitals(scored.map(\.text), capsLock: capsLock, model: model)
+        let adjustedDiagnostic = neuralDiagnostic.map { diag in
+            var copy = diag
+            copy.bigramReadings = engine.autocorrect.readingsOfferingOwnCapitals(
+                diag.bigramReadings, capsLock: capsLock, model: model
+            )
+            return copy
+        }
         let elapsed = clock() - started
         lastDecodeTime = elapsed
         if let letter = slidTapLetter(stroke), let start = stroke.points.first,
@@ -257,7 +270,10 @@ final class SwipeTyping {
         }
         engine.endSwipe(typing: words, points: stroke.points.count, decodeTime: elapsed,
                         topScore: scored.first.map { -$0.cost },
-                        margin: scored.count > 1 ? scored[1].cost - scored[0].cost : nil)
+                        margin: scored.count > 1 ? scored[1].cost - scored[0].cost : nil,
+                        scoredCandidates: engine.autocorrect.typingLMReadsField && engine.autocorrect.typingLM != nil ? scored : [],
+                        leftContext: leftContext,
+                        neuralDiagnostic: adjustedDiagnostic)
     }
 
     /// The last point of a row-2 to space-bar downward stroke, or nil for any other swipe.
@@ -338,22 +354,30 @@ final class SwipeTyping {
         return word.count > 1 && base(word.first) == letter && base(word.last) == letter
     }
 
-    /// The readings best first once a rare name or abbreviation costs `nameCost` more.
-    func ranked(_ candidates: [SwipeDecoder.Candidate]) -> [String] {
-        rankedCandidates(candidates).map(\.text)
+    /// The readings best first once a rare name or abbreviation costs `nameCost` more,
+    /// and re-ranked with `snapshot` when provided.
+    func ranked(_ candidates: [SwipeDecoder.Candidate], snapshot: TypingLMSnapshot? = nil) -> [String] {
+        rankedCandidates(candidates, snapshot: snapshot).candidates.map(\.text)
     }
 
-    private func rankedCandidates(_ candidates: [SwipeDecoder.Candidate]) -> [SwipeDecoder.Candidate] {
+    private func rankedCandidates(
+        _ candidates: [SwipeDecoder.Candidate],
+        snapshot: TypingLMSnapshot? = nil,
+        recordDiagnostic: Bool = false
+    ) -> (candidates: [SwipeDecoder.Candidate], diagnostic: SwipeNeuralBlend.Diagnostic?) {
         let model = decoder.model
-        func rareName(_ text: String) -> Bool {
-            guard model.language != KeyboardLanguage.english.rawValue, engine.swipeReadsAsName(text) else { return false }
-            return model.index(of: text).map { model.unigramCost($0) > Self.commonNameCost } ?? true
-        }
-        return candidates
-            .map { ($0.text, $0.cost + (rareName($0.text) ? nameCost : 0)) }
-            .enumerated()
-            .sorted { $0.element.1 != $1.element.1 ? $0.element.1 < $1.element.1 : $0.offset < $1.offset }
-            .map { SwipeDecoder.Candidate(text: $0.element.0, cost: $0.element.1) }
+        return SwipeNeuralBlend.rank(
+            candidates,
+            model: model,
+            snapshot: snapshot,
+            rareNameCost: nameCost,
+            isRareName: { text in
+                guard model.language != KeyboardLanguage.english.rawValue, engine.swipeReadsAsName(text) else { return false }
+                return model.index(of: text).map { model.unigramCost($0) > Self.commonNameCost } ?? true
+            },
+            spelling: { lower in engine.autocorrect.modelSpelling(of: lower) },
+            recordDiagnostic: recordDiagnostic
+        )
     }
 
     // MARK: - The word so far
@@ -367,15 +391,19 @@ final class SwipeTyping {
         previewInFlight = true
         lastPreviewAt = now
         let decoder = decoder, keys = engine.swipeKeys, previous = engine.swipePreviousWord, startsSentence = engine.swipeStartsSentence
+        let leftContext = engine.swipeLeftContext
+        let initialSnapshot = engine.swipeNeuralSnapshot(leftContext: leftContext)
+        let previewLimit = initialSnapshot != nil ? SwipeNeuralBlend.previewCandidateLimit : 3
         let points = swipe.stroke.points.map(engine.layout.joinedForSwipe), times = swipe.stroke.times, generation = generation
         Self.previewQueue.async { [weak self] in
-            let candidates = decoder.decode(points, times: times, keys: keys, previous: previous, startsSentence: startsSentence, limit: 3)
+            let candidates = decoder.decode(points, times: times, keys: keys, previous: previous, startsSentence: startsSentence, limit: previewLimit)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self else { return }
                     self.previewInFlight = false
                     guard self.generation == generation, self.active != nil else { return }
-                    self.engine.showSwipePreview(self.ranked(candidates))
+                    let activeSnapshot = self.engine.swipeNeuralSnapshot(leftContext: leftContext) ?? initialSnapshot
+                    self.engine.showSwipePreview(self.ranked(candidates, snapshot: activeSnapshot))
                 }
             }
         }

@@ -40,6 +40,8 @@ pub enum TranscriptionModelId {
     QwenCleoAsr17B,
     IvritWhisperLargeV3Turbo,
     CohereTranscribe,
+    CohereTranscribe2,
+    CohereTranscribe2Nano,
     UnderdogBark3Pro,
     UnderdogBark3Clean,
     ParakeetUltra,
@@ -79,6 +81,8 @@ impl TranscriptionModelId {
             Self::QwenCleoAsr17B => "qwencleo_asr_1_7b",
             Self::IvritWhisperLargeV3Turbo => "ivrit_whisper_large_v3_turbo",
             Self::CohereTranscribe => "cohere_transcribe",
+            Self::CohereTranscribe2 => "cohere_transcribe_2",
+            Self::CohereTranscribe2Nano => "cohere_transcribe_2_nano",
             Self::UnderdogBark3Pro => "underdog_bark_3_pro",
             Self::UnderdogBark3Clean => "underdog_bark_3_clean",
             Self::ParakeetUltra => "parakeet_ultra",
@@ -120,6 +124,8 @@ impl FromStr for TranscriptionModelId {
             "qwencleo_asr_1_7b" => Ok(Self::QwenCleoAsr17B),
             "ivrit_whisper_large_v3_turbo" => Ok(Self::IvritWhisperLargeV3Turbo),
             "cohere_transcribe" => Ok(Self::CohereTranscribe),
+            "cohere_transcribe_2" => Ok(Self::CohereTranscribe2),
+            "cohere_transcribe_2_nano" => Ok(Self::CohereTranscribe2Nano),
             "underdog_bark_3_pro" => Ok(Self::UnderdogBark3Pro),
             "underdog_bark_3_clean" => Ok(Self::UnderdogBark3Clean),
             "parakeet_ultra" => Ok(Self::ParakeetUltra),
@@ -443,8 +449,8 @@ pub fn max_audio_chunk_samples(architecture: &str, max_audio_ms: i64) -> Option<
     // own long-form loop also decodes a near-silent remainder, which it fills
     // with invented text (#1770).
     let maximum_ms = match (architecture, max_audio_ms) {
-        ("cohere_asr", limit) if limit > 0 => limit.min(35_000),
-        ("cohere_asr", _) => 35_000,
+        ("cohere_asr" | "cohere_v2", limit) if limit > 0 => limit.min(35_000),
+        ("cohere_asr" | "cohere_v2", _) => 35_000,
         ("whisper", limit) if limit > 0 => limit.min(30_000),
         ("whisper", _) => 30_000,
         (_, limit) => limit,
@@ -1495,6 +1501,14 @@ mod tests {
             ),
             (TranscriptionModelId::CohereTranscribe, "cohere_transcribe"),
             (
+                TranscriptionModelId::CohereTranscribe2,
+                "cohere_transcribe_2",
+            ),
+            (
+                TranscriptionModelId::CohereTranscribe2Nano,
+                "cohere_transcribe_2_nano",
+            ),
+            (
                 TranscriptionModelId::UnderdogBark3Pro,
                 "underdog_bark_3_pro",
             ),
@@ -1737,6 +1751,15 @@ mod tests {
         assert_eq!(whisper.language_for("auto"), "auto");
         assert_eq!(qwen.language_for("auto"), "auto");
         assert_eq!(cohere.language_for("auto"), "en");
+        for id in [
+            TranscriptionModelId::CohereTranscribe2,
+            TranscriptionModelId::CohereTranscribe2Nano,
+        ] {
+            let cohere2 = definition(id);
+            assert_eq!(cohere2.language_for("auto"), "auto");
+            assert_eq!(cohere2.runtime_language_hint("auto"), None);
+            assert_eq!(cohere2.runtime_language_hint("en"), Some("en"));
+        }
         for model in MODELS.iter().filter(|model| model.available()) {
             for (language, _) in LANGUAGES {
                 let selection = TranscriptionSelection {
@@ -2310,6 +2333,9 @@ mod tests {
         );
         assert_eq!(max_audio_chunk_samples("cohere_asr", 0), Some(560_000));
         assert_eq!(max_audio_chunk_samples("cohere_asr", 10_000), Some(160_000));
+        assert_eq!(max_audio_chunk_samples("cohere_v2", 400_000), Some(560_000));
+        assert_eq!(max_audio_chunk_samples("cohere_v2", 0), Some(560_000));
+        assert_eq!(max_audio_chunk_samples("cohere_v2", 10_000), Some(160_000));
         assert_eq!(max_audio_chunk_samples("parakeet", 60_000), Some(960_000));
     }
 

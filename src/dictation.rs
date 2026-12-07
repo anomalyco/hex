@@ -786,6 +786,11 @@ struct Recording {
     suppression_reports: Option<mpsc::Receiver<CaptureInstant>>,
     #[cfg(target_os = "macos")]
     capture: Option<crate::audio::recording_environment::CaptureMarker>,
+    /// Keeps Apple's on-device model loaded for Labs › Clean up with Apple
+    /// Intelligence from the moment this recording is intentional (at start,
+    /// or when it passes the hold threshold) until it is dropped.
+    #[cfg(target_os = "macos")]
+    apple_warmth: Option<crate::dictation::apple_cleanup::warmth::Warmth>,
     /// Filters Hex Microphone from the hold threshold until the recording
     /// ends (macOS follows its recording environment instead).
     #[cfg(target_os = "linux")]
@@ -846,6 +851,8 @@ impl Recording {
             suppression_reports: None,
             #[cfg(target_os = "macos")]
             capture: None,
+            #[cfg(target_os = "macos")]
+            apple_warmth: None,
             #[cfg(target_os = "linux")]
             voice_filter: None,
         })
@@ -930,12 +937,27 @@ impl Recording {
         }
         self.intentional = true;
         #[cfg(target_os = "macos")]
-        self.environment.activate(&mut self.suppression_reports);
+        {
+            self.begin_apple_warmth();
+            self.environment.activate(&mut self.suppression_reports);
+        }
         #[cfg(target_os = "linux")]
         {
             self.voice_filter = Some(crate::audio::hex_microphone::Dictation::begin());
         }
         true
+    }
+
+    /// Starts keeping Apple's on-device model loaded for this recording, once
+    /// it is intentional. Only the app's own capture has a recording
+    /// environment, so tests and resamplers never prewarm the model.
+    #[cfg(target_os = "macos")]
+    fn begin_apple_warmth(&mut self) {
+        if self.apple_warmth.is_none()
+            && !matches!(self.environment, RecordingEnvironmentState::Disabled)
+        {
+            self.apple_warmth = crate::dictation::apple_cleanup::warmth::Warmth::begin();
+        }
     }
 
     /// Raises the head for the moment output suppression actually took
@@ -1192,6 +1214,11 @@ impl DictationCapture {
                 .recording_environment
                 .is_some()
                 .then(crate::audio::recording_environment::CaptureMarker::new);
+            // Like the environment, the prewarm waits for intent: a tap or
+            // chord that never holds loads no model.
+            if intentional {
+                recording.begin_apple_warmth();
+            }
         }
         recording.pre_press = crate::audio::duration_for_frames(pre_roll, self.sample_rate);
         let skip = self.ring.len() - pre_roll;

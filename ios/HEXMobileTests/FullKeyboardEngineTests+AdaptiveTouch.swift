@@ -630,16 +630,17 @@ extension FullKeyboardEngineTests {
         XCTAssertEqual(engine.key(at: nearBorder)?.character, "f", "Adaptive touch off: as drawn")
     }
 
-    func testShiftKeyTargetsIsOffUntilTurnedOn() {
+    func testShiftKeyTargetsIsOnUntilTurnedOff() {
         let settings = FullKeyboardSettings(defaults: defaults)
-        XCTAssertFalse(settings.adaptiveTouchHitTest, "off, like every experiment")
-        XCTAssertFalse(FullKeyboardSettings(defaults: nil).adaptiveTouchHitTest, "and without the App Group")
-        XCTAssertFalse(engine.adaptiveHitTest, "the keys read touches as drawn until told otherwise")
+        XCTAssertTrue(settings.adaptiveTouchHitTest, "on by default for new/unset users")
+        XCTAssertTrue(FullKeyboardSettings(defaults: nil).adaptiveTouchHitTest, "unset without the App Group")
+        XCTAssertFalse(engine.adaptiveHitTest, "the keys read touches as drawn until synced")
+        settings.adaptiveTouchHitTest = false
+        XCTAssertFalse(FullKeyboardSettings(defaults: defaults).adaptiveTouchHitTest, "explicit false preserved")
+        XCTAssertEqual(defaults.object(forKey: "experiments.adaptiveTouchHitTest") as? Bool, false)
         settings.adaptiveTouchHitTest = true
         XCTAssertTrue(FullKeyboardSettings(defaults: defaults).adaptiveTouchHitTest)
         XCTAssertEqual(defaults.object(forKey: "experiments.adaptiveTouchHitTest") as? Bool, true)
-        settings.adaptiveTouchHitTest = false
-        XCTAssertEqual(defaults.object(forKey: "experiments.adaptiveTouchHitTest") as? Bool, false)
     }
 }
 

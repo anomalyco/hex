@@ -1,9 +1,11 @@
 import SwiftUI
 
 /// Settings › Labs: unfinished features grouped by domain (Dictation, Languages,
-/// Keyboard layout, Typing), off until turned on, except Adaptive touch, which is on until
-/// turned off. They live in the App Group so the keyboard reads them too. Smart context
-/// autocorrect is the one with a download (`TypingLMDownload`), shown under its switch.
+/// Keyboard layout, Typing), off until turned on, except Adaptive touch, Shift key targets,
+/// Smart context autocorrect, Swipe typing in more languages, Trackpad haptics, and Steadier
+/// key haptics, which are on until turned off. They live in the App Group so the keyboard reads
+/// them too. Smart context autocorrect is the one with a download (`TypingLMDownload`), shown
+/// under its switch.
 struct ExperimentsSettingsPage: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var revision = 0
