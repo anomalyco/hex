@@ -515,8 +515,20 @@ pub(super) fn missing_microphone(ui: &Ui) -> Option<&str> {
     let listed = ui.microphones.as_ref().ok();
     ui.settings.microphone.as_deref().filter(|saved| {
         listed.is_some_and(|devices| {
-            !devices.names.is_empty() && !devices.names.iter().any(|name| name == saved)
+            !devices.names.is_empty()
+                && !devices.names.iter().any(|name| name == saved)
+                && !devices.also_opens.iter().any(|name| name == saved)
         })
+    })
+}
+
+/// A saved microphone that still opens though the list leaves it out (an
+/// ALSA name saved before Linux listed the sound server's microphones).
+fn unlisted_saved_microphone(ui: &Ui) -> Option<&str> {
+    let devices = ui.microphones.as_ref().ok()?;
+    ui.settings.microphone.as_deref().filter(|saved| {
+        !devices.names.iter().any(|name| name == saved)
+            && devices.also_opens.iter().any(|name| name == saved)
     })
 }
 
@@ -551,6 +563,14 @@ pub(super) fn microphone_choices(ui: &Ui) -> Vec<Choice> {
                 }),
             }
         }));
+    }
+    if let Some(saved) = unlisted_saved_microphone(ui) {
+        devices.push(Choice {
+            label: saved.to_owned(),
+            detail: None,
+            selected: true,
+            choose: Box::new(|ui: &mut Ui| ui.open = None),
+        });
     }
     if let Some(saved) = missing_microphone(ui) {
         devices.push(Choice {

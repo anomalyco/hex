@@ -57,6 +57,38 @@ pub(super) struct StartedStream {
     pub sample_rate: u32,
 }
 
+/// The default-format failure last warned about, by device and error.
+static FORMAT_WARNING: RepeatWarning = RepeatWarning::new();
+
+/// Remembers the failure last warned about, so a device that keeps failing
+/// the same way warns once; a different device or error warns again.
+struct RepeatWarning(std::sync::Mutex<Option<(String, String)>>);
+
+impl RepeatWarning {
+    const fn new() -> Self {
+        Self(std::sync::Mutex::new(None))
+    }
+
+    /// Whether this failure is new, remembering it.
+    fn first(&self, device: &str, error: &str) -> bool {
+        let mut last = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        let key = (device.to_owned(), error.to_owned());
+        if last.as_ref() == Some(&key) {
+            return false;
+        }
+        *last = Some(key);
+        true
+    }
+
+    /// Forgets the failure once the device reports its format again.
+    fn clear(&self, device: &str) {
+        let mut last = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        if last.as_ref().is_some_and(|(warned, _)| warned == device) {
+            *last = None;
+        }
+    }
+}
+
 /// The most formats tried after a device refuses its default one.
 const MAX_ALTERNATIVE_INPUT_CONFIGS: usize = 12;
 
@@ -83,14 +115,28 @@ pub(super) fn start_stream_with_fallback(
 ) -> Result<StartedStream> {
     let mut configuration_error: Option<Report> = None;
     let supported = match device.default_input_config() {
-        Ok(supported) => Some(supported),
+        Ok(supported) => {
+            FORMAT_WARNING.clear(device_name);
+            Some(supported)
+        }
         Err(error) => {
-            tracing::warn!(
-                error = format!("{error:#}"),
-                kind = ?error.kind(),
-                device = %device_name,
-                "could not read the microphone's default format; trying the others it lists"
-            );
+            let message = format!("{error:#}");
+            // A saved microphone something else holds is looked at again and
+            // again; the same failure warns once, then logs at debug (#3559).
+            if FORMAT_WARNING.first(device_name, &message) {
+                tracing::warn!(
+                    error = %message,
+                    kind = ?error.kind(),
+                    device = %device_name,
+                    "could not read the microphone's default format; trying the others it lists"
+                );
+            } else {
+                tracing::debug!(
+                    error = %message,
+                    device = %device_name,
+                    "could not read the microphone's default format again"
+                );
+            }
             configuration_error = Some(eyre!(
                 "could not read the input device configuration: {error:#}"
             ));
@@ -513,6 +559,17 @@ fn other_sample_rate(device: &Device, current: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_format_failure_warns_once() {
+        let warning = RepeatWarning::new();
+        assert!(warning.first("USB Mic", "busy"));
+        assert!(!warning.first("USB Mic", "busy"));
+        assert!(warning.first("USB Mic", "gone"));
+        assert!(warning.first("Other Mic", "gone"));
+        warning.clear("Other Mic");
+        assert!(warning.first("Other Mic", "gone"));
+    }
 
     #[test]
     fn fixed_buffers_go_past_a_short_reported_range() {
