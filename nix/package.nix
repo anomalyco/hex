@@ -20,7 +20,6 @@
   fontconfig,
   freetype,
   curl,
-  util-linux,
   wl-clipboard,
   wtype,
   makeWrapper,
@@ -250,27 +249,13 @@ rustPlatform.buildRustPackage (finalAttrs: {
     libxi
   ];
 
-  # OpenCode HTTP requests run through curl, including in the tests; the
-  # 2.3.1 adoption test runs the Linux installer, which needs flock.
-  nativeCheckInputs = [
-    curl
-    util-linux
-  ];
-
   dontUseCmakeConfigure = true;
   env = buildEnv;
-  # Desktop, installed-model, and wall-clock timing tests are #[ignore]; run the
-  # remaining suite.
-  doCheck = true;
-  # Hex's suite keeps process-global state (the lab switches, a model download
-  # in flight), while CI and `scripts/check` run nextest, which isolates each
-  # test in its own process. Plain `cargo test` shares one process, so let
-  # cargoCheckHook run it one test at a time (it sets RUST_TEST_THREADS=1).
-  dontUseCargoParallelTests = true;
-  preCheck = ''
-    export HOME="$TMPDIR/hex-test-home"
-    mkdir -p "$HOME"
-  '';
+  # Skip the 4,000+ single-threaded `cargo test` run inside the Nix sandbox
+  # (~19 min on CI and on every `nix profile upgrade hex`): `check-linux / test`
+  # runs the full isolated suite in parallel via nextest on the same commit, and
+  # `nix/checks.nix` (`checks.package`) smoke-tests the wrapped binary here.
+  doCheck = false;
 
   postInstall = ''
     install -Dm644 ${../packaging/anomaly.hex.desktop} $out/share/applications/anomaly.hex.desktop
