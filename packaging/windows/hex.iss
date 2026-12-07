@@ -6,6 +6,7 @@
 ;   %APPDATA%\hex\bin\hex.com  (on the user's PATH)
 ;   %APPDATA%\hex\current-version
 ;   %APPDATA%\hex\install.json  (the direct-install receipt)
+;   %APPDATA%\hex\THIRD_PARTY_NOTICES.md  (third-party model and component notices)
 ;   Start Menu\Programs\Hex.lnk  (description "Hex managed install")
 ;
 ; so the app keeps updating itself from the release service afterwards. The
@@ -92,6 +93,7 @@ Source: "{#Executable}"; DestDir: "{app}\versions\{#AppVersion}"; DestName: "hex
 Source: "{#Console}"; DestDir: "{app}\versions\{#AppVersion}"; DestName: "hex.com"; Flags: ignoreversion
 Source: "{#Console}"; DestDir: "{app}\bin"; DestName: "hex.com"; Flags: ignoreversion
 #endif
+Source: "..\..\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\resources\windows\hex.ico"; DestDir: "{app}\uninstall"; Flags: ignoreversion
 
 [Icons]

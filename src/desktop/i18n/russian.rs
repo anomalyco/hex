@@ -1052,7 +1052,6 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("IBM's model for seven languages, with punctuation", "Модель IBM для семи языков, с пунктуацией"),
     ("Whisper, tuned for Norwegian by its National Library", "Whisper, настроенная для норвежского Национальной библиотекой Норвегии"),
     ("Whisper, tuned for Swedish by its National Library", "Whisper, настроенная для шведского Национальной библиотекой Швеции"),
-    ("Chinese, Japanese, Korean and English. A small download", "Китайский, японский, корейский и английский. Небольшая загрузка"),
     ("Parakeet, tuned for fewer wrong words in English", "Parakeet, настроенная на меньшее число ошибок в английском"),
     ("English, with the ums and uhs taken out", "Английский, без «э-э» и «м-м»"),
     ("Writes while you talk, in 27 languages", "Пишет, пока вы говорите, 27 языков"),

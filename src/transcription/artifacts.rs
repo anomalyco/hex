@@ -140,16 +140,6 @@ pub(super) const IVRIT_WHISPER_ARTIFACT: GgufArtifact = GgufArtifact {
     architecture: "whisper",
     variant: Cow::Borrowed("ivrit-whisper-large-v3-turbo"),
 };
-pub(super) const SENSEVOICE_ARTIFACT: GgufArtifact = GgufArtifact {
-    filename: Cow::Borrowed("SenseVoiceSmall-Q8_0.gguf"),
-    stored_as: None,
-    revision: "4a08b8e900b38a977e32eb08d5d0697d6e72ba04",
-    repository: "handy-computer/SenseVoiceSmall-gguf",
-    bytes: 252_684_608,
-    sha256: Cow::Borrowed("6c759ee4c9748c9b3f7a5a60ca74f0f7e685fb9d45d1378fce7cfd62f59adf29"),
-    architecture: "sensevoice",
-    variant: Cow::Borrowed("sensevoice-small"),
-};
 pub(super) const COHERE_ARTIFACT: GgufArtifact = GgufArtifact {
     filename: Cow::Borrowed("cohere-transcribe-03-2026-Q8_0.gguf"),
     stored_as: None,
