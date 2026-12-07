@@ -11,10 +11,11 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use super::artifacts::{
-    COHERE_ARTIFACT, COHERE_LANGUAGES, FLUID_SPEECH_PRO_ARTIFACT, GIGAAM_V3_E2E_RNNT_ARTIFACT,
-    GRANITE_SPEECH_5_ARTIFACT, GRANITE_SPEECH_5_LANGUAGES, IVRIT_WHISPER_ARTIFACT,
-    KB_WHISPER_MEDIUM_ARTIFACT, NB_WHISPER_MEDIUM_ARTIFACT, NEMOTRON_3_5_ASR_ARTIFACT,
-    NEMOTRON_3_5_LANGUAGES, NEMOTRON_3_5_LOCALES, ORUKEET_ARTIFACT, PARAKEET_ULTRA_ARTIFACT,
+    COHERE_2_ARTIFACT, COHERE_2_NANO_ARTIFACT, COHERE_ARTIFACT, COHERE_LANGUAGES,
+    FLUID_SPEECH_PRO_ARTIFACT, GIGAAM_V3_E2E_RNNT_ARTIFACT, GRANITE_SPEECH_5_ARTIFACT,
+    GRANITE_SPEECH_5_LANGUAGES, IVRIT_WHISPER_ARTIFACT, KB_WHISPER_MEDIUM_ARTIFACT,
+    NB_WHISPER_MEDIUM_ARTIFACT, NEMOTRON_3_5_ASR_ARTIFACT, NEMOTRON_3_5_LANGUAGES,
+    NEMOTRON_3_5_LOCALES, ORUKEET_ARTIFACT, PARAKEET_ULTRA_ARTIFACT,
     PARAKEET_UNIFIED_ENGLISH_ARTIFACT, PARAKEET_V2_ARTIFACT, PARAKEET_V3_ARTIFACT,
     PARAKEET_V3_LANGUAGES, QWEN_1_7B_ARTIFACT, QWEN_ARTIFACT, QWEN_LANGUAGES, QWENCLEO_ARTIFACT,
     SENSEVOICE_ARTIFACT, UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT,
@@ -458,6 +459,38 @@ pub const MODELS: &[ModelDefinition] = &[
         languages: languages(COHERE_LANGUAGES),
         accepts_language_hint: true,
         supports_language_detection: false,
+    },
+    ModelDefinition {
+        id: TranscriptionModelId::CohereTranscribe2,
+        name: text("Cohere Transcribe 2"),
+        // Measured at 93x on Apple M5 Ultra Metal (Q8_0, word timestamps, 8.6 s
+        // English clip). Upstream reports 9.41x on Ryzen 7 PRO 4750U Vulkan
+        // (~1.17x Cohere v1's 7.58-8.46x on the same rig).
+        realtime: "~93x",
+        // LibriSpeech test-clean Q8_0, transcribe.cpp's published conversion
+        // benchmark (`model_benchmarks`; FLEURS 14-language mean 4.31%, en 3.27%).
+        word_error_rate: Some(1.37),
+        streams: false,
+        runtime: gguf(&COHERE_2_ARTIFACT),
+        languages: languages(COHERE_LANGUAGES),
+        accepts_language_hint: true,
+        supports_language_detection: true,
+    },
+    ModelDefinition {
+        id: TranscriptionModelId::CohereTranscribe2Nano,
+        name: text("Cohere Transcribe 2 Nano"),
+        // Measured at 110x on Apple M5 Ultra Metal (Q8_0, word timestamps, 8.6 s
+        // English clip). Upstream reports 31.34x on Ryzen 7 PRO 4750U Vulkan
+        // (~3.3x Cohere 2.0's 9.41x on the same rig).
+        realtime: "~110x",
+        // LibriSpeech test-clean Q8_0, transcribe.cpp's published conversion
+        // benchmark (`model_benchmarks`; FLEURS 14-language mean 5.67%, en 4.05%).
+        word_error_rate: Some(1.59),
+        streams: false,
+        runtime: gguf(&COHERE_2_NANO_ARTIFACT),
+        languages: languages(COHERE_LANGUAGES),
+        accepts_language_hint: true,
+        supports_language_detection: true,
     },
     ModelDefinition {
         id: TranscriptionModelId::UnderdogBark3Pro,

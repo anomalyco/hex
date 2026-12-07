@@ -43,19 +43,19 @@ debug = false
 [profile.release]
 strip = true
 
-# transcribe.cpp 0.4.1 plus one ggml patch that builds only the Vulkan
-# shaders Hex's models use (see `CMAKE_ARGS` in .cargo/config.toml),
-# Parakeet's vocabulary rescoring (branches hex/parakeet-vocabulary and
-# hex/vocabulary-sounds-like), a Metal residency heartbeat that sleeps once
-# its keep-alive runs out (branch hex/metal-idle-residency), Fluid Speech
-# Pro's pre-Conformer encoder block (branch hex/fluid-pre-block),
-# upstream's Parakeet padding-frame fix (branch hex/nemo-padding-frame), and
-# sublinear Parakeet vocabulary bonuses with context-gated short terms
-# (branch hex/vocabulary-sublinear-contextual).
+# transcribe.cpp 0.6.0 (branch hex/0.6.0-cohere-v2) plus four Hex patches:
+# - ggml-vulkan optional shader subset (GGML_VULKAN_SHADER_TYPES,
+#   GGML_VULKAN_MUL_MAT_ID; see `CMAKE_ARGS` in .cargo/config.toml)
+# - ggml-metal residency heartbeat that sleeps once its keep-alive runs out
+# - Fluid Speech Pro's pre-Conformer encoder block
+# - Parakeet vocabulary rescoring / RNN-T tree decoder, exact sounds-like
+#   spellings, default boost 1.5, and sublinear contextual short-term biasing
+# (The NeMo padding-frame fix #252/#255 is included in upstream 0.4.2+.)
 # Drop this once a transcribe.cpp release carries them.
 [patch.crates-io]
-transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "762cd9f9df42975a91a2690012fa12c3f34d2528" }
-transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "762cd9f9df42975a91a2690012fa12c3f34d2528" }
+transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "5c01a045f55ba0068b61f1a82a2628aa7bf8919f" }
+transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "5c01a045f55ba0068b61f1a82a2628aa7bf8919f" }
+transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "5c01a045f55ba0068b61f1a82a2628aa7bf8919f" }
 # The crates Rune patches in its own workspace (Rune's README, "Depending on
 # Rune"): a dependency's `[patch]` never reaches the workspace that depends on
 # it, and without these Hex builds against stock winit, sctk-adwaita,
@@ -111,7 +111,7 @@ tract-onnx = { version = "=0.23.11", default-features = false }
 tract-linalg = { version = "=0.23.11", features = ["multithread-mm"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-transcribe-cpp = "=0.4.1"
+transcribe-cpp = "=0.6.0"
 transcribe-rs = { git = "https://github.com/cjpais/transcribe-rs", rev = "e37c66b6df43af51fde8dec34f98a07aaf09564c", features = ["onnx"], optional = true }
 unicode-normalization = "0.1.25"
 url = "2.5.8"
@@ -142,7 +142,7 @@ screencapturekit = { version = "=11.0.0", features = ["macos_15_0"] }
 ctrlc = { version = "3.5.2", features = ["termination"] }
 ed25519-dalek = { version = "2.2.0", default-features = false, features = ["std"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
-transcribe-cpp = { version = "=0.4.1", features = ["vulkan"] }
+transcribe-cpp = { version = "=0.6.0", features = ["vulkan"] }
 # Referenced by `wayland_scanner::generate_interfaces!` in `src/linux/live_typing.rs`.
 wayland-backend = "0.3.17"
 wayland-client = "0.31.15"
@@ -213,7 +213,7 @@ windows-future = "0.3.2"
 # as Handy ships it: ggml's ARM CPU backend needs clang-cl, and Vulkan drivers
 # on Windows-on-ARM are not a dependable target yet.
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64"))'.dependencies]
-transcribe-cpp = { version = "=0.4.1", features = ["vulkan"] }
+transcribe-cpp = { version = "=0.6.0", features = ["vulkan"] }
 
 [workspace.lints.rust]
 # shared-lints begin

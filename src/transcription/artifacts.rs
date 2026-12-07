@@ -160,6 +160,29 @@ pub(super) const COHERE_ARTIFACT: GgufArtifact = GgufArtifact {
     architecture: "cohere_asr",
     variant: Cow::Borrowed("cohere-transcribe-03-2026"),
 };
+// Cohere Transcribe 2.0 (2.15B, Apache-2.0) and 2.0 Nano (0.45B, Apache-2.0),
+// converted to GGUF and quantized to Q8_0 by handy-computer:
+// 2.0 holds 1,112 F32 + 667 Q8_0 tensors; Nano holds 580 F32 + 335 Q8_0 tensors.
+pub(super) const COHERE_2_ARTIFACT: GgufArtifact = GgufArtifact {
+    filename: Cow::Borrowed("cohere-transcribe-2.0-Q8_0.gguf"),
+    stored_as: None,
+    revision: "c5ee570b152bafdede71a08da15a10526d889209",
+    repository: "handy-computer/cohere-transcribe-2.0-gguf",
+    bytes: 2_352_361_856,
+    sha256: Cow::Borrowed("5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca"),
+    architecture: "cohere_v2",
+    variant: Cow::Borrowed("cohere-transcribe-2.0"),
+};
+pub(super) const COHERE_2_NANO_ARTIFACT: GgufArtifact = GgufArtifact {
+    filename: Cow::Borrowed("cohere-transcribe-2.0-nano-Q8_0.gguf"),
+    stored_as: None,
+    revision: "e964315c3683c5c767418452ccce0819f455ac11",
+    repository: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+    bytes: 527_797_280,
+    sha256: Cow::Borrowed("2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89"),
+    architecture: "cohere_v2",
+    variant: Cow::Borrowed("cohere-transcribe-2.0-nano"),
+};
 // Conway Research's Parakeet TDT v3 fine-tunes (CC-BY-4.0), converted to
 // Q8_0 with transcribe.cpp's Parakeet converter; each repository holds the
 // recipe.
