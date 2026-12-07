@@ -258,7 +258,7 @@ jobs:
           MSVC_INSTALLATION: ${{ steps.msvc.outputs.installation }}
           MSVC_VERSION: ${{ steps.msvc.outputs.version }}
         run: |
-          $hostRel = $env:DUMPBIN_HOST -replace '\\\\', '\'
+          $hostRel = $env:DUMPBIN_HOST.Replace('\\', '\')
           $direct = Join-Path "$env:MSVC_INSTALLATION\VC\Tools\MSVC\$env:MSVC_VERSION\bin" "$hostRel\dumpbin.exe"
           $dumpbin = if (Test-Path -LiteralPath $direct) {
             Get-Item -LiteralPath $direct

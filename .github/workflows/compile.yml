@@ -19,7 +19,6 @@ on:
       - "assets/**"
       - "nix/**"
       - "tests/**"
-      - ".config/nextest.toml"
       - "scripts/check*"
       - "scripts/test-check-nix-git-pins.py"
       - ".github/workflows/compile.yml"

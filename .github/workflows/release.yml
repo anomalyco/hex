@@ -242,8 +242,9 @@ jobs:
   # directory", error 4551). The compiler needs credentials to sign that
   # engine, so it has none: this job compiles once with SignedUninstaller=yes
   # and keeps the unsigned uninst-*.e32 ISCC asks to have signed, and
-  # sign-windows-engine signs it for the installers job to embed. Runs only
-  # when Windows is signed, because an unsigned run has no engine pass at all.
+  # sign-windows signs it for the installers job to embed (skipped inside
+  # sign-windows when Azure credentials are absent). Runs immediately after
+  # build so setup-engine overlaps nothing with signing.
   # Repository code: a build, like the installers.
   setup-engine:
     needs: [plan, build]
