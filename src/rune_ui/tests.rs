@@ -3634,7 +3634,10 @@ fn the_sound_sets_sheet_plays_and_chooses_sets() {
 #[test]
 fn a_download_in_progress_can_be_cancelled() {
     let mut rt = runtime("picker-downloading", true, PANE_SIZE);
-    tap(&mut rt, "model1/action/cell/slot/preparing/cancel-model");
+    // The comparison columns follow the language's recommendations, so find
+    // the downloading model's cancel control rather than a fixed column.
+    let cancel = element(&rt, "preparing/cancel-model").path;
+    tap(&mut rt, &cancel);
     assert!(matches!(sent(&rt), [Request::CancelModel]));
 }
 
