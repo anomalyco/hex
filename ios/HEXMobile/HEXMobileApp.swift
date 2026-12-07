@@ -133,6 +133,8 @@ struct HEXMobileApp: App {
                 dictation.startKeyboardParakeetDownloadIfWanted()
                 // Settings › Labs › Smart context autocorrect: downloads its model on Wi-Fi.
                 TypingLMDownload.shared.startAutomaticallyIfNeeded()
+                // Settings › Labs › 14-language speech model: downloads on Wi-Fi when opted in.
+                CohereNanoDownload.shared.startAutomaticallyIfNeeded()
             }
         }
         #endif

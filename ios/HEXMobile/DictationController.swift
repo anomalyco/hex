@@ -188,6 +188,8 @@ final class DictationController {
     @ObservationIgnored var preparationLimits = (firstReport: Duration.seconds(30), stall: Duration.seconds(120))
     /// Whether the preparation now running picked Parakeet Ultra, for its failure path.
     @ObservationIgnored var preparingMultilingualParakeet = false
+    /// Whether the preparation now running picked the Labs 14-language model, for its failure path.
+    @ObservationIgnored var preparingCohereNano = false
 
     init(
         audio: (any AudioManaging)? = nil,
@@ -269,6 +271,9 @@ final class DictationController {
         download.mayDownload = { network.mayDownload(.multilingual) }
         network.observe { [weak download] _ in download?.connectionChanged() }
         if autoPrepareOnInit {
+            CohereNanoDownload.shared.onInstalled = { [weak self] in
+                self?.syncCohereNano()
+            }
             // At launch no dictation is running, so any Hex Live Activity is left over.
             liveActivity.endImmediately()
         }
