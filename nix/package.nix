@@ -126,6 +126,8 @@ rustPlatform.buildRustPackage (finalAttrs: {
       ../ios/HEXMobile/CleanupV3/CleanupV3Engine.swift
       # The Labs registry's published copy: a Rust test compares it to the registry.
       ../site/src/labs.json
+      # Third-party model and component notices: verified by Rust tests and shipped with the package.
+      ../THIRD_PARTY_NOTICES.md
       ../macos/HexMicrophoneDriver/Info.plist
       # The updater's and driver install's code-signature requirements, read at
       # compile time by src/updater/macos.rs and src/audio/hex_microphone.rs.
@@ -272,6 +274,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
 
   postInstall = ''
     install -Dm644 ${../packaging/anomaly.hex.desktop} $out/share/applications/anomaly.hex.desktop
+    install -Dm644 ${../THIRD_PARTY_NOTICES.md} $out/share/licenses/hex/THIRD_PARTY_NOTICES.md
     mkdir -p $out/share/icons
     cp -R ${../packaging/linux/icons/hicolor} $out/share/icons/hicolor
     substituteInPlace $out/share/applications/anomaly.hex.desktop \
