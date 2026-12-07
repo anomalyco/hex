@@ -187,7 +187,6 @@ jobs:
       # one MSVC STL and CRT; an object cached from a newer toolset fails to link
       # against an older one (__std_replace_2, LNK2019), so the key names it.
       - name: Find the MSVC toolset
-        if: inputs.test-build
         id: msvc
         shell: pwsh
         run: |
@@ -200,8 +199,9 @@ jobs:
           $default = "$installation\VC\Auxiliary\Build\Microsoft.VCToolsVersion.default.txt"
           if (-not $installation -or -not (Test-Path -LiteralPath $default)) { throw "no MSVC tools version under $installation" }
           $version = (Get-Content -LiteralPath $default).Trim()
+          Add-Content $env:GITHUB_OUTPUT "installation=$installation"
           Add-Content $env:GITHUB_OUTPUT "version=$version"
-          Write-Host "MSVC toolset $version"
+          Write-Host "MSVC toolset $version ($installation)"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: inputs.test-build
         with:
@@ -254,10 +254,19 @@ jobs:
             "${ggml[@]}"
       - name: Check the executables need no Visual C++ Redistributable or Vulkan loader, hex.exe is a GUI program and hex.com a console one
         shell: pwsh
+        env:
+          MSVC_INSTALLATION: ${{ steps.msvc.outputs.installation }}
+          MSVC_VERSION: ${{ steps.msvc.outputs.version }}
         run: |
-          $dumpbin = Get-ChildItem "${env:ProgramFiles}\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match $env:DUMPBIN_HOST } | Select-Object -First 1
-          if (-not $dumpbin) { throw "dumpbin.exe was not found" }
+          $hostRel = $env:DUMPBIN_HOST -replace '\\\\', '\'
+          $direct = Join-Path "$env:MSVC_INSTALLATION\VC\Tools\MSVC\$env:MSVC_VERSION\bin" "$hostRel\dumpbin.exe"
+          $dumpbin = if (Test-Path -LiteralPath $direct) {
+            Get-Item -LiteralPath $direct
+          } else {
+            Get-ChildItem "$env:MSVC_INSTALLATION\VC\Tools\MSVC" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match $env:DUMPBIN_HOST } | Select-Object -First 1
+          }
+          if (-not $dumpbin) { throw "dumpbin.exe was not found (checked $direct)" }
           $imports = & $dumpbin.FullName /dependents "$env:RUNNER_TEMP/dist/hex-$env:HEX_VERSION-windows-$env:HEX_WINDOWS_LABEL.exe"
           $imports
           $redist = $imports | Select-String -Pattern 'VCRUNTIME|MSVCP|vcomp'
