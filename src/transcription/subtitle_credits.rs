@@ -139,9 +139,51 @@ fn tokens_of(text: &str) -> Vec<String> {
     tokens(text).into_iter().map(|(_, token)| token).collect()
 }
 
+/// Stock phrases Whisper invents for a near-silent clip with no speech in it
+/// (#3573): a breath or room noise left after the last pause decodes as
+/// "Thank you." or "Okay." With `auto` language the short clip is detected
+/// as English even when the dictation is not. Real speech says these too, so
+/// they are only dropped as the whole text of a piece the speech detector
+/// heard nothing in.
+const SILENCE_PHRASES: &[&str] = &[
+    "Thank you",
+    "Thank you very much",
+    "Thank you so much",
+    "Thank you for watching",
+    "Thanks for watching",
+    "Thanks",
+    "Okay",
+    "OK",
+    "Bye",
+    "Bye bye",
+    "You",
+];
+
+/// Whether `text` is nothing but one of the [`SILENCE_PHRASES`], matched on
+/// its letters and digits alone, case-insensitively.
+pub(crate) fn is_silence_phrase(text: &str) -> bool {
+    let tokens = tokens_of(text);
+    if tokens.is_empty() {
+        return false;
+    }
+    SILENCE_PHRASES
+        .iter()
+        .any(|phrase| tokens_of(phrase) == tokens)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn silence_phrases_match_only_as_the_whole_text() {
+        assert!(is_silence_phrase(" Thank you."));
+        assert!(is_silence_phrase("Okay."));
+        assert!(is_silence_phrase("thanks for watching!"));
+        assert!(!is_silence_phrase(""));
+        assert!(!is_silence_phrase("Okay, let's go."));
+        assert!(!is_silence_phrase("Toplantı yarın. Thank you."));
+    }
 
     #[test]
     fn a_trailing_subtitle_credit_is_removed() {
