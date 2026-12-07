@@ -564,6 +564,7 @@ fn update_rule_target(ui: &mut Ui, kind: RuleKind, key: String, target: String) 
 
 /// Deletes a rule from persisted `capture.routing`.
 fn remove_rule(ui: &mut Ui, kind: RuleKind, key: String) {
+    close_picker(ui);
     ui.update(|settings| {
         settings.capture.routing.update(|config| {
             let map = match kind {
@@ -621,26 +622,57 @@ impl PickerChoices {
     }
 }
 
+/// A picker's search field and empty-list copy.
+#[derive(Clone, Copy)]
+struct PickerCopy {
+    search: &'static str,
+    empty: &'static str,
+}
+
+/// What a searchable field shows: its element key, accessible name, copy,
+/// and the rows it offers.
+struct PickerSpec<'a> {
+    key: String,
+    name: &'static str,
+    copy: PickerCopy,
+    choices: &'a PickerChoices,
+}
+
+/// A form field's pick: the chosen row's value and the label shown while
+/// nothing is chosen.
+#[derive(Clone, Copy)]
+struct PickerSelection<'a> {
+    value: Option<&'a str>,
+    placeholder: &'static str,
+}
+
+/// A session's project folder name, for its row's faint detail.
+fn session_detail(dest: &RouteDest) -> String {
+    dest.directory
+        .as_deref()
+        .and_then(|directory| Path::new(directory).file_name())
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 /// The rows a saved rule's destination picker offers: loaded OpenCode
-/// sessions, then known project folders, keeping the current target present
-/// even while OpenCode is offline.
-fn destination_options(ui: &Ui, entry: &RuleEntry) -> PickerChoices {
+/// sessions, then known project folders, keeping `target` present even while
+/// OpenCode is offline.
+fn destination_options(ui: &Ui, target: &str) -> PickerChoices {
     let mut choices = PickerChoices::new();
     for dest in &ui.routing.sessions {
-        let detail = dest
-            .directory
-            .as_deref()
-            .and_then(|directory| Path::new(directory).file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        choices.push(dest.name.clone(), detail, dest.session.clone());
+        choices.push(
+            dest.name.clone(),
+            session_detail(dest),
+            dest.session.clone(),
+        );
     }
     for (folder, name) in project_folders(ui) {
         choices.push(name, tr("Project folder"), folder);
     }
-    if !choices.targets.iter().any(|target| target == &entry.target) {
-        let (_, label) = target_display(ui, &entry.target);
-        let detail = if entry.target.starts_with("ses_") {
+    if !choices.targets.iter().any(|saved| saved == target) {
+        let (_, label) = target_display(ui, target);
+        let detail = if target.starts_with("ses_") {
             tr("Specific session")
         } else {
             tr("Project folder")
@@ -648,7 +680,7 @@ fn destination_options(ui: &Ui, entry: &RuleEntry) -> PickerChoices {
         let mut option = ComboboxOption::new("0", label);
         option.detail = detail.to_owned();
         choices.options.insert(0, option);
-        choices.targets.insert(0, entry.target.clone());
+        choices.targets.insert(0, target.to_owned());
         // Row ids are their index into the targets, so the insertion shifts
         // every row after it.
         for (index, option) in choices.options.iter_mut().enumerate() {
@@ -656,6 +688,47 @@ fn destination_options(ui: &Ui, entry: &RuleEntry) -> PickerChoices {
         }
     }
     choices
+}
+
+/// A field's searchable popover over `spec`'s rows, opening on `current`
+/// and handing the chosen row's target to `choose`.
+fn searchable_picker(
+    ui: &Ui,
+    p: Paint,
+    spec: &PickerSpec,
+    trigger: El,
+    current: Option<String>,
+    choose: impl Fn(&mut Ui, &str) + 'static,
+    menus: &mut Vec<El>,
+) -> El {
+    let targets = spec.choices.targets.clone();
+    Combobox::new(
+        spec.key.clone(),
+        &ui.routing.picker,
+        &spec.choices.options,
+        |ui: &mut Ui| &mut ui.routing.picker,
+    )
+    .trigger(trigger)
+    .label(spec.name)
+    .placement(Placement::BottomEnd)
+    .width(PICKER_WIDTH)
+    .max_height(PICKER_HEIGHT)
+    .current(current.as_deref())
+    .search_placeholder(spec.copy.search)
+    .search_label(spec.copy.search)
+    .empty_message(spec.copy.empty)
+    .on_choose(move |ui: &mut Ui, id: &str, _| {
+        let target = id
+            .parse::<usize>()
+            .ok()
+            .and_then(|index| targets.get(index))
+            .cloned();
+        if let Some(target) = target {
+            close_picker(ui);
+            choose(ui, &target);
+        }
+    })
+    .build(p.k, menus)
 }
 
 /// The trigger for a searchable destination field: the chosen value, its
@@ -706,38 +779,39 @@ fn rule_destination_picker(
     let slot = PickerSlot::Rule(index);
     let (glyph, dest_name) = target_display(ui, &entry.target);
     let trigger = picker_trigger(p, &key, tr("Send to"), glyph, &dest_name);
+    let target = entry.target.clone();
     if ui.routing.picker_slot == Some(slot) && ui.routing.picker.is_open() {
-        let choices = destination_options(ui, entry);
-        let current = choices.id(Some(&entry.target));
+        let choices = destination_options(ui, &target);
+        let current = choices.id(Some(&target));
+        let spec = PickerSpec {
+            key,
+            name: tr("Send to"),
+            copy: PickerCopy {
+                search: tr("Search destinations"),
+                empty: tr("No destinations match"),
+            },
+            choices: &choices,
+        };
         let kind = entry.kind;
         let rule_key = entry.key.clone();
-        let targets = choices.targets;
-        return Combobox::new(key, &ui.routing.picker, &choices.options, |ui: &mut Ui| {
-            &mut ui.routing.picker
-        })
-        .trigger(trigger)
-        .label(tr("Send to"))
-        .placement(Placement::BottomEnd)
-        .width(PICKER_WIDTH)
-        .max_height(PICKER_HEIGHT)
-        .current(current.as_deref())
-        .search_placeholder(tr("Search destinations"))
-        .search_label(tr("Search destinations"))
-        .empty_message(tr("No destinations match"))
-        .on_choose(move |ui: &mut Ui, id: &str, _| {
-            let target = id
-                .parse::<usize>()
-                .ok()
-                .and_then(|index| targets.get(index));
-            if let Some(target) = target.cloned() {
-                close_picker(ui);
-                update_rule_target(ui, kind, rule_key.clone(), target);
-            }
-        })
-        .build(p.k, menus);
+        return searchable_picker(
+            ui,
+            p,
+            &spec,
+            trigger,
+            current,
+            move |ui: &mut Ui, target: &str| {
+                update_rule_target(ui, kind, rule_key.clone(), target.to_owned());
+            },
+            menus,
+        );
     }
-    let target = entry.target.clone();
-    trigger.on_press(move |ui: &mut Ui| open_picker(ui, slot, Some(&target)))
+    trigger.on_press(move |ui: &mut Ui| {
+        // The open picker highlights and reveals the chosen row, whose id is
+        // its place in the same list, not the target it stands for.
+        let current = destination_options(ui, &target).id(Some(&target));
+        open_picker(ui, slot, current.as_deref())
+    })
 }
 
 /// One saved rule's row: icon, match pattern + kind caption, destination
@@ -790,60 +864,28 @@ fn rule_row(ui: &Ui, p: Paint, index: usize, entry: &RuleEntry, menus: &mut Vec<
 
 /// A field whose choices open in a searchable popover, for the `New rule`
 /// form: the chosen value and a chevron, opening the sheet's one combobox.
-#[allow(clippy::too_many_arguments)]
 fn picker_field(
     ui: &Ui,
     p: Paint,
-    key: &str,
-    name: &str,
+    spec: &PickerSpec,
     slot: PickerSlot,
-    choices: &PickerChoices,
-    selected: Option<&str>,
-    placeholder: &str,
-    search: &str,
-    empty: &str,
+    selection: PickerSelection,
     choose: impl Fn(&mut Ui, &str) + 'static,
     menus: &mut Vec<El>,
 ) -> El {
     let open = ui.routing.picker_slot == Some(slot) && ui.routing.picker.is_open();
-    let label = choices.label(selected, placeholder);
-    let current = choices.id(selected);
-    let trigger = Select::new::<&str>(format!("{key}-field"), &[])
+    let label = spec.choices.label(selection.value, selection.placeholder);
+    let current = spec.choices.id(selection.value);
+    let trigger = Select::new::<&str>(format!("{}-field", spec.key), &[])
         .appearance(SelectAppearance::Inline)
         .current(Some(&label))
         .open(open)
         .trigger(p.k)
-        .label(name)
+        .label(spec.name)
         .a11y_value(&label)
         .mr(-8.0);
     if open {
-        let targets = choices.targets.clone();
-        return Combobox::new(
-            key.to_owned(),
-            &ui.routing.picker,
-            &choices.options,
-            |ui: &mut Ui| &mut ui.routing.picker,
-        )
-        .trigger(trigger)
-        .label(name)
-        .placement(Placement::BottomEnd)
-        .width(PICKER_WIDTH)
-        .max_height(PICKER_HEIGHT)
-        .current(current.as_deref())
-        .search_placeholder(search)
-        .search_label(search)
-        .empty_message(empty)
-        .on_choose(move |ui: &mut Ui, id: &str, _| {
-            let target = id
-                .parse::<usize>()
-                .ok()
-                .and_then(|index| targets.get(index));
-            if let Some(target) = target.cloned() {
-                close_picker(ui);
-                choose(ui, &target);
-            }
-        })
-        .build(p.k, menus);
+        return searchable_picker(ui, p, spec, trigger, current, choose, menus);
     }
     trigger.on_press(move |ui: &mut Ui| open_picker(ui, slot, current.as_deref()))
 }
@@ -1013,14 +1055,20 @@ fn editor_view(ui: &Ui, p: Paint, menus: &mut Vec<El>) -> Vec<El> {
                 picker_field(
                     ui,
                     p,
-                    "rule-app-picker",
-                    tr("App"),
+                    &PickerSpec {
+                        key: "rule-app-picker".to_owned(),
+                        name: tr("App"),
+                        copy: PickerCopy {
+                            search: tr("Search applications"),
+                            empty: tr("No applications match"),
+                        },
+                        choices: &choices,
+                    },
                     PickerSlot::AddApp,
-                    &choices,
-                    routing.selected_app.as_deref(),
-                    tr("Choose an app"),
-                    tr("Search applications"),
-                    tr("No applications match"),
+                    PickerSelection {
+                        value: routing.selected_app.as_deref(),
+                        placeholder: tr("Choose an app"),
+                    },
                     |ui: &mut Ui, id: &str| ui.routing.selected_app = Some(id.to_owned()),
                     menus,
                 )
@@ -1070,25 +1118,29 @@ fn editor_view(ui: &Ui, p: Paint, menus: &mut Vec<El>) -> Vec<El> {
         let control = if !routing.sessions.is_empty() {
             let mut choices = PickerChoices::new();
             for dest in &routing.sessions {
-                let detail = dest
-                    .directory
-                    .as_deref()
-                    .and_then(|directory| Path::new(directory).file_name())
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                choices.push(dest.name.clone(), detail, dest.session.clone());
+                choices.push(
+                    dest.name.clone(),
+                    session_detail(dest),
+                    dest.session.clone(),
+                );
             }
             picker_field(
                 ui,
                 p,
-                "rule-target",
-                tr("Destination"),
+                &PickerSpec {
+                    key: "rule-target".to_owned(),
+                    name: tr("Destination"),
+                    copy: PickerCopy {
+                        search: tr("Search sessions"),
+                        empty: tr("No sessions match"),
+                    },
+                    choices: &choices,
+                },
                 PickerSlot::AddSession,
-                &choices,
-                routing.selected_session.as_deref(),
-                tr("Choose a session"),
-                tr("Search sessions"),
-                tr("No sessions match"),
+                PickerSelection {
+                    value: routing.selected_session.as_deref(),
+                    placeholder: tr("Choose a session"),
+                },
                 |ui: &mut Ui, id: &str| ui.routing.selected_session = Some(id.to_owned()),
                 menus,
             )
@@ -1115,14 +1167,20 @@ fn editor_view(ui: &Ui, p: Paint, menus: &mut Vec<El>) -> Vec<El> {
             picker_field(
                 ui,
                 p,
-                "rule-target",
-                tr("Destination"),
+                &PickerSpec {
+                    key: "rule-target".to_owned(),
+                    name: tr("Destination"),
+                    copy: PickerCopy {
+                        search: tr("Search projects"),
+                        empty: tr("No projects match"),
+                    },
+                    choices: &choices,
+                },
                 PickerSlot::AddFolder,
-                &choices,
-                routing.selected_folder.as_deref(),
-                tr("Choose a project"),
-                tr("Search projects"),
-                tr("No projects match"),
+                PickerSelection {
+                    value: routing.selected_folder.as_deref(),
+                    placeholder: tr("Choose a project"),
+                },
                 |ui: &mut Ui, target: &str| {
                     if target.is_empty() {
                         ui.routing.use_custom_folder = true;
@@ -1558,7 +1616,7 @@ mod tests {
             subpath: true,
             target: "ses_gone".into(),
         };
-        let choices = destination_options(&ui, &entry);
+        let choices = destination_options(&ui, &entry.target);
         assert!(
             choices.targets.len() > 1,
             "sessions and folders follow the kept target"
@@ -1670,6 +1728,43 @@ mod tests {
                 .any(|e| e.key.as_deref() == Some("rule-target-option-0")),
             "ACME is filtered out"
         );
+    }
+
+    #[test]
+    fn a_rules_picker_opens_on_its_chosen_row() {
+        let mut ui = mac_fixture();
+        fixture(&mut ui, true, false);
+        ui.settings.capture.routing.update(|config| {
+            config
+                .sites
+                .insert("demo.example.com/docs/".into(), "ses_seer".into());
+        });
+        let mut rt = headless(ui, (980.0, 860.0));
+        press(&mut rt, "rule0-to");
+        assert!(rt.state.routing.picker.is_open());
+        assert_eq!(
+            rt.state.routing.picker.active(),
+            Some("1"),
+            "the open picker highlights the rule's chosen row"
+        );
+    }
+
+    #[test]
+    fn removing_a_rule_closes_its_picker_and_adopts_pending_sessions() {
+        let mut ui = mac_fixture();
+        fixture(&mut ui, false, false);
+        open_picker(&mut ui, PickerSlot::Rule(0), Some("0"));
+        ui.routing.pending_sessions = Some(vec![RouteDest {
+            session: "ses_new".into(),
+            name: "NEW".into(),
+            why: String::new(),
+            directory: None,
+        }]);
+        remove_rule(&mut ui, RuleKind::Site, "demo.example.com/docs/".into());
+        assert!(!ui.routing.picker.is_open());
+        assert_eq!(ui.routing.picker_slot, None);
+        assert!(ui.routing.pending_sessions.is_none());
+        assert_eq!(ui.routing.sessions.len(), 1, "the probe's list lands");
     }
 
     #[test]
