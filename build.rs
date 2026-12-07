@@ -7,8 +7,8 @@ fn main() {
     let version = build_version();
     println!("cargo:rustc-env=HEX_BUILD_VERSION={version}");
     build_commit(&version);
-    // `hex_dev_onboarding`: the first run's replay strip and its swearing
-    // jokes, in debug and `HEX_TEST_BUILD=1` builds only.
+    // `hex_dev_onboarding`: the first run's replay strip, in debug and
+    // `HEX_TEST_BUILD=1` builds only.
     println!("cargo::rustc-check-cfg=cfg(hex_dev_onboarding)");
     if std::env::var_os("CARGO_CFG_DEBUG_ASSERTIONS").is_some()
         || std::env::var("HEX_TEST_BUILD").as_deref() == Ok("1")
