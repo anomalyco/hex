@@ -48,6 +48,11 @@ struct ExperimentsSettingsPage: View {
         return FullKeyboardSettings().keyboardThemesEnabled
     }
 
+    private var clipboardHistoryOn: Bool {
+        _ = revision
+        return ClipboardHistorySettings().isEnabled
+    }
+
     /// Smart context autocorrect as the keyboard runs it: its switch, on an iPhone that runs it.
     private var cohereNanoOn: Bool {
         _ = revision
@@ -69,6 +74,7 @@ struct ExperimentsSettingsPage: View {
         SettingsPageScaffold(title: "Labs") {
             dictationSection
             languagesSection
+            ClipboardHistorySettingsSection(revision: $revision)
             layoutSection
             typingSection
 
@@ -82,6 +88,7 @@ struct ExperimentsSettingsPage: View {
         }
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: adaptiveTouchOn)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: keyboardThemesOn)
+        .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: clipboardHistoryOn)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: cohereNanoOn)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: smartContextOn)
         .onAppear {
