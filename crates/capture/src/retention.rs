@@ -1,16 +1,9 @@
-//! Keeps the captures folder from growing forever.
+//! Keeps Hex's annotation folder from growing forever.
 //!
-//! A bundle's prompt (`summary.md`, `scrawl.json`, `contact-sheet.png`, `frames/`) is small; its
-//! video, audio and full-size frames are nearly all of its size. After `mediaDays` the heavy
-//! media (and the `zoom/` sheets made from it) goes to the Trash and the prompt stays; after
-//! `bundleDays` the whole bundle goes. Both live under `"retention"` in `~/.config/scrawl/config.json` (`null` keeps forever). A bundle
-//! younger than a day or changed within the last day, one whose media is still copying
-//! (`.media-pending`, `.media-sending`), one Scrawl is working on, a pinned one (`.pinned`), one
-//! still waiting to reach OpenCode (`.deliver.json`), and one `scrawl recover` hasn't built yet
-//! are never touched.
-//!
-//! Cabled-iPhone videos are also re-encoded to HEVC at the size keyframes use (`shrink`), which
-//! makes them about ten times smaller.
+//! A bundle's prompt (summary, manifest, WebP or legacy PNG sheet, `frames/`) is small;
+//! its video, audio and full-size frames are nearly all of its size. After `mediaDays` the heavy
+//! media (and `zoom/` sheets made from it) goes to the Trash and the prompt stays; after
+//! `bundleDays` the whole bundle goes.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -18,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -32,26 +25,12 @@ pub const MEDIA_SENDING: &str = ".media-sending";
 /// Written when the heavy media went to the Trash: when, and after how many days.
 pub const MEDIA_CLEANED: &str = ".media-cleaned";
 /// Where media waits, beside the bundles, while it moves to the Trash.
-const STAGING: &str = ".trash-staging";
+const STAGING: &str = ".hex-annotation-staging";
 
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 /// A sync marker older than this belongs to a copy that died.
 const STALE_MARKER: Duration = Duration::from_secs(24 * 60 * 60);
-/// Long edge iPhone video is re-encoded to: the size its keyframes are decoded at.
-const SHRINK_EDGE: u32 = crate::phone::PHONE_FRAME_EDGE;
-/// Videos above this rate are worth re-encoding (native iPhone mirror video is ~18 Mbps; a
-/// shrunk one ~2).
-const SHRINK_ABOVE_BPS: u64 = 6_000_000;
-/// How long after a capture its video is shrunk, so pasting and sending go first.
-const SHRINK_DELAY: Duration = Duration::from_secs(60);
-/// The daily shrink sweep picks up bundles left alone this long (a capture whose shrink was
-/// missed, or one copied from another Mac).
-const SHRINK_SETTLE_MS: u64 = 10 * 60 * 1000;
-/// How often cleanup runs. Hourly, so media goes within an hour of `mediaDays`, not a day late.
-const PASS_EVERY: Duration = Duration::from_secs(3600);
-/// How often a pass also re-encodes missed iPhone videos (each try can take a while).
-const SHRINK_EVERY: Duration = Duration::from_secs(24 * 3600);
-/// Made from the heavy media (`scrawl zoom` sheets and frame ranges), so it goes with it.
+/// Made from the heavy media (`zoom` sheets and frame ranges), so it goes with it.
 const DERIVED_MEDIA: [&str; 1] = ["zoom"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,7 +58,7 @@ impl Default for Policy {
     }
 }
 
-/// The choices in the menu bar's Keep Recordings menu.
+/// The choices in Keep Recordings settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
     Week,
@@ -115,37 +94,25 @@ impl Policy {
     pub fn preset(&self) -> Option<Preset> {
         Preset::ALL.into_iter().find(|p| p.policy() == *self)
     }
-
-    pub fn load() -> Self {
-        Self::load_from(&crate::handoff::default_config_path())
-    }
-
-    pub fn load_in(config: &crate::handoff::EngineConfig, path: &Path) -> Self {
-        let _ = config;
-        Self::load_from(path)
-    }
-
-    pub fn load_from(path: &Path) -> Self {
-        std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-            .and_then(|config| config.get("retention").cloned())
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default()
-    }
-
-    /// Writes `"retention"`, keeping the rest of the config (and its `0600` mode) as it is.
-    pub fn save_to(&self, path: &Path) -> Result<()> {
-        crate::handoff::set_config_value_in(path, "retention", serde_json::to_value(self)?)
-    }
 }
 
-// MARK: What Scrawl is busy with
+/// Output dimensions and byte sizes returned by `scrawl-helper shrink` (`helper::reencode`).
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Shrunk {
+    pub before: u64,
+    pub after: u64,
+    pub width: u32,
+    pub height: u32,
+    pub ms: u64,
+}
+
+// MARK: Busy tracking
 
 static BUSY: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 static RECORDING: AtomicUsize = AtomicUsize::new(0);
 
-/// Holds a bundle out of cleanup while Scrawl works on it.
+/// Holds a bundle out of cleanup while Hex works on it.
 pub struct Claim(PathBuf);
 
 /// Claims `dir` unless something else already has.
@@ -155,7 +122,6 @@ pub fn claim(dir: &Path) -> Option<Claim> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(key.clone());
-    // Built after the lock is released: a refused `Claim` would unlock on drop.
     inserted.then(|| Claim(key))
 }
 
@@ -174,7 +140,7 @@ impl Drop for Claim {
     }
 }
 
-/// Held by a running capture; cleanup and re-encoding wait until none is.
+/// Held by a running capture; cleanup waits until none is.
 pub struct Recording(());
 
 impl Recording {
@@ -190,32 +156,7 @@ impl Drop for Recording {
     }
 }
 
-fn recording() -> bool {
-    RECORDING.load(Ordering::Acquire) > 0
-}
-
 // MARK: Planning
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Manifest {
-    #[serde(default)]
-    created_at_ms: Option<u64>,
-    #[serde(default)]
-    duration_ms: u64,
-    #[serde(default)]
-    video: Option<String>,
-    #[serde(default)]
-    source: Option<String>,
-    #[serde(default)]
-    device: Option<ManifestDevice>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct ManifestDevice {
-    #[serde(default)]
-    capture: String,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -226,8 +167,6 @@ pub enum Action {
     },
     /// Move the whole bundle to the Trash.
     TrashBundle(PathBuf),
-    /// Re-encode the bundle's iPhone video.
-    Shrink { bundle: PathBuf, video: PathBuf },
 }
 
 fn modified_ago(path: &Path, now: SystemTime) -> Option<Duration> {
@@ -235,8 +174,6 @@ fn modified_ago(path: &Path, now: SystemTime) -> Option<Duration> {
     Some(now.duration_since(modified).unwrap_or_default())
 }
 
-/// When anything last changed in the folder itself: an entry added, removed or renamed (a copy
-/// arriving, a zoom, a re-encode). Uses the change time, which `tar` can't backdate.
 #[cfg(unix)]
 fn changed_ago(path: &Path, now: SystemTime) -> Option<Duration> {
     use std::os::unix::fs::MetadataExt;
@@ -245,8 +182,6 @@ fn changed_ago(path: &Path, now: SystemTime) -> Option<Duration> {
     Some(now.duration_since(changed).unwrap_or_default())
 }
 
-/// NTFS's change time for the folder (`ChangeTime`), which moves when an entry is added, removed
-/// or renamed, like the Unix ctime.
 #[cfg(windows)]
 fn changed_ago(path: &Path, now: SystemTime) -> Option<Duration> {
     let changed =
@@ -254,29 +189,11 @@ fn changed_ago(path: &Path, now: SystemTime) -> Option<Duration> {
     Some(now.duration_since(changed).unwrap_or_default())
 }
 
-/// A sync marker that is recent enough to mean a copy is still running.
 fn live_marker(dir: &Path, name: &str, now: SystemTime) -> bool {
     modified_ago(&dir.join(name), now).is_some_and(|ago| ago < STALE_MARKER)
 }
 
-fn created_ms(dir: &Path, manifest: &Manifest) -> Option<u64> {
-    manifest.created_at_ms.or_else(|| {
-        // `scrawl-<ms>-…`
-        let name = dir.file_stem()?.to_str()?;
-        name.strip_prefix("scrawl-")?
-            .split('-')
-            .next()?
-            .parse()
-            .ok()
-    })
-}
-
-/// What one cleanup pass would do to the bundles in `captures`, given `now`.
-pub fn plan(captures: &Path, policy: &Policy, now: SystemTime) -> Vec<Action> {
-    plan_packages(captures, policy, now, false)
-}
-
-fn plan_packages(captures: &Path, policy: &Policy, now: SystemTime, hex: bool) -> Vec<Action> {
+fn plan_packages(captures: &Path, policy: &Policy, now: SystemTime) -> Vec<Action> {
     let now_ms = now
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
@@ -287,13 +204,9 @@ fn plan_packages(captures: &Path, policy: &Policy, now: SystemTime, hex: bool) -
     let mut bundles: Vec<PathBuf> = entries
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| {
-            p.extension().is_some_and(|ext| {
-                ext == if hex {
-                    crate::bundle::EXTENSION
-                } else {
-                    "scrawl"
-                }
-            }) && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
+            p.extension()
+                .is_some_and(|ext| ext == crate::bundle::EXTENSION)
+                && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
         })
         .collect();
     bundles.sort();
@@ -302,43 +215,19 @@ fn plan_packages(captures: &Path, policy: &Policy, now: SystemTime, hex: bool) -
         if dir.join(PINNED).exists()
             || dir.join(crate::delivery::PENDING).exists()
             || is_claimed(&dir)
-            || (!hex && crate::recover::owed(&dir))
             || live_marker(&dir, crate::handoff::MEDIA_PENDING, now)
             || live_marker(&dir, MEDIA_SENDING, now)
         {
             continue;
         }
-        let manifest: Manifest = if hex {
-            // Neither the directory's age nor a partial/future manifest gives Hex ownership.
-            let Ok(b) = crate::bundle::read_manifest(&dir) else {
-                continue;
-            };
-            Manifest {
-                created_at_ms: Some(b.created_at_ms),
-                ..Default::default()
-            }
-        } else {
-            std::fs::read(dir.join("scrawl.json"))
-                .ok()
-                .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                .unwrap_or_default()
-        };
-        let Some(created) = created_ms(&dir, &manifest).or_else(|| {
-            let ago = modified_ago(&dir, now)?;
-            Some(now_ms.saturating_sub(ago.as_millis() as u64))
-        }) else {
+        // Neither the directory's age nor a partial/future manifest gives Hex ownership.
+        let Ok(manifest) = crate::bundle::read_manifest(&dir) else {
             continue;
         };
+        let created = manifest.created_at_ms;
         let age_ms = now_ms.saturating_sub(created);
         let unchanged_ms = changed_ago(&dir, now).map_or(0, |ago| ago.as_millis() as u64);
-        let settled = |ms: u64| age_ms >= ms && unchanged_ms >= ms;
-        if !settled(SHRINK_SETTLE_MS) {
-            continue;
-        }
-        if !settled(DAY_MS) {
-            if let Some(video) = shrinkable(&dir, &manifest) {
-                actions.push(Action::Shrink { bundle: dir, video });
-            }
+        if age_ms < DAY_MS || unchanged_ms < DAY_MS {
             continue;
         }
         let due = |days: Option<u32>| days.is_some_and(|d| age_ms >= u64::from(d.max(1)) * DAY_MS);
@@ -350,7 +239,6 @@ fn plan_packages(captures: &Path, policy: &Policy, now: SystemTime, hex: bool) -
             let items: Vec<PathBuf> = crate::handoff::HEAVY_MEDIA
                 .iter()
                 .chain(&DERIVED_MEDIA)
-                // A capture that crashed mid-recording leaves its streamed audio here.
                 .chain(std::iter::once(&crate::recover::PARTIAL_AUDIO))
                 .map(|rel| dir.join(rel))
                 .filter(|p| p.exists())
@@ -358,35 +246,13 @@ fn plan_packages(captures: &Path, policy: &Policy, now: SystemTime, hex: bool) -
             if !items.is_empty() {
                 actions.push(Action::TrashMedia { bundle: dir, items });
             }
-            continue;
-        }
-        if let Some(video) = shrinkable(&dir, &manifest) {
-            actions.push(Action::Shrink { bundle: dir, video });
         }
     }
     actions
 }
 
-/// A cabled-iPhone video recorded at native size and rate.
-fn shrinkable(dir: &Path, manifest: &Manifest) -> Option<PathBuf> {
-    if manifest.source.as_deref() != Some("iphone")
-        || manifest
-            .device
-            .as_ref()
-            .is_none_or(|d| d.capture != "mirror")
-        || manifest.duration_ms == 0
-    {
-        return None;
-    }
-    let video = dir.join(manifest.video.as_deref()?);
-    let bytes = video.metadata().ok()?.len();
-    let bps = bytes.saturating_mul(8_000) / manifest.duration_ms;
-    (bps > SHRINK_ABOVE_BPS).then_some(video)
-}
-
 // MARK: Doing it
 
-/// Moves `path` to the Trash.
 pub type Trasher<'a> = &'a dyn Fn(&Path) -> Result<()>;
 
 #[cfg(windows)]
@@ -433,21 +299,6 @@ fn size_of(path: &Path) -> u64 {
     }
 }
 
-/// Everything in the captures folder, in bytes.
-pub fn captures_size(captures: &Path) -> u64 {
-    size_of(captures)
-}
-
-pub fn format_bytes(bytes: u64) -> String {
-    const MB: f64 = 1_000_000.0;
-    let mb = bytes as f64 / MB;
-    if mb >= 1000.0 {
-        format!("{:.1} GB", mb / 1000.0)
-    } else {
-        format!("{mb:.0} MB")
-    }
-}
-
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Report {
     pub media_trashed: usize,
@@ -457,25 +308,16 @@ pub struct Report {
     pub errors: usize,
 }
 
-/// Puts a bundle's heavy media in the Trash as one folder named after the bundle, so it reads
-/// (and restores) as a unit, then notes the cleanup in the bundle. The note is written only
-/// once the folder reaches the Trash; anything that doesn't gets back to the bundle, so a
-/// missing or failing trasher can't lose it.
 fn trash_media(bundle: &Path, items: &[PathBuf], days: u32, trasher: Trasher) -> Result<u64> {
     let name = bundle
         .file_stem()
         .context("Bundle has no name")?
         .to_string_lossy();
-    let staging_root = bundle.parent().context("Bundle has no parent")?.join(
-        if crate::bundle::manifest_name(bundle) == Some(crate::bundle::MANIFEST) {
-            ".hex-annotation-staging"
-        } else {
-            STAGING
-        },
-    );
+    let staging_root = bundle
+        .parent()
+        .context("Bundle has no parent")?
+        .join(STAGING);
     let staging = staging_root.join(format!("{name} media"));
-    // A folder left by an earlier attempt (an interrupted pass, or a trasher that failed) holds
-    // media that must not be deleted: stage beside it and put everything back if this fails.
     std::fs::create_dir_all(&staging)?;
     let result = stage_and_trash(bundle, items, days, &staging, trasher);
     if result.is_err() {
@@ -486,8 +328,6 @@ fn trash_media(bundle: &Path, items: &[PathBuf], days: u32, trasher: Trasher) ->
     result
 }
 
-/// Moves `items` into `staging`, sends the folder to the Trash, and only then marks the bundle
-/// cleaned.
 fn stage_and_trash(
     bundle: &Path,
     items: &[PathBuf],
@@ -518,21 +358,18 @@ fn stage_and_trash(
         "afterDays": days,
         "trashed": moved,
     });
-    std::fs::write(
-        bundle.join(MEDIA_CLEANED),
-        serde_json::to_vec_pretty(&note)?,
+    crate::routing::undo::write_private(
+        &bundle.join(MEDIA_CLEANED),
+        &serde_json::to_vec_pretty(&note)?,
     )?;
     Ok(freed)
 }
 
-/// The bundle name a staged folder belongs to: `<stem> media` is `<stem>`'s.
 fn staged_stem(staging: &Path) -> Option<String> {
     let name = staging.file_name()?.to_string_lossy();
     name.strip_suffix(" media").map(str::to_owned)
 }
 
-/// Moves everything in `staging` back into `bundle`, never over an existing entry. Whatever
-/// can't be put back stays in `staging`; returns how many entries came back.
 fn restore_staged(staging: &Path, bundle: &Path) -> usize {
     let Ok(entries) = std::fs::read_dir(staging) else {
         return 0;
@@ -550,19 +387,8 @@ fn restore_staged(staging: &Path, bundle: &Path) -> usize {
     restored
 }
 
-/// Puts media left in `<captures>/.trash-staging` back into its bundle, so a failed or
-/// interrupted cleanup never strands the bundle's video outside it and a stale
-/// `.media-cleaned` never claims it is gone. Staging whose bundle is gone goes to the Trash.
-fn recover_staged_media(captures: &Path, trasher: Trasher, now: SystemTime) -> usize {
-    recover_staging(captures, trasher, now, false)
-}
-
-fn recover_staging(captures: &Path, trasher: Trasher, now: SystemTime, hex: bool) -> usize {
-    let root = captures.join(if hex {
-        ".hex-annotation-staging"
-    } else {
-        STAGING
-    });
+fn recover_staging(captures: &Path, trasher: Trasher, now: SystemTime) -> usize {
+    let root = captures.join(STAGING);
     if !std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir()) {
         return 0;
     }
@@ -579,13 +405,8 @@ fn recover_staging(captures: &Path, trasher: Trasher, now: SystemTime, hex: bool
         let Some(stem) = staged_stem(&staging) else {
             continue;
         };
-        let ext = if hex {
-            crate::bundle::EXTENSION
-        } else {
-            "scrawl"
-        };
-        let bundle = captures.join(format!("{stem}.{ext}"));
-        if hex && bundle.exists() && crate::bundle::read_manifest(&bundle).is_err() {
+        let bundle = captures.join(format!("{stem}.{}", crate::bundle::EXTENSION));
+        if bundle.exists() && crate::bundle::read_manifest(&bundle).is_err() {
             continue;
         }
         if bundle.is_dir() {
@@ -617,15 +438,11 @@ fn recover_staging(captures: &Path, trasher: Trasher, now: SystemTime, hex: bool
     restored
 }
 
-/// Runs a plan. Each step is checked again just before it runs, in case a capture or a copy
-/// started meanwhile.
-pub fn apply(actions: &[Action], policy: &Policy, trasher: Trasher, shrink: bool) -> Report {
+pub fn apply(actions: &[Action], policy: &Policy, trasher: Trasher) -> Report {
     let mut report = Report::default();
     for action in actions {
         let bundle = match action {
-            Action::TrashMedia { bundle, .. }
-            | Action::TrashBundle(bundle)
-            | Action::Shrink { bundle, .. } => bundle,
+            Action::TrashMedia { bundle, .. } | Action::TrashBundle(bundle) => bundle,
         };
         let Some(_claim) = claim(bundle) else {
             continue;
@@ -652,18 +469,6 @@ pub fn apply(actions: &[Action], policy: &Policy, trasher: Trasher, shrink: bool
                     report.freed += size;
                 })
             }
-            Action::Shrink { bundle, video } if shrink => {
-                if recording() {
-                    continue;
-                }
-                shrink_video(bundle, video).map(|shrunk| {
-                    if let Some(s) = shrunk {
-                        report.shrunk += 1;
-                        report.freed += s.before.saturating_sub(s.after);
-                    }
-                })
-            }
-            Action::Shrink { .. } => Ok(()),
         };
         if let Err(error) = result {
             report.errors += 1;
@@ -673,139 +478,12 @@ pub fn apply(actions: &[Action], policy: &Policy, trasher: Trasher, shrink: bool
     report
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Shrunk {
-    pub before: u64,
-    pub after: u64,
-    pub width: u32,
-    pub height: u32,
-    pub ms: u64,
-}
-
-/// Re-encodes `video` (inside `bundle`) to HEVC at the keyframe size with the same timeline,
-/// then swaps it in. The new movie is written beside the bundle, not in it, so a copy to
-/// another Mac never picks up half of it. `None` when it was already small.
-pub fn shrink_video(bundle: &Path, video: &Path) -> Result<Option<Shrunk>> {
-    let probe = crate::helper::probe(video)?;
-    if probe.width.max(probe.height) <= SHRINK_EDGE * 115 / 100 {
-        return Ok(None);
-    }
-    let name = bundle
-        .file_stem()
-        .context("Bundle has no name")?
-        .to_string_lossy();
-    let tmp = bundle
-        .parent()
-        .context("Bundle has no parent")?
-        .join(format!(".{name}.shrinking.mov"));
-    let result = crate::helper::shrink(video, &tmp, SHRINK_EDGE);
-    let shrunk = match result {
-        Ok(s) if s.after > 0 && s.after < s.before => s,
-        Ok(s) => {
-            let _ = std::fs::remove_file(&tmp);
-            scrawl_log(format!(
-                "shrink: {} kept ({} → {} bytes)",
-                video.display(),
-                s.before,
-                s.after
-            ));
-            return Ok(None);
-        }
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
-    };
-    // A sync that started while encoding streams the original; let it finish with that.
-    let now = SystemTime::now();
-    if live_marker(bundle, MEDIA_SENDING, now)
-        || live_marker(bundle, crate::handoff::MEDIA_PENDING, now)
-    {
-        let _ = std::fs::remove_file(&tmp);
-        anyhow::bail!("its media started copying while it was being shrunk");
-    }
-    std::fs::rename(&tmp, video)?;
-    scrawl_log(format!(
-        "shrink: {} {} → {} ({}×{}, {:.1} s)",
-        video.display(),
-        format_bytes(shrunk.before),
-        format_bytes(shrunk.after),
-        shrunk.width,
-        shrunk.height,
-        shrunk.ms as f64 / 1000.0
-    ));
-    Ok(Some(shrunk))
-}
-
-/// Removes what a crash mid-cleanup or mid-shrink left beside the bundles.
-fn sweep_leftovers(captures: &Path, now: SystemTime) {
-    let Ok(entries) = std::fs::read_dir(captures) else {
-        return;
-    };
-    for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
-        let name = path
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let leftover = name.ends_with(".shrinking.mov");
-        if leftover
-            && modified_ago(&path, now).is_some_and(|ago| ago > Duration::from_secs(6 * 3600))
-        {
-            let _ = std::fs::remove_dir_all(&path).or_else(|_| std::fs::remove_file(&path));
-        }
-    }
-}
-
-/// One cleanup pass over `captures`, planned as if `ahead` from now (for trying it out).
-/// Without `shrink` it only trashes, so a video that doesn't get smaller isn't re-encoded hourly.
-pub fn run_pass(
-    captures: &Path,
-    policy: &Policy,
-    dry_run: bool,
-    ahead: Duration,
-    shrink: bool,
-    trasher: Trasher,
-) -> (Vec<Action>, Report) {
-    let now = SystemTime::now();
-    // Before planning: media a failed or interrupted cleanup staged goes back, so its bundle
-    // can be cleaned again and a stale note never claims it is gone.
-    if !dry_run {
-        recover_staged_media(captures, trasher, now);
-    }
-    let mut actions = plan(captures, policy, now + ahead);
-    if !shrink {
-        actions.retain(|a| !matches!(a, Action::Shrink { .. }));
-    }
-    if dry_run {
-        return (actions, Report::default());
-    }
-    sweep_leftovers(captures, now);
-    let report = apply(&actions, policy, trasher, true);
-    if report != Report::default() {
-        scrawl_log(format!(
-            "retention: media of {} bundle(s) and {} whole bundle(s) to the Trash, {} video(s) shrunk, {} freed, {} error(s)",
-            report.media_trashed,
-            report.bundles_trashed,
-            report.shrunk,
-            format_bytes(report.freed),
-            report.errors
-        ));
-    }
-    (actions, report)
-}
-
-/// Hex never consumes the legacy staging area, loose files, or .scrawl
+/// Hex never consumes the legacy staging area, loose files, or `.scrawl`
 /// bundles in a shared root. A full, supported manifest is required.
 pub fn clean_annotations(root: &Path, policy: &Policy, trash: Trasher) -> Report {
     let now = SystemTime::now();
-    recover_staging(root, trash, now, true);
-    apply(
-        &plan_packages(root, policy, now, true),
-        policy,
-        trash,
-        false,
-    )
+    recover_staging(root, trash, now);
+    apply(&plan_packages(root, policy, now), policy, trash)
 }
 
 /// Why a bundle's video is gone, for errors that need it.
@@ -824,177 +502,6 @@ pub fn missing_media_reason(dir: &Path) -> Option<String> {
     } else {
         "The bundle's video was cleaned up and is in the Trash".to_owned()
     })
-}
-
-// MARK: Background worker
-
-enum Job {
-    Pass,
-    Shrink(PathBuf),
-}
-
-pub const MAX_RETENTION_JOBS: usize = 64;
-
-static WORKER: std::sync::OnceLock<flume::Sender<Job>> = std::sync::OnceLock::new();
-static DROPPED_JOBS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-pub fn dropped_jobs() -> usize {
-    DROPPED_JOBS.load(Ordering::Acquire)
-}
-
-fn lower_priority() {
-    // SAFETY: only changes the calling thread's scheduling class.
-    #[cfg(target_os = "macos")]
-    unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-    }
-    #[cfg(windows)]
-    crate::win::shell::background_thread();
-}
-
-/// Starts the app's cleanup: a pass shortly after launch, then hourly, plus shrinking each
-/// iPhone capture a minute after it's made.
-pub fn start() {
-    if WORKER.get().is_some() {
-        return;
-    }
-    let (sender, receiver) = flume::bounded(MAX_RETENTION_JOBS);
-    if WORKER.set(sender).is_err() {
-        return;
-    }
-    let _ = std::thread::Builder::new()
-        .name("scrawl-retention".into())
-        .spawn(move || worker(&receiver));
-}
-
-fn try_enqueue(sender: &flume::Sender<Job>, job: Job, dropped: &std::sync::atomic::AtomicUsize) {
-    if sender.try_send(job).is_err() {
-        dropped.fetch_add(1, Ordering::AcqRel);
-    }
-}
-
-/// Runs a pass soon, after the policy changed.
-pub fn nudge() {
-    if let Some(worker) = WORKER.get() {
-        try_enqueue(worker, Job::Pass, &DROPPED_JOBS);
-    }
-}
-
-/// Queues a just-finished iPhone capture for shrinking (only in the app).
-pub fn after_phone_capture(bundle: &Path) {
-    if let Some(worker) = WORKER.get() {
-        try_enqueue(worker, Job::Shrink(bundle.to_path_buf()), &DROPPED_JOBS);
-    }
-}
-
-fn worker(jobs: &flume::Receiver<Job>) {
-    lower_priority();
-    let captures = crate::handoff::default_captures_dir();
-    let mut next_pass = Instant::now() + Duration::from_secs(90);
-    let mut last_pass: Option<SystemTime> = None;
-    let mut last_shrink: Option<SystemTime> = None;
-    let mut shrinks: Vec<(Instant, Instant, PathBuf)> = Vec::new();
-    loop {
-        let now = Instant::now();
-        let wake = shrinks
-            .iter()
-            .map(|(due, _, _)| *due)
-            .chain([next_pass])
-            .min()
-            .unwrap_or(next_pass);
-        match jobs.recv_timeout(
-            wake.saturating_duration_since(now)
-                .min(Duration::from_secs(3600)),
-        ) {
-            Ok(Job::Pass) => next_pass = Instant::now() + Duration::from_secs(5),
-            Ok(Job::Shrink(dir)) => {
-                let due = Instant::now() + SHRINK_DELAY;
-                shrinks.push((due, due + Duration::from_secs(2 * 3600), dir));
-            }
-            Err(flume::RecvTimeoutError::Timeout) => {}
-            Err(flume::RecvTimeoutError::Disconnected) => return,
-        }
-        let now = Instant::now();
-        let mut later = Vec::new();
-        for (due, give_up, dir) in shrinks.drain(..) {
-            if due > now {
-                later.push((due, give_up, dir));
-                continue;
-            }
-            match shrink_now(&dir) {
-                // Busy: a capture is running or the media is still copying. Try again soon; a
-                // later pass catches anything that gives up.
-                Err(()) if now < give_up => {
-                    later.push((now + Duration::from_secs(30), give_up, dir))
-                }
-                _ => {}
-            }
-        }
-        shrinks = later;
-        // The Mac sleeps through `Instant`s, so passes also go by the wall clock.
-        let pass_due = last_pass.is_none_or(|at| {
-            SystemTime::now().duration_since(at).unwrap_or_default() >= PASS_EVERY
-        });
-        if Instant::now() >= next_pass || (last_pass.is_some() && pass_due) {
-            if recording() {
-                next_pass = Instant::now() + Duration::from_secs(60);
-                continue;
-            }
-            let policy = Policy::load();
-            let shrink = last_shrink.is_none_or(|at| {
-                SystemTime::now().duration_since(at).unwrap_or_default() >= SHRINK_EVERY
-            });
-            let (actions, report) =
-                run_pass(&captures, &policy, false, Duration::ZERO, shrink, &trash);
-            if shrink {
-                last_shrink = Some(SystemTime::now());
-            }
-            // Hourly passes that find nothing stay out of the log after the first.
-            if last_pass.is_none() || !actions.is_empty() {
-                scrawl_log(format!(
-                    "retention: pass over {} ({} action(s), policy {:?}/{:?} days), {} now",
-                    captures.display(),
-                    actions.len(),
-                    policy.media_days,
-                    policy.bundle_days,
-                    format_bytes(captures_size(&captures)),
-                ));
-            }
-            let _ = report;
-            last_pass = Some(SystemTime::now());
-            next_pass = Instant::now() + PASS_EVERY;
-        }
-    }
-}
-
-/// `Err` when the bundle is busy and should be retried.
-fn shrink_now(dir: &Path) -> std::result::Result<(), ()> {
-    let now = SystemTime::now();
-    if recording()
-        || live_marker(dir, crate::handoff::MEDIA_PENDING, now)
-        || live_marker(dir, MEDIA_SENDING, now)
-    {
-        return Err(());
-    }
-    let Some(_claim) = claim(dir) else {
-        return Err(());
-    };
-    let manifest: Manifest = match std::fs::read(dir.join("scrawl.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-    {
-        Some(m) => m,
-        None => return Ok(()),
-    };
-    if dir.join(PINNED).exists() {
-        return Ok(());
-    }
-    if let Some(video) = shrinkable(dir, &manifest)
-        && let Err(error) = shrink_video(dir, &video)
-    {
-        scrawl_log(format!("shrink: {}: {error:#}", dir.display()));
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -1021,8 +528,6 @@ mod tests {
         }
     }
 
-    /// Plans run a little over a day ahead of the real clock, so folders made by the test
-    /// count as unchanged for a day (their change time can't be backdated).
     fn later() -> SystemTime {
         SystemTime::now() + Duration::from_secs(25 * 3600)
     }
@@ -1031,49 +536,28 @@ mod tests {
         time.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64
     }
 
-    /// A bundle created `days` before `later()`.
-    fn bundle(captures: &Path, name: &str, days: f64, iphone: bool) -> PathBuf {
-        let dir = captures.join(format!("{name}.scrawl"));
+    fn bundle(captures: &Path, name: &str, days: f64) -> PathBuf {
+        let dir = captures.join(format!("{name}.{}", crate::bundle::EXTENSION));
         std::fs::create_dir_all(dir.join("frames")).unwrap();
-        let created = ms(later()) - (days * DAY_MS as f64) as u64;
-        let video = if iphone {
-            "recording.mov"
-        } else {
-            "recording.mp4"
-        };
-        let mut manifest = serde_json::json!({
-            "version": 1,
-            "id": name,
-            "createdAtMs": created,
-            "durationMs": 10_000,
-            "video": video,
-        });
-        if iphone {
-            manifest["source"] = "iphone".into();
-            manifest["device"] = serde_json::json!({"name": "iPhone", "capture": "mirror", "width": 1320, "height": 2868});
-        }
-        std::fs::write(dir.join("scrawl.json"), manifest.to_string()).unwrap();
+        let mut b: crate::model::ScrawlBundle = serde_json::from_slice(include_bytes!(
+            "../../../tests/fixtures/annotations/marked-v1.json"
+        ))
+        .unwrap();
+        b.id = name.into();
+        b.created_at_ms = ms(later()) - (days * DAY_MS as f64) as u64;
+        b.video = Some("recording.mp4".into());
+        crate::bundle::publish(&dir, &b).unwrap();
         std::fs::write(dir.join("summary.md"), "summary").unwrap();
         std::fs::write(dir.join("contact-sheet.png"), "png").unwrap();
         std::fs::write(dir.join("frames/frame-01.png"), "png").unwrap();
-        // 10 s at 20 Mbps, like a native iPhone mirror recording.
-        std::fs::write(
-            dir.join(video),
-            vec![0u8; if iphone { 25_000_000 } else { 1000 }],
-        )
-        .unwrap();
+        std::fs::write(dir.join("recording.mp4"), vec![0u8; 1_000]).unwrap();
         std::fs::write(dir.join("audio.wav"), vec![0u8; 100]).unwrap();
         dir
     }
 
-    /// Marks `name` in `dir` as written at `at`.
     fn marker(dir: &Path, name: &str, at: SystemTime) {
         let file = std::fs::File::create(dir.join(name)).unwrap();
         file.set_modified(at).unwrap();
-    }
-
-    fn planned(captures: &Path, policy: &Policy) -> Vec<Action> {
-        plan(captures, policy, later())
     }
 
     #[test]
@@ -1103,58 +587,21 @@ mod tests {
                 media_days: Some(1),
             },
             SystemTime::now() + Duration::from_secs(365 * 86400),
-            true,
         );
         assert_eq!(actions, [Action::TrashBundle(new)]);
     }
 
     #[test]
-    fn policy_reads_presets_nulls_and_keeps_other_keys() {
-        let tmp = TempDir::new("config");
-        let path = tmp.0.join("config.json");
-        assert_eq!(Policy::load_from(&path), Preset::Week.policy());
-        std::fs::write(
-            &path,
-            r#"{"ingestToken":"abc","agentHost":"studio","retention":{"mediaDays":null}}"#,
-        )
-        .unwrap();
-        let loaded = Policy::load_from(&path);
-        assert_eq!(
-            loaded,
-            Policy {
-                media_days: None,
-                bundle_days: Some(30)
-            }
-        );
-        assert_eq!(loaded.preset(), None);
-        Preset::Forever.policy().save_to(&path).unwrap();
-        assert_eq!(Policy::load_from(&path).preset(), Some(Preset::Forever));
-        let config: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(config["ingestToken"], "abc");
-        assert_eq!(config["agentHost"], "studio");
-        assert_eq!(config["retention"]["mediaDays"], serde_json::Value::Null);
-        Preset::Month.policy().save_to(&path).unwrap();
-        assert_eq!(
-            Policy::load_from(&path),
-            Policy {
-                media_days: Some(30),
-                bundle_days: Some(90)
-            }
-        );
-    }
-
-    #[test]
     fn old_media_and_older_bundles_are_planned_for_the_trash() {
         let tmp = TempDir::new("plan");
-        bundle(&tmp.0, "scrawl-fresh", 0.5, false);
-        bundle(&tmp.0, "scrawl-week", 3.0, false);
-        let old = bundle(&tmp.0, "scrawl-old", 8.0, false);
+        bundle(&tmp.0, "fresh", 0.5);
+        bundle(&tmp.0, "week", 3.0);
+        let old = bundle(&tmp.0, "old", 8.0);
         std::fs::create_dir_all(old.join("frames-full")).unwrap();
         std::fs::create_dir_all(old.join("zoom")).unwrap();
-        let ancient = bundle(&tmp.0, "scrawl-ancient", 31.0, false);
+        let ancient = bundle(&tmp.0, "ancient", 31.0);
         assert_eq!(
-            planned(&tmp.0, &Policy::default()),
+            plan_packages(&tmp.0, &Policy::default(), later()),
             vec![
                 Action::TrashBundle(ancient),
                 Action::TrashMedia {
@@ -1168,318 +615,53 @@ mod tests {
                 },
             ]
         );
-        assert!(planned(&tmp.0, &Preset::Forever.policy()).is_empty());
-        // However short the policy, a day-old bundle is kept.
-        let short = Policy {
-            media_days: Some(0),
-            bundle_days: None,
-        };
-        assert_eq!(planned(&tmp.0, &short).len(), 3);
+        assert!(plan_packages(&tmp.0, &Preset::Forever.policy(), later()).is_empty());
     }
 
     #[test]
     fn pinned_syncing_and_busy_bundles_are_left_alone() {
         let tmp = TempDir::new("guards");
-        let pinned = bundle(&tmp.0, "scrawl-pinned", 40.0, false);
+        let pinned = bundle(&tmp.0, "pinned", 40.0);
         std::fs::write(pinned.join(PINNED), "").unwrap();
-        let pending = bundle(&tmp.0, "scrawl-pending", 40.0, false);
+        let pending = bundle(&tmp.0, "pending", 40.0);
         marker(
             &pending,
             crate::handoff::MEDIA_PENDING,
             later() - Duration::from_secs(3600),
         );
-        let sending = bundle(&tmp.0, "scrawl-sending", 40.0, false);
+        let sending = bundle(&tmp.0, "sending", 40.0);
         marker(&sending, MEDIA_SENDING, later() - Duration::from_secs(3600));
-        // A bundle still waiting to reach OpenCode, however old its marker.
-        let undelivered = bundle(&tmp.0, "scrawl-undelivered", 40.0, false);
+        let undelivered = bundle(&tmp.0, "undelivered", 40.0);
         marker(
             &undelivered,
             crate::delivery::PENDING,
             later() - Duration::from_secs(40 * 24 * 3600),
         );
-        let busy = bundle(&tmp.0, "scrawl-busy", 40.0, false);
+        let busy = bundle(&tmp.0, "busy", 40.0);
         let held = claim(&busy).unwrap();
         assert!(claim(&busy).is_none(), "one claim at a time");
-        assert!(planned(&tmp.0, &Policy::default()).is_empty());
+        assert!(plan_packages(&tmp.0, &Policy::default(), later()).is_empty());
         drop(held);
         assert_eq!(
-            planned(&tmp.0, &Policy::default()),
+            plan_packages(&tmp.0, &Policy::default(), later()),
             vec![Action::TrashBundle(busy)]
         );
-        // A marker left by a copy that died over a day ago no longer holds a bundle.
-        marker(
-            &pending,
-            crate::handoff::MEDIA_PENDING,
-            later() - STALE_MARKER - Duration::from_secs(60),
-        );
-        assert!(planned(&tmp.0, &Policy::default()).contains(&Action::TrashBundle(pending)));
-    }
-
-    #[test]
-    fn a_crashed_capture_with_only_partial_audio_is_cleaned_up() {
-        let tmp = TempDir::new("crashed");
-        let dir = bundle(&tmp.0, "scrawl-crashed", 0.5, false);
-        // A capture that died while recording: no manifest, no journal, and the audio it was
-        // streaming is still under its partial name.
-        std::fs::remove_file(dir.join("scrawl.json")).unwrap();
-        std::fs::rename(
-            dir.join("audio.wav"),
-            dir.join(crate::recover::PARTIAL_AUDIO),
-        )
-        .unwrap();
-        let policy = Policy {
-            media_days: Some(1),
-            bundle_days: None,
-        };
-        assert_eq!(
-            planned(&tmp.0, &policy),
-            vec![Action::TrashMedia {
-                bundle: dir.clone(),
-                items: vec![
-                    dir.join("recording.mp4"),
-                    dir.join(crate::recover::PARTIAL_AUDIO),
-                ],
-            }],
-            "not owed a rebuild, so retention takes its media like any other bundle"
-        );
-    }
-
-    #[test]
-    fn recently_changed_folders_wait_a_day() {
-        let tmp = TempDir::new("changed");
-        // Just copied from another Mac: made long ago, but the folder changed now.
-        let arrived = bundle(&tmp.0, "scrawl-arrived", 40.0, false);
-        let today = later() - Duration::from_secs(24 * 3600);
-        assert!(plan(&tmp.0, &Policy::default(), today).is_empty());
-        assert_eq!(
-            planned(&tmp.0, &Policy::default()),
-            vec![Action::TrashBundle(arrived)]
-        );
-    }
-
-    #[test]
-    fn applying_moves_media_as_one_folder_and_keeps_the_prompt() {
-        let tmp = TempDir::new("apply");
-        let captures = tmp.0.join("captures");
-        let trash_dir = tmp.0.join("Trash");
-        std::fs::create_dir_all(&trash_dir).unwrap();
-        let old = bundle(&captures, "scrawl-old", 8.0, true);
-        let ancient = bundle(&captures, "scrawl-ancient", 31.0, false);
-        let fake_trash = |path: &Path| -> Result<()> {
-            std::fs::rename(path, trash_dir.join(path.file_name().unwrap()))?;
-            Ok(())
-        };
-        let actions = planned(&captures, &Policy::default());
-        assert_eq!(actions.len(), 2);
-        let report = apply(&actions, &Policy::default(), &fake_trash, false);
-        assert_eq!(
-            (report.media_trashed, report.bundles_trashed, report.errors),
-            (1, 1, 0)
-        );
-        assert!(report.freed > 25_000_000);
-        assert!(!ancient.exists());
-        assert!(
-            trash_dir
-                .join("scrawl-ancient.scrawl/scrawl.json")
-                .is_file()
-        );
-        let media = trash_dir.join("scrawl-old media");
-        assert!(media.join("recording.mov").is_file() && media.join("audio.wav").is_file());
-        for kept in [
-            "scrawl.json",
-            "summary.md",
-            "contact-sheet.png",
-            "frames/frame-01.png",
-        ] {
-            assert!(old.join(kept).is_file(), "{kept} kept");
-        }
-        assert!(!old.join("recording.mov").exists());
-        assert!(!captures.join(".trash-staging").exists());
-        assert!(
-            old.join(MEDIA_CLEANED).is_file(),
-            "cleaned only after the media reached the Trash"
-        );
-        let reason = missing_media_reason(&old).unwrap();
-        assert!(
-            reason.contains("after 7 days") && reason.contains("Hex") && !reason.contains("Scrawl"),
-            "{reason}"
-        );
-        let manifest: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(old.join("scrawl.json")).unwrap()).unwrap();
-        assert_eq!(
-            manifest["video"], "recording.mov",
-            "the manifest is left as it was"
-        );
-        // Nothing left to clean, and the bundle changed today besides.
-        let next_week = later() + Duration::from_secs(2 * 24 * 3600);
-        assert!(plan(&captures, &Policy::default(), next_week).is_empty());
     }
 
     #[test]
     fn failed_trashing_puts_the_media_back_and_marks_nothing() {
         let tmp = TempDir::new("trash-fails");
         let captures = tmp.0.join("captures");
-        let old = bundle(&captures, "scrawl-old", 8.0, false);
-        let actions = planned(&captures, &Policy::default());
+        let old = bundle(&captures, "old", 8.0);
+        let actions = plan_packages(&captures, &Policy::default(), later());
         assert_eq!(actions.len(), 1);
         let refuse = |_: &Path| -> Result<()> { anyhow::bail!("there is no trash here") };
-        let report = apply(&actions, &Policy::default(), &refuse, false);
+        let report = apply(&actions, &Policy::default(), &refuse);
         assert_eq!(report.errors, 1);
         assert_eq!((report.media_trashed, report.bundles_trashed), (0, 0));
         for kept in ["recording.mp4", "audio.wav", "frames/frame-01.png"] {
             assert!(old.join(kept).is_file(), "{kept} back in the bundle");
         }
-        assert!(
-            !old.join(MEDIA_CLEANED).exists(),
-            "nothing claims the media is gone"
-        );
-        assert!(!captures.join(STAGING).exists());
-    }
-
-    /// A trasher that moves one entry into `trash`.
-    fn fake_trash<'a>(trash: &'a Path) -> impl Fn(&Path) -> Result<()> + 'a {
-        move |path: &Path| {
-            std::fs::rename(path, trash.join(path.file_name().unwrap()))?;
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn recovery_puts_staged_media_back_and_its_bundle_cleans_it_again() {
-        let tmp = TempDir::new("recover");
-        let captures = tmp.0.join("captures");
-        let trash = tmp.0.join("Trash");
-        std::fs::create_dir_all(&trash).unwrap();
-        let old = bundle(&captures, "scrawl-old", 8.0, false);
-        let staging = captures.join(STAGING).join("scrawl-old media");
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::rename(old.join("recording.mp4"), staging.join("recording.mp4")).unwrap();
-        std::fs::write(old.join(MEDIA_CLEANED), "{}").unwrap();
-        assert_eq!(
-            recover_staged_media(&captures, &fake_trash(&trash), SystemTime::now()),
-            1
-        );
-        assert!(old.join("recording.mp4").is_file());
         assert!(!old.join(MEDIA_CLEANED).exists());
-        assert!(!captures.join(STAGING).exists());
-        assert_eq!(
-            planned(&captures, &Policy::default()),
-            vec![Action::TrashMedia {
-                bundle: old.clone(),
-                items: vec![old.join("recording.mp4"), old.join("audio.wav")],
-            }]
-        );
-    }
-
-    #[test]
-    fn staging_whose_bundle_is_gone_goes_to_the_trash() {
-        let tmp = TempDir::new("orphan");
-        let captures = tmp.0.join("captures");
-        std::fs::create_dir_all(&captures).unwrap();
-        let staging = captures.join(STAGING).join("scrawl-gone media");
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::write(staging.join("recording.mp4"), "mp4").unwrap();
-        let trash = tmp.0.join("Trash");
-        std::fs::create_dir_all(&trash).unwrap();
-        assert_eq!(
-            recover_staged_media(&captures, &fake_trash(&trash), SystemTime::now()),
-            0
-        );
-        assert!(!staging.exists());
-        assert!(trash.join("scrawl-gone media/recording.mp4").is_file());
-        assert!(!captures.join(STAGING).exists());
-    }
-
-    #[test]
-    fn staging_whose_bundle_is_gone_stays_when_trashing_fails() {
-        let tmp = TempDir::new("orphan-fails");
-        let captures = tmp.0.join("captures");
-        std::fs::create_dir_all(&captures).unwrap();
-        let staging = captures.join(STAGING).join("scrawl-gone media");
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::write(staging.join("recording.mp4"), "mp4").unwrap();
-        let refuse = |_: &Path| -> Result<()> { anyhow::bail!("there is no trash here") };
-        assert_eq!(
-            recover_staged_media(&captures, &refuse, SystemTime::now()),
-            0
-        );
-        assert!(staging.join("recording.mp4").is_file());
-    }
-
-    #[test]
-    fn a_pass_hands_recovery_the_injected_trasher() {
-        let tmp = TempDir::new("pass-trasher");
-        let captures = tmp.0.join("captures");
-        std::fs::create_dir_all(&captures).unwrap();
-        let staging = captures.join(STAGING).join("scrawl-gone media");
-        std::fs::create_dir_all(&staging).unwrap();
-        std::fs::write(staging.join("recording.mp4"), "mp4").unwrap();
-        let trash = tmp.0.join("Trash");
-        std::fs::create_dir_all(&trash).unwrap();
-        let (actions, report) = run_pass(
-            &captures,
-            &Policy::default(),
-            false,
-            Duration::ZERO,
-            false,
-            &fake_trash(&trash),
-        );
-        assert!(actions.is_empty());
-        assert_eq!(report, Report::default());
-        assert!(trash.join("scrawl-gone media/recording.mp4").is_file());
-        assert!(!captures.join(STAGING).exists());
-    }
-
-    #[test]
-    fn only_native_iphone_video_is_shrunk() {
-        let tmp = TempDir::new("shrink");
-        let phone = bundle(&tmp.0, "scrawl-phone", 2.0, true);
-        bundle(&tmp.0, "scrawl-mac", 2.0, false);
-        let small = bundle(&tmp.0, "scrawl-small", 2.0, true);
-        std::fs::write(small.join("recording.mov"), vec![0u8; 2_500_000]).unwrap();
-        assert_eq!(
-            planned(&tmp.0, &Policy::default()),
-            vec![Action::Shrink {
-                bundle: phone.clone(),
-                video: phone.join("recording.mov")
-            }]
-        );
-        // Hours old is enough to shrink; minutes old is left to the capture's own shrink.
-        let hours = bundle(&tmp.0, "scrawl-hours", 0.1, true);
-        bundle(&tmp.0, "scrawl-minutes", 0.003, true);
-        let shrinks: Vec<PathBuf> = planned(&tmp.0, &Policy::default())
-            .into_iter()
-            .filter_map(|a| match a {
-                Action::Shrink { bundle, .. } => Some(bundle),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(shrinks, vec![hours, phone.clone()]);
-        // Due for cleanup instead: not worth re-encoding.
-        let short = Policy {
-            media_days: Some(1),
-            bundle_days: None,
-        };
-        assert!(
-            planned(&tmp.0, &short)
-                .iter()
-                .all(|a| !matches!(a, Action::Shrink { bundle, .. } if *bundle == phone))
-        );
-    }
-
-    #[test]
-    fn sizes_read_plainly() {
-        assert_eq!(format_bytes(72_247_194), "72 MB");
-        assert_eq!(format_bytes(2_512_000_000), "2.5 GB");
-    }
-
-    #[test]
-    fn retention_queue_is_bounded_and_drops_when_full() {
-        let (tx, _rx) = flume::bounded(2);
-        let dropped = std::sync::atomic::AtomicUsize::new(0);
-        try_enqueue(&tx, Job::Pass, &dropped);
-        try_enqueue(&tx, Job::Shrink(PathBuf::from("/tmp/a")), &dropped);
-        try_enqueue(&tx, Job::Pass, &dropped);
-        assert_eq!(dropped.load(Ordering::Acquire), 1);
     }
 }

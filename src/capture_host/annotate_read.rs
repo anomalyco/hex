@@ -5,6 +5,7 @@
 
 use scrawl_capture::model::parse_clock_ms;
 use scrawl_capture::{agent_context, handoff, sketch, zoom};
+use serde_json::json;
 
 use crate::control::ControlError;
 
@@ -56,27 +57,40 @@ pub(crate) fn inspect(capture: &str, marks: bool, json: bool) -> Result<String, 
     Ok(out)
 }
 
+/// Where `hex annotate zoom` looks: `--at` a time or phrase, or `--mark` a
+/// mark, with `--frame` naming the keyframe whose number it counts.
+#[derive(Clone, Copy)]
+pub(crate) struct Moment<'a> {
+    pub at: Option<&'a str>,
+    pub mark: Option<&'a str>,
+    pub keyframe: Option<usize>,
+}
+
 /// `hex annotate zoom`: a dense sheet of frames around a moment or a mark,
 /// with the bundle's ink drawn in.
 pub(crate) fn zoom(
     capture: &str,
-    at: Option<&str>,
-    mark: Option<&str>,
-    keyframe: Option<usize>,
+    moment: Moment<'_>,
     span_seconds: f64,
     count: usize,
     full: bool,
+    json: bool,
 ) -> Result<String, ControlError> {
     if !span_seconds.is_finite() || span_seconds <= 0.0 {
         return Err(ControlError::new("invalid", "--span must be positive"));
     }
+    let Moment { at, mark, keyframe } = moment;
     let dir = library::resolve(capture)?;
     let bundle = library::load(&dir).ok_or_else(|| library::unreadable(&dir))?;
     let (focus, line) = match mark {
         Some(query) => {
             let entry = agent_context::find_mark(&bundle, query, keyframe)
                 .map_err(|message| ControlError::new("not-found", message))?;
-            let line = entry.line();
+            let line = if json {
+                MarkOut::Json(entry.json())
+            } else {
+                MarkOut::Line(entry.line())
+            };
             (zoom::Focus::Mark(entry), Some(line))
         }
         None => (
@@ -87,7 +101,37 @@ pub(crate) fn zoom(
     let span_ms = (span_seconds * 1_000.0) as u64;
     let sheet = zoom::zoom(&dir, &bundle, focus, span_ms, count, !full)
         .map_err(|error| ControlError::new("failed", format!("{error:#}")))?;
-    Ok(zoom_text(line.as_deref(), &sheet))
+    match line {
+        Some(MarkOut::Json(mark)) => pretty(&zoom_json(Some(mark), &sheet)),
+        None if json => pretty(&zoom_json(None, &sheet)),
+        Some(MarkOut::Line(line)) => Ok(zoom_text(Some(&line), &sheet)),
+        None => Ok(zoom_text(None, &sheet)),
+    }
+}
+
+/// The mark `zoom --mark` zoomed into, as the form the output takes.
+enum MarkOut {
+    Line(String),
+    Json(serde_json::Value),
+}
+
+/// What `hex annotate zoom --json` prints: the same as [`zoom_text`], with
+/// the mark as `inspect --marks --json` gives it (`null` for `--at`) and
+/// `said` empty when nothing was said.
+fn zoom_json(mark: Option<serde_json::Value>, sheet: &zoom::ZoomSheet) -> serde_json::Value {
+    let cells: Vec<serde_json::Value> = sheet
+        .cells
+        .iter()
+        .map(|&(index, t)| json!({ "index": index, "time_ms": t, "time": zoom::clock(t) }))
+        .collect();
+    json!({
+        "path": sheet.path.display().to_string(),
+        "from_ms": sheet.from_ms,
+        "to_ms": sheet.to_ms,
+        "mark": mark,
+        "cells": cells,
+        "said": sheet.said,
+    })
 }
 
 /// What `hex annotate zoom` prints: the mark it zoomed into, the sheet's
@@ -129,6 +173,7 @@ pub(crate) fn frames(
     from: &str,
     to: &str,
     fps: u32,
+    json: bool,
 ) -> Result<String, ControlError> {
     let from_ms = clock_arg("--from", from)?;
     let to_ms = clock_arg("--to", to)?;
@@ -149,12 +194,30 @@ pub(crate) fn frames(
     let (from_ms, to_ms) = checked_range(from_ms, to_ms, fps, bundle.duration_ms)?;
     let paths = handoff::extract_frames_range(&dir, from_ms, to_ms, fps)
         .map_err(|error| ControlError::new("failed", format!("{error:#}")))?;
+    if json {
+        return pretty(&frames_json(from_ms, to_ms, fps, &paths));
+    }
     let mut out = String::new();
     for path in paths {
         out.push_str(&path.display().to_string());
         out.push('\n');
     }
     Ok(out)
+}
+
+/// What `hex annotate frames --json` prints: the range after clamping, the
+/// rate, and every PNG's path.
+fn frames_json(
+    from_ms: u64,
+    to_ms: u64,
+    fps: u32,
+    paths: &[std::path::PathBuf],
+) -> serde_json::Value {
+    let paths: Vec<String> = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    json!({ "from_ms": from_ms, "to_ms": to_ms, "fps": fps, "paths": paths })
 }
 
 /// The range `frames` extracts: `to_ms` clamped to the recording's length, so
@@ -316,19 +379,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    fn moment<'a>(at: Option<&'a str>, mark: Option<&'a str>) -> Moment<'a> {
+        Moment {
+            at,
+            mark,
+            keyframe: None,
+        }
+    }
+
     #[test]
     fn zoom_needs_a_moment_and_a_positive_span() {
         let root = temp_root("zoom-args");
         let dir = bundle(&root);
         let path = dir.to_str().unwrap();
-        let error = zoom(path, None, None, None, 2.0, 12, false).unwrap_err();
+        let error = zoom(path, moment(None, None), 2.0, 12, false, false).unwrap_err();
         assert_eq!(error.message, "pass --at or --mark");
-        let error = zoom(path, Some("0:01"), None, None, 0.0, 12, false).unwrap_err();
+        let error = zoom(path, moment(Some("0:01"), None), 0.0, 12, false, false).unwrap_err();
         assert_eq!(error.message, "--span must be positive");
-        let error = zoom(path, None, Some("9"), None, 2.0, 12, false).unwrap_err();
+        let error = zoom(path, moment(None, Some("9")), 2.0, 12, false, false).unwrap_err();
         assert_eq!(error.code, "not-found");
         // The bundle has no video to decode, so the sheet fails with why.
-        let error = zoom(path, Some("0:01"), None, None, 2.0, 12, false).unwrap_err();
+        let error = zoom(path, moment(Some("0:01"), None), 2.0, 12, false, false).unwrap_err();
         assert_eq!(error.message, "The bundle has no video to zoom into");
         let _ = std::fs::remove_dir_all(root);
     }
@@ -365,13 +436,50 @@ mod tests {
         assert!(!text.contains("Said:"), "{text:?}");
     }
 
+    /// `--json` carries the same sheet, with paths as plain strings so a
+    /// space or non-ASCII name survives, `mark` null for `--at`, and `said`
+    /// empty when nothing was said.
+    #[test]
+    fn a_sheet_as_json_keeps_its_path_cells_and_mark() {
+        let sheet = zoom::ZoomSheet {
+            path: PathBuf::from("/My Captures/é 1792.scrawl/zoom/zoom-9500-11500.png"),
+            cells: vec![(1, 9_500), (2, 9_681)],
+            from_ms: 9_500,
+            to_ms: 11_500,
+            said: String::new(),
+        };
+        let json = zoom_json(None, &sheet);
+        assert_eq!(json["path"], sheet.path.display().to_string());
+        assert_eq!(json["from_ms"], 9_500);
+        assert_eq!(json["to_ms"], 11_500);
+        assert!(json["mark"].is_null());
+        assert_eq!(json["said"], "");
+        assert_eq!(json["cells"][1]["index"], 2);
+        assert_eq!(json["cells"][1]["time_ms"], 9_681);
+        assert_eq!(json["cells"][1]["time"], "0:09.681");
+        let marked = zoom_json(Some(json!({ "id": "m2" })), &sheet);
+        assert_eq!(marked["mark"]["id"], "m2");
+        let paths = [PathBuf::from(
+            r"C:\Users\a b\zoom\range-0-500\frame-001.png",
+        )];
+        let json = frames_json(0, 500, 4, &paths);
+        assert_eq!(json["fps"], 4);
+        assert_eq!(json["to_ms"], 500);
+        assert_eq!(
+            json["paths"][0],
+            r"C:\Users\a b\zoom\range-0-500\frame-001.png"
+        );
+        let printed: serde_json::Value = serde_json::from_str(&pretty(&json).unwrap()).unwrap();
+        assert_eq!(printed, json);
+    }
+
     #[test]
     fn frames_reads_both_times_before_the_bundle() {
-        let error = frames("latest", "0:05", "0:02", 4).unwrap_err();
+        let error = frames("latest", "0:05", "0:02", 4, false).unwrap_err();
         assert_eq!(error.message, "the range ends before it starts");
-        let error = frames("latest", "0:01", "0:02", 0).unwrap_err();
+        let error = frames("latest", "0:01", "0:02", 0, false).unwrap_err();
         assert_eq!(error.message, "FPS must be between 1 and 240");
-        let error = frames("latest", "soon", "0:02", 4).unwrap_err();
+        let error = frames("latest", "soon", "0:02", 4, false).unwrap_err();
         assert_eq!(error.message, "invalid --from time: soon");
     }
 
@@ -410,7 +518,7 @@ mod tests {
         // The cap reaches `frames` before it resolves or decodes a video.
         let root = temp_root("frames-cap");
         let dir = bundle(&root);
-        let error = frames(dir.to_str().unwrap(), "0:00", "0:04", 240).unwrap_err();
+        let error = frames(dir.to_str().unwrap(), "0:00", "0:04", 240, true).unwrap_err();
         assert_eq!(error.code, "invalid");
         assert!(
             error.message.contains("at most 240 frames"),

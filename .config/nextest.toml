@@ -23,6 +23,11 @@ filter = "test(motion_gate::the_first_run_moves_cleanly)"
 test-group = "gpu"
 slow-timeout = { period = "60s", terminate-after = 2 }
 
+[[profile.default.overrides]]
+filter = "test(rune_ui::tests::every_scene_stops_asking_for_frames)"
+test-group = "gpu"
+slow-timeout = { period = "150s", terminate-after = 2 }
+
 # Rune scenes render on the GPU; the driver test compiles the C plug-in.
 [[profile.default.overrides]]
 filter = "test(/scene|golden|rune_ui::/) | test(driver_plugin_loopback)"

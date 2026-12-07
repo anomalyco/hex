@@ -138,7 +138,7 @@ extension FullKeyboardEngineTests {
         func learnedTyping(_ configure: (TraitField) -> Void) -> Int {
             let field = TraitField()
             configure(field)
-            let keys = FullKeyboardEngine(target: field, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
+            let keys = FullKeyboardEngine(suggestionExecution: .immediate, target: field, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
             keys.width = 393
             keys.configureForField()
             let touch = adaptive(on: keys)
@@ -249,8 +249,8 @@ extension FullKeyboardEngineTests {
         engine.tapOffsets = ["e": CGVector(dx: -4, dy: 2)]
         let journal = try XCTUnwrap(TypingDecoder.Keys(layout: engine.layout, offsets: engine.tapOffsets))
         let touch = adaptive()
-        XCTAssertEqual(engine.autocorrect.decoderKeys, TypingDecoder.Keys(layout: engine.layout), "too little evidence: the stock centres")
-        XCTAssertEqual(engine.autocorrect.decoderBaselineKeys, journal)
+        XCTAssertEqual(engine.autocorrect.decoderKeys, journal, "too little evidence: Learn how I type's offsets, as with it off")
+        XCTAssertNil(engine.autocorrect.decoderBaselineKeys)
         try teach(touch, dx: 0.2)
         XCTAssertGreaterThan(try XCTUnwrap(engine.autocorrect.decoderKeys?.centres["e"]).x, e.midX)
         XCTAssertEqual(engine.autocorrect.decoderBaselineKeys, journal)
@@ -337,7 +337,7 @@ extension FullKeyboardEngineTests {
         func typing(adaptive: Bool) -> [String] {
             let field = FixtureTextTarget()
             field.autocapitalizationType = UITextAutocapitalizationType.none
-            let keys = FullKeyboardEngine(target: field, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
+            let keys = FullKeyboardEngine(suggestionExecution: .immediate, target: field, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
             keys.width = 402
             keys.letterOdds = model
             keys.autocorrect.decoder = TypingDecoder(model: model)
@@ -412,11 +412,178 @@ extension FullKeyboardEngineTests {
         XCTAssertTrue(AdaptiveTouch(storage: .file(url), settings: settings).model.contexts.allSatisfy { $0.geometry == 0 })
     }
 
-    func testAdaptiveTouchIsOffByDefaultAndOnlyInMemoryWithoutFullAccess() {
+    /// Every geometry's pairs rise by one in `columns` (side by side) and `rows` (stacked), which
+    /// `AdaptiveTouchModel.separate` relies on; and whatever offsets it is handed inside the
+    /// bounds, what comes back is inside them and keeps every neighbour apart.
+    func testAdaptiveTouchKeepsEveryNeighbourApartWhateverItLearned() throws {
+        var seed: UInt64 = 0x5EED_CAFE
+        func next(_ bound: Int) -> Int {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Int(seed >> 33) % (2 * bound + 1) - bound
+        }
+        let slackX = 64, slackY = 76
+        XCTAssertEqual(Int((-AdaptiveTouchModel.minNeighborDeltaX * AdaptiveTouchModel.snapScale).rounded(.down)), slackX)
+        XCTAssertEqual(Int((-AdaptiveTouchModel.minStackedDeltaY * AdaptiveTouchModel.snapScale).rounded(.down)), slackY)
+        XCTAssertLessThan(AdaptiveTouchModel.boundX, 0.5, "a centre stays inside its own key's cell")
+        XCTAssertLessThan(AdaptiveTouchModel.boundY, 0.5)
+        let (maxX, maxY) = (AdaptiveTouchModel.snapMaxX, AdaptiveTouchModel.snapMaxY)
+        var planes = 0
+        for language in KeyboardLanguage.allCases {
+            for (width, orientation) in [(320, KeyboardOrientation.portrait), (402, .portrait), (440, .portrait), (874, .landscape)] {
+                let layout = KeyboardLayout(width: CGFloat(width), orientation: orientation, language: language)
+                guard let geometry = AdaptiveTouchGeometry(layout: layout) else { continue }
+                planes += 1
+                let n = geometry.letters.count
+                XCTAssertFalse(geometry.adjacentPairs.isEmpty)
+                XCTAssertFalse(geometry.stackedPairs.isEmpty, "\(language) \(width)")
+                for pair in geometry.adjacentPairs {
+                    XCTAssertEqual(geometry.columns[pair.right], geometry.columns[pair.left] + 1)
+                    XCTAssertEqual(geometry.rows[pair.right], geometry.rows[pair.left])
+                }
+                for pair in geometry.stackedPairs {
+                    XCTAssertEqual(geometry.rows[pair.lower], geometry.rows[pair.upper] + 1)
+                    XCTAssertGreaterThan(geometry.frames[pair.lower].midY, geometry.frames[pair.upper].midY)
+                }
+                if language == .english {
+                    // QWERTY: a to l each sit under two keys, z to m each under one.
+                    XCTAssertEqual(geometry.stackedPairs.count, 9 * 2 + 7, "\(width)")
+                }
+                func check(_ x: [Int], _ y: [Int], _ note: String) {
+                    for s in 0..<n {
+                        XCTAssertLessThanOrEqual(abs(x[s]), maxX, note)
+                        XCTAssertLessThanOrEqual(abs(y[s]), maxY, note)
+                    }
+                    for pair in geometry.adjacentPairs {
+                        XCTAssertGreaterThanOrEqual(x[pair.right] - x[pair.left], -slackX, note)
+                    }
+                    for pair in geometry.stackedPairs {
+                        XCTAssertGreaterThanOrEqual(y[pair.lower] - y[pair.upper], -slackY, note)
+                    }
+                }
+                for round in 0..<40 {
+                    var x = (0..<n).map { _ in next(maxX) }
+                    var y = (0..<n).map { _ in next(maxY) }
+                    if round == 0 {
+                        // The worst there is: every key hard against the next, every row against the next.
+                        x = (0..<n).map { geometry.columns[$0] % 2 == 0 ? maxX : -maxX }
+                        y = (0..<n).map { geometry.rows[$0] % 2 == 0 ? maxY : -maxY }
+                    }
+                    AdaptiveTouchModel.separate(x: &x, y: &y, geometry: geometry)
+                    check(x, y, "\(language) \(width) round \(round)")
+                    var (againX, againY) = (x, y)
+                    AdaptiveTouchModel.separate(x: &againX, y: &againY, geometry: geometry)
+                    XCTAssertEqual(againX, x, "offsets that keep apart come back as they are")
+                    XCTAssertEqual(againY, y)
+                }
+                // One shift for the whole plane, as far as the bounds go, squeezes nothing: untouched.
+                var x = [Int](repeating: maxX, count: n), y = [Int](repeating: -maxY, count: n)
+                AdaptiveTouchModel.separate(x: &x, y: &y, geometry: geometry)
+                XCTAssertEqual(x, [Int](repeating: maxX, count: n))
+                XCTAssertEqual(y, [Int](repeating: -maxY, count: n))
+            }
+        }
+        XCTAssertGreaterThan(planes, 40)
+    }
+
+    /// A thumb that lands low on its top row and high on its bottom row averages out over its
+    /// zone, yet the keys' own offsets are real: the profile forms, fits, and is used, and a
+    /// pull that would close a row gap past 0.30 pitch stops there.
+    func testAdaptiveTouchLearnsAThumbsTiltAndKeepsTheRowsApart() throws {
+        let touch = adaptive()
+        let geometry = try XCTUnwrap(touch.geometry)
+        for n in 0..<5_200 {
+            if n % 1_300 == 0 { touch.beginSession() }
+            let s = n % geometry.letters.count
+            let f = geometry.frames[s]
+            // Top row 0.45 pitch low, bottom row 0.45 high, the middle row on its centres.
+            let dy = CGFloat(1 - geometry.rows[s]) * 0.45
+            touch.admit(slot: s, point: CGPoint(x: f.midX, y: f.midY + dy * geometry.pitch.height), quality: AdaptiveTouch.weakQuality)
+        }
+        XCTAssertTrue(touch.isActive)
+        let personal = try XCTUnwrap(engine.autocorrect.decoderKeys)
+        func offset(_ letter: Character) -> CGFloat {
+            (personal.centres[letter]!.y - engine.layout.key(.character(String(letter)))!.frame.midY) / geometry.pitch.height
+        }
+        XCTAssertGreaterThan(offset("e"), 0.15)
+        XCTAssertLessThan(offset("c"), -0.15)
+        XCTAssertEqual(offset("d"), 0, accuracy: 0.05)
+        let c = try XCTUnwrap(touch.model.contexts.firstIndex(where: \.inUse))
+        for pair in geometry.stackedPairs {
+            let upper = touch.model.offset(context: c, slot: pair.upper).y
+            let lower = touch.model.offset(context: c, slot: pair.lower).y
+            XCTAssertGreaterThanOrEqual(lower - upper, AdaptiveTouchModel.minStackedDeltaY - 1e-5)
+            XCTAssertLessThanOrEqual(abs(upper), AdaptiveTouchModel.boundY)
+        }
+    }
+
+    /// A file an earlier build wrote (version 2: snapshots in 1/512ths, inside 0.22 and 0.24)
+    /// still loads, at half scale; one whose snapshot is outside its own version's bounds doesn't.
+    func testAdaptiveTouchReadsAVersion2FileAtHalfScale() throws {
+        let touch = adaptive()
+        try teach(touch, dx: 0.2, dy: -0.1)
+        var bytes = [UInt8](touch.model.serialized())
+        func checksum(_ bytes: [UInt8]) -> UInt32 {
+            var h: UInt32 = 0x811C_9DC5
+            for i in Array(0..<24) + Array(32..<bytes.count) { h = (h ^ UInt32(bytes[i])) &* 0x0100_0193 }
+            return h
+        }
+        func sealed(_ bytes: [UInt8]) -> Data {
+            var out = bytes
+            let sum = checksum(out)
+            for k in 0..<4 { out[24 + k] = UInt8(truncatingIfNeeded: sum >> (8 * k)) }
+            return Data(out)
+        }
+        XCTAssertEqual(bytes[4], 3, "this build writes version 3")
+        XCTAssertNotNil(AdaptiveTouchModel(data: sealed(bytes)))
+        let slotsAt = AdaptiveTouchModel.headerBytes + AdaptiveTouchModel.contextLimit * AdaptiveTouchModel.contextBytes
+        let slot = slotsAt + 2 * AdaptiveTouchModel.slotBytes
+        let current = try XCTUnwrap(AdaptiveTouchModel(data: sealed(bytes)))
+        XCTAssertGreaterThan(current.offset(context: 0, slot: 2).x, 0.1)
+
+        // The same record as version 2 wrote it: twice the numbers, half the unit.
+        bytes[4] = 2
+        bytes[slot + 6] = UInt8(bitPattern: 101)
+        bytes[slot + 7] = UInt8(bitPattern: -51)
+        let legacy = try XCTUnwrap(AdaptiveTouchModel(data: sealed(bytes)))
+        XCTAssertEqual(legacy.offset(context: 0, slot: 2).x, 50.0 / 256, accuracy: 1e-6)
+        XCTAssertEqual(legacy.offset(context: 0, slot: 2).y, -25.0 / 256, accuracy: 1e-6)
+        XCTAssertEqual([UInt8](legacy.serialized())[4], 3, "and is saved as version 3 from then on")
+
+        bytes[slot + 6] = UInt8(bitPattern: 113)
+        XCTAssertNil(AdaptiveTouchModel(data: sealed(bytes)), "past version 2's own bound")
+        bytes[4] = 3
+        bytes[slot + 6] = UInt8(bitPattern: Int8(AdaptiveTouchModel.snapMaxX + 1))
+        XCTAssertNil(AdaptiveTouchModel(data: sealed(bytes)), "past this version's bound")
+        bytes[4] = 4
+        bytes[slot + 6] = 0
+        XCTAssertNil(AdaptiveTouchModel(data: sealed(bytes)), "a version this build doesn't know")
+    }
+
+    func testAdaptiveTouchIsOnUntilTurnedOffAndOnlyInMemoryWithoutFullAccess() {
         let settings = AdaptiveTouchSettings(defaults: defaults)
+        XCTAssertNil(defaults.object(forKey: "experiments.adaptiveTouch"))
+        XCTAssertTrue(settings.isEnabled, "never touched: on")
+        XCTAssertTrue(settings.isEnabled(fullAccess: true))
+        XCTAssertFalse(settings.isEnabled(fullAccess: false), "without Full Access only a switch turned on by hand")
+        XCTAssertNil(AdaptiveTouch.sharedIfEnabled(settings: settings, persistent: false))
+        XCTAssertNil(defaults.object(forKey: "experiments.adaptiveTouch"), "reading the default saves nothing")
+
+        // Never touched, it follows Learn how I type, Privacy's switch for learning from taps.
+        TypingJournalSettings(defaults: defaults).isEnabled = false
         XCTAssertFalse(settings.isEnabled)
+        XCTAssertFalse(settings.isEnabled(fullAccess: true))
+        TypingJournalSettings(defaults: defaults).isEnabled = true
+        XCTAssertTrue(settings.isEnabled)
+
+        // A switch someone set stays as they set it, whatever the default or Learn how I type say.
+        defaults.set(false, forKey: "experiments.adaptiveTouch")
+        XCTAssertFalse(settings.isEnabled, "turned off before the default changed: still off")
+        XCTAssertFalse(settings.isEnabled(fullAccess: true))
         XCTAssertNil(AdaptiveTouch.sharedIfEnabled(settings: settings, persistent: true))
+        XCTAssertNil(AdaptiveTouch.sharedIfEnabled(settings: settings, persistent: false))
         settings.isEnabled = true
+        TypingJournalSettings(defaults: defaults).isEnabled = false
+        XCTAssertTrue(settings.isEnabled, "turned on by hand: on, with Learn how I type off too")
         XCTAssertEqual(AdaptiveTouch.sharedIfEnabled(settings: settings, persistent: false)?.storage, .memory)
         settings.isEnabled = false
         XCTAssertNil(AdaptiveTouch.sharedIfEnabled(settings: settings, persistent: false))
@@ -424,6 +591,56 @@ extension FullKeyboardEngineTests {
         XCTAssertEqual(AdaptiveTouchStatus.current(settings: settings, fullAccessConfirmed: true), .learning(taps: 90))
         settings.summary = (900, false)
         XCTAssertEqual(AdaptiveTouchStatus.current(settings: settings, fullAccessConfirmed: true), .learning(taps: AdaptiveTouchModel.activeTaps))
+    }
+
+    /// Labs › Shift key targets: with it on, a touch in the band along a border is read with
+    /// your own centres. The middle of a key, a keyboard with no profile in use and the
+    /// switch off all read as the keys are drawn.
+    func testShiftKeyTargetsMovesOnlyTouchesNearABorderOnceAProfileIsInUse() throws {
+        let touch = adaptive()
+        let geometry = try XCTUnwrap(touch.geometry)
+        let f = try XCTUnwrap(engine.layout.key(.character("f")))
+        // Just inside f at the d border: where a thumb that lands a quarter key right puts d.
+        let nearBorder = CGPoint(x: f.hitFrame.minX + 1, y: f.frame.midY)
+        let middle = CGPoint(x: f.frame.midX, y: f.frame.midY)
+        engine.adaptiveHitTest = true
+        XCTAssertEqual(engine.key(at: nearBorder)?.character, "f", "no profile in use: as drawn")
+        try teach(touch, dx: 0.25)
+        XCTAssertGreaterThan(try XCTUnwrap(engine.hitOffsets["d"]).dx, 0.12 * geometry.pitch.width)
+        XCTAssertEqual(engine.key(at: nearBorder)?.character, "d", "your d lands there")
+        XCTAssertEqual(engine.key(at: middle)?.character, "f", "the middle of a key is always that key")
+        for key in engine.layout.keys where key.character?.first?.isLetter == true {
+            XCTAssertEqual(engine.key(at: CGPoint(x: key.frame.midX, y: key.frame.midY))?.kind, key.kind)
+        }
+        // Typed through the keys it is a claimed touch: it types d and teaches nothing.
+        let before = learned(touch).weak
+        tapAt(nearBorder)
+        XCTAssertEqual(target.text, "d")
+        type("o is it ok ")
+        XCTAssertEqual(target.text, "do is it ok ")
+        XCTAssertEqual(learned(touch).weak - before, 1 + 2 + 2, "the o of \"do\", \"is\" and \"it\"; never the claimed d")
+        engine.adaptiveHitTest = false
+        XCTAssertTrue(engine.hitOffsets.isEmpty)
+        XCTAssertEqual(engine.key(at: nearBorder)?.character, "f", "off: as drawn")
+        // Adaptive touch itself turned off: nothing to read with, whatever the switch says.
+        engine.adaptiveHitTest = true
+        XCTAssertEqual(engine.key(at: nearBorder)?.character, "d")
+        engine.adaptiveTouch = nil
+        XCTAssertTrue(engine.hitOffsets.isEmpty)
+        XCTAssertEqual(engine.key(at: nearBorder)?.character, "f", "Adaptive touch off: as drawn")
+    }
+
+    func testShiftKeyTargetsIsOnUntilTurnedOff() {
+        let settings = FullKeyboardSettings(defaults: defaults)
+        XCTAssertTrue(settings.adaptiveTouchHitTest, "on by default for new/unset users")
+        XCTAssertTrue(FullKeyboardSettings(defaults: nil).adaptiveTouchHitTest, "unset without the App Group")
+        XCTAssertFalse(engine.adaptiveHitTest, "the keys read touches as drawn until synced")
+        settings.adaptiveTouchHitTest = false
+        XCTAssertFalse(FullKeyboardSettings(defaults: defaults).adaptiveTouchHitTest, "explicit false preserved")
+        XCTAssertEqual(defaults.object(forKey: "experiments.adaptiveTouchHitTest") as? Bool, false)
+        settings.adaptiveTouchHitTest = true
+        XCTAssertTrue(FullKeyboardSettings(defaults: defaults).adaptiveTouchHitTest)
+        XCTAssertEqual(defaults.object(forKey: "experiments.adaptiveTouchHitTest") as? Bool, true)
     }
 }
 

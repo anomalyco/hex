@@ -409,7 +409,9 @@ nonisolated extension SwipeDecoder {
                     keyOfCode[code] = Self.skip
                     continue
                 }
-                let own = index[model.characters[code]]
+                // German ß has no physical key; a swipe visits S once for it.
+                let character = model.characters[code]
+                let own = index[character] ?? (character == "ß" ? index["s"] : nil)
                 guard let key = own ?? index[model.characters[Int(model.baseCodes[code])]], key < 64 else { continue }
                 keyOfCode[code] = Int8(key)
                 codesOfKey[key].append(UInt8(code))

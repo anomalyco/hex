@@ -15,12 +15,15 @@
 //! ([`recording`]).
 
 mod dim;
+mod history;
 pub(crate) mod narration;
+mod permission;
 mod picker;
 mod recording;
 pub(crate) mod save;
 mod shift;
 pub(crate) mod system_shortcut;
+mod take;
 mod toolbar;
 mod toolbar_level;
 pub(crate) mod unified;
@@ -31,10 +34,11 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::app_settings::RuntimeHotkey;
 use crate::capture_host::{CaptureNeed, CaptureTarget};
-use crate::history::captures::{self, CaptureDraft, CaptureKind, CaptureWord};
 use crate::rune_ui::capture_capsule::flow::{Action, Mode};
 use crate::rune_ui::capture_capsule::picker::{PickerOverlay, PickerRole};
 use crate::rune_ui::screenshot_thumbnail::{CardKey, Thumbnail};
+pub(crate) use history::append_words;
+use history::{Remembered, remember};
 
 struct Overlays {
     picker: PickerOverlay,
@@ -100,7 +104,7 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
         PickerRole {
             name: "Hex screenshot picker",
             screen_label: crate::desktop::i18n::tr("Full screen · Click to capture"),
-            exclude_from_capture: true,
+            exclude_from_capture: !crate::capture_host::own_windows_recorded(),
             prewarm: crate::labs::screenshots(),
             created: |window| PICKER_WINDOW.store(window, Ordering::Release),
         },
@@ -111,6 +115,13 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) {
     dim::install(app);
     let _ = OVERLAYS.set(Overlays { picker, thumbnail });
     crate::capture_host::on_clip_written(recording::written);
+}
+
+/// Follows `capture.show_overlays_in_recordings` on the screenshot picker.
+pub(crate) fn show_in_recordings(shown: bool) {
+    if let Some(overlays) = OVERLAYS.get() {
+        overlays.picker.show_in_recordings(shown);
+    }
 }
 
 /// Opens the picker on an area, unless one is open or Screen Recording is
@@ -183,6 +194,7 @@ fn open_mode(record: bool, mode: crate::app_settings::RecordKind, verified: bool
     {
         return false;
     }
+    let opened = std::time::Instant::now();
     let purpose = if record {
         picker::Purpose::Record
     } else {
@@ -191,7 +203,7 @@ fn open_mode(record: bool, mode: crate::app_settings::RecordKind, verified: bool
     let Some(id) = front().begin_picker(purpose, mode) else {
         return false;
     };
-    let complete = move |allowed: bool| {
+    let complete = move |allowed: bool, fast_path: bool| {
         if !allowed {
             let denied = front().picker_permission(id, false, false, false)
                 == picker::PermissionOutcome::Denied;
@@ -206,24 +218,29 @@ fn open_mode(record: bool, mode: crate::app_settings::RecordKind, verified: bool
             }
             return;
         }
-        unified::stage_session(id);
+        unified::stage_session(id, opened, fast_path);
     };
-    if verified {
-        complete(true);
-        return true;
-    }
-    // Off the tap's thread: a fresh Screen Recording read may take a moment.
-    let spawned = std::thread::Builder::new()
-        .name("hex-screenshot-open".into())
-        .spawn(move || {
-            let allowed =
-                crate::capture_host::permission_state(CaptureNeed::ScreenRecording, true).is_none();
-            complete(allowed);
-        });
-    if spawned.is_err() {
+    let opened = permission::open(
+        verified,
+        || scrawl_capture::capture::screen_capture_usable(false),
+        complete,
+        |complete| {
+            // Only the fresh permission check may block, never the tap.
+            std::thread::Builder::new()
+                .name("hex-screenshot-open".into())
+                .spawn(move || {
+                    let allowed =
+                        crate::capture_host::permission_state(CaptureNeed::ScreenRecording, true)
+                            .is_none();
+                    complete(allowed);
+                })
+                .is_ok()
+        },
+    );
+    if !opened {
         front().picker_permission(id, false, false, false);
     }
-    spawned.is_ok()
+    opened
 }
 
 /// Restore Last Capture: brings back the card closed last. Safe from any
@@ -405,9 +422,10 @@ fn finish_pick(purpose: picker::Purpose, target: CaptureTarget) {
         }
         return;
     }
+    let started = std::time::Instant::now();
     let spawned = std::thread::Builder::new()
         .name("hex-screenshot".into())
-        .spawn(move || shoot(target));
+        .spawn(move || shoot(target, started));
     if let Err(error) = spawned {
         tracing::warn!(%error, "could not start a screenshot");
     }
@@ -417,153 +435,16 @@ fn finish_pick(purpose: picker::Purpose, target: CaptureTarget) {
 pub(crate) fn shoot_display() -> anyhow::Result<std::path::PathBuf> {
     anyhow::ensure!(crate::labs::screenshots(), "Labs › Screenshots is off");
     let at = scrawl_capture::screens::pointer().unwrap_or_default();
-    take(CaptureTarget::Display { at })
+    take::take(CaptureTarget::Display { at }, std::time::Instant::now())
 }
 
-fn shoot(target: CaptureTarget) {
-    match take(target) {
-        Ok(path) => tracing::info!(path = %path.display(), "screenshot saved"),
+fn shoot(target: CaptureTarget, started: std::time::Instant) {
+    match take::take(target, started) {
+        Ok(_) => {}
         Err(error) => {
             tracing::warn!(%error, "screenshot failed");
             crate::feedback::play(crate::feedback::Tone::Error);
         }
-    }
-}
-
-/// Shoots `target`, saves it, copies it, and shows its thumbnail.
-fn take(target: CaptureTarget) -> anyhow::Result<std::path::PathBuf> {
-    let shot = source(target)?;
-    let image = capture_core::screenshot_with(&shot.source, &exclusions(), None, false)?;
-    let folder = crate::app_settings::screenshot_settings().folder();
-    // Skip showing an empty overlay when the destination folder is unwritable;
-    // if encoding, saving, or clipboard copy fails afterward, cancel the flash
-    // immediately so the empty window never hangs open waiting for a card.
-    let mut flashed = false;
-    if crate::labs::unified_capture()
-        && let Some(overlays) = OVERLAYS.get()
-        && let Some(rect) = shot.capture
-        && std::fs::create_dir_all(&folder).is_ok()
-    {
-        overlays
-            .thumbnail
-            .flash(Some(shot.display_id), shot.screen, rect);
-        flashed = true;
-    }
-    let dismiss_flash_on_err = || {
-        if flashed && let Some(overlays) = OVERLAYS.get() {
-            overlays.thumbnail.cancel_flash();
-        }
-    };
-    let scale = f64::from(image.width) / shot.points_wide.max(1.0);
-    let png = save::encode(image.width, image.height, &image.rgba, scale)
-        .inspect_err(|_| dismiss_flash_on_err())?;
-    let path = save::write(&folder, &png);
-    match &path {
-        Ok(_) => {
-            // The shot reached the folder this time, even if the clipboard
-            // copy below fails.
-            clear_save_error();
-        }
-        Err(error) => {
-            tracing::warn!(%error, folder = %folder.display(), "could not save the screenshot");
-            record_save_error(&folder, error);
-        }
-    }
-    save::copy(&png, path.as_deref().ok()).inspect_err(|_| dismiss_flash_on_err())?;
-    let path = path.inspect_err(|_| dismiss_flash_on_err())?;
-    let (width, height, small) = shrink(image.width, image.height, &image.rgba, THUMB_PX);
-    remember(
-        Remembered {
-            kind: CaptureKind::Shot,
-            file: &path,
-            size: [image.width, image.height],
-            duration_ms: 0,
-            timed: Vec::new(),
-        },
-        (width, height, &small),
-    );
-    if let Some(overlays) = OVERLAYS.get() {
-        overlays
-            .thumbnail
-            .show(crate::rune_ui::screenshot_thumbnail::Taken {
-                path: path.clone(),
-                width,
-                height,
-                rgba: small,
-                sharp: sharp(image.width, image.height, &image.rgba),
-                display_id: Some(shot.display_id),
-                screen: shot.screen,
-                capture: shot.capture,
-            });
-    }
-    Ok(path)
-}
-
-/// A saved capture for Captures to list.
-struct Remembered<'a> {
-    kind: CaptureKind,
-    file: &'a std::path::Path,
-    size: [u32; 2],
-    duration_ms: u64,
-    timed: Vec<CaptureWord>,
-}
-
-/// Remembers a saved capture in Captures, with a thumbnail shrunk from
-/// `rgba` (`width` × `height`).
-fn remember(capture: Remembered, (width, height, rgba): (u32, u32, &[u8])) {
-    let (w, h, small) = shrink(width, height, rgba, captures::THUMB_PX);
-    let thumbnail_png = match save::encode(w, h, &small, 1.0) {
-        Ok(png) => png,
-        Err(error) => {
-            tracing::warn!(%error, "could not make the capture's thumbnail");
-            return;
-        }
-    };
-    let words = capture
-        .timed
-        .iter()
-        .map(|word| word.text.trim())
-        .filter(|text| !text.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    captures::record(CaptureDraft {
-        kind: capture.kind,
-        file: capture.file.to_owned(),
-        size: capture.size,
-        duration_ms: capture.duration_ms,
-        words,
-        timed: capture.timed,
-        thumbnail_png,
-    });
-}
-
-/// What was said over the shot saved at `file` in the editor, for
-/// Captures' search. Off the caller's thread.
-pub(crate) fn append_words(file: std::path::PathBuf, words: String) {
-    use std::sync::mpsc::{SyncSender, sync_channel};
-    type Words = (std::path::PathBuf, String);
-    static WRITER: OnceLock<Option<SyncSender<Words>>> = OnceLock::new();
-    let writer = WRITER.get_or_init(|| {
-        let (send, receive) = sync_channel::<Words>(32);
-        match std::thread::Builder::new()
-            .name("hex-capture-words".into())
-            .spawn(move || {
-                // Preserve the UI's append order without doing disk I/O there.
-                for (file, words) in receive {
-                    captures::append_words(&file, &words);
-                }
-            }) {
-            Ok(_) => Some(send),
-            Err(error) => {
-                tracing::warn!(%error, "could not start the capture words writer");
-                None
-            }
-        }
-    });
-    if let Some(writer) = writer
-        && let Err(error) = writer.try_send((file, words))
-    {
-        tracing::warn!(%error, "could not keep the words said over the shot");
     }
 }
 
@@ -594,112 +475,6 @@ const SHARP_PX: u32 = 2560;
 /// is already the whole shot.
 fn sharp(width: u32, height: u32, rgba: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     (width.max(height) > THUMB_PX).then(|| shrink(width, height, rgba, SHARP_PX))
-}
-
-/// What ScreenCaptureKit shoots for `target`: its source, its width in
-/// points, the display it lands on, and where on that display it was taken
-/// from when it was an area or a window.
-struct Shot {
-    source: capture_core::Source,
-    display_id: u32,
-    points_wide: f64,
-    screen: (f32, f32),
-    capture: Option<[f32; 4]>,
-}
-
-fn source(target: CaptureTarget) -> anyhow::Result<Shot> {
-    use scrawl_capture::screens;
-    let displays = screens::displays();
-    let display_at = |at: [f64; 2]| {
-        screens::index_at(&displays, at)
-            .map(|i| &displays[i])
-            .ok_or_else(|| anyhow::anyhow!("no display there"))
-    };
-    let screen = |display: &screens::Screen| (display.frame[2] as f32, display.frame[3] as f32);
-    let whole = |display: &screens::Screen| {
-        let (w, h) = screen(display);
-        [0.0, 0.0, w, h]
-    };
-    Ok(match target {
-        CaptureTarget::Window { id } => {
-            let bounds = scrawl_capture::windows::raw_windows()
-                .into_iter()
-                .find(|w| w.id == id)
-                .map(|w| w.bounds);
-            let center = bounds.map_or([0.0, 0.0], |[x, y, w, h]| [x + w * 0.5, y + h * 0.5]);
-            let display = display_at(center)?;
-            let [dx, dy, ..] = display.frame;
-            Shot {
-                source: capture_core::Source::Window(id),
-                display_id: display.id,
-                points_wide: bounds.map_or(0.0, |b| b[2]),
-                screen: screen(display),
-                capture: bounds
-                    .map(|[x, y, w, h]| [(x - dx) as f32, (y - dy) as f32, w as f32, h as f32]),
-            }
-        }
-        CaptureTarget::Pointer => {
-            let at = screens::pointer().unwrap_or_default();
-            let display = display_at(at)?;
-            Shot {
-                source: capture_core::Source::Display(display.id),
-                display_id: display.id,
-                points_wide: display.frame[2],
-                screen: screen(display),
-                capture: Some(whole(display)),
-            }
-        }
-        CaptureTarget::Phone => anyhow::bail!("a screenshot is never of an iPhone"),
-        CaptureTarget::Display { at } => {
-            let display = display_at(at)?;
-            Shot {
-                source: capture_core::Source::Display(display.id),
-                display_id: display.id,
-                points_wide: display.frame[2],
-                screen: screen(display),
-                capture: Some(whole(display)),
-            }
-        }
-        CaptureTarget::Area { rect: [x, y, w, h] } => {
-            let display = display_at([x + w * 0.5, y + h * 0.5])?;
-            let [dx, dy, ..] = display.frame;
-            let rect = capture_core::Rect {
-                x: x - dx,
-                y: y - dy,
-                width: w,
-                height: h,
-            };
-            Shot {
-                source: capture_core::Source::Region {
-                    display: display.id,
-                    rect,
-                },
-                display_id: display.id,
-                points_wide: w,
-                screen: screen(display),
-                capture: Some([(x - dx) as f32, (y - dy) as f32, w as f32, h as f32]),
-            }
-        }
-    })
-}
-
-/// Hex's own overlays (every window of Hex's above the normal layer) and
-/// the picker, left out of the shot. Hex's settings window stays in.
-fn exclusions() -> capture_core::Exclusions {
-    let pid = std::process::id() as i32;
-    let mut windows: Vec<u32> = scrawl_capture::windows::raw_windows()
-        .into_iter()
-        .filter(|w| w.pid == pid && w.layer != 0)
-        .map(|w| w.id)
-        .collect();
-    let picker = PICKER_WINDOW.load(Ordering::Acquire);
-    if picker != 0 && !windows.contains(&picker) {
-        windows.push(picker);
-    }
-    capture_core::Exclusions {
-        windows,
-        apps: Vec::new(),
-    }
 }
 
 /// `rgba` shrunk by whole-pixel box averages until its long edge is at

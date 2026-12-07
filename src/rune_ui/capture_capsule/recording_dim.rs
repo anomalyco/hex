@@ -98,6 +98,9 @@ impl DimState {
 
     /// Fades out, then hides.
     fn close(&mut self, tx: &mut Tx) {
+        if !self.shown && !self.opening && !self.on {
+            return;
+        }
         self.opening = false;
         if self.on {
             self.on = false;
@@ -108,6 +111,11 @@ impl DimState {
 }
 
 fn poll(s: &mut DimState, now: f64, tx: &mut Tx) -> bool {
+    // Unused display slots must never enter the exit fade: that would show
+    // a transparent full-screen window just to hide it again.
+    if !s.shown && !s.opening && !s.on {
+        return false;
+    }
     let mut changed = false;
     if s.opening && s.shown {
         // The hidden pose is on screen: fade in from it.
@@ -249,5 +257,23 @@ impl RecordingDim {
         for overlay in &self.overlays {
             overlay.set_exclude_from_capture(!shown);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unused_display_slots_never_enter_an_exit_fade() {
+        for _ in 0..DIM_WINDOWS {
+            let mut s = DimState::new();
+            let mut tx = Tx::default();
+            s.close(&mut tx);
+            assert!(!poll(&mut s, 0.0, &mut tx));
+            assert!(!s.shown);
+            assert_eq!(s.off_since, None);
+        }
+        eprintln!("METRIC overlay.unused_dim_slots checked={DIM_WINDOWS} shown=0");
     }
 }

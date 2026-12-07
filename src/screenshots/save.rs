@@ -84,6 +84,10 @@ pub(crate) fn encode(width: u32, height: u32, rgba: &[u8], scale: f64) -> anyhow
     let mut encoder = png::Encoder::new(&mut bytes, width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
+    // Adaptive keeps text/UI screenshots compact; Fast avoids spending the
+    // card's latency budget on DEFLATE search (see perf/screenshot-png).
+    encoder.set_compression(png::Compression::Fast);
+    encoder.set_filter(png::Filter::Adaptive);
     // 72 dpi a point, in pixels a metre.
     let per_metre = (scale.max(1.0) * 72.0 / 0.0254).round() as u32;
     encoder.set_pixel_dims(Some(png::PixelDimensions {
@@ -101,9 +105,63 @@ pub(crate) fn encode(width: u32, height: u32, rgba: &[u8], scale: f64) -> anyhow
 /// missing.
 pub(crate) fn write(folder: &Path, png: &[u8]) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(folder)?;
-    let path = free_path(folder, Stamp::now());
-    std::fs::write(&path, png)?;
-    Ok(path)
+    write_at(folder, png, Stamp::now())
+}
+
+fn write_at(folder: &Path, png: &[u8], at: Stamp) -> anyhow::Result<PathBuf> {
+    use std::io::{ErrorKind, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // A hidden sibling holds the bytes until complete. Publishing with an
+    // exclusive rename is atomic and cannot replace another concurrent screenshot;
+    // unlike exists() + write(), even shots in the same second are safe.
+    let (partial, mut file) = loop {
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = folder.join(format!(".hex-shot-{}-{n}.partial", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => break (path, file),
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    };
+    let written = (|| -> anyhow::Result<PathBuf> {
+        file.write_all(png)?;
+        drop(file);
+        // No fsync here: publication needs complete bytes, not a durability
+        // barrier. The history writer owns its own durable index separately.
+        for copy in 1.. {
+            let path = folder.join(name_as("Hex Screenshot", "png", at, copy));
+            match publish(&partial, &path) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        unreachable!()
+    })();
+    if written.is_err()
+        && let Err(error) = std::fs::remove_file(&partial)
+    {
+        tracing::warn!(%error, "could not remove screenshot staging file");
+    }
+    written
+}
+
+/// macOS's no-replace rename also works on destinations without hard links.
+fn publish(partial: &Path, path: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let partial = std::ffi::CString::new(partial.as_os_str().as_bytes())?;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: both C strings stay alive for the call; EXCL refuses collisions.
+    if unsafe { libc::renamex_np(partial.as_ptr(), path.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 /// Writes `png` to `path`, replacing what's there only once it's whole:
@@ -238,14 +296,49 @@ mod tests {
 
     #[test]
     fn the_png_round_trips_at_retina_density() {
-        let rgba = [255u8, 0, 0, 255].repeat(6);
-        let bytes = encode(3, 2, &rgba, 2.0).unwrap();
+        let rgba: Vec<u8> = (0..37 * 29 * 4)
+            .map(|n| ((n * 71 + n / 17) % 256) as u8)
+            .collect();
+        let bytes = encode(37, 29, &rgba, 2.0).unwrap();
         let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
         let mut reader = decoder.read_info().unwrap();
         let dims = reader.info().pixel_dims.unwrap();
         assert_eq!(dims.xppu, 5669);
+        assert_eq!(dims.yppu, 5669);
+        assert_eq!(dims.unit, png::Unit::Meter);
         let mut out = vec![0; reader.output_buffer_size().unwrap()];
-        reader.next_frame(&mut out).unwrap();
+        let frame = reader.next_frame(&mut out).unwrap();
+        assert_eq!((frame.width, frame.height), (37, 29));
+        assert_eq!(frame.color_type, png::ColorType::Rgba);
         assert_eq!(out, rgba);
+    }
+
+    #[test]
+    fn simultaneous_saves_publish_complete_distinct_files_without_overwriting() {
+        let folder = std::env::temp_dir().join(format!("hex-save-race-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(file_name(AT, 1)), b"existing").unwrap();
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for byte in 1..=4 {
+                let (folder, barrier) = (&folder, &barrier);
+                scope.spawn(move || {
+                    let bytes = vec![byte; 64 * 1024];
+                    barrier.wait();
+                    let path = write_at(folder, &bytes, AT).unwrap();
+                    assert_eq!(std::fs::read(path).unwrap(), bytes);
+                });
+            }
+        });
+        assert_eq!(
+            std::fs::read(folder.join(file_name(AT, 1))).unwrap(),
+            b"existing"
+        );
+        assert_eq!(
+            std::fs::read_dir(&folder).unwrap().count(),
+            5,
+            "no partials remain"
+        );
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -116,7 +116,6 @@ impl Summary {
                 Said::ByNobody(WhyNot::NobodyHeldFloor) => &mut summary.nobody_held_floor,
                 Said::ByNobody(WhyNot::LocalHeldFloor) => &mut summary.local_held_floor,
                 Said::ByNobody(WhyNot::FloorChanged) => &mut summary.floor_changed,
-                Said::ByNobody(WhyNot::Mixed) => &mut summary.mixed,
             } += 1;
         }
         summary
@@ -217,7 +216,7 @@ fn derive_timed(
 enum CalibrationMode<'a> {
     Stateless,
     Live(&'a mut CalibrationHysteresis),
-    FinalizeCarryover(CalibrationHysteresis),
+    FinalizeCarryover,
 }
 
 const MAX_LIVE_CARRYOVERS: usize = 16;
@@ -260,6 +259,13 @@ fn store_live_carryover(directory: &Path, carryover: LiveCarryover) {
         updated_at: now,
         carryover,
     });
+}
+
+pub(in crate::meeting) struct CarryoverScope(pub std::path::PathBuf);
+impl Drop for CarryoverScope {
+    fn drop(&mut self) {
+        clear_live_carryover(&self.0);
+    }
 }
 
 fn clear_live_carryover(directory: &Path) {
@@ -328,9 +334,8 @@ fn derive_prepared(
                 calibrate_settled(&prepared.local_intervals, &mic_stretches, Some(settled_ms));
             hysteresis.stabilize(reading)
         }
-        CalibrationMode::FinalizeCarryover(mut hysteresis) => {
-            let reading = calibrate_settled(&prepared.local_intervals, &mic_stretches, None);
-            hysteresis.stabilize(reading)
+        CalibrationMode::FinalizeCarryover => {
+            calibrate_settled(&prepared.local_intervals, &mic_stretches, None).calibration
         }
         CalibrationMode::Stateless => calibrate(&prepared.local_intervals, &mic_stretches),
     };
@@ -509,7 +514,7 @@ fn name_transcript_timed_inner(
         voice_cache.seed_carryover_bank(directory, bank);
     }
     let mode = match carryover.hysteresis.filter(|_| lab_on) {
-        Some(hyst) => CalibrationMode::FinalizeCarryover(hyst),
+        Some(_) => CalibrationMode::FinalizeCarryover,
         None => CalibrationMode::Stateless,
     };
     let (named, summary) = named_timed(
@@ -641,6 +646,7 @@ impl LiveNames {
             self.directory = Some(directory.to_path_buf());
         }
         let (named, summary) = if !lab_on {
+            self.voice_cache = SessionVoiceCache::default();
             self.hysteresis.reset();
             self.evidence_reader.reset();
             self.prepared.reset();

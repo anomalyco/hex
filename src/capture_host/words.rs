@@ -2,10 +2,16 @@
 //! in-memory samples for a short capture, or `audio.wav` read in pieces for a
 //! streamed one.
 
+pub(super) mod rolling;
+
 use std::path::Path;
 use std::sync::Weak;
 #[cfg(not(target_os = "macos"))]
 use std::sync::mpsc;
+#[cfg(not(target_os = "macos"))]
+use std::thread;
+#[cfg(not(target_os = "macos"))]
+use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, eyre};
 use scrawl_capture::audio::RecordedAudio;
@@ -16,7 +22,34 @@ use scrawl_capture::transcribe::Transcriber;
 
 use super::{DICTATION_ENGINE, SAMPLE_RATE, TimedWord, corrected_words, word_lag};
 use crate::transcription::engine::TranscriptionEngine;
+use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
 use crate::transcription::pieces::{PieceError, Pieces};
+use crate::transcription::transcript::TranscriptSegment;
+
+#[cfg(not(target_os = "macos"))]
+const WORD_DICTATION_WAIT: Duration = Duration::from_secs(20);
+
+#[cfg(not(target_os = "macos"))]
+#[allow(clippy::type_complexity)]
+const _: fn(
+    &mut crate::transcription::local_transcriber::LocalTranscriber,
+    &[f32],
+) -> Result<(
+    String,
+    Vec<crate::transcription::local_transcriber::TimedSpan>,
+)> = crate::transcription::local_transcriber::LocalTranscriber::transcribe_words;
+
+/// One transcribed clip or 30 s piece before capture-clock offsetting.
+#[derive(Default)]
+struct HeardPiece {
+    text: String,
+    words: Vec<TimedWord>,
+    /// True when word times were interpolated from segment bounds rather than
+    /// measured per token by the model.
+    estimated: bool,
+    /// Actual model that ran on the engine thread, when inference executed.
+    model: Option<TranscriptionModelId>,
+}
 
 /// The transcriber `capture.transcriber` names when a capture is written.
 pub(super) struct ChosenTranscriber;
@@ -88,16 +121,17 @@ impl Transcriber for HexTranscriber {
         };
         let (_, selection) = crate::app_settings::transcription_selection();
         let duration_ms = (samples.len() as u64) * 1_000 / u64::from(SAMPLE_RATE);
-        let heard = heard_words(samples, |samples| {
+        let piece = heard_words(samples, |samples| {
             transcribe_words(engine, &selection, samples)
-        });
-        let (text, words) = heard.map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        })
+        .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        let model_id = piece.model.unwrap_or(selection.model);
         Ok(Some(transcript(
-            text,
-            words,
+            piece.text,
+            piece.words,
             duration_ms,
-            false,
-            &selection,
+            piece.estimated,
+            model_id,
         )))
     }
 
@@ -129,16 +163,17 @@ impl Transcriber for HexTranscriber {
                 ));
             }
         };
-        let (text, words, duration_ms, estimated) = transcribe_pieces(&mut pieces, |piece| {
+        let joined = transcribe_pieces(&mut pieces, |piece| {
             heard_words(piece, |piece| transcribe_words(engine, &selection, piece))
         })
         .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+        let model_id = joined.actual_model.unwrap_or(selection.model);
         Ok(Some(transcript(
-            text,
-            words,
-            duration_ms,
-            estimated,
-            &selection,
+            joined.text,
+            joined.words,
+            joined.duration_ms,
+            joined.estimated,
+            model_id,
         )))
     }
 }
@@ -148,14 +183,15 @@ fn transcript(
     words: Vec<TimedWord>,
     duration_ms: u64,
     spread: bool,
-    selection: &crate::transcription::models::TranscriptionSelection,
+    model_id: TranscriptionModelId,
 ) -> TranscriptData {
     // A model that gives no word times (GigaAM v3 asks for none) still said
     // the text: `transcribe_pieces` spreads each untimed piece over its own
     // audio, and a clip held in memory is spread over the whole of it, as
     // `hex` does out of process. Both are estimates, never the model's times.
     let (words, estimated) = if !words.is_empty() {
-        (corrected_words(words, word_lag(selection.model)), spread)
+        let lag = (!spread).then(|| word_lag(model_id)).flatten();
+        (corrected_words(words, lag), spread)
     } else if text.trim().is_empty() {
         (Vec::new(), false)
     } else {
@@ -164,7 +200,7 @@ fn transcript(
     };
     TranscriptData {
         source: "hex".into(),
-        model: Some(selection.model.as_str().into()),
+        model: Some(model_id.as_str().into()),
         text,
         words,
         estimated,
@@ -178,12 +214,12 @@ fn transcript(
 /// dictation and meetings already keep away from them.
 fn heard_words(
     samples: Vec<f32>,
-    transcribe: impl FnOnce(Vec<f32>) -> Result<(String, Vec<TimedWord>)>,
-) -> Result<(String, Vec<TimedWord>)> {
+    transcribe: impl FnOnce(Vec<f32>) -> Result<HeardPiece>,
+) -> Result<HeardPiece> {
     if crate::transcription::speech_detector::holds_no_speech(&samples) {
         let audio_ms = samples.len() as u64 * 1_000 / u64::from(SAMPLE_RATE);
         tracing::info!(audio_ms, "skipped capture audio with no speech");
-        return Ok((String::new(), Vec::new()));
+        return Ok(HeardPiece::default());
     }
     transcribe(samples)
 }
@@ -192,35 +228,52 @@ fn heard_words(
 /// capture's clock by the audio before it and joining their text with one
 /// space. A piece with text but no word times is spread over that piece's own
 /// audio, never the whole capture, and `true` says an estimate was made.
+#[derive(Default)]
+struct TranscribedPieces {
+    total_frames: usize,
+    text: String,
+    words: Vec<TimedWord>,
+    duration_ms: u64,
+    estimated: bool,
+    actual_model: Option<TranscriptionModelId>,
+}
+
 fn transcribe_pieces(
     pieces: &mut Pieces,
-    mut transcribe: impl FnMut(Vec<f32>) -> Result<(String, Vec<TimedWord>)>,
-) -> Result<(String, Vec<TimedWord>, u64, bool)> {
-    let mut texts = Vec::new();
-    let mut words = Vec::new();
-    let mut total_frames = 0_usize;
-    let mut estimated = false;
+    mut transcribe: impl FnMut(Vec<f32>) -> Result<HeardPiece>,
+) -> Result<TranscribedPieces> {
+    let mut joined = TranscribedPieces::default();
     loop {
         let piece = match pieces.next() {
             Ok(Some(piece)) => piece,
             Ok(None) => break,
             Err(error) => return Err(eyre!("could not read the capture's audio: {error:?}")),
         };
-        let piece_frames = piece.len();
-        // One running frame total, so a piece's truncated milliseconds never
-        // accumulate into drift.
-        let offset_ms = (total_frames as i64) * 1_000 / i64::from(SAMPLE_RATE);
-        let (text, piece_words) = transcribe(piece)?;
-        let text = text.trim();
-        if !text.is_empty() {
-            texts.push(text.to_string());
+        let frames = piece.len();
+        joined.append(frames, transcribe(piece)?);
+    }
+    Ok(joined)
+}
+
+impl TranscribedPieces {
+    /// Both batch and rolling pieces use the same non-overlapping join.
+    /// Repeated words are real audio, not speculative overlaps to deduplicate.
+    fn append(&mut self, frames: usize, heard: HeardPiece) {
+        let offset_ms = (self.total_frames as i64) * 1_000 / i64::from(SAMPLE_RATE);
+        let next_ms = ((self.total_frames + frames) as i64) * 1_000 / i64::from(SAMPLE_RATE);
+        if self.actual_model.is_none() {
+            self.actual_model = heard.model;
         }
-        if piece_words.is_empty() && !text.is_empty() {
-            // A model that gives no word times (GigaAM v3) still said this
-            // piece: its text goes over the piece's own audio, so a long
-            // capture's words stay where they were said.
-            let next_ms = ((total_frames + piece_frames) as i64) * 1_000 / i64::from(SAMPLE_RATE);
-            words.extend(
+        self.estimated |= heard.estimated;
+        let text = heard.text.trim();
+        if !text.is_empty() {
+            if !self.text.is_empty() {
+                self.text.push(' ');
+            }
+            self.text.push_str(text);
+        }
+        if heard.words.is_empty() && !text.is_empty() {
+            self.words.extend(
                 scrawl_capture::transcribe::spread_words(text, 0, (next_ms - offset_ms) as u64)
                     .1
                     .into_iter()
@@ -230,39 +283,124 @@ fn transcribe_pieces(
                         text: word.text,
                     }),
             );
-            estimated = true;
+            self.estimated = true;
         }
-        for word in piece_words {
-            words.push(TimedWord {
+        self.words
+            .extend(heard.words.into_iter().map(|word| TimedWord {
                 start_ms: word.start_ms + offset_ms,
                 end_ms: word.end_ms + offset_ms,
                 text: word.text,
-            });
-        }
-        total_frames += piece_frames;
+            }));
+        self.total_frames += frames;
+        self.duration_ms = next_ms as u64;
     }
-    let duration_ms = (total_frames as u64) * 1_000 / u64::from(SAMPLE_RATE);
-    Ok((texts.join(" "), words, duration_ms, estimated))
+
+    fn into_transcript(self, model: TranscriptionModelId) -> TranscriptData {
+        transcript(
+            self.text,
+            self.words,
+            self.duration_ms,
+            self.estimated,
+            self.actual_model.unwrap_or(model),
+        )
+    }
+}
+
+/// Whether `error` is Apple Speech reporting that a non-silent audio window
+/// held no recognizable words (clicks, keyboard taps, or fan hum), rather than
+/// a backend or asset failure.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn is_apple_speech_no_speech(error: &color_eyre::Report) -> bool {
+    error
+        .chain()
+        .any(|cause| cause.to_string().contains("did not detect any speech"))
+}
+
+/// Converts native `Transcript` words (or per-segment spreads when only segment
+/// bounds were produced, as with Apple Speech) into `TimedWord`s.
+fn words_from_transcript(
+    transcript: crate::transcription::transcript::Transcript,
+    model: Option<TranscriptionModelId>,
+) -> HeardPiece {
+    if !transcript.words.is_empty() {
+        let words = transcript
+            .words
+            .into_iter()
+            .map(|word| TimedWord {
+                start_ms: word.start_ms,
+                end_ms: word.end_ms,
+                text: word.text,
+            })
+            .collect();
+        return HeardPiece {
+            text: transcript.text,
+            words,
+            estimated: false,
+            model,
+        };
+    }
+    let words = words_from_segments(&transcript.segments);
+    let estimated = !words.is_empty();
+    HeardPiece {
+        text: transcript.text,
+        words,
+        estimated,
+        model,
+    }
+}
+
+/// Spreads each segment's words across that segment's own `[start_ms, end_ms]`
+/// bounds so segment-timed models (such as Apple Speech) keep phrase-level
+/// placement instead of smearing words across an entire 30 s window.
+fn words_from_segments(segments: &[TranscriptSegment]) -> Vec<TimedWord> {
+    let mut out = Vec::new();
+    for seg in segments {
+        let text = seg.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let start = seg.start_ms.max(0) as u64;
+        let end = seg.end_ms.max(seg.start_ms.max(0)) as u64;
+        let (_, spread) = scrawl_capture::transcribe::spread_words(text, start, end);
+        out.extend(spread.into_iter().map(|word| TimedWord {
+            start_ms: word.t0 as i64,
+            end_ms: word.t1 as i64,
+            text: word.text,
+        }));
+    }
+    out
 }
 
 /// The clip's text and words on the dictation engine's warm model.
 #[cfg(target_os = "macos")]
 fn transcribe_words(
     engine: &Weak<TranscriptionEngine>,
-    selection: &crate::transcription::models::TranscriptionSelection,
+    selection: &TranscriptionSelection,
     samples: Vec<f32>,
-) -> Result<(String, Vec<TimedWord>)> {
-    let transcript = crate::parakeet::transcribe_with_words(engine, selection, samples)?;
-    let words = transcript
-        .words
-        .into_iter()
-        .map(|word| TimedWord {
-            start_ms: word.start_ms,
-            end_ms: word.end_ms,
-            text: word.text,
-        })
-        .collect();
-    Ok((transcript.text, words))
+) -> Result<HeardPiece> {
+    match crate::parakeet::transcribe_with_words(engine, selection, samples) {
+        Ok(transcript) => Ok(words_from_transcript(transcript, Some(selection.model))),
+        Err(error) if is_apple_speech_no_speech(&error) => Ok(HeardPiece {
+            model: Some(selection.model),
+            ..HeardPiece::default()
+        }),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn wait_for_dictation_idle() -> Result<()> {
+    let started = Instant::now();
+    while crate::transcription::engine::dictation_busy()
+        && !crate::desktop::process_exit::quitting()
+        && started.elapsed() < WORD_DICTATION_WAIT
+    {
+        thread::sleep(Duration::from_millis(50));
+    }
+    if crate::desktop::process_exit::quitting() {
+        return Err(eyre!("Hex is quitting"));
+    }
+    Ok(())
 }
 
 /// The clip's text and words, as one foreground request on the Linux or
@@ -271,18 +409,21 @@ fn transcribe_words(
 #[cfg(not(target_os = "macos"))]
 fn transcribe_words(
     engine: &Weak<TranscriptionEngine>,
-    _selection: &crate::transcription::models::TranscriptionSelection,
+    _selection: &TranscriptionSelection,
     samples: Vec<f32>,
-) -> Result<(String, Vec<TimedWord>)> {
+) -> Result<HeardPiece> {
     if samples.is_empty() {
-        return Ok((String::new(), Vec::new()));
+        return Ok(HeardPiece::default());
     }
+    wait_for_dictation_idle()?;
     let (send, transcript) = mpsc::sync_channel(1);
     let offline: crate::transcription::engine::Offline = Box::new(move |model, samples| {
-        let (text, words) = model
-            .transcribe_words(&samples)
+        let model_id = model.model_id();
+        let result = model
+            .transcribe_timed(samples)
             .map_err(|error| format!("{error:#}"))?;
-        let _ = send.send((text.clone(), words));
+        let text = result.text.clone();
+        let _ = send.send((model_id, result));
         Ok(text)
     });
     engine
@@ -291,18 +432,10 @@ fn transcribe_words(
         .foreground(samples, offline)?
         .wait()
         .map_err(|error| eyre!(error))?;
-    let (text, words) = transcript
+    let (model_id, result) = transcript
         .try_recv()
         .map_err(|_| eyre!("the transcription returned no words"))?;
-    let words = words
-        .into_iter()
-        .map(|(start_ms, end_ms, text)| TimedWord {
-            start_ms,
-            end_ms,
-            text,
-        })
-        .collect();
-    Ok((text, words))
+    Ok(words_from_transcript(result, Some(model_id)))
 }
 
 #[cfg(test)]
@@ -349,16 +482,24 @@ mod tests {
         let path = wav("offset", &paced(61));
         let mut pieces = Pieces::open(&path).unwrap();
         let mut frames = Vec::new();
-        let (text, words, duration_ms, estimated) = transcribe_pieces(&mut pieces, |piece| {
+        let TranscribedPieces {
+            text,
+            words,
+            duration_ms,
+            estimated,
+            ..
+        } = transcribe_pieces(&mut pieces, |piece| {
             frames.push(piece.len());
-            Ok((
-                format!("piece {}", frames.len()),
-                vec![TimedWord {
+            Ok(HeardPiece {
+                text: format!("piece {}", frames.len()),
+                words: vec![TimedWord {
                     start_ms: 0,
                     end_ms: 500,
                     text: "word".into(),
                 }],
-            ))
+                estimated: false,
+                model: None,
+            })
         })
         .unwrap();
         let _ = std::fs::remove_file(&path);
@@ -368,10 +509,6 @@ mod tests {
         assert_eq!(words.len(), 3);
         assert_eq!(duration_ms, 61_000, "the clip's whole length");
         assert!(!estimated, "the model timed every piece");
-        // Every word sits at the total audio before its piece, whole
-        // milliseconds of the running frame count: adding each piece's
-        // truncated duration instead would drift whenever a cut lands off a
-        // millisecond boundary.
         assert!(
             frames.iter().any(|&frames| frames % 16 != 0),
             "the fixture cuts pieces at odd sample counts: {frames:?}"
@@ -395,11 +532,8 @@ mod tests {
     /// than left empty for the editor and the keyframes.
     #[test]
     fn a_model_without_word_times_spreads_its_text_over_the_clip() {
-        let selection = crate::transcription::models::TranscriptionSelection {
-            model: crate::transcription::models::TranscriptionModelId::GigaAmV3,
-            ..Default::default()
-        };
-        let untimed = transcript("make it blue".into(), Vec::new(), 4_000, false, &selection);
+        let model = TranscriptionModelId::GigaAmV3;
+        let untimed = transcript("make it blue".into(), Vec::new(), 4_000, false, model);
         assert!(untimed.estimated, "spread times are estimates");
         assert_eq!(untimed.text, "make it blue");
         assert_eq!(
@@ -413,7 +547,7 @@ mod tests {
         assert_eq!(untimed.words[0].t0, 0);
         assert_eq!(untimed.words[2].t1, 4_000, "the words tile the clip");
 
-        let silent = transcript("  ".into(), Vec::new(), 4_000, false, &selection);
+        let silent = transcript("  ".into(), Vec::new(), 4_000, false, model);
         assert!(silent.words.is_empty() && !silent.estimated);
 
         // A piece the pieces path already spread is kept, never spread again.
@@ -426,7 +560,7 @@ mod tests {
             }],
             61_000,
             true,
-            &selection,
+            model,
         );
         assert!(pieced.estimated, "the pieces' spread stays an estimate");
         assert_eq!(pieced.words.len(), 1, "already spread");
@@ -440,7 +574,7 @@ mod tests {
             }],
             4_000,
             false,
-            &selection,
+            model,
         );
         assert!(!timed.estimated, "a model's own times stay measured");
         assert_eq!(timed.words.len(), 1);
@@ -452,19 +586,25 @@ mod tests {
     fn a_silent_capture_never_reaches_the_model() {
         let _unavailable = crate::transcription::speech_detector::override_for_test(None);
         let mut ran = 0;
-        let (text, words) = heard_words(vec![0.0; 16_000 * 20], |_| {
+        let heard = heard_words(vec![0.0; 16_000 * 20], |_| {
             ran += 1;
-            Ok(("invented".into(), Vec::new()))
+            Ok(HeardPiece {
+                text: "invented".into(),
+                ..HeardPiece::default()
+            })
         })
         .unwrap();
-        assert_eq!((text.as_str(), words.len(), ran), ("", 0, 0));
+        assert_eq!((heard.text.as_str(), heard.words.len(), ran), ("", 0, 0));
 
-        let (text, _) = heard_words(vec![0.001; 16_000], |_| {
+        let heard = heard_words(vec![0.001; 16_000], |_| {
             ran += 1;
-            Ok(("quiet words".into(), Vec::new()))
+            Ok(HeardPiece {
+                text: "quiet words".into(),
+                ..HeardPiece::default()
+            })
         })
         .unwrap();
-        assert_eq!((text.as_str(), ran), ("quiet words", 1));
+        assert_eq!((heard.text.as_str(), ran), ("quiet words", 1));
     }
 
     /// A piece with text but no word times is spread over that piece's own
@@ -476,9 +616,18 @@ mod tests {
         let mut pieces = Pieces::open(&path).unwrap();
         let mut frames = Vec::new();
         let mut said = ["first piece said", "", "late words"].into_iter();
-        let (text, words, duration_ms, estimated) = transcribe_pieces(&mut pieces, |piece| {
+        let TranscribedPieces {
+            text,
+            words,
+            duration_ms,
+            estimated,
+            ..
+        } = transcribe_pieces(&mut pieces, |piece| {
             frames.push(piece.len());
-            Ok((said.next().unwrap_or_default().to_string(), Vec::new()))
+            Ok(HeardPiece {
+                text: said.next().unwrap_or_default().to_string(),
+                ..HeardPiece::default()
+            })
         })
         .unwrap();
         let _ = std::fs::remove_file(&path);
@@ -511,5 +660,43 @@ mod tests {
             (30_000..61_000).contains(&last_start),
             "the last piece sits past the first: {last_start}"
         );
+    }
+
+    #[test]
+    fn apple_speech_no_speech_is_treated_as_empty_and_segments_preserve_bounds() {
+        let err = eyre!("Apple Speech did not detect any speech.");
+        assert!(is_apple_speech_no_speech(&err));
+        assert!(!is_apple_speech_no_speech(&eyre!(
+            "Speech Recognition access is required to use Apple Speech."
+        )));
+
+        let piece = words_from_transcript(
+            crate::transcription::transcript::Transcript {
+                text: "click here then save".into(),
+                segments: vec![
+                    TranscriptSegment {
+                        start_ms: 1_200,
+                        end_ms: 1_800,
+                        text: "click here".into(),
+                    },
+                    TranscriptSegment {
+                        start_ms: 8_000,
+                        end_ms: 8_600,
+                        text: "then save".into(),
+                    },
+                ],
+                words: Vec::new(),
+            },
+            Some(TranscriptionModelId::AppleSpeech),
+        );
+        assert!(
+            piece.estimated,
+            "segment-spread word times are marked estimated"
+        );
+        assert_eq!(piece.words.len(), 4);
+        assert_eq!(piece.words[0].start_ms, 1_200);
+        assert_eq!(piece.words[1].end_ms, 1_800);
+        assert_eq!(piece.words[2].start_ms, 8_000);
+        assert_eq!(piece.words[3].end_ms, 8_600);
     }
 }

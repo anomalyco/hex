@@ -75,6 +75,25 @@ pub enum CapsuleKey {
     Press,
 }
 
+impl CapsuleKey {
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    /// Whether holding this key in the open search list repeats its edit,
+    /// navigation, or character entry rather than firing a one-shot action.
+    pub fn repeats_in_search(&self) -> bool {
+        matches!(
+            self,
+            Self::Edit(
+                EditKey::Backspace(_)
+                    | EditKey::Delete(_)
+                    | EditKey::Left { .. }
+                    | EditKey::Right { .. }
+            ) | Self::Up
+                | Self::Down
+                | Self::Text(_)
+        )
+    }
+}
+
 pub(super) fn takes(keys: CapsuleKeys, key: &CapsuleKey) -> bool {
     match (keys, key) {
         (CapsuleKeys::Picker, CapsuleKey::Shortcut | CapsuleKey::Escape) => true,

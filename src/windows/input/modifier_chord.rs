@@ -2,10 +2,11 @@
 //!
 //! The shortcut's own modifiers complete a modifier-only hold, finish it on
 //! release, and press it again for a locked or toggled capture. A modifier
-//! the shortcut doesn't name joining a modifier-only hold is another
-//! application's chord, exactly like another key: Shift while Left Alt
-//! dictates (Windows' input-language switch), or Ctrl on the way to
-//! Ctrl+Alt+V (#2278).
+//! the shortcut doesn't name joining a modifier-only hold in its first
+//! moments is another application's chord, exactly like another key: Shift
+//! while Left Alt dictates (Windows' input-language switch), or Ctrl on the
+//! way to Ctrl+Alt+V (#2278). Past that chord window it keeps recording, as
+//! on macOS (#3481).
 
 use super::{CallbackState, send_event};
 use crate::dictation::DictationFlavour;
@@ -17,16 +18,22 @@ impl CallbackState {
     pub(super) fn modifier_chord(&mut self, vk: u32, is_down: bool, time: u32) {
         // A modifier the shortcut doesn't name joining a modifier-only hold
         // is a chord meant for another application. Its press takes the hold
-        // away (Labs › Hold through other keys keeps it, as for keys), and
-        // Alt's release then passes through unmasked, since Hex swallowed
+        // away in the hold's first moments: past the chord window recording
+        // goes on, as on macOS (#3481), unless the modifiers now held start
+        // another Hex shortcut such as Paste Last's Ctrl+Alt+V. Labs › Hold
+        // through other keys keeps it too, as for keys. Alt's release then
+        // passes through unmasked, since Hex swallowed
         // nothing the app would read as Alt alone — unless Hex later swallows
         // a key of this chord (Paste Last's V re-arms the mask).
         let joining_modifier =
             is_down && self.trigger_vk.is_none() && !self.binding.names_modifier(vk);
         if joining_modifier {
             self.mask_release = false;
+            let keeps_hold =
+                self.capture.holds_past_chord_window(time) && !self.holds_another_shortcut();
             if self.capture.is_down()
                 && self.capture.flavour().normal()
+                && !keeps_hold
                 && !self
                     .capture
                     .holds_through_joining_keys(crate::labs::hold_through_keys(), time)
@@ -87,5 +94,22 @@ impl CallbackState {
         if self.dirty && !self.holds_any_required(&self.binding) {
             self.dirty = false;
         }
+    }
+
+    /// Whether the modifiers held now are another Hex shortcut's, so a
+    /// modifier joining the dictation hands the hold over to it.
+    fn holds_another_shortcut(&self) -> bool {
+        [
+            &self.paste_last,
+            &self.raw,
+            &self.terminal_paste,
+            &self.second,
+            &self.model_switch,
+            &self.meeting,
+            &self.annotate,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|binding| self.holds(binding))
     }
 }

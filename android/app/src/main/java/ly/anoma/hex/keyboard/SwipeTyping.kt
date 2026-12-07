@@ -31,8 +31,11 @@ internal object SwipeText {
     /** Whether delete takes back [word], the word a swipe just typed: only while the cursor is still where the swipe
      * left it ([before] is [anchor], the text then) with the word right before it. [letterByLetter] (Labs › Keyboard ›
      * Delete swiped words letter by letter) makes delete an ordinary one, a letter at a time, as iPhone Hex's. */
-    fun takesBack(before: String, anchor: String?, word: String, letterByLetter: Boolean): Boolean =
-        !letterByLetter && anchor == before && before.endsWith(word)
+    fun takesBack(before: String, anchor: String?, word: String, letterByLetter: Boolean): Boolean {
+        if (letterByLetter || anchor == null || !before.endsWith(word)) return false
+        val same = if (anchor.length >= 64 && before.length >= 64) anchor.takeLast(64) == before.takeLast(64) else anchor == before
+        return same
+    }
 }
 
 /** Words Delete took back right after a swipe typed them, at one place in the text: the next swipe there types its
@@ -148,15 +151,29 @@ internal class SwipeStroke(val pointer: Int) {
         xs[count] = x; ys[count] = y; ts[count] = seconds; count++
     }
     fun travelled() = if (count < 2) 0.0 else hypot(xs[count - 1] - xs[0], ys[count - 1] - ys[0])
+    /** Distance in key pitches from the touch-down point to the latest point. */
+    fun travelledPitches(pitchX: Double, pitchY: Double): Double =
+        if (count < 2 || pitchX <= 0 || pitchY <= 0) 0.0
+        else hypot((xs[count - 1] - xs[0]) / pitchX, (ys[count - 1] - ys[0]) / pitchY)
     /** Whether every point stayed within [reach] of the first. */
     fun within(reach: Double): Boolean { for (i in 0 until count) if (hypot(xs[i] - xs[0], ys[i] - ys[0]) > reach) return false; return true }
+    /** Whether every point stayed within [pitches] key pitches of the first. */
+    fun withinPitches(pitches: Double, pitchX: Double, pitchY: Double): Boolean {
+        if (pitchX <= 0 || pitchY <= 0) return false
+        for (i in 0 until count) {
+            if (hypot((xs[i] - xs[0]) / pitchX, (ys[i] - ys[0]) / pitchY) > pitches) return false
+        }
+        return true
+    }
 }
 
 /** Reads a swipe's path so far off the main thread, at most every [INTERVAL_MS], for the strip while the finger
  * moves (iPhone: 70 ms). Results for an older swipe are dropped. */
 internal class SwipePreview(private val post: (Runnable) -> Unit) {
-    companion object { const val INTERVAL_MS = 70L }
-    private val worker: Executor by lazy { Executors.newSingleThreadExecutor { Thread(it, "Hex swipe").apply { isDaemon = true } } }
+    companion object {
+        const val INTERVAL_MS = 70L
+        private val worker: Executor by lazy { Executors.newSingleThreadExecutor { Thread(it, "Hex swipe").apply { isDaemon = true } } }
+    }
     private var inFlight = false
     private var last = 0L
     var generation = 0

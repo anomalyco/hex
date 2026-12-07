@@ -59,6 +59,158 @@ final class SettingsHierarchyTests: XCTestCase {
         XCTAssertEqual(LiveDictationMode.read(from: settings), .typeIntoField)
     }
 
+    // MARK: - Labs › Smart context autocorrect
+
+    @MainActor
+    func testSmartContextAutocorrectIsOnUntilTurnedOffAndSaysWhereItsModelStands() {
+        let settings = FullKeyboardSettings(defaults: defaults)
+        XCTAssertTrue(settings.smartContextAutocorrect, "on by default for new/unset users")
+        XCTAssertTrue(FullKeyboardSettings(defaults: nil).smartContextAutocorrect, "unset without App Group")
+        settings.smartContextAutocorrect = false
+        XCTAssertFalse(FullKeyboardSettings(defaults: defaults).smartContextAutocorrect, "explicit false preserved")
+        XCTAssertEqual(defaults.object(forKey: "experiments.smartContextAutocorrect") as? Bool, false)
+        settings.applyLaunchArguments(["HEX", "--experiment-quick-accents"])
+        XCTAssertFalse(settings.smartContextAutocorrect)
+        settings.applyLaunchArguments(["HEX", FullKeyboardSettings.smartContextLaunchArgument])
+        XCTAssertTrue(settings.smartContextAutocorrect)
+        XCTAssertEqual(defaults.object(forKey: "experiments.smartContextAutocorrect") as? Bool, true)
+
+        XCTAssertTrue(settings.coreHapticsKeyTicks, "Steadier key haptics on by default for new/unset users")
+        XCTAssertTrue(FullKeyboardSettings(defaults: nil).coreHapticsKeyTicks)
+        settings.coreHapticsKeyTicks = false
+        XCTAssertFalse(FullKeyboardSettings(defaults: defaults).coreHapticsKeyTicks, "explicit false preserved")
+        XCTAssertEqual(defaults.object(forKey: "experiments.coreHapticsKeyTicks") as? Bool, false)
+        settings.applyLaunchArguments(["HEX", FullKeyboardSettings.coreHapticsKeyTicksLaunchArgument])
+        XCTAssertTrue(FullKeyboardSettings(defaults: defaults).coreHapticsKeyTicks)
+
+        // The line under the switch, state by state, with the release's own size.
+        func line(_ state: TypingLMDownload.State, installed: Int64? = nil, eligible: Bool = true) -> String {
+            SmartContextStatus.line(eligible: eligible, state: state, installedBytes: installed)
+        }
+        XCTAssertEqual(line(.idle), "Not downloaded · 69.5\u{00A0}MB")
+        XCTAssertEqual(
+            SmartContextStatus.line(eligible: true, state: .idle, installedBytes: nil, downloadBytes: 35_000_000),
+            "Not downloaded · 35\u{00A0}MB"
+        )
+        XCTAssertEqual(line(.downloading(0.4)), "Downloading…")
+        XCTAssertEqual(line(.preparing), "Preparing model…")
+        XCTAssertEqual(line(.idle, installed: 72_000_000), "Ready")
+        XCTAssertEqual(line(.failed("It didn't download."), installed: nil), "It didn't download.")
+        XCTAssertEqual(line(.idle, eligible: false), "Needs an iPhone with 6 GB of memory")
+        XCTAssertEqual(line(.downloading(0.4), eligible: false), "Needs an iPhone with 6 GB of memory")
+
+        // The release Hex downloads is one pinned file from Hex's own releases.
+        let release = TypingLMModelStore.release
+        XCTAssertEqual(release.downloadURL.absoluteString, "https://github.com/anomalyco/hex/releases/download/ios-typing-lm-v1/HexTypingLM-38M-v1-fp16.zip")
+        XCTAssertEqual(release.bytes, 69_548_524)
+        XCTAssertEqual(release.sha256.count, 64)
+        // Room for the zip, what it unpacks to and the compiled copy at once.
+        XCTAssertGreaterThanOrEqual(TypingLMInstaller.freeSpaceNeeded, 300_000_000)
+        XCTAssertGreaterThan(TypingLMInstaller.freeSpaceNeeded, 3 * release.bytes)
+        XCTAssertTrue(release.compiledName.hasSuffix(".mlmodelc"))
+        XCTAssertEqual(TypingLMModelStore.archiveEntries, ["HexTypingLM.mlpackage", "tokenizer.json", "metadata.json", "LICENSES.md"])
+    }
+
+    @MainActor
+    func testTypingLMDownloadAutoStartsOnlyOnUnmeteredWiFiAndRespectsOptOutAndRemove() {
+        // Default shared instance never auto-starts under XCTest.
+        TypingLMDownload.shared.startAutomaticallyIfNeeded()
+        XCTAssertEqual(TypingLMDownload.shared.state, .idle)
+
+        let holdOpen: TypingLMDownload.InstallRunner = { _, _ in
+            try await Task.sleep(for: .seconds(30))
+        }
+
+        func makeDownloader(
+            network: SpeechModelDownloadNetwork,
+            eligible: Bool = true,
+            installed: Bool = false,
+            freeBytes: Int64? = TypingLMInstaller.freeSpaceNeeded
+        ) -> TypingLMDownload {
+            TypingLMDownload(
+                defaults: defaults,
+                network: network,
+                isEligible: { eligible },
+                isInstalled: { installed },
+                freeBytes: { freeBytes },
+                mayAutoDownloadInProcess: { true },
+                install: holdOpen,
+                remove: { 72_000_000 }
+            )
+        }
+
+        // Ineligible (< 5 GB RAM) iPhone never auto-starts.
+        let wifi = SpeechModelDownloadNetwork(defaults: defaults, isUnmetered: true, watchesConnection: false)
+        let ineligible = makeDownloader(network: wifi, eligible: false)
+        ineligible.startAutomaticallyIfNeeded()
+        XCTAssertEqual(ineligible.state, .idle)
+
+        // Already installed never auto-starts.
+        let installed = makeDownloader(network: wifi, installed: true)
+        installed.startAutomaticallyIfNeeded()
+        XCTAssertEqual(installed.state, .idle)
+
+        // Tight disk space (< 300 MB) stays quietly at .idle for auto, fails loudly for manual start.
+        let tight = makeDownloader(network: wifi, freeBytes: TypingLMInstaller.freeSpaceNeeded - 1)
+        tight.startAutomaticallyIfNeeded()
+        XCTAssertEqual(tight.state, .idle)
+        tight.start()
+        if case .failed = tight.state {} else { XCTFail("manual start with low space should report failure") }
+
+        // Explicit stored false blocks auto-download.
+        let settings = FullKeyboardSettings(defaults: defaults)
+        settings.smartContextAutocorrect = false
+        let optedOut = makeDownloader(network: wifi)
+        optedOut.startAutomaticallyIfNeeded()
+        XCTAssertEqual(optedOut.state, .idle)
+        defaults.removeObject(forKey: "experiments.smartContextAutocorrect")
+
+        // Cellular / metered network waits until Wi-Fi arrives, pauses when leaving Wi-Fi, resumes back on Wi-Fi.
+        let net = SpeechModelDownloadNetwork(defaults: defaults, isUnmetered: false, watchesConnection: false)
+        let dl = makeDownloader(network: net)
+        defer { dl.cancel() }
+        dl.startAutomaticallyIfNeeded()
+        XCTAssertEqual(dl.state, .idle)
+
+        net.report(unmetered: true)
+        XCTAssertEqual(dl.state, .downloading(0))
+
+        net.report(unmetered: false)
+        XCTAssertEqual(dl.state, .idle, "leaving Wi-Fi pauses automatic download")
+
+        net.report(unmetered: true)
+        XCTAssertEqual(dl.state, .downloading(0), "returning to Wi-Fi resumes automatic download")
+
+        // User cancel suppresses auto-restart for the rest of the session.
+        dl.cancel()
+        XCTAssertEqual(dl.state, .idle)
+        dl.startAutomaticallyIfNeeded()
+        XCTAssertEqual(dl.state, .idle)
+        net.report(unmetered: false)
+        net.report(unmetered: true)
+        XCTAssertEqual(dl.state, .idle)
+
+        // Manual Remove persists across instances until Download or re-enabling the switch.
+        XCTAssertEqual(dl.removeDownload(), 72_000_000)
+        XCTAssertTrue(defaults.bool(forKey: TypingLMDownload.removedByUserKey))
+        let nextLaunch = makeDownloader(network: wifi)
+        defer { nextLaunch.cancel() }
+        nextLaunch.startAutomaticallyIfNeeded()
+        XCTAssertEqual(nextLaunch.state, .idle, "Remove prevents auto re-download across launches")
+
+        nextLaunch.switchTurnedOn()
+        XCTAssertFalse(defaults.bool(forKey: TypingLMDownload.removedByUserKey))
+        XCTAssertEqual(nextLaunch.state, .downloading(0), "re-enabling switch clears Remove guard")
+        nextLaunch.switchTurnedOff()
+        XCTAssertEqual(nextLaunch.state, .idle)
+
+        // Manual Download also clears Remove guard.
+        _ = nextLaunch.removeDownload()
+        nextLaunch.start()
+        XCTAssertFalse(defaults.bool(forKey: TypingLMDownload.removedByUserKey))
+        XCTAssertEqual(nextLaunch.state, .downloading(0))
+        nextLaunch.cancel()
+    }
     // MARK: - What's new
 
     private func list(_ version: String) -> WhatsNewRelease {

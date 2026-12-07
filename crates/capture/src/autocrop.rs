@@ -234,10 +234,6 @@ impl Settings {
     pub fn from_engine_config(config: &crate::handoff::EngineConfig) -> Option<Self> {
         Self::from_config(config.autocrop.as_ref())
     }
-
-    pub fn configured() -> Option<Self> {
-        Self::from_engine_config(&crate::handoff::engine_config())
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -396,7 +392,9 @@ impl Input {
         cursor: &[CursorSample],
         changes: &[Vec<Rect>],
     ) -> Self {
-        let (sw, sh) = (frame.width.max(1.0) as f32, frame.height.max(1.0) as f32);
+        let (fw, fh) = (frame.width.max(1.0) as f32, frame.height.max(1.0) as f32);
+        let (lw, lh) = frame.logical_size();
+        let (sw, sh) = (lw as f32, lh as f32);
         let mut items = Vec::new();
         for s in strokes {
             let pts: Vec<_> = s.timed_points();
@@ -491,7 +489,7 @@ impl Input {
                         Win {
                             id: w.id,
                             app: w.app.clone(),
-                            rect: [x / sw, y / sh, (x + ww) / sw, (y + wh) / sh],
+                            rect: [x / fw, y / fh, (x + ww) / fw, (y + wh) / fh],
                             layer: w.layer,
                             regular: w.regular,
                             frontmost: w.frontmost,
@@ -1735,8 +1733,7 @@ pub fn change_regions(prev: &RgbaFrame, cur: &RgbaFrame) -> Vec<Rect> {
 }
 
 /// Keyframes ready to write: annotated, and cropped when the capture is a Screen capture and the
-/// crop is worth it. The second value is the info for `scrawl.json` and the full annotated
-/// frames (for `frames-full/`), present only when something was cropped.
+/// crop is worth it. The second value records crop geometry; no duplicate full images are kept.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn annotate_and_crop(
     selected: Vec<(Keyframe, RgbaFrame)>,
@@ -1751,7 +1748,7 @@ pub fn annotate_and_crop(
     cursor: &[CursorSample],
 ) -> (
     Vec<(Keyframe, RgbaFrame)>,
-    Option<(crate::model::AutocropInfo, Vec<(Keyframe, RgbaFrame)>)>,
+    Option<crate::model::AutocropInfo>,
 ) {
     use crate::render::annotate_keyframe_marks_in_place;
     let plan = settings
@@ -1811,9 +1808,8 @@ pub fn annotate_and_crop(
         return (frames, None);
     };
     let mut cropped = Vec::with_capacity(selected.len());
-    let mut full = Vec::with_capacity(selected.len());
     let mut infos = Vec::with_capacity(selected.len());
-    let (w, h) = (target.frame.width, target.frame.height);
+    let (w, h) = target.frame.logical_size();
     let results: Vec<_> = std::thread::scope(|scope| {
         let workers: Vec<_> = selected
             .into_iter()
@@ -1822,7 +1818,7 @@ pub fn annotate_and_crop(
                 scope.spawn(move || {
                     let out = if crop.kind == CropKind::Full {
                         annotate_keyframe_marks_in_place(&mut raw, &kf, strokes, marks, events);
-                        raw.clone()
+                        raw
                     } else {
                         let mut out = crop_frame(&raw, crop.rect);
                         let view = crop_view(crop.rect, &kf, strokes, marks, events);
@@ -1833,7 +1829,6 @@ pub fn annotate_and_crop(
                             &view.marks,
                             &view.events,
                         );
-                        annotate_keyframe_marks_in_place(&mut raw, &kf, strokes, marks, events);
                         out
                     };
                     let r = crop.rect.map(f64::from);
@@ -1847,57 +1842,24 @@ pub fn annotate_and_crop(
                         reason: crop.reason.clone(),
                         apps: crop.apps.clone(),
                     };
-                    (crop_info, (kf.clone(), out), (kf, raw))
+                    (crop_info, (kf, out))
                 })
             })
             .collect();
         workers.into_iter().map(|w| w.join().unwrap()).collect()
     });
-    for (crop_info, crop_pair, full_pair) in results {
+    for (crop_info, crop_pair) in results {
         infos.push(crop_info);
         cropped.push(crop_pair);
-        full.push(full_pair);
     }
     let info = crate::model::AutocropInfo {
         label: label(&crops).unwrap_or_else(|| "the activity".into()),
-        full_frames: "frames-full".into(),
-        full_contact_sheet: "contact-sheet-full.png".into(),
+        full_frames: String::new(),
+        full_contact_sheet: String::new(),
         crops: infos,
         changes,
     };
-    (cropped, Some((info, full)))
-}
-
-/// Writes the full keyframes and contact sheet that sit beside a cropped bundle's.
-pub fn write_full_frames(
-    dir: &std::path::Path,
-    info: &crate::model::AutocropInfo,
-    frames: &[(Keyframe, RgbaFrame)],
-    sheet: &RgbaFrame,
-) -> anyhow::Result<()> {
-    let out = dir.join(&info.full_frames);
-    std::fs::create_dir_all(&out)?;
-    std::thread::scope(|scope| -> anyhow::Result<()> {
-        let workers: Vec<_> = frames
-            .iter()
-            .map(|(kf, frame)| {
-                let out = &out;
-                scope.spawn(move || -> anyhow::Result<()> {
-                    let name = std::path::Path::new(&kf.file)
-                        .file_name()
-                        .unwrap_or_default();
-                    crate::render::save_png(frame, &out.join(name))
-                })
-            })
-            .collect();
-        crate::render::save_png(sheet, &dir.join(&info.full_contact_sheet))?;
-        for worker in workers {
-            worker
-                .join()
-                .map_err(|_| anyhow::anyhow!("PNG encoding worker panicked"))??;
-        }
-        Ok(())
-    })
+    (cropped, Some(info))
 }
 
 #[cfg(test)]
@@ -2115,6 +2077,7 @@ mod tests {
             height: h,
             rgba: (0..len).map(|i| (i * 37 % 251) as u8).collect(),
             badge_top_right: false,
+            mark_badges: Vec::new(),
         };
         let px = |w: u32, h: u32| w as usize * h as usize * 4;
         let mut frames = Vec::new();
@@ -2264,7 +2227,7 @@ mod tests {
     }
 
     #[test]
-    fn screen_captures_crop_to_the_window_used_and_keep_the_full_frames() {
+    fn screen_captures_crop_without_duplicate_full_images() {
         let target = TargetInfo {
             mode: CaptureMode::Display,
             app: None,
@@ -2295,9 +2258,21 @@ mod tests {
             &windows,
             &[],
         );
-        let (info, full) = cropped.expect("cropped");
+        let info = cropped.expect("cropped");
         assert_eq!((frames[0].1.width, frames[0].1.height), (600, 400));
-        assert_eq!((full[0].1.width, full[0].1.height), (1728, 1117));
+        assert!(info.full_frames.is_empty() && info.full_contact_sheet.is_empty());
+        let json = serde_json::to_value(&info).unwrap();
+        assert!(json.get("fullFrames").is_none() && json.get("fullContactSheet").is_none());
+        assert_eq!(
+            serde_json::from_value::<crate::model::AutocropInfo>(json).unwrap(),
+            info
+        );
+        let mut legacy = serde_json::to_value(&info).unwrap();
+        legacy["fullFrames"] = "frames-full".into();
+        legacy["fullContactSheet"] = "contact-sheet-full.png".into();
+        let legacy: crate::model::AutocropInfo = serde_json::from_value(legacy).unwrap();
+        assert_eq!(legacy.full_frames, "frames-full");
+        assert_eq!(legacy.full_contact_sheet, "contact-sheet-full.png");
         let c = &info.crops[0];
         assert_eq!((c.x, c.y, c.width, c.height), (100.0, 100.0, 600.0, 400.0));
         assert_eq!((c.kind, info.label.as_str()), (CropKind::Window, "Finder"));

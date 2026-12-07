@@ -74,6 +74,9 @@ struct FullKeyboardSettings {
     /// Simulator scenes pass `--experiment-quick-accents` for Settings › Labs ›
     /// Quick accents.
     static let quickAccentsLaunchArgument = "--experiment-quick-accents"
+    /// Simulator scenes pass `--experiment-smart-context` for Settings › Labs ›
+    /// Smart context autocorrect.
+    static let smartContextLaunchArgument = "--experiment-smart-context"
 
     private enum Key {
         static let fullKeyboard = "experiments.fullKeyboard"
@@ -97,6 +100,7 @@ struct FullKeyboardSettings {
         static let swipeDeleteLetterByLetter = "experiments.swipeDeleteLetterByLetter"
         static let twoThumbSelection = "experiments.twoThumbSelection"
         static let trackpadHaptics = "experiments.trackpadHaptics"
+        static let adaptiveTouchHitTest = "experiments.adaptiveTouchHitTest"
         static let coreHapticsKeyTicks = "experiments.coreHapticsKeyTicks"
         static let hideWordSuggestions = "experiments.hideWordSuggestions"
         static let hexKeyOnLeft = "settings.keyboardHexKeyLeft"
@@ -108,6 +112,7 @@ struct FullKeyboardSettings {
         static let commaPeriodKeys = "experiments.commaPeriodKeys"
         static let quickAccents = "experiments.quickAccents"
         static let emojiShortcodes = "experiments.emojiShortcodes"
+        static let smartContextAutocorrect = "experiments.smartContextAutocorrect"
     }
 
     private let defaults: UserDefaults?
@@ -289,6 +294,17 @@ struct FullKeyboardSettings {
         keyboardThemesEnabled ? keyboardTheme : .automatic
     }
 
+    /// Settings › Labs › Shift key targets: while Adaptive touch has a profile in use, a touch
+    /// near a key's border is read with your own centres, so a thumb that lands off a key
+    /// still types it (`FullKeyboardEngine.personalKey`). On by default: unset or true is on
+    /// and false off, so anyone who turned it off keeps it off. Stored as
+    /// `experiments.adaptiveTouchHitTest`; off, or with Adaptive touch off, every touch
+    /// types the key drawn under it.
+    var adaptiveTouchHitTest: Bool {
+        get { defaults?.object(forKey: Key.adaptiveTouchHitTest) as? Bool ?? true }
+        nonmutating set { defaults?.set(newValue, forKey: Key.adaptiveTouchHitTest) }
+    }
+
     /// Settings › Labs › Two-thumb selection: while the space bar is the trackpad, a
     /// second thumb selects — each thumb moves one end, shown in the strip, with Delete, Cut,
     /// Copy, Dictate and Cancel once both lift. Off by default. Stored as
@@ -299,20 +315,21 @@ struct FullKeyboardSettings {
     }
 
     /// Settings › Labs › Trackpad haptics: selection ticks on word starts and line breaks while
-    /// moving the space bar's trackpad, and a crisp stop at the start or end of the text. Off by
-    /// default; the hold's own latch pop follows Haptics. Stored as
-    /// `experiments.trackpadHaptics`.
+    /// moving the space bar's trackpad, and a crisp stop at the start or end of the text. On by
+    /// default: unset or true is on and false off, so anyone who turned it off keeps it off; the
+    /// hold's own latch pop follows Haptics. Stored as `experiments.trackpadHaptics`.
     var trackpadHaptics: Bool {
-        get { defaults?.object(forKey: Key.trackpadHaptics) as? Bool ?? false }
+        get { defaults?.object(forKey: Key.trackpadHaptics) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.trackpadHaptics) }
     }
 
     /// Settings › Labs › Steadier key haptics: drives key-down ticks through `CHHapticEngine`
-    /// with prebuilt transient players instead of `UIImpactFeedbackGenerator`. Off by default;
-    /// follows Allow Full Access, Haptics, and Strength as the UIKit path does. Stored as
+    /// with prebuilt transient players instead of `UIImpactFeedbackGenerator`. On by default:
+    /// unset or true is on and false off, so anyone who turned it off keeps it off; follows
+    /// Allow Full Access, Haptics, and Strength as the UIKit path does. Stored as
     /// `experiments.coreHapticsKeyTicks`.
     var coreHapticsKeyTicks: Bool {
-        get { defaults?.object(forKey: Key.coreHapticsKeyTicks) as? Bool ?? false }
+        get { defaults?.object(forKey: Key.coreHapticsKeyTicks) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.coreHapticsKeyTicks) }
     }
 
@@ -340,10 +357,10 @@ struct FullKeyboardSettings {
 
     /// Settings › Labs › Swipe typing in more languages: a swipe reads the layout
     /// language's own word list wherever one is bundled, not only on English and Spanish (see
-    /// `swipesIn(_:)`). Off by default, like every experiment. Stored as
-    /// `experiments.swipeMoreLanguages`; off, only English and Spanish swipe as before.
+    /// `swipesIn(_:)`). On by default: unset or true is on and false off, so anyone who turned
+    /// it off keeps only English and Spanish. Stored as `experiments.swipeMoreLanguages`.
     var swipeMoreLanguages: Bool {
-        get { defaults?.object(forKey: Key.swipeMoreLanguages) as? Bool ?? false }
+        get { defaults?.object(forKey: Key.swipeMoreLanguages) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.swipeMoreLanguages) }
     }
 
@@ -431,6 +448,18 @@ struct FullKeyboardSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.emojiShortcodes) }
     }
 
+    /// Settings › Labs › Smart context autocorrect: autocorrect also reads the sentence before
+    /// the word, with a typing model Hex downloads over Wi-Fi (`TypingLMModelStore`) and the
+    /// keyboard runs on the iPhone (`KeyboardNeuralLM`). On by default on eligible iPhones
+    /// (`TypingLMHardwareGate.isEligible()`, 6 GB or more): unset or true is on and false off,
+    /// so anyone who turned it off keeps it off. Without Full Access, on ineligible iPhones, or
+    /// before the model is there, the keyboard corrects exactly as before. Stored as
+    /// `experiments.smartContextAutocorrect`.
+    var smartContextAutocorrect: Bool {
+        get { defaults?.object(forKey: Key.smartContextAutocorrect) as? Bool ?? true }
+        nonmutating set { defaults?.set(newValue, forKey: Key.smartContextAutocorrect) }
+    }
+
     /// Settings › Keyboard › Auto-start: when the dictation bar starts dictating by itself.
     /// When switching by default.
     var dictationBarAutoStart: DictationBarAutoStart {
@@ -455,8 +484,9 @@ struct FullKeyboardSettings {
     /// `--hex-key left|right` for the Hex key's side, `--number-row on|off` for the number row,
     /// `--join-unfolded-keyboard on|off` for the joined keyboard on the Duo unfolded,
     /// `--experiment-dvorak-punctuation` for the Dvorak punctuation keys,
-    /// `--experiment-comma-period-keys` for the comma and period keys, and
-    /// `--experiment-quick-accents` for the quick accents.
+    /// `--experiment-comma-period-keys` for the comma and period keys,
+    /// `--experiment-quick-accents` for the quick accents, and
+    /// `--experiment-smart-context` for Smart context autocorrect.
     func applyLaunchArguments(_ arguments: [String] = ProcessInfo.processInfo.arguments) {
         if arguments.contains(Self.launchArgument) {
             isEnabled = true
@@ -483,6 +513,9 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.quickAccentsLaunchArgument) {
             quickAccents = true
+        }
+        if arguments.contains(Self.smartContextLaunchArgument) {
+            smartContextAutocorrect = true
         }
         if arguments.contains(Self.keyboardThemesLaunchArgument) {
             keyboardThemesEnabled = true

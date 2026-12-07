@@ -11,10 +11,8 @@
 //! files are owner-only.
 
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, TryLockError, mpsc};
-use std::thread;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -22,8 +20,10 @@ use serde::{Deserialize, Serialize};
 #[cfg(hex_capture)]
 pub mod annotations;
 pub mod captures;
+mod deferred;
 #[cfg(target_os = "macos")]
 pub(crate) mod paste_source;
+mod persistence;
 pub mod playback;
 pub mod recordings;
 pub mod stats;
@@ -31,6 +31,10 @@ pub mod stats;
 pub(crate) mod timeline;
 pub mod usage;
 pub mod versions;
+mod worker;
+#[cfg(test)]
+mod worker_tests;
+pub use worker::History;
 
 pub use recordings::Recording;
 pub use versions::{HistoryVersion, Transcript};
@@ -311,15 +315,18 @@ pub struct HistoryStore {
     /// listener and the History pane in separate processes, so each store
     /// rereads the file when another process changed it.
     file_state: Option<(SystemTime, u64)>,
+    /// Last disk snapshot, for merging external edits with deferred local records.
+    disk_entries: std::sync::Arc<Vec<HistoryEntry>>,
     /// Changes whenever what a search could return may have changed: a
     /// record, delete, edit, clear, prune, retention change, or a reread of
     /// another process's write. The History pane searches again only then.
     revision: u64,
-    /// Whether a record waits for the history worker to save it, so a paste
-    /// never waits on the file ([`History`] sets it once its worker runs).
+    /// Whether mutations wait for the history worker to save them, so a
+    /// paste never waits on the file ([`History`] sets it once its worker runs).
     defer_saves: bool,
-    /// A deferred record not yet on disk.
+    /// Deferred changes not yet on disk.
     unsaved: bool,
+    deferred: deferred::Deferred,
 }
 
 fn file_state(path: &std::path::Path) -> Option<(SystemTime, u64)> {
@@ -347,9 +354,11 @@ impl HistoryStore {
             prune_pending: false,
             prune_error_reported: false,
             file_state: None,
+            disk_entries: Default::default(),
             revision: 0,
             defer_saves: false,
             unsaved: false,
+            deferred: deferred::Deferred::default(),
         };
         store.file_state = file_state(&store.path);
         match fs::read(&store.path) {
@@ -376,6 +385,7 @@ impl HistoryStore {
                 tracing::warn!(%error, path = %store.path.display(), "could not read history");
             }
         }
+        store.disk_entries = std::sync::Arc::new(store.entries.clone());
         store.expire(now_ms);
         store
     }
@@ -386,7 +396,7 @@ impl HistoryStore {
         // A deferred record stays in memory until the background worker writes
         // it, so reads never serialize or fsync on the UI thread and a reread
         // never drops an unsaved record.
-        if self.unsaved {
+        if self.unsaved || self.defer_saves {
             return;
         }
         self.sync_from_disk();
@@ -395,8 +405,9 @@ impl HistoryStore {
     /// Read-only sync for UI polls and queries: while a deferred dictation
     /// record is queued for the background worker, serve the in-memory state
     /// without running a synchronous `sync_all` + rename on the UI thread.
+    #[cfg(test)]
     fn sync_for_read(&mut self) {
-        if self.unsaved {
+        if self.unsaved || self.defer_saves {
             return;
         }
         self.sync_from_disk();
@@ -430,6 +441,7 @@ impl HistoryStore {
             .max(max_entry_id.map_or(1, |id| id.saturating_add(1)));
         self.entries = loaded.entries;
         self.entries.sort_by_key(|entry| entry.id);
+        self.disk_entries = std::sync::Arc::new(self.entries.clone());
         self.touch();
     }
 
@@ -474,14 +486,22 @@ impl HistoryStore {
         // retains, so enabling Labs › Dictation stats doesn't make the
         // dialog's totals drop. The new entry is added after, exactly once.
         let yearly = crate::labs::history_stats();
-        let seed = (yearly && !self.usage.exists()).then(|| self.usage_seed(now_ms));
+        let seed =
+            (yearly && !self.defer_saves && !self.usage.exists()).then(|| self.usage_seed(now_ms));
+        if yearly && self.defer_saves {
+            self.queue_usage(now_ms, words, audio_ms);
+        }
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
-        let recording_bytes = draft.recording.as_ref().map_or(0, |recording| {
-            recordings::write(&self.recordings, id, recording).unwrap_or_else(|error| {
-                tracing::warn!(%error, "could not keep the dictation's recording");
-                0
-            })
+        let recording_bytes = draft.recording.map_or(0, |recording| {
+            if self.defer_saves {
+                self.queue_recording(id, recording)
+            } else {
+                recordings::write(&self.recordings, id, &recording).unwrap_or_else(|error| {
+                    tracing::warn!(%error, "could not keep the dictation's recording");
+                    0
+                })
+            }
         });
         self.entries.push(HistoryEntry {
             cancelled,
@@ -517,7 +537,7 @@ impl HistoryStore {
         // Labs › Dictation stats: a daily rollup that outlives retention. It
         // holds no text or applications, and never fails a record: capture
         // and paste never wait on this file.
-        if yearly {
+        if yearly && !self.defer_saves {
             self.note_usage(seed, now_ms, words, audio_ms);
         }
         #[cfg(target_os = "macos")]
@@ -650,6 +670,9 @@ impl HistoryStore {
 
     /// Where entry `id`'s recording is, if it kept one.
     pub fn recording_path(&self, id: u64) -> Option<PathBuf> {
+        if self.deferred.recording_pending(id) {
+            return None;
+        }
         self.entries
             .iter()
             .find(|entry| entry.id == id && entry.has_recording())
@@ -658,7 +681,11 @@ impl HistoryStore {
 
     /// Entry `id`'s kept recording, when it kept one and the file is still
     /// there (Labs › Copy dictation audio).
+    #[cfg(test)]
     pub fn saved_recording(&self, id: u64) -> Option<PathBuf> {
+        if self.deferred.recording_pending(id) {
+            return None;
+        }
         self.entries
             .iter()
             .find(|entry| entry.id == id)
@@ -668,11 +695,12 @@ impl HistoryStore {
     /// The newest entry that kept its audio and still has the file within
     /// `now_ms`'s retention, if any (Labs › Copy dictation audio's menu and
     /// tray item).
+    #[cfg(test)]
     pub fn newest_recording(&self, now_ms: u64) -> Option<PathBuf> {
         let cutoff = self.retention.cutoff(now_ms);
         self.entries()
             .filter(|entry| cutoff.is_none_or(|cutoff| entry.timestamp_ms >= cutoff))
-            .find_map(|entry| recordings::saved(&self.recordings, entry))
+            .find_map(|entry| self.saved_recording(entry.id))
     }
 
     /// Delete every entry, and the Labs › Dictation stats rollup with them. A
@@ -693,7 +721,12 @@ impl HistoryStore {
                 return Err(error);
             }
         }
-        usage::clear(&self.usage);
+        if self.defer_saves {
+            self.deferred.clear_usage();
+            self.save_record()?;
+        } else {
+            usage::clear(&self.usage);
+        }
         Ok(())
     }
 
@@ -732,16 +765,19 @@ impl HistoryStore {
 
     /// Whether a Labs › Dictation stats rollup file exists, even with no
     /// retained entries: Clear all history must still be able to delete it.
+    #[cfg(test)]
     pub fn has_usage(&self) -> bool {
         self.usage.exists()
     }
 
     /// The daily rollup, bounded to its most recent days.
+    #[cfg(test)]
     pub fn usage(&self) -> usage::Usage {
         self.usage_at(now_ms())
     }
 
     /// [`Self::usage`] at an explicit time, whose local day bounds the days.
+    #[cfg(test)]
     pub fn usage_at(&self, now_ms: u64) -> usage::Usage {
         usage::Usage::load(self.usage_path(), stats::local_day(now_ms))
     }
@@ -804,6 +840,7 @@ impl HistoryStore {
 
     /// The idle worker's expiry: reread whatever another process wrote first,
     /// so pruning never writes a stale copy over its records or deletions.
+    #[cfg(test)]
     fn expire_shared(&mut self, now_ms: u64) {
         let _ = self.save_unsaved();
         self.sync();
@@ -854,6 +891,10 @@ impl HistoryStore {
             }
         }
         self.prune_pending |= changed;
+        if self.defer_saves && changed {
+            self.unsaved = true;
+            self.cancel_recordings();
+        }
         if changed {
             self.touch();
         }
@@ -887,338 +928,12 @@ impl HistoryStore {
         Ok(())
     }
 
-    /// Saves a deferred record, if one waits (`save_record` already moved
-    /// `revision` when the entry entered memory).
-    pub fn save_unsaved(&mut self) -> io::Result<()> {
-        if self.unsaved {
-            self.write_entries()?;
-        }
-        Ok(())
-    }
-
-    /// Saves the entries. Every change to them goes through here, so it
-    /// moves the revision whether or not the save works (a failed save may
-    /// keep the change, as a record does, or roll it back).
-    fn persist(&mut self) -> io::Result<()> {
-        self.touch();
-        self.write_entries()
-    }
-
-    fn write_entries(&mut self) -> io::Result<()> {
-        let saved = SavedHistory {
-            version: VERSION,
-            next_id: self.next_id,
-            entries: &self.entries,
-        };
-        let json = serde_json::to_vec(&saved).map_err(io::Error::other)?;
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let temporary = self.path.with_extension("json.tmp");
-        let written = (|| -> io::Result<()> {
-            let mut file = fs::File::create(&temporary)?;
-            restrict_to_owner(&file)?;
-            file.write_all(&json)?;
-            file.sync_all()
-        })();
-        if let Err(error) =
-            written.and_then(|()| crate::durable::rename_atomic(&temporary, &self.path))
-        {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-        self.file_state = file_state(&self.path);
-        self.unsaved = false;
-        self.prune_pending = false;
-        self.prune_error_reported = false;
-        // Whatever left History, or lost its audio, loses its file.
-        let kept: std::collections::HashSet<u64> = self
-            .entries
-            .iter()
-            .filter(|entry| entry.has_recording())
-            .map(|entry| entry.id)
-            .collect();
-        recordings::sweep(&self.recordings, self.next_id, |id| kept.contains(&id));
-        Ok(())
-    }
-
     fn preserve_corrupt(&self) {
         let backup = self.path.with_extension("json.corrupt");
         if let Err(error) = fs::rename(&self.path, &backup) {
             tracing::warn!(%error, "could not preserve the malformed history file");
         }
     }
-}
-
-/// Thread-safe shared handle over one history store. Its worker prunes
-/// expired entries and saves records in the background, coalescing a burst
-/// into one write.
-#[derive(Clone)]
-pub struct History {
-    store: Arc<Mutex<HistoryStore>>,
-    /// Asks the worker to save a deferred record. Only handles own senders:
-    /// dropping the last clone saves what is left and stops the worker.
-    saves: mpsc::Sender<()>,
-}
-
-impl History {
-    pub fn new(store: HistoryStore) -> Self {
-        Self::with_clock(store, PRUNE_INTERVAL, now_ms)
-    }
-
-    fn with_clock(
-        store: HistoryStore,
-        interval: Duration,
-        clock: impl Fn() -> u64 + Send + 'static,
-    ) -> Self {
-        let store = Arc::new(Mutex::new(store));
-        let (saves, requests) = mpsc::channel();
-        let worker_store = Arc::clone(&store);
-        let spawned = thread::Builder::new()
-            .name("history-retention".into())
-            .spawn(move || {
-                use std::time::Instant;
-                let mut backoff: Option<(Duration, Instant)> = None;
-                let mut next_prune = Instant::now() + interval;
-                loop {
-                    let now = Instant::now();
-                    let mut wait = next_prune.saturating_duration_since(now);
-                    if let Some((_, retry_at)) = backoff {
-                        wait = wait.min(retry_at.saturating_duration_since(now));
-                    }
-                    match requests.recv_timeout(wait) {
-                        Ok(()) => {
-                            while requests.try_recv().is_ok() {}
-                            if backoff.is_none_or(|(_, retry_at)| Instant::now() >= retry_at) {
-                                step_save_backoff(&worker_store, interval, &mut backoff);
-                            }
-                        }
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            let now = Instant::now();
-                            if backoff.is_some_and(|(_, retry_at)| now >= retry_at) {
-                                step_save_backoff(&worker_store, interval, &mut backoff);
-                            }
-                            if now >= next_prune {
-                                next_prune = now + interval;
-                                let mut store = match worker_store.try_lock() {
-                                    Ok(store) => store,
-                                    Err(TryLockError::WouldBlock) => continue,
-                                    Err(TryLockError::Poisoned(error)) => error.into_inner(),
-                                };
-                                if backoff.is_none() {
-                                    store.expire_shared(clock());
-                                } else {
-                                    store.expire(clock());
-                                }
-                            }
-                        }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => {
-                            save_unsaved(&worker_store);
-                            return;
-                        }
-                    }
-                }
-            });
-        match spawned {
-            Ok(_) => {
-                store
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .defer_saves = true;
-            }
-            Err(error) => tracing::warn!(%error, "could not start history retention worker"),
-        }
-        Self { store, saves }
-    }
-
-    /// Open the default store in Application Support.
-    pub fn open_default(retention: HistoryRetention) -> color_eyre::Result<Self> {
-        let path = crate::app_paths::support_dir()?.join("history.json");
-        Ok(Self::new(HistoryStore::open(path, retention, now_ms())))
-    }
-
-    /// Records `draft` in memory at once; the worker saves it right after.
-    pub fn record(&self, draft: HistoryDraft) -> io::Result<Option<u64>> {
-        let recorded = self.synced().record(draft, now_ms());
-        let _ = self.saves.send(());
-        recorded
-    }
-
-    /// Labs › YOLO mode: entry `id` was a send whose Return never went.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn mark_unsent(&self, id: u64) {
-        match self.synced().mark_unsent(id) {
-            Ok(true) => {
-                let _ = self.saves.send(());
-            }
-            Ok(false) => {}
-            Err(error) => tracing::warn!(%error, "could not record an unsent YOLO dictation"),
-        }
-    }
-
-    /// Saves a record still waiting for the worker: before the process ends,
-    /// so quitting never loses one.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn flush(&self) {
-        save_unsaved(&self.store);
-    }
-
-    pub fn delete(&self, id: u64) -> io::Result<bool> {
-        self.synced().delete(id)
-    }
-
-    /// Delete every entry in `ids` with one save ([`HistoryStore::delete_many`]).
-    pub fn delete_many(&self, ids: &[u64]) -> io::Result<usize> {
-        self.synced().delete_many(ids)
-    }
-
-    pub fn clear(&self) -> io::Result<()> {
-        self.synced().clear()
-    }
-
-    pub fn replace_text(&self, id: u64, transcript: Transcript) -> io::Result<bool> {
-        self.synced().replace_text(id, transcript, now_ms())
-    }
-
-    pub fn restore_version(&self, id: u64, index: usize) -> io::Result<bool> {
-        self.synced().restore_version(id, index)
-    }
-
-    pub fn recording_path(&self, id: u64) -> Option<PathBuf> {
-        self.synced_read().recording_path(id)
-    }
-
-    /// Labs › Dictation stats' daily rollup, read from disk (the caller
-    /// gates it on the lab).
-    pub fn usage(&self) -> usage::Usage {
-        self.synced_read().usage()
-    }
-
-    /// Whether a Labs › Dictation stats rollup file exists, even with no
-    /// retained entries.
-    pub fn has_usage(&self) -> bool {
-        self.synced_read().has_usage()
-    }
-
-    /// Entry `id`'s kept recording, when the file is still there
-    /// ([`HistoryStore::saved_recording`]).
-    pub fn saved_recording(&self, id: u64) -> Option<PathBuf> {
-        self.synced_read().saved_recording(id)
-    }
-
-    /// The newest entry's kept recording within `now_ms`'s retention, when
-    /// the file is still there ([`HistoryStore::newest_recording`]).
-    pub fn newest_recording(&self, now_ms: u64) -> Option<PathBuf> {
-        self.synced_read().newest_recording(now_ms)
-    }
-
-    pub fn set_retention(&self, retention: HistoryRetention) -> io::Result<()> {
-        self.synced().set_retention(retention, now_ms())
-    }
-
-    /// Bounded snapshot of matching entries, newest first.
-    #[allow(dead_code)]
-    pub fn search(&self, query: &str) -> Vec<HistoryEntry> {
-        self.search_at(query).1
-    }
-
-    /// The store's revision ([`HistoryStore::revision`]), after picking up
-    /// another process's write.
-    pub fn revision(&self) -> u64 {
-        self.synced_read().revision(now_ms())
-    }
-
-    /// [`History::search`] with the revision it was read at.
-    pub fn search_at(&self, query: &str) -> (u64, Vec<HistoryEntry>) {
-        let now = now_ms();
-        let mut store = self.synced_read();
-        let revision = store.revision(now);
-        let entries = store.search(query, now).into_iter().cloned().collect();
-        (revision, entries)
-    }
-
-    /// The newest `count` reusable entries, newest first
-    /// ([`HistoryStore::recent`]).
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn recent(&self, count: usize) -> Vec<HistoryEntry> {
-        self.synced_read()
-            .recent(count, now_ms())
-            .into_iter()
-            .cloned()
-            .collect()
-    }
-
-    /// The text entry `id` inserted, if it is still reusable under retention.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn final_text(&self, id: u64) -> Option<String> {
-        let now = now_ms();
-        let store = self.synced_read();
-        store
-            .entries()
-            .find(|entry| entry.id == id && store.paste_reuse(entry, now) == PasteReuse::Paste)
-            .map(|entry| entry.final_text.clone())
-    }
-
-    fn synced(&self) -> std::sync::MutexGuard<'_, HistoryStore> {
-        let mut store = self.store.lock().unwrap_or_else(|error| error.into_inner());
-        store.sync();
-        store
-    }
-
-    fn synced_read(&self) -> std::sync::MutexGuard<'_, HistoryStore> {
-        let mut store = self.store.lock().unwrap_or_else(|error| error.into_inner());
-        store.sync_for_read();
-        store
-    }
-}
-
-impl Drop for History {
-    /// The last handle saves what the worker hasn't yet, on every OS: a
-    /// process that ends right after a record never loses it. Earlier clones
-    /// leave it to the worker.
-    fn drop(&mut self) {
-        // This handle and the worker's.
-        if Arc::strong_count(&self.store) <= 2 {
-            save_unsaved(&self.store);
-        }
-    }
-}
-
-/// Saves `store`'s deferred record, logging a failure: the entry stays in
-/// memory and the next save writes it. Returns whether the store is clean.
-fn save_unsaved(store: &Mutex<HistoryStore>) -> bool {
-    let mut store = store.lock().unwrap_or_else(|error| error.into_inner());
-    let started = std::time::Instant::now();
-    match store.save_unsaved() {
-        Ok(()) => {
-            tracing::trace!(
-                history_save_ms = started.elapsed().as_millis(),
-                "saved history"
-            );
-            true
-        }
-        Err(error) => {
-            tracing::warn!(%error, "could not save history; will retry");
-            false
-        }
-    }
-}
-
-fn step_save_backoff(
-    store: &Mutex<HistoryStore>,
-    interval: Duration,
-    backoff: &mut Option<(Duration, std::time::Instant)>,
-) {
-    if save_unsaved(store) {
-        *backoff = None;
-        return;
-    }
-    let initial = Duration::from_millis(500)
-        .min(interval)
-        .max(Duration::from_millis(5));
-    let cap = Duration::from_secs(60).min(interval.max(initial));
-    let delay = backoff.map_or(initial, |(prev, _)| prev.saturating_mul(2).min(cap));
-    *backoff = Some((delay, std::time::Instant::now() + delay));
 }
 
 pub use crate::desktop::events::now_ms;
@@ -1242,6 +957,7 @@ fn restrict_to_owner(_file: &fs::File) -> io::Result<()> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, mpsc};
     use std::time::UNIX_EPOCH;
 
     fn temp_path(name: &str) -> PathBuf {
@@ -1721,6 +1437,7 @@ mod tests {
             while ticked.recv_timeout(Duration::from_secs(2)).unwrap() != now {}
             // The clock is sampled under the lock; acquiring it waits for that prune.
             drop(history.synced());
+            history.flush();
         };
         fs::OpenOptions::new()
             .write(true)

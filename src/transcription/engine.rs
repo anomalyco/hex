@@ -826,6 +826,17 @@ impl TranscriptionEngine {
         &self,
         work: impl FnOnce(&mut Model) -> R + Send + 'static,
     ) -> Result<Option<R>> {
+        self.background_pending(work)?
+            .recv()
+            .map_err(|_| eyre!("transcription engine stopped"))
+    }
+
+    /// Queues yielding work without waiting on inference. The caller owns
+    /// cancellation and bounds its outstanding requests.
+    pub(crate) fn background_pending<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Model) -> R + Send + 'static,
+    ) -> Result<Receiver<Option<R>>> {
         let (reply, receiver) = mpsc::channel();
         let generation = self.requests.load(Ordering::Acquire);
         self.commands
@@ -836,9 +847,7 @@ impl TranscriptionEngine {
                 }),
             })
             .map_err(|_| eyre!("transcription engine stopped"))?;
-        receiver
-            .recv()
-            .map_err(|_| eyre!("transcription engine stopped"))
+        Ok(receiver)
     }
 
     /// Replaces the model with `selection` after every command already sent:
@@ -1920,6 +1929,46 @@ mod tests {
         assert_eq!(
             finish_with_text_bounds(&clip, Some(500), 4_200),
             Ok(format!("streamed {}", clip.len()))
+        );
+    }
+
+    #[test]
+    fn steady_quiet_noise_before_the_text_is_not_a_lost_opening() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        // #3455: the capture opens on digital silence, then 1.2 s of hiss at
+        // about -48 dBFS precedes the speech. The floor rises too slowly to
+        // catch the hiss, yet it is steady noise, not speech the stream lost.
+        let mut seed = 2_344;
+        let mut clip = vec![0.0; 4_800]; // 300 ms
+        clip.extend(noise(1_200, -48.0, &mut seed));
+        clip.extend(tone(16_000)); // the text's own speech, 1500-2500 ms
+        clip.extend(vec![0.0; 3_200]);
+        assert_eq!(
+            finish_with_text_bounds(&clip, Some(1_500), 2_500),
+            Ok(format!("streamed {}", clip.len()))
+        );
+    }
+
+    #[test]
+    fn a_quiet_spoken_opening_the_stream_lost_still_falls_back() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        // Syllables at the same -48 dBFS, rising and falling as speech does,
+        // then a pause and the text: the stream lost a quiet opening.
+        let mut seed = 2_344;
+        let mut clip = vec![0.0; 4_800]; // 300 ms
+        for _ in 0..6 {
+            clip.extend(noise(120, -48.0, &mut seed));
+            clip.extend(vec![0.0; 960]); // a 60 ms dip between syllables
+        }
+        clip.resize(32_000, 0.0); // a pause to 2 s
+        clip.extend(tone(16_000)); // the text's own speech, 2000-3000 ms
+        clip.extend(vec![0.0; 3_200]);
+        let result = finish_with_text_bounds(&clip, Some(2_000), 3_000);
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|reason| reason.contains("precedes")),
+            "{result:?}"
         );
     }
 
@@ -3475,5 +3524,26 @@ mod tests {
             engine.stream_refusal(),
             Some("the selected speech model doesn't stream")
         );
+    }
+}
+
+#[cfg(test)]
+mod rolling_priority_tests {
+    use super::*;
+
+    #[test]
+    fn asynchronous_capture_work_uses_the_background_generation_and_refusal() {
+        let (engine, commands) = TranscriptionEngine::for_test();
+        let reply = engine
+            .background_pending(|_| panic!("refused work must not run"))
+            .unwrap();
+        let Some(Command::Background { generation, work }) = commands.try_iter().next() else {
+            panic!("capture work must be background, never foreground");
+        };
+        let _dictation = engine.begin().unwrap();
+        assert_ne!(generation, engine.requests.load(Ordering::Acquire));
+        // This is the worker's response to a stale generation or live stream.
+        work(None);
+        assert!(reply.recv().unwrap().is_none());
     }
 }

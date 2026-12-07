@@ -2,7 +2,11 @@ package ly.anoma.hex.speech
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Handler
@@ -339,7 +343,8 @@ internal class MicCapture(
         }
     }
 
-    // No audio-focus request, playback stream, device selection or communication mode.
+    // Transient exclusive audio focus pauses/ducks media while listening, VOICE_RECOGNITION selects Android's
+    // speech input path, and API 31 setCommunicationDevice routes connected Bluetooth HFP/BLE headsets.
     // Capture dies before inference starts. No audio or transcript is written to storage.
     @SuppressLint("MissingPermission")
     private fun record(ticket: Ticket) {
@@ -349,8 +354,18 @@ internal class MicCapture(
         val minBuffer = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         check(minBuffer > 0)
         val pcm = ShortArray(rate * 60)
+        val audioManager = context.getSystemService(AudioManager::class.java)
+        val focusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+            .setAudioAttributes(AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                .build())
+            .setOnAudioFocusChangeListener {}
+            .build()
+        var hasFocus = false
+        var routedBt = false
         val record = AudioRecord.Builder()
-            .setAudioSource(MediaRecorder.AudioSource.MIC)
+            .setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
             .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_IN_MONO)
                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
             // Two seconds, so the reader can fall behind while an earlier dictation transcribes.
@@ -365,6 +380,22 @@ internal class MicCapture(
         try {
             check(record.state == AudioRecord.STATE_INITIALIZED)
             if (!ticket.cancelled && !ticket.finish) {
+                hasFocus = runCatching {
+                    audioManager?.requestAudioFocus(focusRequest) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+                }.getOrDefault(false)
+                val btComm = runCatching {
+                    audioManager?.availableCommunicationDevices?.firstOrNull {
+                        it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    }
+                }.getOrNull()
+                if (btComm != null) {
+                    routedBt = runCatching { audioManager?.setCommunicationDevice(btComm) == true }.getOrDefault(false)
+                    runCatching {
+                        audioManager?.getDevices(AudioManager.GET_DEVICES_INPUTS)?.firstOrNull {
+                            it.type == AudioDeviceInfo.TYPE_BLE_HEADSET || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                        }?.let(record::setPreferredDevice)
+                    }
+                }
                 record.startRecording()
                 recordingStarted = SystemClock.uptimeMillis()
                 check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
@@ -379,9 +410,19 @@ internal class MicCapture(
                     } else ticket.startPending = false
                 }
             }
+            var emptyReads = 0
             while (!ticket.finish && !ticket.cancelled && !silenced && count < pcm.size) {
                 val n = record.read(pcm, count, minOf(block, pcm.size - count), AudioRecord.READ_BLOCKING)
-                check(n > 0)
+                if (n == 0) {
+                    if (++emptyReads <= 10) continue
+                    if (count > 0) break
+                    error("AudioRecord returned 0")
+                }
+                if (n < 0) {
+                    if (count > 0) break
+                    error("AudioRecord read error: $n")
+                }
+                emptyReads = 0
                 // The start sound and START_GUARD_EXTRA_MS after it are silence to Whisper (0 with the lab off).
                 val muted = startMuteSamples(ticket.startPending, ticket.muteEndsAt, recordingStarted, rate)
                 if (count < muted) pcm.fill(0, count, minOf(count + n, muted))
@@ -402,7 +443,12 @@ internal class MicCapture(
         } finally {
             try {
                 if (record.recordingState == AudioRecord.RECORDSTATE_RECORDING) record.stop()
-            } finally { record.release() }
+            } finally {
+                try { record.release() } finally {
+                    if (routedBt) runCatching { audioManager?.clearCommunicationDevice() }
+                    if (hasFocus) runCatching { audioManager?.abandonAudioFocusRequest(focusRequest) }
+                }
+            }
         }
         ticket.stoppedAt = System.nanoTime()
         // Labs › Dictation sounds: the stop sound once the microphone is closed, so the recording never holds it; a
@@ -427,9 +473,9 @@ internal class MicCapture(
         // Whisper hears the speech and its margins, at least 1.1 s (zeros after it, as before).
         val kept = span.last + 1 - span.first
         ticket.kept = kept
-        if (span.first > 0) pcm.copyInto(pcm, 0, span.first, span.last + 1)
         val padded = maxOf(kept, rate + rate / 10)
-        pcm.fill(0, kept, padded)
-        transcribe(ticket, pcm, padded, if (count == pcm.size) "Stopped at 1 minute" else null)
+        val trimmed = ShortArray(padded)
+        pcm.copyInto(trimmed, 0, span.first, span.last + 1)
+        transcribe(ticket, trimmed, padded, if (count == pcm.size) "Stopped at 1 minute" else null)
     }
 }

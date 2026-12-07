@@ -1,6 +1,56 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "While dictating" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "听写时"
+          }
+        }
+      }
+    },
+    "Do nothing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不做任何操作"
+          }
+        }
+      }
+    },
+    "Lower audio" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "降低音量"
+          }
+        }
+      }
+    },
+    "Pause media" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停媒体"
+          }
+        }
+      }
+    },
+    "Controls other apps’ audio when Hex records in the app, with the Action Button, or with Keep mic warm on. Without Keep mic warm, in-keyboard dictation may pause other audio." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "控制 Hex 在应用内、通过操作按钮或开启“保持麦克风预热”时录音期间其他应用的音频。未开启麦克风预热时，键盘内听写可能会暂停其他音频。"
+          }
+        }
+      }
+    },
     "" : {
       "shouldTranslate" : false
     },
@@ -1759,12 +1809,12 @@
         }
       }
     },
-    "Keeps the mic open after a dictation so the next starts at once" : {
+    "Keeps the mic ready in Hex so keyboard dictation starts at once and your music keeps playing. Shows iOS’s orange mic indicator while active." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "听写后保持麦克风开启，下次听写可立即开始"
+            "value" : "让 Hex 的麦克风保持就绪，键盘听写即刻开始，音乐继续播放。启用期间，iOS 会显示橙色麦克风指示灯。"
           }
         }
       }
@@ -1869,12 +1919,12 @@
         }
       }
     },
-    "Learns on this iPhone from your taps and the words you fix in Hex" : {
+    "Learns on this iPhone from your taps and the words you use and fix in Hex" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在这台 iPhone 上从你的轻点和你在 Hex 中修正的词中学习"
+            "value" : "在这台 iPhone 上从你的轻点以及你在 Hex 中使用和修正的词中学习"
           }
         }
       }
@@ -2515,6 +2565,116 @@
         }
       }
     },
+    "Shift key targets" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "偏移按键触控区"
+          }
+        }
+      }
+    },
+    "Moves each key's tap area slightly to match where your thumbs land" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "根据你拇指的落点微调每个按键的点击区域"
+          }
+        }
+      }
+    },
+    "Smart context autocorrect" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "智能语境自动纠错"
+          }
+        }
+      }
+    },
+    "Understands the sentence to catch wrong words across languages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "理解整句语境，在多种语言中纠正用错的词"
+          }
+        }
+      }
+    },
+    "Not downloaded · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未下载 · %@"
+          }
+        }
+      }
+    },
+    "Downloading…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在下载…"
+          }
+        }
+      }
+    },
+    "Needs an iPhone with 6 GB of memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要配备 6 GB 内存的 iPhone"
+          }
+        }
+      }
+    },
+    "Download" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载"
+          }
+        }
+      }
+    },
+    "The typing model didn't download. Check your connection and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入模型未能下载。请检查网络连接，然后再试一次。"
+          }
+        }
+      }
+    },
+    "The typing model couldn't be prepared. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法准备输入模型。请再试一次。"
+          }
+        }
+      }
+    },
+    "Free up %@ to download the typing model." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请腾出 %@ 的可用空间，以便下载输入模型。"
+          }
+        }
+      }
+    },
     "Live words" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2871,6 +3031,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "全部共享"
+          }
+        }
+      }
+    },
+    "Share diagnostic log" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分享诊断日志"
+          }
+        }
+      }
+    },
+    "%@ · Model load and memory events (no typed text)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 模型加载与内存事件（不含输入文本）"
           }
         }
       }
@@ -6653,6 +6833,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "旅行与地点"
+          }
+        }
+      }
+    },
+    "Trackpad haptics" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "触控板触感"
+          }
+        }
+      }
+    },
+    "On the space bar trackpad, ticks at words, lines, and edges" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在空格键触控板上经过词、行和边缘时轻震"
           }
         }
       }

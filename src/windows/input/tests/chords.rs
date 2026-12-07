@@ -2,8 +2,9 @@
 //!
 //! The Windows default is one key alone (Left Alt, #2278), so Alt-then-Ctrl
 //! on the way to Paste Last's Ctrl+Alt+V, or Alt+Shift for Windows' own
-//! input-language switch, is another application's chord from that press on.
-//! It takes the hold away like any key joining it, Toggle must not lock the
+//! input-language switch, is another application's chord from that press on
+//! when it joins in the hold's first moments; later it keeps recording, as on
+//! macOS (#3481). It takes the hold away like any key joining it, Toggle must not lock the
 //! cancelled press, and Alt's release is the app's: nothing was swallowed
 //! that would read as a lone Alt tap, unless Hex later swallows a key of this
 //! chord (Paste Last's V re-arms the mask).
@@ -185,6 +186,54 @@ fn a_modifier_outside_the_hold_cancels_it_without_a_mask() {
     assert!(!rig.dirty(), "the chord leaves the shortcut pressable");
 }
 
+/// Past the chord window a click or an extra modifier joining Left Alt keeps
+/// recording, as on macOS, and Alt's release finishes the dictation (#3481).
+/// Alt+Click right after the press is still another app's chord.
+#[test]
+fn a_click_or_modifier_past_the_chord_window_keeps_the_hold() {
+    const LEFT_BUTTON: u16 = 0x01;
+    let _state = state_lock();
+    let mut rig = Rig::keyless(WindowsHotkey::default(), None, false);
+    assert_eq!(rig.down(VK_LMENU), Disposition::Pass);
+    assert_eq!(rig.next(), Some(HotkeyAction::Start));
+    rig.at += 300;
+
+    assert_eq!(rig.down(LEFT_BUTTON), Disposition::Pass, "the click lands");
+    assert_eq!(rig.up(LEFT_BUTTON), Disposition::Pass);
+    assert_eq!(rig.next(), None, "the click keeps recording");
+    assert_eq!(
+        rig.up(VK_LMENU),
+        Disposition::Mask,
+        "Alt's release never opens the app's menu bar"
+    );
+    assert_eq!(rig.next(), Some(HotkeyAction::Finish));
+    drop(rig);
+
+    let mut rig = Rig::keyless(WindowsHotkey::default(), None, false);
+    rig.down(VK_LMENU);
+    assert_eq!(rig.next(), Some(HotkeyAction::Start));
+    rig.at += 300;
+    assert_eq!(rig.down(VK_LSHIFT), Disposition::Pass);
+    assert_eq!(rig.next(), None, "a late modifier keeps recording");
+    rig.up(VK_LSHIFT);
+    rig.up(VK_LMENU);
+    assert_eq!(rig.next(), Some(HotkeyAction::Finish));
+    drop(rig);
+
+    let mut rig = Rig::keyless(WindowsHotkey::default(), None, false);
+    rig.down(VK_LMENU);
+    assert_eq!(rig.next(), Some(HotkeyAction::Start));
+    assert_eq!(rig.down(LEFT_BUTTON), Disposition::Pass);
+    assert_eq!(
+        rig.next(),
+        Some(HotkeyAction::Cancel),
+        "Alt+Click is a chord"
+    );
+    rig.up(LEFT_BUTTON);
+    assert_eq!(rig.up(VK_LMENU), Disposition::Pass);
+    assert_eq!(rig.next(), None);
+}
+
 /// Toggle mode must not lock the capture the joining modifier cancelled.
 #[test]
 fn a_joining_modifier_never_locks_a_toggle_capture() {
@@ -203,9 +252,14 @@ fn a_joining_modifier_never_locks_a_toggle_capture() {
 }
 
 /// Left Alt on the way to Paste Last's Ctrl+Alt+V hands the hold over: the
-/// dictation cancels and the paste still fires.
+/// dictation cancels and the paste still fires, however long Alt was held.
 #[test]
 fn ctrl_after_alt_leaves_paste_last_to_fire() {
+    ctrl_after_alt_leaves_paste_last_to_fire_after(0);
+    ctrl_after_alt_leaves_paste_last_to_fire_after(2_000);
+}
+
+fn ctrl_after_alt_leaves_paste_last_to_fire_after(held_ms: u32) {
     let _state = state_lock();
     let paste = WindowsHotkey {
         control: Some(ModifierSide::Either),
@@ -217,6 +271,7 @@ fn ctrl_after_alt_leaves_paste_last_to_fire() {
     let mut rig = Rig::keyless(WindowsHotkey::default(), Some(paste), false);
     assert_eq!(rig.down(VK_LMENU), Disposition::Pass);
     assert_eq!(rig.next(), Some(HotkeyAction::Start));
+    rig.at += held_ms;
 
     assert_eq!(rig.down(VK_LCONTROL), Disposition::Pass);
     assert_eq!(rig.next(), Some(HotkeyAction::Cancel));

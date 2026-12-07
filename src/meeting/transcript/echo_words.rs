@@ -58,8 +58,7 @@ pub(in crate::meeting) fn suppress_microphone_utterances(
             // the signal shows is local survives its echoing neighbours.
             for (index, entry) in utterance {
                 let words = tokens(&entry.text);
-                dropped[index] = words.len() < SENTENCE_WORDS
-                    || signal(entry.start_ms, entry.end_ms) != Some(Signal::Local)
+                dropped[index] = signal(entry.start_ms, entry.end_ms) != Some(Signal::Local)
                     || delayed_verbatim_echo(&words, entry.start_ms, entry.end_ms, system);
             }
             continue;

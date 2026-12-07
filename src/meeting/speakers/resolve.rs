@@ -38,36 +38,16 @@ pub(super) const STEADY_MARGIN_MS: u64 = 750;
 /// before trailing words under `State::Tail(who)` keep `who`'s name.
 pub(super) const TAIL_SILENCE_MS: u64 = 400;
 pub(super) const CONTINUOUS_GAP_MS: u64 = SPAN_GAP_MS;
-/// Under [`Strictness::WholeSegment`], a pause this long ends a segment,
-/// and a longer segment is judged this much at a time.
-const SEGMENT_PAUSE_MS: u64 = 600;
-const SEGMENT_MS: u64 = 10_000;
-
 /// How sure Hex must be before it names a stretch. Stricter settings trade
 /// names for fewer wrong ones; none removes the wrong names that speaking
 /// over someone causes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Strictness {
-    /// Each word takes the name the call app showed for it, moved back by
-    /// the mark's lag.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "every transcript is named on the default")
-    )]
-    AsSeen,
     /// A span is named when one person alone held the floor across it.
     /// Where the floor changes inside continuous speech, the words beside
     /// the change go unnamed, and so do words under a lingering mark.
     #[default]
     SteadyWindow,
-    /// A whole segment of speech is named, or none of it: one person on at
-    /// least four words in five, and anyone else or no view of the floor on
-    /// at most one in ten.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "every transcript is named on the default")
-    )]
-    WholeSegment,
 }
 
 /// Why a stretch has a name.
@@ -99,9 +79,6 @@ pub enum WhyNot {
     LocalHeldFloor,
     /// The floor changed hands too close by, inside continuous speech.
     FloorChanged,
-    /// Under [`Strictness::WholeSegment`]: no one person held enough of
-    /// the segment.
-    Mixed,
 }
 
 /// Who said a stretch of remote speech.
@@ -197,12 +174,7 @@ fn by_floor_prepared(
 ) -> Vec<Said> {
     // A hold's end is a look, so it can be one look short of when the mark
     // went: that much of the tail is given back.
-    let trim_ms = match strictness {
-        Strictness::AsSeen => 0,
-        Strictness::SteadyWindow | Strictness::WholeSegment => {
-            timing.release_tail_ms.saturating_sub(LOOK_MS)
-        }
-    };
+    let trim_ms = timing.release_tail_ms.saturating_sub(LOOK_MS);
     let roster = prepared.roster.clone();
     let (floor, raw_floor, _, _) = prepared.heard_pair(timing.onset_lag_ms, trim_ms);
     let states = words
@@ -214,7 +186,6 @@ fn by_floor_prepared(
         .map(|state| as_seen(*state, &roster))
         .collect::<Vec<_>>();
     match strictness {
-        Strictness::AsSeen => {}
         Strictness::SteadyWindow => {
             for span in runs(words, SPAN_GAP_MS) {
                 let span_words = &words[span.clone()];
@@ -240,19 +211,6 @@ fn by_floor_prepared(
                     (silence_before_ms, silence_after_ms),
                     &mut said[span],
                 );
-            }
-        }
-        Strictness::WholeSegment => {
-            for segment in runs(words, SEGMENT_PAUSE_MS) {
-                let start_ms = words[segment.start].start_ms();
-                let part = |index: usize| (words[index].middle_ms() - start_ms) / SEGMENT_MS;
-                let mut from = segment.start;
-                for index in segment.start + 1..=segment.end {
-                    if index == segment.end || part(index) != part(from) {
-                        whole(&roster, &states[from..index], &mut said[from..index]);
-                        from = index;
-                    }
-                }
             }
         }
     }
@@ -394,31 +352,6 @@ fn steady(
                     said[index] = Said::ByNobody(WhyNot::FloorChanged);
                 }
             }
-        }
-    }
-}
-
-/// One segment, or ten seconds of one, under [`Strictness::WholeSegment`].
-fn whole(roster: &Roster, states: &[State], said: &mut [Said]) {
-    let share =
-        |counts: &dyn Fn(State) -> bool| states.iter().filter(|state| counts(**state)).count();
-    let holder = states.iter().find_map(|state| match state {
-        State::Held(who) if roster.is_remote(*who) => {
-            let held = share(&|state| state == State::Held(*who));
-            let against = share(&|state| match state {
-                State::Held(other) | State::Tail(other) => other != *who,
-                State::Unknown(_) => true,
-                State::Onset(_) | State::Handover(..) | State::Nobody => false,
-            });
-            (held * 5 >= states.len() * 4 && against * 10 <= states.len()).then_some(*who)
-        }
-        _ => None,
-    });
-    for said in said {
-        match holder {
-            Some(who) => *said = Said::By(who, Why::HeldFloor),
-            None if matches!(said, Said::By(..)) => *said = Said::ByNobody(WhyNot::Mixed),
-            None => {}
         }
     }
 }

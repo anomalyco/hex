@@ -17,11 +17,11 @@ pub const LASER_MS: u64 = 420;
 /// Keyframes any capture may fill from ordinary events.
 pub const BASE_KEYFRAMES: usize = 6;
 
-/// Maximum keyframes selected for a contact sheet.
+/// Ordinary keyframe budget ceiling. Distinct marked screens may overflow it so ink is never lost.
 pub const MAX_KEYFRAMES: usize = 12;
 
 /// Keyframes a capture of this length may use: `BASE_KEYFRAMES` up to 40 s, then one more per
-/// 20 s, up to `MAX_KEYFRAMES` at 2:20. Each image costs a reading model ~1–1.5k tokens.
+/// 20 s, up to `MAX_KEYFRAMES` at 2:20. This is a soft limit for distinct marked screens.
 pub fn keyframe_budget(duration_ms: u64) -> usize {
     (BASE_KEYFRAMES + duration_ms.saturating_sub(20_000) as usize / 20_000).min(MAX_KEYFRAMES)
 }
@@ -170,7 +170,9 @@ pub struct AutocropInfo {
     /// What the keyframes were cropped to, for the summary (app names, never window titles).
     pub label: String,
     /// The uncropped keyframes, with the same file names as `frames/`.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub full_frames: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub full_contact_sheet: String,
     /// One per keyframe, in keyframe order.
     pub crops: Vec<KeyframeCrop>,
@@ -209,6 +211,15 @@ impl KeyframeCrop {
 }
 
 impl ScrawlBundle {
+    /// Formats emitted by the annotation writer, including legacy bundles.
+    pub fn contact_sheet_mime(&self) -> Option<&'static str> {
+        match self.contact_sheet.as_str() {
+            "contact-sheet.webp" => Some("image/webp"),
+            "contact-sheet.png" => Some("image/png"),
+            _ => None,
+        }
+    }
+
     /// The screen the app was on at `t_ms`, if it said.
     pub fn screen_at(&self, t_ms: u64) -> Option<&str> {
         self.screens
@@ -333,6 +344,29 @@ pub struct TargetFrame {
     pub width: f64,
     pub height: f64,
     pub scale: f64,
+}
+
+impl TargetFrame {
+    /// Logical size in points (`width` and `height` on macOS/Linux; `width / scale` and
+    /// `height / scale` on Windows, where frames are stored in physical pixels).
+    pub fn logical_size(self) -> (f64, f64) {
+        #[cfg(target_os = "windows")]
+        {
+            let scale = if self.scale.is_finite() && self.scale > 0.0 {
+                self.scale
+            } else {
+                1.0
+            };
+            (
+                (self.width / scale).max(1.0),
+                (self.height / scale).max(1.0),
+            )
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            (self.width.max(1.0), self.height.max(1.0))
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -626,6 +660,8 @@ pub struct RgbaFrame {
     pub height: u32,
     pub rgba: Vec<u8>,
     pub badge_top_right: bool,
+    /// Normalized mark corners anchoring circled numbers, in summary order.
+    pub mark_badges: Vec<[f32; 2]>,
 }
 
 impl RgbaFrame {
@@ -637,6 +673,7 @@ impl RgbaFrame {
             height,
             rgba,
             badge_top_right: false,
+            mark_badges: Vec::new(),
         }
     }
 }

@@ -424,6 +424,15 @@ impl CaptureOverlays {
         self.capsule.show_in_recordings(shown);
         self.picker.show_in_recordings(shown);
         self.ink.show_in_recordings(shown);
+        crate::rune_ui::meeting_capsules::show_in_recordings(shown);
+        #[cfg(target_os = "macos")]
+        {
+            crate::rune_ui::paste_picker::show_in_recordings(shown);
+            crate::rune_ui::screenshot_thumbnail::show_in_recordings(shown);
+            crate::rune_ui::screenshot_thumbnail::editor::show_in_recordings(shown);
+            crate::rune_ui::capture_capsule::toolbar::show_in_recordings(shown);
+            crate::screenshots::show_in_recordings(shown);
+        }
     }
 }
 
@@ -527,14 +536,22 @@ fn watch_grant(capsule: CaptureCapsule, need: CaptureNeed) {
 /// the image cache's worker while this thread waits; `None` when neither
 /// reads or decodes.
 fn first_frame(images: &rune::ImageCache, bundle: &std::path::Path) -> Option<rune::Image> {
-    ["frames/frame-01.png", "contact-sheet.png"]
-        .into_iter()
-        .find_map(|name| {
-            let bytes = std::fs::read(bundle.join(name)).ok()?;
-            let image = images.load(bytes);
-            image.wait().ok()?;
-            Some(image)
-        })
+    let loaded = scrawl_capture::handoff::load_bundle(bundle).ok()?.1;
+    [
+        loaded
+            .keyframes
+            .first()
+            .map(|f| f.file.as_str())
+            .unwrap_or(""),
+        &loaded.contact_sheet,
+    ]
+    .into_iter()
+    .find_map(|name| {
+        let bytes = std::fs::read(bundle.join(name)).ok()?;
+        let image = images.load(bytes);
+        image.wait().ok()?;
+        Some(image)
+    })
 }
 
 /// Carries out a press or key on the capsule: Finish and Cancel end the
@@ -542,6 +559,13 @@ fn first_frame(images: &rune::ImageCache, bundle: &std::path::Path) -> Option<ru
 /// recording, the picker starts what it picked, and Record (or the
 /// shortcut) without a pick records the display under the pointer. Runs on the
 /// main thread, so it only queues the commands.
+/// Starts a live Hex Annotate capture on an explicit target (e.g. from the
+/// screenshot editor's Annotate button).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn start_target(target: CaptureTarget) {
+    act(Action::Start(target));
+}
+
 pub(crate) fn act(action: Action) {
     use crate::capture_host::CaptureControl;
     use crate::control::ScrawlCaptureAction;

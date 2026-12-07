@@ -7,6 +7,7 @@ struct TypingLogsView: View {
     @State private var days: [TypingLogDay] = []
     /// Event counts by day and size, counted off the main thread when a row shows.
     @State private var counts: [String: Int] = [:]
+    @State private var diagnosticLog: (url: URL, bytes: Int)?
     @State private var confirmingDelete = false
 
     #if HEX_RESEARCH
@@ -53,6 +54,12 @@ struct TypingLogsView: View {
                     }
                 } footer: {
                     Text("One file per day, kept for 14 days. Password, code and card fields are never logged.")
+                }
+
+                if let diagnostic = diagnosticLog {
+                    Section {
+                        diagnosticRow(diagnostic)
+                    }
                 }
 
                 if !days.isEmpty {
@@ -140,9 +147,34 @@ struct TypingLogsView: View {
         counts[key] = count
     }
 
+    private func diagnosticRow(_ diagnostic: (url: URL, bytes: Int)) -> some View {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(diagnostic.bytes), countStyle: .file)
+        return Button {
+            ShareSheet.present([diagnostic.url])
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Share diagnostic log")
+                        .foregroundStyle(.primary)
+                    Text("\(size) · Model load and memory events (no typed text)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "square.and.arrow.up")
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Share diagnostic log")
+    }
+
     private func reload() {
         TypingLogStore.prune(in: TypingLogStore.defaultDirectory)
         days = TypingLogStore.days()
+        diagnosticLog = TypingLogStore.diagnosticLog()
     }
 }
 

@@ -529,4 +529,470 @@ final class TypingLogTests: XCTestCase {
         ))
         XCTAssertLessThan(perTapOverhead, 500, "logging adds well under a millisecond per tap")
     }
+
+    // MARK: - Smart context LM & Adaptive touch observability
+
+    private final class StubTypingLM: TypingLMScoring, @unchecked Sendable {
+        var odds: [String: [String: Double]] = [:]
+        var clauses: [String: Double] = [:]
+        var prefetchMS: Double? = 1.42
+        var overrideState: TypingLMLookupState?
+
+        var lastPrefetchMS: Double? { prefetchMS }
+
+        func prefetchBoundary(leftContext: String) {}
+
+        func snapshot(leftContext: String) -> TypingLMSnapshot? {
+            let key = TypingLMContext.key(leftContext)
+            guard !key.isEmpty, let table = odds[key] else { return nil }
+            return TypingLMSnapshot(contextKey: key, prefetchMS: prefetchMS) { word, _ in
+                table[word.lowercased()]
+            }
+        }
+
+        func lookupState(leftContext: String) -> TypingLMLookupState {
+            if let overrideState { return overrideState }
+            let key = TypingLMContext.key(leftContext)
+            if key.isEmpty { return .word0 }
+            return odds[key] != nil ? .hit : .notReady
+        }
+
+        func scoreClause(
+            left: String, candidates: [String], right: String,
+            completion: @escaping @MainActor @Sendable ([String: Double]?) -> Void
+        ) {
+            let key = TypingLMContext.key(left)
+            var scores: [String: Double] = [:]
+            for candidate in candidates {
+                scores[candidate] = clauses["\(key)|\(candidate)|\(right)"]
+            }
+            MainActor.assumeIsolated { completion(scores) }
+        }
+
+        func clearPrefetch() {}
+    }
+
+    private func makeSpatialEngine(
+        typingLM: (any TypingLMScoring)?,
+        logging: Bool
+    ) throws -> (engine: FullKeyboardEngine, target: FixtureTextTarget, logger: TypingLogger?, store: TypingLogStore?, cleanup: () -> Void) {
+        let suite = "TypingLogLMTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        let target = FixtureTextTarget()
+        target.autocapitalizationType = UITextAutocapitalizationType.none
+        target.smartQuotesType = .no
+        target.documentIdentifier = UUID()
+        let checker = SystemTextChecker()
+        checker.warmUp()
+        let autocorrect = AutocorrectEngine(checker: checker, learnedWords: LearnedWordsStore(defaults: defaults))
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        autocorrect.contextModel = model
+        autocorrect.decoder = TypingDecoder(model: model)
+        autocorrect.typingLM = typingLM
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
+        engine.width = 402
+        engine.letterOdds = model
+        engine.clock = { [unowned self] in self.clock }
+        engine.configureForField()
+        var logger: TypingLogger?
+        var store: TypingLogStore?
+        if logging {
+            let logStore = TypingLogStore(directory: directory.appendingPathComponent(UUID().uuidString))
+            let log = TypingLogger(store: logStore)
+            log.monoClock = { [unowned self] in self.clock }
+            log.contextSource = { TypingLogContext(before: target.documentContextBeforeInput, after: "", hasText: target.hasText) }
+            log.beginSession(Self.info())
+            engine.typingLog = log
+            logger = log
+            store = logStore
+        }
+        return (engine, target, logger, store, { defaults.removePersistentDomain(forName: suite) })
+    }
+
+    private func tapEngine(_ point: CGPoint, on engine: FullKeyboardEngine) {
+        nextID += 1
+        let id = nextID
+        clock += 0.08
+        engine.touchBegan(id: id, at: point)
+        clock += 0.02
+        engine.touchEnded(id: id, at: point)
+    }
+
+    private func typeEngineWord(
+        _ word: String,
+        driftIndex: Int? = nil,
+        toward: Character? = nil,
+        alpha: CGFloat = 0,
+        on engine: FullKeyboardEngine
+    ) throws {
+        for (index, ch) in word.enumerated() {
+            let key = try XCTUnwrap(engine.layout.key(.character(String(ch))))
+            var pt = CGPoint(x: key.frame.midX, y: key.frame.midY)
+            if index == driftIndex, let toward, let neighbor = engine.layout.key(.character(String(toward))) {
+                pt.x += alpha * (neighbor.frame.midX - key.frame.midX)
+                pt.y += alpha * (neighbor.frame.midY - key.frame.midY)
+            }
+            tapEngine(pt, on: engine)
+        }
+        let space = try XCTUnwrap(engine.layout.key(.space))
+        tapEngine(CGPoint(x: space.frame.midX, y: space.frame.midY), on: engine)
+    }
+
+    func testSessionStartIncludesAdaptiveTouchAndSmartContextSettings() throws {
+        let store = TypingLogStore(directory: directory)
+        let logger = TypingLogger(store: store)
+        logger.contextSource = { TypingLogContext(before: "", after: "", hasText: false) }
+        var sessionInfo = Self.info()
+        sessionInfo.settings = [
+            TypingLogField("autocorrect", .bool(true)),
+            TypingLogField("spatialAutocorrect", .bool(true)),
+        ] + TypingLogSessionInfo.adaptiveAndSmartContextSettings(
+            adaptiveTouch: true,
+            adaptiveTouchActive: true,
+            adaptiveTouchHitTest: true,
+            smartContextAutocorrect: true,
+            smartContextModelInstalled: true,
+            smartContextEligible: true,
+            smartContextStatus: .ready,
+            keyboardAvailMB: 92
+        )
+        logger.beginSession(sessionInfo)
+        logger.endSession(reason: "disappear")
+        store.waitUntilWritten()
+
+        let url = try XCTUnwrap(TypingLogStore.days(in: directory).first).url
+        let rawLines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        let start = try XCTUnwrap(lines(url).first { $0["type"] as? String == "session_start" })
+        let settings = try XCTUnwrap(start["settings"] as? [String: Any])
+        XCTAssertEqual(settings["adaptiveTouch"] as? Bool, true)
+        XCTAssertEqual(settings["adaptiveTouchActive"] as? Bool, true)
+        XCTAssertEqual(settings["adaptiveTouchHitTest"] as? Bool, true)
+        XCTAssertEqual(settings["smartContextAutocorrect"] as? Bool, true)
+        XCTAssertEqual(settings["smartContextModelInstalled"] as? Bool, true)
+        XCTAssertEqual(settings["smartContextState"] as? String, "loaded")
+        XCTAssertEqual(settings["keyboardAvailMB"] as? Int, 92)
+
+        // Check every Status / Reason and hardware-ineligible label.
+        XCTAssertEqual(KeyboardNeuralLM.Status.unloaded.logName, "unloaded")
+        XCTAssertEqual(KeyboardNeuralLM.Status.loading.logName, "loading")
+        XCTAssertEqual(KeyboardNeuralLM.Status.ready.logName, "loaded")
+        XCTAssertEqual(KeyboardNeuralLM.Status.yielded.logName, "yielded")
+        XCTAssertEqual(KeyboardNeuralLM.Status.unavailable(.shortOfMemory).logName, "shortOfMemory")
+        XCTAssertEqual(KeyboardNeuralLM.Status.unavailable(.memoryWarning).logName, "memoryWarning")
+        XCTAssertEqual(KeyboardNeuralLM.Status.unavailable(.notInstalled).logName, "notInstalled")
+        XCTAssertEqual(KeyboardNeuralLM.Status.unavailable(.loadInterrupted).logName, "loadInterrupted")
+        let ineligible = TypingLogSessionInfo.adaptiveAndSmartContextSettings(
+            adaptiveTouch: false, adaptiveTouchActive: false, adaptiveTouchHitTest: false,
+            smartContextAutocorrect: false, smartContextModelInstalled: false,
+            smartContextEligible: false, smartContextStatus: .unloaded, keyboardAvailMB: 48
+        )
+        XCTAssertTrue(ineligible.contains(TypingLogField("smartContextState", .string("ineligible"))))
+        print("SAMPLE-SESSION-START \(rawLines.first ?? "")")
+    }
+
+    func testForwardAutocorrectLogsLMStateWithoutChangingDecision() throws {
+        // 1. LM hit that flips a valid word (.hextm alone keeps "thus", LM picks "this").
+        let stub = StubTypingLM()
+        stub.odds = [
+            "pumice": ["this": -2.0, "thus": -13.3],
+            "slate": ["this": -2.0], // typed "teh"/non-word or missing odds
+        ]
+        stub.prefetchMS = 1.426
+
+        let offRig = try makeSpatialEngine(typingLM: stub, logging: false)
+        defer { offRig.cleanup() }
+        XCTAssertFalse(offRig.engine.autocorrect.recordsNeuralDiagnostic)
+        offRig.target.insertText("pumice ")
+        offRig.engine.textDidChange()
+        try typeEngineWord("thus", driftIndex: 2, toward: "i", alpha: 0.36, on: offRig.engine)
+        XCTAssertEqual(offRig.target.text, "pumice this ")
+        XCTAssertNil(offRig.engine.autocorrect.lastFixNeuralDiagnostic, "no diagnostic stored when typingLog is nil")
+
+        let onRig = try makeSpatialEngine(typingLM: stub, logging: true)
+        defer { onRig.cleanup() }
+        XCTAssertTrue(onRig.engine.autocorrect.recordsNeuralDiagnostic)
+        // Word 0 on empty field: "dont" -> "don't" reports word0.
+        try typeEngineWord("dont", on: onRig.engine)
+        func resetField(_ value: String) {
+            while onRig.target.hasText { onRig.target.deleteBackward() }
+            onRig.target.insertText(value)
+            onRig.engine.textDidChange()
+        }
+        // New context -> "pumice " + drifted "thus" -> LM hit changing pick.
+        resetField("pumice ")
+        try typeEngineWord("thus", driftIndex: 2, toward: "i", alpha: 0.36, on: onRig.engine)
+        XCTAssertEqual(onRig.target.text, offRig.target.text, "logging must never change autocorrect output")
+
+        // Stale / unloaded / multi_token coverage.
+        stub.overrideState = .unloaded
+        resetField("pumice ")
+        try typeEngineWord("teh", on: onRig.engine)
+        stub.overrideState = .stale
+        resetField("pumice ")
+        try typeEngineWord("teh", on: onRig.engine)
+        stub.overrideState = nil
+        // Same pick as .hextm alone (non-word typo "hellp" -> "help" with single-token odds).
+        stub.odds["quartz"] = ["help": -1.5]
+        resetField("quartz ")
+        try typeEngineWord("hellp", on: onRig.engine)
+        // Snapshot exists for context, but chosen word has no single-token odds -> multi_token.
+        stub.odds["granite"] = [:]
+        resetField("granite ")
+        try typeEngineWord("hellp", on: onRig.engine)
+        // Non-word typo where .hextm alone picks a different word ("help") than neural ("hero" / "held").
+        stub.odds["marble"] = ["hello": -0.5, "help": -17.0]
+        resetField("marble ")
+        try typeEngineWord("helo", on: onRig.engine)
+
+        onRig.logger?.endSession(reason: "test")
+        onRig.store?.waitUntilWritten()
+        let url = try XCTUnwrap(TypingLogStore.days(in: onRig.store?.directory).first).url
+        let rawLines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        let edits = try lines(url).filter { $0["op"] as? String == "autocorrect" }
+
+        let word0 = try XCTUnwrap(edits.first { $0["from"] as? String == "dont" })
+        XCTAssertEqual(word0["lm_state"] as? String, "word0")
+        XCTAssertEqual(word0["lm_changed_pick"] as? Bool, false)
+        XCTAssertNil(word0["bigram_pick"])
+
+        let hitChanged = try XCTUnwrap(edits.first { $0["from"] as? String == "thus" && $0["to"] as? String == "this" })
+        XCTAssertEqual(hitChanged["lm_state"] as? String, "hit")
+        XCTAssertEqual(hitChanged["lm_ms"] as? Double, 1.43)
+        XCTAssertEqual(hitChanged["lm_delta"] as? Double, 11.3)
+        XCTAssertEqual(hitChanged["lm_changed_pick"] as? Bool, true)
+        XCTAssertEqual(hitChanged["bigram_pick"] as? String, "<none>")
+
+        let tehEdits = edits.filter { $0["from"] as? String == "teh" }
+        XCTAssertEqual(tehEdits.map { $0["lm_state"] as? String }, ["unloaded", "stale"])
+
+        let hellpEdits = edits.filter { $0["from"] as? String == "hellp" && $0["to"] as? String == "help" }
+        XCTAssertEqual(hellpEdits.count, 2, "edits: \(edits)")
+        if hellpEdits.count == 2 {
+            XCTAssertEqual(hellpEdits[0]["lm_state"] as? String, "hit")
+            XCTAssertEqual(hellpEdits[0]["lm_changed_pick"] as? Bool, false)
+            XCTAssertNil(hellpEdits[0]["bigram_pick"])
+            XCTAssertEqual(hellpEdits[1]["lm_state"] as? String, "multi_token")
+            XCTAssertEqual(hellpEdits[1]["lm_changed_pick"] as? Bool, false)
+        }
+        let heloFlipped = try XCTUnwrap(edits.first { $0["from"] as? String == "helo" })
+        XCTAssertEqual(heloFlipped["to"] as? String, "hello")
+        XCTAssertEqual(heloFlipped["lm_state"] as? String, "hit")
+        XCTAssertEqual(heloFlipped["lm_changed_pick"] as? Bool, true)
+        XCTAssertEqual(heloFlipped["bigram_pick"] as? String, "help")
+
+        // LM off path.
+        let noLMRig = try makeSpatialEngine(typingLM: nil, logging: true)
+        defer { noLMRig.cleanup() }
+        noLMRig.target.insertText("quartz ")
+        noLMRig.engine.textDidChange()
+        try typeEngineWord("hellp", on: noLMRig.engine)
+        noLMRig.logger?.endSession(reason: "test")
+        noLMRig.store?.waitUntilWritten()
+        let noLMURL = try XCTUnwrap(TypingLogStore.days(in: noLMRig.store?.directory).first).url
+        let noLMEdit = try XCTUnwrap(lines(noLMURL).first { $0["op"] as? String == "autocorrect" })
+        XCTAssertEqual(noLMEdit["lm_state"] as? String, "off")
+        XCTAssertEqual(noLMEdit["lm_changed_pick"] as? Bool, false)
+        XCTAssertNil(noLMEdit["lm_ms"])
+        XCTAssertNil(noLMEdit["lm_delta"])
+        XCTAssertNil(noLMEdit["bigram_pick"])
+
+        // Direct TypingDecoder.decide parity (recordsNeuralDiagnostic off vs on).
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        var plainDecoder = TypingDecoder(model: model)
+        var diagDecoder = TypingDecoder(model: model)
+        let snap = TypingLMSnapshot(contextKey: "pumice", prefetchMS: 1.426) { word, _ in
+            ["this": -2.0, "thus": -13.3][word.lowercased()]
+        }
+        plainDecoder.neural = snap
+        diagDecoder.neural = snap
+        diagDecoder.recordsNeuralDiagnostic = true
+        let keys = try XCTUnwrap(TypingDecoder.Keys(layout: onRig.engine.layout))
+        let taps: [CGPoint] = try "thus".enumerated().map { idx, ch in
+            let k = try XCTUnwrap(onRig.engine.layout.key(.character(String(ch))))
+            var pt = CGPoint(x: k.frame.midX, y: k.frame.midY)
+            if idx == 2, let iKey = onRig.engine.layout.key(.character("i")) {
+                pt.x += 0.36 * (iKey.frame.midX - k.frame.midX)
+                pt.y += 0.36 * (iKey.frame.midY - k.frame.midY)
+            }
+            return pt
+        }
+        let plainDecision = try XCTUnwrap(plainDecoder.decide(taps: taps, typed: "thus", previous: "pumice", literalIsValid: true, keys: keys))
+        let diagDecision = try XCTUnwrap(diagDecoder.decide(taps: taps, typed: "thus", previous: "pumice", literalIsValid: true, keys: keys))
+        XCTAssertEqual(plainDecision.replacement, diagDecision.replacement)
+        XCTAssertEqual(plainDecision.readings, diagDecision.readings)
+        XCTAssertEqual(plainDecision.literalCost, diagDecision.literalCost)
+        XCTAssertNil(plainDecision.neuralDiagnostic)
+        XCTAssertNil(diagDecision.neuralDiagnostic?.bigramPick)
+        XCTAssertEqual(diagDecision.neuralDiagnostic?.scored, true)
+
+        if let sampleLine = rawLines.first(where: { $0.contains("\"from\":\"thus\"") }) {
+            print("SAMPLE-AUTOCORRECT-FORWARD \(sampleLine)")
+        }
+    }
+
+    func testRetroactiveContextModelLogsDeltaAndDuration() throws {
+        let stub = StubTypingLM()
+        stub.clauses = [
+            "what the|users|intent": -30.0,
+            "what the|user's|intent": -10.0,
+        ]
+        let rig = try makeSpatialEngine(typingLM: stub, logging: true)
+        defer { rig.cleanup() }
+        for word in ["what", "the", "users", "intent"] {
+            try typeEngineWord(word, on: rig.engine)
+        }
+        XCTAssertEqual(rig.target.text, "what the user's intent ")
+
+        rig.logger?.endSession(reason: "test")
+        rig.store?.waitUntilWritten()
+        let url = try XCTUnwrap(TypingLogStore.days(in: rig.store?.directory).first).url
+        let rawLines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        let repair = try XCTUnwrap(lines(url).first { $0["op"] as? String == "autocorrect" && $0["src"] as? String == "context_model" })
+        XCTAssertEqual(repair["from"] as? String, "users")
+        XCTAssertEqual(repair["to"] as? String, "user's")
+        XCTAssertEqual(repair["lm_delta"] as? Double, 20)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(repair["lm_ms"] as? Double), 0)
+        if let sampleLine = rawLines.first(where: { $0.contains("\"src\":\"context_model\"") }) {
+            print("SAMPLE-AUTOCORRECT-RETRO \(sampleLine)")
+        }
+    }
+
+    func testTypingModelLifecycleObserverLogsEventsAndRespectsSkippedFields() throws {
+        let suite = "TypingLogLifecycle-\(UUID().uuidString)"
+        let own = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { own.removePersistentDomain(forName: suite) }
+
+        let model = KeyboardNeuralLM(
+            execution: .immediate,
+            locate: { nil },
+            memory: { .init(footprint: 20 * TypingLMBudget.megabyte, available: 64 * TypingLMBudget.megabyte, neural: 0) },
+            shared: nil,
+            local: own,
+            requiresNeuralEngine: false
+        )
+        XCTAssertEqual(model.lookupState(leftContext: "hello"), .unloaded)
+
+        let store = TypingLogStore(directory: directory)
+        let logger = TypingLogger(store: store)
+        logger.contextSource = { TypingLogContext(before: "", after: "", hasText: false) }
+        logger.beginSession(Self.info())
+        TypingLogger.observeTypingModel(logger, on: model)
+        model.warmUp()
+        logger.endSession(reason: "test")
+        TypingLogger.observeTypingModel(nil, on: model)
+        store.waitUntilWritten()
+
+        let url = try XCTUnwrap(TypingLogStore.days(in: directory).first).url
+        let rawLines = try String(contentsOf: url, encoding: .utf8).split(separator: "\n")
+        let event = try XCTUnwrap(lines(url).first { $0["type"] as? String == "ui" && $0["action"] as? String == "typing_model" })
+        XCTAssertEqual(event["state"] as? String, "not_loaded")
+        XCTAssertEqual(event["reason"] as? String, "notInstalled")
+        XCTAssertEqual(event["avail_mb"] as? Int, 64)
+        XCTAssertNil(event["load_ms"])
+        if let sampleLine = rawLines.first(where: { $0.contains("\"action\":\"typing_model\"") }) {
+            print("SAMPLE-TYPING-MODEL \(sampleLine)")
+        }
+
+        // Skipped password field must clear observer and log nothing beyond `skipped`.
+        let skipDir = directory.appendingPathComponent("skip")
+        let skipStore = TypingLogStore(directory: skipDir)
+        let skipLogger = TypingLogger(store: skipStore)
+        var secretTraits = TypingLogTraits()
+        secretTraits.isSecure = true
+        skipLogger.beginSession(Self.info(secretTraits))
+        TypingLogger.observeTypingModel(skipLogger, on: model)
+        model.unload()
+        model.warmUp()
+        skipLogger.endSession(reason: "disappear")
+        skipStore.waitUntilWritten()
+        let skipParsed = try lines(XCTUnwrap(TypingLogStore.days(in: skipDir).first).url)
+        XCTAssertEqual(skipParsed.count, 1)
+        XCTAssertEqual(skipParsed[0]["type"] as? String, "skipped")
+    }
+
+    func testDiagnosticLogHelperFindsNonEmptyFileOnly() throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent(TypingLogStore.diagnosticLogFileName)
+        XCTAssertNil(TypingLogStore.diagnosticLog(at: file))
+        try Data().write(to: file)
+        XCTAssertNil(TypingLogStore.diagnosticLog(at: file))
+        let payload = Data("2026-12-06T12:00:00Z typing model: loaded in 0.42 s\n".utf8)
+        try payload.write(to: file)
+        let found = try XCTUnwrap(TypingLogStore.diagnosticLog(at: file))
+        XCTAssertEqual(found.url, file)
+        XCTAssertEqual(found.bytes, payload.count)
+    }
+
+    func testSwipeInsertLogsAdditiveNeuralLMFields() throws {
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        func swipeWord(_ word: String, on plane: KeyboardKeyPlaneView) {
+            let pts = SwipePath.through(word, keys: plane.engine.swipeKeys)
+            guard let first = pts.first, let last = pts.last else { return }
+            clock += 0.2
+            plane.began(id: 71, sample: TypingLogTouchSample(point: first, timestamp: clock))
+            for pt in pts.dropFirst().dropLast() { clock += 0.008; plane.moved(id: 71, sample: TypingLogTouchSample(point: pt, timestamp: clock)) }
+            clock += 0.008; plane.ended(id: 71, sample: TypingLogTouchSample(point: last, timestamp: clock))
+        }
+
+        let stub = StubTypingLM()
+        stub.prefetchMS = 1.75
+        stub.odds["talk to"] = ["mary": -2.0, "marry": -12.0, "may": -12.0]
+        stub.odds["hello"] = [:]
+        let onRig = try makeSpatialEngine(typingLM: stub, logging: true)
+        defer { onRig.cleanup() }
+        let onPlane = KeyboardKeyPlaneView(engine: onRig.engine)
+        onPlane.swipe = SwipeTyping(engine: onRig.engine, model: model)
+        swipeWord("hello", on: onPlane) // word0
+        swipeWord("world", on: onPlane) // multi_token
+        onRig.target.insertText("\ntalk to ")
+        onRig.engine.textDidChange()
+        swipeWord("mary", on: onPlane) // hit + changed (marry -> mary)
+        stub.overrideState = .unloaded
+        swipeWord("today", on: onPlane)
+        stub.overrideState = .stale
+        swipeWord("please", on: onPlane)
+        stub.overrideState = nil
+        onRig.logger?.endSession(reason: "test")
+        onRig.store?.waitUntilWritten()
+
+        let onURL = try XCTUnwrap(TypingLogStore.days(in: onRig.store?.directory).first).url
+        let swipeEdits = try lines(onURL).filter { $0["op"] as? String == "insert" && $0["src"] as? String == "swipe" }
+        XCTAssertEqual(swipeEdits.count, 5, "edits: \(swipeEdits)")
+        XCTAssertEqual(swipeEdits[0]["lm_state"] as? String, "word0")
+        XCTAssertEqual(swipeEdits[0]["lm_changed_pick"] as? Bool, false)
+        XCTAssertNil(swipeEdits[0]["bigram_pick"])
+        XCTAssertEqual(swipeEdits[1]["lm_state"] as? String, "multi_token")
+        XCTAssertEqual(swipeEdits[1]["lm_ms"] as? Double, 1.75)
+        XCTAssertEqual(swipeEdits[2]["lm_state"] as? String, "hit")
+        XCTAssertEqual(swipeEdits[2]["lm_ms"] as? Double, 1.75)
+        XCTAssertEqual(swipeEdits[2]["lm_delta"] as? Double, 10.0)
+        XCTAssertEqual(swipeEdits[2]["lm_changed_pick"] as? Bool, true)
+        XCTAssertEqual(swipeEdits[2]["bigram_pick"] as? String, "may")
+        XCTAssertEqual(swipeEdits[3]["lm_state"] as? String, "unloaded")
+        XCTAssertEqual(swipeEdits[4]["lm_state"] as? String, "stale")
+
+        // Parity with logging OFF + LM OFF path.
+        let unloggedRig = try makeSpatialEngine(typingLM: stub, logging: false)
+        defer { unloggedRig.cleanup() }
+        let unloggedPlane = KeyboardKeyPlaneView(engine: unloggedRig.engine)
+        unloggedPlane.swipe = SwipeTyping(engine: unloggedRig.engine, model: model)
+        unloggedRig.target.insertText("talk to ")
+        unloggedRig.engine.textDidChange()
+        swipeWord("mary", on: unloggedPlane)
+        XCTAssertEqual(unloggedRig.target.text, "talk to Mary")
+
+        let offRig = try makeSpatialEngine(typingLM: nil, logging: true)
+        defer { offRig.cleanup() }
+        let offPlane = KeyboardKeyPlaneView(engine: offRig.engine)
+        offPlane.swipe = SwipeTyping(engine: offRig.engine, model: model)
+        offRig.target.insertText("talk to ")
+        offRig.engine.textDidChange()
+        swipeWord("mary", on: offPlane)
+        offRig.logger?.endSession(reason: "test")
+        offRig.store?.waitUntilWritten()
+        let offURL = try XCTUnwrap(TypingLogStore.days(in: offRig.store?.directory).first).url
+        let offEdit = try XCTUnwrap(try lines(offURL).first { $0["op"] as? String == "insert" && $0["src"] as? String == "swipe" })
+        XCTAssertEqual(offEdit["lm_state"] as? String, "off"); XCTAssertEqual(offEdit["lm_changed_pick"] as? Bool, false)
+        XCTAssertNil(offEdit["lm_ms"]); XCTAssertNil(offEdit["bigram_pick"])
+    }
 }

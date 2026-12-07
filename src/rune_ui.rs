@@ -72,7 +72,6 @@ mod shortcut_rule;
 mod sidebar;
 mod sidebar_update;
 mod sound_sets;
-mod spark;
 mod speech_model;
 pub(crate) mod vocabulary;
 mod whats_new;
@@ -257,6 +256,9 @@ pub(crate) fn render_app(rune_args: Vec<String>) -> rune::App<Ui> {
 }
 
 fn build(init: impl FnOnce() -> Ui + 'static) -> rune::App<Ui> {
+    // No paragraph ends on a lone short word. Set before any text is laid
+    // out: layouts are cached.
+    rune::text::set_pretty_wrap(true);
     let app = rune::App::new(spec())
         .init(init)
         .on_close(on_close)
@@ -1145,6 +1147,8 @@ impl Ui {
         models::close(self);
         self.close_dialogs();
         self.output.prompt_copied = false;
+        // General › History's Clear all stops asking once the pane moves on.
+        self.history.clear_armed = false;
         if self.pane == Pane::HudLab {
             self.ask(platform::PlatformRequest::EndHudDemo);
         }
@@ -1464,7 +1468,10 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
     // Menus and popovers mount above the page (rune-kit overlays).
     let mut layer = Vec::new();
     let (actions, body) = match ui.pane {
-        _ if ui.labs_open => (vec![labs::tabs(ui, p)], labs::page(ui, p, cx, &mut layer)),
+        _ if ui.labs_open => (
+            vec![labs::search_field(ui, p)],
+            labs::page(ui, p, cx, &mut layer),
+        ),
         Pane::General => (Vec::new(), general::pane(ui, p, &mut layer)),
         Pane::Output => (
             Vec::new(),
@@ -1474,13 +1481,25 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         Pane::History => history::pane(ui, p, &mut layer),
         Pane::Meetings => meetings::pane(ui, p, &mut layer),
         #[cfg(hex_capture)]
-        Pane::Annotate => (Vec::new(), scrawl::pane(ui, p, &mut layer)),
+        Pane::Annotate => (
+            scrawl::header_actions(ui, p),
+            scrawl::pane(ui, p, &mut layer),
+        ),
         Pane::VoiceFilter => (Vec::new(), fun::pane(ui, p)),
         Pane::HudLab => hud_lab::pane(ui, p),
         Pane::Activity => activity::pane(ui, p),
         Pane::WhatsNew => (Vec::new(), whats_new::feed(ui, p)),
     };
-    let panel = col()
+    // A feature that is off names itself on its setup screen: no pane
+    // header sits above it.
+    let setup = !ui.labs_open
+        && match ui.pane {
+            Pane::Meetings => meetings::setup_shown(ui),
+            #[cfg(hex_capture)]
+            Pane::Annotate => scrawl::setup_shown(ui),
+            _ => false,
+        };
+    let mut panel = col()
         .key("panel")
         .role("main")
         .grow(1.0)
@@ -1493,28 +1512,38 @@ fn view(ui: &Ui, cx: &mut Cx<Ui>) -> El {
         .border(p.hair, p.k.c.border_weak)
         // Children sit inside the border, so their fills never paint over it.
         .padding(p.hair)
-        .clip_soft(0.0)
-        .child(pane_header(
-            p,
-            if ui.labs_open {
-                tr("Labs")
-            } else {
-                ui.pane.title()
-            },
-            if ui.labs_open {
-                Some(labs::search_field(ui, p))
-            } else {
-                match ui.pane {
-                    Pane::Meetings => meetings::view_switch(ui, p),
-                    #[cfg(hex_capture)]
-                    Pane::Annotate => scrawl::view_switch(ui, p),
-                    _ => None,
-                }
-            },
-            actions,
-        ))
-        .child(pane_header_rule(p))
-        .child(body);
+        .clip_soft(0.0);
+    if !setup {
+        panel = panel
+            .child(pane_header(
+                p,
+                if ui.labs_open {
+                    tr("Labs")
+                } else {
+                    ui.pane.title()
+                },
+                // A pane's views switch beside its title, in every pane.
+                if ui.labs_open {
+                    Some(labs::tabs(ui, p))
+                } else {
+                    match ui.pane {
+                        Pane::Meetings => meetings::view_switch(ui, p),
+                        #[cfg(hex_capture)]
+                        Pane::Annotate => scrawl::view_switch(ui, p),
+                        _ => None,
+                    }
+                },
+                actions,
+            ))
+            .child(pane_header_rule(p));
+    }
+    // With no header, the setup screen's empty top still moves the window.
+    let body = if setup {
+        sidebar::title_bar(body)
+    } else {
+        body
+    };
+    let panel = panel.child(body);
     // The OS window is the accessibility tree's root; this box adds nothing
     // to it.
     let window = row()

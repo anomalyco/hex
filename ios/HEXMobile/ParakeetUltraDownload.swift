@@ -1,3 +1,4 @@
+import FluidAudio
 import Foundation
 import Observation
 import SwiftUI
@@ -12,6 +13,11 @@ import SwiftUI
 @MainActor
 @Observable
 final class ParakeetUltraDownload {
+    typealias Transfer = @Sendable (
+        _ directory: URL,
+        _ progress: @escaping @Sendable (Int64) -> Void
+    ) async throws -> Void
+
     enum State: Equatable {
         /// Nothing to say: the experiment off, not wanted for this language, or Ultra dictates.
         case idle
@@ -45,37 +51,29 @@ final class ParakeetUltraDownload {
     @ObservationIgnored private var backgroundedAt: Date?
     @ObservationIgnored private var backgroundTime: BackgroundTime?
     @ObservationIgnored private let directory: URL
-    @ObservationIgnored private let files: [ParakeetUltraModel.File]
-    @ObservationIgnored private let base: String
-    @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private let expectedBytes: Int64
     @ObservationIgnored private let stallLimit: Duration
     @ObservationIgnored private let backoff: (Int) -> Int
     /// Now, so a background trip's length is testable.
     @ObservationIgnored private let now: () -> Date
+    @ObservationIgnored private let transfer: Transfer
 
     init(
         directory: URL = ParakeetUltraModel.directory,
-        files: [ParakeetUltraModel.File] = ParakeetUltraModel.files,
-        base: String = ParakeetUltraModel.baseURL,
-        session: URLSession = ParakeetUltraDownload.makeSession(),
+        expectedBytes: Int64 = ParakeetUltraModel.expectedBytes,
         stallLimit: Duration = ParakeetUltraDownload.stallLimit,
         backoff: @escaping (Int) -> Int = ParakeetUltraDownload.backoff,
-        now: @escaping () -> Date = { Date() }
+        now: @escaping () -> Date = { Date() },
+        transfer: @escaping Transfer = { directory, progress in
+            try await ParakeetUltraModel.download(to: directory, progress: progress)
+        }
     ) {
         self.directory = directory
-        self.files = files
-        self.base = base
-        self.session = session
+        self.expectedBytes = expectedBytes
         self.stallLimit = stallLimit
         self.backoff = backoff
         self.now = now
-    }
-
-    /// A connection that sends nothing for 30 s ends, rather than after the default minute.
-    nonisolated static func makeSession() -> URLSession {
-        let configuration = URLSessionConfiguration.default
-        configuration.timeoutIntervalForRequest = 30
-        return URLSession(configuration: configuration)
+        self.transfer = transfer
     }
 
     /// Seconds before automatic try `n` (1, 2, …): 2, 4, 8, 16, then 30.
@@ -85,7 +83,14 @@ final class ParakeetUltraDownload {
 
     var isRunning: Bool { task != nil }
 
-    var total: Int64 { files.reduce(0) { $0 + $1.size } }
+    var total: Int64 {
+        switch state {
+        case .downloading(let bytes), .waiting(let bytes, _), .waitingForWiFi(let bytes):
+            max(expectedBytes, bytes)
+        default:
+            expectedBytes
+        }
+    }
 
     /// Starts, or resumes from what's on disk; does nothing while it runs. Off Wi-Fi without Use
     /// mobile data, it waits for Wi-Fi instead.
@@ -100,12 +105,12 @@ final class ParakeetUltraDownload {
     func waitForWiFi() {
         guard task == nil else { return }
         endBackgroundTime()
-        state = .waitingForWiFi(ParakeetUltraModel.bytesOnDisk(in: directory, files: files))
+        state = .waitingForWiFi(ParakeetUltraModel.bytesOnDisk(in: directory))
     }
 
     /// `--snap-state settings-dictation-model-multilingual-downloading`: partway, for screenshots.
     func applyFixture(share: Double) {
-        state = .downloading(Int64(Double(total) * share))
+        state = .downloading(Int64(Double(expectedBytes) * share))
     }
 
     var isWaitingForWiFi: Bool {
@@ -217,7 +222,7 @@ final class ParakeetUltraDownload {
 
     private func run() {
         failedForConnection = false
-        bytesAtLastStop = ParakeetUltraModel.bytesOnDisk(in: directory, files: files)
+        bytesAtLastStop = ParakeetUltraModel.bytesOnDisk(in: directory)
         state = .downloading(bytesAtLastStop)
         task = Task { [weak self] in
             await self?.loop()
@@ -229,10 +234,8 @@ final class ParakeetUltraDownload {
             do {
                 try await Self.fetch(
                     directory: directory,
-                    files: files,
-                    base: base,
-                    session: session,
-                    stallLimit: stallLimit
+                    stallLimit: stallLimit,
+                    transfer: transfer
                 ) { [weak self] bytes in
                     await MainActor.run {
                         guard let self, self.task != nil, case .downloading = self.state else { return }
@@ -247,7 +250,7 @@ final class ParakeetUltraDownload {
                 return
             } catch {
                 guard !Task.isCancelled else { return }
-                let onDisk = ParakeetUltraModel.bytesOnDisk(in: directory, files: files)
+                let onDisk = ParakeetUltraModel.bytesOnDisk(in: directory)
                 if onDisk > bytesAtLastStop {
                     tries = 0
                 }
@@ -283,16 +286,14 @@ final class ParakeetUltraDownload {
     /// count). Returns only once nothing writes to the folder any more.
     nonisolated static func fetch(
         directory: URL,
-        files: [ParakeetUltraModel.File],
-        base: String,
-        session: URLSession,
         stallLimit: Duration,
+        transfer: @escaping Transfer,
         publish: @escaping @Sendable (Int64) async -> Void
     ) async throws {
-        let bytes = ByteReading(ParakeetUltraModel.bytesOnDisk(in: directory, files: files))
+        let bytes = ByteReading(ParakeetUltraModel.bytesOnDisk(in: directory))
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
-                try await ParakeetUltraModel.download(to: directory, files: files, base: base, session: session) {
+                try await transfer(directory) {
                     bytes.value = $0
                 }
             }
@@ -326,18 +327,34 @@ final class ParakeetUltraDownload {
     /// A dropped connection, a download that stopped moving, a busy server or a damaged file
     /// is tried again; a refused request, a full iPhone or anything else waits for the person.
     nonisolated static func triesAgain(after error: Error) -> Bool {
+        if isOutOfSpace(error) { return false }
         if error is StallWatch.Stalled || error is URLError { return true }
-        switch error as? ParakeetUltraModel.DownloadError {
-        case .badStatus(let status):
-            return status == 0 || status == 408 || status == 429 || status >= 500
-        case .corrupt:
-            return true
-        case nil:
-            return false
+        if let downloadError = error as? DownloadError {
+            switch downloadError {
+            case .stalled, .invalidResponse, .htmlErrorResponse, .invalidArtifact:
+                return true
+            case .rateLimited(let status, _):
+                return status == 0 || status == 408 || status == 429 || status >= 500
+            case .downloadFailed(_, let underlying):
+                if isOutOfSpace(underlying) { return false }
+                if underlying is URLError { return true }
+                let ns = underlying as NSError
+                if ns.domain == "HTTP" {
+                    return ns.code == 0 || ns.code == 408 || ns.code == 429 || ns.code >= 500
+                }
+                return false
+            case .modelNotFound, .networkDisabled, .modelMissing:
+                return false
+            }
         }
+        return false
     }
 
     nonisolated static func isOutOfSpace(_ error: Error) -> Bool {
+        if let downloadError = error as? DownloadError,
+           case .downloadFailed(_, let underlying) = downloadError {
+            return isOutOfSpace(underlying)
+        }
         let ns = error as NSError
         return (ns.domain == NSCocoaErrorDomain && ns.code == NSFileWriteOutOfSpaceError)
             || (ns.domain == NSPOSIXErrorDomain && ns.code == Int(ENOSPC))
@@ -350,16 +367,33 @@ final class ParakeetUltraDownload {
         if error is StallWatch.Stalled || error is URLError {
             return String(localized: "The multilingual model's download stopped. Check your connection and try again.")
         }
-        switch error as? ParakeetUltraModel.DownloadError {
-        case .badStatus(429):
-            return String(localized: "Hugging Face is limiting downloads right now. Try again in a few minutes.")
-        case .badStatus(let status):
-            return String(localized: "The multilingual model didn't download (error \(status)). Try again later.")
-        case .corrupt:
-            return String(localized: "Part of the multilingual model arrived damaged. Try again.")
-        case nil:
-            return String(localized: "The multilingual model didn't download. Try again.")
+        if let downloadError = error as? DownloadError {
+            switch downloadError {
+            case .stalled:
+                return String(localized: "The multilingual model's download stopped. Check your connection and try again.")
+            case .rateLimited(429, _):
+                return String(localized: "Hugging Face is limiting downloads right now. Try again in a few minutes.")
+            case .rateLimited(let status, _):
+                return String(localized: "The multilingual model didn't download (error \(status)). Try again later.")
+            case .downloadFailed(_, let underlying):
+                if underlying is URLError {
+                    return String(localized: "The multilingual model's download stopped. Check your connection and try again.")
+                }
+                let ns = underlying as NSError
+                if ns.domain == "HTTP" {
+                    if ns.code == 429 {
+                        return String(localized: "Hugging Face is limiting downloads right now. Try again in a few minutes.")
+                    }
+                    return String(localized: "The multilingual model didn't download (error \(ns.code)). Try again later.")
+                }
+                return String(localized: "The multilingual model didn't download. Try again.")
+            case .invalidArtifact, .htmlErrorResponse:
+                return String(localized: "Part of the multilingual model arrived damaged. Try again.")
+            case .invalidResponse, .modelNotFound, .networkDisabled, .modelMissing:
+                return String(localized: "The multilingual model didn't download. Try again.")
+            }
         }
+        return String(localized: "The multilingual model didn't download. Try again.")
     }
 
     /// What Hex says about it, or nil while there's nothing to say.

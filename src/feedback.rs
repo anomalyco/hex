@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::audio::audio_output_disabled;
 
+mod audible;
 mod imessage;
 
 /// Auditionable key-sound styles for the onboarding typing demo.
@@ -736,10 +737,15 @@ fn sound_set() -> SoundSet {
     SoundSet::decode(SOUND_SET.load(Ordering::Relaxed)).playing(crate::labs::rise_and_fall_sounds())
 }
 
-/// How long the current set's stop sound lasts, or zero while sounds are
-/// off. A dictation's release tail must not take it for speech.
+/// How long the current set's stop sound stays audible, or zero while sounds
+/// are off. A dictation's release tail must not take it for speech. Classic's
+/// file runs 428 ms, but its click is under -40 dBFS after about 100 ms;
+/// counting the silent decay kept a release tail from ever growing.
 pub fn stop_tone_length() -> Duration {
-    tone_length(BUNDLED_SETS[sound_set() as usize].stop)
+    if !sounds_enabled() {
+        return Duration::ZERO;
+    }
+    audible::length(BUNDLED_SETS[sound_set() as usize].stop)
 }
 
 /// How long the current set's start sound lasts, or zero while sounds are
@@ -1596,6 +1602,28 @@ mod tests {
         assert_eq!(rise.cancel, classic.cancel);
         assert_eq!(rise.error, classic.error);
         assert_ne!(rise.stop, soft.stop);
+    }
+
+    /// A release tail waits out only the audible part of the stop tone, so
+    /// speech carried past the release can still grow it. Classic's file
+    /// runs 428 ms, but its click is over by about 100 ms.
+    #[test]
+    fn stop_tones_count_only_their_audible_part() {
+        for set in SoundSet::ALL {
+            let stop = BUNDLED_SETS[set as usize].stop;
+            let audible = audible::length(stop);
+            assert!(!audible.is_zero(), "{set:?}");
+            let reader = hound::WavReader::new(std::io::Cursor::new(stop)).unwrap();
+            let file = Duration::from_secs_f64(
+                f64::from(reader.duration()) / f64::from(reader.spec().sample_rate),
+            );
+            assert!(audible <= file + Duration::from_millis(10), "{set:?}");
+        }
+        let classic = audible::length(BUNDLED_SETS[SoundSet::Classic as usize].stop);
+        assert!(
+            classic <= Duration::from_millis(150),
+            "Classic's stop counts as {classic:?}"
+        );
     }
 
     /// Rise and fall is listed and plays only with its lab on; a saved

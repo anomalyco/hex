@@ -6,9 +6,11 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.view.Gravity
 import android.view.View
@@ -67,6 +69,7 @@ internal object SpeechRequests {
  */
 class SpeechRequestActivity : Activity(), OfflineScreen {
     private val speech by lazy { SpeechPreferences(this) }
+    private val setupPrefs by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private lateinit var capture: MicCapture
     private lateinit var bar: VoiceBarView
     private var phase = SpeechPhase.Idle
@@ -74,6 +77,8 @@ class SpeechRequestActivity : Activity(), OfflineScreen {
     private var answered = false
     /** Android's microphone question is up: it is not the person leaving the sheet. */
     private var asking = false
+    private var micNeedsSettings = false
+    private var openingSettings = false
     private var handBackAt = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -94,7 +99,20 @@ class SpeechRequestActivity : Activity(), OfflineScreen {
         })
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { close(sound = true) }
-        begin()
+        if (savedInstanceState == null) {
+            begin()
+        } else {
+            asking = savedInstanceState.getBoolean("asking", false)
+            micNeedsSettings = savedInstanceState.getBoolean("micNeedsSettings", false)
+            if (micNeedsSettings) bar.status(SpeechPhase.Idle, getString(R.string.keyboard_hint_microphone))
+            else if (!asking) bar.status(SpeechPhase.Idle, getString(R.string.voice_only_hint))
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("asking", asking)
+        outState.putBoolean("micNeedsSettings", micNeedsSettings)
     }
 
     @Deprecated("Android 12's Back; 13 and later use the callback registered in onCreate.")
@@ -102,11 +120,30 @@ class SpeechRequestActivity : Activity(), OfflineScreen {
 
     private fun begin() {
         if (answered) return
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            capture.start(speech.options(null))
-        } else if (!asking) {
-            asking = true
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
+        val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        when {
+            granted -> {
+                if (setupPrefs.getBoolean("asked", false)) setupPrefs.edit().remove("asked").apply()
+                micNeedsSettings = false
+                capture.start(speech.options(null))
+            }
+            micNeedsSettings -> {
+                openingSettings = true
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    openingSettings = false
+                }
+            }
+            setupPrefs.getBoolean("asked", false) && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO) -> {
+                micNeedsSettings = true
+                bar.status(SpeechPhase.Idle, getString(R.string.keyboard_hint_microphone))
+            }
+            !asking -> {
+                setupPrefs.edit().putBoolean("asked", true).apply()
+                asking = true
+                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
+            }
         }
     }
 
@@ -115,7 +152,18 @@ class SpeechRequestActivity : Activity(), OfflineScreen {
         if (requestCode != MICROPHONE) return
         asking = false
         if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) begin()
-        else bar.status(SpeechPhase.Idle, getString(R.string.keyboard_hint_microphone))
+        else {
+            micNeedsSettings = !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)
+            bar.status(SpeechPhase.Idle, getString(R.string.keyboard_hint_microphone))
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (openingSettings) {
+            openingSettings = false
+            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) begin()
+        }
     }
 
     /** ✓ while listening finishes; idle (after a note such as No speech heard) it listens again. */
@@ -171,7 +219,7 @@ class SpeechRequestActivity : Activity(), OfflineScreen {
     // Leaving the sheet (Home, another app, the screen off) returns nothing, as the Quick Settings sheet does.
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations && !isFinishing && !asking) close()
+        if (!isChangingConfigurations && !isFinishing && !asking && !openingSettings) close()
     }
 
     override fun onDestroy() { if (::capture.isInitialized) capture.close(); super.onDestroy() }

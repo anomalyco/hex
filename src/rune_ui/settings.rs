@@ -2,13 +2,14 @@
 //! cards with the shortcuts in their place, Advanced options behind a
 //! disclosure, and recording shortcuts through the host.
 
+use crate::rune_ui::lists::row_button;
 use std::time::{Duration, Instant};
 
 use rune::{Edge, El, Key, KeyEvent, Transition, Tx, col, row, spacer, text};
 
 use super::controls::{
-    ButtonKind, Choice, DESCRIPTION, KEY_GAP, KeySize, METRICS, Paint, button, keycap, note,
-    pulsing_dot, section, setting_row, status_dot,
+    ButtonKind, Choice, DESCRIPTION, KEY_GAP, KeySize, METRICS, Paint, keycap, note, pulsing_dot,
+    section, setting_row, status_dot,
 };
 use super::host;
 use super::{Menu, Request, Service, ShortcutTarget, Ui};
@@ -638,7 +639,7 @@ pub(super) fn listener_card(ui: &Ui, p: Paint) -> (String, El) {
         });
     let action_label = if running { tr("Disable") } else { tr("Enable") };
     let action = if running {
-        button(
+        row_button(
             p,
             "toggle-listening",
             action_label,
@@ -646,7 +647,7 @@ pub(super) fn listener_card(ui: &Ui, p: Paint) -> (String, El) {
             |ui: &mut Ui, _| ui.send(Request::Desktop(DesktopAction::StopListening)),
         )
     } else {
-        button(
+        row_button(
             p,
             "toggle-listening",
             action_label,
@@ -790,7 +791,7 @@ fn gnome_shortcuts_row(ui: &Ui, p: Paint) -> El {
             "Adds dictation, paste last and Annotate to GNOME Settings › Keyboard › Custom Shortcuts with your shortcuts. GNOME runs them on the key press, so dictation toggles.",
         )
     };
-    let action = button(
+    let action = row_button(
         p,
         "gnome-shortcuts-control",
         if on {
@@ -875,7 +876,9 @@ pub(super) fn input_source_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
             let key = format!("input-source{index}");
             let model_key = format!("input-source-model{index}");
             let language_key = format!("input-source-language{index}");
-            super::speech_model::setting(
+            // No icon of its own: the name starts on the title rail, as the
+            // rows around it do.
+            super::controls::nested(super::speech_model::setting(
                 ui,
                 p,
                 super::speech_model::SpeechRow {
@@ -907,7 +910,7 @@ pub(super) fn input_source_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                     });
                 },
                 layer,
-            )
+            ))
         })
         .collect()
 }

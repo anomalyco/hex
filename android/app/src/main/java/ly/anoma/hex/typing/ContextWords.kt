@@ -103,8 +103,8 @@ internal object ContextWords {
             else -> if (next == null) LETTER_PREVIOUS_MARGIN else LETTER_NEXT_MARGIN
         }
         if (own - bestCost < margin) return null
-        // A capital first letter carries over (a sentence's start), except the I of "I'd", which comes off.
-        val startsWithI = word.startsWith("I'") && word.drop(2).all { it.isLowerCase() }
-        return if (word.first().isUpperCase() && !startsWithI) best.replaceFirstChar { it.uppercase() } else best
+        // A capital first letter carries over (a sentence's start), except the mid-sentence I of "I'd", which comes off.
+        val midSentenceI = !startsSentence && word.startsWith("I'") && word.drop(2).all { it.isLowerCase() }
+        return if (word.first().isUpperCase() && !midSentenceI) best.replaceFirstChar { it.uppercase(java.util.Locale.ROOT) } else best
     }
 }

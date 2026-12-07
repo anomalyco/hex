@@ -267,6 +267,7 @@ mod tests {
         let id = "1700000000000-42".to_owned();
         let recording = |stopping| MeetingMenuState::Recording {
             started: Instant::now(),
+            started_at_ms: 1_700_000_000_000,
             id: id.clone(),
             title: "Design sync".into(),
             chapters: Vec::new(),

@@ -16,7 +16,7 @@ use rune::{Align, Cursor, El, Icon, TextEdit, Tx, col, el, row, text};
 use rune_kit::TextInput;
 
 use super::Ui;
-use super::controls::{METRICS, Paint};
+use super::controls::Paint;
 use super::list_detail as ld;
 use crate::desktop::i18n::{event_age, tr};
 use crate::history::annotations::{self, Annotation};
@@ -33,7 +33,7 @@ pub(super) static FINDER_ICON: &Icon = &rune_theme_opencode::icons::FOLDER;
 
 /// A row's thumbnail, the shape of a display.
 const THUMB: (f32, f32) = (72.0, 45.0);
-/// How far the list fades as rows slide under the search field.
+/// How far the list fades as rows slide under the pane header.
 const FADE: (f32, f32) = (18.0, 28.0);
 /// The most thumbnails kept decoded.
 const MAX_THUMBS: usize = 240;
@@ -543,7 +543,33 @@ pub(super) fn trash(ui: &mut Ui, id: u64) {
     }
 }
 
-/// The search over the list, or the empty state.
+/// The list's search, at the pane header's end as Labs' is: a pane that is
+/// one full-width list searches from its header. None while there is
+/// nothing to search.
+pub(super) fn search_field(ui: &Ui, p: Paint) -> Option<El> {
+    let pane = &ui.captures;
+    if pane.entries.is_empty() && pane.searched.trim().is_empty() {
+        return None;
+    }
+    Some(
+        TextInput::new(&pane.search)
+            .placeholder(if ui.settings.labs.screenshots {
+                tr("Search captures")
+            } else {
+                tr("Search annotations")
+            })
+            .width(Some(SEARCH_WIDTH))
+            .leading_icon(p.k.glyph.search)
+            .on_edit(|ui: &mut Ui| &mut ui.captures.search)
+            .build(p.k)
+            .key("captures-search"),
+    )
+}
+
+/// As wide as Labs' search.
+const SEARCH_WIDTH: f32 = 220.0;
+
+/// The list, or the empty state.
 pub(super) fn pane(ui: &Ui, p: Paint) -> El {
     let pane = &ui.captures;
     let screenshots = ui.settings.labs.screenshots;
@@ -602,23 +628,11 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> El {
                 },
             )
     };
-    let search = TextInput::new(&pane.search)
-        .placeholder(if screenshots {
-            tr("Search captures")
-        } else {
-            tr("Search annotations")
-        })
-        .width(None)
-        .leading_icon(p.k.glyph.search)
-        .on_edit(|ui: &mut Ui| &mut ui.captures.search)
-        .build(p.k)
-        .key("captures-search");
     col()
         .key("captures-pane")
         .grow(1.0)
         .shrink()
         .px(ld::HANG)
-        .child(search)
         .child(super::faded_body(
             p.k,
             "captures-scroll",
@@ -703,6 +717,10 @@ pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
         .confirm_trash
         .as_ref()
         .is_some_and(|(armed, _)| *armed == id);
+    // The actions keep their room whether or not they show, so a long title
+    // trims before them rather than running under them; a confirmation's two
+    // actions keep the three's room, so the title holds still.
+    let width = ld::row_actions_width(actions.len());
     let actions = if confirming {
         vec![
             ld::row_action(
@@ -734,24 +752,19 @@ pub(super) fn item(ui: &Ui, p: Paint, entry: &Listed) -> El {
     } else {
         time_el.group_opacity(1.0, 0.0)
     };
-    let hover_el = row()
-        .key("hover")
-        .gap(2.0)
-        .center_y()
-        .pin(None, Some(-5.0), Some(ld::row_action_inset(p)), None)
-        .children(actions);
+    let hover_el = row().key("hover").gap(2.0).center_y().children(actions);
     let hover_el = if confirming {
         hover_el.opacity(1.0)
     } else {
         hover_el.group_opacity(0.0, 1.0)
     };
-    let end = el().key("end").child(time_el).child(hover_el);
+    let end = ld::row_end(p, width, time_el, hover_el);
     let row_el = row()
         .key(format!("capture{id}"))
         .role("listitem")
         .label(title.clone())
         .description(format!("{meta} · {time}"))
-        .px(METRICS.row_px)
+        .px(ld::ROW_X)
         .py(8.0)
         .gap(12.0)
         .center_y()

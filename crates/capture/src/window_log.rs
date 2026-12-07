@@ -59,11 +59,12 @@ impl ActivityLog {
         if !(0.0..=w).contains(&x_pt) || !(0.0..=h).contains(&y_pt) {
             return false;
         }
+        let (lw, lh) = frame.logical_size();
         let nx = round4(x_pt / w);
         let ny = round4(y_pt / h);
         if let Some(CursorSample(_, px, py)) = self.cursor.last() {
-            let dx = (nx - px) as f64 * w;
-            let dy = (ny - py) as f64 * h;
+            let dx = (nx - px) as f64 * lw;
+            let dy = (ny - py) as f64 * lh;
             if dx.hypot(dy) < CURSOR_MIN_MOVE_PT {
                 return false;
             }
@@ -433,9 +434,13 @@ pub fn snapshot(
 /// virtual desktop) or minimized windows have no alpha.
 #[cfg(target_os = "windows")]
 pub fn raw_windows() -> Vec<RawWindow> {
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_TRANSPARENT;
     let mut names: HashMap<u32, String> = HashMap::new();
     crate::win::top_level_windows()
         .into_iter()
+        // Click-through overlays (`WS_EX_TRANSPARENT`, such as Rune's `Hex ink` layer) pass all
+        // pointer input to the app beneath and never register `window_number` in `OWN_WINDOWS`.
+        .filter(|w| w.ex_style & WS_EX_TRANSPARENT.0 == 0)
         .map(|w| {
             let taskbar = matches!(w.class.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd");
             let owner = if taskbar {
@@ -458,7 +463,7 @@ pub fn raw_windows() -> Vec<RawWindow> {
                 3
             };
             RawWindow {
-                id: w.hwnd as u32,
+                id: (w.hwnd as usize) as u32,
                 pid: w.pid as i32,
                 owner,
                 title: w.title.clone(),

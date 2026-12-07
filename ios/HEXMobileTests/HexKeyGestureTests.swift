@@ -1,4 +1,5 @@
 import CoreGraphics
+import SwiftUI
 import Translation
 import UIKit
 import XCTest
@@ -478,16 +479,20 @@ final class TranslationPasteSwitchTests: XCTestCase {
         func chip(_ title: String) throws -> UIButton {
             try XCTUnwrap(visibleControls(in: strip).first { $0.configuration?.title == title }, title)
         }
-        // Every point of the bar the keys' own reach above row 1 doesn't take.
-        let barPoints = stride(from: 0.5, to: hex.minX, by: 6).flatMap { x in
+        // Every point of the bar up to the strip's edge (leaving the 4 pt dead buffer before Hex).
+        let barPoints = stride(from: 0.5, to: strip.frame.maxX, by: 6).flatMap { x in
             stride(from: 0.5, to: strip.frame.maxY, by: 4).map { CGPoint(x: x, y: $0) }
         }.filter { !view.plane.point(inside: view.convert($0, to: view.plane), with: nil) }
         XCTAssertGreaterThan(barPoints.count, 200)
+        XCTAssertEqual(hex.minX - strip.frame.maxX, 4, accuracy: 0.001, "4 pt dead buffer between strip and Hex")
 
         show(.paste)
         let paste = try chip("Paste")
         for point in barPoints { XCTAssertTrue(view.hitTest(point, with: nil) === paste, "\(point)") }
-        XCTAssertTrue(view.hitTest(CGPoint(x: hex.minX - 0.5, y: strip.frame.midY), with: nil) === paste)
+        XCTAssertTrue(view.hitTest(CGPoint(x: strip.frame.maxX - 0.5, y: strip.frame.midY), with: nil) === paste)
+        let deadZone = CGPoint(x: (strip.frame.maxX + hex.minX) / 2, y: strip.frame.midY)
+        XCTAssertFalse(view.hitTest(deadZone, with: nil) === paste, "dead zone near Hex never pastes")
+        XCTAssertFalse(view.hitTest(deadZone, with: nil) === view.hexKey, "dead zone near words never dictates")
         XCTAssertTrue(view.hitTest(CGPoint(x: hex.minX + 0.5, y: strip.frame.midY), with: nil) === view.hexKey)
         XCTAssertTrue(view.hitTest(CGPoint(x: hex.midX, y: strip.frame.midY), with: nil) === view.hexKey)
         XCTAssertEqual(visibleControls(in: strip).map(\.configuration?.title), ["Paste"], "one Paste for VoiceOver, at the chip")
@@ -576,6 +581,49 @@ final class TranslationPasteSwitchTests: XCTestCase {
         XCTAssertEqual(sentence.plan(before: "See you ", after: "at ten.", selected: nil), DictationUndo.Plan(toEnd: 7, delete: 16, back: 0))
         XCTAssertNil(sentence.plan(before: "you ", after: "at ten.", selected: nil))
         XCTAssertNil(sentence.plan(before: "Ok. See you ", after: "at ten.", selected: nil))
+    }
+
+    @MainActor
+    func testRecordingBarButtonsMeet44PointHitTargetsWithNeutralGap() throws {
+        for onLeft in [false, true] {
+            let panel = HexKeyRecordingPanel(loudness: { -62 })
+            defer { panel.tearDown() }
+            panel.metrics = KeyboardMetrics.for(.portrait)
+            panel.hexOnLeading = onLeft
+            panel.frame = CGRect(x: 0, y: 0, width: 402, height: 44)
+            panel.layoutIfNeeded()
+            let done = try XCTUnwrap(controls(in: panel).first { $0.accessibilityLabel == "Done" })
+            let cancel = try XCTUnwrap(controls(in: panel).first { $0.accessibilityLabel == "Cancel dictation" })
+            XCTAssertEqual(done.bounds.size, CGSize(width: 38, height: 38), "visual circle stays 38 × 38")
+            XCTAssertEqual(cancel.bounds.size, CGSize(width: 38, height: 38), "visual circle stays 38 × 38")
+
+            for (name, button) in [("done", done), ("cancel", cancel)] {
+                let hitXs = stride(from: 0.25, to: 402, by: 0.5).filter { panel.hitTest(CGPoint(x: $0, y: 22), with: nil) === button }
+                let hitYs = stride(from: 0.25, to: 44, by: 0.5).filter { panel.hitTest(CGPoint(x: button.center.x, y: $0), with: nil) === button }
+                let width = (hitXs.last ?? 0) - (hitXs.first ?? 0) + 0.5
+                let height = (hitYs.last ?? 0) - (hitYs.first ?? 0) + 0.5
+                XCTAssertGreaterThanOrEqual(width, 44, "\(name) width onLeft=\(onLeft)")
+                XCTAssertEqual(height, 44, accuracy: 0.6, "\(name) height onLeft=\(onLeft)")
+            }
+            let gapMidX = (done.center.x + cancel.center.x) / 2
+            let gapHit = panel.hitTest(CGPoint(x: gapMidX, y: 22), with: nil)
+            XCTAssertFalse(gapHit === done, "2 pt neutral gap stays neutral")
+            XCTAssertFalse(gapHit === cancel, "2 pt neutral gap stays neutral")
+        }
+    }
+
+    @MainActor
+    func testDictationBarPreserves146HeightAndTopLeftHexMarkHitTarget() throws {
+        let model = KeyboardViewModel()
+        var dictates = 0
+        model.onLocalDictateTap = { dictates += 1 }
+        model.hasFullAccess = true
+        let host = UIHostingController(rootView: KeyboardSurfaceView(model: model, defersDotScopeUntilActive: true))
+        host.view.frame = CGRect(x: 0, y: 0, width: 402, height: 146)
+        host.view.layoutIfNeeded()
+        let fitted = host.sizeThatFits(in: CGSize(width: 402, height: UIView.layoutFittingCompressedSize.height))
+        XCTAssertEqual(fitted.height, 146, accuracy: 0.5, "voice-only dictation bar preserves 146 pt height")
+        XCTAssertEqual(dictates, 0, "mounting and layout never arm or start dictation")
     }
 
     private func visibleControls(in view: UIView) -> [UIButton] {

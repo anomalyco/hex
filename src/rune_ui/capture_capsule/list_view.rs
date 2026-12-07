@@ -86,7 +86,7 @@ pub(super) fn list_view(
             )
             .offset(0.0, (medium().size - small().size) * BASELINE_DROP);
             let mut entry = row()
-                .key(format!("row-{}", dest.name))
+                .key(format!("row-{}", dest.session))
                 .trace_name("row")
                 .center_y()
                 .h(ROW_H)

@@ -608,12 +608,23 @@ fn decode_audio(sample: &CMSampleBuffer) -> Option<Vec<f32>> {
     }
     let channels = format.audio_channel_count()? as usize;
     let bytes_per_frame = format.audio_bytes_per_frame()? as usize;
-    let bytes_per_sample = bytes_per_frame.checked_div(channels)?;
+    if channels == 0 {
+        return None;
+    }
     let bits_per_channel = format.audio_bits_per_channel()?;
     let flags = format.audio_format_flags()?;
     let frames = usize::try_from(sample.num_samples()).ok()?;
     let buffers = sample.audio_buffer_list().ok()?;
-    if buffers.num_buffers() == channels && channels > 1 {
+    let planar = flags & (1 << 5) != 0 || (buffers.num_buffers() == channels && channels > 1);
+    let bytes_per_sample = if planar {
+        bytes_per_frame
+    } else {
+        bytes_per_frame.checked_div(channels)?
+    };
+    if bytes_per_sample == 0 {
+        return None;
+    }
+    if planar {
         let channel_samples: Vec<Vec<f32>> = buffers
             .iter()
             .map(|buffer| {
@@ -662,6 +673,9 @@ pub(super) fn decode_samples(
     bits_per_channel: u32,
     flags: u32,
 ) -> Option<Vec<f32>> {
+    if bytes_per_sample == 0 {
+        return None;
+    }
     let required = samples.checked_mul(bytes_per_sample)?;
     if bytes.len() < required {
         return None;
@@ -697,6 +711,11 @@ pub(super) fn decode_samples(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zero_sample_width_is_rejected_without_ffi_panic() {
+        assert!(decode_samples(&[], 10, 0, 32, 1).is_none());
+    }
 
     #[test]
     fn screen_capture_fallback_activates_after_three_consecutive_tap_failures() {

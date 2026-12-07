@@ -1196,14 +1196,7 @@ impl Pump {
                 self.meeting_state = MeetingMenuState::Starting { stopping: false }
             }
             ControllerEvent::RecordingStarted { id, title, .. } => {
-                self.meeting_state = MeetingMenuState::Recording {
-                    started: Instant::now(),
-                    id,
-                    title,
-                    chapters: Vec::new(),
-                    warning: None,
-                    stopping: false,
-                };
+                self.meeting_state = MeetingMenuState::recording_started(id, title);
             }
             ControllerEvent::SourceWarning { warning } => {
                 self.meeting_state.source_warning(warning)

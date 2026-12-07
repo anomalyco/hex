@@ -458,12 +458,35 @@ extension FullKeyboardEngineTests {
         XCTAssertTrue(InputModeListTouch.passes(phase: .cancelled, onKey: true, leftKey: false, appleKeyboardSplits: true))
     }
 
-    func testOnlyTheEnglishAndSpanishLayoutsSwipe() {
+    func testOnlyTheEnglishAndSpanishLayoutsSwipeWhenMoreLanguagesIsOff() {
+        let settings = FullKeyboardSettings()
+        let wasMore = KeyboardBridge.sharedDefaults?.object(forKey: "experiments.swipeMoreLanguages")
+        defer {
+            if let wasMore {
+                KeyboardBridge.sharedDefaults?.set(wasMore, forKey: "experiments.swipeMoreLanguages")
+            } else {
+                KeyboardBridge.sharedDefaults?.removeObject(forKey: "experiments.swipeMoreLanguages")
+            }
+        }
+        KeyboardBridge.sharedDefaults?.removeObject(forKey: "experiments.swipeMoreLanguages")
+
         let view = FullKeyboardView(model: KeyboardViewModel(), target: FixtureTextTarget())
         view.swipeOverride = true
+        // Default on: every layout with an active typing model swipes.
         for language in KeyboardLanguage.allCases {
             view.languageOverride = language
-            XCTAssertEqual(view.plane.swipe != nil, language == .english || language == .spanish, language.rawValue)
+            XCTAssertEqual(view.plane.swipe != nil, settings.typingModel(for: language) != nil, "default \(language.rawValue)")
+            if let swipe = view.plane.swipe {
+                XCTAssertEqual(swipe.model.language, language.rawValue)
+            }
+        }
+
+        // Explicit false: narrows back to English and Spanish only.
+        settings.swipeMoreLanguages = false
+        for language in KeyboardLanguage.allCases {
+            view.languageOverride = language
+            view.syncSettings()
+            XCTAssertEqual(view.plane.swipe != nil, language == .english || language == .spanish, "off \(language.rawValue)")
             if let swipe = view.plane.swipe {
                 XCTAssertEqual(swipe.model.language, language.rawValue)
             }
@@ -472,7 +495,7 @@ extension FullKeyboardEngineTests {
         view.swipeOverride = false
         XCTAssertNil(view.plane.swipe, "off when turned off")
         view.swipeOverride = nil
-        XCTAssertEqual(view.plane.swipe != nil, FullKeyboardSettings().swipeTyping)
+        XCTAssertEqual(view.plane.swipe != nil, settings.swipeTyping)
     }
 
     /// On the Duo's split keyboard (unfolded upright) a swipe reads across the middle between

@@ -2,7 +2,7 @@
 //! theme tokens (`rune_theme_opencode::ember`) with crisp, restrained landing
 //! sheen so typeset words read cleanly without muddy glow.
 
-use rune::{Anim, Color, El, Spring, TextStyle, el, text};
+use rune::{Anim, Color, El, MotionIntent, Spring, TextStyle, el, text};
 
 use super::super::controls::Paint;
 
@@ -354,6 +354,7 @@ pub(crate) fn flying(p: Paint, key: &str, word: &str, weight: f32, pose: Pose) -
     };
     let mut sprite = el()
         .key(key.to_string())
+        .motion_intent(MotionIntent::COMPOSITE)
         .absolute(pose.x - w / 2.0, pose.y - h / 2.0)
         .size(w, h)
         .scale(k)

@@ -1,30 +1,35 @@
 //! The sidebar's update: Restart to update, Download update, or a channel
 //! switch, and under Restart to update what the staged dev build changed.
 
+use super::controls::PushSize;
 use super::sidebar::FOOTER_LINE;
 use super::*;
 
 const SHOWN: usize = 3;
 
-/// An available update, as a secondary button with a dot.
+/// An available update, as a secondary button with a dot, as wide as the
+/// sidebar's items.
 pub(super) fn control(ui: &Ui, p: Paint) -> Option<El> {
     let offer = crate::updater::offer(&ui.view.as_ref()?.update_status)?;
     let action = offer.action;
+    let label = offer.label.clone();
+    let dot = p.accent();
     // An available update is a state, not the screen's main action.
     Some(
-        row()
-            .key("sidebar-update-control")
-            .gap(8.0)
-            .pl(6.0)
-            .center_y()
-            .child(controls::status_dot(p.accent()))
-            .child(controls::button(
-                p,
-                "sidebar-update",
-                &offer.label,
-                controls::ButtonKind::Secondary,
-                move |ui: &mut Ui, _| ui.send(Request::Desktop(action.clone())),
-            )),
+        rune_kit::Button::new(offer.label.clone())
+            .variant(rune_kit::ButtonVariant::Neutral)
+            .label_with(move |font, color| {
+                row()
+                    .key("sidebar-update-control")
+                    .gap(8.0)
+                    .center_y()
+                    .child(controls::status_dot(dot))
+                    .child(text(label).key("label").font(font).color(color))
+            })
+            .on_press(move |ui: &mut Ui| ui.send(Request::Desktop(action.clone())))
+            .build_push(p.k)
+            .key("sidebar-update")
+            .mt(6.0),
     )
 }
 

@@ -1,0 +1,128 @@
+import Foundation
+
+/// Immutable work handed to the strip's serial queue. UIKit dictionaries, user defaults
+/// and the live word buffer stay on the main actor. Space builds the same snapshot and
+/// runs it synchronously; it never waits for, or consumes, an in-flight strip result.
+nonisolated struct SuggestionSearch: Sendable {
+    var decoder: TypingDecoder?
+    var keys: TypingDecoder.Keys?
+    var baseline: TypingDecoder.Keys?
+    var taps: [CGPoint]
+    var token: String
+    var previous: String?
+    var valid: Bool
+    var needsPartnerDecision: Bool
+    var vocabularySpellings: Set<String>
+    var model: TypingDecoderModel?
+    var offensive: OffensiveWords
+    var swearing: Bool
+    var ownTerms: [String]
+
+    struct Result: Sendable {
+        var decision: TypingDecoder.Decision?
+        var partnerDecision: TypingDecoder.Decision?
+        var completions: [String]
+    }
+
+    func run() -> Result {
+        Result(
+            decision: decide(valid: valid),
+            partnerDecision: needsPartnerDecision && !valid ? decide(valid: true) : nil,
+            completions: model?.completions(of: token.lowercased(), after: previous, allowing: allows) ?? []
+        )
+    }
+
+    func allows(_ word: String) -> Bool {
+        !offensive.blocks(word, allowSwearing: swearing, after: previous)
+            || ownTerms.contains { $0.caseInsensitiveCompare(word) == .orderedSame }
+    }
+
+    func decide(valid: Bool) -> TypingDecoder.Decision? {
+        guard var decoder, let keys, token.count >= 2, taps.count == token.count,
+              !token.contains("'") else { return nil }
+        let lower = token.lowercased()
+        if token != lower { decoder.parameters.contextualValidMargin = decoder.parameters.validMargin }
+        func ownCapitals(_ word: String) -> Bool {
+            word.dropFirst().contains(where: \.isUppercase)
+                && !token.dropFirst().contains(where: \.isUppercase)
+                && !vocabularySpellings.contains(word)
+        }
+        func decision(at keys: TypingDecoder.Keys) -> TypingDecoder.Decision? {
+            var result = decoder.decide(taps: taps, typed: lower, previous: previous, literalIsValid: valid, keys: keys)
+            if let replacement = result?.replacement, ownCapitals(replacement) {
+                let readings = result?.readings ?? []
+                result?.replacement = readings.lazy.map(\.text).first {
+                    !ownCapitals($0) && decoder.replaces(
+                        with: $0, taps: taps, typed: lower, previous: previous, literalIsValid: valid, keys: keys
+                    ) == true
+                }
+            }
+            return result
+        }
+        var result = decision(at: keys)
+        if let baseline, let replacement = result?.replacement {
+            func clears(_ word: String) -> Bool? {
+                decoder.replaces(with: word, taps: taps, typed: lower, previous: previous, literalIsValid: valid, keys: baseline)
+            }
+            switch clears(replacement) {
+            case true?: break
+            case false?:
+                let readings = result?.readings ?? []
+                result?.replacement = readings.lazy.map(\.text).first {
+                    $0 != replacement && !ownCapitals($0) && clears($0) == true
+                }
+            case nil:
+                result?.replacement = decision(at: baseline)?.replacement
+            }
+        }
+        if let chosen = result?.replacement { result?.neuralDiagnostic?.chosen = chosen } else { result?.neuralDiagnostic?.chosen = nil }
+        return result
+    }
+}
+
+/// Generations are protected by a lock on both sides of the queue. Superseded queued
+/// searches are skipped before decoding; a running search can finish but cannot publish.
+nonisolated final class SuggestionWorker: @unchecked Sendable {
+    enum Execution: Sendable { case background, immediate }
+    let queue = DispatchQueue(label: "ly.anoma.hex.suggestions", qos: .userInitiated)
+    private let lock = NSLock()
+    private var generation: UInt64 = 0
+    let execution: Execution
+
+    init(execution: Execution = .background) { self.execution = execution }
+
+    @discardableResult
+    func invalidate() -> UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        generation += 1
+        return generation
+    }
+
+    func isCurrent(_ value: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation == value
+    }
+
+    @MainActor
+    func submit<T: Sendable>(
+        _ work: @escaping @Sendable () -> T,
+        completion: @escaping @MainActor @Sendable (T) -> Void
+    ) {
+        let ticket = invalidate()
+        if execution == .immediate {
+            completion(work())
+            return
+        }
+        queue.async { [self] in
+            guard isCurrent(ticket) else { return }
+            let result = work()
+            guard isCurrent(ticket) else { return }
+            Task { @MainActor [self] in
+                guard isCurrent(ticket) else { return }
+                completion(result)
+            }
+        }
+    }
+}

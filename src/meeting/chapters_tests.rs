@@ -400,8 +400,7 @@ fn the_boundary_pass_fails_only_when_every_call_does() {
     assert_eq!(starts(&partly), [0, 180_000, 360_000]);
     assert_eq!((partly.moved, partly.calls), (1, 2));
     // Past the deadline, or with one chapter, nothing is asked.
-    let late = refine_with(&live, Duration::ZERO, Vec::new()).unwrap();
-    assert_eq!((late.chapters.as_slice(), late.calls), (live.as_slice(), 0));
+    assert!(refine_with(&live, Duration::ZERO, Vec::new()).is_err());
     let single = refine_with(&live[..1], Duration::from_secs(1), Vec::new()).unwrap();
     assert_eq!((single.moved, single.calls, single.prompt_chars), (0, 0, 0));
 }

@@ -20,7 +20,7 @@ fn discard_room_at(width: f32, height: f32, longer: f32) -> f32 {
 
 /// Between the field's end and the time: the meter's gap, and the recording
 /// dot and its gap when it shows.
-const CLOCK_LEAD: f32 = METER_GAP + DOT_ROOM;
+const CLOCK_LEAD: f32 = METER_GAP;
 
 /// The field across the open header, clear of the time and the ✕.
 const OPEN_FIELD: f32 = PANEL_WIDTH - REST_PL - REST_PX - METER_GAP - TIMER_WIDTH - panel::DISCARD_ROOM;
@@ -119,7 +119,7 @@ fn rows_that_can_both_be_filled_are_one_gap_apart() {
         open_recording(&mut rt);
         let [_, y, _, h] = laid_out(&rt, "pill");
         // The call has words, so the panel ends in their last lines.
-        assert_eq!(h, panel::open_height_without_notice() + panel::WORDS_FOOT);
+        assert_eq!(h, panel::open_height_without_notice() + panel::LINK_FOOT);
         let [_, sy, _, sh] = laid_out(&rt, "stop");
         let [_, py, _, ph] = laid_out(&rt, "copy-prompt");
         let [_, ay, _, ah] = laid_out(&rt, "copy-all");
@@ -478,19 +478,14 @@ fn the_open_recordings_foot_opens_the_live_meeting() {
     assert!(commands.try_recv().is_err());
     assert!(matches!(rt.state.state, State::Recording { .. }));
 
-    // With words the foot shows the last of them, and grows for them (or
-    // stays the plain link, where the transcript's lines are off).
+    // Receiving words leaves the link and its height unchanged.
     rt.update(|c, _| c.live.entries = call());
     landed(&mut rt);
-    let lines = panel::WORDS_FOOT == panel::PEEK_FOOT;
-    assert_eq!(rt.find("peek").is_some(), lines);
-    assert_eq!(texts(&rt).contains(&"Open in Hex".to_string()), !lines);
-    assert_eq!(
-        texts(&rt).iter().any(|text| text.ends_with("Then let's ship it.")),
-        lines
-    );
+    assert!(rt.find("peek").is_none());
+    assert!(texts(&rt).contains(&"Open in Hex".to_string()));
+    assert!(!texts(&rt).iter().any(|text| text.ends_with("Then let's ship it.")));
     let [_, _, _, h] = laid_out(&rt, "pill");
-    assert_eq!(h, panel::open_height_without_notice() + panel::WORDS_FOOT);
+    assert_eq!(h, panel::open_height_without_notice() + panel::LINK_FOOT);
     tap(&mut rt, "open-live");
     assert_eq!(opened.lock().unwrap().len(), 2);
 }

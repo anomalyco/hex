@@ -10,7 +10,18 @@ use crate::app_settings::{
     RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind, RecordingQuality,
 };
 use rune::{PopupItem, PopupMenu};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+static TOOLBAR: OnceLock<OverlayHandle<Toolbar>> = OnceLock::new();
+
+/// Follows `capture.show_overlays_in_recordings` on the recording toolbar overlay.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn show_in_recordings(shown: bool) {
+    if let Some(toolbar) = TOOLBAR.get() {
+        toolbar.set_exclude_from_capture(!shown);
+    }
+}
 
 /// The window, in points: the island, its Record label in the longest
 /// translation, and room for its shadow.
@@ -99,12 +110,14 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> OverlayHandle<Toolb
     }
     .options(rune::OverlayOptions {
         display: rune::DisplayTarget::UnderPointer,
-        exclude_from_capture: true,
+        exclude_from_capture: !crate::capture_host::own_windows_recorded(),
         input: rune::OverlayInput::Regions,
         ..Default::default()
     })
     .animate_reveal();
-    app.overlay(spec, Toolbar::default())
+    let overlay = app.overlay(spec, Toolbar::default());
+    let _ = TOOLBAR.set(overlay.clone());
+    overlay
 }
 
 /// Whether one of the toolbar's menus is open (its callback, picked or

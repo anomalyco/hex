@@ -58,8 +58,13 @@ pub(crate) fn plan(
             | MeetingMenuState::Starting { stopping: true },
             true,
         ) => Err(ControlReply::unchanged("The meeting is already stopping")),
+        // The recorder checks the id again when it stops: the meeting may
+        // end, and another start, before it reads this request.
         (MeetingMenuState::Starting { .. } | MeetingMenuState::Recording { .. }, true) => {
-            Ok(MeetingRequest::Stop)
+            Ok(match expected_id {
+                Some(id) => MeetingRequest::StopMeeting { id: id.to_owned() },
+                None => MeetingRequest::Stop,
+            })
         }
     }
 }
@@ -92,13 +97,18 @@ fn stopping_busy() -> ControlReply {
 /// `transcribing` or `idle` once the recorder finishes with it; only then
 /// can a new recording start.
 pub(crate) fn report(state: &MeetingMenuState) -> MeetingReport {
-    report_with(state, crate::labs::meeting_lifecycle_events())
+    report_with(
+        state,
+        crate::labs::meeting_lifecycle_events(),
+        crate::labs::meeting_api_status(),
+    )
 }
 
 /// [`report`], naming a transcribing meeting too when `transcribing_id`
 /// (Labs › Meeting events for other apps), as `/meetings/events` does, so a
-/// client needn't guess its folder.
-fn report_with(state: &MeetingMenuState, transcribing_id: bool) -> MeetingReport {
+/// client needn't guess its folder. With `api_status` (Labs › Meeting status
+/// in the API) a recording also gives the epoch millisecond it started.
+fn report_with(state: &MeetingMenuState, transcribing_id: bool, api_status: bool) -> MeetingReport {
     let plain = |state: &str| MeetingReport {
         state: state.into(),
         ..Default::default()
@@ -110,6 +120,7 @@ fn report_with(state: &MeetingMenuState, transcribing_id: bool) -> MeetingReport
         }
         MeetingMenuState::Recording {
             started,
+            started_at_ms,
             id,
             title,
             stopping,
@@ -121,6 +132,7 @@ fn report_with(state: &MeetingMenuState, transcribing_id: bool) -> MeetingReport
             state: (if *stopping { "stopping" } else { "recording" }).into(),
             title: Some(title.clone()),
             elapsed_seconds: Some(started.elapsed().as_secs()),
+            started_at_ms: api_status.then_some(*started_at_ms),
             transcription: None,
         },
         MeetingMenuState::Transcribing { id } => MeetingReport {
@@ -155,6 +167,7 @@ mod tests {
     fn recording(stopping: bool) -> MeetingMenuState {
         MeetingMenuState::Recording {
             started: Instant::now(),
+            started_at_ms: 1_700_000_000_000,
             id: "1700000000000".into(),
             title: "Design sync".into(),
             chapters: Vec::new(),
@@ -267,7 +280,9 @@ mod tests {
         let ours = Some("1700000000000");
         assert_eq!(
             plan(&recording(false), true, None, ours).unwrap(),
-            MeetingRequest::Stop
+            MeetingRequest::StopMeeting {
+                id: "1700000000000".into()
+            }
         );
         // A late stop for the last meeting leaves the next one recording.
         for state in [
@@ -331,14 +346,14 @@ mod tests {
         // A recording is always named; a transcribing one only with the lab.
         for lab in [false, true] {
             assert_eq!(
-                report_with(&recording(true), lab).id.as_deref(),
+                report_with(&recording(true), lab, false).id.as_deref(),
                 Some("1700000000000")
             );
-            assert_eq!(report_with(&MeetingMenuState::Idle, lab).id, None);
+            assert_eq!(report_with(&MeetingMenuState::Idle, lab, false).id, None);
         }
-        assert_eq!(report_with(&transcribing, false).id, None);
+        assert_eq!(report_with(&transcribing, false, false).id, None);
         assert_eq!(
-            report_with(&transcribing, true).id.as_deref(),
+            report_with(&transcribing, true, false).id.as_deref(),
             Some("1700000000000")
         );
     }
@@ -365,6 +380,48 @@ mod tests {
             serde_json::from_str(r#"{"state":"idle","title":null,"elapsed_seconds":null}"#)
                 .unwrap();
         assert_eq!(old.transcription, None);
+    }
+
+    #[test]
+    fn the_lab_gives_a_recording_its_fixed_start_time() {
+        for state in [recording(false), recording(true)] {
+            let first = report_with(&state, false, true);
+            assert_eq!(first.started_at_ms, Some(1_700_000_000_000));
+            assert_eq!(
+                report_with(&state, false, true).started_at_ms,
+                first.started_at_ms
+            );
+            let json = serde_json::to_value(&first).unwrap();
+            assert_eq!(json["started_at_ms"], 1_700_000_000_000_u64);
+            // Off, status is the JSON it always was.
+            let off = serde_json::to_value(report_with(&state, false, false)).unwrap();
+            assert!(off.get("started_at_ms").is_none());
+        }
+        for state in [
+            MeetingMenuState::Idle,
+            MeetingMenuState::Starting { stopping: false },
+            MeetingMenuState::Transcribing {
+                id: Some("1700000000000".into()),
+            },
+        ] {
+            let json = serde_json::to_value(report_with(&state, true, true)).unwrap();
+            assert!(json.get("started_at_ms").is_none());
+        }
+        let old: MeetingReport =
+            serde_json::from_str(r#"{"state":"recording","title":"x","elapsed_seconds":3}"#)
+                .unwrap();
+        assert_eq!(old.started_at_ms, None);
+    }
+
+    #[test]
+    fn a_new_recording_reads_the_wall_clock_once() {
+        let state = MeetingMenuState::recording_started("1".into(), "Sync".into());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let started = report_with(&state, false, true).started_at_ms.unwrap();
+        assert!(started <= now && now - started < 60_000);
     }
 
     fn report_of(state: &str) -> MeetingReport {

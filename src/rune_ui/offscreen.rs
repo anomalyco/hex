@@ -20,6 +20,8 @@ pub(crate) fn runtime<S: 'static>(
     env: Env,
     text: TextSystem,
 ) -> Runtime<S> {
+    // As the app wraps (`rune_ui::build`).
+    rune::text::set_pretty_wrap(true);
     let mut rt = Runtime::with_text(state, view, size, env, text);
     rt.set_srgb_blend(true);
     // As the Linux and Windows apps ask (`rune_ui::window_args`).

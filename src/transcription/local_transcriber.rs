@@ -51,6 +51,12 @@ const PREWARM_SAMPLES: usize = 24_000;
 /// missed streaming deadlines ran a 35 s clip at about 0.4× real time.
 const SLOW_WARM_MS: u128 = 300;
 
+/// 8 s of silence: what Auto times the GPU and the CPU on before it picks the
+/// CPU. On a 1.5 s run a GPU's fixed cost per run can outweigh the work, so a
+/// GPU that ran real dictation 2.5× faster lost by 12 ms and was remembered as
+/// slow (#3503); a dictation-length run times the work itself.
+const COMPARE_SAMPLES: usize = 8 * 16_000;
+
 /// Settings › Speech engine (`transcription_device`), for every later load.
 static DEVICE: AtomicU8 = AtomicU8::new(0);
 
@@ -573,9 +579,14 @@ impl LocalTranscriber {
     /// that still runs to that cap ran the whole graph on the device, so
     /// that is a warm model, not a failed device.
     fn warm_on_silence(&mut self) -> Result<()> {
+        self.warm_on_silence_for(PREWARM_SAMPLES)
+    }
+
+    /// [`Self::warm_on_silence`] with `samples` of silence.
+    fn warm_on_silence_for(&mut self, samples: usize) -> Result<()> {
         let run = |this: &mut Self| {
             this.session
-                .warm(&vec![0.0; PREWARM_SAMPLES], &this.options)
+                .warm(&vec![0.0; samples], &this.options)
                 .map(drop)
                 .wrap_err("transcription failed")
         };
@@ -771,7 +782,7 @@ impl LocalTranscriber {
     /// then the GPU is remembered as slow, so later loads go straight to the
     /// CPU (#484).
     fn or_faster_cpu(self, canceled: &AtomicBool) -> Self {
-        let cpu = match Self::load_on(
+        let mut cpu = match Self::load_on(
             &self.selection,
             Backend::Cpu,
             None,
@@ -792,19 +803,63 @@ impl LocalTranscriber {
             cpu_ms = cpu.warm_ms,
             "timed a warm 1.5 s run on the integrated GPU and the CPU"
         );
-        if cpu.warm_ms >= self.warm_ms {
-            return self;
+        let mut gpu = self;
+        if check_canceled(canceled).is_err() {
+            return gpu;
         }
-        if let Some(gpu) = &self.gpu {
+        let gpu_ms = match gpu.time_silence(COMPARE_SAMPLES) {
+            Ok(ms) => ms,
+            Err(error) => {
+                tracing::warn!(
+                    error = format!("{error:#}"),
+                    "could not time a longer run on the GPU; keeping it"
+                );
+                return gpu;
+            }
+        };
+        // The GPU failed during that run and this model reloaded on the CPU.
+        if gpu.gpu.is_none() {
+            return gpu;
+        }
+        if check_canceled(canceled).is_err() {
+            return gpu;
+        }
+        let cpu_ms = match cpu.time_silence(COMPARE_SAMPLES) {
+            Ok(ms) => ms,
+            Err(error) => {
+                tracing::warn!(
+                    error = format!("{error:#}"),
+                    "could not time a longer run on the CPU; keeping the GPU"
+                );
+                return gpu;
+            }
+        };
+        tracing::info!(
+            gpu_ms,
+            cpu_ms,
+            "timed a warm 8 s run on the integrated GPU and the CPU"
+        );
+        if cpu_ms >= gpu_ms {
+            return gpu;
+        }
+        if let Some(device) = &gpu.gpu {
             gpu_health::record_slow(
-                gpu,
-                &format!(
-                    "a warm 1.5 s run took {} ms on the GPU and {} ms on the CPU",
-                    self.warm_ms, cpu.warm_ms
-                ),
+                device,
+                &format!("a warm 8 s run took {gpu_ms} ms on the GPU and {cpu_ms} ms on the CPU"),
             );
         }
         cpu
+    }
+
+    /// Times `samples` of silence through the warm model, in milliseconds,
+    /// capped at the longest clip the model takes in one run.
+    fn time_silence(&mut self, samples: usize) -> Result<u128> {
+        let samples = self
+            .max_audio_samples
+            .map_or(samples, |max| samples.min(max));
+        let started = Instant::now();
+        self.warm_on_silence_for(samples)?;
+        Ok(started.elapsed().as_millis())
     }
 
     /// Whether `error` came from the GPU this model runs on failing.

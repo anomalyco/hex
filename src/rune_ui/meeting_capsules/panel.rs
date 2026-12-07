@@ -14,7 +14,7 @@ use finished::discard_confirm;
 pub(super) use finished::ready;
 use finished::ready_height;
 #[cfg(test)]
-pub(super) use peek::{LINK_FOOT, PEEK_FOOT, WORDS_FOOT};
+pub(super) use peek::LINK_FOOT;
 
 /// What a recording says beside its meter, in place of its title.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -172,8 +172,7 @@ pub(super) fn panel_row(
         .center_y()
         .radius(ROW_RADIUS)
         .role("button")
-        // An enabled row is a button; a disabled one only says what it would
-        // do, and keeps the arrow.
+        // An enabled row is a button; a disabled one keeps the arrow.
         .cursor(if enabled {
             Cursor::Pointer
         } else {
@@ -233,12 +232,13 @@ fn pressed(row_el: El, press: impl Fn(&mut Capsule, &mut Tx) + 'static) -> El {
 }
 
 /// Copy agent prompt and Copy transcript, for the recording or the ready meeting.
-fn copy_rows(p: Paint, capsule: &Capsule, recording: bool) -> Vec<El> {
+fn copy_rows(p: Paint, capsule: &Capsule, recording: bool, ready: bool) -> Vec<El> {
     let live = &capsule.live;
     let presence = |row| capsule.action_presence(row).opacity;
     let copied = |kind| live.copied(kind).then(|| copied_hint(p));
+    let gate = |e: El| if ready { e } else { e.cursor(Cursor::Default) };
     vec![
-        panel_row(
+        gate(panel_row(
             p,
             "copy-prompt",
             &crate::rune_ui::icons::SPARKLES_OUTLINE,
@@ -250,8 +250,8 @@ fn copy_rows(p: Paint, capsule: &Capsule, recording: bool) -> Vec<El> {
             true,
             presence(1),
             |c, tx| c.copy_prompt(tx),
-        ),
-        panel_row(
+        )),
+        gate(panel_row(
             p,
             "copy-all",
             &icons::OUTLINE_COPY,
@@ -262,7 +262,7 @@ fn copy_rows(p: Paint, capsule: &Capsule, recording: bool) -> Vec<El> {
             !recording || !live.entries.is_empty(),
             presence(2),
             |c, tx| c.copy_all(tx),
-        ),
+        )),
     ]
 }
 
@@ -393,22 +393,16 @@ fn result(
                     (REST_HEIGHT - crate::rune_hud::dot_scope::PLATE_HEIGHT) / 2.,
                 )
             }))
-            // The recording's clock, so the time is the same node. Capture
-            // has ended: the dot fades where it was and the time stays put.
+            // Keep the recording's clock node so its time stays put.
             .child(
-                row()
-                    .key("clock")
-                    .gap(METER_GAP)
-                    .center_y()
-                    .children(SHOWS_REC_DOT.then(|| rec_dot(p).opacity(0.)))
-                    .child(
-                        text(format_elapsed(duration))
-                            .key("elapsed")
-                            .w(timer_text_width(duration / 1_000))
-                            .align(Align::End)
-                            .font(p.clock())
-                            .color(p.muted()),
-                    ),
+                row().key("clock").gap(METER_GAP).center_y().child(
+                    text(format_elapsed(duration))
+                        .key("elapsed")
+                        .w(timer_text_width(duration / 1_000))
+                        .align(Align::End)
+                        .font(p.clock())
+                        .color(p.muted()),
+                ),
             )
     });
     let close = row()
@@ -489,10 +483,11 @@ fn result(
     });
     // Reveal the words within the growing surface, never over the copy buttons.
     let summary = col().key("summary-lane").clip_rounded(0.).children(summary);
+    let ready = manifest.is_some();
     let rows = col()
         .key("rows")
         .px(PANEL_PAD)
-        .children(copy_rows(p, capsule, false));
+        .children(copy_rows(p, capsule, false, ready));
     // The lead copy is as far from the title's row as from the next copy.
     let rows = if top {
         rows.pt(ROW_GAP).pb(PANEL_PAD)
@@ -618,9 +613,9 @@ fn timer_text_width(seconds: u64) -> f32 {
     }
 }
 
-/// The time's width at `seconds`, dot and gap included.
+/// The time's width at `seconds`.
 fn timer_width(seconds: u64) -> f32 {
-    timer_text_width(seconds) + DOT_ROOM
+    timer_text_width(seconds)
 }
 
 /// Only grow the compact header for a notice or an hour clock.
@@ -751,29 +746,15 @@ pub(super) fn meter(p: Paint, capsule: &Capsule, shown: &Recording) -> El {
         .transition(Transition::none())
         .child(waveform::slot(field_width(capsule)))
         .child(
-            row()
-                .key("clock")
-                .gap(METER_GAP)
-                .center_y()
-                .children(SHOWS_REC_DOT.then(|| rec_dot(p)))
-                .child(
-                    text(elapsed)
-                        .key("elapsed")
-                        .w(timer_text_width(seconds))
-                        .align(Align::End)
-                        .font(p.clock())
-                        .color(p.muted()),
-                ),
+            row().key("clock").gap(METER_GAP).center_y().child(
+                text(elapsed)
+                    .key("elapsed")
+                    .w(timer_text_width(seconds))
+                    .align(Align::End)
+                    .font(p.clock())
+                    .color(p.muted()),
+            ),
         )
-}
-
-/// The red dot before a recording's time.
-fn rec_dot(p: Paint) -> El {
-    el().key("rec-dot")
-        .size(REC_DOT, REC_DOT)
-        .radius(REC_DOT / 2.)
-        .fill(p.danger())
-        .a11y_hidden()
 }
 
 /// The open recording's rows: its header, Stop, any notice, optional Radar mute, and the copies.
@@ -1116,7 +1097,7 @@ pub(super) fn recording(p: Paint, capsule: &Capsule, shown: &Recording, held: Op
         let mut action_rows: Vec<El> = super::radar::mute_row(p, capsule, open)
             .into_iter()
             .collect();
-        action_rows.extend(copy_rows(p, capsule, true));
+        action_rows.extend(copy_rows(p, capsule, true, true));
         let rows_box = COPIES_HEIGHT + super::radar::mute_row_height();
         let rows = col()
             .key("rows")
@@ -1329,9 +1310,14 @@ pub(super) fn agent_prompt(hex: &str, id: &str, title: &str, recording: Option<u
 /// stays at its largest, and only the `.hit()` pill takes the pointer.
 pub(super) fn recording_window_size(open: Option<f32>, shown: Option<&Recording>) -> (f32, f32) {
     if cfg!(target_os = "windows") {
-        match open {
+        let (w, h) = match open {
             Some(foot) => open_window(shown, foot),
             None => rest_window(shown),
+        };
+        if crate::labs::meeting_radar() {
+            (w.max(RECORDING_WINDOW.0), h + super::radar::WINDOW_EXTRA)
+        } else {
+            (w, h)
         }
     } else {
         RECORDING_WINDOW
@@ -1524,8 +1510,6 @@ mod tests {
         // The 150 pt pill (its field and the time) and its inset.
         assert_eq!(rest(), (158., 44.));
         assert_eq!(open(), (260., 184.));
-        // With words, the foot is their last lines.
-        assert_eq!(open_window(None, peek::PEEK_FOOT), (260., 216.));
         // The discard question fits inside the open window.
         assert!(CONFIRM_HEIGHT + 2. * CAPSULE_INSET <= open().1);
         // "Started automatically" waits for the open panel: the resting pill

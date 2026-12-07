@@ -283,7 +283,7 @@ pub(super) fn handle_chunk(
         return;
     }
     let chunk_len = chunk.samples.len();
-    if !crate::transcription::gguf_session::chunk_may_hold_speech(&chunk.samples) {
+    if !worth_decoding(&chunk.samples) {
         entry.covered_samples += chunk_len;
         return;
     }
@@ -339,6 +339,26 @@ pub(super) fn take_usable(
         return Err("pre-encoded pause chunks did not cover the sealed prefix");
     }
     Ok(entry.texts)
+}
+
+/// Whether a pause chunk or the tail after the last one goes to the decoder.
+/// The speech detector alone misses short, soft last words ("they can't
+/// be", "way too token heavy") on a few hundred milliseconds of audio, and a
+/// skipped tail drops them from the dictation. Audio with any frame at
+/// speech level is decoded; only a piece that is quiet by both measures is
+/// skipped.
+fn worth_decoding(samples: &[f32]) -> bool {
+    crate::transcription::gguf_session::chunk_may_hold_speech(samples) || speech_level(samples)
+}
+
+/// Whether any frame rises to speech over the piece's own noise floor.
+fn speech_level(samples: &[f32]) -> bool {
+    let mut frames = SpeechFrames::default();
+    samples
+        .as_chunks::<FRAME_SAMPLES>()
+        .0
+        .iter()
+        .any(|frame| frames.classify(frame).speech)
 }
 
 /// Trims excess leading silence before the first non-quiet frame down to
@@ -477,7 +497,7 @@ impl Worker {
         let tail = clip[finish.sealed_end..].to_vec();
         let chunks = prefix.len();
         let tail_ms = tail.len() / 16;
-        if tail.is_empty() || !crate::transcription::gguf_session::chunk_may_hold_speech(&tail) {
+        if tail.is_empty() || !worth_decoding(&tail) {
             let text = join_transcripts(prefix, "", &terms);
             let finish_ms = started.elapsed().as_millis() as u64;
             tracing::info!(
@@ -1041,5 +1061,21 @@ mod tests {
         assert_eq!(trim_trailing_silence(quiet.clone()), quiet);
         let speech = utterance(&[(1_000, 0)], -70.0);
         assert_eq!(trim_trailing_silence(speech.clone()), speech);
+    }
+
+    #[test]
+    fn a_last_word_the_detector_misses_is_still_decoded() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
+        let mut seed = 5;
+        // The pause the cut sat in, then a short soft word, then the release tail.
+        let mut tail = noise(300, -60.0, &mut seed);
+        tail.extend(noise(250, -30.0, &mut seed));
+        tail.extend(noise(200, -60.0, &mut seed));
+        assert!(worth_decoding(&tail));
+        // Room noise alone the detector hears nothing in stays skipped.
+        assert!(!worth_decoding(&noise(800, -60.0, &mut seed)));
+        let _detector = crate::transcription::speech_detector::override_for_test(Some(true));
+        assert!(worth_decoding(&noise(800, -60.0, &mut seed)));
     }
 }

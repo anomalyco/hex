@@ -114,15 +114,18 @@ impl ProcessTapSource {
         let initial_device = match &scope {
             Scope::All => default_output_device_id(),
             Scope::Output(uid) => output_device_id_for_uid(uid),
-            Scope::App(_) => None,
+            Scope::App(_) => default_output_device_id(),
         };
         let signal = ListenerSignal::new();
         let wake_signal = Arc::clone(&signal);
         crate::meeting::radar::set_playback_waker(Some(Arc::new(move || {
             wake_signal.notify(ListenerKind::PlaybackState);
         })));
-        let listeners =
-            RouteListeners::new(Arc::clone(&signal), scope == Scope::All, initial_device);
+        let listeners = RouteListeners::new(
+            Arc::clone(&signal),
+            !matches!(scope, Scope::Output(_)),
+            initial_device,
+        );
         let mut source = Self {
             output_uid: (scope == Scope::All).then(default_output_uid).flatten(),
             scope,
@@ -169,7 +172,7 @@ impl ProcessTapSource {
         match &self.scope {
             Scope::All => default_output_device_id(),
             Scope::Output(uid) => output_device_id_for_uid(uid),
-            Scope::App(_) => None,
+            Scope::App(_) => default_output_device_id(),
         }
     }
 
@@ -350,7 +353,8 @@ impl ProcessTapSource {
                 Ok(())
             }
             Scope::Output(_) => self.sync_chosen_source(sink, events.device_changed),
-            Scope::App(_) => self.sync_chosen_source(sink, false),
+            Scope::App(_) => self
+                .sync_chosen_source(sink, events.device_changed || events.default_output_changed),
         }
     }
 
@@ -474,6 +478,9 @@ impl LiveSource for ProcessTapSource {
                 let Some(resample) = self.resample.as_mut() else {
                     return Err("system audio tap has no resampler".into());
                 };
+                if self.drain_buf.iter().any(|sample| *sample != 0.0) {
+                    self.tap_failures.store(0, Ordering::Relaxed);
+                }
                 sink.send(SAMPLE_RATE, resample.push(&self.drain_buf), None);
             }
         }
@@ -486,7 +493,6 @@ impl LiveSource for ProcessTapSource {
         if callbacks != self.seen_callbacks {
             self.seen_callbacks = callbacks;
             self.watchdog.note_callback(after);
-            self.tap_failures.store(0, Ordering::Relaxed);
         } else if self.watchdog.needs_activity_check(after) {
             let output_running = self.playing_now(after);
             match self

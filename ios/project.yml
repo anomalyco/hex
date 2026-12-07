@@ -8,7 +8,10 @@ options:
 packages:
   FluidAudio:
     url: https://github.com/FluidInference/FluidAudio.git
-    exactVersion: 0.15.5
+    exactVersion: 0.18.5
+    # ASR/VAD only: omit FluidAudio's TTS (and its GPL/CC-BY-SA G2P bundle), Diarizer and
+    # NemoTextProcessing binary target so HEX and HEXKeyboard stay lean.
+    traits: []
 settings:
   base:
     DEVELOPMENT_TEAM: 5NZ4Q7NXJ4

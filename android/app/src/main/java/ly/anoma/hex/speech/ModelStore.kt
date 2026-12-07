@@ -296,7 +296,7 @@ internal class ModelStore private constructor(private val name: String, private 
     private fun open(from: Long): HttpsURLConnection? {
         var target = URL(url)
         repeat(6) {
-            val host = target.host.lowercase()
+            val host = target.host.lowercase(java.util.Locale.ROOT)
             if (target.protocol != "https" || target.userInfo != null || target.port !in listOf(-1, 443) ||
                 !(host == "huggingface.co" || host.endsWith(".cdn.hf.co") || host == "cas-bridge.xethub.hf.co")) throw Failure(Problem.Server)
             val http = target.openConnection() as HttpsURLConnection

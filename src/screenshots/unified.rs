@@ -30,55 +30,59 @@ pub(super) fn open_record() -> bool {
 /// Stages picker session `id` on the main thread, transitioning `FRONT` from
 /// `PickerAsking` to `PickerReady` at the moment the session configures so keys
 /// and Shift cannot fire against an invisible picker.
-pub(super) fn stage_session(id: u64) {
+pub(super) fn stage_session(id: u64, opened: std::time::Instant, fast_path: bool) {
     let Some(overlays) = super::OVERLAYS.get() else {
         return;
     };
-    overlays.picker.open_session_with(id, move || {
-        let mut state = super::front();
-        let is_unified = crate::labs::unified_capture();
-        let annotate = can_capture();
-        let PermissionOutcome::Allowed(intent) =
-            state.picker_permission(id, true, is_unified, annotate)
-        else {
-            return None;
-        };
-        super::shift::set_dragging(false);
-        let (bar, screen_label) = if is_unified {
-            let settings = crate::app_settings::screenshot_settings();
-            super::shift::arm(super::normalized_flags());
-            (
-                Some(Bar {
-                    purpose: if annotate {
-                        intent.purpose
-                    } else {
-                        Purpose::Shot
+    overlays
+        .picker
+        .open_session_with(id, opened, fast_path, move || {
+            let mut state = super::front();
+            let is_unified = crate::labs::unified_capture();
+            let annotate = can_capture();
+            let PermissionOutcome::Allowed(intent) =
+                state.picker_permission(id, true, is_unified, annotate)
+            else {
+                return None;
+            };
+            super::shift::set_dragging(false);
+            let (bar, screen_label) = if is_unified {
+                let settings = crate::app_settings::screenshot_settings();
+                super::shift::arm(super::normalized_flags());
+                (
+                    Some(Bar {
+                        purpose: if annotate {
+                            intent.purpose
+                        } else {
+                            Purpose::Shot
+                        },
+                        annotate,
+                        microphone: settings.record_microphone,
+                        microphones: None,
+                        load_microphones: super::toolbar::microphones,
+                        system_audio: settings.record_system_audio,
+                        over: false,
+                        act,
+                    }),
+                    crate::desktop::i18n::tr("Full screen"),
+                )
+            } else {
+                (
+                    None,
+                    match intent.purpose {
+                        Purpose::Record => {
+                            crate::desktop::i18n::tr("Full screen · Click to record")
+                        }
+                        Purpose::Shot => crate::desktop::i18n::tr("Full screen · Click to capture"),
                     },
-                    annotate,
-                    microphone: settings.record_microphone,
-                    microphones: None,
-                    load_microphones: super::toolbar::microphones,
-                    system_audio: settings.record_system_audio,
-                    over: false,
-                    act,
-                }),
-                crate::desktop::i18n::tr("Full screen"),
-            )
-        } else {
-            (
-                None,
-                match intent.purpose {
-                    Purpose::Record => crate::desktop::i18n::tr("Full screen · Click to record"),
-                    Purpose::Shot => crate::desktop::i18n::tr("Full screen · Click to capture"),
-                },
-            )
-        };
-        drop(state);
-        if is_unified && annotate {
-            spawn_microphone_load(id);
-        }
-        Some((intent.mode.into_mode(), screen_label, bar))
-    });
+                )
+            };
+            drop(state);
+            if is_unified && annotate {
+                spawn_microphone_load(id);
+            }
+            Some((intent.mode.into_mode(), screen_label, bar))
+        });
 }
 
 pub(super) fn spawn_microphone_load(id: u64) {

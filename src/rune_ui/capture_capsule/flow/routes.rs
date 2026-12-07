@@ -268,9 +268,9 @@ mod tests {
                 site: None,
                 by: AutoSendBy::Rule,
             }),
-            2.0,
+            send_hold_s() / 2.0,
         );
-        let Pres::Done(done) = flow.pres(2.0) else {
+        let Pres::Done(done) = flow.pres(send_hold_s() / 2.0) else {
             panic!("missing capsule");
         };
         assert_eq!(done.countdown, Some(send_hold_s()));

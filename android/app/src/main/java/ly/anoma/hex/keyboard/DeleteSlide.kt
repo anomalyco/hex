@@ -23,16 +23,20 @@ internal class DeleteGesture(private val start: Float, private val step: Float, 
 
 /** Selects whole words back from the cursor while a delete slide runs. Words are what Option-Delete
  * takes on a Mac: the spaces and punctuation before the cursor go with the word in front of them. */
-internal class DeleteSlide(private val target: KeyboardTextTarget, private val cursor: Int, before: String) {
+internal class DeleteSlide(private val target: KeyboardTextTarget, cursor: Int, before: String) {
+    private val anchor = maxOf(0, cursor, before.length)
     private val lengths = wordLengths(before)
     var words = 0
         private set
 
-    fun select(count: Int) {
+    /** Selects [count] words back from the cursor; true when the number of selected words changed. */
+    fun select(count: Int): Boolean {
         val next = count.coerceIn(0, lengths.size)
-        if (next == words) return
+        if (next == words) return false
         words = next
-        target.setSelection(if (next == 0) cursor else cursor - lengths[next - 1], cursor)
+        val from = if (next == 0) anchor else (anchor - lengths[next - 1]).coerceIn(0, anchor)
+        target.setSelection(from, anchor)
+        return true
     }
 
     companion object {

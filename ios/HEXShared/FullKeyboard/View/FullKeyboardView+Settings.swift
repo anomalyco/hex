@@ -70,6 +70,18 @@ extension FullKeyboardView {
         setNeedsLayout()
     }
 
+    /// Settings › Labs › Smart context autocorrect: while its switch is on, on an iPhone that
+    /// runs it, the keys read the neural typing model (which answers only once the keyboard
+    /// has loaded it: `KeyboardNeuralLM`). Off, they type as they always did and the model
+    /// is let go.
+    func syncSmartContext(_ settings: FullKeyboardSettings) {
+        let model: KeyboardNeuralLM? = settings.smartContextAutocorrect && TypingLMHardwareGate.isEligible() ? .shared : nil
+        guard engine.autocorrect.typingLM !== model else { return }
+        engine.autocorrect.typingLM = model
+        if model == nil { KeyboardNeuralLM.shared.unload() }
+        engine.refreshSuggestions()
+    }
+
     func syncEmojiShortcodes() {
         emojiShortcodesEnabled = FullKeyboardSettings().emojiShortcodes
         engine.emojiShortcode = emojiShortcodesEnabled
@@ -96,6 +108,8 @@ extension FullKeyboardView {
             if engine.adaptiveTouch !== adaptive {
                 engine.adaptiveTouch = adaptive
             }
+            engine.adaptiveHitTest = kbSettings.adaptiveTouchHitTest
+            syncSmartContext(kbSettings)
             engine.korean.isEnabled = kbSettings.koreanKeyboard
             engine.showsKeyPopups = kbSettings.keyPopups
             StripMotion.animatesSuggestions = kbSettings.animateSuggestions
@@ -171,10 +185,15 @@ extension FullKeyboardView {
     }
 
     func syncSpatialAutocorrect() {
+        engine.performBatchUpdates { syncSpatialAutocorrectModels() }
+    }
+
+    private func syncSpatialAutocorrectModels() {
         let settings = FullKeyboardSettings()
         let words = settings.typingModel(for: engine.language)
         if engine.letterOdds !== words {
             engine.letterOdds = words
+            engine.refreshSuggestions()
         }
         let model = settings.spatialAutocorrect ? words : nil
         if engine.autocorrect.decoder?.model !== model {

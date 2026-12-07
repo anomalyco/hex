@@ -1,7 +1,10 @@
 package ly.anoma.hex.typing
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.security.MessageDigest
+import java.util.Base64
+import java.util.Locale
 import ly.anoma.hex.keyboard.HeldDeleteWords
 import ly.anoma.hex.keyboard.HoldDelay
 import ly.anoma.hex.keyboard.KeyClick
@@ -10,8 +13,8 @@ import ly.anoma.hex.keyboard.KeyboardHeight
 import ly.anoma.hex.keyboard.KeyColor
 import ly.anoma.hex.speech.Spoken
 
-internal class TypingPreferences(context: Context) {
-    private val prefs = context.getSharedPreferences("typing", Context.MODE_PRIVATE)
+internal class TypingPreferences(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences("typing", Context.MODE_PRIVATE))
     var layout: Spoken?
         get() = Spoken.matching(prefs.getString("layout", null))
         set(value) { prefs.edit().putString("layout", value?.layoutCode).apply() }
@@ -120,6 +123,11 @@ internal class TypingPreferences(context: Context) {
     var holdClick: Boolean
         get() = prefs.getBoolean(HOLD_CLICK, false)
         set(value) { prefs.edit().putBoolean(HOLD_CLICK, value).apply() }
+    /** Labs › Keyboard › Tick while sliding: with Haptics on, a space bar slide (or the Hold space trackpad) ticks for
+     * each character the cursor moves, and a Delete slide for each word its selection gains or loses (#3453). Off by default. */
+    var slideTicks: Boolean
+        get() = prefs.getBoolean(SLIDE_TICKS, false)
+        set(value) { prefs.edit().putBoolean(SLIDE_TICKS, value).apply() }
     /** Labs › Keyboard › Closing quotes take the space: a " or ” typed while a quote is open in the paragraph takes
      * the space before it, however it got there (#3001). Off by default. */
     var closingQuoteTakesSpace: Boolean
@@ -253,9 +261,9 @@ internal class TypingPreferences(context: Context) {
     private fun pair(language: String, original: String, replacement: String): String {
         // A smart apostrophe counts as the straight one it replaces, so rejecting a fix twice still
         // blocks it when the keyboard inserts the fix's curly spelling.
-        val bytes = (language + "\u0000" + original.lowercase().replace('\u2019', '\'') + "\u0000" +
-            replacement.lowercase().replace('\u2019', '\'')).toByteArray()
-        return android.util.Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes), android.util.Base64.NO_WRAP)
+        val bytes = (language + "\u0000" + original.lowercase(Locale.ROOT).replace('\u2019', '\'') + "\u0000" +
+            replacement.lowercase(Locale.ROOT).replace('\u2019', '\'')).toByteArray()
+        return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
     }
     fun blocked(language: String, original: String, replacement: String) =
         prefs.getInt(pair(language, original, replacement), 0) >= 2
@@ -280,6 +288,7 @@ internal class TypingPreferences(context: Context) {
         const val MARKS_TAKE_FIX_SPACE = "marksTakeFixSpace"
         const val MARKS_KEEP_SPACE = "marksKeepSpace"
         const val HOLD_CLICK = "holdClick"
+        const val SLIDE_TICKS = "slideTicks"
         const val CLOSING_QUOTE_TAKES_SPACE = "closingQuoteTakesSpace"
         const val SWIFTKEY_LAYOUT = "swiftKeyLayout"
         const val COMPACT_GERMAN = "compactGerman"

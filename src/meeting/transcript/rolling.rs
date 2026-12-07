@@ -411,7 +411,11 @@ pub(super) fn run_rolling(
     let complete = |track: Option<RollingTrack>, index: usize| {
         track
             .filter(|track| {
-                !track.failed && !model_failed && !incomplete[index].load(Ordering::Relaxed)
+                pending.is_empty()
+                    && !crate::desktop::process_exit::quitting()
+                    && !track.failed
+                    && !model_failed
+                    && !incomplete[index].load(Ordering::Relaxed)
             })
             .map(|track| track.transcript)
     };

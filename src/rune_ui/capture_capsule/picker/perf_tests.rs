@@ -131,6 +131,7 @@ fn overlay_profile_bar_poll() {
     );
     let mut samples = Vec::new();
     let mut measurements = 0;
+    state.dock_bar();
     for _ in 0..9 {
         surface::take_measurements();
         let start = Instant::now();
@@ -144,6 +145,10 @@ fn overlay_profile_bar_poll() {
     eprintln!(
         "METRIC overlay.dock_poll_us p50={:.3} p10={:.3} p90={:.3} max={:.3} measurements={measurements}",
         samples[4], samples[0], samples[7], samples[8]
+    );
+    assert_eq!(
+        measurements, 0,
+        "an unchanged bar must not reshape its labels"
     );
 }
 

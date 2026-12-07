@@ -333,13 +333,16 @@ with that switch's name. `inspect [<capture>]` prints `summary.md`; `--marks`
 prints one line per mark (`#2 ✎② 0:09 circled · m2`), or `No marks`; `--json`
 prints `annotation.json` (or legacy `scrawl.json`) pretty, or with `--marks` the marks as a JSON array.
 `zoom [<capture>] (--at <M:SS|secs|phrase> | --mark <n|id> [--frame N])
-[--span secs] [--frames N] [--full]` writes a dense sheet of frames around
+[--span secs] [--frames N] [--full] [--json]` writes a dense sheet of frames around
 that moment into `<bundle>/zoom/` and prints its path, `0:09.500 → 0:11.500,
 12 frames: #1 0:09.500, …`, and `Said: “…”` when anything was said over the
 window; for a mark it prints the mark's line first. `frames [<capture>]
---from <M:SS|secs> --to <M:SS|secs> [--fps 4]` writes one PNG per frame into
+--from <M:SS|secs> --to <M:SS|secs> [--fps 4] [--json]` writes one PNG per frame into
 `<bundle>/zoom/range-*/`, clamped to the recording's length and at most 240
-frames a call, and prints each path. `skill` prints the
+frames a call, and prints each path. With `--json`, `zoom` prints one object
+(`path`, `from_ms`, `to_ms`, `cells` of `index`/`time_ms`/`time`, `said`, and
+`mark` as `inspect --marks --json` gives it or `null`) and `frames` prints
+`from_ms`, `to_ms`, `fps`, and `paths`; without it the text is unchanged. `skill` prints the
 [`hex-annotate`](../skills/hex-annotate/SKILL.md) skill this Hex ships: the
 same guide the Annotate pane's Agents section writes into a coding agent's
 folder while Labs › Install agent skill from Annotate is on.
@@ -362,8 +365,13 @@ starts a new recording.
 meeting, the id `meeting.id` in `hex status --json` and `hex meetings list
 --json` print: a different meeting recording, or one still starting (it has no
 id yet), is left running and the stop answers `meeting-mismatch` (exit 1), so a
-caller's late stop never ends the next meeting. Without `--id` it stops
-whatever is recording, as before.
+caller's late stop never ends the next meeting. The recorder checks the id
+again when it stops, so a meeting that ends and is followed by another between
+the two checks keeps the new one running. Without `--id` it stops
+whatever is recording, as before. A `meetings record` reply sent once the
+recording has started carries that id as `"id"` (`--json`), ready for
+`meetings stop --id`; the reply sent after 8 s without a confirmed recording
+has no `"id"`.
 
 `meetings delete <id>` is the Meetings pane's Delete, carried out by the
 running Hex on every OS: it moves the meeting's exported Markdown, any
@@ -544,7 +552,8 @@ it sends the WAV itself to `POST /transcriptions` (see Transport above).
 Replies are tagged by `status`:
 
 ```json
-{"version": 6, "status": "done", "message": "Recording “Design sync”; …", "changed": true}
+{"version": 6, "status": "done", "message": "Recording “Design sync”; …", "changed": true,
+  "id": "1790000500000-1002"}
 {"version": 6, "status": "error", "code": "feature-off", "message": "Meetings are off; …"}
 {"version": 6, "status": "settings", "settings": [{"key": "sound_effects", "value": true,
   "kind": "bool", "writable": true, "about": "Play recording and error tones"}]}
@@ -611,6 +620,9 @@ meeting.state       idle | starting | recording | stopping | transcribing
 meeting.id          the recording's meeting id while recording or stopping (and, with Labs ›
                     Meeting events for other apps on, while transcribing), else null;
                     older Hex omits it
+meeting.started_at_ms  Unix epoch milliseconds the recording started, the same on every poll,
+                    while recording or stopping with Labs › Meeting status in the API on;
+                    absent otherwise
 meeting.transcription  {"transcribed_ms", "total_ms"} while transcribing with Labs › Meeting
                     status in the API on and audio left to read; absent otherwise
 model               the saved selection; installed is about that model
@@ -806,7 +818,8 @@ support this lab.
 - `meetings.audio_retention` is `day`, `week`, `month`, `forever`, or `none`
   (the default; Meetings › Settings › After a meeting › Keep audio). A
   finished meeting's WAVs move to the Trash on that window while its
-  transcript, notes, summary, and Markdown stay; `none` follows
+  transcript, notes, summary, and Markdown stay; a meeting whose final
+  transcript is missing keeps its WAVs. `none` follows
   `meetings.retention`.
 - `transcription.model` and `transcription.language` are read-only here: use
   `hex model use`. `transcription_recents` and `meetings.calendar.connected`

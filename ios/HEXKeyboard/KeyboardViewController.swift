@@ -86,7 +86,7 @@ final class KeyboardViewController: UIInputViewController {
     private lazy var barHaptics = UIImpactFeedbackGenerator(style: FullKeyboardView.keyTickStyle(hapticStrength))
     private var barCoreHaptics: CoreHapticsKeyTickDriver?
     /// Settings › Labs › Steadier key haptics as of the last bridge sync.
-    private var usesCoreHapticsKeyTicks = false
+    private var usesCoreHapticsKeyTicks = true
     /// Settings › Keyboard › Strength as of the last bridge sync.
     private var hapticStrength = KeyHapticStrength.light {
         didSet {
@@ -253,6 +253,7 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillDisappear(animated)
         bridge.recordKeyboardHidden(at: Date().timeIntervalSince1970)
         switchGuess.keyboardHid(in: currentDocument, at: Date().timeIntervalSince1970)
+        KeyboardNeuralLM.shared.clearPrefetch()
         autoStartPending = false
         isRetired = false
         if dictationEdits.isTracking { dictationEdits.finish(editContext) }
@@ -287,6 +288,8 @@ final class KeyboardViewController: UIInputViewController {
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         memoryWarned = true
+        // First: it is the cheapest of the keyboard's models to load again.
+        KeyboardNeuralLM.shared.handleMemoryWarning()
         fullKeyboard?.handleMemoryWarning()
         barCoreHaptics?.tearDown()
         barCoreHaptics = nil
@@ -378,6 +381,7 @@ final class KeyboardViewController: UIInputViewController {
     private func beginTypingLogSession(trigger: String) {
         guard let log = TypingLogger.sharedIfEnabled() else {
             typingLog = nil
+            TypingLogger.observeTypingModel(nil, on: .shared)
             return
         }
         typingLog = log
@@ -387,6 +391,7 @@ final class KeyboardViewController: UIInputViewController {
         let traits = TypingLogTraits(textDocumentProxy, document: TypingLogTraits.documentIdentifier(of: textDocumentProxy))
         typingLogTraits = traits
         log.beginSession(typingLogSessionInfo(trigger: trigger, traits: traits))
+        TypingLogger.observeTypingModel(log, on: .shared)
         attachTypingLog()
     }
 
@@ -396,6 +401,7 @@ final class KeyboardViewController: UIInputViewController {
         pendingHostContext?.cancel()
         pendingHostContext = nil
         guard let log = typingLog else { return }
+        TypingLogger.observeTypingModel(nil, on: .shared)
         if logDictationEdits.isTracking { logDictationEdits.finish(context) }
         fullKeyboard?.typingLog = nil
         log.endSession(reason: reason)
@@ -468,6 +474,8 @@ final class KeyboardViewController: UIInputViewController {
         let bundle = Bundle.main.infoDictionary
         let orientation = fullKeyboard?.orientation ?? FullKeyboardView.orientation(for: traitCollection)
         let dark = textDocumentProxy.keyboardAppearance == .dark || traitCollection.userInterfaceStyle == .dark
+        let kbSettings = FullKeyboardSettings()
+        let adaptiveActive = fullKeyboard?.engine.adaptiveTouch?.isActive ?? AdaptiveTouch.current?.isActive ?? false
         return TypingLogSessionInfo(
             trigger: trigger,
             surface: fullKeyboard == nil ? "bar" : "full",
@@ -486,20 +494,28 @@ final class KeyboardViewController: UIInputViewController {
             inputMode: textDocumentProxy.documentInputMode?.primaryLanguage,
             fullAccess: hasFullAccess,
             settings: [
-                TypingLogField("autocorrect", .bool(FullKeyboardSettings().autocorrect)),
-                TypingLogField("spatialAutocorrect", .bool(FullKeyboardSettings().spatialAutocorrect)),
-                TypingLogField("swipeTyping", .bool(FullKeyboardSettings().swipeTyping)),
-                TypingLogField("emoji", .bool(FullKeyboardSettings().emojiKey)),
-                TypingLogField("emojiSuggestions", .bool(FullKeyboardSettings().emojiSuggestions)),
-                TypingLogField("key_popups", .bool(FullKeyboardSettings().keyPopups)),
-                TypingLogField("haptics", .bool(FullKeyboardSettings().haptics)),
+                TypingLogField("autocorrect", .bool(kbSettings.autocorrect)),
+                TypingLogField("spatialAutocorrect", .bool(kbSettings.spatialAutocorrect)),
+                TypingLogField("swipeTyping", .bool(kbSettings.swipeTyping)),
+                TypingLogField("emoji", .bool(kbSettings.emojiKey)),
+                TypingLogField("emojiSuggestions", .bool(kbSettings.emojiSuggestions)),
+                TypingLogField("key_popups", .bool(kbSettings.keyPopups)),
+                TypingLogField("haptics", .bool(kbSettings.haptics)),
                 TypingLogField("learnHowIType", .bool(TypingJournalSettings().isEnabled)),
                 TypingLogField("cleanupTagger", .bool(CleanupTaggerSettings().isEnabled)),
                 TypingLogField("hexKeyPlacement", .string(HexKeyPlacement.current.rawValue)),
                 TypingLogField("keyboardLayout", .string(fullKeyboard?.engine.language.rawValue ?? "")),
                 TypingLogField("dictationLanguage", .string(LanguageSettings().dictationLanguage ?? "automatic")),
                 TypingLogField("style", .string(bridge.style.rawValue)),
-            ]
+            ] + TypingLogSessionInfo.adaptiveAndSmartContextSettings(
+                adaptiveTouch: AdaptiveTouchSettings().isEnabled(fullAccess: hasFullAccess),
+                adaptiveTouchActive: adaptiveActive,
+                adaptiveTouchHitTest: kbSettings.adaptiveTouchHitTest,
+                smartContextAutocorrect: kbSettings.smartContextAutocorrect,
+                smartContextModelInstalled: TypingLMModelStore.installed() != nil,
+                smartContextEligible: TypingLMHardwareGate.isEligible(),
+                smartContextStatus: KeyboardNeuralLM.shared.status
+            )
         )
     }
 
@@ -959,7 +975,10 @@ final class KeyboardViewController: UIInputViewController {
             }
             fullKeyboard?.syncSettings()
             syncTypingLogEnabled()
+            syncTypingLM(shown: isShown, memoryWarned: memoryWarned)
         }
+        // The keyboard's own dictation is over: a typing model set aside for it comes back.
+        if !localDictation.isActive { KeyboardNeuralLM.shared.resumeAfterDictation(memoryWarned: memoryWarned) }
         let effectiveFullAccess = dictationAccess(now: now)
         syncLocalDictationAvailability(access: effectiveFullAccess)
 
@@ -1284,6 +1303,8 @@ final class KeyboardViewController: UIInputViewController {
         localDictationAvailable = available
         viewModel.onLocalDictateTap = available ? { [weak self] in
             guard let self else { return }
+            // Where the keyboard's memory is tight, the typing model makes room for dictation.
+            KeyboardNeuralLM.shared.yieldForDictation()
             self.localDictation.start(
                 in: self.view,
                 microphone: self.bridge.microphone,

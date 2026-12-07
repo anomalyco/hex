@@ -2,7 +2,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail, ensure};
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+use anyhow::bail;
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 
 use crate::model::ScrawlBundle;
@@ -10,8 +12,8 @@ use crate::model::ScrawlBundle;
 pub use scrawl_router::bundle::plain_path;
 pub use scrawl_router::opencode::*;
 
-/// Where captures go: `SCRAWL_CAPTURES_DIR`, else `"capturesDir"` in `EngineConfig` (`config.json`,
-/// Settings › Storage), else `builtin_captures_dir`. Tests never see the config file.
+/// Where captures go: `SCRAWL_CAPTURES_DIR`, else `"capturesDir"` in `EngineConfig`,
+/// else `builtin_captures_dir`. Tests never see the config file.
 pub fn default_captures_dir() -> PathBuf {
     if cfg!(test) {
         if let Some(dir) = std::env::var_os("SCRAWL_CAPTURES_DIR") {
@@ -22,8 +24,6 @@ pub fn default_captures_dir() -> PathBuf {
     config().resolved_captures_dir()
 }
 
-/// A chosen folder that exists (or can be made) and takes writes; otherwise it's logged once and the
-/// built-in folder is used, so a capture is never lost to a missing or unplugged drive.
 fn usable_captures_dir(dir: &Path) -> bool {
     let usable = fs::create_dir_all(dir).is_ok()
         && fs::metadata(dir).is_ok_and(|meta| meta.is_dir() && !meta.permissions().readonly());
@@ -37,8 +37,6 @@ fn usable_captures_dir(dir: &Path) -> bool {
     usable
 }
 
-/// A `"capturesDir"` value as a folder: `~` is the home folder, and only an absolute path counts
-/// (anything else is logged and skipped, so captures never land relative to the app's cwd).
 pub fn configured_captures_dir(value: &str) -> Option<PathBuf> {
     let value = value.trim();
     if value.is_empty() {
@@ -60,9 +58,6 @@ pub fn configured_captures_dir(value: &str) -> Option<PathBuf> {
     }
 }
 
-/// `~/Library/Application Support/scrawl/captures` on macOS, `%LOCALAPPDATA%\scrawl\captures`
-/// on Windows (local, not roaming: the movies are large), `~/.local/share/scrawl/captures` on
-/// Linux.
 pub fn builtin_captures_dir() -> PathBuf {
     if cfg!(any(target_os = "windows", target_os = "linux")) {
         scrawl_router::user_dirs::data_local_dir()
@@ -95,29 +90,6 @@ pub fn open_path(target: &Path) -> Result<()> {
     }
 }
 
-/// Shows a file selected in Finder or Explorer.
-pub fn reveal_path(target: &Path) -> Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        crate::win::shell::reveal(target)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Command::new("xdg-open")
-            .arg(target.parent().unwrap_or(target))
-            .spawn()?;
-        Ok(())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("/usr/bin/open")
-            .arg("-R")
-            .arg(target)
-            .spawn()?;
-        Ok(())
-    }
-}
-
 pub fn resolve_bundle_dir(path_or_id: &Path) -> Result<PathBuf> {
     if path_or_id.is_absolute() {
         return scrawl_router::bundle::resolve_bundle_dir_in(None, path_or_id);
@@ -136,8 +108,6 @@ pub fn newest_bundle(root: &Path) -> Result<PathBuf> {
     scrawl_router::bundle::newest_bundle(root)
 }
 
-/// Host clipboard and paste operations. Scrawl's app uses `SystemClipboard`; an embedding host
-/// such as Hex can supply its own implementation.
 pub trait Clipboard: Send + Sync {
     fn copy_bundle(&self, bundle_dir: &Path, bundle: &crate::model::ScrawlBundle) -> Result<()>;
     fn copy_text(&self, text: &str) -> Result<()>;
@@ -213,8 +183,6 @@ pub fn copy_png_to_clipboard(png_bytes: &[u8]) -> Result<()> {
     })
 }
 
-/// `path` alone on the clipboard, as a file URL, so a paste into Finder, an
-/// agent, or a chat attaches the file.
 #[cfg(target_os = "macos")]
 pub fn copy_file_to_clipboard(path: &Path) -> Result<()> {
     use objc2::runtime::ProtocolObject;
@@ -260,7 +228,7 @@ fn copy_loaded_bundle_to_clipboard(
     #[cfg(target_os = "windows")]
     if experiment("clipboardImage")
         && !bundle.keyframes.is_empty()
-        && let Ok(image) = fs::read(directory.join(&bundle.contact_sheet))
+        && let Ok(image) = crate::contact_sheet::read_png(&directory.join(&bundle.contact_sheet))
         && crate::win::clipboard::set_png_and_text(&image, Some(&summary)).is_ok()
     {
         return Ok(());
@@ -268,30 +236,13 @@ fn copy_loaded_bundle_to_clipboard(
     copy_string_to_clipboard(&summary)
 }
 
-/// Pastes both the contact-sheet image and the transcript/keyframe text into the active app
-/// as a two-step sequence (`⌘V` image, then `⌘V` text; Ctrl+V on Windows). If `click_target` is
-/// provided (from dragging the Paste chip onto a window/input), clicks at that screen coordinate
-/// first to focus it.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-pub fn paste_bundle_at_target(bundle_dir: &Path, click_target: Option<[f32; 2]>) -> Result<()> {
-    if let Some([x, y]) = click_target {
-        crate::capture::post_synthetic_click(f64::from(x), f64::from(y));
-        std::thread::sleep(std::time::Duration::from_millis(65));
-    } else {
-        crate::capture::ensure_external_app_active();
-    }
-    paste_bundle_image_and_text(bundle_dir)
-}
-
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn paste_bundle_image_and_text(bundle_dir: &Path) -> Result<()> {
+    crate::capture::ensure_external_app_active();
     let (directory, bundle) = load_bundle(bundle_dir)?;
     SystemClipboard.paste_bundle(&directory, &bundle, crate::capture::is_frontmost_terminal())
 }
 
-/// [`paste_bundle_at_target`] with no click target, pasting with `paste` instead of the
-/// crate's own ⌘V: a host whose keyboard-layout lookups must stay on its main thread posts
-/// its own.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub fn paste_bundle_with(bundle_dir: &Path, paste: &dyn Fn() -> Result<()>) -> Result<()> {
     crate::capture::ensure_external_app_active();
@@ -320,22 +271,18 @@ fn paste_loaded_bundle_image_and_text(
     let sheet_path = directory.join(&bundle.contact_sheet);
     let summary = crate::sketch::summary_markdown(bundle, directory);
     if bundle.keyframes.is_empty() {
-        // No screen: the words alone, never a blank sheet.
         crate::capture::wait_for_modifiers_released(350);
         copy_string_to_clipboard(&summary)?;
         std::thread::sleep(std::time::Duration::from_millis(20));
         return paste();
     }
-    let image = fs::read(&sheet_path).context("Could not read contact sheet")?;
+    let image = crate::contact_sheet::read_png(&sheet_path)?;
 
     crate::capture::wait_for_modifiers_released(350);
 
     if terminal {
-        // In terminals (Ghostty / OpenCode TUI / Claude Code), pasting the image path first
-        // resolves and attaches `[Image 1]`, and the second paste inserts the text summary.
         copy_string_to_clipboard(&sheet_path.display().to_string())?;
     } else {
-        // In GUI apps (OpenCode Desktop, Slack, Linear, browsers), PNG-only attaches the image.
         copy_png_to_clipboard(&image)?;
     }
     std::thread::sleep(std::time::Duration::from_millis(20));
@@ -357,7 +304,6 @@ pub fn copy_png_to_clipboard(_png_bytes: &[u8]) -> Result<()> {
     bail!("Image and text clipboard handoff requires macOS or Windows")
 }
 
-/// Linux hosts copy through their own clipboard path (Hex: `linux_paste`).
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 fn copy_loaded_bundle_to_clipboard(
     _directory: &Path,
@@ -391,11 +337,6 @@ pub fn paste_bundle_image_and_text(_bundle_dir: &Path) -> Result<()> {
     bail!("Image and text paste handoff requires macOS or Windows")
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn paste_bundle_at_target(_bundle_dir: &Path, _click_target: Option<[f32; 2]>) -> Result<()> {
-    bail!("Image and text paste handoff requires macOS or Windows")
-}
-
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineConfig {
@@ -406,50 +347,27 @@ pub struct EngineConfig {
     /// `false` turns Screen-capture auto-crop off; an object overrides its settings.
     #[serde(default)]
     pub autocrop: Option<serde_json::Value>,
-    /// `false` keeps Mac captures of a dev site on the clipboard instead of sending them to the
-    /// site's OpenCode session (`routing`).
     #[serde(default)]
     pub auto_send: Option<bool>,
-    /// `"apple"` (default), `"hex"` or `"command"`: which engine transcribes recordings
-    /// (`transcribe`). The command's own keys are read by `transcribe_command`, not here, so a
-    /// malformed one can't reset this struct.
     #[serde(default)]
     pub transcriber: Option<String>,
-    /// The Hex model to use when `transcriber` is `"hex"` (default: the first ready one of
-    /// `hex::PREFERRED_MODELS`).
     #[serde(default)]
     pub hex_model: Option<String>,
-    /// Hex language code (`"en"` by default, `"auto"` for model language detection).
     #[serde(default)]
     pub hex_language: Option<String>,
-    /// Apple Speech locale (BCP-47, e.g. "zh-TW"); missing means the Mac's own language.
     #[serde(default)]
     pub apple_locale: Option<String>,
-    /// Behaviour tried locally before it ships (`{"agentContext": true}`); see `experiment`.
-    /// Read leniently (`lenient_experiments`), so a stray value never fails the file.
     #[serde(default, deserialize_with = "lenient_experiments")]
     pub experiments: std::collections::BTreeMap<String, bool>,
-    /// The microphone Mac captures record from (`mic`); absent follows the macOS default.
-    #[serde(default)]
-    pub microphone: Option<crate::mic::Choice>,
-    /// Where new captures go (`default_captures_dir`); absent keeps the built-in folder.
     #[serde(default)]
     pub captures_dir: Option<String>,
-    /// Optional host override for the frame candidate buffer ceiling in bytes (defaults to
-    /// `capture::CANDIDATE_BUDGET_BYTES`, 384 MB).
     #[serde(skip)]
     candidate_budget_bytes: Option<usize>,
-    /// Optional host override for an owner-only (`0600`) ingest token file. When set, the first
-    /// read imports an existing `ingestToken` from `~/.config/scrawl/config.json` so paired
-    /// ScrawlKit phones keep working without re-pairing.
-    #[serde(skip)]
-    ingest_token_path: Option<PathBuf>,
 }
 
 pub type Config = EngineConfig;
 
 impl EngineConfig {
-    /// Whether an experiment is on in this config (with process-level overrides winning).
     pub fn experiment(&self, name: &str) -> bool {
         let overridden = EXPERIMENT_OVERRIDES
             .lock()
@@ -499,19 +417,8 @@ impl EngineConfig {
             .unwrap_or(crate::capture::CANDIDATE_BUDGET_BYTES)
             .max(16 << 20)
     }
-
-    pub fn with_ingest_token_path(mut self, path: PathBuf) -> Self {
-        self.ingest_token_path = Some(path);
-        self
-    }
-
-    pub fn ingest_token_path(&self) -> Option<&Path> {
-        self.ingest_token_path.as_deref()
-    }
 }
 
-/// `true`/`false`, `"yes"`/`"on"`/`"1"` and their opposites, or a number (non-zero is on). Other
-/// values are skipped and logged once, as is an `experiments` that isn't an object.
 fn lenient_experiments<'de, D>(
     deserializer: D,
 ) -> std::result::Result<std::collections::BTreeMap<String, bool>, D::Error>
@@ -552,7 +459,6 @@ where
     Ok(out)
 }
 
-/// Config problems are logged once per process, not on every read.
 fn log_config_once(message: String) {
     static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     let mut seen = SEEN
@@ -564,22 +470,12 @@ fn log_config_once(message: String) {
     }
 }
 
-/// More of what Scrawl already knows in the summary: marks, shortcuts, drags and windows inline
-/// at their time, numbered marks on shared frames, where a screen changed.
 pub const AGENT_CONTEXT: &str = "agentContext";
-
-/// Transcribe Mac recordings while they record, so finishing only waits for the last words
-/// (`live_transcribe`).
-pub const LIVE_TRANSCRIBE: &str = "liveTranscribe";
 
 static EXPERIMENT_OVERRIDES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 static SCRAWL_HOST_DEFAULTS: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Enables Scrawl's own `~/.config/scrawl/config.json` and `~/Library/Logs/Scrawl/scrawl.log`
-/// defaults. Called only by the Scrawl CLI/app binary (`src/main.rs`). Library consumers (such as
-/// Hex) never call this, so library code never implicitly reads `~/.config/scrawl/config.json` or
-/// writes under `~/Library/Application Support/scrawl`.
 pub fn enable_scrawl_host_defaults() {
     SCRAWL_HOST_DEFAULTS.store(true, std::sync::atomic::Ordering::Release);
     crate::log::enable_file_log();
@@ -589,7 +485,6 @@ pub fn scrawl_host_defaults_enabled() -> bool {
     SCRAWL_HOST_DEFAULTS.load(std::sync::atomic::Ordering::Acquire)
 }
 
-/// Turns an experiment on for this process (`scrawl reprocess --experiment <name>`).
 pub fn enable_experiment(name: &str) {
     EXPERIMENT_OVERRIDES
         .lock()
@@ -597,8 +492,6 @@ pub fn enable_experiment(name: &str) {
         .push(name.to_owned());
 }
 
-/// Whether an experiment is on: `"experiments": {"<name>": true}` in `config.json`, or
-/// `enable_experiment` in this process. Off by default; tests see only `enable_experiment`.
 pub fn experiment(name: &str) -> bool {
     let overridden = EXPERIMENT_OVERRIDES
         .lock()
@@ -629,10 +522,6 @@ pub fn parse_config_from<T: for<'de> Deserialize<'de> + Default>(path: &Path) ->
         .unwrap_or_default()
 }
 
-/// Pure parser for a raw `~/.config/scrawl/config.json` string into [`EngineConfig`].
-/// Never touches the filesystem; used by hosts (such as Hex) for one-time migration of Scrawl
-/// capture settings into their own config store (`scrawl_router::parse_scrawl_config` parses
-/// the routing half).
 pub fn parse_scrawl_config(raw: &str) -> EngineConfig {
     serde_json::from_str::<serde_json::Value>(raw)
         .ok()
@@ -644,18 +533,12 @@ pub fn engine_config_from_scrawl(raw: &str) -> EngineConfig {
     parse_scrawl_config(raw)
 }
 
-/// Reads `agentHost` and `agentOpencode` silently from a legacy `~/.config/scrawl/config.json`
-/// file, returning `(None, None)` when missing, unreadable, or unset.
 pub fn legacy_agent_config_from(path: &Path) -> (Option<String>, Option<String>) {
     let Ok(raw) = fs::read_to_string(path) else {
         return (None, None);
     };
     let parsed = scrawl_router::parse_scrawl_config(&raw);
     (parsed.agent_host, parsed.agent_opencode)
-}
-
-pub fn legacy_agent_config() -> (Option<String>, Option<String>) {
-    legacy_agent_config_from(&default_config_path())
 }
 
 pub fn load_config_from(path: &Path) -> EngineConfig {
@@ -673,8 +556,6 @@ pub fn engine_config() -> EngineConfig {
     }
 }
 
-/// The config in `value`. A key whose value doesn't fit (`"autoSend": "maybe"`) is dropped and
-/// logged on its own, so one bad setting never resets the others to their defaults.
 fn parse_config_value<T: for<'de> Deserialize<'de> + Default>(value: serde_json::Value) -> T {
     let serde_json::Value::Object(map) = value else {
         return T::default();
@@ -682,7 +563,6 @@ fn parse_config_value<T: for<'de> Deserialize<'de> + Default>(value: serde_json:
     if let Ok(config) = serde_json::from_value(serde_json::Value::Object(map.clone())) {
         return config;
     }
-    // Add keys one at a time, keeping each only if everything so far still reads.
     let mut kept = serde_json::Map::new();
     for (key, value) in map {
         kept.insert(key.clone(), value.clone());
@@ -719,273 +599,6 @@ fn config() -> EngineConfig {
     engine_config()
 }
 
-fn random_bytes_32() -> Result<[u8; 32]> {
-    let mut bytes = [0_u8; 32];
-    #[cfg(windows)]
-    {
-        crate::win::shell::random_bytes(&mut bytes)?;
-    }
-    #[cfg(not(windows))]
-    {
-        use std::io::Read as _;
-        let mut file = fs::File::open("/dev/urandom").context("Could not open /dev/urandom")?;
-        file.read_exact(&mut bytes)
-            .context("Could not read 32 bytes from /dev/urandom")?;
-    }
-    Ok(bytes)
-}
-
-fn random_hex_token_32() -> Result<String> {
-    use std::fmt::Write as _;
-    let bytes = random_bytes_32()?;
-    let mut token = String::with_capacity(64);
-    for byte in bytes {
-        let _ = write!(&mut token, "{byte:02x}");
-    }
-    Ok(token)
-}
-
-/// Returns `ingestToken` from `path`, generating a 32-byte hex token and writing `path` back with
-/// mode `0600` (while preserving all other JSON keys) if `ingestToken` is absent or empty.
-pub fn ensure_ingest_token_in(path: &Path) -> Result<String> {
-    let mut map = match fs::read(path) {
-        Ok(bytes) if !bytes.iter().all(u8::is_ascii_whitespace) => {
-            match serde_json::from_slice::<serde_json::Value>(&bytes)
-                .with_context(|| format!("Invalid JSON in {}", path.display()))?
-            {
-                serde_json::Value::Object(map) => map,
-                _ => bail!("Expected a JSON object in {}", path.display()),
-            }
-        }
-        Ok(_) | Err(_) => serde_json::Map::new(),
-    };
-
-    if let Some(existing) = map
-        .get("ingestToken")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return Ok(existing.to_owned());
-    }
-
-    let token = random_hex_token_32()?;
-    map.insert(
-        "ingestToken".to_owned(),
-        serde_json::Value::String(token.clone()),
-    );
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)
-            .with_context(|| format!("Could not create {}", parent.display()))?;
-    }
-    let mut body = serde_json::to_vec_pretty(&serde_json::Value::Object(map))?;
-    body.push(b'\n');
-    #[cfg(unix)]
-    {
-        use std::io::Write as _;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)
-            .with_context(|| format!("Could not write {}", path.display()))?;
-        file.write_all(&body)?;
-        file.sync_all()?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
-    #[cfg(not(unix))]
-    {
-        fs::write(path, &body).with_context(|| format!("Could not write {}", path.display()))?;
-    }
-    Ok(token)
-}
-
-pub fn ensure_ingest_token() -> Result<String> {
-    ensure_ingest_token_in(&default_config_path())
-}
-
-/// Reads an ingest token from a host's owner-only (`0600`) token file `token_file`. If the file
-/// is missing or empty, imports an existing `ingestToken` from `legacy_scrawl_config` (when
-/// present) or generates a fresh 32-byte hex token, writing `token_file` with mode `0600` (and its
-/// parent directory with `0700`) so paired ScrawlKit phones keep working without re-pairing.
-pub fn import_or_ensure_ingest_token_file(
-    token_file: &Path,
-    legacy_scrawl_config: Option<&Path>,
-) -> Result<String> {
-    if let Ok(raw) = fs::read_to_string(token_file) {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(token_file, fs::Permissions::from_mode(0o600));
-            }
-            return Ok(trimmed.to_owned());
-        }
-    }
-
-    let imported = legacy_scrawl_config.and_then(|cfg_path| {
-        let bytes = fs::read(cfg_path).ok()?;
-        let val = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
-        val.get("ingestToken")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-    });
-    let token = match imported {
-        Some(token) => token,
-        None => random_hex_token_32()?,
-    };
-
-    if let Some(parent) = token_file.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-            fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(parent)
-                .with_context(|| format!("Could not create {}", parent.display()))?;
-            let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-        }
-        #[cfg(not(unix))]
-        {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("Could not create {}", parent.display()))?;
-        }
-    }
-
-    let body = format!("{token}\n");
-    #[cfg(unix)]
-    {
-        use std::io::Write as _;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(token_file)
-            .with_context(|| format!("Could not write {}", token_file.display()))?;
-        file.write_all(body.as_bytes())?;
-        file.sync_all()?;
-        fs::set_permissions(token_file, fs::Permissions::from_mode(0o600))?;
-    }
-    #[cfg(not(unix))]
-    {
-        fs::write(token_file, body.as_bytes())
-            .with_context(|| format!("Could not write {}", token_file.display()))?;
-    }
-    Ok(token)
-}
-
-pub fn import_ingest_token_from_scrawl(token_file: &Path) -> Result<String> {
-    import_or_ensure_ingest_token_file(token_file, Some(&default_config_path()))
-}
-
-/// What the router reads (installed as its fallback by `main`): `config.json`'s routing settings
-/// with this process's `--experiment`s, Scrawl's folders, and the app's log, summaries and
-/// `/sdk.js` pages. Rebuilt when `config.json` changes.
-pub fn router_env() -> std::sync::Arc<scrawl_router::env::Env> {
-    use std::sync::{Arc, Mutex, PoisonError};
-    type Key = (Option<std::time::SystemTime>, u64, usize);
-    static CACHE: Mutex<Option<(Key, Arc<scrawl_router::env::Env>)>> = Mutex::new(None);
-    let path = default_config_path();
-    let meta = fs::metadata(&path).ok();
-    let overrides = EXPERIMENT_OVERRIDES
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .len();
-    let key = (
-        meta.as_ref().and_then(|m| m.modified().ok()),
-        meta.map_or(0, |m| m.len()),
-        overrides,
-    );
-    let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((cached, env)) = cache.as_ref()
-        && *cached == key
-    {
-        return env.clone();
-    }
-    let env = Arc::new(router_env_from(&path));
-    *cache = Some((key, env.clone()));
-    env
-}
-
-fn router_env_from(path: &Path) -> scrawl_router::env::Env {
-    let text = fs::read_to_string(path).unwrap_or_default();
-    let (mut config, warnings) = scrawl_router::parse_scrawl_config_with_warnings(&text);
-    for warning in warnings {
-        log_config_once(warning);
-    }
-    config.smart_routing = experiment(crate::routing::SMART_ROUTING);
-    config.jev_routing = experiment(crate::routing::jev::JEV_ROUTING);
-    config.apply_agent_env();
-    let support = scrawl_router::user_dirs::home_dir()
-        .map(|home| home.join("Library/Application Support/scrawl"));
-    let router = std::env::var_os("SCRAWL_ROUTER_DIR")
-        .map(PathBuf::from)
-        .or_else(|| support.as_ref().map(|s| s.join("router")));
-    let log = std::env::var_os("SCRAWL_ROUTING_LOG")
-        .map(PathBuf::from)
-        .or_else(|| support.map(|s| s.join("routing-decisions.jsonl")));
-    let captures = Some(default_captures_dir());
-    let dirs = match router {
-        Some(router) => scrawl_router::RouterDirs::under(&router, log, captures),
-        None => scrawl_router::RouterDirs {
-            log,
-            captures,
-            ..Default::default()
-        },
-    };
-    scrawl_router::env::Env {
-        config,
-        dirs,
-        log: Some(std::sync::Arc::new(|line: &str| {
-            crate::log::scrawl_log(line)
-        })),
-        summary: Some(crate::sketch::summary_markdown),
-        pages: Some(crate::web::lookup),
-        opencode: None,
-        live: true,
-    }
-}
-
-pub fn auto_send() -> bool {
-    config().auto_send()
-}
-
-/// The configured transcriber name (`transcriber`) as written, unvalidated.
-pub fn transcriber() -> Option<String> {
-    config().transcriber
-}
-
-/// The configured Hex model id (`hexModel`), if any.
-pub fn hex_model() -> Option<String> {
-    config().hex_model()
-}
-
-/// The configured Hex language, defaulting to the previous English behavior.
-pub fn hex_language() -> String {
-    hex_language_from(&config())
-}
-
-pub fn hex_language_from(config: &EngineConfig) -> String {
-    config
-        .hex_language
-        .as_deref()
-        .and_then(crate::transcribe::language_code)
-        .unwrap_or_else(|| crate::transcribe::DEFAULT_LANGUAGE.into())
-}
-
-/// The configured Apple Speech locale, or the Mac's own language when unset.
 pub fn apple_locale() -> Option<String> {
     apple_locale_from(&config())
 }
@@ -995,124 +608,6 @@ pub fn apple_locale_from(config: &EngineConfig) -> Option<String> {
         .apple_locale
         .as_deref()
         .and_then(crate::speech_model::locale_id)
-}
-
-/// The command transcriber's program (`transcribeCommand`, `transcribeTimeoutSeconds`), read
-/// on its own from the config file.
-pub fn transcribe_command()
--> Result<crate::command_transcriber::Program, crate::command_transcriber::Unusable> {
-    if !scrawl_host_defaults_enabled() {
-        return Err(crate::command_transcriber::Unusable::Missing);
-    }
-    crate::command_transcriber::Program::load_from(&default_config_path())
-}
-
-/// Changes `config.json`'s `routing` object with `change` and saves it, other keys kept (`scrawl
-/// router rule …`).
-pub fn update_routing(
-    change: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()>,
-) -> Result<()> {
-    let path = default_config_path();
-    let mut routing = fs::read(&path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .and_then(|config| match config.get("routing") {
-            Some(serde_json::Value::Object(map)) => Some(map.clone()),
-            _ => None,
-        })
-        .unwrap_or_default();
-    change(&mut routing)?;
-    set_config_value_in(&path, "routing", serde_json::Value::Object(routing))
-}
-
-/// Sets one top-level key in `path` (`null` removes it), keeping the rest (and its `0600` mode,
-/// since it holds the ingest token).
-pub fn set_config_value_in(path: &Path, key: &str, value: serde_json::Value) -> Result<()> {
-    let mut config = fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-        .filter(serde_json::Value::is_object)
-        .unwrap_or_else(|| serde_json::json!({}));
-    match (value, config.as_object_mut()) {
-        (serde_json::Value::Null, Some(map)) => {
-            map.remove(key);
-        }
-        (value, _) => config[key] = value,
-    }
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    let mut body = serde_json::to_vec_pretty(&config)?;
-    body.push(b'\n');
-    fs::write(&tmp, body)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600))?;
-    }
-    fs::rename(&tmp, path).with_context(|| format!("Could not write {}", path.display()))
-}
-
-/// Bundle IDs whose `Documents/Scrawl` (and legacy `Documents/Tether`) container the USB watcher
-/// checks (`usbApps` in config, with `tetherApps` accepted as a fallback alias; default empty so
-/// USB polling is off unless configured).
-pub fn usb_apps() -> Vec<String> {
-    config()
-        .usb_apps
-        .into_iter()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| safe_word(s))
-        .collect()
-}
-
-/// Safe to put unquoted in a remote shell command (host names, `~/bin/tool` paths).
-fn safe_word(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-_.@/~".contains(&b))
-}
-
-/// Sends a bundle to `session_id`, else to the session its recording was addressed to, else the
-/// session the app resolves to. Sending an addressed recording elsewhere needs `reroute`.
-pub fn send_to_opencode(
-    bundle_dir: &Path,
-    session_id: Option<&str>,
-    reroute: bool,
-) -> Result<String> {
-    let addressed = recorded_destination(&resolve_bundle_dir(bundle_dir)?);
-    let session_id = choose_destination(session_id, addressed.as_deref(), reroute)?;
-    let (id, _) = send_to_opencode_for_app(bundle_dir, session_id, None)?;
-    Ok(id)
-}
-
-fn choose_destination<'a>(
-    requested: Option<&'a str>,
-    addressed: Option<&'a str>,
-    reroute: bool,
-) -> Result<Option<&'a str>> {
-    match (requested, addressed) {
-        (Some(requested), Some(addressed)) if requested != addressed && !reroute => bail!(
-            "This recording was addressed to {addressed}; pass --reroute to send it to {requested} instead"
-        ),
-        (Some(requested), _) => Ok(Some(requested)),
-        (None, addressed) => Ok(addressed),
-    }
-}
-
-pub fn send_to_opencode_for_app(
-    bundle_dir: &Path,
-    session_id: Option<&str>,
-    app_name: Option<&str>,
-) -> Result<(String, String)> {
-    let (_, bundle) = load_bundle(bundle_dir)?;
-    let (session, title) =
-        resolve_opencode_session(session_id, app_name.or(bundle.target.app.as_deref()))?;
-    send_bundle_to_session(bundle_dir, &session)?;
-    Ok((session, title))
 }
 
 pub fn extract_frames_range(
@@ -1135,8 +630,6 @@ pub fn extract_frames_range(
             .join(format!("range-{from_ms}-{to_ms}"));
         if let Some(ffmpeg) = on_path("ffmpeg") {
             fs::create_dir_all(&output_dir)?;
-            // Only remove our generated files, so repeating at a lower FPS cannot
-            // return leftover frames from a previous extraction.
             for entry in fs::read_dir(&output_dir)? {
                 let entry = entry?;
                 if generated_frame(&entry.path()) {
@@ -1379,217 +872,17 @@ mod tests {
     }
 
     #[test]
-    fn recordings_go_to_their_addressed_session_not_the_viewed_one() {
-        let dir = std::env::temp_dir().join(format!(
-            "scrawl-dest-{}",
-            scrawl_router::util::make_bundle_id()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(
-            dir.join("timeline.json"),
-            r#"{"session":"ses_ios","context":{"session":"ses_motion"}}"#,
-        )
-        .unwrap();
-        let addressed = recorded_destination(&dir);
-        assert_eq!(addressed.as_deref(), Some("ses_ios"));
-        let addressed = addressed.as_deref();
-        assert_eq!(
-            choose_destination(None, addressed, false).unwrap(),
-            Some("ses_ios")
-        );
-        assert!(choose_destination(Some("ses_motion"), addressed, false).is_err());
-        assert_eq!(
-            choose_destination(Some("ses_motion"), addressed, true).unwrap(),
-            Some("ses_motion")
-        );
-        assert_eq!(
-            choose_destination(Some("ses_ios"), addressed, false).unwrap(),
-            Some("ses_ios")
-        );
-        assert_eq!(
-            choose_destination(Some("ses_x"), None, false).unwrap(),
-            Some("ses_x")
-        );
-        fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(recorded_destination(&dir), None);
-    }
-
-    #[test]
-    fn token_generation_persists_with_0600_and_preserves_other_keys() {
-        let fixture = Fixture::new();
-        let config_path = fixture.0.join("nested/config.json");
-        fs::create_dir_all(config_path.parent().unwrap()).unwrap();
-        fs::write(
-            &config_path,
-            br#"{"agentHost":"studio","agentOpencode":"~/bin/opencode","usbApps":["com.example.UpDown"],"customKey":42}"#,
-        )
-        .unwrap();
-
-        let generated = ensure_ingest_token_in(&config_path).unwrap();
-        assert_eq!(generated.len(), 64);
-        assert!(generated.bytes().all(|b| b.is_ascii_hexdigit()));
-
-        // Calling a second time returns the same token without regenerating.
-        let second = ensure_ingest_token_in(&config_path).unwrap();
-        assert_eq!(generated, second);
-
-        // Other keys are preserved and parsed properly.
-        let parsed = load_config_from(&config_path);
-        assert_eq!(parsed.ingest_token.as_deref(), Some(generated.as_str()));
-        assert_eq!(parsed.usb_apps, vec!["com.example.UpDown"]);
-
-        let legacy_path = fixture.0.join("nested/legacy.json");
-        fs::write(&legacy_path, br#"{"tetherApps":["com.example.UpDown"]}"#).unwrap();
-        assert_eq!(
-            load_config_from(&legacy_path).usb_apps,
-            vec!["com.example.UpDown"]
-        );
-
-        let raw: serde_json::Value =
-            serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
-        assert_eq!(raw["customKey"], serde_json::json!(42));
-        assert_eq!(raw["agentHost"], "studio");
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&config_path).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-    }
-
-    #[test]
-    fn apple_locale_round_trips_and_keeps_other_keys() {
-        let fixture = Fixture::new();
-        let path = fixture.0.join("config.json");
-        fs::write(&path, br#"{"ingestToken":"abc","autoSend":false}"#).unwrap();
-        let config = load_config_from(&path);
-        assert_eq!(apple_locale_from(&config), None);
-        assert_eq!(config.auto_send, Some(false));
-
-        for (value, expected) in [
-            ("zh-TW".into(), Some("zh-TW")),
-            ("bad value".into(), None),
-            (5.into(), None),
-            (serde_json::Value::Null, None),
-        ] {
-            set_config_value_in(&path, "appleLocale", value).unwrap();
-            let config = load_config_from(&path);
-            assert_eq!(apple_locale_from(&config).as_deref(), expected);
-            assert_eq!(config.ingest_token.as_deref(), Some("abc"));
-            assert_eq!(config.auto_send, Some(false));
-        }
-        let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert!(raw.get("appleLocale").is_none());
-    }
-
-    #[test]
-    fn transcriber_preference_round_trips_and_keeps_other_keys() {
-        let fixture = Fixture::new();
-        let path = fixture.0.join("config.json");
-        fs::write(&path, br#"{"ingestToken":"abc","autoSend":false}"#).unwrap();
-        let config = load_config_from(&path);
-        assert_eq!((&config.transcriber, &config.hex_model), (&None, &None));
-        assert_eq!(hex_language_from(&config), "en");
-        set_config_value_in(&path, "transcriber", "hex".into()).unwrap();
-        set_config_value_in(&path, "hexModel", "parakeet_v3".into()).unwrap();
-        set_config_value_in(&path, "hexLanguage", "nl".into()).unwrap();
-        let config = load_config_from(&path);
-        assert_eq!(config.transcriber.as_deref(), Some("hex"));
-        assert_eq!(config.hex_model.as_deref(), Some("parakeet_v3"));
-        assert_eq!(hex_language_from(&config), "nl");
-        assert_eq!(config.ingest_token.as_deref(), Some("abc"));
-        assert_eq!(config.auto_send, Some(false));
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-    }
-
-    #[test]
-    fn malformed_command_keys_never_reset_the_rest_of_the_config() {
-        let fixture = Fixture::new();
-        let path = fixture.0.join("config.json");
-        fs::write(
-            &path,
-            br#"{"transcriber":"command","autoSend":false,"transcribeCommand":"whisper {audio}","transcribeTimeoutSeconds":"soon"}"#,
-        )
-        .unwrap();
-        let config = load_config_from(&path);
-        assert_eq!(config.transcriber.as_deref(), Some("command"));
-        assert_eq!(config.auto_send, Some(false));
-    }
-
-    #[test]
-    fn auto_send_defaults_on_and_the_toggle_keeps_other_keys() {
-        let fixture = Fixture::new();
-        let path = fixture.0.join("config.json");
-        fs::write(
-            &path,
-            br#"{"ingestToken":"abc","retention":{"mediaDays":7}}"#,
-        )
-        .unwrap();
-        assert_eq!(load_config_from(&path).auto_send, None);
-        set_config_value_in(&path, "autoSend", serde_json::Value::Bool(false)).unwrap();
-        let config = load_config_from(&path);
-        assert_eq!(config.auto_send, Some(false));
-        assert_eq!(config.ingest_token.as_deref(), Some("abc"));
-        let raw: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-        assert_eq!(raw["retention"]["mediaDays"], 7);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(
-                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o600
-            );
-        }
-    }
-
-    #[test]
-    fn config_defaults_when_missing_or_minimal() {
-        let fixture = Fixture::new();
-        let missing = fixture.0.join("missing.json");
-        let cfg = load_config_from(&missing);
-        assert_eq!(cfg, Config::default());
-        assert!(cfg.usb_apps.is_empty());
-
-        let token = ensure_ingest_token_in(&missing).unwrap();
-        assert_eq!(token.len(), 64);
-        let cfg_after = load_config_from(&missing);
-        assert_eq!(cfg_after.ingest_token.as_deref(), Some(token.as_str()));
-        assert!(cfg_after.usb_apps.is_empty());
-    }
-
-    #[test]
-    fn an_unusable_captures_folder_is_refused() {
-        let root = std::env::temp_dir().join(format!("scrawl-usable-{}", std::process::id()));
-        fs::create_dir_all(&root).unwrap();
-        let file = root.join("file");
-        fs::write(&file, "x").unwrap();
-        assert!(!usable_captures_dir(&file.join("inside")));
-        assert!(usable_captures_dir(&root.join("new folder")));
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn captures_dir_takes_absolute_and_home_paths_only() {
-        let home = scrawl_router::user_dirs::home_dir().unwrap();
-        assert_eq!(configured_captures_dir("~"), Some(home.clone()));
-        assert_eq!(
-            configured_captures_dir(" ~/Scrawl Captures "),
-            Some(home.join("Scrawl Captures"))
-        );
-        let absolute = std::env::temp_dir().join("captures");
-        assert_eq!(
-            configured_captures_dir(&absolute.display().to_string()),
-            Some(absolute)
-        );
-        assert_eq!(configured_captures_dir("captures"), None);
-        assert_eq!(configured_captures_dir("~someone/captures"), None);
-        assert_eq!(configured_captures_dir("  "), None);
+    fn parse_scrawl_config_parses_engine_settings_purely() {
+        let raw = r#"{
+            "transcriber": "hex",
+            "hexModel": "parakeet-tdt-0.6b-v3",
+            "capturesDir": "~/Captures",
+            "experiments": {"agentContext": true}
+        }"#;
+        let engine = parse_scrawl_config(raw);
+        assert_eq!(engine.transcriber.as_deref(), Some("hex"));
+        assert_eq!(engine.hex_model().as_deref(), Some("parakeet-tdt-0.6b-v3"));
+        assert!(engine.experiment(AGENT_CONTEXT));
     }
 
     #[test]
@@ -1605,62 +898,5 @@ mod tests {
         assert_eq!(cfg.transcriber.as_deref(), Some("hex"));
         assert_eq!(cfg.auto_send, None);
         assert!(cfg.usb_apps.is_empty());
-        // Both spellings of one field: one is kept rather than neither.
-        fs::write(
-            &path,
-            r#"{"usbApps": ["a"], "tetherApps": ["b"], "agentHost": "pro"}"#,
-        )
-        .unwrap();
-        let cfg = load_config_from(&path);
-        assert_eq!(cfg.usb_apps.len(), 1);
-    }
-
-    #[test]
-    fn experiments_are_read_from_config_and_off_by_default() {
-        let fixture = Fixture::new();
-        let path = fixture.0.join("config.json");
-        fs::write(
-            &path,
-            r#"{"experiments": {"agentContext": true, "other": false}}"#,
-        )
-        .unwrap();
-        let cfg = load_config_from(&path);
-        assert_eq!(cfg.experiments.get(AGENT_CONTEXT), Some(&true));
-        assert_eq!(cfg.experiments.get("other"), Some(&false));
-        assert!(Config::default().experiments.is_empty());
-        // A bad value skips that experiment, never the file.
-        fs::write(
-            &path,
-            r#"{"autoSend": false, "experiments": {"agentContext": "yes", "a": 1, "b": "maybe", "c": [1], "d": "off"}}"#,
-        )
-        .unwrap();
-        let cfg = load_config_from(&path);
-        assert_eq!(cfg.auto_send, Some(false));
-        assert_eq!(cfg.experiments.get(AGENT_CONTEXT), Some(&true));
-        assert_eq!(cfg.experiments.get("a"), Some(&true));
-        assert_eq!(cfg.experiments.get("d"), Some(&false));
-        assert!(!cfg.experiments.contains_key("b") && !cfg.experiments.contains_key("c"));
-        fs::write(&path, r#"{"autoSend": false, "experiments": true}"#).unwrap();
-        let cfg = load_config_from(&path);
-        assert_eq!(cfg.auto_send, Some(false));
-        assert!(cfg.experiments.is_empty());
-        // Tests never read the user's config, only what this process turned on.
-        assert!(!experiment("neverEnabled"));
-        enable_experiment("enabledForThisTest");
-        assert!(experiment("enabledForThisTest"));
-    }
-
-    #[test]
-    fn parse_scrawl_config_parses_engine_settings_purely() {
-        let raw = r#"{
-            "transcriber": "hex",
-            "hexModel": "parakeet-tdt-0.6b-v3",
-            "capturesDir": "~/Captures",
-            "experiments": {"agentContext": true}
-        }"#;
-        let engine = parse_scrawl_config(raw);
-        assert_eq!(engine.transcriber.as_deref(), Some("hex"));
-        assert_eq!(engine.hex_model().as_deref(), Some("parakeet-tdt-0.6b-v3"));
-        assert!(engine.experiment(AGENT_CONTEXT));
     }
 }

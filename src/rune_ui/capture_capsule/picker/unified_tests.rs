@@ -11,6 +11,63 @@ use crate::app_settings::{RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE};
 use crate::capture_host::CaptureTarget;
 
 fn noop(_: BarAction) {}
+
+#[test]
+fn staging_places_and_opens_without_an_extra_follow_poll() {
+    for unified in [false, true] {
+        let mut s = PickerState::still(classic::aim(Mode::Area, [200.0, 200.0]), false);
+        let mut tx = rune::Tx::default();
+        s.open_session(
+            7,
+            Mode::Area,
+            "Full screen",
+            unified.then(|| sample_bar(Purpose::Shot, true)),
+            &mut tx,
+        );
+        assert_eq!(s.session_id, 7);
+        if unified {
+            assert!(
+                !s.follow(&mut tx),
+                "the open update already followed its mode"
+            );
+        } else {
+            assert!(
+                s.follow(&mut tx),
+                "classic still commits its hidden pose in the host poll"
+            );
+        }
+        assert_eq!(s.scene.on, unified);
+        assert_eq!(
+            s.lifecycle,
+            if unified {
+                super::Lifecycle::Open
+            } else {
+                super::Lifecycle::Opening
+            }
+        );
+        assert!(s.shared.lock().unwrap().display.is_some());
+        // Classic keeps its hidden-pose/fade transition. Unified is already on.
+        super::poll(&mut s, 0.016, &mut tx);
+        assert!(s.scene.on);
+        assert_eq!(s.lifecycle, super::Lifecycle::Open);
+    }
+}
+
+#[test]
+fn unified_opens_opaque_on_its_first_frame() {
+    let mut s = unified_state(
+        classic::aim(Mode::Area, [200.0, 200.0]),
+        sample_bar(Purpose::Shot, true),
+    );
+    s.lifecycle = super::Lifecycle::Closed;
+    s.scene.on = false;
+    let mut tx = rune::Tx::default();
+    assert!(s.follow(&mut tx));
+    assert_eq!(s.lifecycle, super::Lifecycle::Open);
+    assert!(s.scene.on);
+    let rt = runtime(s, true);
+    assert_eq!(rt.presented("unified-island").unwrap().1, 1.0);
+}
 fn empty_mics() -> Vec<String> {
     Vec::new()
 }

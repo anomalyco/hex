@@ -901,6 +901,16 @@ impl Encoder {
         result
     }
 
+    /// Destroys cached `VASurfaceID`s for PipeWire buffers that were removed, preventing stale
+    /// surface hits if the kernel reuses a closed DMA-BUF fd number.
+    pub fn evict_fds(&mut self, fds: &[i64]) {
+        for &fd in fds {
+            if let Some((mut surface, _)) = self.imported.remove(&fd) {
+                unsafe { (self.va.vaDestroySurfaces)(self.display, &mut surface, 1) };
+            }
+        }
+    }
+
     /// Imports `frame` and scales it into the frame to encode.
     pub fn load(&mut self, frame: &Frame) -> Result<()> {
         let (source, size) = self.import(frame)?;
