@@ -21,6 +21,17 @@ extension FullKeyboardEngine {
         var after: String?
         /// Its other readings, cased as the word is, best first.
         var alternatives: [String]
+        /// Rendered form written into the proxy (preserving curly apostrophes) for retroactive repair.
+        var rawWord: String = ""
+        /// True when Shift or sentence-start auto-cap capitalised the swipe (vs proper-noun casing).
+        var capital: Bool = false
+        /// Active `.hextm` language weight from the swipe's decode, for scaling `deltaTouch`.
+        var lmWeight: Double = 1.45
+        /// Top runner-up geometric swipe candidates for retroactive `t-1` neural repair (empty when LM is off).
+        var repairCandidates: [RetroactiveWordRepair.Candidate] = []
+        var at: TimeInterval = 0
+        var selectionEpoch: UInt64 = 0
+        var document: UUID? = nil
     }
 
     /// Words taken back right after a swipe typed them, at one place in the text: the next
@@ -43,6 +54,12 @@ extension FullKeyboardEngine {
         /// The next edit is this record's own (a swipe here, or a delete taking a swiped word
         /// back), not one that forgets it.
         private var ownEdit = false
+
+        /// Lowercased words currently rejected at `before`'s position.
+        func rejectedWords(before: String?) -> Set<String> {
+            guard !words.isEmpty, Self.place(of: before) == place else { return [] }
+            return Set(words)
+        }
 
         /// `readings` with the words taken back where `before` ends moved after the others.
         func reordered(_ readings: [String], before: String?) -> [String] {
@@ -116,19 +133,31 @@ extension FullKeyboardEngine {
         TypingDecoder.Keys(layout: layout) ?? TypingDecoder.Keys(centres: [:], pitch: .zero, bottomRowY: 0)
     }
 
+    /// Text before a swipe going in now, normalised to end at the word boundary right after
+    /// the committed word (including the implicit pending space the next swipe will insert).
+    var swipeLeftContext: String {
+        let before = typingContext ?? ""
+        return SwipeTyping.needsSpace(before: before) ? before + " " : before
+    }
+
+    /// Non-blocking neural LM snapshot for `leftContext`, or `nil` on word 0, when Smart context
+    /// autocorrect is off, in a protected field, or while a prefetch is still in flight.
+    func swipeNeuralSnapshot(leftContext: String) -> TypingLMSnapshot? {
+        guard autocorrect.typingLMReadsField, let typingLM = autocorrect.typingLM,
+              !TypingLMContext.key(leftContext).isEmpty else { return nil }
+        return typingLM.snapshot(leftContext: leftContext)
+    }
+
     /// The word before a swipe's, lowercased, when only spaces (or the one the swipe will
     /// add) come between them.
     var swipePreviousWord: String? {
-        let before = typingContext ?? ""
-        return AutocorrectEngine.previousWord(SwipeTyping.needsSpace(before: before) ? before + " " : before, token: "")
+        AutocorrectEngine.previousWord(swipeLeftContext, token: "")
     }
 
     /// Whether a swipe going in now begins a sentence, independent of Shift or the field's
     /// auto-capitalisation mode.
     var swipeStartsSentence: Bool {
-        let before = typingContext ?? ""
-        let prefix = SwipeTyping.needsSpace(before: before) ? before + " " : before
-        return AutoCapitalization.shouldCapitalize(mode: .sentences, before: prefix, hasText: true)
+        AutoCapitalization.shouldCapitalize(mode: .sentences, before: swipeLeftContext, hasText: true)
     }
 
     /// The strip while swiping (the word so far) and right after (the other readings, the
@@ -137,7 +166,7 @@ extension FullKeyboardEngine {
         if isSwiping {
             return swipePreview.map { [KeyboardSuggestion(displayText: $0, replacement: $0, kind: .primary(autoReplace: true))] } ?? []
         }
-        guard let swipedWord else { return nil }
+        guard let swipedWord, activeRetroactiveUndo == nil, activeRetroactiveReapply == nil else { return nil }
         let items = swipedWord.alternatives.prefix(3).map { KeyboardSuggestion(displayText: $0, replacement: $0, kind: .swiped) }
         return items.count >= 2 ? [items[1], items[0]] + items.dropFirst(2) : items
     }
@@ -221,6 +250,7 @@ extension FullKeyboardEngine {
         touchOrder.removeAll { $0 == id }
         isSwiping = true
         swipePreview = nil
+        syncTypingLM(before: swipeLeftContext)
         typingLog?.ui("swipe_start", [TypingLogField("id", .int(id))])
         refreshSuggestions()
         onChange?()
@@ -240,12 +270,27 @@ extension FullKeyboardEngine {
     /// first that may be offered goes in, after a space unless the text before ends in one or
     /// in opening punctuation, as Apple's keyboard types a swiped word, with a capital when
     /// shift is on (all capitals with caps lock); the next three wait in the strip.
-    func endSwipe(typing words: [String], points: Int, decodeTime: TimeInterval?, topScore: Double? = nil, margin: Double? = nil) {
+    func endSwipe(
+        typing words: [String],
+        points: Int,
+        decodeTime: TimeInterval?,
+        topScore: Double? = nil,
+        margin: Double? = nil,
+        scoredCandidates: [SwipeDecoder.Candidate] = [],
+        leftContext: String? = nil,
+        neuralDiagnostic: SwipeNeuralBlend.Diagnostic? = nil
+    ) {
         guard isSwiping else { return }
         isSwiping = false
         swipePreview = nil
         // The finger came up off a key: a quick tap on the strip's lower half next is a key.
         lastKeyTouchAt = clock()
+        let retryRejected = swipeRetries.rejectedWords(before: typingContext)
+        let bigramPick: String? = if typingLog != nil, let neuralDiagnostic {
+            swipeRetries.reordered(swipeReadings(neuralDiagnostic.bigramReadings), before: typingContext).first
+        } else {
+            nil
+        }
         let readings = swipeRetries.typing(swipeReadings(words), before: typingContext)
         if let log = typingLog {
             log.ui("swipe_end", [
@@ -265,6 +310,10 @@ extension FullKeyboardEngine {
             return
         }
         let before = typingContext
+        let rawBeforeInsert = !isHostLagging ? target.documentContextBeforeInput : nil
+        let resolvedLeft = leftContext ?? swipeLeftContext
+        let previousSwiped = swipedWord
+        let previousFinished = finishedWord
         let space = SwipeTyping.needsSpace(before: before)
         let capital = swipeCapital
         let word = swipeCased(first, capital: capital)
@@ -275,11 +324,20 @@ extension FullKeyboardEngine {
         adaptiveTouch?.forget()
         // The swipe ends a word typed right before it, and shows the one before that stood.
         ownWordEnded(space ? AutocorrectEngine.currentToken(in: before) : nil, taps: taps, before: before)
-        typingLog?.edit("insert", [
-            TypingLogField("inserted", .string(inserted)),
-            TypingLogField("src", .string("swipe")),
-        ])
+        if let typingLog {
+            let fields = [
+                TypingLogField("inserted", .string(inserted)),
+                TypingLogField("src", .string("swipe")),
+            ] + swipeLMFields(
+                leftContext: resolvedLeft,
+                chosen: first,
+                bigramPick: bigramPick,
+                diagnostic: neuralDiagnostic
+            )
+            typingLog.edit("insert", fields)
+        }
         let rendered = smartened(inserted)
+        let renderedWord = space && rendered.first == " " ? String(rendered.dropFirst()) : rendered
         rememberTypingContext(before: before, inserted: rendered)
         withOwnEdit { target.insertText(rendered) }
         finishedWord = nil
@@ -287,13 +345,44 @@ extension FullKeyboardEngine {
         lastSpaceAt = nil
         layerState.didInsert(inserted, field: field)
         if layerState.layer == .letters { shift.didType() }
+        let repairModel = autocorrect.decoder?.model ?? autocorrect.contextModel ?? letterOdds
+        let repairCandidates: [RetroactiveWordRepair.Candidate] = if autocorrect.typingLMReadsField,
+            autocorrect.typingLM != nil, let repairModel, !scoredCandidates.isEmpty {
+            SwipeNeuralBlend.repairCandidates(
+                from: scoredCandidates, chosen: first, model: repairModel, rejected: retryRejected
+            )
+        } else {
+            []
+        }
+        let chosenWeight = scoredCandidates.first { $0.text.lowercased() == first.lowercased() }?.lmWeight
+            ?? scoredCandidates.first?.lmWeight ?? 1.45
+        let newBefore = (before ?? "") + SmartPunctuation.plain(rendered)
         swipedWord = SwipedWord(
             inserted: inserted,
             word: word,
-            before: (before ?? "") + SmartPunctuation.plain(rendered),
+            before: newBefore,
             after: target.documentContextAfterInput,
-            alternatives: swipeAlternatives(readings, capital: capital)
+            alternatives: swipeAlternatives(readings, capital: capital),
+            rawWord: renderedWord,
+            capital: capital,
+            lmWeight: chosenWeight,
+            repairCandidates: repairCandidates,
+            at: lastKeyTouchAt ?? clock(),
+            selectionEpoch: retroactiveRepair.selectionEpoch,
+            document: target.documentIdentifier
         )
+        if autocorrect.typingLMReadsField, autocorrect.typingLM != nil {
+            let prior: FinishedWord? = if space, let previousSwiped, previousSwiped.before == before {
+                finishedWord(from: previousSwiped, rawBeforeWordEnd: rawBeforeInsert)
+            } else if !space {
+                previousFinished
+            } else {
+                nil
+            }
+            if let prior, canRewriteFinishedWord(prior, plainToken: word, ending: "", before: newBefore) != nil {
+                stageNeuralRepair(of: prior, next: word, ending: "")
+            }
+        }
         logState("typed")
         didEdit()
         typingLog?.context("swipe")
@@ -326,6 +415,8 @@ extension FullKeyboardEngine {
         swiped.inserted = String(swiped.inserted.dropLast(swiped.word.count)) + text
         swiped.alternatives = Array(([swiped.word] + swiped.alternatives.filter { $0 != text }).prefix(3))
         swiped.word = text
+        swiped.rawWord = rendered
+        swiped.repairCandidates = []
         swiped.before = replaced
         swiped.after = target.documentContextAfterInput
         swipedWord = swiped
@@ -346,12 +437,61 @@ extension FullKeyboardEngine {
             TypingLogField("inserted", .string(" ")),
             TypingLogField("src", .string("swipe_space")),
         ])
+        let rawBeforeSpace = !isHostLagging ? target.documentContextBeforeInput : nil
         rememberTypingContext(before: before, inserted: " ")
         withOwnEdit { target.insertText(" ") }
         tokenTaps.removeAll()
-        finishedWord = nil
+        rememberFinishedSwipedWord(swiped, rawBeforeWordEnd: rawBeforeSpace)
         lastSpaceAt = nil
         if shift.state == .off { refreshAutoCapitalization() }
+    }
+
+    /// Promotes a just-swiped word followed by a space into `finishedWord` for retroactive neural
+    /// repair once the next word completes. Leaves `finishedWord` nil when Smart context is off.
+    func rememberFinishedSwipedWord(_ swiped: SwipedWord, rawBeforeWordEnd: String? = nil) {
+        guard autocorrect.typingLMReadsField, autocorrect.typingLM != nil else {
+            finishedWord = nil
+            return
+        }
+        finishedWord = finishedWord(from: swiped, rawBeforeWordEnd: rawBeforeWordEnd)
+    }
+
+    private func finishedWord(from swiped: SwipedWord, rawBeforeWordEnd: String?) -> FinishedWord? {
+        guard let beforeWord = swiped.before, beforeWord.hasSuffix(swiped.word),
+              !swiped.word.isEmpty else { return nil }
+        let before = beforeWord + " "
+        let rawWord = swiped.rawWord.isEmpty ? swiped.word : swiped.rawWord
+        let rawBefore: String
+        if let rawBeforeWordEnd, rawBeforeWordEnd.hasSuffix(rawWord) {
+            rawBefore = rawBeforeWordEnd + " "
+        } else if let reported = target.documentContextBeforeInput, !isHostLagging,
+                  reported.hasSuffix(rawWord + " ") {
+            rawBefore = reported
+        } else {
+            rawBefore = String(beforeWord.dropLast(swiped.word.count)) + rawWord + " "
+        }
+        let previous = AutocorrectEngine.previousWord(beforeWord, token: swiped.word)
+        let startsSentence = AutocorrectEngine.startsSentence(before: beforeWord, token: swiped.word)
+        let typed = swiped.capital ? swiped.word : swiped.word.lowercased()
+        return FinishedWord(
+            text: swiped.word,
+            typed: typed,
+            before: before,
+            rawBefore: rawBefore,
+            rawWord: rawWord,
+            previous: previous,
+            startsSentence: startsSentence,
+            after: swiped.after,
+            document: swiped.document,
+            selectionEpoch: swiped.selectionEpoch,
+            at: swiped.at,
+            taps: nil,
+            space: nil,
+            candidates: swiped.repairCandidates,
+            isSwipe: true,
+            swipeCapital: swiped.capital,
+            swipeLmWeight: swiped.lmWeight
+        )
     }
 
     /// Takes back what a swipe typed when it is still right before the cursor.

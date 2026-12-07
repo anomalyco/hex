@@ -6837,6 +6837,26 @@
         }
       }
     },
+    "Trackpad haptics" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "触控板触感"
+          }
+        }
+      }
+    },
+    "On the space bar trackpad, ticks at words, lines, and edges" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在空格键触控板上经过词、行和边缘时轻震"
+          }
+        }
+      }
+    },
     "Steadier key haptics" : {
       "localizations" : {
         "zh-Hans" : {

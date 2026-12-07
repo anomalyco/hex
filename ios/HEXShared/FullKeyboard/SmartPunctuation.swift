@@ -52,7 +52,7 @@ nonisolated enum SmartPunctuation {
     /// autocorrect, retroactive repair endings, swipe joiners, and smart-space closing marks.
     static let clauseClosing: Set<Character> = [",", ".", "!", "?", ";", ":", ")"]
     static let wordEnders: Set<Character> = clauseClosing.union(["\""])
-    static let swipeJoiners: Set<Character> = clauseClosing.union(["]", "}", "'", "’", "-", "/"])
+    static let swipeJoiners: Set<Character> = clauseClosing.union(["]", "}", "'", "’", "”", "»", "›", "-", "/"])
     static let closingMarks: Set<Character> = clauseClosing.union(["]", "}", "\"", "'", "»", "…"])
 
     /// `.default` (Smart Punctuation, on unless you turned it off) and `.yes` are on.
@@ -65,17 +65,32 @@ nonisolated enum SmartPunctuation {
     }
 
     /// Whether typing `"` after `plainBefore` closes an already-open quote rather than
-    /// starting a new quoted span.
+    /// starting a new quoted span. Tracks quote depth from opening positions so an earlier
+    /// inch/ditto mark (e.g. `5" tall, “hello`) does not flip quote parity.
     static func closesOpenDoubleQuote(in plainBefore: String?) -> Bool {
         guard let plainBefore, !plainBefore.isEmpty else { return false }
-        let straightCount = plainBefore.reduce(into: 0) { count, ch in
-            if ch == "\"" { count += 1 }
+        var openDouble = 0
+        var previous: Character?
+        for ch in plainBefore {
+            if ch == "\"" {
+                if openDouble > 0 {
+                    if previous == nil || previous!.isWhitespace || "([{".contains(previous!) {
+                        openDouble += 1
+                    } else {
+                        openDouble -= 1
+                    }
+                } else {
+                    let attachesLeft = previous.map { $0.isLetter || $0.isNumber || ".,!?)]}'".contains($0) } ?? false
+                    if !attachesLeft { openDouble = 1 }
+                }
+            } else if ch == "«" || ch == "‹" {
+                openDouble += 1
+            } else if (ch == "»" || ch == "›") && openDouble > 0 {
+                openDouble -= 1
+            }
+            previous = ch
         }
-        if !straightCount.isMultiple(of: 2) { return true }
-        let openGuillemets = plainBefore.reduce(into: 0) { count, ch in
-            if ch == "«" { count += 1 } else if ch == "»" { count -= 1 }
-        }
-        return openGuillemets > 0
+        return openDouble > 0
     }
 
     /// Whether a quote after `previous` opens: at the start, after a space or a new line, a
