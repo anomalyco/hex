@@ -1297,6 +1297,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Settings search", "Keresés a beállításokban"),
     ("Release notes link", "Kiadási jegyzetek hivatkozása"),
     ("Release notes", "Kiadási jegyzetek"),
+    ("Built with OpenCode", "OpenCode-dal készült"),
     ("Find any setting in General with a search field", "Találjon meg bármilyen beállítást az Általánosban egy keresőmezővel"),
     ("Search settings", "Beállítások keresése"),
     ("No settings match", "Nincs találat a beállítások között"),

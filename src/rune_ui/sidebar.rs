@@ -393,10 +393,55 @@ fn footer(ui: &Ui, p: Paint) -> El {
         .key("footer")
         .mt(8.0)
         .child(version)
+        .children(built_with_opencode(p))
         .children(status)
         .children(sidebar_update::control(ui, p))
         .children(sidebar_update::notes(ui, p))
         .children(sidebar_update::blocked(ui, p))
+}
+
+/// OpenCode's site: where the quiet mark under the version goes.
+const OPENCODE_URL: &str = "https://opencode.ai";
+
+/// A quiet credit under the version. It stays out of the way until the
+/// pointer finds it, and an organization that locks OpenCode processing off
+/// does not show it at all.
+fn built_with_opencode(p: Paint) -> Option<El> {
+    if crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing) {
+        return None;
+    }
+    let c = &p.k.c;
+    let words = tr("Built with OpenCode");
+    Some(
+        row()
+            .key("built-with-opencode")
+            .mt(2.0)
+            .h(FOOTER_LINE)
+            .px(6.0)
+            .center_y()
+            .self_start()
+            .radius(p.k.radius.sm)
+            .role("link")
+            .label(words)
+            .hover(c.hover)
+            .press(c.pressed)
+            .focusable(true)
+            .focus_ring(2.0, -2.0, c.border_focus)
+            .on_press(|ui: &mut Ui| {
+                if ui.live()
+                    && let Err(error) = crate::desktop::opencode_catalog::open_url(OPENCODE_URL)
+                {
+                    ui.error = Some(format!("{error:#}"));
+                }
+            })
+            .child(
+                text(words)
+                    .key("label")
+                    .font(p.k.ty.small)
+                    .color(p.faint())
+                    .truncate(),
+            ),
+    )
 }
 
 /// The version itself links to what changed since this build.

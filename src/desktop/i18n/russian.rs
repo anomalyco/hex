@@ -1308,6 +1308,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Settings search", "Поиск по настройкам"),
     ("Release notes link", "Ссылка на примечания к выпуску"),
     ("Release notes", "Примечания к выпуску"),
+    ("Built with OpenCode", "Создано с OpenCode"),
     ("Find any setting in General with a search field", "Находите любую настройку в разделе «Основные» с помощью поля поиска"),
     ("Search settings", "Поиск настроек"),
     ("No settings match", "Нет подходящих настроек"),

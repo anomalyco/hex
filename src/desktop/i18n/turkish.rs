@@ -1297,6 +1297,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Settings search", "Ayarlarda arama"),
     ("Release notes link", "Sürüm notları bağlantısı"),
     ("Release notes", "Sürüm notları"),
+    ("Built with OpenCode", "OpenCode ile yapıldı"),
     ("Find any setting in General with a search field", "Genel'deki herhangi bir ayarı arama alanıyla bulun"),
     ("Search settings", "Ayarlarda ara"),
     ("No settings match", "Eşleşen ayar yok"),
