@@ -811,6 +811,9 @@ final class DictationController {
                 self.transcript = formatted
                 if keyboardJobID == nil && !formatted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     self.keyboardBridge.recordSuccessfulDictation()
+                    if ClipboardHistorySettings().isEnabled {
+                        ClipboardHistoryStore.shared.addDictation(formatted)
+                    }
                 }
                 if session.copyToPasteboard && !formatted.isEmpty {
                     UIPasteboard.general.string = formatted

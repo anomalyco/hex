@@ -276,6 +276,12 @@ struct KeyboardClipboardTracker {
         defaults?.set(pasteboard.changeCount, forKey: Key.ownedChange)
     }
 
+    /// True when `changeCount` matches a copy written by Hex itself.
+    func isOwnedCopy(changeCount: Int) -> Bool {
+        guard let owned = defaults?.object(forKey: Key.ownedChange) as? Int else { return false }
+        return owned == changeCount
+    }
+
     /// A paste that returned immediately without prompting: if the clipboard came from another
     /// app, Paste from Other Apps is Allow, so clear the app-side banner and reset the counter.
     func recordSilentPaste(pasteboard: UIPasteboard = .general) {

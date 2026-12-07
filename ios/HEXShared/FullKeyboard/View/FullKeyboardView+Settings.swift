@@ -168,6 +168,7 @@ extension FullKeyboardView {
         }
         syncSpatialAutocorrect()
         syncSwipeTyping()
+        syncClipboardHistory()
         if appearanceNeedsRefresh { applyAppearance() }
         if stripNeedsRefresh { refreshStrip() }
     }
