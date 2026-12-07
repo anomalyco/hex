@@ -111,6 +111,10 @@ pub struct LabsSettings {
     pub faster_live_text: bool,
     /// A failed dictation's explanation beside the HUD for a few seconds.
     pub failure_notices: bool,
+    /// Why a mode's OpenCode rewrite was skipped, beside the HUD for a few
+    /// seconds, when the dictation pasted without it (Labs › Rewrite skipped
+    /// notices).
+    pub rewrite_skipped_notices: bool,
     /// Provisional words in the focused text field as a Wayland input-method
     /// preedit, with the final text committed there (Linux Wayland).
     pub live_typing: bool,
@@ -588,6 +592,7 @@ impl Default for LabsSettings {
             live_text: false,
             faster_live_text: false,
             failure_notices: false,
+            rewrite_skipped_notices: false,
             live_typing: false,
             cursor_context: false,
             mouse_shortcuts: false,

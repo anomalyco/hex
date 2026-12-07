@@ -21,6 +21,12 @@ pub fn failure_notices() -> bool {
     feature_on(Feature::FailureNotices)
 }
 
+/// Labs › Rewrite skipped notices: why a mode's OpenCode rewrite was
+/// skipped, beside the HUD (read as each skipped rewrite falls back).
+pub fn rewrite_skipped_notices() -> bool {
+    feature_on(Feature::RewriteSkippedNotices)
+}
+
 /// Live typing: provisional words in the focused text field as an
 /// input-method preedit on Wayland, and the final text typed there instead of
 /// pasted (Linux; read as each hotkey capture starts).

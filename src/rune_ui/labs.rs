@@ -661,6 +661,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
     });
     rows.push(row(Feature::FasterLiveText, None));
     rows.push(row(Feature::FailureNotices, None));
+    rows.push(row(Feature::RewriteSkippedNotices, None));
     rows.push(row(Feature::StopPhrase, None));
     rows.push(row(Feature::ConfirmLongCancels, None));
     if caps.os == super::platform::Os::Linux && ui.platform.wayland {
@@ -1077,6 +1078,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::LiveText => "lab-live-text",
         Feature::FasterLiveText => "lab-faster-live-text",
         Feature::FailureNotices => "lab-failure-notices",
+        Feature::RewriteSkippedNotices => "lab-rewrite-skipped-notices",
         Feature::LiveTyping => "lab-live-typing",
         Feature::TerminalPaste => "lab-terminal-paste",
         Feature::KeyboardModelSwitching => "lab-keyboard-model-switching",
@@ -1246,7 +1248,9 @@ fn flip(ui: &mut Ui, lab: Lab) {
             ui.lab_store.sync_clipboard_phrase(&saved);
         }
         // A notice already on screen leaves with its lab.
-        Feature::FailureNotices if !on => crate::rune_ui::live_text::dismiss_failure(),
+        Feature::FailureNotices | Feature::RewriteSkippedNotices if !on => {
+            crate::rune_ui::live_text::dismiss_failure()
+        }
         // Hex hears the browser through System Audio Recording.
         Feature::PauseBrowser if on && !ui.platform.system_audio => {
             ui.ask(super::platform::PlatformRequest::SystemAudio);

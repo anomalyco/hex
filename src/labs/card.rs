@@ -12,6 +12,7 @@ impl Feature {
             Self::LiveText => "Live text",
             Self::FasterLiveText => "Faster live text",
             Self::FailureNotices => "Failure notices",
+            Self::RewriteSkippedNotices => "Rewrite skipped notices",
             Self::LiveTyping => "Live typing",
             Self::TerminalPaste => "Terminal paste",
             Self::KeyboardModelSwitching => "Switch model with keyboard language",
@@ -132,6 +133,9 @@ impl Feature {
             }
             Self::FailureNotices => {
                 "When a dictation fails, show the reason next to the small recording indicator (Dictation HUD)"
+            }
+            Self::RewriteSkippedNotices => {
+                "When a mode's OpenCode rewrite is skipped, show why next to the small recording indicator (Dictation HUD)"
             }
             Self::LiveTyping => {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"

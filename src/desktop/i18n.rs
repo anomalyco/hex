@@ -45,6 +45,7 @@ mod model_switch;
 pub(crate) mod numbers;
 mod onboarding;
 mod portuguese;
+mod rewrite_skipped;
 mod rise_and_fall;
 mod routing;
 mod russian;
@@ -462,6 +463,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(airpods_direct::TRANSLATIONS)
         .chain(airpods_stereo::TRANSLATIONS)
         .chain(meeting_events::TRANSLATIONS)
+        .chain(rewrite_skipped::TRANSLATIONS)
         .chain(rise_and_fall::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
         .chain(window_refresh::TRANSLATIONS)
@@ -982,6 +984,14 @@ mod tests {
     fn the_confirm_cancel_notice_has_every_language() {
         let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
         assert_every_language(&table, crate::dictation::cancel_confirm::NOTICE);
+    }
+
+    /// Labs › Rewrite skipped notices' notice is looked up through a
+    /// constant too.
+    #[test]
+    fn the_rewrite_skipped_notice_has_every_language() {
+        let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
+        assert_every_language(&table, crate::rune_ui::live_text::REWRITE_SKIPPED);
     }
 
     /// The sound picker translates each set's name and character, which are

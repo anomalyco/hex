@@ -391,6 +391,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: when a dictation fails, show why for a few seconds beside the HUD",
     ),
     key(
+        "labs.rewrite_skipped_notices",
+        Kind::Bool,
+        "Labs: when a mode's OpenCode rewrite is skipped and the dictation pastes without it, show why for a few seconds beside the HUD",
+    ),
+    key(
         "labs.live_typing",
         Kind::Bool,
         "Labs: provisional words in the focused text field as an underlined input-method preedit, and the final text typed there instead of pasted (Linux Wayland)",

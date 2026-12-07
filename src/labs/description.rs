@@ -20,6 +20,9 @@ impl Feature {
             Self::FailureNotices => {
                 "When a dictation fails, show the reason next to the small recording indicator (Dictation HUD)"
             }
+            Self::RewriteSkippedNotices => {
+                "When a mode's OpenCode rewrite can't run (for example because OpenCode isn't running, or it timed out) and the dictation pastes without it, show \"Rewrite skipped\" and the reason next to the Dictation HUD for a few seconds. A rewrite you cancel, a mode without a rewrite, and Paste short dictations fast show nothing; off, a skipped rewrite only shows in History and the log, as before"
+            }
             Self::LiveTyping => {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"
             }
