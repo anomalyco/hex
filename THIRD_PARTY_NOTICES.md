@@ -237,11 +237,19 @@ License: https://www.apache.org/licenses/LICENSE-2.0
 
 ## Cohere Transcribe
 
-Cohere's Cohere Transcribe 03-2026 (`CohereLabs/cohere-transcribe-03-2026`),
+Cohere's Cohere Transcribe models (`CohereLabs/cohere-transcribe-03-2026`,
+`CohereLabs/cohere-transcribe-2.0`, and `CohereLabs/cohere-transcribe-2.0-nano`),
 converted to GGUF and quantized by handy-computer. The Apache License 2.0. Hex
-downloads `cohere-transcribe-03-2026-Q8_0.gguf` from
-https://huggingface.co/handy-computer/cohere-transcribe-03-2026-gguf/tree/dfa4adebb64f3076b7b6b90b721275cc069cb421
-and does not ship the weights.
+downloads:
+
+- `cohere-transcribe-03-2026-Q8_0.gguf` from
+  https://huggingface.co/handy-computer/cohere-transcribe-03-2026-gguf/tree/dfa4adebb64f3076b7b6b90b721275cc069cb421
+- `cohere-transcribe-2.0-Q8_0.gguf` from
+  https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/tree/c5ee570b152bafdede71a08da15a10526d889209
+- `cohere-transcribe-2.0-nano-Q8_0.gguf` from
+  https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/tree/e964315c3683c5c767418452ccce0819f455ac11
+
+Hex does not ship the weights.
 
 License: https://www.apache.org/licenses/LICENSE-2.0
 
@@ -386,8 +394,8 @@ License: https://www.mozilla.org/en-US/MPL/2.0/
 
 ### Native Libraries
 
-- `transcribe.cpp` 0.4.1 (MIT), pinned at
-  https://github.com/anomalyco/transcribe.cpp/tree/762cd9f9df42975a91a2690012fa12c3f34d2528:
+- `transcribe.cpp` 0.6.0 (MIT), pinned at
+  https://github.com/anomalyco/transcribe.cpp/tree/5c01a045f55ba0068b61f1a82a2628aa7bf8919f:
   the speech engine behind every GGUF model, statically linked through the
   `transcribe-cpp` and `transcribe-cpp-sys` crates. It vendors ggml (MIT), the
   Silero VAD runtime code (MIT), and miniz (MIT); its `THIRD-PARTY-LICENSES.md`
