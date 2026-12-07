@@ -20,7 +20,9 @@ use crate::suppression::PendingInputEvents;
 use crate::transcription::engine::TranscriptionEngine;
 
 mod bluetooth_policy;
+mod first_audio;
 use bluetooth_policy::BluetoothPolicy;
+use first_audio::FirstAudio;
 
 static POLICY_LISTENERS: Mutex<Vec<Sender<Command>>> = Mutex::new(Vec::new());
 
@@ -230,7 +232,8 @@ struct Owner {
     /// stream delivers its first audio. Its start tone waits for that audio
     /// (`ReadyIntentional`): opening the tone's output while the microphone
     /// starts (a Bluetooth output can take hundreds of milliseconds) held
-    /// back the microphone's first audio on macOS (#3127).
+    /// back the microphone's first audio on macOS (#3127). A Bluetooth
+    /// input waits for audio above its profile-switch silence (#3521).
     first_audio: FirstAudio,
     /// When the timeline last had a gap or the stream last failed.
     discontinuity_at: Option<Instant>,
@@ -261,34 +264,6 @@ struct PendingCapture {
     /// Defers background work while the microphone opens; the recording
     /// takes over with its own.
     _capture: CaptureMarker,
-}
-
-/// Whether a capture pressed cold still waits for its stream's first audio,
-/// and whether it became intentional meanwhile and so owes `ReadyIntentional`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct FirstAudio {
-    awaiting: bool,
-    ready_owed: bool,
-}
-
-impl FirstAudio {
-    /// A capture that just became intentional reports it now, or, still
-    /// waiting for audio, once that audio arrives.
-    fn became_intentional(&mut self, became: bool) -> bool {
-        if became && self.awaiting {
-            self.ready_owed = true;
-            return false;
-        }
-        became
-    }
-
-    /// The stream delivered audio: true when the capture owes its
-    /// `ReadyIntentional` now.
-    fn arrived(&mut self) -> bool {
-        let owed = self.awaiting && self.ready_owed;
-        *self = Self::default();
-        owed
-    }
 }
 
 impl PendingCapture {
@@ -1172,7 +1147,8 @@ impl Owner {
                 {
                     self.capture.begin_stream(engine);
                 }
-                if self.first_audio.arrived() && matches!(self.slot, CaptureSlot::Recording { .. })
+                if self.first_audio.arrived(&samples, Instant::now())
+                    && matches!(self.slot, CaptureSlot::Recording { .. })
                 {
                     let _ = self.events.send(DictationAudioEvent::ReadyIntentional {
                         capture_generation: self.state.capture_generation.load(Ordering::Acquire),
@@ -1289,8 +1265,10 @@ impl Owner {
                     self.input.device_name().to_owned();
                 self.state.recovering.store(false, Ordering::Release);
                 if let Some(pending) = self.promote_pending() {
-                    // Its start tone waits for the stream's first audio.
-                    self.first_audio.awaiting = true;
+                    // Its start tone waits for the stream's first audio
+                    // (for Bluetooth, its first audio above silence).
+                    let bluetooth = self.is_bluetooth();
+                    self.first_audio.await_audio(bluetooth, Instant::now());
                     if let Some(at) = pending.intentional_at {
                         let became = self.capture.become_intentional(at);
                         self.first_audio.became_intentional(became);
