@@ -1038,8 +1038,9 @@ down; a pending autocorrection in Apple's bubble, its whole cell across and a 38
 from 6 pt down to the bar's bottom; 1 × 24 pt dividers between filled cells, hidden beside the
 bubble; and the Hex key in a 59 pt cell of its own at its end of the bar, as Apple's writing
 tools icon has at the other (a TestFlight screenshot, iPhone 17 Pro Max, iOS 27.2.1), drawing a
-subtle 48 × 34 pt capsule and 30 pt mark inside a 55 × 44 pt touch target with a 4 pt dead
-buffer beside the divider and the word next to it; the three cells share the rest. iOS 18 is
+30 pt mark directly on the glass at rest (with a 48 × 34 pt capsule while pressed) inside a
+55 × 44 pt touch target with a 4 pt dead buffer beside the divider and the word next to it; the
+three cells share the rest. iOS 18 is
 unmeasured and keeps the 38 pt strip it had (247, 254 and 266 pt). Apple's keyboard draws other rows before iOS 27 (iOS 26.2 and
 26.5 simulators, iPhone 12, 16, 17 Pro, Air and 17 Pro Max, beside Hex in the same field):
 the same keycaps, but upright its panel is 7 pt taller under the keys on an 844 to 874 pt

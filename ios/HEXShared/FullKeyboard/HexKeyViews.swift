@@ -168,12 +168,9 @@ final class HexKeyControl: UIControl {
                 shadow: palette.keyShadow,
                 radius: cornerRadius
             )
-        } else {
-            let fill = if isWarm {
-                isHighlighted ? palette.stripHexWarmPressedFill : palette.stripHexWarmFill
-            } else {
-                isHighlighted ? palette.stripHexPressedFill : palette.stripHexFill
-            }
+        } else if isHighlighted {
+            // In the strip the mark floats on iOS's glass at rest; draw its capsule only while pressed.
+            let fill = isWarm ? palette.stripHexWarmPressedFill : palette.stripHexPressedFill
             fill.setFill()
             let chip = CGRect(x: cap.minX, y: markMidY - room / 2, width: cap.width, height: room)
             UIBezierPath(roundedRect: chip, cornerRadius: room / 2).fill()
