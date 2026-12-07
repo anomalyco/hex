@@ -254,11 +254,13 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
         .child(footer(ui, p))
 }
 
-/// The version and, under it, a manual check or what the updater is doing.
-/// Both lines keep their place in every state, so a check never moves the
-/// version, and the status line is one element whose words change in place
-/// rather than two that cross-fade over each other. An available update is
-/// the Update button in place of the status line.
+/// Under a hairline that closes the navigation: the version paired with a
+/// manual check or what the updater is doing, then the OpenCode credit
+/// anchored at the foot. Both lines of the pair keep their place in every
+/// state, so a check never moves the version, and the status line is one
+/// element whose words change in place rather than two that cross-fade over
+/// each other. An available update is the Update button in place of the
+/// status line, still inside the pair.
 fn footer(ui: &Ui, p: Paint) -> El {
     let c = &p.k.c;
     let line = |key: &str, words: &str, color| {
@@ -389,33 +391,54 @@ fn footer(ui: &Ui, p: Paint) -> El {
     } else {
         version
     };
-    col()
-        .key("footer")
-        .mt(8.0)
+    let about = col()
+        .key("about")
         .child(version)
-        .children(built_with_opencode(p))
         .children(status)
         .children(sidebar_update::control(ui, p))
         .children(sidebar_update::notes(ui, p))
-        .children(sidebar_update::blocked(ui, p))
+        .children(sidebar_update::blocked(ui, p));
+    col()
+        .key("footer")
+        .gap(FOOTER_GROUP_GAP)
+        // As far below What's new's fill as the lines start below the rule;
+        // its slot already keeps half a row gap.
+        .child(
+            el().key("footer-rule")
+                .mt(FOOTER_GROUP_GAP - NAV_ROW_GAP / 2.0)
+                .h(p.hair)
+                .fill(c.border_weak)
+                .a11y_hidden(),
+        )
+        .child(about)
+        .children(built_with_opencode(p))
 }
 
-/// OpenCode's site: where the quiet mark under the version goes.
+/// Between the navigation's rule, the version and its update line, and the
+/// credit: twice the air inside a group, so each reads as its own.
+const FOOTER_GROUP_GAP: f32 = 8.0;
+
+/// OpenCode's site: where the credit at the foot of the sidebar goes.
 const OPENCODE_URL: &str = "https://opencode.ai";
 
-/// A quiet credit under the version. It stays out of the way until the
-/// pointer finds it, and an organization that locks OpenCode processing off
-/// does not show it at all.
+/// The credit at the foot of the sidebar: faint words with OpenCode's name
+/// set in the medium weight at full contrast, wherever a translation puts
+/// it. The whole line is the link, and an organization that locks OpenCode
+/// processing off does not show it at all.
 fn built_with_opencode(p: Paint) -> Option<El> {
     if crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing) {
         return None;
     }
     let c = &p.k.c;
     let words = tr("Built with OpenCode");
+    let name = words.find("OpenCode").map(|start| {
+        rune::Span::new(start, start + "OpenCode".len())
+            .weight(p.k.ty.small_medium.weight)
+            .color(c.text_base)
+    });
     Some(
         row()
             .key("built-with-opencode")
-            .mt(2.0)
             .h(FOOTER_LINE)
             .px(6.0)
             .center_y()
@@ -439,6 +462,7 @@ fn built_with_opencode(p: Paint) -> Option<El> {
                     .key("label")
                     .font(p.k.ty.small)
                     .color(p.faint())
+                    .spans(Vec::from_iter(name))
                     .truncate(),
             ),
     )
