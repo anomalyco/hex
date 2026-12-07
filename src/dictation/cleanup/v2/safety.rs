@@ -1,5 +1,8 @@
 //! Permanent safety shared by v2 ablations and v3. No correction cue lexicon,
 //! seam repair, paired-filler guesses or punctuation rescue belongs here.
+//! Only vetoes belong here: a word the model would delete stays when its
+//! immediate context makes it the clause's own words, never a filler (the
+//! quotative "like", and "I mean" right after a subordinator).
 use super::super::guard::ProtectedTerms;
 use super::decode::Action;
 use super::itn::norm;
@@ -98,6 +101,24 @@ fn quotative(words: &[&str], i: usize) -> bool {
         ))
 }
 
+/// The start of a filler-tagged "I mean" that is the subject and verb of a
+/// subordinate clause ("when I mean best flight", "what I mean is"), never a
+/// discourse filler. Any punctuation after the subordinator ("when, I mean,")
+/// leaves it a filler.
+fn subordinate_i_mean(words: &[&str], actions: &[Action], i: usize) -> bool {
+    i > 0
+        && i + 1 < words.len()
+        && actions[i] == Action::DeleteFiller
+        && actions[i + 1] == Action::DeleteFiller
+        && norm(words[i]) == "i"
+        && norm(words[i + 1]) == "mean"
+        && words[i - 1].ends_with(char::is_alphanumeric)
+        && matches!(
+            norm(words[i - 1]).as_str(),
+            "when" | "whenever" | "what" | "whatever" | "if"
+        )
+}
+
 /// Revert a whole proposed gap if any protected atom would be lost.
 /// `paired` is true only for a structurally valid reparandum+cue run, never
 /// merely because the independent v2 head named DELETE_CORRECTION.
@@ -142,6 +163,14 @@ pub(super) fn enforce(
         if veto {
             actions[start..end].fill(Action::Keep);
             restored += len;
+        } else {
+            // Only the two words return; other fillers in the run still go.
+            for i in start..end {
+                if subordinate_i_mean(words, actions, i) {
+                    actions[i..i + 2].fill(Action::Keep);
+                    restored += 2;
+                }
+            }
         }
         start = end;
     }
@@ -226,6 +255,64 @@ mod tests {
             assert!(surface_locked(word));
         }
     }
+    fn enforced(text: &str, tagged: &[(usize, Action)]) -> Vec<bool> {
+        let words: Vec<_> = text.split_whitespace().collect();
+        let mut actions = vec![Action::Keep; words.len()];
+        for &(i, action) in tagged {
+            actions[i] = action;
+        }
+        enforce(
+            &words,
+            &mut actions,
+            &vec![false; words.len()],
+            &ProtectedTerms::default(),
+        );
+        actions.iter().map(|a| a.is_delete()).collect()
+    }
+
+    #[test]
+    fn i_mean_after_a_subordinator_is_the_clause_not_a_filler() {
+        let f = Action::DeleteFiller;
+        let deleted = enforced(
+            "When I mean best flight, I mean if we can",
+            &[(1, f), (2, f), (5, f), (6, f)],
+        );
+        assert_eq!(
+            deleted,
+            [
+                false, false, false, false, false, true, true, false, false, false
+            ]
+        );
+        // Only "I mean" returns; a filler bridged into the same run still goes.
+        let deleted = enforced("what I mean uh is this", &[(1, f), (2, f), (3, f)]);
+        assert_eq!(deleted, [false, false, false, true, false, false]);
+        // Fillers stay fillers after punctuation, another "mean", or "that".
+        for (text, at) in [
+            ("I know what you mean, I mean it's hard", 5),
+            ("it doesn't mean much, I mean really", 4),
+            ("and that I mean was crazy", 2),
+            ("when, I mean, we left", 1),
+            ("It was, I mean, fine", 2),
+        ] {
+            let deleted = enforced(text, &[(at, f), (at + 1, f)]);
+            assert!(deleted[at] && deleted[at + 1], "{text}");
+        }
+    }
+
+    #[test]
+    fn false_starts_mid_sentence_still_collapse() {
+        let r = Action::DeleteRestart;
+        for (text, run) in [
+            ("so I think, I think we should go", 1..3),
+            ("then we went to the, to the store", 3..5),
+            ("I was going to, I was going to say", 0..4),
+        ] {
+            let tagged: Vec<_> = run.clone().map(|i| (i, r)).collect();
+            let deleted = enforced(text, &tagged);
+            assert!(run.clone().all(|i| deleted[i]), "{text}");
+        }
+    }
+
     #[test]
     fn exact_bridged_repeats_exempt_only_the_repeated_prefix() {
         let words = ["can't", "we", "uh", "can't", "we", "ship"];
