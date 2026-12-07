@@ -86,7 +86,7 @@ final class KeyboardViewController: UIInputViewController {
     private lazy var barHaptics = UIImpactFeedbackGenerator(style: FullKeyboardView.keyTickStyle(hapticStrength))
     private var barCoreHaptics: CoreHapticsKeyTickDriver?
     /// Settings › Labs › Steadier key haptics as of the last bridge sync.
-    private var usesCoreHapticsKeyTicks = false
+    private var usesCoreHapticsKeyTicks = true
     /// Settings › Keyboard › Strength as of the last bridge sync.
     private var hapticStrength = KeyHapticStrength.light {
         didSet {

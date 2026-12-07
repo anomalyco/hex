@@ -266,14 +266,24 @@ private nonisolated final class TypingLMArchiveWriter: NSObject, URLSessionDataD
     }
 }
 
-/// Settings › Labs › Smart context autocorrect's download as the page shows it. Nothing
-/// downloads unasked: turning the switch on starts it only on Wi-Fi (not cellular, a
-/// personal hotspot or Low Data Mode) with room on the iPhone, and anywhere else the row
-/// offers Download, which is the go-ahead for any connection.
+/// Settings › Labs › Smart context autocorrect's download as the page shows it. Runs in the
+/// app only (never in `HEXKeyboard`): starts by itself on unmetered Wi-Fi (not cellular, a
+/// personal hotspot or Low Data Mode) with `TypingLMInstaller.freeSpaceNeeded` free on iPhones
+/// that pass `TypingLMHardwareGate.isEligible()`, pauses if the iPhone leaves Wi-Fi, and stops
+/// until asked again when cancelled (for this session) or removed (`removedByUserKey`). Tapping
+/// Download is the go-ahead for any connection.
 @MainActor
 @Observable
 final class TypingLMDownload {
+    typealias InstallRunner = @Sendable (
+        _ progress: @escaping @Sendable (Double) -> Void,
+        _ preparing: @escaping @Sendable () -> Void
+    ) async throws -> Void
+
     static let shared = TypingLMDownload()
+    /// Persisted when the user taps Remove so the model is not re-downloaded automatically until
+    /// they tap Download, Try again, or switch Smart context autocorrect back on.
+    static let removedByUserKey = "experiments.smartContextAutocorrect.removed"
 
     enum State: Equatable {
         case idle
@@ -288,10 +298,57 @@ final class TypingLMDownload {
     /// Bumped when what is on the iPhone changed, so the page reads it again.
     private(set) var revision = 0
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var runGeneration = 0
+    @ObservationIgnored private var startedAutomatically = false
+    /// Set when the user cancels or turns the switch off in this session.
+    @ObservationIgnored private var suppressedForSession = false
+    @ObservationIgnored private var watching = false
+    @ObservationIgnored private let defaults: UserDefaults?
+    @ObservationIgnored private let network: SpeechModelDownloadNetwork
+    @ObservationIgnored private let isEligibleCheck: () -> Bool
+    @ObservationIgnored private let isInstalledCheck: () -> Bool
+    @ObservationIgnored private let freeBytesCheck: () -> Int64?
+    @ObservationIgnored private let mayAutoDownloadInProcess: () -> Bool
+    @ObservationIgnored private let installRunner: InstallRunner
+    @ObservationIgnored private let removeRunner: () -> Int64
+
+    init(
+        defaults: UserDefaults? = KeyboardBridge.sharedDefaults,
+        network: SpeechModelDownloadNetwork = .shared,
+        isEligible: @escaping () -> Bool = { TypingLMHardwareGate.isEligible() },
+        isInstalled: @escaping () -> Bool = { TypingLMModelStore.installed() != nil },
+        freeBytes: @escaping () -> Int64? = { KeyboardParakeetDownload.freeBytes() },
+        mayAutoDownloadInProcess: @escaping () -> Bool = {
+            !ProcessInfo.processInfo.arguments.contains("--snap-state")
+                && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+        },
+        install: @escaping InstallRunner = { onProgress, onPreparing in
+            try await TypingLMInstaller.install(
+                fetch: { partial in
+                    try await TypingLMInstaller.fetchArchive(to: partial, progress: onProgress)
+                },
+                preparing: onPreparing
+            )
+        },
+        remove: @escaping () -> Int64 = { TypingLMInstaller.remove() }
+    ) {
+        self.defaults = defaults
+        self.network = network
+        self.isEligibleCheck = isEligible
+        self.isInstalledCheck = isInstalled
+        self.freeBytesCheck = freeBytes
+        self.mayAutoDownloadInProcess = mayAutoDownloadInProcess
+        self.installRunner = install
+        self.removeRunner = remove
+    }
 
     var isInstalled: Bool {
         _ = revision
-        return TypingLMModelStore.installed() != nil
+        return isInstalledCheck()
+    }
+
+    var isRemovedByUser: Bool {
+        defaults?.bool(forKey: Self.removedByUserKey) ?? false
     }
 
     /// What the model takes on the iPhone now.
@@ -300,51 +357,105 @@ final class TypingLMDownload {
         return KeyboardParakeetDownload.bytesOnDisk(TypingLMModelStore.directory)
     }
 
-    /// The switch was turned on: the keyboard may try a load it had set aside again, and the
-    /// model downloads by itself where a download may start unasked.
-    func switchTurnedOn() {
-        KeyboardBridge.sharedDefaults?.removeObject(forKey: KeyboardNeuralLM.loadingKey)
-        guard TypingLMHardwareGate.isEligible(), !isInstalled, task == nil else { return }
-        Task { [weak self] in
-            guard await CleanupV3ModelStore.defaultMayDownload(), FullKeyboardSettings().smartContextAutocorrect else { return }
-            self?.start()
+    /// Starts the typing model download automatically on launch/foreground when the switch is on,
+    /// the iPhone is eligible, the model is absent, the user has not cancelled or removed it, the
+    /// connection is unmetered Wi-Fi, and at least `TypingLMInstaller.freeSpaceNeeded` is free.
+    /// Tight disk space and transient automatic failures stay quietly at `.idle` ("Not downloaded").
+    func startAutomaticallyIfNeeded() {
+        guard mayAutoDownloadInProcess(),
+              FullKeyboardSettings(defaults: defaults).smartContextAutocorrect,
+              isEligibleCheck(),
+              !isInstalled,
+              task == nil,
+              !suppressedForSession,
+              !isRemovedByUser,
+              case .idle = state else {
+            return
         }
+        watch()
+        guard network.isUnmetered == true else { return }
+        beginDownload(automatic: true)
+    }
+
+    /// The switch was turned on: the keyboard may try a load it had set aside again, and the
+    /// model downloads by itself on unmetered Wi-Fi.
+    func switchTurnedOn() {
+        defaults?.removeObject(forKey: KeyboardNeuralLM.loadingKey)
+        defaults?.removeObject(forKey: Self.removedByUserKey)
+        suppressedForSession = false
+        if case .failed = state { state = .idle }
+        startAutomaticallyIfNeeded()
     }
 
     /// The switch was turned off: a download under way stops. What is on the iPhone stays
     /// until Remove.
     func switchTurnedOff() {
-        cancel()
+        suppressedForSession = true
+        stopTask()
+        if case .failed = state { state = .idle }
     }
 
-    /// Download, tapped (or the switch turned on, on Wi-Fi).
+    /// Download, tapped by the user: clears prior cancel/remove guards and runs on any connection.
     func start() {
-        guard task == nil, !isInstalled, TypingLMHardwareGate.isEligible() else { return }
-        if let free = KeyboardParakeetDownload.freeBytes(), free < TypingLMInstaller.freeSpaceNeeded {
-            let needed = KeyboardParakeetDownload.format(TypingLMInstaller.freeSpaceNeeded)
-            state = .failed(String(localized: "Free up \(needed) to download the typing model."))
+        suppressedForSession = false
+        defaults?.removeObject(forKey: Self.removedByUserKey)
+        beginDownload(automatic: false)
+    }
+
+    private func beginDownload(automatic: Bool) {
+        guard task == nil, !isInstalled, isEligibleCheck() else { return }
+        if let free = freeBytesCheck(), free < TypingLMInstaller.freeSpaceNeeded {
+            if !automatic {
+                let needed = KeyboardParakeetDownload.format(TypingLMInstaller.freeSpaceNeeded)
+                state = .failed(String(localized: "Free up \(needed) to download the typing model."))
+            }
             return
         }
+        startedAutomatically = automatic
+        runGeneration += 1
+        let generation = runGeneration
+        let install = installRunner
         state = .downloading(0)
-        task = Task.detached(priority: .utility) {
+        let onProgress: @Sendable (Double) -> Void = { [weak self] share in
+            Task { @MainActor [weak self] in self?.show(.downloading(share), generation: generation) }
+        }
+        let onPreparing: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor [weak self] in self?.show(.preparing, generation: generation) }
+        }
+        task = Task.detached(priority: .utility) { [weak self] in
             do {
-                try await TypingLMInstaller.install(
-                    fetch: { partial in
-                        try await TypingLMInstaller.fetchArchive(to: partial) { share in
-                            Task { @MainActor in TypingLMDownload.shared.show(.downloading(share)) }
-                        }
-                    },
-                    preparing: { Task { @MainActor in TypingLMDownload.shared.show(.preparing) } }
-                )
+                try await install(onProgress, onPreparing)
                 guard !Task.isCancelled else { return }
-                await TypingLMDownload.shared.finish(.idle)
+                await self?.finish(.idle, generation: generation)
             } catch {
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 print("typing model: install stopped: \(error)")
-                var network = error is URLError
-                if case TypingLMInstaller.InstallError.badStatus = error { network = true }
-                await TypingLMDownload.shared.finish(.failed(network ? TypingLMDownload.downloadFailed : TypingLMDownload.prepareFailed))
+                var isNetworkError = error is URLError
+                if case TypingLMInstaller.InstallError.badStatus = error { isNetworkError = true }
+                let next: State = automatic
+                    ? .idle
+                    : .failed(isNetworkError ? TypingLMDownload.downloadFailed : TypingLMDownload.prepareFailed)
+                await self?.finish(next, generation: generation)
             }
+        }
+    }
+
+    private func watch() {
+        network.watch()
+        guard !watching else { return }
+        watching = true
+        network.observe { [weak self] unmetered in
+            self?.networkChanged(unmetered)
+        }
+    }
+
+    /// Off Wi-Fi, an automatic download stops (resuming from `.partial` back on Wi-Fi) without
+    /// treating it as a user cancellation.
+    private func networkChanged(_ unmetered: Bool) {
+        if unmetered {
+            startAutomaticallyIfNeeded()
+        } else if task != nil, startedAutomatically {
+            stopTask()
         }
     }
 
@@ -356,8 +467,8 @@ final class TypingLMDownload {
         String(localized: "The typing model couldn't be prepared. Try again.")
     }
 
-    private func show(_ next: State) {
-        guard task != nil else { return }
+    private func show(_ next: State, generation: Int) {
+        guard task != nil, generation == runGeneration else { return }
         switch (state, next) {
         case (.downloading(let shown), .downloading(let share)) where share <= shown: return
         case (.preparing, .downloading): return
@@ -365,20 +476,29 @@ final class TypingLMDownload {
         }
     }
 
-    private func finish(_ next: State) {
+    private func finish(_ next: State, generation: Int) {
+        guard generation == runGeneration else { return }
         task = nil
+        startedAutomatically = false
         state = next
         revision += 1
         // A keyboard that set a load aside may try this copy.
-        KeyboardBridge.sharedDefaults?.removeObject(forKey: KeyboardNeuralLM.loadingKey)
+        defaults?.removeObject(forKey: KeyboardNeuralLM.loadingKey)
     }
 
-    /// Stops a download; what it has stays for the next one to go on from.
-    func cancel() {
+    private func stopTask() {
+        runGeneration += 1
         guard let running = task else { return }
         task = nil
+        startedAutomatically = false
         running.cancel()
         state = .idle
+    }
+
+    /// Stops a download for this session; what it has stays for the next one to go on from.
+    func cancel() {
+        suppressedForSession = true
+        stopTask()
     }
 
     func retry() {
@@ -386,11 +506,14 @@ final class TypingLMDownload {
         start()
     }
 
-    /// Remove: the download stops and the model goes. Returns the bytes that freed.
+    /// Remove: the download stops, the model goes, and automatic download stays off until the
+    /// user taps Download or switches Smart context autocorrect back on. Returns the bytes freed.
     @discardableResult
     func removeDownload() -> Int64 {
-        cancel()
-        let freed = TypingLMInstaller.remove()
+        defaults?.set(true, forKey: Self.removedByUserKey)
+        suppressedForSession = true
+        stopTask()
+        let freed = removeRunner()
         state = .idle
         revision += 1
         return freed

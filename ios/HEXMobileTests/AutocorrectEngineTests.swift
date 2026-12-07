@@ -1845,20 +1845,14 @@ final class AutocorrectEngineTests: XCTestCase {
         XCTAssertEqual(settings.typingModel(for: .spanish)?.language, "es")
     }
 
-    /// Settings › Labs › Swipe typing in more languages (off by default): English and
-    /// Spanish swipe as ever, and on every other language with a typing model swipes too.
-    /// German still waits on its own model (Spatial autocorrect and the German experiment),
-    /// and a language without one keeps a drag as a slide to another key.
+    /// Settings › Labs › Swipe typing in more languages (on by default): every language with
+    /// a bundled typing model swipes until turned off; German still waits on its own model
+    /// (Spatial autocorrect and the German experiment), and explicit false narrows back to
+    /// English and Spanish only.
     func testSwipeTypingInMoreLanguagesWidensTheLayoutsThatSwipe() {
         let settings = FullKeyboardSettings(defaults: defaults)
-        XCTAssertFalse(settings.swipeMoreLanguages, "off by default")
-        XCTAssertTrue(settings.swipesIn(.english))
-        XCTAssertTrue(settings.swipesIn(.spanish))
-        XCTAssertFalse(settings.swipesIn(.french), "off, French keeps a drag as a slide to another key")
-        XCTAssertFalse(settings.swipesIn(.polish))
-        XCTAssertFalse(settings.swipesIn(.german))
-
-        settings.swipeMoreLanguages = true
+        XCTAssertTrue(settings.swipeMoreLanguages, "on by default for new/unset users")
+        XCTAssertTrue(FullKeyboardSettings(defaults: nil).swipeMoreLanguages)
         XCTAssertTrue(settings.swipesIn(.english))
         XCTAssertTrue(settings.swipesIn(.spanish))
         XCTAssertTrue(settings.swipesIn(.french), "French (France) reads its own model")
@@ -1870,6 +1864,15 @@ final class AutocorrectEngineTests: XCTestCase {
         XCTAssertTrue(settings.swipesIn(.german), "with Spatial autocorrect and its experiment on")
         settings.spatialAutocorrect = false
         XCTAssertFalse(settings.swipesIn(.german), "Spatial autocorrect off turns it off again")
+
+        settings.swipeMoreLanguages = false
+        XCTAssertFalse(FullKeyboardSettings(defaults: defaults).swipeMoreLanguages, "explicit false preserved")
+        XCTAssertEqual(defaults.object(forKey: "experiments.swipeMoreLanguages") as? Bool, false)
+        XCTAssertTrue(settings.swipesIn(.english))
+        XCTAssertTrue(settings.swipesIn(.spanish))
+        XCTAssertFalse(settings.swipesIn(.french), "off, French keeps a drag as a slide to another key")
+        XCTAssertFalse(settings.swipesIn(.polish))
+        XCTAssertFalse(settings.swipesIn(.german))
     }
 
     /// French (France) reads taps with Android's French model (`fr.hextm`): the held-out gate's

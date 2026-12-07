@@ -131,6 +131,8 @@ struct HEXMobileApp: App {
                 dictation.appBecameActive()
                 // Settings › Dictation › Speech model in keyboard: picks its download up.
                 dictation.startKeyboardParakeetDownloadIfWanted()
+                // Settings › Labs › Smart context autocorrect: downloads its model on Wi-Fi.
+                TypingLMDownload.shared.startAutomaticallyIfNeeded()
             }
         }
         #endif
