@@ -176,6 +176,8 @@ final class DictationController {
     /// Whether Hex is in the background, where iOS suspends it and a download's connection
     /// drops.
     var isInBackground = false
+    var hasActiveScene = false
+    var suppressedAutomaticWarmUntilForeground = false
     /// A model download or preparation step that failed while Hex was in the background, tried
     /// again on return.
     var preparationFailedInBackground = false
@@ -384,6 +386,8 @@ final class DictationController {
                 publishKeyboardSnapshot()
             } else if phase == .ready {
                 endWarmSession()
+            } else {
+                setWarmSession(.cold)
             }
         }
     }
@@ -537,7 +541,7 @@ final class DictationController {
 
     func toggleWarmSession() {
         if keyboardSessionEnabled {
-            endWarmSession()
+            turnOffWarmSession()
         } else {
             if warmDuration == .off {
                 setWarmDuration(.fifteenMinutes)
@@ -660,6 +664,7 @@ final class DictationController {
                 .appendingPathExtension("wav")
 
             do {
+                audio.delegatesLowerAudioToKeyboard = keyboardJobID != nil && isInBackground
                 let activeAudio = try audio.beginCapture(
                     at: captureURL,
                     maxDuration: Self.maxCaptureDuration,
@@ -740,6 +745,10 @@ final class DictationController {
             return
         }
 
+        if keyboardJobID == nil, automaticallyKeepsMicWarm(), !warmSession.isWarm {
+            enableWarmSessionBookkeeping()
+            startKeyboardSessionLoop()
+        }
         transition(capture: .transcribing(generation: captureGeneration, keyboardJobID: keyboardJobID))
         liveActivity.markTranscribing(startedAt: Date(timeIntervalSince1970: session.startedAt))
         restoreAudioAfterCapture()
@@ -887,7 +896,6 @@ final class DictationController {
 
     private func restoreAudioAfterCapture() {
         guard case .warm(let expiresAt, let suspended) = warmSession,
-              let seconds = warmDuration.seconds, seconds > 0,
               expiresAt - now() > 0 else {
             setWarmSession(.cold)
             audio.deactivateSession()
@@ -1121,7 +1129,8 @@ final class DictationController {
                 heard: keyboardResult?.heard,
                 stages: keyboardResult?.stages,
                 translationFailure: keyboardResult?.translationFailure,
-                messageAt: displayedMessage?.at
+                messageAt: displayedMessage?.at,
+                appDucksOtherAudio: audio.appDucksOtherAudio
             )
         )
     }
@@ -1287,9 +1296,7 @@ final class DictationController {
 
         case .warmSession:
             if !keyboardSessionEnabled {
-                if warmDuration == .off {
-                    setWarmDuration(.fifteenMinutes)
-                }
+                // A Shortcut warms once; Off stays Off for future app opens.
                 requestWarmSession()
             }
             return nil

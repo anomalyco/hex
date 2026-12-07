@@ -3,7 +3,7 @@ import XCTest
 @testable import HEX
 
 /// No microphone or other app is needed: exercise the real session policy against its API.
-private final class RecordingAudioSession: AudioSessionControlling {
+final class RecordingAudioSession: AudioSessionControlling {
     enum Call: Equatable {
         case category(AVAudioSession.Mode, AVAudioSession.CategoryOptions)
         case active(Bool, AVAudioSession.SetActiveOptions)
@@ -70,6 +70,32 @@ final class WhileDictatingAudioTests: XCTestCase {
             voiceIsolation: VoiceIsolationSettings(defaults: defaults),
             whileDictating: WhileDictatingAudioSettings(defaults: defaults)
         )
+    }
+
+    func testDelegatedLowerAudioLeavesTheEntireWarmSessionUntouched() throws {
+        WhileDictatingAudioSettings(defaults: defaults).behavior = .lowerAudio
+        VoiceIsolationSettings(defaults: defaults).isEnabled = true
+        let session = RecordingAudioSession()
+        let audio = manager(session)
+        try audio.configureAudioSession(recordingFrom: nil)
+        audio.delegatesLowerAudioToKeyboard = true
+        for microphone in MicrophoneChoice.allCases {
+            session.calls.removeAll()
+            try audio.configureAudioSession(recordingFrom: microphone)
+            XCTAssertTrue(session.calls.isEmpty, "no background category or activation mutation")
+            XCTAssertEqual(session.categoryOptions, mixing)
+            XCTAssertFalse(audio.appDucksOtherAudio)
+            XCTAssertFalse(audio.sessionNeedsDeactivationToRestoreOtherAudio)
+        }
+        audio.delegatesLowerAudioToKeyboard = false
+        try audio.configureAudioSession(recordingFrom: .automatic)
+        XCTAssertTrue(audio.appDucksOtherAudio, "foreground and system-intent captures still duck")
+        try audio.configureAudioSession(recordingFrom: nil)
+        audio.delegatesLowerAudioToKeyboard = true
+        WhileDictatingAudioSettings(defaults: defaults).behavior = .pauseMedia
+        try audio.configureAudioSession(recordingFrom: .automatic)
+        XCTAssertFalse(session.categoryOptions.contains(.mixWithOthers))
+        XCTAssertTrue(audio.appDucksOtherAudio, "Pause media always stays in the app")
     }
 
     func testSettingsDefaultDoesNotWriteAndAllChoicesPersist() {

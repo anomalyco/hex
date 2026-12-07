@@ -220,6 +220,15 @@ nonisolated struct KeyboardSnapshot: Codable, Equatable, Sendable {
     /// When `message` was written (wall clock). The keyboard says it only for
     /// `messageShownFor` after that; nil (an earlier build's) reads as long past.
     let messageAt: TimeInterval?
+    // Optional on the wire so snapshots from an older app decode as false.
+    private let appDucking: Bool?
+    var appDucksOtherAudio: Bool { appDucking ?? false }
+
+    private enum CodingKeys: String, CodingKey {
+        case state, heartbeat, expiresAt, recordingStartedAt, audioLevel, loudnessDB, jobID
+        case resultID, resultExpiresAt, transcript, message, heard, stages, translationFailure, messageAt
+        case appDucking = "appDucksOtherAudio"
+    }
 
     init(
         state: KeyboardDictationState,
@@ -236,7 +245,8 @@ nonisolated struct KeyboardSnapshot: Codable, Equatable, Sendable {
         heard: String? = nil,
         stages: DictationStages? = nil,
         translationFailure: TranslationFailure? = nil,
-        messageAt: TimeInterval? = nil
+        messageAt: TimeInterval? = nil,
+        appDucksOtherAudio: Bool = false
     ) {
         self.state = state
         self.heartbeat = heartbeat
@@ -253,6 +263,7 @@ nonisolated struct KeyboardSnapshot: Codable, Equatable, Sendable {
         self.stages = stages
         self.translationFailure = translationFailure
         self.messageAt = messageAt
+        self.appDucking = appDucksOtherAudio
     }
 
     var effectiveLoudnessDB: Float {
@@ -362,7 +373,8 @@ nonisolated struct KeyboardSnapshot: Codable, Equatable, Sendable {
             transcript: transcript,
             heard: heard,
             stages: stages,
-            translationFailure: translationFailure
+            translationFailure: translationFailure,
+            appDucksOtherAudio: appDucksOtherAudio
         )
     }
 
@@ -579,6 +591,13 @@ struct KeyboardBridge {
         nonmutating set {
             defaults?.set(newValue.rawValue, forKey: Key.warmDuration)
         }
+    }
+
+    /// Only a saved non-Off choice opts into warming when Hex opens.
+    var hasExplicitWarmDuration: Bool {
+        guard let raw = defaults?.string(forKey: Key.warmDuration),
+              let duration = WarmSessionDuration(rawValue: raw) else { return false }
+        return duration != .off
     }
 
     func defaultWarmDuration(
