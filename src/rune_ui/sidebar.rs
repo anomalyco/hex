@@ -254,8 +254,8 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
         .child(footer(ui, p))
 }
 
-/// Under a hairline that closes the navigation: the version paired with a
-/// manual check or what the updater is doing, then the OpenCode credit
+/// Below the navigation, separated by whitespace alone: the version paired
+/// with a manual check or what the updater is doing, then the OpenCode credit
 /// anchored at the foot. Both lines of the pair keep their place in every
 /// state, so a check never moves the version, and the status line is one
 /// element whose words change in place rather than two that cross-fade over
@@ -400,30 +400,22 @@ fn footer(ui: &Ui, p: Paint) -> El {
         .children(sidebar_update::blocked(ui, p));
     col()
         .key("footer")
+        .mt(12.0)
         .gap(FOOTER_GROUP_GAP)
-        // As far below What's new's fill as the lines start below the rule;
-        // its slot already keeps half a row gap.
-        .child(
-            el().key("footer-rule")
-                .mt(FOOTER_GROUP_GAP - NAV_ROW_GAP / 2.0)
-                .h(p.hair)
-                .fill(c.border_weak)
-                .a11y_hidden(),
-        )
         .child(about)
         .children(built_with_opencode(p))
 }
 
-/// Between the navigation's rule, the version and its update line, and the
-/// credit: twice the air inside a group, so each reads as its own.
+/// Between the version/update pair and the credit: twice the air inside a
+/// group, so each reads as its own without adding a divider line.
 const FOOTER_GROUP_GAP: f32 = 8.0;
 
 /// OpenCode's site: where the credit at the foot of the sidebar goes.
 const OPENCODE_URL: &str = "https://opencode.ai";
 
 /// The credit at the foot of the sidebar: faint words with OpenCode's name
-/// set in the medium weight at full contrast, wherever a translation puts
-/// it. The whole line is the link, and an organization that locks OpenCode
+/// set in medium weight at muted contrast, wherever a translation puts it.
+/// The whole line is the link, and an organization that locks OpenCode
 /// processing off does not show it at all.
 fn built_with_opencode(p: Paint) -> Option<El> {
     if crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing) {
@@ -434,7 +426,7 @@ fn built_with_opencode(p: Paint) -> Option<El> {
     let name = words.find("OpenCode").map(|start| {
         rune::Span::new(start, start + "OpenCode".len())
             .weight(p.k.ty.small_medium.weight)
-            .color(c.text_base)
+            .color(c.text_muted)
     });
     Some(
         row()
