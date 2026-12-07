@@ -124,6 +124,28 @@ pub(super) fn run_host(
     drop(server);
 }
 
+/// Registers the once-only Linux exit drain run by Rune's `fast_exit` hook on
+/// a normal quit or by `process_exit::finish_linux` when the window loop returns.
+pub(super) fn register_exit_drain(
+    host: HostHandle,
+    worker: JoinHandle<()>,
+    local_api: Option<crate::local_api::LocalApi>,
+    tray: Option<Arc<rune::Tray>>,
+    shutdown: &'static AtomicBool,
+) {
+    crate::desktop::process_exit::register_linux_drain(move || {
+        shutdown.store(true, Ordering::Release);
+        host.notify();
+        crate::desktop::process_exit::join_linux_meetings();
+        let _ = worker.join();
+        drop(local_api);
+        drop(tray);
+        if let Some(history) = host.history() {
+            history.flush();
+        }
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

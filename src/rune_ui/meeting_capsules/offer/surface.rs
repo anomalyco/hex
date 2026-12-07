@@ -71,7 +71,9 @@ impl Presentation {
         use stage::Layer;
         if !stage.presence(Layer::Offer).shows() && !stage.presence(Layer::Pending).shows() {
             self.departure = None;
-            self.inherited = false;
+            if !stage.travelling() {
+                self.inherited = false;
+            }
         }
     }
     pub(super) fn blocks_hover(&mut self, inside: bool) -> bool {

@@ -533,17 +533,11 @@ pub(crate) fn run(
                 )
             })?
     };
+    host::register_exit_drain(host.clone(), worker, local_api, tray, shutdown);
     let reopen = take_reopen_marker();
     let first = activation.or(reopen.then(Activation::default));
     run_window(&host, requests, first, shutdown);
-    // A window Quit ends the window before the host thread notices, so bound
-    // that wait even if the host is stuck and never arms it.
-    crate::desktop::process_exit::arm_deadline();
-    shutdown.store(true, Ordering::Release);
-    let _ = worker.join();
-    drop(local_api);
-    drop(tray);
-    Ok(())
+    crate::desktop::process_exit::finish_linux()
 }
 
 /// Stores `value` for readers only when it differs from what they last saw.
