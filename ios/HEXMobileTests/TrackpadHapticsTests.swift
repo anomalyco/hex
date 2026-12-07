@@ -161,18 +161,18 @@ final class TrackpadHapticsTests: XCTestCase {
         return CGPoint(x: key.frame.midX, y: key.frame.midY)
     }
 
-    func testTrackpadHapticsSettingIsOffByDefaultAndPersistsInAppGroup() {
+    func testTrackpadHapticsSettingIsOnByDefaultAndPreservesExplicitOff() {
         let settings = FullKeyboardSettings(defaults: defaults)
-        XCTAssertFalse(settings.trackpadHaptics, "Labs feature must default to off")
-        XCTAssertFalse(FullKeyboardSettings(defaults: nil).trackpadHaptics, "safe false without App Group")
-
-        settings.trackpadHaptics = true
-        XCTAssertTrue(FullKeyboardSettings(defaults: defaults).trackpadHaptics)
-        XCTAssertEqual(defaults.object(forKey: "experiments.trackpadHaptics") as? Bool, true)
+        XCTAssertTrue(settings.trackpadHaptics, "on by default for new/unset users")
+        XCTAssertTrue(FullKeyboardSettings(defaults: nil).trackpadHaptics, "unset without App Group")
 
         settings.trackpadHaptics = false
+        XCTAssertFalse(FullKeyboardSettings(defaults: defaults).trackpadHaptics, "explicit false preserved")
+        XCTAssertEqual(defaults.object(forKey: "experiments.trackpadHaptics") as? Bool, false)
+
         settings.applyLaunchArguments(["HEX", FullKeyboardSettings.trackpadHapticsLaunchArgument])
         XCTAssertTrue(FullKeyboardSettings(defaults: defaults).trackpadHaptics)
+        XCTAssertEqual(defaults.object(forKey: "experiments.trackpadHaptics") as? Bool, true)
     }
 
     func testLatchFiresAtTrackpadActivationNotTouchDownOrSlideOrDuplicateHold() {

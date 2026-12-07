@@ -804,7 +804,7 @@ final class FullKeyboardEngine {
         // A touch your own centres claimed came down farther from its key than the letter
         // odds reach: it keeps the key through the same few points of drift from there.
         let borderCushion: CGFloat = touch.claimed
-            ? max(letterReach, adaptiveHitTest ? touch.claimReach + letterReach : 0) : Self.characterBorderCushion
+            ? max(letterReach, adaptiveHitTest && !hitOffsets.isEmpty ? touch.claimReach + letterReach : 0) : Self.characterBorderCushion
         if !fastMidWordRoll, touch.key.character != nil, !touch.committed,
            let under = layout.hitTest(point), under.character != nil, under.kind != touch.key.kind,
            Self.distance(from: point, to: touch.key.hitFrame) >= borderCushion {

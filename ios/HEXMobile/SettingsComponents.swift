@@ -503,6 +503,8 @@ enum SettingsSnapshotFixture {
         AdaptiveTouchSettings().isEnabled = on
         keyboard.adaptiveTouchHitTest = on
         keyboard.smartContextAutocorrect = on
+        keyboard.trackpadHaptics = on
+        keyboard.coreHapticsKeyTicks = on
         // Settings scenes skip preparing a model, so this only draws the switch.
         MultilingualParakeetSettings().isEnabled = on || scene.contains("-multilingual-")
         if scene == "settings-review-prompt" {

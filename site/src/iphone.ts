@@ -32,7 +32,7 @@ export const IPHONE_CARD_PATH = withBase(`/iphone.png?v=${CARD_VERSION}`)
 export const PRIVACY_CARD_PATH = withBase(`/privacy.png?v=${CARD_VERSION}`)
 export const ANDROID_CARD_PATH = withBase(`/android.png?v=${CARD_VERSION}`)
 // The date the privacy policy last changed in substance; change it with the policy.
-export const PRIVACY_UPDATED = "December 6, 2026"
+export const PRIVACY_UPDATED = "December 7, 2026"
 const ISSUES = "https://github.com/anomalyco/hex/issues"
 // Each Hex Preview build's SHA-256 and signing certificate, beside its download.
 const ANDROID_BUILDS = "https://github.com/anomalyco/hex/blob/android-preview/README.md"
@@ -236,7 +236,7 @@ export function renderPrivacy(origin: string): string {
 </section>
 <section>
 <h2>Downloads</h2>
-<p>Hex downloads a speech model the first time you use a language: Apple's, through iOS, or, where Apple's isn't available (such as before iOS 26), Hex's own English model from Hugging Face. Apple Intelligence and translation languages also download through iOS. If you turn on Smart context autocorrect in Labs, the Hex app downloads its typing model, a public file from Hex's releases on GitHub; the model then runs on your iPhone, and Hex Keyboard itself makes no network requests.</p>
+<p>Hex downloads a speech model the first time you use a language: Apple's, through iOS, or, where Apple's isn't available (such as before iOS 26), Hex's own English model from Hugging Face. Apple Intelligence and translation languages also download through iOS. On iPhones with 6 GB of memory or more, the Hex app automatically downloads its typing model (about 69.5 MB) over Wi-Fi unless you turn off Smart context autocorrect in Labs. It is a public file from Hex's releases on GitHub, carries no words or device identifiers, and runs on your iPhone; Hex Keyboard itself makes no network requests.</p>
 <p>These downloads never include your audio or text. Like any download, the server that sends it sees your IP address.</p>
 </section>
 <section>

@@ -296,11 +296,12 @@ struct FullKeyboardSettings {
 
     /// Settings › Labs › Shift key targets: while Adaptive touch has a profile in use, a touch
     /// near a key's border is read with your own centres, so a thumb that lands off a key
-    /// still types it (`FullKeyboardEngine.personalKey`). Off by default. Stored as
+    /// still types it (`FullKeyboardEngine.personalKey`). On by default: unset or true is on
+    /// and false off, so anyone who turned it off keeps it off. Stored as
     /// `experiments.adaptiveTouchHitTest`; off, or with Adaptive touch off, every touch
-    /// types the key drawn under it, as it always did.
+    /// types the key drawn under it.
     var adaptiveTouchHitTest: Bool {
-        get { defaults?.object(forKey: Key.adaptiveTouchHitTest) as? Bool ?? false }
+        get { defaults?.object(forKey: Key.adaptiveTouchHitTest) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.adaptiveTouchHitTest) }
     }
 
@@ -314,20 +315,21 @@ struct FullKeyboardSettings {
     }
 
     /// Settings › Labs › Trackpad haptics: selection ticks on word starts and line breaks while
-    /// moving the space bar's trackpad, and a crisp stop at the start or end of the text. Off by
-    /// default; the hold's own latch pop follows Haptics. Stored as
-    /// `experiments.trackpadHaptics`.
+    /// moving the space bar's trackpad, and a crisp stop at the start or end of the text. On by
+    /// default: unset or true is on and false off, so anyone who turned it off keeps it off; the
+    /// hold's own latch pop follows Haptics. Stored as `experiments.trackpadHaptics`.
     var trackpadHaptics: Bool {
-        get { defaults?.object(forKey: Key.trackpadHaptics) as? Bool ?? false }
+        get { defaults?.object(forKey: Key.trackpadHaptics) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.trackpadHaptics) }
     }
 
     /// Settings › Labs › Steadier key haptics: drives key-down ticks through `CHHapticEngine`
-    /// with prebuilt transient players instead of `UIImpactFeedbackGenerator`. Off by default;
-    /// follows Allow Full Access, Haptics, and Strength as the UIKit path does. Stored as
+    /// with prebuilt transient players instead of `UIImpactFeedbackGenerator`. On by default:
+    /// unset or true is on and false off, so anyone who turned it off keeps it off; follows
+    /// Allow Full Access, Haptics, and Strength as the UIKit path does. Stored as
     /// `experiments.coreHapticsKeyTicks`.
     var coreHapticsKeyTicks: Bool {
-        get { defaults?.object(forKey: Key.coreHapticsKeyTicks) as? Bool ?? false }
+        get { defaults?.object(forKey: Key.coreHapticsKeyTicks) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.coreHapticsKeyTicks) }
     }
 
@@ -355,10 +357,10 @@ struct FullKeyboardSettings {
 
     /// Settings › Labs › Swipe typing in more languages: a swipe reads the layout
     /// language's own word list wherever one is bundled, not only on English and Spanish (see
-    /// `swipesIn(_:)`). Off by default, like every experiment. Stored as
-    /// `experiments.swipeMoreLanguages`; off, only English and Spanish swipe as before.
+    /// `swipesIn(_:)`). On by default: unset or true is on and false off, so anyone who turned
+    /// it off keeps only English and Spanish. Stored as `experiments.swipeMoreLanguages`.
     var swipeMoreLanguages: Bool {
-        get { defaults?.object(forKey: Key.swipeMoreLanguages) as? Bool ?? false }
+        get { defaults?.object(forKey: Key.swipeMoreLanguages) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.swipeMoreLanguages) }
     }
 
@@ -447,12 +449,14 @@ struct FullKeyboardSettings {
     }
 
     /// Settings › Labs › Smart context autocorrect: autocorrect also reads the sentence before
-    /// the word, with a typing model Hex downloads once (`TypingLMModelStore`) and the keyboard
-    /// runs on the iPhone (`KeyboardNeuralLM`). Off by default, like every experiment: a
-    /// keyboard without it, or before the model is there, corrects exactly as before. Stored as
-    /// `experiments.smartContextAutocorrect`; without Full Access the App Group reads false.
+    /// the word, with a typing model Hex downloads over Wi-Fi (`TypingLMModelStore`) and the
+    /// keyboard runs on the iPhone (`KeyboardNeuralLM`). On by default on eligible iPhones
+    /// (`TypingLMHardwareGate.isEligible()`, 6 GB or more): unset or true is on and false off,
+    /// so anyone who turned it off keeps it off. Without Full Access, on ineligible iPhones, or
+    /// before the model is there, the keyboard corrects exactly as before. Stored as
+    /// `experiments.smartContextAutocorrect`.
     var smartContextAutocorrect: Bool {
-        get { defaults?.object(forKey: Key.smartContextAutocorrect) as? Bool ?? false }
+        get { defaults?.object(forKey: Key.smartContextAutocorrect) as? Bool ?? true }
         nonmutating set { defaults?.set(newValue, forKey: Key.smartContextAutocorrect) }
     }
 
