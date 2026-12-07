@@ -270,6 +270,8 @@
     <string name="speech_requests_detail">Başka bir klavyenin mikrofonu (örneğin SwiftKey\'inki) veya bir uygulama Android\'den sesli giriş istediğinde Hex dinler ve metni geri gönderir. İlk seferde Android hangi uygulamanın kullanılacağını sorar: Hex\'i ve Her zaman\'ı seçin.</string>
     <string name="voice_bar_from_menu">Hex menüsünden ses çubuğu</string>
     <string name="voice_bar_from_menu_detail">Hex menüsüne “Yalnızca ses” ekler; bu, tuşları aynı alanda küçük bir dikte çubuğuna katlar</string>
+    <string name="voice_bar_first">Ses çubuğu olarak aç</string>
+    <string name="voice_bar_first_detail">Hex menüsünden ses çubuğu açıkken klavye küçük dikte çubuğu olarak açılır. Klavyeyi göster, klavye kapanana kadar tuşları geri getirir. Parola alanları her zaman tuşlarını alır.</string>
     <string name="hex_key_left">Hex tuşu solda</string>
     <string name="hex_key_left_detail">Konuşmak için basılı tuttuğunuz Hex tuşunu öneri şeridinin sol ucuna taşır</string>
     <string name="volume_in_menu">Hex menüsünde ses düzeyi</string>

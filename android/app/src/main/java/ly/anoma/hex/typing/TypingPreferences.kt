@@ -234,6 +234,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var voiceBarFromMenu: Boolean
         get() = prefs.getBoolean(VOICE_BAR_FROM_MENU, false)
         set(value) { prefs.edit().putBoolean(VOICE_BAR_FROM_MENU, value).apply() }
+    /** Labs › Keyboard › Open as the voice bar: with Voice bar from the Hex menu on, each showing of the keyboard starts
+     * as the dictation bar, and Show keyboard brings the keys back until it closes (#3578). Off by default. */
+    var voiceBarFirst: Boolean
+        get() = prefs.getBoolean(VOICE_BAR_FIRST, false)
+        set(value) { prefs.edit().putBoolean(VOICE_BAR_FIRST, value).apply() }
     /** Settings › Keyboard › Height: Normal until another step is chosen. */
     var height: KeyboardHeight
         get() = KeyboardHeight.of(prefs.getString(HEIGHT, null))
@@ -308,6 +313,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val OFFER_COPIED = "offerCopied"
         const val VOICE_ONLY = "voiceOnly"
         const val VOICE_BAR_FROM_MENU = "voiceBarFromMenu"
+        const val VOICE_BAR_FIRST = "voiceBarFirst"
         const val HEIGHT = "keyboardHeight"
         const val HOLD_DELAY = "holdDelay"
         const val HEX_KEY_LEFT = "hexKeyLeft"
