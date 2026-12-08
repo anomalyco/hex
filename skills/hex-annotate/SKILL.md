@@ -147,6 +147,35 @@ there replaces the frames it generated. Leave every other file and folder in
 the bundle alone: Hex and Scrawl manage them, and retention removes the video
 and audio after a while.
 
+## Where captures go
+
+Hex routes a finished capture to an OpenCode session from what it can see, and
+`hex annotate route` explains that decision without sending anything:
+
+```sh
+hex annotate route latest
+hex annotate route --url http://myapp.localhost:1355/board   # no capture needed
+hex annotate route --url http://myapp.localhost:1355/board --json
+```
+
+Read the output top to bottom. `URL` is the page; `Proxy` names a local dev
+proxy route (`portless` or Nexus) and the app process behind it; `Listener` is
+the project folder that process runs in (`listener_dir`); `Rule` is the saved `routing.sites`
+rule covering the page, if any; `Clues`, `Sessions`, and `Decision` show what
+was weighed and why.
+
+- A `*.localhost` page (`myapp.localhost:1355`) can be saved as a
+  port-agnostic `myapp.localhost` rule to a project folder or a session.
+- Plain `localhost` and loopback IPs never teach a rule: any project can run
+  there.
+- A page can name its session with `<meta name="opencode-session"
+  content="ses_…">` or a `.opencode-session` file in the folder it serves.
+- `portless` and Nexus put every app behind one proxy port; Hex reads their
+  `routes.json` to find the app behind the page, and ignores a stale process.
+- If a capture went to the wrong session, run `hex annotate route latest`,
+  fix the page marker or add an `Always…` rule, then record again. Routing
+  never rewrites a capture.
+
 ## When the CLI isn't there
 
 If `hex` is missing, is an older build without these commands, or the Labs

@@ -56,8 +56,11 @@ pub struct RouterConfig {
     pub refused_rules: Vec<String>,
     /// `delivery`.
     pub delivery: DeliveryMode,
-    /// The `smartRouting` experiment: weigh the evidence of a capture rather than follow a
-    /// dev site's port alone.
+    /// Weigh the evidence of a capture (`Policy::Weigh`) rather than follow a dev site's port
+    /// alone (`Policy::Ladder`). On by default: the ladder drops `LastPick`, terminal, and
+    /// window-title clues, so the `Labs › Suggest the last session` and `Repeat the last send`
+    /// switches did nothing. Hex still never auto-sends a weighed clue (its auto-send clamp),
+    /// so this only improves what the capsule suggests.
     pub smart_routing: bool,
     /// The `jevRouting` experiment: ask Jev (with `smart_routing`).
     pub jev_routing: bool,
@@ -91,7 +94,7 @@ impl Default for RouterConfig {
             aliases: BTreeMap::new(),
             refused_rules: Vec::new(),
             delivery: DeliveryMode::default(),
-            smart_routing: false,
+            smart_routing: true,
             jev_routing: false,
             jev: None,
             jev_api_key: None,
@@ -303,7 +306,7 @@ fn router_config_from_value(
     config.smart_routing = experiments
         .get(crate::routing::SMART_ROUTING)
         .copied()
-        .unwrap_or(false);
+        .unwrap_or(true);
     config.jev_routing = experiments
         .get(crate::routing::jev::JEV_ROUTING)
         .copied()
@@ -536,6 +539,17 @@ mod tests {
         assert!(!config.send_captures);
         assert_eq!(config.auto_send, AutoSend::Rules);
         assert_eq!(parse_scrawl_config("not json"), RouterConfig::default());
+    }
+
+    #[test]
+    fn weighing_is_on_by_default_but_jev_is_not() {
+        let config = RouterConfig::default();
+        assert!(config.smart_routing, "weighed clues, not the port ladder");
+        assert!(!config.jev_routing, "Jev still needs opting in");
+        assert!(!config.jev_enabled());
+        // A saved Scrawl config without `experiments` keeps weighing on too.
+        let imported = parse_scrawl_config("{}");
+        assert!(imported.smart_routing && !imported.jev_routing);
     }
 
     #[test]

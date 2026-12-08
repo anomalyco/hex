@@ -69,7 +69,7 @@ pub fn file_path(url: &str) -> Option<Vec<String>> {
         .collect();
     if segments
         .iter()
-        .any(|s| s == "." || s == ".." || s.contains('/'))
+        .any(|s| s == "." || s == ".." || s.chars().any(|c| matches!(c, '/' | '\\' | ':' | '\0')))
     {
         return None;
     }
@@ -93,13 +93,17 @@ pub fn locate(
 ) -> Served {
     if let Some((prefix, folder)) = servers
         .iter()
-        .filter(|(prefix, _)| url.starts_with(prefix.as_str()))
+        .filter(|(prefix, _)| covers_prefix(prefix, url))
         .max_by_key(|(prefix, _)| prefix.len())
     {
-        let rest = &url[prefix.len()..];
+        let rest = &url[prefix.trim_end_matches('/').len()..];
         let file = file_path(&format!("http://x/{rest}"))
             .map(|segments| join(folder, &segments))
             .unwrap_or_else(|| folder.clone());
+        // A symlinked folder in the server's mapping may not lead out of it.
+        if !contained(&file, folder) {
+            return Served::Unknown;
+        }
         return Served::Elsewhere(Page {
             file,
             root: folder.clone(),
@@ -136,6 +140,39 @@ pub fn locate(
 
 fn join(base: &Path, segments: &[String]) -> PathBuf {
     segments.iter().fold(base.to_path_buf(), |p, s| p.join(s))
+}
+
+/// Whether a `routing.servers` prefix covers `url` on an origin or path boundary, so `:4000`
+/// never matches `:40000` and `/artifacts` never matches `/artifacts-old`.
+fn covers_prefix(prefix: &str, url: &str) -> bool {
+    let prefix = prefix.trim_end_matches('/');
+    if prefix.is_empty() {
+        return false;
+    }
+    match url.strip_prefix(prefix) {
+        Some("") => true,
+        Some(rest) => rest.starts_with('/') || rest.starts_with('?') || rest.starts_with('#'),
+        None => false,
+    }
+}
+
+/// Whether `file` stays inside `base` once symlinks are followed, even when it doesn't exist
+/// yet: the deepest existing ancestor is canonicalized and the rest of the path joined onto it.
+fn contained(file: &Path, base: &Path) -> bool {
+    let Ok(base) = base.canonicalize() else {
+        return false;
+    };
+    let mut candidate = file;
+    loop {
+        if let Ok(real) = candidate.canonicalize() {
+            let rest = file.strip_prefix(candidate).unwrap_or(Path::new(""));
+            return real.join(rest).starts_with(&base);
+        }
+        match candidate.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => candidate = parent,
+            _ => return false,
+        }
+    }
 }
 
 /// The file at the longest tail of `segments` (at least the file and its folder) under one of
@@ -176,7 +213,7 @@ fn find(segments: &[String], roots: &[PathBuf]) -> Option<Page> {
         let mut found: Vec<Page> = Vec::new();
         for base in &bases {
             let file = join(base, tail);
-            if file.is_file() && !found.iter().any(|p| p.file == file) {
+            if file.is_file() && contained(&file, base) && !found.iter().any(|p| p.file == file) {
                 found.push(Page {
                     file,
                     root: base.clone(),
@@ -598,6 +635,60 @@ mod tests {
         assert_eq!(path("http://h/"), None);
         assert_eq!(path("http://h/.env"), None);
         assert_eq!(path("http://h/raw/../x.html"), None);
+        // Windows separators, drive-like colons, and NULs never become path segments.
+        assert_eq!(path("http://h/raw/%5C..%5Csecret.html"), None);
+        assert_eq!(path("http://h/raw/a:b.html"), None);
+        assert_eq!(path("http://h/raw/a%00b.html"), None);
+    }
+
+    #[test]
+    fn server_prefixes_stop_at_an_origin_or_path_boundary() {
+        assert!(covers_prefix(
+            "http://127.0.0.1:4000",
+            "http://127.0.0.1:4000/x.html"
+        ));
+        assert!(covers_prefix(
+            "http://127.0.0.1:4000/",
+            "http://127.0.0.1:4000"
+        ));
+        assert!(!covers_prefix(
+            "http://127.0.0.1:4000",
+            "http://127.0.0.1:40000/x.html"
+        ));
+        assert!(!covers_prefix(
+            "https://gallery.example/artifacts",
+            "https://gallery.example/artifacts-old/x.html"
+        ));
+        assert!(covers_prefix(
+            "https://gallery.example/artifacts",
+            "https://gallery.example/artifacts/x.html"
+        ));
+        assert!(covers_prefix(
+            "https://gallery.example/artifacts",
+            "https://gallery.example/artifacts?x=1"
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_server_mapping_never_serves_through_a_symlink_outside_its_folder() {
+        let base = temp("served-escape");
+        let root = base.join("root");
+        let outside = base.join("outside");
+        touch(&root.join("index.html"), "");
+        touch(&outside.join("secret.html"), "");
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        let servers = vec![("http://127.0.0.1:4000".to_owned(), root)];
+        assert_eq!(
+            locate(
+                "http://127.0.0.1:4000/link/secret.html",
+                &base,
+                &servers,
+                &[]
+            ),
+            Served::Unknown
+        );
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     /// A gallery server in its own repository serves `/raw/<path>` from a folder elsewhere that

@@ -40,7 +40,8 @@ pub enum RuleMatch {
         /// Rule key and display text for the subpath when the URL has one.
         subpath: Option<String>,
         /// Rule key and display text for the whole site (host, plus port when
-        /// non-default).
+        /// non-default; a `*.localhost` dev site keeps its bare hostname so the rule
+        /// survives its proxy's port changes).
         host: String,
         /// Whether the subpath option is selected by default (true on shared
         /// hosts like `github.com` and whenever a subpath exists).
@@ -136,7 +137,15 @@ pub fn rule_match(
         && let Some(parsed) = routing::parse_url(url)
     {
         if parsed.is_loopback() {
-            return None;
+            // A dev proxy (`portless`, Nexus) serves every app on one port and rotates the
+            // apps' own ports, so a `*.localhost` rule is its bare hostname. Plain
+            // `localhost`, IP hosts, and other loopback names still teach no rule.
+            let host = routing::localhost_rule_key(&parsed.host)?;
+            return Some(RuleMatch::Site {
+                subpath: None,
+                host,
+                default_subpath: false,
+            });
         }
         return Some(site_scope(url, &parsed));
     }
@@ -276,6 +285,46 @@ mod tests {
                 host: "status.example.com".into(),
                 default_subpath: false,
             })
+        );
+    }
+
+    #[test]
+    fn a_localhost_dev_site_offers_its_bare_hostname() {
+        let m = rule_match(
+            Some("http://myapp.localhost:1355/board/motion#top"),
+            None,
+            Some("com.brave.Browser"),
+            Some("Brave Browser"),
+        );
+        assert_eq!(
+            m,
+            Some(RuleMatch::Site {
+                subpath: None,
+                host: "myapp.localhost".into(),
+                default_subpath: false,
+            })
+        );
+        let subdomain = rule_match(Some("https://api.myapp.localhost/"), None, None, None);
+        assert_eq!(
+            subdomain,
+            Some(RuleMatch::Site {
+                subpath: None,
+                host: "api.myapp.localhost".into(),
+                default_subpath: false,
+            })
+        );
+        // Plain localhost and loopback IPs run any project, so they never teach a rule.
+        assert_eq!(
+            rule_match(Some("http://localhost:3000/"), None, None, None),
+            None
+        );
+        assert_eq!(
+            rule_match(Some("http://127.0.0.1:3000/"), None, None, None),
+            None
+        );
+        assert_eq!(
+            rule_match(Some("http://[::1]:3000/"), None, None, None),
+            None
         );
     }
 

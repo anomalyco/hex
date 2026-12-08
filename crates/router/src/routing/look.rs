@@ -27,12 +27,16 @@ pub const SESSION_PAGES: usize = 2;
 const VIEWED_WITHIN_MS: u64 = 30 * 60_000;
 const GHOSTTY: &str = "com.mitchellh.ghostty";
 
+/// A browser tab's URL, given the browser in front or the captured app's process.
+pub type TabUrl = fn(Option<&str>, Option<&str>, Option<i32>) -> Option<String>;
+
 /// The outside steps of looking, swappable in tests.
 #[derive(Clone, Copy)]
 pub struct Senses {
     pub hooks: Hooks,
-    /// The URL of the browser tab in front or captured (AppleScript).
-    pub tab: fn(Option<&str>, Option<&str>) -> Option<String>,
+    /// The URL of the browser tab in front or captured, given the captured app's process
+    /// (macOS reads its Accessibility tree first; AppleScript is the fallback).
+    pub tab: TabUrl,
     /// The port on this Mac that serves `url`, when its host is this Mac.
     pub own_port: fn(&WebUrl) -> Option<u16>,
     /// A terminal app's focused pane, given the captured app's process when known.
@@ -135,7 +139,7 @@ pub fn look_live_observed(
         mut candidates,
         error,
     } = read::while_looking(senses.hooks.api, left().min(super::LOOK_BUDGET), || {
-        url = (senses.tab)(front, target);
+        url = (senses.tab)(front, target, pid);
         observed(url.as_deref(), None);
         clues = url
             .as_deref()
@@ -481,8 +485,19 @@ pub fn url_clues(url: &str, senses: &Senses, own_host: bool) -> Vec<Clue> {
     } else {
         None
     };
+    // A loopback host's own URL says which `*.localhost` proxy route to unwrap; a tailnet
+    // name only gives the loopback port it proxies to.
+    let probe = parsed.is_loopback().then(|| parsed.clone()).or_else(|| {
+        port.map(|port| WebUrl {
+            scheme: "http".into(),
+            host: "127.0.0.1".into(),
+            port,
+        })
+    });
     if let Some(port) = port
-        && let Some(dir) = (senses.hooks.listener_dir)(port)
+        && let Some(dir) = probe
+            .as_ref()
+            .and_then(|probe| (senses.hooks.listener_dir)(probe))
     {
         let via = if port == parsed.port || parsed.is_loopback() {
             format!("port {port}")
@@ -630,6 +645,24 @@ pub fn evidence_for(bundle: &ScrawlBundle, dir: &Path, live: Live) -> Evidence {
         terminal: live.terminal,
         sessions_error: live.error,
     }
+}
+
+/// The evidence a page URL alone gives, with the sessions as they are now: what
+/// `hex annotate route --url` shows without a capture. Also says why sessions couldn't be read.
+pub fn evidence_for_url(url: &str, senses: &Senses) -> (Evidence, Option<String>) {
+    let mut clues = url_clues(url, senses, true);
+    let (mut candidates, error) = read_for(&clues, None, senses);
+    look_at_page(Some(url), &mut clues, &mut candidates, senses);
+    let evidence = Evidence {
+        address: None,
+        clues,
+        candidates,
+        now_ms: super::jev::now_ms(),
+        url: Some(url.to_owned()),
+        terminal: None,
+        sessions_error: error.clone(),
+    };
+    (evidence, error)
 }
 
 /// A saved `routing.json`'s evidence with the clues the bundle gives read again under today's
@@ -1327,8 +1360,8 @@ mod tests {
     fn no_sdk(_: &str) -> Option<Registration> {
         None
     }
-    fn listener(port: u16) -> Option<PathBuf> {
-        (port == 4948).then(|| PathBuf::from("/p/board"))
+    fn listener(url: &WebUrl) -> Option<PathBuf> {
+        (url.port == 4948).then(|| PathBuf::from("/p/board"))
     }
     fn tailnet(url: &WebUrl) -> Option<u16> {
         (url.host == "devbox.example.ts.net").then_some(url.port)
@@ -1365,12 +1398,12 @@ mod tests {
             (parse_url(url)?.origin() == reg.origin).then_some(reg)
         })
     }
-    fn world_listener(port: u16) -> Option<PathBuf> {
+    fn world_listener(url: &WebUrl) -> Option<PathBuf> {
         WORLD.with(|w| {
             w.borrow()
                 .listeners
                 .iter()
-                .find(|(p, _)| *p == port)
+                .find(|(p, _)| *p == url.port)
                 .map(|(_, d)| d.clone())
         })
     }
@@ -1796,7 +1829,7 @@ mod tests {
         fn apps() -> Vec<(String, PathBuf)> {
             vec![("com.example.board".into(), PathBuf::from("/p/board"))]
         }
-        fn no_tab(_: Option<&str>, _: Option<&str>) -> Option<String> {
+        fn no_tab(_: Option<&str>, _: Option<&str>, _: Option<i32>) -> Option<String> {
             None
         }
         let senses = Senses {
@@ -1826,7 +1859,7 @@ mod tests {
 
     #[test]
     fn a_look_past_its_deadline_skips_what_it_hadnt_begun() {
-        fn slow_tab(_: Option<&str>, _: Option<&str>) -> Option<String> {
+        fn slow_tab(_: Option<&str>, _: Option<&str>, _: Option<i32>) -> Option<String> {
             std::thread::sleep(Duration::from_millis(60));
             Some("https://devbox.example.ts.net:4948/".into())
         }
@@ -1998,7 +2031,7 @@ mod tests {
                 listener_dir: listener,
                 api,
             },
-            tab: |_, _| None,
+            tab: |_, _, _| None,
             own_port: tailnet,
             terminal: pane_sense,
             terminals,
@@ -2142,7 +2175,7 @@ mod tests {
                 listener_dir: listener,
                 api: down,
             },
-            tab: |_, _| None,
+            tab: |_, _, _| None,
             own_port: tailnet,
             terminal: no_terminal,
             terminals: Vec::new,
@@ -2306,8 +2339,8 @@ mod tests {
     #[test]
     fn a_signed_page_beats_a_rule_for_its_whole_host() {
         use super::super::policy::explicit;
-        fn gallery(port: u16) -> Option<PathBuf> {
-            (port == 8444).then(|| GALLERY.with(|g| g.borrow().clone()))
+        fn gallery(url: &WebUrl) -> Option<PathBuf> {
+            (url.port == 8444).then(|| GALLERY.with(|g| g.borrow().clone()))
         }
         fn host_rule() -> Vec<(String, PathBuf)> {
             vec![(
@@ -2340,7 +2373,7 @@ mod tests {
                 listener_dir: gallery,
                 api: down,
             },
-            tab: |_, _| None,
+            tab: |_, _, _| None,
             own_port: tailnet,
             terminal: no_terminal,
             servers: Vec::new,
