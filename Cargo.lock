@@ -2530,6 +2530,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hound",
  "libc",
+ "native-tls",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-audio",

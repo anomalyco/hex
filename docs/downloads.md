@@ -73,6 +73,11 @@ App and model downloads have different hosts. Managed networks may need to allow
   instead of falling back. Choosing a model file stays the
   fallback when no host is reachable.
 
+On Windows, Hex's HTTPS (downloads, update checks, transforms' `fetch`) asks
+Schannel for TLS 1.2 at most: through some managed proxies, TLS 1.3
+connections failed mid-download with `SEC_E_INVALID_TOKEN` (os error
+-2146893048) or a reset, while TLS 1.2 succeeded (#3593).
+
 On September 11, 2026, a HEAD request for the pinned default Parakeet Unified
 English artifact followed `huggingface.co` to `us.aws.cdn.hf.co` and returned
 HTTP 200. This is an observed delivery host, not a permanent exhaustive CDN list.
