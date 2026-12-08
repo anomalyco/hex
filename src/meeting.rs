@@ -8,7 +8,6 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
-use hound::{SampleFormat, WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
 
 use crate::desktop::events::now_ms;
@@ -883,16 +882,9 @@ fn prepare_for_transcription(
 }
 
 fn create_empty_track(path: PathBuf) -> Result<()> {
-    WavWriter::create(
-        &path,
-        WavSpec {
-            channels: 1,
-            sample_rate: SAMPLE_RATE,
-            bits_per_sample: 32,
-            sample_format: SampleFormat::Float,
-        },
-    )?
-    .finalize()?;
+    // The live writer's plain mono float header, so an empty track never
+    // carries a front-left channel mask either.
+    crate::durable::write_private(&path, &audio_writer::header(SAMPLE_RATE, 0))?;
     set_owner_only(&path, false)?;
     Ok(sync_file(&path)?)
 }

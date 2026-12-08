@@ -155,7 +155,10 @@ impl Track {
     }
 }
 
-fn header(rate: u32, samples: u64) -> [u8; 44] {
+/// A plain mono IEEE-float `fmt ` chunk. Never `WAVE_FORMAT_EXTENSIBLE`:
+/// its channel mask would pin the one channel to the front-left speaker,
+/// and players would route it to the left ear only.
+pub(super) fn header(rate: u32, samples: u64) -> [u8; 44] {
     let mut bytes = [0; 44];
     bytes[..4].copy_from_slice(b"RIFF");
     bytes[4..8].copy_from_slice(&(36 + samples as u32 * 4).to_le_bytes());
@@ -288,6 +291,32 @@ mod tests {
         manifest.samples = MAX_SAMPLES;
         assert!(track.write(&mut packet, &mut manifest).is_err());
         drop(track);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn empty_and_live_tracks_are_plain_mono_float_without_a_channel_mask() {
+        let dir = std::env::temp_dir().join(format!("hex-write-mono-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (sender, receiver) = std::sync::mpsc::sync_channel(8);
+        sender
+            .send(super::super::tests::packet_at(
+                MeetingSource::System,
+                100,
+                1600,
+            ))
+            .unwrap();
+        drop(sender);
+        write_tracks(&dir, receiver, None, &AtomicU64::new(u64::MAX)).unwrap();
+        for name in ["system.wav", "microphone.wav"] {
+            let bytes = std::fs::read(dir.join(name)).unwrap();
+            // Format 3 (IEEE float), not 0xFFFE with a front-left mask.
+            assert_eq!(&bytes[12..20], b"fmt \x10\0\0\0", "{name}");
+            assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 3, "{name}");
+            assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 1, "{name}");
+            let spec = hound::WavReader::open(dir.join(name)).unwrap().spec();
+            assert_eq!(spec.sample_format, hound::SampleFormat::Float);
+            assert_eq!(spec.bits_per_sample, 32);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]
