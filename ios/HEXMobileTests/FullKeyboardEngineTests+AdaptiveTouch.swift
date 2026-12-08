@@ -642,6 +642,68 @@ extension FullKeyboardEngineTests {
         XCTAssertTrue(FullKeyboardSettings(defaults: defaults).adaptiveTouchHitTest)
         XCTAssertEqual(defaults.object(forKey: "experiments.adaptiveTouchHitTest") as? Bool, true)
     }
+
+    func testPersonalKeyDoesNotStealStaggeredCornersWithoutRelevantOffsets() throws {
+        engine.width = 402
+        engine.configureForField()
+        engine.adaptiveHitTest = true
+        let iKey = try XCTUnwrap(engine.layout.key(.character("i")))
+        let jKey = try XCTUnwrap(engine.layout.key(.character("j")))
+        // Active profile with an unrelated offset on 'e', zero on both 'i' and 'j'.
+        engine.hitOffsets = ["e": CGVector(dx: 8, dy: 0)]
+        // Sweep i's lower-left corner where unshifted distance to j is ~1.27 nats smaller than to i.
+        for dx in stride(from: CGFloat(0.25), through: 6.0, by: 0.75) {
+            for dy in stride(from: CGFloat(0.25), through: 6.0, by: 0.75) {
+                let pt = CGPoint(x: iKey.hitFrame.minX + dx, y: iKey.hitFrame.maxY - dy)
+                XCTAssertNil(engine.personalKey(at: pt, stock: iKey), "zero offset on i/j must keep i at \(pt)")
+            }
+        }
+        // With a real downward offset learned on i, a touch inside j's upper border below i moves to i.
+        engine.hitOffsets = ["i": CGVector(dx: 0, dy: 14)]
+        let topOfJ = CGPoint(x: jKey.hitFrame.maxX - 3, y: jKey.hitFrame.minY + 1.5)
+        XCTAssertEqual(engine.personalKey(at: topOfJ, stock: jKey)?.character, "i")
+    }
+
+    func testAdaptiveTouchNeverAdmitsLoneOneLetterWords() {
+        let touch = adaptive()
+        touch.wordValidator = { _ in true }
+        type("j ")
+        type("a ")
+        type("i ")
+        type("is ")
+        type("hello ")
+        XCTAssertEqual(learned(touch).weak, 2, "only the two-letter word \"is\" is admitted; lone j/a/i teach nothing")
+    }
+
+    func testBaselineGateAllowsSingleNeighborSubstitutionClearedByPersonalCentres() throws {
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        engine.width = 402
+        engine.configureForField()
+        let ac = engine.autocorrect
+        ac.contextModel = model
+        ac.decoder = TypingDecoder(model: model)
+        let stock = try XCTUnwrap(TypingDecoder.Keys(layout: engine.layout))
+        var personal = stock
+        // Right thumb lands 14 pt low on 'i'.
+        let iStock = try XCTUnwrap(stock.centres["i"])
+        personal.centres["i"] = CGPoint(x: iStock.x, y: iStock.y + 14)
+        let jHit = try XCTUnwrap(engine.layout.key(.character("j"))).hitFrame
+        let deepLowI = CGPoint(x: jHit.minX + 0.4 * jHit.width, y: jHit.minY + 24)
+        let sCenter = try XCTUnwrap(stock.centres["s"])
+
+        // Stock centres alone do not read this deep tap as "is" (i cost > 9.0 maxTapCost).
+        ac.decoderKeys = stock
+        ac.decoderBaselineKeys = nil
+        ac.decoderTaps = [deepLowI, sCenter]
+        XCTAssertNotEqual(ac.replacementOnSpace(beforeInput: "coffee js", field: .text, autocorrectionType: .default)?.replacement, "is")
+
+        // Personal centres read it as "is" and pass the baseline gate as a single neighbour substitution.
+        // Nudge by 0.01 pt so `decoderCache` (which keys on taps, not `decoderKeys`) recomputes.
+        ac.decoderKeys = personal
+        ac.decoderBaselineKeys = stock
+        ac.decoderTaps = [CGPoint(x: deepLowI.x + 0.01, y: deepLowI.y), sCenter]
+        XCTAssertEqual(ac.replacementOnSpace(beforeInput: "coffee js", field: .text, autocorrectionType: .default)?.replacement, "is")
+    }
 }
 
 // MARK: - Adaptive touch (Settings › Labs)
