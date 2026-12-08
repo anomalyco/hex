@@ -29,6 +29,7 @@ use crate::dictation::ShortcutMode;
 mod activity;
 mod capsule;
 mod disposition;
+mod foreground;
 mod modifier_chord;
 mod modifiers;
 mod rearm;

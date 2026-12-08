@@ -297,6 +297,16 @@ hex app
   raw keyboard input plus Hex's own `WH_KEYBOARD_LL` hook made Windows stop
   calling every app's low-level keyboard hook while a Hex window was in
   front, so NVDA's Insert and Caps Lock commands did nothing there (#3348).
+- The listener's watchdog (`windows/input/watchdog.rs`) re-arms the
+  keyboard and mouse hooks when the session's input stops reaching them.
+  A streak's first line logs the app in front (file name only), whether it
+  is elevated (`yes`, `no`, `refused` when Windows will not show Hex its
+  token, or `unknown`), and how long the hooks were silent; the recovery
+  line logs the streak's length. Only when the window's token says
+  elevated and Hex's says not does the watchdog log that once and skip the
+  re-arm, since Windows keeps that input from Hex's hooks. A refused token
+  proves no extra rights (anti-cheat, protected processes, another
+  account), so it re-arms as before (#3633).
 - The window gets the executable's icon from Rune's `App::on_window` hook
   (its HWND through `WindowHandle::with_raw_handle`) for the taskbar,
   Alt-Tab, and the caption. The native title bar keeps its icon and title,
