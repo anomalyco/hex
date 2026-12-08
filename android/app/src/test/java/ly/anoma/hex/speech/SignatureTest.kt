@@ -155,7 +155,9 @@ class FastEnglishRoutingTest {
         val dir = createTempDirectory().toFile()
         // The right size, the wrong bytes: installed by size, refused by its SHA-256.
         val file = File(dir, ModelStore.english.fileName)
-        RandomAccessFile(file, "rw").use { it.setLength(135_373_280L) }
+        assertEquals(117, ModelStore.english.megabytes)
+        assertTrue(file.name.endsWith(".tstt"))
+        RandomAccessFile(file, "rw").use { it.setLength(116_518_407L) }
         assertNotNull(ModelStore.english.installedIn(dir))
         assertEquals(null, ModelStore.english.verifiedIn(dir))
         assertFalse(file.exists())
@@ -733,7 +735,7 @@ class ModelChoiceTest {
         assertTrue(decided[0], decided[0].contains("chose faster English dictation for this phone on 2026-11-25, median 0.62"))
         assertTrue(decided[0], decided[0].contains("over the last 5 dictations counted (0.62, 0.62, 0.62, 0.62, 0.62) (threshold 0.50)"))
         assertTrue(modelChoiceLines(true, false, false, waiting, 10.0)[0].contains("debug decode scale ×10"))
-        for (line in lines + decided) for (engine in listOf("Whisper", "Parakeet", "whisper", "parakeet"))
+        for (line in lines + decided) for (engine in listOf("Whisper", "Parakeet", "whisper", "parakeet", "tstt", "TSTT"))
             assertFalse(line, line.contains(engine))
     }
 

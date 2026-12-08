@@ -49,10 +49,10 @@ internal class ModelStore private constructor(private val name: String, private 
         val small = ModelStore("whisper-small", 190085487L, "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
             "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin", "bin",
             wifiFirst = true)
-        /** Labs › Faster English dictation: NVIDIA's Parakeet TDT-CTC 110M, as transcribe.cpp's authors converted it. */
-        val english = ModelStore("parakeet-tdt_ctc-110m", 135373280L, "7dd44c74a331d788a4e5f8b16913b3feb29ced22cf5613aad0e0f6cd30516296",
-            "https://huggingface.co/handy-computer/parakeet-tdt_ctc-110m-gguf/resolve/1c3f0d5378fdd358905cc410a93ed9e64f52d170/parakeet-tdt_ctc-110m-Q8_0.gguf",
-            "gguf", wifiFirst = true)
+        /** Labs › Faster English dictation: NVIDIA's Parakeet TDT-CTC 110M, converted to 8-bit .tstt (q8, --fold-ln --tdt). */
+        val english = ModelStore("parakeet-tdt_ctc-110m", 116518407L, "2a817b96d9c9e134d413fbab0d6815bc95dd320a9bafb75f8d03434f04bfbc70",
+            "https://huggingface.co/handy-computer/parakeet-tdt_ctc-110m-tstt/resolve/main/parakeet-tdt_ctc-110m-q8.tstt",
+            "tstt", wifiFirst = true)
     }
 
     enum class Problem { Connection, Server, Space }
@@ -117,7 +117,18 @@ internal class ModelStore private constructor(private val name: String, private 
         waiting = false
         checked = null
         File(dir, fileName).delete(); partIn(dir).delete()
+        sweepRetiredIn(dir)
         progress.value = State.Available
+    }
+
+    /** Removes earlier revisions or formats of this model (such as a retired .gguf file) from [dir]. */
+    internal fun sweepRetiredIn(dir: File) {
+        val currentPart = "$name-$hash.part"
+        dir.listFiles().orEmpty().forEach { entry ->
+            if (entry.isFile && entry.name.startsWith("$name-") && entry.name != fileName && entry.name != currentPart) {
+                entry.delete()
+            }
+        }
     }
     /** Whether a transfer of the current generation runs. */
     internal val downloading: Boolean
@@ -177,6 +188,7 @@ internal class ModelStore private constructor(private val name: String, private 
     @Synchronized fun refresh(context: Context) {
         val app = context.applicationContext as Application
         if (!watching) { watching = true; app.registerActivityLifecycleCallbacks(foreground) }
+        sweepRetiredIn(app.noBackupFilesDir)
         if (installed(app) != null) progress.value = State.Ready
         else if (progress.value == State.Ready) progress.value = State.Available
     }
