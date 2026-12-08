@@ -209,6 +209,7 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
     val voiceBarFirst = remember(revision) { typing.voiceBarFirst }
     val hexKeyLeft = remember(revision) { typing.hexKeyLeft }
     val volumeInMenu = remember(revision) { typing.volumeInMenu }
+    val recentLanguagesFirst = remember(revision) { typing.recentLanguagesFirst }
     // Labs › Dictate from Quick Settings is the tile service's enabled state, not a preference.
     var quickDictation by remember { mutableStateOf(QuickDictation.enabled(context)) }
     // Labs › Keyboard › Answer apps' speech requests is the speech activity's enabled state, not a preference.
@@ -741,6 +742,11 @@ internal fun HexSettings(setup: Setup, speech: SpeechPreferences, typing: Typing
                                 // Labs › Keyboard › Volume in the Hex menu: off, the Hex menu has no Volume row.
                                 Toggle(stringResource(R.string.volume_in_menu), stringResource(R.string.volume_in_menu_detail),
                                     volumeInMenu) { typing.volumeInMenu = it }
+                                Rule()
+                                // Labs › Keyboard › Recent languages first: off, the Language page keeps its fixed order.
+                                Toggle(stringResource(R.string.recent_languages_first),
+                                    stringResource(R.string.recent_languages_first_detail),
+                                    recentLanguagesFirst) { typing.recentLanguagesFirst = it }
                                 Rule()
                                 // Labs › Keyboard › Key click volume: off, the keys click at the phone's own level.
                                 KeyClickRows(typing, revision)
