@@ -41,6 +41,13 @@ final class NeuralTypeaheadTests: XCTestCase {
         return (target, engine)
     }
 
+    /// The typing model's own completions at any prefix length: a neutral snapshot (no odds
+    /// for any word) asks for its order, which alone stops at six letters.
+    private func typingCompletions(_ prefix: String, after previous: String? = nil) -> [String] {
+        let neutral = TypingLMSnapshot(contextKey: "I") { _, _ in nil }
+        return model.completions(of: prefix, after: previous, allowing: { _ in true }, neural: neutral)
+    }
+
     /// The strip's words for `before`, as the keys show them at that boundary.
     private func words(_ before: String, capitalized: Bool = false, keys: FullKeyboardEngine) -> [String] {
         keys.autocorrect.suggestions(
@@ -96,7 +103,7 @@ final class NeuralTypeaheadTests: XCTestCase {
     // MARK: - Completions
 
     func testLongPrefixesAreCompletedAndRerankedByTheSnapshot() {
-        let base = model.completions(of: "univers", after: nil, allowing: { _ in true })
+        let base = typingCompletions("univers")
         XCTAssertGreaterThanOrEqual(base.count, 2, "\(base)")
         let favorite = base[1]
         let snapshot = TypingLMSnapshot(contextKey: "I", topWords: [.init(text: favorite, logProb: 0)]) { word, _ in
@@ -105,6 +112,29 @@ final class NeuralTypeaheadTests: XCTestCase {
         let ranked = model.completions(of: "univers", after: nil, allowing: { _ in true }, neural: snapshot)
         XCTAssertEqual(ranked.first, favorite, "\(ranked)")
         XCTAssertTrue(ranked.allSatisfy { $0.lowercased().hasPrefix("univers") }, "\(ranked)")
+    }
+
+    func testCompletionsTheModelWritesAsSeveralTokensStillFillTheSlots() {
+        let base = model.completions(of: "recom", after: nil, allowing: { _ in true })
+        XCTAssertGreaterThanOrEqual(base.count, 2, "\(base)")
+        // Every candidate is several tokens to the neural model, so none has odds to blend.
+        let snapshot = TypingLMSnapshot(contextKey: "I") { _, _ in nil }
+        let ranked = model.completions(of: "recom", after: nil, allowing: { _ in true }, neural: snapshot)
+        XCTAssertEqual(ranked, base, "the typing model's own order fills both slots")
+    }
+
+    func testDirectCompletionsKeepTheSixLetterCapWithoutANeuralModel() {
+        XCTAssertTrue(model.completions(of: "1234567", after: nil, allowing: { _ in true }).isEmpty)
+        XCTAssertTrue(model.completions(of: "1234567", after: nil, allowing: { _ in true }, neural: nil).isEmpty)
+    }
+
+    func testNeuralNextWordsSpeakThePronounInItsOwnCase() {
+        typingLM.words["i think"] = [.init(text: "i", logProb: 0), .init(text: "i'm", logProb: -0.1)]
+        typingLM.logProbs["i think"] = ["i": 0, "i'm": -0.1]
+        let (_, keys) = makeEngine()
+        let out = words("i think ", keys: keys)
+        XCTAssertTrue(out.contains("I"), "\(out)")
+        XCTAssertTrue(out.contains("I'm"), "\(out)")
     }
 
     func testMidWordPrefixUsesTheBoundarySnapshot() throws {
@@ -119,7 +149,7 @@ final class NeuralTypeaheadTests: XCTestCase {
     }
 
     func testSevenLetterPrefixCompletesOnlyOnceTheSnapshotIsReady() throws {
-        let base = model.completions(of: "understand", after: "we", allowing: { _ in true })
+        let base = typingCompletions("understand", after: "we")
         // The typing model's second choice, which the dictionary alone does not put first.
         let favorite = try XCTUnwrap(base.last)
         typingLM.words["we"] = [.init(text: favorite, logProb: 0)]

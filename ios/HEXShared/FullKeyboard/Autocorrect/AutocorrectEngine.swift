@@ -634,7 +634,7 @@ final class AutocorrectEngine {
             // words where it has them, else words that start a clause, as Apple's bar offers
             // there (not after a handle, a path, a number or a second space).
             if let mark = before.last, Self.midSentenceMarks.contains(mark) {
-                let neural = neuralNextWords(after: beforeInput, previous: nil)
+                let neural = neuralNextWords(after: beforeInput, previous: nil, model: predictionModel)
                 return predictions(neural + Self.clauseStarters(language), previous: nil, capitalized: capitalizesNext)
             }
             guard let finished = Self.currentToken(in: String(before)) else { return [] }
@@ -642,7 +642,7 @@ final class AutocorrectEngine {
             // The model's next words first, then the typing model's bigrams, then the
             // language's commonest words: no slot stays empty, and without the neural model
             // the list is exactly the typing model's own.
-            var words = neuralNextWords(after: beforeInput, previous: previous)
+            var words = neuralNextWords(after: beforeInput, previous: previous, model: predictionModel)
             if let model = predictionModel, model.language == language.rawValue {
                 words += model.nextWords(after: previous, allowing: { mayOffer($0, after: previous) })
             }

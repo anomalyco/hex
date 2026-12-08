@@ -22,13 +22,16 @@ extension AutocorrectEngine {
     /// so a piece or a name the language doesn't have never shows, and the snapshot must have
     /// single-token odds for the word itself (`logProb` with its rarity), which drops a token
     /// that mostly begins longer words ("con", "mart") and any word of several tokens.
-    func neuralNextWords(after leftContext: String, previous: String?, limit: Int = 3) -> [String] {
+    func neuralNextWords(
+        after leftContext: String, previous: String?, model: TypingDecoderModel? = nil, limit: Int = 3
+    ) -> [String] {
         guard typingLMReadsField, limit > 0, let typingLM,
               let snapshot = typingLM.snapshot(leftContext: leftContext),
-              let model = contextModel ?? decoder?.model, model.language == language.rawValue else { return [] }
+              let model = model ?? contextModel ?? decoder?.model,
+              model.language == language.rawValue else { return [] }
         var out: [String] = []
-        for candidate in snapshot.topWords(limit: limit * 4) where out.count < limit {
-            let word = nextWordCase(candidate.text)
+        for candidate in snapshot.allTopWords where out.count < limit {
+            let word = stripSpelling(of: nextWordCase(candidate.text))
             guard !word.isEmpty, word.count <= 24, word.allSatisfy({ $0.isLetter || $0 == "'" }),
                   let index = model.index(of: word.lowercased()),
                   snapshot.logProb(of: word, rarity: model.unigramCost(index)) != nil,
@@ -43,7 +46,9 @@ extension AutocorrectEngine {
     /// on a word the typing model spells lowercase ("The" for "the") comes out lowercase, as
     /// the model's own words do; "I", names and your own words keep theirs.
     private func nextWordCase(_ word: String) -> String {
-        guard word != "I", !word.hasPrefix("I'") else { return word }
+        if word == "I" || word == "i" { return "I" }
+        if word.hasPrefix("i'") { return "I" + word.dropFirst() }
+        guard !word.hasPrefix("I'") else { return word }
         guard word.count > 1, word.first?.isUppercase == true,
               let model = contextModel ?? decoder?.model, model.language == language.rawValue else { return word }
         let lower = word.lowercased()

@@ -39,6 +39,10 @@ nonisolated struct TypingLMSnapshot: Sendable {
         Array(ranked.prefix(max(0, limit)))
     }
 
+    /// Every whole word the snapshot keeps, likeliest first: all of what the boundary worked
+    /// out, for a caller that filters or reranks the whole set itself.
+    var allTopWords: [Word] { ranked }
+
     /// ln P(word | context), in either case of its first letter, when the model writes the
     /// word as one token: then the lookup is the whole of its odds. Nil for a word of several
     /// tokens, whose first token's odds are only an upper bound, and for one whose token is

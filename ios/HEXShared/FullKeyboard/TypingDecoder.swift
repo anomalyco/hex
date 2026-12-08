@@ -193,7 +193,7 @@ nonisolated final class TypingDecoderModel: @unchecked Sendable {
     func completions(
         of prefix: String, after previous: String?, allowing: (String) -> Bool, neural: TypingLMSnapshot? = nil
     ) -> [String] {
-        guard let codes = encode(prefix), (1...12).contains(codes.count) else { return [] }
+        guard let codes = encode(prefix), (1...(neural == nil ? 6 : 12)).contains(codes.count) else { return [] }
         var lo = 0, hi = wordCount
         for (depth, code) in codes.enumerated() {
             (lo, hi) = narrow(lo, hi, depth: depth, byte: Int(code))
@@ -213,7 +213,7 @@ nonisolated final class TypingDecoderModel: @unchecked Sendable {
         // The neural model weighs a broad pool: the typing model's best few would otherwise
         // fill both slots before a word it likes better was looked at.
         let keep = neural == nil ? 2 : 16
-        var best: [(rank: Int, cost: Int, text: String)] = []
+        var best: [(rank: Int, cost: Int, index: Int, text: String)] = []
         var next = link < end ? follower(link) : hi
         for i in lo..<hi {
             let unigram = Int(base.load(fromByteOffset: unigramAt + i, as: UInt8.self))
@@ -229,7 +229,7 @@ nonisolated final class TypingDecoderModel: @unchecked Sendable {
             let text = word(i)
             guard allowing(text) else { continue }
             let at = best.firstIndex { rank < $0.rank } ?? best.count
-            best.insert((rank, cost, text), at: at)
+            best.insert((rank, cost, i, text), at: at)
             if best.count > keep { best.removeLast() }
         }
         guard let neural else { return best.map(\.text) }
@@ -238,9 +238,11 @@ nonisolated final class TypingDecoderModel: @unchecked Sendable {
 
     /// `best`'s completions with the neural model's odds for each whole word blended in, beside
     /// its own top words that also start with the prefix. The typing model's cost stays the
-    /// word's own; one the neural model writes as several tokens keeps no neural share.
+    /// word's own; one the neural model writes as several tokens keeps no neural share, but
+    /// still fills a slot when too few words have one (`neuralCompletions` doubles as the
+    /// typing model's own order), so turning the model on never completes a long word worse.
     private func neuralCompletions(
-        _ best: [(rank: Int, cost: Int, text: String)],
+        _ best: [(rank: Int, cost: Int, index: Int, text: String)],
         prefix: String, previous: String?, neural: TypingLMSnapshot, allowing: (String) -> Bool
     ) -> [String] {
         var ranked: [(cost: Double, text: String)] = []
@@ -251,17 +253,27 @@ nonisolated final class TypingDecoderModel: @unchecked Sendable {
             ranked.append((TypingLMBlend.cost(hextm: hextm, logProb: logProb), word))
         }
         for entry in best {
-            guard let i = index(of: entry.text.lowercased()) else { continue }
-            add(entry.text, hextm: Double(entry.cost) / 8, index: i)
+            add(entry.text, hextm: Double(entry.cost) / 8, index: entry.index)
         }
         let lower = prefix.lowercased()
-        for candidate in neural.topWords(limit: 16)
+        for candidate in neural.allTopWords
         where candidate.text.count > prefix.count && candidate.text.lowercased().hasPrefix(lower) {
             let word = candidate.text
-            guard allowing(word), let i = index(of: word.lowercased()) else { continue }
-            add(word, hextm: cost(of: word, after: previous) ?? unigramCost(i), index: i)
+            let lowerWord = word.lowercased()
+            guard allowing(word), let i = index(of: lowerWord) else { continue }
+            add(word, hextm: cost(of: lowerWord, after: previous) ?? unigramCost(i), index: i)
         }
-        return ranked.sorted { $0.cost < $1.cost }.prefix(2).map(\.text)
+        var out = ranked.sorted { $0.cost < $1.cost }.map(\.text)
+        var kept = Set(out.map { $0.lowercased() })
+        if out.count < 2 {
+            // A word of several tokens has no single-token odds to blend, so it never entered
+            // `ranked`: fill from the typing model's own order rather than leave a slot empty.
+            for entry in best where out.count < 2 {
+                guard kept.insert(entry.text.lowercased()).inserted else { continue }
+                out.append(entry.text)
+            }
+        }
+        return out
     }
 
     @inline(__always) private func follower(_ link: Int) -> Int {
