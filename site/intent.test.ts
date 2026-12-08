@@ -106,8 +106,9 @@ test("the Linux page offers this release's commands and every desktop's path", (
   for (const phrase of ["anomaly.hex:dictation", "dbus-update-activation-environment", "wtype", "RemoteDesktop portal", "GlobalShortcuts portal", "Ctrl+Alt+Space", "AVX2", "glibc 2.36", "PipeWire", "Vulkan"]) {
     expect(page).toContain(phrase)
   }
-  // Copy buttons stay hidden until the page's one script shows them.
-  const buttons = page.match(/<button [^>]*>/g) ?? []
+  // Copy buttons stay hidden until the page's one script shows them; the nav's
+  // A is the page's other button and is always visible.
+  const buttons = (page.match(/<button [^>]*>/g) ?? []).filter((button) => !button.includes('class="anomaly-nav-a"'))
   expect(buttons).toHaveLength(4)
   for (const button of buttons) expect(button).toMatch(/ hidden>$/)
   expect(page.match(/<script>/g)).toHaveLength(1)
@@ -125,7 +126,7 @@ test("the Windows page offers this release's installers and command, and every W
     expect(page).toContain(phrase)
   }
   // The download links work without scripts; only the copy button waits for one.
-  const buttons = page.match(/<button [^>]*>/g) ?? []
+  const buttons = (page.match(/<button [^>]*>/g) ?? []).filter((button) => !button.includes('class="anomaly-nav-a"'))
   expect(buttons).toHaveLength(1)
   for (const button of buttons) expect(button).toMatch(/ hidden>$/)
   expect(page.match(/<script>/g)).toHaveLength(1)
@@ -142,7 +143,7 @@ test("the Mac page offers this release's DMG and Homebrew, and the Mac's models 
   for (const phrase of ["Apple silicon", "macOS 15", "Parakeet", "Whisper", "Apple Speech", "GGUF", "Core Audio process tap", "ScreenCaptureKit", "Annotate", "/hex/iphone", "Option-Shift-V", "hex mcp"]) {
     expect(page).toContain(phrase)
   }
-  const buttons = page.match(/<button [^>]*>/g) ?? []
+  const buttons = (page.match(/<button [^>]*>/g) ?? []).filter((button) => !button.includes('class="anomaly-nav-a"'))
   expect(buttons).toHaveLength(1)
   expect(page.match(/<h1[ >]/g)).toHaveLength(1)
   expectFaqVisible(page)
@@ -183,12 +184,16 @@ test("the landing page's footer and the agent files link every new page", () => 
   expect([MAC_PATH, WINDOWS_PATH, LINUX_PATH]).toEqual(["/hex/mac", "/hex/windows", "/hex/linux"])
 })
 
-test("every page draws Hex's real mark: two rings and a solid core", () => {
+test("every page draws Hex's real mark: the Anomaly A and the Hex lockup from the nav kit", () => {
   const core = "m32 24 7.5 4.25v8.5L32 41l-7.5-4.25v-8.5Z"
-  expect(read("./src/App.tsx")).toContain(core)
   expect(read("./public/favicon.svg")).toContain(core)
+  const nav = read("./src/nav.ts")
+  expect(nav).toContain("url(${BASE_PATH}/brand/anomaly-nav/svg/anomaly-a.svg)")
+  expect(nav).toContain("url(${BASE_PATH}/brand/anomaly-nav/svg/lockup-hex.svg)")
+  expect(read("./src/App.tsx")).toContain("ANOMALY_NAV")
   for (const page of [...COMPARISONS.map((comparison) => renderComparison(comparison, ORIGIN)), renderLinux(ORIGIN, INSTALL), renderWindows(ORIGIN, WINDOWS_INSTALL), renderMac(ORIGIN, MAC_INSTALL)]) {
-    expect(page).toContain(`<path class="core" d="${core}"/>`)
+    expect(page).toContain("url(/hex/brand/anomaly-nav/svg/anomaly-a.svg)")
+    expect(page).toContain("url(/hex/brand/anomaly-nav/svg/lockup-hex.svg)")
     expect(page).toContain('<link rel="icon" href="/hex/favicon.svg" type="image/svg+xml">')
   }
 })

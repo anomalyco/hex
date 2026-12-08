@@ -3,7 +3,37 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
     <meta name="theme-color" content="#070707" />
+    <!-- The page is dark from the first byte: before any stylesheet, at paint. -->
+    <style>
+      html {
+        background: #070707;
+        color-scheme: dark;
+      }
+      /* Cross-document: the two pages cross-fade; the header parts stay still
+         (their view-transition-names are in src/styles.css). */
+      @view-transition {
+        navigation: auto;
+      }
+      ::view-transition-old(root),
+      ::view-transition-new(root) {
+        animation-duration: 150ms;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        ::view-transition-group(*),
+        ::view-transition-old(*),
+        ::view-transition-new(*) {
+          animation: none !important;
+        }
+      }
+    </style>
+    <!-- Hold the first frame (and the transition's new snapshot) until the
+         header's markup is parsed. -->
+    <link rel="expect" href="#header" blocking="render" />
+    <script type="speculationrules">
+      { "prerender": [{ "where": { "href_matches": "/hex/meetings/" }, "eagerness": "moderate" }] }
+    </script>
     <meta
       name="description"
       content="Hex is private, local voice dictation for Mac, Windows, and Linux. Hold a shortcut, speak, and Hex types what you said wherever your cursor is."
@@ -37,6 +67,8 @@
     <meta name="twitter:image:alt" content="The Hex app icon beside the words: Hex. Local voice dictation for Mac, Windows, and Linux." />
     <link rel="canonical" href="__ORIGIN__/" />
     <link rel="icon" href="%BASE_URL%favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/brand/anomaly-nav/anomaly-nav.css" />
+    <link rel="prefetch" href="/meetings/" />
     <link rel="alternate" type="text/markdown" href="%BASE_URL%llms.txt" title="llms.txt" />
     <script type="application/ld+json">
       {
@@ -159,7 +191,7 @@
     <noscript>
       <style>
         .keycap,
-        .install__os,
+        .install .install__os,
         .install__panels,
         .hero__device {
           display: none !important;

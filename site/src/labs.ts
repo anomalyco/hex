@@ -3,6 +3,7 @@
 // registry (src/labs/web.rs in the app), so a lab's title, line, group, and
 // OSes are never copied by hand; scripts/labs.ts writes the pages at build.
 import { DEV_DOWNLOAD_PATH, withBase } from "./base"
+import { ANOMALY_NAV } from "./nav"
 
 export type Os = "macos" | "windows" | "linux"
 
@@ -87,14 +88,30 @@ const LABS = { crumb: { href: INDEX_PATH, label: "Labs" } }
 
 const STYLE = `
 :root { color-scheme: only dark; }
+html { background: #070707; }
 * { box-sizing: border-box; }
+@view-transition { navigation: auto; }
+.anomaly-nav { view-transition-name: anomaly-nav; }
+.anomaly-github { view-transition-name: anomaly-github; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 150ms; }
+@media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
 body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 50% -10%, rgba(255,255,255,0.06), transparent 520px), #070707; color: #f2f2ef; font: 16px/1.55 Inter, ui-sans-serif, system-ui, sans-serif; font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01"; -webkit-font-smoothing: antialiased; }
 a { color: inherit; }
-header { max-width: 720px; margin: 0 auto; padding: 28px 24px 0; display: flex; align-items: center; gap: 10px; font-weight: 600; }
+header { max-width: 720px; min-height: 60px; margin: 0 auto; padding: 28px 24px 0; display: flex; align-items: center; gap: 10px; font-weight: 600; }
 header a { text-decoration: none; display: inline-flex; align-items: center; gap: 10px; }
 header svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 4.5; stroke-linecap: round; stroke-linejoin: round; }
 header svg .core { fill: currentColor; stroke: none; }
 header .crumb { color: #8a8b90; font-weight: 500; }
+/* The Anomaly rule: the A's top-left corner is 24 px from the window's, outside
+   this 720 px column. The header's row (nav and crumb) moves together; the
+   page below keeps its place. */
+header > .anomaly-nav, header > .crumb { position: relative; top: -6.5px; left: calc(-0.5px - max(0px, (100vw - 720px) / 2)); }
+header > .anomaly-github { position: relative; top: -6.5px; left: calc(max(0px, (100vw - 720px) / 2) - 3.5px); margin-left: auto; }
+@media (max-width: 40rem) {
+  header > .anomaly-nav, header > .crumb { top: -16px; left: -8px; }
+  header > .anomaly-github { top: -16px; left: 8px; }
+  header > .anomaly-nav { --anomaly-h: 24px; }
+}
 main { max-width: 720px; margin: 0 auto; padding: 72px 24px 96px; }
 .eyebrow { margin: 0 0 14px; color: #8a8b90; font-size: 14px; font-weight: 500; letter-spacing: 0.01em; }
 h1 { margin: 0; font-size: clamp(40px, 8vw, 64px); font-weight: 600; letter-spacing: -0.035em; line-height: 1.04; text-wrap: balance; }
@@ -134,6 +151,7 @@ function head(origin: string, meta: Meta, style: string): string {
     `<meta charset="utf-8">`,
     `<meta name="viewport" content="width=device-width, initial-scale=1">`,
     `<meta name="theme-color" content="#070707">`,
+    `<meta name="color-scheme" content="dark">`,
     `<title>${escape(meta.title)}</title>`,
     `<meta name="description" content="${escape(meta.description)}">`,
     `<link rel="canonical" href="${escape(url)}">`,
@@ -154,6 +172,8 @@ function head(origin: string, meta: Meta, style: string): string {
     `<meta name="twitter:image" content="${escape(image)}">`,
     `<meta name="twitter:image:alt" content="${escape(meta.imageAlt)}">`,
     `<link rel="icon" href="${withBase("/favicon.svg")}" type="image/svg+xml">`,
+    `<link rel="stylesheet" href="${withBase("/brand/anomaly-nav/anomaly-nav.css")}">`,
+    `<script src="${withBase("/brand/anomaly-nav/anomaly-nav.js")}" defer></script>`,
     ...(meta.jsonLd === undefined ? [] : [`<script type="application/ld+json">${JSON.stringify(meta.jsonLd)}</script>`]),
     `<style>${STYLE}${style}</style>`,
   ]
@@ -169,7 +189,7 @@ export function shell(origin: string, meta: Meta, body: string, page: { crumb: {
 ${head(origin, meta, page.style ?? "")}
 </head>
 <body>
-<header><a href="${withBase("/")}">${MARK}<span>Hex</span></a><span class="crumb">/</span><a class="crumb" href="${page.crumb.href}">${escape(page.crumb.label)}</a></header>
+<header>${ANOMALY_NAV}<span class="crumb">/</span><a class="crumb" href="${page.crumb.href}">${escape(page.crumb.label)}</a><a class="anomaly-github" href="https://github.com/anomalyco/hex" aria-label="Hex on GitHub"><span style="--anomaly-github:url(${withBase("/brand/anomaly-nav/svg/github.svg")})" aria-hidden="true"></span></a></header>
 <main>
 ${body}
 </main>

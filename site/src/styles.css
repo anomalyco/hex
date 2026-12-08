@@ -20,6 +20,35 @@
   box-sizing: border-box;
 }
 
+@view-transition {
+  navigation: auto;
+}
+
+.anomaly-nav {
+  view-transition-name: anomaly-nav;
+}
+
+.section-switch {
+  view-transition-name: anomaly-switch;
+}
+
+.anomaly-github {
+  view-transition-name: anomaly-github;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 150ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
 html {
   min-height: 100%;
   background: #070707;
@@ -324,10 +353,47 @@ a {
   transition: none;
 }
 
+.header__brand {
+  display: flex;
+  align-items: center;
+  /* The Anomaly rule: the A's top-left corner is 24 px from the window's
+     top-left, outside the header's centred column. Shift the brand visually
+     only, so the header's height and the tools keep their place. */
+  position: relative;
+  top: calc(23.5px - clamp(1.5rem, 4vh, 2.75rem) - 2px);
+  left: calc(23.5px - max(0px, (100vw - 88rem) / 2) - clamp(1.25rem, 4vw, 4rem));
+}
+
+/* 640 px and narrower: the A is 16 px from the window's top-left and 24 px tall. */
+@media (max-width: 40rem) {
+  .header__brand {
+    top: calc(16px - clamp(1.5rem, 4vh, 2.75rem) - 4px);
+    left: calc(16px - max(0px, (100vw - 88rem) / 2) - clamp(1.25rem, 4vw, 4rem));
+  }
+
+  .header .anomaly-nav {
+    --anomaly-h: 24px;
+  }
+}
+
 .header__tools {
   display: flex;
   align-items: center;
   gap: 1rem;
+  /* The tools keep their 32 px row, so the header's height (and the page
+     below) stays where it was when the A was 32 px. The row sits at the
+     window's top right with its centre on the A's, the GitHub mark last. */
+  position: relative;
+  top: calc(21.5px - clamp(1.5rem, 4vh, 2.75rem));
+  left: calc(max(0px, (100vw - 88rem) / 2) + clamp(1.25rem, 4vw, 4rem) - 27.5px);
+  min-height: 32px;
+}
+
+@media (max-width: 40rem) {
+  .header__tools {
+    top: calc(12px - clamp(1.5rem, 4vh, 2.75rem));
+    left: calc(clamp(1.25rem, 4vw, 4rem) - 16px);
+  }
 }
 
 .sound {
@@ -377,19 +443,7 @@ a {
   padding-left: clamp(1.25rem, 4vw, 4rem);
 }
 
-.wordmark {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.7rem;
-  border-radius: 0.35rem;
-  font-size: 0.8rem;
-  font-weight: 620;
-  letter-spacing: 0.15em;
-}
-
-.wordmark:focus-visible,
 .header__link:focus-visible,
-.header__github:focus-visible,
 .download:focus-visible,
 .command__copy:focus-visible,
 .install button:focus-visible,
@@ -398,24 +452,8 @@ a {
   outline-offset: 4px;
 }
 
-.wordmark__icon {
-  width: 1.35rem;
-  height: 1.35rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-width: 4.5;
-}
-
-.wordmark__core {
-  fill: currentColor;
-  stroke: none;
-}
-
-/* Meetings beside GitHub, in the same quiet type. */
-.header__link,
-.header__github {
+/* Meetings, in the same quiet type, left of the GitHub mark. */
+.header__link {
   display: inline-flex;
   align-items: center;
   gap: 0.5rem;
@@ -425,15 +463,8 @@ a {
   transition: color 160ms ease;
 }
 
-.header__link:hover,
-.header__github:hover {
+.header__link:hover {
   color: #f3f3f0;
-}
-
-.header__github-icon {
-  width: 1rem;
-  height: 1rem;
-  fill: currentColor;
 }
 
 .hero {
@@ -596,7 +627,8 @@ button.download:hover {
   border-radius: 0.8rem;
 }
 
-.install__os button {
+.install__os button,
+.install__os a {
   position: relative;
   display: inline-flex;
   align-items: center;
@@ -620,12 +652,38 @@ button.download:hover {
 }
 
 .install__os button:hover,
-.install__os button[aria-selected="true"] {
+.install__os button[aria-selected="true"],
+.install__os a:hover,
+.install__os a[aria-current="page"] {
   color: #f2f2ef;
 }
 
-.install__os:not([data-measured]) button[aria-selected="true"] {
+.install__os:not([data-measured]) button[aria-selected="true"],
+.install__os a[aria-current="page"] {
   background: rgba(242, 242, 239, 0.1);
+}
+
+/* Dictation or Meetings: the platform tabs' own box, in the top centre, on the
+   A's centre line. Two rows of links, so it stays out of the header's flow. */
+.section-switch {
+  position: absolute;
+  z-index: 2;
+  top: 37.5px;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+/* The platform tabs go full width on a phone; this switch keeps its own size. */
+.install__os.section-switch {
+  width: max-content;
+  max-width: calc(100vw - 32px);
+}
+
+@media (max-width: 40rem) {
+  .section-switch {
+    top: 80px;
+    transform: translateX(-50%);
+  }
 }
 
 /* The selected-tab pill, placed by useTabIndicator. */

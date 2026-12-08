@@ -147,7 +147,8 @@ test("the MCP page works without scripts: CSS tabs, and copy buttons only a scri
   const page = renderMcp("https://anoma.ly/hex")
   expect(page.match(/<input type="radio" name="client"/g)).toHaveLength(4)
   expect(page.match(/<input type="radio" name="client"[^>]* checked>/g)).toHaveLength(1)
-  const buttons = page.match(/<button [^>]*>/g) ?? []
+  // Copy buttons hide until the script reveals them; the nav's A does not.
+  const buttons = (page.match(/<button [^>]*>/g) ?? []).filter((button) => !button.includes('class="anomaly-nav-a"'))
   expect(buttons).toHaveLength(7)
   for (const button of buttons) expect(button).toMatch(/ hidden>$/)
   expect(page.match(/<script>/g)).toHaveLength(1)

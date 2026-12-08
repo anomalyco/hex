@@ -19,24 +19,43 @@
 <link rel="preload" href="img/emoji-knife.webp" as="image" type="image/webp">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="tabs.css">
+<link rel="stylesheet" href="/hex/brand/anomaly-nav/anomaly-nav.css">
+<script src="/hex/brand/anomaly-nav/anomaly-nav.js" defer></script>
+<style>
+/* The site's Anomaly navigation, in the same place as every other page: the A
+   at the window's top-left and the GitHub mark at its top-right. The kit's
+   stylesheet does the rest; this only places them. */
+/* Dictation or Meetings: the site's platform-tab box, in the top centre, on
+   the A's centre line (and its own centred row under the header on a phone). */
+.install__os { position: relative; display: inline-grid; max-width: 100%; grid-auto-columns: 1fr; grid-auto-flow: column; gap: 0.25rem; padding: 0.25rem; border: 1px solid rgba(242, 242, 239, 0.1); border-radius: 0.8rem; }
+.install__os a { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; padding: 0.5rem 0.95rem; border: 0; border-radius: 0.55rem; color: #9b9da3; background: transparent; font: inherit; font-size: 0.85rem; font-weight: 540; cursor: pointer; transition: color 160ms ease, background-color 160ms ease; }
+.install__os a:hover, .install__os a[aria-current="page"] { color: #f2f2ef; }
+.install__os a[aria-current="page"] { background: rgba(242, 242, 239, 0.1); }
+.section-switch { position: absolute; z-index: 1; top: 37.5px; left: 50%; transform: translate(-50%, -50%); }
+.install__os.section-switch { width: max-content; max-width: calc(100vw - 32px); }
+@media (max-width: 40rem) { .section-switch { top: 80px; transform: translateX(-50%); } }
+.anomaly-nav { position: relative; left: calc(23.5px - var(--edge)); top: calc(23.5px - var(--top)); }
+.header__tools { position: relative; left: calc(var(--edge) - 27.5px); top: calc(23.5px - var(--top)); }
+@media (max-width: 40rem) {
+  .anomaly-nav { --anomaly-h: 24px; left: calc(16px - var(--edge)); top: calc(16px - var(--top)); }
+  .header__tools { left: calc(var(--edge) - 16px); top: calc(16px - var(--top)); }
+}
+</style>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36' fill='none' stroke='%23f2f2ef' stroke-linejoin='round'%3E%3Cpath stroke-width='2.4' d='M18 3.1 30.9 10.55v14.9L18 32.9 5.1 25.45v-14.9Z'/%3E%3Cpath stroke-width='2' d='M18 9.1 25.71 13.55v8.9L18 26.9l-7.71-4.45v-8.9Z'/%3E%3Cpath fill='%23f2f2ef' stroke='none' d='m18 13.3 4.07 2.35v4.7L18 22.7l-4.07-2.35v-4.7Z'/%3E%3C/svg%3E">
 </head>
 <body>
 <main class="page" id="page" data-phase="idle">
   <div class="stage" id="stage" aria-hidden="true"></div>
 
-  <header class="header">
-    <a class="wordmark" href="https://anoma.ly/hex" aria-label="Hex home">
-      <svg aria-hidden="true" viewBox="0 0 36 36" class="hexmark wordmark__icon"><path class="hexmark__o" d="M18 3.1 30.9 10.55v14.9L18 32.9 5.1 25.45v-14.9Z"/><path class="hexmark__i" d="M18 9.1 25.71 13.55v8.9L18 26.9l-7.71-4.45v-8.9Z"/><path class="hexmark__c" d="m18 13.3 4.07 2.35v4.7L18 22.7l-4.07-2.35v-4.7Z"/></svg>
-      <span>Hex</span>
-      <span class="badge">Meetings</span>
-    </a>
+  <header class="header" id="header">
+    <nav class="anomaly-nav" aria-label="Anomaly" data-anomaly-nav><button class="anomaly-nav-a" type="button" popovertarget="anomaly-switcher" aria-haspopup="menu" aria-expanded="false" aria-controls="anomaly-switcher" aria-label="Anomaly products"><span class="anomaly-nav-mark" style="--anomaly-a:url(/hex/brand/anomaly-nav/svg/anomaly-a.svg)" aria-hidden="true"></span></button><span class="anomaly-nav-bar" aria-hidden="true"></span><a class="anomaly-nav-home" href="/hex/" aria-label="Hex home" style="--slot:2.5747"><span class="anomaly-nav-lockup" style="--anomaly-lockup:url(/hex/brand/anomaly-nav/svg/lockup-hex.svg);--x:0.0;--y:-0.1231;--w:2.5747;--h:1.25" aria-hidden="true"></span></a><div class="anomaly-switcher" id="anomaly-switcher" popover data-theme="dark"><p class="anomaly-switcher-title">Anomaly</p><ul><li><a href="https://opencode.ai/"><span class="anomaly-switcher-logo" style="--anomaly-logo:url(/hex/brand/anomaly-nav/svg/logo-opencode.svg);--anomaly-logo-ratio:0.8" aria-hidden="true"></span><span class="anomaly-switcher-name">OpenCode</span><span class="anomaly-switcher-line">The open source coding agent</span></a></li><li><a href="https://github.com/anomalyco/rune"><span class="anomaly-switcher-logo" style="--anomaly-logo:url(/hex/brand/anomaly-nav/svg/logo-rune.svg);--anomaly-logo-ratio:0.7619" aria-hidden="true"></span><span class="anomaly-switcher-name">Rune</span><span class="anomaly-switcher-line">A native UI framework</span></a></li><li><a href="https://blood-lang.org/"><span class="anomaly-switcher-logo" style="--anomaly-logo:url(/hex/brand/anomaly-nav/svg/logo-blood.svg);--anomaly-logo-ratio:0.6001" aria-hidden="true"></span><span class="anomaly-switcher-name">Blood</span><span class="anomaly-switcher-line">A programming language</span></a></li><li><a href="https://psychoscript.com/"><span class="anomaly-switcher-logo" style="--anomaly-logo:url(/hex/brand/anomaly-nav/svg/logo-psychoscript.svg);--anomaly-logo-ratio:1.0" aria-hidden="true"></span><span class="anomaly-switcher-name">Psychoscript</span><span class="anomaly-switcher-line">A confined runtime for agent programs</span></a></li><li><a href="https://opentunnel.xyz/"><span class="anomaly-switcher-logo" style="--anomaly-logo:url(/hex/brand/anomaly-nav/svg/logo-opentunnel.svg);--anomaly-logo-ratio:0.96" aria-hidden="true"></span><span class="anomaly-switcher-name">OpenTunnel</span><span class="anomaly-switcher-line">Public URLs for anything</span></a></li><li><a href="https://deadbolt.pw/"><span class="anomaly-switcher-logo" style="--anomaly-logo:url(/hex/brand/anomaly-nav/svg/logo-deadbolt.svg);--anomaly-logo-ratio:0.6218" aria-hidden="true"></span><span class="anomaly-switcher-name">Deadbolt</span><span class="anomaly-switcher-line">Secrets kept for ever</span></a></li><li><a href="https://nightmail.dev/"><span class="anomaly-switcher-logo" style="--anomaly-logo:url(/hex/brand/anomaly-nav/svg/logo-nightmail.svg);--anomaly-logo-ratio:1.0" aria-hidden="true"></span><span class="anomaly-switcher-name">Nightmail</span><span class="anomaly-switcher-line">Email API for apps and agents</span></a></li><li><a href="https://anoma.ly/hex/" aria-current="page"><span class="anomaly-switcher-logo" style="--anomaly-logo:url(/hex/brand/anomaly-nav/svg/logo-hex.svg);--anomaly-logo-ratio:0.8659" aria-hidden="true"></span><span class="anomaly-switcher-name">Hex</span><span class="anomaly-switcher-line">Voice dictation for Mac, Windows and Linux</span></a></li></ul></div></nav>
     <div class="header__tools">
-      <a class="header__github" href="https://github.com/anomalyco/hex" aria-label="GitHub">
-        <svg aria-hidden="true" viewBox="0 0 16 16" class="header__github-icon"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.290 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.640-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
-        <span>GitHub</span>
-      </a>
+      <a class="anomaly-github" href="https://github.com/anomalyco/hex" aria-label="Hex on GitHub"><span style="--anomaly-github:url(/hex/brand/anomaly-nav/svg/github.svg)" aria-hidden="true"></span></a>
     </div>
+    <nav class="install__os section-switch" aria-label="Hex">
+      <a href="/hex/">Dictation</a>
+      <a href="/hex/meetings/" aria-current="page">Meetings</a>
+    </nav>
   </header>
 
   <section class="hero" id="hero">
