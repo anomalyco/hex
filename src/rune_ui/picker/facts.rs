@@ -110,13 +110,7 @@ pub(super) fn wait(def: &ModelDefinition) -> Option<f32> {
     if def.streams {
         return Some(0.0);
     }
-    let factor: f32 = def
-        .realtime
-        .trim_start_matches('~')
-        .strip_suffix('x')?
-        .parse()
-        .ok()?;
-    (factor > 0.0).then(|| TALK_SECONDS / factor)
+    def.realtime_factor().map(|factor| TALK_SECONDS / factor)
 }
 
 /// The wait in whole seconds as people feel it: none, under a second, or
