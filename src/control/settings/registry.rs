@@ -481,6 +481,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: switch back to the app a dictation started in before pasting (macOS)",
     ),
     key(
+        "labs.horizon_typing",
+        Kind::Bool,
+        "Labs: type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard (macOS)",
+    ),
+    key(
         "labs.spoken_formatting",
         Kind::Bool,
         "Labs: turn spoken \"new line\", \"new paragraph\", and \"open/close quote\" into line breaks and quotation marks",

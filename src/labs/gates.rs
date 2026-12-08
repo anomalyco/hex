@@ -219,6 +219,14 @@ pub fn return_to_app() -> bool {
     feature_on(Feature::ReturnToApp)
 }
 
+/// Omnissa Horizon's Mac client gets each dictation typed one paced key at a
+/// time instead of pasted, for deployments that block the clipboard (macOS;
+/// read as each paste starts and at each typed character).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn horizon_typing() -> bool {
+    feature_on(Feature::HorizonTyping)
+}
+
 /// Spoken formatting phrases become line breaks and quotation marks (read
 /// as each dictation's processing starts).
 pub fn spoken_formatting() -> bool {

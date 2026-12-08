@@ -81,7 +81,8 @@ enum Typing {
     /// a ⌘V that races their own pasteboard change notification.
     Burst,
     /// Type one character at a time, paced: Microsoft's Windows App reads a
-    /// synthetic shortcut as its bare key (#1048), so it gets typed text.
+    /// synthetic shortcut as its bare key (#1048), so it gets typed text, as
+    /// does Omnissa Horizon with Labs › Type into Omnissa Horizon on.
     Paced,
 }
 
@@ -113,6 +114,10 @@ const DUPLICATE_PASTEBOARD_FLAVOR: i32 = -25134;
 // synthetic ⌘V as a bare "v" (#1048), so Hex types its dictation instead,
 // one paced key at a time.
 const REMOTE_DESKTOP_CLIENTS: &[&str] = &["com.microsoft.rdc.macos", "com.microsoft.windowsapp"];
+// Omnissa Horizon deployments often disable clipboard redirection, so a paste
+// inserts nothing (#3601). With Labs › Type into Omnissa Horizon on, Hex types
+// into its client the same paced way.
+const HORIZON_CLIENT: &str = "com.omnissa.horizon.client.mac";
 const SYSTEM_TRANSLATED_FLAVOR: u32 = 1 << 8;
 /// `kPasteboardFlavorPromised`: the owner provides the data only when asked.
 const PROMISED_FLAVOR: u32 = 1 << 9;
@@ -341,7 +346,7 @@ impl Paster {
                 keyboard::type_text(text)?;
             }
             Typing::Paced => {
-                tracing::debug!("typing instead of pasting into Windows App");
+                tracing::debug!("typing instead of pasting into a remote desktop client");
                 // Typing a transcript takes seconds, so the app in front is
                 // watched at each character: keys the user meant for another
                 // app never land there, and stopping keeps the text for Paste
@@ -349,7 +354,9 @@ impl Paster {
                 keyboard::type_text_paced(text, || {
                     let in_front = remote_desktop_client_in_front() && focused();
                     if !in_front {
-                        tracing::warn!("stopped typing into Windows App: another app is in front");
+                        tracing::warn!(
+                            "stopped typing into a remote desktop client: another app is in front"
+                        );
                     }
                     in_front
                 })?;
@@ -542,7 +549,7 @@ impl Paster {
 /// bundle identifier decides first, so a remote desktop client never pays for
 /// the Chromium check; every other app keeps it.
 fn typing_for_frontmost(bundle_id: Option<&str>) -> Option<Typing> {
-    if bundle_id.is_some_and(is_remote_desktop_client) {
+    if bundle_id.is_some_and(|id| gets_typed_text(id, crate::labs::horizon_typing())) {
         return Some(Typing::Paced);
     }
     chromium::frontmost_has_clipboard_race().then_some(Typing::Burst)
@@ -552,7 +559,15 @@ fn typing_for_frontmost(bundle_id: Option<&str>) -> Option<Typing> {
 fn remote_desktop_client_in_front() -> bool {
     crate::dictation::context::frontmost_bundle_id()
         .as_deref()
-        .is_some_and(is_remote_desktop_client)
+        .is_some_and(|id| gets_typed_text(id, crate::labs::horizon_typing()))
+}
+
+/// Whether the app `bundle_id` names gets its dictation typed: a remote
+/// desktop client always, and Omnissa Horizon's client while
+/// `horizon_typing` (Labs › Type into Omnissa Horizon) is on.
+fn gets_typed_text(bundle_id: &str, horizon_typing: bool) -> bool {
+    is_remote_desktop_client(bundle_id)
+        || (horizon_typing && HORIZON_CLIENT.eq_ignore_ascii_case(bundle_id))
 }
 
 fn is_remote_desktop_client(bundle_id: &str) -> bool {
@@ -1144,6 +1159,22 @@ mod tests {
             "com.microsoft.rdc.macos.beta",
         ] {
             assert!(!is_remote_desktop_client(other), "{other}");
+        }
+    }
+
+    /// Omnissa Horizon's client gets typed text only while Labs › Type into
+    /// Omnissa Horizon is on (#3601); off, it keeps the clipboard paste.
+    #[test]
+    fn types_into_omnissa_horizon_only_with_its_lab_on() {
+        assert!(!gets_typed_text("com.omnissa.horizon.client.mac", false));
+        assert!(gets_typed_text("com.omnissa.horizon.client.mac", true));
+        assert!(gets_typed_text("COM.OMNISSA.HORIZON.CLIENT.MAC", true));
+        for client in ["com.microsoft.rdc.macos", "com.microsoft.windowsapp"] {
+            assert!(gets_typed_text(client, false), "{client}");
+            assert!(gets_typed_text(client, true), "{client}");
+        }
+        for other in ["com.apple.Safari", "com.apple.TextEdit"] {
+            assert!(!gets_typed_text(other, true), "{other}");
         }
     }
 

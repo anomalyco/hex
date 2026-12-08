@@ -27,6 +27,7 @@ mod dictation_menu;
 mod failures;
 mod french;
 mod history;
+mod horizon_typing;
 mod hud_height;
 mod hungarian;
 mod labs;
@@ -465,6 +466,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(rise_and_fall::TRANSLATIONS)
         .chain(voice_remote::TRANSLATIONS)
         .chain(window_refresh::TRANSLATIONS)
+        .chain(horizon_typing::TRANSLATIONS)
 }
 
 #[cfg(test)]
