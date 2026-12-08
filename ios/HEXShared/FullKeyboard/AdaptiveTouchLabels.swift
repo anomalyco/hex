@@ -261,7 +261,7 @@ extension AdaptiveTouch {
     /// Fast O(log N) lexicon check over already memory-mapped `.hextm` / `.valid` pages so
     /// OOV key-mashes never enter the bias store.
     private func isKnownWord(_ scalars: [Unicode.Scalar], language: String) -> Bool {
-        guard !scalars.isEmpty else { return false }
+        guard scalars.count >= 2 else { return false }
         let word = String(String.UnicodeScalarView(scalars))
         if let validator = wordValidator { return validator(word) }
         let baseLang = String(language.prefix { $0 != "-" })
@@ -275,7 +275,7 @@ extension AdaptiveTouch {
 
     private func admit(_ stood: [AdaptiveTouchSpans.Span]) {
         guard let geometry else { return }
-        for span in stood where span.geometry == geometry.key && span.outcome != .corrected {
+        for span in stood where span.geometry == geometry.key && span.outcome != .corrected && span.labels.count >= 2 {
             if span.outcome == .typed || span.outcome == .kept {
                 guard isKnownWord(span.labels, language: geometry.language) else { continue }
             }
