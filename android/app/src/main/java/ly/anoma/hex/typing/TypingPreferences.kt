@@ -201,6 +201,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var volumeInMenu: Boolean
         get() = prefs.getBoolean(VOLUME_IN_MENU, false)
         set(value) { prefs.edit().putBoolean(VOLUME_IN_MENU, value).apply() }
+    /** Labs › Keyboard › Recent languages first: the Hex menu's Language page lists the languages last picked there
+     * first, after Automatic (#3603). Off by default. */
+    var recentLanguagesFirst: Boolean
+        get() = prefs.getBoolean(RECENT_LANGUAGES_FIRST, false)
+        set(value) { prefs.edit().putBoolean(RECENT_LANGUAGES_FIRST, value).apply() }
     /** Labs › Keyboard › Key click volume: the key click at [keyClickPercent] instead of the phone's own level (#3005).
      * Off by default. */
     var keyClickVolume: Boolean
@@ -318,6 +323,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val HOLD_DELAY = "holdDelay"
         const val HEX_KEY_LEFT = "hexKeyLeft"
         const val VOLUME_IN_MENU = "volumeInMenu"
+        const val RECENT_LANGUAGES_FIRST = "recentLanguagesFirst"
         const val KEY_CLICK_VOLUME = "keyClickVolume"
         const val KEY_CLICK_PERCENT = "keyClickPercent"
         const val KEY_VIBRATION = "keyVibration"

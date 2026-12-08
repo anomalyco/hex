@@ -93,9 +93,17 @@ internal class SpeechMenu(context: Context, private val ime: HexKeyboard,
             Page.Style -> Style.entries.forEach { value -> row(s(value.label), if (prefs.style == value) chosen else "") {
                 prefs.style = value; home()
             } }
-            Page.Language -> (listOf(null) + DictationLanguage.entries).forEach { value ->
-                row(value?.label ?: automatic(choices = true), if (prefs.language == value) chosen else "") {
-                    prefs.language = value; ime.nextEnglish = null; close()
+            // Labs › Keyboard › Recent languages first: the last languages picked here lead, after Automatic. Off, the
+            // order is fixed and nothing is recorded.
+            Page.Language -> {
+                val recent = ime.feedback.recentLanguagesFirst
+                val languages = if (recent) DictationLanguage.recentFirst(prefs.recentLanguages) else DictationLanguage.entries
+                (listOf(null) + languages).forEach { value ->
+                    row(value?.label ?: automatic(choices = true), if (prefs.language == value) chosen else "") {
+                        prefs.language = value; ime.nextEnglish = null
+                        if (recent && value != null) prefs.recentLanguages = DictationLanguage.recorded(prefs.recentLanguages, value)
+                        close()
+                    }
                 }
             }
             Page.NextDictation -> listOf(true, false).forEach { english ->
