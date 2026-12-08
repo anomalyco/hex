@@ -21,6 +21,7 @@ const files = new Map([
   ["/install-linux.sh", "#!/bin/sh\necho install\n"],
   ["/install-windows.ps1", "Write-Output install\n"],
   ["/appcast.xml", "<rss></rss>\n"],
+  ["/annotate/friction.mp4", "0123456789abcdefghij"],
 ])
 
 function object(text: string, contentType: string, cacheControl: string) {
@@ -145,6 +146,23 @@ test("never sends the Android download outside Hex Preview's own release files",
   expect((await get("/hex/download/android")).status).toBe(502)
   notesFetch(() => new Response("Not found", { status: 404 }))
   expect((await get("/hex/download/android")).status).toBe(404)
+})
+
+test("redirects /hex/annotate to the launch page's trailing-slash address", async () => {
+  const response = await get("/hex/annotate")
+  expect(response.status).toBe(301)
+  expect(response.headers.get("Location")).toBe("https://anoma.ly/hex/annotate/")
+})
+
+test("answers the Annotate film's byte ranges, as Safari needs to play it", async () => {
+  const response = await worker.fetch(new Request("https://anoma.ly/hex/annotate/friction.mp4", { headers: { Range: "bytes=10-" } }), environment())
+  expect(response.status).toBe(206)
+  expect(response.headers.get("Content-Range")).toBe("bytes 10-19/20")
+  expect(response.headers.get("Accept-Ranges")).toBe("bytes")
+  expect(await response.text()).toBe("abcdefghij")
+  const head = await get("/hex/annotate/friction.mp4", environment(), "HEAD")
+  expect(head.status).toBe(200)
+  expect(head.body).toBeNull()
 })
 
 test("answers a malformed file path with 400 instead of failing", async () => {

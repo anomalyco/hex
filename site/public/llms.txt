@@ -21,6 +21,7 @@
 
 - [Hex](https://anoma.ly/hex/): what it is, every platform's install, and the demo
 - [Meetings](https://anoma.ly/hex/meetings/): meeting transcripts with no bot, where it runs, and how your agent reads them
+- [Annotate](https://anoma.ly/hex/annotate/): circle something on screen, say what's wrong, and Hex sends the capture to OpenCode, Claude Code, Codex, or Pi
 - [MCP](https://anoma.ly/hex/mcp): setup for OpenCode, Claude Code, Claude Desktop, and Cursor, and the five read-only tools
 - [Hex for Mac](https://anoma.ly/hex/mac): DMG and Homebrew install, the speech models, the shortcut, Meetings, Annotate, and Hex for iPhone
 - [Hex for Windows](https://anoma.ly/hex/windows): x64 and ARM64 installers, GPU and CPU transcription, the shortcut, Meetings over WASAPI loopback, and OpenCode in WSL

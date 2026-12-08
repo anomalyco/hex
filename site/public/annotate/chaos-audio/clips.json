@@ -1,0 +1,82 @@
+[
+ {
+  "id": "w1",
+  "text": "Highest-intent moment. Make Download bigger.",
+  "dur": 4.03
+ },
+ {
+  "id": "w2",
+  "text": "Add financing. Zero dollars, but flexible.",
+  "dur": 3.07
+ },
+ {
+  "id": "w3",
+  "text": "Make No thanks a little harder to catch.",
+  "dur": 2.53
+ },
+ {
+  "id": "w4",
+  "text": "They're scrolling past Download. Nudge them back.",
+  "dur": 2.66
+ },
+ {
+  "id": "w5",
+  "text": "Add social proof. Make it feel crowded.",
+  "dur": 2.91
+ },
+ {
+  "id": "w6",
+  "text": "Put the cursor in a focus zone.",
+  "dur": 2.12
+ },
+ {
+  "id": "w7broke",
+  "text": "Huh. They broke the box. Fine. Add gravity.",
+  "dur": 4.17
+ },
+ {
+  "id": "w8",
+  "text": "They're leaving. Remind them they matter.",
+  "dur": 2.43
+ },
+ {
+  "id": "w9",
+  "text": "Make calm a premium tier.",
+  "dur": 2.73
+ },
+ {
+  "id": "w10",
+  "text": "Ask them to prove they're leaving.",
+  "dur": 2.14
+ },
+ {
+  "id": "w11",
+  "text": "More Download buttons. Just in case.",
+  "dur": 2.29
+ },
+ {
+  "id": "w12",
+  "text": "Route the exit through prior auth.",
+  "dur": 2.1
+ },
+ {
+  "id": "undo",
+  "text": "Oh. They undid it. Bold.",
+  "dur": 2.54
+ },
+ {
+  "id": "exit",
+  "text": "Okay. Enough. Ship the calm one.",
+  "dur": 2.61
+ },
+ {
+  "id": "scrollok",
+  "text": "Okay, read the specs. Fine.",
+  "dur": 2.44
+ },
+ {
+  "id": "w7",
+  "text": "Add a little gravity toward Download.",
+  "dur": 1.94
+ }
+]

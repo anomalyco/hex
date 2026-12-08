@@ -2,6 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>__ORIGIN__/</loc></url>
   <url><loc>__ORIGIN__/meetings/</loc></url>
+  <url><loc>__ORIGIN__/annotate/</loc></url>
   <url><loc>__ORIGIN__/mcp</loc></url>
   <url><loc>__ORIGIN__/mac</loc></url>
   <url><loc>__ORIGIN__/windows</loc></url>

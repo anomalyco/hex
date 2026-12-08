@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hex Annotate</title>
+<meta name="description" content="Circle it. Say it. Hex sends it to your coding agent.">
+<meta name="theme-color" content="#070707">
+<link rel="icon" href="/hex/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="inter.woff2" as="font" type="font/woff2" crossorigin>
+<style>
+  @font-face { font-family: "Inter Variable"; font-style: normal; font-display: swap; font-weight: 100 900; src: url("inter.woff2") format("woff2-variations"); }
+  :root { color-scheme: only dark; --bg: #070707; --panel: #121214; --line: rgba(255,255,255,0.08); --line2: rgba(255,255,255,0.16); --text: #f2f2ef; --dim: #9b9da3; --faint: #66666e; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; background: var(--bg); }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.55 "Inter Variable", Inter, -apple-system, BlinkMacSystemFont, system-ui, sans-serif; font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01"; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+  a { color: inherit; }
+  button { font: inherit; color: inherit; }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 28px; }
+  :focus-visible { outline: 2px solid #a9b9ff; outline-offset: 3px; }
+
+  /* header: anoma.ly/hex's wordmark and quiet links */
+  nav.top { position: sticky; top: 0; z-index: 30; background: rgba(7,7,7,0.82); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); border-bottom: 1px solid var(--line); }
+  nav.top .wrap { display: flex; align-items: center; height: 60px; gap: 28px; }
+  .mark { display: inline-flex; align-items: center; gap: 0.7rem; border-radius: 0.35rem; font-size: 0.8rem; font-weight: 620; letter-spacing: 0.15em; text-decoration: none; }
+  .mark svg { width: 1.35rem; height: 1.35rem; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 4.5; }
+  .mark svg .core { fill: currentColor; stroke: none; }
+  nav.top .links { margin-left: auto; display: flex; gap: 1.5rem; color: var(--dim); font-size: 0.8rem; }
+  nav.top .links a { text-decoration: none; border-radius: 0.35rem; transition: color 160ms ease; }
+  nav.top .links a:hover { color: var(--text); }
+
+  /* the page's own banners (chaos.js and chaos.css drive them) */
+  .banner { overflow: hidden; max-height: 0; background: linear-gradient(#e5484d, #d93d42); color: #fff; text-align: center; font-weight: 650; font-size: 15px; transition: max-height .42s cubic-bezier(.2,1.4,.4,1); }
+  .banner div { padding: 10px 16px; }
+  .banner i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: #fff; margin-right: 10px; vertical-align: 1px; animation: blink 1s steps(2) infinite; }
+  .notice { overflow: hidden; max-height: 0; background: #1a1012; color: #f2b8ba; text-align: center; font-size: 13px; transition: max-height .3s ease .25s; border-bottom: 1px solid transparent; }
+  body.hx-w1 .notice { border-bottom-color: rgba(229,72,77,.25); }
+  .notice div { padding: 7px 16px; }
+  @keyframes blink { 50% { opacity: .35; } }
+
+  /* hero */
+  header.hero { padding: 54px 0 26px; }
+  .player { position: relative; border-radius: 14px; overflow: hidden; background: #000; border: 1px solid var(--line); box-shadow: 0 30px 80px rgba(0,0,0,.55); }
+  .player video { width: 100%; display: block; aspect-ratio: 16 / 9; background: #000; cursor: pointer; }
+  .bar { display: flex; align-items: center; gap: 14px; height: 52px; padding: 0 16px; background: #111113; border-top: 1px solid var(--line); }
+  .ib { width: 32px; height: 32px; display: grid; place-items: center; border: 0; background: none; border-radius: 8px; cursor: pointer; color: var(--text); flex: none; }
+  .ib:hover { background: rgba(255,255,255,0.07); }
+  .ib svg { width: 18px; height: 18px; fill: currentColor; }
+  .req { display: none; flex: none; padding: 5px 11px; border-radius: 999px; background: #2a1517; color: #ffb4b7; border: 1px solid rgba(229,72,77,.45); font-size: 12.5px; font-weight: 600; white-space: nowrap; }
+  .clock { font: 500 13px/1 ui-monospace, "SF Mono", Menlo, monospace; color: var(--text); min-width: 96px; flex: none; font-variant-numeric: tabular-nums; }
+  .scrub { flex: 1; position: relative; height: 22px; cursor: pointer; touch-action: none; }
+  .scrub .rail, .scrub .fill { position: absolute; left: 0; top: 10px; height: 3px; border-radius: 3px; }
+  .scrub .rail { right: 0; background: rgba(255,255,255,.16); }
+  .scrub .fill { background: #fff; width: 0; }
+  .scrub .knob { position: absolute; top: 5px; width: 13px; height: 13px; border-radius: 50%; background: #fff; margin-left: -6px; left: 0; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
+  .handoff { display: flex; align-items: center; gap: 8px; color: var(--faint); font-size: 12.5px; white-space: nowrap; cursor: pointer; user-select: none; flex: none; }
+  .handoff input { accent-color: #ededef; }
+
+  .under { display: flex; align-items: flex-start; gap: 24px; margin-top: 26px; }
+  .under h1 { margin: 0; font-size: 34px; font-weight: 620; letter-spacing: -0.03em; line-height: 1.1; }
+  .under p { margin: 6px 0 0; color: var(--dim); }
+  .cta { margin-left: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .dl { display: inline-flex; align-items: center; gap: 10px; padding: 12px 22px; border-radius: 12px; background: #fff; color: #0a0a0b; font-weight: 650; font-size: 16px; text-decoration: none; border: 0; cursor: pointer; transition: font-size .5s cubic-bezier(.2,1.5,.35,1), padding .5s cubic-bezier(.2,1.5,.35,1), box-shadow .5s, border-radius .5s; }
+  .dl svg { width: 18px; height: 18px; transition: width .5s, height .5s; }
+  .dl:active { transform: scale(.96); }
+  .fine { color: var(--faint); font-size: 12.5px; }
+  .fine a { text-decoration: none; transition: color 160ms ease; }
+  .fine a:hover, .fine a[aria-current] { color: var(--dim); }
+  .qs, .nope { display: none; }
+  .qs { font-weight: 600; color: #c9b6ff; font-size: 15px; align-items: center; gap: 8px; font-family: inherit; }
+  .qs b { display: inline-grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; background: linear-gradient(135deg,#8e4ec6,#d6409f); color: #fff; font-size: 13px; }
+  .nope { font-size: 12.5px; color: var(--faint); text-decoration: underline; cursor: pointer; background: none; border: 0; padding: 0; }
+  .try { margin-top: 18px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .btn2 { border: 1px solid var(--line2); background: var(--panel); border-radius: 999px; padding: 8px 15px; font-size: 13.5px; font-weight: 550; cursor: pointer; }
+  .btn2:hover { border-color: rgba(255,255,255,.3); }
+  .btn2:active { transform: scale(.96); }
+  .hint { color: var(--faint); font-size: 12.5px; }
+
+  /* footer: the real site's links, then Anomaly's signature */
+  .site-footer { margin-top: 64px; border-top: 1px solid var(--line); padding: 26px 0 120px; color: var(--faint); font-size: 13.5px; }
+  .site-footer .wrap { display: flex; gap: 12px 24px; flex-wrap: wrap; align-items: center; }
+  .site-footer a { text-decoration: none; position: relative; display: inline-block; transition: color 160ms ease; }
+  .site-footer a:hover { color: var(--text); }
+  .site-footer .aside { margin-left: auto; }
+  .copyright { position: relative; margin-top: 2.75rem; color: #909090; font-size: 0.8125rem; line-height: 1.5rem; text-align: center; }
+  .copyright img { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); pointer-events: none; }
+  .copyright p { position: relative; margin: 0; }
+  .copyright a { text-decoration: underline rgba(255, 255, 255, 0.2); text-underline-offset: 2px; }
+  @media (max-width: 760px) { .wrap { padding: 0 18px; } nav.top .wrap { gap: 18px; } nav.top .links { gap: 1rem; } .under { flex-direction: column; } .cta { margin-left: 0; align-items: flex-start; } .handoff span { display: none; } .site-footer .aside { margin-left: 0; flex-basis: 100%; } }
+  @media (max-width: 420px) { nav.top .links a.wide { display: none; } }
+  @media (prefers-reduced-motion: reduce) { *, *::after { animation-duration: .01s !important; transition-duration: .01s !important; } }
+</style>
+<link rel="stylesheet" href="chaos.css?v=4">
+</head>
+<body>
+<nav class="top" aria-label="Hex"><div class="wrap">
+  <a class="mark" href="/hex/" aria-label="Hex home"><svg aria-hidden="true" viewBox="0 0 64 64"><path d="M32 4 57 18.5v27L32 60 7 45.5v-27Z"/><path d="M32 15 48 24.25v15.5L32 49l-16-9.25v-15.5Z"/><path class="core" d="m32 24 7.5 4.25v8.5L32 41l-7.5-4.25v-8.5Z"/></svg><span>Hex</span></a>
+  <div class="links"><a href="/hex/meetings/">Meetings</a><a href="/hex/docs/transforms">Docs</a><a class="wide" href="/hex/changelog">Changelog</a><a href="https://github.com/anomalyco/hex">GitHub</a></div>
+</div></nav>
+<div class="banner" role="status"><div><i></i>Only <span class="cnt">3</span> free copies of Hex left in your region<span class="view"></span></div></div>
+<div class="notice"><div>To close this tab, call Tue 9:00–9:15 AM ET</div></div>
+
+<main class="wrap">
+  <header class="hero">
+    <div class="player" id="player">
+      <video id="film" playsinline preload="metadata" poster="poster.webp" src="friction.mp4" aria-label="Hex Annotate launch film">
+        <track kind="captions" src="captions.vtt" srclang="en" label="English">
+      </video>
+      <div class="bar">
+        <button class="ib" id="pp" aria-label="Play"><svg viewBox="0 0 24 24" id="ppi"><path d="M7 4.5v15l13-7.5z"/></svg></button>
+        <span class="req" id="req">Completion required</span>
+        <span class="clock" id="clock">0:00 / 1:15</span>
+        <div class="scrub" id="scrub" role="slider" tabindex="0" aria-label="Seek" aria-valuemin="0" aria-valuemax="75" aria-valuenow="0"><div class="rail"></div><div class="fill" id="fill"></div><div class="knob" id="knob"></div></div>
+        <label class="handoff" title="At 1:08 the film's ending moves out of the video and onto this page"><input type="checkbox" id="handoff" checked><span>Hand off ending to page</span></label>
+        <button class="ib" id="cc" aria-label="Captions"><svg viewBox="0 0 24 24"><path d="M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm0 2v10h16V7zm2 3h5v1.5H7.5v1H11V14H6zm7 0h5v1.5h-3.5v1H18V14h-5z"/></svg></button>
+        <button class="ib" id="fs" aria-label="Full screen"><svg viewBox="0 0 24 24"><path d="M4 4h6v2H6v4H4zm10 0h6v6h-2V6h-4zM4 14h2v4h4v2H4zm14 0h2v6h-6v-2h4z"/></svg></button>
+      </div>
+    </div>
+    <div class="under">
+      <div>
+        <h1>Hex Annotate</h1>
+        <p>Circle it. Say it. Hex sends it to your coding agent.</p>
+        <div class="try"><button class="btn2" id="try">Try the ending live</button><span class="hint">Esc always gets you out.</span></div>
+      </div>
+      <div class="cta">
+        <a class="dl" id="dl" href="/hex/download/macos-arm64-dmg"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11m-5-5 5 5 5-5M5 20h14"/></svg>Download Hex</a>
+        <span class="fine">Free · <a data-os="mac" href="/hex/mac">macOS</a> · <a data-os="windows" href="/hex/windows">Windows</a> · <a data-os="linux" href="/hex/linux">Linux</a></span>
+        <button class="qs" id="qs"><b>◔</b>Or pay in 4 × $0.00 with QuickSlice ✨</button>
+        <button class="nope" id="nope" data-dodge>No thanks, I prefer typing essays in Slack</button>
+      </div>
+    </div>
+  </header>
+</main>
+<footer class="site-footer">
+  <div class="wrap"><a href="/hex/">Hex</a><a href="/hex/meetings/">Meetings</a><a href="/hex/mcp">MCP</a><a href="/hex/changelog">Changelog</a><a href="https://github.com/anomalyco/hex">GitHub</a><a href="/hex/privacy">Privacy</a><span class="aside">The apps in the film are fictional. Annotate is real.</span></div>
+  <div class="copyright"><img src="footer-signature.svg" alt="" aria-hidden="true" width="163" height="64"><p>©2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.</p></div>
+</footer>
+
+<svg id="ink" width="0" height="0" aria-hidden="true"></svg>
+
+<script>
+(() => {
+  const $ = (s) => document.querySelector(s), V = $('#film'), TOTAL = 75.02;
+  const mmss = (x) => { const q = Math.floor(Math.max(0, x) + 1e-6); return Math.floor(q / 60) + ':' + String(q % 60).padStart(2, '0'); };
+
+  // ---------- the real download for this computer (src/platform.ts's guess; ?platform= overrides) ----------
+  const DOWNLOADS = { mac: '/hex/download/macos-arm64-dmg', 'windows-x64': '/hex/download/windows-x64-setup', 'windows-arm64': '/hex/download/windows-arm64-setup', linux: '/hex/linux', mobile: '/hex/' };
+  const guess = () => {
+    const forced = new URLSearchParams(location.search).get('platform');
+    if (forced && DOWNLOADS[forced]) return forced;
+    const ua = navigator.userAgent, data = navigator.userAgentData, hint = (data && data.platform) || '';
+    if (/iPhone|iPod|iPad|Android/.test(ua) || (data && data.mobile)) return 'mobile';
+    if (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) return 'mobile';
+    if (/Windows/.test(ua) || hint === 'Windows') return /\bARM64\b|\baarch64\b/i.test(ua) ? 'windows-arm64' : 'windows-x64';
+    if (/Mac OS X|Macintosh/.test(ua) || hint === 'macOS') return 'mac';
+    if (/Linux|X11|CrOS/.test(ua) || hint === 'Linux') return 'linux';
+    return 'mac';
+  };
+  const point = (os) => {
+    $('#dl').href = DOWNLOADS[os];
+    document.querySelectorAll('.fine a[data-os]').forEach((a) => a.toggleAttribute('aria-current', os.startsWith(a.dataset.os)));
+  };
+  const os = guess();
+  point(os);
+  // Chromium reports the real CPU architecture, which tells ARM64 Windows apart.
+  if (os.startsWith('windows') && navigator.userAgentData && navigator.userAgentData.getHighEntropyValues) {
+    navigator.userAgentData.getHighEntropyValues(['architecture']).then((h) => { if (h.architecture) point(h.architecture === 'arm' ? 'windows-arm64' : 'windows-x64'); }).catch(() => {});
+  }
+
+  // ---------- player ----------
+  const PLAY = 'M7 4.5v15l13-7.5z', PAUSE = 'M6 4h4v16H6zm8 0h4v16h-4z';
+  const sync = () => { const t = V.currentTime || 0, d = V.duration || TOTAL, p = Math.min(1, t / d); $('#fill').style.width = p * 100 + '%'; $('#knob').style.left = p * 100 + '%'; $('#scrub').setAttribute('aria-valuenow', Math.round(t)); $('#clock').textContent = mmss(t) + ' / ' + mmss(d); $('#ppi').firstChild.setAttribute('d', V.paused ? PLAY : PAUSE); $('#pp').setAttribute('aria-label', V.paused ? 'Play' : 'Pause'); };
+  const locked = () => document.body.classList.contains('hx-w1'); // Completion required
+  const toggle = () => { if (locked()) return V.play().catch(() => {}); V.paused ? V.play().catch(() => {}) : V.pause(); };
+  $('#pp').onclick = toggle; V.onclick = toggle;
+  ['timeupdate', 'play', 'pause', 'loadedmetadata', 'seeked'].forEach((e) => V.addEventListener(e, sync));
+  const seekTo = (e) => { const r = $('#scrub').getBoundingClientRect(); V.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * (V.duration || TOTAL); };
+  $('#scrub').addEventListener('pointerdown', (e) => { seekTo(e); const mv = (ev) => seekTo(ev); addEventListener('pointermove', mv); addEventListener('pointerup', () => removeEventListener('pointermove', mv), { once: true }); });
+  $('#scrub').addEventListener('keydown', (e) => { const step = { ArrowLeft: -5, ArrowRight: 5 }[e.key]; if (step) { e.preventDefault(); V.currentTime = Math.max(0, Math.min(V.duration || TOTAL, V.currentTime + step)); } });
+  $('#fs').onclick = () => { const p = $('#player'); if (p.requestFullscreen) p.requestFullscreen(); else if (p.webkitRequestFullscreen) p.webkitRequestFullscreen(); else if (V.webkitEnterFullscreen) V.webkitEnterFullscreen(); };
+  $('#cc').onclick = () => { const tr = V.textTracks[0]; if (tr) tr.mode = tr.mode === 'showing' ? 'hidden' : 'showing'; };
+  sync();
+})();
+</script>
+<script src="chaos-audio.js?v=3"></script>
+<script src="chaos.js?v=3"></script>
+</body>
+</html>

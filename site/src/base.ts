@@ -20,6 +20,9 @@ export const DEV_NOTES_URL = "https://raw.githubusercontent.com/anomalyco/hex/de
 // The Meetings showcase, a standalone page in public/meetings/ (scripts/meetings/build.ts).
 // The Worker redirects this to its trailing-slash address.
 export const MEETINGS_PATH = withBase("/meetings")
+// The Hex Annotate launch page, a standalone page in public/annotate/ (scripts/annotate/build.ts).
+// The Worker redirects this to its trailing-slash address.
+export const ANNOTATE_PATH = withBase("/annotate")
 // Redirects to the current release's file for a target (worker.ts).
 export const DOWNLOAD_PATH = `${BASE_PATH}/download`
 // Short link to Hex for iPhone on the App Store (worker.ts).

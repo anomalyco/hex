@@ -97,6 +97,25 @@ Tools: `list_meetings`, `search_transcripts`, `get_transcript`,
 delete, or generate anything. Setup for each client:
 https://anoma.ly/hex/mcp.
 
+## Read a screen capture
+
+Hex Annotate captures someone's screen while they talk, click, and draw red
+marks, as a `.hexannotation` folder: read `summary.md` first, then
+`contact-sheet.png` and `frames/`; `annotation.json` holds every word, mark,
+and click. With Labs › Agent tools for captures on
+(`hex labs on annotate-agent-tools`), look closer from the command line:
+
+```sh
+hex annotate list                            # newest captures first
+hex annotate inspect --marks                 # what was said, drawn, and clicked
+hex annotate zoom --mark 2                   # a closer look at one mark
+hex annotate frames --from 0:04 --to 0:06
+hex annotate skill                           # the full guide for agents
+```
+
+The capture is the bug report: read it before asking the person to explain.
+More: https://anoma.ly/hex/annotate/.
+
 ## Drive the app
 
 Only run these when asked; they change the person's machine.

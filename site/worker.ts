@@ -10,7 +10,7 @@
 // the redirect off for local testing. Every host but production is a preview:
 // its responses carry X-Robots-Tag: noindex, nofollow, and the pages' canonicals
 // name anoma.ly, so dev.anoma.ly is never the indexed copy.
-import { ANDROID_DOWNLOAD_PATH, ANDROID_PREVIEW_URL, BASE_PATH, DEV_DOWNLOAD_PATH, DEV_NOTES_PATH, DEV_NOTES_URL, DOWNLOAD_PATH, FILES_PATH, IOS_PATH, MEETINGS_PATH, PRODUCTION_HOST, RELEASE_SERVICE, stripBase, withBase } from "./src/base"
+import { ANDROID_DOWNLOAD_PATH, ANDROID_PREVIEW_URL, ANNOTATE_PATH, BASE_PATH, DEV_DOWNLOAD_PATH, DEV_NOTES_PATH, DEV_NOTES_URL, DOWNLOAD_PATH, FILES_PATH, IOS_PATH, MEETINGS_PATH, PRODUCTION_HOST, RELEASE_SERVICE, stripBase, withBase } from "./src/base"
 import { parseDevNotes, renderDevNotes } from "./src/dev-notes"
 
 type Env = {
@@ -44,9 +44,9 @@ async function respond(request: Request, env: Env): Promise<Response> {
     url.port = ""
     return Response.redirect(url.toString(), 301)
   }
-  // The home page and the Meetings showcase load files relative to their
-  // folder, so they live at their trailing-slash address.
-  if (url.pathname === BASE_PATH || url.pathname === MEETINGS_PATH) {
+  // The home page, the Meetings showcase, and the Annotate launch page load
+  // files relative to their folder, so they live at their trailing-slash address.
+  if (url.pathname === BASE_PATH || url.pathname === MEETINGS_PATH || url.pathname === ANNOTATE_PATH) {
     url.pathname = `${url.pathname}/`
     return Response.redirect(url.toString(), 301)
   }

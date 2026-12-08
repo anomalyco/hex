@@ -1,0 +1,432 @@
+/* Hex chaos layer. Tokens: one glass material, one ink red, SF type at 11.5 / 12.5 / 13.5 / 15 / 21. */
+:root {
+  --hx-glass: rgba(22, 22, 25, 0.82);
+  --hx-glass-hi: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --hx-edge: rgba(255, 255, 255, 0.11);
+  --hx-shadow: 0 1px 2px rgba(0, 0, 0, 0.4), 0 16px 44px rgba(0, 0, 0, 0.55);
+  --hx-ink: #c8213d;
+  --hx-spring: cubic-bezier(0.22, 1.32, 0.42, 1);
+  --hx-out: cubic-bezier(0.22, 0.9, 0.3, 1);
+  --hx-mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace;
+  --hx-qs: #9b6bff;
+  --hx-pine: #0d1a14;
+  --hx-sage: #9cc8a2;
+}
+.hx-glass { background: var(--hx-glass); border: 1px solid var(--hx-edge); box-shadow: var(--hx-glass-hi), var(--hx-shadow); backdrop-filter: blur(22px) saturate(1.5); -webkit-backdrop-filter: blur(22px) saturate(1.5); }
+.hx-hide { display: none !important; }
+kbd { font-family: var(--hx-mono); }
+
+/* ---------- ink ---------- */
+#ink { position: absolute; left: 0; top: 0; pointer-events: none; z-index: 40; overflow: visible; }
+#ink .hx-loop { transition: opacity 0.5s var(--hx-out), filter 0.5s; }
+#ink .hx-loop.gone { opacity: 0; filter: blur(2px); }
+#ink .hx-badge .sh { fill: rgba(120, 10, 24, 0.25); }
+#ink .hx-badge .fl { fill: var(--hx-ink); }
+#ink .hx-badge .rim { fill: none; stroke: rgba(255, 255, 255, 0.9); stroke-width: 1.4; }
+#ink .hx-badge text { fill: #fff; font: 750 13.5px/1 -apple-system, BlinkMacSystemFont, system-ui; font-variant-numeric: tabular-nums; }
+#ink .hx-badge, #ink .hx-nib { transform-box: fill-box; transform-origin: center; }
+
+/* ---------- HUD: keycaps, caption, capsule ---------- */
+.hx-hud { position: fixed; left: 50%; bottom: 26px; z-index: 75; display: flex; flex-direction: column; align-items: center; gap: 10px; transform: translateX(-50%); pointer-events: none; }
+.hx-keys { display: flex; gap: 5px; opacity: 0; transform: translateY(6px) scale(0.96); transition: opacity 0.18s, transform 0.3s var(--hx-spring); }
+.hx-keys.on { opacity: 1; transform: none; }
+.hx-keys kbd { min-width: 30px; height: 30px; padding: 0 8px; display: grid; place-items: center; border-radius: 8px; font: 600 14px/1 -apple-system, system-ui; color: #ededef; background: linear-gradient(#2a2a2e, #1d1d20); border: 1px solid rgba(255, 255, 255, 0.12); box-shadow: 0 2px 0 #0b0b0c, 0 6px 16px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08); transition: transform 0.08s, box-shadow 0.08s; }
+.hx-keys kbd.down { transform: translateY(2px); box-shadow: 0 0 0 #0b0b0c, 0 3px 8px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05); }
+.hx-cap { max-width: min(620px, calc(100vw - 48px)); text-align: center; font: 550 15px/1.4 -apple-system, BlinkMacSystemFont, system-ui; letter-spacing: -0.005em; color: #f4f4f5; text-shadow: 0 1px 12px rgba(0, 0, 0, 0.9), 0 0 2px rgba(0, 0, 0, 0.8); opacity: 0; transition: opacity 0.25s; }
+.hx-cap.on { opacity: 1; }
+.hx-cap span { opacity: 0.12; transition: opacity 0.18s; } .hx-cap span.lit { opacity: 1; }
+.hx-cap q { quotes: "“" "”"; }
+.hx-capsule { max-width: calc(100vw - 24px); pointer-events: auto; display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 8px 0 14px; border-radius: 999px; font: 500 14px/1 -apple-system, BlinkMacSystemFont, system-ui; color: #ededef; white-space: nowrap; overflow: hidden; transform: translateY(160%); opacity: 0; transition: transform 0.55s var(--hx-spring), opacity 0.2s, width 0.42s var(--hx-spring); }
+.hx-hud.up .hx-capsule { transform: none; opacity: 1; }
+.hx-capsule b { font-weight: 650; }
+.hx-capsule .dim { color: #8b8b93; }
+.hx-wave { display: flex; align-items: center; gap: 2.5px; height: 18px; }
+.hx-wave i { width: 3px; height: 4px; border-radius: 2px; background: #ededef; transition: height 0.07s linear; }
+.hx-ring { width: 18px; height: 18px; flex: none; }
+.hx-ring circle { fill: none; stroke-width: 2.2; }
+.hx-ring .trk { stroke: rgba(255, 255, 255, 0.14); }
+.hx-ring .arc { stroke: #fff; stroke-linecap: round; transform: rotate(-90deg); transform-origin: 50% 50%; }
+.hx-check { width: 18px; height: 18px; flex: none; border-radius: 50%; background: #3fa45b; display: grid; place-items: center; }
+.hx-check svg { width: 10px; height: 10px; }
+.hx-rule { font-size: 11.5px; font-weight: 550; padding: 3px 7px; border-radius: 6px; background: rgba(255, 255, 255, 0.08); color: #a1a1a8; }
+.hx-undo { border: 0; border-left: 1px solid var(--hx-edge); background: none; height: 28px; padding: 0 8px 0 12px; margin-left: 2px; color: #ededef; font: 600 13.5px/1 -apple-system, system-ui; cursor: pointer; display: flex; align-items: center; gap: 7px; border-radius: 0 999px 999px 0; }
+.hx-undo:hover { color: #fff; } .hx-undo:active { transform: scale(0.96); }
+.hx-capsule [hidden] { display: none !important; }
+.hx-capsule .sentmsg { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.hx-undone-ic { width: 18px; height: 18px; flex: none; border-radius: 50%; background: #f0b35a; color: #1a1206; display: grid; place-items: center; font: 800 11px/1 -apple-system, system-ui; }
+.hx-capsule.flash { animation: hxFlash 0.65s var(--hx-out); }
+@keyframes hxFlash { 0% { transform: scale(1.06); background: rgba(70, 58, 40, 0.96); box-shadow: var(--hx-glass-hi), 0 0 0 0 rgba(240, 179, 90, 0.55), var(--hx-shadow); } 100% { box-shadow: var(--hx-glass-hi), 0 0 0 12px rgba(240, 179, 90, 0), var(--hx-shadow); } }
+/* first-run Undo discoverability: shimmer, a breathing ring, and a one-time tooltip */
+.hx-capsule.hinting { overflow: visible; }
+.hx-undo { position: relative; }
+.hx-undo.hint { color: #fff; background: linear-gradient(100deg, transparent 20%, rgba(255, 255, 255, 0.24) 45%, transparent 70%) -120% 0 / 220% 100% no-repeat; animation: hxShimmer 1.1s ease-in-out infinite; }
+.hx-undo.hint::after { content: ""; position: absolute; inset: -4px -5px -4px 3px; border-radius: 999px; border: 1.5px solid rgba(255, 255, 255, 0.85); animation: hxUndoRing 1s var(--hx-out) infinite; pointer-events: none; }
+@keyframes hxShimmer { to { background-position: 120% 0; } }
+@keyframes hxUndoRing { from { opacity: 0.95; transform: scale(0.94); } to { opacity: 0; transform: scale(1.32); } }
+.hx-tip { position: fixed; z-index: 76; left: 50%; bottom: 80px; padding: 7px 11px; border-radius: 9px; background: #fff; color: #0a0a0b; font: 550 12.5px/1 -apple-system, BlinkMacSystemFont, system-ui; white-space: nowrap; pointer-events: none; opacity: 0; transform: translate(-50%, 6px) scale(0.96); transition: opacity 0.18s, transform 0.35s var(--hx-spring); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }
+.hx-tip b { font-weight: 700; }
+.hx-tip::after { content: ""; position: absolute; left: 50%; bottom: -4px; width: 9px; height: 9px; background: #fff; border-radius: 2px; transform: translateX(-50%) rotate(45deg); }
+.hx-tip.on { opacity: 1; transform: translate(-50%, 0); animation: hxTipBob 1.1s ease-in-out 0.35s infinite; }
+@keyframes hxTipBob { 50% { transform: translate(-50%, -3px); } }
+.hx-capsule .hx-t { font-variant-numeric: tabular-nums; font-family: var(--hx-mono); font-size: 12px; color: #8b8b93; }
+
+/* ---------- escape pill (bottom-right, never jailed, never dodges) ---------- */
+.hx-esc { position: fixed; right: 20px; bottom: 20px; z-index: 130; display: flex; align-items: center; gap: 4px; height: 40px; padding: 0 5px 0 14px; border-radius: 999px; font: 500 13px/1 -apple-system, BlinkMacSystemFont, system-ui; color: #c9c9cf; transform: translateY(170%); transition: transform 0.5s var(--hx-spring); cursor: auto !important; }
+.hx-esc * { cursor: pointer !important; }
+body.hx-on .hx-esc { transform: none; }
+.hx-esc .dot { width: 7px; height: 7px; border-radius: 50%; background: #e5484d; box-shadow: 0 0 0 3px rgba(229, 72, 77, 0.18); animation: hxPulse 1.6s ease-in-out infinite; margin-right: 4px; }
+.hx-esc .lbl { cursor: default !important; font-variant-numeric: tabular-nums; margin-right: 6px; }
+.hx-esc .lbl b { color: #fff; font-weight: 650; }
+.hx-esc .lbl .u { display: inline-block; margin-left: 6px; padding: 2px 6px; border-radius: 6px; background: rgba(240, 179, 90, 0.14); color: #f0c98a; font: 600 11.5px/1 var(--hx-mono); }
+body.hx-finale .hx-esc .lbl { display: none; } /* finale: compact dock, the note already says all twelve landed */
+.hx-esc button { height: 30px; border: 0; background: none; color: #ededef; border-radius: 999px; padding: 0 11px; font: 600 13px/1 -apple-system, system-ui; display: inline-flex; align-items: center; gap: 7px; }
+.hx-esc button:hover { background: rgba(255, 255, 255, 0.08); }
+.hx-esc button:active { transform: scale(0.96); }
+.hx-esc .snd { width: 30px; padding: 0; justify-content: center; color: #a1a1a8; }
+.hx-esc .snd svg { width: 16px; height: 16px; }
+.hx-esc .out { background: rgba(255, 255, 255, 0.09); }
+.hx-esc .out kbd { font-size: 10.5px; color: #8b8b93; border: 1px solid var(--hx-edge); border-radius: 4px; padding: 2px 4px; }
+.hx-esc .enough { display: none; background: #fff; color: #0a0a0b; }
+.hx-esc .enough:hover { background: #fff; }
+body.hx-finale .hx-esc .enough { display: inline-flex; animation: hxBreathe 2.4s ease-in-out infinite; }
+.hx-esc .pa { display: none; font-size: 11px; color: #f2b8ba; background: rgba(229, 72, 77, 0.14); border: 1px solid rgba(229, 72, 77, 0.3); padding: 3px 7px; border-radius: 6px; margin-right: 4px; }
+body.hx-w12 .hx-esc .pa { display: inline-block; }
+body.hx-finale .hx-esc .pa { display: none; }
+@keyframes hxPulse { 50% { box-shadow: 0 0 0 5px rgba(229, 72, 77, 0.06); } }
+@keyframes hxBreathe { 50% { box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.14), 0 0 22px rgba(255, 255, 255, 0.25); } }
+
+/* ---------- system note pill (top-center) ---------- */
+.hx-note { position: fixed; left: 50%; top: 74px; z-index: 125; transform: translate(-50%, -14px) scale(0.97); opacity: 0; padding: 9px 15px; border-radius: 999px; font: 550 13.5px/1.2 -apple-system, system-ui; color: #ededef; transition: transform 0.45s var(--hx-spring), opacity 0.2s, top 0.35s var(--hx-spring); pointer-events: none; white-space: nowrap; }
+body.hx-w1:not(.hx-nobanner) .hx-note { top: 146px; }
+body.hx-w1.hx-nobanner .hx-note { top: 102px; }
+.hx-note.on { transform: translate(-50%, 0); opacity: 1; }
+
+/* ---------- wave 1: the classic optimization ---------- */
+body.hx-w1 .banner { max-height: 60px; }
+body.hx-w1 .notice { max-height: 40px; }
+body.hx-nobanner .banner { max-height: 0 !important; }
+.banner .cnt { display: inline-block; min-width: 1.6ch; font-variant-numeric: tabular-nums; }
+.banner .cnt.roll { animation: hxRoll 0.42s var(--hx-spring); }
+@keyframes hxRoll { from { transform: translateY(-70%); opacity: 0; } }
+body.hx-w1 #pp { display: none; }
+body.hx-w1 .req { display: inline-flex; align-items: center; gap: 6px; }
+body.hx-w1 .req::before { content: ""; width: 9px; height: 10px; background: currentColor; -webkit-mask: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 10V8a5 5 0 0 1 10 0v2h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V8a3 3 0 0 0-6 0z"/></svg>') center / contain no-repeat; mask: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M7 10V8a5 5 0 0 1 10 0v2h1a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-9a1 1 0 0 1 1-1zm2 0h6V8a3 3 0 0 0-6 0z"/></svg>') center / contain no-repeat; }
+body.hx-w1 .scrub { pointer-events: none; }
+body.hx-w1 .scrub .fill { background: #e5484d; }
+body.hx-w1 .scrub .knob { display: none; }
+body.hx-w1 .dl { font-size: 32px; padding: 24px 52px; border-radius: 22px; background: linear-gradient(#fff, #efe9ff); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.4), 0 0 46px rgba(167, 139, 250, 0.5), 0 0 120px rgba(139, 92, 246, 0.3); animation: glow 1.8s ease-in-out infinite; }
+@keyframes glow { 50% { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5), 0 0 64px rgba(167, 139, 250, 0.7), 0 0 150px rgba(139, 92, 246, 0.42); } }
+body.hx-w1.hx-dim .dl { animation: none; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.3); }
+body.hx-w1 .dl svg { width: 30px; height: 30px; }
+body.hx-w1 .qs { display: inline-flex; }
+body.hx-w1 .nope { display: inline-block; }
+body.hx-w1 .fine { display: none; }
+.qs { border: 0; background: none; padding: 4px 8px; border-radius: 8px; cursor: pointer; }
+.qs:hover { background: rgba(155, 107, 255, 0.1); }
+.nope { will-change: transform; position: relative; z-index: 41; }
+.dl { will-change: transform; }
+body.hx-w7 .cta { perspective: 700px; }
+/* wave 7: magnetic aura + a specular sheen that follows the pointer (vars set per frame by gravTick) */
+body.hx-w7 .dl { position: relative; isolation: isolate; overflow: hidden; animation: none; background: linear-gradient(#f7f4ff, #e4dcfb); transition: font-size 0.5s cubic-bezier(0.2, 1.5, 0.35, 1), padding 0.5s cubic-bezier(0.2, 1.5, 0.35, 1), border-radius 0.5s; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.55), 0 0 0 calc(2px + var(--near, 0) * 8px) rgba(167, 139, 250, calc(0.08 + var(--near, 0) * 0.3)), 0 0 calc(40px + var(--near, 0) * 70px) rgba(139, 92, 246, calc(0.35 + var(--near, 0) * 0.4)), 0 calc(6px + var(--near, 0) * 10px) calc(18px + var(--near, 0) * 16px) rgba(0, 0, 0, 0.35); }
+body.hx-w7 .dl::after { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; opacity: calc(0.35 + var(--near, 0) * 0.65); background: radial-gradient(110px 54px at var(--sx, 50%) var(--sy, 20%), rgba(255, 255, 255, 1), rgba(255, 255, 255, 0) 72%), linear-gradient(105deg, transparent calc(var(--sx, 50%) - 26%), rgba(255, 255, 255, 0.85) var(--sx, 50%), transparent calc(var(--sx, 50%) + 26%)); }
+body.hx-w7.hx-dim .dl { box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.3); }
+
+/* ---------- wave 2: QuickSlice drawer ---------- */
+.hx-drawer { position: fixed; z-index: 110; top: 16px; right: 16px; bottom: 72px; width: min(400px, calc(100vw - 32px)); border-radius: 20px; padding: 20px 22px; display: flex; flex-direction: column; gap: 16px; transform: translateX(calc(100% + 40px)); transition: transform 0.6s var(--hx-spring); overflow: auto; color: #ededef; }
+.hx-drawer.on { transform: none; }
+.hx-qs { background: linear-gradient(180deg, rgba(30, 22, 48, 0.94), rgba(18, 16, 24, 0.96)); border-color: rgba(155, 107, 255, 0.22); }
+.hx-qs header { display: flex; align-items: center; gap: 10px; }
+.hx-qs .logo { width: 28px; height: 28px; border-radius: 8px; background: linear-gradient(135deg, #8e4ec6, #d6409f); display: grid; place-items: center; }
+.hx-qs .logo svg { width: 16px; height: 16px; }
+.hx-qs header b { font-size: 15px; letter-spacing: -0.01em; }
+.hx-qs header small { color: #8b8b93; font-size: 12px; margin-left: 2px; }
+.hx-x { margin-left: auto; width: 28px; height: 28px; border-radius: 50%; border: 0; background: rgba(255, 255, 255, 0.07); color: #a1a1a8; cursor: pointer; display: grid; place-items: center; font-size: 15px; }
+.hx-x:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
+.hx-qs .amt { display: flex; align-items: baseline; gap: 10px; }
+.hx-qs .amt b { font-size: 40px; font-weight: 700; letter-spacing: -0.035em; font-variant-numeric: tabular-nums; }
+.hx-qs .amt span { color: #8b8b93; font-size: 13.5px; }
+.hx-qs .plans { display: flex; flex-direction: column; gap: 8px; }
+.hx-qs .plan { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.09); background: rgba(255, 255, 255, 0.025); cursor: pointer; transition: border-color 0.2s, background 0.2s, transform 0.3s var(--hx-spring); }
+.hx-qs .plan:active { transform: scale(0.985); }
+.hx-qs .plan input { appearance: none; width: 18px; height: 18px; border-radius: 50%; border: 1.6px solid rgba(255, 255, 255, 0.3); margin: 0; flex: none; display: grid; place-items: center; }
+.hx-qs .plan input:checked { border-color: var(--hx-qs); }
+.hx-qs .plan input:checked::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--hx-qs); }
+.hx-qs .plan.on { border-color: rgba(155, 107, 255, 0.6); background: rgba(155, 107, 255, 0.09); }
+.hx-qs .plan b { display: block; font-size: 14.5px; font-variant-numeric: tabular-nums; }
+.hx-qs .plan small { color: #8b8b93; font-size: 12px; }
+.hx-qs .plan em { margin-left: auto; font: 650 11px/1 -apple-system, system-ui; font-style: normal; padding: 4px 7px; border-radius: 6px; background: rgba(155, 107, 255, 0.2); color: #cdb8ff; }
+.hx-qs .plan em.hot { background: rgba(229, 72, 77, 0.16); color: #ffb4b7; }
+.hx-qs .plan.warn small { color: #f0b35a; }
+.hx-qs .plan.shake { animation: hxShake 0.4s; }
+@keyframes hxShake { 20% { transform: translateX(-5px); } 40% { transform: translateX(4px); } 60% { transform: translateX(-3px); } 80% { transform: translateX(2px); } }
+.hx-qs .sched { display: grid; gap: 4px; grid-template-columns: repeat(var(--n, 4), 1fr); }
+.hx-qs .seg { display: flex; flex-direction: column; gap: 6px; font-size: 11.5px; color: #8b8b93; font-variant-numeric: tabular-nums; min-width: 0; }
+.hx-qs .seg i { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.1); }
+.hx-qs .seg:first-child i { background: var(--hx-qs); }
+.hx-qs .seg b { color: #ededef; font-weight: 600; font-size: 12.5px; }
+.hx-qs .sched.many .seg span, .hx-qs .sched.many .seg b { display: none; }
+.hx-qs .check { display: flex; gap: 10px; align-items: center; font-size: 13.5px; cursor: pointer; }
+.hx-qs .check input { accent-color: var(--hx-qs); width: 16px; height: 16px; margin: 0; }
+.hx-qs .check span { color: #8b8b93; }
+.hx-qs dl { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; font-size: 13px; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.07); }
+.hx-qs dt { color: #8b8b93; } .hx-qs dd { margin: 0; font-variant-numeric: tabular-nums; text-align: right; }
+.hx-qs .go { margin-top: auto; height: 46px; border-radius: 12px; border: 0; background: linear-gradient(#a57cff, #8a5cf0); color: #fff; font: 650 15px/1 -apple-system, system-ui; cursor: pointer; box-shadow: 0 8px 24px rgba(138, 92, 240, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.25); display: flex; align-items: center; justify-content: center; gap: 8px; }
+.hx-qs .go:active { transform: scale(0.98); }
+.hx-qs .legal { margin: 0; color: #66666e; font-size: 11.5px; text-align: center; }
+.hx-qs .nah { align-self: center; border: 0; background: none; color: #66666e; font-size: 12px; text-decoration: underline; cursor: pointer; }
+.hx-spin { width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(255, 255, 255, 0.3); border-top-color: #fff; animation: hxSpin 0.7s linear infinite; }
+@keyframes hxSpin { to { transform: rotate(360deg); } }
+
+/* ---------- wave 3: dodgers + ghosts ---------- */
+.hx-ghost { position: absolute; z-index: 39; padding: 6px 12px; border-radius: 999px; background: rgba(255, 255, 255, 0.94); color: #0a0a0b; font: 650 12px/1 -apple-system, system-ui; border: 0; cursor: pointer; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.4), 0 0 18px rgba(167, 139, 250, 0.25); white-space: nowrap; }
+.hx-ghost:active { transform: scale(0.95); }
+.hx-trail { pointer-events: none; padding: 5px 10px; font-size: 11px; background: rgba(255, 255, 255, 0.86); box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3), 0 0 14px rgba(167, 139, 250, 0.3); }
+
+/* ---------- wave 4: scroll ---------- */
+/* (uses .hx-note) */
+
+/* ---------- wave 5: social proof ---------- */
+.hx-toasts { position: fixed; left: 20px; bottom: 20px; z-index: 60; display: flex; flex-direction: column; gap: 8px; pointer-events: none; transition: bottom 0.4s var(--hx-spring); }
+body.hx-w9 .hx-toasts { bottom: 50px; }
+.hx-toast { display: flex; gap: 11px; align-items: center; width: 320px; max-width: calc(100vw - 40px); padding: 10px 14px 10px 10px; border-radius: 14px; font: 500 13px/1.35 -apple-system, BlinkMacSystemFont, system-ui; color: #ededef; animation: hxIn 0.55s var(--hx-spring); }
+.hx-toast .av { flex: none; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; font: 700 11.5px/1 -apple-system, system-ui; color: #fff; }
+.hx-toast small { display: block; color: #8b8b93; font-size: 11.5px; margin-top: 1px; }
+.hx-toast b { font-weight: 650; font-variant-numeric: tabular-nums; }
+.hx-toast.out { opacity: 0; transform: translateX(-12px); transition: opacity 0.3s, transform 0.3s var(--hx-out); }
+@keyframes hxIn { from { transform: translateX(-28px) scale(0.98); opacity: 0; } }
+
+/* ---------- wave 6: cursor jail ---------- */
+body.hx-jailed, body.hx-jailed *, body.hx-grav, body.hx-grav * { cursor: none !important; }
+body.hx-free, body.hx-free * { cursor: auto !important; }
+body.hx-free .hx-arrow { opacity: 0; }
+.hx-zone { position: fixed; z-index: 80; border-radius: 14px; pointer-events: none; display: none; }
+body.hx-jailed .hx-zone { display: block; }
+.hx-zone .glass { position: absolute; inset: 0; border-radius: 14px; border: 1.5px dashed rgba(229, 72, 77, 0.95); background: linear-gradient(160deg, rgba(229, 72, 77, 0.09), rgba(229, 72, 77, 0.03) 60%), rgba(12, 8, 9, 0.35); box-shadow: 0 0 0 5px rgba(229, 72, 77, 0.07), inset 0 0 30px rgba(229, 72, 77, 0.08); overflow: hidden; }
+.hx-zone .glass::before { content: ""; position: absolute; inset: 0; background: linear-gradient(115deg, transparent 30%, rgba(255, 255, 255, 0.05) 42%, transparent 54%); }
+.hx-zone .lbl { position: absolute; left: 12px; top: 10px; color: #ff9599; font: 650 12.5px/1 -apple-system, system-ui; display: flex; gap: 6px; align-items: center; }
+.hx-zone .lbl svg { width: 11px; height: 11px; fill: currentColor; }
+.hx-zone .cnt { position: absolute; right: 12px; top: 10px; color: rgba(255, 149, 153, 0.8); font: 600 11.5px/1 var(--hx-mono); font-variant-numeric: tabular-nums; opacity: 0; transition: opacity 0.2s; }
+.hx-zone .cnt.on { opacity: 1; }
+.hx-zone .sub { position: absolute; left: 12px; bottom: 10px; color: rgba(255, 149, 153, 0.55); font: 500 11.5px/1 -apple-system, system-ui; }
+.hx-zone svg.cracks { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
+.hx-zone svg.cracks path { fill: none; stroke: rgba(255, 214, 216, 0.9); stroke-width: 1.1; stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 2px rgba(255, 120, 125, 0.6)); }
+.hx-zone .spark { position: absolute; width: 3px; height: 3px; border-radius: 50%; background: #fff3f3; box-shadow: 0 0 6px 1px #ff6b70; }
+.hx-arrow { position: fixed; z-index: 140; left: 0; top: 0; width: 20px; height: 29px; pointer-events: none; display: none; transform-origin: 2px 2px; filter: drop-shadow(0 1.5px 1.2px rgba(0, 0, 0, 0.5)); will-change: transform; }
+body.hx-jailed .hx-arrow, body.hx-grav .hx-arrow { display: block; }
+.hx-shards { position: fixed; inset: 0; z-index: 85; pointer-events: none; overflow: visible; }
+.hx-shards polygon { fill: url(#hxGlass); stroke: rgba(255, 190, 194, 0.85); stroke-width: 1; stroke-linejoin: round; }
+.hx-shards circle { fill: #fff6f6; }
+
+.hx-well { position: fixed; left: 0; top: 0; z-index: 38; width: 0; height: 0; pointer-events: none; opacity: 0; transition: opacity 0.4s; }
+body.hx-grav .hx-well { opacity: 1; }
+.hx-well i { position: absolute; left: -210px; top: -210px; width: 420px; height: 420px; border-radius: 50%; border: 1px solid rgba(167, 139, 250, 0.32); animation: hxWell 2.4s cubic-bezier(0.5, 0, 0.75, 0.4) infinite; }
+.hx-well i:nth-child(2) { animation-delay: -0.8s; } .hx-well i:nth-child(3) { animation-delay: -1.6s; }
+@keyframes hxWell { from { transform: scale(1.25); opacity: 0; } 30% { opacity: 1; } to { transform: scale(0.32); opacity: 0; } }
+
+/* ---------- wave 8: Stillday ---------- */
+.hx-scrim { position: fixed; inset: 0; z-index: 115; background: rgba(4, 6, 5, 0.62); backdrop-filter: blur(8px) saturate(0.8); -webkit-backdrop-filter: blur(8px) saturate(0.8); display: grid; place-items: center; opacity: 0; pointer-events: none; transition: opacity 0.35s; }
+.hx-scrim.on { opacity: 1; pointer-events: auto; }
+.hx-scrim.on > * { animation: hxPop 0.6s var(--hx-spring); }
+@keyframes hxPop { from { transform: translateY(14px) scale(0.94); opacity: 0; } }
+.hx-still { width: min(430px, calc(100vw - 40px)); padding: 34px 34px 24px; border-radius: 26px; text-align: center; color: #e4efe6; background: radial-gradient(120% 80% at 50% 0%, #17301f 0%, #0f1f17 55%, #0b1611 100%); border: 1px solid rgba(156, 200, 162, 0.16); box-shadow: 0 30px 90px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(200, 240, 205, 0.07); }
+.hx-still .brand { font: 600 11px/1 -apple-system, system-ui; letter-spacing: 0.22em; text-transform: uppercase; color: #7fa487; }
+.hx-still .emb { width: 76px; height: 76px; margin: 18px auto 16px; border-radius: 50%; display: grid; place-items: center; background: radial-gradient(circle, rgba(156, 200, 162, 0.18), rgba(156, 200, 162, 0.03) 70%); box-shadow: 0 0 0 1px rgba(156, 200, 162, 0.18); animation: hxBreath 4.2s ease-in-out infinite; }
+.hx-still .emb svg { width: 36px; height: 36px; }
+@keyframes hxBreath { 50% { transform: scale(1.07); box-shadow: 0 0 0 10px rgba(156, 200, 162, 0.05); } }
+.hx-still h3 { margin: 0 0 8px; font: 500 27px/1.15 "New York", ui-serif, Georgia, serif; letter-spacing: -0.015em; color: #f1f7f2; }
+.hx-still p { margin: 0 0 24px; color: #9db8a3; font-size: 14.5px; }
+.hx-still .keep { width: 100%; height: 50px; border: 0; border-radius: 999px; background: linear-gradient(#b4dbb6, #92c298); color: #0c1a12; font: 650 15px/1 -apple-system, system-ui; cursor: pointer; box-shadow: 0 0 0 1px rgba(200, 240, 205, 0.3), 0 10px 34px rgba(146, 194, 152, 0.3); animation: hxSage 3.2s ease-in-out infinite; }
+.hx-still .keep:active { transform: scale(0.98); }
+@keyframes hxSage { 50% { box-shadow: 0 0 0 1px rgba(200, 240, 205, 0.45), 0 10px 46px rgba(146, 194, 152, 0.5); } }
+.hx-still .no { margin-top: 14px; border: 0; background: none; color: #5f7a66; font-size: 12.5px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; min-height: 18px; }
+.hx-still .no.sure { color: #9db8a3; text-decoration: none; }
+.hx-still .meta { margin-top: 18px; padding-top: 14px; border-top: 1px solid rgba(156, 200, 162, 0.1); color: #4f6a56; font-size: 11.5px; }
+
+/* ---------- wave 9: Solace Plus + cookie vault ---------- */
+.hx-plus { position: fixed; right: 20px; bottom: 72px; z-index: 62; width: 300px; padding: 14px 16px 12px; border-radius: 18px; color: #e3ece9; background: linear-gradient(180deg, rgba(16, 33, 30, 0.94), rgba(11, 22, 20, 0.95)); border: 1px solid rgba(112, 190, 172, 0.2); box-shadow: var(--hx-shadow); backdrop-filter: blur(20px); transform: translateY(24px); opacity: 0; pointer-events: none; transition: transform 0.55s var(--hx-spring), opacity 0.25s; }
+body.hx-w9 .hx-plus { transform: none; opacity: 1; pointer-events: auto; }
+body.hx-w9 .hx-plus.tucked { transform: translateX(calc(100% + 32px)); opacity: 0; pointer-events: none; } /* desktop: no room beside the CTA, so the upsell steps aside */
+.hx-plus header { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.hx-plus .more { display: none; margin-left: auto; align-items: center; gap: 4px; border: 0; background: none; padding: 6px 0 6px 8px; color: #9fd8cc; font: 600 12px/1 -apple-system, system-ui; cursor: pointer; }
+.hx-plus .more svg { width: 12px; height: 12px; transition: transform 0.3s var(--hx-spring); }
+.hx-plus.open .more svg { transform: rotate(180deg); }
+.hx-plus .k { color: #d4ad62; font: 700 10.5px/1 -apple-system, system-ui; letter-spacing: 0.14em; }
+.hx-plus header small { color: #6f948b; font-size: 11.5px; }
+.hx-plus .row { display: flex; align-items: center; gap: 10px; padding: 7px 0; font-size: 13.5px; }
+.hx-plus .row + .row { border-top: 1px solid rgba(112, 190, 172, 0.08); }
+.hx-plus .row span { margin-left: auto; color: #9fd8cc; font-weight: 600; font-variant-numeric: tabular-nums; font-size: 12.5px; }
+.hx-plus .ft { margin-top: 6px; padding-top: 9px; border-top: 1px solid rgba(112, 190, 172, 0.14); font-size: 12px; color: #7fa89f; display: flex; justify-content: space-between; font-variant-numeric: tabular-nums; }
+.hx-plus .ft b { color: #e3ece9; font-weight: 650; }
+.hx-sw { width: 34px; height: 20px; border-radius: 999px; background: rgba(255, 255, 255, 0.16); position: relative; border: 0; cursor: pointer; flex: none; transition: background 0.2s; padding: 0; }
+.hx-sw::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3); transition: left 0.3s var(--hx-spring); }
+.hx-sw[aria-checked="true"] { background: #2f9e8f; } .hx-sw[aria-checked="true"]::after { left: 17px; }
+.hx-sw:disabled { opacity: 0.55; cursor: not-allowed; }
+.hx-sw::before { content: ""; position: absolute; inset: -12px -8px; } /* 44 px tap target around a 34 × 20 switch */
+.hx-cookie-link { position: fixed; left: 20px; bottom: 18px; z-index: 61; border: 0; background: none; color: #66666e; font: 500 12px/1 -apple-system, system-ui; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; opacity: 0; pointer-events: none; transition: opacity 0.3s; }
+body.hx-w9 .hx-cookie-link { opacity: 1; pointer-events: auto; }
+.hx-cookie { position: fixed; z-index: 112; left: 50%; bottom: 16px; width: min(600px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); display: flex; flex-direction: column; overflow: hidden; border-radius: 20px; padding: 22px 24px 18px; color: #ededef; transform: translate(-50%, calc(100% + 40px)); transition: transform 0.6s var(--hx-spring); }
+.hx-cookie.on { transform: translate(-50%, 0); }
+.hx-cookie header { display: flex; align-items: flex-start; gap: 12px; }
+.hx-cookie h4 { margin: 0; font-size: 17px; letter-spacing: -0.015em; }
+.hx-cookie header p { margin: 3px 0 0; color: #8b8b93; font-size: 13px; }
+.hx-cookie header, .hx-cookie .acts, .hx-cookie .faxnote { flex: none; }
+.hx-cookie ul { flex: 0 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; list-style: none; padding: 0; margin: 14px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 2px 22px; }
+.hx-cookie li { display: flex; align-items: center; gap: 10px; padding: 8px 0; font-size: 13.5px; border-bottom: 1px solid rgba(255, 255, 255, 0.05); }
+.hx-cookie li .hx-sw { margin-left: auto; }
+.hx-cookie li small { display: block; color: #66666e; font-size: 11.5px; }
+.hx-cookie .acts { display: flex; gap: 8px; align-items: center; padding-top: 14px; border-top: 1px solid rgba(255, 255, 255, 0.07); }
+.hx-cookie .acts button { height: 38px; padding: 0 16px; border-radius: 10px; font: 600 13.5px/1 -apple-system, system-ui; cursor: pointer; border: 1px solid var(--hx-edge); background: rgba(255, 255, 255, 0.04); color: #ededef; display: inline-flex; align-items: center; gap: 8px; transition: width 0.4s var(--hx-spring); white-space: nowrap; }
+.hx-cookie .acts .acc { margin-left: auto; background: #fff; color: #0a0a0b; border-color: #fff; }
+.hx-cookie .acts .rej.fax { border-color: rgba(240, 179, 90, 0.4); color: #f0c98a; background: rgba(240, 179, 90, 0.07); }
+.hx-cookie .faxnote { margin: 10px 0 0; font: 500 11.5px/1.5 var(--hx-mono); color: #8b8b93; min-height: 17px; }
+
+/* ---------- wave 10: captcha ---------- */
+.hx-cap10 { width: min(412px, calc(100vw - 32px)); border-radius: 18px; overflow: hidden; color: #ededef; background: #131316; border: 1px solid rgba(255, 255, 255, 0.1); box-shadow: 0 30px 90px rgba(0, 0, 0, 0.6); }
+.hx-cap10 .top { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid rgba(255, 255, 255, 0.07); font-size: 13.5px; font-weight: 550; }
+.hx-cap10 .top i { width: 20px; height: 20px; border-radius: 5px; background: #3fa45b; display: grid; place-items: center; }
+.hx-cap10 .top i svg { width: 11px; height: 11px; }
+.hx-cap10 .top small { margin-left: auto; color: #66666e; font-size: 11px; font-weight: 500; }
+.hx-cap10 .ask { margin: 12px 12px 0; padding: 14px 16px; border-radius: 10px; background: linear-gradient(#3b6fe0, #2f5fcf); color: #fff; }
+.hx-cap10 .ask small { display: block; font-size: 12.5px; opacity: 0.85; }
+.hx-cap10 .ask b { display: block; font-size: 19px; line-height: 1.2; letter-spacing: -0.015em; margin: 2px 0; }
+.hx-cap10 .grid9 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 12px; }
+.hx-cap10 .cell { position: relative; aspect-ratio: 1.12; border-radius: 9px; border: 1px solid rgba(255, 255, 255, 0.08); background: #1b1b1f; padding: 10px; display: flex; flex-direction: column; justify-content: space-between; text-align: left; cursor: pointer; color: #ededef; font: 600 12.5px/1.25 -apple-system, system-ui; transition: transform 0.25s var(--hx-spring), border-color 0.2s; overflow: hidden; }
+.hx-cap10 .cell .g { font: 500 10.5px/1.35 var(--hx-mono); color: #66666e; white-space: pre; }
+.hx-cap10 .cell.sel { transform: scale(0.9); border-color: rgba(59, 111, 224, 0.7); background: #1a1f2c; }
+.hx-cap10 .cell .g { transition: padding 0.25s var(--hx-spring); }
+.hx-cap10 .cell.sel .g { padding-left: 22px; }
+.hx-cap10 .cell.sel::after { content: ""; position: absolute; left: 6px; top: 6px; width: 18px; height: 18px; border-radius: 50%; background: #3b6fe0 url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2.5 6.2 5 8.5l4.5-5" fill="none" stroke="white" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>') center / 11px no-repeat; }
+.hx-cap10 .bot { display: flex; align-items: center; gap: 10px; padding: 10px 12px 12px; border-top: 1px solid rgba(255, 255, 255, 0.06); }
+.hx-cap10 .bot .res { font-size: 13px; color: #8b8b93; display: flex; align-items: center; gap: 8px; }
+.hx-cap10 .bot .res.ok { color: #7ee09a; font-weight: 600; }
+.hx-cap10 .bot .res .badge { padding: 4px 9px; border-radius: 999px; background: rgba(63, 164, 91, 0.16); border: 1px solid rgba(63, 164, 91, 0.4); }
+.hx-cap10 .verify { margin-left: auto; height: 36px; padding: 0 18px; border-radius: 9px; border: 0; background: #3b6fe0; color: #fff; font: 650 13.5px/1 -apple-system, system-ui; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; }
+
+/* ---------- wave 11: mitosis ---------- */
+.hx-morph { color: #cdb8ff !important; font-weight: 650; }
+.hx-swap { display: inline-block; animation: hxSwap 0.32s var(--hx-spring); }
+@keyframes hxSwap { from { transform: translateY(45%); opacity: 0; } }
+.hx-peek { position: fixed; z-index: 58; height: 34px; padding: 0 14px; border-radius: 999px; border: 0; background: #fff; color: #0a0a0b; font: 650 13px/1 -apple-system, system-ui; display: inline-flex; align-items: center; gap: 7px; cursor: pointer; box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), 0 0 22px rgba(167, 139, 250, 0.3); transition: transform 0.6s var(--hx-spring); white-space: nowrap; }
+.hx-peek small { color: #66666e; font-weight: 550; font-size: 11.5px; }
+.hx-peek.l { left: 0; transform: translateX(-110%); } .hx-peek.l.on { transform: translateX(-26%) rotate(4deg); } .hx-peek.l.shy { transform: translateX(-88%) rotate(0); }
+.hx-peek.r { right: 0; transform: translateX(110%); } .hx-peek.r.on { transform: translateX(26%) rotate(-4deg); } .hx-peek.r.shy { transform: translateX(88%) rotate(0); }
+
+/* ---------- wave 12: prior auth ---------- */
+.hx-auth { overflow: hidden; max-height: 0; background: #0f1418; border-bottom: 1px solid rgba(120, 160, 200, 0.14); transition: max-height 0.45s var(--hx-spring); }
+body.hx-w12 .hx-auth { max-height: 48px; }
+.hx-auth div { display: flex; align-items: center; justify-content: center; gap: 14px; padding: 9px 16px; font: 500 12.5px/1 var(--hx-mono); color: #9fb3c4; white-space: nowrap; }
+.hx-auth .sd { color: #c9d6e2; letter-spacing: 0.08em; font-weight: 650; }
+.hx-auth .st { color: #e5d0d1; }
+.hx-auth .st b { color: #ff8f93; }
+.hx-auth .st.stamp b { display: inline-block; animation: hxStamp 0.4s var(--hx-spring); }
+@keyframes hxStamp { from { transform: scale(1.8) rotate(-8deg); opacity: 0; } }
+.hx-auth button { border: 1px solid rgba(120, 160, 200, 0.3); background: none; color: #c9d6e2; font: 600 11.5px/1 -apple-system, system-ui; padding: 5px 9px; border-radius: 6px; cursor: pointer; }
+
+/* ---------- calming + receipt ---------- */
+body.hx-calming .hx-hud, body.hx-calming .hx-toasts, body.hx-calming .hx-plus, body.hx-calming .hx-peek, body.hx-calming .hx-ghost, body.hx-calming #ink, body.hx-calming .hx-zone, body.hx-calming .hx-drawer, body.hx-calming .hx-cookie, body.hx-calming .hx-scrim, body.hx-calming .hx-cookie-link { opacity: 0 !important; filter: blur(4px); transition: opacity 0.38s var(--hx-out), filter 0.38s !important; }
+.hx-receipt { display: none; margin: 26px auto 0; max-width: 560px; }
+.hx-receipt.on { display: block; }
+.hx-receipt .paper { position: relative; padding: 24px 26px 20px; border-radius: 14px 14px 4px 4px; background: #f4f2ec; color: #1b1b1d; font: 500 13px/1.5 var(--hx-mono); box-shadow: 0 30px 70px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.05); animation: hxPrint 1.1s var(--hx-out) both; }
+.hx-receipt .paper::after { content: ""; position: absolute; left: 0; right: 0; bottom: -8px; height: 8px; background: linear-gradient(-45deg, transparent 5px, #f4f2ec 0) 0 0 / 12px 8px repeat-x, linear-gradient(45deg, transparent 5px, #f4f2ec 0) 0 0 / 12px 8px repeat-x; }
+@keyframes hxPrint { from { clip-path: inset(0 0 100% 0); transform: translateY(-14px); } to { clip-path: inset(0 0 -12px 0); transform: none; } }
+.hx-receipt .hd { display: flex; justify-content: space-between; font-weight: 700; letter-spacing: 0.06em; font-size: 12px; color: #55555b; padding-bottom: 12px; border-bottom: 1px dashed #b9b6ad; }
+.hx-receipt .ttl { text-align: center; font: 700 15px/1.3 var(--hx-mono); letter-spacing: 0.1em; margin: 14px 0 12px; }
+.hx-receipt .row { display: flex; gap: 8px; align-items: baseline; padding: 3px 0; opacity: 0; animation: hxRow 0.3s var(--hx-out) forwards; }
+.hx-receipt .row::after { content: ""; order: 1; flex: 1; border-bottom: 1px dotted #a5a29a; transform: translateY(-4px); }
+.hx-receipt .row b { order: 2; font-weight: 700; font-variant-numeric: tabular-nums; }
+@keyframes hxRow { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: none; } }
+.hx-receipt .tot { margin-top: 10px; padding-top: 10px; border-top: 1px dashed #b9b6ad; }
+.hx-receipt .quote { margin: 14px 0 4px; text-align: center; font: 500 12.5px/1.5 -apple-system, system-ui; color: #45454b; font-style: italic; }
+.hx-receipt .row b em { font-style: italic; font-weight: 500; color: #8a867c; margin-left: 8px; font-size: 11.5px; letter-spacing: 0; }
+.hx-receipt .stamps { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px 10px; margin: 16px 0 2px; }
+.hx-receipt .stamp { display: inline-block; padding: 5px 9px 4px; border: 2px solid rgba(200, 33, 61, 0.85); border-radius: 5px; color: rgba(200, 33, 61, 0.9); font: 800 11.5px/1 var(--hx-mono); letter-spacing: 0.14em; transform: rotate(var(--r, -3deg)); mix-blend-mode: multiply; opacity: 0; animation: hxStampIn 0.42s cubic-bezier(0.2, 1.3, 0.4, 1) forwards; }
+.hx-receipt .stamp.meek { border-color: rgba(90, 88, 82, 0.6); color: rgba(90, 88, 82, 0.85); }
+@keyframes hxStampIn { from { opacity: 0; transform: rotate(var(--r, -3deg)) scale(1.9); } to { opacity: 1; transform: rotate(var(--r, -3deg)) scale(1); } }
+.hx-receipt .bars { text-align: center; font: 400 22px/1 var(--hx-mono); letter-spacing: -0.12em; color: #2a2a2d; margin-top: 10px; overflow: hidden; white-space: nowrap; }
+.hx-receipt .acts { display: flex; gap: 10px; justify-content: center; margin-top: 22px; flex-wrap: wrap; }
+.hx-receipt .acts a, .hx-receipt .acts button { height: 40px; padding: 0 18px; border-radius: 999px; font: 600 14px/1 -apple-system, system-ui; display: inline-flex; align-items: center; gap: 8px; cursor: pointer; text-decoration: none; border: 1px solid rgba(255, 255, 255, 0.16); background: #121214; color: #ededef; }
+.hx-receipt .acts a.real { background: #fff; color: #0a0a0b; border-color: #fff; }
+.hx-receipt .acts button:active, .hx-receipt .acts a:active { transform: scale(0.97); }
+
+/* ---------- director bar ---------- */
+.hx-dir { margin-top: 34px; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px; background: #0f0f11; }
+.hx-dir summary { cursor: pointer; padding: 11px 14px; color: #66666e; font-size: 12.5px; font-weight: 600; letter-spacing: 0.02em; list-style: none; display: flex; gap: 8px; align-items: center; }
+.hx-dir summary::-webkit-details-marker { display: none; }
+.hx-dir summary::before { content: "▸"; transition: transform 0.2s; } .hx-dir[open] summary::before { transform: rotate(90deg); }
+.hx-dir .btns { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 14px 14px; }
+.hx-dir button { border: 1px solid rgba(255, 255, 255, 0.1); background: #151518; color: #c9c9cf; border-radius: 8px; padding: 6px 10px; font: 500 12.5px/1 -apple-system, system-ui; cursor: pointer; }
+.hx-dir button span { color: #66666e; font-family: var(--hx-mono); margin-right: 6px; font-size: 11.5px; }
+.hx-dir button:hover { border-color: rgba(255, 255, 255, 0.22); color: #fff; }
+
+/* ---------- tablets and phones: sheets sit above the Esc pill (--hx-dock is measured live) ---------- */
+@media (max-width: 1023px) {
+  .hx-cookie { bottom: var(--hx-dock, 68px); max-height: calc(100dvh - var(--hx-dock, 68px) - 76px); }
+  /* Solace Plus starts collapsed (header + total); "3 upgrades" opens the rows */
+  .hx-plus header { margin-bottom: 2px; align-items: center; }
+  .hx-plus header small { display: none; }
+  .hx-plus .more { display: inline-flex; }
+  .hx-plus:not(.open) .row { display: none; }
+  body.hx-w9:has(.hx-cookie.on) .hx-plus { opacity: 0; pointer-events: none; transform: translateY(24px); }
+}
+/* prior-auth bar: wrap instead of clipping below desktop widths */
+@media (max-width: 1023px) {
+  body.hx-w12 .hx-auth { max-height: 120px; }
+  .hx-auth div { white-space: normal; flex-wrap: wrap; gap: 4px 12px; text-align: center; }
+  .hx-auth div > span:nth-child(2), .hx-auth div > span:nth-child(3) { display: none; }
+}
+/* shy Download pills need a real side margin, or they cover body text */
+@media (max-width: 1099px) { .hx-peek { display: none !important; } }
+@media (max-width: 767px) {
+  body.hx-w1 .dl { font-size: 24px; padding: 18px 32px; }
+  .hx-esc { right: 12px; bottom: 12px; }
+  .hx-esc .lbl { display: none; }
+  .hx-note { max-width: calc(100vw - 24px); white-space: normal; text-align: center; border-radius: 16px; top: 68px; }
+  body.hx-w1:not(.hx-nobanner) .hx-note { top: 148px; }
+  body.hx-w1.hx-nobanner .hx-note { top: 102px; }
+  /* QuickSlice: a floating bottom sheet */
+  .hx-drawer { top: auto; left: 8px; right: 8px; bottom: var(--hx-dock, 60px); width: auto; max-height: calc(100dvh - var(--hx-dock, 60px) - 68px); padding: 16px 16px 14px; gap: 12px; border-radius: 22px; transform: translateY(calc(100% + var(--hx-dock, 60px) + 24px)); }
+  .hx-drawer.on { transform: none; }
+  .hx-qs .amt b { font-size: 32px; }
+  .hx-qs .plan { padding: 10px 12px; }
+  .hx-qs .go { flex: none; }
+  /* social proof toasts move to the top so they never meet the dock */
+  .hx-toasts, body.hx-w9 .hx-toasts { top: 116px; bottom: auto; left: 12px; right: 12px; }
+  .hx-toast { width: auto; max-width: none; }
+  /* Solace Plus: compact card above the Esc pill */
+  .hx-plus { left: auto; right: 12px; width: min(300px, calc(100vw - 24px)); bottom: var(--hx-dock, 60px); padding: 10px 12px 8px; border-radius: 16px; }
+  .hx-plus .row { padding: 5px 0; font-size: 13px; }
+  .hx-plus .ft { margin-top: 3px; padding-top: 6px; }
+  /* cookie vault: scrolling list, sticky full-width actions, 44 px targets */
+  .hx-cookie { width: calc(100vw - 16px); padding: 16px 16px 12px; border-radius: 20px; }
+  .hx-cookie ul { grid-template-columns: 1fr; }
+  .hx-cookie li { padding: 10px 0; }
+  .hx-cookie .acts { flex-wrap: wrap; }
+  .hx-cookie .acts button { flex: 1 1 0; height: 44px; justify-content: center; padding: 0 10px; }
+  .hx-cookie .acts .acc { order: -1; flex: 1 1 100%; margin-left: 0; }
+  .hx-cookie .acts .rej.fax { flex-basis: 100%; }
+  /* modals: always fit, scroll if a short screen needs it */
+  .hx-scrim { padding: 12px; overflow: auto; }
+  .hx-still { padding: 28px 22px 20px; }
+  .hx-still h3 { font-size: 24px; }
+  .hx-cap10 .cell { padding: 8px; font-size: 12px; }
+  .hx-cap10 .cell .g { white-space: pre-wrap; font-size: 10px; }
+  .hx-cap10 .ask b { font-size: 17px; }
+  .hx-receipt .paper { padding: 20px 16px 16px; font-size: 12px; }
+  .hx-receipt .row b { text-align: right; }
+  .hx-receipt .row b em { display: block; margin-left: 0; font-size: 10.5px; }
+  .hx-receipt .acts a, .hx-receipt .acts button { height: 44px; }
+  .hx-receipt .acts a.real { flex-basis: 100%; justify-content: center; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .hx-still .emb, .hx-still .keep, body.hx-w1 .dl, .hx-esc .dot { animation: none !important; }
+}
+
+/* Chaos UI that waits off-screen or transparent is also invisible, so it never peeks into the calm
+   page (the cookie vault tucks under a phone's dock only 40px deep) and keyboard focus never lands
+   on it. Visibility flips after each exit transition, so the slide-outs still play. */
+.hx-cookie:not(.on), .hx-drawer:not(.on) { visibility: hidden; transition: transform 0.6s var(--hx-spring), visibility 0s linear 0.6s; }
+.hx-scrim:not(.on) { visibility: hidden; transition: opacity 0.35s, visibility 0s linear 0.35s; }
+body:not(.hx-on) .hx-esc { visibility: hidden; transition: transform 0.5s var(--hx-spring), visibility 0s linear 0.5s; }
+body:not(.hx-w9) .hx-plus { visibility: hidden; transition: transform 0.55s var(--hx-spring), opacity 0.25s, visibility 0s linear 0.55s; }
+body:not(.hx-w9) .hx-cookie-link { visibility: hidden; transition: opacity 0.3s, visibility 0s linear 0.3s; }
+body:not(.hx-w12) .hx-auth { visibility: hidden; border-bottom-color: transparent; transition: max-height 0.45s var(--hx-spring), visibility 0s linear 0.45s; }

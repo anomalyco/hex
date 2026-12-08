@@ -191,6 +191,16 @@ opens the capture in an OpenCode session. Captures are stored as
 walkthrough and the screen line up. Annotate is on in every build; organizations
 can turn it off with the managed key `DisableAnnotate`.
 
+Press Option-Shift-S on a Mac, or F9 on Windows and Linux, to start a capture,
+and hold it to draw red marks while you talk. Hex picks the OpenCode session
+from the page's URL, the project behind a localhost dev server, the app in
+front, or the terminal's folder; Auto-send rules send a match after a
+1.5-second Undo ring. Each package holds `summary.md`, `contact-sheet.png`,
+`frames/`, and `annotation.json`. With Labs › Agent tools for captures on
+(`hex labs on annotate-agent-tools`), `hex annotate inspect`, `zoom`,
+`frames`, and `skill` let Claude Code, Codex, Pi, or any agent read a capture
+closely. Page: https://anoma.ly/hex/annotate/
+
 ## Transforms
 
 Transforms are JavaScript or TypeScript functions in
