@@ -51,11 +51,13 @@ strip = true
 # - Parakeet vocabulary rescoring / RNN-T tree decoder, exact sounds-like
 #   spellings, default boost 1.5, and sublinear contextual short-term biasing
 # (The NeMo padding-frame fix #252/#255 is included in upstream 0.4.2+.)
-# Drop this once a transcribe.cpp release carries them.
+# Local: the Atlas ASR port (branch atlas-asr) is pinned from the pushed
+# transcribe.cpp branch so Hex can run the in-house model before it lands on
+# the release branch.
 [patch.crates-io]
-transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "5c01a045f55ba0068b61f1a82a2628aa7bf8919f" }
-transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "5c01a045f55ba0068b61f1a82a2628aa7bf8919f" }
-transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "5c01a045f55ba0068b61f1a82a2628aa7bf8919f" }
+transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "918abdc01deb991c581401bd89f5f6deefa9c0e8" }
+transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "918abdc01deb991c581401bd89f5f6deefa9c0e8" }
+transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "918abdc01deb991c581401bd89f5f6deefa9c0e8" }
 # The crates Rune patches in its own workspace (Rune's README, "Depending on
 # Rune"): a dependency's `[patch]` never reaches the workspace that depends on
 # it, and without these Hex builds against stock winit, sctk-adwaita,
