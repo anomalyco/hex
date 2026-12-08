@@ -920,10 +920,16 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::BenchmarkDetails, None));
     rows.push(row(Feature::ModelInPlace, None));
     // Metal has the K-quant kernels; the Vulkan builds embed shaders only for
-    // the catalog's types.
-    if caps.os == super::platform::Os::Macos {
-        rows.push(row(Feature::KQuantModels, None));
-    }
+    // the catalog's types, so elsewhere these files run on the CPU (#3590).
+    rows.push(Row {
+        note: (caps.os != super::platform::Os::Macos
+            && ui.settings.transcription_device != crate::app_settings::TranscriptionDevice::Cpu)
+            .then(|| {
+            tr("These files run only on the CPU. Set General › Speech engine to CPU to use them.")
+                .to_owned()
+        }),
+        ..row(Feature::KQuantModels, None)
+    });
     rows.push(row(Feature::PickerDownloaded, None));
     // The card names the kinds the drop target offers, unless an
     // organization's lock already says why it can't be used.

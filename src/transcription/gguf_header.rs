@@ -39,8 +39,9 @@ const DEFAULT_ALIGNMENT: u64 = 32;
 /// Linux and Windows builds embed Vulkan shaders for these alone).
 pub(crate) const SUPPORTED_TENSOR_TYPES: [(u32, &str); 3] = [(0, "F32"), (1, "F16"), (8, "Q8_0")];
 
-/// The ggml K-quant types, which Metal's kernels run and the Vulkan builds
-/// have no shaders for (Labs › Smaller model files, macOS). Their IDs are
+/// The ggml K-quant types, which Metal's kernels and the CPU run and the
+/// Vulkan builds have no shaders for (Labs › Smaller model files: macOS, or
+/// Linux and Windows on the CPU). Their IDs are
 /// `GGML_TYPE_Q4_K`, `GGML_TYPE_Q5_K`, and `GGML_TYPE_Q6_K`.
 pub(crate) const K_QUANT_TENSOR_TYPES: [(u32, &str); 3] =
     [(12, "Q4_K"), (13, "Q5_K"), (14, "Q6_K")];
@@ -77,13 +78,18 @@ impl TensorTypes {
     }
 
     /// Where those types run, as an import's refusal reads it. The K quants
-    /// are macOS only (Metal), so that refusal speaks about this Mac rather
-    /// than backends the person may not be using.
+    /// run on Metal, or on the CPU on Linux and Windows, so that refusal
+    /// speaks about this computer rather than backends the person may not be
+    /// using.
     pub(crate) const fn platform(self) -> &'static str {
-        if self.k_quants {
+        if !self.k_quants && cfg!(target_os = "macos") {
+            "on Metal and Vulkan"
+        } else if !self.k_quants {
+            "on this computer"
+        } else if cfg!(target_os = "macos") {
             "on this Mac"
         } else {
-            "on Metal and Vulkan"
+            "on the CPU"
         }
     }
 }

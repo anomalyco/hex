@@ -732,10 +732,31 @@ pub fn api_timestamps() -> bool {
 }
 
 /// Labs › Smaller model files: your own speech model imports may use Q6_K,
-/// Q5_K, or Q4_K weights (macOS, where Metal has their kernels; read where an
-/// import's header is checked and where a saved selection loads).
+/// Q5_K, or Q4_K weights (read where an import's header is checked and where
+/// a saved selection loads). On Linux and Windows only while Speech engine is
+/// CPU ([`k_quants_run_on`]).
 pub fn k_quant_models() -> bool {
-    feature_on(Feature::KQuantModels)
+    feature_on(Feature::KQuantModels) && k_quants_run_here()
+}
+
+/// Labs › Smaller model files is on, but these files can't run until Speech
+/// engine is CPU (Linux and Windows), for the note that says so.
+pub fn k_quants_need_cpu() -> bool {
+    feature_on(Feature::KQuantModels) && !k_quants_run_here()
+}
+
+/// [`k_quants_run_on`] this process's Speech engine; macOS never reads it.
+fn k_quants_run_here() -> bool {
+    cfg!(target_os = "macos")
+        || k_quants_run_on(crate::transcription::local_transcriber::chosen_device())
+}
+
+/// Whether K-quant weights run with Speech engine set to `device`: Metal has
+/// their kernels on macOS, while the Linux and Windows Vulkan builds embed
+/// shaders only for the catalog's types, so there only the CPU runs them
+/// (#3590).
+pub fn k_quants_run_on(device: crate::app_settings::TranscriptionDevice) -> bool {
+    cfg!(target_os = "macos") || device == crate::app_settings::TranscriptionDevice::Cpu
 }
 
 /// The apps YOLO mode sends in (empty: everywhere), or None while off.

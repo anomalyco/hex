@@ -578,12 +578,28 @@ pub(crate) struct Profile {
 }
 
 /// The tensor types this process can run: Labs › Smaller model files adds
-/// the K quants on macOS, where Metal's kernels cover them.
+/// the K quants on macOS, where Metal's kernels cover them, and on Linux and
+/// Windows while Speech engine is CPU.
 pub(crate) fn tensor_types() -> TensorTypes {
     if crate::labs::k_quant_models() {
         TensorTypes::WITH_K_QUANTS
     } else {
         TensorTypes::STANDARD
+    }
+}
+
+/// What else makes a refused K-quant import run: its lab, and on Linux and
+/// Windows the speech engine on the CPU (only that, once the lab is on).
+/// Nothing when the refusal isn't about K quants (`not_k_quants`).
+fn k_quant_hint(not_k_quants: bool, macos: bool, needs_cpu: bool) -> &'static str {
+    if not_k_quants {
+        ""
+    } else if macos {
+        ", or turn on Labs › Smaller model files"
+    } else if needs_cpu {
+        ", or set the speech engine to CPU: hex settings set transcription_device cpu"
+    } else {
+        ", or turn on Labs › Smaller model files and set the speech engine to CPU"
     }
 }
 
@@ -620,9 +636,14 @@ fn profile(header: &GgufHeader, file_name: &str, types: TensorTypes) -> Result<P
     }
     let unsupported = header.unsupported_tensor_types(types);
     if !unsupported.is_empty() {
+        let k_quant_lab = k_quant_hint(
+            types.k_quants || !header.uses_k_quants(),
+            cfg!(target_os = "macos"),
+            crate::labs::k_quants_need_cpu(),
+        );
         bail!(
             "it has {} tensors; Hex runs only {} weights {}. \
-             Quantize it to Q8_0 with transcribe-quantize",
+             Quantize it to Q8_0 with transcribe-quantize{k_quant_lab}",
             unsupported.join(", "),
             types.names(),
             types.platform()
@@ -1747,7 +1768,10 @@ mod tests {
         let refused = reason(quantized.clone(), TensorTypes::STANDARD);
         assert!(refused.contains("Q4_K (1) tensors"), "{refused}");
         assert!(
-            refused.contains("Hex runs only F32, F16, and Q8_0 weights on Metal and Vulkan"),
+            refused.contains(&format!(
+                "Hex runs only F32, F16, and Q8_0 weights {}",
+                TensorTypes::STANDARD.platform()
+            )),
             "{refused}"
         );
         // Labs › Smaller model files runs the K quants, so the same header
@@ -1859,5 +1883,25 @@ mod tests {
         assert!(!is_registered(id));
         super::super::models::set_test_models_dir(None);
         fs::remove_dir_all(models).unwrap();
+    }
+
+    /// On Linux and Windows a refused K-quant import names only what is
+    /// still missing: the lab and the CPU engine, or just the engine once
+    /// the lab is on (#3590).
+    #[test]
+    fn a_k_quant_refusal_names_only_what_is_missing() {
+        assert_eq!(k_quant_hint(true, false, true), "");
+        assert_eq!(
+            k_quant_hint(false, true, false),
+            ", or turn on Labs › Smaller model files"
+        );
+        let both = k_quant_hint(false, false, false);
+        assert!(
+            both.contains("Labs › Smaller model files") && both.contains("CPU"),
+            "{both}"
+        );
+        let engine = k_quant_hint(false, false, true);
+        assert!(!engine.contains("Labs"), "{engine}");
+        assert!(engine.contains("set the speech engine to CPU"), "{engine}");
     }
 }

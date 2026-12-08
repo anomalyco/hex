@@ -333,7 +333,15 @@ pub(super) fn human_status(report: &StatusReport) -> String {
         let reason = match fallback.reason {
             FallbackReason::Missing => "it is missing",
             FallbackReason::Changed => "it changed since it was added",
-            FallbackReason::LabsOff => "its Labs toggle is off",
+            FallbackReason::LabsOff => labs_off_reason(
+                matches!(
+                    model.id.parse(),
+                    Ok(crate::transcription::models::TranscriptionModelId::Custom(
+                        _
+                    ))
+                ),
+                crate::labs::k_quants_need_cpu(),
+            ),
         };
         model_line.push_str(&format!(
             "; using {} ({}) because {reason}",
@@ -439,5 +447,34 @@ fn backend_name(kind: &str) -> String {
                 None => "Unknown".into(),
             }
         }
+    }
+}
+
+/// Why a saved model behind a Labs toggle can't run: an import's toggle may
+/// already be on while Linux and Windows still need the speech engine on the
+/// CPU for its K-quant weights (#3590).
+fn labs_off_reason(import: bool, needs_cpu: bool) -> &'static str {
+    if import && needs_cpu {
+        "it runs only with the speech engine on the CPU (hex settings set transcription_device cpu)"
+    } else {
+        "its Labs toggle is off"
+    }
+}
+
+#[cfg(test)]
+mod labs_off_tests {
+    /// An import whose lab is on but whose engine isn't the CPU says so,
+    /// rather than that its toggle is off (#3590).
+    #[test]
+    fn a_k_quant_import_waiting_on_the_cpu_says_so() {
+        assert_eq!(
+            super::labs_off_reason(false, true),
+            "its Labs toggle is off"
+        );
+        assert_eq!(
+            super::labs_off_reason(true, false),
+            "its Labs toggle is off"
+        );
+        assert!(super::labs_off_reason(true, true).contains("speech engine on the CPU"));
     }
 }

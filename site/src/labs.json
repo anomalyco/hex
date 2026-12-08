@@ -456,7 +456,9 @@
       "groupTitle": "Models",
       "id": "k-quant-models",
       "oses": [
-        "macos"
+        "macos",
+        "windows",
+        "linux"
       ],
       "summary": "Add your own speech model files saved in smaller formats (Q6_K, Q5_K, or Q4_K). They take less space, but Hex hasn't checked them, so accuracy may vary.",
       "title": "Smaller model files"

@@ -101,6 +101,23 @@ impl LaunchNote {
 }
 
 impl AppSettings {
+    /// The saved Speech engine (`transcription_device`), read without
+    /// loading, normalizing, or writing anything else, for a command that
+    /// never loads settings (`hex model import`). Auto when unreadable.
+    pub fn saved_transcription_device() -> super::TranscriptionDevice {
+        #[derive(Deserialize)]
+        struct File {
+            #[serde(default)]
+            transcription_device: super::TranscriptionDevice,
+        }
+        path()
+            .ok()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|data| serde_json::from_slice::<File>(&data).ok())
+            .map(|file| file.transcription_device)
+            .unwrap_or_default()
+    }
+
     /// Launch stays available even when the data folder itself cannot be
     /// resolved. Invalid settings are recovered by `load_from` in place.
     pub(crate) fn load_for_launch() -> LaunchLoad {
