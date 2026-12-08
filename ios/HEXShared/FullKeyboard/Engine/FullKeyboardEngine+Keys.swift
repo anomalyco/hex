@@ -51,19 +51,26 @@ extension FullKeyboardEngine {
               let pitch = autocorrect.decoderKeys?.pitch, pitch.width > 0, pitch.height > 0 else { return nil }
         let spread = TypingDecoder.Parameters()
         let sx = pitch.width * CGFloat(spread.sigmaX), sy = pitch.height * CGFloat(spread.sigmaY)
-        func cost(_ key: KeyboardKey) -> Double {
-            let offset = Self.letter(of: key).flatMap { hitOffsets[$0] } ?? .zero
+        func cost(_ key: KeyboardKey, shifted: Bool) -> Double {
+            let offset = shifted ? (Self.letter(of: key).flatMap { hitOffsets[$0] } ?? .zero) : .zero
             let dx = (point.x - key.frame.midX - Self.hitShrink * offset.dx) / sx
             let dy = (point.y - key.frame.midY - Self.hitShrink * offset.dy) / sy
             return Double(0.5 * (dx * dx + dy * dy))
         }
+        let personalStock = cost(stock, shifted: true)
+        let stockStock = cost(stock, shifted: false)
         var best = stock
-        var bestCost = cost(stock) - Self.hitMargin
+        var bestCost = personalStock - Self.hitMargin
         for other in layout.keys where other.kind != stock.kind && Self.letter(of: other) != nil {
             let dx = max(other.hitFrame.minX - point.x, 0, point.x - other.hitFrame.maxX)
             let dy = max(other.hitFrame.minY - point.y, 0, point.y - other.hitFrame.maxY)
             guard dx <= Self.hitReach * pitch.width, dy <= Self.hitReach * pitch.height else { continue }
-            let fit = cost(other)
+            let fit = cost(other, shifted: true)
+            // On staggered rows a corner of `stock`'s flat hitFrame can already sit closer to
+            // `other`'s unshifted centre (e.g. `i`'s lower-left corner vs `j`). Compare against
+            // any pre-existing stock advantage so zero/irrelevant offsets never move a border.
+            let stockAdvantage = max(0, stockStock - cost(other, shifted: false))
+            guard personalStock - fit > stockAdvantage + Self.hitMargin else { continue }
             if fit < bestCost {
                 best = other
                 bestCost = fit
