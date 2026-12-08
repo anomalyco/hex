@@ -113,13 +113,10 @@ fn ends_sentence(prefix: &str) -> bool {
     if prefix.trim_end().ends_with(['\n', '\r']) {
         return true;
     }
-    prefix
-        .trim_end()
-        .trim_end_matches(CLOSERS)
-        .ends_with([
-            '.', '?', '!', '\u{3002}', '\u{ff1f}', '\u{ff01}', '\u{2026}', ':', ';', '\u{ff1a}',
-            '\u{ff1b}',
-        ])
+    prefix.trim_end().trim_end_matches(CLOSERS).ends_with([
+        '.', '?', '!', '\u{3002}', '\u{ff1f}', '\u{ff01}', '\u{2026}', ':', ';', '\u{ff1a}',
+        '\u{ff1b}',
+    ])
 }
 
 /// The leading word of `text` (which starts with a letter): letters and
