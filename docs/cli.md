@@ -238,6 +238,16 @@ hex of its blob>` `(not tested by Hex)`, and `model use` with that id checks it
 in full and uses it where it is. `remove` deletes a downloaded catalog model
 (or Hex's copy of an import) as the picker's Delete does, and refuses the
 selected model; on a found file it only forgets it (see [Speech models](../README.md#speech-models)).
+`model list --json` also gives each model `supports_language_detection`
+(it offers `auto`), `accepts_language_hint` (whether the selected language
+reaches transcription; `false` for models that transcribe every language they
+know whatever is selected), `realtime` (seconds of speech per second of
+transcription, `~33x` → `33`; `null` where Hex has no figure, as for imports),
+and `architecture` (`parakeet`, `whisper`, `qwen3_asr`, `cohere_asr`,
+`cohere_v2`, `gigaam`, `sensevoice`, or `granite_speech5_ctc`). A found file
+Hex hasn't checked reports `null` for the first three and the architecture its
+header declares. All four are optional, so a reply from an older Hex reads
+without them.
 
 `model use` switches only to a downloaded model and checks it on disk; it never
 downloads or repairs one (`model install` does). It keeps that model's own
@@ -560,7 +570,9 @@ Replies are tagged by `status`:
   "kind": "bool", "writable": true, "about": "Play recording and error tones"}]}
 {"version": 6, "status": "models", "models": [{"id": "parakeet_v3", "name": "…",
   "languages": ["en", "…"], "size": "…", "installed": true, "selected": true,
-  "streams": true, "vocabulary": "bias", "supports_recognition_hints": false}]}
+  "streams": true, "vocabulary": "bias", "supports_recognition_hints": false,
+  "source": "hex", "supports_language_detection": true, "accepts_language_hint": false,
+  "realtime": 33.0, "architecture": "parakeet"}]}
 {"version": 6, "status": "vocabulary", "entries": [{"term": "OpenCode",
   "sounds_like": ["open code"]}, {"term": "Rune"}]}
 {"version": 6, "status": "scrawl-capture", "changed": true, "state": "idle",
