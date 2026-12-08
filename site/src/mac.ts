@@ -140,6 +140,6 @@ ${COPY_SCRIPT}`
       },
     },
     body,
-    { crumb: { href: MAC_PATH, label: "Mac" }, style: STYLE },
+    { style: STYLE },
   )
 }

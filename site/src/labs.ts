@@ -3,6 +3,7 @@
 // registry (src/labs/web.rs in the app), so a lab's title, line, group, and
 // OSes are never copied by hand; scripts/labs.ts writes the pages at build.
 import { DEV_DOWNLOAD_PATH, withBase } from "./base"
+import { siteFooter } from "./footer"
 import { ANOMALY_NAV } from "./nav"
 
 export type Os = "macos" | "windows" | "linux"
@@ -84,7 +85,6 @@ export function cardVersion(lab: Lab): string {
 export const cardPath = (lab: Lab) => withBase(`/labs/${lab.id}.png?v=${cardVersion(lab)}`)
 export const INDEX_PATH = withBase("/labs")
 export const INDEX_CARD_PATH = withBase("/labs.png")
-const LABS = { crumb: { href: INDEX_PATH, label: "Labs" } }
 
 const STYLE = `
 :root { color-scheme: only dark; }
@@ -97,22 +97,23 @@ html { background: #070707; }
 @media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
 body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 50% -10%, rgba(255,255,255,0.06), transparent 520px), #070707; color: #f2f2ef; font: 16px/1.55 Inter, ui-sans-serif, system-ui, sans-serif; font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01"; -webkit-font-smoothing: antialiased; }
 a { color: inherit; }
-header { max-width: 720px; min-height: 60px; margin: 0 auto; padding: 28px 24px 0; display: flex; align-items: center; gap: 10px; font-weight: 600; }
-header a { text-decoration: none; display: inline-flex; align-items: center; gap: 10px; }
-header svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 4.5; stroke-linecap: round; stroke-linejoin: round; }
-header svg .core { fill: currentColor; stroke: none; }
-header .crumb { color: #8a8b90; font-weight: 500; }
-/* The Anomaly rule: the A's top-left corner is 24 px from the window's, outside
-   this 720 px column. The header's row (nav and crumb) moves together; the
-   page below keeps its place. */
-header > .anomaly-nav, header > .crumb { position: relative; top: -6.5px; left: calc(-0.5px - max(0px, (100vw - 720px) / 2)); }
-header > .anomaly-github { position: relative; top: -6.5px; left: calc(max(0px, (100vw - 720px) / 2) - 3.5px); margin-left: auto; }
+/* The landing page's header, on a static page: the A at the window's top-left
+   and the GitHub mark at its top-right, per the Anomaly placement rule
+   (23.5 px and 27.5 px at 641 px and wider, 16 px and 18 px at 640 px and
+   narrower). The header spans the window, so nothing has to cancel a column. */
+.header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; width: 100%; padding: 23.5px 27.5px 24px 23.5px; }
+.header__brand { display: flex; align-items: center; }
+/* The mark's centre is on the A's: 27.5 px from the top, 4 px under the A's. */
+.header__tools { display: flex; align-items: center; gap: 1rem; margin-top: 4px; }
 @media (max-width: 40rem) {
-  header > .anomaly-nav, header > .crumb { top: -16px; left: -8px; }
-  header > .anomaly-github { top: -16px; left: 8px; }
-  header > .anomaly-nav { --anomaly-h: 24px; }
+  .header { padding: 16px 16px 24px 16px; }
+  .header__tools { margin-top: 2px; }
+  .header .anomaly-nav { --anomaly-h: 24px; }
 }
 main { max-width: 720px; margin: 0 auto; padding: 72px 24px 96px; }
+/* A page that starts with an eyebrow puts its title on the same line as a page
+   that starts with its title: the eyebrow takes the first 14 + 21.7 px of it. */
+main.main--eyebrow { padding-top: 36.3px; }
 .eyebrow { margin: 0 0 14px; color: #8a8b90; font-size: 14px; font-weight: 500; letter-spacing: 0.01em; }
 h1 { margin: 0; font-size: clamp(40px, 8vw, 64px); font-weight: 600; letter-spacing: -0.035em; line-height: 1.04; text-wrap: balance; }
 .summary { margin: 18px 0 0; color: #b4b5ba; font-size: 20px; line-height: 1.45; max-width: 32em; text-wrap: pretty; }
@@ -152,6 +153,9 @@ function head(origin: string, meta: Meta, style: string): string {
     `<meta name="viewport" content="width=device-width, initial-scale=1">`,
     `<meta name="theme-color" content="#070707">`,
     `<meta name="color-scheme" content="dark">`,
+    // As on the landing page: hold the first frame (and the transition's new
+    // snapshot) until the header's markup is parsed.
+    `<link rel="expect" href="#header" blocking="render">`,
     `<title>${escape(meta.title)}</title>`,
     `<meta name="description" content="${escape(meta.description)}">`,
     `<link rel="canonical" href="${escape(url)}">`,
@@ -176,6 +180,9 @@ function head(origin: string, meta: Meta, style: string): string {
     `<link rel="icon" type="image/png" sizes="32x32" href="/hex/favicon-32.png?v=20261208b" media="(prefers-color-scheme: light)">`,
     `<link rel="icon" type="image/png" sizes="32x32" href="/hex/favicon-32-dark.png?v=20261208b" media="(prefers-color-scheme: dark)">`,
     `<link rel="stylesheet" href="${withBase("/brand/anomaly-nav/anomaly-nav.css")}">`,
+    `<link rel="stylesheet" href="${withBase("/site-footer.css")}">`,
+    // Warm the landing page, so going back to it is as quick as the switch.
+    `<link rel="prefetch" href="${withBase("/")}">`,
     `<script src="${withBase("/brand/anomaly-nav/anomaly-nav.js")}" defer></script>`,
     ...(meta.jsonLd === undefined ? [] : [`<script type="application/ld+json">${JSON.stringify(meta.jsonLd)}</script>`]),
     `<style>${STYLE}${style}</style>`,
@@ -183,19 +190,24 @@ function head(origin: string, meta: Meta, style: string): string {
   return tags.join("\n")
 }
 
-// A static page in the Labs pages' look: the Hex mark and a crumb, then the body.
-// The iPhone pages (src/iphone.ts) use it too, with their own crumb and styles.
-export function shell(origin: string, meta: Meta, body: string, page: { crumb: { href: string; label: string }; style?: string } = LABS): string {
+// A static page in the Labs pages' look: the landing page's header (the A, the
+// lockup, the GitHub mark), the body, then the one shared footer (src/footer.ts).
+// The iPhone pages (src/iphone.ts) use it too, with their own styles.
+export function shell(origin: string, meta: Meta, body: string, page: { style?: string } = {}): string {
   return `<!doctype html>
 <html lang="en">
 <head>
 ${head(origin, meta, page.style ?? "")}
 </head>
 <body>
-<header>${ANOMALY_NAV}<span class="crumb">/</span><a class="crumb" href="${page.crumb.href}">${escape(page.crumb.label)}</a><a class="anomaly-github" href="https://github.com/anomalyco/hex" aria-label="Hex on GitHub"><span style="--anomaly-github:url(${withBase("/brand/anomaly-nav/svg/github.svg")})" aria-hidden="true"></span></a></header>
-<main>
+<header class="header" id="header">
+<div class="header__brand">${ANOMALY_NAV}</div>
+<div class="header__tools"><a class="anomaly-github" href="https://github.com/anomalyco/hex" aria-label="Hex on GitHub"><span style="--anomaly-github:url(${withBase("/brand/anomaly-nav/svg/github.svg")})" aria-hidden="true"></span></a></div>
+</header>
+<main${body.slice(0, body.indexOf("<h1")).includes('class="eyebrow"') ? ' class="main--eyebrow"' : ""}>
 ${body}
 </main>
+${siteFooter(meta.url)}
 </body>
 </html>
 `

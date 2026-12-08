@@ -138,6 +138,6 @@ ${COPY_SCRIPT}`
       },
     },
     body,
-    { crumb: { href: WINDOWS_PATH, label: "Windows" }, style: STYLE },
+    { style: STYLE },
   )
 }

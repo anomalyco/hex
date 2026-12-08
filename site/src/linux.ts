@@ -168,6 +168,6 @@ ${COPY_SCRIPT}`
       },
     },
     body,
-    { crumb: { href: LINUX_PATH, label: "Linux" }, style: STYLE },
+    { style: STYLE },
   )
 }

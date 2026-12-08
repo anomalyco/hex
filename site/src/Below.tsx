@@ -4,7 +4,7 @@
 // index.html's FAQPage carries the same questions and answers (seo.test.ts).
 import type { ReactNode } from "react"
 import { withBase } from "./base"
-import signature from "./footer-signature.svg"
+import { siteFooter } from "./footer"
 
 const FACTS = [
   { term: "Open source", detail: "MIT licensed" },
@@ -124,31 +124,7 @@ export default function Below() {
         </section>
       </section>
 
-      <footer className="site-footer">
-        <nav className="site-footer__links" aria-label="More about Hex">
-          <a href={withBase("/changelog")}>Changelog</a>
-          <a href={withBase("/meetings/")}>Meetings</a>
-          <a href={withBase("/mcp")}>MCP</a>
-          <a href={withBase("/mac")}>Mac</a>
-          <a href={withBase("/windows")}>Windows</a>
-          <a href={withBase("/linux")}>Linux</a>
-          <a href={withBase("/iphone")}>iOS</a>
-          <a href={withBase("/android")}>Android</a>
-          <a href="https://github.com/anomalyco/hex">GitHub</a>
-          <a href={withBase("/llms.txt")}>llms.txt</a>
-        </nav>
-        <nav className="site-footer__links site-footer__links--compare" aria-label="Compare Hex">
-          <a href={withBase("/vs-wispr-flow")}>Hex vs Wispr Flow</a>
-          <a href={withBase("/vs-superwhisper")}>Hex vs Superwhisper</a>
-          <a href={withBase("/vs-granola")}>Hex vs Granola</a>
-        </nav>
-        <div className="copyright">
-          <img src={signature} alt="" aria-hidden="true" width={163} height={64} />
-          <p>
-            ©2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.
-          </p>
-        </div>
-      </footer>
+      <div className="site-footer-host" dangerouslySetInnerHTML={{ __html: siteFooter() }} />
     </>
   )
 }

@@ -1,0 +1,79 @@
+// Every page the site builds carries the landing page's header and the one
+// shared footer (src/nav.ts, src/footer.ts), exactly once each. The page
+// writers hand back their HTML, so this covers the home page, the comparison
+// and platform pages, the Labs pages, the changelog, MCP, and the phone pages
+// without a build.
+import { expect, test } from "bun:test"
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import { CHANGELOG_PATH, releasesFrom, renderChangelog } from "./src/changelog"
+import { COMPARISONS, renderComparison } from "./src/compare"
+import { siteFooter } from "./src/footer"
+import { ANDROID_PATH, IPHONE_PATH, PRIVACY_PATH, renderAndroid, renderIphone, renderPrivacy } from "./src/iphone"
+import { INDEX_PATH, type Lab, renderIndex, renderLab, pagePath } from "./src/labs"
+import { LINUX_PATH, renderLinux } from "./src/linux"
+import { MAC_PATH, renderMac } from "./src/mac"
+import { renderMcp } from "./src/mcp"
+import { finishMeetings } from "./src/meetings-page"
+import { ANOMALY_NAV } from "./src/nav"
+import { render } from "./src/prerender"
+import { renderWindows, WINDOWS_PATH } from "./src/windows"
+import catalog from "./src/labs.json"
+
+const ORIGIN = "https://anoma.ly/hex"
+const root = import.meta.dirname
+const labs = catalog.labs as Lab[]
+const notes = join(root, "..", "docs/releases")
+const releases = releasesFrom(readdirSync(notes).map((name) => ({ name, text: readFileSync(join(notes, name), "utf8") })))
+const INSTALL = { command: "sh", deb: "hex.deb", rpm: "hex.rpm", nix: "nix", aur: "hex-bin" }
+const read = (path: string) => readFileSync(join(root, path), "utf8")
+
+// Path → the page's HTML. The home page's header and CSS link are in its
+// index.html around the React root, so it is checked against that file.
+const STATIC: [string, string][] = [
+  ...COMPARISONS.map((comparison): [string, string] => [comparison.path, renderComparison(comparison, ORIGIN)]),
+  [MAC_PATH, renderMac(ORIGIN, { dmg: "hex.dmg", homebrew: "brew install hex" })],
+  [WINDOWS_PATH, renderWindows(ORIGIN, { x64: "hex-setup.exe", arm64: "hex-arm64.exe", command: "install.ps1" })],
+  [LINUX_PATH, renderLinux(ORIGIN, INSTALL)],
+  [CHANGELOG_PATH, renderChangelog(releases, ORIGIN)],
+  ["/hex/mcp", renderMcp(ORIGIN)],
+  [IPHONE_PATH, renderIphone(ORIGIN)],
+  [ANDROID_PATH, renderAndroid(ORIGIN)],
+  [PRIVACY_PATH, renderPrivacy(ORIGIN)],
+  [INDEX_PATH, renderIndex(labs, ORIGIN)],
+  [pagePath(labs[0]), renderLab(labs[0], { dev: true }, ORIGIN)],
+]
+const HOME = render()
+// The showcase's own header is the Meetings page's (another agent's); only its
+// footer is this repository's one.
+const MEETINGS = finishMeetings(read("./public/meetings/index.html"), ORIGIN)
+
+test("every generated page carries the shared header and footer exactly once", () => {
+  for (const [path, html] of STATIC) {
+    expect({ path, nav: html.split(ANOMALY_NAV).length - 1 }).toEqual({ path, nav: 1 })
+    expect({ path, github: html.split('class="anomaly-github"').length - 1 }).toEqual({ path, github: 1 })
+    expect({ path, footer: html.split(siteFooter(path)).length - 1 }).toEqual({ path, footer: 1 })
+    expect({ path, crumb: html.includes('class="crumb"') }).toEqual({ path, crumb: false })
+    // The footer marks the page you are on, when it lists it.
+    if (path === MAC_PATH) expect(html).toContain('<a href="/hex/mac" aria-current="page">Mac</a>')
+    if (path === CHANGELOG_PATH) expect(html).toContain('<a href="/hex/changelog" aria-current="page">Changelog</a>')
+  }
+  expect(HOME.split(ANOMALY_NAV).length - 1).toBe(1)
+  expect(HOME.split(siteFooter()).length - 1).toBe(1)
+  expect(HOME).not.toContain('aria-current="page">Changelog')
+  expect(MEETINGS.split('<nav class="anomaly-nav"').length - 1).toBe(1)
+  expect(MEETINGS.split('class="anomaly-github"').length - 1).toBe(1)
+  expect(MEETINGS.split(siteFooter("/hex/meetings/")).length - 1).toBe(1)
+  expect(MEETINGS).toContain('<a href="/hex/meetings/" aria-current="page">Meetings</a>')
+})
+
+test("the header's and footer's stylesheets load once on every page", () => {
+  for (const [path, html] of STATIC) {
+    expect({ path, footerCss: html.split('<link rel="stylesheet" href="/hex/site-footer.css">').length - 1 }).toEqual({ path, footerCss: 1 })
+    expect({ path, kit: html.split('<link rel="stylesheet" href="/hex/brand/anomaly-nav/anomaly-nav.css">').length - 1 }).toEqual({ path, kit: 1 })
+  }
+  expect(MEETINGS.split('<link rel="stylesheet" href="/hex/site-footer.css">').length - 1).toBe(1)
+  // The home page loads both from index.html, around the React root.
+  expect(read("./index.html")).toContain('<link rel="stylesheet" href="%BASE_URL%site-footer.css" />')
+  expect(read("./index.html")).toContain('<link rel="stylesheet" href="/brand/anomaly-nav/anomaly-nav.css" />')
+})

@@ -279,5 +279,5 @@ ${COPY_SCRIPT}`
     imageAlt: "Hex MCP: your agent can read your meetings.",
     jsonLd: OPENCODE_JSONLD,
   }
-  return shell(origin, meta, body, { crumb: { href: MCP_PATH, label: "MCP" }, style: STYLE })
+  return shell(origin, meta, body, { style: STYLE })
 }

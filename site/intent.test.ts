@@ -175,9 +175,11 @@ test("the landing page's footer and the agent files link every new page", () => 
     const body = read(file)
     for (const page of PAGES) expect(body).toContain(`https://anoma.ly${page}`)
   }
-  // Every page links every other at its foot.
+  // Every page links every other in its "about" section (the shared footer
+  // below it links them too, so measure only the section).
   for (const page of [...COMPARISONS.map((comparison) => renderComparison(comparison, ORIGIN)), renderLinux(ORIGIN, INSTALL), renderWindows(ORIGIN, WINDOWS_INSTALL), renderMac(ORIGIN, MAC_INSTALL)]) {
-    const about = page.slice(page.indexOf('<section class="about">'))
+    const start = page.indexOf('<section class="about">')
+    const about = page.slice(start, page.indexOf("</section>", start))
     expect(about.match(/<a href="\/hex\/(mac|windows|linux|vs-[a-z-]+)"/g)?.length).toBe(PAGES.length - 1)
   }
   expect(read("./scripts/build.ts")).toContain("scripts/pages.ts")

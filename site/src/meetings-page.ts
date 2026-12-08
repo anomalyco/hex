@@ -7,6 +7,7 @@
 // and summaries come from Apple Intelligence on a Mac and from OpenCode, only
 // when turned on, elsewhere.
 import { withBase } from "./base"
+import { siteFooter } from "./footer"
 import { faqPage, hexApp, MONO, type Question } from "./intent"
 import { escape } from "./labs"
 
@@ -135,8 +136,10 @@ export function meetingsJsonLd(origin: string): string {
   return `<script type="application/ld+json">${JSON.stringify(graph)}</script>`
 }
 
-// The built page: the search title and description, the structured data, and
-// the section above the showcase's footer.
+// The built page: the search title and description, the structured data, the
+// section above the footer, and the site's one footer (src/footer.ts) in place
+// of the showcase's own, which held only the Anomaly signature. The page's
+// header stays the other agent's.
 export function finishMeetings(html: string, origin: string): string {
   const footer = '<footer class="site-footer">'
   for (const [what, found] of [
@@ -149,6 +152,6 @@ export function finishMeetings(html: string, origin: string): string {
   return html
     .replace(/<title>[^<]*<\/title>/, `<title>${escape(MEETINGS_TITLE)}</title>`)
     .replace(/<meta name="description" content="[^"]*">/, `<meta name="description" content="${escape(MEETINGS_DESCRIPTION)}">`)
-    .replace("</head>", `${meetingsJsonLd(origin)}\n</head>`)
-    .replace(footer, `${meetingsDetails()}${footer}`)
+    .replace("</head>", `<link rel="stylesheet" href="${withBase("/site-footer.css")}">\n${meetingsJsonLd(origin)}\n</head>`)
+    .replace(/<footer class="site-footer">[\s\S]*?<\/footer>/, `${meetingsDetails()}${siteFooter(withBase("/meetings/"))}`)
 }

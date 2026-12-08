@@ -779,8 +779,6 @@ button.download:hover {
   font-size: 1rem;
 }
 
-/* The Anomaly copyright, as on opentunnel.xyz and the OpenCode console: the signature sits faintly behind the line. */
-
 /* Below the hero: one spec sheet and the questions, on the install stack's
    width, hairlines, and text spine (.stack, 1.1rem). It sits outside .page so
    the TV show's canvas stays one viewport tall. */
@@ -809,8 +807,7 @@ button.download:hover {
   color: #f2f2ef;
 }
 
-.details a:focus-visible,
-.site-footer a:focus-visible {
+.details a:focus-visible {
   border-radius: 0.2rem;
   outline: 2px solid #a9b9ff;
   outline-offset: 3px;
@@ -1021,81 +1018,8 @@ button.download:hover {
   }
 }
 
-/* The footer keeps the sheet's width: its links span the text spine. */
-.site-footer {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 1.75rem;
-  width: min(100% - 2.5rem, 42.5rem);
-  margin: 0 auto;
-  padding: 2.25rem 1.1rem 4rem;
-}
-
-.site-footer__links {
-  display: flex;
-  width: 100%;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0.5rem 1.25rem;
-  color: #909090;
-  font-size: 0.8125rem;
-  line-height: 1.5rem;
-}
-
-.site-footer__links a {
-  color: inherit;
-  text-decoration: none;
-  transition: color 160ms ease;
-}
-
-.site-footer__links a:hover {
-  color: #f2f2ef;
-}
-
-/* The comparisons sit under the main links, quieter and centered. */
-.site-footer__links--compare {
-  justify-content: center;
-  gap: 0.5rem 1.75rem;
-  margin-top: -1rem;
-  color: #6f6f6f;
-}
-
-@media (max-width: 34rem) {
-  .site-footer__links {
-    justify-content: center;
-  }
-}
-
-.copyright {
-  position: relative;
-  color: #909090;
-  font-size: 0.8125rem;
-  line-height: 1.5rem;
-}
-
-.copyright img {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  pointer-events: none;
-}
-
-.copyright p {
-  position: relative;
-  margin: 0;
-}
-
-.copyright a {
-  color: inherit;
-  text-decoration: underline rgba(255, 255, 255, 0.2);
-  text-underline-offset: 2px;
-}
-
-.copyright a:hover {
-  color: #f2f2ef;
-}
+/* The footer's rules live in public/site-footer.css, so the landing page and
+   every static page share one copy (src/footer.ts builds its markup). */
 
 @media (max-width: 39rem) {
   .hero {

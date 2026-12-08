@@ -1,0 +1,41 @@
+// The site footer, one copy for the landing page (Below.tsx, which renders this
+// string) and every static page (the labs.ts shell): the row of pages, the
+// comparisons, and the Anomaly signature. Its CSS is
+// public/site-footer.css, so the markup and the styles cannot drift.
+//
+// The link to the page you are on takes aria-current="page"; pass the page's
+// site path (`/hex/mac`) or nothing on the landing page.
+import { withBase } from "./base"
+
+// The home page's list, in its order and its words. GitHub leaves the site;
+// llms.txt is a text file beside the pages.
+const LINKS: [label: string, href: string][] = [
+  ["Changelog", "/changelog"],
+  ["Meetings", "/meetings/"],
+  ["MCP", "/mcp"],
+  ["Mac", "/mac"],
+  ["Windows", "/windows"],
+  ["Linux", "/linux"],
+  ["iOS", "/iphone"],
+  ["Android", "/android"],
+  ["GitHub", "https://github.com/anomalyco/hex"],
+  ["llms.txt", "/llms.txt"],
+]
+
+const COMPARISONS: [label: string, href: string][] = [
+  ["Hex vs Wispr Flow", "/vs-wispr-flow"],
+  ["Hex vs Superwhisper", "/vs-superwhisper"],
+  ["Hex vs Granola", "/vs-granola"],
+]
+
+function link([label, href]: [string, string], page: string | undefined): string {
+  const target = href.startsWith("https://") ? href : withBase(href)
+  const current = target === page ? ' aria-current="page"' : ""
+  return `<a href="${target}"${current}>${label}</a>`
+}
+
+export function siteFooter(page?: string): string {
+  const links = LINKS.map((entry) => link(entry, page)).join("")
+  const comparisons = COMPARISONS.map((entry) => link(entry, page)).join("")
+  return `<footer class="site-footer"><nav class="site-footer__links" aria-label="More about Hex">${links}</nav><nav class="site-footer__links site-footer__links--compare" aria-label="Compare Hex">${comparisons}</nav><div class="copyright"><img src="${withBase("/footer-signature.svg")}" alt="" aria-hidden="true" width="163" height="64"><p>©2026 <a href="https://anoma.ly">Anomaly</a>. All rights reserved.</p></div></footer>`
+}

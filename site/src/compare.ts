@@ -272,6 +272,6 @@ ${about(comparison.path)}
       },
     },
     body,
-    { crumb: { href: comparison.path, label: `vs ${comparison.name}` }, style: STYLE },
+    { style: STYLE },
   )
 }

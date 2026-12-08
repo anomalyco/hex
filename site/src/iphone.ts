@@ -39,8 +39,6 @@ const ANDROID_BUILDS = "https://github.com/anomalyco/hex/blob/android-preview/RE
 const SECURITY = "https://github.com/anomalyco/hex/security/advisories/new"
 const SOURCE = "https://github.com/anomalyco/hex/tree/dev/android"
 
-const IPHONE = { crumb: { href: IPHONE_PATH, label: "iPhone" } }
-const ANDROID = { crumb: { href: ANDROID_PATH, label: "Android" } }
 
 // Long-form copy: section headings, lists, and questions, below the Labs
 // pages' title and line.
@@ -119,7 +117,7 @@ export function renderIphone(origin: string): string {
       imageAlt: "Hex for iPhone: a keyboard you talk to.",
     },
     body,
-    { ...IPHONE, style: PROSE },
+    { style: PROSE },
   )
 }
 
@@ -190,7 +188,7 @@ export function renderAndroid(origin: string): string {
       imageAlt: "Hex for Android: a keyboard you talk to.",
     },
     body,
-    { ...ANDROID, style: PROSE },
+    { style: PROSE },
   )
 }
 
@@ -284,6 +282,6 @@ export function renderPrivacy(origin: string): string {
       imageAlt: "Hex for iPhone privacy policy: what you say and type stays on your iPhone.",
     },
     body,
-    { ...IPHONE, style: PROSE },
+    { style: PROSE },
   )
 }
