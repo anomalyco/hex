@@ -55,9 +55,9 @@ strip = true
 # transcribe.cpp branch so Hex can run the in-house model before it lands on
 # the release branch.
 [patch.crates-io]
-transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "dfe6718423daad95c10b0170e9e65b7327db2ed5" }
-transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "dfe6718423daad95c10b0170e9e65b7327db2ed5" }
-transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "dfe6718423daad95c10b0170e9e65b7327db2ed5" }
+transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "918abdc01deb991c581401bd89f5f6deefa9c0e8" }
+transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "918abdc01deb991c581401bd89f5f6deefa9c0e8" }
+transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "918abdc01deb991c581401bd89f5f6deefa9c0e8" }
 # The crates Rune patches in its own workspace (Rune's README, "Depending on
 # Rune"): a dependency's `[patch]` never reaches the workspace that depends on
 # it, and without these Hex builds against stock winit, sctk-adwaita,
