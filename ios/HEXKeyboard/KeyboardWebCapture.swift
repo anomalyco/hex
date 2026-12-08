@@ -1,4 +1,3 @@
-import AVFAudio
 import Foundation
 import UIKit
 import WebKit
@@ -72,48 +71,6 @@ struct WarmStartTimeline {
             return true
         }
         return now - sentAt > 10
-    }
-}
-
-/// 16-bit mono PCM chunks from the page, written as a WAV file on a serial background queue.
-final class KeyboardPCMFile: @unchecked Sendable {
-    private static let writerQueue = DispatchQueue(label: "anomaly.hex.keyboard.pcm-writer", qos: .userInitiated)
-    let url: URL
-    private var file: AVAudioFile?
-    private let format: AVAudioFormat
-    private var frames: AVAudioFramePosition = 0
-
-    init(url: URL, sampleRate: Double) throws {
-        self.url = url
-        guard let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: sampleRate, channels: 1, interleaved: true) else {
-            throw CocoaError(.featureUnsupported)
-        }
-        self.format = format
-        file = try AVAudioFile(forWriting: url, settings: format.settings, commonFormat: .pcmFormatInt16, interleaved: true)
-    }
-
-    func append(_ data: Data) {
-        let count = data.count / 2
-        guard count > 0 else { return }
-        Self.writerQueue.async { [self] in
-            guard let file, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else { return }
-            buffer.frameLength = AVAudioFrameCount(count)
-            data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress, let target = buffer.int16ChannelData?[0] else { return }
-                memcpy(target, base, count * 2)
-            }
-            try? file.write(from: buffer)
-            frames += AVAudioFramePosition(count)
-        }
-    }
-
-    var sampleRate: Double { format.sampleRate }
-
-    func close() -> AVAudioFramePosition {
-        Self.writerQueue.sync {
-            file = nil
-            return frames
-        }
     }
 }
 

@@ -357,7 +357,14 @@ final class KeyboardParakeet {
         try Task.checkCancellation()
         let models = try loadModels(choice)
         try Task.checkCancellation()
-        let manager = AsrManager(config: ASRConfig(parallelChunkConcurrency: 1))
+        // Recordings longer than one 15 s encoder window map the 16 kHz mono PCM16 WAV in place
+        // (`PcmWavLayout`) rather than materializing a whole-recording [Float] buffer.
+        let manager = AsrManager(
+            config: ASRConfig(
+                parallelChunkConcurrency: 1,
+                streamingThreshold: ASRConstants.maxModelSamples
+            )
+        )
         try await manager.loadModels(models)
         return manager
     }
