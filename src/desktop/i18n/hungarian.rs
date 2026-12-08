@@ -333,6 +333,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Paste it anywhere, or click Send to… on the capsule to pick a session", "Illessze be bárhova, vagy kattintson a kapszulán a Küldés ide… elemre egy munkamenet kiválasztásához"),
     ("The capture shortcut is already in use. Change it below before turning captures on.", "A felvétel billentyűparancsa már használatban van. Módosítsa alább, mielőtt bekapcsolja a felvételeket."),
     ("Could not update Annotate:", "Nem sikerült frissíteni az Annotálást:"),
+    ("Dictation model", "Diktálási modell"),
     ("Uses Hex's dictation model", "A Hex diktálási modelljét használja"),
     ("Apple's speech recognizer", "Az Apple beszédfelismerője"),
     ("Video for 7 days", "Videó 7 napig"),

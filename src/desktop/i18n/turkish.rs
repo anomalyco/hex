@@ -333,6 +333,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Paste it anywhere, or click Send to… on the capsule to pick a session", "İstediğiniz yere yapıştırın ya da oturum seçmek için kapsüldeki Gönder… düğmesine tıklayın"),
     ("The capture shortcut is already in use. Change it below before turning captures on.", "Yakalama kısayolu zaten kullanımda. Yakalamaları açmadan önce aşağıdan değiştirin."),
     ("Could not update Annotate:", "Annotate güncellenemedi:"),
+    ("Dictation model", "Dikte modeli"),
     ("Uses Hex's dictation model", "Hex'in dikte modelini kullanır"),
     ("Apple's speech recognizer", "Apple'ın konuşma tanıyıcısı"),
     ("Video for 7 days", "Video 7 gün"),
