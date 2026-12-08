@@ -254,6 +254,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     #[cfg(hex_capture)]
     ("Could not update Annotate:", ["Nie udało się zaktualizować Adnotacji:", "无法更新 Annotate：", "Annotate を更新できませんでした:", "Annotate konnte nicht aktualisiert werden:", "No se pudo actualizar Annotate:", "Не вдалося оновити Annotate:"]),
     #[cfg(hex_capture)]
+    ("Dictation model", ["Model dyktowania", "听写模型", "音声入力モデル", "Diktiermodell", "Modelo de dictado", "Модель диктування"]),
+    #[cfg(hex_capture)]
     ("Uses Hex's dictation model", ["Używa modelu dyktowania Hex", "使用 Hex 的听写模型", "Hex の音声入力モデルを使用", "Verwendet Hex' Diktiermodell", "Usa el modelo de dictado de Hex", "Використовує модель диктування Hex"]),
     #[cfg(hex_capture)]
     ("Apple's speech recognizer", ["Rozpoznawanie mowy Apple", "Apple 语音识别", "Apple の音声認識", "Apples Spracherkennung", "Reconocimiento de voz de Apple", "Розпізнавання мовлення Apple"]),

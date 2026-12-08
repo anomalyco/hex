@@ -338,6 +338,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Paste it anywhere, or click Send to… on the capsule to pick a session", "Вставьте её куда угодно или нажмите «Отправить в…» на капсуле, чтобы выбрать сеанс"),
     ("The capture shortcut is already in use. Change it below before turning captures on.", "Сочетание для захвата уже занято. Измените его ниже, прежде чем включать захват."),
     ("Could not update Annotate:", "Не удалось обновить Annotate:"),
+    ("Dictation model", "Модель диктовки"),
     ("Uses Hex's dictation model", "Использует модель диктовки Hex"),
     ("Apple's speech recognizer", "Распознаватель речи Apple"),
     ("Video for 7 days", "Видео 7 дней"),
