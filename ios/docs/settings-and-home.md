@@ -26,7 +26,7 @@ setup sheet shows (and Hex is active), Home reads the setup state once a second
 keyboard reports Full Access, so a change made with Hex still in front (the keyboard's Allow
 Paste flag in one of Hex's own fields, a keyboard added from Settings beside Hex in iPad
 Split View) shows within a second; on a Settings page it doesn't run. Home's speech model
-card opens Settings › Dictation at Speech model in keyboard; the page opened from Home's
+card opens Settings › Dictation at Speech model; the page opened from Home's
 list starts at the top.
 
 In a wide window (a regular width: the iPhone Duo unfolded, an iPad) Home is two columns
@@ -38,20 +38,21 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
 `ExperimentsSettingsPage`):
 
 - **Dictation:** Style, Dictation language and Translate what I say; under **Formatting**,
-  Lowercase, Format lists, and Spoken punctuation, Numbers as digits and End with a period,
+  Clean up what I say, Lowercase, Format lists, and Spoken punctuation, Numbers as digits and End with a period,
   those three hidden while Style is Verbatim, which ignores them (their values are kept);
   **Live words** (iOS 26 and later): **Off**, **In bar** or **Into field**, one choice
   stored in Show what I say's and Type as I speak's two App Group keys (`LiveDictationMode`:
   Into field when Type as I speak's is on, In bar when only Show what I say's is, Off when
   neither; picking one writes both, so the two together, which 1.0.4 allowed, keep working
-  until another is picked); then Clean up what I say and Custom vocabulary (below the
+  until another is picked); then Custom vocabulary (below the
   switch while it's on: its list, then the **Word replacements** and **Words file** rows,
   and **Undo last import** while an import can still be undone; see
   [dictation.md](dictation.md#word-replacements-and-hex-words-files-settings--dictation--custom-vocabulary));
-  and last Speech model in keyboard, then **Model**: **English** (the
-  default) or **Multilingual** (`SpeechModelChoice`, from Experiments until 2026-11-24, on
-  iPhones with 6 GB or more), with what the picked one means and its status below,
-  Keep mic warm and Microphone.
+  under **Speech model**, **Model**: **Parakeet** (the
+  default) or **Parakeet Ultra** (`SpeechModelChoice`, from Experiments until 2026-11-24, on
+  iPhones with 6 GB or more), with what the picked one means, a footnote while Labs › Cohere
+  Transcribe is on, and Parakeet Ultra's status below, followed by **Use in keyboard** and its
+  status; and under **Microphone**, Keep mic warm and Microphone.
 - **Keyboard:** Keyboard, **Full** (the default) or **Dictation bar** (stored
   as `FullKeyboardSettings.isEnabled`, App Group key `experiments.fullKeyboard`
   from when the full keyboard was an experiment: unset or true is Full, false
@@ -59,36 +60,37 @@ each page's title lined up with its cards' leading edge. An iPhone (compact widt
   an iPad follows the same choice, where until build 117 it always showed the bar), with
   Auto-start (Never, On switch by default, or Always) below it while the dictation bar is
   chosen, and Languages, Hex key and Number row (off by default) while Full is; under
-  **Typing**, only while Full is chosen, Auto-capitalization, Autocorrect (with Spatial
-  autocorrect below it while it's on), Swipe typing, Suggest swear words and Vocabulary (Hex's
-  custom vocabulary list, how many words it holds); under **Feedback**, Key pop-ups (Full
-  only), Animate suggestions (Full only; off, the strip's words fade rather than spring into
-  place), Haptics (the dictation bar uses it too; Strength below it while it's on: Light, the
-  default until you choose, Medium or Strong; choosing one plays a key tick at it), Emoji key,
-  Emoji suggestions (Full only; the strip's emoji, with or without the key) and Clear emoji
-  history while either is on, which asks first; and a field to try the keyboard in.
+  **Typing**, only while Full is chosen, Auto-capitalization, Autocorrect (with Use tap
+  positions below it while it's on), Use sentence context (on until turned off on 6 GB+
+  iPhones, where the app auto-downloads its typing model over Wi-Fi; below it while it is on,
+  or while its model is on the iPhone: where the model stands and Download, Cancel, Try again
+  or Remove; greyed, with "Needs an iPhone with 6 GB of memory or more", where it can't run),
+  Adaptive touch (on until turned off; below it while it is on, its status, Move key tap
+  areas — on until turned off — and Reset touch learning), Swipe typing (with Swipe typing in
+  more languages below it while it's on, on until turned off), Suggest swear words and Custom
+  vocabulary (Hex's custom vocabulary list, how many words it holds); under **Look and feel**,
+  Key pop-ups (Full only), Animate suggestions (Full only; off, the strip's words fade rather
+  than spring into place), Haptics (the dictation bar uses it too; while it's on: Strength —
+  Light, the default until you choose, Medium or Strong; choosing one plays a key tick at it —
+  Trackpad haptics on Full, and Steadier key haptics, both on until turned off); under **Emoji**,
+  Emoji key, Emoji suggestions (Full only; the strip's emoji, with or without the key) and Clear
+  emoji history while either is on, which asks first; and a field to try the keyboard in.
 - **Privacy:** "Everything stays on this iPhone", Learn how I type (what it
   learned below the switch), and under **Advanced**, Record typing logs (off
-  by default) with its Typing logs viewer while it's on; last, under **Feedback**, what
-  Send feedback sends and when (only in a build with a report key).
-- **Labs**, in four groups: **Dictation**: Two-language dictation, Voice isolation and Clean up with Apple Intelligence;
-  **Languages**: Hinglish (Hindi in Latin letters), Greeklish (Greek in Latin letters),
-  Korean keyboard (두벌식), Swipe typing in more languages (on until turned off) and German spatial autocorrect
-  (greyed, its value kept, unless Autocorrect and Spatial autocorrect are on); **Keyboard
-  layout**: Comma and period keys, Dvorak punctuation keys, Quick accents, ABC under the
-  emoji key, Key colors (its Color menu below the switch while it's on) and Join the
-  keyboard when unfolded (only on a foldable iPhone, `FullKeyboardView.isFoldable`);
-  **Typing**: Smart context autocorrect (on until turned off on 6 GB+ iPhones, where the app
-  auto-downloads its typing model over Wi-Fi; below it while it is on, or while its model is
-  on the iPhone: where the model stands and Download, Cancel, Try again or Remove; greyed,
-  with "Needs an iPhone with 6 GB of memory", where it can't run), Adaptive touch (on until
-  turned off; below it while it is on, its status, Shift key targets — on until turned off —
-  and Reset touch learning), Two-thumb selection, Trackpad haptics (on until turned off),
-  Steadier key haptics (on until turned off), Delete swiped words letter by letter, Hide word
-  suggestions, Emoji shortcodes and Learn each language separately. Six Labs switches are on
-  until turned off for new/unset users while preserving any explicit stored off choice:
-  Adaptive touch, Shift key targets, Smart context autocorrect, Swipe typing in more
-  languages, Trackpad haptics, and Steadier key haptics.
+  by default) with its Typing logs viewer while it's on; under **Feedback**, what
+  Send feedback sends and when (only in a build with a report key); last, the note that Hex
+  downloads its speech, cleanup and typing models from Hugging Face and GitHub.
+- **Labs**, in five groups (all off until turned on): **Dictation**: While dictating,
+  Two-language dictation, Voice isolation, Fix misheard words with Apple Intelligence, and
+  Cohere Transcribe; **Languages**: Hinglish (Hindi in Latin letters), Greeklish (Greek in
+  Latin letters), Korean keyboard (두벌식), and Use tap positions in German (greyed, its value
+  kept, unless Autocorrect and Use tap positions are on); **Keyboard layout**: Comma and period
+  keys, Dvorak punctuation keys, Quick accents, ABC under the emoji key, Key colors (its Color
+  menu below the switch while it's on) and Join the keyboard when unfolded (only on a foldable
+  iPhone, `FullKeyboardView.isFoldable`); **Typing**: Two-thumb selection, Delete swiped words
+  letter by letter, Hide word suggestions, Emoji shortcodes and Learn each language separately;
+  **Clipboard**: Clipboard history (with Keep clips for, Paste access, and Clear clipboard
+  history while it's on).
   Last, **Send feedback**, for testers to say how an experiment went (only with a report key).
 
 Simulator scenes: `--snap-state settings-home` (ready), `settings-whats-new` (Home with What's new open), `setup` (keyboard
@@ -101,7 +103,7 @@ dictation and no keyboard limit, so nothing downloads),
 Dictation › Model with that model picked and its download in that state; waiting wants
 `--simulate-cellular`, which makes Hex read the connection as off Wi-Fi). Each settings scene writes
 its page's switches to the App Group: off by default, on with `-on`; switches that are
-on by default (Spatial autocorrect, Swipe typing, Emoji key, Emoji suggestions) stay on,
+on by default (Use tap positions, Swipe typing, Emoji key, Emoji suggestions) stay on,
 except the default-on Labs switches, written off without `-on` so Labs renders as before.
 `-end` starts the page scrolled to the bottom. `settings-privacy-confirm`
 opens Record typing logs' consent dialog. `--experiment-keyboard-themes` turns

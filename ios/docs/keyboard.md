@@ -105,7 +105,7 @@ that opens Hex as it is, where the download starts on Wi-Fi
 (`KeyboardParakeetNotice`): at most once a day and three times in all, never
 again once tapped or put away with its ✕ (counts in the App Group), gone as
 soon as you type or dictate, and never in a password or one-time-code field.
-Turning off Speech model in keyboard (Settings › Dictation) stops it too.
+Turning off Use in keyboard (Settings › Dictation › Speech model) stops it too.
 
 ## Learn how I type (Settings › Privacy › Learn how I type)
 
@@ -147,7 +147,7 @@ autocorrect count (`TypingJournal.allows`). Nothing leaves the iPhone.
   32 letters of any script with apostrophes only inside ("o'brien", "п'ять"), not all
   capitals and no letter three times running, in a field Learn how I type may learn from
   (never a password, code, email, URL, secure or no-autocorrect field), in a language
-  whose typing model reads your taps (Spatial autocorrect; `AutocorrectEngine.readsTaps`).
+  whose typing model reads your taps (Use tap positions; `AutocorrectEngine.readsTaps`).
   There a slip of a word Hex knows is corrected, so a word that stands is likely meant;
   without a model the commonest words' slips stood every time ("sknl" for "sono" in
   Italian, before it had one, from a thumb off its keys), and nothing is learned unasked.
@@ -239,7 +239,7 @@ and the contraction "I'd" for "id" come lowercase there; sentence and clause sta
 keep "I" and "I'm" (#2135), and next words and swipe readings already had no capital.
 Dictation has its own switch (Settings › Dictation › Lowercase).
 
-## Spatial autocorrect (Settings › Keyboard › Spatial autocorrect)
+## Use tap positions (Settings › Keyboard › Use tap positions)
 
 On by default, shown under Autocorrect while it's on (it needs the full keyboard
 with Autocorrect on). Stored as `experiments.spatialAutocorrect` from when it was an
@@ -352,10 +352,10 @@ phone's dictionary on the simulator, which has no Polish word data, and 0% witho
 With English as the second language, Polish makes 85.0% fewer errors (86.4% alone: English
 takes "cos", "troche", "beda" as its words) and English is unchanged.
 
-## German spatial autocorrect (Settings › Labs › German spatial autocorrect)
+## Use tap positions in German (Settings › Labs › Use tap positions in German)
 
 Off by default (`experiments.germanSpatialAutocorrect`, App Group), and only while
-Spatial autocorrect is on too. With both on, the Deutsch layout reads taps with
+Use tap positions is on too. With both on, the Deutsch layout reads taps with
 `HEXKeyboard/TypingModel/de.hextm`, byte-identical to
 `android/app/src/main/assets/typing/de.hextm` and the hash its `SHA256SUMS` lists: the
 word list feeds the decoder, the letter odds and the strip, and a bilingual partner may
@@ -388,7 +388,7 @@ Off, Deutsch keeps the dictionary engine exactly as before: no decoder, no word 
 the letter odds or model completions, and no model for a bilingual partner. Off, swipe
 typing never reads German, even with Swipe typing in more languages on.
 
-## Adaptive touch (Settings › Labs › Adaptive touch)
+## Adaptive touch (Settings › Keyboard › Adaptive touch)
 
 On until turned off
 (`experiments.adaptiveTouch`): only a switch someone set is saved, so a tester who turned
@@ -397,11 +397,11 @@ follows Learn how I type, Privacy's switch for learning from taps (also on until
 off). In a keyboard without Full Access it runs, in memory, only once turned on by hand:
 such a keyboard may not be able to read the App Group (unverified on an iPhone), and then
 could not tell a switch turned off from one never touched
-(`AdaptiveTouchSettings.isEnabled(fullAccess:)`). Its row still sits in Labs. The
+(`AdaptiveTouchSettings.isEnabled(fullAccess:)`). Its row lives under Settings › Keyboard › Typing. The
 keyboard learns where you land on each physical
-letter key, on this device, and Spatial autocorrect's decoder and the strip read your
+letter key, on this device, and Use tap positions' decoder and the strip read your
 taps with those personal centres (`AdaptiveTouch.swift`). Keycaps, hit rectangles
-(unless Shift key targets, below, is on), the next-letter claims and Swipe typing are
+(unless Move key tap areas, below, is on), the next-letter claims and Swipe typing are
 unchanged, and space checks personal readings against the centres read without it
 (`AutocorrectEngine.decoderBaselineKeys`, `TypingDecoder.replaces`) — except a same-length,
 single neighbour-key substitution that the personal centres already clear by the full margin
@@ -476,7 +476,7 @@ their place at once). Once one is in use those offsets stop moving the decoder's
   it fits worse (a new grip, another hand), the keyboard goes back to them at once and
   labels teach the second profile; a grip that comes back gets its profile back. Before
   the first 150 taps nothing is in use, and a new grip just mixes into what is learned.
-- **Shift key targets (Labs, `experiments.adaptiveTouchHitTest`, off by default; its row
+- **Move key tap areas (Settings › Keyboard › Typing, `experiments.adaptiveTouchHitTest`, on by default; its row
   shows under Adaptive touch while that is on):** with it on, the keys themselves read a
   touch near a border with your personal centres
   (`FullKeyboardEngine.personalKey`), so a thumb that lands low stops typing the row
@@ -492,9 +492,9 @@ their place at once). Once one is in use those offsets stop moving the decoder's
   keeps its key through the usual few points of drift from where it came down. Off, every
   touch types the key drawn under it, as before.
 
-## Smart context autocorrect (Settings › Labs › Smart context autocorrect)
+## Use sentence context (Settings › Keyboard › Use sentence context)
 
-Off until turned on (`experiments.smartContextAutocorrect`, `--experiment-smart-context`), on
+On until turned off (`experiments.smartContextAutocorrect`, `--experiment-smart-context`), on
 an iPhone with 6 GB of memory or more (`TypingLMHardwareGate`; below that the switch is
 greyed and its line says why). With it on, a multilingual neural typing model (38 million
 parameters, a 32-token window) reads the line before the word being typed, where the typing
@@ -574,7 +574,7 @@ two-word expression; `*` lines apply to every layout) is LDNOOBW as curated for 
 for Android, entry for entry the same as `android/app/src/main/assets/typing/never-suggest.tsv`
 (see Acknowledgements below); change both together. `OffensiveWords` is checked when a
 suggestion is looked up: `UITextChecker`'s guesses and completions, learned fixes, and
-Spatial autocorrect's readings (`TypingDecoder.NeverSuggest`, so the models still score
+Use tap positions' readings (`TypingDecoder.NeverSuggest`, so the models still score
 them as words). An expression is blocked only as the pair ("blow job"), never its words
 alone. A word it may not offer, typed in full, is never corrected (as on Android); your own `UILexicon` words
 (Contacts names, text replacements) are always offered.
@@ -585,10 +585,10 @@ On by default (stored as
 `experiments.swipeTyping` from when it was an experiment off by default: unset or true
 is on, false off, so testers who turned it off keep it off), for the
 English and Spanish layouts (every other layout keeps a drag as a slide to
-another key), and with Settings › Labs › Swipe typing in more languages on
-(`experiments.swipeMoreLanguages`, off by default) for every language with a typing
-model too: French (France), Polish, Italian, Portuguese, Norwegian Bokmål, and German while Spatial autocorrect and German
-spatial autocorrect are on. Off under VoiceOver. A touch that goes down on a letter and
+another key), and with Settings › Keyboard › Swipe typing in more languages on
+(`experiments.swipeMoreLanguages`, on by default) for every language with a typing
+model too: French (France), Polish, Italian, Portuguese, Norwegian Bokmål, and German while Use tap positions and Use tap positions
+in German are on. Off under VoiceOver. A touch that goes down on a letter and
 travels more than a key's pitch (width plus gap) is a swipe (`SwipeTyping`): its key
 no longer types, a light trail (a shape layer, the last 0.45 s of the path) follows the finger,
 and the strip shows what the path reads as so far, decoded off the main thread at most
@@ -614,7 +614,7 @@ letter. On the iPhone Duo's split
 keyboard a swipe reads across the middle between the halves: its points are read with
 the right half pushed against the left and the middle shrunk to one key's gap
 (`KeyboardLayout.joinedForSwipe`), so either half's G and V is the one letter, as for
-Spatial autocorrect's taps. Taps, holds for accents, slides
+Use tap positions' taps. Taps, holds for accents, slides
 shorter than a key, delete's word slide, the space bar's trackpad, 123 and the Hex key
 work as before: no swipe starts on them, and none once an accent menu is open. A swipe
 that lifts on the key it went down on, never more than 1.6 key pitches from it, is a
@@ -677,7 +677,7 @@ Its description says what it records, and
 turning it on asks first in a dialog (App Review 2.5.14): each tap and the
 text you type or dictate with Hex, including the text around the cursor,
 for 14 days, on this iPhone, to export or delete, never password, code or
-card fields. **Turn On** turns it on; **Cancel** leaves it off. Turning it
+card fields. **Turn on** turns it on; **Cancel** leaves it off. Turning it
 off doesn't ask. For testing and training prediction and
 per-user touch models: the keyboard writes every touch on Hex's keys (raw
 position, radius, `UITouch` timestamp, the key it resolved to), every layout
@@ -780,7 +780,7 @@ dictionaries take "the", "you", "your" and "please"). Once they are the keyboard
 language, a word the other dictionary knows still gets its sure fixes (a missing
 apostrophe or common slip from `unambiguousFixes`, a two-letter slip); a word without
 a vowel never counts as the other's ("dk", "tkm" are abbreviations there); the other's
-name guesses ("Zuri" for "Ziri") are never fixes; Spatial autocorrect may still read the
+name guesses ("Zuri" for "Ziri") are never fixes; Use tap positions may still read the
 taps as another word, counting the other's word as one it changes only on its valid-word
 margin; and at a sentence's start, "Im" and "Dont" are revised to "I'm" and "Don't" once
 the next word leans English (`bilingualRevision`; German "Im Haus" stays). A word kept
@@ -790,7 +790,7 @@ English and Português): "voce esta" becomes "você esta" ("voce" is an English 
 for a lowercase guess of that dictionary's that adds accents alone, and not when the words
 before lean the other way (`accentRevision`). "nao" alone was already "não" beside
 Português. Held-out
-English benchmark (2,000 Tatoeba sentences' synthetic taps, Spatial autocorrect on,
+English benchmark (2,000 Tatoeba sentences' synthetic taps, Use tap positions on,
 iPhone 17 simulator, iOS 27.2, keys as of #2180): English alone 5.75% WER; with Français
 beside it 7.56% before, 5.79% now (99 correct words broken against 125 before and 113
 alone); with Deutsch 7.53% before, 5.79% now; with the German Spatial experiment on,
@@ -874,7 +874,7 @@ the one it was. Kept per
 language in the App Group
 (`settings.keyboardLanguages.layouts`, `LanguageSettings.letterLayout(for:)`); unset,
 not offered, or unreadable (an iPhone that keeps the App Group from a keyboard without
-Full Access), a language types on its own layout. Spatial autocorrect, the touch decoder,
+Full Access), a language types on its own layout. Use tap positions, the touch decoder,
 swipe typing, next-key growth and the neighbouring-key cost read the keys as drawn, and
 Adaptive touch learns each arrangement as its own key plane; typing logs' `layout` lines
 name it (`letters`).
@@ -1107,7 +1107,7 @@ row 1 is the same digits, so there the band holds the #+= page's row 1 instead, 
 ^ * + = (held as there: = holds ≠ and ≈, # holds № in Russian), none of them on the 123
 page already, as Apple's 13-inch iPad keyboard puts those symbols right under its number row
 on its 123 page (iPadOS 27.2 simulator); the #+= page keeps the digits. The band's keys never
-reach Spatial autocorrect, next-letter touch help or Swipe typing (a drag from one is no
+reach Use tap positions, next-letter touch help or Swipe typing (a drag from one is no
 swipe), and a word holding digits is never corrected. Where iOS gives less height, the
 number row shrinks with the others (`KeyboardMetrics.fitted`). The iPad keeps Apple's rows
 for now: its docked keyboards would need Apple's own number row on the 13-inch and room
@@ -1247,7 +1247,7 @@ Access hint runs across the empty band over the other half, so both of its lines
 whole, and a live dictation's recording bar and words keep a centred column no wider
 than 600 pt (`KeyboardLayout.liveColumn`), ✕ and ✓ at its end. Every layout splits by
 the same rule (measured against Apple's English split only; AZERTY, QWERTZ, Russian
-and the rest follow the rule unchecked), and every page (123, #+=). Spatial autocorrect
+and the rest follow the rule unchecked), and every page (123, #+=). Use tap positions
 reads taps as on the unsplit keyboard (`KeyboardLayout.unsplitX`), so either G is one
 key. Apple's split follows its own Split Keyboard preference, which a keyboard extension
 can't read, so Hex splits whenever the Duo is in that posture (the iOS 27.2 simulator
@@ -1357,7 +1357,7 @@ and taps it that fast. Taps are not
 shifted: moving every logged tap up by 2 to 8 pt landed no more of them on the
 meant key, and Apple's row borders sit within about 2 pt of the gaps' middles
 when nothing is typed. While autocorrect is on in a text field that allows it,
-the English and Spanish word lists (Spatial autocorrect's models, whether or not
+the English and Spanish word lists (Use tap positions' models, whether or not
 it is on) let the likelier next letter claim up to 5 pt of a
 neighbouring letter's target, 1.25 pt for each e-fold it is likelier
 (`FullKeyboardEngine.letterOdds`): after "th" a tap just inside d types e, as
@@ -1491,7 +1491,7 @@ Feedback › Sound, with no setting of Hex's. Apple's keyboard has other sounds 
 the modifier keys, but the click is the only keyboard sound a keyboard may play, so every key
 gets it. In the iOS 27.2 simulator each press reaches the system click (system sound 1104,
 in the keyboard's log) with Full Access or without, and none with the Sound switch off; on
-an iPhone, Apple's guide says it needs Allow Full Access. Settings › Labs › Steadier key haptics (`experiments.coreHapticsKeyTicks`, off by default) drives key ticks through `CHHapticEngine` instead of `UIImpactFeedbackGenerator`.
+an iPhone, Apple's guide says it needs Allow Full Access. Settings › Keyboard › Look and feel › Steadier key haptics (`experiments.coreHapticsKeyTicks`, on by default) drives key ticks through `CHHapticEngine` instead of `UIImpactFeedbackGenerator`.
 
 ## Slides from 123, #+= and shift (full keyboard)
 
