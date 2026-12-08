@@ -185,8 +185,12 @@ test("the landing page's footer and the agent files link every new page", () => 
 })
 
 test("every page draws Hex's real mark: the Anomaly A and the Hex lockup from the nav kit", () => {
-  const core = "m32 24 7.5 4.25v8.5L32 41l-7.5-4.25v-8.5Z"
-  expect(read("./public/favicon.svg")).toContain(core)
+  // The tab icon is the kit's Hex logo, dark ink for a light tab strip and
+  // light ink for a dark one.
+  const favicon = read("./public/favicon.svg")
+  expect(favicon).toContain("@media (prefers-color-scheme: dark)")
+  expect(favicon).toContain('stroke="#0a0a0a"')
+  expect(favicon).toContain('stroke="#fafafa"')
   const nav = read("./src/nav.ts")
   expect(nav).toContain("url(${BASE_PATH}/brand/anomaly-nav/svg/anomaly-a.svg)")
   expect(nav).toContain("url(${BASE_PATH}/brand/anomaly-nav/svg/lockup-hex.svg)")
@@ -194,7 +198,7 @@ test("every page draws Hex's real mark: the Anomaly A and the Hex lockup from th
   for (const page of [...COMPARISONS.map((comparison) => renderComparison(comparison, ORIGIN)), renderLinux(ORIGIN, INSTALL), renderWindows(ORIGIN, WINDOWS_INSTALL), renderMac(ORIGIN, MAC_INSTALL)]) {
     expect(page).toContain("url(/hex/brand/anomaly-nav/svg/anomaly-a.svg)")
     expect(page).toContain("url(/hex/brand/anomaly-nav/svg/lockup-hex.svg)")
-    expect(page).toContain('<link rel="icon" href="/hex/favicon.svg" type="image/svg+xml">')
+    expect(page).toContain('<link rel="icon" type="image/svg+xml" href="/hex/favicon.svg?v=20261208b" media="(prefers-color-scheme: light)">')
   }
 })
 

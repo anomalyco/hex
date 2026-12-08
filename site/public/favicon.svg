@@ -1,8 +1,1 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0b0c0e"/>
-  <g transform="translate(32 32) scale(0.76) translate(-32 -32)" fill="none" stroke="#f2f2ef" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M32 4 57 18.5v27L32 60 7 45.5v-27Z"/>
-    <path d="M32 15 48 24.25v15.5L32 49l-16-9.25v-15.5Z"/>
-    <path d="m32 24 7.5 4.25v8.5L32 41l-7.5-4.25v-8.5Z" fill="#f2f2ef" stroke="none"/>
-  </g>
-</svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><style>.d { display: none; } @media (prefers-color-scheme: dark) { .l { display: none; } .d { display: inline; } }</style><g class="l"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144.6 167" fill="none" x="10.170" y="4.000" width="79.660" height="92.000"><polygon points="72.3,6.95 138.6,45.22 138.6,121.78 72.3,160.05 6,121.78 6,45.22" stroke="#0a0a0a" stroke-width="12" stroke-linejoin="miter" stroke-miterlimit="10"/><g transform="translate(72.3 83.5)" fill="#0a0a0a"><rect x="-46" y="-14" width="12" height="28"/><rect x="-26" y="-30" width="12" height="60"/><rect x="-6" y="-46" width="12" height="92"/><rect x="14" y="-30" width="12" height="60"/><rect x="34" y="-14" width="12" height="28"/></g></svg></g><g class="d"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 144.6 167" fill="none" x="10.170" y="4.000" width="79.660" height="92.000"><polygon points="72.3,6.95 138.6,45.22 138.6,121.78 72.3,160.05 6,121.78 6,45.22" stroke="#fafafa" stroke-width="12" stroke-linejoin="miter" stroke-miterlimit="10"/><g transform="translate(72.3 83.5)" fill="#fafafa"><rect x="-46" y="-14" width="12" height="28"/><rect x="-26" y="-30" width="12" height="60"/><rect x="-6" y="-46" width="12" height="92"/><rect x="14" y="-30" width="12" height="60"/><rect x="34" y="-14" width="12" height="28"/></g></svg></g></svg>
