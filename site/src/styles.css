@@ -1544,26 +1544,66 @@ button.download:hover {
    The key sits in the headline, between its two halves, and the head stands
    alone above the line at about the Meetings head's size. */
 
-/* The head. The box is 3.2 head radii (R); the head itself fills 0.64 of the
-   box's height, so the row is sized by the head and the box's empty margins
-   overhang it. The fire of the powered-up head rises 2.2 R over the box's
-   centre, as far as it did when the head was small: the head starts that far
-   under the switch, so the fire stops at the switch as before. */
+/* The head. The box is 3.2 head radii; the head's ink starts 0.1885 of the box
+   under the box's top and is 0.625 of it tall. The head's top stands where the
+   Meetings page's head's top stands, so the two do not jump when the switch
+   takes the visitor from one page to the other. That page centres its copy in
+   the window: its head (--m-bean wide, 1.08 times as tall, its ink 0.0892 of
+   the width under its box's top), a two-line h1, its paragraph (--m-lines
+   lines) and its button. public/meetings/style.css has the same lengths. */
 .page {
-  --head-box: clamp(13rem, min(54vw, 45.5vh), 25rem);
-  --head-top: calc(var(--head-box) * 0.37 - 0.5rem);
-  grid-template-rows: auto minmax(calc(var(--head-box) * 0.64 + var(--head-top)), 1fr) auto;
+  --head-box: clamp(13rem, min(54vw, 46.5vh), 26rem);
+  --stage: max(34rem, 100vh);
+  --m-bean: clamp(9rem, min(30vw, 34vh), 19rem);
+  --m-lines: 2;
+  --m-copy: calc(
+    var(--m-bean) * 1.08 + clamp(0.5rem, 2vh, 1.5rem) + clamp(2.3rem, 6.2vw, 4.6rem) * 1.96 + 1.15rem +
+      clamp(1rem, 1.65vw, 1.18rem) * 2 * var(--m-lines) + 5.15rem
+  );
+  --head-ink-top: calc(0.75rem + (var(--stage) - var(--m-copy)) / 2 + var(--m-bean) * 0.0892);
+  /* From the foot of the header (its padding and its 2rem row) to the head's ink. */
+  --head-top: calc(var(--head-ink-top) - clamp(1.5rem, 4vh, 2.75rem) - 2rem);
+  grid-template-rows: auto calc(var(--head-top) + var(--head-box) * 0.625) auto;
+  align-content: start;
+}
+
+@supports (height: 100dvh) {
+  .page {
+    --stage: max(34rem, calc(100dvh - env(safe-area-inset-bottom, 0px)));
+  }
+}
+
+/* The Meetings page's paragraph takes three lines at 400 px and under. */
+@media (max-width: 25rem) {
+  .page {
+    --m-lines: 3;
+  }
 }
 
 /* The box's margins reach over the header and the headline, and the still is
    an opaque square: the head goes under both. */
 .show {
   z-index: 0;
-  padding: var(--head-top) 0 0;
+  justify-content: flex-start;
+  padding: 0;
 }
 
 .show > * {
   --box: var(--head-box);
+}
+
+.show__head {
+  margin-top: calc(var(--head-top) - var(--head-box) * 0.1885);
+}
+
+/* A little more air: 8 px more under the headline's line and 8 px more under
+   the paragraph than the hero's gaps give. */
+.hero__copy {
+  margin-bottom: 0.5rem;
+}
+
+.hero__copy > p {
+  margin-top: 0.5rem;
 }
 
 /* The headline: its left half | the key | its right half. The line is a grid and the
@@ -1701,13 +1741,8 @@ button.download:hover {
 }
 
 /* A phone: the line does not fit, so it stacks: "Speak." / the key / "It
-   appears.", each centred. The switch sits under the header there; the head
-   starts under it. */
+   appears.", each centred. */
 @media (max-width: 40rem) {
-  .page {
-    --head-top: 5.25rem;
-  }
-
   /* The type is as large as lets the closed line, the plain headline of the
      show, stand in one row. */
   .hero__line,

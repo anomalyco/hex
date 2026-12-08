@@ -76,6 +76,9 @@ let W = 0
 let H = 0
 let copyRects = []
 let slot = { x: 0, y: 0, R: 60 }
+// What the burning head must keep between: the switch over it and the headline under it, or, when the show has
+// knocked the headline's words down, the paragraph under that.
+let room = { top: 0, line: 1e9, bottom: 1e9 }
 const titleWords = [...root.querySelectorAll("[data-title-word]")].map((el, idx) => ({
   el,
   idx,
@@ -122,6 +125,16 @@ function measureAvoid() {
   H = r.height
   // Temporarily clear transforms on title words so resting geometry and [data-avoid] rects are exact.
   for (const w of titleWords) if (w.state !== "rest") w.el.style.transform = ""
+
+  const over = (root.querySelector(".section-switch") ?? root.querySelector(".header"))?.getBoundingClientRect()
+  const title = root.querySelector(".hero h1")?.getBoundingClientRect()
+  const under = [...root.querySelectorAll(".hero__copy p")].find((p) => p.offsetHeight > 0)?.getBoundingClientRect()
+  // (The capitals start a fifth of the way down a line of the headline.)
+  room = {
+    top: over ? over.bottom - r.top : 0,
+    line: title ? title.top + Math.min(title.height, 120) * 0.2 - r.top : H,
+    bottom: under ? under.top - r.top : H,
+  }
 
   const rects = []
   let heroL = Infinity
@@ -189,13 +202,21 @@ function resize() {
 }
 const cardScale = () => clamp(W / 1500, 0.56, 1)
 let fourthZoom = { x: 1, v: 0 }
-const headR = () => slot.R * fourthZoom.x
+// The fire of the powered-up head reaches 2.2 radii over its centre and 1.3 under it. A head too large to burn
+// between the switch and the headline is drawn smaller while it burns, by as much as makes it fit.
+const burn = () => lerp(1, clamp((room.line - room.top) / (3.5 * slot.R), 0.6, 1), saiyan)
+const headR = () => slot.R * fourthZoom.x * burn()
 // Phones have no room beside the head, so once the show starts it slides right and the
 // OpenCode window takes the left.
 const narrow = () => W < 640
 let baseShift = 0
 const shiftTarget = () => (narrow() && started ? Math.max(0, W - headR() * 1.45 - 8 - slot.x) : 0)
-const headBase = () => ({ x: slot.x + baseShift, y: slot.y + (fourthZoom.x - 1) * slot.R * 0.22 })
+// Where the head stands nearer the switch than its fire is tall, it sinks by the difference while it burns, and
+// comes back up when the fire is out.
+const headBase = () => {
+  const y = slot.y + (fourthZoom.x - 1) * slot.R * 0.22
+  return { x: slot.x + baseShift, y: y + Math.max(0, room.top + 2.2 * headR() - y) * saiyan }
+}
 
 // Only during the Tommy-gun spin / screen-break finale may cards or debris overlap the hero copy;
 // at all other times (and again in "after" / reset) the hero copy + download stack is a hard exclusion zone.
@@ -1549,18 +1570,21 @@ function updateHead(dt) {
   }
 
   // The stare brings the head forward. A large head has less room over and under it, so it comes forward by the
-  // distance a head of 70 px radius did (26 to 34 % of that), not by the same share of its own size.
+  // distance a head of 70 px radius did (26 to 34 % of that), not by the same share of its own size, and no
+  // further than fits, fire and all (4 radii), between the switch and the paragraph.
   const zoomBy = clamp(70 / slot.R, 0.4, 1)
-  const zoomTarget =
+  const zoomTarget = Math.min(
+    Math.max(1, (room.bottom - room.top) / (4 * slot.R * burn())),
     1 +
-    zoomBy *
-      (blastStage === "stare"
-        ? 0.26
-        : blastStage === "cracking"
-          ? 0.34
-          : blastStage === "shattered"
-            ? 0.28
-            : 0)
+      zoomBy *
+        (blastStage === "stare"
+          ? 0.26
+          : blastStage === "cracking"
+            ? 0.34
+            : blastStage === "shattered"
+              ? 0.28
+              : 0),
+  )
   spring(fourthZoom, zoomTarget, 2.2, 0.78, dt)
 
   const fast = blastStage ? 1.6 : 1
