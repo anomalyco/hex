@@ -81,6 +81,7 @@ struct tstt_model {
     int attn_q8;     /* int8 attention products */
     int ffn_fused;   /* FFN weights int8: linear1 -> SiLU -> quantize in row strips (tstt_gemm_silu_quant) */
     int err;         /* sticky error flag (load: validation; transcribe: allocation) */
+    int oom;         /* load failed due to memory exhaustion (ENOMEM) */
     /* storage */
     const uint8_t *base;
     size_t size;
@@ -189,7 +190,7 @@ static void fail(tstt_model *m, const char *fmt, ...) {
 static void *own(tstt_model *m, size_t n) {
     void *p = malloc(n ? n : 1);
     void **o = p ? (void **)realloc(m->owned, sizeof(void *) * (m->n_owned + 1)) : NULL;
-    if (!o) { free(p); fail(m, "out of memory"); errno = ENOMEM; return NULL; }
+    if (!o) { free(p); m->oom = 1; fail(m, "out of memory"); errno = ENOMEM; return NULL; }
     m->owned = o;
     m->owned[m->n_owned++] = p;
     return p;
@@ -307,7 +308,8 @@ static const uint8_t *q4_source(tstt_model *m, const tdir_t *t, uint8_t **tmp, c
 #ifdef TSTT_HAVE_MMAP
     if (m->fd >= 0) {
         uint8_t *b = (uint8_t *)malloc((size_t)(t->nbytes + t->scale_nbytes));
-        if (!b || pread(m->fd, b, (size_t)t->nbytes, (off_t)t->offset) != (ssize_t)t->nbytes ||
+        if (!b) { m->oom = 1; return NULL; }
+        if (pread(m->fd, b, (size_t)t->nbytes, (off_t)t->offset) != (ssize_t)t->nbytes ||
             pread(m->fd, b + t->nbytes, (size_t)t->scale_nbytes, (off_t)t->scale_offset) != (ssize_t)t->scale_nbytes) {
             free(b);
             return NULL;
@@ -374,6 +376,7 @@ static mat_t MAT(tstt_model *m, const char *name, int N, int K) {
         q8 = p ? (int8_t *)own(m, (size_t)N * K) : NULL;
         s32 = q8 ? (float *)(grouped ? own(m, sizeof(float) * ns) : malloc(sizeof(float) * (K / w.G))) : NULL;
         if (!p) fail(m, "%s: cannot read int4 data", name);
+        else if (q8 && !s32) { m->oom = 1; fail(m, "out of memory"); }
         if (!s32) { free(tmp); return w; }
         if (grouped) {
             for (size_t i = 0; i < (size_t)N * K / 2; i++) {
@@ -497,7 +500,6 @@ static tstt_model *init(tstt_model *m, int flags) {
         free_preserve_errno(m, EINVAL);
         return NULL;
     }
-    errno = 0;
     m->dir = (const tdir_t *)(b + HDR_SIZE);
     for (int i = 0; i < m->n_tensors && !m->err; i++) {
         check_entry(m, &m->dir[i]);
@@ -506,7 +508,7 @@ static tstt_model *init(tstt_model *m, int flags) {
         if (m->k->gemm_q8u && !(flags & TSTT_FLAG_NO_FILE_ROWSUMS) && nl > 3 && !memcmp(m->dir[i].name + nl - 3, ".ws", 3))
             m->file_wsum = 1;
     }
-    if (m->err) { free_preserve_errno(m, errno == ENOMEM ? ENOMEM : EINVAL); return NULL; }
+    if (m->err) { free_preserve_errno(m, m->oom ? ENOMEM : EINVAL); return NULL; }
 
     const int d = m->d, dff = m->dff, V = m->n_vocab + 1, C = m->C;
     m->window = F32(m, "fe.window", WIN, 0);
@@ -562,7 +564,7 @@ static tstt_model *init(tstt_model *m, int flags) {
 #endif
     const tdir_t *vt = find(m, "vocab");
     if (!vt || vt->dtype != DT_BYTES || vt->ndim != 1) fail(m, "missing vocab");
-    if (m->err) { free_preserve_errno(m, errno == ENOMEM ? ENOMEM : EINVAL); return NULL; }
+    if (m->err) { free_preserve_errno(m, m->oom ? ENOMEM : EINVAL); return NULL; }
 #ifdef TSTT_NO_TDT
     m->tdt = 0;
 #else
@@ -1183,6 +1185,7 @@ typedef struct {
     int32_t offset_ms;
     int in_word;
     int open_valid;
+    int truncated;
 } word_sink_t;
 
 static void sink_init(word_sink_t *s, char *out, size_t out_cap, tstt_word *words, size_t words_cap, int frame_ms,
@@ -1197,31 +1200,54 @@ static void sink_init(word_sink_t *s, char *out, size_t out_cap, tstt_word *word
     s->offset_ms = offset_ms;
     s->in_word = 0;
     s->open_valid = 0;
+    s->truncated = 0;
     if (out && out_cap) out[0] = 0;
 }
 
+static size_t utf8_char_len(const char *p) {
+    const unsigned char b0 = (unsigned char)p[0];
+    if ((b0 & 0xE0) == 0xC0 && ((unsigned char)p[1] & 0xC0) == 0x80) return 2;
+    if ((b0 & 0xF0) == 0xE0 && ((unsigned char)p[1] & 0xC0) == 0x80 && ((unsigned char)p[2] & 0xC0) == 0x80) return 3;
+    if ((b0 & 0xF8) == 0xF0 && ((unsigned char)p[1] & 0xC0) == 0x80 && ((unsigned char)p[2] & 0xC0) == 0x80 &&
+        ((unsigned char)p[3] & 0xC0) == 0x80)
+        return 4;
+    return 1;
+}
+
+static int32_t clamp_ms(int64_t ms, int32_t lo) {
+    return ms < lo ? lo : (ms > INT32_MAX ? INT32_MAX : (int32_t)ms);
+}
+
 static void sink_piece(word_sink_t *s, const char *pc, int step, int dur) {
-    if (!pc || strcmp(pc, "<unk>") == 0) return;
-    const int d = dur > 0 ? dur : 1;
-    const int32_t t0 = s->offset_ms + (int32_t)((int64_t)step * s->frame_ms);
-    const int32_t t1 = s->offset_ms + (int32_t)((int64_t)(step + d) * s->frame_ms);
-    for (; *pc; pc++) {
+    if (s->truncated || !pc || strcmp(pc, "<unk>") == 0) return;
+    const int64_t st = step > 0 ? (int64_t)step : 0;
+    const int64_t d = dur > 0 ? (int64_t)dur : 1;
+    const int32_t t0 = clamp_ms((int64_t)s->offset_ms + st * (int64_t)s->frame_ms, 0);
+    const int32_t t1 = clamp_ms((int64_t)s->offset_ms + (st + d) * (int64_t)s->frame_ms, t0);
+    while (*pc) {
         if ((unsigned char)pc[0] == 0xE2 && (unsigned char)pc[1] == 0x96 && (unsigned char)pc[2] == 0x81) {
             s->in_word = 0;
             s->open_valid = 0;
-            pc += 2;
+            pc += 3;
             continue;
         }
         if (*pc == ' ' || *pc == '\t' || *pc == '\n' || *pc == '\r') {
             s->in_word = 0;
             s->open_valid = 0;
+            pc++;
             continue;
         }
+        const size_t clen = utf8_char_len(pc);
         if (!s->in_word) {
-            const size_t need = (s->n > 0 ? 1u : 0u) + 1u;
-            if (s->out_cap > 0 && s->n + need >= s->out_cap) return;
-            if (s->n > 0 && s->out && s->out_cap > 0) s->out[s->n] = ' ';
-            if (s->n > 0) s->n++;
+            const size_t need = (s->n > 0 ? 1u : 0u) + clen;
+            if (s->out && (s->out_cap <= s->n || need >= s->out_cap - s->n)) {
+                s->truncated = 1;
+                return;
+            }
+            if (s->n > 0) {
+                if (s->out) s->out[s->n] = ' ';
+                s->n++;
+            }
             const size_t idx = s->n_words++;
             if (s->words && idx < s->words_cap) {
                 s->words[idx].start_ms = t0;
@@ -1233,17 +1259,19 @@ static void sink_piece(word_sink_t *s, const char *pc, int step, int dur) {
                 s->open_valid = 0;
             }
             s->in_word = 1;
-        } else if (s->out_cap > 0 && s->n + 1 >= s->out_cap) {
+        } else if (s->out && (s->out_cap <= s->n || clen >= s->out_cap - s->n)) {
+            s->truncated = 1;
             return;
         }
-        if (s->out && s->out_cap > 0) {
-            s->out[s->n] = *pc;
-            s->out[s->n + 1] = 0;
+        if (s->out) {
+            memcpy(s->out + s->n, pc, clen);
+            s->out[s->n + clen] = 0;
         }
-        s->n++;
+        s->n += clen;
+        pc += clen;
         if (s->open_valid) {
             tstt_word *w = &s->words[s->n_words - 1];
-            w->text_len++;
+            w->text_len += clen;
             if (t1 > w->end_ms) w->end_ms = t1;
         }
     }
@@ -1518,6 +1546,7 @@ static int transcribe_state_at(const tstt_model *m, tstt_state *st, const float 
     }
     PE(0);
     dump(m, "mel", mel, (size_t)lo.Tm * NMEL);
+    if (st_check_cancel(st)) return finish_cancelled(st, out, out_cap, n_words);
 
     ap = r0; /* subsampling scratch overlays mel scratch */
     PB(1);
@@ -1646,29 +1675,9 @@ int tstt_transcribe(tstt_model *m, const float *audio, int n_samples, char *out,
 }
 
 /* ------------------------------------------------------------------ core chunked transcription */
-/* Splits long audio at quietest 300 ms energy dips (O(1) scratch, zero audio copy, float32 only) and runs chunks
- * concurrently over the model's thread pool using one shared immutable model and per-worker tstt_state. */
+/* Splits long audio at quietest 300 ms energy dips (O(1) scratch, zero audio copy, float32 only) and runs chunks in
+ * chronological order on m->def with its multi-thread pool active, reusing one arena (bounded peak RAM). */
 typedef struct { int start, len; } chunk_span_t;
-typedef struct {
-    const tstt_model *m;
-    const float *audio;
-    const chunk_span_t *spans;
-    tstt_state **states;
-    char **texts;
-} chunk_job_t;
-
-static void chunk_worker(void *a, int task, int th) {
-    chunk_job_t *j = (chunk_job_t *)a;
-    const chunk_span_t sp = j->spans[task];
-    const size_t cap = (size_t)(sp.len / 400 + 256); /* >= 40 chars/sec + headroom */
-    char *buf = (char *)malloc(cap);
-    if (!buf) return;
-    if (tstt_transcribe_state(j->m, j->states[th], j->audio + sp.start, sp.len, buf, cap) < 0) {
-        free(buf);
-        return;
-    }
-    j->texts[task] = buf;
-}
 
 static float frame_energy(const float *x, int n) {
     float s = 0.f;
@@ -1683,8 +1692,9 @@ int tstt_transcribe_chunked_words(tstt_model *m, const float *audio, int n_sampl
     if (!m || !m->def || n_samples < 0 || n_samples > TSTT_MAX_SAMPLES || (!audio && n_samples > 0) || (!out && out_cap) ||
         (!words && words_cap))
         return -1;
-    if (max_chunk_s <= 0.f) max_chunk_s = 20.0f;
+    if (!(max_chunk_s > 0.f)) max_chunk_s = 20.0f;
     if (max_chunk_s < 2.0f) max_chunk_s = 2.0f;
+    if (max_chunk_s > 3600.0f) max_chunk_s = 3600.0f;
     const int CF = 320; /* 20 ms at 16 kHz */
     const int max_f = (int)(max_chunk_s * (16000.f / CF));
     const int max_s = max_f * CF;
@@ -1728,17 +1738,15 @@ int tstt_transcribe_chunked_words(tstt_model *m, const float *audio, int n_sampl
         f0 = best_f;
     }
 
-    /* Run chunks in order on m->def with its multi-thread pool active, reusing one arena (bounded peak RAM) and
-     * shifting each chunk's word timestamps by its sample start offset. */
     size_t pos = 0, total_words = 0;
     int status = 0;
     tstt_state *def = m->def;
     for (int i = 0; i < n_sp; i++) {
         const size_t start = pos > 0 ? pos + 1 : 0;
-        if (out_cap > 0 && start + 1 >= out_cap) break;
+        if (out && (out_cap <= start || out_cap - start <= 1)) break;
         const int32_t off_ms = (int32_t)(((int64_t)spans[i].start * 1000 + 8000) / 16000);
         char *sub_out = out ? out + start : NULL;
-        const size_t sub_out_cap = out_cap > 0 ? out_cap - start : 0;
+        const size_t sub_out_cap = out ? out_cap - start : 0;
         tstt_word *sub_words = (words && total_words < words_cap) ? words + total_words : NULL;
         const size_t sub_words_cap = (words && total_words < words_cap) ? words_cap - total_words : 0;
         size_t nw = 0;
@@ -1746,7 +1754,7 @@ int tstt_transcribe_chunked_words(tstt_model *m, const float *audio, int n_sampl
                                           sub_out, sub_out_cap, sub_words, sub_words_cap, &nw);
         if (r < 0) { status = r; break; }
         if (r == 0) continue;
-        if (pos > 0 && out && out_cap > 0) out[pos] = ' ';
+        if (pos > 0 && out) out[pos] = ' ';
         const size_t stored = nw < sub_words_cap ? nw : sub_words_cap;
         for (size_t k = 0; k < stored; k++) sub_words[k].text_off += start;
         pos = start + (size_t)r;
@@ -1764,104 +1772,5 @@ int tstt_transcribe_chunked_words(tstt_model *m, const float *audio, int n_sampl
 }
 
 int tstt_transcribe_chunked(tstt_model *m, const float *audio, int n_samples, float max_chunk_s, char *out, size_t out_cap) {
-    if (out && out_cap) out[0] = 0;
-    if (!m || !m->def || n_samples < 0 || n_samples > TSTT_MAX_SAMPLES || (!audio && n_samples > 0) || (!out && out_cap))
-        return -1;
-    if (max_chunk_s <= 0.f) max_chunk_s = 20.0f;
-    if (max_chunk_s < 2.0f) max_chunk_s = 2.0f;
-    const int CF = 320; /* 20 ms at 16 kHz */
-    const int max_f = (int)(max_chunk_s * (16000.f / CF));
-    const int max_s = max_f * CF;
-    if (n_samples <= max_s) return tstt_transcribe_state(m, m->def, audio, n_samples, out, out_cap);
-    for (int i = 0; i < n_samples; i++)
-        if (!isfinite(audio[i])) return -1;
-
-    /* Find chunk boundaries at the quietest 300 ms (15-frame) energy dip in the last 40% of each window. */
-    const int nf = n_samples / CF, min_f = max_f * 3 / 5, W = 15;
-    int cap_sp = nf / (min_f > 1 ? min_f : 1) + 4, n_sp = 0;
-    chunk_span_t *spans = (chunk_span_t *)malloc(sizeof *spans * (size_t)cap_sp);
-    if (!spans) return -1;
-    int f0 = 0;
-    while (f0 * CF < n_samples) {
-        const int s0 = f0 * CF, rem = n_samples - s0;
-        if (n_sp == cap_sp) {
-            cap_sp *= 2;
-            chunk_span_t *ns = (chunk_span_t *)realloc(spans, sizeof *spans * (size_t)cap_sp);
-            if (!ns) { free(spans); return -1; }
-            spans = ns;
-        }
-        if (rem <= max_s) {
-            spans[n_sp++] = (chunk_span_t){s0, rem};
-            break;
-        }
-        const int f_lo = f0 + min_f, f_hi = f0 + max_f < nf ? f0 + max_f : nf;
-        float ring[15];
-        float wsum = 0.f, best_e = INFINITY;
-        int best_f = f_hi;
-        const int scan0 = f_lo - W + 1 > f0 ? f_lo - W + 1 : f0;
-        int rlen = 0, rpos = 0;
-        for (int f = scan0; f < f_hi; f++) {
-            const float e = frame_energy(audio + f * CF, CF);
-            if (rlen < W) { ring[rlen++] = e; wsum += e; }
-            else { wsum += e - ring[rpos]; ring[rpos] = e; rpos = (rpos + 1) % W; }
-            if (f >= f_lo && rlen == W && wsum <= best_e) { best_e = wsum; best_f = f - W / 2; }
-        }
-        if (best_f <= f0) best_f = f_hi;
-        spans[n_sp++] = (chunk_span_t){s0, best_f * CF - s0};
-        f0 = best_f;
-    }
-
-    size_t pos = 0;
-    int err = 0;
-    tstt_state *def = m->def;
-    if (def->nthreads <= 1 || n_sp <= 1) {
-        /* Serial path (1 thread / MCU): reuses def->arena with zero extra states or text buffers. */
-        for (int i = 0; i < n_sp && !err; i++) {
-            if (pos > 0 && pos + 1 < out_cap) out[pos++] = ' ';
-            const int r = tstt_transcribe_state(m, def, audio + spans[i].start, spans[i].len,
-                                                out + pos, out_cap > pos ? out_cap - pos : 0);
-            if (r < 0) err = 1;
-            else if (r == 0 && pos > 0 && out[pos - 1] == ' ') pos--;
-            else pos += (size_t)r;
-        }
-    } else {
-        /* Parallel path: share one immutable tstt_model across worker states on the existing tstt_pool. */
-        tstt_pool *pool = def->ctx.pool;
-        const int saved_nt = def->nthreads;
-        const int nw = n_sp < saved_nt ? n_sp : saved_nt;
-        tstt_state *states[64] = {0};
-        char **texts = (char **)calloc((size_t)n_sp, sizeof(char *));
-        if (!texts) { free(spans); return -1; }
-        def->ctx.pool = NULL;
-        def->nthreads = 1;
-        states[0] = def;
-        for (int i = 1; i < nw; i++) {
-            states[i] = tstt_state_new(m);
-            if (!states[i]) { err = 1; break; }
-        }
-        if (!err) {
-            chunk_job_t job = {m, audio, spans, states, texts};
-            tstt_pool_run(pool, n_sp, chunk_worker, &job);
-            for (int i = 0; i < n_sp; i++)
-                if (!texts[i]) err = 1;
-        }
-        def->ctx.pool = pool;
-        def->nthreads = saved_nt;
-        for (int i = 1; i < nw; i++) tstt_state_free(states[i]);
-        if (!err) {
-            for (int i = 0; i < n_sp; i++) {
-                if (!texts[i][0]) continue;
-                if (pos > 0 && pos + 1 < out_cap) out[pos++] = ' ';
-                const size_t len = strlen(texts[i]);
-                const size_t take = out_cap > pos + 1 ? (len < out_cap - pos - 1 ? len : out_cap - pos - 1) : 0;
-                if (take) memcpy(out + pos, texts[i], take);
-                pos += take;
-            }
-        }
-        for (int i = 0; i < n_sp; i++) free(texts[i]);
-        free(texts);
-    }
-    free(spans);
-    if (out_cap) out[pos < out_cap ? pos : out_cap - 1] = 0;
-    return err ? -1 : (int)pos;
+    return tstt_transcribe_chunked_words(m, audio, n_samples, max_chunk_s, out, out_cap, NULL, 0, NULL);
 }

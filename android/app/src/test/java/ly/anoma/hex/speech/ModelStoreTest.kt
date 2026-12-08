@@ -57,13 +57,19 @@ class ModelStoreTest {
         val retiredPart = File(dir, "parakeet-tdt_ctc-110m-7dd44c74a331d788a4e5f8b16913b3feb29ced22cf5613aad0e0f6cd30516296.part")
         val currentPart = part(dir)
         val otherModel = File(dir, ModelStore.small.fileName)
+        val prefixSibling = File(dir, "parakeet-tdt_ctc-110m-v2-7dd44c74a331d788a4e5f8b16913b3feb29ced22cf5613aad0e0f6cd30516296.tstt")
+        val nonHashNote = File(dir, "parakeet-tdt_ctc-110m-notes.txt")
         val otherData = File(dir, "clipboard.bin")
-        for (f in listOf(retiredGguf, retiredPart, currentPart, otherModel, otherData)) f.writeBytes(byteArrayOf(1, 2))
+        for (f in listOf(retiredGguf, retiredPart, currentPart, otherModel, prefixSibling, nonHashNote, otherData)) {
+            f.writeBytes(byteArrayOf(1, 2))
+        }
         store.sweepRetiredIn(dir)
         assertFalse(retiredGguf.exists())
         assertFalse(retiredPart.exists())
         assertTrue(currentPart.exists())
         assertTrue(otherModel.exists())
+        assertTrue(prefixSibling.exists())
+        assertTrue(nonHashNote.exists())
         assertTrue(otherData.exists())
     }
 }

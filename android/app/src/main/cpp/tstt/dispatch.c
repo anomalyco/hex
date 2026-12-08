@@ -24,30 +24,48 @@
 extern const tstt_kernels tstt_kernels_neon, tstt_kernels_dotprod, tstt_kernels_fp16;
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
-#elif defined(__linux__)
+#elif defined(__linux__) && defined(__aarch64__)
+#include <asm/hwcap.h>
 #include <sys/auxv.h>
+#ifndef HWCAP_CRC32
+#define HWCAP_CRC32 (1UL << 7)
+#endif
+#ifndef HWCAP_ATOMICS
+#define HWCAP_ATOMICS (1UL << 8)
+#endif
+#ifndef HWCAP_FPHP
+#define HWCAP_FPHP (1UL << 9)
+#endif
+#ifndef HWCAP_ASIMDHP
+#define HWCAP_ASIMDHP (1UL << 10)
+#endif
+#ifndef HWCAP_ASIMDRDM
+#define HWCAP_ASIMDRDM (1UL << 12)
+#endif
+#ifndef HWCAP_ASIMDDP
+#define HWCAP_ASIMDDP (1UL << 20)
+#endif
 #endif
 static int cpu_has_dotprod(void) {
 #if defined(__APPLE__)
     int v = 0;
     size_t n = sizeof v;
     return sysctlbyname("hw.optional.arm.FEAT_DotProd", &v, &n, NULL, 0) == 0 && v;
-#elif defined(__linux__)
-    /* Require all ARMv8.1/v8.2 user bits enabled by -march=armv8.2-a+dotprod: CRC32, ATOMICS, ASIMDRDM, ASIMDDP */
-    const unsigned long need = (1UL << 7) | (1UL << 8) | (1UL << 12) | (1UL << 20);
+#elif defined(__linux__) && defined(__aarch64__)
+    /* Require all ARMv8.1/v8.2 user bits enabled by -march=armv8.2-a+dotprod. */
+    const unsigned long need = HWCAP_CRC32 | HWCAP_ATOMICS | HWCAP_ASIMDRDM | HWCAP_ASIMDDP;
     return (getauxval(AT_HWCAP) & need) == need;
 #else
     return 0;
 #endif
 }
-static int cpu_has_fp16(void) { /* FP16 vector arithmetic (FEAT_FP16) */
+static int cpu_has_fp16(void) { /* FP16 scalar + vector arithmetic (+fp16) */
 #if defined(__APPLE__)
     int v = 0;
     size_t n = sizeof v;
     return sysctlbyname("hw.optional.arm.FEAT_FP16", &v, &n, NULL, 0) == 0 && v;
-#elif defined(__linux__)
-    /* Require both scalar and vector FP16 bits enabled by +fp16: FPHP, ASIMDHP */
-    const unsigned long need = (1UL << 9) | (1UL << 10);
+#elif defined(__linux__) && defined(__aarch64__)
+    const unsigned long need = HWCAP_FPHP | HWCAP_ASIMDHP;
     return (getauxval(AT_HWCAP) & need) == need;
 #else
     return 0;

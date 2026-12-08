@@ -43,6 +43,7 @@ endif()
 function(hexspeech_library name)
     add_library(${name} SHARED hexspeech.cpp)
     target_compile_features(${name} PRIVATE cxx_std_17)
+    target_compile_options(${name} PRIVATE -march=armv8-a)
     target_link_libraries(${name} PRIVATE ${ARGN} android log)
     target_link_options(${name} PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
     add_custom_command(TARGET ${name} POST_BUILD VERBATIM
@@ -83,7 +84,9 @@ target_include_directories(hexspeech_v82 PRIVATE ${whisper_cpp_SOURCE_DIR}/inclu
 add_dependencies(hexspeech_v82 hexspeech_v82_deps)
 add_custom_command(TARGET hexspeech_v82 POST_BUILD VERBATIM
     COMMAND ${CMAKE_COMMAND} -DOBJDUMP=${CMAKE_OBJDUMP} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexspeech_v82>
-        -DEXPECT_SDOT=ON -DEXPECT_LLAMAFILE=ON -P ${CMAKE_CURRENT_LIST_DIR}/check-isa.cmake)
+        -DEXPECT_SDOT=ON -DEXPECT_LLAMAFILE=ON
+        -DBASELINE_OBJ=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hexspeech_v82.dir/hexspeech.cpp.o
+        -P ${CMAKE_CURRENT_LIST_DIR}/check-isa.cmake)
 
 # Faster English dictation (Labs): NVIDIA's Parakeet TDT-CTC 110M through vendored tstt (MIT, C99, zero external
 # dependencies), in libhexenglish.so, loaded only when that switch is on. One arm64 binary carries ARMv8.0 NEON,

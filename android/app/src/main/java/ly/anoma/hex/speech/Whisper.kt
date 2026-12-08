@@ -169,7 +169,7 @@ internal object SpeechModel {
 
     private fun decodeEnglish(app: Context, pcm: ShortArray, count: Int, vocabulary: List<String>, job: Long): EnglishResult {
         decodeStarts()
-        return Parakeet.decode(english, pcm, count, vocabulary.takeIf { it.isNotEmpty() }?.toTypedArray(), job)
+        return Parakeet.decode(english, pcm, count, job)
             ?.decodeToString()?.let { decoded ->
                 // A formatting step never costs a dictation: if it fails, the model's text goes out as it came.
                 try {
@@ -402,7 +402,8 @@ internal object SpeechLibrary {
     }
 
     fun load() {
-        val missing = missingFeatures(System.getProperty("os.arch"), hwcap())
+        val arch = runCatching { System.getProperty("os.arch") }.getOrNull()
+        val missing = missingFeatures(arch, if (arch == "aarch64") hwcap() else null)
         if (missing != null && missing.isEmpty()) {
             try {
                 System.loadLibrary("hexspeech_v82")
@@ -420,7 +421,7 @@ internal object SpeechLibrary {
     }
 
     private fun hwcap(): Long? = try {
-        parseHwcap(File("/proc/self/auxv").readBytes())
+        File("/proc/self/auxv").inputStream().use { parseHwcap(it.readBytes()) }
     } catch (_: IOException) {
         null
     } catch (_: SecurityException) {

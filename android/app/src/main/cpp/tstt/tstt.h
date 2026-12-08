@@ -104,10 +104,11 @@ typedef struct {
 typedef int (*tstt_cancel_fn)(void *user);
 
 /* Cancellation (checked before subsampling, at every Conformer layer, at every TDT/CTC decode step, and between
- * chunks). Safe to trigger from another thread while a transcription runs:
- * - tstt_state_cancel / tstt_cancel set an atomic flag on the state (cleared when the cancelled call returns or via
- *   tstt_state_reset_cancel).
- * - tstt_state_set_cancel / tstt_set_cancel install an optional predicate (pass NULL to clear). */
+ * chunks):
+ * - tstt_state_cancel / tstt_cancel are safe to call from any thread while a transcription runs; they set an atomic
+ *   flag on the state (cleared when the cancelled call returns or via tstt_state_reset_cancel).
+ * - tstt_state_set_cancel / tstt_set_cancel configure an optional predicate before/after a transcription (pass NULL
+ *   to clear; not concurrent with an active transcription on the same state). */
 void tstt_state_cancel(tstt_state *st);
 void tstt_state_reset_cancel(tstt_state *st);
 void tstt_state_set_cancel(tstt_state *st, tstt_cancel_fn fn, void *user);

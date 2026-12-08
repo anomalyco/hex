@@ -77,6 +77,37 @@ static void test_format_words(void) {
     tstt_format_words(p2, s2, d2, 2, 80, 0, tiny4, sizeof tiny4, tw, 4, &tnw);
     assert(strcmp(tiny4, "We") == 0 && tnw == 1);
     assert_words_match_text(tiny4, tw, tnw);
+
+    /* Multi-byte UTF-8 truncation never splits a codepoint or skips ahead to a shorter ASCII piece */
+    char utf8_buf[5];
+    const char *p_utf8[] = {("\xE2\x96\x81" "caf\xC3\xA9"), ("\xE2\x96\x81" "a")};
+    assert(tstt_format_words(p_utf8, NULL, NULL, 2, 80, 0, utf8_buf, sizeof utf8_buf, tw, 4, &tnw) == 3);
+    assert(strcmp(utf8_buf, "caf") == 0 && tnw == 1 && tw[0].text_len == 3);
+    assert_words_match_text(utf8_buf, tw, tnw);
+
+    const char *p_skip[] = {"\xE2\x96\x81hi", "\xE2\x96\x81\xC3\xA9", ("\xE2\x96\x81" "a")};
+    assert(tstt_format_words(p_skip, NULL, NULL, 3, 80, 0, utf8_buf, sizeof utf8_buf, tw, 4, &tnw) == 2);
+    assert(strcmp(utf8_buf, "hi") == 0 && tnw == 1);
+    assert_words_match_text(utf8_buf, tw, tnw);
+
+    /* Empty / whitespace-only / punctuation-only / (non-NULL out, 0) vs (NULL, 0) dry-run */
+    const char *p_empty[] = {"<unk>", "\xE2\x96\x81", " \t\n\r"};
+    assert(tstt_format_words(p_empty, NULL, NULL, 3, 80, 0, out, sizeof out, words, 16, &nw) == 0);
+    assert(out[0] == '\0' && nw == 0);
+    const char *p_punct[] = {"."};
+    assert(tstt_format_words(p_punct, NULL, NULL, 1, 80, 0, out, sizeof out, words, 16, &nw) == 1);
+    assert(strcmp(out, ".") == 0 && nw == 1);
+    assert_words_match_text(out, words, nw);
+
+    char untouched[4] = {'X', 'Y', 'Z', 0};
+    assert(tstt_format_words(p2, s2, d2, 2, 80, 0, untouched, 0, tw, 4, &tnw) == 0);
+    assert(untouched[0] == 'X' && tnw == 0);
+    assert(tstt_format_words(p2, s2, d2, 2, 80, 0, NULL, 0, tw, 4, &tnw) == 9 && tnw == 2);
+
+    /* Signed integer overflow clamp on adversarial step / dur / offset_ms */
+    const int s_big[] = {2147483647}, d_big[] = {2147483647};
+    assert(tstt_format_words(p_punct, s_big, d_big, 1, 80, 2147483600, out, sizeof out, tw, 4, &tnw) == 1);
+    assert(tw[0].start_ms == 2147483647 && tw[0].end_ms == 2147483647);
 }
 
 /* Build a minimal valid FastConformer-TDT v2 int8 .tstt image in memory (L=2, d=16, H=2, dff=32, K=5, C=32, V=7). */
@@ -339,14 +370,21 @@ static void test_runtime_dispatch_and_cancellation(void) {
     assert_words_match_text(out_base, wb, nwb);
     assert_words_match_text(out_dp, wdp, nwdp);
 
-    /* Chunked transcription with word offset shifting */
-    char out_ch[4096];
+    /* Chunked transcription with word offset shifting + parity with tstt_transcribe_chunked + NaN/Inf max_chunk_s */
+    char out_ch[4096], out_ch2[4096];
     tstt_word w_ch[512];
     size_t nw_ch = 0;
     const int r_ch = tstt_transcribe_chunked_words(m, audio, N, 2.5f, out_ch, sizeof out_ch, w_ch, 512, &nw_ch);
     assert(r_ch > 0 && nw_ch > 1);
     assert_words_match_text(out_ch, w_ch, nw_ch);
     assert(w_ch[nw_ch - 1].start_ms >= 2000);
+    assert(tstt_transcribe_chunked(m, audio, N, 2.5f, out_ch2, sizeof out_ch2) == r_ch);
+    assert(strcmp(out_ch2, out_ch) == 0);
+    assert(tstt_transcribe_chunked(m, audio, 32000, NAN, out_ch2, sizeof out_ch2) == r4);
+    assert(tstt_transcribe_chunked(m, audio, 32000, INFINITY, out_ch2, sizeof out_ch2) == r4);
+    tstt_cancel(m);
+    assert(tstt_transcribe_chunked(m, audio, N, 2.5f, out_ch2, sizeof out_ch2) == TSTT_ERR_CANCELLED);
+    assert(out_ch2[0] == '\0');
 
     /* Every cancel checkpoint: entry, post-subsample, each Conformer layer, and inside TDT greedy steps */
     int saw_tdt_step_cancel = 0;
@@ -383,7 +421,17 @@ static void test_runtime_dispatch_and_cancellation(void) {
     free(img);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "--write-synthetic") == 0) {
+        size_t sz = 0;
+        uint8_t *img = build_synthetic_tdt_image(&sz);
+        FILE *f = fopen(argv[2], "wb");
+        assert(f != NULL);
+        assert(fwrite(img, 1, sz, f) == sz);
+        fclose(f);
+        free(img);
+        return 0;
+    }
     test_format_words();
     test_runtime_dispatch_and_cancellation();
     printf("PASS: tstt word timestamps, atomic cancellation and ARM64 dispatch verified\n");

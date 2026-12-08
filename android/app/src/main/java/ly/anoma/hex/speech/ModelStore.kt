@@ -124,8 +124,12 @@ internal class ModelStore private constructor(private val name: String, private 
     /** Removes earlier revisions or formats of this model (such as a retired .gguf file) from [dir]. */
     internal fun sweepRetiredIn(dir: File) {
         val currentPart = "$name-$hash.part"
+        val prefix = "$name-"
         dir.listFiles().orEmpty().forEach { entry ->
-            if (entry.isFile && entry.name.startsWith("$name-") && entry.name != fileName && entry.name != currentPart) {
+            val rest = entry.name.takeIf { it.startsWith(prefix) }?.substring(prefix.length)
+            if (rest != null && rest.length > 65 && rest[64] == '.' &&
+                rest.take(64).all { it in '0'..'9' || it in 'a'..'f' } &&
+                entry.isFile && entry.name != fileName && entry.name != currentPart) {
                 entry.delete()
             }
         }
