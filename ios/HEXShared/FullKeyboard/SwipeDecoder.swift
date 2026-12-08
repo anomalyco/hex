@@ -31,7 +31,7 @@ nonisolated struct SwipeDecoder: Sendable {
         /// Keys within these radii (in pitches) of touch-down and lift may start or end a word.
         var startRadius = 1.6
         var endRadius = 2.25
-        var maxStartKeys = 6
+        var maxStartKeys = 4
         var maxEndKeys = 10
         /// Every key of a word passes at most this far from the path (pitches).
         var nearRadius = 1.95
