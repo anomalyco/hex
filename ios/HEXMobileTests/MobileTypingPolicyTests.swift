@@ -289,4 +289,89 @@ final class MobileTypingPolicyTests: XCTestCase {
         XCTAssertTrue(actual.text.contains("the "))
         XCTAssertEqual(background.suggestions, immediate.suggestions, "Space publishes current next-word predictions, not old lexical readings")
     }
+
+    func testUnknownTwoLetterTokenRequiresTwoExplicitKeepsAcrossSessions() throws {
+        let name = "TwoLetterKeep-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        func makeEngine(context: String = "that ") -> (FixtureTextTarget, FullKeyboardEngine) {
+            let target = FixtureTextTarget(text: context)
+            target.autocapitalizationType = .sentences
+            let ac = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults))
+            ac.contextModel = model
+            ac.decoder = TypingDecoder(model: model)
+            let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: ac)
+            engine.width = 402
+            engine.letterOdds = model
+            var now = 1_000.0
+            engine.clock = { now += 0.1; return now }
+            engine.configureForField()
+            return (target, engine)
+        }
+        func typeLowJs(_ engine: FullKeyboardEngine) throws {
+            let jHit = try XCTUnwrap(engine.layout.key(.character("j"))).hitFrame
+            let lowI = CGPoint(x: jHit.minX + 0.5 * jHit.width, y: jHit.minY + 20)
+            let s = try XCTUnwrap(engine.layout.key(.character("s"))).frame
+            let sp = try XCTUnwrap(engine.layout.key(.space)).frame
+            for pt in [lowI, CGPoint(x: s.midX, y: s.midY), CGPoint(x: sp.midX, y: sp.midY)] {
+                engine.touchBegan(id: 1, at: pt)
+                engine.touchEnded(id: 1, at: pt)
+            }
+        }
+
+        // Session 1: revert "is" -> "js" once; pending keeps == 1, not yet learned.
+        let (t1, e1) = makeEngine()
+        try typeLowJs(e1)
+        XCTAssertEqual(t1.text, "that is ")
+        e1.deleteBackward()
+        let revert1 = try XCTUnwrap(e1.suggestions.first { $0.kind == .revert })
+        e1.acceptSuggestion(revert1)
+        XCTAssertEqual(t1.text, "that js")
+        XCTAssertFalse(LearnedWordsStore(defaults: defaults).contains("js"))
+        XCTAssertEqual(LearnedWordsStore(defaults: defaults).pendingCounts(for: "js")?.keeps, 1)
+
+        // Session 2: fresh engine still corrects "that js" -> "that is"; second keep persists it.
+        let (t2, e2) = makeEngine()
+        try typeLowJs(e2)
+        XCTAssertEqual(t2.text, "that is ")
+        e2.deleteBackward()
+        let revert2 = try XCTUnwrap(e2.suggestions.first { $0.kind == .revert })
+        e2.acceptSuggestion(revert2)
+        XCTAssertTrue(LearnedWordsStore(defaults: defaults).contains("js"))
+        XCTAssertNil(LearnedWordsStore(defaults: defaults).pendingCounts(for: "js"))
+
+        // Session 3: once learned after two keeps, "that js" stays literal.
+        let (t3, e3) = makeEngine()
+        try typeLowJs(e3)
+        XCTAssertEqual(t3.text, "that js ")
+
+        // Known two-letter words and 3+ letter words still persist on the first keep.
+        let (_, e4) = makeEngine()
+        e4.autocorrect.suppressAndKeep("jo")
+        e4.autocorrect.suppressAndKeep("id")
+        e4.autocorrect.suppressAndKeep("teh")
+        let store = LearnedWordsStore(defaults: defaults)
+        XCTAssertTrue(store.contains("jo"))
+        XCTAssertTrue(store.contains("id"))
+        XCTAssertTrue(store.contains("teh"))
+
+        // Legacy Pending JSON without `keeps` still decodes cleanly.
+        let legacy = Data(#"{"moonquill":{"sessions":2,"day":20795}}"#.utf8)
+        let decoded = try JSONDecoder().decode([String: LearnedWordsStore.Pending].self, from: legacy)
+        XCTAssertEqual(decoded["moonquill"], LearnedWordsStore.Pending(sessions: 2, keeps: 0, day: 20795))
+
+        // TypingLearning.derive requires two rejections for 2-letter tokens, one for 3+.
+        let derived1 = TypingLearning.derive(from: [
+            TypingJournalCorrection(kind: .undone, typed: "is", final: "js", at: 1),
+            TypingJournalCorrection(kind: .undone, typed: "the", final: "teh", at: 2),
+        ])
+        XCTAssertFalse(derived1.rejected.contains("js"))
+        XCTAssertTrue(derived1.rejected.contains("teh"))
+        let derived2 = TypingLearning.derive(from: [
+            TypingJournalCorrection(kind: .undone, typed: "is", final: "js", at: 1),
+            TypingJournalCorrection(kind: .keptTyped, typed: "is", final: "js", at: 2),
+        ])
+        XCTAssertTrue(derived2.rejected.contains("js"))
+    }
 }
