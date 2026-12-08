@@ -29,7 +29,7 @@ pub(super) fn control(ui: &Ui, p: Paint) -> Option<El> {
             .on_press(move |ui: &mut Ui| ui.send(Request::Desktop(action.clone())))
             .build_push(p.k)
             .key("sidebar-update")
-            .mt(6.0),
+            .mt(8.0),
     )
 }
 
@@ -46,7 +46,7 @@ pub(super) fn blocked(ui: &Ui, p: Paint) -> Option<El> {
             .font(p.k.ty.small)
             .color(p.faint())
             .wrap()
-            .mt(6.0)
+            .mt(4.0)
             .px(6.0),
     )
 }
@@ -110,7 +110,7 @@ fn list(p: Paint, notes: &crate::desktop::host::UpdateNotes) -> Option<El> {
     Some(
         col()
             .key("sidebar-update-notes")
-            .mt(6.0)
+            .mt(4.0)
             .gap(2.0)
             .child(link)
             .children(items),
