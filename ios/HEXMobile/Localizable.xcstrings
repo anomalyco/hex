@@ -41,12 +41,12 @@
         }
       }
     },
-    "Controls other apps’ audio when Hex records in the app, with the Action Button, or with Keep mic warm on. Without Keep mic warm, in-keyboard dictation may pause other audio." : {
+    "Applies in the app, with the Action Button, or with Keep mic warm on. Otherwise, keyboard dictation may pause other audio." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "控制 Hex 在应用内、通过操作按钮或开启“保持麦克风预热”时录音期间其他应用的音频。未开启麦克风预热时，键盘内听写可能会暂停其他音频。"
+            "value" : "适用于在 App 内、通过操作按钮或开启“麦克风待命”时录音。否则键盘听写可能会暂停其他音频。"
           }
         }
       }
@@ -659,12 +659,12 @@
         }
       }
     },
-    "AirPods and car mics, in call quality" : {
+    "AirPods and car mics; call quality when full quality isn't supported" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "也用 AirPods 和车载麦克风（通话音质）"
+            "value" : "也用 AirPods 和车载麦克风；不支持全音质时使用通话音质"
           }
         }
       }
@@ -958,12 +958,12 @@
         }
       }
     },
-    "Car mic in CarPlay, otherwise iPhone" : {
+    "Wired or USB headset, CarPlay car mic, otherwise iPhone" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "CarPlay 中用车载麦克风，其他情况用 iPhone"
+            "value" : "优先用有线或 USB 耳机、CarPlay 车载麦克风，否则用 iPhone"
           }
         }
       }
@@ -988,12 +988,12 @@
         }
       }
     },
-    "Clean up with Apple Intelligence" : {
+    "Fix misheard words with Apple Intelligence" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "用 Apple 智能整理"
+            "value" : "用 Apple 智能修正听错的词"
           }
         }
       }
@@ -1482,16 +1482,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "完成设置，还剩 %lld 步"
-          }
-        }
-      }
-    },
-    "Fixes misheard words on device" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "在设备端修正听错的词"
           }
         }
       }
@@ -1989,12 +1979,12 @@
         }
       }
     },
-    "Casual starts sentences lowercase anyway. Pick Polished for capitals." : {
+    "Casual already starts lowercase" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "“随意”本来就让句首小写。要大写请选“精修”。"
+            "value" : "“随意”风格句首本就是小写"
           }
         }
       }
@@ -2035,16 +2025,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "更多语言…"
-          }
-        }
-      }
-    },
-    "Off still keeps ? and !" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "关闭时仍保留问号和感叹号"
           }
         }
       }
@@ -2565,42 +2545,42 @@
         }
       }
     },
-    "Shift key targets" : {
+    "Move key tap areas" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "偏移按键触控区"
+            "value" : "微调按键点击区"
           }
         }
       }
     },
-    "Moves each key's tap area slightly to match where your thumbs land" : {
+    "Slightly, toward where your thumbs land" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "根据你拇指的落点微调每个按键的点击区域"
+            "value" : "略微移向你拇指的落点"
           }
         }
       }
     },
-    "Smart context autocorrect" : {
+    "Use sentence context" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "智能语境自动纠错"
+            "value" : "使用句子语境"
           }
         }
       }
     },
-    "Understands the sentence to catch wrong words across languages" : {
+    "Reads the sentence to catch wrong words" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "理解整句语境，在多种语言中纠正用错的词"
+            "value" : "结合整句语境纠正用错的词"
           }
         }
       }
@@ -2621,16 +2601,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在下载…"
-          }
-        }
-      }
-    },
-    "Needs an iPhone with 6 GB of memory" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "需要配备 6 GB 内存的 iPhone"
           }
         }
       }
@@ -2811,16 +2781,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "正在准备"
-          }
-        }
-      }
-    },
-    "Preparing model…" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "正在准备模型…"
           }
         }
       }
@@ -3145,12 +3105,12 @@
         }
       }
     },
-    "Spatial autocorrect" : {
+    "Use tap positions" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "按触点自动改正"
+            "value" : "使用点击位置"
           }
         }
       }
@@ -3478,7 +3438,7 @@
         }
       }
     },
-    "Turn On" : {
+    "Turn on" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3544,16 +3504,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用%@"
-          }
-        }
-      }
-    },
-    "English, Spanish, French and Polish only" : {
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "仅限英语、西班牙语、法语和波兰语"
           }
         }
       }
@@ -4121,22 +4071,22 @@
         }
       }
     },
-    "German spatial autocorrect" : {
+    "Use tap positions in German" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "德语按触点自动改正"
+            "value" : "在德语中使用点击位置"
           }
         }
       }
     },
-    "Needs Spatial autocorrect" : {
+    "Needs Use tap positions" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "需开启“按触点自动改正”"
+            "value" : "需开启“使用点击位置”"
           }
         }
       }
@@ -4151,32 +4101,32 @@
         }
       }
     },
-    "English, Spanish, French and Polish" : {
+    "English, Spanish, French, Italian, Portuguese, Polish and Norwegian" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "英语、西班牙语、法语和波兰语"
+            "value" : "英语、西班牙语、法语、意大利语、葡萄牙语、波兰语和挪威语"
           }
         }
       }
     },
-    "English, Spanish, French, Polish and German" : {
+    "English, Spanish, French, Italian, Portuguese, Polish, Norwegian and German" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "英语、西班牙语、法语、波兰语和德语"
+            "value" : "英语、西班牙语、法语、意大利语、葡萄牙语、波兰语、挪威语和德语"
           }
         }
       }
     },
-    "French and Polish, and German with German spatial autocorrect" : {
+    "French, Italian, Portuguese, Polish and Norwegian, and German with Use tap positions in German" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "法语和波兰语；德语需开启“德语按触点自动改正”"
+            "value" : "法语、意大利语、葡萄牙语、波兰语和挪威语；德语需开启“在德语中使用点击位置”"
           }
         }
       }
@@ -5327,12 +5277,12 @@
         }
       }
     },
-    "Hex downloads its own speech models from Hugging Face; that request carries nothing about you or what you say, though Hugging Face sees your internet address, as with any website." : {
+    "Hex downloads its speech, cleanup and typing models from Hugging Face and GitHub. Those requests carry nothing about you or what you say, though those sites see your internet address, as any website does." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hex 会从 Hugging Face 下载自己的语音模型；这个请求不包含任何关于你或你所说内容的信息，不过和访问任何网站一样，Hugging Face 会看到你的网络地址。"
+            "value" : "Hex 会从 Hugging Face 和 GitHub 下载其语音、整理和输入模型。这些请求不包含任何关于你或你所说内容的信息，不过和访问任何网站一样，这些网站会看到你的网络地址。"
           }
         }
       }
@@ -6037,12 +5987,12 @@
         }
       }
     },
-    "Hex writes these instead of the words it hears, matching whole words, up to 8. Yours win over fixes Hex learned." : {
+    "Hex writes these instead of the words it hears, matching whole words, up to 8 words heard. Yours win over fixes Hex learned." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Hex 听到这些词时会改写成你设定的内容，按整词匹配，最多 8 个词。你的设定优先于 Hex 学到的修正。"
+            "value" : "Hex 听到这些词时会改写成你设定的内容，按整词匹配，最多 8 个听到的词。你的设定优先于 Hex 学到的修正。"
           }
         }
       }
@@ -6867,12 +6817,12 @@
         }
       }
     },
-    "A different way to play key taps. Try it if taps drop while you type fast." : {
+    "Plays key taps directly so fast typing doesn't drop them" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "用另一种方式播放按键触感。如果快速打字时触感丢失，可以试试。"
+            "value" : "直接播放按键触感，快速打字时不易丢失"
           }
         }
       }
@@ -7517,12 +7467,12 @@
         }
       }
     },
-    "Keeps recent copies and dictations on this device. Hold Paste or tap the clipboard icon to open." : {
+    "Keeps recent copies and dictations on this iPhone. Hold Paste or tap the clipboard icon to open." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在此设备上保留最近的复制和听写内容。长按“粘贴”或轻点剪贴板图标即可打开。"
+            "value" : "在这台 iPhone 上保留最近的复制和听写内容。长按“粘贴”或轻点剪贴板图标即可打开。"
           }
         }
       }
@@ -7723,6 +7673,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Parakeet 未能下载。请检查网络连接后重试。"
+          }
+        }
+      }
+    },
+    "Look and feel" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "外观与触感"
+          }
+        }
+      }
+    },
+    "Clipboard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剪贴板"
           }
         }
       }

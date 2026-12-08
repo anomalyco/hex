@@ -22,9 +22,9 @@ nonisolated enum MicrophoneChoice: String, CaseIterable, Sendable {
 
     var detail: String {
         switch self {
-        case .automatic: String(localized: "Car mic in CarPlay, otherwise iPhone")
+        case .automatic: String(localized: "Wired or USB headset, CarPlay car mic, otherwise iPhone")
         case .iPhone: String(localized: "Keeps music playing and starts faster")
-        case .bluetooth: String(localized: "AirPods and car mics, in call quality")
+        case .bluetooth: String(localized: "AirPods and car mics; call quality when full quality isn't supported")
         }
     }
 

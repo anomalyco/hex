@@ -130,12 +130,30 @@ struct DictationSettingsPage: View {
             SettingsSectionHeader(title: "Formatting")
 
             SettingsCard {
+                SettingsToggleRow(
+                    title: String(localized: "Clean up what I say"),
+                    detail: String(localized: "Drops ums, repeats and corrected words"),
+                    isOn: toggleBinding(
+                        { CleanupTaggerSettings().isEnabled },
+                        { enabled in
+                            CleanupTaggerSettings().isEnabled = enabled
+                            if enabled {
+                                CleanupV3Engine.shared.prepare()
+                            } else {
+                                CleanupV3Engine.shared.unload()
+                            }
+                        }
+                    )
+                )
+
+                SettingsDivider()
+
                 // After the style, on every path (`DictationPipeline`). Casual lowercases sentence
                 // starts by itself, which read as this switch not working (TestFlight build 149).
                 SettingsToggleRow(
                     title: String(localized: "Lowercase"),
                     detail: dictation.style == .casual
-                        ? String(localized: "Casual starts sentences lowercase anyway. Pick Polished for capitals.")
+                        ? String(localized: "Casual already starts lowercase")
                         : nil,
                     isOn: toggleBinding(
                         { DictationLowercaseSettings().isEnabled },
@@ -184,7 +202,6 @@ struct DictationSettingsPage: View {
 
                     SettingsToggleRow(
                         title: String(localized: "End with a period"),
-                        detail: String(localized: "Off still keeps ? and !"),
                         isOn: toggleBinding(
                             { DictationPeriodSettings().isEnabled },
                             { DictationPeriodSettings().isEnabled = $0 }
@@ -218,24 +235,6 @@ struct DictationSettingsPage: View {
             }
 
             SettingsCard {
-                SettingsToggleRow(
-                    title: String(localized: "Clean up what I say"),
-                    detail: String(localized: "Drops ums, repeats and corrected words"),
-                    isOn: toggleBinding(
-                        { CleanupTaggerSettings().isEnabled },
-                        { enabled in
-                            CleanupTaggerSettings().isEnabled = enabled
-                            if enabled {
-                                CleanupV3Engine.shared.prepare()
-                            } else {
-                                CleanupV3Engine.shared.unload()
-                            }
-                        }
-                    )
-                )
-
-                SettingsDivider()
-
                 SettingsToggleRow(
                     title: String(localized: "Custom vocabulary"),
                     detail: String(localized: "Spell names and terms your way"),

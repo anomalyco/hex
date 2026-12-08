@@ -145,7 +145,7 @@ struct KeyboardVocabularyRow: View {
         } label: {
             HStack(spacing: 12) {
                 SettingsRowLabel(
-                    title: String(localized: "Vocabulary"),
+                    title: String(localized: "Custom vocabulary"),
                     detail: count == 0
                         ? String(localized: "Words autocorrect keeps and suggests")
                         : String(localized: "\(count) words autocorrect keeps and suggests")
@@ -162,7 +162,7 @@ struct KeyboardVocabularyRow: View {
         }
         .buttonStyle(.plain)
         .navigationDestination(isPresented: $showsPage) {
-            SettingsPageScaffold(title: "Vocabulary") {
+            SettingsPageScaffold(title: "Custom vocabulary") {
                 SettingsCard {
                     CustomVocabularyEditor(
                         footer: String(localized: "Hold a word you typed in the keyboard's suggestions to add it. Dictation spells these too while Custom vocabulary is on.")

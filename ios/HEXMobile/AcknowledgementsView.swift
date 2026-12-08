@@ -262,7 +262,7 @@ struct AcknowledgementsView: View {
         Entry(
             title: "FineWeb, OpenAssistant and Aya",
             body: """
-            Settings › Labs › Smart context autocorrect downloads a typing model that Hex trained \
+            Settings › Keyboard › Use sentence context downloads a typing model that Hex trained \
             from scratch on text from FineWeb, FineWeb-Edu and FineWeb-2 by Hugging Face \
             (huggingface.co/datasets/HuggingFaceFW/fineweb, fineweb-edu and fineweb-2), made \
             available under the Open Data Commons Attribution License v1.0 \

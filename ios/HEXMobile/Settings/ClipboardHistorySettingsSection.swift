@@ -21,12 +21,12 @@ struct ClipboardHistorySettingsSection: View {
     }
 
     var body: some View {
-        SettingsSectionHeader(title: "Keyboard")
+        SettingsSectionHeader(title: "Clipboard")
 
         SettingsCard {
             SettingsToggleRow(
                 title: String(localized: "Clipboard history"),
-                detail: String(localized: "Keeps recent copies and dictations on this device. Hold Paste or tap the clipboard icon to open."),
+                detail: String(localized: "Keeps recent copies and dictations on this iPhone. Hold Paste or tap the clipboard icon to open."),
                 isOn: Binding(
                     get: { isEnabled },
                     set: { enabled in
