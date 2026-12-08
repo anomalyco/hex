@@ -8,12 +8,14 @@
 //! order on one thread, because a live stream holds the model's compute lease.
 
 use std::collections::VecDeque;
+mod model_lease;
 pub(crate) mod pause_casing;
 mod pause_chunks;
 mod slot;
 mod streaming;
 mod yielding;
 
+pub(crate) use model_lease::{dictation_transcribing, wait_for_dictation_transcription};
 pub use pause_chunks::PauseChunks;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use pause_chunks::trim_leading_silence;
@@ -3515,6 +3517,44 @@ mod tests {
 #[cfg(test)]
 mod rolling_priority_tests {
     use super::*;
+
+    /// A programmatic dictation records with no live stream, so the engine is
+    /// idle; capture words must transcribe at once instead of waiting out a
+    /// capture that has not asked the engine for anything.
+    #[test]
+    fn a_capture_that_only_records_does_not_hold_capture_words() {
+        let _recording = crate::audio::recording_environment::CaptureMarker::new();
+        #[cfg(target_os = "macos")]
+        assert!(dictation_busy(), "the capture is recording");
+        let started = Instant::now();
+        assert!(wait_for_dictation_transcription(Duration::from_secs(5)));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "capture words waited {:?} for a recording-only capture",
+            started.elapsed()
+        );
+    }
+
+    /// A live stream or a finish holds the model: capture words wait for it.
+    #[test]
+    fn capture_words_wait_while_dictation_transcribes() {
+        let (engine, _commands) = TranscriptionEngine::for_test();
+        let engine = Arc::new(engine);
+        engine.share();
+        engine.dictating.store(true, Ordering::Release);
+        let released = engine.dictating.clone();
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(120));
+            released.store(false, Ordering::Release);
+        });
+        let started = Instant::now();
+        assert!(wait_for_dictation_transcription(Duration::from_secs(5)));
+        assert!(
+            started.elapsed() >= Duration::from_millis(120),
+            "capture words did not wait for the dictation"
+        );
+        writer.join().unwrap();
+    }
 
     #[test]
     fn asynchronous_capture_work_uses_the_background_generation_and_refusal() {

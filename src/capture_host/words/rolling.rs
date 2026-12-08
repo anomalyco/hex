@@ -14,7 +14,7 @@ use transcribe_cpp::CancelToken;
 
 use super::{ChosenTranscriber, HeardPiece, TranscribedPieces, heard_words, words_from_transcript};
 use crate::capture_host::{DICTATION_ENGINE, SAMPLE_RATE};
-use crate::transcription::engine::{TranscriptionEngine, dictation_busy};
+use crate::transcription::engine::{TranscriptionEngine, dictation_transcribing};
 use crate::transcription::gguf_session::{quiet_cut, with_job_cancel};
 use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
 use crate::transcription::pieces::PIECE_SAMPLES;
@@ -62,7 +62,7 @@ impl Rolling {
             cancel,
             selection,
             Box::new(move |samples, cancel| {
-                if dictation_busy() || cancel.is_cancelled() {
+                if dictation_transcribing() || cancel.is_cancelled() {
                     return Err(eyre!("capture words yielded"));
                 }
                 let engine = engine
@@ -280,7 +280,7 @@ fn submit(
         // The engine's generation check refuses queued work when dictation
         // intervenes. Recheck capture/selection at execution time as well.
         if cancel.is_cancelled()
-            || dictation_busy()
+            || dictation_transcribing()
             || model.gguf_selection() != Some(&selection)
             || crate::desktop::process_exit::quitting()
         {
