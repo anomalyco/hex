@@ -212,14 +212,14 @@ final class TypingPolicyH1Tests: XCTestCase {
             return String(target.text.dropFirst(context.count)).trimmingCharacters(in: .whitespaces)
         }
 
-        // Low i-taps landing inside j's hit frame across fx = 0.3..0.5, dy = 6..24 pt below j's top
-        // (scaled to live row height: fx=0.3/0.4 stay within maxTapCost 9.0 through dy=18; fx=0.5 through dy=22).
-        let taps: [(fx: CGFloat, dy: CGFloat)] = [
-            (0.5, 6), (0.5, 14), (0.5, 20), (0.5, 22),
-            (0.4, 14), (0.4, 18),
-            (0.3, 14), (0.3, 18),
+        // Low i-taps across the measured band (12..26 pt above j's centre, plus fx=0.3 dy=18 where
+        // r > 0.25 pitch and origin/dev produced Js/Jt): all eight scenarios resolve to i-words.
+        let lowTaps: [(fx: CGFloat, dy: CGFloat)] = [
+            (0.5, 6), (0.5, 10), (0.5, 14),
+            (0.4, 6), (0.4, 10), (0.4, 14),
+            (0.3, 6), (0.3, 10), (0.3, 14), (0.3, 18),
         ]
-        for (fx, dy) in taps {
+        for (fx, dy) in lowTaps {
             let label = "fx=\(fx) dy=\(dy)"
             XCTAssertEqual(try run(context: "that ", letters: "js ", fx: fx, dy: dy), "is", "that js \(label)")
             XCTAssertEqual(try run(context: "this ", letters: "js ", fx: fx, dy: dy), "is", "this js \(label)")
@@ -229,6 +229,18 @@ final class TypingPolicyH1Tests: XCTestCase {
             XCTAssertEqual(try run(context: "that ", letters: "jn ", fx: fx, dy: dy), "in", "that jn \(label)")
             XCTAssertEqual(try run(context: "that ", letters: "jf ", fx: fx, dy: dy), "if", "that jf \(label)")
             XCTAssertEqual(try run(context: "that ", letters: "thjs ", fx: fx, dy: dy), "this", "that thjs \(label)")
+        }
+
+        // Near j's centre (r <= 0.25 pitch), bigram-backed taps still resolve via candidate reservation,
+        // while unigram "coffee js" stays lowercase "js" (no stray capital "Js").
+        for (fx, dy) in [(CGFloat(0.4), CGFloat(18)), (CGFloat(0.5), CGFloat(20))] {
+            let label = "fx=\(fx) dy=\(dy)"
+            XCTAssertEqual(try run(context: "that ", letters: "js ", fx: fx, dy: dy), "is", "that js \(label)")
+            XCTAssertEqual(try run(context: "this ", letters: "js ", fx: fx, dy: dy), "is", "this js \(label)")
+            XCTAssertEqual(try run(context: "that ", letters: "jt ", fx: fx, dy: dy), "it", "that jt \(label)")
+            XCTAssertEqual(try run(context: "that ", letters: "jn ", fx: fx, dy: dy), "in", "that jn \(label)")
+            XCTAssertEqual(try run(context: "that ", letters: "thjs ", fx: fx, dy: dy), "this", "that thjs \(label)")
+            XCTAssertEqual(try run(context: "coffee ", letters: "js ", fx: fx, dy: dy), "js", "coffee js \(label)")
         }
 
         // Direct decoder check on the exact 402-pt i/j spec geometry (i keycap [283, 44, 33.5, 45],
@@ -249,6 +261,52 @@ final class TypingPolicyH1Tests: XCTestCase {
         let decision = try XCTUnwrap(decoder.decide(taps: [lowI, tCenter], typed: "jt", previous: "that", literalIsValid: false, keys: specKeys))
         XCTAssertEqual(decision.replacement, "it")
         XCTAssertTrue(decision.readings.contains { $0.text == "it" })
+    }
+
+    func testPreciseUnknownTwoLetterTokensStayAsTypedAtGeometricCentres() throws {
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        let tokens = ["qa", "wp", "ig", "yt", "js", "ny", "hq", "gn", "tf", "nl", "zq", "xk", "qx"]
+        func typeCentred(_ token: String, context: String) throws -> String {
+            let target = FixtureTextTarget(text: context)
+            target.autocapitalizationType = .sentences
+            let ac = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: nil))
+            ac.contextModel = model
+            ac.decoder = TypingDecoder(model: model)
+            let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: ac)
+            engine.width = 402
+            engine.letterOdds = model
+            var now = 1_000.0
+            engine.clock = { now += 0.1; return now }
+            engine.configureForField()
+            for ch in token + " " {
+                let k = try XCTUnwrap(engine.layout.key(ch == " " ? .space : .character(String(ch))))
+                let pt = CGPoint(x: k.frame.midX, y: k.frame.midY)
+                engine.touchBegan(id: 1, at: pt)
+                engine.touchEnded(id: 1, at: pt)
+            }
+            return String(target.text.dropFirst(context.count)).trimmingCharacters(in: .whitespaces)
+        }
+        for tok in tokens {
+            XCTAssertEqual(try typeCentred(tok, context: "coffee "), tok, "mid-sentence \(tok)")
+            XCTAssertEqual(try typeCentred(tok, context: ""), tok.prefix(1).uppercased() + tok.dropFirst(), "sentence-start \(tok)")
+        }
+
+        // Uses geometric key centres, not learned offsets.
+        let keys = try XCTUnwrap(TypingDecoder.Keys(layout: KeyboardLayout(width: 402)))
+        let j = try XCTUnwrap(keys.centres["j"])
+        let s = try XCTUnwrap(keys.centres["s"])
+        XCTAssertTrue(TypingDecoder.arePrecise([j, s], on: "js", keys: keys, maxPitch: AutocorrectEngine.preciseTwoLetterMaxPitch))
+        XCTAssertTrue(TypingDecoder.arePrecise([CGPoint(x: j.x + 3, y: j.y - 5), s], on: "js", keys: keys, maxPitch: AutocorrectEngine.preciseTwoLetterMaxPitch))
+        XCTAssertFalse(TypingDecoder.arePrecise([CGPoint(x: j.x, y: j.y - 0.30 * keys.pitch.height), s], on: "js", keys: keys, maxPitch: AutocorrectEngine.preciseTwoLetterMaxPitch))
+
+        let ac = try corrector()
+        var shifted = keys
+        shifted.centres["j"] = CGPoint(x: j.x, y: j.y + 18)
+        ac.decoderGeometricKeys = keys
+        ac.decoderKeys = shifted
+        ac.decoderTaps = [j, s]
+        let search = ac.suggestionSearch(token: "js", before: "coffee js", predictionModel: nil)
+        XCTAssertTrue(search.valid, "precise geometric hit keeps the real-word wall despite shifted decoderKeys")
     }
 }
 

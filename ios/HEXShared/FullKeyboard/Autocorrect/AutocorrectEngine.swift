@@ -121,6 +121,11 @@ final class AutocorrectEngine {
     var decoderBaselineKeys: TypingDecoder.Keys? {
         didSet { partner?.decoderBaselineKeys = decoderBaselineKeys }
     }
+    /// Unshifted geometric keycap centres (neither Adaptive touch nor Learn how I type offsets),
+    /// used to tell precise deliberate taps from slipped border taps.
+    var decoderGeometricKeys: TypingDecoder.Keys? {
+        didSet { partner?.decoderGeometricKeys = decoderGeometricKeys }
+    }
     /// Where each letter of the word being typed was tapped, one point per letter; nil when
     /// the keys don't know (the cursor moved, the text came from elsewhere).
     var decoderTaps: [CGPoint]? {
@@ -434,6 +439,7 @@ final class AutocorrectEngine {
         engine.addsCapitals = addsCapitals
         engine.decoderKeys = decoderKeys
         engine.decoderBaselineKeys = decoderBaselineKeys
+        engine.decoderGeometricKeys = decoderGeometricKeys
         engine.decoderTaps = decoderTaps
         engine.typingLM = typingLM
         engine.typingLMReadsField = typingLMReadsField
@@ -1253,13 +1259,23 @@ final class AutocorrectEngine {
 
     /// Capture UIKit/user state before crossing the worker boundary. The worker only reads
     /// value snapshots and immutable mmap models.
+    /// Maximum normalised distance from each key's geometric centre for an unknown two-letter
+    /// token's taps to count as precise deliberate hits (keeps the real-word 7-nat wall without
+    /// adding a stray title-case capital). Measured on 50 two-letter abbreviations + en/es/fr gates.
+    static let preciseTwoLetterMaxPitch = 0.25
+
     func suggestionSearch(token: String, before: String?, predictionModel: TypingDecoderModel?) -> SuggestionSearch {
         syncUserWords()
+        let known = knowsAsTyped(token) || properNoun(for: token) != nil
+        let taps = decoderTaps ?? []
+        let geometric = decoderGeometricKeys ?? decoderBaselineKeys ?? decoderKeys
+        let preciseUnknownTwoLetter = !known && token.count == 2
+            && geometric.map { TypingDecoder.arePrecise(taps, on: token, keys: $0, maxPitch: Self.preciseTwoLetterMaxPitch) } == true
         var search = SuggestionSearch(
             decoder: decoder?.model.language == language.rawValue ? decoder : nil,
-            keys: decoderKeys, baseline: decoderBaselineKeys, taps: decoderTaps ?? [],
+            keys: decoderKeys, baseline: decoderBaselineKeys, taps: taps,
             token: token, previous: Self.previousWord(before ?? "", token: token),
-            valid: knowsAsTyped(token) || properNoun(for: token) != nil,
+            valid: known || preciseUnknownTwoLetter,
             needsPartnerDecision: workingPartner?.knowsAsTyped(token) == true,
             vocabularySpellings: Set(Self.vocabularyWords(vocabulary) + learning.dictationWords.filter { mayOffer($0) }),
             model: predictionModel?.language == language.rawValue ? predictionModel : nil,
