@@ -747,8 +747,14 @@ pub fn k_quants_need_cpu() -> bool {
 
 /// [`k_quants_run_on`] this process's Speech engine; macOS never reads it.
 fn k_quants_run_here() -> bool {
-    cfg!(target_os = "macos")
-        || k_quants_run_on(crate::transcription::local_transcriber::chosen_device())
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        k_quants_run_on(crate::transcription::local_transcriber::chosen_device())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        true
+    }
 }
 
 /// Whether K-quant weights run with Speech engine set to `device`: Metal has
