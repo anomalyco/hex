@@ -263,7 +263,7 @@ nonisolated final class TypingDecoderModel: @unchecked Sendable {
             guard allowing(word), let i = index(of: lowerWord) else { continue }
             add(word, hextm: cost(of: lowerWord, after: previous) ?? unigramCost(i), index: i)
         }
-        var out = ranked.sorted { $0.cost < $1.cost }.map(\.text)
+        var out = Array(ranked.sorted { $0.cost < $1.cost }.prefix(2).map(\.text))
         var kept = Set(out.map { $0.lowercased() })
         if out.count < 2 {
             // A word of several tokens has no single-token odds to blend, so it never entered

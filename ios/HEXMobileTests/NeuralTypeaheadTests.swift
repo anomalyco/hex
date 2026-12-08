@@ -123,6 +123,12 @@ final class NeuralTypeaheadTests: XCTestCase {
         XCTAssertEqual(ranked, base, "the typing model's own order fills both slots")
     }
 
+    func testCompletionsNeverOfferMoreThanTwoSlots() {
+        let allScored = TypingLMSnapshot(contextKey: "I") { _, _ in 0 }
+        let ranked = model.completions(of: "pass", after: "we", allowing: { _ in true }, neural: allScored)
+        XCTAssertLessThanOrEqual(ranked.count, 2, "\(ranked)")
+    }
+
     func testDirectCompletionsKeepTheSixLetterCapWithoutANeuralModel() {
         XCTAssertTrue(model.completions(of: "1234567", after: nil, allowing: { _ in true }).isEmpty)
         XCTAssertTrue(model.completions(of: "1234567", after: nil, allowing: { _ in true }, neural: nil).isEmpty)

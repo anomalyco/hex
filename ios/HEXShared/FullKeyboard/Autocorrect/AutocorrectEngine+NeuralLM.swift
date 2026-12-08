@@ -31,7 +31,7 @@ extension AutocorrectEngine {
               model.language == language.rawValue else { return [] }
         var out: [String] = []
         for candidate in snapshot.allTopWords where out.count < limit {
-            let word = stripSpelling(of: nextWordCase(candidate.text))
+            let word = stripSpelling(of: nextWordCase(candidate.text, model: model))
             guard !word.isEmpty, word.count <= 24, word.allSatisfy({ $0.isLetter || $0 == "'" }),
                   let index = model.index(of: word.lowercased()),
                   snapshot.logProb(of: word, rarity: model.unigramCost(index)) != nil,
@@ -44,13 +44,15 @@ extension AutocorrectEngine {
 
     /// `word` in the case a next-word slot shows it: a capital that only a sentence's start put
     /// on a word the typing model spells lowercase ("The" for "the") comes out lowercase, as
-    /// the model's own words do; "I", names and your own words keep theirs.
-    private func nextWordCase(_ word: String) -> String {
-        if word == "I" || word == "i" { return "I" }
-        if word.hasPrefix("i'") { return "I" + word.dropFirst() }
-        guard !word.hasPrefix("I'") else { return word }
-        guard word.count > 1, word.first?.isUppercase == true,
-              let model = contextModel ?? decoder?.model, model.language == language.rawValue else { return word }
+    /// the model's own words do; names and your own words keep theirs. English's "I" and its
+    /// contractions are the one word a sentence's start doesn't explain (and "i" is a word of
+    /// its own in Polish, Italian and Norwegian).
+    private func nextWordCase(_ word: String, model: TypingDecoderModel) -> String {
+        if language.usesEnglishFixes {
+            if word == "I" || word == "i" { return "I" }
+            if word.hasPrefix("i'") { return "I" + word.dropFirst() }
+        }
+        guard word.count > 1, word.first?.isUppercase == true else { return word }
         let lower = word.lowercased()
         return model.index(of: lower) != nil ? lower : word
     }
