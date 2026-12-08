@@ -13,6 +13,43 @@ extension AutocorrectEngine {
         return typingLM.snapshot(leftContext: String(before.dropLast(token.count)))
     }
 
+    /// The neural model's next words after `leftContext`, when it may be read there: whole
+    /// words the typing model knows, offered and spelled as a strip's next-word slots spell
+    /// them, likeliest first. Empty decides as without the model (the caller falls back to
+    /// `.hextm` and its own common words).
+    ///
+    /// Every candidate is checked twice over: the typing model must know the word (`index`),
+    /// so a piece or a name the language doesn't have never shows, and the snapshot must have
+    /// single-token odds for the word itself (`logProb` with its rarity), which drops a token
+    /// that mostly begins longer words ("con", "mart") and any word of several tokens.
+    func neuralNextWords(after leftContext: String, previous: String?, limit: Int = 3) -> [String] {
+        guard typingLMReadsField, limit > 0, let typingLM,
+              let snapshot = typingLM.snapshot(leftContext: leftContext),
+              let model = contextModel ?? decoder?.model, model.language == language.rawValue else { return [] }
+        var out: [String] = []
+        for candidate in snapshot.topWords(limit: limit * 4) where out.count < limit {
+            let word = nextWordCase(candidate.text)
+            guard !word.isEmpty, word.count <= 24, word.allSatisfy({ $0.isLetter || $0 == "'" }),
+                  let index = model.index(of: word.lowercased()),
+                  snapshot.logProb(of: word, rarity: model.unigramCost(index)) != nil,
+                  mayOffer(word, after: previous),
+                  !out.contains(where: { $0.caseInsensitiveCompare(word) == .orderedSame }) else { continue }
+            out.append(word)
+        }
+        return out
+    }
+
+    /// `word` in the case a next-word slot shows it: a capital that only a sentence's start put
+    /// on a word the typing model spells lowercase ("The" for "the") comes out lowercase, as
+    /// the model's own words do; "I", names and your own words keep theirs.
+    private func nextWordCase(_ word: String) -> String {
+        guard word != "I", !word.hasPrefix("I'") else { return word }
+        guard word.count > 1, word.first?.isUppercase == true,
+              let model = contextModel ?? decoder?.model, model.language == language.rawValue else { return word }
+        let lower = word.lowercased()
+        return model.index(of: lower) != nil ? lower : word
+    }
+
     /// The commonest stem a possessive is offered for (-ln P in the typing model): about the
     /// 20,000 commonest words.
     static let possessiveStemCost = 13.0
