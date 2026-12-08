@@ -213,7 +213,7 @@ pub(super) fn blurb(def: &ModelDefinition) -> &'static str {
         M::ParakeetUnifiedEnglish => {
             tr("Writes while you talk, so the text is ready when you let go")
         }
-        M::CohereTranscribe => tr("The fewest wrong words, in 14 languages. A big download"),
+        M::CohereTranscribe => tr("The 14-language Cohere model before Cohere 2.0. A big download"),
         M::CohereTranscribe2 => tr("Cohere 2.0 in 14 languages, with auto-detect and word timing"),
         M::CohereTranscribe2Nano => tr("Smaller, faster Cohere 2.0 in 14 languages"),
         M::WhisperLargeV3Turbo => tr("Almost any language, and it reads your vocabulary"),
