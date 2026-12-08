@@ -1,5 +1,5 @@
 /* The site footer, under every page: the row of pages, the comparisons, a
-   then the Anomaly signature. This is the only copy of these
+   48 px spacer, then the Anomaly signature. This is the only copy of these
    styles (src/footer.ts builds the matching markup): the landing page links it
    from index.html, the static pages from the src/labs.ts shell, and Meetings
    from src/meetings-page.ts at build. */
@@ -53,6 +53,12 @@
   .site-footer__links {
     justify-content: center;
   }
+}
+
+/* 48 px more between the comparisons and the signature than before: the space
+   from the comparisons' bottom to the signature's top grows from 8 px to 56 px. */
+.site-footer__spacer {
+  height: 48px;
 }
 
 .site-footer a:focus-visible {
