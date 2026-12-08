@@ -464,6 +464,7 @@ fn dictation_style(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         None,
         ui.open == Some(Menu::Pick("dictation-style")),
         choices,
+        Vec::new(),
         |ui| toggle_menu(ui, Menu::Pick("dictation-style")),
         layer,
         200.0,

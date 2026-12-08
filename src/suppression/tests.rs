@@ -5486,11 +5486,10 @@ fn a_switch_press_never_strands_a_capture() {
 }
 
 /// Labs › Middle mouse dictation's Escape on a hands-free capture follows
-/// Labs › Confirm long cancels like every other cancel: on a capture past
-/// the long-recording threshold, the first Escape asks and the second
-/// cancels.
+/// Confirm long cancels like every other cancel: on a capture past the
+/// long-recording threshold, the first Escape asks and the second cancels.
 #[test]
-fn escape_on_a_long_hands_free_capture_asks_first_with_confirm_long_cancels() {
+fn escape_on_a_long_hands_free_capture_asks_first() {
     let now = capture_time();
     let escape = InputEvent::Key {
         code: ESCAPE_KEY_CODE,
@@ -5500,7 +5499,6 @@ fn escape_on_a_long_hands_free_capture_asks_first_with_confirm_long_cancels() {
     let mut hotkey =
         DictationHotkey::new(now, false, crate::app_settings::RuntimeHotkey::default());
     hotkey.set_escape_cancels_lock(true);
-    hotkey.confirm_long_cancels = || true;
     assert!(hotkey.lock());
     let Some(started) = std::time::Instant::now()
         .checked_sub(crate::dictation::cancel_confirm::LONG_RECORDING + Duration::from_secs(1))

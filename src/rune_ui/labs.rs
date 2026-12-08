@@ -25,8 +25,8 @@ use rune::{El, Icon, TextEdit, Tx, row, text};
 pub(super) use self::store::{page, search_field, tabs};
 use super::controls::{self, Paint};
 use super::icons::{
-    BOOK, CALENDAR, CAMERA, CLOCK, FOLDER, GLOBE, KEYBOARD, MIC, MOUSE, PANEL, SPARKLES, TERMINAL,
-    TIMER, VOLUME, WAVE,
+    BOOK, CAMERA, CLOCK, FOLDER, GLOBE, KEYBOARD, MIC, MOUSE, PANEL, SPARKLES, TERMINAL, TIMER,
+    VOLUME, WAVE,
 };
 use super::sidebar::{NAV_ROW_GAP, NAV_ROW_HEIGHT, VOICE_FILTER_ICON};
 use super::{Pane, Ui};
@@ -660,9 +660,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         ..live_text
     });
     rows.push(row(Feature::FasterLiveText, None));
-    rows.push(row(Feature::FailureNotices, None));
     rows.push(row(Feature::StopPhrase, None));
-    rows.push(row(Feature::ConfirmLongCancels, None));
     if caps.os == super::platform::Os::Linux && ui.platform.wayland {
         let live_typing = row(Feature::LiveTyping, Some(&KEYBOARD));
         // An organization's lock and its note already say why the switch is
@@ -703,17 +701,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
         // calendar read.
         if cfg!(target_os = "macos") {
             rows.push(row(Feature::CalendarMenu, Some(&CLOCK)));
-            // macOS's Meetings settings draw the Calendars row's bulk button.
-            rows.push(row(Feature::CalendarSelectAll, Some(&CALENDAR)));
         }
         // Windows' UI Automation reader finds the Google Meet app's window.
         if caps.os == super::platform::Os::Windows && caps.meeting_speaker_names {
             rows.push(row(Feature::MeetAppSpeakerNames, None));
-        }
-        // macOS and Windows place a capsule on a native display; a native
-        // Wayland capsule has no display to measure at all.
-        if Feature::MeetingIndicatorDisplay.on_this_os() {
-            rows.push(row(Feature::MeetingIndicatorDisplay, None));
         }
         // Every OS's recorder reports through the same local API.
         rows.push(row(Feature::MeetingLifecycleEvents, None));
@@ -1076,7 +1067,6 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::VoiceFilter => "lab-voice-filter",
         Feature::LiveText => "lab-live-text",
         Feature::FasterLiveText => "lab-faster-live-text",
-        Feature::FailureNotices => "lab-failure-notices",
         Feature::LiveTyping => "lab-live-typing",
         Feature::TerminalPaste => "lab-terminal-paste",
         Feature::KeyboardModelSwitching => "lab-keyboard-model-switching",
@@ -1122,7 +1112,6 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::HideMenuBarIcon => "lab-hide-menu-bar-icon",
         Feature::PauseMenu => "lab-pause-menu",
         Feature::CalendarMenu => "lab-calendar-menu",
-        Feature::CalendarSelectAll => "lab-calendar-select-all",
         Feature::CapsLockDictation => "lab-caps-lock-dictation",
         Feature::GnomeClipboardRestore => "lab-gnome-clipboard-restore",
         Feature::TypedText => "lab-typed-text",
@@ -1148,7 +1137,6 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::VoicePrompt => "lab-voice-prompt",
         Feature::CursorContext => "lab-cursor-context",
         Feature::StopPhrase => "lab-stop-phrase",
-        Feature::ConfirmLongCancels => "lab-confirm-long-cancels",
         Feature::Signature => "lab-signature",
         Feature::HudHeight => "lab-hud-height",
         Feature::IndicatorFollowsMouse => "lab-indicator-follows-mouse",
@@ -1164,7 +1152,6 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::MeetingApiStatus => "lab-meeting-api-status",
         Feature::ClipboardPhrase => "lab-clipboard-phrase",
         Feature::MeetingMicrophoneMute => "lab-meeting-microphone-mute",
-        Feature::MeetingIndicatorDisplay => "lab-meeting-indicator-display",
         Feature::MeetingAudioSource => "lab-meeting-audio-source",
         Feature::MiddleMouseDictation => "lab-middle-mouse-dictation",
         Feature::ScreenshotAutoClose => "lab-screenshot-auto-close",
@@ -1245,8 +1232,6 @@ fn flip(ui: &mut Ui, lab: Lab) {
             let saved = ui.settings.labs.clipboard_phrase_text.clone();
             ui.lab_store.sync_clipboard_phrase(&saved);
         }
-        // A notice already on screen leaves with its lab.
-        Feature::FailureNotices if !on => crate::rune_ui::live_text::dismiss_failure(),
         // Hex hears the browser through System Audio Recording.
         Feature::PauseBrowser if on && !ui.platform.system_audio => {
             ui.ask(super::platform::PlatformRequest::SystemAudio);

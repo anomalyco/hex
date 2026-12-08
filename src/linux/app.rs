@@ -1013,10 +1013,7 @@ impl LinuxDesktopHost {
                             self.keyboard_switcher.fail(Instant::now());
                         }
                         self.note_model_check_failure();
-                        if was_swap
-                            && self.settings.labs.failure_notices
-                            && let Some(listener) = &self.listener
-                        {
+                        if was_swap && let Some(listener) = &self.listener {
                             listener.update(ListenerUpdate::Notice(tr_fill(
                                 "Couldn't switch the speech model: {}",
                                 &error,

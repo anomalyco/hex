@@ -113,6 +113,7 @@ fn a_retired_playground_switch_loads_cleanly_without_backup() {
         br#"{"labs":{"playground":false}}"#.as_slice(),
         br#"{"labs":{"cleanup_tagger":true,"cleanup_tagger_v2":false,"screen_vocabulary":false,"learn_from_corrections":true}}"#.as_slice(),
         br#"{"labs":{"live_chapters":false,"meeting_import":true,"transcript_edits":false,"meeting_speaker_names":false}}"#.as_slice(),
+        br#"{"labs":{"failure_notices":false,"confirm_long_cancels":true,"meeting_indicator_display":true,"calendar_bulk_select":false}}"#.as_slice(),
     ] {
         let file = SettingsFile::new(raw);
         let (settings, issue) = AppSettings::load_checked_from(&file.path).unwrap();

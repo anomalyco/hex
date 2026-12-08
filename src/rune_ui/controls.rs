@@ -25,7 +25,7 @@ pub(super) const DISPLAY: TextStyle = TextStyle::new(18.0, 600.0).lh(24.0);
 /// meeting's name over its summary and transcript. Above [`DISPLAY`], and
 /// tracked in a touch as large type wants.
 pub(super) const HEADLINE: TextStyle = TextStyle::new(22.0, 600.0).lh(28.0).tracking(-0.3);
-const SELECT_WIDTH: f32 = 220.0;
+pub(super) const SELECT_WIDTH: f32 = 220.0;
 /// A select whose rows carry a description: wide enough for a full choice
 /// name beside the hint under it, which takes whatever is left.
 const DESCRIBED_SELECT_WIDTH: f32 = 260.0;
@@ -835,6 +835,15 @@ pub(super) struct Choice {
     pub(super) choose: Box<dyn Fn(&mut Ui)>,
 }
 
+/// An action after a select's choices, under a separator, such as Select all:
+/// it applies to every choice at once rather than being one of them.
+pub(super) struct SelectAction {
+    /// Ends the menu item's key: `{select key}-{key}`.
+    pub(super) key: &'static str,
+    pub(super) label: String,
+    pub(super) choose: Box<dyn Fn(&mut Ui)>,
+}
+
 /// A select field whose choices open in an anchored menu above the page.
 /// Assistive technology reads it as `name` (what it chooses), with `label`,
 /// the current choice, as its value.
@@ -857,6 +866,7 @@ pub(super) fn select(
         None,
         open,
         choices,
+        Vec::new(),
         toggle,
         layer,
         SELECT_WIDTH,
@@ -894,6 +904,7 @@ pub(super) fn select_sized(
     detail: Option<&str>,
     open: bool,
     choices: Vec<Choice>,
+    actions: Vec<SelectAction>,
     toggle: impl Fn(&mut Ui) + 'static,
     layer: &mut Vec<El>,
     width: f32,
@@ -942,6 +953,16 @@ pub(super) fn select_sized(
             item = item.description(detail);
         }
         menu = menu.item(item.on_select(move |ui: &mut Ui| (choice.choose)(ui)));
+    }
+    if !actions.is_empty() {
+        menu = menu.separator();
+        for action in actions {
+            menu = menu.item(
+                MenuItem::new(action.label)
+                    .key(format!("{key}-{}", action.key))
+                    .on_select(move |ui: &mut Ui| (action.choose)(ui)),
+            );
+        }
     }
     menu.build(p.k, layer)
 }

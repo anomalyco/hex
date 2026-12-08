@@ -15,12 +15,6 @@ pub fn faster_live_text() -> bool {
     feature_on(Feature::FasterLiveText)
 }
 
-/// A failed dictation's explanation beside the HUD (read as each failure
-/// reaches the HUD).
-pub fn failure_notices() -> bool {
-    feature_on(Feature::FailureNotices)
-}
-
 /// Live typing: provisional words in the focused text field as an
 /// input-method preedit on Wayland, and the final text typed there instead of
 /// pasted (Linux; read as each hotkey capture starts).
@@ -102,14 +96,6 @@ pub fn meet_app_speaker_names() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn hide_meeting_menu_bar_timer() -> bool {
     feature_on(Feature::HideMeetingMenuBarTimer)
-}
-
-/// Labs › Indicator on any display: a released meeting capsule lands in
-/// the corner of the display under the pointer, and the capsules show on the
-/// display they were dragged to instead of only the primary display (macOS
-/// and Windows; read as each capsule draws and as each drag ends).
-pub fn meeting_indicator_display() -> bool {
-    feature_on(Feature::MeetingIndicatorDisplay)
 }
 
 /// Mouse buttons may be recorded as shortcuts (macOS).
@@ -615,13 +601,6 @@ pub fn voice_prompt_phrase() -> String {
         .read()
         .unwrap_or_else(|error| error.into_inner())
         .clone()
-}
-
-/// Labs › Confirm long cancels: a dictation's cancel shortcut asks for a
-/// second press once it has recorded for 10 seconds (read at each cancel
-/// press, by each OS's shortcut machine).
-pub fn confirm_long_cancels() -> bool {
-    feature_on(Feature::ConfirmLongCancels)
 }
 
 /// Labs › Stop phrase: a spoken phrase at the end of a hands-free dictation

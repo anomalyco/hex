@@ -261,9 +261,8 @@ struct Capsule {
     choose: Choose,
     /// Where the capsule rests.
     corner: MeetingIndicatorCorner,
-    /// The display it rests on (`meetings.recording_indicator_display`),
-    /// while Labs › Indicator on any display is on; `None` is the primary
-    /// display, where Rune opens every capsule.
+    /// The display it rests on (`meetings.recording_indicator_display`);
+    /// `None` is the primary display, where Rune opens every capsule.
     display: Option<String>,
     /// Moves the capsule's window by a drag's travel from `corner`.
     shift: Option<Shift>,
@@ -279,9 +278,8 @@ struct Capsule {
     /// The primary screen in points, for a release's corner; a type that
     /// tests can replace with no screen at all.
     screen: ScreenFn,
-    /// Every display in points, with the pointer's first, for a release
-    /// while Labs › Indicator on any display is on; a type that tests replace
-    /// with no display.
+    /// Every display in points, with the pointer's first, for a release; a
+    /// type that tests replace with no display.
     displays: DisplaysFn,
     save_anchor: SaveAnchor,
     /// Its claim in the overlay dock; `None` in tests, which claim nothing.
@@ -2040,7 +2038,7 @@ mod tests {
     }
 
     #[test]
-    fn the_display_lab_lands_a_release_on_the_pointer_s_display() {
+    fn a_release_lands_on_the_pointer_s_display() {
         type Moves = Arc<Mutex<Vec<(MeetingIndicatorCorner, f32, f32)>>>;
         type Anchors = Arc<Mutex<Vec<(MeetingIndicatorCorner, Option<String>)>>>;
         type Targets = Arc<Mutex<Vec<Option<String>>>>;
@@ -2067,7 +2065,6 @@ mod tests {
                 })
             };
         });
-        placement::force_anywhere(Some(true));
         rt.frame(0.0);
         let (x, y) = rt.find("pill").unwrap();
         rt.pointer_move(x, y);
@@ -2076,7 +2073,6 @@ mod tests {
         rt.frame(0.0);
         rt.pointer_up(x + 500.0, y);
         rt.frame(0.0);
-        placement::force_anywhere(None);
         // It jumped onto the monitor, into that display's nearest corner,
         // and saved both.
         assert_eq!(
@@ -2090,49 +2086,6 @@ mod tests {
         assert_eq!(
             anchors.lock().unwrap().last(),
             Some(&(MeetingIndicatorCorner::TopLeft, Some("monitor".to_owned())))
-        );
-    }
-
-    #[test]
-    fn without_the_display_lab_a_release_keeps_the_primary_display() {
-        type Anchors = Arc<Mutex<Vec<(MeetingIndicatorCorner, Option<String>)>>>;
-        let (mut rt, _, _) = runtime(live_recording("capsule-primary"), false, true, RECORDING);
-        let anchors: Anchors = Default::default();
-        let save = anchors.clone();
-        let targets: Arc<Mutex<Vec<Option<String>>>> = Default::default();
-        let target = targets.clone();
-        rt.update(move |capsule, _| {
-            capsule.shift = Some(Arc::new(|_, _, _| {}));
-            capsule.retarget = Some(Arc::new(move |display| {
-                target.lock().unwrap().push(display.map(str::to_owned));
-            }));
-            capsule.save_anchor = Arc::new(move |corner, display| {
-                save.lock()
-                    .unwrap()
-                    .push((corner, display.map(str::to_owned)));
-            });
-            capsule.screen = |_| Some((1512.0, 982.0));
-            capsule.displays = |_| {
-                Some(screen::Displays {
-                    all: two_displays(),
-                    pointer: true,
-                })
-            };
-        });
-        rt.frame(0.0);
-        let (x, y) = rt.find("pill").unwrap();
-        rt.pointer_move(x, y);
-        rt.pointer_down(x, y);
-        rt.pointer_move(x - 700.0, y);
-        rt.frame(0.0);
-        rt.pointer_up(x - 700.0, y);
-        rt.frame(0.0);
-        // The primary display measured it, as before, and no display was
-        // written.
-        assert!(targets.lock().unwrap().is_empty());
-        assert_eq!(
-            anchors.lock().unwrap().last(),
-            Some(&(MeetingIndicatorCorner::TopLeft, None))
         );
     }
 

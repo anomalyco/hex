@@ -1692,35 +1692,34 @@ fn a_connected_calendar_saves_reminders_and_lists_meetings() {
     assert_eq!(rt.state.open, Some(Menu::Calendars));
 }
 
-/// Labs › Select all calendars puts one bulk button beside the Calendars
-/// select; off by default, it adds nothing.
+/// The Calendars menu ends with Select all or Deselect all, so every
+/// calendar is included or left out at once; the row at rest is the select
+/// alone.
 #[test]
-fn the_select_all_calendars_lab_saves_every_calendar_at_once() {
+fn the_calendars_menu_saves_every_calendar_at_once() {
     let mut rt = runtime("meetings-calendar", true, (980.0, 2600.0));
     assert!(
-        rt.find("calendar-select-all").is_none(),
-        "the lab is off by default"
-    );
-    assert!(
         rt.find("calendar-calendars-controls").is_none(),
-        "off, the row is the select alone"
+        "no permanent bulk button beside the select"
     );
-    rt.update(|ui, _| ui.settings.labs.calendar_bulk_select = true);
-    refresh(&mut rt);
-    assert!(rt.find("calendar-select-all").is_some());
     assert!(texts(&rt).iter().any(|text| text == "2 of 3 calendars"));
+    tap(&mut rt, "calendar-calendars-control-trigger");
+    assert_eq!(rt.state.open, Some(Menu::Calendars));
     assert!(texts(&rt).iter().any(|text| text == "Select all"));
 
-    tap(&mut rt, "calendar-select-all");
+    tap(&mut rt, "calendar-calendars-control-select-all");
     assert_eq!(
         rt.state.settings.meetings.calendar.excluded_calendars,
         Vec::<String>::new()
     );
     assert!(texts(&rt).iter().any(|text| text == "All calendars"));
-    assert!(texts(&rt).iter().any(|text| text == "Deselect all"));
+    assert!(
+        texts(&rt).iter().any(|text| text == "Deselect all"),
+        "the menu stays open with the bulk choice flipped"
+    );
 
     // A stale exclusion that names no current calendar leaves every current
-    // calendar included, so the button still offers Deselect all.
+    // calendar included, so the menu still offers Deselect all.
     rt.update(|ui, _| {
         ui.settings.meetings.calendar.excluded_calendars = vec!["gone".to_string()];
     });
@@ -1728,7 +1727,7 @@ fn the_select_all_calendars_lab_saves_every_calendar_at_once() {
     assert!(texts(&rt).iter().any(|text| text == "All calendars"));
     assert!(texts(&rt).iter().any(|text| text == "Deselect all"));
 
-    tap(&mut rt, "calendar-select-all");
+    tap(&mut rt, "calendar-calendars-control-select-all");
     assert_eq!(
         rt.state.settings.meetings.calendar.excluded_calendars,
         vec![
@@ -1740,22 +1739,25 @@ fn the_select_all_calendars_lab_saves_every_calendar_at_once() {
     );
     assert!(texts(&rt).iter().any(|text| text == "0 of 3 calendars"));
     assert!(texts(&rt).iter().any(|text| text == "Select all"));
+    tap(&mut rt, "calendar-calendars-control-trigger");
+    assert_eq!(rt.state.open, None);
 
     {
-        // An organization's Labs lock hides the bulk-select lab button while
-        // keeping Meetings itself open; the saved setting stays as it was.
+        // An organization's Labs lock leaves the calendar menu open, with its
+        // bulk choice, since neither is a lab any more.
         use crate::policy::{Lock, Policy};
         let _locked = Policy::forced_for_test(Policy::default().with(Lock::Labs));
         refresh(&mut rt);
+        tap(&mut rt, "calendar-calendars-control-trigger");
         assert!(
             rt.find("calendar-calendars-control-trigger").is_some(),
             "Meetings stays open under Lock::Labs"
         );
         assert!(
-            rt.find("calendar-select-all").is_none(),
-            "a locked lab hides the button"
+            rt.find("calendar-calendars-control-select-all").is_some(),
+            "Select all is part of the menu, not a lab"
         );
-        assert!(rt.state.settings.labs.calendar_bulk_select);
+        tap(&mut rt, "calendar-calendars-control-trigger");
     }
     {
         // DisableMeetings closes the Meetings pane to its managed row.
@@ -1770,8 +1772,8 @@ fn the_select_all_calendars_lab_saves_every_calendar_at_once() {
     }
     refresh(&mut rt);
     assert!(
-        rt.find("calendar-select-all").is_some(),
-        "unlocked, the button is back"
+        rt.find("calendar-calendars-control-trigger").is_some(),
+        "unlocked, the row is back"
     );
 }
 
@@ -3433,7 +3435,7 @@ fn a_lone_lab_card_keeps_half_the_row() {
     // A chip's group can come out even as labs are added and removed, so the
     // lone card is a search that matches exactly one.
     tap(&mut rt, "chip-all");
-    rt.update(|ui, _| ui.lab_store.search = rune::TextEdit::new("failure notices".to_string()));
+    rt.update(|ui, _| ui.lab_store.search = rune::TextEdit::new("stop phrase".to_string()));
     settle(&mut rt);
     let lone: Vec<f32> = rt
         .elements()
