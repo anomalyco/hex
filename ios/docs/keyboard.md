@@ -608,20 +608,26 @@ tap that slid: its letter goes in as a tap's would ("a" dragged a little too far
 back), unless it read as a word that starts and ends on that key ("lol").
 `SwipeDecoder` is a shape-matching decoder after SHARK2: the path is resampled to 32
 points in key pitches; words come from the language's typing model by the keys the
-path starts and ends near (each start letter is one range of the sorted word list,
+path starts and ends near (up to 4 start keys; each start letter is one range of the sorted word list,
 read in place from the memory-mapped model, so nothing is built or kept between
 swipes), kept when every key lies near the path and their ideal path (the polyline
 through their keys' centres) is about as long; each is scored on location (point by
 point, then dynamic time warping for the best 80), shape, and how near its first and
-last keys the finger went down and lifted, the best 80 also on how their keys account
+last keys the finger went down and lifted (with log-determinant-normalised per-key 2D
+Gaussian endpoint costs on English QWERTY, applied to both `geo` and `cost`), the best 80 also on how their keys account
 for where the finger turned and, from the touches' times, where it slowed (an edit
 distance: a turn or pause no key of the word explains costs, and so does a key the word
 goes straight through without a pause on it), and weighed with the model's word-pair
 frequency after the word before. A straight stroke runs over the letters between its
 ends, so the path alone can't tell "tired" from "tied" or "wire" from "write" (X
 tester: guesses didn't account for the letters under the swipe); a pause on r can, and a
-small single-key loop or stationary hold disambiguates doubled letters ("too" from "to",
-"off" from "of", "poll" from "pool") with 240 Hz coalesced touches feeding the stroke.
+verified closed single-key loop (measured over spatially thinned 0.08-pitch points with
+consistent signed winding, enclosed area, compactness, and tight closure, off when
+`loopMaxExtent <= 0`) or stationary non-drifting end/corner hold (within 0.12 pitch,
+at least 105 ms motionless or 180 ms hovering, excluding touch-down hesitation, lift-off
+deceleration, and smooth hairpin reversals above 135°) awards at most one bonus per
+repeated letter ("too" from "to", "off" from "of", "poll" from "pool") with 240 Hz
+coalesced touches feeding the stroke.
 English contractions, which the Google Books model barely counts, and your own words
 (Contacts names and other `UILexicon` terms, one-word
 text replacements, words you kept) are read beside it. It never reads a slur, and reads

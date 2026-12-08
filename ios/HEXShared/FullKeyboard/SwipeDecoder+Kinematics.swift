@@ -20,6 +20,15 @@ nonisolated extension SwipeDecoder {
             let zY = dy / sy
             return (zX * zX - 2.0 * r * zX * zY + zY * zY) / (1.0 - r * r)
         }
+
+        /// Half the log-determinant of the scaled 2D Gaussian covariance: `ln(sx * sy * sqrt(1 - r^2))`.
+        @inline(__always)
+        func halfLogDet(scale: Double = 1.0) -> Double {
+            let sx = max(0.10, sigmaX * scale)
+            let sy = max(0.10, sigmaY * scale)
+            let r = max(-0.85, min(0.85, rho))
+            return log(sx * sy * (1.0 - r * r).squareRoot())
+        }
     }
 
     /// Read-only memory-mapped 608-byte Empirical Bayes per-key 2D Gaussian table ("HXKG" v1:
@@ -132,6 +141,8 @@ nonisolated extension SwipeDecoder {
         weight: Double
     ) {
         guard weight > 0, scored.count >= 2, !gaussians.isEmpty else { return }
+        let isoStartHalfLogDet = 2.0 * log(0.38)
+        let isoEndHalfLogDet = 2.0 * log(0.42)
         for i in scored.indices {
             let fk = scored[i].firstKey
             let lk = scored[i].lastKey
@@ -144,7 +155,11 @@ nonisolated extension SwipeDecoder {
             let mEnd = min(12.0, lg.mahalanobisSq(dx: dlx, dy: dly, scale: 1.45))
             let isoStart = min(12.0, (dfx * dfx + dfy * dfy) / (0.38 * 0.38))
             let isoEnd = min(12.0, (dlx * dlx + dly * dly) / (0.42 * 0.42))
-            scored[i].cost += 0.5 * weight * ((mStart - isoStart) + (mEnd - isoEnd))
+            let logDetStart = fg.halfLogDet(scale: 1.35) - isoStartHalfLogDet
+            let logDetEnd = lg.halfLogDet(scale: 1.45) - isoEndHalfLogDet
+            let delta = weight * (0.5 * ((mStart - isoStart) + (mEnd - isoEnd)) + logDetStart + logDetEnd)
+            scored[i].geo += delta
+            scored[i].cost += delta
         }
     }
 
