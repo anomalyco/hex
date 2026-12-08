@@ -141,8 +141,8 @@ struct ExperimentsSettingsPage: View {
             SettingsDivider()
 
             SettingsToggleRow(
-                title: String(localized: "14-language speech model"),
-                detail: String(localized: "On-device speech model for 14 languages including Arabic, Chinese, Japanese, Korean, Vietnamese, and Greek, with automatic language detection (~418 MB on Wi-Fi)."),
+                title: String(localized: "Cohere Transcribe"),
+                detail: String(localized: "14 languages, including Arabic, Chinese, Japanese and Korean. Finds the language by itself. \(KeyboardParakeetDownload.wholeMegabytes(CohereNanoModelStore.release.bytes)) download on Wi-Fi."),
                 isOn: toggleBinding(
                     { CohereNanoSettings().isEnabled },
                     { enabled in

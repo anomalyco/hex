@@ -209,7 +209,7 @@ struct AcknowledgementsView: View {
         Entry(
             title: "Parakeet Ultra",
             body: """
-            Settings › Dictation › Model: Multilingual downloads Parakeet Ultra by Moondream \
+            Settings › Dictation › Model: Parakeet Ultra downloads Parakeet Ultra by Moondream \
             (huggingface.co/moondream/parakeet-ultra), a post-training of NVIDIA's Parakeet \
             TDT 0.6B v3 (huggingface.co/nvidia/parakeet-tdt-0.6b-v3), both licensed under \
             Creative Commons Attribution 4.0 International \
@@ -217,6 +217,18 @@ struct AcknowledgementsView: View {
             (huggingface.co/FluidInference/parakeet-ultra-coreml, CC BY 4.0), which \
             stores the encoder's weights as 8-bit integers and re-exports the decoder and \
             joint; Hex uses its files unchanged.
+            """
+        ),
+        Entry(
+            title: "Cohere Transcribe",
+            body: """
+            Settings › Labs › Cohere Transcribe downloads Hex's Core ML conversion of Cohere \
+            Transcribe 2.0 Nano by Cohere Labs (huggingface.co/CohereLabs/cohere-transcribe-2.0-nano, \
+            revision 5c711e69110b7a9759876fe2e1ad4d831ab7bdc8), licensed under the Apache License, \
+            Version 2.0 (apache.org/licenses/LICENSE-2.0), from \
+            github.com/anomalyco/hex/releases/tag/ios-cohere-nano-v1. Hex converted the encoder and \
+            decoder to Core ML with 8-bit integer per-channel weights and an external 8-bit integer \
+            token embedding table. The release's LICENSES.md travels with the model.
             """
         ),
         Entry(

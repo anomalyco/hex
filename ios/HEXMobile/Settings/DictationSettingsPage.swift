@@ -87,6 +87,11 @@ struct DictationSettingsPage: View {
         return CustomVocabularySettings().isEnabled
     }
 
+    private var cohereNanoOn: Bool {
+        _ = revision
+        return CohereNanoSettings().isEnabled
+    }
+
     var body: some View {
         SettingsPageScaffold(title: "Dictation", startsAt: opensAtSpeechModel ? Self.speechModelRow : nil) {
             SettingsCard {
@@ -250,21 +255,13 @@ struct DictationSettingsPage: View {
                 HexWordsRows(isOn: customVocabularyOn)
             }
 
+            SettingsSectionHeader(title: "Speech model")
+                .id(Self.speechModelRow)
+
             SettingsCard {
-                SettingsToggleRow(
-                    title: String(localized: "Speech model in keyboard"),
-                    detail: keyboardParakeetFits
-                        ? String(localized: "Until it's ready, the keyboard uses Apple's speech recognition")
-                        : String(localized: "Needs an iPhone with 6 GB of memory or more"),
-                    isOn: $keyboardParakeet
-                )
-                .disabled(!keyboardParakeetFits)
-
-                // Where the iPhone has the memory for either model (the switch above says why not).
+                // Where the iPhone has the memory for either model (the switch below says why not).
                 if keyboardParakeetFits {
-                    SettingsDivider()
-
-                    SpeechModelChoiceRow(choice: speechModel) { choice in
+                    SpeechModelChoiceRow(choice: speechModel, cohereNanoOn: cohereNanoOn) { choice in
                         choice.select()
                         withAnimation(HexMotion.settleAnimation(reduceMotion: reduceMotion)) {
                             speechModel = SpeechModelChoice.current
@@ -281,7 +278,18 @@ struct DictationSettingsPage: View {
                         .padding(.horizontal, 12)
                         .padding(.bottom, 12)
                     }
+
+                    SettingsDivider()
                 }
+
+                SettingsToggleRow(
+                    title: String(localized: "Use in keyboard"),
+                    detail: keyboardParakeetFits
+                        ? String(localized: "Until it's ready, the keyboard uses Apple's speech recognition")
+                        : String(localized: "Needs an iPhone with 6 GB of memory or more"),
+                    isOn: $keyboardParakeet
+                )
+                .disabled(!keyboardParakeetFits)
 
                 if keyboardParakeet {
                     KeyboardParakeetStatus(
@@ -293,7 +301,6 @@ struct DictationSettingsPage: View {
                         .padding(.bottom, 12)
                 }
             }
-            .id(Self.speechModelRow)
 
             // Keep mic warm and the microphone itself, apart from the speech model.
             SettingsSectionHeader(title: "Microphone")
