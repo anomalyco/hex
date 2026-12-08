@@ -937,9 +937,21 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
 /// with any port.
 fn loopback_host(host: &str) -> bool {
     let host = host.trim();
+    let valid_port = |port: &str| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
     let name = match host.strip_prefix('[') {
-        Some(rest) => rest.split_once(']').map_or(host, |(name, _)| name),
-        None => host.rsplit_once(':').map_or(host, |(name, _)| name),
+        Some(rest) => match rest.split_once(']') {
+            Some((name, "")) => name,
+            Some((name, after)) => match after.strip_prefix(':') {
+                Some(port) if valid_port(port) => name,
+                _ => return false,
+            },
+            None => return false,
+        },
+        None => match host.rsplit_once(':') {
+            Some((name, port)) if valid_port(port) => name,
+            Some(_) => return false,
+            None => host,
+        },
     };
     matches!(
         name.to_ascii_lowercase().as_str(),
