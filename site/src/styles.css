@@ -1176,17 +1176,35 @@ button.download:hover {
   align-self: center;
 }
 
-.install__panels {
-  display: grid;
+.install__slot {
+  position: relative;
   width: 100%;
 }
 
-.install__panels > .stack {
-  grid-area: 1 / 1;
-  align-self: start;
+.install__panel {
+  position: relative;
+  width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--join-line);
+  border-radius: 0.8rem;
+  background: var(--join-fill);
 }
 
-.install__panels > .stack:not([data-active]) {
+.install__stacks {
+  display: grid;
+  height: var(--stack-h, auto);
+  overflow: hidden;
+}
+
+.install__stacks > .stack {
+  grid-area: 1 / 1;
+  align-self: start;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.install__stacks > .stack:not([data-active]) {
   visibility: hidden;
 }
 
@@ -1306,6 +1324,176 @@ button.download:hover {
 .stack__action--primary:hover {
   border-color: #fff;
   background: #fff;
+}
+
+/* Folder tabs: the tabs sit on the panel's top edge, centred, and the selected
+   one opens into the panel with no line between them. The shape's foot flares
+   into the edge and paints over the panel's border under the tab; at an end it
+   runs straight down instead. From the exploration's variant A. */
+.install--a {
+  --join-line: rgba(242, 242, 239, 0.1);
+  --join-fill: rgba(242, 242, 239, 0.025);
+  --join-ease: cubic-bezier(0.32, 0.72, 0, 1);
+  --flare: 0.5rem;
+  gap: 0;
+}
+
+.install--a .install__os {
+  z-index: 1;
+  grid-auto-columns: 7.25rem;
+  gap: 0.25rem;
+  margin-bottom: -1px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.install--a .install__os button {
+  z-index: 1;
+  height: 2.5rem;
+  padding: 0 1rem;
+  border-radius: 0.8rem 0.8rem 0 0;
+}
+
+.install--a .install__os button:focus-visible {
+  outline-offset: -5px;
+  border-radius: 0.55rem;
+}
+
+/* The exploration's pressed state, which the site's tabs did not have. */
+.install--a .install__os button {
+  transition: color 160ms ease, transform 120ms ease;
+}
+
+.install--a .install__os button:active {
+  color: #c9cace;
+  transform: scale(0.97);
+}
+
+.install--a .stack__action,
+.install--a .stack__choices button {
+  transition: color 160ms ease, background-color 160ms ease, border-color 160ms ease, transform 120ms ease;
+}
+
+.install--a .stack__action:active,
+.install--a .stack__choices button:active {
+  transform: scale(0.96);
+}
+
+/* The selection is painted by the measured outline; before that the tab
+   buttons' own background shows it, as on the prerendered page. */
+.install--a .install__os[data-measured]::before {
+  content: none;
+}
+
+.install--a .install__os[data-measured] button[aria-selected="true"] {
+  background: transparent;
+}
+
+.install--a .install__os:not([data-measured]) .install__join {
+  display: none;
+}
+
+/* The selected tab and the panel's top edge are one SVG outline (see
+   joinPaths): one stroke weight, one anti-aliasing, no cover patch over the
+   canvas, and the tab's fill is the panel's fill. The panel keeps its other
+   three borders; the top line and corners belong to the outline. */
+.install--a .install__join {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 1px;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.install--a .install__join path {
+  vector-effect: non-scaling-stroke;
+  shape-rendering: geometricPrecision;
+}
+
+.install--a .install__join-fill {
+  fill: var(--join-fill);
+}
+
+.install--a .install__join-stroke {
+  fill: none;
+  stroke: var(--join-line);
+  stroke-width: 1;
+}
+
+.install--a .install__panel {
+  border-top: 0;
+}
+
+.install--a[data-edge~="start"] .install__panel {
+  border-top-left-radius: 0;
+}
+
+.install--a[data-edge~="end"] .install__panel {
+  border-top-right-radius: 0;
+}
+
+.install--a[data-animate] .install__panel {
+  transition: border-radius 280ms var(--join-ease);
+}
+
+.install--a[data-animate] .install__stacks {
+  transition: height 280ms var(--join-ease);
+}
+
+.install--a[data-animate] .stack {
+  opacity: 0;
+  transition: opacity 100ms ease, visibility 0s 100ms;
+}
+
+.install--a[data-animate] .stack[data-active] {
+  opacity: 1;
+  transition: opacity 200ms ease 80ms;
+}
+
+@media (max-width: 36rem) {
+  .install--a .install__os {
+    display: flex;
+    width: 100%;
+    gap: 0;
+    overflow: clip;
+  }
+
+  .install--a .install__os button {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  /* A tab that slides into a corner would pass through half-made shapes, so
+     here it moves at once and only the panel's height eases. */
+  .install--a[data-animate] .install__panel {
+    transition: none;
+  }
+}
+
+@media (max-width: 30rem) {
+  .install--a .install__os button {
+    padding: 0 0.5rem;
+  }
+}
+
+@media (max-width: 24rem) {
+  .install--a .install__os button {
+    height: 3.25rem;
+    padding: 0 0.25rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .install--a[data-animate] .install__panel,
+  .install--a[data-animate] .install__stacks,
+  .install--a[data-animate] .stack,
+  .install--a[data-animate] .stack[data-active] {
+    transition: none;
+  }
 }
 
 @media (max-width: 30rem) {

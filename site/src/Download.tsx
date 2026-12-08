@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react"
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react"
 import { ANDROID_PATH, IOS_PATH } from "./base"
 import type { Platform } from "./platform"
 import { RELEASE } from "./release"
@@ -276,28 +276,146 @@ function StackRow({ row }: { row: Row }) {
   )
 }
 
-// Places the selected-tab pill (`.install__os::before`) under the chosen tab.
-// Until the first measurement the selected tab paints its own background, so
-// the prerendered page and a page without scripts still show the selection.
-// The pill slides only after a click (`data-animate`), so the OS picked from
-// the user agent on load doesn't animate in from macOS.
-function useTabIndicator(list: RefObject<HTMLDivElement | null>, selected: Os) {
+// The selected tab and the panel's top edge are one outline, drawn in SVG from
+// the measured tab: the tab's sides, its top, the two feet where they flare
+// into the panel, and the panel's top line and corners. One path means one
+// stroke weight and one anti-aliasing, with no cover patch over the canvas.
+// The panel shows one platform's rows, while the slot keeps the tallest
+// platform's height, so switching tabs never moves the page.
+type JoinGeometry = { width: number; tabTop: number; radius: number; tabRadius: number; flare: number; leftEdge: boolean; rightEdge: boolean }
+
+// The slide's ease, cubic-bezier(0.32, 0.72, 0, 1), solved for its y.
+function easeSlide(t: number): number {
+  if (t <= 0) return 0
+  if (t >= 1) return 1
+  const x1 = 0.32, y1 = 0.72, x2 = 0, y2 = 1
+  const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx
+  const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by
+  const x = (u: number) => ((ax * u + bx) * u + cx) * u
+  const y = (u: number) => ((ay * u + by) * u + cy) * u
+  let u = t
+  for (let i = 0; i < 8; i++) {
+    const slope = (3 * ax * u + 2 * bx) * u + cx
+    if (Math.abs(slope) < 1e-6) break
+    const step = (x(u) - t) / slope
+    if (Math.abs(step) < 1e-6) break
+    u = Math.min(1, Math.max(0, u - step))
+  }
+  return y(u)
+}
+
+// The fill runs around the inside of the tab; the stroke runs the same way
+// along its edge and out along the panel's top line to each corner.
+function joinPaths(x: number, width: number, geometry: JoinGeometry): { fill: string; stroke: string } {
+  const { width: panel, tabTop, radius, tabRadius, flare, leftEdge, rightEdge } = geometry
+  const right = x + width
+  const top = tabTop + tabRadius
+  const leftRadius = leftEdge ? 0 : radius
+  const rightRadius = rightEdge ? 0 : radius
+  const stroke = leftEdge
+    ? `M 0 0 L ${x} ${top}`
+    : `M 0 ${leftRadius} A ${leftRadius} ${leftRadius} 0 0 1 ${leftRadius} 0 L ${x - flare} 0 A ${flare} ${flare} 0 0 0 ${x} ${-flare} L ${x} ${top}`
+  const middle = `A ${tabRadius} ${tabRadius} 0 0 1 ${x + tabRadius} ${tabTop} L ${right - tabRadius} ${tabTop} A ${tabRadius} ${tabRadius} 0 0 1 ${right} ${top} L ${right} ${-flare}`
+  const end = rightEdge
+    ? `L ${right} 0 L ${panel} 0`
+    : `A ${flare} ${flare} 0 0 0 ${right + flare} 0 L ${panel - rightRadius} 0 A ${rightRadius} ${rightRadius} 0 0 1 ${panel} ${rightRadius}`
+  const fill = [
+    `M ${x} 0`,
+    `L ${x} ${top}`,
+    `A ${tabRadius} ${tabRadius} 0 0 1 ${x + tabRadius} ${tabTop} L ${right - tabRadius} ${tabTop} A ${tabRadius} ${tabRadius} 0 0 1 ${right} ${top}`,
+    `L ${right} ${-flare}`,
+    rightEdge ? `L ${right} 0` : `A ${flare} ${flare} 0 0 0 ${right + flare} 0`,
+    `L ${leftEdge ? 0 : x - flare} 0`,
+    leftEdge ? "" : `A ${flare} ${flare} 0 0 0 ${x} ${-flare}`,
+    "Z",
+  ].filter(Boolean).join(" ")
+  return { fill, stroke: `${stroke} ${middle} ${end}` }
+}
+
+function useFolderTabs(
+  root: RefObject<HTMLDivElement | null>,
+  list: RefObject<HTMLDivElement | null>,
+  panel: RefObject<HTMLDivElement | null>,
+  stacks: RefObject<HTMLDivElement | null>,
+  slot: RefObject<HTMLDivElement | null>,
+  fill: RefObject<SVGPathElement | null>,
+  outline: RefObject<SVGPathElement | null>,
+  selected: Os,
+) {
   useLayoutEffect(() => {
-    const element = list.current
-    if (!element) return
-    const place = () => {
-      const tab = element.querySelector<HTMLElement>('[aria-selected="true"]')
+    const element = root.current, tablist = list.current, frame = panel.current, grid = stacks.current, holder = slot.current
+    const fillPath = fill.current, strokePath = outline.current
+    if (!element || !tablist || !frame || !grid || !holder || !fillPath || !strokePath) return
+    let drawn: { x: number; width: number } | undefined
+    let frameRequest = 0
+    let sliding = false
+    const draw = (x: number, width: number) => {
+      const tab = tablist.querySelector<HTMLElement>('[aria-selected="true"]')
       if (!tab) return
-      element.style.setProperty("--tab-x", `${tab.offsetLeft}px`)
-      element.style.setProperty("--tab-width", `${tab.offsetWidth}px`)
-      element.dataset.measured = ""
+      const slotBox = holder.getBoundingClientRect(), frameBox = frame.getBoundingClientRect(), tabBox = tab.getBoundingClientRect()
+      const radius = parseFloat(getComputedStyle(frame).borderTopLeftRadius) || 0
+      const geometry: JoinGeometry = {
+        width: slotBox.width,
+        tabTop: tabBox.top - slotBox.top,
+        radius,
+        tabRadius: parseFloat(getComputedStyle(tab).borderTopLeftRadius) || 0,
+        flare: parseFloat(getComputedStyle(element).fontSize) * 0.5,
+        leftEdge: x < 1,
+        rightEdge: x + width > slotBox.width - 1,
+      }
+      const paths = joinPaths(x, width, geometry)
+      fillPath.setAttribute("d", paths.fill)
+      strokePath.setAttribute("d", paths.stroke)
     }
-    place()
+    const place = (animate: boolean) => {
+      const tab = tablist.querySelector<HTMLElement>('[aria-selected="true"]')
+      if (!tab) return
+      const slotBox = holder.getBoundingClientRect(), tabBox = tab.getBoundingClientRect(), frameBox = frame.getBoundingClientRect()
+      const target = { x: tabBox.left - slotBox.left, width: tabBox.width }
+      const edges: string[] = []
+      if (target.x < 2) edges.push("start")
+      if (frameBox.right - tabBox.right < 2) edges.push("end")
+      element.dataset.edge = edges.join(" ")
+      tablist.dataset.measured = ""
+      const heights = [...grid.children].map((child) => (child as HTMLElement).offsetHeight)
+      grid.style.setProperty("--stack-h", `${heights[OSES.findIndex((entry) => entry.id === selected)] ?? 0}px`)
+      holder.style.minHeight = `${frame.offsetHeight - grid.offsetHeight + Math.max(...heights)}px`
+
+      if (!drawn || !animate || sliding) {
+        drawn = target
+        draw(target.x, target.width)
+        return
+      }
+      const from = drawn
+      const started = performance.now()
+      sliding = true
+      cancelAnimationFrame(frameRequest)
+      const step = (now: number) => {
+        const t = Math.min(1, (now - started) / 280)
+        const k = easeSlide(t)
+        draw(from.x + (target.x - from.x) * k, from.width + (target.width - from.width) * k)
+        if (t < 1) frameRequest = requestAnimationFrame(step)
+        else {
+          sliding = false
+          drawn = target
+        }
+      }
+      frameRequest = requestAnimationFrame(step)
+    }
+    place(element.dataset.animate !== undefined)
     // Tab widths change when Inter finishes loading or the viewport resizes.
-    const observer = new ResizeObserver(place)
+    const observer = new ResizeObserver(() => {
+      if (!sliding) place(false)
+    })
     observer.observe(element)
-    return () => observer.disconnect()
-  }, [list, selected])
+    document.fonts?.ready.then(() => {
+      if (!sliding) place(false)
+    })
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frameRequest)
+    }
+  }, [root, list, panel, stacks, slot, fill, outline, selected])
 }
 
 // Every OS, architecture, and package for a visitor without scripts, because
@@ -429,47 +547,82 @@ export default function Download({
   const arch = chosenArch ?? archOf(platform)
   const [pkg, setPkg] = useState<Package>("deb")
   const choices = { arch, setArch, pkg, setPkg }
+  const install = useRef<HTMLDivElement>(null)
   const tabs = useRef<HTMLDivElement>(null)
-  useTabIndicator(tabs, os)
+  const panel = useRef<HTMLDivElement>(null)
+  const stacks = useRef<HTMLDivElement>(null)
+  const slot = useRef<HTMLDivElement>(null)
+  const joinFill = useRef<SVGPathElement>(null)
+  const joinStroke = useRef<SVGPathElement>(null)
+  useFolderTabs(install, tabs, panel, stacks, slot, joinFill, joinStroke, os)
+
+  const choose = (next: Os, animate: boolean) => {
+    if (animate && install.current) install.current.dataset.animate = ""
+    onChooseOs(next)
+  }
+
+  // A tablist moves with the arrow keys, Home and End.
+  const move = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    const index = OSES.findIndex((entry) => entry.id === os)
+    const last = OSES.length - 1
+    const next =
+      event.key === "ArrowRight" ? (index === last ? 0 : index + 1)
+      : event.key === "ArrowLeft" ? (index === 0 ? last : index - 1)
+      : event.key === "Home" ? 0
+      : event.key === "End" ? last
+      : -1
+    if (next < 0) return
+    event.preventDefault()
+    choose(OSES[next].id, true)
+    tabs.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus()
+  }
 
   return (
-    <div className="hero__action install" data-avoid>
-      <div className="install__os" role="tablist" aria-label="Operating system" ref={tabs}>
+    <div className="hero__action install install--a" data-avoid ref={install}>
+      {/* The tabs sit on the panel's top edge: the selected one opens into it. */}
+      <div className="install__os" role="tablist" aria-label="Operating system" ref={tabs} onKeyDown={move}>
         {OSES.map((entry) => (
           <button
             key={entry.id}
             id={`install-tab-${entry.id}`}
             type="button"
             role="tab"
+            tabIndex={entry.id === os ? 0 : -1}
             aria-selected={entry.id === os}
             aria-controls={`install-panel-${entry.id}`}
-            onClick={() => {
-              if (tabs.current) tabs.current.dataset.animate = ""
-              onChooseOs(entry.id)
-            }}
+            onClick={() => choose(entry.id, true)}
           >
             {entry.mark}
             <span>{entry.label}</span>
           </button>
         ))}
       </div>
-      {/* Every OS's stack shares one grid cell, so the tallest reserves the
-          height and switching tabs never moves the page. */}
-      <div className="install__panels">
-        {OSES.map((entry) => (
-          <div
-            key={entry.id}
-            id={`install-panel-${entry.id}`}
-            className="stack"
-            role="tabpanel"
-            aria-labelledby={`install-tab-${entry.id}`}
-            data-active={entry.id === os ? "" : undefined}
-          >
-            {rows(entry.id, platform === "mac-intel", choices).map((row) => (
-              <StackRow key={row.label} row={row} />
+      {/* The panel shows one platform's rows; the slot keeps the tallest
+          platform's height, so switching tabs never moves the page. */}
+      <div className="install__slot" ref={slot}>
+        <div className="install__panel" ref={panel}>
+          <div className="install__stacks" ref={stacks}>
+            {OSES.map((entry) => (
+              <div
+                key={entry.id}
+                id={`install-panel-${entry.id}`}
+                className="stack"
+                role="tabpanel"
+                aria-labelledby={`install-tab-${entry.id}`}
+                data-active={entry.id === os ? "" : undefined}
+                inert={entry.id !== os}
+              >
+                {rows(entry.id, platform === "mac-intel", choices).map((row) => (
+                  <StackRow key={row.label} row={row} />
+                ))}
+              </div>
             ))}
           </div>
-        ))}
+        </div>
+        <svg className="install__join" aria-hidden="true">
+          <path ref={joinFill} className="install__join-fill" />
+          <path ref={joinStroke} className="install__join-stroke" />
+        </svg>
       </div>
       <PlainInstall />
     </div>
