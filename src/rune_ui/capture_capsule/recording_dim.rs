@@ -210,6 +210,8 @@ impl RecordingDim {
                     .release_gpu_when_hidden()
                     .poll(poll)
                     .on_created(move |c| {
+                        #[cfg(target_os = "windows")]
+                        crate::windows::full_screen::mark_overlay("Hex recording dim");
                         if let Some(window) = c.window_number {
                             crate::capture_host::exclude_window(
                                 crate::capture_host::OwnWindow::Dim(n),
