@@ -79,7 +79,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jshortArray samples, jint count,
                                           jlong job) {
     auto *model = reinterpret_cast<tstt_model *>(handle);
-    if (!model || !samples || count < 1 || count > TSTT_MAX_SAMPLES || count > env->GetArrayLength(samples)) {
+    if (!model || !samples || count < 1 || count > TSTT_MAX_SAMPLES || count > env->GetArrayLength(samples) ||
+        abandoned.load(std::memory_order_relaxed) == job) {
         return nullptr;
     }
 
@@ -158,6 +159,7 @@ Java_ly_anoma_hex_speech_Parakeet_decode(JNIEnv *env, jobject, jlong handle, jsh
     // JNI's modified UTF-8 is not standard UTF-8 (notably for supplementary code points).
     jbyteArray result = env->NewByteArray(static_cast<jsize>(pos));
     if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(pos), reinterpret_cast<const jbyte *>(payload));
+    else env->ExceptionClear();
     free(payload);
     return result;
 }

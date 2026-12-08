@@ -108,7 +108,9 @@ tstt_pool *tstt_pool_new(int n) {
     tstt_pool *p = (tstt_pool *)calloc(1, sizeof *p);
     if (!p) return NULL;
     p->th = (pthread_t *)calloc((size_t)n, sizeof(pthread_t));
-    if (!p->th || pthread_mutex_init(&p->mu, NULL) || pthread_cond_init(&p->cv, NULL)) { free(p->th); free(p); return NULL; }
+    if (!p->th) { free(p); return NULL; }
+    if (pthread_mutex_init(&p->mu, NULL)) { free(p->th); free(p); return NULL; }
+    if (pthread_cond_init(&p->cv, NULL)) { pthread_mutex_destroy(&p->mu); free(p->th); free(p); return NULL; }
     p->n = 1;
     for (int i = 1; i < n; i++) {
         wstart_t *s = (wstart_t *)malloc(sizeof *s);

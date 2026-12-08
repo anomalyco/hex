@@ -116,12 +116,13 @@ add_library(hexenglish SHARED hexenglish.cpp $<TARGET_OBJECTS:tstt>)
 target_compile_features(hexenglish PRIVATE cxx_std_17)
 target_compile_options(hexenglish PRIVATE -O3 -fno-exceptions -fno-rtti -march=armv8-a)
 target_include_directories(hexenglish PRIVATE ${CMAKE_CURRENT_LIST_DIR}/tstt)
-target_link_libraries(hexenglish PRIVATE log m)
+target_link_libraries(hexenglish PRIVATE $<$<CONFIG:Debug>:log> m)
 target_link_options(hexenglish PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
 add_custom_command(TARGET hexenglish POST_BUILD VERBATIM
     COMMAND ${CMAKE_COMMAND} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexenglish> -P ${CMAKE_CURRENT_LIST_DIR}/check-imports.cmake)
 add_custom_command(TARGET hexenglish POST_BUILD VERBATIM
     COMMAND ${CMAKE_COMMAND} -DOBJDUMP=${CMAKE_OBJDUMP} -DNM=${CMAKE_NM} -DLIB=$<TARGET_FILE:hexenglish>
         -DEXPECT_SDOT=ON -DEXPECT_LLAMAFILE=OFF
+        -DBASELINE_OBJ=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/hexenglish.dir/hexenglish.cpp.o
         -DBASELINE_DIR=${CMAKE_CURRENT_BINARY_DIR}/CMakeFiles/tstt.dir/tstt
         -P ${CMAKE_CURRENT_LIST_DIR}/check-isa.cmake)

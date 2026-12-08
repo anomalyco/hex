@@ -545,6 +545,7 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboo
     auto result = env->NewByteArray(static_cast<jsize>(text.size()));
     if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(text.size()),
                                         reinterpret_cast<const jbyte *>(text.data()));
+    else env->ExceptionClear();
     return result;
     } catch (...) {
         return nullptr;

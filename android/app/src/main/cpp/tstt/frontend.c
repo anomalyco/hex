@@ -20,9 +20,8 @@
 
 /* in-place iterative radix-2 complex FFT of size NC = 256 */
 static float tw_c[NC / 2], tw_s[NC / 2], rt_c[NC + 1], rt_s[NC + 1];
-static int fft_done = 0;
-static void fft_init(void) {
-    if (fft_done) return;
+static int fft_state = 0;
+static void fft_fill_tables(void) {
 #ifdef TSTT_FLOAT_ONLY
     for (int i = 0; i < NC / 2; i++) tw_c[i] = cosf(2.0f * (float)M_PI * i / NC), tw_s[i] = -sinf(2.0f * (float)M_PI * i / NC);
     for (int k = 0; k <= NC; k++) rt_c[k] = cosf(2.0f * (float)M_PI * k / NFFT), rt_s[k] = -sinf(2.0f * (float)M_PI * k / NFFT);
@@ -30,7 +29,22 @@ static void fft_init(void) {
     for (int i = 0; i < NC / 2; i++) tw_c[i] = (float)cos(2.0 * M_PI * i / NC), tw_s[i] = (float)-sin(2.0 * M_PI * i / NC);
     for (int k = 0; k <= NC; k++) rt_c[k] = (float)cos(2.0 * M_PI * k / NFFT), rt_s[k] = (float)-sin(2.0 * M_PI * k / NFFT);
 #endif
-    fft_done = 1;
+}
+static void fft_init(void) {
+#if defined(__GNUC__) || defined(__clang__)
+    if (__atomic_load_n(&fft_state, __ATOMIC_ACQUIRE) == 2) return;
+    int expected = 0;
+    if (__atomic_compare_exchange_n(&fft_state, &expected, 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        fft_fill_tables();
+        __atomic_store_n(&fft_state, 2, __ATOMIC_RELEASE);
+    } else {
+        while (__atomic_load_n(&fft_state, __ATOMIC_ACQUIRE) != 2) {}
+    }
+#else
+    if (fft_state) return;
+    fft_fill_tables();
+    fft_state = 1;
+#endif
 }
 /* Called from model load, so the tables exist before any (possibly concurrent) transcription. */
 void tstt_frontend_init(void) { fft_init(); }

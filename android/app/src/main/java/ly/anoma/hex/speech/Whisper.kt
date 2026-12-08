@@ -168,6 +168,7 @@ internal object SpeechModel {
     }
 
     private fun decodeEnglish(app: Context, pcm: ShortArray, count: Int, vocabulary: List<String>, job: Long): EnglishResult {
+        if (abandoned == job) return EnglishResult.Failed
         decodeStarts()
         return Parakeet.decode(english, pcm, count, job)
             ?.decodeToString()?.let { decoded ->
@@ -307,6 +308,7 @@ internal object SpeechModel {
         }
         english = loadedSession
         englishUsed = true
+        abandoned.takeIf { it != 0L }?.let(Parakeet::abort)
         return null
     }
 

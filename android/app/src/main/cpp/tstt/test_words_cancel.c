@@ -380,6 +380,16 @@ static void test_runtime_dispatch_and_cancellation(void) {
     assert(w_ch[nw_ch - 1].start_ms >= 2000);
     assert(tstt_transcribe_chunked(m, audio, N, 2.5f, out_ch2, sizeof out_ch2) == r_ch);
     assert(strcmp(out_ch2, out_ch) == 0);
+    /* Cross-chunk truncation must remain an exact prefix of full out_ch (never skip a long word in chunk i to append a short word in chunk i+1) */
+    for (size_t cap = 1; cap <= 32 && cap <= (size_t)r_ch; cap++) {
+        char trunc_buf[64];
+        tstt_word trunc_w[32];
+        size_t trunc_nw = 0;
+        const int rt = tstt_transcribe_chunked_words(m, audio, N, 2.5f, trunc_buf, cap, trunc_w, 32, &trunc_nw);
+        assert(rt >= 0 && (size_t)rt < cap);
+        assert(memcmp(trunc_buf, out_ch, (size_t)rt) == 0);
+        assert_words_match_text(trunc_buf, trunc_w, trunc_nw);
+    }
     assert(tstt_transcribe_chunked(m, audio, 32000, NAN, out_ch2, sizeof out_ch2) == r4);
     assert(tstt_transcribe_chunked(m, audio, 32000, INFINITY, out_ch2, sizeof out_ch2) == r4);
     tstt_cancel(m);
