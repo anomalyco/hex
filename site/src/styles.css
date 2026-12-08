@@ -141,15 +141,17 @@ a {
   opacity: 0;
 }
 
+/* Every length of the key is a multiple of --k (1rem at full size), so the
+   headline can scale the key with its type. The key holds two lines, its
+   legend and the hint, so it is wider and a little taller than a plain key. */
 .keycap {
   position: relative;
-  width: 7.75rem;
-  height: 6.375rem;
+  width: calc(var(--k, 1rem) * 8.75);
+  height: calc(var(--k, 1rem) * 6.875);
   flex: none;
-  margin-top: calc(var(--box) * -0.11);
   padding: 0;
   border: 0;
-  border-radius: 1.25rem;
+  border-radius: calc(var(--k, 1rem) * 1.25);
   background: none;
   color: rgba(246, 247, 250, 0.92);
   font: inherit;
@@ -170,8 +172,8 @@ a {
 
 .keycap__glow {
   position: absolute;
-  inset: 0.625rem 0.75rem -0.25rem;
-  border-radius: 1.125rem;
+  inset: calc(var(--k, 1rem) * 0.625) calc(var(--k, 1rem) * 0.75) calc(var(--k, 1rem) * -0.25);
+  border-radius: calc(var(--k, 1rem) * 1.125);
   background: radial-gradient(ellipse at 50% 85%, rgba(255, 164, 56, 0.52), rgba(255, 110, 32, 0.16) 58%, transparent 78%);
   filter: blur(8px);
   /* The pulse: --glow-pulse (0 dim, 1 bright) is set at 30 fps by OptionKey. */
@@ -181,8 +183,8 @@ a {
 
 .keycap__well {
   position: absolute;
-  inset: 0.25rem 0.25rem 0;
-  border-radius: 1.125rem;
+  inset: calc(var(--k, 1rem) * 0.25) calc(var(--k, 1rem) * 0.25) 0;
+  border-radius: calc(var(--k, 1rem) * 1.125);
   background: #040406;
   box-shadow:
     0 22px 48px rgba(0, 0, 0, 0.82),
@@ -193,8 +195,8 @@ a {
 
 .keycap__cap {
   position: absolute;
-  inset: 0 0.375rem 0.375rem;
-  border-radius: 1rem;
+  inset: 0 calc(var(--k, 1rem) * 0.375) calc(var(--k, 1rem) * 0.375);
+  border-radius: var(--k, 1rem);
   background: linear-gradient(180deg, #2a2d35 0%, #17191f 38%, #0e1014 82%, #08090c 100%);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.28),
@@ -210,13 +212,13 @@ a {
 
 .keycap__dish {
   position: absolute;
-  inset: 0.25rem 0.4375rem 0.75rem;
+  inset: calc(var(--k, 1rem) * 0.25) calc(var(--k, 1rem) * 0.4375) calc(var(--k, 1rem) * 0.75);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   align-items: flex-end;
-  padding: 0.625rem 0.75rem 0.5625rem;
-  border-radius: 0.75rem;
+  padding: calc(var(--k, 1rem) * 0.625) calc(var(--k, 1rem) * 0.75) calc(var(--k, 1rem) * 0.5625);
+  border-radius: calc(var(--k, 1rem) * 0.75);
   background:
     radial-gradient(120% 95% at 28% 18%, rgba(255, 255, 255, 0.15) 0%, rgba(255, 255, 255, 0.03) 42%, rgba(0, 0, 0, 0.28) 100%),
     linear-gradient(165deg, #1b1d24 0%, #121419 52%, #181a21 100%);
@@ -230,8 +232,8 @@ a {
 }
 
 .keycap__glyph {
-  width: 1.375rem;
-  height: 1.125rem;
+  width: calc(var(--k, 1rem) * 1.375);
+  height: calc(var(--k, 1rem) * 1.125);
   fill: none;
   stroke: currentColor;
   stroke-width: 2.1;
@@ -246,30 +248,33 @@ a {
      it, the label is the only child and would sit at the top. The auto margin
      keeps it on the bottom row, where the canvas shatter draws the legend. */
   margin-top: auto;
-  font-size: 0.9rem;
+  font-size: calc(var(--k, 1rem) * 0.9);
   font-weight: 540;
   line-height: 1;
   letter-spacing: -0.01em;
+  white-space: nowrap;
 }
 
 /* Linux's chord reads as a second, smaller legend beside the key's own. */
 .keycap__chord {
-  margin-left: 0.22rem;
-  font-size: 0.72rem;
+  margin-left: calc(var(--k, 1rem) * 0.22);
+  font-size: calc(var(--k, 1rem) * 0.72);
   font-weight: 500;
   color: rgba(246, 247, 250, 0.66);
 }
 
+/* The hint is the key's second line: the legend's type, size and left edge,
+   in the quieter colour the caption under the key had. */
 .keycap__hint {
-  position: absolute;
-  bottom: -1.5rem;
-  left: 50%;
+  align-self: flex-start;
+  margin-top: calc(var(--k, 1rem) * 0.3125);
   color: rgba(244, 244, 246, 0.48);
-  font-size: 0.72rem;
-  font-weight: 500;
+  font-size: calc(var(--k, 1rem) * 0.9);
+  font-weight: 540;
   line-height: 1;
+  letter-spacing: -0.01em;
   white-space: nowrap;
-  transform: translateX(-50%);
+  text-shadow: none;
   transition: color 200ms ease;
 }
 
@@ -1534,4 +1539,187 @@ button.download:hover {
 .stack__icon {
   width: 1rem;
   height: 1rem;
+}
+/* ─── The alternative hero (branch home-key-in-headline) ───────────────────────
+   The key sits in the headline, between "Speak." and "It appears.", and the
+   head stands alone above the line at about the Meetings head's size. */
+
+/* The head. The box is 3.2 head radii (R); the head itself fills 0.64 of the
+   box's height, so the row is sized by the head and the box's empty margins
+   overhang it. The fire of the powered-up head rises 2.2 R over the box's
+   centre, as far as it did when the head was small: the head starts that far
+   under the switch, so the fire stops at the switch as before. */
+.page {
+  --head-box: clamp(13rem, min(54vw, 45.5vh), 25rem);
+  --head-top: calc(var(--head-box) * 0.37 - 0.5rem);
+  grid-template-rows: auto minmax(calc(var(--head-box) * 0.64 + var(--head-top)), 1fr) auto;
+}
+
+/* The box's margins reach over the header and the headline, and the still is
+   an opaque square: the head goes under both. */
+.show {
+  z-index: 0;
+  padding: var(--head-top) 0 0;
+}
+
+.show > * {
+  --box: var(--head-box);
+}
+
+/* The headline: "Speak." | the key | "It appears.". The line is a grid and the
+   h1 is its subgrid, so the key is the h1's sibling and still sits between the
+   two parts. The side tracks are equal, which puts the key on the window's
+   centre line; ?line=block sizes them to their words, which centres the line
+   as one block. The column gap is half a word space: without the key (scripts
+   off, in a browser that does not know the scripting query at the end of this
+   file) the two gaps make one. */
+.hero__line {
+  --f: clamp(2.65rem, 6.5vw, 5.5rem);
+  --k: clamp(0.75rem, calc(var(--f) / 5.5), 1rem);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: calc(var(--f) * 0.103);
+  width: max-content;
+  max-width: 100%;
+  margin-bottom: calc(var(--f) * 0.06);
+}
+
+.hero__line[data-line="block"] {
+  grid-template-columns: auto auto auto;
+}
+
+
+.hero__line h1 {
+  display: grid;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  align-items: center;
+  max-width: none;
+  font-size: var(--f);
+  white-space: nowrap;
+}
+
+.hero__line h1 > .hero__word {
+  grid-column: 1;
+  justify-self: end;
+}
+
+.hero__rest {
+  display: inline-block;
+  grid-column: 3;
+  justify-self: start;
+}
+
+/* The key's middle is on the middle of the x-height band, 0.093em under the
+   middle of the line box. Its clear space is 1.5 word spaces a side, measured
+   from the well's edge (0.25 of --k inside the box). */
+.hero__line .keycap {
+  top: calc(var(--f) * 0.093);
+  grid-column: 2;
+  grid-row: 1;
+  margin: 0 calc(var(--f) * 0.205 - var(--k) * 0.25);
+}
+
+/* The show breaks the key and it does not come back. The line then closes to
+   the plain headline, "Speak. It appears.", in a box as tall as the line was,
+   so the paragraph and the tabs stay where they are. Shout.tsx glides the two
+   parts from their old places to their new ones. */
+.page[data-key-exploded] .hero__line,
+.page[data-phase="started"] .hero__line {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: calc(var(--k) * 6.875);
+}
+
+.page[data-key-exploded] .hero__line h1,
+.page[data-phase="started"] .hero__line h1 {
+  display: block;
+  max-width: 16ch;
+  white-space: normal;
+}
+
+.page[data-key-exploded] .hero__line .keycap,
+.hero__line .keycap[data-gone] {
+  display: none;
+}
+
+@media (max-height: 46rem) and (min-width: 40rem) {
+  .hero__line {
+    --f: clamp(2.65rem, 6.5vw, 3.4rem);
+  }
+}
+
+/* A phone: the line does not fit, so it stacks: "Speak." / the key / "It
+   appears.", each centred. The switch sits under the header there; the head
+   starts under it. */
+@media (max-width: 40rem) {
+  .page {
+    --head-top: 5.25rem;
+  }
+
+  .hero__line,
+  .hero__line[data-line="block"] {
+    --k: 0.9rem;
+    grid-template-columns: auto;
+    justify-items: center;
+    row-gap: 0.5rem;
+    margin-bottom: 0;
+  }
+
+  .hero__line h1 {
+    grid-template-columns: none;
+    grid-template-rows: subgrid;
+    grid-column: 1;
+    grid-row: 1 / span 3;
+    justify-items: center;
+    line-height: 1.08;
+  }
+
+  .hero__line h1 > .hero__word {
+    grid-row: 1;
+    justify-self: center;
+  }
+
+  .hero__rest {
+    grid-column: 1;
+    grid-row: 3;
+    justify-self: center;
+  }
+
+  .hero__line .keycap {
+    top: 0;
+    grid-column: 1;
+    grid-row: 2;
+    margin: 0;
+  }
+
+  /* The stack closes to the plain headline at its foot, and the show's cards
+     get the room above it, which they had under the old head. */
+  .page[data-key-exploded] .hero__line,
+  .page[data-phase="started"] .hero__line {
+    justify-content: flex-end;
+    height: calc(var(--f) * 2.16 + var(--k) * 6.875 + 1rem);
+  }
+
+  .page[data-key-exploded] .hero__line h1,
+  .page[data-phase="started"] .hero__line h1 {
+    line-height: normal;
+  }
+}
+
+/* Scripts off (index.html's <noscript> hides the key): the plain headline. */
+@media (scripting: none) {
+  .hero__line,
+  .hero__line h1 {
+    display: block;
+  }
+
+  .hero__line h1 {
+    max-width: 16ch;
+    white-space: normal;
+  }
 }

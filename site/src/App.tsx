@@ -27,7 +27,11 @@ export default function App() {
   // The prerendered HTML is the Mac page; switch before the first paint, then
   // refine with client hints.
   const [platform, setPlatform] = useState<Platform>("mac")
+  // ?line=block centres the headline (words and key) as one block; the default
+  // puts the key on the window's centre line.
+  const [line, setLine] = useState<"block">()
   useLayoutEffect(() => {
+    if (new URLSearchParams(location.search).get("line") === "block") setLine("block")
     let current = true
     const guess = guessPlatform()
     setPlatform(guess)
@@ -71,36 +75,46 @@ export default function App() {
           <div className="show__head" ref={head}>
             <img src={`${import.meta.env.BASE_URL}shout-idle.webp`} alt="" width="640" height="640" decoding="async" fetchPriority="high" />
           </div>
-          <OptionKey
-            os={os}
-            phase={shout.phase}
-            onStart={(el) => shout.start(el, OS_KEY_LEGENDS[os])}
-            onIntent={shout.intent}
-            onPress={shout.pressKey}
-          />
         </div>
 
         <section className="hero">
-          <div className="hero__copy" data-avoid>
-            <h1 aria-label="Speak. It appears.">
-              <span className="hero__word" data-title-word="0">
-                Speak.
-              </span>{" "}
-              <span className="hero__word" data-title-word="1">
-                It
-              </span>{" "}
-              <span className="hero__word" data-title-word="2">
-                appears.
-              </span>
-            </h1>
-            <p className="hero__device">
+          <div className="hero__copy">
+            {/* The key sits in the headline, between its two parts. It is the h1's
+                sibling, not its child, so the heading's text stays "Speak. It
+                appears."; the h1 is a subgrid of this line and the key takes the
+                middle track. The show's cards keep clear of the h1 and of the
+                paragraph, not of the whole copy: the h1 gets smaller when the
+                key has gone, and the cards take that room. */}
+            <div className="hero__line" data-line={line}>
+              <h1 aria-label="Speak. It appears." data-avoid>
+                <span className="hero__word" data-title-word="0">
+                  Speak.
+                </span>{" "}
+                <span className="hero__rest">
+                  <span className="hero__word" data-title-word="1">
+                    It
+                  </span>{" "}
+                  <span className="hero__word" data-title-word="2">
+                    appears.
+                  </span>
+                </span>
+              </h1>
+              <OptionKey
+                os={os}
+                phase={shout.phase}
+                onStart={(el) => shout.start(el, OS_KEY_LEGENDS[os])}
+                onIntent={shout.intent}
+                onPress={shout.pressKey}
+              />
+            </div>
+            <p className="hero__device" data-avoid>
               {os === "mobile"
                 ? "Local voice dictation for iOS and Android. Dictate right inside the keyboard, in any app, on your phone."
                 : `Local voice dictation for ${OS_NAMES[os]}. Hold ${OS_SHORTCUTS[os]}, say what you mean, and Hex pastes it where you are.`}
             </p>
             {/* Scripts off: the line above is only the page's first guess, so name
                 every platform; index.html's <noscript> stylesheet swaps them. */}
-            <p className="hero__any">
+            <p className="hero__any" data-avoid>
               Local voice dictation for Mac, Windows, Linux, iOS, and Android. Hold your
               shortcut or dictate from your phone&apos;s keyboard, and Hex types what you said.
             </p>

@@ -437,7 +437,8 @@ function freeSpot(c, want) {
     }
     const dx = Math.max(Math.abs(x - hp.x) - hw, 0)
     const dy = Math.max(Math.abs(y - hp.y) - hh, 0)
-    const core = R * lerp(1.9, 1.15, overlap)
+    // Clear of the head by the same distance as when the head was half this size (then 1.9 to 1.15 radii).
+    const core = R * lerp(1.35, 1, overlap)
     if (Math.hypot(dx, dy) < core) continue
     if (overlapsAvoid(x, y, hw, hh)) continue
     let hits = 0
@@ -788,8 +789,8 @@ function explodeKeycap(rect, key = "option") {
   const hp = headPos()
   const kx = rect && rect.width > 0 ? rect.left - r.left + rect.width / 2 : hp.x
   const ky = rect && rect.height > 0 ? rect.top - r.top + rect.height / 2 : hp.y + headR() * 1.55
-  const kw = rect && rect.width > 0 ? rect.width : 124
-  const kh = rect && rect.height > 0 ? rect.height : 102
+  const kw = rect && rect.width > 0 ? rect.width : 140
+  const kh = rect && rect.height > 0 ? rect.height : 110
 
   // 1. Textured keycap atlas slot fractured into Voronoi chunks (cap face with the
   // selected OS's legend, bevels, amber LED)
@@ -1547,14 +1548,19 @@ function updateHead(dt) {
     wobble = (1 - smooth(0, 3.4, k)) * (reduced ? 0 : 1)
   }
 
+  // The stare brings the head forward. A large head has less room over and under it, so it comes forward by the
+  // distance a head of 70 px radius did (26 to 34 % of that), not by the same share of its own size.
+  const zoomBy = clamp(70 / slot.R, 0.4, 1)
   const zoomTarget =
-    blastStage === "stare"
-      ? 1.26
-      : blastStage === "cracking"
-        ? 1.34
-        : blastStage === "shattered"
-          ? 1.28
-          : 1.0
+    1 +
+    zoomBy *
+      (blastStage === "stare"
+        ? 0.26
+        : blastStage === "cracking"
+          ? 0.34
+          : blastStage === "shattered"
+            ? 0.28
+            : 0)
   spring(fourthZoom, zoomTarget, 2.2, 0.78, dt)
 
   const fast = blastStage ? 1.6 : 1
@@ -2494,6 +2500,10 @@ const ro = new ResizeObserver(() => {
 })
 ro.observe(root)
 for (const el of root.querySelectorAll(".hero, .hero__copy, .hero__action")) ro.observe(el)
+// The headline gets shorter inside an unchanged hero when the key leaves it on a phone: only what the cards
+// avoid changes then.
+const roLine = new ResizeObserver(() => measureAvoid())
+for (const el of root.querySelectorAll(".hero h1")) roLine.observe(el)
 resize()
 if (reduced) head.smile.x = 1
 step(0)
@@ -2583,6 +2593,7 @@ return {
     off.abort()
     io.disconnect()
     ro.disconnect()
+    roLine.disconnect()
     screenBreak.destroy()
     if (raf) cancelAnimationFrame(raf)
     raf = 0

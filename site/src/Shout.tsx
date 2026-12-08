@@ -23,6 +23,21 @@ const readMuted = () => {
     return false
   }
 }
+// The key breaks and the headline closes over its place (styles.css): the headline's two parts glide from where
+// they were to where they land.
+function breakKey(root: HTMLElement | null) {
+  if (!root || root.hasAttribute("data-key-exploded")) return
+  const parts = [...root.querySelectorAll<HTMLElement>(".hero__line h1 > *")]
+  const from = parts.map((el) => el.getBoundingClientRect())
+  root.setAttribute("data-key-exploded", "")
+  parts.forEach((el, i) => {
+    const to = el.getBoundingClientRect()
+    const dx = from[i].left - to.left
+    const dy = from[i].top - to.top
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return
+    el.animate([{ transform: `translate(${dx}px, ${dy}px)` }, { transform: "none" }], { duration: 450, easing: "cubic-bezier(0.3, 0, 0.2, 1)" })
+  })
+}
 const newContext = () => {
   const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
   if (!Ctx) return null
@@ -125,12 +140,12 @@ export function useShout(root: RefObject<HTMLElement | null>, canvas: RefObject<
       const keyRect = el?.getBoundingClientRect() ?? null
       setPhase("starting")
       if (live.current && !reduced.current) {
-        root.current?.setAttribute("data-key-exploded", "")
+        breakKey(root.current)
         live.current.explodeKey?.(keyRect, key)
       }
       void load().then(async (e) => {
         if (!e) return setPhase("idle")
-        if (!reduced.current) root.current?.setAttribute("data-key-exploded", "")
+        if (!reduced.current) breakKey(root.current)
         // A context made before the gesture is still suspended; the engine only sounds once it runs.
         if (resumed && context.current?.state !== "running") await Promise.race([resumed.catch(() => {}), new Promise((r) => setTimeout(r, 250))])
         await e.start({ context: context.current, muted: quiet, keyRect, key })
@@ -271,11 +286,11 @@ export function OptionKey({
               "option"
             )}
           </span>
+          <span className="keycap__hint">
+            <span className="keycap__hint-fine">Click to play</span>
+            <span className="keycap__hint-touch">Tap to play</span>
+          </span>
         </span>
-      </span>
-      <span className="keycap__hint" aria-hidden="true">
-        <span className="keycap__hint-fine">Click to play</span>
-        <span className="keycap__hint-touch">Tap to play</span>
       </span>
     </button>
   )
