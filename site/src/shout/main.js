@@ -920,14 +920,14 @@ function explodeKeycap(rect, key = "option") {
   head.blink = 1
 }
 
-// ─── Title ("Speak. It appears.") Physics Destruction & Recovery ───────────────
+// ─── Title (the h1's words) Physics Destruction & Recovery ─────────────────────
 function joltTitleWords() {
   if (reduced) return
   measureAvoid()
   for (const w of titleWords) {
     if (w.state !== "rest") continue
     w.state = "jolted"
-    const side = w.idx === 0 ? -1 : w.idx === 2 ? 1 : 0.35
+    const side = w.idx === 0 ? -1 : w.idx === titleWords.length - 1 ? 1 : 0.35
     w.vx = side * rnd(24, 52)
     w.vy = -rnd(42, 78)
     w.vrot = side * rnd(0.28, 0.55)
@@ -947,7 +947,7 @@ function knockTitleWord(idx) {
   w.state = "falling"
   w.bounces = 0
   w.heat = 1.0
-  const dirX = idx === 0 ? -1 : idx === 2 ? 1 : rnd(-0.45, 0.45)
+  const dirX = idx === 0 ? -1 : idx === titleWords.length - 1 ? 1 : rnd(-0.45, 0.45)
   w.vx = dirX * rnd(105, 220)
   w.vy = -rnd(260, 410)
   w.vrot = (dirX >= 0 ? 1 : -1) * rnd(2.2, 4.6)
@@ -1835,12 +1835,15 @@ function startFire() {
     for (const w of take.words) setTimeout0(start + w.t, () => fireWord(w.text))
     at += take.dur + 0.05
   }
-  // Knock the three h1 title words ("Speak.", "It", "appears.") loose during the Tommy-gun barrage
-  ;[
-    { idx: 0, delay: 2.1, word: "SPEAK!" },
-    { idx: 1, delay: 4.6, word: "IT!" },
-    { idx: 2, delay: 7.1, word: "BOOM!" },
-  ].forEach(({ idx, delay, word }) => {
+  // Knock the h1's title words loose one by one during the Tommy-gun barrage, from 2.1 s to 7.1 s: each is hit by
+  // its own word shouted back ("YOU!", "SPEAK!", "IT!"), the last by "BOOM!".
+  titleWords
+    .map((tw, idx, all) => ({
+      idx,
+      delay: all.length > 1 ? 2.1 + (5 * idx) / (all.length - 1) : 2.1,
+      word: idx === all.length - 1 ? "BOOM!" : `${(tw.el.textContent || "").replace(/[^\p{L}\p{N}' ]/gu, "").trim().toUpperCase()}!`,
+    }))
+    .forEach(({ idx, delay, word }) => {
     setTimeout0(delay, () => {
       if (reduced || !titleWords[idx]) return
       measureAvoid()
@@ -1854,7 +1857,7 @@ function startFire() {
         onPop: () => knockTitleWord(idx),
       })
     })
-  })
+    })
   setTimeout0(Math.max(at, F.end - F.fire), finalBlast)
 }
 

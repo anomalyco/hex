@@ -244,16 +244,28 @@ export class ScreenBreak {
     targetCtx.textBaseline = "middle"
     targetCtx.textAlign = "center"
     targetCtx.fillStyle = "#f4f4f6"
+    // The headline as the page shows it during the show: each half a short sentence, with the capital and the
+    // full stop the page's stylesheet gives it then.
+    const halves = [...this.root.querySelectorAll(".hero__half")].map((half) =>
+      [...half.querySelectorAll("[data-title-word]")].map((el, i, all) => {
+        const word = (el.textContent || "").trim()
+        return { el, last: i === all.length - 1, text: (i ? word : word.charAt(0).toUpperCase() + word.slice(1)) + (i === all.length - 1 ? "." : "") }
+      }),
+    )
     if (cleanMode && h1) {
       const hr = h1.getBoundingClientRect()
-      targetCtx.fillText("Speak. It appears.", hr.left - rootRect.left + hr.width / 2, hr.top - rootRect.top + hr.height / 2)
+      const text = halves.map((half) => half.map((w) => w.text).join(" ")).join(" ")
+      targetCtx.fillText(text, hr.left - rootRect.left + hr.width / 2, hr.top - rootRect.top + hr.height / 2)
     } else {
-      for (const wEl of this.root.querySelectorAll("[data-title-word]")) {
-        const wr = wEl.getBoundingClientRect()
-        const cx = wr.left - rootRect.left + wr.width / 2
-        const cy = wr.top - rootRect.top + wr.height / 2
-        targetCtx.fillText((wEl.textContent || "").trim(), cx, cy)
-      }
+      halves.forEach((half, h) => {
+        for (const w of half) {
+          const wr = w.el.getBoundingClientRect()
+          // (The line's last full stop hangs outside its word's box.)
+          const cx = wr.left - rootRect.left + wr.width / 2 + (w.last && h === halves.length - 1 ? fontSize * 0.11 : 0)
+          const cy = wr.top - rootRect.top + wr.height / 2
+          targetCtx.fillText(w.text, cx, cy)
+        }
+      })
     }
     targetCtx.restore()
 

@@ -1541,8 +1541,8 @@ button.download:hover {
   height: 1rem;
 }
 /* ─── The alternative hero (branch home-key-in-headline) ───────────────────────
-   The key sits in the headline, between "Speak." and "It appears.", and the
-   head stands alone above the line at about the Meetings head's size. */
+   The key sits in the headline, between its two halves, and the head stands
+   alone above the line at about the Meetings head's size. */
 
 /* The head. The box is 3.2 head radii (R); the head itself fills 0.64 of the
    box's height, so the row is sized by the head and the box's empty margins
@@ -1566,7 +1566,7 @@ button.download:hover {
   --box: var(--head-box);
 }
 
-/* The headline: "Speak." | the key | "It appears.". The line is a grid and the
+/* The headline: its left half | the key | its right half. The line is a grid and the
    h1 is its subgrid, so the key is the h1's sibling and still sits between the
    two parts. The side tracks are equal, which puts the key on the window's
    centre line; ?line=block sizes them to their words, which centres the line
@@ -1576,6 +1576,8 @@ button.download:hover {
 .hero__line {
   --f: clamp(2.65rem, 6.5vw, 5.5rem);
   --k: clamp(0.75rem, calc(var(--f) / 5.5), 1rem);
+  /* App.tsx sets --bal (the balance, in ems) and --line-em for each headline. */
+  --shift: calc(var(--f) * var(--bal, 0));
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
@@ -1601,13 +1603,17 @@ button.download:hover {
   white-space: nowrap;
 }
 
-.hero__line h1 > .hero__word {
+.hero__half {
+  display: inline-block;
+  white-space: nowrap;
+}
+
+.hero__half:first-child {
   grid-column: 1;
   justify-self: end;
 }
 
-.hero__rest {
-  display: inline-block;
+.hero__half:last-child {
   grid-column: 3;
   justify-self: start;
 }
@@ -1620,6 +1626,17 @@ button.download:hover {
   grid-column: 2;
   grid-row: 1;
   margin: 0 calc(var(--f) * 0.205 - var(--k) * 0.25);
+}
+
+/* The balance: both halves move left by --shift (the left gap grows, the right
+   gap shrinks), and the two equal tracks then hold exactly the line's ink, so
+   its ends are equally far from the key. */
+.hero__half:first-child {
+  margin-right: var(--shift);
+}
+
+.hero__half:last-child {
+  margin-left: calc(var(--shift) * -1);
 }
 
 /* The show breaks the key and it does not come back. The line then closes to
@@ -1638,8 +1655,38 @@ button.download:hover {
 .page[data-key-exploded] .hero__line h1,
 .page[data-phase="started"] .hero__line h1 {
   display: block;
-  max-width: 16ch;
+  max-width: none;
   white-space: normal;
+}
+
+.page[data-key-exploded] .hero__line .hero__half,
+.page[data-phase="started"] .hero__line .hero__half {
+  margin: 0;
+}
+
+/* When the key has left, each half is a short sentence: it ends in a full
+   stop and starts with a capital, whatever its words are (the halves are
+   written without stops). The first stop takes the key's place and the second
+   ends the line. Each is the ::after of its half's last word, so the show
+   moves it with that word and the h1's text does not change. The last one
+   hangs: it takes no room, so the words stand where they would without it.
+   Shout.tsx brings both from the middle of the burst. */
+.page[data-key-exploded] .hero__half .hero__word:last-child::after,
+.page[data-phase="started"] .hero__half .hero__word:last-child::after {
+  display: inline-block;
+  content: ".";
+  transform-origin: 50% 85%;
+}
+
+.page[data-key-exploded] .hero__half .hero__word:first-child::first-letter,
+.page[data-phase="started"] .hero__half .hero__word:first-child::first-letter {
+  text-transform: uppercase;
+}
+
+.page[data-key-exploded] .hero__half:last-child .hero__word:last-child::after,
+.page[data-phase="started"] .hero__half:last-child .hero__word:last-child::after {
+  width: 0;
+  transform-origin: 0 85%;
 }
 
 .page[data-key-exploded] .hero__line .keycap,
@@ -1661,9 +1708,13 @@ button.download:hover {
     --head-top: 5.25rem;
   }
 
+  /* The type is as large as lets the closed line, the plain headline of the
+     show, stand in one row. */
   .hero__line,
   .hero__line[data-line="block"] {
+    --f: min(2.65rem, calc((100vw - 2.5rem - 2px) / var(--line-em, 7.5)));
     --k: 0.9rem;
+    --shift: 0px;
     grid-template-columns: auto;
     justify-items: center;
     row-gap: 0.5rem;
@@ -1679,12 +1730,13 @@ button.download:hover {
     line-height: 1.08;
   }
 
-  .hero__line h1 > .hero__word {
+  .hero__half:first-child {
+    grid-column: 1;
     grid-row: 1;
     justify-self: center;
   }
 
-  .hero__rest {
+  .hero__half:last-child {
     grid-column: 1;
     grid-row: 3;
     justify-self: center;
@@ -1719,7 +1771,24 @@ button.download:hover {
   }
 
   .hero__line h1 {
-    max-width: 16ch;
+    max-width: none;
     white-space: normal;
+  }
+
+  .hero__half {
+    margin: 0;
+  }
+
+  .hero__half .hero__word:last-child::after {
+    display: inline-block;
+    content: ".";
+  }
+
+  .hero__half .hero__word:first-child::first-letter {
+    text-transform: uppercase;
+  }
+
+  .hero__half:last-child .hero__word:last-child::after {
+    width: 0;
   }
 }

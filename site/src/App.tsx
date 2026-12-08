@@ -5,6 +5,32 @@ import { ANOMALY_NAV } from "./nav"
 import { guessPlatform, refinePlatform, type Platform } from "./platform"
 import { OptionKey, SoundToggle, useShout } from "./Shout"
 
+// The headline: two halves with the key between them. `balance` is half of what
+// the right half's ink is wider than the left's, in ems: the gap on the left of
+// the key grows by it and the gap on the right shrinks by it, so the line's two
+// ends are equally far from the key, which stays on the window's centre line.
+// `width` is the closed line's width in ems, its stop included; a phone sizes the type to fit it.
+// The halves are written without full stops. When the key has left the line, each half is a short sentence and
+// gets its full stop (and its capital): that is the click's doing (styles.css, Shout.tsx), for any wording.
+export type Headline = { left: string[]; right: string[]; balance: number; width: number; line?: "block" }
+const HEADLINE: Headline = { left: ["You", "speak"], right: ["It", "appears"], balance: -0.0557, width: 9.2 }
+
+// What a screen reader says for the h1, in both states: the two sentences.
+const sentence = (words: string[]) => `${words.join(" ").replace(/^./, (c) => c.toUpperCase())}.`
+
+function Half({ words, from }: { words: string[]; from: number }) {
+  return (
+    <span className="hero__half">
+      {words.flatMap((word, i) => [
+        i > 0 ? " " : null,
+        <span className="hero__word" data-title-word={from + i} key={i}>
+          {word}
+        </span>,
+      ])}
+    </span>
+  )
+}
+
 function GitHubLink() {
   return (
     <a className="anomaly-github" href="https://github.com/anomalyco/hex" aria-label="Hex on GitHub">
@@ -48,6 +74,8 @@ export default function App() {
   const [chosenOs, setChosenOs] = useState<Os>()
   const os = chosenOs ?? osOf(platform)
 
+  const headline = HEADLINE
+
   const root = useRef<HTMLElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const head = useRef<HTMLDivElement>(null)
@@ -79,25 +107,19 @@ export default function App() {
 
         <section className="hero">
           <div className="hero__copy">
-            {/* The key sits in the headline, between its two parts. It is the h1's
-                sibling, not its child, so the heading's text stays "Speak. It
-                appears."; the h1 is a subgrid of this line and the key takes the
-                middle track. The show's cards keep clear of the h1 and of the
-                paragraph, not of the whole copy: the h1 gets smaller when the
-                key has gone, and the cards take that room. */}
-            <div className="hero__line" data-line={line}>
-              <h1 aria-label="Speak. It appears." data-avoid>
-                <span className="hero__word" data-title-word="0">
-                  Speak.
-                </span>{" "}
-                <span className="hero__rest">
-                  <span className="hero__word" data-title-word="1">
-                    It
-                  </span>{" "}
-                  <span className="hero__word" data-title-word="2">
-                    appears.
-                  </span>
-                </span>
+            {/* The key sits in the headline, between its two halves. It is the h1's
+                sibling, not its child, so the heading's text is the headline's
+                words alone; the h1 is a subgrid of this line and the key takes
+                the middle track. The show's cards keep clear of the h1 and of
+                the paragraph, not of the whole copy: the h1 gets smaller when
+                the key has gone, and the cards take that room. */}
+            <div
+              className="hero__line"
+              data-line={headline.line ?? line}
+              style={{ "--bal": headline.balance, "--line-em": headline.width } as CSSProperties}
+            >
+              <h1 aria-label={`${sentence(headline.left)} ${sentence(headline.right)}`} data-avoid>
+                <Half words={headline.left} from={0} /> <Half words={headline.right} from={headline.left.length} />
               </h1>
               <OptionKey
                 os={os}
