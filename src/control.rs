@@ -909,10 +909,21 @@ pub fn model_selection_in(
     use crate::labs::Feature;
     let policy = crate::policy::Policy::current();
     let labs = ModelLabs {
-        k_quants: Feature::KQuantModels.enabled_under(settings, policy),
+        k_quants: Feature::KQuantModels.enabled_under(settings, policy)
+            && crate::labs::k_quants_run_on(settings.transcription_device),
         parakeet_ultra: Feature::ParakeetUltra.enabled_under(settings, policy),
     };
     model_selection_where(settings, model, language, labs)
+}
+
+/// What an import with K-quant weights needs before it can be chosen.
+fn k_quant_requirement() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "its weights need Labs › Smaller model files: hex labs on k-quant-models"
+    } else {
+        "its weights need Labs › Smaller model files and the speech engine on the CPU: \
+         hex labs on k-quant-models && hex settings set transcription_device cpu"
+    }
 }
 
 /// The Labs that gate which models can be chosen.
@@ -984,18 +995,15 @@ fn model_selection_where(
             ),
         ));
     }
-    // An import whose weights use the K quants runs only on macOS, with its
-    // Labs toggle on.
+    // An import whose weights use the K quants runs only with its Labs
+    // toggle on, and on Linux and Windows only on the CPU.
     if let Some(TranscriptionModelId::Custom(id)) = parsed
         && custom_models::uses_k_quants(id)
         && !k_quants
     {
         return Err(ControlError::new(
             "model-unavailable",
-            format!(
-                "`{model}` can't be used: its weights need Labs › Smaller model files on macOS: \
-                 hex labs on k-quant-models"
-            ),
+            format!("`{model}` can't be used: {}", k_quant_requirement()),
         ));
     }
     let id = parsed
@@ -1184,9 +1192,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "model-unavailable");
         assert!(
-            error
-                .message
-                .contains("Labs › Smaller model files on macOS"),
+            error.message.contains("Labs › Smaller model files"),
             "{}",
             error.message
         );
@@ -1210,29 +1216,34 @@ mod tests {
             crate::transcription::models::TranscriptionModelId::Custom(plain)
         );
         // `hex settings apply` turns the lab on and chooses these weights in
-        // one payload, while this process's own switch stays off (the lab is
-        // macOS only).
-        if cfg!(target_os = "macos") {
-            let rules = settings::ShortcutRules {
-                key_named: |name| Err(format!("no key {name}")),
-                rule: |_, _| Ok(()),
-            };
-            let payload = serde_json::json!({
-                "transcription.model": k_quant.as_str(),
-                "labs.k_quant_models": true,
-            });
-            let refused = serde_json::json!({ "transcription.model": k_quant.as_str() });
-            let error =
-                settings::apply_all(&settings, refused.as_object().unwrap(), &rules).unwrap_err();
-            assert_eq!(error.code, "model-unavailable");
-            let change =
-                settings::apply_all(&settings, payload.as_object().unwrap(), &rules).unwrap();
-            assert!(change.settings.labs.k_quant_models);
-            assert_eq!(
-                change.settings.transcription.model,
-                crate::transcription::models::TranscriptionModelId::Custom(k_quant)
-            );
-        }
+        // one payload, while this process's own switch stays off. On Linux
+        // and Windows they run only on the CPU, so the lab alone isn't enough
+        // there (#3590).
+        let rules = settings::ShortcutRules {
+            key_named: |name| Err(format!("no key {name}")),
+            rule: |_, _| Ok(()),
+        };
+        let apply = |payload: serde_json::Value| {
+            settings::apply_all(&settings, payload.as_object().unwrap(), &rules)
+        };
+        let refused = apply(serde_json::json!({ "transcription.model": k_quant.as_str() }));
+        assert_eq!(refused.unwrap_err().code, "model-unavailable");
+        let lab_only = apply(serde_json::json!({
+            "transcription.model": k_quant.as_str(),
+            "labs.k_quant_models": true,
+        }));
+        assert_eq!(lab_only.is_ok(), cfg!(target_os = "macos"));
+        let change = apply(serde_json::json!({
+            "transcription.model": k_quant.as_str(),
+            "labs.k_quant_models": true,
+            "transcription_device": "cpu",
+        }))
+        .unwrap();
+        assert!(change.settings.labs.k_quant_models);
+        assert_eq!(
+            change.settings.transcription.model,
+            crate::transcription::models::TranscriptionModelId::Custom(k_quant)
+        );
         crate::transcription::custom_models::remove(k_quant).unwrap();
         crate::transcription::custom_models::remove(plain).unwrap();
         crate::transcription::models::set_test_models_dir(None);
