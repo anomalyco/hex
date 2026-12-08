@@ -481,12 +481,21 @@ final class AutocorrectEngine {
     }
 
     func suppressAndKeep(_ word: String) {
-        suppressedInSession.insert(word.lowercased())
-        learnedWords.recordExplicitKeep(word)
-        userWordsRevision += 1
+        let lower = word.lowercased()
+        suppressedInSession.insert(lower)
+        let isKnown = lower.count == 2 && isKnownTwoLetterForKeep(lower)
+        if learnedWords.recordExplicitKeep(word, isKnown: isKnown) {
+            userWordsRevision += 1
+            partner?.userWordsRevision += 1
+        }
         // The partner never learns this keep itself; it only drops its copy of your words.
-        partner?.suppressedInSession.insert(word.lowercased())
-        partner?.userWordsRevision += 1
+        partner?.suppressedInSession.insert(lower)
+    }
+
+    private func isKnownTwoLetterForKeep(_ lower: String) -> Bool {
+        knowsAsTyped(lower) || hasTwoLetterNameEvidence(lower)
+            || workingPartner?.knowsAsTyped(lower) == true
+            || workingPartner?.hasTwoLetterNameEvidence(lower) == true
     }
 
     /// Your learned words changed (`AutocorrectEngine+OwnWords`): the decoder's copy, Swipe

@@ -179,7 +179,7 @@ nonisolated struct TypingLearning: Equatable, Sendable {
         for correction in corrections where correction.kind == .undone || correction.kind == .keptTyped {
             rejections[correction.final.lowercased(), default: 0] += 1
         }
-        let rejected = Set(rejections.keys)
+        let rejected = Set(rejections.filter { $0.key.count >= 3 || $0.value >= minimumCount }.keys)
 
         // typo → lowercased word → (spelling, count)
         var fixes: [String: [String: (spelling: String, count: Int)]] = [:]

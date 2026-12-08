@@ -2,7 +2,8 @@ import Foundation
 
 /// The words Hex learned to leave alone and to read your taps as, bounded to 10,000 words /
 /// 256 KiB per list in the App Group: a word you kept over an autocorrection (the first keep
-/// persists it), or one no dictionary knows that you typed and left to stand in three
+/// persists words of three or more letters and known two-letter words; unknown two-letter
+/// tokens require two keeps), or one no dictionary knows that you typed and left to stand in three
 /// keyboard sessions. The sessions on the way (`Pending`) are counted beside the list while
 /// Learn how I type is on, so they add up across keyboard processes (iOS ends the keyboard
 /// between them more often than not); off, they live in the keyboard's memory and nothing
@@ -18,16 +19,33 @@ final class LearnedWordsStore {
     /// is learned: one slip left in a message is one session, the same one again in another
     /// is rare, and a third in a third is rarer than the word being yours.
     static let sessionsToLearn = 3
+    /// Explicit keeps (in any session) before an unknown two-letter token is persisted.
+    static let shortWordKeepsToLearn = 2
     /// Words on the way at most; past it the ones seen longest ago go first.
     static let maxPending = 300
     /// A word not typed for this many days starts over.
     static let pendingDays = 60
 
-    /// A word on its way to the list: in how many sessions it stood, and the day it was last
-    /// seen (days since 1970). No text around it, and no time of day.
+    /// A word on its way to the list: in how many sessions it stood, how many explicit keeps
+    /// an unknown two-letter token has received, and the day it was last seen (days since 1970).
+    /// No text around it, and no time of day.
     struct Pending: Codable, Equatable {
         var sessions = 0
+        var keeps = 0
         var day = 0
+
+        init(sessions: Int = 0, keeps: Int = 0, day: Int = 0) {
+            self.sessions = sessions
+            self.keeps = keeps
+            self.day = day
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            sessions = try container.decodeIfPresent(Int.self, forKey: .sessions) ?? 0
+            keeps = try container.decodeIfPresent(Int.self, forKey: .keeps) ?? 0
+            day = try container.decodeIfPresent(Int.self, forKey: .day) ?? 0
+        }
     }
 
     /// The keyboard session under way (`beginSession`): a word that stood counts once in each.
@@ -102,12 +120,31 @@ final class LearnedWordsStore {
         return pending[word.lowercased()]
     }
 
-    /// Records an explicit keep (via `"quoted"` chip or Backspace-revert). The first keep persists the word.
-    func recordExplicitKeep(_ raw: String) {
+    /// Records an explicit keep (via `"quoted"` chip or Backspace-revert). Words of three or
+    /// more letters and known two-letter words persist on the first keep; an unknown two-letter
+    /// token requires `shortWordKeepsToLearn` keeps (in any session) before being learned.
+    /// Returns true when the word is in the learned list after this call.
+    @discardableResult
+    func recordExplicitKeep(_ raw: String, isKnown: Bool = false) -> Bool {
         dropIfErased()
         let key = raw.lowercased()
-        guard key.count >= 2, key.count <= 40 else { return }
+        guard key.count >= 2, key.count <= 40 else { return false }
+        guard !wordSet.contains(key) else { return true }
+        if key.count >= 3 || isKnown {
+            learn(key)
+            return true
+        }
+        readPending()
+        var entry = pending[key] ?? Pending()
+        entry.keeps += 1
+        entry.day = today
+        pending[key] = entry
+        guard entry.keeps >= Self.shortWordKeepsToLearn else {
+            writePending()
+            return false
+        }
         learn(key)
+        return true
     }
 
     /// Whether `recordStood` would count `raw` now: not learned yet, and not counted in this
@@ -259,7 +296,7 @@ final class LearnedWordsStore {
         if pending.count > Self.maxPending {
             // The ones seen longest ago go first; among those, the ones with the fewest sessions.
             let ranked = pending.sorted {
-                ($0.value.day, $0.value.sessions, $1.key) > ($1.value.day, $1.value.sessions, $0.key)
+                ($0.value.day, $0.value.keeps, $0.value.sessions, $1.key) > ($1.value.day, $1.value.keeps, $0.value.sessions, $0.key)
             }
             pending = Dictionary(uniqueKeysWithValues: ranked.prefix(Self.maxPending).map { ($0.key, $0.value) })
         }
