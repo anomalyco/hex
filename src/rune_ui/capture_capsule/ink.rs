@@ -531,6 +531,10 @@ impl InkOverlay {
             .release_gpu_when_hidden()
             .poll(poll)
             .on_created(|c| {
+                // Covering its monitor, it must not read as a full-screen
+                // app to the Windows shell (#3616).
+                #[cfg(target_os = "windows")]
+                crate::windows::full_screen::mark_overlay("Hex ink");
                 if let Some(window) = c.window_number {
                     crate::capture_host::exclude_window(
                         crate::capture_host::OwnWindow::Ink,
