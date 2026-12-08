@@ -257,8 +257,9 @@ nonisolated extension SwipeDecoder {
         return (clean, cleanArr, cleanDep, loops)
     }
 
-    /// Detects deliberate stationary holds at the start key, end key, or geometric corners
-    /// (>= 30 degree bend), filtering out natural human lift deceleration over the last keycap.
+    /// Detects deliberate stationary holds at the end key or non-hairpin interior corners
+    /// (30–135 degree bends), rejecting touch-down hesitation, monotonic deceleration before
+    /// lift-off, and smooth slowdown through hairpin reversals.
     static func appendDwellRepeats(
         _ raw: [Vec],
         arrivals: [Double],
@@ -279,36 +280,65 @@ nonisolated extension SwipeDecoder {
         paces.sort()
         let medianPace = paces[paces.count / 2]
         guard medianPace > 1e-4 else { return }
-        let minExcess = max(p.minHoldSeconds, p.minHoldDtMultiple * medianDt)
+        let minExactHold = max(p.minHoldSeconds, p.minHoldDtMultiple * medianDt)
+        // Multi-sample tremor/hover windows require a longer hold than a dead-still coalesced
+        // point so gradual lift-off deceleration inside `endHoldRadius` does not false-positive.
+        let minTremorHold = max(0.180, minExactHold)
+        let maxWindowChord = 0.05
+        let maxHalfDrift = 0.035
 
-        func addSite(at point: Vec, excessSeconds: Double) {
+        func isStationaryWindow(_ lo: Int, _ hi: Int) -> Bool {
+            guard hi > lo else { return true }
+            guard distance(raw[lo], raw[hi]) <= maxWindowChord else { return false }
+            let count = hi - lo + 1
+            if count >= 4 {
+                let mid = lo + count / 2
+                var x1 = 0.0, y1 = 0.0, x2 = 0.0, y2 = 0.0
+                for m in lo..<mid { x1 += raw[m].x; y1 += raw[m].y }
+                for m in mid...hi { x2 += raw[m].x; y2 += raw[m].y }
+                let n1 = Double(mid - lo), n2 = Double(hi - mid + 1)
+                if distance(Vec(x: x1 / n1, y: y1 / n1), Vec(x: x2 / n2, y: y2 / n2)) > maxHalfDrift {
+                    return false
+                }
+            }
+            return true
+        }
+
+        func addSite(at point: Vec, excessSeconds: Double, requiredSeconds: Double) {
             let holdPitches = excessSeconds / medianPace
-            guard excessSeconds >= minExcess, holdPitches >= p.minHoldPitches else { return }
+            guard excessSeconds >= requiredSeconds, holdPitches >= p.minHoldPitches else { return }
             guard repeats.allSatisfy({ distance($0.point, point) > 0.65 }) else { return }
             let strength = min(1.0, max(0.35, (holdPitches - 1.15) / 1.0))
             repeats.append(RepeatSite(point: point, strength: strength, isLoop: false))
         }
 
-        // 1. Stationary end-key hold before lift.
         let endIdx = raw.count - 1
-        var loEnd = endIdx
-        var endArc = 0.0
-        while loEnd > 0 {
-            let d = distance(raw[loEnd - 1], raw[endIdx])
-            if d > p.endHoldRadius { break }
-            endArc += distance(raw[loEnd - 1], raw[loEnd])
-            loEnd -= 1
+
+        // 1. Stationary end-key hold before lift (coalesced point or tight non-drifting hover).
+        let endSelfDwell = departures[endIdx] - arrivals[endIdx]
+        if endSelfDwell >= minExactHold {
+            addSite(at: raw[endIdx], excessSeconds: endSelfDwell, requiredSeconds: minExactHold)
+        } else {
+            var loEnd = endIdx
+            while loEnd > 0, distance(raw[loEnd - 1], raw[endIdx]) <= p.endHoldRadius {
+                loEnd -= 1
+            }
+            var m = loEnd
+            while m < endIdx {
+                if isStationaryWindow(m, endIdx) {
+                    let excess = (departures[endIdx] - arrivals[m]) - distance(raw[m], raw[endIdx]) * medianPace
+                    addSite(at: raw[endIdx], excessSeconds: excess, requiredSeconds: minTremorHold)
+                    break
+                }
+                m += 1
+            }
         }
-        addSite(at: raw[endIdx], excessSeconds: (departures[endIdx] - arrivals[loEnd]) - endArc * medianPace)
 
-        // 2. Start-key hold before launch (including first departure step).
-        let hiStart = min(raw.count - 1, 1)
-        let startArc = distance(raw[0], raw[hiStart])
-        addSite(at: raw[0], excessSeconds: (arrivals[hiStart] - arrivals[0]) - startArc * medianPace)
-
-        // 3. Interior corner holds (angle >= 30 degrees; straight-through keys stay for single-letter pauses).
-        let cosCorner = cos(30.0 * .pi / 180.0)
-        for k in 1..<(raw.count - 1) {
+        // 2. Interior corner holds (angle >= 30 degrees; smooth-through straight keys stay for
+        // single-letter pauses, and hairpin reversals > 135 degrees ignore slow crawling/tremor).
+        let cosMinCorner = cos(30.0 * .pi / 180.0)
+        let cosMaxCorner = cos(135.0 * .pi / 180.0)
+        for k in 1..<endIdx {
             var lo = k
             var backArc = 0.0
             while lo > 0, backArc < 0.25 {
@@ -317,18 +347,40 @@ nonisolated extension SwipeDecoder {
             }
             var hi = k
             var fwdArc = 0.0
-            while hi < raw.count - 1, fwdArc < 0.25 {
+            while hi < endIdx, fwdArc < 0.25 {
                 fwdArc += distance(raw[hi], raw[hi + 1])
                 hi += 1
             }
             let a = Vec(x: raw[k].x - raw[lo].x, y: raw[k].y - raw[lo].y)
             let b = Vec(x: raw[hi].x - raw[k].x, y: raw[hi].y - raw[k].y)
             let la = (a.x * a.x + a.y * a.y).squareRoot(), lb = (b.x * b.x + b.y * b.y).squareRoot()
-            guard la > 0.05, lb > 0.05, (a.x * b.x + a.y * b.y) / (la * lb) <= cosCorner else { continue }
-            let nextStep = min(raw.count - 1, k + 1)
-            let stepArc = distance(raw[k], raw[nextStep])
-            let localExcess = (departures[k] - arrivals[k]) + max(0, (arrivals[nextStep] - departures[k]) - stepArc * medianPace)
-            addSite(at: raw[k], excessSeconds: localExcess)
+            guard la > 0.05, lb > 0.05 else { continue }
+            let cosAngle = (a.x * b.x + a.y * b.y) / (la * lb)
+            guard cosAngle <= cosMinCorner else { continue }
+            let isHairpin = cosAngle < cosMaxCorner
+
+            let selfDwell = departures[k] - arrivals[k]
+            let stepArc = distance(raw[k], raw[k + 1])
+            let stepDt = arrivals[k + 1] - departures[k]
+            let stepGap = max(0, stepDt - stepArc * medianPace)
+            // When the digitizer emits no events while the finger is dead still before moving on
+            // normally (a real-sized step after a long quiet gap), count that gap as stationary.
+            if stepArc >= 0.08, stepDt >= max(minExactHold, 8.0 * medianDt) {
+                addSite(at: raw[k], excessSeconds: selfDwell + stepGap, requiredSeconds: minExactHold)
+                continue
+            }
+            guard !isHairpin else { continue }
+            if selfDwell >= minTremorHold {
+                addSite(at: raw[k], excessSeconds: selfDwell, requiredSeconds: minTremorHold)
+                continue
+            }
+            var wLo = k, wHi = k
+            while wLo > 0, distance(raw[wLo - 1], raw[k]) <= p.endHoldRadius { wLo -= 1 }
+            while wHi < endIdx, distance(raw[wHi + 1], raw[k]) <= p.endHoldRadius { wHi += 1 }
+            if wHi > wLo, isStationaryWindow(wLo, wHi) {
+                let excess = (departures[wHi] - arrivals[wLo]) - distance(raw[wLo], raw[wHi]) * medianPace
+                addSite(at: raw[k], excessSeconds: excess, requiredSeconds: minTremorHold)
+            }
         }
     }
 
