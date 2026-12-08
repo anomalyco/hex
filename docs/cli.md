@@ -244,7 +244,8 @@ reaches transcription; `false` for models that transcribe every language they
 know whatever is selected), `realtime` (seconds of speech per second of
 transcription, `~33x` → `33`; `null` where Hex has no figure, as for imports),
 and `architecture` (`parakeet`, `whisper`, `qwen3_asr`, `cohere_asr`,
-`cohere_v2`, `gigaam`, `sensevoice`, or `granite_speech5_ctc`). A found file
+`cohere_v2`, `gigaam`, `sensevoice`, `granite_speech5_ctc`, or `atlas_asr`).
+A found file
 Hex hasn't checked reports `null` for the first three and the architecture its
 header declares. All four are optional, so a reply from an older Hex reads
 without them.
