@@ -9,14 +9,16 @@ use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use rodio::buffer::SamplesBuffer;
-use rodio::cpal::BufferSize;
-use rodio::{DeviceSinkBuilder, MixerDeviceSink, Source};
+use rodio::{MixerDeviceSink, Source};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::audio::audio_output_disabled;
 
 mod audible;
 mod imessage;
+mod output;
+
+use output::{Opened, open_output};
 
 /// Auditionable key-sound styles for the onboarding typing demo.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -235,14 +237,6 @@ const IDLE_RELEASE_GRACE: Duration = Duration::from_secs(1);
 const IDLE_RELEASE_GRACE: Duration = Duration::from_secs(5 * 60);
 const OPEN_RETRY_BACKOFF: Duration = Duration::from_secs(2);
 
-/// One opened output and the flag its stream error callback sets. The callback
-/// may run on a CoreAudio thread, so it only flips this flag. The flag is per
-/// sink: a late error from a dropped sink must never close a newer one.
-struct Opened<S> {
-    sink: S,
-    failed: Arc<AtomicBool>,
-}
-
 // Only the playback worker owns a device. It opens lazily for a tone, stays
 // open through the idle grace, and drops within one observation interval once
 // sounds turn off or the grace expires. Opening never blocks capture or UI.
@@ -297,21 +291,31 @@ impl<S> FeedbackOutput<S> {
 
     /// Drops a sink whose stream reported a fatal error so the next tone opens
     /// a fresh one. The stream error callback may run on a CoreAudio thread and
-    /// only sets the per-sink flag; this worker thread clears it and logs the
-    /// one warning.
+    /// only records the per-sink fault; this worker thread clears it and logs
+    /// the one warning. The worker sleeps between tones, so the warning marks
+    /// when the failure was noticed, not when the stream failed.
     fn drop_failed(&mut self, now: Instant) {
-        let failed = self
+        if let Some(error) = self.take_failed(now) {
+            tracing::warn!(
+                error,
+                "feedback output stream failed; dropped it for the next tone"
+            );
+        }
+    }
+
+    /// Drops a failed sink without logging and names its error kind.
+    fn take_failed(&mut self, now: Instant) -> Option<&'static str> {
+        if !self
             .sink
             .as_ref()
-            .is_some_and(|opened| opened.failed.load(Ordering::Acquire));
-        if failed {
-            if let Some(opened) = self.sink.take() {
-                opened.failed.store(false, Ordering::Release);
-            }
-            self.playing_until = None;
-            self.retry_at = now;
-            tracing::warn!("feedback output stream failed; dropped it for the next tone");
+            .is_some_and(|opened| opened.failed.is_set())
+        {
+            return None;
         }
+        let error = self.sink.take().and_then(|opened| opened.failed.take());
+        self.playing_until = None;
+        self.retry_at = now;
+        error
     }
 
     /// When an open output should be checked for idle release; `None` once
@@ -326,12 +330,25 @@ impl<S> FeedbackOutput<S> {
 
     /// Releases the device when sounds are off or nothing has played within the
     /// idle grace. A released device reopens immediately for the next tone.
+    /// A stream that failed while the output sat idle is released like any
+    /// idle output: nothing was lost, so it logs no warning.
     fn release_when_idle(&mut self, enabled: bool, now: Instant) {
-        self.drop_failed(now);
-        let idle = self
-            .playing_until
-            .is_none_or(|until| now >= until + IDLE_RELEASE_GRACE);
-        if !enabled || idle {
+        let idle = !enabled
+            || self
+                .playing_until
+                .is_none_or(|until| now >= until + IDLE_RELEASE_GRACE);
+        if let Some(error) = self.take_failed(now) {
+            if idle {
+                tracing::info!(error, "released feedback output after its stream failed");
+            } else {
+                tracing::warn!(
+                    error,
+                    "feedback output stream failed; dropped it for the next tone"
+                );
+            }
+            return;
+        }
+        if idle {
             self.playing_until = None;
             if self.sink.take().is_some() {
                 self.retry_at = now;
@@ -1147,114 +1164,6 @@ impl<S: Source> Source for Retractable<S> {
     }
 }
 
-/// Whether a stream error leaves the output unusable. An underrun or overrun
-/// is a glitch on a stream that keeps running. A default-output change is only
-/// safe on macOS, where cpal reports `DeviceChanged` after the default-output
-/// unit has already rerouted the stream. On Windows Hex opens one of the
-/// listed devices, never the default-output handle, so a default change never
-/// invalidates this stream; a removed device arrives as `DeviceNotAvailable`
-/// and drops the sink for a cold reopen at the next tone. Other kinds are
-/// treated as an output that may no longer work, at the same cost.
-fn stream_error_is_fatal(kind: rodio::cpal::ErrorKind) -> bool {
-    !matches!(
-        kind,
-        rodio::cpal::ErrorKind::Xrun | rodio::cpal::ErrorKind::DeviceChanged
-    )
-}
-
-/// The stream error callback. It may run on a CoreAudio thread, so it only
-/// flips `failed` on a fatal error: no logging, allocation, or locks. The
-/// playback worker reads the flag, drops the sink, and logs once from its own
-/// thread.
-fn fatal_error_callback(
-    failed: Arc<AtomicBool>,
-) -> impl FnMut(rodio::cpal::Error) + Send + 'static {
-    move |error: rodio::cpal::Error| {
-        if stream_error_is_fatal(error.kind()) {
-            failed.store(true, Ordering::Release);
-        }
-    }
-}
-
-fn open_output() -> Result<Opened<MixerDeviceSink>> {
-    if audio_output_disabled() {
-        return Err(eyre!("audio output is disabled"));
-    }
-    open_output_device()
-}
-
-/// Tones open the resolved default output or another listed output, never
-/// cpal's default handle: the handle's default-device monitor leaves Windows
-/// thread-pool threads STA, which later fails every default-handle activation
-/// in the process (`audio::default_endpoint`), including during the Bluetooth
-/// churn that opens this path.
-#[cfg(target_os = "windows")]
-fn open_output_device() -> Result<Opened<MixerDeviceSink>> {
-    let mut last_error = eyre!("no audio output device is available");
-    for device in crate::audio::default_output_candidates() {
-        // A fresh flag per attempt keeps a late error from a failed open from
-        // closing a later sink.
-        let failed = Arc::new(AtomicBool::new(false));
-        match open_listed_output(device, failed) {
-            Ok(mut opened) => {
-                opened.sink.log_on_drop(false);
-                return Ok(opened);
-            }
-            Err(error) => {
-                tracing::debug!(%error, "a listed audio output would not open; trying the next");
-                last_error = error;
-            }
-        }
-    }
-    Err(last_error)
-}
-
-/// Opens one of cpal's output devices with the tone buffer and the sink's
-/// failure flag.
-#[cfg(target_os = "windows")]
-fn open_listed_output(
-    device: rodio::cpal::Device,
-    failed: Arc<AtomicBool>,
-) -> Result<Opened<MixerDeviceSink>> {
-    DeviceSinkBuilder::from_device(device)
-        .and_then(|builder| {
-            builder
-                .with_buffer_size(BufferSize::Fixed(OUTPUT_BUFFER_FRAMES))
-                .with_error_callback(fatal_error_callback(failed.clone()))
-                .open_stream()
-        })
-        .map(|sink| Opened { sink, failed })
-        .wrap_err("could not open the audio output")
-}
-
-#[cfg(not(target_os = "windows"))]
-fn open_output_device() -> Result<Opened<MixerDeviceSink>> {
-    let failed = Arc::new(AtomicBool::new(false));
-    let mut opened = DeviceSinkBuilder::from_default_device()
-        .and_then(|builder| {
-            builder
-                .with_buffer_size(BufferSize::Fixed(OUTPUT_BUFFER_FRAMES))
-                .with_error_callback(fatal_error_callback(failed.clone()))
-                .open_stream()
-                .map(|sink| Opened {
-                    sink,
-                    failed: failed.clone(),
-                })
-        })
-        // rodio's all-device fallback (`open_default_sink`) takes no error
-        // callback, so a sink opened there keeps rodio's default callback and
-        // never flags a failure.
-        .or_else(|_| {
-            DeviceSinkBuilder::open_default_sink().map(|sink| Opened {
-                sink,
-                failed: Arc::new(AtomicBool::new(false)),
-            })
-        })
-        .wrap_err("could not open the audio output")?;
-    opened.sink.log_on_drop(false);
-    Ok(opened)
-}
-
 /// Opening an output device that also records (a USB headset, a Mac VM's one
 /// sound device) makes macOS show its microphone prompt, so until Hex has
 /// asked for the microphone, tones stay silent on such a device.
@@ -1496,7 +1405,11 @@ fn decode(bytes: &'static [u8]) -> Result<SamplesBuffer> {
 
 #[cfg(test)]
 mod tests {
+    use super::output::{StreamFault, open_output_device, stream_error_is_fatal};
     use super::*;
+    #[cfg(target_os = "macos")]
+    use rodio::DeviceSinkBuilder;
+    use rodio::cpal::BufferSize;
 
     impl<S> FeedbackOutput<S> {
         fn is_open(&self) -> bool {
@@ -1508,7 +1421,7 @@ mod tests {
     fn opened<S>(sink: S) -> Opened<S> {
         Opened {
             sink,
-            failed: Arc::new(AtomicBool::new(false)),
+            failed: Arc::new(StreamFault::default()),
         }
     }
 
@@ -1964,11 +1877,11 @@ mod tests {
         }
         let live = Cell::new(0);
         let opens = Cell::new(0);
-        let flags: RefCell<Vec<Arc<AtomicBool>>> = RefCell::new(Vec::new());
+        let flags: RefCell<Vec<Arc<StreamFault>>> = RefCell::new(Vec::new());
         let open = || {
             live.set(live.get() + 1);
             opens.set(opens.get() + 1);
-            let failed = Arc::new(AtomicBool::new(false));
+            let failed = Arc::new(StreamFault::default());
             flags.borrow_mut().push(failed.clone());
             Ok(Opened {
                 sink: Sink(&live),
@@ -1982,24 +1895,24 @@ mod tests {
 
         // The audio callback set the open sink's flag. A tone arriving before
         // the next idle observation drops that sink and reopens at once.
-        flags.borrow()[0].store(true, Ordering::Release);
+        flags.borrow()[0].record(rodio::cpal::ErrorKind::DeviceNotAvailable);
         output.open_for_tone(now, 0, open).unwrap();
         assert_eq!((opens.get(), live.get()), (2, 1));
         assert_eq!(output.playing_until, None);
         assert!(
-            !flags.borrow()[0].load(Ordering::Acquire),
+            !flags.borrow()[0].is_set(),
             "the dropped sink's flag is cleared"
         );
 
         // A stale error from the dropped sink cannot close the newer one.
         output.mark_playing(now, Duration::from_secs(1));
-        flags.borrow()[0].store(true, Ordering::Release);
+        flags.borrow()[0].record(rodio::cpal::ErrorKind::DeviceNotAvailable);
         output.release_when_idle(true, now);
         assert!(output.is_open());
 
         // The new sink's own error is noticed on the next idle observation,
         // even without a tone.
-        flags.borrow()[1].store(true, Ordering::Release);
+        flags.borrow()[1].record(rodio::cpal::ErrorKind::DeviceNotAvailable);
         output.release_when_idle(true, now);
         assert!(!output.is_open());
         assert_eq!(live.get(), 0);
@@ -2007,6 +1920,33 @@ mod tests {
         // The next tone opens again.
         output.open_for_tone(now, 0, open).unwrap();
         assert_eq!((opens.get(), live.get()), (3, 1));
+    }
+
+    /// A stream that failed while idle is released at the idle deadline and
+    /// the next tone opens a fresh output.
+    #[test]
+    fn a_stream_that_failed_while_idle_is_released_at_the_idle_deadline() {
+        let fault = Arc::new(StreamFault::default());
+        let mut output = FeedbackOutput::new();
+        let now = Instant::now();
+        output
+            .open_for_tone(now, 0, || {
+                Ok(Opened {
+                    sink: (),
+                    failed: fault.clone(),
+                })
+            })
+            .unwrap();
+        output.mark_playing(now, Duration::ZERO);
+        fault.record(rodio::cpal::ErrorKind::StreamInvalidated);
+        output.release_when_idle(true, now + IDLE_RELEASE_GRACE);
+        assert!(!output.is_open());
+        assert!(!fault.is_set());
+        assert_eq!(output.playing_until, None);
+        output
+            .open_for_tone(now + IDLE_RELEASE_GRACE, 0, || Ok(opened(())))
+            .unwrap();
+        assert!(output.is_open());
     }
 
     #[test]
