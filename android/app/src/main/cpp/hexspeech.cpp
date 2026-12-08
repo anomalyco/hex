@@ -7,6 +7,10 @@
 #include <ggml-cpu.h>
 #include <whisper.h>
 
+#ifdef HEX_SPEECH_V82
+#include <asm/hwcap.h>
+#include <sys/auxv.h>
+#endif
 #include <sched.h>
 #include <unistd.h>
 
@@ -22,6 +26,16 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+#ifdef HEX_SPEECH_V82
+// Refuse to load if the processor lacks any ARMv8.2 + dotprod + fp16 user instruction ggml-cpu was built with.
+// hexspeech.cpp itself compiles at baseline armv8-a, so this check runs without executing ARMv8.2 instructions.
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *, void *) {
+    constexpr unsigned long required =
+        HWCAP_CRC32 | HWCAP_ATOMICS | HWCAP_FPHP | HWCAP_ASIMDHP | HWCAP_ASIMDRDM | HWCAP_ASIMDDP;
+    return (getauxval(AT_HWCAP) & required) == required ? JNI_VERSION_1_6 : JNI_ERR;
+}
+#endif
 
 // The model stays loaded between dictations (SpeechModel.kt owns it and frees it when idle), so a
 // dictation pays only for its own audio. Load, decode, threadPool and free are called under one lock.

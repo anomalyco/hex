@@ -7,6 +7,9 @@ import android.util.Log
 import ly.anoma.hex.BuildConfig
 import ly.anoma.hex.typing.TypingModel
 import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.time.LocalDate
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -338,7 +341,7 @@ internal fun fastCoreMask(capacities: List<Int?>): Long {
 }
 
 internal object Whisper {
-    init { System.loadLibrary("hexspeech") }
+    init { SpeechLibrary.load() }
     external fun load(assets: AssetManager, file: String?): Long
     external fun free(handle: Long)
     external fun decode(handle: Long, small: Boolean, pcm: ShortArray, count: Int, threads: Int,
@@ -359,4 +362,68 @@ internal object Whisper {
     external fun usableCores(fast: Long, threads: Int): Long
     /** The cores model [handle]'s pool is kept on: -1 for no pool, 0 for any core. */
     external fun poolCores(handle: Long): Long
+}
+
+/** Picks the speech library for this processor. libhexspeech_v82 builds ggml's CPU backend for ARMv8.2 with dot-product
+ * and FP16 arithmetic plus tinyBLAS (`-march=armv8.2-a+dotprod+fp16`, `GGML_LLAMAFILE=ON`). A processor without one of
+ * those instructions would fault on it (SIGILL), so it loads only when the kernel's AT_HWCAP (from /proc/self/auxv)
+ * reports all six user-space features that flag enables; arm64 Linux sets an AT_HWCAP bit only when every core has it.
+ * Anything else (an ARMv8.0 processor, a non-arm64 process, an unreadable auxv or a failed load) falls back to
+ * libhexspeech, which is compiled for baseline armv8-a. */
+internal object SpeechLibrary {
+    private const val TAG = "HexSpeech"
+    internal const val AT_NULL = 0L
+    internal const val AT_HWCAP = 16L
+    // asm/hwcap.h: ARMv8.1 user instructions implied by armv8.2-a (CRC32, ATOMICS, ASIMDRDM), FP16 scalar/vector
+    // arithmetic (FPHP, ASIMDHP), and dot product (ASIMDDP).
+    internal val V82_FEATURES = linkedMapOf(
+        "crc32" to (1L shl 7),
+        "atomics" to (1L shl 8),
+        "fphp" to (1L shl 9),
+        "asimdhp" to (1L shl 10),
+        "asimdrdm" to (1L shl 12),
+        "asimddp" to (1L shl 20),
+    )
+
+    internal val V82_MASK = V82_FEATURES.values.fold(0L, Long::or)
+
+    internal fun missingFeatures(arch: String?, hwcap: Long?): Set<String>? =
+        if (arch != "aarch64" || hwcap == null) null else V82_FEATURES.filterValues { hwcap and it == 0L }.keys
+
+    internal fun parseHwcap(bytes: ByteArray, order: ByteOrder = ByteOrder.nativeOrder()): Long? {
+        val auxv = ByteBuffer.wrap(bytes).order(order)
+        while (auxv.remaining() >= 16) {
+            val type = auxv.long
+            val value = auxv.long
+            if (type == AT_NULL) return null
+            if (type == AT_HWCAP) return value
+        }
+        return null
+    }
+
+    fun load() {
+        val missing = missingFeatures(System.getProperty("os.arch"), hwcap())
+        if (missing != null && missing.isEmpty()) {
+            try {
+                System.loadLibrary("hexspeech_v82")
+                Log.i(TAG, "libhexspeech_v82: the processor reports ${V82_FEATURES.keys.joinToString()}")
+                return
+            } catch (e: UnsatisfiedLinkError) {
+                Log.w(TAG, "libhexspeech_v82 failed to load, using libhexspeech: ${e.message}")
+            } catch (e: SecurityException) {
+                Log.w(TAG, "libhexspeech_v82 failed to load, using libhexspeech: ${e.message}")
+            }
+        } else {
+            Log.i(TAG, "libhexspeech: " + if (missing == null) "no arm64 AT_HWCAP" else "the processor lacks ${missing.joinToString()}")
+        }
+        System.loadLibrary("hexspeech")
+    }
+
+    private fun hwcap(): Long? = try {
+        parseHwcap(File("/proc/self/auxv").readBytes())
+    } catch (_: IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
 }
