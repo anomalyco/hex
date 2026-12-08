@@ -441,6 +441,23 @@ pub(super) fn join_transcripts(prefix: Vec<String>, tail: &str, terms: &[String]
     crate::transcription::cjk_spacing::join_pieces(pieces.iter().map(String::as_str))
 }
 
+/// Whether any piece other than the dictation's last ends in a question
+/// mark. Each chunk is punctuated without the words after it, so a clause cut
+/// at a pause often gains a `?` that splits one sentence ("whether the backup
+/// finished? And then send me the log"); only a decode of the whole clip
+/// punctuates such a seam as one pass would. `tail_follows` is whether a
+/// decoded tail comes after the last prefix chunk.
+fn asks_before_a_seam(prefix: &[String], tail_follows: bool) -> bool {
+    let seams = if tail_follows {
+        prefix.len()
+    } else {
+        prefix.len().saturating_sub(1)
+    };
+    prefix[..seams]
+        .iter()
+        .any(|piece| super::pause_casing::asks_at_seam(piece))
+}
+
 #[cfg(target_os = "macos")]
 fn transcribe_dictation_chunk(model: &mut HeldModel, samples: Vec<f32>) -> Result<String, String> {
     super::transcribe_clip(model, samples).map_err(|error| error.to_string())
@@ -517,7 +534,18 @@ impl Worker {
         let chunks = prefix.len();
         let tail_ms = tail.len() / 16;
         let unheard = !tail.is_empty() && detector_heard_nothing(&tail);
-        if tail.is_empty() || !worth_decoding(unheard, &tail) {
+        let tail_skipped = tail.is_empty() || !worth_decoding(unheard, &tail);
+        if asks_before_a_seam(&prefix, !tail_skipped) {
+            // Counts only: the transcript is never logged.
+            tracing::info!(
+                session = finish.session,
+                chunks,
+                "a pause chunk ended in a question mark; transcribing the full clip"
+            );
+            self.offline(clip, offline, Source::Offline, started, job);
+            return;
+        }
+        if tail_skipped {
             let text = join_transcripts(prefix, "", &terms);
             let finish_ms = started.elapsed().as_millis() as u64;
             tracing::info!(
@@ -746,6 +774,22 @@ mod tests {
             join_transcripts(vec!["I said".into()], "\"3 items\".", &[]),
             "I said \"3 items\"."
         );
+    }
+
+    #[test]
+    fn a_question_mark_before_a_seam_decodes_the_whole_clip() {
+        fn pieces(texts: &[&str]) -> Vec<String> {
+            texts.iter().map(|text| text.to_string()).collect()
+        }
+        let asked = pieces(&["Can you check whether the backup finished?"]);
+        assert!(asks_before_a_seam(&asked, true));
+        // The dictation's own last piece may end in a real question.
+        assert!(!asks_before_a_seam(&asked, false));
+        let middle = pieces(&["make exports faster?", "for files like this."]);
+        assert!(asks_before_a_seam(&middle, false));
+        let plain = pieces(&["we should probably do", "onboarding audits."]);
+        assert!(!asks_before_a_seam(&plain, true));
+        assert!(!asks_before_a_seam(&[], true));
     }
 
     #[test]
