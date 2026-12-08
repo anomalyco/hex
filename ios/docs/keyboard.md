@@ -330,7 +330,11 @@ unknown names, recover a missed space before a shifted proper name, and restore 
 proper-name possessives. `en.names` (and `<lang>.capitals` in other languages) is also checked alongside the typing
 model and the user's own terms so a two-letter token is never treated as known or
 capitalised from `UITextChecker`'s title-case answer alone (`properNoun`, `knowsAsTyped`);
-it does not alter `SystemTextChecker.ownWords`.
+it does not alter `SystemTextChecker.ownWords`. When both taps of an unknown two-letter
+token land nearer their own unshifted geometric key centres than any other key's and within
+0.25 normalised key pitch (`TypingDecoder.arePrecise`, `AutocorrectEngine.preciseTwoLetterMaxPitch`),
+`suggestionSearch` keeps the real-word margin (`valid = true`) without adding a stray capital,
+so deliberate abbreviations stay literal while off-centre slips and strong bigrams still correct.
 An ambiguous shifted neighbour of `I` waits for the following word's Space. The real-word
 margin stays at seven nats except for a lowercase, spatially ambiguous substitution backed
 by a strong explicit bigram, where it is 5.5 nats.
