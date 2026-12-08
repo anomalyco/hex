@@ -60,7 +60,8 @@ nonisolated struct SuggestionSearch: Sendable {
             return result
         }
         var result = decision(at: keys)
-        if let baseline, let replacement = result?.replacement {
+        if let baseline, let replacement = result?.replacement,
+           !Self.isSingleNeighborSubstitution(from: lower, to: replacement.lowercased(), keys: baseline) {
             func clears(_ word: String) -> Bool? {
                 decoder.replaces(with: word, taps: taps, typed: lower, previous: previous, literalIsValid: valid, keys: baseline)
             }
@@ -77,6 +78,23 @@ nonisolated struct SuggestionSearch: Sendable {
         }
         if let chosen = result?.replacement { result?.neuralDiagnostic?.chosen = chosen } else { result?.neuralDiagnostic?.chosen = nil }
         return result
+    }
+
+    /// Same-length single neighbour-key substitution on `keys`, allowed past Adaptive touch's
+    /// baseline gate once personal centres already clear the full margin.
+    private static func isSingleNeighborSubstitution(from typed: String, to candidate: String, keys: TypingDecoder.Keys) -> Bool {
+        guard !candidate.contains(" "), keys.pitch.width > 0, keys.pitch.height > 0 else { return false }
+        let a = Array(typed), b = Array(candidate)
+        guard a.count == b.count else { return false }
+        var diff: (Character, Character)?
+        for (lhs, rhs) in zip(a, b) where lhs != rhs {
+            guard diff == nil else { return false }
+            diff = (lhs, rhs)
+        }
+        guard let (from, to) = diff, let p = keys.centres[from], let q = keys.centres[to] else { return false }
+        let dx = abs(p.x - q.x) / keys.pitch.width
+        let dy = abs(p.y - q.y) / keys.pitch.height
+        return dx <= 1.15 && dy <= 1.15
     }
 }
 
