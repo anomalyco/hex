@@ -1120,6 +1120,17 @@
       ],
       "summary": "Let apps on this computer see which meeting Hex is recording and when it starts, stops, or fails",
       "title": "Meeting events for other apps"
+    },
+    {
+      "added": "2026-12-08",
+      "group": "output",
+      "groupTitle": "Output",
+      "id": "horizon-typing",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard",
+      "title": "Type into Omnissa Horizon"
     }
   ]
 }

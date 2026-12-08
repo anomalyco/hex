@@ -117,6 +117,7 @@ impl Feature {
             Self::AirPodsDirectCapture => "AirPods direct microphone",
             Self::AirpodsStereo => "Keep AirPods in stereo",
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
+            Self::HorizonTyping => "Type into Omnissa Horizon",
         }
     }
 
@@ -442,6 +443,9 @@ impl Feature {
             }
             Self::MeetingLifecycleEvents => {
                 "Let apps on this computer see which meeting Hex is recording and when it starts, stops, or fails"
+            }
+            Self::HorizonTyping => {
+                "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard"
             }
         }
     }
