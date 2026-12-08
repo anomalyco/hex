@@ -54,7 +54,7 @@ final class KeyboardLocalDictation {
 
         mutating func discard() {
             stopLive()
-            _ = pcmFile.close()
+            pcmFile.cancel()
             try? FileManager.default.removeItem(at: pcmFile.url)
         }
     }
@@ -1102,7 +1102,17 @@ final class KeyboardLocalDictation {
         let job = state.job
         let file = sink.pcmFile
         let seconds = Date().timeIntervalSince1970 - startedAt
-        let frames = file.close()
+        let frames: AVAudioFramePosition
+        do {
+            frames = try file.finish()
+        } catch {
+            try? FileManager.default.removeItem(at: file.url)
+            fail(
+                UserFacingError.Context.microphone.fallback,
+                detail: "Could not save audio file: \(Self.describe(error))"
+            )
+            return
+        }
         KeyboardProbeLog.shared.write("stopped after \(String(format: "%.1f", seconds)) s, frames=\(frames) \(KeyboardProbeLog.memory())")
         #if targetEnvironment(simulator)
         Self.keepForSimulator(file.url)

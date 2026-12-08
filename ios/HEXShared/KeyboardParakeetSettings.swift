@@ -255,7 +255,7 @@ nonisolated struct KeyboardParakeetNotice {
 /// - V2's first transcription rose 16 MB above the recording; Ultra's rose 9 MB, so both use
 ///   V2's numbers. The first load, compiling, rose 42 MB in an idle probe keyboard.
 /// - `KeyboardPCMFile` downsamples 48 kHz capture chunks incrementally to a 16 kHz mono PCM16 WAV
-///   during recording (~34 KB scratch), avoiding `AudioConverter.resampleAudioFile`'s post-stop
+///   during recording (~23 KB scratch), avoiding `AudioConverter.resampleAudioFile`'s post-stop
 ///   48 kHz 3-buffer float spike (~0.45 MB/s, up to 45 MB at 90 s). Post-stop, 16 kHz Float32 is
 ///   64 KB/s (and clips longer than 15 s map the 16 kHz PCM16 WAV in place one window at a time),
 ///   counted conservatively at 0.125 MB/s (`megabyte / 8`, 2x a 16 kHz float copy).

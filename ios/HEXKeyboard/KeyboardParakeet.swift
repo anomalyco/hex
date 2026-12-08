@@ -234,7 +234,7 @@ final class KeyboardParakeet {
             return fallback(loadTask != nil ? "\(choice.label) still loading" : "\(choice.label) not loaded")
         }
         guard !isTranscribing else { return fallback("another transcription running") }
-        // FluidAudio holds the whole recording in memory; Apple's speech recognition streams it.
+        // Recordings past the keyboard's 90 s Parakeet cap hand over to Apple's speech recognition.
         guard audioSeconds <= KeyboardParakeetBudget.longestAudio else {
             return fallback("longer than \(Int(KeyboardParakeetBudget.longestAudio)) s")
         }

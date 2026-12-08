@@ -1,3 +1,4 @@
+import AudioToolbox
 import AVFAudio
 import Darwin
 import FluidAudio
@@ -198,7 +199,7 @@ final class StreamingAudioResamplerTests: XCTestCase {
         // 1. Passthrough capture when WebKit already provides 16 kHz mono Int16 chunks.
         let passthroughURL = tempDirectory.appendingPathComponent("passthrough-16k.wav")
         let passthroughFile = try KeyboardPCMFile(url: passthroughURL, inputSampleRate: 16_000)
-        XCTAssertEqual(passthroughFile.persistentScratchBytes, 4_096 * MemoryLayout<Int16>.size, "16 kHz passthrough allocates no converter buffers")
+        XCTAssertEqual(passthroughFile.persistentScratchBytes, 0, "16 kHz passthrough allocates zero scratch buffers")
 
         let total16kFrames = 80_000 // 5.0 s (well above the 16,384-frame read scratch cap)
         var sentSamples: [Int16] = []
@@ -341,6 +342,276 @@ final class StreamingAudioResamplerTests: XCTestCase {
         }
     }
 
+    // MARK: - Sample-Rate Validation, Multi-Rate Streaming, Multi-Channel & WAV Edge Cases
+
+    func testSampleRateValidationAndAllStandardAndNonIntegerRates() throws {
+        let invalidRates: [Double] = [0, -16_000, .nan, .infinity, -.infinity, 100, 1_000_000]
+        for badRate in invalidRates {
+            XCTAssertThrowsError(try StreamingAudioResampler(inputSampleRate: badRate)) { error in
+                XCTAssertEqual(error as? StreamingAudioResamplerError, .invalidFormat)
+            }
+            XCTAssertThrowsError(try StreamingAudioResampler(inputSampleRate: 48_000, outputSampleRate: badRate)) { error in
+                XCTAssertEqual(error as? StreamingAudioResamplerError, .invalidFormat)
+            }
+            let badURL = tempDirectory.appendingPathComponent("bad-\(UUID().uuidString).wav")
+            XCTAssertThrowsError(try KeyboardPCMFile(url: badURL, inputSampleRate: badRate))
+            XCTAssertFalse(FileManager.default.fileExists(atPath: badURL.path), "Failed init must not leave an orphan WAV")
+        }
+        XCTAssertThrowsError(try StreamingAudioResampler(inputSampleRate: 48_000, inputChannels: 0))
+        XCTAssertThrowsError(try StreamingAudioResampler(inputSampleRate: 48_000, inputChannels: 64))
+        XCTAssertThrowsError(try StreamingAudioResampler(inputSampleRate: 48_000, maxInputChunkFrames: 0))
+
+        // Upsampling (8 kHz), passthrough (16 kHz), fractional (22.05 / 44.1 / 44,099.7 kHz), and high-rate (48 / 96 kHz).
+        let rates: [Double] = [8_000, 16_000, 22_050, 44_099.7, 44_100, 48_000, 96_000]
+        for rate in rates {
+            let duration = 0.5
+            let inCount = Int((rate * duration).rounded())
+            let input = Self.makeMultiSine(sampleRate: rate, count: inCount, components: [(440.0, 0.6)])
+            let outSingle = try Self.streamFloats(input, inputRate: rate, outputRate: 16_000, chunkSize: inCount)
+            let outTiny = try Self.streamFloats(input, inputRate: rate, outputRate: 16_000, chunkSize: 15)
+            let expected = Int((Double(inCount) * 16_000.0 / rate).rounded())
+            XCTAssertEqual(outSingle.count, expected, accuracy: 2, "Unexpected frame count for \(rate) Hz")
+            XCTAssertEqual(outTiny.count, outSingle.count, "15-frame chunks must match single-shot count at \(rate) Hz")
+            let maxDelta = zip(outSingle, outTiny).map { abs($0 - $1) }.max() ?? 1
+            XCTAssertLessThan(maxDelta, 1e-5, "15-frame chunks must match single-shot samples at \(rate) Hz")
+            let interior = Array(outSingle[64..<(outSingle.count - 64)])
+            XCTAssertEqual(Self.toneAmplitude(interior, frequency: 440, sampleRate: 16_000), 0.6, accuracy: 0.025)
+        }
+    }
+
+    func testMultiChannelDownmixPreservesRightAndDiscreteChannelsInStreamAndFiles() throws {
+        // 1. Streaming stereo (48 kHz & 16 kHz) with signal ONLY on the right channel (L = 0, R = 0.8 -> mono 0.4).
+        for inRate in [16_000.0, 48_000.0] {
+            let frames = Int(inRate * 0.5)
+            var interleavedFloats = [Float](repeating: 0, count: frames * 2)
+            var interleavedPCM = [Int16](repeating: 0, count: frames * 2)
+            for f in 0..<frames {
+                let s = 0.8 * sin(2.0 * .pi * 440.0 * Double(f) / inRate)
+                interleavedFloats[f * 2 + 1] = Float(s)
+                interleavedPCM[f * 2 + 1] = Int16((s * 32_767.0).rounded())
+            }
+
+            let floatResampler = try StreamingAudioResampler(inputSampleRate: inRate, outputSampleRate: 16_000, inputChannels: 2)
+            var floatOut: [Float] = []
+            try interleavedFloats.withUnsafeBufferPointer { buf in
+                try floatResampler.append(floats: buf) { floatOut.append(contentsOf: $0) }
+            }
+            try floatResampler.flushFloats { floatOut.append(contentsOf: $0) }
+            let floatInterior = Array(floatOut[64..<(floatOut.count - 64)])
+            XCTAssertEqual(Self.toneAmplitude(floatInterior, frequency: 440, sampleRate: 16_000), 0.4, accuracy: 0.015)
+
+            let pcmResampler = try StreamingAudioResampler(inputSampleRate: inRate, outputSampleRate: 16_000, inputChannels: 2)
+            var pcmOut: [Int16] = []
+            let rawData = interleavedPCM.withUnsafeBufferPointer { Data(buffer: $0) }
+            // Split stereo Data across an odd 7-byte chunk boundary to exercise partial-frame stitching.
+            try pcmResampler.append(pcm16: rawData.prefix(7)) { pcmOut.append(contentsOf: $0) }
+            try pcmResampler.append(pcm16: rawData.dropFirst(7)) { pcmOut.append(contentsOf: $0) }
+            try pcmResampler.flushPCM16 { pcmOut.append(contentsOf: $0) }
+            let pcmFloats = pcmOut.map { Float($0) / 32_768.0 }
+            let pcmInterior = Array(pcmFloats[64..<(pcmFloats.count - 64)])
+            XCTAssertEqual(Self.toneAmplitude(pcmInterior, frequency: 440, sampleRate: 16_000), 0.4, accuracy: 0.015)
+        }
+
+        // 2. 4-channel discrete-layout `.caf` with signal ONLY on channel 3 (0, 0, 0, 0.8 -> mono 0.2).
+        let caf4URL = tempDirectory.appendingPathComponent("discrete-4ch.caf")
+        var layout = AudioChannelLayout()
+        layout.mChannelLayoutTag = kAudioChannelLayoutTag_DiscreteInOrder | 4
+        let layoutData = Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)
+        let cafSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 48_000.0,
+            AVNumberOfChannelsKey: 4,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsNonInterleaved: false,
+            AVChannelLayoutKey: layoutData,
+        ]
+        do {
+            let writer = try AVAudioFile(forWriting: caf4URL, settings: cafSettings)
+            let frames: AVAudioFrameCount = 24_000
+            let buf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: writer.processingFormat, frameCapacity: frames))
+            buf.frameLength = frames
+            for i in 0..<Int(frames) {
+                for c in 0..<3 { buf.floatChannelData?[c][i] = 0 }
+                buf.floatChannelData?[3][i] = Float(0.8 * sin(2.0 * .pi * 440.0 * Double(i) / 48_000.0))
+            }
+            try writer.write(from: buf)
+            writer.close()
+        }
+        let cafLoaded = try CohereNanoFrontend.loadAudio16kMono(from: caf4URL)
+        XCTAssertEqual(cafLoaded.count, 8_000, accuracy: 2)
+        let cafInterior = Array(cafLoaded[64..<(cafLoaded.count - 64)])
+        XCTAssertEqual(Self.toneAmplitude(cafInterior, frequency: 440, sampleRate: 16_000), 0.2, accuracy: 0.015)
+    }
+
+    func testNonPCMCompressedAndTruncatedFilesLoadCleanlyViaCohereFrontend() throws {
+        // 1. Compressed AAC `.m4a` (48 kHz stereo, right-channel-heavy) and IMA4 `.caf` (22.05 kHz mono).
+        let m4aURL = tempDirectory.appendingPathComponent("compressed-48k-stereo.m4a")
+        do {
+            let writer = try AVAudioFile(forWriting: m4aURL, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC,
+                AVSampleRateKey: 48_000.0,
+                AVNumberOfChannelsKey: 2,
+            ])
+            let frames: AVAudioFrameCount = 32_880 // non-packet-multiple length
+            let buf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: writer.processingFormat, frameCapacity: frames))
+            buf.frameLength = frames
+            for i in 0..<Int(frames) {
+                let s = Float(0.7 * sin(2.0 * .pi * 440.0 * Double(i) / 48_000.0))
+                buf.floatChannelData?[0][i] = 0
+                buf.floatChannelData?[1][i] = s
+            }
+            try writer.write(from: buf)
+            writer.close()
+        }
+        let m4aSamples = try CohereNanoFrontend.loadAudio16kMono(from: m4aURL)
+        XCTAssertGreaterThan(m4aSamples.count, 10_000)
+        let m4aInterior = Array(m4aSamples[256..<(m4aSamples.count - 256)])
+        XCTAssertEqual(Self.toneAmplitude(m4aInterior, frequency: 440, sampleRate: 16_000), 0.35, accuracy: 0.05)
+
+        let imaCafURL = tempDirectory.appendingPathComponent("ima4-22k.caf")
+        do {
+            let writer = try AVAudioFile(forWriting: imaCafURL, settings: [
+                AVFormatIDKey: kAudioFormatAppleIMA4,
+                AVSampleRateKey: 22_050.0,
+                AVNumberOfChannelsKey: 1,
+            ])
+            let frames: AVAudioFrameCount = 11_025
+            let buf = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: writer.processingFormat, frameCapacity: frames))
+            buf.frameLength = frames
+            for i in 0..<Int(frames) {
+                buf.floatChannelData?[0][i] = Float(0.6 * sin(2.0 * .pi * 440.0 * Double(i) / 22_050.0))
+            }
+            try writer.write(from: buf)
+            writer.close()
+        }
+        let imaSamples = try CohereNanoFrontend.loadAudio16kMono(from: imaCafURL)
+        XCTAssertEqual(imaSamples.count, 8_000, accuracy: 64)
+        let imaInterior = Array(imaSamples[64..<(imaSamples.count - 64)])
+        XCTAssertEqual(Self.toneAmplitude(imaInterior, frequency: 440, sampleRate: 16_000), 0.6, accuracy: 0.05)
+
+        // 2. Truncated WAV whose `data` chunk size claims twice as many bytes as exist on disk
+        // (hits `kAudioFileEndOfFileError` = -39 on iOS 27+).
+        let truncURL = tempDirectory.appendingPathComponent("truncated-16k.wav")
+        let validFile = try KeyboardPCMFile(url: truncURL, inputSampleRate: 16_000)
+        validFile.append(Self.makePCM16Data(sampleRate: 16_000, startFrame: 0, count: 4_000, frequency: 440, amplitude: 0.5))
+        _ = try validFile.finish()
+        var rawWav = try Data(contentsOf: truncURL)
+        var inflatedDataBytes = UInt32(16_000).littleEndian // claims 8,000 samples while 4,000 exist
+        withUnsafeBytes(of: &inflatedDataBytes) { rawWav.replaceSubrange(40..<44, with: $0) }
+        try rawWav.write(to: truncURL)
+
+        let truncLoaded = try CohereNanoFrontend.loadAudio16kMono(from: truncURL)
+        XCTAssertEqual(truncLoaded.count, 4_000)
+    }
+
+    func testEmptyCaptureShortTapsOddByteSlicesAndLifecycleIdempotency() throws {
+        // 1. Empty capture (`0` frames written): valid 44-byte RIFF/WAVE header, idempotent `finish()`.
+        let emptyURL = tempDirectory.appendingPathComponent("empty-0.wav")
+        let emptyFile = try KeyboardPCMFile(url: emptyURL, inputSampleRate: 48_000)
+        XCTAssertEqual(try emptyFile.finish(), 0)
+        XCTAssertEqual(try emptyFile.finish(), 0, "Second finish() must be idempotent")
+        XCTAssertEqual(emptyFile.close(), 0, "close() after finish() must be idempotent")
+        emptyFile.cancel()
+
+        let emptyBytes = try Data(contentsOf: emptyURL)
+        XCTAssertEqual(emptyBytes.count, KeyboardPCMFile.wavHeaderBytes)
+        XCTAssertEqual(String(decoding: emptyBytes[0..<4], as: UTF8.self), "RIFF")
+        XCTAssertEqual(String(decoding: emptyBytes[8..<12], as: UTF8.self), "WAVE")
+        XCTAssertEqual(String(decoding: emptyBytes[12..<16], as: UTF8.self), "fmt ")
+        XCTAssertEqual(String(decoding: emptyBytes[36..<40], as: UTF8.self), "data")
+        let riffSize = emptyBytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self).littleEndian }
+        let dataSize = emptyBytes.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 40, as: UInt32.self).littleEndian }
+        XCTAssertEqual(riffSize, 36)
+        XCTAssertEqual(dataSize, 0)
+        XCTAssertTrue(EmptyCapture.isTooShort(frames: 0, sampleRate: emptyFile.outputSampleRate))
+        XCTAssertEqual(try AVAudioFile(forReading: emptyURL).length, 0)
+        XCTAssertEqual(try CohereNanoFrontend.loadAudio16kMono(from: emptyURL), [])
+        let (emptyDiskSrc, _) = try AudioSourceFactory().makeDiskBackedSource(from: emptyURL, targetSampleRate: 16_000)
+        defer { emptyDiskSrc.cleanup() }
+        XCTAssertEqual(emptyDiskSrc.sampleCount, 0)
+
+        // 2. Very short taps (<16 frames: 1, 3, 7, 15 frames) and `cancel()` idempotency.
+        for tapCount in [1, 3, 7, 15] {
+            let shortURL = tempDirectory.appendingPathComponent("micro-tap-\(tapCount).wav")
+            let shortFile = try KeyboardPCMFile(url: shortURL, inputSampleRate: 48_000)
+            shortFile.append(Self.makePCM16Data(sampleRate: 48_000, startFrame: 0, count: tapCount, frequency: 440, amplitude: 0.5))
+            let written = try shortFile.finish()
+            XCTAssertEqual(try shortFile.finish(), written, "Repeat finish() must not re-flush FIR tail")
+            // Appending after finish() must be ignored.
+            shortFile.append(Self.makePCM16Data(sampleRate: 48_000, startFrame: 0, count: 4_800, frequency: 440, amplitude: 0.5))
+            XCTAssertEqual(try shortFile.finish(), written)
+            let onDisk = try Data(contentsOf: shortURL)
+            XCTAssertEqual(onDisk.count, 44 + Int(written) * 2)
+            XCTAssertTrue(EmptyCapture.isTooShort(frames: written, sampleRate: shortFile.outputSampleRate))
+        }
+
+        let cancelURL = tempDirectory.appendingPathComponent("cancelled.wav")
+        let cancelFile = try KeyboardPCMFile(url: cancelURL, inputSampleRate: 48_000)
+        cancelFile.append(Self.makePCM16Data(sampleRate: 48_000, startFrame: 0, count: 1_024, frequency: 440, amplitude: 0.5))
+        cancelFile.cancel()
+        cancelFile.cancel() // idempotent
+        cancelFile.append(Self.makePCM16Data(sampleRate: 48_000, startFrame: 0, count: 4_096, frequency: 440, amplitude: 0.5))
+        let afterCancelFrames = try cancelFile.finish()
+        XCTAssertLessThanOrEqual(afterCancelFrames, 400)
+
+        // 3. Odd-byte chunks (1 byte, 101 bytes, 99 bytes) + odd-address unaligned `Data` slices (`dropFirst(1)`).
+        let oddURL = tempDirectory.appendingPathComponent("odd-slices.wav")
+        let oddFile = try KeyboardPCMFile(url: oddURL, inputSampleRate: 16_000)
+        let fullPCM = Self.makePCM16Data(sampleRate: 16_000, startFrame: 0, count: 500, frequency: 440, amplitude: 0.5)
+        var padded = Data([0xAB])
+        padded.append(fullPCM)
+        let unalignedSlice = padded.dropFirst(1) // baseAddress sits at an odd byte offset!
+        oddFile.append(unalignedSlice.prefix(1))
+        oddFile.append(unalignedSlice.dropFirst(1).prefix(101))
+        oddFile.append(unalignedSlice.dropFirst(102).prefix(99))
+        oddFile.append(unalignedSlice.dropFirst(201))
+        let oddFrames = try oddFile.finish()
+        XCTAssertEqual(oddFrames, 500)
+        let oddWav = try Data(contentsOf: oddURL)
+        XCTAssertEqual(oddWav.dropFirst(44), fullPCM)
+    }
+
+    func testPcmWavLayoutInPlaceMappingAround15SecondStreamingThresholdAndOddCounts() throws {
+        // Test clips right around `ASRConstants.maxModelSamples` (240,000 = 15.0 s):
+        // 239,999 (odd, < threshold), 240,000 (== threshold), and 240,001 (odd, > threshold -> disk-backed).
+        for sampleCount in [239_999, 240_000, 240_001] {
+            let url = tempDirectory.appendingPathComponent("boundary-\(sampleCount).wav")
+            let pcmFile = try KeyboardPCMFile(url: url, inputSampleRate: 16_000)
+            var samples = [Int16](repeating: 0, count: sampleCount)
+            for i in 0..<sampleCount {
+                samples[i] = Int16(((i * 73) % 40_001) - 20_000)
+            }
+            samples.withUnsafeBufferPointer { pcmFile.append(Data(buffer: $0)) }
+            let finishedFrames = try pcmFile.finish()
+            XCTAssertEqual(Int(finishedFrames), sampleCount)
+
+            let fileAttrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            let byteSize = (fileAttrs[.size] as? NSNumber)?.intValue ?? 0
+            XCTAssertEqual(byteSize, 44 + sampleCount * 2, "Exact 44-byte WAV header + 2*N PCM16 payload")
+
+            let (diskSource, _) = try AudioSourceFactory().makeDiskBackedSource(from: url, targetSampleRate: 16_000)
+            defer { diskSource.cleanup() }
+            XCTAssertEqual(diskSource.sampleCount, sampleCount)
+
+            // Compare head and tail (including the final odd sample!) against AudioConverter.resampleAudioFile.
+            let resampled = try AudioConverter(resamplerQuality: .balanced).resampleAudioFile(url)
+            XCTAssertEqual(resampled.count, sampleCount)
+
+            var head = [Float](repeating: 0, count: 64)
+            try head.withUnsafeMutableBufferPointer { try diskSource.copySamples(into: $0.baseAddress!, offset: 0, count: 64) }
+            var tail = [Float](repeating: 0, count: 64)
+            let tailOffset = sampleCount - 64
+            try tail.withUnsafeMutableBufferPointer { try diskSource.copySamples(into: $0.baseAddress!, offset: tailOffset, count: 64) }
+
+            for i in 0..<64 {
+                XCTAssertEqual(head[i], Float(samples[i]) / 32_768.0, accuracy: 0)
+                XCTAssertEqual(head[i], resampled[i], accuracy: 0)
+                XCTAssertEqual(tail[i], Float(samples[tailOffset + i]) / 32_768.0, accuracy: 0)
+                XCTAssertEqual(tail[i], resampled[tailOffset + i], accuracy: 0)
+            }
+        }
+    }
     // MARK: - Helpers
 
     private static func streamFloats(
