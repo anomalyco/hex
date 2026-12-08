@@ -825,6 +825,9 @@ nonisolated struct TypingDecoder: Sendable {
         var layers = [[State]](repeating: [], count: maxDepth + 2)
         layers[0] = [State(lo: 0, hi: Int32(words.wordCount), tap: 0, edits: 0, cost: 0)]
         var found: [Int: Double] = [:]
+        // Zero-edit (same-length substitution) readings tracked separately so one-edit
+        // insertions/deletions cannot crowd them out of the `limit` candidate slots.
+        var sameLength: [Int: Double] = [:]
         let letterChoices: [[(Int, Double)]] = range.map { i in
             costs[i].enumerated().filter { $0.offset > 0 && $0.element <= parameters.maxTapCost }
                 .sorted { $0.element < $1.element }.map { ($0.offset, $0.element) }
@@ -858,6 +861,7 @@ nonisolated struct TypingDecoder: Sendable {
                 if tap == n, words.length(lo) == depth, !skipping.contains(lo) {
                     let c = Double(s.cost)
                     if c < found[lo] ?? .infinity { found[lo] = c }
+                    if maxEdits > 0, s.edits == 0, c < sameLength[lo] ?? .infinity { sameLength[lo] = c }
                 }
                 guard depth < maxDepth else { continue }
                 func push(_ code: Int, tap nextTap: Int, edits: Int8, cost: Double) {
@@ -903,8 +907,18 @@ nonisolated struct TypingDecoder: Sendable {
         // Nearest first. Between equally near words a dictionary's own order used to decide
         // which made the cut, and that order changes from launch to launch: now a set one
         // that favours no spelling (`tieOrder`).
-        return found.sorted { $0.value == $1.value ? Self.tieOrder($0.key) < Self.tieOrder($1.key) : $0.value < $1.value }
-            .prefix(limit).map { ($0.key, $0.value) }
+        func rank(_ entries: [Int: Double]) -> [(Int, Double)] {
+            entries.sorted { $0.value == $1.value ? Self.tieOrder($0.key) < Self.tieOrder($1.key) : $0.value < $1.value }
+                .prefix(limit).map { ($0.key, $0.value) }
+        }
+        var top = rank(found)
+        if maxEdits > 0, !sameLength.isEmpty {
+            var seen = Set(top.map(\.0))
+            for (word, cost) in rank(sameLength) where seen.insert(word).inserted {
+                top.append((word, found[word] ?? cost))
+            }
+        }
+        return top
     }
 
     /// A set order for the words the taps fit equally well, the same at every launch and
