@@ -12,14 +12,10 @@ nonisolated enum StreamingAudioResamplerError: Error, LocalizedError, Equatable 
 
     var errorDescription: String? {
         switch self {
-        case .invalidFormat:
-            "Unsupported audio format."
-        case .converterUnavailable:
-            "Couldn't create audio resampler."
-        case .conversionFailed:
-            "Audio resampling failed."
-        case .wavSizeOverflow:
-            "Audio recording exceeds WAV size limit."
+        case .invalidFormat: "Unsupported audio format."
+        case .converterUnavailable: "Couldn't create audio resampler."
+        case .conversionFailed: "Audio resampling failed."
+        case .wavSizeOverflow: "Audio recording exceeds WAV size limit."
         }
     }
 }
@@ -128,10 +124,11 @@ nonisolated final class StreamingAudioResampler {
         guard let created = AVAudioConverter(from: monoInputFormat, to: outputFormat) else {
             throw StreamingAudioResamplerError.converterUnavailable
         }
-        Self.configureConverter(created)
+        // Matches FluidAudio's `.balanced` resampler (flat to 7.5 kHz, clean anti-aliasing).
+        created.sampleRateConverterAlgorithm = AVSampleRateConverterAlgorithm_Mastering
+        created.sampleRateConverterQuality = AVAudioQuality.medium.rawValue
 
-        let ratio = outputSampleRate / inputSampleRate
-        let scaledFrames = ceil(Double(maxInputChunkFrames) * ratio) + 256
+        let scaledFrames = ceil(Double(maxInputChunkFrames) * (outputSampleRate / inputSampleRate)) + 256
         let outCap = AVAudioFrameCount(min(Double(Self.maxOutputScratchFrames), max(256, scaledFrames)))
         guard let outBuf = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: outCap) else {
             throw StreamingAudioResamplerError.invalidFormat
@@ -142,12 +139,6 @@ nonisolated final class StreamingAudioResampler {
         outputBuffer = outBuf
         persistentScratchBytes =
             (Int(inBuf.frameCapacity) + Int(outBuf.frameCapacity)) * MemoryLayout<Float>.size
-    }
-
-    /// Matches FluidAudio's `.balanced` resampler (flat to 7.5 kHz, clean anti-aliasing).
-    static func configureConverter(_ converter: AVAudioConverter) {
-        converter.sampleRateConverterAlgorithm = AVSampleRateConverterAlgorithm_Mastering
-        converter.sampleRateConverterQuality = AVAudioQuality.medium.rawValue
     }
 
     // MARK: - Streaming Float32
@@ -164,7 +155,7 @@ nonisolated final class StreamingAudioResampler {
             try emitFloats(UnsafeBufferPointer(start: srcBase, count: totalFrames))
             return
         }
-        guard let inputBuffer, let monoDst = inputBuffer.floatChannelData?[0] else {
+        guard let monoDst = inputBuffer?.floatChannelData?[0] else {
             throw StreamingAudioResamplerError.invalidFormat
         }
 
@@ -172,25 +163,14 @@ nonisolated final class StreamingAudioResampler {
         var frameOffset = 0
         while frameOffset < totalFrames {
             let sliceFrames = min(chunkCap, totalFrames - frameOffset)
-            Self.mixFloatsToMono(
-                srcBase + frameOffset * channels,
-                channels: channels,
-                frames: sliceFrames,
-                into: monoDst
-            )
-            if converter == nil {
-                try emitFloats(UnsafeBufferPointer(start: monoDst, count: sliceFrames))
-            } else {
-                inputBuffer.frameLength = AVAudioFrameCount(sliceFrames)
-                hasFedFrames = true
-                try drainLoadedInput(emitFloats: emitFloats)
-            }
+            Self.mixFloatsToMono(srcBase + frameOffset * channels, channels: channels, frames: sliceFrames, into: monoDst)
+            try emitOrConvertMonoInput(frames: sliceFrames, emitFloats: emitFloats)
             frameOffset += sliceFrames
         }
     }
 
     func flushFloats(emitFloats: (UnsafeBufferPointer<Float>) throws -> Void) throws {
-        guard hasFedFrames, let converter, let outputBuffer else {
+        guard hasFedFrames, let converter else {
             hasFedFrames = false
             return
         }
@@ -198,23 +178,9 @@ nonisolated final class StreamingAudioResampler {
             converter.reset()
             hasFedFrames = false
         }
-        while true {
-            outputBuffer.frameLength = 0
-            var convertError: NSError?
-            let status = converter.convert(to: outputBuffer, error: &convertError) { _, outStatus in
-                outStatus.pointee = .endOfStream
-                return nil
-            }
-            if let convertError { throw convertError }
-            if status == .error { throw StreamingAudioResamplerError.conversionFailed }
-
-            let produced = Int(outputBuffer.frameLength)
-            if produced > 0, let outChannel = outputBuffer.floatChannelData?[0] {
-                try emitFloats(UnsafeBufferPointer(start: outChannel, count: produced))
-            }
-            if status == .endOfStream || produced == 0 {
-                break
-            }
+        try runConverter(stopOnInputRanDry: false, emitFloats: emitFloats) { _, outStatus in
+            outStatus.pointee = .endOfStream
+            return nil
         }
     }
 
@@ -243,8 +209,7 @@ nonisolated final class StreamingAudioResampler {
                     try appendAlignedPCM16Bytes(buf, emitPCM16: emitPCM16)
                 }
             }
-            let remaining = raw.count - offset
-            let alignedBytes = (remaining / frameBytes) * frameBytes
+            let alignedBytes = ((raw.count - offset) / frameBytes) * frameBytes
             if alignedBytes > 0 {
                 try appendAlignedPCM16Bytes(
                     UnsafeRawBufferPointer(start: base.advanced(by: offset), count: alignedBytes),
@@ -272,7 +237,7 @@ nonisolated final class StreamingAudioResampler {
             try emitPCM16(UnsafeBufferPointer(start: srcBase, count: totalFrames))
             return
         }
-        guard let inputBuffer, let monoDst = inputBuffer.floatChannelData?[0] else {
+        guard let monoDst = inputBuffer?.floatChannelData?[0] else {
             throw StreamingAudioResamplerError.invalidFormat
         }
 
@@ -280,23 +245,9 @@ nonisolated final class StreamingAudioResampler {
         var frameOffset = 0
         while frameOffset < totalFrames {
             let sliceFrames = min(chunkCap, totalFrames - frameOffset)
-            Self.mixInt16ToMonoFloats(
-                srcBase + frameOffset * channels,
-                channels: channels,
-                frames: sliceFrames,
-                into: monoDst
-            )
-            if converter == nil {
-                try Self.quantizeToPCM16(
-                    UnsafeBufferPointer(start: monoDst, count: sliceFrames),
-                    emitPCM16: emitPCM16
-                )
-            } else {
-                inputBuffer.frameLength = AVAudioFrameCount(sliceFrames)
-                hasFedFrames = true
-                try drainLoadedInput { floats in
-                    try Self.quantizeToPCM16(floats, emitPCM16: emitPCM16)
-                }
+            Self.mixInt16ToMonoFloats(srcBase + frameOffset * channels, channels: channels, frames: sliceFrames, into: monoDst)
+            try emitOrConvertMonoInput(frames: sliceFrames) { floats in
+                try Self.quantizeToPCM16(floats, emitPCM16: emitPCM16)
             }
             frameOffset += sliceFrames
         }
@@ -346,25 +297,43 @@ nonisolated final class StreamingAudioResampler {
         }
     }
 
-    private func drainLoadedInput(
+    private func emitOrConvertMonoInput(
+        frames: Int,
         emitFloats: (UnsafeBufferPointer<Float>) throws -> Void
     ) throws {
-        guard let converter, let inputBuffer, let outputBuffer else {
+        guard let inputBuffer, let monoDst = inputBuffer.floatChannelData?[0] else {
             throw StreamingAudioResamplerError.invalidFormat
         }
+        if converter == nil {
+            try emitFloats(UnsafeBufferPointer(start: monoDst, count: frames))
+            return
+        }
+        inputBuffer.frameLength = AVAudioFrameCount(frames)
+        hasFedFrames = true
         var consumedInput = false
+        try runConverter(stopOnInputRanDry: true, emitFloats: emitFloats) { _, outStatus in
+            if !consumedInput {
+                consumedInput = true
+                outStatus.pointee = .haveData
+                return inputBuffer
+            }
+            outStatus.pointee = .noDataNow
+            return nil
+        }
+    }
+
+    private func runConverter(
+        stopOnInputRanDry: Bool,
+        emitFloats: (UnsafeBufferPointer<Float>) throws -> Void,
+        inputBlock: AVAudioConverterInputBlock
+    ) throws {
+        guard let converter, let outputBuffer else {
+            throw StreamingAudioResamplerError.invalidFormat
+        }
         while true {
             outputBuffer.frameLength = 0
             var convertError: NSError?
-            let status = converter.convert(to: outputBuffer, error: &convertError) { _, outStatus in
-                if !consumedInput {
-                    consumedInput = true
-                    outStatus.pointee = .haveData
-                    return inputBuffer
-                }
-                outStatus.pointee = .noDataNow
-                return nil
-            }
+            let status = converter.convert(to: outputBuffer, error: &convertError, withInputFrom: inputBlock)
             if let convertError { throw convertError }
             if status == .error { throw StreamingAudioResamplerError.conversionFailed }
 
@@ -372,7 +341,7 @@ nonisolated final class StreamingAudioResampler {
             if produced > 0, let outChannel = outputBuffer.floatChannelData?[0] {
                 try emitFloats(UnsafeBufferPointer(start: outChannel, count: produced))
             }
-            if status == .inputRanDry || status == .endOfStream || produced == 0 {
+            if status == .endOfStream || produced == 0 || (stopOnInputRanDry && status == .inputRanDry) {
                 break
             }
         }
@@ -388,19 +357,13 @@ nonisolated final class StreamingAudioResampler {
             memcpy(dst, src, frames * MemoryLayout<Float>.size)
             return
         }
-        if channels == 2 {
-            var half: Float = 0.5
-            vDSP_vadd(src, 2, src + 1, 2, dst, 1, vDSP_Length(frames))
-            vDSP_vsmul(dst, 1, &half, dst, 1, vDSP_Length(frames))
-            return
-        }
-        var one: Float = 1.0
-        var invChannels: Float = 1.0 / Float(channels)
-        vDSP_vsmul(src, vDSP_Stride(channels), &one, dst, 1, vDSP_Length(frames))
+        var scale: Float = 1.0 / Float(channels)
+        let stride = vDSP_Stride(channels)
+        let len = vDSP_Length(frames)
+        vDSP_vsmul(src, stride, &scale, dst, 1, len)
         for c in 1..<channels {
-            vDSP_vadd(dst, 1, src + c, vDSP_Stride(channels), dst, 1, vDSP_Length(frames))
+            vDSP_vsma(src + c, stride, &scale, dst, 1, dst, 1, len)
         }
-        vDSP_vsmul(dst, 1, &invChannels, dst, 1, vDSP_Length(frames))
     }
 
     private static func mixInt16ToMonoFloats(
@@ -417,19 +380,21 @@ nonisolated final class StreamingAudioResampler {
         }
         var invScale: Float = 1.0 / (32_768.0 * Float(channels))
         let cap = min(frames, quantizeSliceSamples)
+        let stride = vDSP_Stride(channels)
         withUnsafeTemporaryAllocation(of: Float.self, capacity: cap) { scratch in
             let scratchPtr = scratch.baseAddress!
             var offset = 0
             while offset < frames {
                 let n = min(cap, frames - offset)
+                let len = vDSP_Length(n)
                 let base = src + offset * channels
                 let out = dst + offset
-                vDSP_vflt16(base, vDSP_Stride(channels), out, 1, vDSP_Length(n))
+                vDSP_vflt16(base, stride, out, 1, len)
                 for c in 1..<channels {
-                    vDSP_vflt16(base + c, vDSP_Stride(channels), scratchPtr, 1, vDSP_Length(n))
-                    vDSP_vadd(out, 1, scratchPtr, 1, out, 1, vDSP_Length(n))
+                    vDSP_vflt16(base + c, stride, scratchPtr, 1, len)
+                    vDSP_vadd(out, 1, scratchPtr, 1, out, 1, len)
                 }
-                vDSP_vsmul(out, 1, &invScale, out, 1, vDSP_Length(n))
+                vDSP_vsmul(out, 1, &invScale, out, 1, len)
                 offset += n
             }
         }
@@ -452,9 +417,10 @@ nonisolated final class StreamingAudioResampler {
                 var offset = 0
                 while offset < count {
                     let n = min(cap, count - offset)
-                    vDSP_vsmul(src + offset, 1, &upScale, scaledPtr, 1, vDSP_Length(n))
-                    vDSP_vclip(scaledPtr, 1, &lo, &hi, scaledPtr, 1, vDSP_Length(n))
-                    vDSP_vfixr16(scaledPtr, 1, pcmPtr, 1, vDSP_Length(n))
+                    let len = vDSP_Length(n)
+                    vDSP_vsmul(src + offset, 1, &upScale, scaledPtr, 1, len)
+                    vDSP_vclip(scaledPtr, 1, &lo, &hi, scaledPtr, 1, len)
+                    vDSP_vfixr16(scaledPtr, 1, pcmPtr, 1, len)
                     try emitPCM16(UnsafeBufferPointer(start: pcmPtr, count: n))
                     offset += n
                 }
@@ -526,7 +492,8 @@ nonisolated final class StreamingAudioResampler {
             do {
                 try file.read(into: scratch)
             } catch {
-                if isEndOfFileError(error) {
+                let ns = error as NSError
+                if ns.domain == NSOSStatusErrorDomain && ns.code == Int(kAudioFileEndOfFileError) {
                     break
                 }
                 // Packetized codecs (AAC .m4a, IMA4/Opus .caf, MP3) report an estimated `file.length`
@@ -551,18 +518,14 @@ nonisolated final class StreamingAudioResampler {
 
             let monoSlice = UnsafeBufferPointer(start: ch0, count: readCount)
             if let resampler {
-                try resampler.append(floats: monoSlice) { converted in
-                    samples.append(contentsOf: converted)
-                }
+                try resampler.append(floats: monoSlice) { samples.append(contentsOf: $0) }
             } else {
                 samples.append(contentsOf: monoSlice)
             }
         }
 
         if let resampler {
-            try resampler.flushFloats { tail in
-                samples.append(contentsOf: tail)
-            }
+            try resampler.flushFloats { samples.append(contentsOf: $0) }
         }
 
         return AudioLoadReport(
@@ -572,11 +535,6 @@ nonisolated final class StreamingAudioResampler {
             sourceSampleRate: sourceRate,
             sourceChannels: sourceChannels
         )
-    }
-
-    private static func isEndOfFileError(_ error: Error) -> Bool {
-        let ns = error as NSError
-        return ns.domain == NSOSStatusErrorDomain && ns.code == Int(kAudioFileEndOfFileError)
     }
 }
 
@@ -628,7 +586,7 @@ nonisolated final class KeyboardPCMFile: @unchecked Sendable {
             Darwin.open(cPath, O_WRONLY | O_CREAT | O_TRUNC, mode_t(S_IRUSR | S_IWUSR))
         }
         guard opened >= 0 else {
-            throw Self.posixError(errno)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
         do {
             try Self.writeWAVHeader(fd: opened, sampleRate: rateHz, dataBytes: 0, atOffset: nil)
@@ -659,9 +617,7 @@ nonisolated final class KeyboardPCMFile: @unchecked Sendable {
         Self.writerQueue.async { [self] in
             guard !isClosed, failure == nil, fd >= 0 else { return }
             do {
-                try resampler.append(pcm16: data) { converted in
-                    try self.writeSamplesLocked(converted)
-                }
+                try resampler.append(pcm16: data) { try self.writeSamplesLocked($0) }
             } catch {
                 self.failure = error
             }
@@ -681,22 +637,15 @@ nonisolated final class KeyboardPCMFile: @unchecked Sendable {
             defer {
                 if fd >= 0 {
                     if Darwin.close(fd) != 0, failure == nil {
-                        failure = Self.posixError(errno)
+                        failure = NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
                     }
                     fd = -1
                 }
             }
             if failure == nil {
                 do {
-                    try resampler.flushPCM16 { tail in
-                        try self.writeSamplesLocked(tail)
-                    }
-                    try Self.writeWAVHeader(
-                        fd: fd,
-                        sampleRate: outputRateHz,
-                        dataBytes: UInt32(writtenBytes),
-                        atOffset: 0
-                    )
+                    try resampler.flushPCM16 { try self.writeSamplesLocked($0) }
+                    try Self.writeWAVHeader(fd: fd, sampleRate: outputRateHz, dataBytes: UInt32(writtenBytes), atOffset: 0)
                 } catch {
                     failure = error
                 }
@@ -728,19 +677,13 @@ nonisolated final class KeyboardPCMFile: @unchecked Sendable {
 
     private func writeSamplesLocked(_ samples: UnsafeBufferPointer<Int16>) throws {
         guard samples.count > 0, let srcBase = samples.baseAddress else { return }
-        let byteCount = Int64(samples.count) * Int64(MemoryLayout<Int16>.size)
-        guard writtenBytes + byteCount <= Self.maxDataBytes else {
+        let remainingSamples = (Self.maxDataBytes - writtenBytes) / Int64(MemoryLayout<Int16>.size)
+        guard Int64(samples.count) <= remainingSamples else {
             throw StreamingAudioResamplerError.wavSizeOverflow
         }
-        #if _endian(big)
-        var littleEndianSamples = samples.map(\.littleEndian)
-        try littleEndianSamples.withUnsafeBytes { raw in
-            try Self.writeAll(fd: fd, base: raw.baseAddress!, count: raw.count)
-        }
-        #else
-        try Self.writeAll(fd: fd, base: UnsafeRawPointer(srcBase), count: Int(byteCount))
-        #endif
-        writtenBytes += byteCount
+        let byteCount = samples.count * MemoryLayout<Int16>.size
+        try Self.writeBytes(fd: fd, base: UnsafeRawPointer(srcBase), count: byteCount)
+        writtenBytes += Int64(byteCount)
         frames += AVAudioFramePosition(samples.count)
     }
 
@@ -765,48 +708,30 @@ nonisolated final class KeyboardPCMFile: @unchecked Sendable {
             p.storeBytes(of: UInt16(16).littleEndian, toByteOffset: 34, as: UInt16.self)          // bitsPerSample
             p.storeBytes(of: UInt32(0x6174_6164).littleEndian, toByteOffset: 36, as: UInt32.self) // "data"
             p.storeBytes(of: dataBytes.littleEndian, toByteOffset: 40, as: UInt32.self)
-            if let atOffset {
-                try pwriteAll(fd: fd, base: UnsafeRawPointer(p), count: wavHeaderBytes, offset: atOffset)
-            } else {
-                try writeAll(fd: fd, base: UnsafeRawPointer(p), count: wavHeaderBytes)
-            }
+            try writeBytes(fd: fd, base: UnsafeRawPointer(p), count: wavHeaderBytes, atOffset: atOffset)
         }
     }
 
-    private static func writeAll(fd: Int32, base: UnsafeRawPointer, count: Int) throws {
-        var offset = 0
-        while offset < count {
-            let written = Darwin.write(fd, base.advanced(by: offset), count - offset)
-            if written > 0 {
-                offset += written
-            } else if written < 0 && errno == EINTR {
-                continue
-            } else {
-                throw posixError(written < 0 ? errno : EIO)
-            }
-        }
-    }
-
-    private static func pwriteAll(
+    private static func writeBytes(
         fd: Int32,
         base: UnsafeRawPointer,
         count: Int,
-        offset baseOffset: off_t
+        atOffset: off_t? = nil
     ) throws {
         var done = 0
         while done < count {
-            let written = Darwin.pwrite(fd, base.advanced(by: done), count - done, baseOffset + off_t(done))
-            if written > 0 {
-                done += written
-            } else if written < 0 && errno == EINTR {
+            let n = if let atOffset {
+                Darwin.pwrite(fd, base.advanced(by: done), count - done, atOffset + off_t(done))
+            } else {
+                Darwin.write(fd, base.advanced(by: done), count - done)
+            }
+            if n > 0 {
+                done += n
+            } else if n < 0 && errno == EINTR {
                 continue
             } else {
-                throw posixError(written < 0 ? errno : EIO)
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(n < 0 ? errno : EIO))
             }
         }
-    }
-
-    private static func posixError(_ code: Int32) -> NSError {
-        NSError(domain: NSPOSIXErrorDomain, code: Int(code))
     }
 }
