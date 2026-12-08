@@ -61,7 +61,7 @@ hex
 │   ├── import <path> [--name N]   check and copy in a GGUF; prints its custom-… id
 │   ├── rename <id> <name>         an import's picker name
 │   ├── repair <id>                rehash Hex's copy; ready again if it still matches
-│   ├── remove <id>                Hex's copy of an import (not the selected model)
+│   ├── remove <id>                a downloaded model or an import (not the selected model)
 │   └── status|devices|check|transcribe <wav>  Linux and Windows, run in this process
 ├── commands
 │   ├── init                       create ~/.config/hex (local, no running Hex needed)
@@ -235,8 +235,9 @@ Importing the same file again rereads what its header declares.
 comes from (`download`, `hex`, `imported`, or `found: owner/name@abcdef1`); a
 compatible file there that isn't a catalog model is listed as `custom-<first 16
 hex of its blob>` `(not tested by Hex)`, and `model use` with that id checks it
-in full and uses it where it is. `remove` on a found file only forgets it
-(see [Speech models](../README.md#speech-models)).
+in full and uses it where it is. `remove` deletes a downloaded catalog model
+(or Hex's copy of an import) as the picker's Delete does, and refuses the
+selected model; on a found file it only forgets it (see [Speech models](../README.md#speech-models)).
 
 `model use` switches only to a downloaded model and checks it on disk; it never
 downloads or repairs one (`model install` does). It keeps that model's own
