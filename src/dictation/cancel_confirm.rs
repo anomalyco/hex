@@ -13,7 +13,7 @@
 use std::time::{Duration, Instant};
 
 /// How long a dictation records before its cancel shortcut asks first.
-pub(crate) const LONG_RECORDING: Duration = Duration::from_secs(10);
+pub(crate) const LONG_RECORDING: Duration = Duration::from_secs(5);
 
 /// How long a first press waits for the second that cancels.
 pub(crate) const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
@@ -107,7 +107,7 @@ mod tests {
         let start = Instant::now();
         let mut confirm = CancelConfirm::default();
         confirm.started(start);
-        assert!(confirm.press(at(start, 9.5)));
+        assert!(confirm.press(at(start, 4.5)));
     }
 
     #[test]

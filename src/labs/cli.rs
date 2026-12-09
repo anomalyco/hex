@@ -284,7 +284,7 @@ const GRADUATED: [(&str, &str); 39] = [
     ),
     (
         "confirm-long-cancels",
-        "confirm-long-cancels graduated: once a dictation has recorded for 10 seconds, cancelling takes two presses",
+        "confirm-long-cancels graduated: once a dictation has recorded for 5 seconds, cancelling takes two presses",
     ),
     (
         "meeting-indicator-display",

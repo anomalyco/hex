@@ -182,7 +182,7 @@ fn unknown(name: &str) -> ControlError {
     if name == "labs.confirm_long_cancels" {
         return ControlError::new(
             "unknown-setting",
-            "Confirm long cancels is always on now: after 10 seconds, cancelling a dictation takes two presses.",
+            "Confirm long cancels is always on now: after 5 seconds, cancelling a dictation takes two presses.",
         );
     }
     if name == "labs.meeting_indicator_display" {
