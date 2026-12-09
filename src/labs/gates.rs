@@ -485,6 +485,14 @@ pub fn keep_bluetooth_mic_warm() -> bool {
     feature_on(Feature::KeepBluetoothMicWarm)
 }
 
+/// Labs › Pick the microphone from the CLI: `hex dictation --mic` records
+/// one dictation from the microphone named (macOS; read by each control
+/// request that names one).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn dictation_mic() -> bool {
+    feature_on(Feature::DictationMic)
+}
+
 /// Capture dictation audio directly from connected AirPods over Bluetooth
 /// L2CAP/DoAP on Linux without switching stereo A2DP output into hands-free
 /// call audio (Linux; read where `AirPodsService` starts and on each audio

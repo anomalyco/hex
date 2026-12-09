@@ -672,6 +672,13 @@ fn connected_microphone(requested: Option<&str>) -> Result<Option<String>, Contr
     let Some(requested) = requested else {
         return Ok(None);
     };
+    if !crate::labs::dictation_mic() {
+        return Err(ControlError::new(
+            "disabled",
+            "Labs › Pick the microphone from the CLI is off; turn it on with \
+             `hex labs on dictation-mic`",
+        ));
+    }
     let devices = crate::audio::input_devices().map_err(|error| {
         ControlError::new("failed", format!("couldn't list microphones: {error:#}"))
     })?;

@@ -318,6 +318,9 @@ impl Feature {
             Self::KeepBluetoothMicWarm => {
                 "Keep a Bluetooth headset's microphone open between dictations on macOS so recording starts right away without profile switching; headset audio quality stays active while the microphone is open"
             }
+            Self::DictationMic => {
+                "Let `hex dictation start --mic <name>` and `toggle --mic <name>` record that one dictation from a connected microphone, for a foot pedal or a script, without changing the saved microphone (macOS)"
+            }
             Self::AirPodsDirectCapture => {
                 "Capture dictation audio directly from connected AirPods over Bluetooth L2CAP/DoAP on Linux, keeping stereo A2DP playback active, preserving pre-press speech from AirPods hardware memory, and restoring stem media controls after release; off, zero background sockets or threads run (Linux)"
             }

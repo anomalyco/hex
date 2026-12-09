@@ -832,6 +832,24 @@ mod tests {
     }
 
     #[test]
+    fn the_dictation_mic_lab_is_a_macos_dictation_lab_off_by_default() {
+        let feature = Feature::DictationMic;
+        assert_eq!(feature.name(), "dictation-mic");
+        assert_eq!(feature.settings_key(), "labs.dictation_mic");
+        assert_eq!(feature.title(), "Pick the microphone from the CLI");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261210);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(Feature::from_name("dictation-mic"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.dictation_mic"),
+            Some(feature)
+        );
+    }
+
+    #[test]
     fn the_keep_bluetooth_mic_warm_lab_is_a_macos_dictation_lab_off_by_default() {
         let feature = Feature::KeepBluetoothMicWarm;
         assert_eq!(feature.name(), "keep-bluetooth-mic-warm");

@@ -37,7 +37,7 @@ hex
 │   ├── start --print              (macOS) answer with the transcript when the recording ends
 │   ├── stop --print               print the transcript instead of pasting it (below)
 │   ├── start|toggle --raw         paste the transcript as heard, skipping the Output steps
-│   └── start|toggle --mic <name>  (macOS) record this dictation from that microphone (below)
+│   └── start|toggle --mic <name>  Labs (macOS): record this dictation from that microphone (below)
 ├── paste-last                     paste the last dictation (Option-Shift-V); refused while recording
 ├── typed-text                     Labs › Transform typed text (Linux): replace the focused field's text
 ├── transcribe <file> [--model <id>] [--language L]  print an audio or video file's transcript
@@ -145,8 +145,10 @@ processing shortcut (`raw_dictation_hotkey`) does. History keeps it as `raw`,
 and Paste Last pastes it. `--raw` with `stop` is a usage error
 (exit 2); `stop --print` of a raw dictation prints the transcript as heard.
 
-`dictation start --mic <name>` and `toggle --mic <name>` (macOS) record the
-dictation they start from that connected microphone, without changing the
+`dictation start --mic <name>` and `toggle --mic <name>` (macOS, Labs › Pick
+the microphone from the CLI, off by default: `hex labs on dictation-mic`)
+record the dictation they start from that connected microphone, without
+changing the
 saved `microphone` setting: the next dictation records from the saved one
 again. The name matches an input as Settings lists it, exactly, then in any
 case, then as the only input whose name contains it (`--mic shure` picks
@@ -161,14 +163,14 @@ the microphone goes away while it records, the recording is lost as with
 `--device`. `--mic` combines with `--print` and `--raw`; with `stop` or
 `cancel` it is a usage error (exit 2), and a `toggle` that stops ignores it.
 A start answers `Recording from <microphone>; …`; an older running Hex
-ignores `--mic` and answers without the name. On Linux and Windows it answers
-`unsupported`.
+ignores `--mic` and answers without the name. With the lab off it answers
+`disabled` and nothing records; on Linux and Windows it answers `unsupported`.
 
 A USB foot pedal can drive dictation two ways. Set the pedal (in its own
 software, Karabiner-Elements, or similar) to send a key nothing else uses,
 such as F18, and make it the shortcut (`hex settings set dictation_hotkey
 f18`): with `shortcut_mode` `hold` the recording lasts while the pedal is
-down. To also pick the microphone, have the pedal run `hex dictation start
+down. To also pick the microphone, turn on the lab and have the pedal run `hex dictation start
 --mic <name>` when pressed and `hex dictation stop` when released, or
 `hex dictation toggle --mic <name>` on each press.
 

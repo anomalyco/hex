@@ -976,6 +976,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::KeepBluetoothMicWarm, Some(&MIC)));
         rows.push(row(Feature::AirpodsStereo, Some(&MIC)));
         rows.push(row(Feature::VoiceIsolation, Some(&MIC)));
+        rows.push(row(Feature::DictationMic, Some(&MIC)));
     }
     if caps.airpods_direct_capture {
         rows.push(row(Feature::AirPodsDirectCapture, Some(&MIC)));
