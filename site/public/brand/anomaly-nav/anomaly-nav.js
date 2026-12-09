@@ -1,12 +1,15 @@
 // A right-click on the A (or Shift+F10 on it) opens the brand menu: the Anomaly marks, copied as SVG on a click, and the brand page.
-// Anomaly navigation: places the product switcher under the A, keeps aria-expanded right, and moves through the list
+// Anomaly navigation: places the product switcher under the A (its marks on the A's centre line), keeps aria-expanded right, and moves through the list
 // with the arrow keys. With the Popover API the browser opens, closes and dismisses it; without it this file does.
 (() => {
   const setup = nav => {
     if (nav.dataset.anomalyNavReady) return; nav.dataset.anomalyNavReady = '1'
     const a = nav.querySelector('.anomaly-nav-a'), box = nav.querySelector('.anomaly-switcher'); if (!a || !box) return
     const native = typeof box.showPopover === 'function', links = () => [...box.querySelectorAll('a')]
-    const place = () => { const r = a.getBoundingClientRect(), w = box.offsetWidth; box.style.left = Math.max(12, Math.min(r.left - 9, innerWidth - w - 12)) + 'px'; box.style.top = r.bottom + 10 + 'px' }
+    // The marks' slot is centred --anomaly-axis from the switcher's left edge: that line goes on the centre of the A, so every mark opens under it.
+    const px = name => parseFloat(getComputedStyle(box).getPropertyValue(name)) || 0
+    const place = () => { const r = a.getBoundingClientRect(), w = box.offsetWidth, edge = px('--anomaly-edge') || 12, top = r.bottom + 10
+      box.style.left = Math.max(edge, Math.min(r.left + r.width / 2 - (px('--anomaly-axis') || 24), innerWidth - w - edge)) + 'px'; box.style.top = top + 'px'; box.style.maxHeight = Math.max(160, innerHeight - top - edge) + 'px' }
     const opened = on => { a.setAttribute('aria-expanded', on); if (on) { place(); (box.querySelector('[aria-current]') || links()[0])?.focus({ preventScroll: true }) } }
     if (native) box.addEventListener('toggle', e => opened(e.newState === 'open'))
     else {
