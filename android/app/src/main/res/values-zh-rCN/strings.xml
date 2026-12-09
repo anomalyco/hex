@@ -241,6 +241,8 @@
     <string name="swiftkey_layout_detail">使用 SwiftKey 的长按符号、底行和符号页；长按逗号说话</string>
     <string name="compact_german">紧凑德语布局</string>
     <string name="compact_german_detail">德语 QWERTZ 不显示 ü、ö、ä 键；长按 a、o 或 u 输入</string>
+    <string name="hungarian_qwerty">匈牙利语 QWERTY 布局</string>
+    <string name="hungarian_qwerty_detail">匈牙利语使用 QWERTY 而非 QWERTZ，长按重音字母不变</string>
     <string name="learn_words">学习新词</string>
     <string name="learn_words_detail">你保留原样输入、且词典中没有的词会加入你的个人词典</string>
     <string name="fast_taps">快速点击更宽松</string>

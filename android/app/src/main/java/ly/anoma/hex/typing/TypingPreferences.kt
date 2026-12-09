@@ -144,6 +144,11 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var compactGerman: Boolean
         get() = prefs.getBoolean(COMPACT_GERMAN, false)
         set(value) { prefs.edit().putBoolean(COMPACT_GERMAN, value).apply() }
+    /** Labs › Keyboard › Hungarian QWERTY layout: Magyar's letters on QWERTY (iPhone Hex's "QWERTY – Magyar") instead of
+     * the standard Hungarian QWERTZ, with the same held accents. Off by default. */
+    var hungarianQwerty: Boolean
+        get() = prefs.getBoolean(HUNGARIAN_QWERTY, false)
+        set(value) { prefs.edit().putBoolean(HUNGARIAN_QWERTY, value).apply() }
     /** Labs › Keyboard › Learn new words: a spelling no dictionary knows that you keep as typed (its chip tapped over a
      * correction, or the correction undone) joins Android's personal dictionary ([LearnedWords], #3020). Off by default. */
     var learnWords: Boolean
@@ -302,6 +307,7 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val CLOSING_QUOTE_TAKES_SPACE = "closingQuoteTakesSpace"
         const val SWIFTKEY_LAYOUT = "swiftKeyLayout"
         const val COMPACT_GERMAN = "compactGerman"
+        const val HUNGARIAN_QWERTY = "hungarianQwerty"
         const val LEARN_WORDS = "learnWords"
         const val ADAPTIVE_TOUCH = "adaptiveTouch"
         const val FAST_TAPS = "fastTaps"

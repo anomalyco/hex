@@ -19,11 +19,19 @@ internal object KeyboardLetters {
         // ЙЦУКЕН, as iPhone Hex and Gboard draw it: 11, 11 and 9 letters, so shift and delete are one
         // letter wide. ё is held on е and ъ on ь.
         "ru" to listOf("йцукенгшщзх", "фывапролджэ", "ячсмитьбю"),
+        // The standard Hungarian QWERTZ as iPhone Hex draws it: ten keys on rows 1 and 2 and no keys for the
+        // accented vowels, all nine held on a, e, i, o and u (LetterFeedback).
+        "hu" to listOf("qwertzuiop", "asdfghjkl", "yxcvbnm"),
+        // Labs › Keyboard › Hungarian QWERTY layout: iPhone Hex's "QWERTY – Magyar", Z and Y swapped back.
+        HUNGARIAN_QWERTY to listOf("qwertyuiop", "asdfghjkl", "zxcvbnm"),
     )
 
     /** The letters' key for Labs › Keyboard › Compact German layout. Only the keys and their holds use it; the
      * typing model, suggestions and autocorrect stay German's ("de"). */
     const val COMPACT_GERMAN = "de-compact"
+
+    /** The letters' key for Labs › Keyboard › Hungarian QWERTY layout. Only the keys and their holds use it. */
+    const val HUNGARIAN_QWERTY = "hu-qwerty"
 
     /** The number row's digits, in the order Gboard's row 1 holds them. */
     const val DIGITS = "1234567890"
