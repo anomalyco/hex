@@ -28,16 +28,17 @@ internal enum class KeyboardHeight(val key: String, val share: Float) {
 
 /** Labs › Keyboard › Hold delay: how long a key is held before its accents or symbols show, and the space bar before
  * its hold acts. Default is exactly today's: [KeyboardMetrics.HOLD_MS] for the keys and Android's touch-and-hold
- * delay for the space bar. Short and Long are inside Gboard's Key long press delay slider (100 to 700 ms, 300 by
- * default), short of its ends. */
+ * delay for the space bar. Every step is inside Gboard's Key long press delay slider (100 to 700 ms, 300 by
+ * default); Very short (#3650) is for typists used to Gboard set well under 200 ms. */
 internal enum class HoldDelay(val key: String, val millis: kotlin.Long) {
+    VeryShort("very_short", 150),
     Short("short", 200),
     Default("default", KeyboardMetrics.HOLD_MS),
     Long("long", 500);
 
     /** The space bar's hold: Android's [system] touch-and-hold delay at Default, else scaled by the keys' share of
-     * [KeyboardMetrics.HOLD_MS] (Android's default 400 ms becomes 266 ms at Short and 666 ms at Long), so the space
-     * bar still waits longer than a letter. */
+     * [KeyboardMetrics.HOLD_MS] (Android's default 400 ms becomes 200 ms at Very short, 266 ms at Short and 666 ms
+     * at Long), so the space bar still waits longer than a letter. */
     fun space(system: kotlin.Long): kotlin.Long = if (this == Default) system else system * millis / KeyboardMetrics.HOLD_MS
 
     companion object {

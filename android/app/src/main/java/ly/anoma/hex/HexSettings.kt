@@ -99,6 +99,7 @@ internal val KeyboardHeight.label get() = when (this) {
 
 /** A Labs › Keyboard › Hold delay step's name. */
 internal val HoldDelay.label get() = when (this) {
+    HoldDelay.VeryShort -> R.string.hold_delay_very_short
     HoldDelay.Short -> R.string.hold_delay_short
     HoldDelay.Default -> R.string.hold_delay_default
     HoldDelay.Long -> R.string.hold_delay_long
