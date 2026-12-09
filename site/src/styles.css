@@ -1558,7 +1558,11 @@ button.download:hover {
    takes the visitor from one page to the other. That page centres its copy in
    the window: its head (--m-bean wide, 1.08 times as tall, its ink 0.0892 of
    the width under its box's top), a two-line h1, its paragraph (--m-lines
-   lines) and its button. public/meetings/style.css has the same lengths. */
+   lines) and its button. That was the Meetings page's layout; the page now
+   takes this one's instead (its head as tall as this egg, from this top, its
+   headline's capitals where this headline's are), and public/meetings/
+   style.css carries a copy of the lengths below as --d-..., so a change here
+   needs the same change there. */
 .page {
   /* The head's room is what the row under the header is sized by; the head is
      nine tenths of it, from the same top, so a tenth of the head's height is
