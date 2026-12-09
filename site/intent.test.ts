@@ -214,12 +214,12 @@ test("every page draws Hex's real mark: the Anomaly A and the Hex lockup from th
   expect(favicon).toContain('stroke="#0a0a0a"')
   expect(favicon).toContain('stroke="#fafafa"')
   const nav = read("./src/nav.ts")
-  expect(nav).toContain("url(${BASE_PATH}/brand/anomaly-nav/svg/anomaly-a.svg)")
-  expect(nav).toContain("url(${BASE_PATH}/brand/anomaly-nav/svg/lockup-hex.svg)")
+  expect(nav).toContain('<span class="anomaly-nav-mark" aria-hidden="true"><svg viewBox="0 0 100 100"')
+  expect(nav).toContain('<span class="anomaly-nav-lockup" style="--x:0.0;--y:-0.1231;--w:2.5747;--h:1.25" aria-hidden="true"><svg viewBox="0 0 205.93 100"')
   expect(read("./src/App.tsx")).toContain("ANOMALY_NAV")
   for (const page of [...COMPARISONS.map((comparison) => renderComparison(comparison, ORIGIN)), renderLinux(ORIGIN, INSTALL), renderWindows(ORIGIN, WINDOWS_INSTALL), renderMac(ORIGIN, MAC_INSTALL)]) {
-    expect(page).toContain("url(/hex/brand/anomaly-nav/svg/anomaly-a.svg)")
-    expect(page).toContain("url(/hex/brand/anomaly-nav/svg/lockup-hex.svg)")
+    expect(page).toContain('<span class="anomaly-nav-mark" aria-hidden="true"><svg viewBox="0 0 100 100"')
+    expect(page).toContain('<span class="anomaly-nav-lockup" style="--x:0.0;--y:-0.1231;--w:2.5747;--h:1.25" aria-hidden="true"><svg viewBox="0 0 205.93 100"')
     expect(page).toContain('<link rel="icon" type="image/svg+xml" href="/hex/favicon.svg?v=20261208b" media="(prefers-color-scheme: light)">')
   }
 })

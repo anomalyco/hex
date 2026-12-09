@@ -8,10 +8,10 @@
     const native = typeof box.showPopover === 'function', links = () => [...box.querySelectorAll('a')]
     // The marks' slot is centred --anomaly-axis from the switcher's left edge: that line goes on the centre of the A, so every mark opens under it.
     const px = name => parseFloat(getComputedStyle(box).getPropertyValue(name)) || 0
-    const place = () => { const r = a.getBoundingClientRect(), w = box.offsetWidth, edge = px('--anomaly-edge') || 12, top = r.bottom + 10
+    const place = () => { const r = a.getBoundingClientRect(), w = box.offsetWidth || Math.min(340, innerWidth - 2 * (px('--anomaly-edge') || 12)), edge = px('--anomaly-edge') || 12, top = r.bottom + 10
       box.style.left = Math.max(edge, Math.min(r.left + r.width / 2 - (px('--anomaly-axis') || 24), innerWidth - w - edge)) + 'px'; box.style.top = top + 'px'; box.style.maxHeight = Math.max(160, innerHeight - top - edge) + 'px' }
     const opened = on => { a.setAttribute('aria-expanded', on); if (on) { place(); (box.querySelector('[aria-current]') || links()[0])?.focus({ preventScroll: true }) } }
-    if (native) box.addEventListener('toggle', e => opened(e.newState === 'open'))
+    if (native) { box.addEventListener('beforetoggle', e => { if (e.newState === 'open') place() }); box.addEventListener('toggle', e => opened(e.newState === 'open')) }   // placed before its first frame, and again when it has its size
     else {
       box.removeAttribute('popover'); a.removeAttribute('popovertarget')
       const set = on => { box.classList.toggle('is-open', on); opened(on) }
@@ -21,13 +21,19 @@
     }
     box.addEventListener('keydown', e => { const l = links(), i = l.indexOf(document.activeElement), d = { ArrowDown: 1, ArrowUp: -1 }[e.key]
       if (d) { e.preventDefault(); l[(i + d + l.length) % l.length].focus() } else if (e.key === 'Home') { e.preventDefault(); l[0].focus() } else if (e.key === 'End') { e.preventDefault(); l[l.length - 1].focus() } })
+    // The switcher's marks are masks from files, and the menu is closed when the page opens. An element that is never seen asks for the same files
+    // in the same way now, so that they are loaded when the menu opens and its first frame has its marks.
+    const files = [...new Set([...box.querySelectorAll('.anomaly-switcher-logo')].map(e => (e.style.getPropertyValue('--anomaly-logo').match(/url\((['"]?)(.*?)\1\)/) || [])[2]).filter(Boolean))]
+    if (files.length) { const warm = document.createElement('span'), masks = files.map(f => `url("${f}")`).join(','); warm.className = 'anomaly-nav-warm'; warm.setAttribute('aria-hidden', 'true')
+      warm.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none'; warm.style.setProperty('-webkit-mask-image', masks); warm.style.setProperty('mask-image', masks); nav.appendChild(warm) }
     brand(nav, a, box)
     addEventListener('resize', () => { if (a.getAttribute('aria-expanded') === 'true') place() })
     addEventListener('scroll', () => { if (a.getAttribute('aria-expanded') === 'true') place() }, { passive: true })
   }
   const MARKS = [['anomaly-a.svg', 'The A in its tile', 1], ['anomaly-a-alone.svg', 'The A alone', 1], ['anomaly-logo.svg', 'Anomaly logo', 2.63], ['by-anomaly.svg', 'by Anomaly', 2.59]], BRAND = 'https://anoma.ly/brand'
   const brand = (nav, a, box) => {
-    const mark = nav.querySelector('.anomaly-nav-mark'), url = ((mark && mark.style.getPropertyValue('--anomaly-a')) || '').match(/url\((['"]?)(.*?)\1\)/), base = url ? url[2].replace(/[^/]*$/, '') : 'svg/'
+    // Where the kit's SVG files are: the folder of the first file that the markup names (a switcher row's mark; the A, where it is a mask from a file).
+    const named = [[nav.querySelector('.anomaly-nav-mark'), '--anomaly-a'], [box.querySelector('.anomaly-switcher-logo'), '--anomaly-logo']].map(([e, k]) => ((e && e.style.getPropertyValue(k)) || '').match(/url\((['"]?)(.*?)\1\)/)).find(Boolean), base = named ? named[2].replace(/[^/]*$/, '') : 'svg/'
     const menu = document.createElement('div'); menu.className = 'anomaly-menu'; menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', 'Anomaly brand'); menu.dataset.theme = box.dataset.theme || 'auto'
     menu.innerHTML = MARKS.map(([f, name, r]) => `<button type="button" role="menuitem" data-file="${f}"><span class="anomaly-menu-mark" style="--m:url(${base}${f});--r:${r}" aria-hidden="true"></span><span>${name}</span><span class="anomaly-menu-hint">Copy SVG</span></button>`).join('') + `<hr><a role="menuitem" href="${BRAND}"><span>Brand</span><span class="anomaly-menu-hint" aria-hidden="true">↗</span></a>`
     nav.appendChild(menu)

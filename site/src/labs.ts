@@ -4,7 +4,7 @@
 // OSes are never copied by hand; scripts/labs.ts writes the pages at build.
 import { DEV_DOWNLOAD_PATH, withBase } from "./base"
 import { siteFooter } from "./footer"
-import { ANOMALY_NAV } from "./nav"
+import { ANOMALY_GITHUB, ANOMALY_NAV } from "./nav"
 
 export type Os = "macos" | "windows" | "linux"
 
@@ -203,7 +203,7 @@ ${head(origin, meta, page.style ?? "")}
 <body>
 <header class="header" id="header">
 <div class="header__brand">${ANOMALY_NAV}</div>
-<div class="header__tools"><a class="anomaly-github" href="https://github.com/anomalyco/hex" aria-label="Hex on GitHub"><span style="--anomaly-github:url(${withBase("/brand/anomaly-nav/svg/github.svg")})" aria-hidden="true"></span></a></div>
+<div class="header__tools"><a class="anomaly-github" href="https://github.com/anomalyco/hex" aria-label="Hex on GitHub"><span aria-hidden="true">${ANOMALY_GITHUB}</span></a></div>
 </header>
 <main${body.slice(0, body.indexOf("<h1")).includes('class="eyebrow"') ? ' class="main--eyebrow"' : ""}>
 ${body}

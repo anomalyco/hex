@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react"
 import Below from "./Below"
 import Download, { OS_KEY_LEGENDS, OS_NAMES, OS_SHORTCUTS, osOf, type Os } from "./Download"
-import { ANOMALY_NAV } from "./nav"
+import { ANOMALY_GITHUB, ANOMALY_NAV } from "./nav"
 import { guessPlatform, refinePlatform, type Platform } from "./platform"
 import { OptionKey, SoundToggle, useShout } from "./Shout"
 
@@ -37,10 +37,7 @@ function Half({ words, from }: { words: string[]; from: number }) {
 function GitHubLink() {
   return (
     <a className="anomaly-github" href="https://github.com/anomalyco/hex" aria-label="Hex on GitHub">
-      <span
-        style={{ "--anomaly-github": `url(${import.meta.env.BASE_URL}brand/anomaly-nav/svg/github.svg)` } as CSSProperties}
-        aria-hidden="true"
-      />
+      <span aria-hidden="true" dangerouslySetInnerHTML={{ __html: ANOMALY_GITHUB }} />
     </a>
   )
 }
