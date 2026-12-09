@@ -1266,6 +1266,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Sent to {}", "Elküldve ide: {}"),
     ("Processing…", "Feldolgozás…"),
     ("Undo", "Visszavonás"),
+    ("Redo", "Mégis"),
     ("already sent", "már elküldve"),
     ("no suggestions", "nincs javaslat"),
     ("No sessions match", "Nincs találat a munkamenetek között"),

@@ -1277,6 +1277,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Sent to {}", "Отправлено в {}"),
     ("Processing…", "Обработка…"),
     ("Undo", "Отменить"),
+    ("Redo", "Повторить"),
     ("already sent", "уже отправлено"),
     ("no suggestions", "нет предложений"),
     ("No sessions match", "Нет подходящих сессий"),
