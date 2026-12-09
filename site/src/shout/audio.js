@@ -60,7 +60,11 @@ export class AudioEngine {
     if (!(v instanceof ArrayBuffer)) return
     this.buffers.set(file, null)
     try {
-      this.buffers.set(file, await this.ctx.decodeAudioData(v))
+      const decoded = await new Promise((resolve, reject) => {
+        const p = this.ctx.decodeAudioData(v, resolve, reject)
+        if (p && typeof p.then === "function") p.then(resolve, reject)
+      })
+      this.buffers.set(file, decoded)
     } catch {
       this.buffers.delete(file)
     }
@@ -94,6 +98,11 @@ export class AudioEngine {
 
   build(ctx) {
     this.ctx = ctx
+    ctx.onstatechange = () => {
+      if (!this.muted && !this.hidden && ctx.state !== "running" && ctx.state !== "closed") {
+        ctx.resume().catch(() => {})
+      }
+    }
     const limiter = ctx.createDynamicsCompressor()
     limiter.threshold.value = -3
     limiter.knee.value = 0
