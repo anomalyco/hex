@@ -193,6 +193,7 @@
     <string name="space_hold_cursor_detail">İmleci taşımak için boşluk tuşunu basılı tutun, sonra kaydırın. Dili Hex menüsünden değiştirin</string>
     <string name="hold_delay">Basılı tutma gecikmesi</string>
     <string name="hold_delay_detail">Bir tuşun vurgu ve simgelerinin ya da boşluk tuşunun basılı tutmasının devreye girme süresi</string>
+    <string name="hold_delay_very_short">Çok kısa</string>
     <string name="hold_delay_short">Kısa</string>
     <string name="hold_delay_default">Varsayılan</string>
     <string name="hold_delay_long">Uzun</string>

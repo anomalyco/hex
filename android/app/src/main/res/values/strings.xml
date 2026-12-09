@@ -216,6 +216,7 @@
     <string name="space_hold_cursor_detail">Hold the space bar, then slide to move the cursor. Change language from the Hex menu</string>
     <string name="hold_delay">Hold delay</string>
     <string name="hold_delay_detail">How long to hold a key before its accents and symbols, or the space bar’s hold, kick in</string>
+    <string name="hold_delay_very_short">Very short</string>
     <string name="hold_delay_short">Short</string>
     <string name="hold_delay_default">Default</string>
     <string name="hold_delay_long">Long</string>

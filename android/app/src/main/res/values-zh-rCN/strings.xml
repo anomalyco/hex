@@ -192,6 +192,7 @@
     <string name="space_hold_cursor_detail">按住空格键后滑动即可移动光标。在 Hex 菜单中切换语言</string>
     <string name="hold_delay">长按延迟</string>
     <string name="hold_delay_detail">按住按键多久后显示重音字母和符号，或触发空格键的长按操作</string>
+    <string name="hold_delay_very_short">很短</string>
     <string name="hold_delay_short">短</string>
     <string name="hold_delay_default">默认</string>
     <string name="hold_delay_long">长</string>
