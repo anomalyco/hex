@@ -32,7 +32,7 @@ struct WhatsNewMoment: Equatable {
     var setupSheet = false
     /// A Settings page over Home.
     var settingsPage = false
-    /// Anything presented over Home: a words file's review, Safari, Send feedback.
+    /// Anything presented over Home: a words file's review, Safari, Acknowledgements.
     var presenting = false
     /// Recording, transcribing, or asking for the microphone.
     var dictationBusy = false
@@ -78,12 +78,6 @@ enum WhatsNew {
                 title: "Key colors",
                 detail: "Turn on Key colors in Labs, which used to be Experiments, and pick a color for the keys.",
                 pictureLabel: "Hex's keyboard with burgundy keys."
-            ),
-            WhatsNewItem(
-                picture: "feedback",
-                title: "Send feedback",
-                detail: "Tap Send feedback at the bottom of Home to tell us what to fix or add, with a screenshot if it helps.",
-                pictureLabel: "The Send feedback form."
             ),
         ]),
     ]

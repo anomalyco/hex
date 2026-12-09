@@ -54,6 +54,7 @@ struct ContentView: View {
     /// Settings › Dictation opened from the speech model card: it starts at that card's row.
     @State private var dictationOpensAtSpeechModel = false
     @State private var showAcknowledgements = false
+    @State private var showEmailFallback = false
     /// What's new, open over Home: once after an update (WhatsNew), or from its row.
     @State private var whatsNew: WhatsNewRelease?
     /// Whether Hex went to the background, so only a real return starts the keyboard's check over.
@@ -435,8 +436,33 @@ struct ContentView: View {
                 }
                 .buttonStyle(.plain)
 
-                // Absent in a build without a report key (FeedbackRow).
-                FeedbackRow(screen: "Home", dictation: dictation, divider: true)
+                SettingsDivider(leading: 50)
+
+                Button {
+                    UIApplication.shared.open(HexLinks.reportIssue)
+                } label: {
+                    SettingsLinkLabel(title: String(localized: "Report on GitHub"), icon: "bubble.left", trailingIcon: "arrow.up.right")
+                }
+                .buttonStyle(.plain)
+
+                SettingsDivider(leading: 50)
+
+                Button {
+                    UIApplication.shared.open(HexLinks.feedbackEmailURL()) { opened in
+                        if !opened { showEmailFallback = true }
+                    }
+                } label: {
+                    SettingsLinkLabel(title: String(localized: "Email us"), icon: "envelope", trailingIcon: "arrow.up.right")
+                }
+                .buttonStyle(.plain)
+                .alert("Email us", isPresented: $showEmailFallback) {
+                    Button("Copy") {
+                        UIPasteboard.general.string = HexLinks.feedbackEmail
+                    }
+                    Button("Close", role: .cancel) {}
+                } message: {
+                    Text("No mail app is set up on this iPhone. Write to \(HexLinks.feedbackEmail).")
+                }
 
                 SettingsDivider(leading: 50)
 

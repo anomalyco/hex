@@ -10,7 +10,7 @@ struct ReviewPromptMoment: Equatable {
     var setupSheet = false
     /// A Settings page is pushed over Home.
     var settingsPage = false
-    /// Anything presented over Home (What's new, Safari, Send feedback, Acknowledgements, words file).
+    /// Anything presented over Home (What's new, Safari, Acknowledgements, words file).
     var presenting = false
     /// Recording, transcribing, preparing a model, or requesting microphone permission.
     var dictationBusy = false

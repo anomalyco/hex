@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Settings › Labs: unfinished features grouped by domain (Dictation, Languages,
 /// Keyboard layout, Typing), off until turned on, except Adaptive touch, Shift key targets,
@@ -78,13 +79,16 @@ struct ExperimentsSettingsPage: View {
             layoutSection
             typingSection
 
-            // Testers tell the team how an experiment went (absent without a report key).
-            if Feedback.isAvailable {
-                SettingsCard {
-                    FeedbackRow(screen: "Settings › Labs", dictation: DictationController.shared)
+            // Testers tell the team how an experiment went.
+            SettingsCard {
+                Button {
+                    UIApplication.shared.open(HexLinks.reportIssue)
+                } label: {
+                    SettingsLinkLabel(title: String(localized: "Report on GitHub"), icon: "bubble.left", trailingIcon: "arrow.up.right")
                 }
-                .padding(.top, 8)
+                .buttonStyle(.plain)
             }
+            .padding(.top, 8)
         }
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: adaptiveTouchOn)
         .animation(HexMotion.settleAnimation(reduceMotion: reduceMotion), value: keyboardThemesOn)
