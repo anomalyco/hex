@@ -206,7 +206,8 @@ test("the landing page's footer and the agent files link every new page", () => 
   expect([MAC_PATH, WINDOWS_PATH, LINUX_PATH]).toEqual(["/hex/mac", "/hex/windows", "/hex/linux"])
 })
 
-test("every page draws Hex's real mark: the Anomaly A and the Hex lockup from the nav kit", () => {
+test("every page draws Hex's real mark: the Hex lockup from the nav kit, with no Anomaly A, divider or product switcher", () => {
+  const gone = ['class="anomaly-nav-a"', 'class="anomaly-nav-mark"', 'class="anomaly-nav-bar"', 'class="anomaly-switcher"', 'popovertarget="anomaly-switcher"', 'aria-controls="anomaly-switcher"']
   // The tab icon is the kit's Hex logo, dark ink for a light tab strip and
   // light ink for a dark one.
   const favicon = read("./public/favicon.svg")
@@ -214,11 +215,12 @@ test("every page draws Hex's real mark: the Anomaly A and the Hex lockup from th
   expect(favicon).toContain('stroke="#0a0a0a"')
   expect(favicon).toContain('stroke="#fafafa"')
   const nav = read("./src/nav.ts")
-  expect(nav).toContain('<span class="anomaly-nav-mark" aria-hidden="true"><svg viewBox="0 0 100 100"')
+  for (const part of gone) expect({ part, nav: nav.includes(part) }).toEqual({ part, nav: false })
+  expect(nav).toContain('data-anomaly-nav data-avoid><a class="anomaly-nav-home" href="${BASE_PATH}/" aria-label="Hex home" aria-haspopup="menu" style="--slot:2.5747">')
   expect(nav).toContain('<span class="anomaly-nav-lockup" style="--x:0.0;--y:-0.1231;--w:2.5747;--h:1.25" aria-hidden="true"><svg viewBox="0 0 205.93 100"')
   expect(read("./src/App.tsx")).toContain("ANOMALY_NAV")
   for (const page of [...COMPARISONS.map((comparison) => renderComparison(comparison, ORIGIN)), renderLinux(ORIGIN, INSTALL), renderWindows(ORIGIN, WINDOWS_INSTALL), renderMac(ORIGIN, MAC_INSTALL)]) {
-    expect(page).toContain('<span class="anomaly-nav-mark" aria-hidden="true"><svg viewBox="0 0 100 100"')
+    for (const part of gone) expect({ part, page: page.includes(part) }).toEqual({ part, page: false })
     expect(page).toContain('<span class="anomaly-nav-lockup" style="--x:0.0;--y:-0.1231;--w:2.5747;--h:1.25" aria-hidden="true"><svg viewBox="0 0 205.93 100"')
     expect(page).toContain('<link rel="icon" type="image/svg+xml" href="/hex/favicon.svg?v=20261208b" media="(prefers-color-scheme: light)">')
   }

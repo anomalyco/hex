@@ -3,7 +3,7 @@
    drift between them. It is a real navigation: without view transitions the pages change at once, as before.
 
    What happens, in about 400 ms:
-   - the header (the A and the lockup, the GitHub mark) holds still: the old page's picture of it stays up until the
+   - the header (the lockup and the GitHub mark) holds still: the old page's picture of it stays up until the
      end, so nothing in it flickers while the new page's marks load;
    - the switch's frame cross-fades its two labels and its pill slides to the other side;
    - the head: the old one goes quickly (and shrinks a hair), the new one comes in behind it (from a hair larger), so
@@ -16,9 +16,7 @@
   navigation: auto;
 }
 
-/* (The names are on the navigation's parts, not on the navigation itself: a named element cannot blur what is behind it, and the row's ground does.) */
-.anomaly-nav-a { view-transition-name: anomaly-nav; }
-.anomaly-nav-bar { view-transition-name: anomaly-nav-bar; }
+/* (The name is on the lockup, not on the navigation itself: a named element cannot blur what is behind it, and the row's ground does.) */
 .anomaly-nav-home { view-transition-name: anomaly-nav-home; }
 
 .anomaly-github {
@@ -102,15 +100,11 @@
 }
 
 /* The header holds still: the old page's picture of it, whole, until the change is done. */
-::view-transition-old(anomaly-nav),
-::view-transition-old(anomaly-nav-bar),
 ::view-transition-old(anomaly-nav-home),
 ::view-transition-old(anomaly-github) {
   animation: none;
 }
 
-::view-transition-new(anomaly-nav),
-::view-transition-new(anomaly-nav-bar),
 ::view-transition-new(anomaly-nav-home),
 ::view-transition-new(anomaly-github) {
   animation: none;

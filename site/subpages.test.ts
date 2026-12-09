@@ -73,6 +73,11 @@ test("every generated page carries the shared header and footer exactly once", (
   expect(HOME).toContain('<a href="/hex/" aria-current="page">Hex</a>')
   expect(HOME).toContain('All rights reserved. · <a href="/hex/privacy">Privacy</a>')
   expect(MEETINGS.split('<nav class="anomaly-nav"').length - 1).toBe(1)
+  // Hex has no Anomaly A, divider or product switcher: on every page the row starts with the lockup, and nothing of the three is left in the page.
+  for (const [path, html] of [...STATIC, ["/hex/", HOME], ["/hex/meetings/", MEETINGS]]) {
+    for (const part of ["anomaly-nav-a", "anomaly-nav-mark", "anomaly-nav-bar", "anomaly-switcher"]) expect({ path, part, there: html.includes(part) }).toEqual({ path, part, there: false })
+    expect({ path, lockupFirst: /<nav class="anomaly-nav" aria-label="Anomaly" data-anomaly-nav(?: data-avoid)?><a class="anomaly-nav-home" href="\/hex\/"/.test(html) }).toEqual({ path, lockupFirst: true })
+  }
   expect(MEETINGS.split('class="anomaly-github"').length - 1).toBe(1)
   expect(MEETINGS.split(siteFooter("/hex/meetings/")).length - 1).toBe(1)
   expect(MEETINGS).toContain('<a href="/hex/meetings/" aria-current="page">Meetings</a>')

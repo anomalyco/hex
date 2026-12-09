@@ -94,15 +94,13 @@ const STYLE = `
 html { background: #070707; }
 * { box-sizing: border-box; }
 @view-transition { navigation: auto; }
-.anomaly-nav-a { view-transition-name: anomaly-nav; }
-.anomaly-nav-bar { view-transition-name: anomaly-nav-bar; }
 .anomaly-nav-home { view-transition-name: anomaly-nav-home; }
 .anomaly-github { view-transition-name: anomaly-github; }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 150ms; }
 @media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
 body { margin: 0; min-height: 100vh; background: radial-gradient(circle at 50% -10%, rgba(255,255,255,0.06), transparent 520px), #070707; color: #f2f2ef; font: 16px/1.55 Inter, ui-sans-serif, system-ui, sans-serif; font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01"; -webkit-font-smoothing: antialiased; }
 a { color: inherit; }
-/* The landing page's header, on a static page: the A at the window's top-left
+/* The landing page's header, on a static page: the Hex lockup at the window's top-left
    and the GitHub mark at its top-right, per the Anomaly placement rule
    (23.5 px and 27.5 px at 641 px and wider, 16 px and 18 px at 640 px and
    narrower). The header spans the window, so nothing has to cancel a column. */
@@ -110,8 +108,10 @@ a { color: inherit; }
    that comes in behind the row on scroll is the page's #070707. */
 .header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; width: 100%; min-height: 75.5px; padding: 23.5px 27.5px 24px 23.5px; }
 .anomaly-nav { --anomaly-ground: #070707; }
+/* The logo's menu took its colours from the product switcher, which Hex does not have: the switcher's dark ones, named here. */
+html .anomaly-brand-menu { --bg: #151516; --fg: #f4f2ec; --soft: #a3a09a; --line: rgb(255 255 255 / .12); --hover: rgb(255 255 255 / .07); }
 .header__brand { display: flex; align-items: center; }
-/* The mark's centre is on the A's: 27.5 px from the top, 4 px under the A's. */
+/* The mark's centre is on the lockup's row: 37.5 px from the top (27.5 px for a mark of 20 px: 4 px under the row's top). */
 .header__tools { display: flex; align-items: center; gap: 1rem; margin-top: 4px; }
 @media (max-width: 40rem) {
   .header { min-height: 64px; padding: 16px 16px 24px 16px; }
@@ -204,7 +204,7 @@ function head(origin: string, meta: Meta, style: string, code: boolean): string 
   return tags.join("\n")
 }
 
-// A static page in the Labs pages' look: the landing page's header (the A, the
+// A static page in the Labs pages' look: the landing page's header (the Hex
 // lockup, the GitHub mark), the body, then the one shared footer (src/footer.ts).
 // The iPhone pages (src/iphone.ts) use it too, with their own styles.
 export function shell(origin: string, meta: Meta, body: string, page: { style?: string } = {}): string {

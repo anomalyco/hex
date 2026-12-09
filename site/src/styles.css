@@ -358,7 +358,8 @@ a {
 .header__brand {
   display: flex;
   align-items: center;
-  /* The Anomaly rule: the A's top-left corner is 24 px from the window's
+  /* The Anomaly rule: the row's top-left corner (the Hex lockup's; Hex has no
+     Anomaly A or divider) is 23.5 px from the window's
      top-left, outside the header's centred column. Shift the brand visually
      only, so the header's height and the tools keep their place. */
   position: relative;
@@ -366,7 +367,7 @@ a {
   left: calc(23.5px - max(0px, (100vw - 88rem) / 2) - clamp(1.25rem, 4vw, 4rem));
 }
 
-/* 640 px and narrower: the A is 16 px from the window's top-left and 24 px tall. */
+/* 640 px and narrower: the lockup's row is 16 px from the window's top-left and 24 px tall. */
 @media (max-width: 40rem) {
   .header__brand {
     top: calc(16px - clamp(1.5rem, 4vh, 2.75rem) - 4px);
@@ -384,7 +385,7 @@ a {
   gap: 1rem;
   /* The tools keep their 32 px row, so the header's height (and the page
      below) stays where it was when the A was 32 px. The row sits at the
-     window's top right with its centre on the A's, the GitHub mark last. */
+     window's top right with its centre on the lockup's row, the GitHub mark last. */
   position: relative;
   top: calc(21.5px - clamp(1.5rem, 4vh, 2.75rem));
   left: calc(max(0px, (100vw - 88rem) / 2) + clamp(1.25rem, 4vw, 4rem) - 27.5px);
@@ -1825,6 +1826,15 @@ button.download:hover {
    the row (641 px and wider; on a phone it is a row of its own under the header and goes with the page). */
 .anomaly-nav {
   --anomaly-ground: #070707;
+}
+
+/* The logo's menu took its colours from the product switcher, which Hex does not have: the switcher's dark ones, named here. */
+html .anomaly-brand-menu {
+  --bg: #151516;
+  --fg: #f4f2ec;
+  --soft: #a3a09a;
+  --line: rgb(255 255 255 / .12);
+  --hover: rgb(255 255 255 / .07);
 }
 
 .page > .header {
