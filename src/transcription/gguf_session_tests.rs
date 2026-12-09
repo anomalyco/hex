@@ -725,13 +725,30 @@ fn only_a_prompt_run_corrects_sounds_like_spellings() {
     ] {
         let expected = matches!(slot, VocabularySlot::Prompt(_));
         assert_eq!(
-            corrects_sounds_like(slot, RunKind::Transcript),
+            corrects_sounds_like(slot, RunKind::Transcript, false),
             expected,
             "{slot:?}"
         );
-        assert!(
-            !corrects_sounds_like(slot, RunKind::Warmup),
-            "a warm-up reads no vocabulary and corrects nothing"
-        );
+        for spellings_only in [false, true] {
+            assert!(
+                !corrects_sounds_like(slot, RunKind::Warmup, spellings_only),
+                "a warm-up reads no vocabulary and corrects nothing"
+            );
+        }
     }
+}
+
+#[test]
+fn a_spellings_only_model_corrects_without_a_vocabulary_slot() {
+    assert!(corrects_sounds_like(
+        VocabularySlot::None,
+        RunKind::Transcript,
+        true
+    ));
+    // Parakeet's engine already swaps the exact spelling.
+    assert!(!corrects_sounds_like(
+        VocabularySlot::Bias,
+        RunKind::Transcript,
+        true
+    ));
 }

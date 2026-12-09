@@ -458,11 +458,26 @@ fn spelling_is_usable(spelling: &str) -> bool {
         >= 2
 }
 
+/// Whether a model of this architecture, which takes no vocabulary, still
+/// has its listed "sounds like" spellings corrected after a whole-clip run:
+/// Cohere Transcribe 2 and 2 Nano (`cohere_v2`), with Labs › Vocabulary with
+/// Cohere Transcribe 2 on. Read per run, so the toggle applies from the next
+/// one.
+pub(crate) fn corrects_spellings_only(architecture: &str) -> bool {
+    spellings_only_architecture(architecture) && crate::labs::cohere_spellings()
+}
+
+/// The architectures [`corrects_spellings_only`] covers.
+pub(crate) fn spellings_only_architecture(architecture: &str) -> bool {
+    architecture == "cohere_v2"
+}
+
 /// Replaces each listed "sounds like" spelling in `transcript` with its term.
 /// Called after a whole-clip run whose model read the vocabulary as a prompt
-/// (Whisper, Qwen3-ASR). Parakeet's engine already swaps the exact spelling,
-/// and a model with no vocabulary slot never read the list, so neither is
-/// corrected here. The text and its segments get every spelling; the timed
+/// (Whisper, Qwen3-ASR), or of Cohere Transcribe 2 with its Labs toggle on
+/// ([`corrects_spellings_only`]). Parakeet's engine already swaps the exact
+/// spelling, and another model with no vocabulary slot never read the list,
+/// so neither is corrected here. The text and its segments get every spelling; the timed
 /// words get only single-word spellings and keep their times.
 pub(crate) fn correct_sounds_like(transcript: &mut transcribe_cpp::Transcript) {
     let Some(corrections) = sounds_like_corrections() else {

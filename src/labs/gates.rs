@@ -338,6 +338,14 @@ pub fn recent_dictations() -> bool {
     feature_on(Feature::RecentDictations)
 }
 
+/// Labs › Vocabulary for Cohere 2: a whole-clip Cohere
+/// Transcribe 2 or 2 Nano run writes each term in place of its listed "sounds
+/// like" spellings afterwards (every OS; read as each run finishes and by the
+/// Vocabulary sheet's notes).
+pub fn cohere_spellings() -> bool {
+    feature_on(Feature::CohereSpellings)
+}
+
 /// The menu bar's Vocabulary submenu: Add term…, the last saved terms, and
 /// Open vocabulary… (macOS; read each time the status item refreshes, as the
 /// menu opens, and by the menu's actions).

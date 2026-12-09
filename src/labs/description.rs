@@ -321,6 +321,9 @@ impl Feature {
             Self::HorizonTyping => {
                 "In Omnissa Horizon's Mac client, type each dictation into the remote session one paced key at a time instead of pasting it, so it lands even where the deployment turns off clipboard redirection. Typing is slower than a paste, and a character your Mac's keyboard layout can't type may arrive differently in the session. Off, Horizon gets a clipboard paste as before (macOS)"
             }
+            Self::CohereSpellings => {
+                "After a whole-clip Cohere Transcribe 2 or 2 Nano run, replace each Misheard as spelling in your Vocabulary with its term, matching whole words and ignoring case, as Whisper and Qwen3-ASR runs already do. Cohere takes no prompt or term list, so a name without a Misheard as spelling still comes out as Cohere hears it, and Vocabulary boost Off turns the replacement off. Off, Cohere ignores the vocabulary as before"
+            }
         }
     }
 }

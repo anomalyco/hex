@@ -410,6 +410,12 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: import vocabulary terms from a CSV file in the Vocabulary sheet, and export the list as one",
     ),
     key(
+        "labs.cohere_spellings",
+        Kind::Bool,
+        "Labs: Cohere Transcribe 2 and 2 Nano write each vocabulary term in place of its \
+         \"misheard as\" spellings after a whole-clip run; off, they ignore the vocabulary",
+    ),
+    key(
         "labs.vocabulary_menu",
         Kind::Bool,
         "Labs: the menu bar's Vocabulary submenu lists the last five saved terms and offers \
