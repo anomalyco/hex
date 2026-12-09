@@ -54,7 +54,7 @@ final class KeyboardLocalDictation {
 
         mutating func discard() {
             stopLive()
-            _ = pcmFile.close()
+            pcmFile.cancel()
             try? FileManager.default.removeItem(at: pcmFile.url)
         }
     }
@@ -730,7 +730,7 @@ final class KeyboardLocalDictation {
         let log = KeyboardProbeLog.shared
         switch event {
         case .started(let sampleRate, let bufferFrames, let device, let steps):
-            log.write("web capture started in \(Int(Date().timeIntervalSince(requestedAt) * 1000)) ms at \(Int(sampleRate)) Hz from \(device) \(KeyboardProbeLog.memory())")
+            log.write("web capture started in \(Int(Date().timeIntervalSince(requestedAt) * 1000)) ms at \(Int(sampleRate)) Hz (-> \(Int(KeyboardPCMFile.targetSampleRate)) Hz) from \(device) \(KeyboardProbeLog.memory())")
             var openError: Error?
             var accepted = false
             let matched = mutateCapturing(jobID: jobID) { state in
@@ -741,7 +741,7 @@ final class KeyboardLocalDictation {
                 }
                 do {
                     let url = FileManager.default.temporaryDirectory.appendingPathComponent("keyboard-\(jobID).wav")
-                    let pcmFile = try KeyboardPCMFile(url: url, sampleRate: sampleRate)
+                    let pcmFile = try KeyboardPCMFile(url: url, inputSampleRate: sampleRate)
                     let live = KeyboardLiveDictation.start(sampleRate: sampleRate, text: liveText)
                     state.resources = .awaitingFirstAudio(
                         sink: AudioSink(pcmFile: pcmFile, live: live),
@@ -887,7 +887,7 @@ final class KeyboardLocalDictation {
               case .streaming(var sink, var startedAt) = state.resources,
               let held = sink.sendHeld else { return }
         sink.sendHeld = nil
-        let ms = Int(Double(held.reduce(0) { $0 + $1.count } / 2) / sink.pcmFile.sampleRate * 1000)
+        let ms = Int(Double(held.reduce(0) { $0 + $1.count } / 2) / sink.pcmFile.inputSampleRate * 1000)
         KeyboardProbeLog.shared.write("\(sent ? "a send" : "not a send"): \(held.count) chunks (\(ms) ms) held since the field read empty go to the \(sent ? "new" : "same") dictation")
         if sent {
             guard let refreshed = startAfresh(sink: &sink, startedAt: startedAt) else { return }
@@ -913,13 +913,13 @@ final class KeyboardLocalDictation {
             text.begin(showsPreview: text.showsPreview, typesIntoField: text.typesIntoField)
         }
         do {
-            sink.pcmFile = try KeyboardPCMFile(url: old.url, sampleRate: old.sampleRate)
+            sink.pcmFile = try KeyboardPCMFile(url: old.url, inputSampleRate: old.inputSampleRate)
         } catch {
             capture?.stop()
             fail(UserFacingError.Context.microphone.fallback, detail: "Could not create audio file: \(Self.describe(error))")
             return nil
         }
-        sink.live = KeyboardLiveDictation.start(sampleRate: old.sampleRate, text: liveText)
+        sink.live = KeyboardLiveDictation.start(sampleRate: old.inputSampleRate, text: liveText)
         let restartedAt = Date().timeIntervalSince1970
         KeyboardProbeLog.shared.write("sent after \(String(format: "%.1f", restartedAt - startedAt)) s, frames=\(frames): a new dictation from the next chunk \(KeyboardProbeLog.memory())")
         return restartedAt
@@ -1102,12 +1102,22 @@ final class KeyboardLocalDictation {
         let job = state.job
         let file = sink.pcmFile
         let seconds = Date().timeIntervalSince1970 - startedAt
-        let frames = file.close()
+        let frames: AVAudioFramePosition
+        do {
+            frames = try file.finish()
+        } catch {
+            try? FileManager.default.removeItem(at: file.url)
+            fail(
+                UserFacingError.Context.microphone.fallback,
+                detail: "Could not save audio file: \(Self.describe(error))"
+            )
+            return
+        }
         KeyboardProbeLog.shared.write("stopped after \(String(format: "%.1f", seconds)) s, frames=\(frames) \(KeyboardProbeLog.memory())")
         #if targetEnvironment(simulator)
         Self.keepForSimulator(file.url)
         #endif
-        guard !EmptyCapture.isTooShort(frames: frames, sampleRate: file.sampleRate) else {
+        guard !EmptyCapture.isTooShort(frames: frames, sampleRate: file.outputSampleRate) else {
             try? FileManager.default.removeItem(at: file.url)
             if state.stopRequested {
                 fail(

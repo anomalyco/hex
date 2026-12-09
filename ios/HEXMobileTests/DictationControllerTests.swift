@@ -2089,7 +2089,11 @@ final class DictationControllerTests: XCTestCase {
 
     func testALongDictationGoesToApplesEngineWhichStreamsIt() {
         let mb = KeyboardParakeetBudget.megabyte
-        XCTAssertEqual(KeyboardParakeetBudget.transcribeHeadroom(audioSeconds: 60), 54 * mb, "24 MB and 0.5 MB a second")
+        XCTAssertEqual(
+            KeyboardParakeetBudget.transcribeHeadroom(audioSeconds: 60),
+            31 * mb + mb / 2,
+            "24 MB and 0.125 MB a second once capture downsamples to 16 kHz"
+        )
         // The iPhone 17 Pro's keyboard after many dictations: 91 MB of its 177 MB.
         XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 86 * mb, audioSeconds: 60))
         XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 86 * mb, audioSeconds: 90))
@@ -2097,11 +2101,14 @@ final class DictationControllerTests: XCTestCase {
             KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 86 * mb, audioSeconds: 91),
             "longer than 90 s goes to Apple's engine, whatever the room"
         )
+        // Streaming 16 kHz capture frees ~35-40 MB of post-stop resample buffers, so 50 MB free now fits 60-90 s.
+        XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 50 * mb, audioSeconds: 60))
+        XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 50 * mb, audioSeconds: 90))
         XCTAssertFalse(
-            KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 50 * mb, audioSeconds: 60),
-            "a keyboard with less room: 60 s needs 54 MB"
+            KeyboardParakeetBudget.allowsTranscription(footprint: 101 * mb, available: 30 * mb, audioSeconds: 60),
+            "a keyboard at the 131 MB floor with 30 MB free: 60 s needs 31.5 MB"
         )
-        XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 91 * mb, available: 50 * mb, audioSeconds: 40))
+        XCTAssertTrue(KeyboardParakeetBudget.allowsTranscription(footprint: 101 * mb, available: 30 * mb, audioSeconds: 40))
         XCTAssertFalse(
             KeyboardParakeetBudget.allowsTranscription(footprint: 20 * mb, available: 0, audioSeconds: 120),
             "the cap holds where iOS sets no limit (the simulator)"

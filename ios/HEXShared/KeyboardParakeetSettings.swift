@@ -254,9 +254,11 @@ nonisolated struct KeyboardParakeetNotice {
 ///   after (56 MB for a first dictation, and with Apple's speech recognition throughout).
 /// - V2's first transcription rose 16 MB above the recording; Ultra's rose 9 MB, so both use
 ///   V2's numbers. The first load, compiling, rose 42 MB in an idle probe keyboard.
-/// - FluidAudio reads the whole recording into memory before it transcribes (the 48 kHz file as
-///   floats, a copy of it and the 16 kHz result, `AudioConverter.resampleAudioFile`): 7.9 MB
-///   for 18.9 s of audio in Hex's keyboard, about 0.42 MB a second, counted at 0.5.
+/// - `KeyboardPCMFile` downsamples 48 kHz capture chunks incrementally to a 16 kHz mono PCM16 WAV
+///   during recording (~23 KB scratch), avoiding `AudioConverter.resampleAudioFile`'s post-stop
+///   48 kHz 3-buffer float spike (~0.45 MB/s, up to 45 MB at 90 s). Post-stop, 16 kHz Float32 is
+///   64 KB/s (and clips longer than 15 s map the 16 kHz PCM16 WAV in place one window at a time),
+///   counted conservatively at 0.125 MB/s (`megabyte / 8`, 2x a 16 kHz float copy).
 /// So a keyboard needs a limit of the recording footprint, the transcription's rise and `margin`
 /// (131 MB), as much left (`os_proc_available_memory`) as the load's rise plus 16 MB before it
 /// loads, and the transcription's rise plus 8 MB plus the recording's own cost before each
@@ -272,12 +274,12 @@ nonisolated enum KeyboardParakeetBudget {
     static var requiredLimit: Int { recordingFootprint + transcriptionRise + margin }
     static var loadHeadroom: Int { loadRise + 16 * megabyte }
     static var transcribeHeadroom: Int { transcriptionRise + 8 * megabyte }
-    /// What a second of audio costs while FluidAudio holds the recording.
-    static let audioCostPerSecond = megabyte / 2
-    /// The longest recording Parakeet transcribes in the keyboard: 45 MB of audio at
-    /// `audioCostPerSecond`, which with the 91 MB recording and the 16 MB transcription leaves
-    /// 25 MB under an iPhone 17 Pro's 177 MB, a margin the room check alone can't promise if
-    /// memory moves while it runs. Almost every dictation is far shorter.
+    /// What a second of 16 kHz audio costs while an in-keyboard speech model transcribes it
+    /// (16 kHz Float32 is 64 KB/s, counted at 128 KB/s for working headroom).
+    static let audioCostPerSecond = megabyte / 8
+    /// The longest recording Parakeet transcribes in the keyboard: 11.25 MB of audio budget at
+    /// `audioCostPerSecond`, keeping peak footprint safely under even 131–177 MB keyboard limits.
+    /// Almost every dictation is far shorter.
     static let longestAudio: TimeInterval = 90
 
     /// Room left for a transcription of `audioSeconds` of audio.
