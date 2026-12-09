@@ -52,6 +52,7 @@ impl Recording {
 
     /// [`Self::keep`] for a clip the caller already copied, taking ownership
     /// instead of copying it again.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub fn keep_owned(samples: Vec<f32>) -> Option<Self> {
         (crate::labs::keep_recordings() && !samples.is_empty()).then_some(Self(samples))
     }
