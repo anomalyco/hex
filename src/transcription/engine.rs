@@ -3566,6 +3566,8 @@ mod rolling_priority_tests {
     /// capture that has not asked the engine for anything.
     #[test]
     fn a_capture_that_only_records_does_not_hold_capture_words() {
+        // The recording marker is the macOS recording environment's.
+        #[cfg(target_os = "macos")]
         let _recording = crate::audio::recording_environment::CaptureMarker::new();
         #[cfg(target_os = "macos")]
         assert!(dictation_busy(), "the capture is recording");
