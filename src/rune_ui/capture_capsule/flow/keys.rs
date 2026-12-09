@@ -77,6 +77,9 @@ impl Flow {
             // without taking keys from the app in front.
             Phase::Sent(Sent {
                 always: Some(_), ..
+            })
+            | Phase::Routed(Routed {
+                always: Some(_), ..
             }) => Some(CapsuleKeys::Suggest {
                 cycle: false,
                 search: false,

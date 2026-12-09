@@ -200,15 +200,24 @@ fn stills() -> Vec<(&'static str, Pres)> {
             ))]),
         ),
         ("rule-sent", after(&routed(rule()))),
+        // A Jev auto-send from an app that can carry a rule: `Always…`
+        // turns the pick into one, as a manual send's does.
         ("rule-jev", {
             let to = Dest::new("ACME", "suggested");
-            after(&routed(Route::Rule {
+            let mut beats = vec![In(Input::RuleMatch(Some(
+                crate::capture_host::RuleMatch::App {
+                    bundle_id: "anomaly.hex".into(),
+                    name: "Hex".into(),
+                },
+            )))];
+            beats.extend(routed(Route::Rule {
                 to: to.clone(),
                 suggested: vec![to],
                 recent: vec![Dest::new("HOME", "yesterday")],
                 site: None,
                 by: crate::capture_host::AutoSendBy::Jev,
-            }))
+            }));
+            after(&beats)
         }),
         (
             "rule-resolving",
@@ -474,7 +483,7 @@ fn every_state_draws_its_pieces() {
         ("failed", &["done", "close"]),
         // A rule or Jev auto-send shows its muted provenance beside Sending to ….
         ("rule-sent", &["done", "why", "undo", "close"]),
-        ("rule-jev", &["done", "why", "undo", "close"]),
+        ("rule-jev", &["done", "why", "always", "undo", "close"]),
         ("rule-final", &["done", "inspect", "close"]),
         ("guess", &["done", "split", "send", "more", "close"]),
         ("guess-five", &["done", "split", "send", "more", "close"]),

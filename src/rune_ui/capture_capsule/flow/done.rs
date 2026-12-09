@@ -46,6 +46,9 @@ pub(super) fn permission_lines(need: CaptureNeed, grant: Grant) -> Done {
 
 pub(super) fn hold_until(phase: &Phase) -> Option<f64> {
     match phase {
+        // The `Always…` configurator keeps the capsule up while Kit picks
+        // its rule's scope, whether or not the pointer is on it.
+        Phase::Routed(routed) if routed.always.is_some() => None,
         Phase::Routed(r)
             if !r.delivered
                 && !r.taken_back
@@ -439,6 +442,8 @@ pub(super) fn offered_again(route: Route, from: &Dest, too_late: bool, now: f64)
         delivered: false,
         sending: false,
         queued: false,
+        always: None,
+        rule_saved: false,
     })
 }
 
@@ -470,10 +475,12 @@ pub(super) fn lone_back(from: &Dest, now: f64) -> Routed {
         delivered: false,
         sending: false,
         queued: false,
+        always: None,
+        rule_saved: false,
     }
 }
 
-pub(super) fn routed_done(routed: &Routed, now: f64) -> Done {
+pub(super) fn routed_done(routed: &Routed, rule_match: Option<&RuleMatch>, now: f64) -> Done {
     // A rule's Undo stops its send, so it lasts until the router posts it:
     // the ring counts the router's hold, and Undo goes once the send has.
     let going = routed.delivered || routed.sending;
@@ -492,32 +499,49 @@ pub(super) fn routed_done(routed: &Routed, now: f64) -> Done {
                 },
             )
         },
-        Route::Rule { to, by, .. } => Done {
-            strong_text: true,
-            // Never the model's name in the capsule: a confident pick reads
-            // "Smart", a rule "Rule".
-            why: (!routed.delivered).then(|| {
-                match by {
-                    AutoSendBy::Rule | AutoSendBy::LastPick => tr(by.label()),
-                    AutoSendBy::Jev => tr("Smart"),
-                }
-                .into()
-            }),
-            // Jev or the last pick chose it, not a rule: `Always…` turns the
-            // pick into one, as it does after a manual send.
-            always_button: matches!(by, AutoSendBy::Jev | AutoSendBy::LastPick).then_some(false),
-            undo: !going,
-            countdown,
-            window,
-            ..Done::plain(
-                Lead::Check,
-                if routed.delivered {
-                    sent_to(&to.name)
+        Route::Rule { to, by, .. } => {
+            let open = routed.always.is_some();
+            Done {
+                strong_text: true,
+                // Never the model's name in the capsule: a confident pick
+                // reads "Smart", a rule "Rule". Saved from the configurator,
+                // it says that instead.
+                why: if routed.rule_saved {
+                    Some(tr("Rule saved").into())
                 } else {
-                    tr_fill("Sending to {}", &short(&to.name))
+                    (!routed.delivered).then(|| {
+                        match by {
+                            AutoSendBy::Rule | AutoSendBy::LastPick => tr(by.label()),
+                            AutoSendBy::Jev => tr("Smart"),
+                        }
+                        .into()
+                    })
                 },
-            )
-        },
+                // Jev or the last pick chose it, not a rule: `Always…` turns
+                // the pick into one, as it does after a manual send. With no
+                // scope to match (a bare `localhost`, an unbundled build)
+                // there is no rule to save, so it never shows.
+                always_button: (rule_match.is_some()
+                    && !routed.rule_saved
+                    && matches!(by, AutoSendBy::Jev | AutoSendBy::LastPick))
+                .then_some(open),
+                always_popover: routed.always.clone(),
+                undo: !going,
+                // Open, the configurator holds the send: the ring stands
+                // still, as a pick's does.
+                countdown: (!going && !open && now - routed.at < window)
+                    .then_some(routed.at + window),
+                window,
+                ..Done::plain(
+                    Lead::Check,
+                    if routed.delivered {
+                        sent_to(&to.name)
+                    } else {
+                        tr_fill("Sending to {}", &short(&to.name))
+                    },
+                )
+            }
+        }
         Route::ResolvingRule { name } => Done {
             strong_text: true,
             why: Some(tr(AutoSendBy::Rule.label()).into()),

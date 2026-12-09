@@ -268,6 +268,8 @@ impl Flow {
                     delivered: false,
                     sending: false,
                     queued: false,
+                    always: None,
+                    rule_saved: false,
                 })
             }
             (Phase::Routed(routed), Input::OpenList)
@@ -316,6 +318,8 @@ impl Flow {
                     delivered: false,
                     sending: false,
                     queued: true,
+                    always: None,
+                    rule_saved: false,
                 };
                 clamp(&mut routed);
                 Phase::Routed(routed)
@@ -446,6 +450,15 @@ impl Flow {
                 }
                 Phase::Routed(routed)
             }
+            // A click away from the `Always…` configurator closes it, as a
+            // pick's does, and its send goes on.
+            (Phase::Routed(mut routed), Input::ClickAway)
+                if !self.hovered && routed.always.is_some() =>
+            {
+                routed.always = None;
+                self.fold_hold(now);
+                Phase::Routed(routed)
+            }
             // Taken back, folding it starts its hold: it leaves like any
             // finished capsule, and Send to… brings it back.
             (Phase::Routed(mut routed), Input::ClickAway) if !self.hovered => {
@@ -480,6 +493,12 @@ impl Flow {
                     None => Phase::Kept { at: now },
                     Some(_) => Phase::Dismissed,
                 }
+            }
+            // Escape closes the `Always…` configurator first, as a pick's.
+            (Phase::Routed(mut routed), Input::Escape) if routed.always.is_some() => {
+                routed.always = None;
+                self.fold_hold(now);
+                Phase::Routed(routed)
             }
             // Escape only reaches an open list; it folds it. It never takes
             // a send back: that is the Undo button's.

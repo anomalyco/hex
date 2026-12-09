@@ -24,6 +24,16 @@ impl Flow {
         }
     }
 
+    /// The open `Always…` configurator's state, on a pick's send or on an
+    /// auto-send that can still become a rule.
+    fn always_mut(&mut self) -> Option<&mut AlwaysConfig> {
+        match &mut self.phase {
+            Phase::Sent(sent) => sent.always.as_mut(),
+            Phase::Routed(routed) => routed.always.as_mut(),
+            _ => None,
+        }
+    }
+
     /// What a click on `id` does: the action for the host, after moving
     /// the capsule as the click shows.
     pub(crate) fn click(&mut self, id: super::super::surface::Id, now: f64) -> Vec<Action> {
@@ -187,71 +197,98 @@ impl Flow {
                 self.phase = quick_send(routed, now, rule_match, &mut actions);
                 actions
             }
-            (Phase::Sent(_), Id::Always) => {
+            (Phase::Sent(_) | Phase::Routed(_), Id::Always) => {
                 let mut closed = false;
-                if let Phase::Sent(sent) = &mut self.phase {
-                    if sent.always.is_some() {
-                        sent.always = None;
-                        closed = true;
-                    } else if let Some(rule_match) = sent.rule_match.clone() {
-                        sent.always = Some(AlwaysConfig::new(
-                            rule_match,
-                            sent.session.clone(),
-                            sent.to.clone(),
-                            sent.directory.as_deref(),
-                        ));
+                match &mut self.phase {
+                    Phase::Sent(sent) => {
+                        if sent.always.is_some() {
+                            sent.always = None;
+                            closed = true;
+                        } else if let Some(rule_match) = sent.rule_match.clone() {
+                            sent.always = Some(AlwaysConfig::new(
+                                rule_match,
+                                sent.session.clone(),
+                                sent.to.clone(),
+                                sent.directory.as_deref(),
+                            ));
+                        }
                     }
+                    // Jev or the last pick chose it, not a rule: it can
+                    // still become one, as a manual pick can.
+                    Phase::Routed(routed) => {
+                        if routed.always.is_some() {
+                            routed.always = None;
+                            closed = true;
+                        } else if let Route::Rule {
+                            to,
+                            by: AutoSendBy::Jev | AutoSendBy::LastPick,
+                            ..
+                        } = &routed.route
+                            && let Some(rule_match) = self.rule_match.clone()
+                        {
+                            routed.always = Some(AlwaysConfig::new(
+                                rule_match,
+                                to.session.clone(),
+                                to.name.clone(),
+                                to.directory.as_deref(),
+                            ));
+                        }
+                    }
+                    _ => {}
                 }
                 if closed {
                     self.fold_hold(now);
                 }
                 Vec::new()
             }
-            (Phase::Sent(_), Id::AlwaysScopeNarrow) => {
-                if let Phase::Sent(sent) = &mut self.phase
-                    && let Some(always) = &mut sent.always
-                {
+            (Phase::Sent(_) | Phase::Routed(_), Id::AlwaysScopeNarrow) => {
+                if let Some(always) = self.always_mut() {
                     always.use_subpath = true;
                 }
                 Vec::new()
             }
-            (Phase::Sent(_), Id::AlwaysScopeWide) => {
-                if let Phase::Sent(sent) = &mut self.phase
-                    && let Some(always) = &mut sent.always
-                {
+            (Phase::Sent(_) | Phase::Routed(_), Id::AlwaysScopeWide) => {
+                if let Some(always) = self.always_mut() {
                     always.use_subpath = false;
                 }
                 Vec::new()
             }
-            (Phase::Sent(_), Id::AlwaysToSession) => {
-                if let Phase::Sent(sent) = &mut self.phase
-                    && let Some(always) = &mut sent.always
-                {
+            (Phase::Sent(_) | Phase::Routed(_), Id::AlwaysToSession) => {
+                if let Some(always) = self.always_mut() {
                     always.to_session = true;
                 }
                 Vec::new()
             }
-            (Phase::Sent(_), Id::AlwaysToProject) => {
-                if let Phase::Sent(sent) = &mut self.phase
-                    && let Some(always) = &mut sent.always
+            (Phase::Sent(_) | Phase::Routed(_), Id::AlwaysToProject) => {
+                if let Some(always) = self.always_mut()
                     && always.project_dir.is_some()
                 {
                     always.to_session = false;
                 }
                 Vec::new()
             }
-            (Phase::Sent(_), Id::AlwaysSave) => {
-                if let Phase::Sent(sent) = &mut self.phase
-                    && let Some(always) = sent.always.take()
-                {
+            (Phase::Sent(_) | Phase::Routed(_), Id::AlwaysSave) => match &mut self.phase {
+                Phase::Sent(sent) => {
+                    let Some(always) = sent.always.take() else {
+                        return Vec::new();
+                    };
                     let (kind, key, target) = always.save_spec();
                     sent.rule_saved = true;
                     sent.saved_from_popover = true;
                     sent.at = now;
-                    return vec![Action::SaveRule { kind, key, target }];
+                    vec![Action::SaveRule { kind, key, target }]
                 }
-                Vec::new()
-            }
+                Phase::Routed(routed) => {
+                    let Some(always) = routed.always.take() else {
+                        return Vec::new();
+                    };
+                    let (kind, key, target) = always.save_spec();
+                    routed.rule_saved = true;
+                    routed.at = now;
+                    vec![Action::SaveRule { kind, key, target }]
+                }
+                _ => Vec::new(),
+            },
             (_, Id::OpenRules) => {
                 self.phase = Phase::Dismissed;
                 vec![Action::OpenRules]

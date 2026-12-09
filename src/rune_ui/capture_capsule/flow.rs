@@ -7,17 +7,18 @@
 use rune::TextEdit;
 use scrawl_capture::capture::Stage;
 
-use crate::capture_host::routing::rule_match::shorten_home;
 use crate::capture_host::{AskedBy, AutoSendBy, CaptureNeed, RuleMatch};
 use crate::desktop::i18n::{tr, tr_fill};
 
 use super::tuning;
+mod always;
 mod done;
 mod keys;
 mod press;
 mod routes;
 mod step;
 mod words;
+pub(crate) use always::AlwaysConfig;
 use done::*;
 use routes::{sections, sent_to, short};
 pub(crate) use words::annotation;
@@ -486,71 +487,6 @@ impl SplitChip {
     }
 }
 
-/// State of the inline post-send `Always…` rule configurator.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct AlwaysConfig {
-    pub(crate) rule_match: RuleMatch,
-    /// For website matches with a subpath: true = subpath, false = whole site.
-    pub(crate) use_subpath: bool,
-    pub(crate) session_id: String,
-    pub(crate) session_name: String,
-    /// `(target_folder, display_name)` when the target session's project folder is known.
-    pub(crate) project_dir: Option<(String, String)>,
-    /// True = specific session (`ses_…`), false = project folder's newest session.
-    pub(crate) to_session: bool,
-}
-
-impl AlwaysConfig {
-    pub(crate) fn new(
-        rule_match: RuleMatch,
-        session_id: String,
-        session_name: String,
-        directory: Option<&str>,
-    ) -> Self {
-        let use_subpath = match &rule_match {
-            RuleMatch::Site {
-                default_subpath, ..
-            } => *default_subpath,
-            _ => false,
-        };
-        let project_dir = directory
-            .map(str::trim)
-            .filter(|dir| !dir.is_empty())
-            .map(|dir| {
-                let path = std::path::Path::new(dir);
-                let target = shorten_home(path);
-                let display = path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .filter(|n| !n.is_empty())
-                    .unwrap_or_else(|| target.clone());
-                (target, display)
-            });
-        Self {
-            rule_match,
-            use_subpath,
-            session_id,
-            session_name,
-            project_dir,
-            to_session: true,
-        }
-    }
-
-    /// The `(RuleKind, key, target)` that clicking `Save rule` persists.
-    pub(crate) fn save_spec(&self) -> (scrawl_capture::RuleKind, String, String) {
-        let (kind, key) = self.rule_match.rule_key(self.use_subpath);
-        let target = if self.to_session {
-            self.session_id.clone()
-        } else {
-            self.project_dir
-                .as_ref()
-                .map(|(path, _)| path.clone())
-                .unwrap_or_else(|| self.session_id.clone())
-        };
-        (kind, key, target)
-    }
-}
-
 /// The finished capsule: its lead, a quiet word on why, the Undo chip,
 /// the split destination chip, the `Always…` button/popover, the Send to… chip,
 /// and (open) the field with its list.
@@ -746,6 +682,11 @@ struct Routed {
     sending: bool,
     /// Opened from a queued send via `⌄` to redirect or cancel.
     queued: bool,
+    /// The `Always…` configurator opened on a Jev or last-pick auto-send:
+    /// the send waits while Kit picks the rule's scope.
+    always: Option<AlwaysConfig>,
+    /// A rule saved from that configurator: it says so, and the send goes on.
+    rule_saved: bool,
 }
 
 impl Routed {
@@ -1084,10 +1025,35 @@ impl Flow {
         self.pause.map_or(now, |pause| pause.since.min(now))
     }
 
+    /// The `Always…` configurator open on the finished capsule: a pick's
+    /// Undo, or a rule's send, waits while Kit chooses.
+    fn always_open(&self) -> bool {
+        match &self.phase {
+            Phase::Sent(sent) => sent.always.is_some(),
+            Phase::Routed(routed) => routed.always.is_some(),
+            _ => false,
+        }
+    }
+
+    /// Where the window an open `Always…` holds ends. The configurator
+    /// hides the ring, so it names the end the countdown goes on from
+    /// instead: a pick's Undo, or the router's send.
+    fn always_end(&self) -> Option<f64> {
+        match &self.phase {
+            Phase::Sent(sent) if sent.always.is_some() && sent.undoable => Some(sent.at + undo_s()),
+            Phase::Routed(routed)
+                if routed.always.is_some() && !routed.delivered && !routed.sending =>
+            {
+                Some(routed.at + send_hold_s())
+            }
+            _ => None,
+        }
+    }
+
     /// Where Undo's window ends, as the capsule draws it now.
     fn countdown(&self, now: f64) -> Option<f64> {
         match self.pres_of(now) {
-            Pres::Done(done) if done.undo => done.countdown,
+            Pres::Done(done) if done.undo => done.countdown.or_else(|| self.always_end()),
             _ => None,
         }
     }
@@ -1097,10 +1063,12 @@ impl Flow {
     /// it moves), and lets it go on with what it had left
     /// (at least [`RESUME_LEFT_S`]) once the pointer leaves. The router
     /// holds a rule's send alongside ([`Action::Hold`]); a pick went
-    /// already, so only its Undo waits.
+    /// already, so only its Undo waits. An open `Always…` holds what it
+    /// covers wherever the pointer is: Kit is choosing the rule's scope.
     fn hold_countdown(&mut self, now: f64) -> Vec<Action> {
         let end = self.countdown(now);
-        match (self.hovered && self.touched, end, self.pause) {
+        let holding = self.always_open() || (self.hovered && self.touched);
+        match (holding, end, self.pause) {
             (true, Some(end), Some(pause)) if pause.end == end => Vec::new(),
             (true, Some(end), old) => {
                 let router = matches!(self.phase, Phase::Routed(_));
@@ -1339,6 +1307,8 @@ impl Flow {
                 .filter(|_| !self.hovered),
             // A held countdown ends only once the pointer leaves.
             _ if self.pause.is_some() => None,
+            // The `Always…` configurator holds its send until it closes.
+            Phase::Routed(routed) if routed.always.is_some() => None,
             Phase::Routed(Routed {
                 route: Route::Rule { .. },
                 at,
@@ -1490,7 +1460,7 @@ impl Flow {
                     ..Done::plain(Lead::Check, sent_to(&sent.to))
                 })
             }
-            Phase::Routed(routed) => Pres::Done(routed_done(routed, now)),
+            Phase::Routed(routed) => Pres::Done(routed_done(routed, self.rule_match.as_ref(), now)),
         }
     }
 }
@@ -3750,6 +3720,190 @@ mod tests {
         flow.click(Id::Always, 0.3);
         assert_eq!(flow.click(Id::OpenRules, 0.4), [Action::OpenRules]);
         assert_eq!(flow.pres(0.4), Pres::Hidden);
+    }
+
+    /// A Jev or "Same as last" auto-send offers `Always…`: turning the pick
+    /// into a rule pauses the send while Kit chooses, and saving it lets the
+    /// send go on.
+    #[test]
+    fn an_auto_sent_capture_can_become_a_rule_from_always() {
+        use super::super::surface::Id;
+        use crate::capture_host::CapsuleKeys;
+        use scrawl_capture::RuleKind;
+
+        let site = RuleMatch::Site {
+            subpath: Some("github.com/acme/web".into()),
+            host: "github.com".into(),
+            default_subpath: true,
+        };
+        for by in [AutoSendBy::Jev, AutoSendBy::LastPick] {
+            let mut flow = Flow::new();
+            flow.input(Input::RuleMatch(Some(site.clone())), 0.0);
+            let to = Dest::new("ACME", "suggested")
+                .session("ses_acme")
+                .directory(Some("/Users/you/code/acme-web".into()));
+            flow.input(
+                Input::Routed(Route::Rule {
+                    to: to.clone(),
+                    suggested: vec![to],
+                    recent: Vec::new(),
+                    site: Some("github.com/acme/web".into()),
+                    by,
+                }),
+                0.1,
+            );
+            let sending = done(&flow, 0.1);
+            assert_eq!(sending.text, "Sending to ACME", "{by:?}");
+            assert_eq!(sending.always_button, Some(false), "{by:?}");
+            let provenance = match by {
+                AutoSendBy::Jev => "Smart",
+                _ => "Same as last",
+            };
+            assert_eq!(sending.why.as_deref(), Some(provenance), "{by:?}");
+            assert!(sending.undo && sending.countdown.is_some(), "{by:?}");
+
+            // Opening it holds the send: the ring stands still, the router
+            // waits, and the capsule stays up.
+            assert_eq!(
+                flow.click(Id::Always, 0.5),
+                [Action::Hold(true)],
+                "{by:?} holds the router's send"
+            );
+            let open = done(&flow, 0.5);
+            assert_eq!(open.always_button, Some(true), "{by:?}");
+            assert_eq!(open.countdown, None, "{by:?}: the ring stands still");
+            assert_eq!(flow.next_due(0.5), None, "{by:?}");
+            assert!(!flow.tick(30.0), "{by:?}: it waits while Kit chooses");
+            assert_eq!(
+                flow.keys(),
+                Some(CapsuleKeys::Suggest {
+                    cycle: false,
+                    search: false,
+                }),
+                "{by:?}: a click away is seen"
+            );
+            let config = open.always_popover.expect("the configurator opens");
+            assert!(config.use_subpath && config.to_session, "{by:?}");
+            assert_eq!(config.session_id, "ses_acme", "{by:?}");
+            assert_eq!(
+                config
+                    .project_dir
+                    .as_ref()
+                    .map(|(dir, name)| (dir.as_str(), name.as_str())),
+                Some(("/Users/you/code/acme-web", "acme-web")),
+                "{by:?}"
+            );
+
+            // Scope and target switch as they do on a pick's send.
+            assert!(flow.click(Id::AlwaysScopeWide, 0.6).is_empty(), "{by:?}");
+            assert!(flow.click(Id::AlwaysToProject, 0.7).is_empty(), "{by:?}");
+            let chosen = done(&flow, 0.7).always_popover.expect("still open");
+            assert!(!chosen.use_subpath && !chosen.to_session, "{by:?}");
+
+            // Saving it makes the pick a rule and lets the send go.
+            let mut actions = flow.click(Id::AlwaysSave, 0.8);
+            assert_eq!(
+                actions.remove(0),
+                Action::SaveRule {
+                    kind: RuleKind::Site,
+                    key: "github.com".into(),
+                    target: "/Users/you/code/acme-web".into(),
+                },
+                "{by:?}"
+            );
+            assert_eq!(
+                actions,
+                [Action::Hold(false)],
+                "{by:?}: the router's send goes on"
+            );
+            let saved = done(&flow, 0.8);
+            assert!(saved.always_popover.is_none(), "{by:?}");
+            assert_eq!(saved.always_button, None, "{by:?}: the pick is a rule now");
+            assert_eq!(saved.why.as_deref(), Some("Rule saved"), "{by:?}");
+            assert!(saved.undo, "{by:?}");
+            assert_eq!(
+                saved.countdown,
+                Some(0.8 + send_hold_s()),
+                "{by:?}: the send has its whole hold again"
+            );
+        }
+    }
+
+    /// Closing `Always…` resumes the send with the time it had left, so the
+    /// capsule neither sits held forever nor rushes off.
+    #[test]
+    fn closing_the_always_configurator_resumes_the_send_countdown() {
+        use super::super::surface::Id;
+        let mut flow = Flow::new();
+        flow.input(
+            Input::RuleMatch(Some(RuleMatch::App {
+                bundle_id: "anomaly.hex".into(),
+                name: "Hex".into(),
+            })),
+            0.0,
+        );
+        let to = Dest::new("HEX", "Jev").session("ses_hex");
+        flow.input(
+            Input::Routed(Route::Rule {
+                to: to.clone(),
+                suggested: vec![to],
+                recent: Vec::new(),
+                site: None,
+                by: AutoSendBy::Jev,
+            }),
+            0.0,
+        );
+
+        // Half a second in, the ring has a second left when it's held.
+        assert_eq!(flow.click(Id::Always, 0.5), [Action::Hold(true)]);
+        assert_eq!(flow.next_due(0.5), None);
+        assert_eq!(flow.click(Id::Always, 1.0), [Action::Hold(false)]);
+        let folded = done(&flow, 1.0);
+        assert!(folded.always_popover.is_none());
+        assert_eq!(folded.always_button, Some(false));
+        assert_eq!(
+            folded.countdown,
+            Some(1.0 + (send_hold_s() - 0.5)),
+            "it goes on with the time it had left"
+        );
+        assert_eq!(flow.next_due(1.0), folded.countdown);
+
+        // Escape closes it the same way.
+        assert_eq!(flow.click(Id::Always, 1.2), [Action::Hold(true)]);
+        assert_eq!(flow.input(Input::Escape, 1.4), [Action::Hold(false)]);
+        let escaped = done(&flow, 1.4);
+        assert!(escaped.always_popover.is_none());
+        assert_eq!(escaped.always_button, Some(false));
+        assert!(escaped.countdown.is_some());
+    }
+
+    /// A bare `localhost` or an unbundled dev build teaches no rule: the
+    /// button would do nothing, so a Jev auto-send never shows it.
+    #[test]
+    fn an_auto_send_with_no_scope_to_save_offers_no_always_button() {
+        use super::super::surface::Id;
+        let mut flow = Flow::new();
+        let to = Dest::new("ACME", "Jev").session("ses_acme");
+        flow.input(
+            Input::Routed(Route::Rule {
+                to: to.clone(),
+                suggested: vec![to],
+                recent: Vec::new(),
+                site: None,
+                by: AutoSendBy::Jev,
+            }),
+            0.0,
+        );
+        let shown = done(&flow, 0.0);
+        assert_eq!(shown.always_button, None, "no rule scope to save");
+        assert!(shown.undo, "the send can still be taken back");
+        assert_eq!(flow.next_due(0.0), Some(send_hold_s()));
+
+        assert!(flow.click(Id::Always, 0.1).is_empty());
+        let still = done(&flow, 0.1);
+        assert_eq!(still.always_button, None);
+        assert!(still.always_popover.is_none());
+        assert_eq!(flow.next_due(0.1), Some(send_hold_s()), "the send goes on");
     }
 
     #[test]
