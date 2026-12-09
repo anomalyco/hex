@@ -150,26 +150,66 @@ fn only_a_completed_run_inside_the_window_counts_as_recent() {
 }
 
 #[test]
-fn a_decode_stopped_for_repeating_keeps_its_text_and_truncation_still_fails() {
+fn recoverable_decode_outcomes_salvage_partials_and_short_chunks() {
     let transcript = |text: &str| {
         Some(Box::new(transcribe_cpp::Transcript {
             text: text.into(),
             ..Default::default()
         }))
     };
-    let repeated = keep_repetition_partial(Err(transcribe_cpp::Error::OutputRepetition {
-        message: "loop".into(),
-        partial: transcript("send it now"),
-    }));
+    let repeated = salvage_recoverable_outcome(
+        Err(transcribe_cpp::Error::OutputRepetition {
+            message: "loop".into(),
+            partial: transcript("send it now"),
+        }),
+        RunKind::Transcript,
+    );
     assert_eq!(repeated.unwrap().text, "send it now");
-    let truncated = keep_repetition_partial(Err(transcribe_cpp::Error::OutputTruncated {
-        message: "budget".into(),
-        partial: transcript("send it"),
-    }));
+
+    let truncated = salvage_recoverable_outcome(
+        Err(transcribe_cpp::Error::OutputTruncated {
+            message: "512-token cap".into(),
+            partial: transcript("send it"),
+        }),
+        RunKind::Transcript,
+    );
+    assert_eq!(truncated.unwrap().text, "send it");
+
+    let truncated_without_partial = salvage_recoverable_outcome(
+        Err(transcribe_cpp::Error::OutputTruncated {
+            message: "512-token cap".into(),
+            partial: None,
+        }),
+        RunKind::Transcript,
+    );
     assert!(matches!(
-        truncated,
+        truncated_without_partial,
         Err(transcribe_cpp::Error::OutputTruncated { .. })
     ));
+
+    let warmup_truncated = salvage_recoverable_outcome(
+        Err(transcribe_cpp::Error::OutputTruncated {
+            message: "budget".into(),
+            partial: transcript("echo"),
+        }),
+        RunKind::Warmup,
+    );
+    assert!(matches!(
+        warmup_truncated,
+        Err(transcribe_cpp::Error::OutputTruncated { .. })
+    ));
+
+    let too_short = salvage_recoverable_outcome(
+        Err(transcribe_cpp::Error::InputTooShort("12 ms".into())),
+        RunKind::Transcript,
+    );
+    assert!(too_short.unwrap().text.is_empty());
+
+    let backend = salvage_recoverable_outcome(
+        Err(transcribe_cpp::Error::Backend("device lost".into())),
+        RunKind::Transcript,
+    );
+    assert!(matches!(backend, Err(transcribe_cpp::Error::Backend(_))));
 }
 
 #[test]

@@ -130,10 +130,14 @@ pub(super) fn detail(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) 
         pane.action_error
             .as_deref()
             .map(|error| ("action-error", tr("Meeting could not be updated."), error)),
-        meeting
-            .error
-            .as_deref()
-            .map(|error| ("recording-error", tr("Recording failed."), error)),
+        meeting.error.as_deref().map(|error| {
+            let headline = if meeting.has_saved_audio {
+                tr("Meeting could not be transcribed. Your audio is saved.")
+            } else {
+                tr("Recording failed.")
+            };
+            ("recording-error", headline, error)
+        }),
         meeting
             .export_error
             .as_deref()

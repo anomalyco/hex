@@ -148,6 +148,8 @@ pub(super) struct Meeting {
     /// The meeting's recording folder, which `Reveal files` always opens.
     pub(super) folder: std::path::PathBuf,
     pub(super) error: Option<String>,
+    /// True while at least one recorded audio track is still saved on disk.
+    pub(super) has_saved_audio: bool,
     pub(super) export_error: Option<String>,
     pub(super) notes_error: Option<String>,
     pub(super) live_error: Option<String>,
@@ -230,6 +232,20 @@ fn notes_running_label(ui: &Ui) -> &'static str {
         .running_label()
 }
 
+/// Which stage of a meeting failed, so the pane never tells the user their
+/// call wasn't recorded when its audio was saved and only transcription failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MeetingFailureKind {
+    Recording,
+    Transcription,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RuntimeError {
+    pub(super) kind: MeetingFailureKind,
+    pub(super) message: String,
+}
+
 #[derive(Default)]
 pub(super) struct MeetingsPane {
     pub(super) view: View,
@@ -237,7 +253,7 @@ pub(super) struct MeetingsPane {
     pub(super) meetings: Vec<Meeting>,
     error: Option<String>,
     /// The last recording that could not start or finish.
-    pub(super) runtime_error: Option<String>,
+    pub(super) runtime_error: Option<RuntimeError>,
     /// The last audio file that could not be imported (Labs › Import audio).
     pub(super) import_error: Option<String>,
     /// The audio file dialog while it is open.
@@ -780,11 +796,17 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
         ));
     }
     if let Some(error) = &pane.runtime_error {
+        let headline = match error.kind {
+            MeetingFailureKind::Recording => tr("Meeting could not be recorded."),
+            MeetingFailureKind::Transcription => {
+                tr("Meeting could not be transcribed. Your audio is saved.")
+            }
+        };
         notices.push(dismissible_error_panel(
             p,
             "meeting-runtime-error",
-            tr("Meeting could not be recorded."),
-            error,
+            headline,
+            &error.message,
             |ui: &mut Ui| ui.meetings.runtime_error = None,
         ));
     }

@@ -48,6 +48,9 @@ pub(super) enum PendingStep {
 }
 
 const MAX_COVERAGE_APPENDS: usize = 64;
+/// Consecutive chunk failures allowed on one track before live transcription
+/// stops for that track.
+pub(super) const MAX_CONSECUTIVE_CHUNK_FAILURES: usize = 5;
 
 /// The rolling worker's state between inputs.
 pub(super) struct RollingWorker<'a, M> {
@@ -414,6 +417,7 @@ pub(super) fn run_rolling(
                 pending.is_empty()
                     && !crate::desktop::process_exit::quitting()
                     && !track.failed
+                    && track.skipped_chunks == 0
                     && !model_failed
                     && !incomplete[index].load(Ordering::Relaxed)
             })
@@ -472,6 +476,8 @@ fn ingest_with_transitions(
             fed: 0,
             next_position: packet.position,
             pending: 0,
+            consecutive_failures: 0,
+            skipped_chunks: 0,
         }
     });
     if track.failed {
@@ -564,7 +570,10 @@ fn transcribe_pending_step(
             return PendingStep::Idle;
         }
         Ok(Chunked::Unavailable(error)) => {
-            tracing::warn!(%error, "rolling meeting transcription could not load the model");
+            tracing::warn!(
+                error = %format!("{error:#}"),
+                "rolling meeting transcription could not load the model"
+            );
             persist_error(directory, &error);
             *model_failed = true;
             return PendingStep::Idle;
@@ -581,15 +590,35 @@ fn transcribe_pending_step(
     }
     match result {
         Ok(spoken) => {
+            track.consecutive_failures = 0;
             track
                 .transcript
                 .accept_bounded(&chunk, spoken.transcript, spoken.speech_bounds);
         }
         Err(error) => {
-            tracing::warn!(%error, "rolling meeting chunk failed");
-            persist_error(directory, &error);
-            track.failed = true;
-            pending.retain(|(source, _)| *source != index);
+            track.consecutive_failures += 1;
+            track.skipped_chunks += 1;
+            let detail = format!("{error:#}");
+            tracing::warn!(
+                source = ?track.transcript.source,
+                chunk_start_ms = samples_ms(chunk.start),
+                audio_ms = samples_ms(chunk.samples.len()),
+                consecutive_failures = track.consecutive_failures,
+                error = %detail,
+                "rolling meeting chunk failed; skipping chunk"
+            );
+            track.transcript.skip(&chunk);
+            if track.consecutive_failures >= MAX_CONSECUTIVE_CHUNK_FAILURES {
+                tracing::warn!(
+                    source = ?track.transcript.source,
+                    consecutive_failures = track.consecutive_failures,
+                    error = %detail,
+                    "rolling meeting transcription stopped after consecutive chunk failures"
+                );
+                persist_error(directory, &error);
+                track.failed = true;
+                pending.retain(|(source, _)| *source != index);
+            }
         }
     }
     PendingStep::Transcribed
@@ -598,12 +627,16 @@ fn transcribe_pending_step(
 fn persist_error(directory: &Path, error: &color_eyre::Report) {
     let path = directory.join(ERROR_FILE);
     let result = (|| -> Result<()> {
-        fs::write(&path, format!("{error}\n"))?;
+        fs::write(&path, format!("{error:#}\n"))?;
         set_owner_only(&path, false)?;
         Ok(())
     })();
     if let Err(persist_error) = result {
-        tracing::warn!(%persist_error, %error, "could not record why live transcription stopped");
+        tracing::warn!(
+            %persist_error,
+            error = %format!("{error:#}"),
+            "could not record why live transcription stopped"
+        );
     }
 }
 
@@ -730,6 +763,8 @@ mod tests {
             next_position: 0,
             pending: 0,
             failed: false,
+            consecutive_failures: 0,
+            skipped_chunks: 0,
         }
     }
 
@@ -1247,6 +1282,8 @@ mod tests {
             next_position: (settled_4h_ms) * (RATE as u64 / 1_000),
             pending: 0,
             failed: false,
+            consecutive_failures: 0,
+            skipped_chunks: 0,
         };
         worker.tracks = [
             Some(make_track(MeetingSource::System, sys)),
@@ -1378,5 +1415,117 @@ mod tests {
         let mean_before = before_times_ms.iter().sum::<f64>() / before_times_ms.len() as f64;
         let mean_after = after_times_ms.iter().sum::<f64>() / after_times_ms.len() as f64;
         (mean_before, mean_after)
+    }
+
+    #[test]
+    fn single_rolling_chunk_failure_skips_and_keeps_transcribing_subsequent_chunks() {
+        use color_eyre::eyre::{WrapErr, eyre};
+
+        struct Scripted(VecDeque<Result<Chunked>>);
+        impl ChunkTranscriber for Scripted {
+            fn transcribe_chunk(&mut self, _chunk: &Chunk) -> Result<Chunked> {
+                self.0.pop_front().unwrap()
+            }
+        }
+        let chunk_at = |sec: usize| Chunk {
+            start: sec * RATE,
+            overlap: 0,
+            tail: 0,
+            samples: vec![0.1; 4 * RATE],
+        };
+        let spoken = |text: &str| {
+            Ok(Chunked::Done(SpokenTranscript::from(Transcript {
+                text: text.into(),
+                ..Default::default()
+            })))
+        };
+        let wrapped_err = || {
+            Err::<(), _>(eyre!(
+                "output truncated before end-of-stream: 512-token cap"
+            ))
+            .wrap_err("transcription failed")
+            .map(|()| unreachable!())
+        };
+
+        let dir = std::env::temp_dir().join(format!(
+            "hex-rolling-resilience-{}-{}",
+            std::process::id(),
+            crate::desktop::events::now_ms()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut tracks = [Some(bare_rolling_track(MeetingSource::System)), None];
+        let mut pending = VecDeque::from([
+            (0, chunk_at(0)),
+            (0, chunk_at(4)),
+            (0, chunk_at(8)),
+            (0, chunk_at(12)),
+        ]);
+        tracks[0].as_mut().unwrap().pending = pending.len() * 4 * RATE;
+        let mut model = Scripted(VecDeque::from([
+            spoken("First chunk."),
+            wrapped_err(),
+            spoken("Third chunk."),
+            spoken("Fourth chunk."),
+        ]));
+        let mut model_failed = false;
+        while !pending.is_empty() {
+            assert!(transcribe_pending(
+                &dir,
+                &mut tracks,
+                &mut pending,
+                &mut model,
+                &mut model_failed
+            ));
+        }
+        let track = tracks[0].as_ref().unwrap();
+        assert!(!model_failed);
+        assert!(!track.failed, "one bad chunk must not kill rolling");
+        assert_eq!(track.consecutive_failures, 0);
+        assert_eq!(track.skipped_chunks, 1);
+        assert!(!dir.join(ERROR_FILE).exists());
+        let texts: Vec<&str> = track
+            .transcript
+            .entries
+            .iter()
+            .map(|entry| entry.text.as_str())
+            .collect();
+        assert_eq!(texts, ["First chunk.", "Third chunk.", "Fourth chunk."]);
+
+        // Circuit breaker: MAX_CONSECUTIVE_CHUNK_FAILURES stops only that track
+        // and records the full error chain to ERROR_FILE.
+        tracks[1] = Some(bare_rolling_track(MeetingSource::Microphone));
+        for step in 0..(MAX_CONSECUTIVE_CHUNK_FAILURES + 2) {
+            pending.push_back((0, chunk_at(20 + step * 4)));
+        }
+        // Only MAX_CONSECUTIVE_CHUNK_FAILURES calls reach the model; the extra
+        // queued chunks for track 0 are drained when the circuit breaker trips.
+        for _ in 0..MAX_CONSECUTIVE_CHUNK_FAILURES {
+            model.0.push_back(wrapped_err());
+        }
+        pending.push_back((1, chunk_at(0)));
+        model.0.push_back(spoken("Mic keeps going."));
+        tracks[0].as_mut().unwrap().pending = (MAX_CONSECUTIVE_CHUNK_FAILURES + 2) * 4 * RATE;
+        tracks[1].as_mut().unwrap().pending = 4 * RATE;
+        while !pending.is_empty() {
+            assert!(transcribe_pending(
+                &dir,
+                &mut tracks,
+                &mut pending,
+                &mut model,
+                &mut model_failed
+            ));
+        }
+        assert!(tracks[0].as_ref().unwrap().failed);
+        assert!(!tracks[1].as_ref().unwrap().failed);
+        assert!(model.0.is_empty(), "extra track-0 chunks must be drained");
+        assert_eq!(tracks[1].as_ref().unwrap().transcript.entries.len(), 1);
+        let saved_err = fs::read_to_string(dir.join(ERROR_FILE)).unwrap();
+        assert!(
+            saved_err.contains("transcription failed") && saved_err.contains("512-token cap"),
+            "root cause must be persisted: {saved_err:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
