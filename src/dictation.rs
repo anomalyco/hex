@@ -292,7 +292,7 @@ pub struct DictationClip {
     timeline: ClipTimeline,
     source: Option<Box<ClipSource>>,
     /// The live stream fed with this clip's audio during capture, if any.
-    stream: Option<LiveStream>,
+    stream: Option<Box<LiveStream>>,
     /// Background pause-chunk encoder active during capture when no live
     /// stream ran, if any.
     pause_chunks: Option<Box<PauseChunks>>,
@@ -308,7 +308,7 @@ impl DictationClip {
 
     /// Takes the clip's live stream; finish it with the complete clip.
     pub fn take_stream(&mut self) -> Option<LiveStream> {
-        self.stream.take()
+        self.stream.take().map(|stream| *stream)
     }
 
     /// Takes the clip's background pause-chunk encoder, if one ran.
@@ -1552,7 +1552,7 @@ impl DictationCapture {
             timeline,
             source: None,
             samples,
-            stream,
+            stream: stream.map(Box::new),
             pause_chunks,
             #[cfg(target_os = "macos")]
             capture,

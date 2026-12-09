@@ -104,6 +104,7 @@ impl AppSettings {
     /// The saved Speech engine (`transcription_device`), read without
     /// loading, normalizing, or writing anything else, for a command that
     /// never loads settings (`hex model import`). Auto when unreadable.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn saved_transcription_device() -> super::TranscriptionDevice {
         #[derive(Deserialize)]
         struct File {
