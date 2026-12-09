@@ -988,6 +988,36 @@
         }
       }
     },
+    "Download on cellular" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用蜂窝网络下载"
+          }
+        }
+      }
+    },
+    "English cleanup runs in the Hex app; in the keyboard, the smaller rules run." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "英文清理在 Hex App 中运行；键盘中只运行较小的清理规则。"
+          }
+        }
+      }
+    },
+    "Getting the cleanup model ready (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备清理模型（%@）"
+          }
+        }
+      }
+    },
     "Clean up with Apple Intelligence" : {
       "localizations" : {
         "zh-Hans" : {
@@ -4923,6 +4953,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "首次使用 Hex 键盘后开始下载。"
+          }
+        }
+      }
+    },
+    "Waiting for Wi-Fi (%@)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待 Wi-Fi（%@）"
           }
         }
       }

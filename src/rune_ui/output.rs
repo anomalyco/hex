@@ -395,7 +395,24 @@ fn every_dictation(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
 /// On-device English cleanup tagger: removes disfluencies and formats spoken
 /// numbers, emails, and links; anyone who wants verbatim output can switch it
 /// off here.
+///
+/// The tagger reads only English, and "auto" says nothing about the
+/// language, so a multilingual model left on Detect skips it. The row says
+/// so rather than reading on over words it leaves as heard.
 fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
+    let paused_on_detect = ui.settings.clean_up_what_i_say
+        && !crate::app_settings::any_english_configured(&ui.settings)
+        && ui
+            .settings
+            .transcription
+            .language
+            .trim()
+            .eq_ignore_ascii_case(crate::transcription::models::AUTO_LANGUAGE);
+    let description = if paused_on_detect {
+        tr("Paused: dictation language is Detect")
+    } else {
+        tr("Removes ums and repeats, and writes numbers, emails, and links as text")
+    };
     labeled(
         p,
         "clean-up-output",
@@ -407,7 +424,7 @@ fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
                 "clean-up-what-i-say",
                 &ERASER,
                 tr("Clean up what I say"),
-                tr("Removes ums and repeats, and writes numbers, emails, and links as text"),
+                description,
                 ui.settings.clean_up_what_i_say,
                 |ui: &mut Ui| {
                     let on = !ui.settings.clean_up_what_i_say;

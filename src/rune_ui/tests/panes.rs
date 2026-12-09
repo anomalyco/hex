@@ -136,6 +136,53 @@ fn settings_rows_follow_each_os() {
     assert!(!out.state.settings.clean_up_what_i_say);
 }
 
+/// The cleanup tagger reads only English, and a multilingual model left on
+/// Detect skips it: the row says it is paused instead of reading on over
+/// words it leaves as heard. Another language keeps the section's own
+/// "English only".
+#[test]
+fn clean_up_says_it_is_paused_while_the_language_is_detect() {
+    let mut rt = runtime("output", true, TALL_SIZE);
+    let description = "Removes ums and repeats, and writes numbers, emails, and links as text";
+    assert!(
+        texts_under(&rt, "clean-up-output")
+            .iter()
+            .any(|text| text == description)
+    );
+
+    rt.state.settings.transcription.language = "auto".into();
+    refresh(&mut rt);
+    let copy = texts_under(&rt, "clean-up-output");
+    assert!(
+        copy.iter()
+            .any(|text| text == "Paused: dictation language is Detect"),
+        "{copy:?}"
+    );
+    assert!(!copy.iter().any(|text| text == description), "{copy:?}");
+
+    rt.state.settings.transcription.language = "es".into();
+    refresh(&mut rt);
+    let copy = texts_under(&rt, "clean-up-output");
+    assert!(copy.iter().any(|text| text == "English only"), "{copy:?}");
+    assert!(
+        !copy
+            .iter()
+            .any(|text| text == "Paused: dictation language is Detect")
+    );
+
+    // Off, it makes no claim either way.
+    rt.state.settings.transcription.language = "auto".into();
+    rt.state.settings.clean_up_what_i_say = false;
+    refresh(&mut rt);
+    let copy = texts_under(&rt, "clean-up-output");
+    assert!(
+        !copy
+            .iter()
+            .any(|text| text == "Paused: dictation language is Detect")
+    );
+    assert!(copy.iter().any(|text| text == description), "{copy:?}");
+}
+
 #[test]
 fn a_listener_notice_reads_apart_from_a_dictation_failure() {
     let mut rt = runtime("portal", true, TALL_SIZE);

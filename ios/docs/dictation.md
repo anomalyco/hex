@@ -543,6 +543,13 @@ warnings or when toggled off, and enforces pure safety invariants (`CleanupV3Saf
 post-tagger compound, email, 24-hour clock, and developer-token normalization within a
 350 ms–1,000 ms windowed budget while preserving every newline and paragraph break.
 
+While the model isn't on the iPhone, the row under Settings › Dictation › Clean up what I say
+says where its download stands (`CleanupV3ModelStatus`): **Waiting for Wi-Fi (30 MB)** off
+Wi-Fi, with **Download on cellular**, kept in the App Group
+(`experiments.cleanupTagger.cellular`, off until tapped), so a cellular-only iPhone still gets
+it; on Wi-Fi or after the opt-in, **Getting the cleanup model ready (30 MB)**. The row also says
+English cleanup runs in the Hex app, not in the keyboard.
+
 ## Custom vocabulary (Settings › Dictation › Custom vocabulary)
 
 Off by default.

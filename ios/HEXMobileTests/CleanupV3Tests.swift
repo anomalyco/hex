@@ -1060,6 +1060,25 @@ final class CleanupV3Tests: XCTestCase {
         XCTAssertEqual(spy.calls.count, 1, "disabled CleanupTaggerSettings never runs CleanupV3")
         XCTAssertEqual(controller.transcript, "switch to CloudSync")
     }
+
+    /// The 30 MB cleanup model downloads by itself only on Wi-Fi, so a cellular-only iPhone opts
+    /// in once and still gets it; the opt-in is kept, and the flag the app reads honours it.
+    func testCellularOptInLetsTheCleanupModelDownloadOnAnyConnection() throws {
+        let suite = "hex.tests.v3cellular.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let settings = CleanupTaggerSettings(defaults: defaults)
+        XCTAssertFalse(settings.allowCellularDownload, "Wi-Fi first")
+        settings.allowCellularDownload = true
+        XCTAssertTrue(CleanupTaggerSettings(defaults: defaults).allowCellularDownload, "the opt-in is kept")
+
+        XCTAssertTrue(CleanupV3ModelStore.mayDownload(allowsCellular: true, simulatedCellular: true, unmetered: false))
+        XCTAssertTrue(CleanupV3ModelStore.mayDownload(allowsCellular: true, simulatedCellular: false, unmetered: false))
+        XCTAssertTrue(CleanupV3ModelStore.mayDownload(allowsCellular: false, simulatedCellular: false, unmetered: true))
+        XCTAssertFalse(CleanupV3ModelStore.mayDownload(allowsCellular: false, simulatedCellular: false, unmetered: false))
+        XCTAssertFalse(CleanupV3ModelStore.mayDownload(allowsCellular: false, simulatedCellular: true, unmetered: true))
+    }
 }
 
 @MainActor

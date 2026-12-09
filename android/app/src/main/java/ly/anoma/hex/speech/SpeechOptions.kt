@@ -192,8 +192,10 @@ internal class SpeechPreferences(private val context: Context) {
         get() = if (language != null || !listenForLanguage) emptyList() else automaticCandidates
     /** Whether Translate what I say applies: Spanish is the dictation language, or one Automatic chooses among. */
     val translatable get() = DictationLanguage.Spanish in candidates.ifEmpty { listOf(spoken) }
+    // Clean up what I say: on by default, as on Desktop and iPhone; off where the language has no
+    // rules (SpokenCleanup.supports), which Settings says rather than a switch reading On.
     var clean: Boolean
-        get() = prefs.getBoolean("clean", false)
+        get() = prefs.getBoolean("clean", true)
         set(value) { prefs.edit().putBoolean("clean", value).apply() }
     var translation: Boolean
         get() = prefs.getBoolean("translation", false)

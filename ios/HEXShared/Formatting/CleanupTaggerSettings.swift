@@ -8,6 +8,7 @@ import Foundation
 /// without loading any Core ML model in the keyboard extension.
 nonisolated struct CleanupTaggerSettings: Sendable {
     static let enabledKey = "experiments.cleanupTagger"
+    static let cellularKey = "experiments.cleanupTagger.cellular"
 
     private let suiteName: String?
     private nonisolated(unsafe) let explicitDefaults: UserDefaults?
@@ -32,5 +33,13 @@ nonisolated struct CleanupTaggerSettings: Sendable {
     var isEnabled: Bool {
         get { resolvedDefaults?.object(forKey: Self.enabledKey) as? Bool ?? true }
         nonmutating set { resolvedDefaults?.set(newValue, forKey: Self.enabledKey) }
+    }
+
+    /// Whether the cleanup model may download on cellular. Off until Settings › Dictation ›
+    /// Clean up what I say offers Download on cellular, and kept so a later download doesn't
+    /// ask again; on Wi-Fi it downloads either way.
+    var allowCellularDownload: Bool {
+        get { resolvedDefaults?.object(forKey: Self.cellularKey) as? Bool ?? false }
+        nonmutating set { resolvedDefaults?.set(newValue, forKey: Self.cellularKey) }
     }
 }
