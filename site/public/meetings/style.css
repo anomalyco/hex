@@ -113,6 +113,10 @@ button { font: inherit; color: inherit; }
   transition: opacity 260ms ease, visibility 0s linear 0s;
 }
 .hero__bean { width: clamp(9rem, min(30vw, 34vh), 19rem); aspect-ratio: 1 / 1.08; flex: none; margin-bottom: clamp(0.5rem, 2vh, 1.5rem); }
+/* The head at rest as a picture (the stage's own first frame), there from the first paint; it goes when the
+   stage has drawn a frame (app.js: data-staged), which puts the same head in the same place. */
+.hero__bean img { display: block; width: 100%; height: 100%; transition: opacity 160ms ease-out; }
+#page[data-staged] .hero__bean img { opacity: 0; }
 .hero h1 { max-width: 16ch; font-size: clamp(2.3rem, 6.2vw, 4.6rem); font-weight: 640; letter-spacing: -0.045em; line-height: 0.98; text-wrap: balance; }
 .hero__sub { max-width: 36rem; margin-top: 1.15rem; color: #b5b7bc; font-size: clamp(1rem, 1.65vw, 1.18rem); line-height: 2; text-wrap: balance; }
 .hchip { position: relative; top: -0.05em; display: inline-flex; align-items: center; gap: 0.34em; height: 1.56em; padding: 0 0.5em 0 0.42em; margin: 0 0.08em; border-radius: 0.52em; background: rgba(255, 255, 255, 0.085); border: 1px solid rgba(255, 255, 255, 0.12); color: #f2f2ef; font-size: 0.94em; font-weight: 560; line-height: 1; vertical-align: middle; white-space: nowrap; text-decoration: none; transition: background 140ms ease, border-color 140ms ease; }

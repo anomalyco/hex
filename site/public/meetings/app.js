@@ -925,6 +925,8 @@ function composeNotes(T) {
 
 // ——— the loop ———
 let count = 0
+// (Whether the stage has drawn a frame yet: until it has, a still picture stands in the head's place.)
+let staged = false
 function render() {
   const idle = state.phase === 'idle'
   live.phase = idle ? 'idle' : 'show'
@@ -940,7 +942,11 @@ function render() {
   const gpuNotes = lingering && renderer?.kind === 'WebGPU'
   if (!window.__hex?.hold) touch.step(live.dt, live.pointer, lingering)
   if (renderer) {
-    try { renderer.draw(frame, count, fx ?? NOFRAME, gpuNotes ? backdrop(live.linger, live.reduced ? 0 : live.pageTime, live.W, live.H, ambient.hole, touch) : null) } catch {
+    try {
+      renderer.draw(frame, count, fx ?? NOFRAME, gpuNotes ? backdrop(live.linger, live.reduced ? 0 : live.pageTime, live.W, live.H, ambient.hole, touch) : null)
+      // The stage has a frame: the still in the head's place can go (style.css).
+      if (!staged) { staged = true; el.page.setAttribute('data-staged', '') }
+    } catch {
       // Whatever it was, the show goes on in 2D.
       const was = renderer
       renderer = null
