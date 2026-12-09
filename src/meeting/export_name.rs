@@ -12,9 +12,15 @@ use color_eyre::eyre::{Result, eyre};
 use super::MeetingManifest;
 use super::transcript::LocalTime;
 
+/// The longest title part, in characters.
+const TITLE_CHARS: usize = 80;
+/// What may end a kept word without being part of it.
+const TRAILING: [char; 6] = [' ', '-', '.', ',', ';', ':'];
+
 /// The title part of an exported file's name: path separators and the
 /// characters Windows refuses become `-`, runs of space collapse, and it is
-/// capped at 80 characters.
+/// capped at [`TITLE_CHARS`] characters on a word boundary, so a long title
+/// is never cut mid-word.
 pub(super) fn file_title(title: &str) -> String {
     let cleaned = title
         .chars()
@@ -26,12 +32,27 @@ pub(super) fn file_title(title: &str) -> String {
         .collect::<String>();
     let cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let cleaned = cleaned.trim_matches(|character| character == '.' || character == '-');
-    let truncated = cleaned.chars().take(80).collect::<String>();
+    let truncated = truncate_on_word(cleaned);
     if truncated.trim().is_empty() {
         "Meeting".into()
     } else {
-        truncated.trim().into()
+        truncated
     }
+}
+
+/// At most [`TITLE_CHARS`] characters, backing up to the last word separator
+/// so the name ends on a whole word, then trimming separators the cut left
+/// behind. A single word longer than the cap is cut at the cap: there is no
+/// boundary to back up to.
+fn truncate_on_word(cleaned: &str) -> String {
+    if cleaned.chars().count() <= TITLE_CHARS {
+        return cleaned.to_owned();
+    }
+    let head = cleaned.chars().take(TITLE_CHARS).collect::<String>();
+    let cut = head.rfind(char::is_whitespace).unwrap_or(head.len());
+    head[..cut]
+        .trim_end_matches(|character: char| TRAILING.contains(&character))
+        .to_owned()
 }
 
 /// `<YYYY-MM-DD HHMM> <title>` with no extension, from the meeting's start
@@ -507,5 +528,75 @@ mod tests {
         assert!(current.exists());
         assert_eq!(manifest.export_path, Some(current));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Nothing a reader sees may be half a word: every word of the result is
+    /// a whole word of the title.
+    fn assert_whole_words(title: &str, shown: &str) {
+        let words = title
+            .split_whitespace()
+            .map(|word| word.trim_matches(|character: char| !character.is_alphanumeric()))
+            .collect::<Vec<_>>();
+        for word in shown
+            .split_whitespace()
+            .map(|word| word.trim_matches(|character: char| !character.is_alphanumeric()))
+            .filter(|word| !word.is_empty())
+        {
+            assert!(words.contains(&word), "{shown:?} invented {word:?}");
+        }
+        assert!(shown.chars().count() <= 80, "{shown:?}");
+    }
+
+    #[test]
+    fn a_long_title_is_cut_on_a_word_boundary() {
+        let title =
+            "Weekly design owner sync with the platform team about the new collaboration surface";
+        let shown = file_title(title);
+        assert_eq!(
+            shown,
+            "Weekly design owner sync with the platform team about the new collaboration"
+        );
+        assert_whole_words(title, &shown);
+    }
+
+    #[test]
+    fn the_audit_title_never_loses_a_partial_word() {
+        for title in [
+            "Tech Conference Timing and Costs - small talk tech, artifacts feature, hex word fixer",
+            "Tech Conference Timing and Costs - small talk tech, artifacts feature, hex word fixer v2",
+        ] {
+            let shown = file_title(title);
+            assert_eq!(
+                shown,
+                "Tech Conference Timing and Costs - small talk tech, artifacts feature, hex word"
+            );
+            assert!(!shown.ends_with(" f") && !shown.ends_with(" fi"), "{shown}");
+            assert_whole_words(title, &shown);
+        }
+    }
+
+    #[test]
+    fn separators_left_by_the_cut_are_trimmed() {
+        let title = "planning, roadmap, budget, hiring, travel, platform, reviews, quarterly, \
+                     consolidation, planning, roadmap, budget, hiring, travel,";
+        assert_eq!(
+            file_title(title),
+            "planning, roadmap, budget, hiring, travel, platform, reviews, quarterly"
+        );
+    }
+
+    #[test]
+    fn one_word_longer_than_the_cap_is_cut_at_the_cap() {
+        let long = "a".repeat(120);
+        let shown = file_title(&long);
+        assert_eq!(shown.chars().count(), 80);
+    }
+
+    #[test]
+    fn a_short_title_is_kept_as_it_is() {
+        assert_eq!(file_title("  Standup  "), "Standup");
+        assert_eq!(file_title("a/b: c?"), "a-b- c");
+        assert_eq!(file_title(""), "Meeting");
+        assert_eq!(file_title(" - "), "Meeting");
     }
 }
