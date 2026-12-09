@@ -99,8 +99,10 @@ impl Editor {
             (&mut self.prompt, old.prompt, next.prompt),
             (&mut self.deadline, old.deadline, next.deadline),
         ] {
-            if (!keep_drafts || field.text == before.text) && field.text != after.text {
-                *field = after;
+            // Saves trim, so a trailing space just typed isn't a change; a
+            // real one keeps the field's focus.
+            if (!keep_drafts || field.text == before.text) && field.text.trim() != after.text {
+                field.replace_text(after.text.clone());
             }
         }
         let values = |rows: &[(TextEdit, TextEdit)]| {
@@ -1529,6 +1531,23 @@ mod tests {
         assert_eq!(saved.name, "Draft");
         assert_eq!(saved.post_processing.prompt, "From CLI");
         assert_eq!(saved.post_processing.deadline_seconds, 17);
+    }
+
+    /// A draft's save trims what it saves; the field keeps its focus and the
+    /// trailing space just typed.
+    #[test]
+    fn a_draft_save_keeps_the_typing_in_its_field() {
+        let mut ui = Ui::with(settings(), super::super::Service::Fixture(Vec::new()));
+        ui.modes.select_in(&ui.settings, Selection::Custom(1));
+        ui.modes.editor.name.text = "Second ".into();
+        ui.modes.editor.prompt.text = "Keep it ".into();
+        ui.modes.editor.prompt.focused = true;
+        assert!(ui.flush_drafts());
+        let saved = &ui.settings.dictation_processing.modes[1];
+        assert_eq!(saved.post_processing.prompt, "Keep it");
+        assert_eq!(ui.modes.editor.name.text, "Second ");
+        assert_eq!(ui.modes.editor.prompt.text, "Keep it ");
+        assert!(ui.modes.editor.prompt.focused);
     }
 
     #[test]

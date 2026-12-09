@@ -253,8 +253,10 @@ impl Store {
     /// Adopts a phrase another writer saved, unless the field holds an
     /// unsaved draft.
     pub(super) fn rebase_phrase(&mut self, before: &str, after: &str) {
-        if !self.phrase_synced || self.phrase.text.trim() == before {
+        if !self.phrase_synced {
             self.sync_phrase(after);
+        } else {
+            rebase_field(&mut self.phrase, before, after);
         }
     }
 
@@ -287,8 +289,10 @@ impl Store {
     /// Adopts a phrase another writer saved, unless the field holds an
     /// unsaved draft.
     pub(super) fn rebase_stop_phrase(&mut self, before: &str, after: &str) {
-        if !self.stop_phrase_synced || self.stop_phrase.text.trim() == before {
+        if !self.stop_phrase_synced {
             self.sync_stop_phrase(after);
+        } else {
+            rebase_field(&mut self.stop_phrase, before, after);
         }
     }
 
@@ -321,8 +325,10 @@ impl Store {
     /// Adopts a signature another writer saved, unless the field holds an
     /// unsaved draft.
     pub(super) fn rebase_signature(&mut self, before: &str, after: &str) {
-        if !self.signature_synced || self.signature.text.trim() == before {
+        if !self.signature_synced {
             self.sync_signature(after);
+        } else {
+            rebase_field(&mut self.signature, before, after);
         }
     }
 
@@ -361,8 +367,10 @@ impl Store {
     /// Adopts a phrase another writer saved, unless the field holds an
     /// unsaved draft.
     pub(super) fn rebase_clipboard_phrase(&mut self, before: &str, after: &str) {
-        if !self.clipboard_phrase_synced || self.clipboard_phrase.text.trim() == before {
+        if !self.clipboard_phrase_synced {
             self.sync_clipboard_phrase(after);
+        } else {
+            rebase_field(&mut self.clipboard_phrase, before, after);
         }
     }
 
@@ -461,6 +469,15 @@ impl Store {
         self.rebase_stop_phrase(&before.stop_phrase_text, &after.stop_phrase_text);
         self.rebase_signature(&before.signature_text, &after.signature_text);
         self.rebase_clipboard_phrase(&before.clipboard_phrase_text, &after.clipboard_phrase_text);
+    }
+}
+
+/// Adopts `after` into a field that still shows `before`, the text it last
+/// saved. A save that changed nothing leaves it alone, and a change keeps
+/// its focus: a new `TextEdit` would blur the field mid-typing.
+fn rebase_field(field: &mut TextEdit, before: &str, after: &str) {
+    if field.text.trim() == before && before != after {
+        field.replace_text(after.to_owned());
     }
 }
 
@@ -1484,6 +1501,43 @@ mod tests {
         TranscriptionModelId::Custom(
             CustomModelId::parse("custom-0123456789abcdef").expect("a custom id"),
         )
+    }
+
+    /// Typing in a lab's field saves after a short pause; the save leaves the
+    /// field focused with what was typed, trailing space and all.
+    #[test]
+    fn a_lab_field_keeps_focus_through_its_draft_saves() {
+        type Field = fn(&mut Store) -> &mut TextEdit;
+        let fields: [(Field, fn(&crate::app_settings::LabsSettings) -> &str); 4] = [
+            (|s| &mut s.phrase, |l| &l.voice_prompt_phrase),
+            (|s| &mut s.stop_phrase, |l| &l.stop_phrase_text),
+            (|s| &mut s.signature, |l| &l.signature_text),
+            (|s| &mut s.clipboard_phrase, |l| &l.clipboard_phrase_text),
+        ];
+        for (field, saved) in fields {
+            let mut settings = crate::app_settings::AppSettings::default();
+            settings.labs.voice_prompt = true;
+            settings.labs.stop_phrase = true;
+            settings.labs.signature = true;
+            settings.labs.clipboard_phrase = true;
+            let mut ui = Ui::with(settings, super::super::Service::Fixture(Vec::new()));
+            let labs = ui.settings.labs.clone();
+            ui.lab_store.sync_phrase(&labs.voice_prompt_phrase);
+            ui.lab_store.sync_stop_phrase(&labs.stop_phrase_text);
+            ui.lab_store.sync_signature(&labs.signature_text);
+            ui.lab_store
+                .sync_clipboard_phrase(&labs.clipboard_phrase_text);
+            let edit = field(&mut ui.lab_store);
+            edit.focused = true;
+            for typed in ["dictated not", "dictated not ", "dictated not read"] {
+                field(&mut ui.lab_store).text = typed.into();
+                assert!(ui.flush_drafts());
+                assert_eq!(saved(&ui.settings.labs), typed.trim());
+                let edit = field(&mut ui.lab_store);
+                assert_eq!(edit.text, typed, "the typing stays");
+                assert!(edit.focused, "{typed:?}: the save keeps focus");
+            }
+        }
     }
 
     /// The Live text card names the catalog's streaming models instead of
