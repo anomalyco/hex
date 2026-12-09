@@ -301,6 +301,10 @@ pub(super) fn open_configured_input(request: &OpenRequest) -> Result<Opened> {
     {
         return opened;
     }
+    #[cfg(target_os = "linux")]
+    if let Some(opened) = open_pinned_source(request, default.as_ref(), default_name.as_deref()) {
+        return opened;
+    }
     let transports = devices.iter().map(transport).collect::<Vec<_>>();
     let route = request.route(current_route());
     let resolve = |selected: Option<&str>| {
@@ -428,6 +432,68 @@ pub(super) fn open_configured_input(request: &OpenRequest) -> Result<Opened> {
         },
         std::thread::sleep,
     )
+}
+
+/// Opens a saved microphone that names one of the sound server's sources, or
+/// returns `None` to resolve it as usual. Under PipeWire (or PulseAudio) the
+/// sound server holds each card, so ALSA's own device for it is busy
+/// (#3559); instead ALSA's default device opens, under the saved
+/// microphone's name so it is kept rather than reopened, and Hex moves its
+/// streams to that source. Until they record there, the input stands in for
+/// the saved microphone (`Selection::Unopenable`), so later looks move them
+/// again.
+#[cfg(target_os = "linux")]
+fn open_pinned_source(
+    request: &OpenRequest,
+    default: Option<&Device>,
+    default_name: Option<&str>,
+) -> Option<Result<Opened>> {
+    use crate::linux::input::route::{pinned_source, route_streams_to};
+
+    if request.device_override.is_some() || request.call_input.is_some() {
+        return None;
+    }
+    let selected = request
+        .selected_device
+        .as_deref()
+        .filter(|name| !crate::audio::hex_microphone::is_hex_virtual_device_name(name))?;
+    let device = default?.clone();
+    // The ALSA default itself is never a sound server source.
+    if default_name == Some(selected) {
+        return None;
+    }
+    let pinned = pinned_source(selected)?;
+    let routed = |first: bool| {
+        if route_streams_to(&pinned, first) {
+            return Selection::InUse;
+        }
+        if first {
+            tracing::warn!(
+                selected = %pinned.description,
+                "could not move the microphone to the saved one; recording from the system default"
+            );
+        } else {
+            tracing::debug!(selected = %pinned.description, "the saved microphone still isn't recording");
+        }
+        Selection::Unopenable
+    };
+    if request.keep.as_deref() == Some(pinned.description.as_str()) {
+        return Some(Ok(Opened::Unchanged {
+            selection: routed(false),
+        }));
+    }
+    let input = AudioInput::open_device(
+        device,
+        pinned.description.clone(),
+        false,
+        request.renegotiate_rate,
+        request.voice_processing,
+        request.voice_processing_fallback,
+    );
+    Some(input.map(|mut input| {
+        input.selection = routed(true);
+        Opened::Input(Box::new(input))
+    }))
 }
 
 /// Returns the resolved device's name when dictation's configured input

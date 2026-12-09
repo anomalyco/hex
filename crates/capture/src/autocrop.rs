@@ -12,7 +12,9 @@
 //!    outside, and the menu). A window bigger than `big_window` of the screen is not a useful
 //!    crop, so the crop focuses on the activity inside it (input, where the cursor rested, what a
 //!    click or scroll changed), with `context` of the window as margin. With no window log, the
-//!    activity box gets the same margin against the screen.
+//!    activity box gets the same margin against the screen. A panel-sized change of the
+//!    keyframe's own far from the input and the resting cursor (`own_change`, below
+//!    `big_window`: a panel that opened away from the pointer) joins the crop too.
 //! 4. Pad, grow to the minimum size, cap the zoom, normalise the aspect, keep it on screen.
 //! 5. Neighbouring crops that overlap by `merge_iou` become one, and the zoom changes at most
 //!    `zoom_step` (by area) between neighbours. Keyframes with no activity reuse the previous
@@ -29,6 +31,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::model::{InteractionEvent, Keyframe, Mark, RgbaFrame, SCALE, Stroke, TargetFrame};
 use crate::windows::{CursorSample, WindowSnapshot};
+
+mod changes;
+
+pub use changes::change_regions;
 
 /// `[x0, y0, x1, y1]`, normalized to the capture.
 pub type Rect = [f32; 4];
@@ -167,6 +173,11 @@ pub struct Settings {
     /// Regions that changed on screen within this distance (pt) of a click, drag or scroll are
     /// part of the activity: the page it scrolled, the popover it opened.
     pub cause_reach: f32,
+    /// A region that changed since the previous keyframe, covers at least this much of the
+    /// screen (but less than `big_window`) and lies more than `cause_reach` from the input and
+    /// the resting cursor is part of that keyframe's activity: a panel that opened away from the
+    /// pointer. 0 is off.
+    pub own_change: f32,
     /// When more than half of a crop around activity is blank rows on one side of it (a prompt
     /// at the bottom of an empty terminal), grow that way to the nearest content within this
     /// many points, plus `content_extra` of it.
@@ -212,6 +223,7 @@ impl Default for Settings {
             snap_in: 60.0,
             trim: 24.0,
             cause_reach: 40.0,
+            own_change: 0.1,
             content_reach: 360.0,
             content_extra: 160.0,
         }
@@ -1190,8 +1202,9 @@ impl Ctx<'_> {
             v.dedup();
             v
         };
-        // The box: deliberate input and where the cursor rested; what changed on screen only
-        // when there is nothing else.
+        // The box: deliberate input and where the cursor rested, plus what changed near input or
+        // a panel-sized change far from both; all of what changed only when there is nothing
+        // else.
         let ink = bbox(
             kept.iter()
                 .filter(|p| p.kind.deliberate())
@@ -1229,6 +1242,26 @@ impl Ctx<'_> {
             (Some(a), Some(b)) => Some(union(a, b)),
             (a, b) => a.or(b),
         };
+        // A panel-sized change of this keyframe well away from the input and the resting cursor
+        // (Quick Settings or the Start menu opened by a shortcut) is what the keyframe shows.
+        // Window-sized repaints and small changes stay out; with no input or resting cursor the
+        // changes are the activity already.
+        let own = rested.and_then(|r| {
+            let near = [r[0] - rx, r[1] - ry, r[2] + rx, r[3] + ry];
+            self.input
+                .items
+                .iter()
+                .filter(|it| it.kind == Kind::Change && k.is_some() && it.keyframe == k)
+                .filter_map(|it| bbox(it.pts.iter().map(|&(x, y, _)| (x, y))))
+                .filter(|b| {
+                    s.own_change > 0.0
+                        && area(*b) >= s.own_change
+                        && area(*b) < s.big_window
+                        && area(intersect(*b, near)) <= 0.0
+                })
+                .fold(None, |o: Option<Rect>, b| Some(union_opt(o, b)))
+        });
+        let rested = rested.map(|r| own.map_or(r, |o| union(r, o)));
         let activity = rested.or_else(|| bbox(kept.iter().map(|p| (p.x, p.y))));
 
         let mut snapped: Vec<&Win> = Vec::new();
@@ -1308,6 +1341,16 @@ impl Ctx<'_> {
         {
             rect = union(rect, panel);
             reason.push_str(" + its menu");
+        }
+        if let Some(own) = own
+            && !contains(rect, own)
+        {
+            rect = union(rect, own);
+            reason.push_str(" + what changed on screen");
+        }
+        if let Some(own) = own {
+            // A Focus crop may not shrink back into its window past the panel.
+            within = union(within, own);
         }
         for (win, hits) in chrome_hits.values() {
             let r = clip01(win.rect);
@@ -1650,88 +1693,6 @@ pub fn crop_view(
     }
 }
 
-/// Coarse regions that differ between two frames (of any sizes, compared by position), as
-/// normalized `[x0, y0, x1, y1]` boxes, largest first.
-pub fn change_regions(prev: &RgbaFrame, cur: &RgbaFrame) -> Vec<Rect> {
-    const COLS: usize = 64;
-    const SAMPLES: usize = 8;
-    if prev.width < COLS as u32 || cur.width < COLS as u32 || prev.height < 8 || cur.height < 8 {
-        return Vec::new();
-    }
-    let (w, h) = (cur.width as usize, cur.height as usize);
-    let cell = w / COLS;
-    let rows = (h / cell).max(1);
-    let luma = |f: &RgbaFrame, nx: f32, ny: f32| {
-        let x = ((nx * f.width as f32) as usize).min(f.width as usize - 1);
-        let y = ((ny * f.height as f32) as usize).min(f.height as usize - 1);
-        let i = (y * f.width as usize + x) * 4;
-        // A buffer shorter than its stated size reads as black past its end.
-        f.rgba.get(i..i + 3).map_or(0, |p| {
-            (u32::from(p[0]) * 3 + u32::from(p[1]) * 6 + u32::from(p[2])) / 10
-        })
-    };
-    let mut changed = vec![false; COLS * rows];
-    for row in 0..rows {
-        for col in 0..COLS {
-            let mut diff = 0_u64;
-            for sy in 0..SAMPLES {
-                for sx in 0..SAMPLES {
-                    let nx = (col as f32 + (sx as f32 + 0.5) / SAMPLES as f32) / COLS as f32;
-                    let ny = (row as f32 + (sy as f32 + 0.5) / SAMPLES as f32) / rows as f32;
-                    diff += u64::from(luma(prev, nx, ny).abs_diff(luma(cur, nx, ny)));
-                }
-            }
-            let n = (SAMPLES * SAMPLES) as u64;
-            // Scrawl's keyframe badge sits in a top corner and differs on every frame.
-            let badge =
-                row * cell < h * 6 / 100 && !(COLS * 6 / 100..COLS * 94 / 100).contains(&col);
-            changed[row * COLS + col] = !badge && diff / n >= 10;
-        }
-    }
-    // Connected changed cells (8-neighbour) become one box; lone cells are noise.
-    let mut seen = vec![false; changed.len()];
-    let mut boxes = Vec::new();
-    for start in 0..changed.len() {
-        if !changed[start] || seen[start] {
-            continue;
-        }
-        let mut stack = vec![start];
-        seen[start] = true;
-        let (mut c0, mut r0, mut c1, mut r1, mut count) = (COLS, rows, 0, 0, 0);
-        while let Some(i) = stack.pop() {
-            let (r, c) = (i / COLS, i % COLS);
-            (c0, r0, c1, r1) = (c0.min(c), r0.min(r), c1.max(c), r1.max(r));
-            count += 1;
-            for dr in -1_i32..=1 {
-                for dc in -1_i32..=1 {
-                    let (nr, nc) = (r as i32 + dr, c as i32 + dc);
-                    if nr < 0 || nc < 0 || nr >= rows as i32 || nc >= COLS as i32 {
-                        continue;
-                    }
-                    let j = nr as usize * COLS + nc as usize;
-                    if changed[j] && !seen[j] {
-                        seen[j] = true;
-                        stack.push(j);
-                    }
-                }
-            }
-        }
-        if count >= 2 {
-            boxes.push((
-                (c1 - c0 + 1) * (r1 - r0 + 1),
-                [
-                    c0 as f32 / COLS as f32,
-                    r0 as f32 / rows as f32,
-                    (c1 + 1) as f32 / COLS as f32,
-                    (r1 + 1) as f32 / rows as f32,
-                ],
-            ));
-        }
-    }
-    boxes.sort_by_key(|b| std::cmp::Reverse(b.0));
-    boxes.into_iter().take(8).map(|(_, b)| b).collect()
-}
-
 /// Keyframes ready to write: annotated, and cropped when the capture is a Screen capture and the
 /// crop is worth it. The second value records crop geometry; no duplicate full images are kept.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1989,7 +1950,7 @@ mod tests {
         let mut frame = solid(100, 50, 0);
         for y in 10..20 {
             for x in 40..60 {
-                frame.rgba[(y * 100 + x) * 4] = 255;
+                frame.rgba_mut()[(y * 100 + x) * 4] = 255;
             }
         }
         let out = crop_frame(&frame, [0.4, 0.2, 0.6, 0.4]);
@@ -2004,7 +1965,7 @@ mod tests {
         for y in 400..800 {
             for x in 1280..1920 {
                 let i = (y * 2560 + x) * 4;
-                big.rgba[i..i + 3].copy_from_slice(&[230, 230, 230]);
+                big.rgba_mut()[i..i + 3].copy_from_slice(&[230, 230, 230]);
             }
         }
         let regions = change_regions(&small, &big);
@@ -2028,7 +1989,7 @@ mod tests {
                 if x % 7 < 4 {
                     for dy in 0..4 {
                         let i = ((y + dy) * 1728 + x) * 4;
-                        frame.rgba[i..i + 3].copy_from_slice(&[20, 20, 20]);
+                        frame.rgba_mut()[i..i + 3].copy_from_slice(&[20, 20, 20]);
                     }
                 }
             }
@@ -2057,12 +2018,12 @@ mod tests {
         for (w, h) in [(640, 360), (320, 180), (1920, 1080)] {
             let mut frame = solid(w, h, 255);
             let last = frame.rgba.len() - 4;
-            frame.rgba[last..last + 3].copy_from_slice(&[0, 0, 0]);
+            frame.rgba_mut()[last..last + 3].copy_from_slice(&[0, 0, 0]);
             let content = Content::from_frame(&frame, [1920.0, 1080.0]);
             assert_eq!((content.cols, content.rows), (640, 360));
         }
         let mut short = solid(640, 360, 255);
-        short.rgba.truncate(640 * 100 * 4);
+        short.rgba_mut().truncate(640 * 100 * 4);
         Content::from_frame(&short, [1920.0, 1080.0]);
     }
 
@@ -2075,7 +2036,7 @@ mod tests {
             t_ms: 0,
             width: w,
             height: h,
-            rgba: (0..len).map(|i| (i * 37 % 251) as u8).collect(),
+            rgba: std::sync::Arc::new((0..len).map(|i| (i * 37 % 251) as u8).collect()),
             badge_top_right: false,
             mark_badges: Vec::new(),
         };
@@ -2165,7 +2126,7 @@ mod tests {
                     // Letters with a 4 px space between words.
                     if x % 48 < 44 {
                         let i = (y * 1728 + x) * 4;
-                        frame.rgba[i..i + 3].copy_from_slice(&[220, 220, 220]);
+                        frame.rgba_mut()[i..i + 3].copy_from_slice(&[220, 220, 220]);
                     }
                 }
             }
@@ -2224,6 +2185,72 @@ mod tests {
         .unwrap();
         assert_eq!((s.padding, s.scope), (32.0, Scope::Whole));
         assert_eq!(s.min_w, Settings::default().min_w);
+    }
+
+    /// Crops for a click and resting cursor at (0.1, 0.8) in keyframe 0 and keyframe 1's
+    /// `change`, with one window at `bounds`.
+    fn crops_with_change(bounds: [i32; 4], change: Rect) -> Vec<Crop> {
+        let windows = vec![WindowSnapshot {
+            t: 0,
+            windows: vec![window(1, "Explorer", bounds, true)],
+        }];
+        let events = [click(1_000, 0.1, 0.8)];
+        let cursor = [CursorSample(1_000, 0.1, 0.8)];
+        let clock = [0.95, 0.95, 0.99, 0.99];
+        let changes = [vec![clock], vec![change]];
+        let input = Input::new(
+            FRAME,
+            10_000,
+            &[1_000, 6_000],
+            &[],
+            &events,
+            &windows,
+            &cursor,
+            &changes,
+        );
+        let crops = compute(&input, &Settings::default());
+        let r = crops[0].rect;
+        assert!(
+            contains(r, [0.1, 0.8, 0.1, 0.8]) && !contains(r, clock),
+            "{r:?}"
+        );
+        crops
+    }
+
+    const EXPLORER: [i32; 4] = [0, 670, 540, 370];
+
+    #[test]
+    fn a_panel_that_opens_away_from_the_pointer_joins_its_keyframe() {
+        let panel = [0.70, 0.39, 0.98, 0.97];
+        let c = &crops_with_change(EXPLORER, panel)[1];
+        assert!(
+            contains(c.rect, [0.1, 0.8, 0.1, 0.8]) && contains(c.rect, panel),
+            "{c:?}"
+        );
+        assert_ne!(c.kind, CropKind::Full);
+
+        // Focused inside a big window that the panel is outside of, the panel still survives.
+        let c = &crops_with_change([0, 0, 1200, 1117], panel)[1];
+        assert_eq!(c.kind, CropKind::Focus, "{c:?}");
+        assert!(
+            contains(c.rect, [0.1, 0.8, 0.1, 0.8]) && contains(c.rect, panel),
+            "{c:?}"
+        );
+    }
+
+    #[test]
+    fn repaints_and_small_changes_away_from_the_pointer_stay_out_of_the_crop() {
+        let window = [0.0, 0.59, 0.32, 0.94];
+        for change in [
+            FULL,
+            [0.35, 0.0, 1.0, 1.0],
+            [0.8, 0.1, 0.9, 0.2],
+            [0.0, 0.1, 0.5, 0.78],
+        ] {
+            let c = &crops_with_change(EXPLORER, change)[1];
+            assert_eq!(c.kind, CropKind::Window, "{change:?}: {c:?}");
+            assert!(contains(window, c.rect), "{change:?}: {c:?}");
+        }
     }
 
     #[test]

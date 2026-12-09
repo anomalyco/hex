@@ -42,9 +42,19 @@ impl Recording {
     }
 
     /// A copy of `samples` while Labs › Keep recordings is on; nothing
-    /// otherwise, so dictation audio is never kept by default.
+    /// otherwise, so dictation audio is never kept by default. macOS submits
+    /// its clip through [`Self::keep_owned`], which takes a copy it already
+    /// needed.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     pub fn keep(samples: &[f32]) -> Option<Self> {
         (crate::labs::keep_recordings() && !samples.is_empty()).then(|| Self(samples.to_vec()))
+    }
+
+    /// [`Self::keep`] for a clip the caller already copied, taking ownership
+    /// instead of copying it again.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn keep_owned(samples: Vec<f32>) -> Option<Self> {
+        (crate::labs::keep_recordings() && !samples.is_empty()).then_some(Self(samples))
     }
 
     #[cfg(test)]

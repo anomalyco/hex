@@ -42,8 +42,8 @@ pub struct RouterConfig {
     /// URL prefix → folder (`~` allowed) or `ses_` ID: where a site's captures always go
     /// (`routing.sites`).
     pub sites: BTreeMap<String, String>,
-    /// Bundle ID (or a prefix of one) → folder or `ses_` ID (`routing.apps`). General-purpose
-    /// apps are ignored whatever this says.
+    /// Bundle ID (or a prefix of one) → folder or `ses_` ID (`routing.apps`). Every entry is an
+    /// explicit rule: it is kept and enforced even for a general-purpose app.
     pub apps: BTreeMap<String, String>,
     /// Folder → folder or `ses_` ID (`routing.terminals`): where captures of a terminal working
     /// in that folder (or below it) go. The home folder and `/` are ignored.
@@ -56,8 +56,11 @@ pub struct RouterConfig {
     pub refused_rules: Vec<String>,
     /// `delivery`.
     pub delivery: DeliveryMode,
-    /// The `smartRouting` experiment: weigh the evidence of a capture rather than follow a
-    /// dev site's port alone.
+    /// Weigh the evidence of a capture (`Policy::Weigh`) rather than follow a dev site's port
+    /// alone (`Policy::Ladder`). On by default: the ladder drops `LastPick`, terminal, and
+    /// window-title clues, so the `Labs › Suggest the last session` and `Repeat the last send`
+    /// switches did nothing. Hex still never auto-sends a weighed clue (its auto-send clamp),
+    /// so this only improves what the capsule suggests.
     pub smart_routing: bool,
     /// The `jevRouting` experiment: ask Jev (with `smart_routing`).
     pub jev_routing: bool,
@@ -91,7 +94,7 @@ impl Default for RouterConfig {
             aliases: BTreeMap::new(),
             refused_rules: Vec::new(),
             delivery: DeliveryMode::default(),
-            smart_routing: false,
+            smart_routing: true,
             jev_routing: false,
             jev: None,
             jev_api_key: None,
@@ -108,11 +111,10 @@ impl RouterConfig {
         expand(&self.sites)
     }
 
-    /// `apps`, `~` expanded, without general-purpose apps.
+    /// `apps`, `~` expanded: every saved rule, including ones for general-purpose apps the
+    /// user chose to rule explicitly.
     pub fn app_rules(&self) -> Vec<(String, PathBuf)> {
-        let mut apps = expand(&self.apps);
-        apps.retain(|(id, _)| !policy::is_general_app(id));
-        apps
+        expand(&self.apps)
     }
 
     /// `terminals`, `~` expanded in keys and targets, without the home folder or `/`.
@@ -303,7 +305,7 @@ fn router_config_from_value(
     config.smart_routing = experiments
         .get(crate::routing::SMART_ROUTING)
         .copied()
-        .unwrap_or(false);
+        .unwrap_or(true);
     config.jev_routing = experiments
         .get(crate::routing::jev::JEV_ROUTING)
         .copied()
@@ -404,18 +406,7 @@ fn read_routing(
     for (key, value) in routing {
         match key.as_str() {
             "sites" => config.sites = map_of(key, value, warnings),
-            "apps" => {
-                config.apps = map_of(key, value, warnings);
-                config.apps.retain(|id, _| {
-                    let general = policy::is_general_app(id);
-                    if general {
-                        warnings.push(format!(
-                            "config.json: ignoring routing.apps \"{id}\": a general-purpose app's captures are about anything"
-                        ));
-                    }
-                    !general
-                });
-            }
+            "apps" => config.apps = map_of(key, value, warnings),
             "terminals" => config.terminals = map_of(key, value, warnings),
             "servers" => config.servers = map_of(key, value, warnings),
             "aliases" => config.aliases = map_of(key, value, warnings),
@@ -527,15 +518,35 @@ mod tests {
             config.sites.into_iter().collect::<Vec<_>>(),
             vec![("https://a.example".to_owned(), "~/a".to_owned())]
         );
-        assert_eq!(config.apps.len(), 1, "general-purpose apps are dropped");
+        assert_eq!(
+            config.apps.len(),
+            2,
+            "explicit app rules are kept, even for a browser"
+        );
+        // The browser's rule survives a load and is enforced.
+        assert_eq!(
+            config.apps.get("com.apple.Safari").map(String::as_str),
+            Some("~/x")
+        );
         assert_eq!(config.delivery, DeliveryMode::Steer);
         assert_eq!(config.agent_host.as_deref(), Some("studio"));
         assert!(config.smart_routing && !config.jev_routing);
-        assert_eq!(warnings.len(), 5, "{warnings:#?}");
+        assert_eq!(warnings.len(), 4, "{warnings:#?}");
         let config = parse_scrawl_config(r#"{"routing": 3, "autoSend": false}"#);
         assert!(!config.send_captures);
         assert_eq!(config.auto_send, AutoSend::Rules);
         assert_eq!(parse_scrawl_config("not json"), RouterConfig::default());
+    }
+
+    #[test]
+    fn weighing_is_on_by_default_but_jev_is_not() {
+        let config = RouterConfig::default();
+        assert!(config.smart_routing, "weighed clues, not the port ladder");
+        assert!(!config.jev_routing, "Jev still needs opting in");
+        assert!(!config.jev_enabled());
+        // A saved Scrawl config without `experiments` keeps weighing on too.
+        let imported = parse_scrawl_config("{}");
+        assert!(imported.smart_routing && !imported.jev_routing);
     }
 
     #[test]
@@ -586,11 +597,12 @@ mod tests {
         assert_eq!(next.sites["https://a.example"], "~/a");
         assert!(next.refused_rules.is_empty(), "adding lifts the refusal");
         assert!(config.sites.is_empty(), "the original is untouched");
-        assert!(
-            config
-                .with_rule(RuleKind::App, "com.apple.Safari", "~/a")
-                .is_err()
-        );
+        // A general-purpose app is the user's to rule explicitly.
+        let ruled = config
+            .with_rule(RuleKind::App, "com.apple.Safari", "~/a")
+            .unwrap();
+        assert_eq!(ruled.apps["com.apple.Safari"], "~/a");
+        assert!(config.apps.is_empty(), "the original is untouched");
         let next = next.with_refused("com.example.tool").unwrap();
         assert_eq!(
             next.with_refused("com.example.tool").unwrap().refused_rules,

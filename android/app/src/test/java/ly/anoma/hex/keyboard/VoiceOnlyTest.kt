@@ -43,6 +43,14 @@ class VoiceOnlyTest {
         assertFalse(VoiceOnly.collapses(lab = true, collapsed = true, secure = true))
     }
 
+    // Labs › Keyboard › Open as the voice bar (#3578): only with both labs on does a showing start as the bar.
+    @Test fun theKeyboardOpensAsTheBarOnlyWithBothLabsOn() {
+        assertTrue(VoiceOnly.opensCollapsed(menuLab = true, firstLab = true))
+        assertFalse(VoiceOnly.opensCollapsed(menuLab = true, firstLab = false))
+        assertFalse(VoiceOnly.opensCollapsed(menuLab = false, firstLab = true))
+        assertFalse(VoiceOnly.opensCollapsed(menuLab = false, firstLab = false))
+    }
+
     // Labs › Dictate from Quick Settings, the other way to dictate without Hex as the keyboard.
     @Test fun theQuickSettingsSheetClosesOnceItsTextIsCopied() {
         // Android 13 and later show their own copied preview: the sheet closes at once.

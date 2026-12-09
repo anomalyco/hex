@@ -71,7 +71,12 @@ impl Presentation {
         use stage::Layer;
         if !stage.presence(Layer::Offer).shows() && !stage.presence(Layer::Pending).shows() {
             self.departure = None;
-            self.inherited = false;
+            // Windows keeps an offer-opened recording in its offer window while
+            // it records (see `panel.rs`), so only the drawn pill takes hits.
+            #[cfg(not(target_os = "windows"))]
+            {
+                self.inherited = false;
+            }
         }
     }
     pub(super) fn blocks_hover(&mut self, inside: bool) -> bool {

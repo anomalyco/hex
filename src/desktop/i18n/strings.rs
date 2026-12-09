@@ -254,6 +254,8 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     #[cfg(hex_capture)]
     ("Could not update Annotate:", ["Nie udało się zaktualizować Adnotacji:", "无法更新 Annotate：", "Annotate を更新できませんでした:", "Annotate konnte nicht aktualisiert werden:", "No se pudo actualizar Annotate:", "Не вдалося оновити Annotate:"]),
     #[cfg(hex_capture)]
+    ("Dictation model", ["Model dyktowania", "听写模型", "音声入力モデル", "Diktiermodell", "Modelo de dictado", "Модель диктування"]),
+    #[cfg(hex_capture)]
     ("Uses Hex's dictation model", ["Używa modelu dyktowania Hex", "使用 Hex 的听写模型", "Hex の音声入力モデルを使用", "Verwendet Hex' Diktiermodell", "Usa el modelo de dictado de Hex", "Використовує модель диктування Hex"]),
     #[cfg(hex_capture)]
     ("Apple's speech recognizer", ["Rozpoznawanie mowy Apple", "Apple 语音识别", "Apple の音声認識", "Apples Spracherkennung", "Reconocimiento de voz de Apple", "Розпізнавання мовлення Apple"]),
@@ -470,6 +472,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Default", ["Domyślny", "默认", "既定", "Standard", "Predeterminado", "Типово"]),
     ("Automatic", ["Automatyczny", "自动", "自動", "Automatisch", "Automático", "Автоматично"]),
     ("Version {}", ["Wersja {}", "版本 {}", "バージョン {}", "Version {}", "Versión {}", "Версія {}"]),
+    ("v{}", ["v{}", "v{}", "v{}", "v{}", "v{}", "v{}"]),
     ("Hold", ["Przytrzymaj", "按住", "押しながら", "Halte", "Mantén", "Утримувати"]),
     ("Activity", ["Aktywność", "活动", "アクティビティ", "Aktivität", "Actividad", "Активність"]),
     ("Voice commands", ["Polecenia głosowe", "语音命令", "音声コマンド", "Sprachbefehle", "Comandos de voz", "Голосові команди"]),
@@ -813,6 +816,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Local build · updates off", ["Lokalna kompilacja · aktualizacje wyłączone", "本地构建 · 更新已关闭", "ローカルビルド · 更新はオフ", "Lokaler Build · Updates aus", "Compilación local · actualizaciones desactivadas", "Локальна збірка · оновлення вимкнено"]),
     ("Updated from your source checkout", ["Aktualizowany z Twojej kopii źródeł", "通过你的源代码检出更新", "ソースのチェックアウトから更新します", "Wird aus deinem Quellcode-Checkout aktualisiert", "Se actualiza desde tu copia del código fuente", "Оновлюється з локальної копії вихідного коду"]),
     ("Quit Hex", ["Zakończ Hex", "退出 Hex", "Hex を終了", "Hex beenden", "Salir de Hex", "Вийти з Hex"]),
+    ("Built with OpenCode", ["Zbudowano z OpenCode", "使用 OpenCode 构建", "OpenCode で構築", "Mit OpenCode gebaut", "Creado con OpenCode", "Створено з OpenCode"]),
     ("Hex Dictation", ["Dyktowanie Hex", "Hex 听写", "Hex 音声入力", "Hex-Diktat", "Dictado de Hex", "Диктування Hex"]),
     ("Hex Dictation: recording", ["Dyktowanie Hex: nagrywanie", "Hex 听写：录音中", "Hex 音声入力: 録音中", "Hex-Diktat: Aufnahme", "Dictado de Hex: grabando", "Диктування Hex: запис"]),
     ("Hex Dictation: transcribing", ["Dyktowanie Hex: transkrypcja", "Hex 听写：转写中", "Hex 音声入力: 文字起こし中", "Hex-Diktat: transkribiert", "Dictado de Hex: transcribiendo", "Диктування Hex: розпізнавання"]),
@@ -890,7 +894,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Choosing it switches the language to {language}", ["Wybranie go przełączy język na: {language}", "选择后语言将切换为{language}", "選ぶと言語が{language}に切り替わります", "Bei Auswahl wechselt die Sprache zu {language}", "Al elegirlo, el idioma cambia a {language}", "Вибір змінить мову на {language}"]),
     ("It hears the language from the audio, not from your setting", ["Rozpoznaje język z dźwięku, a nie z ustawień", "它从音频中识别语言，而不是依据你的设置", "設定ではなく音声から言語を聞き分けます", "Es erkennt die Sprache am Ton, nicht an deiner Einstellung", "Detecta el idioma por el audio, no por tu ajuste", "Вона визначає мову за звуком, а не за налаштуванням"]),
     ("Writes while you talk, so the text is ready when you let go", ["Pisze, gdy mówisz, więc tekst jest gotowy, gdy puścisz", "边说边写，松开时文字已就绪", "話しながら書き起こすので、離した時には完成しています", "Schreibt mit, während du sprichst, also ist der Text beim Loslassen fertig", "Escribe mientras hablas, así el texto está listo al soltar", "Пише, поки ви говорите, тож текст готовий, щойно відпустите"]),
-    ("The fewest wrong words, in 14 languages. A big download", ["Najmniej błędnych słów, w 14 językach. Duży plik", "错词最少，支持 14 种语言。下载较大", "誤りが最も少なく、14 言語に対応。ダウンロードは大きめ", "Die wenigsten falschen Wörter, in 14 Sprachen. Ein großer Download", "Las menos palabras erróneas, en 14 idiomas. Una descarga grande", "Найменше хибних слів, 14 мов. Велике завантаження"]),
+    ("The 14-language Cohere model before Cohere 2.0. A big download", ["14-językowy model Cohere sprzed Cohere 2.0. Duży plik", "Cohere 2.0 之前的 14 语言 Cohere 模型。下载较大", "Cohere 2.0 以前の 14 言語対応 Cohere モデル。ダウンロードは大きめ", "Das 14-Sprachen-Cohere-Modell vor Cohere 2.0. Ein großer Download", "El modelo Cohere de 14 idiomas anterior a Cohere 2.0. Una descarga grande", "14-мовна модель Cohere до Cohere 2.0. Велике завантаження"]),
     ("Almost any language, and it reads your vocabulary", ["Prawie każdy język i czyta twoje słownictwo", "几乎支持所有语言，并读取你的词汇表", "ほぼすべての言語に対応し、語彙も読み取ります", "Fast jede Sprache, und es liest dein Vokabular", "Casi cualquier idioma, y lee tu vocabulario", "Майже будь-яка мова, і читає ваш словник"]),
     ("The English model before Parakeet Unified", ["Angielski model sprzed Parakeet Unified", "Parakeet Unified 之前的英语模型", "Parakeet Unified 以前の英語モデル", "Das englische Modell vor Parakeet Unified", "El modelo de inglés anterior a Parakeet Unified", "Англійська модель до Parakeet Unified"]),
     ("25 European languages, and it hears which one you speak", ["25 języków europejskich i sam rozpoznaje, którym mówisz", "25 种欧洲语言，并能听出你说的是哪种", "ヨーロッパの 25 言語に対応し、話している言語を聞き分けます", "25 europäische Sprachen, und es hört, welche du sprichst", "25 idiomas europeos, y reconoce cuál hablas", "25 європейських мов, і сама чує, якою ви говорите"]),

@@ -10,9 +10,31 @@ use super::PARAKEET_SAMPLE_RATE as SAMPLE_RATE;
 
 const RETENTION_ENV: &str = "HEX_RETAIN_DICTATION_AUDIO";
 
+/// Whether clips are being retained (`HEX_RETAIN_DICTATION_AUDIO`), so a
+/// caller can skip copying a clip nobody will keep.
+pub fn enabled() -> bool {
+    retention().is_some()
+}
+
 /// Retains a transcribed clip as `dictation-<ms>.wav`.
 pub fn persist(samples: &[f32]) {
     persist_kind(samples, Kind::Transcribed);
+}
+
+/// Retains a transcribed clip without making the caller wait: the copy and
+/// the WAV's encode and write happen on their own short-lived thread, so a
+/// submission never sits behind them. Ignored unless [`enabled`].
+pub fn persist_in_background(samples: &[f32]) {
+    if !enabled() {
+        return;
+    }
+    let samples = samples.to_vec();
+    // One named, short-lived thread per retained clip: retaining is an
+    // explicit developer opt-in (one clip per dictation), and the thread ends
+    // with its file.
+    let _ = std::thread::Builder::new()
+        .name("dictation-diagnostics".into())
+        .spawn(move || persist(&samples));
 }
 
 /// Retains a clip discarded as near-silent as `dictation-<ms>-near-silent.wav`,

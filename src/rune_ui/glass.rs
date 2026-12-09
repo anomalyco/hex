@@ -207,6 +207,12 @@ pub(crate) fn lift_for(height: f32) -> Lift {
     }
 }
 
+/// Runs `f` with the lab on, for a surface's own tests.
+#[cfg(test)]
+pub(crate) fn worn<R>(f: impl FnOnce() -> R) -> R {
+    tests::worn(f)
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -220,7 +226,7 @@ mod tests {
     }
 
     /// Runs `f` with the lab on, as far as the floating surfaces can tell.
-    fn worn<R>(f: impl FnOnce() -> R) -> R {
+    pub(super) fn worn<R>(f: impl FnOnce() -> R) -> R {
         WORN.set(true);
         let result = f();
         WORN.set(false);

@@ -833,6 +833,24 @@ pub struct ModelInfo {
     /// Hugging Face cache, used where it is).
     #[serde(default)]
     pub source: String,
+    /// Whether the model hears which language is spoken (it offers `auto`).
+    /// `null` for a found file Hex hasn't checked, or from an older Hex.
+    #[serde(default)]
+    pub supports_language_detection: Option<bool>,
+    /// Whether the selected language reaches transcription. `false` for
+    /// models that transcribe every language they know whatever is selected.
+    /// `null` for a found file Hex hasn't checked, or from an older Hex.
+    #[serde(default)]
+    pub accepts_language_hint: Option<bool>,
+    /// How many seconds of speech one second of transcription covers
+    /// (`~33x` → 33). `null` where Hex has no figure (imports, found files).
+    #[serde(default)]
+    pub realtime: Option<f32>,
+    /// The model file's architecture: `parakeet`, `whisper`, `qwen3_asr`,
+    /// `cohere_asr`, `cohere_v2`, `gigaam`, `sensevoice`, or
+    /// `granite_speech5_ctc`. `null` when Hex doesn't know it.
+    #[serde(default)]
+    pub architecture: Option<String>,
 }
 
 /// Every model `hex model` can name, with what this computer has installed.
@@ -845,18 +863,7 @@ pub fn model_infos(
     let found = found_models::scan();
     let mut infos: Vec<ModelInfo> = readiness::catalog_models(&selection.language)
         .into_iter()
-        .map(|model| ModelInfo {
-            id: model.id.as_str().into(),
-            name: model.name.into(),
-            languages: model.languages.into_iter().map(Into::into).collect(),
-            size: model.size,
-            installed: model.readiness.installed,
-            selected: model.id == selection.model,
-            streams: model.streams,
-            vocabulary: readiness::vocabulary_use_label(model.vocabulary).into(),
-            supports_recognition_hints: model.vocabulary == VocabularyUse::Prompt,
-            source: model.source,
-        })
+        .map(|model| listed_catalog_model(model, selection.model))
         .collect();
     // Compatible files that aren't catalog models and aren't in use yet:
     // `hex model use` takes their id and checks them in full first.
@@ -878,9 +885,39 @@ pub fn model_infos(
             vocabulary: readiness::vocabulary_use_label(vocabulary).into(),
             supports_recognition_hints: vocabulary == VocabularyUse::Prompt,
             source: format!("found: {} (not tested by Hex)", model.source()),
+            supports_language_detection: None,
+            accepts_language_hint: None,
+            realtime: None,
+            architecture: Some(model.architecture.clone()),
         });
     }
     infos
+}
+
+/// How `hex model list` shows one catalog or imported model; `selected` is
+/// the model dictation uses now.
+fn listed_catalog_model(
+    model: crate::transcription::readiness::CatalogModelInfo,
+    selected: crate::transcription::models::TranscriptionModelId,
+) -> ModelInfo {
+    use crate::transcription::models::VocabularyUse;
+    use crate::transcription::readiness;
+    ModelInfo {
+        id: model.id.as_str().into(),
+        name: model.name.into(),
+        languages: model.languages.into_iter().map(Into::into).collect(),
+        size: model.size,
+        installed: model.readiness.installed,
+        selected: model.id == selected,
+        streams: model.streams,
+        vocabulary: readiness::vocabulary_use_label(model.vocabulary).into(),
+        supports_recognition_hints: model.vocabulary == VocabularyUse::Prompt,
+        source: model.source,
+        supports_language_detection: Some(model.supports_language_detection),
+        accepts_language_hint: Some(model.accepts_language_hint),
+        realtime: model.realtime,
+        architecture: model.architecture.map(Into::into),
+    }
 }
 
 /// The selection `hex model use` or `install` asks for: a known, available
@@ -909,10 +946,21 @@ pub fn model_selection_in(
     use crate::labs::Feature;
     let policy = crate::policy::Policy::current();
     let labs = ModelLabs {
-        k_quants: Feature::KQuantModels.enabled_under(settings, policy),
+        k_quants: Feature::KQuantModels.enabled_under(settings, policy)
+            && crate::labs::k_quants_run_on(settings.transcription_device),
         parakeet_ultra: Feature::ParakeetUltra.enabled_under(settings, policy),
     };
     model_selection_where(settings, model, language, labs)
+}
+
+/// What an import with K-quant weights needs before it can be chosen.
+fn k_quant_requirement() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "its weights need Labs › Smaller model files: hex labs on k-quant-models"
+    } else {
+        "its weights need Labs › Smaller model files and the speech engine on the CPU: \
+         hex labs on k-quant-models && hex settings set transcription_device cpu"
+    }
 }
 
 /// The Labs that gate which models can be chosen.
@@ -984,18 +1032,15 @@ fn model_selection_where(
             ),
         ));
     }
-    // An import whose weights use the K quants runs only on macOS, with its
-    // Labs toggle on.
+    // An import whose weights use the K quants runs only with its Labs
+    // toggle on, and on Linux and Windows only on the CPU.
     if let Some(TranscriptionModelId::Custom(id)) = parsed
         && custom_models::uses_k_quants(id)
         && !k_quants
     {
         return Err(ControlError::new(
             "model-unavailable",
-            format!(
-                "`{model}` can't be used: its weights need Labs › Smaller model files on macOS: \
-                 hex labs on k-quant-models"
-            ),
+            format!("`{model}` can't be used: {}", k_quant_requirement()),
         ));
     }
     let id = parsed
@@ -1135,6 +1180,54 @@ pub fn memory_footprint() -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// A listing says what the language setting does, how fast the model is
+    /// and its family, under the CLI's snake_case names.
+    #[test]
+    fn a_model_listing_says_what_the_language_setting_does_how_fast_it_is_and_its_family() {
+        use crate::transcription::models::TranscriptionModelId;
+        let catalog = crate::transcription::readiness::catalog_models("en");
+        let listed = |id: TranscriptionModelId| {
+            let model = catalog
+                .iter()
+                .find(|model| model.id == id)
+                .expect("catalog model listed")
+                .clone();
+            let info = listed_catalog_model(model, id);
+            serde_json::to_value(info).unwrap()
+        };
+
+        // Parakeet v3 hears the language but transcribes whatever it hears.
+        let parakeet = listed(TranscriptionModelId::ParakeetV3);
+        assert_eq!(parakeet["supports_language_detection"], true);
+        assert_eq!(parakeet["accepts_language_hint"], false);
+        assert_eq!(parakeet["realtime"], 33.0);
+        assert_eq!(parakeet["architecture"], "parakeet");
+        assert_eq!(parakeet["selected"], true);
+
+        // Whisper hears the language and takes the one selected.
+        let whisper = listed(TranscriptionModelId::WhisperLargeV3Turbo);
+        assert_eq!(whisper["supports_language_detection"], true);
+        assert_eq!(whisper["accepts_language_hint"], true);
+        assert_eq!(whisper["realtime"], 19.0);
+        assert_eq!(whisper["architecture"], "whisper");
+    }
+
+    /// The newer fields are optional, so a reply from an older Hex still reads.
+    #[test]
+    fn a_model_listing_from_an_older_hex_reads_without_the_newer_fields() {
+        let info: ModelInfo = serde_json::from_value(serde_json::json!({
+            "id": "parakeet_v3", "name": "Parakeet", "languages": ["en"],
+            "size": "640 MB", "installed": true, "selected": true, "streams": false,
+            "vocabulary": "bias", "supports_recognition_hints": false,
+        }))
+        .unwrap();
+        assert_eq!(info.source, "");
+        assert_eq!(info.supports_language_detection, None);
+        assert_eq!(info.accepts_language_hint, None);
+        assert_eq!(info.realtime, None);
+        assert_eq!(info.architecture, None);
+    }
+
     /// A K-quant import can't be chosen while Labs › Smaller model files is
     /// off; an ordinary import is unaffected. The explicit flag keeps this off
     /// the process-wide switch.
@@ -1184,9 +1277,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "model-unavailable");
         assert!(
-            error
-                .message
-                .contains("Labs › Smaller model files on macOS"),
+            error.message.contains("Labs › Smaller model files"),
             "{}",
             error.message
         );
@@ -1210,29 +1301,34 @@ mod tests {
             crate::transcription::models::TranscriptionModelId::Custom(plain)
         );
         // `hex settings apply` turns the lab on and chooses these weights in
-        // one payload, while this process's own switch stays off (the lab is
-        // macOS only).
-        if cfg!(target_os = "macos") {
-            let rules = settings::ShortcutRules {
-                key_named: |name| Err(format!("no key {name}")),
-                rule: |_, _| Ok(()),
-            };
-            let payload = serde_json::json!({
-                "transcription.model": k_quant.as_str(),
-                "labs.k_quant_models": true,
-            });
-            let refused = serde_json::json!({ "transcription.model": k_quant.as_str() });
-            let error =
-                settings::apply_all(&settings, refused.as_object().unwrap(), &rules).unwrap_err();
-            assert_eq!(error.code, "model-unavailable");
-            let change =
-                settings::apply_all(&settings, payload.as_object().unwrap(), &rules).unwrap();
-            assert!(change.settings.labs.k_quant_models);
-            assert_eq!(
-                change.settings.transcription.model,
-                crate::transcription::models::TranscriptionModelId::Custom(k_quant)
-            );
-        }
+        // one payload, while this process's own switch stays off. On Linux
+        // and Windows they run only on the CPU, so the lab alone isn't enough
+        // there (#3590).
+        let rules = settings::ShortcutRules {
+            key_named: |name| Err(format!("no key {name}")),
+            rule: |_, _| Ok(()),
+        };
+        let apply = |payload: serde_json::Value| {
+            settings::apply_all(&settings, payload.as_object().unwrap(), &rules)
+        };
+        let refused = apply(serde_json::json!({ "transcription.model": k_quant.as_str() }));
+        assert_eq!(refused.unwrap_err().code, "model-unavailable");
+        let lab_only = apply(serde_json::json!({
+            "transcription.model": k_quant.as_str(),
+            "labs.k_quant_models": true,
+        }));
+        assert_eq!(lab_only.is_ok(), cfg!(target_os = "macos"));
+        let change = apply(serde_json::json!({
+            "transcription.model": k_quant.as_str(),
+            "labs.k_quant_models": true,
+            "transcription_device": "cpu",
+        }))
+        .unwrap();
+        assert!(change.settings.labs.k_quant_models);
+        assert_eq!(
+            change.settings.transcription.model,
+            crate::transcription::models::TranscriptionModelId::Custom(k_quant)
+        );
         crate::transcription::custom_models::remove(k_quant).unwrap();
         crate::transcription::custom_models::remove(plain).unwrap();
         crate::transcription::models::set_test_models_dir(None);

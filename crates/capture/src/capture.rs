@@ -2087,7 +2087,7 @@ mod tests {
         let frames = recording.frames;
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].t_ms, 42);
-        assert_eq!(frames[0].rgba, vec![1, 2, 3, 255]);
+        assert_eq!(frames[0].rgba.as_slice(), &[1, 2, 3, 255]);
         assert_eq!(
             recording.video.and_then(Movie::wait),
             Some((path.clone(), 120))

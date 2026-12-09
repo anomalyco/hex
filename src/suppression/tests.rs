@@ -23,6 +23,7 @@ fn test_tap_context(takes_escape: bool) -> (EventTapContext, mpsc::Receiver<Obse
             false,
             takes_escape,
             false,
+            false,
             None,
         ))),
         key_tap: AtomicPtr::new(ptr::null_mut()),
@@ -5314,21 +5315,24 @@ fn tap_policy_claims_nothing_during_programmatic_and_combines_escape_with_cancel
         key_code: Some(1),
     };
     assert_eq!(
-        TapPolicy::for_listener(false, false, false, None),
+        TapPolicy::for_listener(false, false, false, false, None),
         TapPolicy::None
     );
     // Programmatic capture claims neither Escape nor a cancel shortcut.
     assert_eq!(
-        TapPolicy::for_listener(true, true, true, Some(cancel)),
+        TapPolicy::for_listener(true, true, true, true, Some(cancel)),
         TapPolicy::None
     );
-    let both = TapPolicy::for_listener(false, true, false, Some(cancel));
+    let both = TapPolicy::for_listener(false, true, false, false, Some(cancel));
     assert!(both.takes_escape());
     assert_eq!(both.cancel(), Some(cancel));
-    let held_escape = TapPolicy::for_listener(false, false, true, None);
+    let held_escape = TapPolicy::for_listener(false, false, true, false, None);
     assert!(held_escape.takes_escape());
     assert_eq!(held_escape.cancel(), None);
-    let toggle_cancel = TapPolicy::for_listener(false, false, false, Some(cancel));
+    let yolo_escape = TapPolicy::for_listener(false, false, false, true, None);
+    assert!(yolo_escape.takes_escape());
+    assert_eq!(yolo_escape.cancel(), None);
+    let toggle_cancel = TapPolicy::for_listener(false, false, false, false, Some(cancel));
     assert!(!toggle_cancel.takes_escape());
     assert_eq!(toggle_cancel.cancel(), Some(cancel));
 }
@@ -5486,11 +5490,10 @@ fn a_switch_press_never_strands_a_capture() {
 }
 
 /// Labs › Middle mouse dictation's Escape on a hands-free capture follows
-/// Labs › Confirm long cancels like every other cancel: on a capture past
-/// the long-recording threshold, the first Escape asks and the second
-/// cancels.
+/// Confirm long cancels like every other cancel: on a capture past the
+/// long-recording threshold, the first Escape asks and the second cancels.
 #[test]
-fn escape_on_a_long_hands_free_capture_asks_first_with_confirm_long_cancels() {
+fn escape_on_a_long_hands_free_capture_asks_first() {
     let now = capture_time();
     let escape = InputEvent::Key {
         code: ESCAPE_KEY_CODE,
@@ -5500,7 +5503,6 @@ fn escape_on_a_long_hands_free_capture_asks_first_with_confirm_long_cancels() {
     let mut hotkey =
         DictationHotkey::new(now, false, crate::app_settings::RuntimeHotkey::default());
     hotkey.set_escape_cancels_lock(true);
-    hotkey.confirm_long_cancels = || true;
     assert!(hotkey.lock());
     let Some(started) = std::time::Instant::now()
         .checked_sub(crate::dictation::cancel_confirm::LONG_RECORDING + Duration::from_secs(1))

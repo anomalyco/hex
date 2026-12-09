@@ -85,5 +85,17 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+        <!-- Labs › Dictation › Speech recognizer for apps. Off in the manifest: the Labs switch enables it, so with the lab
+             off Android never lists Hex as a speech recognizer. Exported because any app may bind it through
+             SpeechRecognizer; it records only between an app's startListening and its result, stopListening or cancel,
+             for that app (its attribution), which must hold the microphone permission too. -->
+        <service android:name=".HexRecognitionService" android:exported="true" android:enabled="false"
+            android:label="@string/app_name" tools:ignore="ExportedService">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data android:name="android.speech" android:resource="@xml/recognition_service" />
+        </service>
     </application>
 </manifest>

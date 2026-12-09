@@ -24,6 +24,14 @@
 //! rare lines (streak start/end, a cancel, an ignored Escape, a heal).
 //! The back-off and pending lines are process-wide; `install` resets them
 //! for a restarted listener.
+//!
+//! A streak's first line names the app in front, whether it runs elevated,
+//! and how long the hooks have been silent, so a log tells an elevated
+//! window apart from a hook Windows dropped. While a window whose token
+//! says elevated is in front of a Hex that is not, the silence is Windows
+//! keeping its input from Hex (`foreground`): the tick logs that once and
+//! does not re-arm, since a fresh hook would hear nothing either. Any less
+//! certain case re-arms as before.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -34,6 +42,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     KillTimer, MSG, SPI_GETKEYBOARDDELAY, SetTimer, SystemParametersInfoW, WM_TIMER,
 };
 
+use super::foreground::{self, Foreground};
 use super::modifiers::{ModifierState, altgr_only, key_down};
 use super::rearm;
 use super::{CALLBACK_STATE, CallbackState, send_event};
@@ -80,11 +89,15 @@ static CANCEL_LOG: AtomicBool = AtomicBool::new(false);
 static ESCAPE_IGNORED_LOG: AtomicBool = AtomicBool::new(false);
 
 /// The silent re-arm streak: how long to wait since the last attempt, how
-/// many attempts succeeded, and the keyboard generation the last tick saw.
+/// many attempts succeeded and when the first did, whether an elevated
+/// window's silence was logged, and the keyboard generation the last tick
+/// saw.
 struct Backoff {
     last_rearm_ms: u32,
     wait_ms: u32,
     streak: u32,
+    streak_started_ms: u32,
+    blocked_noted: bool,
     seen_keyboard_generation: u32,
 }
 
@@ -96,6 +109,8 @@ impl Backoff {
             last_rearm_ms: 0,
             wait_ms: HOOK_SILENCE_MS,
             streak: 0,
+            streak_started_ms: 0,
+            blocked_noted: false,
             seen_keyboard_generation: 0,
         }
     }
@@ -115,9 +130,13 @@ impl Backoff {
             self.seen_keyboard_generation = keyboard_generation;
             self.last_rearm_ms = 0;
             self.wait_ms = HOOK_SILENCE_MS;
+            self.blocked_noted = false;
             let rearms = std::mem::take(&mut self.streak);
             if rearms > 1 {
-                return Decision::StreakEnded { rearms };
+                return Decision::StreakEnded {
+                    rearms,
+                    streak_ms: now_ms.wrapping_sub(self.streak_started_ms),
+                };
             }
         }
         let Some(session_last_ms) = session_last_ms else {
@@ -142,9 +161,20 @@ impl Backoff {
         }
     }
 
-    /// A silent re-arm was installed, so it counts toward its streak.
-    fn rearmed(&mut self) {
+    /// A silent re-arm was installed at `now_ms`, so it counts toward its
+    /// streak.
+    fn rearmed(&mut self, now_ms: u32) {
+        if self.streak == 0 {
+            self.streak_started_ms = now_ms;
+        }
         self.streak += 1;
+    }
+
+    /// A re-arm was skipped for an elevated window: `true`
+    /// the first time until the keyboard hook hears input again, so the tick
+    /// logs it once.
+    fn note_blocked(&mut self) -> bool {
+        !std::mem::replace(&mut self.blocked_noted, true)
     }
 }
 
@@ -156,9 +186,11 @@ enum Decision {
     Rearm {
         first: bool,
     },
-    /// The keyboard hook saw input again after a longer silent streak.
+    /// The keyboard hook saw input again after a longer silent streak,
+    /// `streak_ms` after its first re-arm.
     StreakEnded {
         rearms: u32,
+        streak_ms: u32,
     },
 }
 
@@ -238,25 +270,69 @@ fn tick() {
     };
     match decision {
         Decision::Idle => {}
-        Decision::Rearm { first } => {
-            if rearm::rearm_after_silence() {
-                if first {
-                    tracing::info!(
-                        "input was reaching the session but not Hex's low-level hooks; re-armed them"
-                    );
-                }
-                BACKOFF
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .rearmed();
-            }
-        }
-        Decision::StreakEnded { rearms } => {
-            tracing::info!(rearms, "input is reaching Hex's keyboard hook again");
+        Decision::Rearm { first } => rearm_silent(now, hook_last, first),
+        Decision::StreakEnded { rearms, streak_ms } => {
+            tracing::info!(
+                rearms,
+                streak_ms,
+                "input is reaching Hex's keyboard hook again"
+            );
         }
     }
     heal_stale_chord(now, keyboard_quiet_threshold());
     flush_logs();
+}
+
+/// Re-arms the hooks the session's input stopped reaching, unless an
+/// elevated window is in front of a Hex that is not: Windows keeps its input
+/// from every hook Hex installs, and the next foreground change re-arms
+/// them anyway. A streak's first line says what was in front; none of
+/// these lines run under `BACKOFF`.
+fn rearm_silent(now_ms: u32, hook_last_ms: u32, first: bool) {
+    let in_front = Foreground::read();
+    let app = in_front.app.as_deref().unwrap_or("none");
+    let elevated = in_front.elevation.label();
+    let hooks_silent_ms = silence_since(now_ms, hook_last_ms);
+    let keyboard_silent_ms = silence_since(now_ms, LAST_KEYBOARD_EVENT_MS.load(Ordering::Relaxed));
+    if foreground::blocks_hooks(in_front.elevation, foreground::hex_elevation()) {
+        let note = BACKOFF
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .note_blocked();
+        if note {
+            tracing::info!(
+                app,
+                elevated,
+                hooks_silent_ms,
+                keyboard_silent_ms,
+                "input is going to an elevated window, which Windows hides from Hex's hooks; not re-arming"
+            );
+        }
+        return;
+    }
+    if !rearm::rearm_after_silence() {
+        return;
+    }
+    if first {
+        tracing::info!(
+            app,
+            elevated,
+            hooks_silent_ms,
+            keyboard_silent_ms,
+            "input was reaching the session but not Hex's low-level hooks; re-armed them"
+        );
+    }
+    BACKOFF
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .rearmed(now_ms);
+}
+
+/// How long a hook has been silent since its last stamp, or `None` (left
+/// out of the log) when it has heard nothing since launch: a zero stamp
+/// would read as the whole uptime.
+fn silence_since(now_ms: u32, last_ms: u32) -> Option<u32> {
+    (last_ms != 0).then(|| now_ms.wrapping_sub(last_ms))
 }
 
 /// Writes the lines the hook path only recorded, with no callback state held.
@@ -457,7 +533,7 @@ mod tests {
             tick(&mut backoff, start, 0),
             Decision::Rearm { first: true }
         );
-        backoff.rearmed();
+        backoff.rearmed(start);
         // A mouse-only stamp leaves the keyboard generation alone, so the
         // wait stays doubled and the streak does not end.
         assert_eq!(tick(&mut backoff, start + 1_000, 0), Decision::Idle);
@@ -466,19 +542,23 @@ mod tests {
             tick(&mut backoff, start + 6_000, 0),
             Decision::Rearm { first: false }
         );
-        backoff.rearmed();
+        backoff.rearmed(start + 6_000);
         // Still silent, the second wait has doubled again.
         assert_eq!(tick(&mut backoff, start + 17_000, 0), Decision::Idle);
         assert_eq!(
             tick(&mut backoff, start + 18_000, 0),
             Decision::Rearm { first: false }
         );
-        backoff.rearmed();
-        // A keyboard event ends the streak with its count and resets the
-        // wait: the next silent tick re-arms at the base silence again.
+        backoff.rearmed(start + 18_000);
+        // A keyboard event ends the streak with its count and how long it
+        // ran from its first re-arm, and resets the wait: the next silent
+        // tick re-arms at the base silence again.
         assert_eq!(
             tick(&mut backoff, start + 19_000, 1),
-            Decision::StreakEnded { rearms: 3 }
+            Decision::StreakEnded {
+                rearms: 3,
+                streak_ms: 19_000,
+            }
         );
         assert_eq!(
             tick(&mut backoff, start + 22_000, 1),
@@ -493,12 +573,32 @@ mod tests {
             backoff.on_tick(10_000, 0, Some(9_500), 0, false),
             Decision::Rearm { first: true }
         );
-        backoff.rearmed();
+        backoff.rearmed(10_000);
         assert_eq!(
             backoff.on_tick(11_000, 1, Some(10_500), 10_900, false),
             Decision::Idle,
             "one re-arm already logged when it happened"
         );
+    }
+
+    #[test]
+    fn an_elevated_window_is_noted_once_until_the_keyboard_is_heard() {
+        let mut backoff = Backoff::new();
+        assert!(backoff.note_blocked());
+        assert!(!backoff.note_blocked(), "a long admin session logs once");
+        // The keyboard hook hears a key again: the next block is new.
+        assert_eq!(
+            backoff.on_tick(10_000, 1, Some(9_500), 9_900, false),
+            Decision::Idle
+        );
+        assert!(backoff.note_blocked());
+    }
+
+    #[test]
+    fn a_hook_never_heard_has_no_silence_to_log() {
+        assert_eq!(silence_since(50_000, 0), None);
+        assert_eq!(silence_since(50_000, 45_000), Some(5_000));
+        assert_eq!(silence_since(100, u32::MAX - 99), Some(200));
     }
 
     #[test]

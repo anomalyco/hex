@@ -24,6 +24,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Separate notes file", ["Osobny plik notatek", "单独的笔记文件", "ノート専用ファイル", "Eigene Notizendatei", "Archivo de notas aparte", "Окремий файл нотаток"]),
     ("Save notes in a separate file beside the transcript", ["Zapisuj notatki w osobnym pliku obok transkrypcji", "将笔记保存在转写旁边的单独文件中", "ノートを文字起こしの隣に別ファイルで保存", "Speichert Notizen in einer eigenen Datei neben dem Transkript", "Guarda las notas en un archivo aparte junto a la transcripción", "Зберігає нотатки в окремому файлі поруч із розшифровкою"]),
     ("Recording failed.", ["Nagrywanie nie powiodło się.", "录音失败。", "録音に失敗しました。", "Aufnahme fehlgeschlagen.", "La grabación falló.", "Не вдалося записати аудіо."]),
+    ("Meeting could not be transcribed. Your audio is saved.", ["Nie udało się transkrybować spotkania. Twoje audio zostało zapisane.", "无法转写会议。你的音频已保存。", "会議を文字起こしできませんでした。音声は保存されています。", "Die Besprechung konnte nicht transkribiert werden. Dein Audio ist gespeichert.", "No se pudo transcribir la reunión. Tu audio está guardado.", "Не вдалося розшифрувати зустріч. Ваше аудіо збережено."]),
     ("Couldn't record", ["Nie udało się nagrać", "无法录制", "録音できませんでした", "Aufnahme fehlgeschlagen", "No se pudo grabar", "Не вдалося записати"]),
     ("Microphone is silent", ["Mikrofon milczy", "麦克风没有声音", "マイクが無音です", "Mikrofon ist stumm", "El micrófono está en silencio", "Мікрофон мовчить"]),
     ("Started automatically", ["Rozpoczęto automatycznie", "已自动开始", "自動で開始", "Automatisch gestartet", "Iniciada automáticamente", "Розпочато автоматично"]),

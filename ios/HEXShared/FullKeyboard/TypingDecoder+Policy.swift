@@ -11,6 +11,27 @@ extension TypingDecoder {
         }
     }
 
+    /// Whether every tap of `word` lands nearer its own geometric key centre than any other
+    /// key's and within `maxPitch` normalised key pitches of that centre.
+    static func arePrecise(_ taps: [CGPoint], on word: String, keys: Keys, maxPitch: Double) -> Bool {
+        guard !taps.isEmpty, taps.count == word.count, keys.pitch.width > 0, keys.pitch.height > 0 else { return false }
+        let limitSq = maxPitch * maxPitch
+        let pw = Double(keys.pitch.width), ph = Double(keys.pitch.height)
+        for (tap, letter) in zip(taps, word.lowercased()) {
+            guard let center = keys.centres[letter] else { return false }
+            let dx = Double(tap.x - center.x) / pw
+            let dy = Double(tap.y - center.y) / ph
+            let distSq = dx * dx + dy * dy
+            guard distSq <= limitSq else { return false }
+            for (other, otherCenter) in keys.centres where other != letter {
+                let odx = Double(tap.x - otherCenter.x) / pw
+                let ody = Double(tap.y - otherCenter.y) / ph
+                if odx * odx + ody * ody <= distSq { return false }
+            }
+        }
+        return true
+    }
+
     /// Keep the seven-nat wall except for a single spatially ambiguous substitution with
     /// strong explicit left context. Edits, short words, unknown pairs and exact taps keep it.
     func contextualMargin(

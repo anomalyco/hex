@@ -147,7 +147,6 @@ define_features! {
     VoiceFilter => app(experimental.hex_microphone), "voice-filter", Dictation, Dev, MACOS_LINUX, 20261030;
     LiveText => labs(live_text), "live-text", Dictation, Everyone, EVERY, 20261030;
     FasterLiveText => labs(faster_live_text), "faster-live-text", Dictation, Everyone, EVERY, 20261120;
-    FailureNotices => labs(failure_notices), "failure-notices", Dictation, Everyone, EVERY, 20261107;
     LiveTyping => labs(live_typing), "live-typing", Dictation, Everyone, LINUX, 20261107;
     TerminalPaste => app(paste_with_shift), "terminal-paste", Output, Everyone, WINDOWS, 20261030;
     KeyboardModelSwitching => app(keyboard_model_switching.enabled), "keyboard-model-switching", Models, Everyone, EVERY, 20261030;
@@ -182,7 +181,7 @@ define_features! {
     SkipPauses => labs(skip_pauses), "skip-pauses", Dictation, Everyone, WINDOWS_LINUX, 20261101;
     OutputFixes => labs(output_fixes), "output-fixes", Output, Everyone, EVERY, 20261102;
     ModelInPlace => labs(model_in_place), "model-in-place", Models, Everyone, EVERY, 20261102;
-    KQuantModels => labs(k_quant_models), "k-quant-models", Models, Everyone, MACOS, 20261113;
+    KQuantModels => labs(k_quant_models), "k-quant-models", Models, Everyone, EVERY, 20261113;
     PickerDownloaded => labs(picker_downloaded), "picker-downloaded", Models, Everyone, EVERY, 20261102;
     SectionKeyAlone => labs(section_key_alone), "section-key", Shortcuts, Everyone, MACOS_LINUX, 20261102;
     MicrophoneKeyAlone => labs(microphone_key), "microphone-key", Shortcuts, Everyone, MACOS, 20261115;
@@ -216,7 +215,6 @@ define_features! {
     ApiTimestamps => labs(api_timestamps), "api-timestamps", Output, Everyone, EVERY, 20261110;
     SpeakersOnly => labs(speakers_only), "speakers-only", Dictation, Everyone, EVERY, 20261109;
     CalendarMenu => labs(calendar_menu), "calendar-menu", Meetings, Everyone, MACOS, 20261114;
-    CalendarSelectAll => labs(calendar_bulk_select), "calendar-select-all", Meetings, Everyone, MACOS, 20261118;
     MoreDictationShortcuts => labs(more_dictation_shortcuts), "more-dictation-shortcuts", Shortcuts, Everyone, MACOS, 20261109;
     PauseMenu => labs(pause_menu), "pause-menu", Shortcuts, Everyone, MACOS, 20261110;
     VoicePrompt => labs(voice_prompt), "voice-prompt", Output, Everyone, EVERY, 20261112, extra: ["labs.voice_prompt_phrase"];
@@ -246,10 +244,8 @@ define_features! {
     StopAnyCallRecording => labs(stop_any_call_recording), "stop-any-call-recording", Meetings, Everyone, EVERY, 20261123;
     ClipboardPhrase => labs(clipboard_phrase), "clipboard-phrase", Output, Everyone, EVERY, 20261124, extra: ["labs.clipboard_phrase_text"];
     MeetingMicrophoneMute => labs(meeting_microphone_mute), "meeting-microphone-mute", Meetings, Everyone, MACOS, 20261124;
-    MeetingIndicatorDisplay => labs(meeting_indicator_display), "meeting-indicator-display", Meetings, Everyone, MACOS_WINDOWS, 20261124;
     MeetingAudioSource => labs(meeting_audio_source), "meeting-audio-source", Meetings, Everyone, EVERY, 20261124, extra: ["labs.meeting_audio_source_choice"];
     MeetingApiStatus => labs(meeting_api_status), "meeting-api-status", Meetings, Everyone, EVERY, 20261204;
-    ConfirmLongCancels => labs(confirm_long_cancels), "confirm-long-cancels", Dictation, Everyone, EVERY, 20261125;
     MiddleMouseDictation => labs(middle_mouse_dictation), "middle-mouse-dictation", Shortcuts, Everyone, MACOS, 20261125;
     ScreenshotAutoClose => labs(screenshot_auto_close), "screenshot-auto-close", Annotate, Everyone, MACOS, 20261130;
     HideMeetingMenuBarTimer => labs(hide_meeting_menu_bar_timer), "hide-meeting-menu-bar-timer", Meetings, Everyone, MACOS, 20261130;
@@ -266,6 +262,8 @@ define_features! {
     AirPodsDirectCapture => labs(airpods_direct_capture), "airpods-direct-capture", Dictation, Everyone, LINUX, 20261203;
     AirpodsStereo => labs(airpods_stereo), "airpods-stereo", Dictation, Everyone, MACOS, 20261204;
     MeetingLifecycleEvents => labs(meeting_lifecycle_events), "meeting-lifecycle-events", Meetings, Everyone, EVERY, 20261204;
+    HorizonTyping => labs(horizon_typing), "horizon-typing", Output, Everyone, MACOS, 20261208;
+    CohereSpellings => labs(cohere_spellings), "cohere-spellings", Dictation, Everyone, EVERY, 20261209;
 }
 
 impl Feature {

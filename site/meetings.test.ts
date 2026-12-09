@@ -32,6 +32,32 @@ test("the committed page carries no session id or social tags of its own", () =>
   expect(stripHead(html)).toBe(html)
 })
 
+test("stripHead drops capture markers whatever their quotes or attribute order", () => {
+  const markers = [
+    `<meta name="opencode-session" content="ses_abc123">`,
+    `<meta content='ses_abc123' name='opencode-session'>`,
+    `<META CONTENT=ses_abc123 NAME=opencode-session>`,
+    `<meta content="opencode:ses_abc123" name="hex-target" />`,
+    `<meta property='og:title' content='Hex Meetings'>`,
+    `<meta name=twitter:card content=summary_large_image>`,
+    `<link href="/hex/meetings/" rel="canonical">`,
+  ]
+  for (const marker of markers) expect(stripHead(`<head>\n${marker}\n</head>`)).toBe("<head>\n</head>")
+  const kept = `<meta name="description" content="Local transcripts">`
+  expect(stripHead(`<head>\n${kept}\n</head>`)).toBe(`<head>\n${kept}\n</head>`)
+})
+
+test("nothing shipped carries a capture session id or a dev page target", () => {
+  const root = new URL("./public/", import.meta.url).pathname
+  for (const file of new Bun.Glob("**/*.{html,js,mjs,css,json}").scanSync({ cwd: root })) {
+    const text = readFileSync(join(root, file), "utf8")
+    // HTML markers are stripped at import; a marker anywhere else is a leak too.
+    const checked = file.endsWith(".html") ? stripHead(text) : text
+    expect(checked).not.toMatch(/ses_[A-Za-z0-9_]{6,}/)
+    expect(checked.toLowerCase()).not.toContain("hex-target")
+  }
+})
+
 test("the build writes the canonical address and the card for its origin", () => {
   const head = meetingsHead("https://anoma.ly/hex")
   expect(head).toContain('<link rel="canonical" href="https://anoma.ly/hex/meetings/">')

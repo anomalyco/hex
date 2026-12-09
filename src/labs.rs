@@ -430,7 +430,6 @@ pub fn active_names(settings: &AppSettings) -> Vec<String> {
 pub fn log_launch() {
     tracing::info!(
         live_text = live_text(),
-        failure_notices = failure_notices(),
         live_typing = live_typing(),
         live_chapters = crate::app_settings::meeting_live_chapters(),
         speaker_names = crate::app_settings::meeting_speaker_names(),
@@ -441,7 +440,6 @@ pub fn log_launch() {
         cursor_context = cursor_context(),
         copy_dictation_audio = copy_dictation_audio(),
         hold_through_keys = hold_through_keys(),
-        confirm_long_cancels = confirm_long_cancels(),
         "labs"
     );
 }
@@ -477,6 +475,10 @@ mod tests {
             "live-chapters",
             "transcript-edits",
             "meeting-import",
+            "failure-notices",
+            "confirm-long-cancels",
+            "meeting-indicator-display",
+            "calendar-select-all",
         ] {
             let error = resolve(name, |_| true).unwrap_err().to_string();
             assert!(error.contains("graduated"), "{name}: {error}");
@@ -748,25 +750,6 @@ mod tests {
     }
 
     #[test]
-    fn the_meeting_indicator_display_lab_is_a_desktop_meetings_lab_off_by_default() {
-        let feature = Feature::MeetingIndicatorDisplay;
-        assert_eq!(feature.name(), "meeting-indicator-display");
-        assert_eq!(feature.group(), Group::Meetings);
-        assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows]);
-        assert_eq!(feature.added(), 20261124);
-        assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(
-            feature.on_this_os(),
-            cfg!(any(target_os = "macos", target_os = "windows"))
-        );
-        assert_eq!(
-            Feature::from_name("meeting-indicator-display"),
-            Some(feature)
-        );
-    }
-
-    #[test]
     fn the_choose_meeting_audio_lab_ships_on_every_os_and_is_off_by_default() {
         let feature = Feature::MeetingAudioSource;
         assert_eq!(feature.name(), "meeting-audio-source");
@@ -833,6 +816,42 @@ mod tests {
         assert_eq!(Feature::from_name("airpods-stereo"), Some(feature));
         assert_eq!(
             Feature::for_settings_key("labs.airpods_stereo"),
+            Some(feature)
+        );
+    }
+
+    #[test]
+    fn the_horizon_typing_lab_is_a_macos_output_lab_off_by_default() {
+        let feature = Feature::HorizonTyping;
+        assert_eq!(feature.name(), "horizon-typing");
+        assert_eq!(feature.settings_key(), "labs.horizon_typing");
+        assert_eq!(feature.title(), "Type into Omnissa Horizon");
+        assert_eq!(feature.group(), Group::Output);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261208);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(Feature::from_name("horizon-typing"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.horizon_typing"),
+            Some(feature)
+        );
+    }
+
+    #[test]
+    fn the_cohere_spellings_lab_is_a_dictation_lab_on_every_os_off_by_default() {
+        let feature = Feature::CohereSpellings;
+        assert_eq!(feature.name(), "cohere-spellings");
+        assert_eq!(feature.settings_key(), "labs.cohere_spellings");
+        assert_eq!(feature.title(), "Vocabulary for Cohere 2");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
+        assert_eq!(
+            Feature::for_settings_key("labs.cohere_spellings"),
             Some(feature)
         );
     }

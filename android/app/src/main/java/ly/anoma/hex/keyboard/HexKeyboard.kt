@@ -109,6 +109,8 @@ class HexKeyboard : InputMethodService() {
         VoiceOnly.collapses(feedback.voiceBarFromMenu, collapsed, engine.secure) -> true
         else -> null
     }
+    /** Whether a new showing starts as the collapsed bar (Labs › Keyboard › Open as the voice bar). */
+    private fun opensCollapsed() = VoiceOnly.opensCollapsed(feedback.voiceBarFromMenu, feedback.voiceBarFirst)
     private lateinit var capture: MicCapture
     /** The field dictations are spoken in, so a text only ever goes back into its own. */
     private val field = DictationField()
@@ -159,7 +161,9 @@ class HexKeyboard : InputMethodService() {
         if (key == TypingPreferences.KEYBOARD_TOOLS) { engine.keyboardToolsChanged(); watchClipboard() }
         if (key == TypingPreferences.TOOLS_BETWEEN_WORDS) engine.keyboardToolsChanged()
         if (key == TypingPreferences.VOICE_ONLY) modeChanged()
-        if (key == TypingPreferences.VOICE_BAR_FROM_MENU) { collapsed = false; modeChanged(keepDictation = true) }
+        if (key == TypingPreferences.VOICE_BAR_FROM_MENU || key == TypingPreferences.VOICE_BAR_FIRST) {
+            collapsed = opensCollapsed(); modeChanged(keepDictation = true)
+        }
         if (key == TypingPreferences.PASSWORD_MANAGER_SUGGESTIONS) clearInline()
         if (key == TypingPreferences.HEIGHT) resize()
         if (key == TypingPreferences.ADAPTIVE_TOUCH) engine.adaptiveTouchChanged()
@@ -254,6 +258,7 @@ class HexKeyboard : InputMethodService() {
             insert = ::commitSpeech)
         // The lab off is the keyboard it always was: never touch the system's subtype list for it.
         if (feedback.voiceOnly) VoiceOnly.setEnabled(this, true)
+        collapsed = opensCollapsed()
         clipKeeper.sync()
         ClipboardHistory.changed = { expiry.post(expire) }
         expireClips()
@@ -739,8 +744,9 @@ class HexKeyboard : InputMethodService() {
         field.finished(); fieldPackage = null; fieldId = 0
         leaveEditor(fieldGone = true); inField = false; super.onFinishInput()
     }
-    // The keyboard dismissed: the next showing has its keys again (Labs › Keyboard › Voice bar from the Hex menu).
-    override fun onWindowHidden() { leaveEditor(fieldGone = false); collapsed = false; super.onWindowHidden() }
+    // The keyboard dismissed: the next showing has its keys again (Labs › Keyboard › Voice bar from the Hex menu), or
+    // the bar with Labs › Keyboard › Open as the voice bar on.
+    override fun onWindowHidden() { leaveEditor(fieldGone = false); collapsed = opensCollapsed(); super.onWindowHidden() }
     // The speech model is a few hundred MB while loaded; give it back on memory pressure or background/hidden trim
     // (Android 14+ delivers TRIM_MEMORY_UI_HIDDEN and TRIM_MEMORY_BACKGROUND rather than RUNNING_*).
     override fun onTrimMemory(level: Int) {

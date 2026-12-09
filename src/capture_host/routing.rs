@@ -41,7 +41,7 @@ pub use rule_match::{AutoSendBy, RuleMatch};
 #[cfg(test)]
 use send::{AUTH_REFUSED, FILES_UNSEEN, send_why};
 use send::{
-    Clock, DeliverOutcome, PickAction, SavedRule, SendState, Sent, UndoPlan, deliver,
+    Clock, DeliverOutcome, PickAction, SavedRule, SendCancel, SendState, Sent, UndoPlan, deliver,
     delivery_kind, describe, unreachable_why,
 };
 
@@ -54,14 +54,19 @@ const RETRY_EVERY: Duration = Duration::from_secs(15);
 /// How long taking back a send may wait on OpenCode.
 const UNDO_DEADLINE: Duration = Duration::from_secs(10);
 /// How long a rule's send waits for Undo before it goes. The capsule's
-/// Undo ring drains over this same time, from when the rule shows.
-pub const SEND_HOLD: Duration = Duration::from_millis(1500);
+/// Undo ring drains over this same time, from when the rule shows. Three
+/// seconds is deliberate: an auto-send must not fly past before the person
+/// can react.
+pub const SEND_HOLD: Duration = Duration::from_millis(3000);
 /// A held send resumes with at least this long left, so it never goes the
 /// instant the pointer leaves the capsule.
 const RESUME_LEFT: Duration = Duration::from_secs(1);
 /// A hold the capsule never ends (it closed under the pointer) lapses.
 const HOLD_MAX: Duration = Duration::from_secs(120);
 const QUEUE: usize = 64;
+/// How long a quit waits for room to queue its [`Job::Stop`]. The worker
+/// takes it as soon as it finishes the job in hand.
+const STOP_ENQUEUE_WAIT: Duration = Duration::from_millis(50);
 
 // ---------------------------------------------------------------------------
 // What views see.
@@ -77,7 +82,7 @@ pub struct CaptureRoute {
     /// always: true }` saves it.
     pub offer: Option<String>,
     /// Structured match scope for the post-send `Always…` configurator
-    /// (site subpath vs whole host, terminal folder, or non-general app).
+    /// (site subpath vs whole host, terminal folder, or app).
     pub rule_match: Option<RuleMatch>,
 }
 
@@ -216,6 +221,13 @@ pub fn router() -> Router {
     }
 }
 
+/// `hex annotate route --url`: what routing sees for a page, without a capture. Runs here
+/// so saved `routing.sites` rules and the `~/.portless` route table are read as Hex reads
+/// them.
+pub fn explain_url(url: &str) -> anyhow::Result<routing::UrlExplanation> {
+    router().run(|| routing::explain_url(url))
+}
+
 fn sends(config: &RouterConfig) -> bool {
     config.send_captures && !opencode_disabled()
 }
@@ -280,7 +292,30 @@ const LOOK_GRACE: Duration = Duration::from_secs(1);
 
 /// Starts looking, or `None` when captures aren't sent (`autoSend` off).
 pub(super) fn look(context: RouteContext) -> Option<Look> {
-    look_with(context, router(), look::Senses::default())
+    look_with(context, router(), senses())
+}
+
+/// The look's outside steps, with macOS reading the captured browser's Accessibility tree
+/// before AppleScript (no Automation prompt, and the captured process rather than whichever
+/// window is frontmost when the look runs).
+fn senses() -> look::Senses {
+    look::Senses {
+        tab: tab_url,
+        ..look::Senses::default()
+    }
+}
+
+fn tab_url(front: Option<&str>, target: Option<&str>, pid: Option<i32>) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if [front, target]
+        .into_iter()
+        .flatten()
+        .any(|id| routing::browser_kind(id).is_some())
+        && let Some(url) = pid.and_then(crate::accessibility::browser_url)
+    {
+        return Some(url);
+    }
+    routing::capture_url(front, target, pid)
 }
 
 fn look_with(context: RouteContext, router: Router, senses: look::Senses) -> Option<Look> {
@@ -355,6 +390,9 @@ pub(super) enum Job {
     /// Wakes `capture-route` when background preparation, delivery, or retry
     /// results are ready.
     Wake,
+    /// Ends `capture-route` for a quit, cancelling a rule still inside its
+    /// Undo countdown instead of sending it.
+    Stop,
 }
 
 /// The running host's route queue, for `hex capture send`, with the
@@ -421,15 +459,36 @@ impl Routes {
         send(&self.jobs, job)
     }
 
-    /// Ends the thread once its queue is empty and every other sender is gone.
+    /// Ends the thread: a [`Job::Stop`] reaches it even though it holds a
+    /// sender of its own queue, which a dropped sender alone never
+    /// disconnects.
     pub(super) fn stop(self, deadline: Instant) {
         let mut global = JOBS.lock().unwrap_or_else(|error| error.into_inner());
         if global.as_ref().is_some_and(|(id, _)| *id == self.id) {
             *global = None;
         }
         drop(global);
+        self.enqueue_stop();
         drop(self.jobs);
         super::join_by(self.thread, deadline, "capture-route");
+    }
+
+    /// Queues the stop without waiting on a full queue: shutdown must not
+    /// stall behind work whose answer is about to be thrown away.
+    fn enqueue_stop(&self) {
+        let give_up = Instant::now() + STOP_ENQUEUE_WAIT;
+        loop {
+            match self.jobs.try_send(Job::Stop) {
+                Ok(()) | Err(TrySendError::Disconnected(_)) => return,
+                Err(TrySendError::Full(_)) if Instant::now() < give_up => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(TrySendError::Full(_)) => {
+                    tracing::warn!("the capture router is behind; leaving it to its deadline");
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -546,6 +605,10 @@ impl Worker {
                 wait
             };
             match jobs.recv_timeout(wait) {
+                Ok(Job::Stop) => {
+                    self.stop();
+                    break;
+                }
                 Ok(job) => self.handle(job),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -572,7 +635,25 @@ impl Worker {
                 reply,
             } => self.handle_send_bundle(&bundle, to, always, reply),
             Job::Wake => {}
+            // `run` ends the loop on `Stop` before it reaches `handle`.
+            Job::Stop => {}
         }
+    }
+
+    /// Ends `capture-route` for a quit. A rule still inside its Undo
+    /// countdown is cancelled here and never sent: quitting must not deliver
+    /// behind the person's back. Dropping the worker's own queue sender lets
+    /// the channel finally disconnect.
+    fn stop(&mut self) {
+        for routed in self
+            .current
+            .iter_mut()
+            .chain(self.older.iter_mut().map(|(routed, _)| routed))
+        {
+            routed.send.cancel_scheduled();
+        }
+        self.pending = None;
+        self.wake = None;
     }
 
     fn drain_async_io(&mut self) {
@@ -593,8 +674,9 @@ impl Worker {
                     rule_spec,
                     outcome,
                     elapsed_ms,
+                    cancelled,
                 } => self.finish_delivery(
-                    id, &bundle, &dest, by_hand, rule_spec, None, outcome, elapsed_ms,
+                    id, &bundle, &dest, by_hand, rule_spec, None, *outcome, elapsed_ms, cancelled,
                 ),
                 IoCompleted::Undone {
                     bundle,
@@ -782,8 +864,24 @@ impl Worker {
         let bundle = current.bundle.clone();
         let router = current.router.clone();
         match current.send.begin_undo() {
-            UndoPlan::InFlight { id } => {
+            UndoPlan::InFlight {
+                id,
+                session,
+                to,
+                cancel,
+            } => {
+                // Queued right here, ahead of any send a later pick enqueues, and settled on
+                // the delivery thread, so `Undo(M1)` can never run after `Deliver(M2)`.
                 self.cancelled_sends.insert(id);
+                if let Some(io) = &self.async_io {
+                    io.send(IoRequest::UndoInFlight {
+                        router,
+                        bundle,
+                        session,
+                        to,
+                        cancel,
+                    });
+                }
                 self.correct(jev::Action::Cancel, "dismiss", None);
                 true
             }
@@ -825,14 +923,19 @@ impl Worker {
     ) {
         let next_state = match undone {
             Ok(report) if report.undone != Undone::Unfinished => {
+                // `outcome` names how: withdrawn, reverted, disowned (it joined work already
+                // running, so a short follow-up replaced it), or gone (nothing has it).
                 tracing::info!(
                     bundle = %bundle_name(bundle),
-                    undone = report.undone.label(),
+                    outcome = report.undone.label(),
                     "capture send taken back"
                 );
                 match report.undone {
-                    Undone::Withdrawn | Undone::Reverted | Undone::Disowned => SendState::TakenBack,
-                    Undone::Gone | Undone::TooOld | Undone::Unfinished => SendState::TooLate {
+                    Undone::Withdrawn | Undone::Reverted | Undone::Disowned | Undone::Gone => {
+                        SendState::TakenBack
+                    }
+                    // Past the window, or a revert that couldn't be finished: it's still there.
+                    Undone::TooOld | Undone::Unfinished => SendState::TooLate {
                         session,
                         to,
                         retry_undo: None,
@@ -881,11 +984,13 @@ impl Worker {
         let bundle = current.bundle.clone();
         let app = current.app.clone();
         if let Some(io) = &self.async_io {
+            let cancel = Arc::new(SendCancel::default());
             current.send = SendState::Sending {
                 id: send_id,
                 session: dest.session.clone(),
                 to: dest.title.clone(),
                 saved: pre_saved,
+                cancel: Arc::clone(&cancel),
             };
             self.publish();
             io.send(IoRequest::Deliver {
@@ -897,6 +1002,7 @@ impl Worker {
                 by_hand,
                 rule_spec,
                 forward: self.forward,
+                cancel,
             });
             return;
         }
@@ -905,13 +1011,14 @@ impl Worker {
             session: dest.session.clone(),
             to: dest.title.clone(),
             saved: None,
+            cancel: Arc::new(SendCancel::default()),
         };
         self.publish();
         let started = Instant::now();
         let outcome = deliver(&router, &bundle, &dest, app, self.forward);
         let elapsed_ms = started.elapsed().as_millis() as u64;
         self.finish_delivery(
-            send_id, &bundle, &dest, by_hand, rule_spec, pre_saved, outcome, elapsed_ms,
+            send_id, &bundle, &dest, by_hand, rule_spec, pre_saved, outcome, elapsed_ms, None,
         );
     }
 
@@ -926,14 +1033,11 @@ impl Worker {
         pre_saved: Option<SavedRule>,
         outcome: DeliverOutcome,
         elapsed_ms: u64,
+        // The undo `capture-deliver` already ran in place because this send was taken back
+        // while it was in flight.
+        cancelled: Option<anyhow::Result<scrawl_capture::UndoReport>>,
     ) {
         if self.cancelled_sends.remove(&send_id) {
-            let target_router = self
-                .current
-                .as_ref()
-                .filter(|c| c.bundle == bundle)
-                .map(|c| c.router.clone())
-                .unwrap_or_else(router);
             match outcome {
                 DeliverOutcome::Delivered {
                     session,
@@ -941,21 +1045,20 @@ impl Worker {
                     undo: Some(sent),
                     ..
                 } => {
-                    if let Some(io) = &self.async_io {
-                        io.send(IoRequest::Undo {
-                            router: target_router,
-                            bundle: bundle.to_path_buf(),
-                            session,
-                            to,
-                            sent,
-                        });
-                    } else {
-                        let res = target_router.undo(&sent.delivery_id, UNDO_DEADLINE);
-                        self.finish_undo(bundle, session, to, sent, res);
+                    // An inline undo settles it now; otherwise the queued take-back runs on
+                    // `capture-deliver` and reports through `finish_undo` itself.
+                    if let Some(undone) = cancelled {
+                        self.finish_undo(bundle, session, to, sent, undone);
                     }
                 }
                 DeliverOutcome::Queued { .. } => {
                     let _ = std::fs::remove_file(bundle.join(delivery::PENDING));
+                    let target_router = self
+                        .current
+                        .as_ref()
+                        .filter(|c| c.bundle == bundle)
+                        .map(|c| c.router.clone())
+                        .unwrap_or_else(router);
                     if let Some(q) = target_router.dirs().retries.as_deref() {
                         delivery::annotations::forget(q, bundle);
                     }
@@ -1902,19 +2005,19 @@ mod tests {
         fn no_sdk(_: &str) -> Option<routing::Registration> {
             None
         }
-        fn dev_server(port: u16) -> Option<PathBuf> {
-            (port == 4948).then(|| PathBuf::from("/p/board"))
+        fn dev_server(url: &routing::WebUrl) -> Option<PathBuf> {
+            (url.port == 4948).then(|| PathBuf::from("/p/board"))
         }
         fn no_terminal(_: &str, _: Option<i32>) -> Option<look::Pane> {
             None
         }
-        fn board_tab(_: Option<&str>, _: Option<&str>) -> Option<String> {
+        fn board_tab(_: Option<&str>, _: Option<&str>, _: Option<i32>) -> Option<String> {
             Some("https://board.example.com/cards".into())
         }
-        fn dev_tab(_: Option<&str>, _: Option<&str>) -> Option<String> {
+        fn dev_tab(_: Option<&str>, _: Option<&str>, _: Option<i32>) -> Option<String> {
             Some("http://127.0.0.1:4948/".into())
         }
-        fn no_tab(_: Option<&str>, _: Option<&str>) -> Option<String> {
+        fn no_tab(_: Option<&str>, _: Option<&str>, _: Option<i32>) -> Option<String> {
             None
         }
 
@@ -1947,7 +2050,9 @@ mod tests {
             }
         }
 
-        fn senses(tab: fn(Option<&str>, Option<&str>) -> Option<String>) -> look::Senses {
+        fn senses(
+            tab: fn(Option<&str>, Option<&str>, Option<i32>) -> Option<String>,
+        ) -> look::Senses {
             look::Senses {
                 hooks: Hooks {
                     sdk: no_sdk,
@@ -2089,6 +2194,262 @@ mod tests {
                 settle(&mut worker);
                 assert!(worker.current.as_ref().unwrap().sent_session().is_none());
             }
+        }
+
+        #[test]
+        fn the_saved_rule_hold_is_three_seconds() {
+            assert_eq!(
+                SEND_HOLD,
+                Duration::from_millis(3000),
+                "an auto-send must leave time to react"
+            );
+        }
+
+        /// A capture a saved rule has already answered, still inside its
+        /// `SEND_HOLD` countdown.
+        fn held_send(bundle: &Path) -> Routed {
+            let destination = Destination {
+                session: "ses_board".into(),
+                title: "BOARD".into(),
+                via: "rule".into(),
+                url: None,
+                directory: None,
+            };
+            Routed {
+                bundle: bundle.to_path_buf(),
+                router: router_with(|config| {
+                    config
+                        .apps
+                        .insert("com.example.board".into(), "ses_board".into());
+                }),
+                url: None,
+                app: None,
+                bundle_id: None,
+                rule: None,
+                rule_match: None,
+                pick_key: None,
+                candidates: vec![candidate("ses_board", "BOARD", 0)],
+                answer: RouteAnswer::Rule {
+                    to: RouteDest {
+                        session: "ses_board".into(),
+                        name: "BOARD".into(),
+                        why: "rule".into(),
+                        directory: None,
+                    },
+                    suggested: Vec::new(),
+                    recent: Vec::new(),
+                    site: None,
+                    by: AutoSendBy::Rule,
+                },
+                send: SendState::Scheduled {
+                    destination,
+                    clock: Clock::start(Instant::now()),
+                    saved: None,
+                },
+            }
+        }
+
+        /// A quit cancels the countdown and never delivers it, and the
+        /// worker's own queue sender goes so the channel can disconnect.
+        #[test]
+        fn stopping_cancels_a_held_rule_and_drops_the_workers_queue_sender() {
+            let mut worker = worker(SharedOutcomes::default());
+            let bundle = written("com.example.board");
+            worker.current = Some(held_send(&bundle));
+            let (jobs, _queued) = mpsc::sync_channel(1);
+            worker.wake = Some(jobs);
+            worker.stop();
+            assert!(worker.wake.is_none(), "the worker's own sender is dropped");
+            assert_eq!(
+                worker.current.as_ref().unwrap().send.delivery(),
+                Some(RouteDelivery::TakenBack),
+                "a quit never sends a rule it was holding"
+            );
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
+        }
+
+        /// The regression itself: `capture-route` held a sender of its own
+        /// queue, so dropping `Routes`' sender never disconnected it and every
+        /// quit waited out the two-second shutdown deadline.
+        #[test]
+        fn stopping_the_route_thread_is_quick_and_never_delivers() {
+            static DELIVERED: AtomicBool = AtomicBool::new(false);
+            fn never(_: &Path, _: &str) -> anyhow::Result<scrawl_capture::handoff::Posted> {
+                DELIVERED.store(true, Ordering::Relaxed);
+                Ok(scrawl_capture::handoff::Posted {
+                    message_id: Some("msg_test".into()),
+                    delivery: "queue".into(),
+                    was_idle: None,
+                })
+            }
+
+            let (jobs, queued) = mpsc::sync_channel(QUEUE);
+            let io = AsyncIo::start(jobs.clone()).expect("capture-deliver");
+            let bundle = written("com.example.board");
+            let mut routed = held_send(&bundle);
+            if let Some(clock) = routed.send.clock_mut() {
+                clock.expire_at(Instant::now() + Duration::from_millis(120));
+            }
+            let mut worker = Worker {
+                forward: never,
+                ..Worker::live(SharedOutcomes::default(), jobs.clone(), io)
+            };
+            worker.current = Some(routed);
+
+            let started = Instant::now();
+            let running = thread::spawn(move || worker.run(&queued));
+            // The rule is still held when the quit arrives.
+            thread::sleep(Duration::from_millis(20));
+            assert!(send(&jobs, Job::Stop), "the stop is queued");
+
+            while !running.is_finished() && started.elapsed() < Duration::from_secs(2) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(running.is_finished(), "capture-route never stopped");
+            running.join().expect("capture-route");
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(250),
+                "capture-route took {elapsed:?} to stop"
+            );
+            // Past the countdown it was holding: nothing may have gone out.
+            thread::sleep(Duration::from_millis(160));
+            assert!(
+                !DELIVERED.load(Ordering::Relaxed),
+                "a quit delivered a held rule"
+            );
+            assert!(
+                !send(&jobs, Job::Wake),
+                "the queue is closed with the thread"
+            );
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
+        }
+
+        /// `Routes` starts and stops at once rather than sitting out the
+        /// shutdown deadline it is given.
+        #[test]
+        fn stopping_routes_does_not_wait_out_the_shutdown_deadline() {
+            let routes = Routes::start(SharedOutcomes::default()).expect("capture-route");
+            let jobs = routes.jobs();
+            let started = Instant::now();
+            routes.stop(Instant::now() + Duration::from_secs(2));
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(250),
+                "capture-route took {elapsed:?} to stop"
+            );
+            assert!(
+                !send(&jobs, Job::Wake),
+                "an outstanding sender sees the queue close"
+            );
+        }
+
+        #[test]
+        fn undoing_an_in_flight_send_flags_it_for_the_delivery_thread() {
+            let cancel = Arc::new(SendCancel::default());
+            let mut send = SendState::Sending {
+                id: 7,
+                session: "ses_board".into(),
+                to: "BOARD".into(),
+                saved: None,
+                cancel: Arc::clone(&cancel),
+            };
+            let plan = send.begin_undo();
+            assert!(
+                matches!(plan, UndoPlan::InFlight { id: 7, .. }),
+                "an in-flight send is taken back where it is"
+            );
+            assert!(
+                cancel.taken_back(),
+                "capture-deliver must see it before pulling the next send"
+            );
+            assert!(matches!(send, SendState::TakenBack));
+        }
+
+        #[test]
+        fn a_send_opencode_says_is_gone_is_reported_taken_back() {
+            let outcomes = SharedOutcomes::default();
+            let mut worker = worker(outcomes.clone());
+            let bundle = written("com.brave.Browser");
+            lock(&outcomes).settle(bundle.clone(), CaptureEnd::Failed("test".into()));
+            let look = look_with(
+                RouteContext {
+                    front_bundle_id: Some("com.brave.Browser".into()),
+                    captured_bundle_id: Some("com.brave.Browser".into()),
+                    app_pid: None,
+                },
+                router_with(|_| {}),
+                senses(dev_tab),
+            )
+            .unwrap();
+            worker.written(bundle.clone(), look);
+            settle(&mut worker);
+            worker.current.as_mut().unwrap().send = SendState::TakenBack;
+            worker.finish_undo(
+                &bundle,
+                "ses_board".into(),
+                "BOARD".into(),
+                Sent {
+                    delivery_id: "dlv_gone".into(),
+                },
+                Ok(scrawl_capture::UndoReport {
+                    undone: Undone::Gone,
+                    session: Some("ses_board".into()),
+                    message_id: Some("msg_test".into()),
+                }),
+            );
+            let published = lock(&outcomes)
+                .last
+                .as_ref()
+                .and_then(|last| last.route.clone())
+                .and_then(|route| route.delivery);
+            assert_eq!(
+                published,
+                Some(RouteDelivery::TakenBack),
+                "gone means nothing has it, never \"already sent\""
+            );
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
+        }
+
+        #[test]
+        fn a_disowned_send_is_reported_taken_back() {
+            let outcomes = SharedOutcomes::default();
+            let mut worker = worker(outcomes.clone());
+            let bundle = written("com.brave.Browser");
+            lock(&outcomes).settle(bundle.clone(), CaptureEnd::Failed("test".into()));
+            let look = look_with(
+                RouteContext {
+                    front_bundle_id: Some("com.brave.Browser".into()),
+                    captured_bundle_id: Some("com.brave.Browser".into()),
+                    app_pid: None,
+                },
+                router_with(|_| {}),
+                senses(dev_tab),
+            )
+            .unwrap();
+            worker.written(bundle.clone(), look);
+            settle(&mut worker);
+            worker.current.as_mut().unwrap().send = SendState::TakenBack;
+            worker.finish_undo(
+                &bundle,
+                "ses_board".into(),
+                "BOARD".into(),
+                Sent {
+                    delivery_id: "dlv_disowned".into(),
+                },
+                Ok(scrawl_capture::UndoReport {
+                    undone: Undone::Disowned,
+                    session: Some("ses_board".into()),
+                    message_id: Some("msg_test".into()),
+                }),
+            );
+            let published = lock(&outcomes)
+                .last
+                .as_ref()
+                .and_then(|last| last.route.clone())
+                .and_then(|route| route.delivery);
+            assert_eq!(published, Some(RouteDelivery::TakenBack));
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
         }
 
         /// Both timings of the page read: already available at publication or
@@ -2909,6 +3270,15 @@ mod tests {
                 worker.current.unwrap().send.has_undo_handle(),
                 "it's still sent"
             );
+        }
+
+        /// `Policy::Weigh` is the default, so `Labs › Suggest the last session` and
+        /// `Repeat the last send` reach `smart::decide` at all; Jev still needs opting in.
+        #[test]
+        fn weighed_routing_is_on_by_default() {
+            let router = router_with(|_| {});
+            assert!(router.config().smart_routing);
+            assert!(!router.config().jev_routing);
         }
 
         #[test]

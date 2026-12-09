@@ -304,6 +304,8 @@ fn pane_meeting_with(
         reveal: crate::meeting::RevealTarget::for_meeting(manifest, &folder),
         folder,
         error: manifest.error.clone(),
+        has_saved_audio: manifest.audio_removed_at_ms.is_none()
+            && (manifest.system.samples > 0 || manifest.microphone.samples > 0),
         export_error: manifest.export_error.clone(),
         notes_error: manifest.notes_error.clone(),
         live_error: manifest.live_transcription_error.clone(),
@@ -367,10 +369,17 @@ pub(crate) fn meeting_settings_saved(ui: &mut Ui) {
 }
 
 /// A meeting recording could not start or finish; the Meetings pane says why.
-pub(crate) fn meeting_failed(ui: &mut Ui, error: String) {
+pub(crate) fn meeting_failed(
+    ui: &mut Ui,
+    kind: super::meetings::MeetingFailureKind,
+    error: String,
+) {
     ui.meetings.start_pending = false;
     ui.meetings.stop_pending = false;
-    ui.meetings.runtime_error = Some(error);
+    ui.meetings.runtime_error = Some(super::meetings::RuntimeError {
+        kind,
+        message: error,
+    });
 }
 
 /// Transcript lines could not be deleted; the Meetings pane says why.

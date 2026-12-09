@@ -234,7 +234,7 @@ final class KeyboardParakeet {
             return fallback(loadTask != nil ? "\(choice.label) still loading" : "\(choice.label) not loaded")
         }
         guard !isTranscribing else { return fallback("another transcription running") }
-        // FluidAudio holds the whole recording in memory; Apple's speech recognition streams it.
+        // Recordings past the keyboard's 90 s Parakeet cap hand over to Apple's speech recognition.
         guard audioSeconds <= KeyboardParakeetBudget.longestAudio else {
             return fallback("longer than \(Int(KeyboardParakeetBudget.longestAudio)) s")
         }
@@ -357,7 +357,14 @@ final class KeyboardParakeet {
         try Task.checkCancellation()
         let models = try loadModels(choice)
         try Task.checkCancellation()
-        let manager = AsrManager(config: ASRConfig(parallelChunkConcurrency: 1))
+        // Recordings longer than one 15 s encoder window map the 16 kHz mono PCM16 WAV in place
+        // (`PcmWavLayout`) rather than materializing a whole-recording [Float] buffer.
+        let manager = AsrManager(
+            config: ASRConfig(
+                parallelChunkConcurrency: 1,
+                streamingThreshold: ASRConstants.maxModelSamples
+            )
+        )
         try await manager.loadModels(models)
         return manager
     }

@@ -292,7 +292,8 @@ pub enum TapPolicy {
     /// Extra keys claimed by an active capture or dictation.
     Claim {
         /// Keep Escape from the app in front (held Hold dictation past the
-        /// hold threshold, or Annotate's pre-start shortcut / picker).
+        /// hold threshold, Annotate's pre-start shortcut / picker, or a YOLO
+        /// mode Return that Escape would cancel).
         takes_escape: bool,
         /// Keep the recording machine's cancel shortcut from the app in front.
         cancel: Option<RuntimeHotkey>,
@@ -302,17 +303,19 @@ pub enum TapPolicy {
 impl TapPolicy {
     /// The policy for one listener pass. While a programmatic dictation
     /// records, the listener ignores every key so Escape and cancel keys stay
-    /// with the owner app.
+    /// with the owner app. `yolo_return_pending` keeps an Escape meant to
+    /// cancel Labs › YOLO mode's Return out of the app in front.
     pub fn for_listener(
         programmatic: bool,
         capture_escape: bool,
         held_dictation_escape: bool,
+        yolo_return_pending: bool,
         recording_cancel: Option<RuntimeHotkey>,
     ) -> Self {
         if programmatic {
             return Self::None;
         }
-        let takes_escape = capture_escape || held_dictation_escape;
+        let takes_escape = capture_escape || held_dictation_escape || yolo_return_pending;
         if !takes_escape && recording_cancel.is_none() {
             Self::None
         } else {
@@ -773,7 +776,9 @@ unsafe extern "C" fn event_callback(
     if matches!(
         event_type,
         EVENT_LEFT_MOUSE_DOWN | EVENT_RIGHT_MOUSE_DOWN | EVENT_OTHER_MOUSE_DOWN
-    ) && (crate::capture_host::list_open() || crate::capture_host::suggesting())
+    ) && (crate::capture_host::list_open()
+        || crate::capture_host::suggesting()
+        || crate::capture_host::popover_open())
     {
         crate::capture_host::capsule_key(crate::capture_host::CapsuleKey::Press);
     }

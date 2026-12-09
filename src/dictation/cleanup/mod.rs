@@ -9,6 +9,6 @@ pub(crate) use v2::eval as cleanup_eval;
 
 #[cfg(test)]
 pub(crate) use stage::Skip;
-pub(crate) use stage::{Dictation, applies_to, prepare, reconcile, stage};
+pub(crate) use stage::{Dictation, applies_to, prepare, reconcile, stage, will_punctuate};
 #[cfg(test)]
 pub(crate) use v2::stand_in as stand_in_v2;

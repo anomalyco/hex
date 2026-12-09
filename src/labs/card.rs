@@ -11,7 +11,6 @@ impl Feature {
             Self::VoiceFilter => "Voice Filter",
             Self::LiveText => "Live text",
             Self::FasterLiveText => "Faster live text",
-            Self::FailureNotices => "Failure notices",
             Self::LiveTyping => "Live typing",
             Self::TerminalPaste => "Terminal paste",
             Self::KeyboardModelSwitching => "Switch model with keyboard language",
@@ -69,7 +68,6 @@ impl Feature {
             Self::MoreDictationShortcuts => "More dictation shortcuts",
             Self::PauseMenu => "Pause from menu bar",
             Self::CalendarMenu => "Upcoming meetings in menu bar",
-            Self::CalendarSelectAll => "Select all calendars",
             Self::VoicePrompt => "Rewrite by voice",
             Self::CursorContext => "Rewrite reads nearby text",
             Self::CopyCaptureZip => "Copy a capture as one file",
@@ -98,8 +96,6 @@ impl Feature {
             Self::MeetingApiStatus => "Meeting status in the API",
             Self::ClipboardPhrase => "Clipboard phrase",
             Self::MeetingMicrophoneMute => "Mute the microphone while recording",
-            Self::ConfirmLongCancels => "Confirm long cancels",
-            Self::MeetingIndicatorDisplay => "Indicator on any display",
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
             Self::ScreenshotAutoClose => "Auto-close screenshot cards",
@@ -117,6 +113,8 @@ impl Feature {
             Self::AirPodsDirectCapture => "AirPods direct microphone",
             Self::AirpodsStereo => "Keep AirPods in stereo",
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
+            Self::HorizonTyping => "Type into Omnissa Horizon",
+            Self::CohereSpellings => "Vocabulary for Cohere 2",
         }
     }
 
@@ -129,9 +127,6 @@ impl Feature {
             }
             Self::FasterLiveText => {
                 "Show live words sooner, and paste text from the same shorter lookahead, at a little more GPU work"
-            }
-            Self::FailureNotices => {
-                "When a dictation fails, show the reason next to the small recording indicator (Dictation HUD)"
             }
             Self::LiveTyping => {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"
@@ -297,9 +292,6 @@ impl Feature {
             Self::CalendarMenu => {
                 "Show your next calendar meetings in the menu bar menu. Choosing one with a call link opens it. That click doesn't start a recording."
             }
-            Self::CalendarSelectAll => {
-                "Adds a button to the Calendars row to include or leave out every calendar at once."
-            }
             Self::VoicePrompt => {
                 "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model."
             }
@@ -317,9 +309,6 @@ impl Feature {
             }
             Self::StopPhrase => {
                 "Say a phrase to finish a hands-free dictation. The phrase isn't added to the text."
-            }
-            Self::ConfirmLongCancels => {
-                "After 10 seconds, cancelling a dictation takes two presses, so one slip keeps your words"
             }
             Self::HoldThroughKeys if cfg!(target_os = "windows") => {
                 "If a shortcut is made only of Ctrl, Alt, Shift, or the Windows key, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation. Let go to finish."
@@ -391,9 +380,6 @@ impl Feature {
             Self::MeetingMicrophoneMute => {
                 "Adds a mute button to meeting recordings. Hex keeps recording the call's audio but leaves out your microphone until you unmute."
             }
-            Self::MeetingIndicatorDisplay => {
-                "Drag the meeting recording indicator to another display and it stays there"
-            }
             Self::MeetingAudioSource => {
                 "Record one app or one output device in meetings instead of all computer audio"
             }
@@ -442,6 +428,12 @@ impl Feature {
             }
             Self::MeetingLifecycleEvents => {
                 "Let apps on this computer see which meeting Hex is recording and when it starts, stops, or fails"
+            }
+            Self::HorizonTyping => {
+                "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard"
+            }
+            Self::CohereSpellings => {
+                "Cohere Transcribe 2 and 2 Nano write your vocabulary terms in place of their Misheard as spellings"
             }
         }
     }

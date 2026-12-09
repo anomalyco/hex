@@ -2,7 +2,7 @@
 //! long dictations.
 //!
 //! When a capture has no live stream (for example Unified English with Live
-//! Text off, or a non-streaming GGUF model), short dictations (<12 s) send
+//! Text off, or a non-streaming GGUF model), short dictations (<5 s) send
 //! nothing until release and take the single-clip offline path untouched. Once
 //! the speaker talks past the dictation minimum and pauses cleanly, each
 //! sealed chunk runs through the exact same offline whole-clip decoder on the
@@ -283,7 +283,8 @@ pub(super) fn handle_chunk(
         return;
     }
     let chunk_len = chunk.samples.len();
-    if !worth_decoding(&chunk.samples) {
+    let unheard = detector_heard_nothing(&chunk.samples);
+    if !worth_decoding(unheard, &chunk.samples) {
         entry.covered_samples += chunk_len;
         return;
     }
@@ -291,6 +292,7 @@ pub(super) fn handle_chunk(
     let started = Instant::now();
     match run_chunk(&chunk.selection, samples, &chunk.cancel) {
         Ok(text) if !chunk.cancel.is_cancelled() => {
+            let text = drop_silence_phrase(unheard, text);
             let trimmed = text.trim();
             if !trimmed.is_empty() {
                 entry.texts.push(trimmed.to_string());
@@ -346,9 +348,26 @@ pub(super) fn take_usable(
 /// be", "way too token heavy") on a few hundred milliseconds of audio, and a
 /// skipped tail drops them from the dictation. Audio with any frame at
 /// speech level is decoded; only a piece that is quiet by both measures is
-/// skipped.
-fn worth_decoding(samples: &[f32]) -> bool {
-    crate::transcription::gguf_session::chunk_may_hold_speech(samples) || speech_level(samples)
+/// skipped. `unheard` is [`detector_heard_nothing`] for the same samples.
+fn worth_decoding(unheard: bool, samples: &[f32]) -> bool {
+    !unheard || speech_level(samples)
+}
+
+/// Whether the speech detector ran and heard no speech in `samples`, so the
+/// piece reached the decoder only by its level ([`worth_decoding`]).
+fn detector_heard_nothing(samples: &[f32]) -> bool {
+    !crate::transcription::gguf_session::chunk_may_hold_speech(samples)
+}
+
+/// Drops the decode of a piece the detector heard nothing in when it is only
+/// a stock phrase Whisper invents for silence ("Thank you.", "Okay.", #3573),
+/// so a breath after the last word no longer appends one.
+fn drop_silence_phrase(unheard: bool, text: String) -> String {
+    if unheard && crate::transcription::subtitle_credits::is_silence_phrase(&text) {
+        String::new()
+    } else {
+        text
+    }
 }
 
 /// Whether any frame rises to speech over the piece's own noise floor.
@@ -420,6 +439,23 @@ pub(super) fn join_transcripts(prefix: Vec<String>, tail: &str, terms: &[String]
         pieces.push(piece);
     }
     crate::transcription::cjk_spacing::join_pieces(pieces.iter().map(String::as_str))
+}
+
+/// Whether any piece other than the dictation's last ends in a question
+/// mark. Each chunk is punctuated without the words after it, so a clause cut
+/// at a pause often gains a `?` that splits one sentence ("whether the backup
+/// finished? And then send me the log"); only a decode of the whole clip
+/// punctuates such a seam as one pass would. `tail_follows` is whether a
+/// decoded tail comes after the last prefix chunk.
+fn asks_before_a_seam(prefix: &[String], tail_follows: bool) -> bool {
+    let seams = if tail_follows {
+        prefix.len()
+    } else {
+        prefix.len().saturating_sub(1)
+    };
+    prefix[..seams]
+        .iter()
+        .any(|piece| super::pause_casing::asks_at_seam(piece))
 }
 
 #[cfg(target_os = "macos")]
@@ -497,7 +533,19 @@ impl Worker {
         let tail = clip[finish.sealed_end..].to_vec();
         let chunks = prefix.len();
         let tail_ms = tail.len() / 16;
-        if tail.is_empty() || !worth_decoding(&tail) {
+        let unheard = !tail.is_empty() && detector_heard_nothing(&tail);
+        let tail_skipped = tail.is_empty() || !worth_decoding(unheard, &tail);
+        if asks_before_a_seam(&prefix, !tail_skipped) {
+            // Counts only: the transcript is never logged.
+            tracing::info!(
+                session = finish.session,
+                chunks,
+                "a pause chunk ended in a question mark; transcribing the full clip"
+            );
+            self.offline(clip, offline, Source::Offline, started, job);
+            return;
+        }
+        if tail_skipped {
             let text = join_transcripts(prefix, "", &terms);
             let finish_ms = started.elapsed().as_millis() as u64;
             tracing::info!(
@@ -529,6 +577,7 @@ impl Worker {
             offline(model, tail)
         })
         .map(|tail_text| {
+            let tail_text = drop_silence_phrase(unheard, tail_text);
             let text = join_transcripts(prefix, &tail_text, &terms);
             let finish_ms = started.elapsed().as_millis() as u64;
             tracing::info!(
@@ -728,18 +777,96 @@ mod tests {
     }
 
     #[test]
+    fn a_question_mark_before_a_seam_decodes_the_whole_clip() {
+        fn pieces(texts: &[&str]) -> Vec<String> {
+            texts.iter().map(|text| text.to_string()).collect()
+        }
+        let asked = pieces(&["Can you check whether the backup finished?"]);
+        assert!(asks_before_a_seam(&asked, true));
+        // The dictation's own last piece may end in a real question.
+        assert!(!asks_before_a_seam(&asked, false));
+        let middle = pieces(&["make exports faster?", "for files like this."]);
+        assert!(asks_before_a_seam(&middle, false));
+        let plain = pieces(&["we should probably do", "onboarding audits."]);
+        assert!(!asks_before_a_seam(&plain, true));
+        assert!(!asks_before_a_seam(&[], true));
+    }
+
+    #[test]
     fn short_dictations_submit_zero_chunks_and_return_none_on_finish() {
+        for parts in [
+            vec![(4_000, 600), (4_000, 0)],
+            vec![(3_500, 800), (1_500, 0)],
+        ] {
+            let (tx, rx) = mpsc::channel();
+            let requests = Arc::new(AtomicU64::new(0));
+            let mut chunks = PauseChunks::new(1, selection(), requests.clone(), tx);
+            let audio = utterance(&parts, -70.0);
+            for end in (320..=audio.len()).step_by(320) {
+                chunks.observe(&audio[..end]);
+            }
+            assert_eq!(chunks.submitted_chunks(), 0, "{parts:?}");
+            assert_eq!(requests.load(Ordering::Acquire), 0, "{parts:?}");
+            assert!(chunks.into_finish().is_none(), "{parts:?}");
+            assert!(rx.try_iter().next().is_none(), "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn medium_dictation_seals_and_pre_encodes_first_chunk_during_hold() {
         let (tx, rx) = mpsc::channel();
         let requests = Arc::new(AtomicU64::new(0));
-        let mut chunks = PauseChunks::new(1, selection(), requests.clone(), tx);
-        let audio = utterance(&[(4_000, 600), (4_000, 0)], -70.0);
-        for end in (320..=audio.len()).step_by(320) {
+        let mut chunks = PauseChunks::new(2, selection(), requests.clone(), tx);
+        // 7.6 s capture with an 800 ms pause after 5.2 s of speech: crosses the
+        // 5 s dictation floor and pre-encodes its first chunk before key-up.
+        let audio = utterance(&[(5_200, 800), (1_600, 0)], f32::NEG_INFINITY);
+        let mut cache = None;
+        let mut decoded = None;
+        let mut tail_trimmed_len = None;
+
+        for end in (1_600..=audio.len()).step_by(1_600) {
             chunks.observe(&audio[..end]);
+            while let Ok(Command::PreEncodeChunk(chunk)) = rx.try_recv() {
+                assert!(
+                    end < audio.len(),
+                    "first chunk must seal during the hold before key-up"
+                );
+                let tail_trimmed = trim_trailing_silence(chunk.samples.clone());
+                tail_trimmed_len = Some(tail_trimmed.len());
+                let expected = trim_leading_silence(tail_trimmed);
+                handle_chunk(&mut cache, chunk, |_, samples, _| {
+                    assert_eq!(samples, expected);
+                    decoded = Some(samples.len());
+                    Ok("We should probably do.".into())
+                });
+            }
         }
-        assert_eq!(chunks.submitted_chunks(), 0);
-        assert_eq!(requests.load(Ordering::Acquire), 0);
-        assert!(chunks.into_finish().is_none());
-        assert!(rx.try_iter().next().is_none());
+
+        assert_eq!(chunks.submitted_chunks(), 1);
+        assert_eq!(requests.load(Ordering::Acquire), 1);
+        assert!(decoded.is_some());
+        // Trailing pause in the sealed chunk is capped to CHUNK_TAIL_SAMPLES.
+        assert_eq!(tail_trimmed_len, Some(5_200 * 16 + CHUNK_TAIL_SAMPLES));
+        let finish = chunks.into_finish().expect("sealed first chunk");
+        assert_eq!(finish.sealed_end, 5_530 * 16);
+        // Tail trims the 470 ms post-cut pause down to CHUNK_LEAD_IN_SAMPLES
+        // (plus up to one 20 ms frame for the 10 ms half-frame cut offset).
+        let tail = trim_leading_silence(audio[finish.sealed_end..].to_vec());
+        assert_eq!(
+            tail.len(),
+            CHUNK_LEAD_IN_SAMPLES + FRAME_SAMPLES / 2 + 1_600 * 16
+        );
+        let prefix = take_usable(&mut cache, &finish, audio.len()).expect("usable");
+        // Seam repair strips dangling period & fresh-clip capital across 5 s cut.
+        assert_eq!(
+            join_transcripts(prefix.clone(), "Onboarding audits.", &[]),
+            "We should probably do onboarding audits."
+        );
+        // Active screen/saved terms keep their capital across the seam.
+        assert_eq!(
+            join_transcripts(prefix, "Qdrant indexing.", &["Qdrant".into()]),
+            "We should probably do Qdrant indexing."
+        );
     }
 
     #[test]
@@ -1063,6 +1190,10 @@ mod tests {
         assert_eq!(trim_trailing_silence(speech.clone()), speech);
     }
 
+    fn worth_decoding_alone(samples: &[f32]) -> bool {
+        worth_decoding(detector_heard_nothing(samples), samples)
+    }
+
     #[test]
     fn a_last_word_the_detector_misses_is_still_decoded() {
         use crate::transcription::pause_segmenter::tests::noise;
@@ -1072,10 +1203,33 @@ mod tests {
         let mut tail = noise(300, -60.0, &mut seed);
         tail.extend(noise(250, -30.0, &mut seed));
         tail.extend(noise(200, -60.0, &mut seed));
-        assert!(worth_decoding(&tail));
+        assert!(worth_decoding_alone(&tail));
         // Room noise alone the detector hears nothing in stays skipped.
-        assert!(!worth_decoding(&noise(800, -60.0, &mut seed)));
+        assert!(!worth_decoding_alone(&noise(800, -60.0, &mut seed)));
         let _detector = crate::transcription::speech_detector::override_for_test(Some(true));
-        assert!(worth_decoding(&noise(800, -60.0, &mut seed)));
+        assert!(worth_decoding_alone(&noise(800, -60.0, &mut seed)));
+    }
+
+    #[test]
+    fn a_stock_phrase_from_a_piece_the_detector_heard_nothing_in_is_dropped() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        let mut seed = 7;
+        let mut tail = noise(300, -60.0, &mut seed);
+        tail.extend(noise(250, -30.0, &mut seed));
+        tail.extend(noise(200, -60.0, &mut seed));
+        let silent = crate::transcription::speech_detector::override_for_test(Some(false));
+        let unheard = detector_heard_nothing(&tail);
+        assert!(unheard && worth_decoding(unheard, &tail));
+        assert_eq!(drop_silence_phrase(unheard, " Thank you.".into()), "");
+        assert_eq!(drop_silence_phrase(unheard, "Okay.".into()), "");
+        // A soft last word the detector missed is still kept.
+        assert_eq!(
+            drop_silence_phrase(unheard, "they can't be".into()),
+            "they can't be"
+        );
+        drop(silent);
+        let _heard = crate::transcription::speech_detector::override_for_test(Some(true));
+        let unheard = detector_heard_nothing(&tail);
+        assert_eq!(drop_silence_phrase(unheard, "Okay.".into()), "Okay.");
     }
 }

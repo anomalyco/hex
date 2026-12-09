@@ -1,6 +1,8 @@
 //! The sidebar: every pane in navigation order, their items, Quit on Linux,
 //! and the footer with the version and the update check.
 
+use rune::spacer;
+
 use super::*;
 
 static SETTINGS_ICON: Icon = Icon {
@@ -254,11 +256,13 @@ pub(super) fn sidebar(ui: &Ui, p: Paint) -> El {
         .child(footer(ui, p))
 }
 
-/// The version and, under it, a manual check or what the updater is doing.
-/// Both lines keep their place in every state, so a check never moves the
-/// version, and the status line is one element whose words change in place
-/// rather than two that cross-fade over each other. An available update is
-/// the Update button in place of the status line.
+/// Below the navigation, separated by whitespace alone: the version at the
+/// left of its line with a small refresh button at the right edge, then the
+/// OpenCode credit anchored at the foot. A check the person asks for says
+/// how it went on a line under the version, so the version never moves;
+/// what the updater is doing on its own (downloading, managed, a package
+/// manager) takes the same line. An available update is the Update button
+/// in place of that line.
 fn footer(ui: &Ui, p: Paint) -> El {
     let c = &p.k.c;
     let line = |key: &str, words: &str, color| {
@@ -279,6 +283,15 @@ fn footer(ui: &Ui, p: Paint) -> El {
     };
     let build = ui.build_preview.unwrap_or_else(build_kind);
     let status = ui.view.as_ref().map(|view| &view.update_status);
+    // The refresh button stands in for "Check for updates" while nothing
+    // else is happening; a check already running can't be asked for again.
+    let check = match status {
+        Some(DesktopUpdateStatus::Current | DesktopUpdateStatus::Failed) => {
+            Some(check_button(p, true))
+        }
+        Some(DesktopUpdateStatus::Checking) => Some(check_button(p, false)),
+        _ => None,
+    };
     let status = match status {
         None
         | Some(
@@ -287,41 +300,26 @@ fn footer(ui: &Ui, p: Paint) -> El {
             | DesktopUpdateStatus::ReadyToRestart
             | DesktopUpdateStatus::SwitchAvailable { .. },
         ) => None,
-        // After a check the person asked for, the line says how it went
-        // (#1120); the hourly check alone never changes its words.
-        Some(status @ (DesktopUpdateStatus::Current | DesktopUpdateStatus::Failed)) => {
-            let words = match status {
-                DesktopUpdateStatus::Current if ui.update_asked => tr("Hex is up to date"),
-                DesktopUpdateStatus::Failed if ui.update_asked => tr("Couldn't check for updates"),
-                _ => tr("Check for updates"),
-            };
-            Some(
-                line("update-status", words, c.text_muted)
-                    .role("button")
-                    .label(tr("Check for updates"))
-                    .hover(c.hover)
-                    .press(c.pressed)
-                    .focusable(true)
-                    .focus_ring(2.0, -2.0, c.border_focus)
-                    .on_press(|ui: &mut Ui| {
-                        ui.update_asked = true;
-                        ui.send(Request::Desktop(DesktopAction::CheckForUpdates));
-                    }),
-            )
+        // Only a check the person asked for says how it went (#1120); the
+        // hourly check alone shows nothing.
+        Some(DesktopUpdateStatus::Current) if ui.update_asked => {
+            Some(line("update-status", tr("Hex is up to date"), c.text_muted))
         }
-        // Quieter while it checks; the hourly check keeps the line's words.
-        Some(DesktopUpdateStatus::Checking) => Some(
-            line(
-                "update-status",
-                if ui.update_asked {
-                    tr("Checking for updates…")
-                } else {
-                    tr("Check for updates")
-                },
-                p.faint(),
-            )
-            .label(tr("Checking for updates…")),
-        ),
+        Some(DesktopUpdateStatus::Failed) if ui.update_asked => Some(line(
+            "update-status",
+            tr("Couldn't check for updates"),
+            c.text_muted,
+        )),
+        Some(DesktopUpdateStatus::Checking) if ui.update_asked => Some(line(
+            "update-status",
+            tr("Checking for updates…"),
+            p.faint(),
+        )),
+        Some(
+            DesktopUpdateStatus::Current
+            | DesktopUpdateStatus::Failed
+            | DesktopUpdateStatus::Checking,
+        ) => None,
         Some(DesktopUpdateStatus::Managed) => Some(line(
             "update-status",
             tr("Managed by your organization"),
@@ -353,7 +351,7 @@ fn footer(ui: &Ui, p: Paint) -> El {
     };
     let version = match build {
         BuildKind::Local { version, commit } => {
-            let words = tr_fill("{} · Local build", version);
+            let words = tr_fill("{} · Local build", &version_badge(version));
             let detail = tr("Local build · updates off");
             let version = line("version", &words, c.text_muted)
                 .role("group")
@@ -366,6 +364,28 @@ fn footer(ui: &Ui, p: Paint) -> El {
             }
         }
         _ => version_line(ui, p, line("version", &version_label(), p.faint())),
+    };
+    // The refresh button pins to the right edge of the item column, so the
+    // version reads flush-left and the check flush-right, both on the same
+    // line as the words beside them.
+    let version = match check {
+        Some(check) => {
+            let pair = row()
+                .key("version-and-check")
+                .h(FOOTER_LINE)
+                .center_y()
+                .child(version)
+                .child(spacer())
+                .child(check);
+            // Quit shares this line where the window draws it, so there the
+            // pair takes the room Quit leaves rather than the whole column.
+            if host::QUIT_IN_WINDOW {
+                pair.grow(1.0)
+            } else {
+                pair.w_full()
+            }
+        }
+        None => version,
     };
     let version = if host::QUIT_IN_WINDOW {
         // Long build labels and translations get a second line rather than
@@ -389,14 +409,110 @@ fn footer(ui: &Ui, p: Paint) -> El {
     } else {
         version
     };
-    col()
-        .key("footer")
-        .mt(8.0)
+    let about = col()
+        .key("about")
         .child(version)
         .children(status)
         .children(sidebar_update::control(ui, p))
         .children(sidebar_update::notes(ui, p))
-        .children(sidebar_update::blocked(ui, p))
+        .children(sidebar_update::blocked(ui, p));
+    col()
+        .key("footer")
+        .mt(12.0)
+        .gap(FOOTER_GROUP_GAP)
+        .child(about)
+        .children(built_with_opencode(p))
+}
+
+/// The manual update check: a faint refresh glyph as tall as the footer's
+/// lines, named and explained for whoever can't see it. While a check runs
+/// it stays put but can't be pressed.
+fn check_button(p: Paint, ready: bool) -> El {
+    let c = &p.k.c;
+    let button = row()
+        .key("update-check")
+        .size(FOOTER_LINE, FOOTER_LINE)
+        .center()
+        .radius(p.k.radius.sm)
+        .role("button")
+        .label(tr("Check for updates"))
+        .help(tr("Check for updates"))
+        .help_above()
+        .child(
+            icon(&super::icons::REFRESH, CHECK_ICON)
+                .key("icon")
+                .color(p.faint())
+                .a11y_hidden(),
+        );
+    if !ready {
+        return button.disabled(true);
+    }
+    button
+        .hover(c.hover)
+        .press(c.pressed)
+        .focusable(true)
+        .focus_ring(2.0, -2.0, c.border_focus)
+        .on_press(|ui: &mut Ui| {
+            ui.update_asked = true;
+            ui.send(Request::Desktop(DesktopAction::CheckForUpdates));
+        })
+}
+
+/// The refresh glyph: small enough to sit with the version's small text.
+const CHECK_ICON: f32 = 12.0;
+
+/// Between the version/update pair and the credit: twice the air inside a
+/// group, so each reads as its own without adding a divider line.
+const FOOTER_GROUP_GAP: f32 = 8.0;
+
+/// OpenCode's site: where the credit at the foot of the sidebar goes.
+const OPENCODE_URL: &str = "https://opencode.ai";
+
+/// The credit at the foot of the sidebar: faint words with OpenCode's name
+/// set in medium weight at muted contrast, wherever a translation puts it.
+/// The whole line is the link, and an organization that locks OpenCode
+/// processing off does not show it at all.
+fn built_with_opencode(p: Paint) -> Option<El> {
+    if crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing) {
+        return None;
+    }
+    let c = &p.k.c;
+    let words = tr("Built with OpenCode");
+    let name = words.find("OpenCode").map(|start| {
+        rune::Span::new(start, start + "OpenCode".len())
+            .weight(p.k.ty.small_medium.weight)
+            .color(c.text_muted)
+    });
+    Some(
+        row()
+            .key("built-with-opencode")
+            .h(FOOTER_LINE)
+            .px(6.0)
+            .center_y()
+            .self_start()
+            .radius(p.k.radius.sm)
+            .role("link")
+            .label(words)
+            .hover(c.hover)
+            .press(c.pressed)
+            .focusable(true)
+            .focus_ring(2.0, -2.0, c.border_focus)
+            .on_press(|ui: &mut Ui| {
+                if ui.live()
+                    && let Err(error) = crate::desktop::opencode_catalog::open_url(OPENCODE_URL)
+                {
+                    ui.error = Some(format!("{error:#}"));
+                }
+            })
+            .child(
+                text(words)
+                    .key("label")
+                    .font(p.k.ty.small)
+                    .color(p.faint())
+                    .spans(Vec::from_iter(name))
+                    .truncate(),
+            ),
+    )
 }
 
 /// The version itself links to what changed since this build.
@@ -499,9 +615,15 @@ fn version_label() -> String {
     // Goldens render a fixed version.
     let version = if cfg!(test) { "0.0.0" } else { crate::VERSION };
     match option_env!("HEX_COMMIT") {
-        Some(commit) => tr_fill("Version {}", &format!("{version} (test {commit})")),
-        None => tr_fill("Version {}", version),
+        Some(commit) => version_badge(&format!("{version} (test {commit})")),
+        None => version_badge(version),
     }
+}
+
+/// The version as the footer shows it: a crisp `v` badge rather than the
+/// word "Version", translated so each language keeps its own convention.
+fn version_badge(version: &str) -> String {
+    tr_fill("v{}", version)
 }
 
 /// A sidebar item inside its slot. Slots tile the item column, each

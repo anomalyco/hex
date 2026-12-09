@@ -263,6 +263,7 @@ fn meeting_live_replay() {
         audio_removed_at_ms: None,
         imported: false,
         speakers: Default::default(),
+        warnings: Vec::new(),
     };
     write_manifest(&directory, &manifest).unwrap();
 

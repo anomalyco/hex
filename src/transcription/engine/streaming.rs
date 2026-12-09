@@ -1,5 +1,112 @@
 use super::*;
 
+/// Latest sample offset (1 s at 16 kHz) at which an empty-vocabulary stream
+/// may reopen once focused-window screen terms land, before any partial was
+/// displayed (Parakeet's first buffered chunk needs ~1.6–2.08 s).
+const EARLY_STREAM_REOPEN_SAMPLES: usize = 16_000;
+
+impl LiveStream {
+    /// Total samples handed to the stream so far.
+    pub fn fed(&self) -> usize {
+        self.fed
+    }
+
+    /// The model's text for the audio fed so far, when it changed since the
+    /// last call. Always `None` without live text. It is provisional: the
+    /// finish may replace it entirely, so it is only ever shown, never
+    /// pasted or kept.
+    pub fn take_partial(&mut self) -> Option<Partial> {
+        let (partials, seen) = self.partials.as_mut()?;
+        partials.newer_than(seen)
+    }
+
+    pub fn feed(&mut self, samples: &[f32]) {
+        if samples.is_empty() {
+            return;
+        }
+        self.fed += samples.len();
+        let _ = self.commands.send(Command::Feed {
+            stream: self.id,
+            samples: samples.to_vec(),
+        });
+    }
+
+    /// Raises the clip samples the opening check ignores for this stream. It
+    /// only ever increases, and the engine applies the latest value before it
+    /// finalizes; a value sent after the stream ended is ignored. An
+    /// `IgnoreHead` sent before `finish` is handled before the `Finish` on the
+    /// same channel, so it is seen; one sent after cannot be.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn raise_ignored_head(&self, head: usize) {
+        let _ = self.commands.send(Command::IgnoreHead {
+            stream: self.id,
+            head,
+        });
+    }
+
+    /// Marks whether a loaded downstream cleanup tagger will punctuate this
+    /// dictation, allowing a bare-word ending to skip offline re-decode.
+    pub(crate) fn set_punctuates_downstream(&mut self, punctuates: bool) {
+        self.punctuates_downstream = punctuates;
+    }
+
+    /// Whether this stream opened empty before screen terms finished loading
+    /// and is still early enough (with zero displayed partials) to reopen once
+    /// with those terms from sample 0.
+    pub(crate) fn needs_screen_terms(&self) -> bool {
+        self.streams_terms
+            && self.heard_screen_terms.is_empty()
+            && self.fed <= EARLY_STREAM_REOPEN_SAMPLES
+            && self.partials.as_ref().is_none_or(|(_, seen)| *seen == 0)
+            && !crate::dictation::screen_vocabulary::live().is_empty()
+    }
+
+    /// Whether this stream's final text can be kept for a capture finishing
+    /// with `screen_terms`. Models that ignore vocabulary always keep it;
+    /// models that bias streams (`streams_terms`) keep it whenever the stream
+    /// heard the exact same `screen_terms` at begin; prompt-only models keep
+    /// it only when there are no `screen_terms`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn reusable_for(
+        &self,
+        screen_terms: &[String],
+        uses_terms: bool,
+        streams_terms: bool,
+    ) -> bool {
+        if !uses_terms {
+            return true;
+        }
+        let usable = if streams_terms {
+            self.heard_screen_terms == screen_terms
+        } else {
+            screen_terms.is_empty() && self.heard_screen_terms.is_empty()
+        };
+        if !usable {
+            // Counts only: a term is never logged.
+            tracing::info!(
+                screen_terms = screen_terms.len(),
+                heard_terms = self.heard_screen_terms.len(),
+                streams_terms,
+                "live stream heard other screen terms; transcribing the full clip"
+            );
+        }
+        usable
+    }
+
+    #[cfg(test)]
+    pub(crate) fn heard_screen_terms(&self) -> &[String] {
+        &self.heard_screen_terms
+    }
+}
+
+impl Drop for LiveStream {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = self.commands.send(Command::Cancel { stream: self.id });
+        }
+    }
+}
+
 /// Feeds whatever part of the clip the stream has not seen, then finalizes.
 /// The clip is authoritative: a stream fed well past its trimmed end, or one
 /// that produced nothing, is reported unusable so the caller falls back.
@@ -174,14 +281,31 @@ pub(super) fn stream_opening_slack(model: &mut Model) -> usize {
     }
 }
 
+const CLOSERS: [char; 8] = ['"', '\'', '”', '’', ')', ']', '}', '»'];
+
 /// Refuses a stream's `text` when it must close a sentence and, past trailing
 /// spaces and closing quotes or brackets, ends in something other than `.`,
 /// `?`, `!`, or `…`, so the whole clip decides instead. Text with nothing left
 /// by then is refused too: a stream that dropped its whole last words is no
 /// more trustworthy than one that dropped the mark. [`finish_stream`] rejects
 /// text that is empty outright.
-pub(super) fn check_closing_mark(text: String, required: bool) -> Result<String, String> {
-    if !required || has_closing_mark(&text) {
+///
+/// When `punctuates_downstream` is true (a loaded cleanup tagger will run on
+/// this English, non-verbatim, processed dictation), a bare-word ending
+/// (letters or digits before any closers) is accepted because cleanup v3
+/// restores missing `.`/`?` on unpunctuated Parakeet words. Closer-only text
+/// and dangling clause marks (`,`, `;`, `:`, `—`, `–`, `-`, which cleanup v3
+/// does not overwrite off a deletion seam) still fall back. Trailing dropped
+/// words are checked separately by `PauseCap::finalize` via `text_end_ms`.
+pub(super) fn check_closing_mark(
+    text: String,
+    required: bool,
+    punctuates_downstream: bool,
+) -> Result<String, String> {
+    if !required
+        || has_closing_mark(&text)
+        || (punctuates_downstream && can_be_punctuated_by_cleanup(&text))
+    {
         return Ok(text);
     }
     Err("the stream ended without closing sentence punctuation".into())
@@ -191,12 +315,22 @@ pub(super) fn check_closing_mark(text: String, required: bool) -> Result<String,
 /// quotes or brackets are stripped. Text with nothing left by then has no mark
 /// to judge and fails.
 fn has_closing_mark(text: &str) -> bool {
-    const CLOSERS: [char; 8] = ['"', '\'', '”', '’', ')', ']', '}', '»'];
     text.trim_end()
         .trim_end_matches(CLOSERS)
         .chars()
         .last()
         .is_some_and(|last| matches!(last, '.' | '?' | '!' | '…'))
+}
+
+/// Whether `text` ends in a bare word character (not empty, not closer-only,
+/// and not dangling clause punctuation) that cleanup v3 is permitted to
+/// punctuate for `Asr::Parakeet`.
+fn can_be_punctuated_by_cleanup(text: &str) -> bool {
+    text.trim_end()
+        .trim_end_matches(CLOSERS)
+        .chars()
+        .last()
+        .is_some_and(char::is_alphanumeric)
 }
 
 /// Pause audio a dictation stream still hears before its long pauses are
@@ -661,6 +795,7 @@ pub(super) fn drive_stream(
                 clip,
                 offline,
                 job,
+                punctuates_downstream,
             } if s == id => {
                 let started = Instant::now();
                 stalled.store(false, Ordering::Release);
@@ -675,6 +810,7 @@ pub(super) fn drive_stream(
                     offline,
                     job,
                     started,
+                    punctuates_downstream,
                 };
             }
             other => return StreamEnd::Interrupted(other),
@@ -758,47 +894,260 @@ pub(super) fn finish_stream(
 
 #[cfg(test)]
 mod tests {
-    use super::check_closing_mark;
+    use super::*;
+    use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
 
     #[test]
     fn a_sentence_mark_ends_every_accepted_stream() {
         for text in ["Done.", "Done?", "Done!", "Wait…"] {
-            assert_eq!(check_closing_mark(text.into(), true), Ok(text.into()));
+            assert_eq!(
+                check_closing_mark(text.into(), true, false),
+                Ok(text.into())
+            );
+            assert_eq!(check_closing_mark(text.into(), true, true), Ok(text.into()));
         }
     }
 
     #[test]
     fn closing_quotes_and_brackets_do_not_hide_the_mark() {
         for text in ["He said \"stop.\"", "(done.)", "«fini.»", "“Quoi ?”"] {
-            assert_eq!(check_closing_mark(text.into(), true), Ok(text.into()));
+            assert_eq!(
+                check_closing_mark(text.into(), true, false),
+                Ok(text.into())
+            );
         }
     }
 
     #[test]
     fn a_stream_that_must_close_a_sentence_without_a_mark_falls_back() {
         assert_eq!(
-            check_closing_mark("Done".into(), true),
+            check_closing_mark("Done".into(), true, false),
             Err("the stream ended without closing sentence punctuation".into())
         );
         assert_eq!(
-            check_closing_mark("He said \"stop\"".into(), true),
+            check_closing_mark("He said \"stop\"".into(), true, false),
             Err("the stream ended without closing sentence punctuation".into())
         );
     }
 
     #[test]
+    fn downstream_cleanup_accepts_bare_word_endings_without_redecode() {
+        for text in [
+            "Done",
+            "He said \"stop\"",
+            "Ship v2",
+            "(ready)",
+            "the kids'",
+        ] {
+            assert_eq!(check_closing_mark(text.into(), true, true), Ok(text.into()));
+        }
+    }
+
+    #[test]
+    fn downstream_cleanup_still_rejects_dangling_clause_punctuation_and_closers() {
+        for text in [
+            "",
+            "\")",
+            "I think,",
+            "we should;",
+            "look:",
+            "wait—",
+            "wait–",
+            "wait-",
+            "open (",
+        ] {
+            assert_eq!(
+                check_closing_mark(text.into(), true, true),
+                Err("the stream ended without closing sentence punctuation".into()),
+                "expected fallback for {text:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_missing_mark_is_accepted_when_the_model_does_not_require_one() {
-        assert_eq!(check_closing_mark("Done".into(), false), Ok("Done".into()));
+        assert_eq!(
+            check_closing_mark("Done".into(), false, false),
+            Ok("Done".into())
+        );
     }
 
     #[test]
     fn text_with_nothing_before_the_closers_fails_the_mark_check() {
         for text in ["", "\")"] {
             assert_eq!(
-                check_closing_mark(text.into(), true),
+                check_closing_mark(text.into(), true, false),
                 Err("the stream ended without closing sentence punctuation".into())
             );
-            assert_eq!(check_closing_mark(text.into(), false), Ok(text.into()));
+            assert_eq!(
+                check_closing_mark(text.into(), true, true),
+                Err("the stream ended without closing sentence punctuation".into())
+            );
+            assert_eq!(
+                check_closing_mark(text.into(), false, false),
+                Ok(text.into())
+            );
+        }
+    }
+
+    #[test]
+    fn live_stream_reusable_for_matching_screen_terms_and_rejects_mismatch() {
+        let qdrant = vec!["Qdrant".to_string(), "OpenCode".to_string()];
+        crate::dictation::screen_vocabulary::set_live_for_test(&["Qdrant", "OpenCode"]);
+        let (engine, commands) = TranscriptionEngine::for_test_with_selection(
+            TranscriptionSelection {
+                model: TranscriptionModelId::ParakeetUnifiedEnglish,
+                language: "en".into(),
+            },
+            true,
+        );
+        let engine = engine.with_live_text();
+        let stream = engine.begin().expect("stream opens with live text");
+        assert_eq!(stream.heard_screen_terms(), qdrant.as_slice());
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::Begin { screen_terms, .. }) if screen_terms == qdrant
+        ));
+        // Parakeet (Bias) stream heard the exact screen terms: kept!
+        assert!(stream.reusable_for(&qdrant, true, true));
+        // Different or missing screen terms at key-up: falls back offline.
+        assert!(!stream.reusable_for(&[], true, true));
+        assert!(!stream.reusable_for(&["Rune".into()], true, true));
+        // Prompt-only model (streams_terms = false) does not forward terms to stream.
+        assert!(!stream.reusable_for(&qdrant, true, false));
+        // Model ignoring vocabulary (uses_terms = false) always keeps its stream.
+        assert!(stream.reusable_for(&["Other".into()], false, false));
+        drop(stream);
+        crate::dictation::screen_vocabulary::set_live_for_test(&[]);
+    }
+
+    #[test]
+    fn prompt_model_stream_keeps_only_when_screen_terms_are_empty() {
+        crate::dictation::screen_vocabulary::set_live_for_test(&["Qdrant"]);
+        let (engine, commands) = TranscriptionEngine::for_test_with_selection(
+            TranscriptionSelection {
+                model: TranscriptionModelId::Qwen3Asr17B,
+                language: "en".into(),
+            },
+            true,
+        );
+        let stream = engine.begin().expect("stream opens");
+        assert!(stream.heard_screen_terms().is_empty());
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(Command::Begin { screen_terms, .. }) if screen_terms.is_empty()
+        ));
+        assert!(stream.reusable_for(&[], true, false));
+        assert!(!stream.reusable_for(&["Qdrant".into()], true, false));
+        assert!(!stream.needs_screen_terms());
+        drop(stream);
+        crate::dictation::screen_vocabulary::set_live_for_test(&[]);
+    }
+
+    #[test]
+    fn early_empty_parakeet_stream_reopens_only_before_cutoff_and_partials() {
+        crate::dictation::screen_vocabulary::set_live_for_test(&[]);
+        let (engine, commands) = TranscriptionEngine::for_test_with_selection(
+            TranscriptionSelection {
+                model: TranscriptionModelId::ParakeetUnifiedEnglish,
+                language: "en".into(),
+            },
+            true,
+        );
+        let engine = engine.with_live_text();
+        let mut stream = engine.begin().expect("stream opens");
+        let partials = match commands.try_recv() {
+            Ok(Command::Begin { partials, .. }) => partials.expect("live text partials"),
+            _ => panic!("expected Begin"),
+        };
+        assert!(!stream.needs_screen_terms(), "no live terms yet");
+
+        crate::dictation::screen_vocabulary::set_live_for_test(&["Qdrant"]);
+        assert!(
+            stream.needs_screen_terms(),
+            "empty stream within 1 s reopens when terms land"
+        );
+
+        // Once a partial has been shown, never flash text backwards.
+        partials.publish(Partial {
+            stable: "hello".into(),
+            tentative: String::new(),
+        });
+        assert!(stream.take_partial().is_some());
+        assert!(!stream.needs_screen_terms());
+
+        // Past EARLY_STREAM_REOPEN_SAMPLES, do not reopen even with no partials.
+        drop(stream);
+        crate::dictation::screen_vocabulary::set_live_for_test(&[]);
+        let mut late = engine.begin().expect("second stream");
+        late.feed(&vec![0.0; EARLY_STREAM_REOPEN_SAMPLES + 1]);
+        crate::dictation::screen_vocabulary::set_live_for_test(&["Qdrant"]);
+        assert!(!late.needs_screen_terms());
+        drop(late);
+        crate::dictation::screen_vocabulary::set_live_for_test(&[]);
+    }
+
+    #[test]
+    fn finish_forwards_punctuates_downstream_flag_through_drive_stream() {
+        #[derive(Default)]
+        struct BareWordStream;
+        impl StreamFeed for BareWordStream {
+            fn feed(&mut self, _: &[f32]) -> Result<(), String> {
+                Ok(())
+            }
+            fn finalize(&mut self) -> Result<String, String> {
+                Ok("Ship it".into())
+            }
+            fn partial(&self) -> Partial {
+                Partial::default()
+            }
+        }
+
+        for flag in [false, true] {
+            let (engine, commands) = TranscriptionEngine::for_test();
+            let mut stream = engine.begin().expect("stream opens");
+            stream.set_punctuates_downstream(flag);
+            let _pending = engine
+                .finish_with(
+                    Some(stream),
+                    vec![0.1; 160],
+                    Box::new(|_, _| Ok(String::new())),
+                )
+                .expect("finish queued");
+            let id = match commands.try_recv() {
+                Ok(Command::Begin { stream, .. }) => stream,
+                _ => panic!("expected Begin"),
+            };
+            let mut fake = BareWordStream;
+            let mut deferred = VecDeque::new();
+            let mut stats = FeedStats::default();
+            let stalled = AtomicBool::new(false);
+            let ended = drive_stream(
+                id,
+                &mut fake,
+                &commands,
+                &stalled,
+                None,
+                &mut deferred,
+                &mut stats,
+            );
+            match ended {
+                StreamEnd::Finished {
+                    result,
+                    punctuates_downstream,
+                    ..
+                } => {
+                    assert_eq!(punctuates_downstream, flag);
+                    let checked = result
+                        .and_then(|text| check_closing_mark(text, true, punctuates_downstream));
+                    if flag {
+                        assert_eq!(checked, Ok("Ship it".into()));
+                    } else {
+                        assert!(checked.is_err());
+                    }
+                }
+                _ => panic!("expected Finished"),
+            }
         }
     }
 }

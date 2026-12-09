@@ -19,6 +19,12 @@ static REQUESTED: AtomicBool = AtomicBool::new(false);
 
 /// Asks the running app to swap the dictation model.
 pub(crate) fn request() {
+    #[cfg(target_os = "macos")]
+    if let Some(runtime) = crate::macos_rune::runtime()
+        && runtime.send(crate::macos_rune::Request::SwapModel).is_ok()
+    {
+        return;
+    }
     REQUESTED.store(true, Ordering::Release);
 }
 

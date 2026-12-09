@@ -57,6 +57,24 @@ fn strip_dangling_period(previous: &mut String, next: &str) {
     previous.truncate(keep);
 }
 
+/// Whether a chunk ends with a question mark (after any closing quote or
+/// bracket). Decoded without the words after it, a clause that only sounds
+/// complete on its own ("whether the backup finished") often gains one, and
+/// text alone cannot tell it from a real question, so release decodes the
+/// whole clip instead of joining at such a seam.
+pub(crate) fn asks_at_seam(piece: &str) -> bool {
+    piece
+        .trim_end()
+        .trim_end_matches(CLOSERS)
+        .ends_with(['?', '\u{ff1f}'])
+}
+
+/// Closing quotes and brackets that may follow a chunk's final punctuation.
+const CLOSERS: &[char] = &[
+    '\'', '"', '\u{201d}', '\u{2019}', ')', ']', '}', '\u{ff09}', '\u{3011}', '\u{300d}',
+    '\u{300f}', '\u{300b}', '\u{2014}',
+];
+
 /// The last run of letters before a chunk's final period.
 fn trailing_word(text: &str) -> &str {
     let end = text.len();
@@ -95,16 +113,10 @@ fn ends_sentence(prefix: &str) -> bool {
     if prefix.trim_end().ends_with(['\n', '\r']) {
         return true;
     }
-    prefix
-        .trim_end()
-        .trim_end_matches([
-            '\'', '"', '\u{201d}', '\u{2019}', ')', ']', '}', '\u{ff09}', '\u{3011}', '\u{300d}',
-            '\u{300f}', '\u{300b}', '\u{2014}',
-        ])
-        .ends_with([
-            '.', '?', '!', '\u{3002}', '\u{ff1f}', '\u{ff01}', '\u{2026}', ':', ';', '\u{ff1a}',
-            '\u{ff1b}',
-        ])
+    prefix.trim_end().trim_end_matches(CLOSERS).ends_with([
+        '.', '?', '!', '\u{3002}', '\u{ff1f}', '\u{ff01}', '\u{2026}', ':', ';', '\u{ff1a}',
+        '\u{ff1b}',
+    ])
 }
 
 /// The leading word of `text` (which starts with a letter): letters and
@@ -577,6 +589,22 @@ mod tests {
                 joined_previous, original,
                 "{previous:?} must keep its period"
             );
+        }
+    }
+
+    #[test]
+    fn a_question_mark_at_a_seam_is_flagged_for_a_whole_clip_decode() {
+        for piece in [
+            "Can you check whether the backup finished?",
+            "make exports faster?",
+            "he asked \"why?\"",
+            "\u{597d}\u{5417}\u{ff1f}",
+            "is it done? ",
+        ] {
+            assert!(asks_at_seam(piece), "{piece:?} ends in a question mark");
+        }
+        for piece in ["I tried it last night.", "what? no", "send it to", "wow!"] {
+            assert!(!asks_at_seam(piece), "{piece:?} does not");
         }
     }
 

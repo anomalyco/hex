@@ -941,6 +941,85 @@ extension FullKeyboardEngineTests {
             XCTAssertTrue(FullKeyboardEngine.attachesAfterWord(mark, before: "hello"), "mark \(mark) must attach")
         }
     }
+
+    /// Mid-word, a tiny downward thumb wobble (10 pt) off row 2 into the space-bar gap stays the
+    /// letter tapped; a deliberate slide (20+ pt) onto the space bar still retargets to space.
+    func testMidWordRowTwoShortSlideStaysLetterWhileDeliberateSlideTypesSpace() throws {
+        let (field, plane) = try swipeKeyboard()
+        tap(.character("c"), on: plane, id: 1)
+        tap(.character("a"), on: plane, id: 2)
+        XCTAssertTrue(plane.engine.isMidTappedWord)
+
+        let b = try XCTUnwrap(plane.engine.layout.key(.character("b")))
+        let start = CGPoint(x: b.frame.midX, y: b.frame.maxY - 3)
+        let wobble = CGPoint(x: start.x, y: start.y + 10)
+        XCTAssertEqual(plane.engine.layout.hitTest(wobble)?.kind, .space)
+        plane.began(id: 3, sample: sample(start))
+        plane.moved(id: 3, sample: sample(wobble))
+        XCTAssertEqual(plane.engine.touches[3]?.key.kind, .character("b"), "10 pt mid-word wobble must stay 'b'")
+        plane.ended(id: 3, sample: sample(wobble))
+        XCTAssertEqual(field.text, "cab")
+
+        let space = try XCTUnwrap(plane.engine.layout.key(.space))
+        let deliberate = CGPoint(x: start.x, y: space.frame.minY + 10)
+        plane.began(id: 4, sample: sample(start))
+        plane.moved(id: 4, sample: sample(deliberate))
+        XCTAssertEqual(plane.engine.touches[4]?.key.kind, .space, "deliberate downward slide still types space")
+        plane.ended(id: 4, sample: sample(deliberate))
+        XCTAssertEqual(field.text, "cab ")
+    }
+
+    /// Mid-word, a 1.5x-pitch drag does not promote into a swipe at all, and a quick 1.75x-pitch
+    /// two-key rollover still rescues back to its starting letter instead of injecting a word.
+    func testMidWordSwipeRolloverThresholdAndMicroRollRescue() throws {
+        let (field, plane) = try swipeKeyboard()
+        tap(.character("r"), on: plane, id: 1)
+        tap(.character("e"), on: plane, id: 2)
+
+        let a = try XCTUnwrap(plane.engine.layout.key(.character("a")))
+        let pitch = plane.engine.layout.swipePitch
+        let start = CGPoint(x: a.frame.midX, y: a.frame.midY)
+        let midRoll = CGPoint(x: start.x + pitch * 1.5, y: start.y)
+        plane.began(id: 3, sample: TypingLogTouchSample(point: start, timestamp: 1.0))
+        plane.moved(id: 3, sample: TypingLogTouchSample(point: midRoll, timestamp: 1.04))
+        XCTAssertFalse(plane.swipe?.isSwiping == true, "1.5x pitch mid-word must stay below 1.65x promotion threshold")
+        plane.ended(id: 3, sample: TypingLogTouchSample(point: midRoll, timestamp: 1.06))
+        XCTAssertEqual(field.text, "rea")
+
+        // Push just past 1.65x (1.75x) across two keys in 90 ms: micro-roll rescues back to 'i'.
+        let iKey = try XCTUnwrap(plane.engine.layout.key(.character("i")))
+        let oKey = try XCTUnwrap(plane.engine.layout.key(.character("o")))
+        let iStart = CGPoint(x: iKey.hitFrame.minX + 2, y: iKey.frame.midY)
+        let iEnd = CGPoint(x: iStart.x + pitch * 1.75, y: oKey.frame.midY)
+        XCTAssertEqual(plane.engine.layout.hitTest(iEnd)?.kind, .character("o"))
+        plane.began(id: 4, sample: TypingLogTouchSample(point: iStart, timestamp: 2.0))
+        plane.moved(id: 4, sample: TypingLogTouchSample(point: CGPoint(x: iStart.x + pitch * 0.9, y: iStart.y), timestamp: 2.04))
+        plane.moved(id: 4, sample: TypingLogTouchSample(point: iEnd, timestamp: 2.08))
+        XCTAssertTrue(plane.swipe?.isSwiping == true, "1.75x pitch crosses 1.65x promotion threshold")
+        plane.ended(id: 4, sample: TypingLogTouchSample(point: iEnd, timestamp: 2.09))
+        XCTAssertEqual(field.text, "reai", "fast 2-key mid-word roll past 1.65x must rescue to starting letter")
+    }
+
+    /// Lowercase mid-sentence English swipes penalise rare strongly capitalised proper nouns
+    /// (e.g. 'lakers', en.names share 95) so close common words ('lots') win instead of hijacking.
+    func testLowercaseMidSentenceSwipePrefersCommonWordOverStrongProperNoun() throws {
+        let (field, plane) = try swipeKeyboard("we have")
+        field.autocapitalizationType = .sentences
+        plane.engine.refreshAutoCapitalization()
+        XCTAssertFalse(plane.engine.isUppercase)
+        XCTAssertFalse(plane.engine.swipeStartsSentence)
+        let swipe = try XCTUnwrap(plane.swipe)
+        let close = [
+            SwipeDecoder.Candidate(text: "lakers", cost: 10.0),
+            SwipeDecoder.Candidate(text: "lots", cost: 11.5),
+        ]
+        XCTAssertEqual(swipe.ranked(close), ["lots", "lakers"])
+
+        // When the user explicitly shifts, the proper noun keeps its unpenalised rank.
+        tap(.shift, on: plane, id: 10)
+        XCTAssertTrue(plane.engine.isUppercase)
+        XCTAssertEqual(swipe.ranked(close), ["lakers", "lots"])
+    }
 }
 
 private final class SwipeTestLM: TypingLMScoring, @unchecked Sendable {

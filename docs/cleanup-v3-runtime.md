@@ -216,8 +216,13 @@ amount, and count contexts remain literal. Tagged number spans accept hours
 ## Pure retains permanent safety; legacy repair is removed
 
 Pure runs atomic deletion vetoes for protected terms, digits, URLs, paths,
-code-like surfaces, CJK, and negations, plus the right-context quotative `like`
-check. Exact repeated prefixes can be exempt, including a model-tagged filler
+code-like surfaces, CJK, and negations, plus two context vetoes that keep a
+word the model calls a filler when it is the clause's own words: the
+right-context quotative `like`, and `I mean` straight after `when`,
+`whenever`, `what`, `whatever`, or `if` with no punctuation between
+(`when I mean best flight`). The `I mean` veto restores only those two words.
+These are vetoes only; they never add, move, or repair text, so they are not
+the cue lists or punctuation rescue removed below. Exact repeated prefixes can be exempt, including a model-tagged filler
 bridge; protected material in the bridge is still vetoed. Only structurally
 paired reparandum/cue states receive the correction exemption. Independent
 v2 DELETE_CORRECTION predictions do not.

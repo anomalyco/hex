@@ -277,4 +277,290 @@ final class KeyboardClipboardTests: XCTestCase {
         XCTAssertEqual(offer(.default), .code(canPaste: true, opensList: true))
         XCTAssertEqual(offer(.numberPad, fullAccess: false), .code(canPaste: false), "no Paste without Full Access")
     }
+
+    // MARK: - Settings › Labs › Keyboard › Clipboard history
+
+    private func makeTempStoreURL() -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hex-clip-tests-\(UUID().uuidString)", isDirectory: true)
+        addTeardownBlock {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        return dir.appendingPathComponent("clips.json")
+    }
+
+    func testClipboardHistoryDefaultsOffAndToggleOffWipesClipsWhileKeepingDictations() throws {
+        let settings = ClipboardHistorySettings(defaults: defaults)
+        XCTAssertFalse(settings.isEnabled, "Clipboard history Lab must default to OFF")
+        XCTAssertFalse(ClipboardHistorySettings(defaults: nil).isEnabled)
+        XCTAssertEqual(settings.retention, .oneDay)
+
+        let url = makeTempStoreURL()
+        let store = ClipboardHistoryStore(fileURL: url, settings: settings, writesSynchronously: true)
+        settings.setEnabled(true, store: store)
+        settings.lastSeenChangeCount = 42
+        settings.pasteAccessNeedsAllow = true
+
+        let clip = try XCTUnwrap(store.addClip("Unpinned copy"))
+        let pinned = try XCTUnwrap(store.addClip("Pinned copy"))
+        store.setPinned(true, id: pinned.id)
+        let dictation = try XCTUnwrap(store.addDictation("Spoken note"))
+        XCTAssertEqual(store.entries.count, 3)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+
+        // Verify backup exclusion and owner-only 0o600 permissions.
+        let values = try url.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(values.isExcludedFromBackup, true)
+        let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+        let mode = (attrs[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(mode, 0o600)
+
+        // Turning OFF wipes all clips (pinned and unpinned) and tracking state, keeping dictations.
+        settings.setEnabled(false, store: store)
+        XCTAssertFalse(settings.isEnabled)
+        XCTAssertNil(settings.lastSeenChangeCount)
+        XCTAssertFalse(settings.pasteAccessNeedsAllow)
+        XCTAssertEqual(store.entries.map(\.id), [dictation.id])
+        XCTAssertFalse(store.entries.contains(where: { $0.id == clip.id || $0.id == pinned.id }))
+
+        // Fresh reload confirms deletion persisted to disk.
+        let reloaded = ClipboardHistoryStore(fileURL: url, settings: settings, writesSynchronously: true)
+        XCTAssertEqual(reloaded.reload().map(\.text), ["Spoken note"])
+
+        // Clearing last dictation removes clips.json completely.
+        reloaded.delete(id: dictation.id)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testClipboardHistoryDedupBumpsTimestampAndPreservesPin() throws {
+        let settings = ClipboardHistorySettings(defaults: defaults)
+        let store = ClipboardHistoryStore(fileURL: makeTempStoreURL(), settings: settings, writesSynchronously: true)
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        let t1 = t0.addingTimeInterval(30)
+        let t2 = t0.addingTimeInterval(90)
+
+        let first = try XCTUnwrap(store.addClip("Alpha", now: t0))
+        store.setPinned(true, id: first.id, now: t0)
+        let second = try XCTUnwrap(store.addClip("Beta", now: t1))
+        store.setPinned(true, id: second.id, now: t1)
+        XCTAssertEqual(store.entries.map(\.text), ["Beta", "Alpha"])
+
+        let bumped = try XCTUnwrap(store.addClip("Alpha", fromUniversalClipboard: true, now: t2))
+        XCTAssertEqual(bumped.id, first.id)
+        XCTAssertTrue(bumped.pinned, "dedup must preserve pinned state")
+        XCTAssertTrue(bumped.fromUniversalClipboard)
+        XCTAssertEqual(bumped.createdAt, t2)
+        XCTAssertEqual(store.entries.count, 2)
+        XCTAssertEqual(store.entries.map(\.text), ["Alpha", "Beta"])
+
+        // Unpinned clip dedup also bumps without creating a duplicate.
+        _ = store.addClip("Gamma", now: t0)
+        _ = store.addClip("Delta", now: t1)
+        _ = store.addClip("Gamma", now: t2)
+        let unpinned = store.entries.filter { !$0.pinned }
+        XCTAssertEqual(unpinned.map(\.text), ["Gamma", "Delta"])
+    }
+
+    func testClipboardHistoryRetentionPruningNeverDeletesPinnedClipsOrDictations() throws {
+        let settings = ClipboardHistorySettings(defaults: defaults)
+        let url = makeTempStoreURL()
+        let now = Date(timeIntervalSince1970: 1_765_000_000)
+
+        settings.retention = .forever
+        let store = ClipboardHistoryStore(fileURL: url, settings: settings, writesSynchronously: true)
+        let pinnedOld = try XCTUnwrap(store.addClip("Pinned 30d", now: now.addingTimeInterval(-30 * 86_400)))
+        store.setPinned(true, id: pinnedOld.id, now: now)
+        _ = store.addDictation("Dictation 30d", now: now.addingTimeInterval(-30 * 86_400))
+        _ = store.addClip("Clip 30m", now: now.addingTimeInterval(-30 * 60))
+        _ = store.addClip("Clip 2h", now: now.addingTimeInterval(-2 * 3600))
+        _ = store.addClip("Clip 3d", now: now.addingTimeInterval(-3 * 86_400))
+        _ = store.addClip("Clip 10d", now: now.addingTimeInterval(-10 * 86_400))
+
+        XCTAssertEqual(store.filtered(.all, now: now).count, 6)
+
+        settings.retention = .sevenDays
+        XCTAssertEqual(
+            Set(store.filtered(.all, now: now).map(\.text)),
+            ["Pinned 30d", "Dictation 30d", "Clip 30m", "Clip 2h", "Clip 3d"]
+        )
+
+        settings.retention = .oneDay
+        XCTAssertEqual(
+            Set(store.filtered(.all, now: now).map(\.text)),
+            ["Pinned 30d", "Dictation 30d", "Clip 30m", "Clip 2h"]
+        )
+
+        settings.retention = .oneHour
+        let reloaded = ClipboardHistoryStore(fileURL: url, settings: settings, writesSynchronously: true)
+        XCTAssertEqual(
+            Set(reloaded.reload(now: now).map(\.text)),
+            ["Pinned 30d", "Dictation 30d", "Clip 30m"]
+        )
+    }
+
+    func testClipboardHistoryCapsAndTruncation() throws {
+        let settings = ClipboardHistorySettings(defaults: defaults)
+        settings.retention = .forever
+        let store = ClipboardHistoryStore(fileURL: makeTempStoreURL(), settings: settings, writesSynchronously: true)
+        let base = Date(timeIntervalSince1970: 1_765_000_000)
+
+        for i in 0..<35 {
+            let entry = try XCTUnwrap(store.addClip("pin-\(i)", now: base.addingTimeInterval(Double(i))))
+            store.setPinned(true, id: entry.id, now: base.addingTimeInterval(Double(i)))
+        }
+        for i in 0..<50 {
+            _ = store.addClip("clip-\(i)", now: base.addingTimeInterval(Double(100 + i)))
+        }
+        for i in 0..<38 {
+            _ = store.addDictation("dict-\(i)", now: base.addingTimeInterval(Double(200 + i)))
+        }
+
+        let counts = store.counts(now: base.addingTimeInterval(500))
+        XCTAssertEqual(counts.unpinnedClips, ClipboardHistoryStore.maxRecentClips)
+        XCTAssertEqual(counts.pinnedClips, ClipboardHistoryStore.maxPinnedClips)
+        XCTAssertEqual(counts.dictations, ClipboardHistoryStore.maxDictations)
+        XCTAssertEqual(counts.summaryText, "70 clips · 30 pinned")
+
+        let huge = String(repeating: "x", count: ClipboardCleaner.maxCharacters + 500)
+        let saved = try XCTUnwrap(store.addClip(huge, now: base.addingTimeInterval(600)))
+        XCTAssertEqual(saved.text.count, ClipboardCleaner.maxCharacters)
+    }
+
+    func testClipboardHistoryPrivacySkips() {
+        XCTAssertFalse(ClipboardPrivacy.isAllowedPasteboardTypes([]))
+        XCTAssertFalse(ClipboardPrivacy.isAllowedPasteboardTypes(["public.utf8-plain-text", "org.nspasteboard.ConcealedType"]))
+        XCTAssertFalse(ClipboardPrivacy.isAllowedPasteboardTypes(["public.utf8-plain-text", "org.nspasteboard.TransientType"]))
+        XCTAssertFalse(ClipboardPrivacy.isAllowedPasteboardTypes(["public.utf8-plain-text", "org.nspasteboard.AutoGeneratedType"]))
+        XCTAssertFalse(ClipboardPrivacy.isAllowedPasteboardTypes(["public.utf8-plain-text", "com.agilebits.onepassword"]))
+        XCTAssertFalse(ClipboardPrivacy.isAllowedPasteboardTypes(["public.utf8-plain-text", "com.apple.password-manager.secret"]))
+        XCTAssertFalse(ClipboardPrivacy.isAllowedPasteboardTypes(["public.file-url"]))
+        XCTAssertFalse(ClipboardPrivacy.isAllowedPasteboardTypes(["public.png", "public.file-url"]))
+        XCTAssertFalse(ClipboardPrivacy.isAllowedPasteboardTypes(["public.png"]))
+        XCTAssertTrue(ClipboardPrivacy.isAllowedPasteboardTypes(["public.utf8-plain-text"]))
+        XCTAssertTrue(ClipboardPrivacy.isAllowedPasteboardTypes(["public.plain-text"]))
+        XCTAssertTrue(ClipboardPrivacy.isAllowedPasteboardTypes(["public.url"]))
+        XCTAssertTrue(ClipboardPrivacy.isAllowedPasteboardTypes(["public.file-url", "public.utf8-plain-text"]))
+
+        XCTAssertTrue(ClipboardPrivacy.isSensitiveField(isSecureTextEntry: true, textContentType: nil))
+        XCTAssertTrue(ClipboardPrivacy.isSensitiveField(isSecureTextEntry: false, textContentType: .password))
+        XCTAssertTrue(ClipboardPrivacy.isSensitiveField(isSecureTextEntry: false, textContentType: .newPassword))
+        XCTAssertTrue(ClipboardPrivacy.isSensitiveField(isSecureTextEntry: false, textContentType: .oneTimeCode))
+        XCTAssertTrue(ClipboardPrivacy.isSensitiveField(isSecureTextEntry: false, textContentType: .username))
+        XCTAssertTrue(ClipboardPrivacy.isSensitiveField(isSecureTextEntry: false, textContentType: .creditCardNumber))
+        XCTAssertFalse(ClipboardPrivacy.isSensitiveField(isSecureTextEntry: false, textContentType: .emailAddress))
+        XCTAssertFalse(ClipboardPrivacy.isSensitiveField(isSecureTextEntry: false, textContentType: nil))
+
+        let store = ClipboardHistoryStore(
+            fileURL: makeTempStoreURL(),
+            settings: ClipboardHistorySettings(defaults: defaults),
+            writesSynchronously: true
+        )
+        XCTAssertNil(store.addClip(""))
+        XCTAssertNil(store.addClip("   \n\t  "))
+        XCTAssertNil(store.addDictation("  \n "))
+
+        let pasteboard = UIPasteboard.withUniqueName()
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        let tracker = KeyboardClipboardTracker(defaults: defaults)
+        pasteboard.string = "owned"
+        tracker.markOwnedCopy(pasteboard: pasteboard)
+        XCTAssertTrue(tracker.isOwnedCopy(changeCount: pasteboard.changeCount))
+        pasteboard.string = "external"
+        XCTAssertFalse(tracker.isOwnedCopy(changeCount: pasteboard.changeCount))
+    }
+
+    func testClipboardCleanPasteStripsTrackingParamsAndNormalizesText() {
+        let yt = "https://www.youtube.com/watch?v=abc123&si=track99&utm_source=share&t=42s"
+        XCTAssertEqual(ClipboardCleaner.cleanForPaste(yt), "https://www.youtube.com/watch?v=abc123&t=42s")
+        XCTAssertEqual(ClipboardCleaner.hostDomain(for: yt), "youtube.com")
+
+        let search = "https://example.com/search?q=hex&fbclid=fb1&gclid=gc2&mc_cid=m1&ref_src=twsrc"
+        XCTAssertEqual(ClipboardCleaner.cleanForPaste(search), "https://example.com/search?q=hex")
+
+        let xPost = "https://x.com/anomaly/status/12345?s=20&t=xyz987&utm_campaign=launch"
+        XCTAssertEqual(ClipboardCleaner.cleanForPaste(xPost), "https://x.com/anomaly/status/12345")
+
+        let twitterPost = "https://mobile.twitter.com/anomaly/status/99?s=46&t=abc&lang=en"
+        XCTAssertEqual(ClipboardCleaner.cleanForPaste(twitterPost), "https://mobile.twitter.com/anomaly/status/99?lang=en")
+
+        let allTracking = "https://github.com/anomalyco/hex?utm_source=x&igshid=123"
+        XCTAssertEqual(ClipboardCleaner.cleanForPaste(allTracking), "https://github.com/anomalyco/hex")
+
+        let messy = "  \nHello\u{00A0}world   \r\n\r\n\r\nSecond line\t \n\n  "
+        XCTAssertEqual(ClipboardCleaner.cleanForPaste(messy), "Hello world\n\nSecond line")
+        XCTAssertFalse(ClipboardCleaner.isHTTPURL("not a url at all"))
+        XCTAssertFalse(ClipboardCleaner.isHTTPURL("file:///tmp/secret.txt"))
+    }
+
+    func testClipboardTimeBucketsAndFilterPills() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 7, hour: 15, minute: 30)))
+
+        let settings = ClipboardHistorySettings(defaults: defaults)
+        settings.retention = .forever
+        let store = ClipboardHistoryStore(fileURL: makeTempStoreURL(), settings: settings, writesSynchronously: true)
+
+        let pinned = try XCTUnwrap(store.addClip("Pinned snippet", now: now.addingTimeInterval(-4 * 86_400)))
+        store.setPinned(true, id: pinned.id, now: now)
+        _ = store.addClip("Just copied", now: now.addingTimeInterval(-90))
+        _ = store.addClip("https://github.com/anomalyco/hex", now: now.addingTimeInterval(-2 * 3600))
+        _ = store.addDictation("Voice note from yesterday", now: now.addingTimeInterval(-24 * 3600))
+        _ = store.addClip("Older note", now: now.addingTimeInterval(-3 * 86_400))
+
+        let allSections = store.sections(for: .all, now: now, calendar: calendar)
+        XCTAssertEqual(allSections.map(\.bucket), [.pinned, .justNow, .earlierToday, .yesterday, .older])
+        XCTAssertEqual(allSections[0].entries.map(\.text), ["Pinned snippet"])
+        XCTAssertEqual(allSections[1].entries.map(\.text), ["Just copied"])
+        XCTAssertEqual(allSections[2].entries.map(\.text), ["https://github.com/anomalyco/hex"])
+        XCTAssertEqual(allSections[3].entries.map(\.text), ["Voice note from yesterday"])
+        XCTAssertEqual(allSections[4].entries.map(\.text), ["Older note"])
+
+        XCTAssertEqual(store.filtered(.pinned, now: now).map(\.text), ["Pinned snippet"])
+        XCTAssertEqual(store.filtered(.links, now: now).map(\.text), ["https://github.com/anomalyco/hex"])
+        XCTAssertEqual(store.filtered(.dictations, now: now).map(\.text), ["Voice note from yesterday"])
+
+        // Clear unpinned clips keeps pinned clips and dictations intact.
+        store.clearUnpinnedClips(now: now)
+        XCTAssertEqual(Set(store.entries.map(\.text)), ["Pinned snippet", "Voice note from yesterday"])
+    }
+
+    func testClipboardPanelPreservesKeyboardHeightAndHidesInPasswordFields() throws {
+        let settings = ClipboardHistorySettings(defaults: defaults)
+        settings.isEnabled = true
+        let store = ClipboardHistoryStore(fileURL: makeTempStoreURL(), settings: settings, writesSynchronously: true)
+        _ = store.addClip("Quick reply text")
+
+        let target = FixtureTextTarget(text: "")
+        let model = KeyboardViewModel()
+        model.hasFullAccess = true
+        let view = FullKeyboardView(model: model, target: target)
+        view.clipboardStore = store
+        view.clipboardHistoryOverride = true
+        view.frame = CGRect(x: 0, y: 0, width: 402, height: view.preferredHeight)
+        view.layoutIfNeeded()
+
+        let heightBefore = view.preferredHeight
+        view.openClipboardPanel()
+        XCTAssertTrue(view.isShowingClipboard)
+        XCTAssertEqual(view.preferredHeight, heightBefore, "opening Clipboard panel must never jump keyboard height")
+        XCTAssertEqual(view.clipboardPanel?.frame, view.bounds)
+
+        // Inserting closes the panel and types the clip.
+        let entry = try XCTUnwrap(store.entries.first)
+        view.clipboardPanel?.onInsert?(entry)
+        XCTAssertFalse(view.isShowingClipboard)
+        XCTAssertEqual(target.text, "Quick reply text")
+        XCTAssertEqual(view.preferredHeight, heightBefore)
+
+        // Password fields block opening the panel and hide the strip chip.
+        let secureTarget = FixtureTextTarget(text: "")
+        secureTarget.isSecureTextEntry = true
+        let secureView = FullKeyboardView(model: model, target: secureTarget)
+        secureView.clipboardStore = store
+        secureView.clipboardHistoryOverride = true
+        XCTAssertFalse(secureView.showsClipboardHistoryInStrip)
+        secureView.openClipboardPanel()
+        XCTAssertFalse(secureView.isShowingClipboard)
+    }
 }

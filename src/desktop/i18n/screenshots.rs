@@ -59,6 +59,8 @@ pub(super) fn entries(
             super::meeting_events::FRENCH,
             super::rise_and_fall::FRENCH,
             super::window_refresh::FRENCH,
+            super::horizon_typing::FRENCH,
+            super::cohere_spellings::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -96,6 +98,8 @@ pub(super) fn entries(
             super::meeting_events::PORTUGUESE,
             super::rise_and_fall::PORTUGUESE,
             super::window_refresh::PORTUGUESE,
+            super::horizon_typing::PORTUGUESE,
+            super::cohere_spellings::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -133,6 +137,8 @@ pub(super) fn entries(
             super::meeting_events::RUSSIAN,
             super::rise_and_fall::RUSSIAN,
             super::window_refresh::RUSSIAN,
+            super::horizon_typing::RUSSIAN,
+            super::cohere_spellings::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -170,6 +176,8 @@ pub(super) fn entries(
             super::meeting_events::HUNGARIAN,
             super::rise_and_fall::HUNGARIAN,
             super::window_refresh::HUNGARIAN,
+            super::horizon_typing::HUNGARIAN,
+            super::cohere_spellings::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -207,6 +215,8 @@ pub(super) fn entries(
             super::meeting_events::TURKISH,
             super::rise_and_fall::TURKISH,
             super::window_refresh::TURKISH,
+            super::horizon_typing::TURKISH,
+            super::cohere_spellings::TURKISH,
         ],
     };
 

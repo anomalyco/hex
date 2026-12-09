@@ -1045,6 +1045,7 @@ pub fn send_bundle(bundle_dir: &Path, session: &str) -> Result<Posted> {
     } else {
         directory.display().to_string()
     };
+    let summary = header_folder_as(&summary, &directory.display().to_string(), &recorded);
     let text = format!(
         "{}\n\n{attached}{availability}\nRecorded at {}.\nThis capture is {} ms long.",
         summary.trim_end(),
@@ -1064,6 +1065,24 @@ pub fn send_bundle(bundle_dir: &Path, session: &str) -> Result<Posted> {
         });
     }
     Ok(posted)
+}
+
+/// `summary` with its `[hex-annotate … · <folder>]` header naming `seen` instead of `host`,
+/// so an agent reads the same openable folder in the header and the "Recorded at" line. A
+/// summary whose first line isn't that header passes through unchanged.
+pub fn header_folder_as(summary: &str, host: &str, seen: &str) -> String {
+    if host == seen {
+        return summary.to_owned();
+    }
+    let (first, rest) = summary.split_once('\n').unwrap_or((summary, ""));
+    let tail = format!(" · {host}]");
+    match first.strip_suffix(tail.as_str()) {
+        Some(head) if head.starts_with("[hex-annotate ") => {
+            let newline = if summary.contains('\n') { "\n" } else { "" };
+            format!("{head} · {seen}]{newline}{rest}")
+        }
+        _ => summary.to_owned(),
+    }
 }
 
 /// A `file://` URL for an absolute path, percent-encoding everything but unreserved
@@ -1688,6 +1707,20 @@ mod host_transport {
 
     type Seen = Vec<(String, String, Option<Vec<u8>>)>;
 
+    #[test]
+    fn header_folder_is_renamed_only_in_the_header() {
+        let host = r"C:\Users\u\captures\a.hexannotation";
+        let seen = "/mnt/c/Users/u/captures/a.hexannotation";
+        let summary = format!("[hex-annotate 0:09 · App · {host}]\n- #1 (0:01) “see {host}”\n");
+        assert_eq!(
+            header_folder_as(&summary, host, seen),
+            format!("[hex-annotate 0:09 · App · {seen}]\n- #1 (0:01) “see {host}”\n")
+        );
+        assert_eq!(header_folder_as(&summary, host, host), summary);
+        let other = format!("Some notes · {host}]\n");
+        assert_eq!(header_folder_as(&other, host, seen), other);
+    }
+
     /// The real host's summary header names the capture folder on this machine.
     fn summary_with_windows_path(_bundle: &ScrawlBundle, directory: &Path) -> String {
         format!("[hex-annotate · captured · {}]", directory.display())
@@ -1859,11 +1892,12 @@ mod host_transport {
             let text = sent["text"].as_str().unwrap();
             let expected = mapped.unwrap_or(&canonical);
             assert!(text.contains(expected), "{text}");
+            assert!(
+                text.starts_with(&format!("[hex-annotate · captured · {expected}]")),
+                "the summary header names the folder as the server sees it: {text}"
+            );
             if mapped.is_some() {
-                assert!(
-                    text.contains(&canonical),
-                    "the summary header keeps the Windows path: {text}"
-                );
+                assert!(!text.contains(&canonical), "{text}");
             }
         }
         std::fs::write(bundle.join("contact-sheet.png"), b"\x89PNG\r\n\x1a\n").unwrap();

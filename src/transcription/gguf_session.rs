@@ -183,15 +183,17 @@ fn skips_speechless_terms_run(vocabulary: VocabularySlot, kind: RunKind, samples
 
 /// Whether a finished run corrects the listed "sounds like" spellings after
 /// it: only a whole-clip run on a model that read the vocabulary as a prompt
-/// or term list (Whisper, Qwen3-ASR). Parakeet's bias already swaps the exact
-/// spelling in the engine, and a model with no vocabulary slot never read the
-/// list.
-fn corrects_sounds_like(vocabulary: VocabularySlot, kind: RunKind) -> bool {
+/// or term list (Whisper, Qwen3-ASR), or on a model with no vocabulary slot
+/// whose spellings are corrected anyway (`spellings_only`: Cohere Transcribe
+/// 2 with Labs › Vocabulary for Cohere 2 on). Parakeet's bias
+/// already swaps the exact spelling in the engine.
+fn corrects_sounds_like(vocabulary: VocabularySlot, kind: RunKind, spellings_only: bool) -> bool {
     kind.takes_vocabulary()
-        && matches!(
-            vocabulary,
-            VocabularySlot::Prompt(_) | VocabularySlot::Terms { .. }
-        )
+        && match vocabulary {
+            VocabularySlot::Prompt(_) | VocabularySlot::Terms { .. } => true,
+            VocabularySlot::None => spellings_only,
+            VocabularySlot::Bias => false,
+        }
 }
 
 /// A run this recent leaves the weights resident (ggml keeps them so for three
@@ -565,10 +567,15 @@ impl OfflineGgufSession {
         // Parakeet's engine bias already writes a term in place of an exact
         // "sounds like" spelling; a prompt model needs the spelling corrected
         // after the run instead, and a model with no vocabulary slot doesn't
-        // get the list at all.
-        let correct_spellings = corrects_sounds_like(self.vocabulary, kind);
-        let result =
-            keep_repetition_partial(session.run(samples, &options)).map(|mut transcript| {
+        // get the list at all unless its spellings are corrected anyway
+        // (Cohere Transcribe 2, Labs).
+        let correct_spellings = corrects_sounds_like(
+            self.vocabulary,
+            kind,
+            crate::dictation::vocabulary::corrects_spellings_only(&self.architecture),
+        );
+        let result = salvage_recoverable_outcome(session.run(samples, &options), kind).map(
+            |mut transcript| {
                 // Only the vocabulary sets a prompt, and a warm-up leaves it
                 // out, so it has no echo to drop; reading the effective
                 // options keeps that true by construction.
@@ -585,7 +592,8 @@ impl OfflineGgufSession {
                     crate::dictation::vocabulary::correct_sounds_like(&mut transcript);
                 }
                 transcript
-            });
+            },
+        );
         drop(session);
         if result.is_ok()
             || (kind.counts_when_truncated()
@@ -927,17 +935,38 @@ pub(crate) fn output_truncated(error: &color_eyre::eyre::Report) -> bool {
     })
 }
 
-/// transcribe-cpp 0.4 stops a decoder that starts looping and reports the text
-/// before the loop as an error; 0.2 returned the looped text as success. Keep
-/// returning text.
-fn keep_repetition_partial(
+/// Salvages partial transcripts from decodes stopped for repeating
+/// (transcribe-cpp 0.4+) or hitting the generation cap on real transcripts
+/// (for example Cohere Transcribe 2 looping on trailing silence to its
+/// 512-token cap), and treats tiny chunks rejected as too short as empty
+/// transcripts instead of failing the run. Warm-up runs keep
+/// `OutputTruncated` so callers log their own silence warm-up note.
+fn salvage_recoverable_outcome(
     result: transcribe_cpp::Result<transcribe_cpp::Transcript>,
+    kind: RunKind,
 ) -> transcribe_cpp::Result<transcribe_cpp::Transcript> {
     match result {
         Err(transcribe_cpp::Error::OutputRepetition {
             partial: Some(partial),
             ..
         }) => Ok(*partial),
+        Err(transcribe_cpp::Error::OutputTruncated {
+            message,
+            partial: Some(partial),
+        }) if matches!(kind, RunKind::Transcript) => {
+            tracing::warn!(
+                %message,
+                "transcription output hit the generation cap; salvaging partial transcript"
+            );
+            Ok(*partial)
+        }
+        Err(transcribe_cpp::Error::InputTooShort(message)) => {
+            tracing::debug!(
+                %message,
+                "audio chunk was too short for the model; returning an empty transcript"
+            );
+            Ok(transcribe_cpp::Transcript::default())
+        }
         result => result,
     }
 }

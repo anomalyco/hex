@@ -257,10 +257,11 @@ pub(super) fn summary(ui: &Ui) -> String {
 
 /// Why the list doesn't reach transcription, when the selected model takes
 /// none (Parakeet biases toward it; Whisper and Qwen3-ASR read it as a
-/// prompt).
+/// prompt), unless its "sounds like" spellings are corrected after each run
+/// anyway (Labs › Vocabulary for Cohere 2).
 pub(super) fn unused_note(ui: &Ui) -> Option<String> {
     let model = crate::transcription::models::definition(ui.settings.transcription.model);
-    (!model.uses_vocabulary()).then(|| {
+    (!model.uses_vocabulary() && !spellings_corrected(ui)).then(|| {
         tr_fill(
             "{} doesn't use these terms. Rewriting and search still do.",
             &model.name,
@@ -272,6 +273,10 @@ pub(super) fn unused_note(ui: &Ui) -> Option<String> {
 /// list holds: Parakeet's bias cap, or Whisper's and Qwen3-ASR's prompt
 /// budget, as transcription applies them.
 fn budget_note(ui: &Ui) -> Option<String> {
+    if spellings_corrected(ui) {
+        // Every listed spelling is corrected; there is no term budget.
+        return None;
+    }
     ui.vocabulary.with_projection(|entries, _| {
         let read = crate::transcription::models::definition(ui.settings.transcription.model)
             .vocabulary_terms_read(entries);
@@ -285,6 +290,19 @@ fn budget_note(ui: &Ui) -> Option<String> {
             )
         })
     })
+}
+
+/// Whether the selected model reads no vocabulary but has its "sounds like"
+/// spellings corrected after each run (Cohere Transcribe 2 and 2 Nano with
+/// Labs › Vocabulary for Cohere 2 on).
+fn spellings_corrected(ui: &Ui) -> bool {
+    let model = crate::transcription::models::definition(ui.settings.transcription.model);
+    crate::labs::Feature::CohereSpellings.on(&ui.settings)
+        && matches!(
+            &model.runtime,
+            crate::transcription::models::ModelRuntime::Gguf(artifact)
+                if crate::dictation::vocabulary::spellings_only_architecture(artifact.architecture)
+        )
 }
 
 /// Opens the sheet alone, with an empty row to type into when the list is
@@ -1109,6 +1127,30 @@ mod tests {
             budget_note(&ui).unwrap(),
             "This model reads the first 128 of 140 terms"
         );
+        ui.settings.transcription.model = TranscriptionModelId::GigaAmV3;
+        assert!(unused_note(&ui).is_some());
+    }
+
+    #[test]
+    fn cohere_2_uses_the_list_only_with_its_lab_on() {
+        use crate::transcription::models::TranscriptionModelId;
+        let mut ui = ui();
+        ui.vocabulary = VocabularyEditor::new(&[VocabularyEntry {
+            term: "Wealthsimple".into(),
+            sounds_like: vec!["well simple".into()],
+        }]);
+        for model in [
+            TranscriptionModelId::CohereTranscribe2,
+            TranscriptionModelId::CohereTranscribe2Nano,
+        ] {
+            ui.settings.transcription.model = model;
+            ui.settings.labs.cohere_spellings = false;
+            assert!(unused_note(&ui).is_some(), "{model:?}");
+            ui.settings.labs.cohere_spellings = true;
+            assert_eq!(unused_note(&ui), None, "{model:?}");
+            assert_eq!(budget_note(&ui), None, "{model:?}");
+        }
+        // Other models without a vocabulary slot keep the note.
         ui.settings.transcription.model = TranscriptionModelId::GigaAmV3;
         assert!(unused_note(&ui).is_some());
     }

@@ -1,7 +1,7 @@
 //! Finishing a shortcut capture and submitting its clip to the dictation
 //! worker, including a recording the microphone cut short.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use color_eyre::Result;
 
@@ -111,12 +111,27 @@ pub(super) fn finish_dictation(
                 TranscriptionTarget::RawPaste if salvaged => TranscriptionTarget::RawCopyOnlyPaste,
                 target => target,
             };
-            worker.transcribe(clip, target, context.clone(), stop_phrase)
+            worker.transcribe_released(
+                clip,
+                target,
+                context.clone(),
+                stop_phrase,
+                release_instant(ended_at),
+            )
         },
         device,
         events,
         indicator,
     )
+}
+
+/// The wall-clock instant of a release recorded at `at` on the capture
+/// clock: the audio timeline and [`CaptureInstant::now`] share one clock, so
+/// how long ago the release was answers where it falls on [`Instant`]'s.
+fn release_instant(at: CaptureInstant) -> Instant {
+    Instant::now()
+        .checked_sub(CaptureInstant::now().duration_since(at))
+        .unwrap_or_else(Instant::now)
 }
 
 /// Finishes the capture and hands its clip to `submit`, which is told

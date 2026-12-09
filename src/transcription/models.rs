@@ -246,14 +246,14 @@ pub fn all_models() -> Vec<ModelRef> {
 pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
     use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
     use TranscriptionModelId::{
-        CohereTranscribe, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, NbWhisperMedium,
+        CohereTranscribe2, GigaAmV3, IvritWhisperLargeV3Turbo, KbWhisperMedium, NbWhisperMedium,
         ParakeetUnifiedEnglish, ParakeetV3, Qwen3Asr06B, Qwen3Asr17B, WhisperLargeV3Turbo,
     };
     let choices: &[(TranscriptionModelId, Recommendation)] = match language {
         AUTO_LANGUAGE => &[(WhisperLargeV3Turbo, Recommended), (Qwen3Asr06B, Fastest)],
         "en" => &[
             (ParakeetUnifiedEnglish, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (CohereTranscribe2, MostAccurate),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         "zh" => &[(Qwen3Asr06B, Recommended), (Qwen3Asr17B, MostAccurate)],
@@ -266,14 +266,14 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
         // vocabulary, so it stays unbadged (Hex's run).
         "ja" => &[(WhisperLargeV3Turbo, Recommended)],
         "el" => &[
-            (CohereTranscribe, Recommended),
+            (CohereTranscribe2, Recommended),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         "fi" | "da" => &[(WhisperLargeV3Turbo, Recommended), (ParakeetV3, Fastest)],
         "mt" => &[(ParakeetV3, Recommended)],
         "ar" => &[
             (WhisperLargeV3Turbo, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (CohereTranscribe2, MostAccurate),
         ],
         "tr" | "ms" | "fil" | "fa" | "mk" => &[(WhisperLargeV3Turbo, Recommended)],
         // FLEURS Hebrew test: 18.45% WER against stock Whisper's 29.69%.
@@ -300,7 +300,7 @@ pub(crate) fn choices_for_runtime(language: &str) -> Vec<ModelChoice> {
         ],
         "vi" => &[
             (Qwen3Asr06B, Recommended),
-            (CohereTranscribe, MostAccurate),
+            (CohereTranscribe2, MostAccurate),
             (WhisperLargeV3Turbo, Vocabulary),
         ],
         language if PARAKEET_V3_LANGUAGES.contains(&language) => {
@@ -1264,7 +1264,7 @@ mod tests {
             TranscriptionModelId::ParakeetUnifiedEnglish
         );
         assert_eq!(english[0].recommendation, Recommendation::Recommended);
-        assert_eq!(english[1].model.id, TranscriptionModelId::CohereTranscribe);
+        assert_eq!(english[1].model.id, TranscriptionModelId::CohereTranscribe2);
         assert_eq!(english[1].recommendation, Recommendation::MostAccurate);
         let mandarin = choices_for_runtime("zh");
         assert_eq!(mandarin[0].model.id, TranscriptionModelId::Qwen3Asr06B);
@@ -1626,12 +1626,12 @@ mod tests {
     fn weak_qwen_and_parakeet_languages_route_to_stronger_shipped_models() {
         use Recommendation::{Fastest, MostAccurate, Recommended, Vocabulary};
         use TranscriptionModelId::{
-            CohereTranscribe, ParakeetV3, Qwen3Asr06B, WhisperLargeV3Turbo,
+            CohereTranscribe2, ParakeetV3, Qwen3Asr06B, WhisperLargeV3Turbo,
         };
         assert_eq!(
             routing("el"),
             [
-                (CohereTranscribe, Recommended),
+                (CohereTranscribe2, Recommended),
                 (WhisperLargeV3Turbo, Vocabulary)
             ]
         );
@@ -1642,7 +1642,7 @@ mod tests {
             routing("ar"),
             [
                 (WhisperLargeV3Turbo, Recommended),
-                (CohereTranscribe, MostAccurate)
+                (CohereTranscribe2, MostAccurate)
             ]
         );
         for language in ["fi", "da"] {
@@ -1669,7 +1669,7 @@ mod tests {
             routing("vi"),
             [
                 (Qwen3Asr06B, Recommended),
-                (CohereTranscribe, MostAccurate),
+                (CohereTranscribe2, MostAccurate),
                 (WhisperLargeV3Turbo, Vocabulary)
             ]
         );
@@ -1694,7 +1694,7 @@ mod tests {
         }
         assert_eq!(
             recommended_selection("el").model,
-            TranscriptionModelId::CohereTranscribe
+            TranscriptionModelId::CohereTranscribe2
         );
         assert_eq!(
             recommended_selection("tr").model,
@@ -1719,7 +1719,7 @@ mod tests {
             greek[..2],
             [
                 (
-                    TranscriptionModelId::CohereTranscribe,
+                    TranscriptionModelId::CohereTranscribe2,
                     Some(Recommendation::Recommended)
                 ),
                 (

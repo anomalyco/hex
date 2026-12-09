@@ -8,12 +8,14 @@
 //! order on one thread, because a live stream holds the model's compute lease.
 
 use std::collections::VecDeque;
+mod model_lease;
 pub(crate) mod pause_casing;
 mod pause_chunks;
 mod slot;
 mod streaming;
 mod yielding;
 
+pub(crate) use model_lease::{dictation_transcribing, wait_for_dictation_transcription};
 pub use pause_chunks::PauseChunks;
 #[cfg(all(test, target_os = "macos"))]
 pub(crate) use pause_chunks::trim_leading_silence;
@@ -117,6 +119,8 @@ pub(crate) enum Command {
         /// pre-roll and the start tone): speech it heard there is never a
         /// lost opening.
         head_ignored: usize,
+        /// Labs › Words on screen's terms available when the stream opened.
+        screen_terms: Vec<String>,
     },
     Feed {
         stream: u64,
@@ -143,6 +147,7 @@ pub(crate) enum Command {
         clip: Vec<f32>,
         offline: Offline,
         job: Job,
+        punctuates_downstream: bool,
     },
     /// An offline run that waits for an open live stream to end instead of
     /// interrupting it, such as a capture's word chunk or a `/streams`
@@ -355,54 +360,12 @@ pub struct LiveStream {
     /// The stream's text so far, with live text on, and the last version
     /// [`Self::take_partial`] returned.
     partials: Option<(Partials, u64)>,
-}
-
-impl LiveStream {
-    /// Total samples handed to the stream so far.
-    pub fn fed(&self) -> usize {
-        self.fed
-    }
-
-    /// The model's text for the audio fed so far, when it changed since the
-    /// last call. Always `None` without live text. It is provisional: the
-    /// finish may replace it entirely, so it is only ever shown, never
-    /// pasted or kept.
-    pub fn take_partial(&mut self) -> Option<Partial> {
-        let (partials, seen) = self.partials.as_mut()?;
-        partials.newer_than(seen)
-    }
-
-    pub fn feed(&mut self, samples: &[f32]) {
-        if samples.is_empty() {
-            return;
-        }
-        self.fed += samples.len();
-        let _ = self.commands.send(Command::Feed {
-            stream: self.id,
-            samples: samples.to_vec(),
-        });
-    }
-
-    /// Raises the clip samples the opening check ignores for this stream. It
-    /// only ever increases, and the engine applies the latest value before it
-    /// finalizes; a value sent after the stream ended is ignored. An
-    /// `IgnoreHead` sent before `finish` is handled before the `Finish` on the
-    /// same channel, so it is seen; one sent after cannot be.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-    pub fn raise_ignored_head(&self, head: usize) {
-        let _ = self.commands.send(Command::IgnoreHead {
-            stream: self.id,
-            head,
-        });
-    }
-}
-
-impl Drop for LiveStream {
-    fn drop(&mut self) {
-        if !self.finished {
-            let _ = self.commands.send(Command::Cancel { stream: self.id });
-        }
-    }
+    /// Screen vocabulary terms compiled into this stream at begin.
+    heard_screen_terms: Vec<String>,
+    /// Whether the held model applies vocabulary biasing to live streams.
+    streams_terms: bool,
+    /// Whether a loaded downstream cleanup tagger will punctuate this clip.
+    punctuates_downstream: bool,
 }
 
 /// A finish in flight. Waiting enforces the stream deadline from the caller's
@@ -627,10 +590,18 @@ impl TranscriptionEngine {
         let partials = (self.live_text)().then(Partials::default);
         let held = self.held.lock().unwrap_or_else(|error| error.into_inner());
         let skip = held.skips_stream_without_live_text();
+        let streams_terms = held
+            .selection()
+            .is_some_and(|s| crate::dictation::vocabulary::streams_terms_for(s.model));
         drop(held);
         if !forced && partials.is_none() && skip {
             return None;
         }
+        let screen_terms = if streams_terms {
+            crate::dictation::screen_vocabulary::live()
+        } else {
+            Vec::new()
+        };
         let id = self.next_stream.fetch_add(1, Ordering::Relaxed) + 1;
         let cancel = CancelToken::new();
         self.requests.fetch_add(1, Ordering::AcqRel);
@@ -640,6 +611,7 @@ impl TranscriptionEngine {
                 cancel: cancel.clone(),
                 partials: partials.clone(),
                 head_ignored,
+                screen_terms: screen_terms.clone(),
             })
             .ok()?;
         Some(LiveStream {
@@ -649,6 +621,9 @@ impl TranscriptionEngine {
             finished: false,
             commands: self.commands.clone(),
             partials: partials.map(|partials| (partials, 0)),
+            heard_screen_terms: screen_terms,
+            streams_terms,
+            punctuates_downstream: false,
         })
     }
 
@@ -747,12 +722,16 @@ impl TranscriptionEngine {
         clip: Vec<f32>,
         offline: Offline,
     ) -> Result<PendingTranscript> {
-        let (stream, stream_cancel) = match stream {
+        let (stream, stream_cancel, punctuates_downstream) = match stream {
             Some(mut stream) => {
                 stream.finished = true;
-                (Some(stream.id), Some(stream.cancel.clone()))
+                (
+                    Some(stream.id),
+                    Some(stream.cancel.clone()),
+                    stream.punctuates_downstream,
+                )
             }
-            None => (None, None),
+            None => (None, None, false),
         };
         let pause_chunks = if stream.is_none() {
             pause_chunks.and_then(PauseChunks::into_finish)
@@ -767,6 +746,7 @@ impl TranscriptionEngine {
                 clip,
                 offline,
                 job,
+                punctuates_downstream,
             }
         })
     }
@@ -1117,6 +1097,7 @@ enum StreamEnd {
         offline: Offline,
         job: Job,
         started: Instant,
+        punctuates_downstream: bool,
     },
     Cancelled,
     /// Another command arrived first; it is handled after the stream closes.
@@ -1138,18 +1119,21 @@ impl Worker {
                     cancel,
                     partials,
                     head_ignored,
+                    screen_terms,
                 } => {
                     self.chunk_cache = None;
                     self.dictating.store(true, Ordering::Release);
                     crate::dictation::vocabulary::for_dictation(|| {
-                        self.stream(
-                            stream,
-                            &cancel,
-                            partials.as_ref(),
-                            head_ignored,
-                            &commands,
-                            &mut next,
-                        );
+                        crate::dictation::vocabulary::for_capture(&screen_terms, || {
+                            self.stream(
+                                stream,
+                                &cancel,
+                                partials.as_ref(),
+                                head_ignored,
+                                &commands,
+                                &mut next,
+                            );
+                        });
                     });
                     self.dictating.store(false, Ordering::Release);
                 }
@@ -1192,6 +1176,7 @@ impl Worker {
                     clip,
                     offline,
                     job,
+                    punctuates_downstream: _,
                 } => {
                     let source = match stream {
                         // The stream was already closed: its begin failed or
@@ -1440,6 +1425,7 @@ impl Worker {
                 offline,
                 job,
                 started,
+                punctuates_downstream,
             }) => {
                 tracing::info!(
                     audio_ms = clip.len() / 16,
@@ -1451,7 +1437,8 @@ impl Worker {
                     finish_ms = started.elapsed().as_millis(),
                     "finished live stream"
                 );
-                let result = result.and_then(|text| check_closing_mark(text, closing_mark));
+                let result = result
+                    .and_then(|text| check_closing_mark(text, closing_mark, punctuates_downstream));
                 match result {
                     Ok(text) => job.finish(Ok(Transcribed {
                         model: model_id(model),
@@ -3530,6 +3517,44 @@ mod tests {
 #[cfg(test)]
 mod rolling_priority_tests {
     use super::*;
+
+    /// A programmatic dictation records with no live stream, so the engine is
+    /// idle; capture words must transcribe at once instead of waiting out a
+    /// capture that has not asked the engine for anything.
+    #[test]
+    fn a_capture_that_only_records_does_not_hold_capture_words() {
+        let _recording = crate::audio::recording_environment::CaptureMarker::new();
+        #[cfg(target_os = "macos")]
+        assert!(dictation_busy(), "the capture is recording");
+        let started = Instant::now();
+        assert!(wait_for_dictation_transcription(Duration::from_secs(5)));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "capture words waited {:?} for a recording-only capture",
+            started.elapsed()
+        );
+    }
+
+    /// A live stream or a finish holds the model: capture words wait for it.
+    #[test]
+    fn capture_words_wait_while_dictation_transcribes() {
+        let (engine, _commands) = TranscriptionEngine::for_test();
+        let engine = Arc::new(engine);
+        engine.share();
+        engine.dictating.store(true, Ordering::Release);
+        let released = engine.dictating.clone();
+        let writer = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(120));
+            released.store(false, Ordering::Release);
+        });
+        let started = Instant::now();
+        assert!(wait_for_dictation_transcription(Duration::from_secs(5)));
+        assert!(
+            started.elapsed() >= Duration::from_millis(120),
+            "capture words did not wait for the dictation"
+        );
+        writer.join().unwrap();
+    }
 
     #[test]
     fn asynchronous_capture_work_uses_the_background_generation_and_refusal() {

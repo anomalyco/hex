@@ -9,10 +9,11 @@ use crate::rune_ui::lists::row_button;
 use rune::{El, Icon, row, text};
 
 use super::controls::{
-    ButtonKind, CardRow, Choice, DESCRIPTION, Paint, card, folder_label, folding, icon_row,
-    icon_toggle_row, nested, note, section, select, setting_row,
+    ButtonKind, CardRow, Choice, DESCRIPTION, Paint, SELECT_WIDTH, SelectAction, card,
+    folder_label, folding, icon_row, icon_toggle_row, nested, note, section, select_sized,
+    setting_row,
 };
-use super::lists::{PermissionControl, permission_control, small_button};
+use super::lists::{PermissionControl, permission_control};
 use super::paste_access::PasteAccess;
 use super::platform::{CalendarRequest, MeetingRequest, NotesAvailability, Os, PlatformRequest};
 use super::settings::toggle_menu;
@@ -1081,60 +1082,58 @@ fn calendars_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
             }
         })
         .collect();
-    let select = select(
+    // The menu ends with Select all or Deselect all, so the row at rest is
+    // the select alone.
+    let actions = if calendars.is_empty() {
+        Vec::new()
+    } else {
+        let label = if included == calendars.len() {
+            tr("Deselect all")
+        } else {
+            tr("Select all")
+        };
+        vec![SelectAction {
+            key: "select-all",
+            label: label.to_owned(),
+            choose: Box::new(|ui: &mut Ui| {
+                // Read the calendars and the direction now, at the click, not
+                // when the menu was drawn.
+                let ids: Vec<String> = ui
+                    .platform
+                    .calendar
+                    .calendars
+                    .iter()
+                    .map(|info| info.id.clone())
+                    .collect();
+                let all_included = ids
+                    .iter()
+                    .all(|id| ui.settings.meetings.calendar.includes(id));
+                ui.update(move |settings| {
+                    let excluded = &mut settings.meetings.calendar.excluded_calendars;
+                    if all_included {
+                        // Deselect all: the setting stores exclusions, so
+                        // calendars added later are still included.
+                        *excluded = ids;
+                    } else {
+                        excluded.clear();
+                    }
+                });
+            }),
+        }]
+    };
+    let control = select_sized(
         p,
         "calendar-calendars-control",
         tr("Calendars"),
         &label,
+        None,
         ui.open == Some(Menu::Calendars),
         choices,
+        actions,
         |ui: &mut Ui| toggle_menu(ui, Menu::Calendars),
         layer,
+        SELECT_WIDTH,
     );
-    // Labs › Select all calendars adds one bulk button; off, the row is the
-    // select alone, exactly as before.
-    let control = if bulk_select_on(ui) && !calendars.is_empty() {
-        row()
-            .key("calendar-calendars-controls")
-            .gap(8.0)
-            .center_y()
-            .child(small_button(
-                p,
-                "calendar-select-all",
-                if included == calendars.len() {
-                    tr("Deselect all")
-                } else {
-                    tr("Select all")
-                },
-                |ui: &mut Ui, _| {
-                    // Read the calendars and the direction now, at the click,
-                    // not when the row was drawn.
-                    let ids: Vec<String> = ui
-                        .platform
-                        .calendar
-                        .calendars
-                        .iter()
-                        .map(|info| info.id.clone())
-                        .collect();
-                    let all_included = ids
-                        .iter()
-                        .all(|id| ui.settings.meetings.calendar.includes(id));
-                    ui.update(move |settings| {
-                        let excluded = &mut settings.meetings.calendar.excluded_calendars;
-                        if all_included {
-                            // Deselect all: the setting stores exclusions, so
-                            // calendars added later are still included.
-                            *excluded = ids;
-                        } else {
-                            excluded.clear();
-                        }
-                    });
-                },
-            ))
-            .child(select)
-    } else {
-        select
-    };
     icon_row(
         p,
         "calendar-calendars",
@@ -1143,14 +1142,6 @@ fn calendars_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         None,
         control,
     )
-}
-
-/// Whether Labs › Select all calendars adds the Calendars row's bulk button.
-/// The lab is UI only: its own toggle, in this build, with no organization
-/// lock, as `in_place_on` reads its lab (`src/rune_ui/model_import.rs:73`).
-fn bulk_select_on(ui: &Ui) -> bool {
-    let feature = Feature::CalendarSelectAll;
-    feature.shipped() && feature.managed().is_none() && feature.on(&ui.settings)
 }
 
 /// The virtual microphone driver's row: install, update, or uninstall it.

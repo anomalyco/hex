@@ -15,12 +15,6 @@ pub fn faster_live_text() -> bool {
     feature_on(Feature::FasterLiveText)
 }
 
-/// A failed dictation's explanation beside the HUD (read as each failure
-/// reaches the HUD).
-pub fn failure_notices() -> bool {
-    feature_on(Feature::FailureNotices)
-}
-
 /// Live typing: provisional words in the focused text field as an
 /// input-method preedit on Wayland, and the final text typed there instead of
 /// pasted (Linux; read as each hotkey capture starts).
@@ -102,14 +96,6 @@ pub fn meet_app_speaker_names() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn hide_meeting_menu_bar_timer() -> bool {
     feature_on(Feature::HideMeetingMenuBarTimer)
-}
-
-/// Labs › Indicator on any display: a released meeting capsule lands in
-/// the corner of the display under the pointer, and the capsules show on the
-/// display they were dragged to instead of only the primary display (macOS
-/// and Windows; read as each capsule draws and as each drag ends).
-pub fn meeting_indicator_display() -> bool {
-    feature_on(Feature::MeetingIndicatorDisplay)
 }
 
 /// Mouse buttons may be recorded as shortcuts (macOS).
@@ -217,6 +203,14 @@ pub fn copy_only() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn return_to_app() -> bool {
     feature_on(Feature::ReturnToApp)
+}
+
+/// Omnissa Horizon's Mac client gets each dictation typed one paced key at a
+/// time instead of pasted, for deployments that block the clipboard (macOS;
+/// read as each paste starts and at each typed character).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn horizon_typing() -> bool {
+    feature_on(Feature::HorizonTyping)
 }
 
 /// Spoken formatting phrases become line breaks and quotation marks (read
@@ -342,6 +336,14 @@ pub(crate) fn history_stats_strip_enabled_under(
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn recent_dictations() -> bool {
     feature_on(Feature::RecentDictations)
+}
+
+/// Labs › Vocabulary for Cohere 2: a whole-clip Cohere
+/// Transcribe 2 or 2 Nano run writes each term in place of its listed "sounds
+/// like" spellings afterwards (every OS; read as each run finishes and by the
+/// Vocabulary sheet's notes).
+pub fn cohere_spellings() -> bool {
+    feature_on(Feature::CohereSpellings)
 }
 
 /// The menu bar's Vocabulary submenu: Add term…, the last saved terms, and
@@ -617,13 +619,6 @@ pub fn voice_prompt_phrase() -> String {
         .clone()
 }
 
-/// Labs › Confirm long cancels: a dictation's cancel shortcut asks for a
-/// second press once it has recorded for 10 seconds (read at each cancel
-/// press, by each OS's shortcut machine).
-pub fn confirm_long_cancels() -> bool {
-    feature_on(Feature::ConfirmLongCancels)
-}
-
 /// Labs › Stop phrase: a spoken phrase at the end of a hands-free dictation
 /// finishes it as if the shortcut were pressed again (read as each hands-free
 /// capture starts). The partials it matches are produced while this or Live
@@ -732,10 +727,37 @@ pub fn api_timestamps() -> bool {
 }
 
 /// Labs › Smaller model files: your own speech model imports may use Q6_K,
-/// Q5_K, or Q4_K weights (macOS, where Metal has their kernels; read where an
-/// import's header is checked and where a saved selection loads).
+/// Q5_K, or Q4_K weights (read where an import's header is checked and where
+/// a saved selection loads). On Linux and Windows only while Speech engine is
+/// CPU ([`k_quants_run_on`]).
 pub fn k_quant_models() -> bool {
-    feature_on(Feature::KQuantModels)
+    feature_on(Feature::KQuantModels) && k_quants_run_here()
+}
+
+/// Labs › Smaller model files is on, but these files can't run until Speech
+/// engine is CPU (Linux and Windows), for the note that says so.
+pub fn k_quants_need_cpu() -> bool {
+    feature_on(Feature::KQuantModels) && !k_quants_run_here()
+}
+
+/// [`k_quants_run_on`] this process's Speech engine; macOS never reads it.
+fn k_quants_run_here() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        k_quants_run_on(crate::transcription::local_transcriber::chosen_device())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        true
+    }
+}
+
+/// Whether K-quant weights run with Speech engine set to `device`: Metal has
+/// their kernels on macOS, while the Linux and Windows Vulkan builds embed
+/// shaders only for the catalog's types, so there only the CPU runs them
+/// (#3590).
+pub fn k_quants_run_on(device: crate::app_settings::TranscriptionDevice) -> bool {
+    cfg!(target_os = "macos") || device == crate::app_settings::TranscriptionDevice::Cpu
 }
 
 /// The apps YOLO mode sends in (empty: everywhere), or None while off.

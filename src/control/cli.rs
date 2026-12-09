@@ -12,6 +12,7 @@ mod completions;
 mod embedded;
 mod human;
 mod launch;
+mod local_models;
 mod prepare;
 mod progress;
 mod transcribe;
@@ -350,7 +351,8 @@ pub enum ModelCommand {
     /// Check Hex's copy of an import (or a found file) again; a copy whose contents
     /// still match is ready again.
     Repair { model: String },
-    /// Remove Hex's copy of an imported model, or forget a found one (its file stays).
+    /// Delete a downloaded model or Hex's copy of an import, or forget a found
+    /// file (it stays); never the selected model.
     Remove { model: String },
 }
 
@@ -493,34 +495,12 @@ pub fn run(command: ControlCli, top_level: impl FnOnce() -> clap::Command) -> u8
             } => install_model(model, language, output),
             ModelCommand::Switch { output } => send(ControlCommand::ModelSwitch, output),
             ModelCommand::Cancel { output } => send(ControlCommand::ModelCancel, output),
-            ModelCommand::Import { path, name } => report(import_model(&path, name.as_deref())),
-            ModelCommand::Rename { model, name } => report(imported(&model).and_then(|id| {
-                crate::transcription::custom_models::rename(id, &name)?;
-                println!("renamed\t{}", id.as_str());
-                Ok(())
-            })),
-            ModelCommand::Repair { model } => report(imported(&model).and_then(|id| {
-                crate::transcription::custom_models::repair(
-                    id,
-                    &std::sync::atomic::AtomicBool::new(false),
-                )?;
-                println!("ready\t{}", id.as_str());
-                Ok(())
-            })),
-            ModelCommand::Remove { model } => report(imported(&model).and_then(|id| {
-                let settings = crate::app_settings::AppSettings::load().unwrap_or_default();
-                if settings.transcription.model
-                    == crate::transcription::models::TranscriptionModelId::Custom(id)
-                {
-                    color_eyre::eyre::bail!(
-                        "{} is the selected model; choose another with `hex model use` first",
-                        id.as_str()
-                    );
-                }
-                crate::transcription::custom_models::remove(id)?;
-                println!("removed\t{}", id.as_str());
-                Ok(())
-            })),
+            ModelCommand::Import { path, name } => {
+                report(local_models::import(&path, name.as_deref()))
+            }
+            ModelCommand::Rename { model, name } => report(local_models::rename(&model, &name)),
+            ModelCommand::Repair { model } => report(local_models::repair(&model)),
+            ModelCommand::Remove { model } => report(local_models::remove(&model)),
             command => offline_model(command),
         },
         ControlCli::Window { command } => match command {
@@ -699,26 +679,6 @@ fn save_selection(
     }
     settings.save_transcription(selection.clone())?;
     Ok(format!("Switched to {name} ({})", selection.language))
-}
-
-/// `hex model import`: checks, copies, and records the file here, in this
-/// process; a running Hex lists it at once.
-fn import_model(path: &std::path::Path, name: Option<&str>) -> color_eyre::Result<()> {
-    use crate::transcription::custom_models;
-    let id = custom_models::import(path, name, &std::sync::atomic::AtomicBool::new(false))?;
-    let definition = custom_models::definition(id);
-    println!("imported\t{}\t{}", id.as_str(), definition.name);
-    Ok(())
-}
-
-/// The import or found model in use that `model` names.
-fn imported(model: &str) -> color_eyre::Result<crate::transcription::models::CustomModelId> {
-    use crate::transcription::custom_models;
-    crate::transcription::models::CustomModelId::parse(model)
-        .filter(|id| custom_models::is_registered(*id))
-        .ok_or_else(|| {
-            color_eyre::eyre::eyre!("no imported model is {model}; run `hex model list`")
-        })
 }
 
 /// The selection a local model command names: `model` with its remembered
@@ -932,14 +892,19 @@ pub enum CaptureCommand {
         #[command(flatten)]
         output: Output,
     },
-    /// What routing sees for a capture and what it decides. Sends nothing.
+    /// What routing sees for a capture or a page URL, and what it decides. Sends nothing.
     Route {
         /// A bundle name, path, or `latest`.
-        capture: String,
+        #[arg(required_unless_present = "url")]
+        capture: Option<String>,
+        /// Explain this page URL instead of a capture, without recording anything
+        /// (`http://myapp.localhost:1355/board`).
+        #[arg(long, value_name = "URL", conflicts_with = "capture")]
+        url: Option<String>,
         /// Accepted for Scrawl's spelling; `route` only ever explains.
         #[arg(long, hide = true)]
         explain: bool,
-        /// Ask Jev again now (one call).
+        /// Ask Jev again now (one call); `--url` never asks.
         #[arg(long)]
         ask_jev: bool,
         #[command(flatten)]
@@ -1013,10 +978,20 @@ pub fn capture(command: CaptureCommand) -> u8 {
         ),
         CaptureCommand::Route {
             capture,
+            url,
             explain: _,
             ask_jev,
             output,
-        } => (C::ScrawlCaptureRoute { capture, ask_jev }, output),
+        } => match (capture, url) {
+            (Some(capture), _) => (C::ScrawlCaptureRoute { capture, ask_jev }, output),
+            (None, Some(url)) => return explain_route_url(&url, output),
+            (None, None) => {
+                return print(
+                    ControlReply::error("invalid", "route needs a capture or --url"),
+                    output,
+                );
+            }
+        },
         CaptureCommand::Undo { output } => (C::ScrawlCaptureUndo, output),
         #[cfg(target_os = "linux")]
         CaptureCommand::Draw { output } => {
@@ -1052,6 +1027,31 @@ pub fn capture(command: CaptureCommand) -> u8 {
             _ => unreachable!("only capture commands"),
         };
         print(reply.unwrap_or_else(ControlReply::from), output)
+    }
+}
+
+/// `hex annotate route --url`: the dry run runs here, on every OS, and never needs Hex
+/// running or a capture.
+fn explain_route_url(url: &str, output: Output) -> u8 {
+    match crate::capture_host::routing::explain_url(url) {
+        Ok(explanation) => {
+            if output.json {
+                let body = serde_json::json!({
+                    "version": CONTROL_VERSION,
+                    "urlRoute": explanation,
+                });
+                return match serde_json::to_string_pretty(&body) {
+                    Ok(json) => {
+                        println!("{json}");
+                        0
+                    }
+                    Err(error) => fail(&error.to_string()),
+                };
+            }
+            print!("{}", explanation.text());
+            0
+        }
+        Err(error) => print(ControlReply::error("invalid", format!("{error:#}")), output),
     }
 }
 

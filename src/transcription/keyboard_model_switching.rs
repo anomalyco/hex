@@ -157,6 +157,11 @@ impl Switcher {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn has_pending(&self) -> bool {
+        matches!(self.state, SwitchState::Pending { .. })
+    }
+
     pub(crate) fn manual_choice(&mut self) {
         self.state = SwitchState::Idle;
     }

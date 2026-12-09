@@ -17,9 +17,6 @@ impl Feature {
             Self::FasterLiveText => {
                 "Show live words sooner, and paste the text from the same shorter lookahead, at a little more GPU work"
             }
-            Self::FailureNotices => {
-                "When a dictation fails, show the reason next to the small recording indicator (Dictation HUD)"
-            }
             Self::LiveTyping => {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"
             }
@@ -189,9 +186,6 @@ impl Feature {
             Self::CalendarMenu => {
                 "Show your next calendar meetings in the menu bar menu. Choosing one with a call link opens it; that click doesn't start a recording (macOS, with Meetings on and a calendar connected)"
             }
-            Self::CalendarSelectAll => {
-                "Add a Select all or Deselect all button beside the Calendars row in Meetings settings, so every calendar is included or left out at once (macOS)"
-            }
             Self::VoicePrompt => {
                 "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model."
             }
@@ -206,9 +200,6 @@ impl Feature {
             }
             Self::StopPhrase => {
                 "Say a phrase at the end of a hands-free dictation to finish it; the phrase never reaches the pasted text"
-            }
-            Self::ConfirmLongCancels => {
-                "Once a dictation has recorded for 10 seconds, the first press of its cancel shortcut keeps recording and asks, beside the HUD, for a second press; a second press within 3 seconds throws the dictation away. A shorter dictation still cancels at once"
             }
             Self::HoldThroughKeys if cfg!(target_os = "windows") => {
                 "If a shortcut is made only of Ctrl, Alt, Shift, or the Windows key, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation; let go to finish. Before that first second a chord still ends it, and a shortcut with a key is unchanged"
@@ -276,9 +267,6 @@ impl Feature {
             Self::MeetingMicrophoneMute => {
                 "Mute Hex's microphone while a meeting records: the call's audio keeps recording and transcribing, and the microphone's packets stay in place as silence until you unmute (macOS)"
             }
-            Self::MeetingIndicatorDisplay => {
-                "Drag the meeting recording indicator to another display and it stays there, in the corner nearest where you let go. Off, it stays on the primary display (macOS and Windows)"
-            }
             Self::MeetingAudioSource => {
                 "Record one app or one output device in a meeting instead of all computer audio (labs.meeting_audio_source_choice); a chosen source that isn't playing records silence until it returns"
             }
@@ -329,6 +317,12 @@ impl Feature {
             }
             Self::MeetingLifecycleEvents => {
                 "For apps using Hex's local API: hex status and /control also name a transcribing meeting by its id (a recording or stopping one is always named), and GET /meetings/events?events=lifecycle also sends meeting.starting, meeting.started, meeting.stopping, meeting.transcribing, meeting.discarded, and meeting.failed beside meeting.finished. Only ids leave Hex, never a title, path, transcript, error, or audio. Off, status and the events stream are as before"
+            }
+            Self::HorizonTyping => {
+                "In Omnissa Horizon's Mac client, type each dictation into the remote session one paced key at a time instead of pasting it, so it lands even where the deployment turns off clipboard redirection. Typing is slower than a paste, and a character your Mac's keyboard layout can't type may arrive differently in the session. Off, Horizon gets a clipboard paste as before (macOS)"
+            }
+            Self::CohereSpellings => {
+                "After a whole-clip Cohere Transcribe 2 or 2 Nano run, replace each Misheard as spelling in your Vocabulary with its term, matching whole words and ignoring case, as Whisper and Qwen3-ASR runs already do. Cohere takes no prompt or term list, so a name without a Misheard as spelling still comes out as Cohere hears it, and Vocabulary boost Off turns the replacement off. Off, Cohere ignores the vocabulary as before"
             }
         }
     }

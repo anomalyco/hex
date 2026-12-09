@@ -90,7 +90,7 @@ fn model_source_with(model: &ModelDefinition, installed: bool) -> String {
 /// Shared projection of one available catalog or imported model for
 /// `GET /models` and `hex model list`. Each surface serializes its own wire
 /// schema from these values so they cannot drift.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CatalogModelInfo {
     pub id: TranscriptionModelId,
     pub id_str: String,
@@ -101,6 +101,12 @@ pub struct CatalogModelInfo {
     pub size: String,
     pub languages: Vec<&'static str>,
     pub supports_language_detection: bool,
+    /// Whether the selected language reaches transcription.
+    pub accepts_language_hint: bool,
+    /// [`ModelDefinition::realtime_factor`].
+    pub realtime: Option<f32>,
+    /// [`ModelDefinition::architecture`].
+    pub architecture: Option<&'static str>,
     pub streams: bool,
     pub vocabulary: VocabularyUse,
     pub source: String,
@@ -124,6 +130,9 @@ pub fn catalog_models(language: &str) -> Vec<CatalogModelInfo> {
                 size: model.size_label(),
                 languages: model.presentation_languages(),
                 supports_language_detection: model.supports_language_detection,
+                accepts_language_hint: model.accepts_language_hint,
+                realtime: model.realtime_factor(),
+                architecture: model.architecture(),
                 streams: model.streams,
                 vocabulary: model.vocabulary_use(),
                 source: model_source_with(&model, status.installed),
@@ -230,6 +239,13 @@ mod tests {
             let def = crate::transcription::models::definition(id);
             assert_eq!(entry.languages, def.presentation_languages());
             assert_eq!(entry.vocabulary, def.vocabulary_use());
+            assert_eq!(
+                entry.supports_language_detection,
+                def.supports_language_detection
+            );
+            assert_eq!(entry.accepts_language_hint, def.accepts_language_hint);
+            assert_eq!(entry.realtime, def.realtime_factor());
+            assert_eq!(entry.architecture, def.architecture());
         }
     }
 }

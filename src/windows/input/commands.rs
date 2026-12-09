@@ -57,7 +57,7 @@ impl WindowsHotkeyMonitor {
         if let Some(state) = guard.as_mut() {
             match recording {
                 Some(flavour) => {
-                    // Labs › Confirm long cancels counts from a new capture
+                    // Confirm long cancels counts from a new capture
                     // only; one already recording keeps its start.
                     if !matches!(
                         state.capture.phase,

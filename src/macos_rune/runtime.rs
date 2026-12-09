@@ -5,18 +5,24 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::app_settings::AppSettings;
 use crate::desktop::activity::{DesktopActivity, last_completed_at};
 use crate::desktop::events::{EventReader, VoiceState};
 use crate::desktop::host::{
-    DesktopListenerSnapshot, DesktopShortcuts, DesktopTranscriptionSnapshot, ListenerStatus,
+    DesktopListenerSnapshot, DesktopShortcuts, DesktopTranscriptionSnapshot, DesktopUpdateStatus,
+    ListenerStatus,
 };
 use crate::transcription::models::TranscriptionSelection;
 use crate::transcription::preparation::TranscriptionPreparation;
 
 use super::{Published, RUNTIME_TICK, Request, Shared, UPDATER, lock, update_status};
+
+/// Idle poll interval when the Settings window and status menu are closed and
+/// no dictation, preparation, or layout-switch debounce is active. Matches the
+/// 2 s external `settings.json` refresh cadence; requests still wake immediately.
+const RUNTIME_IDLE_TICK: Duration = Duration::from_secs(2);
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_runtime(
@@ -59,27 +65,76 @@ pub(super) fn run_runtime(
         started_at: shared.started_at,
         model_menu_cache: ModelMenuCache::default(),
     };
+    let mut applied_history_retention = runtime.settings.history_retention;
+    let initial = Arc::new(runtime.publish());
+    let mut last_running = initial.listener.running;
+    let mut last_update_status = initial.update_status.clone();
+    let mut last_update_notes = initial.update_notes.clone();
+    *lock(&shared.published) = Some(initial);
+    for wake in lock(&shared.wakers).iter() {
+        wake();
+    }
     let mut settings_checked = Instant::now();
     loop {
-        let mut next = match requests.recv_timeout(RUNTIME_TICK) {
+        let ui_open = super::window_visible() || super::status_item::is_menu_open();
+        let wait = runtime.tick_interval(ui_open);
+        let mut next = match requests.recv_timeout(wait) {
             Ok(request) => Some(request),
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => break,
         };
+        let mut handled_request = false;
         while let Some(request) = next {
+            handled_request = true;
             runtime.handle(request);
             next = requests.try_recv().ok();
         }
         if shutdown.load(Ordering::Relaxed) {
             break;
         }
-        if settings_checked.elapsed() >= std::time::Duration::from_secs(2) {
-            settings_checked = Instant::now();
-            runtime.reload_settings();
+        let now = Instant::now();
+        let mut dirty = handled_request;
+        if now.duration_since(settings_checked) >= RUNTIME_IDLE_TICK {
+            settings_checked = now;
+            dirty |= runtime.reload_settings();
         }
-        runtime.tick();
-        runtime.refresh_activity();
-        let published = Arc::new(runtime.publish());
+        dirty |= runtime.tick_at(now);
+        dirty |= runtime.refresh_activity();
+        let preparation_active = runtime.preparation.is_active();
+        let running =
+            runtime.recognition_start.is_none() && lock(&runtime.listener_failure).is_none();
+        let update = update_status();
+        let ui_open = super::window_visible() || super::status_item::is_menu_open();
+        let check_notes = update != last_update_status
+            || matches!(update, DesktopUpdateStatus::ReadyToRestart)
+            || (ui_open && last_update_notes.is_some());
+        let notes = check_notes.then(|| UPDATER.get().and_then(crate::updater::Updater::notes));
+        let notes_changed = notes
+            .as_ref()
+            .is_some_and(|next| next != &last_update_notes);
+        let model_menu_stale = ui_open
+            && runtime
+                .model_menu_cache
+                .needs_refresh(&runtime.settings, preparation_active, now);
+        if !dirty
+            && !preparation_active
+            && running == last_running
+            && update == last_update_status
+            && !notes_changed
+            && !model_menu_stale
+        {
+            continue;
+        }
+        let published = Arc::new(runtime.publish_with(
+            now,
+            update,
+            notes.unwrap_or_else(|| last_update_notes.clone()),
+        ));
+        last_running = published.listener.running;
+        last_update_status = published.update_status.clone();
+        last_update_notes = published.update_notes.clone();
+        let new_retention = (published.settings.history_retention != applied_history_retention)
+            .then_some(published.settings.history_retention);
         let changed = {
             let mut current = lock(&shared.published);
             let changed = current.as_deref() != Some(&published)
@@ -87,18 +142,20 @@ pub(super) fn run_runtime(
                     old.settings.source.revision != published.settings.source.revision
                 });
             if changed {
-                if current.as_ref().is_none_or(|old| {
-                    old.settings.history_retention != published.settings.history_retention
-                }) && let Some(history) = super::runtime().and_then(|runtime| runtime.history())
-                    && let Err(error) = history.set_retention(published.settings.history_retention)
-                {
-                    tracing::warn!(%error, "could not apply history retention");
-                }
                 *current = Some(published);
             }
             changed
         };
         if changed {
+            if let Some(retention) = new_retention
+                && let Some(history) = super::runtime().and_then(|runtime| runtime.history())
+            {
+                if let Err(error) = history.set_retention(retention) {
+                    tracing::warn!(%error, "could not apply history retention");
+                } else {
+                    applied_history_retention = retention;
+                }
+            }
             for wake in lock(&shared.wakers).iter() {
                 wake();
             }
@@ -166,6 +223,20 @@ struct CachedModelMenu {
 }
 
 impl ModelMenuCache {
+    pub(super) fn needs_refresh(
+        &self,
+        settings: &AppSettings,
+        preparing: bool,
+        now: Instant,
+    ) -> bool {
+        self.state.borrow().as_ref().is_none_or(|cached| {
+            cached.revision != settings.source.revision
+                || cached.selection != settings.transcription
+                || cached.preparing != preparing
+                || now.duration_since(cached.refreshed_at) >= MODEL_MENU_CACHE_TTL
+        })
+    }
+
     pub(super) fn get_with(
         &self,
         settings: &AppSettings,
@@ -231,7 +302,9 @@ impl Runtime {
                 self.preparation.cancel();
             }
             Request::SwapModel => self.swap_model(),
-            Request::ReloadSettings => self.reload_settings(),
+            Request::ReloadSettings => {
+                self.reload_settings();
+            }
             Request::Desktop(_)
             | Request::CaptureShortcutFor(_)
             | Request::CancelShortcut
@@ -239,7 +312,24 @@ impl Runtime {
         }
     }
 
-    fn reload_settings(&mut self) {
+    pub(super) fn tick_interval(&self, ui_open: bool) -> Duration {
+        let active = ui_open
+            || self.preparation.is_active()
+            || self.recognition_start.is_some()
+            || self.keyboard_switcher.has_pending()
+            || self.settings.labs.app_model_switching
+            || matches!(
+                self.activity.state,
+                Some(VoiceState::Dictating | VoiceState::Transcribing | VoiceState::Stopping)
+            );
+        if active {
+            RUNTIME_TICK
+        } else {
+            RUNTIME_IDLE_TICK
+        }
+    }
+
+    fn reload_settings(&mut self) -> bool {
         match self.settings.refreshed() {
             Ok(Some(settings)) => {
                 if self
@@ -255,9 +345,13 @@ impl Runtime {
                     self.supersede_automatic();
                 }
                 self.settings = settings;
+                true
             }
-            Ok(None) => {}
-            Err(error) => tracing::warn!(%error, "could not reload settings"),
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(%error, "could not reload settings");
+                false
+            }
         }
     }
 
@@ -315,13 +409,10 @@ impl Runtime {
         self.automatic_preparation = Some(AutomaticSwitch::Swap);
     }
 
-    /// Shows a failed switch in Settings, and beside the HUD when Labs ›
-    /// Failure notices is on.
+    /// Shows a failed switch in Settings, and beside the HUD.
     fn report_switch_error(&self, error: &crate::transcription::other_model::SwitchError) {
         self.preparation.set_error(Some(error.message()));
-        if self.settings.labs.failure_notices
-            && let Some((template, detail)) = error.notice()
-        {
+        if let Some((template, detail)) = error.notice() {
             self.hud.send(
                 crate::dictation::indicator::DictationIndicatorEvent::Failed {
                     message: Some(crate::desktop::i18n::tr_fill(template, detail)),
@@ -330,35 +421,32 @@ impl Runtime {
         }
     }
 
-    /// Commits a prepared model and starts a listener that waited for setup.
-    fn tick(&mut self) {
-        self.tick_at(Instant::now());
-    }
-
     /// Follows the keyboard layout switcher's due choice, if any.
-    fn switch_with_keyboard(&mut self, now: Instant) {
-        if let Some(choice) = self.keyboard_switcher.take_due_when_idle(now) {
-            let selection = TranscriptionSelection {
-                language: choice.language,
-                ..self.settings.transcription_for_model(choice.model)
-            };
-            if !same_model_and_language(&selection, &self.settings.transcription) {
-                if self.automatic_preparation == Some(AutomaticSwitch::App) {
-                    self.app_switcher.cancel_applying();
-                }
-                self.start_preparation(selection, true);
-                self.automatic_preparation = Some(AutomaticSwitch::Keyboard);
-            } else {
-                // The debounced choice keeps the current model, but must
-                // still prevent an older manual preparation replacing it.
-                self.keyboard_switcher.commit();
-                if self.automatic_preparation.take() == Some(AutomaticSwitch::App) {
-                    self.app_switcher.cancel_applying();
-                }
-                self.pending_swap = None;
-                self.preparation.cancel();
+    fn switch_with_keyboard(&mut self, now: Instant) -> bool {
+        let Some(choice) = self.keyboard_switcher.take_due_when_idle(now) else {
+            return false;
+        };
+        let selection = TranscriptionSelection {
+            language: choice.language,
+            ..self.settings.transcription_for_model(choice.model)
+        };
+        if !same_model_and_language(&selection, &self.settings.transcription) {
+            if self.automatic_preparation == Some(AutomaticSwitch::App) {
+                self.app_switcher.cancel_applying();
             }
+            self.start_preparation(selection, true);
+            self.automatic_preparation = Some(AutomaticSwitch::Keyboard);
+        } else {
+            // The debounced choice keeps the current model, but must
+            // still prevent an older manual preparation replacing it.
+            self.keyboard_switcher.commit();
+            if self.automatic_preparation.take() == Some(AutomaticSwitch::App) {
+                self.app_switcher.cancel_applying();
+            }
+            self.pending_swap = None;
+            self.preparation.cancel();
         }
+        true
     }
 
     /// Feeds one foreground read to the app switcher. Hex's own window and a
@@ -370,10 +458,11 @@ impl Runtime {
         &mut self,
         observation: crate::transcription::app_model_switching::Observation<'_>,
         now: Instant,
-    ) {
+    ) -> bool {
         if !self.settings.labs.app_model_switching {
-            return;
+            return false;
         }
+        let mut changed = false;
         if self.app_switcher.observe(
             observation,
             |application, bundle_name| {
@@ -386,15 +475,16 @@ impl Runtime {
             now,
         ) {
             self.supersede_automatic();
+            changed = true;
         }
         if crate::transcription::app_model_switching::automatic_switch_held() {
-            return;
+            return changed;
         }
         let Some(choice) = self
             .app_switcher
             .take_due(now, &self.settings.transcription)
         else {
-            return;
+            return changed;
         };
         let selection = TranscriptionSelection {
             language: choice.language,
@@ -405,37 +495,41 @@ impl Runtime {
         }
         self.start_preparation(selection, true);
         self.automatic_preparation = Some(AutomaticSwitch::App);
+        true
     }
 
     /// Reads the listener's newest events, bounded by `EventReader`'s
     /// retention, so the window's warning follows failed dictations.
-    fn refresh_activity(&mut self) {
-        self.activity.refresh(&mut self.event_reader);
+    fn refresh_activity(&mut self) -> bool {
+        if !self.activity.refresh_changed(&mut self.event_reader) {
+            return false;
+        }
         self.last_completed_at = last_completed_at(self.event_reader.events().iter());
+        true
     }
 
-    pub(super) fn tick_at(&mut self, now: Instant) {
+    pub(super) fn tick_at(&mut self, now: Instant) -> bool {
+        let mut changed = false;
         if crate::transcription::other_model::take_request() {
             self.swap_model();
+            changed = true;
         }
-        self.switch_with_keyboard(now);
+        changed |= self.switch_with_keyboard(now);
         // Read the frontmost application only while the lab is on. Hex's own
         // window names no mode and is ignored.
-        let (application, bundle_name) = self
-            .settings
-            .labs
-            .app_model_switching
-            .then(crate::dictation::context::frontmost_other_application)
-            .flatten()
-            .unzip();
-        self.follow_app(
-            crate::transcription::app_model_switching::Observation::frontmost(
-                application.as_deref(),
-                bundle_name.flatten().as_deref(),
-            ),
-            now,
-        );
+        if self.settings.labs.app_model_switching {
+            let (application, bundle_name) =
+                crate::dictation::context::frontmost_other_application().unzip();
+            changed |= self.follow_app(
+                crate::transcription::app_model_switching::Observation::frontmost(
+                    application.as_deref(),
+                    bundle_name.flatten().as_deref(),
+                ),
+                now,
+            );
+        }
         if let Some(result) = self.preparation.poll() {
+            changed = true;
             let automatic = self.automatic_preparation.take();
             // A swap's way back is saved with the selection it swaps in, in
             // one write, only once the new model has loaded.
@@ -478,9 +572,7 @@ impl Runtime {
                         Some(AutomaticSwitch::Swap) | None => {}
                     }
                     tracing::warn!(%error, "could not select transcription model");
-                    if automatic == Some(AutomaticSwitch::Swap)
-                        && self.settings.labs.failure_notices
-                    {
+                    if automatic == Some(AutomaticSwitch::Swap) {
                         self.hud.send(
                             crate::dictation::indicator::DictationIndicatorEvent::Failed {
                                 message: Some(crate::desktop::i18n::tr_fill(
@@ -499,10 +591,25 @@ impl Runtime {
             && let Some(start) = self.recognition_start.take()
         {
             let _ = start.try_send(());
+            changed = true;
         }
+        changed
     }
 
     fn publish(&self) -> Published {
+        self.publish_with(
+            Instant::now(),
+            update_status(),
+            UPDATER.get().and_then(crate::updater::Updater::notes),
+        )
+    }
+
+    fn publish_with(
+        &self,
+        now: Instant,
+        update_status: DesktopUpdateStatus,
+        update_notes: Option<crate::desktop::host::UpdateNotes>,
+    ) -> Published {
         let preparation = self.preparation.status();
         let failure = lock(&self.listener_failure).clone();
         let running = self.recognition_start.is_none() && failure.is_none();
@@ -533,13 +640,13 @@ impl Runtime {
                 preparing: preparation.model,
                 backend: None,
             },
-            update_status: update_status(),
-            update_notes: UPDATER.get().and_then(crate::updater::Updater::notes),
+            update_status,
+            update_notes,
             settings: self.settings.clone(),
             model_menu: self.model_menu_cache.get_with(
                 &self.settings,
                 preparation.model.is_some(),
-                Instant::now(),
+                now,
                 crate::transcription::models::is_installed,
             ),
             preparation,

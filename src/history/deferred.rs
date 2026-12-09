@@ -89,10 +89,12 @@ impl HistoryStore {
     }
 
     fn recording_failed(&mut self, id: u64) {
-        if let Some(entry) = self.entries.iter_mut().find(|entry| entry.id == id)
-            && entry.has_recording()
+        if let Some(index) = self
+            .entries
+            .iter()
+            .position(|entry| entry.id == id && entry.has_recording())
         {
-            entry.recording_bytes = 0;
+            self.entries_mut()[index].recording_bytes = 0;
             self.touch();
             self.unsaved = true;
         }
@@ -154,13 +156,10 @@ pub(super) fn drain(store: &Mutex<HistoryStore>) {
             store.deferred.active_audio = None;
             match result {
                 Ok(bytes) => {
-                    if let Some(entry) = store
-                        .entries
-                        .iter_mut()
-                        .find(|entry| entry.id == id && entry.has_recording())
-                        && entry.recording_bytes != bytes
-                    {
-                        entry.recording_bytes = bytes;
+                    if let Some(index) = store.entries.iter().position(|entry| {
+                        entry.id == id && entry.has_recording() && entry.recording_bytes != bytes
+                    }) {
+                        store.entries_mut()[index].recording_bytes = bytes;
                         store.touch();
                         store.unsaved = true;
                     }

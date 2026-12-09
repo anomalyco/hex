@@ -638,6 +638,18 @@ pub(super) const SCENES: &[Scene] = &[
             view.update_status = DesktopUpdateStatus::Checking;
         }
     }),
+    // A check the person asked for, while it runs and once it answers.
+    ("mac-update-asked", |ui| {
+        *ui = mac_fixture();
+        ui.update_asked = true;
+        if let Some(view) = &mut ui.view {
+            view.update_status = DesktopUpdateStatus::Checking;
+        }
+    }),
+    ("mac-update-current", |ui| {
+        *ui = mac_fixture();
+        ui.update_asked = true;
+    }),
     ("mac-update-downloading", |ui| {
         *ui = mac_fixture();
         if let Some(view) = &mut ui.view {

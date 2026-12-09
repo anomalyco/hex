@@ -267,6 +267,12 @@ fn offered_formats(tiled: &[(PixelFormat, Vec<u64>)]) -> Vec<Vec<u64>> {
     offered
 }
 
+/// The retry after the producer agreed to a DMA-BUF format but could not allocate one: shared
+/// memory only, without a modifier, so the producer can't pick a DMA-BUF again.
+fn shared_memory_formats() -> Vec<Vec<u64>> {
+    vec![enum_format(&PIXELS, &[])]
+}
+
 /// Builds pods 8-byte aligned, as SPA reads them.
 #[derive(Default)]
 struct Pod(Vec<u8>);
@@ -806,12 +812,11 @@ impl Stream {
             );
         }
         self.node = node;
-        self.connect_stream(&[])
+        self.connect_stream(&offered_formats(&[]))
     }
 
-    /// Connects the stream to the node, offering [`offered_formats`] with `tiled`.
-    fn connect_stream(&self, tiled: &[(PixelFormat, Vec<u64>)]) -> Result<()> {
-        let offered = offered_formats(tiled);
+    /// Connects the stream to the node, offering `offered`.
+    fn connect_stream(&self, offered: &[Vec<u64>]) -> Result<()> {
         let mut params: Vec<*const SpaPod> = offered.iter().map(|p| p.as_ptr().cast()).collect();
         let status = unsafe {
             (self.pw.pw_stream_connect)(
@@ -834,6 +839,16 @@ impl Stream {
     /// After the producer refused every format before agreeing on one, connects again also
     /// offering `tiled`: the tiled DMA-BUF layouts the GPU reads back, by pixel layout.
     pub fn offer_tiled(&mut self, tiled: &[(PixelFormat, Vec<u64>)]) -> Result<()> {
+        self.reconnect(&offered_formats(tiled))
+    }
+
+    /// After the producer agreed to a DMA-BUF format but failed to allocate its buffers,
+    /// connects again offering only shared memory.
+    pub fn offer_shared_memory(&mut self) -> Result<()> {
+        self.reconnect(&shared_memory_formats())
+    }
+
+    fn reconnect(&mut self, offered: &[Vec<u64>]) -> Result<()> {
         let pw = self.pw;
         unsafe { (pw.pw_thread_loop_lock)(self.thread_loop) };
         unsafe { (pw.pw_stream_disconnect)(self.listener.stream) };
@@ -842,7 +857,7 @@ impl Stream {
             .shared
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Shared::default();
-        let connected = self.connect_stream(tiled);
+        let connected = self.connect_stream(offered);
         unsafe { (pw.pw_thread_loop_unlock)(self.thread_loop) };
         connected
     }
@@ -854,6 +869,15 @@ impl Stream {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .format
+    }
+
+    /// Whether the stream reached streaming, so its buffers were allocated.
+    pub fn streaming(&self) -> bool {
+        self.listener
+            .shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .streaming
     }
 
     /// Why the stream stopped, once it did.
@@ -1142,6 +1166,15 @@ mod tests {
         let bytes: Vec<u8> = offered[2].iter().flat_map(|w| w.to_ne_bytes()).collect();
         let second = (tiled + 1).to_ne_bytes();
         assert!(bytes.windows(8).any(|w| w == second));
+    }
+
+    #[test]
+    fn the_shared_memory_retry_offers_no_dma_buf() {
+        let offered = shared_memory_formats();
+        assert_eq!(offered.len(), 1);
+        let format = unsafe { parse_format(offered[0].as_ptr().cast()) }.unwrap();
+        assert!(!format.dmabuf);
+        assert_eq!(format.pixel, PixelFormat::Bgrx);
     }
 
     #[test]

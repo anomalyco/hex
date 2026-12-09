@@ -566,6 +566,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         if !sent.typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             bridge.recordSuccessfulDictation()
+            recordClipboardDictationIfEnabled(sent.typed)
         }
         fullKeyboard?.hideUndo()
         localDictation.releaseSend(sent: true)
@@ -1191,8 +1192,22 @@ final class KeyboardViewController: UIInputViewController {
         bridge.lastInsertedResultID = resultID
         if !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             bridge.recordSuccessfulDictation()
+            recordClipboardDictationIfEnabled(transcript)
         }
         showTranslationNote(translationFailure)
+    }
+
+    private func recordClipboardDictationIfEnabled(_ text: String) {
+        guard hasFullAccess, ClipboardHistorySettings().isEnabled else { return }
+        let sensitive = ClipboardPrivacy.isSensitiveField(
+            isSecureTextEntry: textDocumentProxy.isSecureTextEntry,
+            textContentType: textDocumentProxy.textContentType,
+            keyboardType: textDocumentProxy.keyboardType,
+            autocorrectionType: textDocumentProxy.autocorrectionType
+        )
+        guard !sensitive else { return }
+        ClipboardHistoryStore.shared.addDictation(text)
+        fullKeyboard?.refreshClipboardPanelIfOpen()
     }
 
     /// Translate what I say pasted a dictation as spoken: both keyboards say so with the fix

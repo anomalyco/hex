@@ -465,10 +465,11 @@ else Core ML's compute plan before iOS 27), another transcription runs, the keyb
 memory limit (footprint plus `os_proc_available_memory`) is under 131 MB (V2 and Ultra
 alike: with the model loaded the keyboard records at up to 91 MB, and Ultra's
 transcription rose 9 MB in Hex's keyboard, V2's 16 MB), too little is
-left, the recording is longer than 90 s or there isn't room for it (FluidAudio holds the
-whole recording in memory, about 0.42 MB a second measured, counted at 0.5 MB on top of
-the 24 MB transcription headroom; Apple's speech recognition streams the file, so a long
-dictation goes there and arrives a little later), it hears nothing, or it fails
+left, the recording is longer than 90 s or there isn't room for it (`KeyboardPCMFile`
+downsamples capture chunks incrementally to a 16 kHz mono PCM16 WAV so transcription avoids
+48 kHz resample spikes and maps clips over 15 s in place, counted at 0.125 MB a second on
+top of the 24 MB transcription headroom; Apple's speech recognition streams longer files),
+it hears nothing, or it fails
 (`KeyboardParakeetBudget` has the measured numbers). Core ML keys what it compiled to the files themselves: a model downloaded
 again, or moved, compiles again, so the log calls a load "cold" by its time (5 s or
 more), and moving a legacy folder forgets the app's compile record for it

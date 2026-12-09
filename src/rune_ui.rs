@@ -44,6 +44,7 @@ pub(crate) use self::meetings::meeting_import_failed;
 #[cfg(hex_capture)]
 mod captures;
 mod meetings_host;
+pub(crate) use meetings::MeetingFailureKind;
 pub(crate) use meetings_host::{meeting_edit_failed, meeting_failed, meeting_settings_saved};
 mod model_details;
 mod model_import;
@@ -123,10 +124,9 @@ pub(crate) fn run_app(
     shutdown: &'static std::sync::atomic::AtomicBool,
 ) -> Result<(), String> {
     use crate::linux::service::{Activation, Control};
-    // Rune ends a quitting app with `_exit` unless it is told an app has work
-    // after the loop. Hex does: the teardown below stops a meeting recording
-    // and joins it.
-    rune::orderly_exit();
+    // `linux::app::run` registers `rune::fast_exit` so normal quits sync
+    // Wayland surfaces, run Hex's drain (meetings, listener, socket, local API,
+    // history), and end via `_exit(0)` without running Vulkan/C++ destructors.
     rune::set_app_id(crate::linux::portal::APP_ID);
     let mut app = self::app(Some(host.clone()))
         .args(window_args())
@@ -143,26 +143,32 @@ pub(crate) fn run_app(
     // The capture capsule, picker, and ink.
     let _capture_overlays =
         crate::rune_ui::capture_capsule::feed::CaptureOverlays::install(&mut app);
-    let meetings = crate::meeting::runtime::Meetings::install(&mut app, shutdown)
+    if let Ok(meetings) = crate::meeting::runtime::Meetings::install(&mut app, shutdown)
         .inspect_err(|error| tracing::error!(%error, "meetings could not start"))
-        .ok();
+    {
+        crate::desktop::process_exit::set_linux_meetings_drain(meetings);
+    }
     let handle = app.handle();
     host.set_window_visible({
         let handle = handle.clone();
         Arc::new(move || handle.is_visible())
     });
-    let show = move |activation: Activation| match activation.token.or(activation.startup_id) {
-        Some(token) => handle.activate(token),
-        None => handle.open(),
+    let show = move |activation: Activation| {
+        host::fit_before_open(&handle);
+        match activation.token.or(activation.startup_id) {
+            Some(token) => handle.activate(token),
+            None => handle.open(),
+        }
     };
-    if let Some(activation) = first {
-        show(activation);
-    }
     let quit = app.handle();
     let window = app.handle();
     std::thread::Builder::new()
         .name("hex-window-requests".into())
         .spawn(move || {
+            // Here, not before `try_run`: fitting waits on the event loop.
+            if let Some(activation) = first {
+                show(activation);
+            }
             while let Ok(request) = requests.recv() {
                 match request {
                     Control::Activate(activation) => show(activation),
@@ -191,14 +197,9 @@ pub(crate) fn run_app(
     // the error and let `run_window` report it and keep Hex running (#979).
     let result = app.try_run();
     if result.is_ok() {
-        // Quitting is marked before the stop, so a recording cannot start
-        // behind the join and one in flight keeps its longer bound.
+        // Quitting is marked before `linux::app::run` drains meetings and workers.
         crate::desktop::process_exit::begin_quitting();
-        // A recording stops, keeping its audio for the next launch.
         shutdown.store(true, std::sync::atomic::Ordering::Release);
-        if let Some(meetings) = meetings {
-            meetings.join();
-        }
     }
     result
 }
@@ -1217,12 +1218,14 @@ fn on_key(ui: &mut Ui, event: &rune::KeyEvent, tx: &mut Tx) -> bool {
         return true;
     }
     if let Some(modal) = ui.modal {
-        // A row's open menu inside Calls or Auto-send rules closes before the sheet itself.
+        // A row's open menu or searchable picker inside Calls or Auto-send
+        // rules closes before the sheet itself.
+        #[cfg(hex_capture)]
+        if modal == Modal::RoutingRules && scrawl::routing_rules::close_picker(ui) {
+            return true;
+        }
         let inner_menu = (modal == Modal::Calls && matches!(ui.open, Some(Menu::Call(_))))
             || (modal == Modal::Picker && ui.open == Some(Menu::Pick("picker-language")));
-        #[cfg(hex_capture)]
-        let inner_menu = inner_menu
-            || (modal == Modal::RoutingRules && scrawl::routing_rules::is_routing_menu(ui.open));
         if inner_menu {
             ui.open = None;
         } else {

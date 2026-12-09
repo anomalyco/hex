@@ -279,6 +279,31 @@ impl ModelDefinition {
         self.vocabulary_use() != VocabularyUse::None
     }
 
+    /// The `realtime` figure as a factor (`~33x` → 33): how many seconds of
+    /// speech one second of transcription covers. `None` where Hex has no
+    /// figure (an import, or a model the system manages).
+    pub fn realtime_factor(&self) -> Option<f32> {
+        let factor: f32 = self
+            .realtime
+            .trim_start_matches('~')
+            .strip_suffix('x')?
+            .parse()
+            .ok()?;
+        (factor > 0.0).then_some(factor)
+    }
+
+    /// The GGUF file's architecture (`parakeet`, `whisper`, `qwen3_asr`, …);
+    /// `None` for a model the system manages, or an import whose manifest
+    /// names no architecture Hex knows.
+    pub fn architecture(&self) -> Option<&'static str> {
+        match &self.runtime {
+            ModelRuntime::Gguf(artifact) if artifact.architecture != "unknown" => {
+                Some(artifact.architecture)
+            }
+            _ => None,
+        }
+    }
+
     pub fn download_bytes(&self) -> Option<u64> {
         match &self.runtime {
             ModelRuntime::Gguf(artifact) => Some(artifact.bytes),

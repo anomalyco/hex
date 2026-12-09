@@ -292,7 +292,7 @@ pub struct DictationClip {
     timeline: ClipTimeline,
     source: Option<Box<ClipSource>>,
     /// The live stream fed with this clip's audio during capture, if any.
-    stream: Option<LiveStream>,
+    stream: Option<Box<LiveStream>>,
     /// Background pause-chunk encoder active during capture when no live
     /// stream ran, if any.
     pause_chunks: Option<Box<PauseChunks>>,
@@ -308,7 +308,7 @@ impl DictationClip {
 
     /// Takes the clip's live stream; finish it with the complete clip.
     pub fn take_stream(&mut self) -> Option<LiveStream> {
-        self.stream.take()
+        self.stream.take().map(|stream| *stream)
     }
 
     /// Takes the clip's background pause-chunk encoder, if one ran.
@@ -1416,9 +1416,14 @@ impl DictationCapture {
         let Some(recording) = &mut self.recording else {
             return;
         };
-        if recording.stream.is_some() || recording.pause_chunks.is_some() {
+        if recording.pause_chunks.is_some()
+            || recording.stream.as_ref().is_some_and(|stream| {
+                recording.feed_limit.is_some() || !stream.needs_screen_terms()
+            })
+        {
             return;
         }
+        recording.stream = None;
         recording.stream = engine.begin_ignoring_head(recording.head_ignored());
         // The capture retries the stream on each audio chunk; say once, and
         // only when it would have shown live words, why there is none.
@@ -1547,7 +1552,7 @@ impl DictationCapture {
             timeline,
             source: None,
             samples,
-            stream,
+            stream: stream.map(Box::new),
             pause_chunks,
             #[cfg(target_os = "macos")]
             capture,
@@ -2329,6 +2334,49 @@ mod tests {
         assert_eq!(clip.duration_ms(), 1_490);
     }
 
+    /// A person who finished speaking before releasing waits only the
+    /// silence they already had. Talking right up to the release keeps the
+    /// base tail, and speech that carries on still grows it.
+    #[test]
+    fn release_tail_follows_the_silence_before_the_release() {
+        let (tail, waited, _) = release_tail_for(voice(-800.0, 0.0), Duration::ZERO);
+        assert_eq!(tail, POST_RELEASE_TAIL, "talking up to key-up keeps 200 ms");
+        assert_eq!(waited, POST_RELEASE_TAIL);
+        let (tail, _, _) = release_tail_for(voice(-800.0, 350.0), Duration::ZERO);
+        assert!(
+            tail > POST_RELEASE_TAIL && tail <= MAX_RELEASE_TAIL,
+            "speech past the release grows the tail: {tail:?}"
+        );
+    }
+
+    /// A pause before the release is credited against the base tail: 100 ms
+    /// of quiet leaves about 100 ms to wait, and a full base tail of quiet
+    /// leaves only the shortest fresh-audio tail.
+    #[test]
+    fn a_pause_before_the_release_shortens_the_wait_by_that_much() {
+        let (tail, waited, _) = release_tail_for(voice(-800.0, -100.0), Duration::ZERO);
+        assert!(
+            (Duration::from_millis(60)..=Duration::from_millis(120)).contains(&tail),
+            "{tail:?}"
+        );
+        assert!(waited <= tail + Duration::from_millis(40), "{waited:?}");
+        for pause_ms in [200.0, 220.0] {
+            let (tail, waited, _) = release_tail_for(voice(-800.0, -pause_ms), Duration::ZERO);
+            assert_eq!(tail, release_tail::MIN_RELEASE_TAIL, "pause {pause_ms} ms");
+            assert!(waited <= Duration::from_millis(80), "{waited:?}");
+        }
+    }
+
+    /// Silence alone is never evidence that a phrase ended: with no speech
+    /// heard, the base tail stays and nothing is clipped early.
+    #[test]
+    fn a_silent_clip_never_shortens_its_tail() {
+        let (tail, waited, clip) = release_tail_for(|_| 0.0, Duration::ZERO);
+        assert_eq!(tail, POST_RELEASE_TAIL);
+        assert_eq!(waited, POST_RELEASE_TAIL);
+        assert_eq!(clip.duration_ms(), 1_650);
+    }
+
     #[test]
     fn a_short_pause_only_receives_its_measured_silence_credit() {
         let (tail, waited, _) = release_tail_for(voice(-800.0, -120.0), Duration::ZERO);
@@ -2935,15 +2983,15 @@ mod tests {
             "dropping unused pause chunks sends no CancelChunks"
         );
 
-        // Long capture (~16 s with an 800 ms pause after 13 s): seals 1 chunk
-        // while recording and respects limit_stream_to on release.
-        capture.start(through + Duration::from_secs(1));
-        let long_start = through + Duration::from_secs(1);
-        assert!(capture.become_intentional(long_start + MINIMUM_HOLD_DURATION));
+        // Medium capture (~7.5 s with an 800 ms pause after 5.2 s): seals 1
+        // chunk while held rather than waiting for key-up.
+        let med_start = through + Duration::from_secs(1);
+        capture.start(med_start);
+        assert!(capture.become_intentional(med_start + MINIMUM_HOLD_DURATION));
         capture.begin_stream(&engine);
-        let long_audio = utterance(&[(13_000, 800), (2_500, 0)], -70.0);
-        let mut through = long_start;
-        for chunk in long_audio.chunks(1_600) {
+        let med_audio = utterance(&[(5_200, 800), (1_500, 0)], -70.0);
+        let mut through = med_start;
+        for chunk in med_audio.chunks(1_600) {
             through = through + Duration::from_millis(100);
             capture.ingest(chunk, through);
         }
@@ -2951,12 +2999,65 @@ mod tests {
         assert_eq!(queued.len(), 1);
         assert!(matches!(queued[0], Command::PreEncodeChunk(_)));
 
-        // Cancelling a long capture aborts and notifies the engine cleanly.
+        // Cancelling aborts and notifies the engine cleanly.
         capture.cancel();
         assert!(matches!(
             commands.try_recv(),
             Ok(Command::CancelChunks { .. })
         ));
+    }
+
+    #[test]
+    fn early_live_stream_reopens_from_sample_zero_when_screen_terms_land() {
+        use crate::transcription::engine::Command;
+        use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
+
+        crate::dictation::screen_vocabulary::set_live_for_test(&[]);
+        let (engine, commands) = TranscriptionEngine::for_test_with_selection(
+            TranscriptionSelection {
+                model: TranscriptionModelId::ParakeetUnifiedEnglish,
+                language: "en".into(),
+            },
+            true,
+        );
+        let engine = engine.with_live_text();
+        let start = capture_time();
+        let mut capture = DictationCapture::new(16_000);
+        capture.start(start);
+        assert!(capture.become_intentional(start + MINIMUM_HOLD_DURATION));
+        capture.ingest(&vec![0.1; 3_200], start + Duration::from_millis(200));
+        capture.begin_stream(&engine);
+
+        // Screen read lands 200 ms into hold, before any partial or 1 s cutoff.
+        crate::dictation::screen_vocabulary::set_live_for_test(&["Qdrant", "OpenCode"]);
+        capture.ingest(&vec![0.2; 3_200], start + Duration::from_millis(400));
+        capture.begin_stream(&engine);
+
+        let Finish::Transcribe(mut clip) = capture.finish(start + Duration::from_millis(400))
+        else {
+            panic!("expected transcription");
+        };
+        let stream = clip.take_stream().expect("reopened stream");
+        assert_eq!(stream.heard_screen_terms(), ["Qdrant", "OpenCode"]);
+        assert_eq!(stream.fed(), 6_400);
+
+        let events: Vec<_> = commands.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|cmd| matches!(cmd, Command::Cancel { stream: 1 })),
+            "empty first stream should be cancelled"
+        );
+        assert!(
+            events.iter().any(|cmd| matches!(
+                cmd,
+                Command::Begin { stream: 2, screen_terms, .. }
+                    if screen_terms == &["Qdrant", "OpenCode"]
+            )),
+            "second stream should open with screen terms"
+        );
+        drop(stream);
+        crate::dictation::screen_vocabulary::set_live_for_test(&[]);
     }
 
     #[test]

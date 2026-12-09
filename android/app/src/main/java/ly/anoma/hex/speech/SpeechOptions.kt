@@ -54,6 +54,13 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
          * and Nynorsk are one ([matching]); Danish and Swedish, which Hex doesn't dictate, never count. */
         fun candidates(keyboard: DictationLanguage, system: List<String>, picked: DictationLanguage?): List<DictationLanguage> =
             (listOf(keyboard) + system.mapNotNull(::matching) + listOfNotNull(picked)).distinct().take(3)
+        /** Labs › Keyboard › Recent languages first: how many hand-picked languages lead the Hex menu's Language page. */
+        const val RECENT_LIMIT = 3
+        /** The Language page's order with the lab on: [recent] (newest first), then every other language in its usual order. */
+        fun recentFirst(recent: List<DictationLanguage>): List<DictationLanguage> = (recent + entries).distinct()
+        /** [recent] once [picked] was chosen by hand: it moves to the front, kept once, at most [RECENT_LIMIT]. */
+        fun recorded(recent: List<DictationLanguage>, picked: DictationLanguage): List<DictationLanguage> =
+            (listOf(picked) + recent).distinct().take(RECENT_LIMIT)
     }
 }
 
@@ -153,6 +160,12 @@ internal class SpeechPreferences(private val context: Context) {
             if (value != null) edit.putString("picked", value.code)
             edit.apply()
         }
+    /** Labs › Keyboard › Recent languages first: the languages last picked by hand in the Hex menu, newest first.
+     * Only language codes; recorded only while the lab is on and kept while it is off. */
+    var recentLanguages: List<DictationLanguage>
+        get() = prefs.getString("recentLanguages", null)?.split(',').orEmpty()
+            .mapNotNull { DictationLanguage.matching(it) }.distinct().take(DictationLanguage.RECENT_LIMIT)
+        set(value) { prefs.edit().putString("recentLanguages", value.joinToString(",") { it.code }).apply() }
     // Keyboard › Keyboard layout when chosen there (null while the layout follows dictation).
     private val typing = context.getSharedPreferences("typing", Context.MODE_PRIVATE)
     private fun phoneLanguages() = systemLocales(context).map { it.language }
