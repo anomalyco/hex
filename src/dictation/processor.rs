@@ -1238,7 +1238,7 @@ fn prepare_transcript(
     };
     let symbolized;
     let transcript = if labs.spoken_symbols {
-        symbolized = crate::dictation::spoken_symbols::apply(transcript);
+        symbolized = crate::dictation::spoken_symbols::apply(transcript, language);
         symbolized.as_str()
     } else {
         transcript
