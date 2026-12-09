@@ -769,7 +769,13 @@ Off by default (`experiments.twoLanguageDictation`, App Group). While on, and wh
 dictation uses Apple Speech's `SpeechTranscriber`, one recording is read twice: in the
 language dictation resolved (unchanged) and in the first other language in Settings ›
 Keyboard › Languages whose base language differs from it, mapped by the same rule the
-keyboard-follow language uses (`LanguageSettings.dictationLanguage(for:)`). Both must
+keyboard-follow language uses (`LanguageSettings.dictationLanguage(for:)`), else the
+iPhone's next preferred language (`AppleSpeechTwoLanguage.secondaryCandidates`): with
+the keyboard on Automatic there was no second language, and an English iPhone's German was
+read only in English, which writes German as German-looking pseudo-words ("über
+dieschbrach, erke nunges sprockhen"). Multilingual takes its languages ahead of it, in Hex
+and in the keyboard (`KeyboardParakeetPlan`), since Parakeet Ultra hears mixed speech in one
+pass. Both must
 resolve to `SpeechTranscriber`, and the second language's model must already be installed
 (`AssetInventory.status`): dictation never downloads for it, and a language whose
 `SpeechTranscriber` model was set aside as failing is skipped. So the switch does
@@ -798,7 +804,13 @@ winning runs are joined with their own characters, inserting one space at a lang
 change only when neither side has whitespace there. Whenever the second language wins no
 piece, the primary's original text is used unchanged, so Chinese, Thai, punctuation and
 untimed runs are exactly as Apple gave them. The text then runs through the same pipeline
-with the primary language. No second installed language, a second analyzer that throws,
+in the language of the reading that held most of the audio (`Transcript.language`; Hex's
+`lastTranscriptLanguage`, the keyboard's returned `SpeechLanguage`): English's filler rules
+over German text dropped "Er" and "um" ("Er kommt um acht." -> "Kommt acht.").
+A short phrase in the other language inside a sentence is usually lost: each reading glues
+the other language into long, fairly confident words ("weil" + "deployment" ->
+"weilloyment"), so no cut separates it (`testShortEnglishClauseInsideGermanIsLost`, an
+expected failure). No second installed language, a second analyzer that throws,
 or no timed words in either reading dictates exactly as before; a primary reading that
 finished without hearing anything reports empty so its caller throws its own no-speech
 error without transcribing again; with the switch off no two-language work starts.

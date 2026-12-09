@@ -219,6 +219,133 @@ final class TwoLanguageMergeTests: XCTestCase {
         XCTAssertTrue(merged.usedSecondary)
     }
 
+    // Timed words as Apple Speech's `SpeechTranscriber` (macOS 26.7, same options as
+    // `AppleSpeechTwoLanguage`) read a German clip (`say -v Anna`, 16 kHz) in de-DE and en-US.
+    // en-US hears German as the German-looking pseudo-words people report ("dieschbrach,
+    // erke nunges sprockhen"), but far less confidently, so the merge keeps German whichever
+    // language is primary: it isn't what turns pure German into gibberish.
+    private var germanReadInGerman: [TwoLanguageTimedWord] {
+        [
+            word("Ich", 0.00, 0.48, 0.998), word(" habe", 0.48, 0.60, 0.998),
+            word(" heute", 0.60, 0.84, 0.998), word(" Morgen", 0.84, 1.14, 0.995),
+            word(" mit", 1.14, 1.50, 0.999), word(" meinem", 1.50, 1.74, 0.971),
+            word(" Kollegen", 1.74, 2.22, 0.999), word(" über", 2.22, 2.52, 0.999),
+            word(" die", 2.52, 2.70, 0.997), word(" Spracherkennung", 2.70, 3.66, 0.992),
+            word(" gesprochen", 3.66, 4.02, 0.999), word(" und", 4.02, 4.56, 0.997),
+            word(" wir", 4.56, 4.80, 0.999), word(" waren", 4.80, 5.04, 0.999),
+            word(" uns", 5.04, 5.34, 0.999), word(" einig,", 5.34, 6.06, 1.000),
+            word(" dass", 6.06, 6.24, 1.000), word(" die", 6.24, 6.48, 0.999),
+            word(" Ergebnisse", 6.48, 6.78, 0.999), word(" überraschend", 6.78, 7.68, 0.999),
+            word(" gut", 7.68, 7.86, 0.998), word(" sind.", 7.86, 8.17, 0.999),
+        ]
+    }
+
+    private var germanReadInEnglish: [TwoLanguageTimedWord] {
+        [
+            word("Ich", 0.00, 0.30, 0.480), word(" habe", 0.30, 0.54, 0.414),
+            word(" haute", 0.54, 0.78, 0.115), word(" mergen", 0.78, 1.26, 0.264),
+            word(" mitt", 1.26, 1.44, 0.266), word(" meinem", 1.44, 1.80, 0.334),
+            word(" collegen,", 1.80, 2.28, 0.449), word(" über", 2.28, 2.52, 0.553),
+            word(" dieschbrach,", 2.52, 3.12, 0.365), word(" erke", 3.12, 3.36, 0.592),
+            word(" nunges", 3.36, 3.72, 0.486), word(" sprockhen,", 3.72, 4.32, 0.338),
+            word(" und", 4.32, 4.50, 0.713), word(" wier", 4.50, 4.80, 0.608),
+            word(" waren", 4.80, 4.98, 0.444), word(" unds", 4.98, 5.40, 0.483),
+            word(" einich,", 5.40, 5.94, 0.697), word(" das", 5.94, 6.24, 0.733),
+            word(" die", 6.24, 6.36, 0.754), word(" erget", 6.36, 6.78, 0.413),
+            word(" neser", 6.78, 7.08, 0.255), word(" lüber", 7.08, 7.32, 0.507),
+            word(" rashent", 7.32, 7.68, 0.414), word(" Gutzind.", 7.68, 8.17, 0.550),
+        ]
+    }
+
+    private let germanSentence = "Ich habe heute Morgen mit meinem Kollegen über die Spracherkennung gesprochen und wir waren uns einig, dass die Ergebnisse überraschend gut sind."
+
+    func testPureGermanStaysGermanWithGermanPrimary() {
+        let merged = TwoLanguageMerger.merge(primary: germanReadInGerman, secondary: germanReadInEnglish)
+        XCTAssertFalse(merged.usedSecondary)
+        XCTAssertEqual(merged.text, germanSentence)
+    }
+
+    func testPureGermanStaysGermanWithEnglishPrimary() {
+        // An English iPhone on Automatic: en-US is primary, German the second reading.
+        let merged = TwoLanguageMerger.merge(primary: germanReadInEnglish, secondary: germanReadInGerman)
+        XCTAssertEqual(merged.text, germanSentence)
+        XCTAssertEqual(merged.winner, .secondary)
+    }
+
+    @available(iOS 26.0, *)
+    func testTheWinningReadingsLanguageIsWhatThePipelineRunsIn() {
+        let pair = AppleSpeechTwoLanguage.Pair(primary: Locale(identifier: "en-US"), secondary: Locale(identifier: "de-DE"))
+        let merged = TwoLanguageMerger.merge(primary: germanReadInEnglish, secondary: germanReadInGerman)
+        XCTAssertEqual(pair.language(of: merged.winner).identifier(.bcp47), "de-DE")
+        // English's filler rules over German text drop "Er" and "um": why it matters.
+        XCTAssertEqual(
+            TranscriptFormatter.format("Er kommt um acht.", style: .polished, language: "en-US"),
+            "Kommt acht."
+        )
+        XCTAssertEqual(
+            TranscriptFormatter.format("Er kommt um acht.", style: .polished, language: "de-DE"),
+            "Er kommt um acht."
+        )
+    }
+
+    @available(iOS 26.0, *)
+    func testSecondLanguageFallsBackToThePreferredLanguages() {
+        // Hex's keyboard on Automatic lists no language: the iPhone's next one is read.
+        XCTAssertEqual(
+            AppleSpeechTwoLanguage.secondaryCandidates(keyboard: [], preferred: ["en-US", "de-DE"], primaryCode: "en"),
+            ["de-DE"]
+        )
+        // The keyboard's languages first, each language once, never the primary's.
+        XCTAssertEqual(
+            AppleSpeechTwoLanguage.secondaryCandidates(
+                keyboard: ["en-GB", "fr-FR"],
+                preferred: ["en-US", "de-DE", "fr-CA"],
+                primaryCode: "en"
+            ),
+            ["fr-FR", "de-DE"]
+        )
+        XCTAssertEqual(
+            AppleSpeechTwoLanguage.secondaryCandidates(keyboard: [], preferred: ["en-US"], primaryCode: "en"),
+            []
+        )
+    }
+
+    func testShortEnglishClauseInsideGermanIsLost() {
+        // German, an English clause (`say -v Samantha`), German again, read as Apple Speech
+        // read it. Each reading glues the other language into long confident words ("weil" +
+        // "deployment" -> "weilloyment" at 0.85; "The" stretched over 1.3 s of German), so no
+        // cut separates the clause, and the German reading's guesses win: the "funny words
+        // that remotely look German" of mixed speech. Two monolingual readings can't fix
+        // this by tuning; Multilingual (Parakeet Ultra) hears mixed speech in one pass.
+        let german = [
+            word("Ich", 0.00, 0.48, 0.837), word(" habe", 0.48, 0.60, 0.900),
+            word(" das", 0.60, 0.84, 0.872), word(" Meeting", 0.84, 1.26, 0.886),
+            word(" verschoben,", 1.26, 2.04, 0.862), word(" weilloyment", 2.04, 3.18, 0.848),
+            word(" p", 3.18, 3.36, 0.450), word(" still", 3.36, 4.08, 0.790),
+            word(" broken.", 4.08, 4.74, 0.759), word(" Aber", 4.74, 4.92, 0.575),
+            word(" morgen", 4.92, 5.22, 0.965), word(" sollte", 5.22, 5.58, 0.995),
+            word(" es", 5.58, 5.82, 0.991), word(" wieder", 5.82, 6.12, 0.622),
+            word(" funktionieren.", 6.12, 7.04, 0.943),
+        ]
+        let english = [
+            word("The", 1.32, 2.58, 0.408), word(" deployment", 2.58, 3.06, 0.979),
+            word(" pipeline", 3.06, 3.60, 0.976), word(" is", 3.60, 3.90, 0.975),
+            word(" still", 3.90, 4.02, 0.983), word(" broken.", 4.02, 4.38, 0.734),
+            word(" Aber", 4.44, 4.86, 0.494), word(" Morgenzolte", 4.86, 5.64, 0.375),
+            word(" is", 5.64, 5.76, 0.423), word(" Wieder", 5.76, 6.18, 0.125),
+            word(" Funktioniren.", 6.18, 7.04, 0.250),
+        ]
+
+        let merged = TwoLanguageMerger.merge(primary: german, secondary: english)
+        XCTAssertEqual(
+            merged.text,
+            "Ich habe das Meeting verschoben, weilloyment p still broken. Aber morgen sollte es wieder funktionieren."
+        )
+        XCTExpectFailure("Known limit of merging two monolingual readings: the English clause is lost") {
+            XCTAssertTrue(merged.text.contains("deployment pipeline"))
+        }
+    }
+
     @available(iOS 26.0, *)
     func testWordsKeepRunsSpacingAndAttachPunctuation() {
         var text = AttributedString("“")

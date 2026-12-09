@@ -424,6 +424,16 @@ final class DictationSSOTTests: XCTestCase {
 
         XCTAssertEqual(plan(twoLanguage: true), .twoLanguage)
         XCTAssertEqual(KeyboardParakeetDownload.hold(plan: .twoLanguage, unmetered: true, freeBytes: 8_000_000_000), .otherEngine)
+        // Multilingual keeps the keyboard with Two-language on too, as it keeps the app: an
+        // English iPhone's German stays on Parakeet Ultra, never on an en-US Apple Speech reading.
+        XCTAssertEqual(
+            plan(twoLanguage: true, multilingual: "en-US", ultraDownloaded: true),
+            .multilingual(language: "en-US", downloaded: true, fitsKeyboardLimit: true)
+        )
+        XCTAssertEqual(
+            plan(twoLanguage: true, multilingual: "en-US", ultraDownloaded: true).modelChoice?.model,
+            .parakeetUltra
+        )
 
         // Multilingual downloaded + fits -> parakeetUltra choice; too small -> nil choice (no drift!).
         let ultraReady = plan(multilingual: "nl-NL", limit: largeLimit, ultraDownloaded: true)

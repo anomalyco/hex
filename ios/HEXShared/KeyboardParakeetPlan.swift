@@ -47,7 +47,10 @@ nonisolated enum KeyboardParakeetPlan: Equatable, Sendable {
         ultraDownloaded: Bool
     ) -> KeyboardParakeetPlan {
         guard isEnabled, fitsDevice else { return .off }
-        if twoLanguageEnabled { return .twoLanguage }
+        // Multilingual Parakeet hears its languages mixed within a sentence, and the app
+        // already prefers it over Two-language dictation: the keyboard does too, so turning
+        // Two-language on never moves German off it onto an English-only Apple Speech reading.
+        if twoLanguageEnabled, multilingualLanguage == nil { return .twoLanguage }
         let fitsLimit = keyboardLimit.map { $0 >= KeyboardParakeetBudget.requiredLimit } ?? true
         if let multilingualLanguage {
             // Until the multilingual model is here, English's, if it still is, keeps dictating
