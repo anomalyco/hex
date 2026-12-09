@@ -193,6 +193,9 @@ pub(crate) struct InkState {
     shown: bool,
     /// The overlay takes the pointer to draw.
     drawing: bool,
+    /// The overlay sits over open menus ([`MACOS_INK_LEVEL`]); it drops
+    /// below the capsule while the pen is on, so the pen can be clicked off.
+    over_menus: bool,
     /// Where the pointer last was on the overlay, and where the pen went
     /// down (Linux).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -233,6 +236,7 @@ impl InkState {
             overlay: None,
             shown: true,
             drawing: false,
+            over_menus: true,
             pointer: [0.0; 2],
             pressed_at: [0.0; 2],
             #[cfg(target_os = "linux")]
@@ -335,6 +339,21 @@ fn poll(s: &mut InkState, _now: f64, tx: &mut Tx) -> bool {
         }
         if let Some(changed) = ON_DRAWING.get() {
             changed(drawing);
+        }
+    }
+    // While the pen is on the overlay takes every click, so it goes back
+    // under the capsule (whose pen turns drawing off); otherwise, Shift ink
+    // and the held key's ink show over open menus too. Other desktops
+    // ignore the macOS level.
+    let over_menus = !(drawing && crate::capture_host::pen_on());
+    if over_menus != s.over_menus {
+        s.over_menus = over_menus;
+        if let Some(overlay) = &s.overlay {
+            overlay.set_macos_level(if over_menus {
+                MACOS_INK_LEVEL
+            } else {
+                MACOS_UNDER_CAPSULE_LEVEL
+            });
         }
     }
     if let Some(overlay) = &s.overlay {
@@ -528,6 +547,12 @@ impl InkOverlay {
                 },
                 ..Default::default()
             })
+            // Over open menus too (`NSPopUpMenuWindowLevel`, 101), which
+            // sit far above the overlay levels: the ink marks what the
+            // pointer is on, including a menu bar item's open menu. Not
+            // drawing, it is click-through, so the menu keeps its clicks;
+            // `poll` drops it under the capsule while the pen is on.
+            .macos_level(MACOS_INK_LEVEL)
             .release_gpu_when_hidden()
             .poll(poll)
             .on_created(|c| {
@@ -563,6 +588,13 @@ impl InkOverlay {
         self.overlay.update(|_, tx| tx.wake_after(Duration::ZERO));
     }
 }
+
+/// The ink's macOS window level: one above `NSPopUpMenuWindowLevel` (101),
+/// so open menus, the menu bar and pop-ups never cover it.
+const MACOS_INK_LEVEL: isize = 102;
+/// The ink's macOS level while the pen is on: `OverlayLevel::AboveStatus`,
+/// under the capsule (`OverlayLevel::AboveOverlays`, 27).
+const MACOS_UNDER_CAPSULE_LEVEL: isize = 26;
 
 /// Whether the ink overlay asks for the keyboard (for Escape) while drawing.
 /// XWayland never focuses it. Windows' keyboard hook already hears Escape,

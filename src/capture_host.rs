@@ -98,7 +98,9 @@ use drawing::end_stroke;
 use drawing::ink_points;
 #[cfg(target_os = "linux")]
 pub use drawing::{InkSpace, draw, pen_button};
-pub use drawing::{KeyUp, annotate_key_down, annotate_key_up, drawing, exit_drawing, toggle_pen};
+pub use drawing::{
+    KeyUp, annotate_key_down, annotate_key_up, drawing, exit_drawing, pen_on, toggle_pen,
+};
 #[cfg(test)]
 use outcomes::Feed;
 #[cfg(target_os = "macos")]
