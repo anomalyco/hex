@@ -296,7 +296,92 @@ fn sdStar4(p0: vec2f, r: f32) -> f32 {
   return (p.x + p.y - r) / 1.4142 + max(p.x, p.y) * 0.32 - r * 0.22;
 }
 
-// Sample a single 512x512 cell (0..15) from the 2048x2048 4x4 Kit sprite atlas (with spin motion blur)
+// ─── The studio ───
+// This head and the Meetings head (public/meetings/, the HEADS shader) are one pair: the same lacquer under the
+// same lights, and a brow, a socket, a lid and an eyeball drawn the same way. They differ in their shapes and
+// in their characters, not in the hand that drew them. The light's numbers below are that shader's; the white is
+// this page's own.
+const KEY = vec3f(-0.50, -0.60, 0.62);  // the key light, upper left, for what is not lacquer (eyes, brows)
+const FILL = vec3f(-0.42, -0.55, 0.72); // what lifts the lacquer out of black
+// The brows, the eyeballs and the smile: a neutral off-white, the tone of the page's own text (#f2f2ef). The light
+// on this head is neutral (the Meetings page grades its ivory warm; this page has no grade).
+const WHITE = vec3f(0.935, 0.935, 0.922);
+// The rim light at rest: where it comes from (behind the head, low on the left: the Meetings hero's angle, 2.95 rad)
+// and how strong it is.
+const RIM_FROM = vec2f(-0.982, 0.190);
+const RIM_REST = 0.9;
+// The eyeballs: a cleaner white still (they are the brightest thing on the face).
+const EYE_WHITE = vec3f(0.97, 0.97, 0.965);
+fn sq(x: f32) -> f32 { return x * x; }
+// A soft bump on the surface: its slope in x and y.
+fn bump(p: vec2f, c: vec2f, s: vec2f, a: f32) -> vec2f {
+  let d = (p - c) / s;
+  return -2.0 * d / s * a * exp(-dot(d, d));
+}
+// The larger of two distances, with a soft corner where they meet.
+fn smax(a: f32, b: f32, k: f32) -> f32 {
+  let h = max(k - abs(a - b), 0.0) / k;
+  return max(a, b) + h * h * k * 0.25;
+}
+// The brow's shape: a gentle taper, a comma laid on its side. It is BROW_T thick (half of it, in head radii) from its
+// inner end to BROW_FROM of the way along, and from there eases down to BROW_OUT of that at its outer end.
+// (canvas2d.js has the same numbers.)
+const BROW_T = 0.047;
+const BROW_FROM = 0.2;
+const BROW_OUT = 0.6;
+// A brow: one smooth stroke. Its centre line is a single arc, the quadratic curve from its inner end A over B to its
+// outer end C (the nearest point of it is found exactly, so no joint shows); each end is a half circle as thick as the
+// brow is there, and nowhere is it thinner than that. Returns the distance to its surface, where the pixel sits across
+// it (-1 its upper edge, 1 its lower) and how far along it (0 inner .. 1 outer). side: 1 the right brow, -1 the left.
+fn browAt(p: vec2f, A: vec2f, B: vec2f, C: vec2f, T: f32, side: f32) -> vec3f {
+  let a = B - A;
+  let b = A - 2.0 * B + C;
+  let c = a * 2.0;
+  let d = A - p;
+  let kk = 1.0 / dot(b, b);
+  let kx = kk * dot(a, b);
+  let ky = kk * (2.0 * dot(a, a) + dot(d, b)) / 3.0;
+  let kz = kk * dot(d, a);
+  let pq = ky - kx * kx;
+  let q = kx * (2.0 * kx * kx - 3.0 * ky) + kz;
+  let disc = q * q + 4.0 * pq * pq * pq;
+  var t = 0.0;
+  if (disc >= 0.0) {
+    let s = sqrt(disc);
+    let x = (vec2f(s, -s) - q) / 2.0;
+    let uv = sign(x) * pow(abs(x), vec2f(1.0 / 3.0));
+    t = clamp(uv.x + uv.y - kx, 0.0, 1.0);
+  } else {
+    let z = sqrt(-pq);
+    let v = acos(clamp(q / (pq * z * 2.0), -1.0, 1.0)) / 3.0;
+    let m = cos(v);
+    let n = sin(v) * 1.732050808;
+    let ts = clamp(vec2f(m + m, -n - m) * z - kx, vec2f(0.0), vec2f(1.0));
+    let q1 = d + (c + b * ts.x) * ts.x;
+    let q2 = d + (c + b * ts.y) * ts.y;
+    t = select(ts.y, ts.x, dot(q1, q1) < dot(q2, q2));
+  }
+  let v = d + (c + b * t) * t;
+  let along = c + 2.0 * b * t;
+  let dist = length(v);
+  let th = T * mix(1.0, BROW_OUT, smoothstep(BROW_FROM, 1.0, t));
+  // (Across it: along the arc's own normal, so it runs smoothly through zero round each end.)
+  let down = side * vec2f(-along.y, along.x) / max(length(along), 1e-4);
+  return vec3f(dist - th, dot(-v, down) / th, t);
+}
+// The softbox, as a surface that faces nw sees it: the window (upper left), the glow round it, and the smaller
+// light that answers it (upper right).
+fn softbox(nw: vec2f) -> vec3f {
+  let rad = length(nw);
+  let c1 = vec2f(-0.664, -0.748);
+  let ang1 = atan2(c1.x * nw.y - c1.y * nw.x, dot(c1, nw));
+  let sd1 = sdRoundBox(vec2f(rad - 0.80, ang1 * 0.80 - 0.02), vec2f(0.050, 0.205), 0.050);
+  let win = (1.0 - smoothstep(-0.034, 0.016, sd1)) * (0.80 + 0.30 * smoothstep(0.25, -0.2, ang1));
+  let halo = exp(-max(sd1, 0.0) / 0.075);
+  let sd2 = sdEllipse(nw - vec2f(0.50, -0.66), vec2f(0.075, 0.040));
+  return vec3f(win, halo, 1.0 - smoothstep(-0.03, 0.02, sd2));
+}
+
 fn evalMouth(mp: vec2f, mw: f32, mh: f32, mouth: f32, smile: f32, roundness: f32, anger: f32, saiyan: f32, tongueVib: f32, aa: f32, isKit: bool) -> vec4f {
   let mux = clamp(mp.x / max(mw, 0.01), -1.0, 1.0);
   let closedCurveFactor = 1.0 - smoothstep(0.0, 0.38, mouth);
@@ -382,9 +467,20 @@ fn evalMouth(mp: vec2f, mw: f32, mh: f32, mouth: f32, smile: f32, roundness: f32
 
   let totalMask = clamp(openCavityMask + closedStrokeMask + lipMask * 0.55, 0.0, 1.0);
   var finalCol = mix(mcol, lipCol, lipMask * (1.0 - openCavityMask * 0.65));
-  let closedCol = select(vec3f(0.95, 0.95, 0.93), vec3f(0.32, 0.14, 0.13), isKit);
+  // Closed: a white line set into the lacquer, in the shadow of its upper lip.
+  let closedCol = WHITE * mix(0.70, 1.0, smoothstep(-0.012, 0.004, mp.y - yMid));
   finalCol = mix(finalCol, closedCol, closedStrokeMask);
   return vec4f(finalCol, totalMask);
+}
+// The closed mouth's lower lip, as the Meetings head carves it: a thin line of light under the mouth and a soft
+// sheen below that. (The same curve as evalMouth's closed line.)
+fn lipLight(mp: vec2f, mw: f32, mouth: f32, smile: f32, aa: f32) -> vec2f {
+  let mux = clamp(mp.x / max(mw, 0.01), -1.0, 1.0);
+  let rem = max(1.0 - mux * mux, 0.0);
+  let yMid = smile * 0.038 * rem * (1.0 - smoothstep(0.0, 0.38, mouth));
+  let shut = (1.0 - smoothstep(0.010, 0.048, mouth)) * smoothstep(mw + aa, mw - aa * 2.0, abs(mp.x)) * (0.35 + 0.65 * sqrt(rem));
+  let t = mp.y - yMid - (0.014 + 0.008 * mouth);
+  return vec2f(cov(abs(t - 0.0125) - 0.0065, aa * 1.6), exp(-sq((t - 0.040) / 0.030))) * shut;
 }
 
 @fragment fn fs(i: VO) -> @location(0) vec4f {
@@ -425,109 +521,212 @@ fn evalMouth(mp: vec2f, mw: f32, mh: f32, mouth: f32, smile: f32, roundness: f32
   let dHead = sdEllipse(pHead, vec2f(rx, ry));
 
   var col = vec3f(0.0);
-  var cover = 0.0;
+  let cover = cov(dHead, aa);
 
-  {
-    cover = cov(dHead, aa);
+  if (dHead < aa) {
+    // Where the features sit. Each pixel draws its own side of the face: nothing of one side crosses the middle.
+    let pf = p - face;
+    let right = pf.x > 0.0;
+    let side = select(-1.0, 1.0, right);
+    // The studio's directions in the head's own space, so the light stays put when the head tips.
+    let toHead = rot(-u.h0.w);
 
-    let nx = clamp(pHead.x / max(rx, 0.1) * 0.86, -0.96, 0.96);
-    let ny = clamp(pHead.y / max(ry, 0.1) * 0.86, -0.96, 0.96);
-    let nz = sqrt(max(0.03, 1.0 - nx * nx - ny * ny));
-    let N = normalize(vec3f(nx, ny, nz));
-
-    let studioLift = clamp(0.52 - 0.36 * N.y - 0.28 * N.x, 0.0, 1.0);
-    col = mix(vec3f(0.018, 0.018, 0.022), vec3f(0.11, 0.115, 0.135), pow(studioLift, 1.5));
-
-    // Subsurface heat rising from the jaw
+    // Heat rising from the jaw: where the skin glows it is no longer lacquer under a lamp, so what the studio
+    // puts on it (reflections, cast shadows) goes as the heat comes.
     let heatRise = smoothstep(-0.72 + (1.0 - max(anger, saiyan * 0.85)) * 1.25, 0.92, p.y);
-    let subCol = mix(ember(0.28 + 0.48 * heatRise), saiyanCol(0.35 + 0.55 * heatRise), clamp(saiyan, 0.0, 1.0));
-    col = mix(col, subCol, clamp(anger * 0.88 + saiyan * 0.55, 0.0, 0.92) * pow(heatRise, 1.15));
+    let heatK = clamp(anger * 0.88 + saiyan * 0.55, 0.0, 0.92) * pow(heatRise, 1.15);
+    let hotK = clamp(anger * 0.45 + saiyan * 0.65, 0.0, 1.0);
 
-    // Studio Softbox Window Reflection in (rimAng, -dHead) space
-    let rimAng = atan2(pHead.y, pHead.x);
-    let uArc = (rimAng + 2.08) * 0.76;
-    let vArc = (-dHead) - 0.115;
-    let dWindow = sdRoundBox(vec2f(uArc, vArc), vec2f(0.21, 0.028), 0.026);
-    let winMask = (1.0 - smoothstep(-0.008, 0.015, dWindow)) * smoothstep(0.0, -0.18, pHead.y);
-    let dCatch = sdRoundBox(vec2f(uArc + 0.29, vArc), vec2f(0.036, 0.024), 0.022);
-    let catchMask = (1.0 - smoothstep(-0.008, 0.014, dCatch)) * 0.80;
-    let satinSheen = exp(-(uArc * uArc) / 0.14 - (vArc * vArc) / 0.012) * 0.20;
-    let specFlicker = 1.0 + 0.14 * sin(time * 37.0) * clamp(anger * 0.5 + saiyan, 0.0, 1.0);
-    let specTone = mix(
-      vec3f(0.95, 0.97, 1.0),
-      mix(vec3f(1.0, 0.82, 0.76), vec3f(1.0, 0.94, 0.76), clamp(saiyan, 0.0, 1.0)),
-      clamp(anger * 0.45 + saiyan * 0.65, 0.0, 1.0)
-    );
-    col = col + specTone * (winMask * 0.72 + catchMask * 0.56 + satinSheen) * specFlicker;
-
-    // Fresnel Rim
-    let rimDist = abs(dHead + 0.018);
-    let fresnel = exp(-rimDist * rimDist / (0.0014 + 0.0012 * saiyan)) * u.h4.w;
-    let topRimWeight = clamp(0.65 - 0.35 * N.y, 0.2, 1.0);
-    let botRimWeight = clamp(0.45 + 0.55 * N.y, 0.0, 1.0);
-    let coolRim = vec3f(0.92, 0.94, 0.98) * topRimWeight * 0.78;
-    let hotRim = mix(vec3f(1.0, 0.32, 0.12), vec3f(1.0, 0.90, 0.42), clamp(saiyan, 0.0, 1.0)) * (0.45 + 0.65 * botRimWeight) * clamp(anger + saiyan, 0.0, 1.4);
-    col = col + (coolRim + hotRim) * fresnel;
-
-    // Eyes & Ballistic Saccades (with counter-rotating dizzy spirals!)
+    // The eye's socket and its lids: the upper comes down (and slants with the brow), the lower rises in a smile
+    // or a squint.
     let eyeBaseOpen = clamp(1.0 - u.h2.z, 0.04, 1.0);
     let eyeWide = 1.0 + 0.18 * smoothstep(0.1, 0.9, saiyan) + 0.08 * clamp(u.h3.z, 0.0, 1.0);
-    for (var s = -1; s <= 1; s = s + 2) {
-      let side = f32(s);
-      let ec = vec2f(side * 0.275, -0.125) + face;
-      let ep = p - ec;
-      let er = vec2f(0.148, 0.208 * eyeWide);
-      let dSocket = sdEllipse(ep, er);
+    let er = vec2f(0.148, 0.208 * eyeWide);
+    let ep = pf - vec2f(side * 0.275, -0.125);
+    let en = ep / er;
+    let e2 = dot(en, en);
+    let e1 = sqrt(e2);
+    let dEye = e1 * (e1 - 1.0) / max(length(en / er), 1e-4);
+    let browAng = -side * (anger * 0.64 + squint * 0.20 + saiyan * 0.14) + select(0.24, 0.0, right) * asym;
+    let lidSlope = tan(clamp(browAng * 0.55, -0.52, 0.52));
+    let lidDown = lid * 0.95 + (1.0 - eyeBaseOpen) * 1.65 + anger * 0.26;
+    let topCutY = -er.y + lidDown * er.y + ep.x * lidSlope * 0.65;
+    let botCutY = er.y - (squint * 0.72 + (1.0 - eyeBaseOpen) * 0.55 + max(0.0, smile) * 0.20) * er.y - ep.x * ep.x * 1.1;
+    let dTop = topCutY - ep.y;
+    let dBot = ep.y - botCutY;
+    // (The lower edge runs into the sides by a soft corner.)
+    let dOpen = smax(max(dEye, dTop), dBot, 0.03);
+    let eyeCov = cov(dOpen, aa);
+    // The socket is not the whole oval: his cheek sits under the eye. A smile lifts it and a squint lifts it
+    // far. Under the eye the socket's edge IS the white's lower edge: the cheek's top, the same curve a hairline
+    // under it, with the same soft corners; the oval is the socket's edge only over the eye and at its sides.
+    // (A blink raises the lid, not the cheek.)
+    let cheekUp = squint * 0.72 + max(0.0, smile) * 0.20;
+    let cheekY = er.y * (1.0 - cheekUp) + 0.003 - ep.x * ep.x * 1.1;
+    let dSock = smax(dEye, ep.y - cheekY, 0.03);
+    // (1 where the socket's edge is the cheek's top, 0 where it is the oval.)
+    let under = smoothstep(-0.02, 0.02, ep.y - cheekY - dEye);
+    // (Under a hard squint the cheek's top is a soft fold, not a rim: its shade and its line of light go most of the way.)
+    let fold = 1.0 - 0.65 * smoothstep(0.25, 0.8, squint) * smoothstep(-0.03, 0.02, ep.y - cheekY - dEye);
+    let inEye = cov(dSock, aa);
+    let onLid = inEye * (1.0 - eyeCov);
+    // How much fine detail this size can carry (1 on a desktop, less when the head is a hundred pixels high):
+    // the thinnest lines of light and shade go first, so a small head stays crisp.
+    let fine = smoothstep(0.024, 0.009, aa);
 
-      let browAng = -side * (anger * 0.64 + squint * 0.20 + saiyan * 0.14) + select(0.0, 0.24, s < 0) * asym;
-      let lidSlope = tan(clamp(browAng * 0.55, -0.52, 0.52));
-      let topCutY = -er.y + (lid * 0.95 + (1.0 - eyeBaseOpen) * 1.65 + anger * 0.26) * er.y + ep.x * lidSlope * 0.65;
-      let botCutY = er.y - (squint * 0.72 + (1.0 - eyeBaseOpen) * 0.55 + max(0.0, smile) * 0.20) * er.y - ep.x * ep.x * 1.1;
-      let dEyeOpen = max(dSocket, max(topCutY - ep.y, ep.y - botCutY));
-      let eyeCov = cov(dEyeOpen, aa);
+    // The surface: an egg, with a brow ridge and cheekbones modelled into it, and the lids as domes of their own.
+    let pe = pHead / vec2f(rx, ry);
+    let lidDome = en * 0.62 + pe * 0.5;
+    var g = pe;
+    // (Both sides' ridges and cheekbones everywhere, so the surface has no crease down the middle of the face.)
+    let cheekA = 0.03 + 0.03 * max(smile, 0.0);
+    g += bump(pf, vec2f(0.275, -0.43), vec2f(0.26, 0.10), 0.035) + bump(pf, vec2f(-0.275, -0.43), vec2f(0.26, 0.10), 0.035);
+    g += bump(pf, vec2f(0.44, 0.17), vec2f(0.22, 0.17), cheekA) + bump(pf, vec2f(-0.44, 0.17), vec2f(0.22, 0.17), cheekA);
+    g = mix(g, lidDome, onLid * 0.8);
+    let N = normalize(vec3f(g, sqrt(max(1.0 - min(dot(g, g), 1.0), 0.0)) + 0.02));
 
-      let dCrease = abs(ep.y - (topCutY - 0.024)) - 0.008;
-      let creaseMask = cov(dCrease, aa) * smoothstep(er.x * 1.05, er.x * 0.5, abs(ep.x)) * (1.0 - eyeCov);
-      col = mix(col, col * 0.35, creaseMask * 0.65);
+    // Obsidian lacquer under the studio.
+    let lift = pow(clamp(0.5 + 0.5 * dot(N, vec3f(toHead * FILL.xy, FILL.z)), 0.0, 1.0), 2.2);
+    col = vec3f(0.008, 0.008, 0.011) + vec3f(0.105, 0.110, 0.128) * (lift + 0.10 * sqrt(lift));
 
-      let scleraTopAO = smoothstep(topCutY - 0.01, topCutY + 0.07, ep.y);
-      let scleraSphere = clamp(1.0 - dot(ep / er, ep / er) * 0.28, 0.65, 1.0);
-      let scleraBase = mix(vec3f(0.97, 0.97, 0.95), vec3f(1.0, 0.95, 0.86), clamp(anger * 0.4 + saiyan * 0.6, 0.0, 1.0));
-      let scleraCol = scleraBase * scleraSphere * (0.72 + 0.28 * scleraTopAO);
+    // Subsurface heat rising from the jaw
+    let subCol = mix(ember(0.28 + 0.48 * heatRise), saiyanCol(0.35 + 0.55 * heatRise), clamp(saiyan, 0.0, 1.0));
+    col = mix(col, subCol, heatK);
 
-      let gaze = mix(vec2f(u.h2.x * 0.062, u.h2.y * 0.072), vec2f(select(u.h8.x, u.h8.z, s > 0) * 0.075, select(u.h8.y, u.h8.w, s > 0) * 0.075), dizzy);
+    // The softbox in the clear coat: a soft window bent round the egg, upper left, and a smaller light that
+    // answers it, upper right. They stay where the studio is when the head tips.
+    // (The window is read off the plain egg: the brow ridge is too near it, and would show it twice.)
+    let sb = softbox(rot(u.h0.w) * mix(pe, lidDome, onLid * 0.8) + face * 0.35);
+    let specFlicker = 1.0 + 0.14 * sin(time * 37.0) * clamp(anger * 0.5 + saiyan, 0.0, 1.0);
+    let specTone = mix(
+      vec3f(0.95, 0.975, 1.0),
+      mix(vec3f(1.0, 0.82, 0.76), vec3f(1.0, 0.94, 0.76), clamp(saiyan, 0.0, 1.0)),
+      hotK
+    );
+    col = col + specTone * (sb.x + sb.y * 0.085 + sb.z * 0.26) * specFlicker;
+
+    // The rim: light from behind the head, low on the left, the Meetings studio's (its hero's rim in heads.wgsl: the
+    // same angle, falloff, widths and cool white). One-sided: a broad soft band where the edge faces that light, a
+    // bright line at the very edge, and almost nothing on the far side, where the edge is the skin against the page
+    // with the faint cool of the room on it.
+    let facing = clamp(0.5 + 0.5 * dot(normalize(pe + vec2f(1e-4)), toHead * RIM_FROM), 0.0, 1.0);
+    let wrap = pow(facing, 1.7);
+    let dIn = min(dHead, 0.0);
+    let line = exp(dIn / 0.011);
+    let coolRim = vec3f(0.92, 0.94, 0.98);
+    let restRim = coolRim * u.h4.w * RIM_REST * (wrap * (exp(dIn / (0.030 + 0.070 * wrap)) * 0.68 + line * 1.25) + 0.035 * line)
+      + vec3f(0.42, 0.52, 0.70) * 0.11 * pow(1.0 - facing, 2.0) * (exp(dIn / 0.05) * 0.6 + line * 0.5);
+    // The show's lights are other lights, and all round: the heat's own rim, and under it the cool line the head has
+    // in its fire (a line a little inside the edge, with its band). The rest light gives way to them as he heats up.
+    let lit = clamp(anger + saiyan, 0.0, 1.0);
+    let rimDist = abs(dHead + 0.018);
+    let fresnel = exp(-rimDist * rimDist / (0.0014 + 0.0012 * saiyan)) * u.h4.w;
+    let botRimWeight = clamp(0.45 + 0.55 * N.y, 0.0, 1.0);
+    let hotRim = mix(vec3f(1.0, 0.32, 0.12), vec3f(1.0, 0.90, 0.42), clamp(saiyan, 0.0, 1.0)) * (0.45 + 0.65 * botRimWeight) * clamp(anger + saiyan, 0.0, 1.4);
+    let showRim = coolRim * 0.78 * (mix(0.40, 1.0, wrap) * fresnel + exp(dIn / (0.030 + 0.070 * wrap)) * wrap * u.h4.w * 0.30 * (1.0 - hotK));
+    col = col + mix(restRim, showRim, lit) + hotRim * fresnel;
+
+    // The sockets: the lacquer dips to meet each eye over it and at its sides, dark where it turns from the light.
+    // Under the eye there is no dip, only a hairline of shade: the cheek comes up to the eyeball.
+    col *= 1.0 - 0.66 * exp(-max(dSock, 0.0) / mix(0.034, 0.004, under)) * (1.0 - inEye) * (1.0 - 0.55 * heatK) * mix(0.65, 1.0, fine) * fold;
+    // The light under the eye: the cheek's top catching the light where it meets the eyeball. A thin line directly
+    // against the white's lower edge and on the same curve, no wider than the white, fading out toward both
+    // corners; none where no white is over it, or when the lower lid has left the cheek (a blink).
+    let wUnder = max(er.x * sqrt(max(1.0 - sq(1.0 - min(cheekUp, 1.0)), 0.0)), 0.5 * er.x);
+    let seen = smoothstep(0.0, 0.03, botCutY - topCutY) * (1.0 - smoothstep(0.004, 0.03, cheekY - 0.003 - botCutY));
+    col += vec3f(0.30, 0.31, 0.345) * specTone * 0.55 * exp(-sq((dSock - 0.007) / 0.005)) * (1.0 - smoothstep(0.35 * wUnder, 0.95 * wUnder, abs(ep.x)))
+      * seen * step(0.0, ep.y) * (1.0 - inEye) * fold;
+
+    // The lid's own edge, a fine bright margin, and a crease where it folds into the socket. The upper lid lies
+    // over the lower one, so shut, the seam is the upper lid's edge.
+    if (onLid > 0.001) {
+      let dEdge = select(dBot, dTop, dTop > 0.0);
+      let margin = (1.0 - smoothstep(0.004, 0.024, dEdge)) * onLid;
+      let facing = 0.5 + 0.7 * clamp(0.6 - dot(en, toHead * vec2f(0.5, 0.3)), 0.0, 1.0);
+      col = mix(col, max(col, vec3f(0.24, 0.245, 0.27) * specTone * facing + col * heatK * 0.5), margin * 0.9);
+      col *= 1.0 - 0.35 * exp(-sq((dSock + 0.012) / 0.012)) * onLid;
+    }
+
+    // The brow stands off the forehead: its shadow falls on the skin below it, away from the key light. One smooth
+    // stroke: an arc from its inner end over its crest (a little outward of its middle) to its outer end.
+    let by = -0.43 - u.h3.z * 0.085 + anger * 0.055 + select(-0.055, 0.0, right) * asym - saiyan * 0.02;
+    let arch = clamp(0.12 + 0.08 * clamp(u.h3.z, 0.0, 1.0) - 0.07 * anger, 0.05, 0.24);
+    let bL = 0.146;
+    let bT = BROW_T;
+    let bc = vec2f(side * 0.275, by + arch * bL * 0.6);
+    let bX = side * vec2f(cos(browAng), sin(browAng));
+    let bY = vec2f(-sin(browAng), cos(browAng));
+    let bA = bc - bX * bL;
+    let bB = bc + bX * (bL * 0.10) - bY * (2.0 * arch * bL);
+    let bC = bc + bX * bL;
+    let nearBrow = abs(pf.y - bc.y) < 0.29;
+    var bro = vec3f(1.0, 0.0, 0.0);
+    if (nearBrow) {
+      bro = browAt(pf, bA, bB, bC, bT, side);
+      let sh = browAt(pf - toHead * vec2f(0.019, 0.046), bA, bB, bC, bT, side).x;
+      col *= 1.0 - 0.68 * (1.0 - smoothstep(-0.022, 0.034, sh)) * (1.0 - heatK);
+    }
+
+    // The eye: a ball. White that falls off to a grey round its curve, shadowed by the upper lid; a dark
+    // glassy pupil; two catchlights (the softbox's window, upper left, and a small round echo of it).
+    if (eyeCov > 0.001) {
+      let ez = sqrt(max(1.0 - e2, 0.0));
+      let Ne = normalize(vec3f(en * 0.86, ez + 0.22));
+      let kd = clamp(dot(Ne, vec3f(toHead * KEY.xy, KEY.z)) * 0.5 + 0.5, 0.0, 1.0);
+      let white = mix(EYE_WHITE, vec3f(1.0, 0.95, 0.86), clamp(anger * 0.4 + saiyan * 0.6, 0.0, 1.0));
+      let turned = mix(vec3f(0.55, 0.57, 0.61), vec3f(0.80, 0.58, 0.36), hotK);
+      // (Most of the ball is clean white: it turns to grey only close to its edge, and the lids shade it lightly.)
+      var sc = mix(turned, white, smoothstep(0.0, mix(0.26, 0.40, fine), ez)) * (0.80 + 0.32 * kd);
+      sc *= 1.0 - (0.14 + 0.44 * smoothstep(0.1, 0.6, lidDown)) * exp(-max(-dTop, 0.0) / (0.24 * er.y));
+      sc *= 1.0 - 0.12 * exp(-max(-dBot, 0.0) / (0.12 * er.y));
+
+      let gaze = mix(vec2f(u.h2.x * 0.062, u.h2.y * 0.072), vec2f(select(u.h8.x, u.h8.z, right) * 0.075, select(u.h8.y, u.h8.w, right) * 0.075), dizzy);
       let pp = ep - gaze;
       let pr = 0.076 * pupilScale;
-      let dp = length(pp) - pr;
+      let dI = length(pp);
+      let dp = dI - pr;
       let irisR = pr + 0.016 * clamp(anger + saiyan, 0.0, 1.2);
-      let dIris = length(pp) - irisR;
       let irisCol = mix(vec3f(0.92, 0.18, 0.06), vec3f(1.0, 0.82, 0.22), clamp(saiyan, 0.0, 1.0));
-      var eyeCol = mix(scleraCol, irisCol, cov(dIris, aa) * clamp(anger * 0.85 + saiyan, 0.0, 1.0));
-      eyeCol = mix(eyeCol, vec3f(0.03, 0.03, 0.04), cov(dp, aa));
+      // (The dark of the eye shades the white round it.)
+      sc *= 1.0 - 0.20 * exp(-max(dI - irisR, 0.0) / (0.20 * pr));
+      var eyeCol = mix(sc, irisCol, cov(dI - irisR, aa) * clamp(anger * 0.85 + saiyan, 0.0, 1.0));
+      // Dark glass: black at its middle and its rim, a little of the room low in it.
+      var glass = vec3f(0.030, 0.034, 0.044) + vec3f(0.11, 0.13, 0.17) * smoothstep(-0.2, 1.0, pp.y / pr) * smoothstep(pr * 0.50, pr * 0.92, dI);
+      glass *= 1.0 - 0.6 * smoothstep(pr * 0.82, pr, dI);
+      eyeCol = mix(eyeCol, glass, cov(dp, aa));
 
       // Dizzy spiral inside the pupil after Tommy-gun spin
       if (dizzy > 0.08 && dp < 0.01) {
-        let rSp = length(pp) / max(pr, 0.01);
+        let rSp = dI / max(pr, 0.01);
         let aSp = atan2(pp.y, pp.x) * side + time * 16.0;
         let spiralWave = sin(rSp * 16.0 - aSp * 2.0);
         let spiralMask = smoothstep(0.3, 0.8, spiralWave) * cov(dp, aa) * dizzy;
         eyeCol = mix(eyeCol, vec3f(0.98, 0.95, 0.82), spiralMask * 0.85);
       }
 
-      let h1d = length(pp - vec2f(-0.022, -0.025) * pupilScale) - 0.019 * max(0.7, pupilScale);
-      let h2d = length(pp - vec2f(0.020, 0.022) * pupilScale) - 0.009 * max(0.7, pupilScale);
-      eyeCol = mix(eyeCol, vec3f(1.0), clamp(cov(h1d, aa) + cov(h2d, aa) * 0.85, 0.0, 1.0));
+      // The window slides down as the lid comes down, so a half-shut eye still has some of it.
+      let hs = 0.076 * max(0.7, pupilScale);
+      let c1 = sdRoundBox(rot(-0.55) * (pp - vec2f(-0.34, mix(-0.35, 0.12, smoothstep(0.40, 0.95, lidDown))) * pr), vec2f(0.26, 0.165) * hs, 0.11 * hs);
+      let c2 = length(pp - vec2f(0.36, 0.38) * pr) - 0.125 * hs;
+      eyeCol = mix(eyeCol, vec3f(1.0), cov(c1, aa));
+      eyeCol = mix(eyeCol, vec3f(0.86, 0.90, 0.96), cov(c2, aa) * 0.8);
+      // The edge where the ball meets its lids and its socket.
+      eyeCol *= 1.0 - 0.36 * fine * smoothstep(-0.018, 0.0, dOpen);
       col = mix(col, eyeCol, eyeCov);
+    }
 
-      let by = -0.43 - u.h3.z * 0.085 + anger * 0.055 + select(0.0, -0.055, s < 0) * asym - saiyan * 0.02;
-      let bc = vec2f(side * 0.275, by) + face;
-      let dir = vec2f(cos(browAng), sin(browAng)) * 0.142;
-      let bp = p - bc;
-      let proj = clamp(dot(bp, dir) / max(dot(dir, dir), 1e-4), -1.0, 1.0);
-      let taper = mix(0.044, 0.026, (proj * side + 1.0) * 0.5);
-      let db = sdSegment(p, bc - dir, bc + dir) - taper;
-      let browCol = mix(vec3f(0.97, 0.97, 0.95), vec3f(1.0, 0.93, 0.65), clamp(saiyan * 0.7, 0.0, 1.0));
-      col = mix(col, browCol, cov(db, aa));
+    // The brow: round in section all along it, lit from above, with a small glint along its top.
+    if (nearBrow && bro.x < aa) {
+      let across = clamp(bro.y, -1.0, 1.0);
+      let Nb = normalize(vec3f(bY * across * 0.92 + bX * 0.06, sqrt(max(1.0 - across * across, 0.0)) + 0.16));
+      let keyH = vec3f(toHead * KEY.xy, KEY.z);
+      let kd = clamp(dot(Nb, keyH) * 0.5 + 0.5, 0.0, 1.0);
+      let browCol = mix(WHITE, vec3f(1.0, 0.93, 0.65), clamp(saiyan * 0.7, 0.0, 1.0));
+      var bcol = browCol * (0.34 + 0.86 * kd * kd);
+      bcol += vec3f(1.0) * 0.16 * pow(max(dot(Nb, normalize(keyH + vec3f(0.0, 0.0, 1.0))), 0.0), 24.0);
+      // (In its own fire it is lit from all round.)
+      bcol = mix(bcol, browCol, 0.55 * clamp(saiyan, 0.0, 1.0));
+      col = mix(col, bcol, cov(bro.x, aa));
     }
 
     // Continuous Mouth Rig (Calm conversational vs Roar)
@@ -537,6 +736,8 @@ fn evalMouth(mp: vec2f, mw: f32, mh: f32, mouth: f32, smile: f32, roundness: f32
     let effWide = mix(max(0.82, wide), mix(wide, max(wide, 1.15), roarStretch), smoothstep(0.04, 0.22, mouth));
     let mw = (0.165 + 0.255 * mouth) * effWide * jawFlare;
     let mh = (0.24 + 0.12 * roarStretch) * mouth;
+    let lip = lipLight(mp, mw, mouth, smile, aa) * fine;
+    col += specTone * (vec3f(0.40, 0.41, 0.44) * lip.x + vec3f(0.07, 0.07, 0.08) * lip.y);
     let mOut = evalMouth(mp, mw, mh, mouth, smile, roundness, anger, saiyan, tongueVib, aa, false);
     col = mix(col, mOut.rgb, mOut.a);
 
@@ -590,7 +791,9 @@ fn evalMouth(mp: vec2f, mw: f32, mh: f32, mouth: f32, smile: f32, roundness: f32
   );
   let outside = max(select(dHead, max(dKitBody, (0.5 - cover) * 0.14), isKit), 0.0);
   let low = smoothstep(-0.85, 0.95, p.y);
-  let baseHaloCol = mix(vec3f(0.55, 0.58, 0.66) * 0.04, vec3f(1.0, 0.20, 0.06) * (0.24 + 0.38 * low), anger * notDizzy) * u.h4.x;
+  // (At rest the glow round the head is the rim light's: on the side that faces it, none on the far side.)
+  let restGlow = pow(clamp(0.5 + 0.5 * dot(normalize(pHead + vec2f(1e-4)), rot(-u.h0.w) * RIM_FROM), 0.0, 1.0), 1.7) * 0.6;
+  let baseHaloCol = mix(vec3f(0.55, 0.58, 0.66) * 0.04 * restGlow, vec3f(1.0, 0.20, 0.06) * (0.24 + 0.38 * low), anger * notDizzy) * u.h4.x;
   var halo = baseHaloCol * exp(-outside * 3.2) + vortexGlow;
 
   let auraDrive = clamp(saiyan + max(0.0, anger - 0.72) * 0.50 + spinDrive * 0.45, 0.0, 1.35) * notDizzy;
