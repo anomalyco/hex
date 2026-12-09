@@ -516,10 +516,17 @@ dictation rules:
   install replaces it); if the portal still can't find it, restart the portal with
   `systemctl --user restart xdg-desktop-portal`. Run `hex service` directly:
   a setgid wrapper such as `newgrp`, once used to grant input-device access,
-  makes the portal refuse Hex. The desktop delivers the keys to Hex, not to the
-  focused application. On GNOME and KDE Plasma, new setups dictate with Ctrl+Alt+Space,
+  makes the portal refuse Hex. The desktop delivers the shortcut's key to Hex,
+  not to the focused application, but the modifiers you hold with it (Ctrl,
+  Alt, Shift, Super) still reach that application. On GNOME and KDE Plasma, new setups dictate with Ctrl+Alt+Space,
   because GNOME keeps Alt+Space for the window menu and Plasma for KRunner; Settings warns when a shortcut uses a key GNOME
-  keeps for itself. Keys you change in GNOME Settings › Keyboard work at once,
+  keeps for itself. Apps with a menu bar that Alt opens (Electron apps such as
+  VS Code or OpenCode desktop) see Alt pressed and released alone, move focus
+  to their menu, and the paste lands there instead of the text field, while
+  Hex still logs it as pasted (#3686, the same leak as Hyprland's below). If
+  that happens, record a dictation shortcut without Alt, such as
+  Ctrl+Shift+Space, and likewise for Paste last dictation (Ctrl+Alt+V by
+  default). Keys you change in GNOME Settings › Keyboard work at once,
   and Hex's Settings and `hex status --json` show them. Annotate's shortcut (F9
   by default) sits under the dictation shortcut in General. **Disable** (General or the tray) keeps Hex disabled
   across restarts until you enable it again. On GNOME, Disable also removes
