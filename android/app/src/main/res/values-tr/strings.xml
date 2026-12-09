@@ -133,6 +133,7 @@
     <string name="settings_privacy_lab_clipboard">Kopyaladıklarınızı okur ve son 20 metni, sabitlemediğiniz sürece her birini bir saat tutar; bir uygulamanın hassas olarak işaretlediği metinleri ve bir parola alanı açıkken kopyalanan her şeyi atlar. Kapatmak bunları siler.</string>
     <string name="settings_privacy_lab_words">İçe aktarmayı seçtiğiniz bir dosyadaki kelimeler. Kapatmak önerileri durdurur; “İçe aktarılan kelimeleri kaldır” bunları siler.</string>
     <string name="settings_privacy_lab_learned">Yazdığınız gibi bıraktığınız kelimeler; diğer klavyelerin de okuyabildiği Android\'in kişisel sözlüğüne eklenir. Onları oradan kaldırın veya Hex bir kelime eklediğinde gösterdiği satıra dokunun; Hex\'i kaldırmak bunları silmez.</string>
+    <string name="settings_privacy_speech_recognizer">Labs\'taki “Uygulamalar için konuşma tanıyıcı”, bir uygulama Android\'in konuşma tanıyıcısından Hex\'i istediğinde bu telefonda dikte eder ve metni o uygulamaya verir; uygulama metni kendi politikasına göre işler. Hex kayıt veya kopya tutmaz.</string>
     <string name="settings_privacy_speech_requests">Labs\'taki “Uygulamaların konuşma isteklerini yanıtla”, bir uygulama veya başka bir klavye sesli giriş istediğinde bu telefonda dikte eder ve metni o uygulamaya verir; uygulama metni kendi politikasına göre işler. Hex kayıt veya kopya tutmaz.</string>
     <string name="settings_privacy_feedback">Geri bildirim telefondan yalnızca “Geri bildirim gönder” bölümünde Gönder\'e dokunduğunuzda çıkar: o zaman mesajınız, tuttuğunuz resimler, eklediyseniz e-posta adresiniz ve Hex ile bu telefon hakkındaki ayrıntılar Anomaly\'nin geri bildirim gelen kutusuna (Bellhop) gider. Dikteleriniz, kayıtlarınız, kelime listeniz ve düzeltmeleriniz asla dahil edilmez.</string>
     <string name="settings_privacy_updates"></string>
@@ -399,6 +400,8 @@
     <string name="words_refused_bad_version">Hex bu dosyayı açmadı: sürümünü Hex anlamıyor.</string>
     <string name="words_refused_cant_open">Hex bu dosyayı açamadı.</string>
     <string name="quick_dictation">Hızlı Ayarlar\'dan dikte et</string>
+    <string name="speech_recognizer">Uygulamalar için konuşma tanıyıcı</string>
+    <string name="speech_recognizer_detail">Android\'in konuşma tanıyıcısını kullanan uygulamalar, örneğin bir sesli asistan veya akıllı gözlüğünüzün uygulaması, Google yerine Hex\'i kullanabilir. Hex siz konuşmayı bitirene kadar dinler, bağlıysa Bluetooth kulaklığınızdan, ekran kapalıyken bile, ve metni geri gönderir. Hex\'i o uygulamada veya Android sunuyorsa telefonun sesli girişi olarak seçin.</string>
     <string name="quick_dictation_detail">Hızlı Ayarlar\'a bir Hex kutucuğu ekler. Herhangi bir uygulamada ona dokunun, konuşun; Hex metni yapıştırmanız için kopyalar. İş uygulamaları gibi Hex\'in klavyeniz olamadığı uygulamalar için.</string>
     <string name="dictation_sounds">Dikte sesleri</string>
     <string name="dictation_sounds_detail">Hex dinlemeye başladığında, bitirdiğinizde, iptal ettiğinizde ve bir dikte başarısız olduğunda bir ses; yavaş gelen metin ulaştığında başka bir ses. Sessiz ve titreşim modları bunları kapatır.</string>

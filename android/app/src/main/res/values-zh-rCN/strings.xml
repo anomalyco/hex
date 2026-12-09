@@ -133,6 +133,7 @@
     <string name="settings_privacy_lab_words">你选择导入的文件中的词语。关闭后不再用于建议；点按“移除导入的词语”即可删除。</string>
     <string name="settings_privacy_lab_learned">你保留原样输入的词，会加入 Android 的个人词典，其他键盘也能读取。可在那里删除，或在 Hex 添加时轻点提示行删除；卸载 Hex 不会删除它们。</string>
     <string name="settings_privacy_updates"></string>
+    <string name="settings_privacy_speech_recognizer">开启实验室中的“供应用使用的语音识别器”后，当某个应用通过 Android 语音识别器请求 Hex 时，Hex 会在这台手机上听写，并把文字交给该应用，由它按自己的政策处理。Hex 不保存录音或副本。</string>
     <string name="settings_privacy_speech_requests">开启实验室中的“响应应用的语音输入请求”后，当某个应用或其他键盘请求语音输入时，Hex 会在这台手机上听写，并把文字交给发出请求的应用，由它按自己的政策处理。Hex 不保存录音或副本。</string>
     <string name="settings_privacy_feedback">只有在“发送反馈”中点按“发送”时，反馈才会离开这台手机：你的留言、保留的图片、你填写的邮箱（如有），以及 Hex 和这台手机的相关信息会发送到 Anomaly 的反馈收件箱（Bellhop）。你的听写、录音、词汇和更正都不会包含在内。</string>
     <string name="settings_privacy_policy">隐私政策</string>
@@ -388,6 +389,8 @@
     <string name="words_refused_bad_version">Hex 没有打开此文件：Hex 不认识它的版本。</string>
     <string name="words_refused_cant_open">Hex 无法打开该文件。</string>
     <string name="quick_dictation">从快捷设置听写</string>
+    <string name="speech_recognizer">供应用使用的语音识别器</string>
+    <string name="speech_recognizer_detail">使用 Android 语音识别器的应用（例如语音助手或智能眼镜的配套应用）可以用 Hex 代替 Google。Hex 会一直聆听到你说完为止，连接了蓝牙耳机时通过它收音，即使屏幕关闭也可以，然后把文字发回。在该应用中选择 Hex，或在 Android 提供时将其设为手机的语音输入。</string>
     <string name="quick_dictation_detail">在快捷设置中添加 Hex 功能块。在任何应用中点按它并说话，Hex 会复制文字供你粘贴。适用于无法使用 Hex 键盘的应用，例如工作应用。</string>
     <string name="dictation_sounds">听写提示音</string>
     <string name="dictation_sounds_detail">Hex 开始聆听、你完成、取消或听写失败时播放提示音，文字较慢送达时再播放一声。静音和振动模式下不会播放。</string>
