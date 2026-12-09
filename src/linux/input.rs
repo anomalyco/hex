@@ -627,11 +627,8 @@ struct ShortcutState {
     /// Dictate without processing, Labs › Terminal paste, or Labs › Second
     /// dictation.
     flavour: DictationFlavour,
-    /// Labs › Confirm long cancels: when the capture started, and a cancel
-    /// press waiting for its second.
+    /// When the capture started, and a cancel press waiting for its second.
     cancel_confirm: crate::dictation::cancel_confirm::CancelConfirm,
-    /// Its lab, read at each cancel press; tests turn it on.
-    confirm_long_cancels: fn() -> bool,
 }
 
 impl ShortcutState {
@@ -647,7 +644,6 @@ impl ShortcutState {
             key_hold: KeyHold::Up,
             flavour: DictationFlavour::Normal,
             cancel_confirm: Default::default(),
-            confirm_long_cancels: crate::labs::confirm_long_cancels,
         }
     }
 
@@ -751,8 +747,8 @@ impl ShortcutState {
         Some(HotkeyEvent::Finish)
     }
 
-    /// One input's transition, keeping Labs › Confirm long cancels' capture
-    /// start in step with the events it produces.
+    /// One input's transition, keeping the capture start in step with the
+    /// events it produces.
     fn update(&mut self, input: Input, now: Instant) -> Option<HotkeyEvent> {
         let event = self.transition(input, now);
         match &event {
@@ -778,11 +774,10 @@ impl ShortcutState {
                 None
             }
             Input::Lost => self.cancel(),
-            // Labs › Confirm long cancels: a long capture's first press asks
-            // and keeps recording.
+            // A long capture's first press asks and keeps recording.
             Input::Cancel if self.wants_cancel() => self
                 .cancel_confirm
-                .press_with_notice((self.confirm_long_cancels)(), now)
+                .press_with_notice(now)
                 .then(|| self.cancel())
                 .flatten(),
             Input::Cancel => None,
@@ -2601,13 +2596,12 @@ mod tests {
         assert_eq!(test.events, [START, Cancel, START, Cancel, START, Finish]);
     }
 
-    /// Labs › Confirm long cancels: past ten seconds, the first cancel press
+    /// Confirm long cancels: past ten seconds, the first cancel press
     /// keeps recording and a second within the window discards it; a short
     /// recording still cancels at once, and so does `hex dictation cancel`.
     #[test]
     fn a_long_toggled_recording_needs_a_second_cancel() {
         let mut test = Test::with(toggle_with_cancel());
-        test.state.confirm_long_cancels = || true;
         test.tap();
         test.now += Duration::from_secs(2);
         test.input(Input::Cancel);

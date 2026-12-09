@@ -142,14 +142,6 @@ const HOLD_THROUGH_KEYS: fn() -> bool = if cfg!(test) {
     crate::labs::hold_through_keys
 };
 
-/// Labs › Confirm long cancels. Unit tests keep it off; its policy has its
-/// own tests (`dictation::cancel_confirm`).
-const CONFIRM_LONG_CANCELS: fn() -> bool = if cfg!(test) {
-    || false
-} else {
-    crate::labs::confirm_long_cancels
-};
-
 /// Keys and modifier sides currently tracked as held down, with when each went
 /// down. Kept together so every clear resets keys and modifier sides alike.
 #[derive(Default)]
@@ -251,9 +243,6 @@ pub struct DictationHotkey {
     /// modifier-only capture: a second or more in, the key is the app's, not a
     /// chord.
     hold_through_keys: fn() -> bool,
-    /// Labs › Confirm long cancels, read at each cancel press: a long
-    /// capture's first press asks instead of cancelling.
-    confirm_long_cancels: fn() -> bool,
     /// When this machine's capture started, and a cancel press waiting for
     /// its second.
     cancel_confirm: crate::dictation::cancel_confirm::CancelConfirm,
@@ -309,7 +298,6 @@ impl DictationHotkey {
             tap_or_hold: TAP_OR_HOLD,
             double_tap_modifiers: DOUBLE_TAP_MODIFIERS,
             hold_through_keys: HOLD_THROUGH_KEYS,
-            confirm_long_cancels: CONFIRM_LONG_CANCELS,
             cancel_confirm: Default::default(),
             binding,
             cancel: None,
@@ -776,12 +764,12 @@ impl DictationHotkey {
         action
     }
 
-    /// Labs › Confirm long cancels: whether this cancel press discards the
-    /// capture now. A long capture's first press asks instead, shows the
-    /// notice, and leaves the capture recording.
+    /// Whether this cancel press discards the capture now. A long capture's
+    /// first press asks instead, shows the notice, and leaves the capture
+    /// recording.
     fn cancel_confirmed(&mut self) -> bool {
         self.cancel_confirm
-            .press_with_notice((self.confirm_long_cancels)(), std::time::Instant::now())
+            .press_with_notice(std::time::Instant::now())
     }
 
     /// A bare modifier passes through to other apps, so a hold reads to them

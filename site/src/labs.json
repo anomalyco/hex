@@ -30,19 +30,6 @@
       "added": "2026-11-07",
       "group": "dictation",
       "groupTitle": "Dictation",
-      "id": "failure-notices",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "When a dictation fails, show the reason next to the small recording indicator (Dictation HUD)",
-      "title": "Failure notices"
-    },
-    {
-      "added": "2026-11-07",
-      "group": "dictation",
-      "groupTitle": "Dictation",
       "id": "live-typing",
       "oses": [
         "linux"
@@ -664,17 +651,6 @@
       "title": "Upcoming meetings in menu bar"
     },
     {
-      "added": "2026-11-18",
-      "group": "meetings",
-      "groupTitle": "Meetings",
-      "id": "calendar-select-all",
-      "oses": [
-        "macos"
-      ],
-      "summary": "Adds a button to the Calendars row to include or leave out every calendar at once.",
-      "title": "Select all calendars"
-    },
-    {
       "added": "2026-11-09",
       "group": "shortcuts",
       "groupTitle": "Shortcuts",
@@ -934,18 +910,6 @@
       "added": "2026-11-24",
       "group": "meetings",
       "groupTitle": "Meetings",
-      "id": "meeting-indicator-display",
-      "oses": [
-        "macos",
-        "windows"
-      ],
-      "summary": "Drag the meeting recording indicator to another display and it stays there",
-      "title": "Indicator on any display"
-    },
-    {
-      "added": "2026-11-24",
-      "group": "meetings",
-      "groupTitle": "Meetings",
       "id": "meeting-audio-source",
       "oses": [
         "macos",
@@ -967,19 +931,6 @@
       ],
       "summary": "Apps that use Hex's local API can read a recording meeting's microphone and system audio levels, and how far its transcript has got",
       "title": "Meeting status in the API"
-    },
-    {
-      "added": "2026-11-25",
-      "group": "dictation",
-      "groupTitle": "Dictation",
-      "id": "confirm-long-cancels",
-      "oses": [
-        "macos",
-        "windows",
-        "linux"
-      ],
-      "summary": "After 10 seconds, cancelling a dictation takes two presses, so one slip keeps your words",
-      "title": "Confirm long cancels"
     },
     {
       "added": "2026-11-25",

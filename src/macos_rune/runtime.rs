@@ -315,13 +315,10 @@ impl Runtime {
         self.automatic_preparation = Some(AutomaticSwitch::Swap);
     }
 
-    /// Shows a failed switch in Settings, and beside the HUD when Labs ›
-    /// Failure notices is on.
+    /// Shows a failed switch in Settings, and beside the HUD.
     fn report_switch_error(&self, error: &crate::transcription::other_model::SwitchError) {
         self.preparation.set_error(Some(error.message()));
-        if self.settings.labs.failure_notices
-            && let Some((template, detail)) = error.notice()
-        {
+        if let Some((template, detail)) = error.notice() {
             self.hud.send(
                 crate::dictation::indicator::DictationIndicatorEvent::Failed {
                     message: Some(crate::desktop::i18n::tr_fill(template, detail)),
@@ -478,9 +475,7 @@ impl Runtime {
                         Some(AutomaticSwitch::Swap) | None => {}
                     }
                     tracing::warn!(%error, "could not select transcription model");
-                    if automatic == Some(AutomaticSwitch::Swap)
-                        && self.settings.labs.failure_notices
-                    {
+                    if automatic == Some(AutomaticSwitch::Swap) {
                         self.hud.send(
                             crate::dictation::indicator::DictationIndicatorEvent::Failed {
                                 message: Some(crate::desktop::i18n::tr_fill(

@@ -70,8 +70,7 @@ pub struct MeetingSettings {
     /// named the way the OS names it (`\\.\DISPLAY2` on Windows, the
     /// `CGDirectDisplayID` on macOS); `None` is the primary display.
     /// Left out of the file while unset, so an older build reads this file
-    /// as before, and read only while Labs › Indicator on any display is
-    /// on.
+    /// as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_indicator_display: Option<String>,
     /// What to do when a call from each website or app is detected. Older
@@ -685,9 +684,7 @@ pub fn save_meeting_provider(choice: MeetingProviderChoice) {
 }
 
 /// Saves where the recording capsule was dragged to: its corner, and the
-/// display it landed on (Labs › Indicator on any display; `None` is the
-/// primary display). Off, the capsules pass the display they already read,
-/// so that field never changes.
+/// display it landed on (`None` is the primary display).
 pub fn save_meeting_indicator_anchor(corner: MeetingIndicatorCorner, display: Option<&str>) {
     match AppSettings::load() {
         Ok(mut settings) => {
