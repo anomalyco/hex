@@ -611,6 +611,52 @@ mod tests {
     }
 
     #[test]
+    fn a_loopback_site_rule_survives_a_save_and_reload_and_keeps_its_port() {
+        // Settings › Auto-send rules (or an `Always…` pick) saves `127.0.0.1:5295`; reading
+        // config.json back must neither drop nor warn about it.
+        let (config, warnings) = parse_scrawl_config_with_warnings(
+            r#"{"routing": {"sites": {
+                "127.0.0.1:5295": "ses_hex", "localhost:4325": "~/code/hex",
+                "[::1]:8080/tasks/": "ses_tasks"}}}"#,
+        );
+        assert!(warnings.is_empty(), "{warnings:#?}");
+        assert_eq!(config.sites.len(), 3);
+        let rules = config.site_rules();
+        assert_eq!(config.sites["127.0.0.1:5295"], "ses_hex");
+        assert_eq!(
+            crate::routing::site_rule("http://127.0.0.1:5295/foo", &rules).map(|(key, _)| key),
+            Some("127.0.0.1:5295".to_owned())
+        );
+        assert_eq!(
+            crate::routing::site_rule("http://127.0.0.1:4325/", &rules),
+            None,
+            "the port is part of the rule"
+        );
+        assert_eq!(
+            crate::routing::site_rule("http://[::1]:8080/tasks/1", &rules).map(|(key, _)| key),
+            Some("[::1]:8080/tasks/".to_owned())
+        );
+        // A rule added to the in-memory config saves and reloads intact.
+        let saved = RouterConfig::default()
+            .with_rule(RuleKind::Site, "127.0.0.1:5295", "ses_hex")
+            .unwrap();
+        assert_eq!(saved.sites["127.0.0.1:5295"], "ses_hex");
+        let text = serde_json::to_string(&saved).unwrap();
+        assert!(text.contains(r#""127.0.0.1:5295""#), "{text}");
+        let reloaded: RouterConfig = serde_json::from_str(&text).unwrap();
+        assert_eq!(reloaded, saved);
+        assert_eq!(
+            crate::routing::site_rule("http://127.0.0.1:5295/", &reloaded.site_rules()).and_then(
+                |(_, target)| match target {
+                    crate::routing::SiteTarget::Session(id) => Some(id),
+                    crate::routing::SiteTarget::Folder(_) => None,
+                }
+            ),
+            Some("ses_hex".to_owned())
+        );
+    }
+
+    #[test]
     fn the_config_round_trips() {
         let config = RouterConfig {
             auto_send: AutoSend::Confident,

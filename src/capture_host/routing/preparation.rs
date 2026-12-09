@@ -670,6 +670,74 @@ mod tests {
     }
 
     #[test]
+    fn an_always_pick_on_a_plain_loopback_site_saves_and_matches_the_next_capture() {
+        // `Always…` on a local dev server (the live bug: `http://127.0.0.1:5295/` offered
+        // nothing at all): the pick keeps the port, saves, reloads, and matches only it.
+        for (url, other_port) in [
+            ("http://127.0.0.1:5295/", "http://127.0.0.1:4325/"),
+            (
+                "http://localhost:4325/hex/annotate/",
+                "http://localhost:5295/hex/annotate/",
+            ),
+        ] {
+            let scope = rule_match::rule_match_with_dev_build(Some(url), None, None, None, None)
+                .unwrap_or_else(|| panic!("{url} offers an explicit rule"));
+            let (kind, key) = scope.rule_key(false);
+            assert_eq!(kind, scrawl_capture::RuleKind::Site);
+            let saved = RouterConfig::default()
+                .with_rule(kind, &key, "ses_saved")
+                .unwrap_or_else(|error| panic!("{key} saves: {error:#}"));
+            // The host writes config.json and reads it back on the next capture.
+            let text = serde_json::to_string(&saved).unwrap();
+            let reloaded: RouterConfig = serde_json::from_str(&text).unwrap();
+            assert_eq!(reloaded.sites[&key], "ses_saved");
+            let router = Router::new(reloaded, RouterDirs::default());
+            let live = look::Live {
+                url: Some(url.into()),
+                ..look::Live::default()
+            };
+            let ruled = rule_live(&router, &bundle("make this number bigger"), &live);
+            let clues: Vec<&smart::Clue> = ruled
+                .clues
+                .iter()
+                .filter(|clue| clue.source == smart::Source::Rule)
+                .collect();
+            assert_eq!(clues.len(), 1, "{key}: {:?}", ruled.clues);
+            assert_eq!(
+                clues[0].pointer,
+                smart::Pointer::Session {
+                    id: "ses_saved".into(),
+                    directory: None,
+                },
+                "{key}"
+            );
+            // Another dev server on the same host is still someone else's.
+            let other = look::Live {
+                url: Some(other_port.into()),
+                ..look::Live::default()
+            };
+            let ruled = rule_live(&router, &bundle("make this number bigger"), &other);
+            assert!(
+                ruled
+                    .clues
+                    .iter()
+                    .all(|clue| clue.source != smart::Source::Rule),
+                "{key} doesn't cover {other_port}: {:?}",
+                ruled.clues
+            );
+        }
+        // 2-pick learning still never keys a plain loopback host on its own.
+        assert_eq!(
+            policy::rule_key(Some("http://127.0.0.1:5295/"), None, None),
+            None
+        );
+        assert_eq!(
+            policy::rule_key(Some("http://localhost:4325/hex/annotate/"), None, None),
+            None
+        );
+    }
+
+    #[test]
     fn a_saved_rule_for_any_app_is_enforced_by_the_next_capture() {
         // OpenCode (Rune), Ghostty and a browser: general-purpose apps Hex never
         // offers a rule for on its own, yet a rule the user saved is theirs.

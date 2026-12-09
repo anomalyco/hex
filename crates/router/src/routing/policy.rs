@@ -393,6 +393,11 @@ pub struct OfferRule {
 /// The rule key a pick teaches: the tab's origin (never a loopback IP), or a `*.localhost`
 /// page's bare hostname (its dev proxy rotates ports), else the captured terminal's folder
 /// (never the home folder or `/`), else the app's bundle ID (never a general-purpose app's).
+///
+/// A plain `localhost`, `127.0.0.1`, `[::1]` or `0.0.0.0` page teaches nothing: 2-pick
+/// learning never keys one behind the user's back. Only their explicit `Always…` pick, a saved
+/// `routing.sites` rule, or `rule add` makes a `host:port` rule (the capsule's
+/// `RuleMatch::Site`), which `site_rule` then enforces like any other.
 pub fn rule_key(
     url: Option<&str>,
     terminal: Option<&Path>,
@@ -1114,6 +1119,89 @@ mod tests {
                 "{folder:?}"
             );
         }
+    }
+
+    #[test]
+    fn an_explicit_loopback_site_rule_keeps_its_port_and_only_covers_it() {
+        // The user's explicit rule (`Always…`, Settings, or `rule add`) is theirs: a plain
+        // loopback site keeps the exact port, and it matches paths below it on that port only.
+        for (key, url, subpath_url, other_port) in [
+            (
+                "127.0.0.1:5295",
+                "http://127.0.0.1:5295/deep/path",
+                "http://127.0.0.1:5295/hex/annotate/",
+                "http://127.0.0.1:4325/",
+            ),
+            (
+                "localhost:4325",
+                "http://localhost:4325/hex/annotate/",
+                "https://localhost:4325/",
+                "http://localhost:5295/",
+            ),
+            (
+                "[::1]:8080",
+                "http://[::1]:8080/tasks",
+                "http://[::1]:8080/",
+                "http://[::1]:8081/",
+            ),
+        ] {
+            let (key, target) = rule_target(RuleKind::Site, key, "ses_hex").unwrap();
+            let mut routing = serde_json::Map::new();
+            add_rule(&mut routing, RuleKind::Site, &key, &target).unwrap();
+            let sites: Vec<(String, PathBuf)> = routing["sites"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(key, target)| {
+                    (
+                        key.clone(),
+                        PathBuf::from(target.as_str().expect("a target")),
+                    )
+                })
+                .collect();
+            assert_eq!(sites.len(), 1);
+            let session = Some((
+                key.clone(),
+                crate::routing::SiteTarget::Session("ses_hex".into()),
+            ));
+            for url in [url, subpath_url] {
+                assert_eq!(
+                    crate::routing::site_rule(url, &sites),
+                    session,
+                    "{key} covers {url}"
+                );
+            }
+            // Port-specific: another dev server on the same host is someone else's.
+            assert_eq!(
+                crate::routing::site_rule(other_port, &sites),
+                None,
+                "{key} doesn't cover {other_port}"
+            );
+        }
+        // The subpath option `Always…` offers for a dev server covers only that path.
+        let mut routing = serde_json::Map::new();
+        add_rule(
+            &mut routing,
+            RuleKind::Site,
+            "localhost:4325/hex/",
+            "ses_hex",
+        )
+        .unwrap();
+        let sites: Vec<(String, PathBuf)> = routing["sites"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, target)| (key.clone(), PathBuf::from(target.as_str().unwrap())))
+            .collect();
+        assert_eq!(
+            crate::routing::site_rule("http://localhost:4325/hex/annotate/", &sites)
+                .map(|(key, _)| key),
+            Some("localhost:4325/hex/".to_owned())
+        );
+        assert_eq!(
+            crate::routing::site_rule("http://localhost:4325/other/", &sites),
+            None
+        );
     }
 
     #[test]
