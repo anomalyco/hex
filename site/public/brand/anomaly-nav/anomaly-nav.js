@@ -26,6 +26,8 @@
     const files = [...new Set([...box.querySelectorAll('.anomaly-switcher-logo')].map(e => (e.style.getPropertyValue('--anomaly-logo').match(/url\((['"]?)(.*?)\1\)/) || [])[2]).filter(Boolean))]
     if (files.length) { const warm = document.createElement('span'), masks = files.map(f => `url("${f}")`).join(','); warm.className = 'anomaly-nav-warm'; warm.setAttribute('aria-hidden', 'true')
       warm.style.cssText = 'position:fixed;left:0;top:0;width:0;height:0;visibility:hidden;pointer-events:none'; warm.style.setProperty('-webkit-mask-image', masks); warm.style.setProperty('mask-image', masks); nav.appendChild(warm) }
+    // The row's ground takes the page's colour: the site names it (--anomaly-ground); where it does not, the page's own background.
+    if (!getComputedStyle(nav).getPropertyValue('--anomaly-ground').trim()) { const bg = [document.body, document.documentElement].map(e => getComputedStyle(e).backgroundColor).find(c => c && c !== 'transparent' && !/^rgba\(0, 0, 0, 0\)$/.test(c)); if (bg) nav.style.setProperty('--anomaly-ground', bg) }
     brand(nav, a, box)
     addEventListener('resize', () => { if (a.getAttribute('aria-expanded') === 'true') place() })
     addEventListener('scroll', () => { if (a.getAttribute('aria-expanded') === 'true') place() }, { passive: true })
@@ -56,7 +58,16 @@
     if (!native) { document.addEventListener('pointerdown', e => { if (!menu.contains(e.target)) close() }); addEventListener('blur', close) }
     addEventListener('scroll', close, { passive: true }); addEventListener('resize', close)
   }
-  const all = () => document.querySelectorAll('[data-anomaly-nav]').forEach(setup)
+  // One observer of a mark at the top of the page says whether the page has left its top (no scroll listener): the row's ground shows then. The stylesheet's
+  // scroll-driven animation does the same, gradually, where the browser has one and the page lets it run.
+  const scrolled = () => { const root = document.documentElement; if (root.dataset.anomalyGround || !document.body || !window.IntersectionObserver) return; root.dataset.anomalyGround = '1'
+    const top = document.createElement('div'); top.setAttribute('aria-hidden', 'true'); top.style.cssText = 'position:absolute;left:0;top:0;width:1px;height:24px;visibility:hidden;pointer-events:none'; document.body.prepend(top)
+    new IntersectionObserver(e => root.toggleAttribute('data-anomaly-scrolled', !e[e.length - 1].isIntersecting)).observe(top) }
+  // The focus ring is for the keyboard (see the stylesheet): the root says whether the last press was the pointer's ('') or a key that moves or acts ('on').
+  const keys = () => { const root = document.documentElement; if (root.dataset.anomalyKeys !== undefined) return; root.dataset.anomalyKeys = ''
+    addEventListener('pointerdown', () => { root.dataset.anomalyKeys = '' }, { capture: true, passive: true })
+    addEventListener('keydown', e => { if (/^(Tab|Enter| |Home|End|Arrow.*)$/.test(e.key)) root.dataset.anomalyKeys = 'on' }, { capture: true }) }
+  const all = () => { keys(); scrolled(); document.querySelectorAll('[data-anomaly-nav]').forEach(setup) }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', all); else all()
   window.AnomalyNav = { setup, all }
 })()

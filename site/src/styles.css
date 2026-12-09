@@ -1840,3 +1840,22 @@ button.download:hover {
     width: 0;
   }
 }
+
+/* The top row stays at the top of the window while the page scrolls. The kit (brand/anomaly-nav) fixes the navigation and the GitHub mark at their place
+   and brings the page's colour in behind the row, a little clear and blurred, once the page has scrolled. Here: the header stands above what scrolls
+   under it (the show and the hero are layers too), the ground is the page's #070707, and the Dictation/Meetings switch stays with the row where it is on
+   the row (641 px and wider; on a phone it is a row of its own under the header and goes with the page). */
+.anomaly-nav {
+  --anomaly-ground: #070707;
+}
+
+.page > .header {
+  z-index: 20;
+}
+
+@media (min-width: 40.0625rem) {
+  .section-switch {
+    position: fixed;
+    z-index: 41;
+  }
+}

@@ -16,9 +16,10 @@
   navigation: auto;
 }
 
-.anomaly-nav {
-  view-transition-name: anomaly-nav;
-}
+/* (The names are on the navigation's parts, not on the navigation itself: a named element cannot blur what is behind it, and the row's ground does.) */
+.anomaly-nav-a { view-transition-name: anomaly-nav; }
+.anomaly-nav-bar { view-transition-name: anomaly-nav-bar; }
+.anomaly-nav-home { view-transition-name: anomaly-nav-home; }
 
 .anomaly-github {
   view-transition-name: anomaly-github;
@@ -102,11 +103,15 @@
 
 /* The header holds still: the old page's picture of it, whole, until the change is done. */
 ::view-transition-old(anomaly-nav),
+::view-transition-old(anomaly-nav-bar),
+::view-transition-old(anomaly-nav-home),
 ::view-transition-old(anomaly-github) {
   animation: none;
 }
 
 ::view-transition-new(anomaly-nav),
+::view-transition-new(anomaly-nav-bar),
+::view-transition-new(anomaly-nav-home),
 ::view-transition-new(anomaly-github) {
   animation: none;
   opacity: 0;

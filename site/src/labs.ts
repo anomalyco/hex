@@ -94,7 +94,9 @@ const STYLE = `
 html { background: #070707; }
 * { box-sizing: border-box; }
 @view-transition { navigation: auto; }
-.anomaly-nav { view-transition-name: anomaly-nav; }
+.anomaly-nav-a { view-transition-name: anomaly-nav; }
+.anomaly-nav-bar { view-transition-name: anomaly-nav-bar; }
+.anomaly-nav-home { view-transition-name: anomaly-nav-home; }
 .anomaly-github { view-transition-name: anomaly-github; }
 ::view-transition-old(root), ::view-transition-new(root) { animation-duration: 150ms; }
 @media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
@@ -104,12 +106,15 @@ a { color: inherit; }
    and the GitHub mark at its top-right, per the Anomaly placement rule
    (23.5 px and 27.5 px at 641 px and wider, 16 px and 18 px at 640 px and
    narrower). The header spans the window, so nothing has to cancel a column. */
-.header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; width: 100%; padding: 23.5px 27.5px 24px 23.5px; }
+/* The row stays at the top of the window (the kit fixes the navigation and the GitHub mark): the header keeps the height they gave it, and the ground
+   that comes in behind the row on scroll is the page's #070707. */
+.header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; width: 100%; min-height: 75.5px; padding: 23.5px 27.5px 24px 23.5px; }
+.anomaly-nav { --anomaly-ground: #070707; }
 .header__brand { display: flex; align-items: center; }
 /* The mark's centre is on the A's: 27.5 px from the top, 4 px under the A's. */
 .header__tools { display: flex; align-items: center; gap: 1rem; margin-top: 4px; }
 @media (max-width: 40rem) {
-  .header { padding: 16px 16px 24px 16px; }
+  .header { min-height: 64px; padding: 16px 16px 24px 16px; }
   .header__tools { margin-top: 2px; }
   .header .anomaly-nav { --anomaly-h: 24px; }
 }

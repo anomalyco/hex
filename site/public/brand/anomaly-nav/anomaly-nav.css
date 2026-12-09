@@ -1,6 +1,26 @@
 /* Anomaly navigation: the A, a divider, the product's lockup. Source of truth: the logo project's nav-kit.
    Every length follows --anomaly-h (the height of the A). The marks are masks, so they take the text colour. */
-.anomaly-nav { --anomaly-h: 28px; position: relative; display: inline-flex; align-items: center; height: var(--anomaly-h); color: inherit; line-height: 1; }
+/* The row stays at the top of the window while the page scrolls: the navigation and the GitHub mark are fixed at the one place every site gives them
+   (the A 23.5 px from the left and the top and 28 px high, the GitHub mark 27.5 px from the right and the top; 16 px, 24 px and 16 / 18 px in a window
+   640 px wide or narrower). A site holds the space they had in its own stylesheet, fixes its other items of the row there, and names its page's colour
+   in --anomaly-ground. A navigation that stands in a part of the page that already stays (a sidebar) takes position: relative there.
+   --anomaly-row-h is the row's height: twice the marks' centre line. */
+:root { --anomaly-row-h: 75px; scroll-padding-top: calc(var(--anomaly-row-h) + 16px); }
+@media (max-width: 640px) { :root { --anomaly-row-h: 56px; } }
+.anomaly-nav { --anomaly-h: 28px; position: fixed; z-index: var(--anomaly-z, 40); left: calc(23.5px + env(safe-area-inset-left, 0px)); top: calc(23.5px + env(safe-area-inset-top, 0px)); display: inline-flex; align-items: center; height: var(--anomaly-h); color: inherit; line-height: 1; }
+@media (max-width: 640px) { .anomaly-nav { --anomaly-h: 24px; left: calc(16px + env(safe-area-inset-left, 0px)); top: calc(16px + env(safe-area-inset-top, 0px)); } }
+/* The row's ground: nothing at the top of the page, so a picture shows behind the marks as before. When the page has scrolled, the page's own colour comes in
+   behind the row, a little clear and blurred, so that the marks read over the text and pictures that pass under them. It fades in over the first 48 px of
+   scroll (a scroll-driven animation; the script also sets data-anomaly-scrolled on the root when the page has left its top, with one observer and no scroll listener). Its lower 16 px fade out:
+   no line. It is a layer of its own and reaches 100 px above the window, for a page pulled down past its top. */
+.anomaly-nav::before { content: ''; position: fixed; z-index: -1; left: var(--anomaly-ground-left, 0px); right: 0; top: -100px; height: calc(100px + var(--anomaly-row-h) + 16px); pointer-events: none; opacity: 0;
+  background: color-mix(in srgb, var(--anomaly-ground, Canvas) 76%, transparent); -webkit-backdrop-filter: blur(12px) saturate(1.6); backdrop-filter: blur(12px) saturate(1.6);
+  -webkit-mask: linear-gradient(#000 calc(100% - 16px), transparent); mask: linear-gradient(#000 calc(100% - 16px), transparent); }
+@keyframes anomaly-ground { from { opacity: 0; } to { opacity: 1; } }
+html[data-anomaly-scrolled] .anomaly-nav::before { opacity: 1; }   /* set by the script when the page has left its top: for a browser without scroll-driven animations, and for a page that stops all animations (reduced motion) */
+@supports (animation-timeline: scroll()) { .anomaly-nav::before { animation: anomaly-ground linear both; animation-timeline: scroll(root block); animation-range: 8px 48px; } }
+@supports not (animation-timeline: scroll()) { .anomaly-nav::before { transition: opacity .2s ease-out; } }
+@media print { .anomaly-nav, .anomaly-github { position: absolute; } .anomaly-nav::before { content: none; } }
 .anomaly-nav-a { all: unset; box-sizing: border-box; position: relative; flex: none; display: block; width: var(--anomaly-h); height: var(--anomaly-h); border-radius: 23%; cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .anomaly-nav-a::before { content: ''; position: absolute; inset: -6px; }                      /* a hit area of 40 px for a 28 px mark */
 /* The marks that show when a page opens (the A, the lockup, the GitHub mark) are inline SVG in the markup, in the text colour: they are in the page's
@@ -12,13 +32,22 @@
 .anomaly-nav-mark { --m: var(--anomaly-a); width: 100%; height: 100%; transition: transform .16s cubic-bezier(.23, 1, .32, 1); }
 .anomaly-nav-a:active .anomaly-nav-mark { transform: scale(.94); }
 .anomaly-nav-a:focus-visible, .anomaly-nav-home:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
-.anomaly-nav-bar { flex: none; width: max(1px, calc(var(--anomaly-h) / 60)); height: calc(var(--anomaly-h) * .6); margin: 0 calc(var(--anomaly-h) * .5); background: currentColor; opacity: .22; }
+/* The ring is for the keyboard. After a press of the pointer there is none (the browser shows one on the A when Escape closes a menu that a click opened):
+   the script keeps data-anomaly-keys on the root, empty after a pointer press and "on" after Tab, an arrow key, Enter or Space. */
+html[data-anomaly-keys=''] .anomaly-nav-a:focus-visible, html[data-anomaly-keys=''] .anomaly-nav-home:focus-visible, html[data-anomaly-keys=''] .anomaly-github:focus-visible { outline: none; }
+/* The divider: the ink at 36 %, and it lifts what is behind it (a backdrop filter), so over a picture it is that picture made lighter, not a grey veil.
+   A blend mode cannot do this: the navigation is a layer of its own, and a blend mode stops at its layer. --anomaly-bar-lift: 1.9 for light ink on a dark
+   page; a page with dark ink sets 1. Without color-mix: the ink at 36 %, plain. */
+.anomaly-nav-bar { flex: none; width: max(1px, calc(var(--anomaly-h) / 60)); height: calc(var(--anomaly-h) * .6); margin: 0 calc(var(--anomaly-h) * .5); background: currentColor; opacity: .36; }
+@supports (background: color-mix(in srgb, red 50%, transparent)) { .anomaly-nav-bar { background: color-mix(in srgb, currentColor 36%, transparent); opacity: 1;
+  -webkit-backdrop-filter: brightness(var(--anomaly-bar-lift, 1.9)) saturate(1.25); backdrop-filter: brightness(var(--anomaly-bar-lift, 1.9)) saturate(1.25); } }
 .anomaly-nav-home { position: relative; flex: none; display: block; width: calc(var(--anomaly-h) * var(--slot)); height: var(--anomaly-h); color: inherit; border-radius: 4px; -webkit-tap-highlight-color: transparent; }
 .anomaly-nav-home::before { content: ''; position: absolute; inset: -6px -8px; }
 .anomaly-nav-lockup { --m: var(--anomaly-lockup); position: absolute; left: calc(var(--anomaly-h) * var(--x)); top: calc(var(--anomaly-h) * var(--y)); width: calc(var(--anomaly-h) * var(--w)); height: calc(var(--anomaly-h) * var(--h)); }
 
-/* The GitHub link that sits at the top right of each site, in line with the A: a 20 px mark with a 40 px hit area. The site places it. */
-.anomaly-github { position: relative; flex: none; display: block; width: 20px; height: 20px; color: inherit; border-radius: 50%; -webkit-tap-highlight-color: transparent; }
+/* The GitHub link that sits at the top right of each site, in line with the A: a 20 px mark with a 40 px hit area. It stays there, as the navigation does. */
+.anomaly-github { position: fixed; z-index: calc(var(--anomaly-z, 40) + 1); right: calc(27.5px + env(safe-area-inset-right, 0px)); top: calc(27.5px + env(safe-area-inset-top, 0px)); flex: none; display: block; width: 20px; height: 20px; color: inherit; border-radius: 50%; -webkit-tap-highlight-color: transparent; }
+@media (max-width: 640px) { .anomaly-github { right: calc(16px + env(safe-area-inset-right, 0px)); top: calc(18px + env(safe-area-inset-top, 0px)); } }
 .anomaly-github::before { content: ''; position: absolute; inset: -10px; }
 .anomaly-github > span { display: block; width: 100%; height: 100%; }
 .anomaly-github > span[style*='--anomaly-github'] { background: currentColor; -webkit-mask: var(--anomaly-github) center / contain no-repeat; mask: var(--anomaly-github) center / contain no-repeat; }

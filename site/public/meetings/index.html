@@ -56,14 +56,12 @@ addEventListener("pagereveal", (event) => {
 .install__os a:hover, .install__os a[aria-current="page"] { color: #f2f2ef; }
 .install__os a[aria-current="page"] { background: rgba(195, 212, 255, 0.117); }
 .section-switch { position: absolute; z-index: 1; top: 37.5px; left: 50%; transform: translate(-50%, -50%); }
+/* (The row stays at the top of the window: the kit fixes the navigation and the GitHub mark at their place, and the switch stays with them where it is
+   on the row. The ground that comes in behind the row on scroll is the page's #070707.) */
+@media (min-width: 40.0625rem) { .section-switch { position: fixed; z-index: 41; } }
 .install__os.section-switch { width: max-content; max-width: calc(100vw - 32px); }
 @media (max-width: 40rem) { .section-switch { top: 80px; transform: translateX(-50%); } }
-.anomaly-nav { position: relative; left: calc(23.5px - var(--edge)); top: calc(23.5px - var(--top)); }
-.header__tools { position: relative; left: calc(var(--edge) - 27.5px); top: calc(23.5px - var(--top)); }
-@media (max-width: 40rem) {
-  .anomaly-nav { --anomaly-h: 24px; left: calc(16px - var(--edge)); top: calc(16px - var(--top)); }
-  .header__tools { left: calc(var(--edge) - 16px); top: calc(16px - var(--top)); }
-}
+.anomaly-nav { --anomaly-ground: #070707; }
 </style>
 <link rel="icon" type="image/svg+xml" href="/hex/favicon.svg?v=20261208b" media="(prefers-color-scheme: light)">
 <link rel="icon" type="image/svg+xml" href="/hex/favicon-dark.svg?v=20261208b" media="(prefers-color-scheme: dark)">
