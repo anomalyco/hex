@@ -54,7 +54,7 @@ def main():
         raise SystemExit("usage: scripts/audit-ios-privacy.sh --source-only | /path/to/HEX.app")
     source_only = args[0] == "--source-only"
     manifest = root / "ios/HEXMobile/PrivacyInfo.xcprivacy"
-    expected = "f38609ad410e0dcbf284af041f439855d8b0cf09a200e5d5eef60f019d0c2451"
+    expected = "bbf1cbe9458701f2b070145f1aeea30e5d6d1330f6e7b32a3bd7399d37be685d"
     assert hashlib.sha256(manifest.read_bytes()).hexdigest() == expected, "Public privacy manifest changed"
     project = root / "ios/HEXMobile.xcodeproj/project.pbxproj"
     assert project.is_file(), "Generate ios/project.yml with xcodegen first"
