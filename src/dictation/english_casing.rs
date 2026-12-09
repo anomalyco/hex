@@ -670,7 +670,9 @@ fn join_false_break(spans: &[TokenSpan], words: &[String], idx: usize) -> Option
     let lower = opener.to_ascii_lowercase();
     if !letters.next().is_some_and(|c| c.is_ascii_uppercase())
         || !letters.all(|c| c.is_ascii_lowercase())
-        || TRAILING_SUBORDINATORS.binary_search(&lower.as_str()).is_err()
+        || TRAILING_SUBORDINATORS
+            .binary_search(&lower.as_str())
+            .is_err()
     {
         return None;
     }
