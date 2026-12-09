@@ -352,6 +352,11 @@ pub struct LabsSettings {
     /// The menu bar's Vocabulary submenu adds a term or opens the sheet, and
     /// lists the last five saved terms (macOS; Labs › Vocabulary menu).
     pub vocabulary_menu: bool,
+    /// Cohere Transcribe 2 and 2 Nano runs write each vocabulary term in
+    /// place of its listed "sounds like" spellings afterwards, as Whisper and
+    /// Qwen3-ASR runs do (issue 3676; Labs › Vocabulary with Cohere
+    /// Transcribe 2).
+    pub cohere_spellings: bool,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -648,6 +653,7 @@ impl Default for LabsSettings {
             paste_last_picker: false,
             vocabulary_files: false,
             vocabulary_menu: false,
+            cohere_spellings: false,
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,

@@ -114,6 +114,7 @@ impl Feature {
             Self::AirpodsStereo => "Keep AirPods in stereo",
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
             Self::HorizonTyping => "Type into Omnissa Horizon",
+            Self::CohereSpellings => "Vocabulary for Cohere 2",
         }
     }
 
@@ -430,6 +431,9 @@ impl Feature {
             }
             Self::HorizonTyping => {
                 "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard"
+            }
+            Self::CohereSpellings => {
+                "Cohere Transcribe 2 and 2 Nano write your vocabulary terms in place of their Misheard as spellings"
             }
         }
     }

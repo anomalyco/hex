@@ -21,6 +21,7 @@ mod classic_indicator;
 mod cleanup;
 mod clipboard_phrase;
 mod clock;
+mod cohere_spellings;
 mod cohere_v2;
 mod confirm_cancel;
 mod dictation_menu;
@@ -467,6 +468,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(voice_remote::TRANSLATIONS)
         .chain(window_refresh::TRANSLATIONS)
         .chain(horizon_typing::TRANSLATIONS)
+        .chain(cohere_spellings::TRANSLATIONS)
 }
 
 #[cfg(test)]

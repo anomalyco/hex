@@ -1082,6 +1082,19 @@
       ],
       "summary": "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard",
       "title": "Type into Omnissa Horizon"
+    },
+    {
+      "added": "2026-12-09",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "cohere-spellings",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Cohere Transcribe 2 and 2 Nano write your vocabulary terms in place of their Misheard as spellings",
+      "title": "Vocabulary for Cohere 2"
     }
   ]
 }
