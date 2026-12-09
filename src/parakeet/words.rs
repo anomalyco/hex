@@ -1,17 +1,13 @@
 #[cfg(hex_capture)]
 use std::sync::mpsc;
-#[cfg(hex_capture)]
-use std::thread;
-#[cfg(hex_capture)]
-use std::time::Instant;
 
 #[cfg(hex_capture)]
 use color_eyre::eyre::{Result, eyre};
 
 #[cfg(hex_capture)]
-use super::{DictationInference, dictation_busy};
+use super::DictationInference;
 #[cfg(hex_capture)]
-use crate::transcription::engine::TranscriptionEngine;
+use crate::transcription::engine::{TranscriptionEngine, wait_for_dictation_transcription};
 
 /// The longest audio the capture path hands the engine as one foreground
 /// request, shared with `pieces::PIECE_SAMPLES`. Each request runs through
@@ -26,12 +22,13 @@ const WORD_DICTATION_WAIT: std::time::Duration = std::time::Duration::from_secs(
 
 /// Transcribes a capture's 16 kHz audio with word timestamps on the engine's
 /// warm model (the `capture` experiment). Before each chunk it waits while
-/// dictation is busy (from the shortcut press through inference); each chunk
-/// is then a foreground request: after the dictation already sent, before
-/// meeting chunks, and never inside a dictation live stream, which finishes
-/// first. No second copy of the model is loaded, and only a weak reference
-/// to the engine is kept between chunks. Quitting stops it between chunks.
-/// Every chunk runs on `selection`.
+/// dictation transcribes (a live stream or its finish), never while a capture
+/// only records with the engine idle; each chunk is then a foreground
+/// request: after the dictation already sent, before meeting chunks, and
+/// never inside a dictation live stream, which finishes first. No second
+/// copy of the model is loaded, and only a weak reference to the engine is
+/// kept between chunks. Quitting stops it between chunks. Every chunk runs
+/// on `selection`.
 #[cfg(hex_capture)]
 pub fn transcribe_with_words(
     engine: &std::sync::Weak<TranscriptionEngine>,
@@ -73,14 +70,7 @@ pub fn transcribe_with_words(
 
 #[cfg(hex_capture)]
 fn wait_for_dictation_idle() -> Result<()> {
-    let started = Instant::now();
-    while dictation_busy()
-        && !crate::desktop::process_exit::quitting()
-        && started.elapsed() < WORD_DICTATION_WAIT
-    {
-        thread::sleep(std::time::Duration::from_millis(50));
-    }
-    if crate::desktop::process_exit::quitting() {
+    if !wait_for_dictation_transcription(WORD_DICTATION_WAIT) {
         return Err(eyre!("Hex is quitting"));
     }
     Ok(())

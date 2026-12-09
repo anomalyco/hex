@@ -1032,7 +1032,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Choosing it switches the language to {language}", "Kiválasztásakor a nyelv erre vált: {language}"),
     ("It hears the language from the audio, not from your setting", "A hangból ismeri fel a nyelvet, nem a beállításából"),
     ("Writes while you talk, so the text is ready when you let go", "Beszéd közben ír, így a szöveg kész, mire elengedi"),
-    ("The fewest wrong words, in 14 languages. A big download", "A legkevesebb hibás szó, 14 nyelven. Nagy letöltés"),
+    ("The 14-language Cohere model before Cohere 2.0. A big download", "A Cohere 2.0 előtti 14 nyelvű Cohere-modell. Nagy letöltés"),
     ("Almost any language, and it reads your vocabulary", "Szinte bármilyen nyelv, és olvassa a szókincsét"),
     ("The English model before Parakeet Unified", "Az angol modell a Parakeet Unified előtt"),
     ("25 European languages, and it hears which one you speak", "25 európai nyelv, és hallja, melyiken beszél"),
