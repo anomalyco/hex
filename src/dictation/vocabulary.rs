@@ -255,8 +255,24 @@ pub fn entries() -> Vec<VocabularyEntry> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn uses_terms() -> bool {
     let (_, selection) = crate::app_settings::transcription_selection();
-    let definition = crate::transcription::models::definition(selection.model);
+    uses_terms_for(selection.model)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn uses_terms_for(model: crate::transcription::models::TranscriptionModelId) -> bool {
+    let definition = crate::transcription::models::definition(model);
     terms_used(
+        definition.vocabulary_use(),
+        VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed)),
+    )
+}
+
+/// Whether a live stream of `model` compiles and rescores vocabulary terms
+/// passed at stream begin (`gguf_session::with_vocabulary` applies
+/// `VocabularySlot::Bias` to streams, never `Prompt` or `Terms`).
+pub(crate) fn streams_terms_for(model: crate::transcription::models::TranscriptionModelId) -> bool {
+    let definition = crate::transcription::models::definition(model);
+    stream_terms_used(
         definition.vocabulary_use(),
         VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed)),
     )
@@ -272,6 +288,14 @@ fn terms_used(
         VocabularyUse::Prompt => true,
         VocabularyUse::None => false,
     }
+}
+
+fn stream_terms_used(
+    vocabulary_use: crate::transcription::models::VocabularyUse,
+    boost: VocabularyBoost,
+) -> bool {
+    vocabulary_use == crate::transcription::models::VocabularyUse::Bias
+        && boost != VocabularyBoost::Off
 }
 
 /// The terms and options a Parakeet run biases its transcript with, read
@@ -887,6 +911,22 @@ mod tests {
         assert!(!terms_used(VocabularyUse::Bias, VocabularyBoost::Off));
         assert!(terms_used(VocabularyUse::Prompt, VocabularyBoost::Off));
         assert!(!terms_used(VocabularyUse::None, VocabularyBoost::Normal));
+        assert!(stream_terms_used(
+            VocabularyUse::Bias,
+            VocabularyBoost::Normal
+        ));
+        assert!(!stream_terms_used(
+            VocabularyUse::Bias,
+            VocabularyBoost::Off
+        ));
+        assert!(!stream_terms_used(
+            VocabularyUse::Prompt,
+            VocabularyBoost::Normal
+        ));
+        assert!(!stream_terms_used(
+            VocabularyUse::None,
+            VocabularyBoost::Normal
+        ));
     }
 
     #[test]
