@@ -155,3 +155,68 @@ nonisolated final class SuggestionWorker: @unchecked Sendable {
         }
     }
 }
+
+/// Tracks the suggestion strip's published context and any tail pills (`index >= 1`) carried
+/// visually while an async `SuggestionWorker` search is in flight. Keeps slots 1–2 and dividers
+/// from blanking/flashing on mid-word keystrokes while rejecting stale tail taps until fresh
+/// results publish.
+@MainActor
+struct SuggestionStripState {
+    private var contextPrefix: String?
+    private var layoutRevision = -1
+    var language: KeyboardLanguage?
+    private var staleTail: [KeyboardSuggestion] = []
+
+    mutating func clear(contextPrefix: String?, layoutRevision: Int, language: KeyboardLanguage) {
+        staleTail = []
+        self.contextPrefix = contextPrefix
+        self.layoutRevision = layoutRevision
+        self.language = language
+    }
+
+    mutating func recordFresh(before: String?, layoutRevision: Int, language: KeyboardLanguage) {
+        let prefix: String
+        if let before, let token = AutocorrectEngine.currentToken(in: before), before.hasSuffix(token) {
+            prefix = String(before.dropLast(token.count))
+        } else {
+            prefix = before ?? ""
+        }
+        clear(contextPrefix: prefix, layoutRevision: layoutRevision, language: language)
+    }
+
+    mutating func carriedTail(
+        before: String?,
+        token: String,
+        current: [KeyboardSuggestion],
+        layoutRevision: Int,
+        language: KeyboardLanguage,
+        display: ([KeyboardSuggestion]) -> [KeyboardSuggestion]
+    ) -> [KeyboardSuggestion] {
+        let prefix = before.flatMap { $0.hasSuffix(token) ? String($0.dropLast(token.count)) : nil }
+        let previousTail = Array(current.dropFirst().prefix(2).filter {
+            switch $0.kind {
+            case .primary, .secondary, .nextWord, .emoji: true
+            case .keepLiteral, .revert, .swiped: false
+            }
+        })
+        let sameContext = prefix != nil
+            && contextPrefix == prefix
+            && self.layoutRevision == layoutRevision
+            && self.language == language
+        for item in display(previousTail) where !staleTail.contains(item) {
+            staleTail.append(item)
+        }
+        contextPrefix = prefix
+        self.layoutRevision = layoutRevision
+        self.language = language
+        return sameContext ? previousTail : []
+    }
+
+    func rejects(_ suggestion: KeyboardSuggestion) -> Bool {
+        guard !staleTail.isEmpty else { return false }
+        switch suggestion.kind {
+        case .keepLiteral, .revert, .swiped: return false
+        case .primary, .secondary, .nextWord, .emoji: return staleTail.contains(suggestion)
+        }
+    }
+}

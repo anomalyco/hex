@@ -425,6 +425,9 @@ nonisolated struct TypingDecoder: Sendable {
         var mergeReach = 3.0
         var maxEdits = 1
         var beam = 48
+        /// Widened beam used only for strip-only near-misses when `beam` yields no candidate for
+        /// an unknown multi-slip token (e.g. `tversikn` -> `version`).
+        var nearMissBeam = 96
         /// How many of the model's words, the nearest to the taps first, the language model
         /// weighs for a word (the search finds more than it hands on).
         var candidates = 5
@@ -450,6 +453,12 @@ nonisolated struct TypingDecoder: Sendable {
         /// The margin when the best reading only adds or moves accents on what you typed
         /// ("esta" -> "está"); ñ for n isn't one ("ano", "año").
         var accentMargin = 2.0
+        /// Extra nats required to rewrite a lowercase typed token into a strongly capitalised
+        /// proper noun (`en.names` share >= 90), unless the word is in `userWords`.
+        var properNounPenalty = 3.5
+        /// Nats above `literalCost` within which single-word candidates for an unknown token are
+        /// still surfaced in `Decision.nearMisses` for the suggestion strip (never auto-replaced).
+        var nearMissSlack = 8.0
 
         /// The settings tuned for a language's model on the benchmark's dev sentences: English
         /// leans more on the word before (Google Books' English pairs are richer).
@@ -535,6 +544,9 @@ nonisolated struct TypingDecoder: Sendable {
         var literalCost: Double
         /// Populated only while opt-in typing logs are recording (`recordsNeuralDiagnostic`).
         var neuralDiagnostic: NeuralDiagnostic? = nil
+        /// Single-word near-misses for an unknown token (`cost >= literalCost`, within
+        /// `nearMissSlack`), surfaced only as tappable strip suggestions (never auto-replaced).
+        var nearMisses: [Reading] = []
     }
 
     /// Model words and two-word readings never offered (`OffensiveWords`): still scored as
@@ -603,12 +615,23 @@ nonisolated struct TypingDecoder: Sendable {
         return out
     }
 
-    var keyGaussians: SwipeDecoder.KeyGaussians?
+    /// Minimum `en.names` capitalisation share (percent) counted as a strong proper noun.
+    static let strongProperNounShare = 90
+    /// Mapped `<lang>.names` table populated on `@MainActor` for lowercase tokens so rewrites
+    /// into strongly capitalised proper nouns require extra evidence without crossing actors.
+    var properNouns: HexWordList?
 
     init(model: TypingDecoderModel, parameters: Parameters? = nil) {
         self.model = model
         self.parameters = parameters ?? Parameters.tuned(for: model.language)
-        self.keyGaussians = SwipeDecoder.KeyGaussians.bundled(model.language)
+    }
+
+    private func properNounCost(for word: String) -> Double {
+        guard parameters.properNounPenalty > 0, let properNouns else { return 0 }
+        let lower = word.lowercased()
+        if let codes = model.encode(lower), userWords.index(of: codes) != nil { return 0 }
+        guard let share = properNouns.value(of: lower), share >= Self.strongProperNounShare else { return 0 }
+        return parameters.properNounPenalty
     }
 
     /// `typed` is the lowercase letters the keys resolved, one per tap. Nil when the model
@@ -616,7 +639,7 @@ nonisolated struct TypingDecoder: Sendable {
     func decide(taps: [CGPoint], typed: String, previous: String?, literalIsValid: Bool, keys: Keys) -> Decision? {
         guard taps.count == typed.count, !typed.isEmpty, let letters = model.encode(typed),
               !letters.contains(where: { $0 == model.apostropheCode }),
-              let costs = Self.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: parameters, gaussians: keyGaussians) else { return nil }
+              let costs = Self.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: parameters) else { return nil }
         let prev = previous.flatMap { model.index(of: $0) }
 
         var literalCost = 0.0
@@ -650,7 +673,10 @@ nonisolated struct TypingDecoder: Sendable {
         for reading in own {
             let lm = neuralLM(reading.lm, word: reading.text, frame: frame)
             if lm != reading.lm { neuralShare[reading.text] = parameters.lmWeight * (lm - reading.lm) }
-            readings.append(Reading(text: reading.text, cost: reading.spatial + parameters.lmWeight * lm))
+            readings.append(Reading(
+                text: reading.text,
+                cost: reading.spatial + parameters.lmWeight * lm + properNounCost(for: reading.text)
+            ))
         }
         if !userWords.isEmpty {
             for (word, spatial) in search(userWords, costs, range: 0..<costs.count, limit: 3, maxEdits: parameters.maxEdits)
@@ -735,7 +761,32 @@ nonisolated struct TypingDecoder: Sendable {
         } else {
             diagnostic = nil
         }
-        return Decision(replacement: replacement, readings: Array(readings.prefix(3)), literalCost: literalCost, neuralDiagnostic: diagnostic)
+        var nearMisses: [Reading] = []
+        if !isKnownWord, parameters.nearMissSlack > 0 {
+            var seen = Set(readings.map { $0.text.lowercased() })
+            seen.insert(typed)
+            var pool = every
+            if readings.isEmpty,
+               !pool.contains(where: { !$0.text.contains(" ") && $0.cost <= literalCost + parameters.nearMissSlack }),
+               parameters.nearMissBeam > parameters.beam {
+                for (word, spatial) in search(model, costs, range: 0..<costs.count, limit: parameters.candidates, maxEdits: parameters.maxEdits, skipping: neverSuggest.words, beam: parameters.nearMissBeam)
+                where word != literalIndex && !neverSuggest.follows(word, after: prev) {
+                    let text = model.word(word)
+                    let lm = neuralLM(lmCost(word, after: prev), word: text, frame: frame)
+                    pool.append(Reading(text: text, cost: spatial + parameters.lmWeight * lm + properNounCost(for: text)))
+                }
+            }
+            nearMisses = Array(
+                pool.filter {
+                    !$0.text.contains(" ")
+                        && $0.cost <= literalCost + parameters.nearMissSlack
+                }
+                .sorted { $0.cost < $1.cost }
+                .filter { seen.insert($0.text.lowercased()).inserted }
+                .prefix(2)
+            )
+        }
+        return Decision(replacement: replacement, readings: Array(readings.prefix(3)), literalCost: literalCost, neuralDiagnostic: diagnostic, nearMisses: nearMisses)
     }
 
     /// The text with acute, grave, circumflex and diaeresis marks removed (é -> e, ü -> u),
@@ -801,14 +852,15 @@ nonisolated struct TypingDecoder: Sendable {
         return best
     }
 
-    /// Gaussian per-code tap costs (in nats above each tap's likeliest letter)
-    /// shared by `TypingDecoder` and `RetroactiveWordRepair`.
+    /// Isotropic 2D Gaussian per-code tap costs (in nats above each tap's likeliest letter)
+    /// shared by `TypingDecoder` and `RetroactiveWordRepair`. `en.hxkg` stays strictly in
+    /// `SwipeDecoder`, because swipe-fitted vertical spreads (`sigmaY ~ 0.16`) inflate
+    /// cross-row tap neighbours past `maxTapCost`.
     static func tapCostMatrix(
         taps: [CGPoint],
         model: TypingDecoderModel,
         keys: Keys,
-        parameters: Parameters,
-        gaussians: SwipeDecoder.KeyGaussians? = nil
+        parameters: Parameters
     ) -> [[Double]]? {
         let sx = Double(keys.pitch.width) * parameters.sigmaX
         let sy = Double(keys.pitch.height) * parameters.sigmaY
@@ -817,26 +869,12 @@ nonisolated struct TypingDecoder: Sendable {
         for (c, p) in keys.centres {
             if let code = model.codes[c] { centres[Int(code)] = p }
         }
-        let table = SwipeDecoder.isStandardQwerty(keys) ? gaussians : nil
-        let distributions = model.characters.map { table?.entry(for: $0) }
         return taps.map { p in
-            var out = centres.enumerated().map { code, centre -> Double in
+            var out = centres.map { centre -> Double in
                 guard let c = centre else { return .infinity }
                 let dx = (Double(p.x) - Double(c.x)) / sx
                 let dy = (Double(p.y) - Double(c.y)) / sy
-                let legacy = 0.5 * (dx * dx + dy * dy)
-                guard let g = distributions[code], g.sigmaX > 0, g.sigmaY > 0 else { return legacy }
-                let fitted = gaussianCost(
-                    dx: Double(p.x - c.x) / Double(keys.pitch.width),
-                    dy: Double(p.y - c.y) / Double(keys.pitch.height),
-                    gaussian: g, parameters: parameters
-                )
-                // HXKG was fitted to swipe landings. Keep the tap-calibrated Gaussian as
-                // an equal-weight prior, so a narrower fitted key cannot erase a known
-                // neighbouring-key repair. This is a normalized Gaussian mixture in nats,
-                // not a change to the decoder's LM weight or replacement margins.
-                let best = min(legacy, fitted)
-                return best - log(0.5 * exp(best - legacy) + 0.5 * exp(best - fitted))
+                return 0.5 * (dx * dx + dy * dy)
             }
             let raw = out
             for code in out.indices where code > 0 {
@@ -847,16 +885,6 @@ nonisolated struct TypingDecoder: Sendable {
             for i in out.indices { out[i] -= best }
             return out
         }
-    }
-
-    /// Negative log Gaussian density relative to the fallback's normalizer. The 1/2
-    /// Mahalanobis factor keeps costs in nats; the determinant prevents wider keys from
-    /// winning merely because they have more spread. Row minimum subtraction is unchanged.
-    static func gaussianCost(dx: Double, dy: Double, gaussian g: SwipeDecoder.KeyGaussian, parameters p: Parameters) -> Double {
-        let sx = max(0.10, g.sigmaX), sy = max(0.10, g.sigmaY)
-        let rho = max(-0.85, min(0.85, g.rho))
-        return 0.5 * g.mahalanobisSq(dx: dx - g.muX, dy: dy - g.muY)
-            + log(sx * sy * sqrt(1 - rho * rho) / (p.sigmaX * p.sigmaY))
     }
 
     private struct State {
@@ -870,7 +898,8 @@ nonisolated struct TypingDecoder: Sendable {
     /// The best words of `words` for `costs[range]`, as (word index, spatial cost incl. edits),
     /// leaving out `skipping` (searched through, never found).
     private func search<Words: TypingDecoderWords>(
-        _ words: Words, _ costs: [[Double]], range: Range<Int>, limit: Int, maxEdits: Int, skipping: Set<Int> = []
+        _ words: Words, _ costs: [[Double]], range: Range<Int>, limit: Int, maxEdits: Int, skipping: Set<Int> = [],
+        beam: Int? = nil
     ) -> [(Int, Double)] {
         let n = range.count
         let maxDepth = n + maxEdits + 2
@@ -901,9 +930,10 @@ nonisolated struct TypingDecoder: Sendable {
         let allCodes = (1..<model.characters.count).filter { $0 != apostrophe }
         for depth in 0...maxDepth {
             var layer = layers[depth]
-            if layer.count > parameters.beam {
+            let beamLimit = beam ?? parameters.beam
+            if layer.count > beamLimit {
                 layer.sort { $0.cost < $1.cost }
-                layer.removeLast(layer.count - parameters.beam)
+                layer.removeLast(layer.count - beamLimit)
             }
             var k = 0
             while k < layer.count {
@@ -1057,7 +1087,7 @@ nonisolated struct TypingDecoder: Sendable {
               let firstCodes = model.encode(first.lowercased()), let secondCodes = model.encode(second.lowercased()),
               let reach = rowCost(of: space, keys: keys), reach <= parameters.mergeReach else { return nil }
         let taps = firstTaps + [space] + secondTaps
-        guard let costs = Self.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: parameters, gaussians: keyGaussians) else { return nil }
+        guard let costs = Self.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: parameters) else { return nil }
         let prev = previous.flatMap { model.index(of: $0) }
         // The two words as space would leave them: each as typed or its likeliest reading
         // ("i dkdnt" is "I didn't", never "obedient").
@@ -1222,7 +1252,7 @@ extension TypingDecoder {
         guard taps.count == typed.count, !typed.isEmpty, let letters = model.encode(typed),
               !letters.contains(where: { $0 == model.apostropheCode }),
               let codes = model.encode(reading.lowercased()),
-              let costs = Self.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: parameters, gaussians: keyGaussians) else { return false }
+              let costs = Self.tapCostMatrix(taps: taps, model: model, keys: keys, parameters: parameters) else { return false }
         let prev = previous.flatMap { model.index(of: $0) }
         var literalCost = 0.0
         for (i, code) in letters.enumerated() {
@@ -1262,13 +1292,14 @@ extension TypingDecoder {
             margin = parameters.accentMargin
         }
         guard neuralAllows(reading.lowercased(), accentOnly: accentOnly, frame: frame) else { return false }
+        let namePenalty = properNounCost(for: reading)
         // Usually one alignment the search would also try already clears it: no search then.
-        if let bound = alignedCost(codes, costs), literalCost - (bound + parameters.lmWeight * readingLM) >= margin {
+        if let bound = alignedCost(codes, costs), literalCost - (bound + parameters.lmWeight * readingLM + namePenalty) >= margin {
             return true
         }
         guard let spatial = search(OneWord(codes: codes), costs, range: 0..<costs.count, limit: 1, maxEdits: parameters.maxEdits).first?.1
         else { return false }
-        return literalCost - (spatial + parameters.lmWeight * readingLM) >= margin
+        return literalCost - (spatial + parameters.lmWeight * readingLM + namePenalty) >= margin
     }
 
     /// The cost of `codes` read letter for letter from the taps, or with one letter you didn't
