@@ -18,8 +18,13 @@ pub(crate) const LONG_RECORDING: Duration = Duration::from_secs(5);
 /// How long a first press waits for the second that cancels.
 pub(crate) const CONFIRM_WINDOW: Duration = Duration::from_secs(3);
 
-/// The notice beside the HUD while a cancel waits for its second press.
+/// The notice beside the HUD while a cancel waits for its second press and
+/// the recording will be discarded.
 pub(crate) const NOTICE: &str = "Press again to discard this dictation";
+
+/// The same notice while Keep cancelled words, or the Paste Last picker,
+/// keeps the recording's words in History.
+pub(crate) const KEPT_NOTICE: &str = "Press again to cancel (words stay in History)";
 
 /// One shortcut machine's capture start and waiting first press.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -79,12 +84,21 @@ impl CancelConfirm {
     }
 }
 
+/// The notice a first press shows: truthful about where the words go.
+pub(crate) fn notice() -> &'static str {
+    if crate::labs::keep_cancelled_words() || crate::labs::paste_last_picker() {
+        KEPT_NOTICE
+    } else {
+        NOTICE
+    }
+}
+
 /// Shows the notice for a first press beside the HUD, for
 /// [`CONFIRM_WINDOW`].
 fn ask() {
     tracing::info!("dictation cancel asked for a second press");
     crate::rune_ui::live_text::show_notice(
-        crate::desktop::i18n::tr(NOTICE).to_owned(),
+        crate::desktop::i18n::tr(notice()).to_owned(),
         CONFIRM_WINDOW,
     );
 }

@@ -782,7 +782,10 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
             while let Some((index, (entry, selected))) = rows.next() {
                 let id = entry.id;
                 let mut meta = tr(entry.kind.label()).to_string();
-                if let Some(application) = &entry.application {
+                if entry.cancelled {
+                    meta.push_str(" · ");
+                    meta.push_str(tr("Cancelled"));
+                } else if let Some(application) = &entry.application {
                     meta.push_str(" · ");
                     meta.push_str(application);
                 }
@@ -795,7 +798,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                             key: format!("history-entry{id}"),
                             title: entry.final_text.replace('\n', " "),
                             meta,
-                            meta_ink: None,
+                            meta_ink: entry.cancelled.then(|| p.faint()),
                             time: event_age(entry.timestamp_ms),
                             hover: vec![copy_action(ui, p, id, true)],
                             selected,

@@ -987,6 +987,7 @@ mod tests {
     fn the_confirm_cancel_notice_has_every_language() {
         let table: std::collections::HashMap<_, _> = all_translations().copied().collect();
         assert_every_language(&table, crate::dictation::cancel_confirm::NOTICE);
+        assert_every_language(&table, crate::dictation::cancel_confirm::KEPT_NOTICE);
     }
 
     /// The sound picker translates each set's name and character, which are

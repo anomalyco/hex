@@ -154,6 +154,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Copy recent dictations", "Legutóbbi diktálások másolása"),
     ("Paste Last picker", "Az utolsó beillesztésének választója"),
     ("Tap Paste Last to paste the newest dictation or annotation. Hold it to pick another.", "Koppintson az Utolsó beillesztése elemre a legújabb diktálás vagy jegyzet beillesztéséhez. Tartsa nyomva egy másik kiválasztásához."),
+    ("Keep cancelled words", "Megszakított szavak megtartása"),
+    ("A cancelled dictation keeps what you said in History, labeled Cancelled", "A megszakított diktálás megtartja az elhangzottakat az előzményekben, Megszakítva jelöléssel"),
     ("Copy one of your last five dictations from the menu bar, under Paste Last Dictation", "Másolja az utolsó öt diktálása egyikét a menüsorból, az Utolsó diktálás beillesztése alatt"),
     ("Stop when the call ends", "Leállítás a hívás végén"),
     ("Record your screen, draw on it, and talk over it", "Rögzítse a képernyőt, rajzoljon rá, és beszéljen közben"),

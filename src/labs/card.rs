@@ -79,6 +79,7 @@ impl Feature {
             Self::SkipShortRewrites => "Paste short dictations fast",
             Self::DropTranscribe => "Transcribe dropped audio",
             Self::PasteLastPicker => "Paste Last picker",
+            Self::KeepCancelledWords => "Keep cancelled words",
             Self::VocabularyFiles => "Vocabulary files",
             Self::VocabularyMenu => "Vocabulary menu",
             Self::AnnotateAgentTools => "Agent tools for captures",
@@ -327,6 +328,9 @@ impl Feature {
             }
             Self::PasteLastPicker => {
                 "Tap Paste Last to paste the newest dictation or annotation. Hold it to pick another."
+            }
+            Self::KeepCancelledWords => {
+                "A cancelled dictation keeps what you said in History, labeled Cancelled"
             }
             Self::VocabularyFiles => {
                 "Import terms from a CSV file in the Vocabulary sheet, or save the whole list as one"

@@ -346,6 +346,10 @@ pub struct LabsSettings {
     /// Holding Paste Last opens a picker of recent dictations and
     /// annotations, and History lists them together (macOS).
     pub paste_last_picker: bool,
+    /// A cancelled dictation keeps what was said in History, labeled
+    /// Cancelled, instead of discarding it (macOS; Labs › Keep cancelled
+    /// words).
+    pub keep_cancelled_words: bool,
     /// The Vocabulary sheet imports terms from a CSV file and exports the
     /// list as one (Labs › Vocabulary files).
     pub vocabulary_files: bool,
@@ -651,6 +655,7 @@ impl Default for LabsSettings {
             yolo_mode_apps: Vec::new(),
             drop_transcribe: false,
             paste_last_picker: false,
+            keep_cancelled_words: false,
             vocabulary_files: false,
             vocabulary_menu: false,
             cohere_spellings: false,

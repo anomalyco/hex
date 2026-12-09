@@ -154,6 +154,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Copy recent dictations", "Son dikteleri kopyala"),
     ("Paste Last picker", "Sonuncuyu Yapıştır seçicisi"),
     ("Tap Paste Last to paste the newest dictation or annotation. Hold it to pick another.", "En yeni dikteyi veya notu yapıştırmak için Sonuncuyu Yapıştır'a dokunun. Başka birini seçmek için basılı tutun."),
+    ("Keep cancelled words", "İptal edilen sözcükleri sakla"),
+    ("A cancelled dictation keeps what you said in History, labeled Cancelled", "İptal edilen bir dikte, söylediklerinizi geçmişte İptal edildi olarak saklar"),
     ("Copy one of your last five dictations from the menu bar, under Paste Last Dictation", "Son beş diktenizden birini menü çubuğundaki Son Dikteyi Yapıştır bölümünden kopyalayın"),
     ("Stop when the call ends", "Arama bitince durdur"),
     ("Record your screen, draw on it, and talk over it", "Ekranınızı kaydedin, üzerine çizin ve üzerine konuşun"),

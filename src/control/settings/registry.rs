@@ -869,6 +869,12 @@ pub(super) const KEYS: &[Key] = &[
          lists dictations, annotations, screenshots, and recordings together (macOS)",
     ),
     key(
+        "labs.keep_cancelled_words",
+        Kind::Bool,
+        "Labs: a cancelled dictation keeps what was said in History, labeled Cancelled, instead of \
+         discarding it (macOS)",
+    ),
+    key(
         "labs.api_processing",
         Kind::Bool,
         "Labs: apps using Hex's local API can ask for transcripts with Global mode's corrections, \
