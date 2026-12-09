@@ -23,6 +23,12 @@ pub(super) const ACTION_NAMES: [&str; 15] = [
 ];
 const NEG: f64 = f64::NEG_INFINITY;
 
+struct Posteriors<const N: usize> {
+    alpha: Vec<[f64; N]>,
+    beta: Vec<[f64; N]>,
+    z: f64,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub(super) struct Crf<const N: usize> {
     pub start: Vec<f64>,
@@ -89,12 +95,11 @@ impl<const N: usize> Crf<N> {
         })
     }
 
-    pub fn gated(&self, emissions: &[[f32; N]], floor: f64) -> Vec<usize> {
-        let mut path = self.viterbi(emissions);
-        if path.is_empty() {
-            return path;
+    fn posteriors(&self, emissions: &[[f32; N]]) -> Option<Posteriors<N>> {
+        let n = emissions.len();
+        if n == 0 {
+            return None;
         }
-        let n = path.len();
         let mut alpha = vec![[NEG; N]; n];
         alpha[0] = std::array::from_fn(|j| self.start[j] + f64::from(emissions[0][j]));
         for t in 1..n {
@@ -109,9 +114,18 @@ impl<const N: usize> Crf<N> {
             });
         }
         let z = lse((0..N).map(|i| alpha[n - 1][i] + self.end[i]));
-        if !z.is_finite() {
-            return vec![0; n];
+        z.is_finite().then_some(Posteriors { alpha, beta, z })
+    }
+
+    pub fn gated(&self, emissions: &[[f32; N]], floor: f64) -> Vec<usize> {
+        let mut path = self.viterbi(emissions);
+        if path.is_empty() {
+            return path;
         }
+        let Some(Posteriors { alpha, beta, z }) = self.posteriors(emissions) else {
+            return vec![0; path.len()];
+        };
+        let n = path.len();
         let mut a = 0;
         while a < n {
             if path[a] == 0 {
@@ -125,6 +139,41 @@ impl<const N: usize> Crf<N> {
                 restricted = self.forward(row, &restricted, true);
             }
             let mass = lse((1..N).map(|j| restricted[j] + beta[b - 1][j]));
+            if (mass - z).exp() < floor {
+                path[a..b].fill(0);
+            }
+            a = b;
+        }
+        path
+    }
+
+    /// Gate each BIO span `[B_k, I_k, ...]` in the Viterbi path by its exact
+    /// marginal posterior `P(Y_{a..b} = [B_k, I_k, ...] | X)`, with unrestricted
+    /// context outside `[a, b)`.
+    pub fn gated_bio(&self, emissions: &[[f32; N]], floor: f64) -> Vec<usize> {
+        let mut path = self.viterbi(emissions);
+        if path.is_empty() {
+            return path;
+        }
+        let Some(Posteriors { alpha, beta, z }) = self.posteriors(emissions) else {
+            return vec![0; path.len()];
+        };
+        let n = path.len();
+        let mut a = 0;
+        while a < n {
+            if path[a].is_multiple_of(2) {
+                path[a] = 0;
+                a += 1;
+                continue;
+            }
+            let inside = path[a] + 1;
+            let mut b = a + 1;
+            let mut internal = 0.0;
+            while b < n && path[b] == inside {
+                internal += self.trans[path[b - 1]][inside] + f64::from(emissions[b][inside]);
+                b += 1;
+            }
+            let mass = alpha[a][path[a]] + internal + beta[b - 1][path[b - 1]];
             if (mass - z).exp() < floor {
                 path[a..b].fill(0);
             }
@@ -273,5 +322,32 @@ mod tests {
         assert_eq!(crf.trans[0][4], -0.7);
         assert_eq!(crf.trans[4][5], 0.);
         assert_eq!(crf.trans[5][6], 0.);
+    }
+
+    #[test]
+    fn bio_span_gate_rejects_low_posterior_spans_independently() {
+        let span = span_crf();
+        let mut row0 = [-20.0_f32; 11];
+        row0[0] = 1.0;
+        row0[7] = 0.8;
+        let mut row1 = [-20.0_f32; 11];
+        row1[0] = 0.8;
+        row1[8] = 1.1;
+        // Viterbi picks [B_CODE, I_CODE] (1.9 > 1.8), even though its marginal
+        // posterior across legal paths is ~0.378 (< 0.5).
+        assert_eq!(span.viterbi(&[row0, row1]), [7, 8]);
+        assert_eq!(span.gated_bio(&[row0, row1], 0.5), [0, 0]);
+        assert_eq!(span.gated_bio(&[row0, row1], 0.35), [7, 8]);
+
+        // An adjacent high-posterior NUMBER span survives when the trailing
+        // low-posterior CODE span is suppressed.
+        let mut num_b = [-20.0_f32; 11];
+        num_b[1] = 8.0;
+        let mut num_i = [-20.0_f32; 11];
+        num_i[2] = 8.0;
+        assert_eq!(
+            span.gated_bio(&[num_b, num_i, row0, row1], 0.5),
+            [1, 2, 0, 0]
+        );
     }
 }

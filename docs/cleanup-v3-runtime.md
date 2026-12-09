@@ -165,7 +165,9 @@ below `min_span_prob`, the whole interval becomes KEEP.
 
 The 11-state span decoder uses zero transition weights with hard BIO masks:
 an `I_KIND` may only follow `B_KIND` or `I_KIND`, and cannot start a sequence.
-ITN formats only intact surviving runs accepted by its closed grammar.
+Each Viterbi BIO run must clear `min_span_prob` by its marginal span posterior;
+runs below the floor revert to `O`. ITN formats only intact surviving runs
+accepted by its closed grammar.
 
 ## Score punctuation between the final survivors
 
@@ -202,8 +204,10 @@ also permits SET_COMMA/PERIOD/QUESTION; existing punctuation is preserved.
 Parakeet deletion seams permit all nine classes.
 
 CAP_FIRST and LOWER_FIRST affect Unicode scalar zero only. ALL_CAPS explicitly
-affects the whole core. Protected code/path surfaces suppress punctuation and
-case edits. Plain integers remain deletion-protected and case-locked, but may
+affects the whole core. When leading atoms are deleted from a line whose first
+atom started uppercase, an unlocked first survivor promotes to CAP_FIRST unless
+ALL_CAPS wins; lines that began lowercase preserve their case decision.
+Protected code/path surfaces suppress punctuation and case edits. Plain integers remain deletion-protected and case-locked, but may
 change trailing clause punctuation. Decimal/version tokens and other structured
 surfaces remain punctuation-locked. An ITN run uses its final source atom's left projection and its
 first source atom's case logits.

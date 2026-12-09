@@ -71,7 +71,10 @@ pub(super) fn decode(
     }
     let mut states = crf::action_crf(&config.action_crf, settings.keep_bias)
         .gated(&emissions, settings.min_span_prob);
-    let spans = crf::span_crf().viterbi(&logits.iter().map(|l| l.span).collect::<Vec<_>>());
+    let spans = crf::span_crf().gated_bio(
+        &logits.iter().map(|l| l.span).collect::<Vec<_>>(),
+        settings.min_span_prob,
+    );
     let mut actions: Vec<_> = states.iter().map(|&s| action(s)).collect();
     let paired: Vec<_> = states.iter().map(|s| *s >= 11).collect();
     let words: Vec<_> = atoms.items.iter().map(|a| a.core).collect();

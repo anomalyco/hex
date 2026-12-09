@@ -221,7 +221,7 @@ mod tests {
         super::super::v2::stand_in(Some(Ok(&["um", "so"])));
         let said = "Um, so we go";
         let (text, observation) = stage(true, said, &dictation("en", &live));
-        assert_eq!(text, "we go");
+        assert_eq!(text, "We go");
         assert_eq!(observation.unwrap().profile, "Clean up what I say");
         assert_eq!(
             stage(true, said, &dictation("es", &live)),
@@ -263,7 +263,7 @@ mod tests {
         assert_eq!(text, "Um, so we go");
         assert_eq!(observation, None);
         let (text, observation) = stage(true, "Um, so we go", &dictation("en", &live));
-        assert_eq!(text, "so we go");
+        assert_eq!(text, "So we go");
         assert_eq!(observation.unwrap().fallback, None);
         super::super::v2::stand_in(None);
     }
