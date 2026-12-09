@@ -65,7 +65,9 @@ a.copy { text-decoration: none; }
 .block .dim { color: #6f7075; }
 .questions h3 { margin: 26px 0 6px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
 .questions p { margin: 0; max-width: 38em; color: #b4b5ba; text-wrap: pretty; }
-.intent .about { margin-top: 64px; font-size: 14px; }
+/* The page ends where its last section ends: the footer under it (public/site-footer.css) has the links to the other
+   pages, and its own 36 px above them, as on the home page. */
+main { padding-bottom: 0; }
 @media (max-width: 640px) {
   .compare, .compare tbody, .compare tr, .compare th, .compare td { display: block; width: auto; }
   .compare colgroup, .compare thead { display: none; }
@@ -143,22 +145,3 @@ export function download(href: string, name: string): string {
 }
 
 export const GET_HEX = `<div class="actions"><a class="button button--primary" href="${withBase("/")}">Get Hex</a><a class="button button--secondary" href="https://github.com/anomalyco/hex">Source on GitHub</a></div>`
-
-// The other pages, linked at the foot of each.
-export function about(current: string): string {
-  const links: [href: string, label: string][] = [
-    [withBase("/"), "Hex for Mac, Windows, and Linux"],
-    [withBase("/meetings/"), "Meetings"],
-    [withBase("/mcp"), "MCP"],
-    [withBase("/mac"), "Mac"],
-    [withBase("/windows"), "Windows"],
-    [withBase("/linux"), "Linux"],
-    [withBase("/vs-wispr-flow"), "Hex vs Wispr Flow"],
-    [withBase("/vs-superwhisper"), "Hex vs Superwhisper"],
-    [withBase("/vs-granola"), "Hex vs Granola"],
-  ]
-  return `<section class="about">\n<p>${links
-    .filter(([href]) => href !== current)
-    .map(([href, label]) => `<a href="${href}">${label}</a>`)
-    .join(" · ")}</p>\n</section>`
-}

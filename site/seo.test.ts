@@ -114,7 +114,7 @@ test("canonicals and the sitemap always name production, even in a dev build", (
 
 test("the landing page links the MCP page from the copy and every page from the footer", () => {
   expect(details.match(/href="\/hex\/mcp"/g)?.length).toBeGreaterThanOrEqual(2)
-  for (const href of ["/hex/changelog", "/hex/meetings/", "/hex/mcp", "/hex/iphone", "/hex/android", "https://github.com/anomalyco/hex", "/hex/llms.txt"]) {
+  for (const href of ["/hex/", "/hex/changelog", "/hex/meetings/", "/hex/mcp", "/hex/iphone", "/hex/android", "https://github.com/anomalyco/hex", "/hex/llms.txt"]) {
     expect(footer).toContain(`href="${href}"`)
   }
 })

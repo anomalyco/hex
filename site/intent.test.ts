@@ -91,7 +91,8 @@ test("the comparisons state the facts each side's pages state", () => {
   // Both record without a bot; the page must not claim Granola joins the call.
   expect(granola).not.toMatch(/Granola (joins|sends a bot|uses a bot)/)
   for (const page of [wispr, superwhisper, granola]) {
-    expect(page).toContain("Mac, Windows, and Linux")
+    // (The footer names each platform's page.)
+    for (const platform of ["Mac", "Windows", "Linux"]) expect(page).toContain(platform)
     expect(page).not.toContain("—")
   }
 })
@@ -175,12 +176,12 @@ test("the landing page's footer and the agent files link every new page", () => 
     const body = read(file)
     for (const page of PAGES) expect(body).toContain(`https://anoma.ly${page}`)
   }
-  // Every page links every other in its "about" section (the shared footer
-  // below it links them too, so measure only the section).
+  // Every page links every other, and the home page, from the shared footer and
+  // nowhere else: the row of links each page had above it is gone.
   for (const page of [...COMPARISONS.map((comparison) => renderComparison(comparison, ORIGIN)), renderLinux(ORIGIN, INSTALL), renderWindows(ORIGIN, WINDOWS_INSTALL), renderMac(ORIGIN, MAC_INSTALL)]) {
-    const start = page.indexOf('<section class="about">')
-    const about = page.slice(start, page.indexOf("</section>", start))
-    expect(about.match(/<a href="\/hex\/(mac|windows|linux|vs-[a-z-]+)"/g)?.length).toBe(PAGES.length - 1)
+    expect(page).not.toContain('<section class="about">')
+    const foot = page.slice(page.indexOf("<footer"))
+    for (const href of ["/hex/", "/hex/meetings/", "/hex/mcp", ...PAGES]) expect(foot).toContain(`<a href="${href}"`)
   }
   expect(read("./scripts/build.ts")).toContain("scripts/pages.ts")
   expect([MAC_PATH, WINDOWS_PATH, LINUX_PATH]).toEqual(["/hex/mac", "/hex/windows", "/hex/linux"])

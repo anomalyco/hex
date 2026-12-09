@@ -4,7 +4,7 @@
 // CHECKED. Keep to what those pages say, and update the date with the facts.
 // scripts/pages.ts writes the pages and their cards at build.
 import { withBase } from "./base"
-import { about, breadcrumbs, faqPage, GET_HEX, hexApp, questions, STYLE, type Question } from "./intent"
+import { breadcrumbs, faqPage, GET_HEX, hexApp, questions, STYLE, type Question } from "./intent"
 import { escape, MARK, shell } from "./labs"
 
 export const CHECKED = "November 28, 2026"
@@ -250,7 +250,6 @@ ${fits}
 
 ${questions(comparison.questions)}
 
-${about(comparison.path)}
 </div>`
 
   return shell(

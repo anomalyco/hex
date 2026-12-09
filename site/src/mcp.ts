@@ -72,7 +72,11 @@ const STYLE = `
 .mcp th, .mcp td { padding: 14px 0; border-top: 1px solid var(--line); text-align: left; vertical-align: baseline; }
 .mcp th { width: 13.5rem; padding-right: 16px; color: #f2f2ef; font: 13px/1.6 ${MONO}; white-space: nowrap; }
 .mcp td { color: #b4b5ba; font-size: 15px; }
+/* Two links that belong to this page's subject. The other pages are in the footer, 36 px under this line as under the
+   home page's last section. */
 .mcp .about { margin-top: 24px; padding-top: 0; border-top: 0; font-size: 14px; }
+.mcp .about p { margin: 0; }
+main { padding-bottom: 0; }
 .mcp td, .mcp .row > span, .mcp .note { text-wrap: pretty; }
 @media (max-width: 640px) {
   .clients__tabs { display: grid; grid-auto-flow: row; grid-template-columns: 1fr 1fr; }
@@ -266,7 +270,7 @@ ${facts}
 </div>
 
 <section class="about">
-<p><a href="${withBase("/meetings/")}">How Hex records a meeting</a> · <a href="https://github.com/anomalyco/hex/blob/dev/docs/transcript-cli.md">Transcript CLI docs</a> · <a href="${withBase("/")}">Hex for Mac, Windows, and Linux</a></p>
+<p><a href="${withBase("/meetings/")}">How Hex records a meeting</a> · <a href="https://github.com/anomalyco/hex/blob/dev/docs/transcript-cli.md">Transcript CLI docs</a></p>
 </section>
 </div>
 ${COPY_SCRIPT}`

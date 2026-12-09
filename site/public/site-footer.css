@@ -18,7 +18,8 @@
   width: 100%;
   flex-wrap: wrap;
   justify-content: space-between;
-  gap: 0.5rem 1.25rem;
+  /* (Eleven links in one line at this width: with Hex, the home page, the first, 1.25rem between them no longer fits.) */
+  gap: 0.5rem 1.125rem;
   color: #909090;
   font-size: 0.8125rem;
   line-height: 1.5rem;

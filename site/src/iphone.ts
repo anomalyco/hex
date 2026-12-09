@@ -268,10 +268,7 @@ export function renderPrivacy(origin: string): string {
 <h2>Contact</h2>
 <p>Questions about privacy? <a href="${ISSUES}">Open an issue on GitHub</a>, or report a security problem privately through <a href="${SECURITY}">GitHub's vulnerability reporting</a>.</p>
 </section>
-</div>
-<section class="about">
-<p><a href="${IPHONE_PATH}">Hex for iPhone</a> · <a href="${ANDROID_PATH}">Hex for Android</a> · <a href="${withBase("/")}">Hex for your computer</a></p>
-</section>`
+</div>`
   return shell(
     origin,
     {
@@ -282,6 +279,7 @@ export function renderPrivacy(origin: string): string {
       imageAlt: "Hex for iPhone privacy policy: what you say and type stays on your iPhone.",
     },
     body,
-    { style: PROSE },
+    // (The page ends where its last section ends: the footer's links are 36 px under it, as on the home page.)
+    { style: `${PROSE}main { padding-bottom: 0; }\n.prose section:last-child > :last-child { margin-bottom: 0; }\n` },
   )
 }

@@ -61,6 +61,8 @@ test("every generated page carries the shared header and footer exactly once", (
   expect(HOME.split(ANOMALY_NAV).length - 1).toBe(1)
   expect(HOME.split(siteFooter()).length - 1).toBe(1)
   expect(HOME).not.toContain('aria-current="page">Changelog')
+  // Its own link is the footer's first, and marked.
+  expect(HOME).toContain('<a href="/hex/" aria-current="page">Hex</a>')
   expect(MEETINGS.split('<nav class="anomaly-nav"').length - 1).toBe(1)
   expect(MEETINGS.split('class="anomaly-github"').length - 1).toBe(1)
   expect(MEETINGS.split(siteFooter("/hex/meetings/")).length - 1).toBe(1)

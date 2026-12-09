@@ -46,7 +46,7 @@ export const MEETINGS_QUESTIONS: Question[] = [
 
 // Scoped to .mx, on the showcase's black and Inter, at the home page's sheet width.
 const STYLE = `<style>
-.mx { max-width: 42.5rem; margin: 0 auto; padding: clamp(3rem, 8vw, 5rem) 1.25rem 1rem; color: #f2f2ef; font-size: 16px; line-height: 1.55; }
+.mx { max-width: 42.5rem; margin: 0 auto; padding: clamp(3rem, 8vw, 5rem) 1.25rem 0; color: #f2f2ef; font-size: 16px; line-height: 1.55; }
 .mx h2 { margin: 3.5rem 0 0; font-size: 1.25rem; font-weight: 620; letter-spacing: -0.015em; line-height: 1.2; }
 .mx h2:first-child { margin-top: 0; }
 .mx h3 { margin: 1.6rem 0 0.35rem; font-size: 1rem; font-weight: 600; letter-spacing: -0.01em; }
@@ -111,7 +111,7 @@ hex mcp                               <span># the same meetings, over MCP</span>
 <h2>Questions</h2>
 ${questions}
 
-<p class="mx__links"><a href="${withBase("/")}">Get Hex</a> · <a href="${withBase("/mac")}">Mac</a> · <a href="${withBase("/windows")}">Windows</a> · <a href="${withBase("/linux")}">Linux</a> · <a href="${withBase("/vs-granola")}">Hex vs Granola</a> · <a href="${withBase("/vs-wispr-flow")}">Hex vs Wispr Flow</a> · <a href="${withBase("/vs-superwhisper")}">Hex vs Superwhisper</a> · <a href="https://github.com/anomalyco/hex/blob/dev/docs/transcript-cli.md">Transcript CLI docs</a></p>
+<p class="mx__links"><a href="https://github.com/anomalyco/hex/blob/dev/docs/transcript-cli.md">Transcript CLI docs</a></p>
 </section>
 `
 }

@@ -3,7 +3,7 @@
 // the shortcut, Meetings on WASAPI, and OpenCode in WSL. Every claim is checked
 // against docs/windows.md.
 import { withBase } from "./base"
-import { about, breadcrumbs, download, faqPage, hexApp, questions, STYLE, type Question } from "./intent"
+import { breadcrumbs, download, faqPage, hexApp, questions, STYLE, type Question } from "./intent"
 import { escape, shell } from "./labs"
 import { copy, COPY_SCRIPT } from "./mcp"
 
@@ -108,7 +108,6 @@ hex mcp                         <span class="dim"># meetings for your coding age
 
 ${questions(QUESTIONS)}
 
-${about(WINDOWS_PATH)}
 </div>
 ${COPY_SCRIPT}`
 
