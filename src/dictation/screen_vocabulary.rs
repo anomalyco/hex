@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 #[cfg(target_os = "macos")]
 use std::thread;
+use std::time::{Duration, Instant};
 
 /// Most terms one capture adds.
 pub const MAX_TERMS: usize = 24;
@@ -298,19 +299,27 @@ struct Candidate {
     first: usize,
 }
 
+/// Longest a new live stream defers opening while this capture's focused-window
+/// read is in flight (just above `accessibility::TEXT_DEADLINE`'s 150 ms soft
+/// budget). Audio keeps buffering losslessly so the stream feeds from sample 0
+/// with the capture's terms instead of opening empty and re-decoding at key-up.
+const STREAM_WAIT_CAP: Duration = Duration::from_millis(200);
+
 /// The recording capture's terms, as soon as its read finds them, for work
-/// that runs before the capture finishes: a long dictation's pause chunks are
-/// decoded with them (`transcription::engine::PauseChunks`). Each read and
-/// each cancel starts a new generation, so a read that lands late never
-/// reaches the next capture.
+/// that runs before the capture finishes: live streams and pause chunks are
+/// decoded with them (`transcription::engine`). Each read and each cancel
+/// starts a new generation, so a read that lands late never reaches the next
+/// capture.
 static LIVE: Mutex<Live> = Mutex::new(Live {
     generation: 0,
     terms: Vec::new(),
+    reading_since: None,
 });
 
 struct Live {
     generation: u64,
     terms: Vec<String>,
+    reading_since: Option<Instant>,
 }
 
 fn live_slot() -> std::sync::MutexGuard<'static, Live> {
@@ -322,7 +331,24 @@ fn renew() -> u64 {
     let mut live = live_slot();
     live.generation += 1;
     live.terms.clear();
+    live.reading_since = None;
     live.generation
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn mark_reading(generation: u64, at: Instant) {
+    let mut live = live_slot();
+    if live.generation == generation {
+        live.reading_since = Some(at);
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn finish_reading(generation: u64) {
+    let mut live = live_slot();
+    if live.generation == generation {
+        live.reading_since = None;
+    }
 }
 
 /// Sets the terms for `generation`, unless a cancel or a newer read
@@ -337,6 +363,23 @@ fn publish(generation: u64, terms: &[String]) {
 /// The recording capture's terms so far: none until its read finishes.
 pub(crate) fn live() -> Vec<String> {
     live_slot().terms.clone()
+}
+
+/// Whether this capture's window read is still running within
+/// [`STREAM_WAIT_CAP`], so opening a live stream should wait for the next
+/// audio chunk to include the terms.
+pub(crate) fn awaiting_read() -> bool {
+    live_slot()
+        .reading_since
+        .is_some_and(|since| since.elapsed() < STREAM_WAIT_CAP)
+}
+
+#[cfg(test)]
+pub(crate) fn set_live_for_test(terms: &[&str]) {
+    let mut live = live_slot();
+    live.generation += 1;
+    live.terms = terms.iter().map(|term| (*term).to_string()).collect();
+    live.reading_since = None;
 }
 
 /// One capture's screen vocabulary read: at most one waiting result and at
@@ -362,16 +405,24 @@ impl ScreenVocabulary {
         };
         let running = self.running.clone();
         running.store(true, Ordering::Release);
+        mark_reading(generation, Instant::now());
         let spawned = thread::Builder::new()
             .name("screen-vocabulary".into())
             .spawn(move || {
-                struct Done(Arc<AtomicBool>);
+                struct Done {
+                    running: Arc<AtomicBool>,
+                    generation: u64,
+                }
                 impl Drop for Done {
                     fn drop(&mut self) {
-                        self.0.store(false, Ordering::Release);
+                        finish_reading(self.generation);
+                        self.running.store(false, Ordering::Release);
                     }
                 }
-                let _done = Done(running);
+                let _done = Done {
+                    running,
+                    generation,
+                };
                 if let Some(terms) = from_focused_window() {
                     publish(generation, &terms);
                     let _ = sender.send(terms);
@@ -379,6 +430,7 @@ impl ScreenVocabulary {
             });
         if let Err(error) = spawned {
             tracing::warn!(%error, "could not start the screen vocabulary reader");
+            finish_reading(generation);
             self.running.store(false, Ordering::Release);
             self.read = None;
         }
@@ -1100,5 +1152,41 @@ mod context_watch {
             "a model that ignores terms reads nothing"
         );
         assert!(screen.take().is_empty());
+    }
+
+    #[test]
+    fn awaiting_read_tracks_in_flight_generation_and_respects_wait_cap() {
+        let mut screen = ScreenVocabulary::default();
+        screen.cancel();
+        assert!(!super::awaiting_read());
+
+        let (_, first) = screen.begin(true, true).expect("read starts");
+        super::mark_reading(first, std::time::Instant::now());
+        assert!(super::awaiting_read());
+
+        // Finishing clears the wait only for the matching generation.
+        super::finish_reading(first.saturating_sub(1));
+        assert!(super::awaiting_read());
+        super::finish_reading(first);
+        assert!(!super::awaiting_read());
+
+        // Cancel clears an active read wait immediately, and a stale reader
+        // cannot re-arm it.
+        screen.cancel();
+        let (_, second) = screen.begin(true, true).expect("second read starts");
+        super::mark_reading(second, std::time::Instant::now());
+        assert!(super::awaiting_read());
+        screen.cancel();
+        assert!(!super::awaiting_read());
+        super::mark_reading(second, std::time::Instant::now());
+        assert!(!super::awaiting_read());
+
+        // An expired read past STREAM_WAIT_CAP stops holding back live stream.
+        let (_, slow) = screen.begin(true, true).expect("slow read starts");
+        if let Some(expired) = std::time::Instant::now().checked_sub(super::STREAM_WAIT_CAP) {
+            super::mark_reading(slow, expired);
+            assert!(!super::awaiting_read());
+        }
+        screen.cancel();
     }
 }

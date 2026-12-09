@@ -2,7 +2,7 @@
 //! long dictations.
 //!
 //! When a capture has no live stream (for example Unified English with Live
-//! Text off, or a non-streaming GGUF model), short dictations (<12 s) send
+//! Text off, or a non-streaming GGUF model), short dictations (<5 s) send
 //! nothing until release and take the single-clip offline path untouched. Once
 //! the speaker talks past the dictation minimum and pauses cleanly, each
 //! sealed chunk runs through the exact same offline whole-clip decoder on the
@@ -794,17 +794,79 @@ mod tests {
 
     #[test]
     fn short_dictations_submit_zero_chunks_and_return_none_on_finish() {
+        for parts in [
+            vec![(4_000, 600), (4_000, 0)],
+            vec![(3_500, 800), (1_500, 0)],
+        ] {
+            let (tx, rx) = mpsc::channel();
+            let requests = Arc::new(AtomicU64::new(0));
+            let mut chunks = PauseChunks::new(1, selection(), requests.clone(), tx);
+            let audio = utterance(&parts, -70.0);
+            for end in (320..=audio.len()).step_by(320) {
+                chunks.observe(&audio[..end]);
+            }
+            assert_eq!(chunks.submitted_chunks(), 0, "{parts:?}");
+            assert_eq!(requests.load(Ordering::Acquire), 0, "{parts:?}");
+            assert!(chunks.into_finish().is_none(), "{parts:?}");
+            assert!(rx.try_iter().next().is_none(), "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn medium_dictation_seals_and_pre_encodes_first_chunk_during_hold() {
         let (tx, rx) = mpsc::channel();
         let requests = Arc::new(AtomicU64::new(0));
-        let mut chunks = PauseChunks::new(1, selection(), requests.clone(), tx);
-        let audio = utterance(&[(4_000, 600), (4_000, 0)], -70.0);
-        for end in (320..=audio.len()).step_by(320) {
+        let mut chunks = PauseChunks::new(2, selection(), requests.clone(), tx);
+        // 7.6 s capture with an 800 ms pause after 5.2 s of speech: crosses the
+        // 5 s dictation floor and pre-encodes its first chunk before key-up.
+        let audio = utterance(&[(5_200, 800), (1_600, 0)], f32::NEG_INFINITY);
+        let mut cache = None;
+        let mut decoded = None;
+        let mut tail_trimmed_len = None;
+
+        for end in (1_600..=audio.len()).step_by(1_600) {
             chunks.observe(&audio[..end]);
+            while let Ok(Command::PreEncodeChunk(chunk)) = rx.try_recv() {
+                assert!(
+                    end < audio.len(),
+                    "first chunk must seal during the hold before key-up"
+                );
+                let tail_trimmed = trim_trailing_silence(chunk.samples.clone());
+                tail_trimmed_len = Some(tail_trimmed.len());
+                let expected = trim_leading_silence(tail_trimmed);
+                handle_chunk(&mut cache, chunk, |_, samples, _| {
+                    assert_eq!(samples, expected);
+                    decoded = Some(samples.len());
+                    Ok("We should probably do.".into())
+                });
+            }
         }
-        assert_eq!(chunks.submitted_chunks(), 0);
-        assert_eq!(requests.load(Ordering::Acquire), 0);
-        assert!(chunks.into_finish().is_none());
-        assert!(rx.try_iter().next().is_none());
+
+        assert_eq!(chunks.submitted_chunks(), 1);
+        assert_eq!(requests.load(Ordering::Acquire), 1);
+        assert!(decoded.is_some());
+        // Trailing pause in the sealed chunk is capped to CHUNK_TAIL_SAMPLES.
+        assert_eq!(tail_trimmed_len, Some(5_200 * 16 + CHUNK_TAIL_SAMPLES));
+        let finish = chunks.into_finish().expect("sealed first chunk");
+        assert_eq!(finish.sealed_end, 5_530 * 16);
+        // Tail trims the 470 ms post-cut pause down to CHUNK_LEAD_IN_SAMPLES
+        // (plus up to one 20 ms frame for the 10 ms half-frame cut offset).
+        let tail = trim_leading_silence(audio[finish.sealed_end..].to_vec());
+        assert_eq!(
+            tail.len(),
+            CHUNK_LEAD_IN_SAMPLES + FRAME_SAMPLES / 2 + 1_600 * 16
+        );
+        let prefix = take_usable(&mut cache, &finish, audio.len()).expect("usable");
+        // Seam repair strips dangling period & fresh-clip capital across 5 s cut.
+        assert_eq!(
+            join_transcripts(prefix.clone(), "Onboarding audits.", &[]),
+            "We should probably do onboarding audits."
+        );
+        // Active screen/saved terms keep their capital across the seam.
+        assert_eq!(
+            join_transcripts(prefix, "Qdrant indexing.", &["Qdrant".into()]),
+            "We should probably do Qdrant indexing."
+        );
     }
 
     #[test]

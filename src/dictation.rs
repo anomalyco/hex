@@ -1416,9 +1416,14 @@ impl DictationCapture {
         let Some(recording) = &mut self.recording else {
             return;
         };
-        if recording.stream.is_some() || recording.pause_chunks.is_some() {
+        if recording.pause_chunks.is_some()
+            || recording.stream.as_ref().is_some_and(|stream| {
+                recording.feed_limit.is_some() || !stream.needs_screen_terms()
+            })
+        {
             return;
         }
+        recording.stream = None;
         recording.stream = engine.begin_ignoring_head(recording.head_ignored());
         // The capture retries the stream on each audio chunk; say once, and
         // only when it would have shown live words, why there is none.
@@ -2935,15 +2940,15 @@ mod tests {
             "dropping unused pause chunks sends no CancelChunks"
         );
 
-        // Long capture (~16 s with an 800 ms pause after 13 s): seals 1 chunk
-        // while recording and respects limit_stream_to on release.
-        capture.start(through + Duration::from_secs(1));
-        let long_start = through + Duration::from_secs(1);
-        assert!(capture.become_intentional(long_start + MINIMUM_HOLD_DURATION));
+        // Medium capture (~7.5 s with an 800 ms pause after 5.2 s): seals 1
+        // chunk while held rather than waiting for key-up.
+        let med_start = through + Duration::from_secs(1);
+        capture.start(med_start);
+        assert!(capture.become_intentional(med_start + MINIMUM_HOLD_DURATION));
         capture.begin_stream(&engine);
-        let long_audio = utterance(&[(13_000, 800), (2_500, 0)], -70.0);
-        let mut through = long_start;
-        for chunk in long_audio.chunks(1_600) {
+        let med_audio = utterance(&[(5_200, 800), (1_500, 0)], -70.0);
+        let mut through = med_start;
+        for chunk in med_audio.chunks(1_600) {
             through = through + Duration::from_millis(100);
             capture.ingest(chunk, through);
         }
@@ -2951,12 +2956,65 @@ mod tests {
         assert_eq!(queued.len(), 1);
         assert!(matches!(queued[0], Command::PreEncodeChunk(_)));
 
-        // Cancelling a long capture aborts and notifies the engine cleanly.
+        // Cancelling aborts and notifies the engine cleanly.
         capture.cancel();
         assert!(matches!(
             commands.try_recv(),
             Ok(Command::CancelChunks { .. })
         ));
+    }
+
+    #[test]
+    fn early_live_stream_reopens_from_sample_zero_when_screen_terms_land() {
+        use crate::transcription::engine::Command;
+        use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection};
+
+        crate::dictation::screen_vocabulary::set_live_for_test(&[]);
+        let (engine, commands) = TranscriptionEngine::for_test_with_selection(
+            TranscriptionSelection {
+                model: TranscriptionModelId::ParakeetUnifiedEnglish,
+                language: "en".into(),
+            },
+            true,
+        );
+        let engine = engine.with_live_text();
+        let start = capture_time();
+        let mut capture = DictationCapture::new(16_000);
+        capture.start(start);
+        assert!(capture.become_intentional(start + MINIMUM_HOLD_DURATION));
+        capture.ingest(&vec![0.1; 3_200], start + Duration::from_millis(200));
+        capture.begin_stream(&engine);
+
+        // Screen read lands 200 ms into hold, before any partial or 1 s cutoff.
+        crate::dictation::screen_vocabulary::set_live_for_test(&["Qdrant", "OpenCode"]);
+        capture.ingest(&vec![0.2; 3_200], start + Duration::from_millis(400));
+        capture.begin_stream(&engine);
+
+        let Finish::Transcribe(mut clip) = capture.finish(start + Duration::from_millis(400))
+        else {
+            panic!("expected transcription");
+        };
+        let stream = clip.take_stream().expect("reopened stream");
+        assert_eq!(stream.heard_screen_terms(), ["Qdrant", "OpenCode"]);
+        assert_eq!(stream.fed(), 6_400);
+
+        let events: Vec<_> = commands.try_iter().collect();
+        assert!(
+            events
+                .iter()
+                .any(|cmd| matches!(cmd, Command::Cancel { stream: 1 })),
+            "empty first stream should be cancelled"
+        );
+        assert!(
+            events.iter().any(|cmd| matches!(
+                cmd,
+                Command::Begin { stream: 2, screen_terms, .. }
+                    if screen_terms == &["Qdrant", "OpenCode"]
+            )),
+            "second stream should open with screen terms"
+        );
+        drop(stream);
+        crate::dictation::screen_vocabulary::set_live_for_test(&[]);
     }
 
     #[test]

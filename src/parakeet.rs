@@ -439,17 +439,24 @@ impl DictationWorker {
         let audio_ms = clip.duration_ms();
         let send_gate = (matches!(target, TranscriptionTarget::Paste) && state.started_by_shortcut)
             .then(crate::dictation::yolo_mode::SendGate::open);
-        // Labs › Words on screen: this capture's terms belong to its
-        // whole-clip run and no other job. Only a model that reads the terms
-        // gives up its live stream, whose vocabulary is fixed when it starts
-        // (before the window was read); a model that ignores them keeps it.
+        // Words on screen: keep the live stream when the model ignores
+        // vocabulary, when a biased stream (Parakeet) compiled the capture's
+        // exact screen terms at begin, or when a prompt model has none.
         let screen_terms = context.screen_terms.clone();
-        let keeps_stream = screen_terms.is_empty() || !crate::dictation::vocabulary::uses_terms();
-        let stream = clip.take_stream().filter(|_| keeps_stream);
+        let uses_terms = crate::dictation::vocabulary::uses_terms_for(selection.model);
+        let streams_terms = crate::dictation::vocabulary::streams_terms_for(selection.model);
+        let mut stream = clip
+            .take_stream()
+            .filter(|stream| stream.reusable_for(&screen_terms, uses_terms, streams_terms));
+        if let Some(stream) = &mut stream {
+            stream.set_punctuates_downstream(crate::dictation::cleanup::will_punctuate(
+                target.processes(),
+                &language,
+            ));
+        }
         // Pause chunks decoded during the hold heard the terms the window
         // read had found by then: they stand in for the clip's start when
         // those are this capture's terms.
-        let uses_terms = crate::dictation::vocabulary::uses_terms();
         let pause_chunks = clip
             .take_pause_chunks()
             .filter(|chunks| chunks.reusable_for(&selection, &screen_terms, uses_terms));

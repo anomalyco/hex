@@ -1143,6 +1143,7 @@ impl Owner {
                         kind: CaptureKind::Hotkey
                     }
                 ) && self.capture.is_intentional()
+                    && !crate::dictation::screen_vocabulary::awaiting_read()
                     && let Some(engine) = &self.engine
                 {
                     self.capture.begin_stream(engine);
