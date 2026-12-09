@@ -14,6 +14,9 @@ nonisolated struct SuggestionSearch: Sendable {
     var needsPartnerDecision: Bool
     var vocabularySpellings: Set<String>
     var model: TypingDecoderModel?
+    /// The boundary's odds for the word being typed, when they are ready (Labs › Smart
+    /// context autocorrect): the worker reranks completions with them, as the keys do.
+    var neural: TypingLMSnapshot?
     var offensive: OffensiveWords
     var swearing: Bool
     var ownTerms: [String]
@@ -28,8 +31,16 @@ nonisolated struct SuggestionSearch: Sendable {
         Result(
             decision: decide(valid: valid),
             partnerDecision: needsPartnerDecision && !valid ? decide(valid: true) : nil,
-            completions: model?.completions(of: token.lowercased(), after: previous, allowing: allows) ?? []
+            completions: completions
         )
+    }
+
+    /// The typing model's completions of the word being typed, the likeliest first. A prefix
+    /// longer than six letters is only read once the neural model has the word's boundary
+    /// (`neural`), whose odds rerank them; without it, the strip completes exactly as before.
+    private var completions: [String] {
+        guard let model, neural != nil || token.count <= 6 else { return [] }
+        return model.completions(of: token.lowercased(), after: previous, allowing: allows, neural: neural)
     }
 
     func allows(_ word: String) -> Bool {

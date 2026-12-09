@@ -549,6 +549,20 @@ not be there.
   alone). Mixing never takes a correction away: one the typing model alone would make
   stands unless the neural model objects. Your own words are never argued with, and the
   `/` sure fixes run without it.
+- **The strip's next words (`AutocorrectEngine.neuralNextWords`, `TypingDecoder.completions`):**
+  a boundary's row also keeps its likeliest 24 whole words (one token each, letters or an
+  apostrophe, never a piece), and `KeyboardNeuralLM` tells the keys when they are stored
+  (`TypingLMScoring.setBoundaryObserver`). The three slots then refresh without a keystroke
+  if the cursor is still at that boundary, and without touching the text or flashing an
+  empty slot. After a space, and after a comma, semicolon, colon or dash and a space, the
+  model's words come first, then `.hextm`'s bigrams and the language's common words; every
+  one must be in the typing model, pass `mayOffer` and have single-token whole-word odds of
+  its own (the same rarity check as a correction), so an offensive word, a piece or a word
+  the language doesn't have never shows. A word under way is completed the same way:
+  prefixes up to 12 letters instead of 6, the typing model's best 16 reranked by
+  `TypingLMBlend` with the model's own words that start with it. The first word of a text
+  or a line keeps the starters, and with no snapshot the strip is exactly the one the
+  typing model and dictionary show.
 - **The word before (`stageNeuralRepair`, `applyNeuralRepair`):** when a word is finished
   and none of `RetroactiveWordRepair`'s own fixes took the one before it, the keys ask the
   model which of that word's readings fits with the new word after it: the other readings

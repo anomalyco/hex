@@ -645,16 +645,21 @@ final class AutocorrectEngine {
         }
         if let beforeInput, beforeInput.last == " " {
             let before = beforeInput.dropLast()
-            // After a comma or other mid-sentence mark and a space: words that start a clause, as
-            // Apple's bar offers there (not after a handle, a path, a number or a second space).
+            // After a comma or other mid-sentence mark and a space: the neural model's next
+            // words where it has them, else words that start a clause, as Apple's bar offers
+            // there (not after a handle, a path, a number or a second space).
             if let mark = before.last, Self.midSentenceMarks.contains(mark) {
-                return predictions(Self.clauseStarters(language), previous: nil, capitalized: capitalizesNext)
+                let neural = neuralNextWords(after: beforeInput, previous: nil, model: predictionModel)
+                return predictions(neural + Self.clauseStarters(language), previous: nil, capitalized: capitalizesNext)
             }
             guard let finished = Self.currentToken(in: String(before)) else { return [] }
             let previous = finished.lowercased()
-            var words: [String] = []
+            // The model's next words first, then the typing model's bigrams, then the
+            // language's commonest words: no slot stays empty, and without the neural model
+            // the list is exactly the typing model's own.
+            var words = neuralNextWords(after: beforeInput, previous: previous, model: predictionModel)
             if let model = predictionModel, model.language == language.rawValue {
-                words = model.nextWords(after: previous, allowing: { mayOffer($0, after: previous) })
+                words += model.nextWords(after: previous, allowing: { mayOffer($0, after: previous) })
             }
             // Fewer than three from the model: the language's commonest words fill the rest,
             // after the model's, so no slot stays empty.
@@ -752,9 +757,14 @@ final class AutocorrectEngine {
         // A short prefix is usually an unfinished word. Reserve a slot for its most likely
         // completion in this phrase without changing what space does to the literal.
         var predictions: [String] = []
-        if pool.count < end, token.count <= 6, let model, model.language == language.rawValue {
+        // A prefix of more than six letters is only completed once the neural model has the
+        // word's boundary: its odds rerank the typing model's, which alone stops at six.
+        let neural = neuralSnapshot(before: beforeInput, token: token)
+        if pool.count < end, token.count <= (neural == nil ? 6 : 12), let model, model.language == language.rawValue {
             let previous = Self.previousWord(beforeInput ?? "", token: token)
-            predictions = (preparedSuggestions?.completions ?? model.completions(of: lower, after: previous, allowing: { mayOffer($0, after: previous) }))
+            predictions = (preparedSuggestions?.completions ?? model.completions(
+                of: lower, after: previous, allowing: { mayOffer($0, after: previous) }, neural: neural
+            ))
                 .map { Self.matchCase(of: token, onto: stripSpelling(of: $0)) }
             if autoFix == nil, token.count <= 3, let first = predictions.first(where: { !has($0) }) { pool.append(first) }
         }
@@ -1279,6 +1289,7 @@ final class AutocorrectEngine {
             needsPartnerDecision: workingPartner?.knowsAsTyped(token) == true,
             vocabularySpellings: Set(Self.vocabularyWords(vocabulary) + learning.dictationWords.filter { mayOffer($0) }),
             model: predictionModel?.language == language.rawValue ? predictionModel : nil,
+            neural: neuralSnapshot(before: before, token: token),
             offensive: offensiveWords, swearing: allowsSwearing,
             ownTerms: lexiconTerms + Array(lexiconShortcuts.values)
         )

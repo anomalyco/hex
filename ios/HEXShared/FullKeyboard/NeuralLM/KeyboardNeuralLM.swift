@@ -106,6 +106,9 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
 
     /// The model's window: 32 tokens in, each position's odds for the next token out.
     static let window = 32
+    /// How many whole words a boundary keeps for the strip (`TypingLMSnapshot.topWords`):
+    /// enough that the valid ones fill three slots even when the model's best ids are pieces.
+    static let stripWords = 24
     /// In the App Group: the compiled model a keyboard is loading, and when it began.
     static let loadingKey = "experiments.smartContextAutocorrect.loading"
     /// In the keyboard's own defaults: the compiled model Core ML has compiled here before.
@@ -119,6 +122,8 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
     private var state = Status.unloaded
     private var generation: UInt64 = 0
     private var cached: TypingLMSnapshot?
+    /// Told on `queue` when a boundary's snapshot is stored (`setBoundaryObserver`).
+    private var boundaryObserver: (@Sendable (String) -> Void)?
     /// The boundary being worked out, and the one the keyboard is at (asked again once loaded).
     private var pendingKey: String?
     private var wantedKey: String?
@@ -167,6 +172,12 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
     /// Observer for opt-in typing log `typing_model` lifecycle events; nil when logging is off.
     func setLifecycleObserver(_ observer: (@Sendable (LifecycleEvent) -> Void)?) {
         lock.withLock { lifecycleObserver = observer }
+    }
+
+    /// Told off the caller's thread once a boundary's odds are stored, with its context key: a
+    /// strip showing that boundary's next word reads them then, without waiting for a key.
+    func setBoundaryObserver(_ observer: (@Sendable (String) -> Void)?) {
+        lock.withLock { boundaryObserver = observer }
     }
 
     var lastPrefetchMS: Double? { lock.withLock { cachedPrefetchMS } }
@@ -530,17 +541,22 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
         let started = DispatchTime.now().uptimeNanoseconds
         let odds = try? runtime.nextWordOdds(after: key)
         let elapsedMS = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+        var ready: String?
         lock.withLock {
             // A newer boundary took over while this ran: its answer is the one to keep.
             guard generation == ticket else { return }
             pendingKey = nil
-            if let odds {
-                cachedPrefetchMS = elapsedMS
-                cached = TypingLMSnapshot(contextKey: odds.contextKey, prefetchMS: elapsedMS) { word, rarity in
-                    odds.logProb(of: word, rarity: rarity)
-                }
+            guard let odds else { return }
+            cachedPrefetchMS = elapsedMS
+            cached = TypingLMSnapshot(
+                contextKey: odds.contextKey, prefetchMS: elapsedMS, topWords: odds.topWords(limit: Self.stripWords)
+            ) { word, rarity in
+                odds.logProb(of: word, rarity: rarity)
             }
+            ready = odds.contextKey
         }
+        // Outside the lock: the keyboard asks the snapshot a question as it hears.
+        if let ready, let observer = lock.withLock({ boundaryObserver }) { observer(ready) }
     }
 
     /// The loaded model and its tokenizer.
@@ -594,7 +610,10 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
             KeyboardNeuralLM.logSoftmax(&row)
             let odds = row.map { Float16($0) }
             let tokenizer = tokenizer
-            return TypingLMSnapshot(contextKey: key) { word, rarity in
+            return TypingLMSnapshot(
+                contextKey: key,
+                topWords: KeyboardNeuralLM.wholeWords(in: odds, tokenizer: tokenizer, limit: KeyboardNeuralLM.stripWords)
+            ) { word, rarity in
                 KeyboardNeuralLM.logProb(of: word, rarity: rarity, in: odds, tokenizer: tokenizer)
             }
         }
@@ -633,6 +652,39 @@ nonisolated final class KeyboardNeuralLM: TypingLMScoring, @unchecked Sendable {
     }
 
     // MARK: - Arithmetic
+
+    /// The likeliest whole words after a boundary, read from its row once: at most `limit`,
+    /// in odds order, each a single token the tokenizer spells with a space before it and a
+    /// word after ("the", "I'm"), never a piece of a longer word, a control token or
+    /// punctuation. Case variants collapse to the likelier spelling. The row itself is only
+    /// scanned here, off the keystroke; the strip reads `TypingLMSnapshot.topWords`.
+    static func wholeWords(in odds: [Float16], tokenizer: TypingLMTokenizer, limit: Int) -> [TypingLMSnapshot.Word] {
+        guard limit > 0, !odds.isEmpty else { return [] }
+        // A few times the words wanted: the best ids are mostly whole words, but pieces and
+        // punctuation take some, and the concern is only that enough words survive.
+        let pool = limit * 4
+        var best: [(logProb: Float, id: Int32)] = []
+        best.reserveCapacity(pool)
+        for (id, value) in odds.enumerated() {
+            let logProb = Float(value)
+            if best.count == pool, logProb <= best[pool - 1].logProb { continue }
+            let at = best.firstIndex { logProb > $0.logProb } ?? best.count
+            best.insert((logProb, Int32(id)), at: at)
+            if best.count > pool { best.removeLast() }
+        }
+        var words: [TypingLMSnapshot.Word] = []
+        var seen: Set<String> = []
+        words.reserveCapacity(limit)
+        for candidate in best where words.count < limit {
+            guard let text = tokenizer.text(of: candidate.id), text.hasPrefix(" ") else { continue }
+            let word = String(text.dropFirst())
+            guard (1...24).contains(word.count), word.allSatisfy({ $0.isLetter || $0 == "'" }),
+                  word.first?.isLetter == true, word.last?.isLetter == true,
+                  !word.contains("''"), seen.insert(word.lowercased()).inserted else { continue }
+            words.append(.init(text: word, logProb: Double(candidate.logProb)))
+        }
+        return words
+    }
 
     /// ln P(word) in either case of its first letter, from the odds of the one token it is
     /// written as after a space; nil when neither case is a single token that stands for the

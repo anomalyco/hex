@@ -13,6 +13,50 @@ extension AutocorrectEngine {
         return typingLM.snapshot(leftContext: String(before.dropLast(token.count)))
     }
 
+    /// The neural model's next words after `leftContext`, when it may be read there: whole
+    /// words the typing model knows, offered and spelled as a strip's next-word slots spell
+    /// them, likeliest first. Empty decides as without the model (the caller falls back to
+    /// `.hextm` and its own common words).
+    ///
+    /// Every candidate is checked twice over: the typing model must know the word (`index`),
+    /// so a piece or a name the language doesn't have never shows, and the snapshot must have
+    /// single-token odds for the word itself (`logProb` with its rarity), which drops a token
+    /// that mostly begins longer words ("con", "mart") and any word of several tokens.
+    func neuralNextWords(
+        after leftContext: String, previous: String?, model: TypingDecoderModel? = nil, limit: Int = 3
+    ) -> [String] {
+        guard typingLMReadsField, limit > 0, let typingLM,
+              let snapshot = typingLM.snapshot(leftContext: leftContext),
+              let model = model ?? contextModel ?? decoder?.model,
+              model.language == language.rawValue else { return [] }
+        var out: [String] = []
+        for candidate in snapshot.allTopWords where out.count < limit {
+            let word = stripSpelling(of: nextWordCase(candidate.text, model: model))
+            guard !word.isEmpty, word.count <= 24, word.allSatisfy({ $0.isLetter || $0 == "'" }),
+                  let index = model.index(of: word.lowercased()),
+                  snapshot.logProb(of: word, rarity: model.unigramCost(index)) != nil,
+                  mayOffer(word, after: previous),
+                  !out.contains(where: { $0.caseInsensitiveCompare(word) == .orderedSame }) else { continue }
+            out.append(word)
+        }
+        return out
+    }
+
+    /// `word` in the case a next-word slot shows it: a capital that only a sentence's start put
+    /// on a word the typing model spells lowercase ("The" for "the") comes out lowercase, as
+    /// the model's own words do; names and your own words keep theirs. English's "I" and its
+    /// contractions are the one word a sentence's start doesn't explain (and "i" is a word of
+    /// its own in Polish, Italian and Norwegian).
+    private func nextWordCase(_ word: String, model: TypingDecoderModel) -> String {
+        if language.usesEnglishFixes {
+            if word == "I" || word == "i" { return "I" }
+            if word.hasPrefix("i'") { return "I" + word.dropFirst() }
+        }
+        guard word.count > 1, word.first?.isUppercase == true else { return word }
+        let lower = word.lowercased()
+        return model.index(of: lower) != nil ? lower : word
+    }
+
     /// The commonest stem a possessive is offered for (-ln P in the typing model): about the
     /// 20,000 commonest words.
     static let possessiveStemCost = 13.0
