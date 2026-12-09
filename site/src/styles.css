@@ -510,8 +510,16 @@ a {
 .hero__word {
   display: inline-block;
   pointer-events: none;
-  will-change: transform;
   transform-origin: 50% 58%;
+}
+
+/* The show moves the words. Each gets a layer of its own only then: a layer is
+   placed on whole device pixels by the compositor's own rounding, which put a
+   word at rest up to 0.6 px from where the layout has it, and the two gaps
+   beside the key are measured to less than that. */
+.page[data-phase="starting"] .hero__word,
+.page[data-phase="started"] .hero__word {
+  will-change: transform;
 }
 
 h1,
@@ -1631,8 +1639,10 @@ button.download:hover {
 .hero__line {
   --f: clamp(2.65rem, 6.5vw, 5.5rem);
   --k: clamp(0.75rem, calc(var(--f) / 5.5), 1rem);
-  /* App.tsx sets --bal (the balance, in ems) and --line-em for each headline. */
-  --shift: calc(var(--f) * var(--bal, 0));
+  /* From the ink of each half to the key's box, in ems: the same on both sides.
+     App.tsx sets --ink-l and --ink-r (where each half's ink stands against its
+     own box, in ems) and --line-em for each headline. */
+  --gap: 0.26;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
@@ -1670,24 +1680,26 @@ button.download:hover {
 }
 
 /* The key's middle is on the middle of the x-height band, 0.093em under the
-   middle of the line box. Its clear space is 1.5 word spaces a side, measured
-   from the well's edge (0.25 of --k inside the box). */
+   middle of the line box. Its clear space is --gap a side: the column gap
+   (0.103em) and this margin make it. */
 .hero__line .keycap {
   top: calc(var(--f) * 0.093);
   grid-column: 2;
   grid-row: 1;
-  margin: 0 calc(var(--f) * 0.205 - var(--k) * 0.25);
+  margin: 0 calc(var(--f) * (var(--gap) - 0.103));
 }
 
-/* The balance: both halves move left by --shift (the left gap grows, the right
-   gap shrinks), and the two equal tracks then hold exactly the line's ink, so
-   its ends are equally far from the key. */
+/* The clear space is measured from ink, not from the halves' boxes: the left
+   half's last letter passes its box (by --ink-l), so the box stands that much
+   further from the key; the right half's first letter starts inside its box (by
+   --ink-r), so the box stands that much nearer. The key does not move: the two
+   tracks beside it are equal whatever the halves' widths are. */
 .hero__half:first-child {
-  margin-right: var(--shift);
+  margin-right: calc(var(--f) * var(--ink-l, 0));
 }
 
 .hero__half:last-child {
-  margin-left: calc(var(--shift) * -1);
+  margin-left: calc(var(--f) * var(--ink-r, 0) * -1);
 }
 
 /* The show breaks the key and it does not come back. The line then closes to
@@ -1759,7 +1771,6 @@ button.download:hover {
   .hero__line {
     --f: min(2.65rem, calc((100vw - 2.5rem - 2px) / var(--line-em, 7.5)));
     --k: 0.9rem;
-    --shift: 0px;
     grid-template-columns: auto;
     justify-items: center;
     row-gap: 0.5rem;
@@ -1779,16 +1790,20 @@ button.download:hover {
     grid-column: 1;
     grid-row: 1;
     justify-self: center;
+    margin-right: 0;
   }
 
   .hero__half:last-child {
     grid-column: 1;
     grid-row: 3;
     justify-self: center;
+    margin-left: 0;
   }
 
+  /* (The key is as far under the first row's baseline as it is over the top of
+     the second row's capitals: that takes a 250th of an em.) */
   .hero__line .keycap {
-    top: 0;
+    top: calc(var(--f) * -0.004);
     grid-column: 1;
     grid-row: 2;
     margin: 0;

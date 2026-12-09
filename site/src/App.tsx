@@ -5,15 +5,18 @@ import { ANOMALY_NAV } from "./nav"
 import { guessPlatform, refinePlatform, type Platform } from "./platform"
 import { OptionKey, SoundToggle, useShout } from "./Shout"
 
-// The headline: two halves with the key between them. `balance` is half of what
-// the right half's ink is wider than the left's, in ems: the gap on the left of
-// the key grows by it and the gap on the right shrinks by it, so the line's two
-// ends are equally far from the key, which stays on the window's centre line.
+// The headline: two halves with the key between them, which stays on the
+// window's centre line. The two gaps beside the key are equal by ink, so `ink`
+// says where each half's ink stands against its own box there, in ems: how far
+// the last letter of the left half passes its box's right edge (the k of
+// "speak": the headline's negative letter-spacing ends the box short of the
+// letter), and how far inside its box the first letter of the right half
+// starts (the I of "It": its side bearing). Measure both again for new words.
 // `width` is the closed line's width in ems, its stop included; a phone sizes the type to fit it.
 // The halves are written without full stops. When the key has left the line, each half is a short sentence and
 // gets its full stop (and its capital): that is the click's doing (styles.css, Shout.tsx), for any wording.
-type Headline = { left: string[]; right: string[]; balance: number; width: number }
-const HEADLINE: Headline = { left: ["You", "speak"], right: ["It", "appears"], balance: -0.0557, width: 9.2 }
+type Headline = { left: string[]; right: string[]; ink: [left: number, right: number]; width: number }
+const HEADLINE: Headline = { left: ["You", "speak"], right: ["It", "appears"], ink: [0.0455, 0.0776], width: 9.2 }
 
 // What a screen reader says for the h1, in both states: the two sentences.
 const sentence = (words: string[]) => `${words.join(" ").replace(/^./, (c) => c.toUpperCase())}.`
@@ -111,7 +114,7 @@ export default function App() {
                 the key has gone, and the cards take that room. */}
             <div
               className="hero__line"
-              style={{ "--bal": headline.balance, "--line-em": headline.width } as CSSProperties}
+              style={{ "--ink-l": headline.ink[0], "--ink-r": headline.ink[1], "--line-em": headline.width } as CSSProperties}
             >
               <h1 aria-label={`${sentence(headline.left)} ${sentence(headline.right)}`} data-avoid>
                 <Half words={headline.left} from={0} /> <Half words={headline.right} from={headline.left.length} />
