@@ -64,6 +64,9 @@ const RESUME_LEFT: Duration = Duration::from_secs(1);
 /// A hold the capsule never ends (it closed under the pointer) lapses.
 const HOLD_MAX: Duration = Duration::from_secs(120);
 const QUEUE: usize = 64;
+/// How long a quit waits for room to queue its [`Job::Stop`]. The worker
+/// takes it as soon as it finishes the job in hand.
+const STOP_ENQUEUE_WAIT: Duration = Duration::from_millis(50);
 
 // ---------------------------------------------------------------------------
 // What views see.
@@ -387,6 +390,9 @@ pub(super) enum Job {
     /// Wakes `capture-route` when background preparation, delivery, or retry
     /// results are ready.
     Wake,
+    /// Ends `capture-route` for a quit, cancelling a rule still inside its
+    /// Undo countdown instead of sending it.
+    Stop,
 }
 
 /// The running host's route queue, for `hex capture send`, with the
@@ -453,15 +459,36 @@ impl Routes {
         send(&self.jobs, job)
     }
 
-    /// Ends the thread once its queue is empty and every other sender is gone.
+    /// Ends the thread: a [`Job::Stop`] reaches it even though it holds a
+    /// sender of its own queue, which a dropped sender alone never
+    /// disconnects.
     pub(super) fn stop(self, deadline: Instant) {
         let mut global = JOBS.lock().unwrap_or_else(|error| error.into_inner());
         if global.as_ref().is_some_and(|(id, _)| *id == self.id) {
             *global = None;
         }
         drop(global);
+        self.enqueue_stop();
         drop(self.jobs);
         super::join_by(self.thread, deadline, "capture-route");
+    }
+
+    /// Queues the stop without waiting on a full queue: shutdown must not
+    /// stall behind work whose answer is about to be thrown away.
+    fn enqueue_stop(&self) {
+        let give_up = Instant::now() + STOP_ENQUEUE_WAIT;
+        loop {
+            match self.jobs.try_send(Job::Stop) {
+                Ok(()) | Err(TrySendError::Disconnected(_)) => return,
+                Err(TrySendError::Full(_)) if Instant::now() < give_up => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(TrySendError::Full(_)) => {
+                    tracing::warn!("the capture router is behind; leaving it to its deadline");
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -578,6 +605,10 @@ impl Worker {
                 wait
             };
             match jobs.recv_timeout(wait) {
+                Ok(Job::Stop) => {
+                    self.stop();
+                    break;
+                }
                 Ok(job) => self.handle(job),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -604,7 +635,25 @@ impl Worker {
                 reply,
             } => self.handle_send_bundle(&bundle, to, always, reply),
             Job::Wake => {}
+            // `run` ends the loop on `Stop` before it reaches `handle`.
+            Job::Stop => {}
         }
+    }
+
+    /// Ends `capture-route` for a quit. A rule still inside its Undo
+    /// countdown is cancelled here and never sent: quitting must not deliver
+    /// behind the person's back. Dropping the worker's own queue sender lets
+    /// the channel finally disconnect.
+    fn stop(&mut self) {
+        for routed in self
+            .current
+            .iter_mut()
+            .chain(self.older.iter_mut().map(|(routed, _)| routed))
+        {
+            routed.send.cancel_scheduled();
+        }
+        self.pending = None;
+        self.wake = None;
     }
 
     fn drain_async_io(&mut self) {
@@ -2153,6 +2202,145 @@ mod tests {
                 SEND_HOLD,
                 Duration::from_millis(3000),
                 "an auto-send must leave time to react"
+            );
+        }
+
+        /// A capture a saved rule has already answered, still inside its
+        /// `SEND_HOLD` countdown.
+        fn held_send(bundle: &Path) -> Routed {
+            let destination = Destination {
+                session: "ses_board".into(),
+                title: "BOARD".into(),
+                via: "rule".into(),
+                url: None,
+                directory: None,
+            };
+            Routed {
+                bundle: bundle.to_path_buf(),
+                router: router_with(|config| {
+                    config
+                        .apps
+                        .insert("com.example.board".into(), "ses_board".into());
+                }),
+                url: None,
+                app: None,
+                bundle_id: None,
+                rule: None,
+                rule_match: None,
+                pick_key: None,
+                candidates: vec![candidate("ses_board", "BOARD", 0)],
+                answer: RouteAnswer::Rule {
+                    to: RouteDest {
+                        session: "ses_board".into(),
+                        name: "BOARD".into(),
+                        why: "rule".into(),
+                        directory: None,
+                    },
+                    suggested: Vec::new(),
+                    recent: Vec::new(),
+                    site: None,
+                    by: AutoSendBy::Rule,
+                },
+                send: SendState::Scheduled {
+                    destination,
+                    clock: Clock::start(Instant::now()),
+                    saved: None,
+                },
+            }
+        }
+
+        /// A quit cancels the countdown and never delivers it, and the
+        /// worker's own queue sender goes so the channel can disconnect.
+        #[test]
+        fn stopping_cancels_a_held_rule_and_drops_the_workers_queue_sender() {
+            let mut worker = worker(SharedOutcomes::default());
+            let bundle = written("com.example.board");
+            worker.current = Some(held_send(&bundle));
+            let (jobs, _queued) = mpsc::sync_channel(1);
+            worker.wake = Some(jobs);
+            worker.stop();
+            assert!(worker.wake.is_none(), "the worker's own sender is dropped");
+            assert_eq!(
+                worker.current.as_ref().unwrap().send.delivery(),
+                Some(RouteDelivery::TakenBack),
+                "a quit never sends a rule it was holding"
+            );
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
+        }
+
+        /// The regression itself: `capture-route` held a sender of its own
+        /// queue, so dropping `Routes`' sender never disconnected it and every
+        /// quit waited out the two-second shutdown deadline.
+        #[test]
+        fn stopping_the_route_thread_is_quick_and_never_delivers() {
+            static DELIVERED: AtomicBool = AtomicBool::new(false);
+            fn never(_: &Path, _: &str) -> anyhow::Result<scrawl_capture::handoff::Posted> {
+                DELIVERED.store(true, Ordering::Relaxed);
+                Ok(scrawl_capture::handoff::Posted {
+                    message_id: Some("msg_test".into()),
+                    delivery: "queue".into(),
+                    was_idle: None,
+                })
+            }
+
+            let (jobs, queued) = mpsc::sync_channel(QUEUE);
+            let io = AsyncIo::start(jobs.clone()).expect("capture-deliver");
+            let bundle = written("com.example.board");
+            let mut routed = held_send(&bundle);
+            if let Some(clock) = routed.send.clock_mut() {
+                clock.expire_at(Instant::now() + Duration::from_millis(120));
+            }
+            let mut worker = Worker {
+                forward: never,
+                ..Worker::live(SharedOutcomes::default(), jobs.clone(), io)
+            };
+            worker.current = Some(routed);
+
+            let started = Instant::now();
+            let running = thread::spawn(move || worker.run(&queued));
+            // The rule is still held when the quit arrives.
+            thread::sleep(Duration::from_millis(20));
+            assert!(send(&jobs, Job::Stop), "the stop is queued");
+
+            while !running.is_finished() && started.elapsed() < Duration::from_secs(2) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(running.is_finished(), "capture-route never stopped");
+            running.join().expect("capture-route");
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(250),
+                "capture-route took {elapsed:?} to stop"
+            );
+            // Past the countdown it was holding: nothing may have gone out.
+            thread::sleep(Duration::from_millis(160));
+            assert!(
+                !DELIVERED.load(Ordering::Relaxed),
+                "a quit delivered a held rule"
+            );
+            assert!(
+                !send(&jobs, Job::Wake),
+                "the queue is closed with the thread"
+            );
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
+        }
+
+        /// `Routes` starts and stops at once rather than sitting out the
+        /// shutdown deadline it is given.
+        #[test]
+        fn stopping_routes_does_not_wait_out_the_shutdown_deadline() {
+            let routes = Routes::start(SharedOutcomes::default()).expect("capture-route");
+            let jobs = routes.jobs();
+            let started = Instant::now();
+            routes.stop(Instant::now() + Duration::from_secs(2));
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(250),
+                "capture-route took {elapsed:?} to stop"
+            );
+            assert!(
+                !send(&jobs, Job::Wake),
+                "an outstanding sender sees the queue close"
             );
         }
 
