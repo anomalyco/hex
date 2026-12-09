@@ -51,6 +51,7 @@ pub(crate) mod spoken_symbols;
 pub(crate) mod stop_phrase;
 mod streaming_resampler;
 pub(crate) mod style;
+pub(crate) mod tech_words;
 pub(crate) mod text_replacements;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod vocabulary;

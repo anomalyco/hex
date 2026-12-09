@@ -72,6 +72,9 @@ struct DictationLabs {
     /// Labs › Paste short dictations fast: a mode's word cutoff
     /// applies.
     skip_short_rewrites: bool,
+    /// Labs › Tech terms: spoken letters and listed tech words take their
+    /// standard spelling in English dictations.
+    tech_words: bool,
 }
 
 impl DictationLabs {
@@ -84,6 +87,7 @@ impl DictationLabs {
             clean_up_what_i_say: crate::app_settings::clean_up_what_i_say(),
             dictation_style: crate::labs::dictation_style(),
             skip_short_rewrites: crate::labs::skip_short_rewrites(),
+            tech_words: crate::labs::tech_words(),
         }
     }
 }
@@ -587,6 +591,19 @@ impl Profiles {
         // corrections and any rewrite and before the transformations.
         let is_dictation = style_dictation && source == Source::Dictation;
         let style = labs.dictation_style.filter(|_| is_dictation);
+        // Labs › Tech terms spells the final text's tech words, with the
+        // vocabulary's own spellings first.
+        let tech_terms: Option<Vec<String>> = (labs.tech_words && source == Source::Dictation)
+            .then(|| {
+                crate::dictation::vocabulary::merged(
+                    &profile.vocabulary,
+                    &crate::dictation::vocabulary::entries(),
+                )
+                .into_iter()
+                .map(|entry| entry.term)
+                .collect()
+            });
+        let tech_terms = tech_terms.as_deref();
         // A transcript of numbers alone has nothing to rewrite; a model only
         // turns it into digits and re-punctuates it (#949). The neutral pass
         // and Labs › Clean up with Apple Intelligence skip those too.
@@ -602,7 +619,7 @@ impl Profiles {
             source,
             &profile.transformations,
         ) {
-            return with_style(processed, style, is_dictation, language);
+            return with_style(processed, style, is_dictation, language, tech_terms);
         }
         // Labs › Rewrite by voice: heard speech may carry a spoken instruction
         // that replaces the mode's rewrite with one request of its own.
@@ -616,6 +633,7 @@ impl Profiles {
                 style,
                 is_dictation,
                 language,
+                tech_terms,
             );
         }
         // Labs › Clean up what I say: the tagger takes the ums, repeats, and
@@ -670,6 +688,7 @@ impl Profiles {
                 style.filter(|_| !outcome.rewritten),
                 is_dictation,
                 language,
+                tech_terms,
             );
         }
         if profile.ai_enabled && numbers_only {
@@ -721,6 +740,7 @@ impl Profiles {
                 style,
                 is_dictation,
                 language,
+                tech_terms,
             );
         }
         let prompt = prompt(
@@ -767,6 +787,7 @@ impl Profiles {
             style,
             is_dictation,
             language,
+            tech_terms,
         )
     }
 }
@@ -776,9 +797,17 @@ fn with_style(
     style: Option<DictationStyle>,
     is_dictation: bool,
     language: &str,
+    tech_terms: Option<&[String]>,
 ) -> Processed {
     processed.text =
         crate::dictation::style::format_dictation(&processed.text, style, is_dictation, language);
+    // Verbatim keeps the model's words exactly as heard.
+    if let Some(terms) = tech_terms
+        && style != Some(DictationStyle::Verbatim)
+    {
+        processed.text =
+            crate::dictation::tech_words::apply_if(&processed.text, language, true, terms);
+    }
     processed
 }
 
@@ -2013,6 +2042,36 @@ mod tests {
     }
 
     #[test]
+    fn tech_terms_spell_the_final_text_unless_verbatim() {
+        let processed = |_: ()| Processed {
+            text: "open a p r for the api".into(),
+            nothing: false,
+            observation: None,
+            transformations: Vec::new(),
+        };
+        let terms: &[String] = &[];
+        assert_eq!(
+            with_style(processed(()), None, true, "en", Some(terms)).text,
+            "open a PR for the API"
+        );
+        assert_eq!(
+            with_style(processed(()), None, true, "en", None).text,
+            "open a p r for the api"
+        );
+        assert_eq!(
+            with_style(
+                processed(()),
+                Some(DictationStyle::Verbatim),
+                true,
+                "en",
+                Some(terms)
+            )
+            .text,
+            "open a p r for the api"
+        );
+    }
+
+    #[test]
     fn typed_text_skips_the_dictation_only_labs() {
         let labs = DictationLabs {
             spoken_formatting: true,
@@ -2021,6 +2080,7 @@ mod tests {
             clean_up_what_i_say: false,
             dictation_style: None,
             skip_short_rewrites: false,
+            tech_words: true,
         };
         let speech = "um first new line done comma thanks";
         let dictated = prepare_transcript(speech, "en", Source::Dictation, labs);

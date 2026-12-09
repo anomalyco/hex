@@ -184,6 +184,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Say \"new line\", \"new paragraph\", \"open quote\", or \"close quote\" to insert line breaks and quotation marks", "Satır sonu ve tırnak işareti eklemek için “new line”, “new paragraph”, “open quote” veya “close quote” deyin"),
     ("Spoken symbols", "Sesli simgeler"),
     ("Say \"comma\", \"colon\", \"hashtag\", \"underscore\", or \"slash\" to insert the symbol joined to its words", "Simgeyi kelimelerine bitişik eklemek için “comma”, “colon”, “hashtag”, “underscore” veya “slash” deyin"),
+    ("Tech terms", "Teknik terimler"),
+    ("Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub", "İngilizce dikte edilen metinlerde yaygın teknik terimleri standart biçimde yazar: a p i gibi tek tek söylenen harfler API, github ise GitHub olur"),
     ("Remove filler words", "Dolgu kelimelerini kaldır"),
     ("Remove filler words such as um and uh from dictations, without an AI model", "Diktelerden um ve uh gibi dolgu kelimelerini yapay zekâ modeli olmadan kaldırır"),
     ("Clean up with Apple Intelligence", "Apple Intelligence ile temizle"),
