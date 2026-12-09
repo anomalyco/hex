@@ -643,7 +643,7 @@ fn load(directory: &Path, id: &str, in_progress: bool) -> Result<Meeting> {
     } else {
         recovered_status(manifest.status, false, final_ready)
     };
-    let mut warnings = Vec::new();
+    let mut warnings = manifest.warnings.clone();
     let (source, mut entries) = if final_ready {
         (
             TranscriptSource::Final,

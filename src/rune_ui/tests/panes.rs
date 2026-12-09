@@ -1389,12 +1389,64 @@ fn meetings_switch_between_recordings_and_settings() {
 #[test]
 fn a_meeting_recording_error_can_be_dismissed() {
     let mut rt = runtime("meetings", true, PANE_SIZE);
-    rt.state.meetings.runtime_error = Some("Browser call: Access is denied.".into());
+    crate::rune_ui::meeting_failed(
+        &mut rt.state,
+        crate::rune_ui::MeetingFailureKind::Recording,
+        "Browser call: Access is denied.".into(),
+    );
     refresh(&mut rt);
     assert!(rt.find("meeting-runtime-error").is_some());
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|text| text == "Meeting could not be recorded.")
+    );
     tap(&mut rt, "meeting-runtime-error/dismiss");
     assert_eq!(rt.state.meetings.runtime_error, None);
     assert!(rt.find("meeting-runtime-error").is_none());
+}
+
+#[test]
+fn meeting_failure_headlines_distinguish_recording_from_transcription() {
+    let mut rt = runtime("meetings", true, PANE_SIZE);
+    crate::rune_ui::meeting_failed(
+        &mut rt.state,
+        crate::rune_ui::MeetingFailureKind::Transcription,
+        "Design sync: transcription failed: output truncated".into(),
+    );
+    refresh(&mut rt);
+    let shown = texts(&rt);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "Meeting could not be transcribed. Your audio is saved."),
+        "{shown:?}"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|text| text == "Meeting could not be recorded."),
+        "{shown:?}"
+    );
+
+    let mut rt = runtime("meetings-failed", true, PANE_SIZE);
+    let failed = rt
+        .state
+        .meetings
+        .meetings
+        .iter_mut()
+        .find(|m| m.id == "preview-failed")
+        .unwrap();
+    failed.has_saved_audio = true;
+    refresh(&mut rt);
+    let shown = texts(&rt);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text == "Meeting could not be transcribed. Your audio is saved."),
+        "{shown:?}"
+    );
+    assert!(!shown.iter().any(|text| text == "Recording failed."));
 }
 
 #[test]

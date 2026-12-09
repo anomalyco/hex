@@ -18,6 +18,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
+#[cfg(debug_assertions)]
 use hound::WavReader;
 use serde::{Deserialize, Serialize};
 
@@ -169,6 +170,16 @@ impl TrackTranscript {
 
     fn accept(&mut self, chunk: &Chunk, transcript: Transcript) {
         self.accept_bounded(chunk, transcript, None);
+    }
+
+    /// Advances past a chunk that failed to transcribe without dropping words
+    /// already captured from the previous chunk's overlap.
+    pub(super) fn skip(&mut self, chunk: &Chunk) {
+        self.finish();
+        let chunk_ms = self.origin_ms + samples_ms(chunk.start);
+        let duration_ms = samples_ms(chunk.samples.len());
+        let next_seam = chunk_ms + duration_ms - samples_ms(chunk.tail) / 2;
+        self.settled_ms = self.settled_ms.max(next_seam);
     }
 
     pub(super) fn accept_bounded(
@@ -632,8 +643,6 @@ impl ChunkModel {
     /// Fails with the chunk's own transcription error. A chunk without
     /// detected speech returns an empty transcript without the model.
     fn transcribe(&mut self, samples: &[f32]) -> Result<Chunked> {
-        // Quitting drops the dictation engine; a model loaded now would
-        // outlast the drain.
         if crate::desktop::process_exit::quitting() {
             return Ok(Chunked::Unavailable(eyre!("Hex is quitting")));
         }
@@ -641,6 +650,19 @@ impl ChunkModel {
             ChunkSpeech::Silent => return Ok(Chunked::Done(SpokenTranscript::default())),
             ChunkSpeech::Audible(bounds) => bounds,
         };
+        self.transcribe_audible(samples, speech_bounds)
+    }
+
+    fn transcribe_audible(
+        &mut self,
+        samples: &[f32],
+        speech_bounds: Option<(u64, u64)>,
+    ) -> Result<Chunked> {
+        // Quitting drops the dictation engine; a model loaded now would
+        // outlast the drain.
+        if crate::desktop::process_exit::quitting() {
+            return Ok(Chunked::Unavailable(eyre!("Hex is quitting")));
+        }
         let engine = crate::transcription::engine::TranscriptionEngine::shared();
         if let Some(engine) = &engine
             && let Some(result) = Self::transcribe_shared(engine, samples, speech_bounds)
@@ -726,14 +748,30 @@ impl ChunkModel {
         }
     }
 
-    /// Transcribes `samples`, waiting out dictation as often as it preempts.
-    fn transcribe_blocking(&mut self, samples: &[f32]) -> Result<SpokenTranscript> {
+    /// Transcribes `chunk`, waiting out dictation as often as it preempts,
+    /// distinguishing silent chunks, single-chunk decode errors, and fatal
+    /// model/quit failures.
+    fn transcribe_blocking_chunk(&mut self, chunk: &Chunk) -> FinalChunk {
+        if chunk.is_silent() {
+            return FinalChunk::Silent;
+        }
+        if crate::desktop::process_exit::quitting() {
+            return FinalChunk::Fatal(eyre!("Hex is quitting"));
+        }
+        let speech_bounds = match speech_bounds(&chunk.samples) {
+            ChunkSpeech::Silent => return FinalChunk::Silent,
+            ChunkSpeech::Audible(bounds) => bounds,
+        };
         loop {
             wait_for_dictation();
-            match self.transcribe(samples)? {
-                Chunked::Done(spoken) => return Ok(spoken),
-                Chunked::Preempted => thread::sleep(PREEMPTED_RETRY),
-                Chunked::Unavailable(error) => return Err(error),
+            match self.transcribe_audible(&chunk.samples, speech_bounds) {
+                Ok(Chunked::Done(spoken)) => return FinalChunk::Done(spoken),
+                Ok(Chunked::Preempted) => thread::sleep(PREEMPTED_RETRY),
+                Ok(Chunked::Unavailable(error)) => return FinalChunk::Fatal(error),
+                Err(error) if crate::desktop::process_exit::quitting() => {
+                    return FinalChunk::Fatal(error);
+                }
+                Err(error) => return FinalChunk::Failed(error),
             }
         }
     }
@@ -801,6 +839,8 @@ struct RollingTrack {
     /// Untranscribed 16 kHz samples queued for this track.
     pending: usize,
     failed: bool,
+    consecutive_failures: usize,
+    skipped_chunks: usize,
 }
 
 impl RollingTrack {
@@ -1060,155 +1100,16 @@ fn rolling_view(
     rolling_view_timed(tracks, system_advancing, microphone_shown_ms, envelope).0
 }
 
+mod finalize;
+use finalize::FinalChunk;
+#[cfg(test)]
+pub(super) use finalize::transcribe;
+pub(super) use finalize::transcribe_timed;
+#[cfg(test)]
+use finalize::{transcribe_file, transcribe_tracks_with};
+
 mod reader;
 pub use reader::TranscriptReader;
-
-/// Produces the final transcript, using complete rolling tracks and
-/// streaming any remaining track from its WAV. Returns the joined entries and
-/// the number of echo utterances removed.
-#[cfg(test)]
-pub(super) fn transcribe(
-    directory: &Path,
-    manifest: &MeetingManifest,
-    selection: &TranscriptionSelection,
-    rolling: Option<RollingOutcome>,
-) -> Result<(Vec<TranscriptEntry>, u64)> {
-    let (entries, _, dropped) = transcribe_timed(directory, manifest, selection, rolling)?;
-    Ok((entries, dropped))
-}
-
-pub(super) fn transcribe_timed(
-    directory: &Path,
-    manifest: &MeetingManifest,
-    selection: &TranscriptionSelection,
-    rolling: Option<RollingOutcome>,
-) -> Result<(Vec<TranscriptEntry>, Vec<Vec<WordTiming>>, u64)> {
-    crate::transcription::background_priority::deprioritize_background_thread();
-    let (mut rolled, mut envelope, mut model) = match rolling {
-        Some(outcome) => (outcome.tracks, outcome.envelope, outcome.model),
-        None => (
-            [None, None],
-            EchoEnvelope::default(),
-            ChunkModel::new(selection.clone()),
-        ),
-    };
-    let origin_ms = [
-        manifest.system.first_arrival_us,
-        manifest.microphone.first_arrival_us,
-    ]
-    .into_iter()
-    .flatten()
-    .min()
-    .unwrap_or_default()
-        / 1_000;
-    let mut tracks = Vec::new();
-    let mut progress = progress::Run::begin(directory, manifest, &rolled);
-    for (source, track) in [
-        (MeetingSource::System, &manifest.system),
-        (MeetingSource::Microphone, &manifest.microphone),
-    ] {
-        let track_origin_ms = track.first_arrival_us.unwrap_or_default() / 1_000;
-        let transcript = match rolled[source_index(source)].take() {
-            Some(transcript) => transcript,
-            None if track.samples == 0 => TrackTranscript::new(source, track_origin_ms),
-            None => {
-                envelope.clear(source);
-                let transcript = transcribe_file_at(
-                    |chunk| progress.after(chunk, model.transcribe_blocking(&chunk.samples)),
-                    &directory.join(&track.file),
-                    TrackTranscript::new(source, track_origin_ms),
-                    track_origin_ms.saturating_sub(origin_ms),
-                    &mut envelope,
-                )?;
-                progress.track_done(&directory.join(&track.file));
-                transcript
-            }
-        };
-        tracks.push(transcript);
-    }
-    let pairs = tracks
-        .into_iter()
-        .flat_map(|mut track| {
-            let mut words = std::mem::take(&mut track.entry_words).into_iter();
-            track
-                .entries
-                .into_iter()
-                .map(move |entry| (entry, words.next().unwrap_or_default()))
-        })
-        .collect();
-    Ok(join_timed_entries(pairs, origin_ms, &envelope))
-}
-
-/// Transcribes a track's WAV into `transcript`, a new one.
-#[cfg(test)]
-fn transcribe_file(
-    transcribe: impl FnMut(&Chunk) -> Result<SpokenTranscript>,
-    path: &Path,
-    transcript: TrackTranscript,
-    envelope: &mut EchoEnvelope,
-) -> Result<TrackTranscript> {
-    transcribe_file_at(transcribe, path, transcript, 0, envelope)
-}
-
-fn transcribe_file_at(
-    mut transcribe: impl FnMut(&Chunk) -> Result<SpokenTranscript>,
-    path: &Path,
-    mut transcript: TrackTranscript,
-    track_offset_ms: u64,
-    envelope: &mut EchoEnvelope,
-) -> Result<TrackTranscript> {
-    let (source, origin_ms) = (transcript.source, transcript.origin_ms);
-    let mut reader =
-        WavReader::open(path).wrap_err_with(|| format!("could not read {}", path.display()))?;
-    if reader.duration() == 0 {
-        return Ok(transcript);
-    }
-    let source_rate = reader.spec().sample_rate;
-    let mut resampler = StreamingResampler::new(source_rate).map_err(|error| eyre!(error))?;
-    let mut chunker = Chunker::new(source);
-    if source == MeetingSource::System
-        && let Some(directory) = path.parent()
-    {
-        for at_ms in super::speakers::floor_transitions(directory) {
-            if let Some(track_ms) = at_ms.checked_sub(track_offset_ms) {
-                chunker.note_floor_handoff(ms_samples(track_ms));
-            }
-        }
-    }
-    let mut samples = reader.samples::<f32>();
-    let mut block = Vec::with_capacity(source_rate as usize);
-    let mut fed = 0;
-    let mut transcribe_chunk = |chunk: Chunk, transcript: &mut TrackTranscript| -> Result<()> {
-        let result = transcribe(&chunk)?;
-        transcript.accept_bounded(&chunk, result.transcript, result.speech_bounds);
-        Ok(())
-    };
-    loop {
-        block.clear();
-        for sample in samples.by_ref().take(source_rate as usize) {
-            block.push(sample?);
-        }
-        if block.is_empty() {
-            break;
-        }
-        let samples = resampler.push(&block);
-        envelope.push(source, origin_ms + samples_ms(fed), &samples, RATE as u32);
-        fed += samples.len();
-        for chunk in chunker.push(&samples) {
-            transcribe_chunk(chunk, &mut transcript)?;
-        }
-    }
-    let tail = resampler.finish();
-    envelope.push(source, origin_ms + samples_ms(fed), &tail, RATE as u32);
-    for chunk in chunker.push(&tail) {
-        transcribe_chunk(chunk, &mut transcript)?;
-    }
-    if let Some(chunk) = chunker.finish() {
-        transcribe_chunk(chunk, &mut transcript)?;
-    }
-    transcript.finish();
-    Ok(transcript)
-}
 
 /// Debug CLI `hex meeting echo <dir>`: replays a recording's tracks and
 /// reports how many microphone lines echo suppression keeps, before (words
@@ -1642,6 +1543,8 @@ mod tests {
             next_position: 0,
             pending: 0,
             failed: false,
+            consecutive_failures: 0,
+            skipped_chunks: 0,
         }
     }
 
@@ -3592,6 +3495,106 @@ mod tests {
             .map(|c| (c.start, c.start + c.samples.len(), c.overlap, c.tail))
             .collect();
         assert_eq!(rebuilt_spans, live_spans);
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn finalization_skips_one_bad_chunk_with_warning_and_fails_only_if_all_speech_fails() {
+        let directory = std::env::temp_dir().join(format!(
+            "hex-finalize-resilience-{}-{}",
+            std::process::id(),
+            crate::desktop::events::now_ms()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+
+        let audio = speech(36);
+        let wav_path = directory.join("system.wav");
+        let mut writer = hound::WavWriter::create(
+            &wav_path,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: RATE as u32,
+                bits_per_sample: 32,
+                sample_format: hound::SampleFormat::Float,
+            },
+        )
+        .unwrap();
+        for &sample in &audio {
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+
+        let mut m = manifest();
+        m.system.samples = audio.len() as u64;
+        m.system.sample_rate = Some(RATE as u32);
+        m.system.first_arrival_us = Some(0);
+        m.microphone.samples = 0;
+
+        // One chunk fails out of 3: completes with remaining entries + warning.
+        let mut index = 0_usize;
+        let progress = progress::Run::begin(&directory, &m, &[None, None]);
+        let outcome = transcribe_tracks_with(
+            &directory,
+            &m,
+            [None, None],
+            EchoEnvelope::default(),
+            progress,
+            |_chunk| {
+                index += 1;
+                if index == 2 {
+                    let err = Err::<(), _>(eyre!("512-token cap"))
+                        .wrap_err("transcription failed")
+                        .unwrap_err();
+                    FinalChunk::Failed(err)
+                } else {
+                    FinalChunk::Done(SpokenTranscript::from(Transcript {
+                        text: format!("Chunk {index}."),
+                        ..Default::default()
+                    }))
+                }
+            },
+        )
+        .expect("a single failing chunk must not fail the entire meeting");
+        assert!(index >= 3, "expected at least 3 chunks, got {index}");
+        assert_eq!(outcome.entries.len(), index - 1);
+        assert_eq!(outcome.warnings.len(), 1);
+        assert!(
+            outcome.warnings[0].contains("skipped 1 system audio chunk")
+                && outcome.warnings[0].contains("512-token cap"),
+            "{:?}",
+            outcome.warnings
+        );
+
+        // Silent chunks + all speech chunks failing must return Err with root cause.
+        let mut step = 0_usize;
+        let progress = progress::Run::begin(&directory, &m, &[None, None]);
+        let all_failed = transcribe_tracks_with(
+            &directory,
+            &m,
+            [None, None],
+            EchoEnvelope::default(),
+            progress,
+            |_chunk| {
+                step += 1;
+                if step == 1 {
+                    FinalChunk::Silent
+                } else {
+                    let err = Err::<(), _>(eyre!("backend crashed"))
+                        .wrap_err("transcription failed")
+                        .unwrap_err();
+                    FinalChunk::Failed(err)
+                }
+            },
+        );
+        let err = all_failed
+            .err()
+            .expect("all speech chunks failing must fail");
+        let full = format!("{err:#}");
+        assert!(
+            full.contains("transcription failed") && full.contains("backend crashed"),
+            "{full}"
+        );
 
         fs::remove_dir_all(directory).unwrap();
     }

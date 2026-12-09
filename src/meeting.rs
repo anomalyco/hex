@@ -317,6 +317,10 @@ pub struct MeetingManifest {
     /// `speaker` is an id in this table. Empty unless something named one.
     #[serde(default, skip_serializing_if = "Speakers::is_empty")]
     pub speakers: Speakers,
+    /// Non-fatal warnings recorded during final transcription, such as
+    /// skipped chunks that could not be decoded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl MeetingManifest {
@@ -527,6 +531,7 @@ pub fn record(
         audio_removed_at_ms: None,
         imported: false,
         speakers: Speakers::default(),
+        warnings: Vec::new(),
     };
     set_title_source(&mut manifest, title_source);
     write_manifest(&meeting_dir, &manifest)?;
@@ -712,7 +717,7 @@ pub fn record(
             Err(error) => {
                 keep_rename(&meeting_dir, &mut manifest);
                 manifest.status = MeetingStatus::Failed;
-                manifest.error = Some(error.to_string());
+                manifest.error = Some(format!("{error:#}"));
                 write_manifest(&meeting_dir, &manifest)?;
                 return Err(error);
             }
@@ -826,13 +831,17 @@ fn persist_meeting_failure(directory: &Path, error: &color_eyre::Report) {
         if manifest.status != MeetingStatus::Complete {
             manifest.status = MeetingStatus::Failed;
             stamp_ended(&mut manifest, now_ms());
-            manifest.error = Some(error.to_string());
+            manifest.error = Some(format!("{error:#}"));
             write_manifest(directory, &manifest)?;
         }
         Ok(())
     })();
     if let Err(persist_error) = result {
-        tracing::error!(%persist_error, %error, "could not persist meeting failure");
+        tracing::error!(
+            %persist_error,
+            error = %format!("{error:#}"),
+            "could not persist meeting failure"
+        );
     }
 }
 
@@ -895,12 +904,17 @@ fn transcribe(
     selection: &crate::transcription::models::TranscriptionSelection,
     rolling: Option<transcript::RollingOutcome>,
 ) -> Result<()> {
-    let (transcript, entry_words, echo_suppressed) =
-        transcript::transcribe_timed(directory, manifest, selection, rolling)?;
-    manifest.echo_suppressed_utterances = echo_suppressed;
+    let final_transcript = transcript::transcribe_timed(directory, manifest, selection, rolling)?;
+    manifest.echo_suppressed_utterances = final_transcript.echo_suppressed;
+    manifest.warnings = final_transcript.warnings;
     // Labs › Speaker names: the lines and the manifest's table, from what
     // the speaker reader saved beside the recording.
-    let transcript = speakers::name_transcript_timed(directory, manifest, transcript, &entry_words);
+    let transcript = speakers::name_transcript_timed(
+        directory,
+        manifest,
+        final_transcript.entries,
+        &final_transcript.words,
+    );
     // Transcription takes a while; the headings use a rename made meanwhile.
     keep_rename(directory, manifest);
     publish_transcript_files(directory, manifest, &transcript)?;
@@ -917,8 +931,8 @@ fn transcribe(
             manifest.export_path = Some(path);
         }
         Err(error) => {
-            tracing::warn!(%error, "could not publish meeting Markdown");
-            manifest.export_error = Some(error.to_string());
+            tracing::warn!(error = %format!("{error:#}"), "could not publish meeting Markdown");
+            manifest.export_error = Some(format!("{error:#}"));
         }
     }
     let _ = fs::remove_file(directory.join(FINAL_PENDING_FILE));
@@ -1246,7 +1260,7 @@ pub fn transcribe_meeting(id: &str) -> Result<MeetingManifest> {
         }
         Err(error) => {
             manifest.status = MeetingStatus::Failed;
-            manifest.error = Some(error.to_string());
+            manifest.error = Some(format!("{error:#}"));
             write_manifest(&directory, &manifest)?;
             Err(error)
         }

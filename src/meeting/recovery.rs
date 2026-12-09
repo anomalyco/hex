@@ -647,6 +647,7 @@ mod tests {
             audio_removed_at_ms: None,
             imported: false,
             speakers: Default::default(),
+            warnings: Vec::new(),
         }
     }
 

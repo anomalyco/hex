@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Instant;
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
-use transcribe_cpp::{Backend, Model, ModelOptions, RunOptions, TimestampKind, Transcript};
+use transcribe_cpp::{Backend, Model, ModelOptions, RunOptions, TimestampKind};
 
 use crate::continuation::InputActivity;
 use crate::dictation::context::ContextSnapshot;
@@ -1347,10 +1347,12 @@ impl Parakeet {
         crate::transcription::gguf_session::timestamp_level(self.options.timestamps)
     }
 
-    pub fn transcribe_segments(&mut self, samples: &[f32]) -> Result<Transcript> {
+    pub fn transcribe_segments(
+        &mut self,
+        samples: &[f32],
+    ) -> Result<crate::transcription::transcript::Transcript> {
         self.session
-            .run(samples, &self.options)
-            .wrap_err("transcription failed")
+            .transcribe_chunked_timed(samples, &self.options, self.max_audio_samples)
     }
 }
 

@@ -77,6 +77,7 @@ impl MeetingsPane {
                 reveal: crate::meeting::RevealTarget::Folder(preview_folder(id)),
                 folder: preview_folder(id),
                 error: None,
+                has_saved_audio: false,
                 export_error: None,
                 notes_error: None,
                 live_error: None,

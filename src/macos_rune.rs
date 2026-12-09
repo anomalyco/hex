@@ -386,10 +386,11 @@ pub fn run(shutdown: &'static AtomicBool, listener: ListenerConfig, hidden: bool
                 controller_command_receiver,
                 meeting_request_receiver,
             ) {
-                tracing::error!(%error, "meeting controller stopped");
+                let detail = format!("{error:#}");
+                tracing::error!(error = %detail, "meeting controller stopped");
                 let _ = controller_events_sender.send(ControllerEvent::Failed {
                     title: "Meeting detection stopped".into(),
-                    error: error.to_string(),
+                    error: detail,
                 });
             }
         })?;
@@ -1294,11 +1295,16 @@ impl Pump {
             }
             ControllerEvent::NotesProgress(_) | ControllerEvent::NotesFinished(_) => {}
             ControllerEvent::Failed { title, error } => {
-                tracing::error!(%title, %error, "meeting failed");
+                let kind = if matches!(self.meeting_state, MeetingMenuState::Transcribing { .. }) {
+                    crate::rune_ui::MeetingFailureKind::Transcription
+                } else {
+                    crate::rune_ui::MeetingFailureKind::Recording
+                };
+                tracing::error!(%title, %error, ?kind, "meeting failed");
                 self.meeting_state = MeetingMenuState::Idle;
                 let message = format!("{title}: {error}");
                 self.window
-                    .update(move |ui, _| crate::rune_ui::meeting_failed(ui, message));
+                    .update(move |ui, _| crate::rune_ui::meeting_failed(ui, kind, message));
                 show(&self.window, Destination::Meetings(None));
             }
             ControllerEvent::ImportFailed { error } => {
