@@ -1560,7 +1560,11 @@ button.download:hover {
    the width under its box's top), a two-line h1, its paragraph (--m-lines
    lines) and its button. public/meetings/style.css has the same lengths. */
 .page {
-  --head-box: clamp(13rem, min(54vw, 46.5vh), 26rem);
+  /* The head's room is what the row under the header is sized by; the head is
+     nine tenths of it, from the same top, so a tenth of the head's height is
+     air between it and the headline. */
+  --head-room: clamp(13rem, min(54vw, 46.5vh), 26rem);
+  --head-box: calc(var(--head-room) * 0.9);
   --stage: max(34rem, 100vh);
   --m-bean: clamp(9rem, min(30vw, 34vh), 19rem);
   --m-lines: 2;
@@ -1571,7 +1575,7 @@ button.download:hover {
   --head-ink-top: calc(0.75rem + (var(--stage) - var(--m-copy)) / 2 + var(--m-bean) * 0.0892);
   /* From the foot of the header (its padding and its 2rem row) to the head's ink. */
   --head-top: calc(var(--head-ink-top) - clamp(1.5rem, 4vh, 2.75rem) - 2rem);
-  grid-template-rows: auto calc(var(--head-top) + var(--head-box) * 0.625) auto;
+  grid-template-rows: auto calc(var(--head-top) + var(--head-room) * 0.625) auto;
   align-content: start;
 }
 
