@@ -1489,6 +1489,7 @@ mod tests {
             raw: None,
             extra: std::array::from_fn(|_| None),
             caps_lock: DictationHotkey::new(base, false, RuntimeHotkey::default()),
+            caps_lock_enabled: false,
             active: None,
             suspended: false,
         };
@@ -1538,6 +1539,7 @@ mod tests {
             raw: None,
             extra: std::array::from_fn(|_| None),
             caps_lock: DictationHotkey::new(base, false, RuntimeHotkey::default()),
+            caps_lock_enabled: false,
             active: None,
             suspended: false,
         };
@@ -1798,6 +1800,7 @@ mod tests {
             raw: None,
             extra: std::array::from_fn(|_| None),
             caps_lock,
+            caps_lock_enabled: true,
             active: None,
             suspended: false,
         }

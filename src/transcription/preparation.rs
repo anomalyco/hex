@@ -226,12 +226,38 @@ fn prepare_selection(
         // macOS warms the model to prove it loads. Windows and Linux load it
         // once, when the listener restarts with the new selection.
         #[cfg(target_os = "macos")]
-        crate::transcription::Transcriber::load_selection(selection).map(drop)?;
+        warm_macos(selection)?;
         check_canceled()
     })()
     // The chain reaches the controller's warning and the row's reason, so a
     // failed prewarm names its cause instead of only "could not prewarm".
     .map_err(|error| format!("{error:#}"))
+}
+
+/// Proves `selection` loads on macOS, warming the model the dictation engine
+/// keeps. One thread owns the dictation model, so preparation asks the
+/// running engine to activate the selection instead of loading a second copy
+/// the listener would immediately replace; the listener's later reload finds
+/// that model already active. Without a running engine (a launch that has not
+/// started the listener yet) the isolated load stands alone.
+#[cfg(target_os = "macos")]
+fn warm_macos(selection: &TranscriptionSelection) -> color_eyre::Result<()> {
+    let Some(engine) = crate::transcription::engine::TranscriptionEngine::shared() else {
+        crate::transcription::Transcriber::load_selection(selection).map(drop)?;
+        return Ok(());
+    };
+    let loaded = engine
+        .run_and_wait({
+            let selection = selection.clone();
+            move |model| {
+                model
+                    .activate(&selection)
+                    .map(drop)
+                    .map_err(|error| format!("{error:#}"))
+            }
+        })
+        .map_err(|error| color_eyre::eyre::eyre!("{error:#}"))?;
+    loaded.map_err(|error| color_eyre::eyre::eyre!(error))
 }
 
 #[cfg(test)]

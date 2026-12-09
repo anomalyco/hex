@@ -2158,6 +2158,42 @@ fn blocked_modifier_recovery_requires_a_fully_neutral_keyboard() {
 }
 
 #[test]
+fn routine_stale_key_recovery_is_an_idle_repair_of_another_shortcuts_keys() {
+    let now = capture_time();
+    // The dictation machine binds Option only: Tab is another app's key.
+    let idle = test_hotkey(false, now);
+    assert!(idle.routine_recovery(false, false, &[48]));
+    assert!(
+        !idle.routine_recovery(true, false, &[48]),
+        "a repair while a capture is locked stays a warning"
+    );
+    assert!(
+        !idle.routine_recovery(false, true, &[48]),
+        "a latched modifier stays a warning"
+    );
+
+    let mut dirty = test_hotkey(false, now);
+    dirty.state = State::Dirty;
+    assert!(
+        !dirty.routine_recovery(false, false, &[48]),
+        "a press still in flight stays a warning"
+    );
+
+    // A key-bound machine's own trigger left behind is a stuck shortcut.
+    let keyed = DictationHotkey::with_binding(
+        false,
+        now,
+        false,
+        RuntimeHotkey {
+            modifiers: crate::app_settings::HotkeyModifiers::default(),
+            key_code: Some(48),
+        },
+    );
+    assert!(!keyed.routine_recovery(false, false, &[48]));
+    assert!(keyed.routine_recovery(false, false, &[49]));
+}
+
+#[test]
 fn stale_key_recovery_does_not_reinterpret_delayed_chords() {
     let now = capture_time();
     let mut hotkey = test_hotkey(false, now);
