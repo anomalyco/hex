@@ -1,5 +1,5 @@
-//! Who may send on their own (`routing.autoSend`), the apps no rule may name, and the rules
-//! Scrawl offers once picks agree (`router/learned.json`).
+//! Who may send on their own (`routing.autoSend`), which apps get a rule offered automatically,
+//! and the rules Scrawl offers once picks agree (`router/learned.json`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -288,16 +288,17 @@ pub fn is_opencode_app(bundle_id: &str) -> bool {
 }
 
 /// The `routing.apps` rule covering `bundle_id`, the longest key first: its key and target.
+/// Every saved key is an explicit rule, so a general-purpose app matches one too; only automatic
+/// offers ([`rule_key`], [`learn`]) skip such apps. An empty `bundle_id` matches nothing.
 pub fn app_rule(bundle_id: &str, apps: &[(String, PathBuf)]) -> Option<(String, PathBuf)> {
     let id = bundle_id.trim().to_ascii_lowercase();
-    if id.is_empty() || is_general_app(&id) {
+    if id.is_empty() {
         return None;
     }
     apps.iter()
         .filter(|(key, _)| {
             let key = key.trim().to_ascii_lowercase();
             !key.is_empty()
-                && !is_general_app(&key)
                 && (id == key || id.strip_prefix(&key).is_some_and(|r| r.starts_with('.')))
         })
         .max_by_key(|(key, _)| key.len())
@@ -626,10 +627,10 @@ pub fn learn_pick(
 
 // MARK: Writing rules
 
-/// A rule's key and target, checked: an app rule needs a bundle ID that isn't a
-/// general-purpose app's, a terminal rule an absolute folder that isn't the home folder or `/`,
-/// and a folder target (other than `~/…`) is made absolute against the working directory and
-/// must exist. A `ses_` ID stays as it is.
+/// A rule's key and target, checked: an app rule needs a bundle ID (no slash or space), a
+/// terminal rule an absolute folder that isn't the home folder or `/`, and a folder target
+/// (other than `~/…`) is made absolute against the working directory and must exist. A `ses_`
+/// ID stays as it is. An app rule for a general-purpose app is allowed: the user chose it.
 pub fn rule_target(kind: RuleKind, key: &str, target: &str) -> Result<(String, String)> {
     let key = key.trim();
     let target = target.trim();
@@ -640,9 +641,6 @@ pub fn rule_target(kind: RuleKind, key: &str, target: &str) -> Result<(String, S
             !key.contains('/') && !key.contains(' '),
             "{key:?} isn't a bundle ID"
         );
-        if is_general_app(key) {
-            bail!("{key} is a general-purpose app; its captures are about anything, so no rule")
-        }
     }
     if kind == RuleKind::Terminal {
         let folder = match key.strip_prefix("~/") {
@@ -828,7 +826,7 @@ mod tests {
     }
 
     #[test]
-    fn general_purpose_apps_never_get_rules() {
+    fn general_purpose_apps_never_get_automatic_rules() {
         for id in [
             "com.brave.Browser",
             "com.google.Chrome.canary",
@@ -880,8 +878,18 @@ mod tests {
             app_rule("com.example.other", &apps).unwrap().0,
             "com.example"
         );
-        assert_eq!(app_rule("ai.opencode.desktop", &apps), None);
+        // A saved app rule is explicit, so even a general-purpose app's matches it;
+        // only rule_key/learn refuse to offer one on the user's behalf.
+        assert_eq!(
+            app_rule("ai.opencode.desktop", &apps).map(|(k, _)| k),
+            Some("ai.opencode.desktop".to_owned())
+        );
         assert_eq!(app_rule("com.examples", &apps), None);
+        assert_eq!(
+            rule_key(None, None, Some("ai.opencode.desktop")),
+            None,
+            "never auto-offered"
+        );
     }
 
     #[test]
@@ -913,15 +921,18 @@ mod tests {
         ] {
             assert!(!is_opencode_app(id), "{id}");
         }
-        // OpenCode is general-purpose wherever it's listed, so a poisoned saved rule can't match.
+        // OpenCode is general-purpose wherever it's listed, so it's never offered
+        // automatically — but an explicit saved rule for it is honoured.
         for id in [
             "anomaly.opencode-rune",
             "com.kitlangton.opencode-rune-desktop",
         ] {
             assert!(is_general_app(id), "{id}");
+            assert_eq!(rule_key(None, None, Some(id)), None, "{id}");
             assert_eq!(
                 app_rule(id, &[(id.to_owned(), PathBuf::from("/code/rune"))]),
-                None
+                Some((id.to_owned(), PathBuf::from("/code/rune"))),
+                "{id}"
             );
         }
     }
@@ -1139,12 +1150,48 @@ mod tests {
         )
         .unwrap();
         add_rule(&mut routing, RuleKind::App, "com.example.tool", "ses_abc").unwrap();
-        assert!(add_rule(&mut routing, RuleKind::App, "com.brave.Browser", "~/code/x").is_err());
+        // A general-purpose app is the user's to rule explicitly…
+        add_rule(&mut routing, RuleKind::App, "com.brave.Browser", "~/code/x").unwrap();
+        // …though a key with a slash still isn't a bundle ID.
+        assert!(add_rule(&mut routing, RuleKind::App, "com.brave/Browser", "~/code/x").is_err());
         refuse_rule(&mut routing, "com.example.other").unwrap();
         refuse_rule(&mut routing, "com.example.other").unwrap();
         assert_eq!(routing["aliases"]["scroll"], "SCRAWL");
         assert_eq!(routing["sites"]["https://x.example"], "~/code/x");
         assert_eq!(routing["apps"]["com.example.tool"], "ses_abc");
+        assert_eq!(routing["apps"]["com.brave.Browser"], "~/code/x");
         assert_eq!(routing["refusedRules"], json!(["com.example.other"]));
+    }
+
+    #[test]
+    fn explicit_rules_for_any_app_save_and_match() {
+        for id in [
+            "anomaly.opencode-rune",
+            "ai.opencode.desktop",
+            "com.mitchellh.ghostty",
+            "com.tinyspeck.slackmacgap",
+        ] {
+            // The user's explicit rule saves for any app…
+            let (key, target) = rule_target(RuleKind::App, id, "ses_work").unwrap();
+            assert_eq!((key.as_str(), target.as_str()), (id, "ses_work"));
+            // …survives the config round-trip…
+            let config = crate::RouterConfig::default()
+                .with_rule(RuleKind::App, &key, &target)
+                .unwrap();
+            assert_eq!(
+                config.apps.get(id).map(String::as_str),
+                Some("ses_work"),
+                "{id}"
+            );
+            // …and the next capture of that app matches it.
+            assert_eq!(
+                app_rule(id, &config.app_rules()),
+                Some((id.to_owned(), PathBuf::from("ses_work"))),
+                "{id}"
+            );
+            // A key that isn't a bundle ID is still refused.
+            assert!(rule_target(RuleKind::App, "not a bundle id", "ses_work").is_err());
+            assert!(rule_target(RuleKind::App, "", "ses_work").is_err());
+        }
     }
 }

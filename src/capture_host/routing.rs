@@ -79,7 +79,7 @@ pub struct CaptureRoute {
     /// always: true }` saves it.
     pub offer: Option<String>,
     /// Structured match scope for the post-send `Always…` configurator
-    /// (site subpath vs whole host, terminal folder, or non-general app).
+    /// (site subpath vs whole host, terminal folder, or app).
     pub rule_match: Option<RuleMatch>,
 }
 
