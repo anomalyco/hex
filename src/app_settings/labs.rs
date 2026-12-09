@@ -357,11 +357,13 @@ pub struct LabsSettings {
     /// The menu bar's Vocabulary submenu adds a term or opens the sheet, and
     /// lists the last five saved terms (macOS; Labs › Vocabulary menu).
     pub vocabulary_menu: bool,
-    /// Cohere Transcribe 2 and 2 Nano runs write each vocabulary term in
-    /// place of its listed "sounds like" spellings afterwards, as Whisper and
-    /// Qwen3-ASR runs do (issue 3676; Labs › Vocabulary with Cohere
-    /// Transcribe 2).
-    pub cohere_spellings: bool,
+    /// A model that takes no vocabulary (Cohere Transcribe 2, GigaAM,
+    /// SenseVoice, Apple Speech, CTC heads) writes each vocabulary term in
+    /// place of its listed "sounds like" spellings after a whole-clip run, as
+    /// Whisper and Qwen3-ASR runs do (issue 3676; Labs › Misheard as for
+    /// every model). Also read from the key this lab first shipped under.
+    #[serde(alias = "cohere_spellings")]
+    pub vocabulary_spellings: bool,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -658,7 +660,7 @@ impl Default for LabsSettings {
             keep_cancelled_words: false,
             vocabulary_files: false,
             vocabulary_menu: false,
-            cohere_spellings: false,
+            vocabulary_spellings: false,
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,

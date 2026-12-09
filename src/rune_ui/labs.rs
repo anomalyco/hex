@@ -728,7 +728,7 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::MeetingTags, None));
     }
     rows.push(row(Feature::VocabularyFiles, Some(&BOOK)));
-    rows.push(row(Feature::CohereSpellings, None));
+    rows.push(row(Feature::VocabularySpellings, None));
     // macOS's menu-bar menu offers it, right under Speech Model.
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::VocabularyMenu, None));
@@ -1201,7 +1201,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::MeetingLifecycleEvents => "lab-meeting-lifecycle-events",
         Feature::MeetingTags => "lab-meeting-tags",
         Feature::HorizonTyping => "lab-horizon-typing",
-        Feature::CohereSpellings => "lab-cohere-spellings",
+        Feature::VocabularySpellings => "lab-vocabulary-spellings",
     }
 }
 

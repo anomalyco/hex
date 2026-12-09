@@ -115,7 +115,7 @@ impl Feature {
             Self::MeetingLifecycleEvents => "Meeting events for other apps",
             Self::MeetingTags => "Meeting tags",
             Self::HorizonTyping => "Type into Omnissa Horizon",
-            Self::CohereSpellings => "Vocabulary for Cohere 2",
+            Self::VocabularySpellings => "Misheard as for every model",
         }
     }
 
@@ -436,8 +436,8 @@ impl Feature {
             Self::HorizonTyping => {
                 "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard"
             }
-            Self::CohereSpellings => {
-                "Cohere Transcribe 2 and 2 Nano write your vocabulary terms in place of their Misheard as spellings"
+            Self::VocabularySpellings => {
+                "Models that take no vocabulary, like Cohere Transcribe 2, GigaAM and Apple Speech, write your terms in place of their Misheard as spellings"
             }
         }
     }
