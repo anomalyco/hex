@@ -101,8 +101,8 @@ test("the surfaces are one grey family on every page: the home page's tokens are
   const css = read("./src/styles.css")
   for (const line of TONES.split("\n")) expect(css).toContain(`\n  ${line.trim()}\n`)
   // The static pages and the Meetings page's own section carry them; no surface is the warm text ink at an alpha.
-  expect(renderMac(ORIGIN, { dmg: "hex.dmg", homebrew: "brew install hex" })).toContain("--surface: rgba(158, 185, 254, 0.073);")
-  expect(MEETINGS).toContain("--wash-faint: rgba(159, 189, 249, 0.033);")
+  expect(renderMac(ORIGIN, { dmg: "hex.dmg", homebrew: "brew install hex" })).toContain("--surface: rgba(204, 221, 255, 0.0588);")
+  expect(MEETINGS).toContain("--wash-faint: rgba(209, 221, 252, 0.0275);")
   for (const file of ["./src/styles.css", "./src/intent.ts", "./src/mcp.ts", "./src/labs.ts", "./src/meetings-page.ts", "./public/switch.css"]) {
     expect({ file, warm: /(background|border)[a-z-]*:[^;]*(242, 242, 239|#f2f2ef)/.test(read(file)) }).toEqual({ file, warm: false })
   }

@@ -150,10 +150,10 @@ button { font: inherit; color: inherit; }
 .hero__sub { max-width: 36rem; margin-top: 1.15rem; color: #b5b7bc; font-size: clamp(1rem, 1.65vw, 1.18rem); line-height: 2; text-wrap: balance; }
 /* (The chips are of one grey family with the site's surfaces, its option key and its heads: cool, hue 269 in OKLCH, at
    the lightness the white ink gave them. The site's src/tones.ts has the family.) */
-.hchip { position: relative; top: -0.05em; display: inline-flex; align-items: center; gap: 0.34em; height: 1.56em; padding: 0 0.5em 0 0.42em; margin: 0 0.08em; border-radius: 0.52em; background: rgba(188, 207, 255, 0.11); border: 1px solid rgba(240, 242, 247, 0.128); color: #f2f2ef; font-size: 0.94em; font-weight: 560; line-height: 1; vertical-align: middle; white-space: nowrap; text-decoration: none; transition: background 140ms ease, border-color 140ms ease; }
+.hchip { position: relative; top: -0.05em; display: inline-flex; align-items: center; gap: 0.34em; height: 1.56em; padding: 0 0.5em 0 0.42em; margin: 0 0.08em; border-radius: 0.52em; background: rgba(224, 230, 252, 0.0941); border: 1px solid rgba(240, 241, 245, 0.128); color: #f2f2ef; font-size: 0.94em; font-weight: 560; line-height: 1; vertical-align: middle; white-space: nowrap; text-decoration: none; transition: background 140ms ease, border-color 140ms ease; }
 .hchip > span { line-height: 1; }
 .hchip--link { cursor: pointer; }
-.hchip--link:hover { background: rgba(213, 225, 254, 0.17); border-color: rgba(240, 242, 247, 0.26); color: #fff; }
+.hchip--link:hover { background: rgba(234, 238, 251, 0.1608); border-color: rgba(240, 241, 245, 0.257); color: #fff; }
 .hchip--punct { margin-right: 0.02em; }
 .hchip__dot { width: 0.46em; height: 0.46em; border-radius: 50%; background: #ff5d57; box-shadow: 0 0 8px rgba(255, 93, 87, 0.65); flex: none; }
 .hchip__hex { width: 0.94em; height: 0.94em; flex: none; }

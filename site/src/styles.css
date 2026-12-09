@@ -21,23 +21,24 @@
      each stands off the lighter fill as it did off the darker one. */
   /* One grey family with the option key and the egg: the key's face is cool (OKLCH hue 269, chroma 0.0098) and so is
      the egg's lacquer, and these were the warm text ink at a low alpha, which over the ground has no hue. Each has the
-     lightness it had (the fill is 18 20 25, it was 20 20 20); only its hue and chroma changed. Over the neutral ground
+     lightness it had and the key's hue at four tenths of its chroma (the fill is 19 20 22, it was 20 20 20; at the
+     key's whole chroma, 18 20 25, the panels looked blue). The light tiles are halfway from the text ink to neutral. Over the neutral ground
      a tinted fill is a strong ink at a low alpha; on a surface, lines and pressed fills are the family's white
      (--tone) at the alphas they had, and on a faint wash lines take a stronger ink (--wash-ink). The text ink
      (#f2f2ef) is as it was. src/tones.ts has the same lines for the static pages. */
-  --tone: 240, 242, 247;
-  --wash-ink: 212, 222, 251;
-  --paper: #f0f2f6;
-  --surface: rgba(158, 185, 254, 0.073);
-  --surface-line: rgba(var(--tone), 0.102);
+  --tone: 240, 241, 245;
+  --wash-ink: 218, 224, 237;
+  --paper: #f2f2f0;
+  --surface: rgba(204, 221, 255, 0.0588);
+  --surface-line: rgba(var(--tone), 0.106);
   --surface-rule: rgba(var(--tone), 0.075);
-  --surface-edge: rgba(var(--tone), 0.141);
+  --surface-edge: rgba(var(--tone), 0.145);
   --surface-press: rgba(var(--tone), 0.1);
-  --ground-tint: rgba(195, 212, 255, 0.117);
-  --ground-edge: rgba(208, 221, 254, 0.154);
-  --ground-edge-strong: rgba(228, 235, 255, 0.307);
-  --wash: rgba(163, 185, 251, 0.045);
-  --wash-faint: rgba(159, 189, 249, 0.033);
+  --ground-tint: rgba(227, 236, 255, 0.1059);
+  --ground-edge: rgba(234, 240, 254, 0.1412);
+  --ground-edge-strong: rgba(237, 240, 248, 0.302);
+  --wash: rgba(205, 217, 247, 0.0392);
+  --wash-faint: rgba(209, 221, 252, 0.0275);
   --surface-muted: #7a7e85;
 }
 
