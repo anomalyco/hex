@@ -345,3 +345,71 @@ emits `autocorrect_undo` with `revertedVia: "retype"` and no text mutation.
 These fields add no network path. Only the separate internal research app can
 project a session into a previewed zero-prose drop; see
 [keyboard research](keyboard-research.md). Public builds exclude that module.
+
+## Zero-text replay scorecard
+
+`TypingReplayScorecard` (`HEXShared/TypingLog`, also compiled into the
+research targets) reads exported day files and emits one small local JSON
+summary. It is an aggregator, not a logger: it changes no logging default, adds
+no network path, and its Foundation-only type can run in a small local Mac
+harness over an AirDropped `.ndjson` file or in the app over the App Group
+files.
+
+Semantics:
+
+- `counts`: `sessions` (`surface: "full"` starts), `keystrokes` (`touch`
+  `began` with a key), `words` (edits whose `inserted` ends in a space or
+  newline), `swipes` (`ui(action: "swipe_end")`), and distinct `layouts`.
+- `autocorrect`: forward `triggered`, `undone` by source (`strip`,
+  `backspace`, `retype`, `other`), `editDist` and `keyDist` buckets
+  (`0`–`3`, `4plus`), `retroactiveT1` accepted/undone, and text
+  replacements. Rows with `src: "context_model"` are the retroactive `t-1`
+  repairs.
+- `lm`: `smartContextState` and `lm_state` distributions, `prefetchMS`
+  and `deltaLogProb` (`n`, `mean`, `p50`, `p95`), and `changedPick`.
+  Percentiles use the nearest rank, `ceil(p * n)`.
+- `adaptiveTouch`: sessions where the touch model was enabled, active, and
+  used for hit testing.
+- `swipe`: `chosenRank` histogram (`1`–`4`, `miss`, `other`) and
+  `decodeUs` (`n`, `mean`, `p50`, `p95`).
+- `memory`: `availMB` headroom from `session_start.settings`.
+- `keys`: per-key touch offsets, grouped by layout hash, keyboard width in
+  points, orientation, and hand (the half of the keyboard the finger landed
+  in). Each key is six numbers in `keyStats` order: `n`, `meanDx`,
+  `meanDy`, `varDx`, `varDy`, `covXy`. They are Welford online
+  statistics of the raw touch minus the pressed key's frame centre; the
+  variances and covariance are sample values (`n - 1`). A key with fewer than
+  `5` samples is dropped, and `droppedKeys` counts every bucket the privacy
+  floor removed.
+
+No field from the log is copied through: strings must be a 16-hex-digit
+layout hash, a one-character or known control key id, or a state name from a
+fixed set. Typed text, words, key order, timestamps, device and host names,
+locales, documents, and app titles never reach the output. `ignoredLines`
+counts malformed or non-v1 lines; `unresolvedTouches` counts touches whose
+layout detail was not in the files read.
+
+```json
+{"schemaVersion":1,"kind":"typing_replay_scorecard",
+ "keyStats":["n","meanDx","meanDy","varDx","varDy","covXy"],
+ "counts":{"sessions":12,"keystrokes":8400,"words":1290,"swipes":140,"layouts":2},
+ "autocorrect":{"triggered":93,"undone":{"strip":4,"backspace":2},
+   "editDist":{"1":61,"2":22,"3":7,"4plus":3},
+   "keyDist":{"0":5,"1":48,"2":31,"3":7,"4plus":2},
+   "retroactiveT1":{"accepted":11,"undone":3},"textReplacement":0},
+ "lm":{"smartContextState":{"loaded":9,"unloaded":3},
+   "state":{"hit":51,"not_ready":4,"off":27},
+   "prefetchMS":{"n":51,"mean":1.83,"p50":1.7,"p95":3.2},
+   "deltaLogProb":{"n":44,"mean":0.42,"p50":0.31,"p95":1.12},"changedPick":6},
+ "adaptiveTouch":{"enabledSessions":10,"activeSessions":7,"hitTestSessions":6},
+ "swipe":{"chosenRank":{"1":120,"2":9,"3":4,"4":1,"miss":6},
+   "decodeUs":{"n":140,"mean":900,"p50":820,"p95":1450}},
+ "memory":{"availMB":{"n":12,"mean":500,"p50":420,"p95":610}},
+ "keys":[{"layout":"0123456789abcdef","width":375,"orientation":"portrait",
+   "hand":"left","stats":{"a":[120,-0.42,0.31,1.24,0.98,0.05]}}],
+ "droppedKeys":0,"ignoredLines":0,"unresolvedTouches":0}
+```
+
+Typical output is about 2–5 KB: a 3,000-tap, one-layout fixture with both
+hands is under 2 KB. The encoder sorts keys and rounds points and variances to
+two decimals so the same input always produces the same bytes.
