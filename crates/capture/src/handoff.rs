@@ -224,7 +224,7 @@ fn copy_loaded_bundle_to_clipboard(
     directory: &Path,
     bundle: &crate::model::ScrawlBundle,
 ) -> Result<()> {
-    let summary = crate::sketch::summary_markdown(bundle, directory);
+    let summary = clipboard_summary(bundle, directory);
     #[cfg(target_os = "windows")]
     if experiment("clipboardImage")
         && !bundle.keyframes.is_empty()
@@ -269,7 +269,7 @@ fn paste_loaded_bundle_image_and_text(
     paste: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     let sheet_path = directory.join(&bundle.contact_sheet);
-    let summary = crate::sketch::summary_markdown(bundle, directory);
+    let summary = clipboard_summary(bundle, directory);
     if bundle.keyframes.is_empty() {
         crate::capture::wait_for_modifiers_released(350);
         copy_string_to_clipboard(&summary)?;
@@ -292,6 +292,29 @@ fn paste_loaded_bundle_image_and_text(
     copy_string_to_clipboard(&summary)?;
     std::thread::sleep(std::time::Duration::from_millis(20));
     paste()
+}
+
+/// The summary a copy or paste hands over. When the host's OpenCode sees the folder at
+/// another path (Windows: `/mnt/<drive>/…` for a service in WSL), the header keeps this
+/// machine's path and the next line names the one an agent there can open.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn clipboard_summary(bundle: &crate::model::ScrawlBundle, directory: &Path) -> String {
+    let summary = crate::sketch::summary_markdown(bundle, directory);
+    let seen = crate::env::get()
+        .opencode
+        .as_ref()
+        .and_then(|opencode| opencode.directory(directory));
+    with_server_folder(&summary, directory, seen.as_deref())
+}
+
+/// `summary` with `Open the folder at <seen>.` after its header line, unless `seen` is
+/// missing or the same path.
+pub fn with_server_folder(summary: &str, directory: &Path, seen: Option<&str>) -> String {
+    let Some(seen) = seen.filter(|seen| *seen != directory.display().to_string()) else {
+        return summary.to_owned();
+    };
+    let (first, rest) = summary.split_once('\n').unwrap_or((summary, ""));
+    format!("{first}\nOpen the folder at {seen}.\n{rest}")
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -759,6 +782,22 @@ mod tests {
 
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn copied_summary_names_the_folder_the_server_sees() {
+        let directory = Path::new("/captures/a.hexannotation");
+        let summary = "[hex-annotate 0:09 · App · /captures/a.hexannotation]\n- #1 “hi”\n";
+        assert_eq!(
+            with_server_folder(summary, directory, Some("/mnt/c/captures/a.hexannotation")),
+            "[hex-annotate 0:09 · App · /captures/a.hexannotation]\n\
+             Open the folder at /mnt/c/captures/a.hexannotation.\n- #1 “hi”\n"
+        );
+        assert_eq!(with_server_folder(summary, directory, None), summary);
+        assert_eq!(
+            with_server_folder(summary, directory, Some("/captures/a.hexannotation")),
+            summary
+        );
+    }
 
     struct Fixture(PathBuf);
     impl Fixture {
