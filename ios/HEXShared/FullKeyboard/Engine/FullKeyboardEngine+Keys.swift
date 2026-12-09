@@ -158,7 +158,7 @@ extension FullKeyboardEngine {
         let near = layout.keys.filter {
             $0.character != nil && !$0.isNumberRow && $0.kind != key.kind && Self.distance(from: point, to: $0.hitFrame) < reach
         }
-        guard !near.isEmpty, let continuations = continuationMass(model) else { return key }
+        guard !near.isEmpty, let continuations = continuationMass(model, computeIfMissing: true) else { return key }
         // An accented letter without a key of its own is typed from its base letter's (é from e).
         var mass = [Double](repeating: 0, count: continuations.count)
         let keyed = Set(layout.keys.compactMap { key in
@@ -186,6 +186,28 @@ extension FullKeyboardEngine {
         return best
     }
 
+    /// The word list's next-letter frequencies after the word being typed, or nil when they
+    /// can't help: inside something that isn't a word, or a word the list doesn't have.
+    func continuationMass(_ model: TypingDecoderModel, computeIfMissing: Bool = false) -> [Double]? {
+        guard model === letterOdds else { return nil }
+        let before = typingContext ?? ""
+        let token = AutocorrectEngine.currentToken(in: before)
+        if token == nil, let last = before.last, last.isLetter || last.isNumber || last == "'" { return nil }
+        guard let prefix = model.encode((token ?? "").lowercased()) else { return nil }
+        if prefix.isEmpty {
+            if let cached = wordStartMass { return cached }
+            guard computeIfMissing else { return nil }
+            let mass = model.continuations(after: [])
+            wordStartMass = .some(mass)
+            return mass
+        }
+        if let cache = continuationCache, cache.prefix == prefix { return cache.mass }
+        guard computeIfMissing else { return nil }
+        let mass = model.continuations(after: prefix)
+        continuationCache = (prefix, mass)
+        return mass
+    }
+
     /// Whether a shift press goes down while another finger holds an uncommitted space or
     /// delete: Caps Lock stays on through that quick rollover, as Apple's does.
     func capsLockHoldsThroughRollover(for key: KeyboardKey) -> Bool {
@@ -203,7 +225,8 @@ extension FullKeyboardEngine {
               let space = layout.hitTest(point), space.kind == .space else { return nil }
         let dx = point.x - touch.downPoint.x
         let dy = point.y - touch.downPoint.y
-        guard dy >= 8, dy > abs(dx) else { return nil }
+        let minDY: CGFloat = isMidTappedWord ? 14 : 8
+        guard dy >= minDY, dy > abs(dx) else { return nil }
         var retargeted = touch
         retargeted.claimed = false
         retargeted.key = space

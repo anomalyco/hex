@@ -792,6 +792,16 @@ final class AutocorrectEngine {
             }
         }
 
+        // Spatial near-misses for unknown words (never auto-replaced on space, strip-only).
+        if corrects, pool.count < end, let decision = decoderDecision(for: token) {
+            for reading in decision.nearMisses where pool.count < end && mayOffer(reading.text, replacing: token) {
+                let text = cased(stripSpelling(of: reading.text), typed: token)
+                if !has(text) {
+                    pool.append(text)
+                }
+            }
+        }
+
         // Completions of what you're typing, the likeliest first.
         for item in predictions where pool.count < end && !has(item) { pool.append(item) }
         if pool.count < end {
@@ -1295,6 +1305,12 @@ final class AutocorrectEngine {
         )
         search.decoder?.neural = neuralSnapshot(before: before, token: token)
         search.decoder?.recordsNeuralDiagnostic = recordsNeuralDiagnostic
+        if preciseUnknownTwoLetter, let validMargin = search.decoder?.parameters.validMargin {
+            search.decoder?.parameters.validMargin = max(validMargin, 8.0)
+        }
+        if language == .english, token.first?.isLowercase == true {
+            search.decoder?.properNouns = HexWordList.bundled("en", "names")
+        }
         return search
     }
 
