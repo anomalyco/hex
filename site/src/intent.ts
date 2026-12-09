@@ -43,7 +43,7 @@ export const STYLE = `
 .compare .hex { padding-left: 18px; background: rgba(242, 242, 239, 0.035); color: #e6e7e9; }
 .compare thead .hex { border-radius: 12px 12px 0 0; color: #f2f2ef; }
 .compare__brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
-.compare__brand svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 5; stroke-linecap: round; stroke-linejoin: round; }
+.compare__brand svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 12; stroke-linejoin: miter; stroke-miterlimit: 10; }
 .compare__brand .core { fill: currentColor; stroke: none; }
 .compare code { white-space: nowrap; }
 .compare--plain td { color: #b4b5ba; }

@@ -140,8 +140,9 @@ li a:hover .title { text-decoration: underline; text-decoration-color: #4a4b50; 
 .index-intro { margin: 18px 0 0; color: #b4b5ba; font-size: 18px; max-width: 34em; }
 `
 
-// Hex's mark, as the home page draws it (src/App.tsx): two rings and a solid core.
-export const MARK = `<svg aria-hidden="true" viewBox="0 0 64 64"><path d="M32 4 57 18.5v27L32 60 7 45.5v-27Z"/><path d="M32 15 48 24.25v15.5L32 49l-16-9.25v-15.5Z"/><path class="core" d="m32 24 7.5 4.25v8.5L32 41l-7.5-4.25v-8.5Z"/></svg>`
+// Hex's mark, as the navigation draws it (the kit's logo-hex.svg): the hexagon with the sound bars, in a square box
+// (its ink 0.88 of the box's height, in its middle).
+export const MARK = `<svg aria-hidden="true" viewBox="-22.15 -10.95 188.9 188.9"><polygon points="72.3,6.95 138.6,45.22 138.6,121.78 72.3,160.05 6,121.78 6,45.22"/><path class="core" d="M26.3 69.5h12v28h-12zM46.3 53.5h12v60h-12zM66.3 37.5h12v92h-12zM86.3 53.5h12v60h-12zM106.3 69.5h12v28h-12z"/></svg>`
 
 export type Meta = { title: string; description: string; url: string; image: string; imageAlt: string; jsonLd?: unknown }
 

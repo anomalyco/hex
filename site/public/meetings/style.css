@@ -77,10 +77,11 @@ button { font: inherit; color: inherit; }
 .wordmark { display: inline-flex; align-items: center; gap: 0.7rem; font-size: 0.8rem; font-weight: 620; letter-spacing: 0.15em; }
 .wordmark__icon { width: 1.45rem; height: 1.45rem; }
 /* Hex's mark: a hexagon, a hexagon inside it, and a solid one inside that. */
-.hexmark { flex: none; fill: none; stroke: currentColor; stroke-linejoin: round; }
-.hexmark__o { stroke-width: 2; }
-.hexmark__i { stroke-width: 1.7; }
-.hexmark__c { fill: currentColor; stroke: none; }
+/* Hex's mark: the hexagon with the sound bars (the navigation kit's logo-hex.svg), in the colour of the text beside it.
+   Its box is square; the mark's ink is 0.88 of the box's height, in its middle (as the old mark's was). */
+.hexmark { flex: none; fill: none; stroke: currentColor; stroke-linejoin: miter; stroke-miterlimit: 10; }
+.hexmark__o { stroke-width: 12; }
+.hexmark__b { fill: currentColor; stroke: none; }
 .badge {
   margin-left: -0.15rem;
   padding: 0.2rem 0.5rem 0.22rem;
@@ -154,7 +155,9 @@ button { font: inherit; color: inherit; }
 .hchip--punct { margin-right: 0.02em; }
 .hchip__dot { width: 0.46em; height: 0.46em; border-radius: 50%; background: #ff5d57; box-shadow: 0 0 8px rgba(255, 93, 87, 0.65); flex: none; }
 .hchip__hex { width: 0.94em; height: 0.94em; flex: none; }
-.hchip__oc { width: 0.94em; height: 0.94em; flex: none; display: block; }
+/* OpenCode's mark (the navigation kit's logo-opencode.svg): a compact upright block, drawn as tall as it has to be to
+   read the size of the hexagon beside it, with the same space to the word as that has. */
+.hchip__oc { width: 0.6197em; height: 0.7746em; margin: 0 0.153em 0 0.104em; flex: none; display: block; }
 .page:not([data-phase="idle"]) .hero { visibility: hidden; opacity: 0; pointer-events: none; transition: opacity 160ms ease, visibility 0s linear 160ms; }
 
 .join {
