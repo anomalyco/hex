@@ -186,6 +186,7 @@ function head(origin: string, meta: Meta, style: string): string {
     // Warm the landing page, so going back to it is as quick as the switch.
     `<link rel="prefetch" href="${withBase("/")}">`,
     `<script src="${withBase("/brand/anomaly-nav/anomaly-nav.js")}" defer></script>`,
+    `<script src="${withBase("/brand/anomaly-nav/anomaly-brand-menu.js")}" defer data-manifest="brand-menu-hex.json"></script>`,
     ...(meta.jsonLd === undefined ? [] : [`<script type="application/ld+json">${JSON.stringify(meta.jsonLd)}</script>`]),
     `<style>${STYLE}${style}</style>`,
   ]

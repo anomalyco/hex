@@ -47,6 +47,8 @@ const HOME = render()
 // The showcase's own header is the Meetings page's (another agent's); only its
 // footer is this repository's one.
 const MEETINGS = finishMeetings(read("./public/meetings/index.html"), ORIGIN)
+// The kit's script, then the script of the logo's menu (a right-click on the lockup copies the brand's files as SVG).
+const KIT_SCRIPTS = '<script src="/hex/brand/anomaly-nav/anomaly-nav.js" defer></script>\n<script src="/hex/brand/anomaly-nav/anomaly-brand-menu.js" defer data-manifest="brand-menu-hex.json"></script>'
 
 test("every generated page carries the shared header and footer exactly once", () => {
   for (const [path, html] of STATIC) {
@@ -79,6 +81,9 @@ test("the header's and footer's stylesheets load once on every page", () => {
   for (const [path, html] of STATIC) {
     expect({ path, footerCss: html.split('<link rel="stylesheet" href="/hex/site-footer.css">').length - 1 }).toEqual({ path, footerCss: 1 })
     expect({ path, kit: html.split('<link rel="stylesheet" href="/hex/brand/anomaly-nav/anomaly-nav.css">').length - 1 }).toEqual({ path, kit: 1 })
+    // The logo's menu: its script once, directly after the kit's script, with Hex's manifest.
+    expect({ path, menu: html.split(KIT_SCRIPTS).length - 1 }).toEqual({ path, menu: 1 })
+    expect({ path, menuScript: html.split("anomaly-brand-menu.js").length - 1 }).toEqual({ path, menuScript: 1 })
   }
   expect(MEETINGS.split('<link rel="stylesheet" href="/hex/site-footer.css">').length - 1).toBe(1)
   // The home page loads both from index.html, around the React root.
@@ -90,4 +95,17 @@ test("the header's and footer's stylesheets load once on every page", () => {
   expect(MEETINGS).toMatch(/data-at="meetings" onkeydown="[^"]+">\n      <i class="section-switch__pill" aria-hidden="true"><\/i>/)
   expect(read("./public/switch.css")).toContain("@view-transition")
   expect(read("./index.html")).toContain('<link rel="stylesheet" href="/brand/anomaly-nav/anomaly-nav.css" />')
+})
+
+test("the logo's menu: every page loads its script after the kit's, and the lockup link says it has a menu", () => {
+  expect(MEETINGS.split(KIT_SCRIPTS).length - 1).toBe(1)
+  expect(MEETINGS.split("anomaly-brand-menu.js").length - 1).toBe(1)
+  // The home page makes both script elements after hydration: the kit's, then the menu's with its manifest set before it is added.
+  expect(read("./src/main.tsx")).toMatch(/document\.head\.append\(navigation\)\n[^\n]*\nconst brandMenu = document\.createElement\("script"\)\nbrandMenu\.src = `\$\{import\.meta\.env\.BASE_URL\}brand\/anomaly-nav\/anomaly-brand-menu\.js`\nbrandMenu\.dataset\.manifest = "brand-menu-hex\.json"\ndocument\.head\.append\(brandMenu\)/)
+  for (const html of [ANOMALY_NAV, MEETINGS]) expect(html.split('<a class="anomaly-nav-home" href="/hex/" aria-label="Hex home" aria-haspopup="menu"').length - 1).toBe(1)
+  // The three files of the menu and the brand files its manifest names are in the site.
+  const manifest = JSON.parse(read("./public/brand/anomaly-nav/brand-menu-hex.json")) as { rows: { black: string; white: string }[] }
+  expect(manifest.rows.length).toBe(3)
+  for (const row of manifest.rows) for (const file of [row.black, row.white]) expect(read(`./public/brand/${file}`)).toStartWith("<svg")
+  for (const file of ["anomaly-brand-menu.js", "anomaly-brand-menu.css"]) expect(read(`./public/brand/anomaly-nav/${file}`).length).toBeGreaterThan(0)
 })

@@ -1,0 +1,29 @@
+{
+ "about": "Written by nav-kit/brand-menu/build.py from the brand export. Do not edit by hand.",
+ "id": "hex",
+ "name": "Hex",
+ "files": "../",
+ "rows": [
+  {
+   "kind": "logo",
+   "label": "Copy logo as SVG",
+   "black": "hex-logo-1024-light.svg",
+   "white": "hex-logo-1024-dark.svg",
+   "ratio": 0.8659
+  },
+  {
+   "kind": "wordmark",
+   "label": "Copy wordmark as SVG",
+   "black": "hex-wordmark-128-light.svg",
+   "white": "hex-wordmark-128-dark.svg",
+   "ratio": 2.4875
+  },
+  {
+   "kind": "lockup",
+   "label": "Copy lockup as SVG",
+   "black": "hex-lockup-256-light.svg",
+   "white": "hex-lockup-256-dark.svg",
+   "ratio": 2.5741
+  }
+ ]
+}
