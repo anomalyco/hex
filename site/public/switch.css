@@ -151,6 +151,14 @@
   transform-origin: 50% 50%;
 }
 
+/* The old page's picture of the canvas is not shown. The owner's browser (Chrome 152) cannot take a picture of this
+   canvas (WebGPU, drawn opaque) for a view transition: it gives a WHITE one, and that picture lay over the whole page
+   for its 160 ms: the white flash at every change. (Chrome 158 takes it properly.) So the old head goes at once, with
+   its still if that is showing, and the new page's canvas comes in as before. */
+::view-transition-old(hex-stage) {
+  display: none;
+}
+
 /* The words and what is under them: out, then in with a small rise, each block a little after the one above. */
 ::view-transition-old(hex-line-d),
 ::view-transition-old(hex-line-m),
