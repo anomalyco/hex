@@ -127,10 +127,24 @@ pub fn site_is_subpath(prefix: &str) -> bool {
 
 /// Derives what an `Always…` rule can match from a capture's observed URL,
 /// terminal folder, and app identity.
+#[cfg(test)]
 pub fn rule_match(
     url: Option<&str>,
     terminal: Option<&Path>,
     bundle_id: Option<&str>,
+    app_name: Option<&str>,
+) -> Option<RuleMatch> {
+    rule_match_with_dev_build(url, terminal, bundle_id, None, app_name)
+}
+
+/// [`rule_match`] with the checkout an unbundled dev build runs from: with no URL, terminal or
+/// bundle ID to key on, its folder is offered as a terminal folder rule (`routing.terminals`),
+/// which the next capture of that build matches (`look::Live::rule_folder`).
+pub fn rule_match_with_dev_build(
+    url: Option<&str>,
+    terminal: Option<&Path>,
+    bundle_id: Option<&str>,
+    dev_build: Option<&Path>,
     app_name: Option<&str>,
 ) -> Option<RuleMatch> {
     if let Some(url) = url
@@ -156,18 +170,25 @@ pub fn rule_match(
             folder: full,
         });
     }
-    let id = bundle_id.map(str::trim).filter(|id| !id.is_empty())?;
-    if policy::is_general_app(id) {
-        return None;
+    if let Some(id) = bundle_id.map(str::trim).filter(|id| !id.is_empty()) {
+        if policy::is_general_app(id) {
+            return None;
+        }
+        let name = app_name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(id)
+            .to_owned();
+        return Some(RuleMatch::App {
+            bundle_id: id.to_owned(),
+            name,
+        });
     }
-    let name = app_name
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .unwrap_or(id)
-        .to_owned();
-    Some(RuleMatch::App {
-        bundle_id: id.to_owned(),
-        name,
+    // An unbundled dev build keys on the checkout it runs from, like a terminal's folder.
+    let folder = dev_build.filter(|folder| policy::is_terminal_folder(folder))?;
+    Some(RuleMatch::Terminal {
+        display: shorten_home(folder),
+        folder: folder.display().to_string(),
     })
 }
 
@@ -388,6 +409,63 @@ mod tests {
         );
         assert_eq!(
             rule_match(None, None, Some("com.tinyspeck.slackmacgap"), Some("Slack")),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unbundled_dev_build_offers_its_checkout_and_the_next_capture_matches() {
+        let root = std::env::temp_dir().join("anomaly-rune-ui");
+        let m = rule_match_with_dev_build(None, None, None, Some(&root), Some("Rune UI"));
+        assert_eq!(
+            m,
+            Some(RuleMatch::Terminal {
+                folder: root.display().to_string(),
+                display: shorten_home(&root),
+            })
+        );
+        // Saving the rule from the card writes routing.terminals…
+        let (kind, key) = m.unwrap().rule_key(true);
+        let mut routing = serde_json::Map::new();
+        policy::add_rule(&mut routing, kind, &key, "ses_rune").unwrap();
+        let saved: Vec<(String, PathBuf)> = routing["terminals"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, target)| {
+                (
+                    key.clone(),
+                    PathBuf::from(target.as_str().expect("a target")),
+                )
+            })
+            .collect();
+        // …and the very next capture of that build finds it.
+        assert_eq!(
+            policy::terminal_rule(&root, &saved).map(|(key, target)| (key, target)),
+            Some((root.display().to_string(), PathBuf::from("ses_rune")))
+        );
+        // A real bundle ID still offers an app rule; a general-purpose app offers none.
+        assert_eq!(
+            rule_match_with_dev_build(None, None, Some("anomaly.hex"), Some(&root), None),
+            Some(RuleMatch::App {
+                bundle_id: "anomaly.hex".into(),
+                name: "anomaly.hex".into(),
+            })
+        );
+        assert_eq!(
+            rule_match_with_dev_build(
+                None,
+                None,
+                Some("com.mitchellh.ghostty"),
+                Some(&root),
+                Some("Ghostty")
+            ),
+            None
+        );
+        // The home folder or `/` never becomes a rule.
+        let home = crate::app_paths::home_dir().unwrap();
+        assert_eq!(
+            rule_match_with_dev_build(None, None, None, Some(&home), None),
             None
         );
     }

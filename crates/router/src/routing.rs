@@ -1630,6 +1630,7 @@ mod tests {
         let live = look::Live {
             url: Some("http://localhost:5173/".into()),
             terminal: None,
+            dev_build: None,
             clues: vec![Clue::new(
                 Source::Page,
                 Pointer::Session {

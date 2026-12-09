@@ -816,6 +816,7 @@ pub fn pick_targets(evidence: &Evidence, smart: &Judgement, asking: &Asking) -> 
     if let Some(home) = home_session(&evidence.candidates) {
         add(&home);
     }
+    smart::dev_build_named(evidence).iter().for_each(&mut add);
     let mut newest: Vec<&Candidate> = evidence.candidates.iter().collect();
     newest.sort_by(|a, b| b.updated_ms.cmp(&a.updated_ms).then(a.id.cmp(&b.id)));
     for c in newest {
@@ -1084,8 +1085,7 @@ fn trim_end(text: &str, max: usize) -> String {
     format!("{cut}…")
 }
 
-/// The clues besides what was said, as sentences, with the targets they point at. Drops
-/// redundant app/title word echoes and folder clues that match no candidate session.
+/// The clues besides what was said, as sentences, with the targets they point at.
 pub fn hints(evidence: &Evidence, targets: &[Candidate]) -> Vec<String> {
     let t_of = |id: &str| {
         targets
@@ -1122,8 +1122,8 @@ pub fn hints(evidence: &Evidence, targets: &[Candidate]) -> Vec<String> {
                     })
                     .map(|(i, _)| format!("t{}", i + 1))
                     .collect();
-                if !inside.is_empty() && !smart::is_home_or_root(&folder.root) {
-                    hint = format!("{hint} Sessions in that project: {}.", inside.join(", "));
+                if let Some(said) = smart::folder_hint(folder, &inside) {
+                    hint = format!("{hint} {said}");
                 } else {
                     continue;
                 }
@@ -2699,10 +2699,85 @@ mod tests {
         let hints = sent["state"]["hints"].as_array().unwrap();
         assert_eq!(
             hints.len(),
-            1,
-            "redundant app/title/unmatched folder clues dropped: {hints:?}"
+            2,
+            "redundant app/title clues dropped; a folder with no session still says where it was: {hints:?}"
         );
-        assert_eq!(hints[0], "OpenCode showed HEX. Matches t1.");
+        assert_eq!(
+            hints[0],
+            "Terminal in /Users/example/code/unmatched. (no open session directly in that folder.)"
+        );
+        assert_eq!(hints[1], "OpenCode showed HEX. Matches t1.");
+    }
+
+    #[test]
+    fn a_dev_builds_checkout_names_a_session_and_stays_in_the_shortlist() {
+        // `anomaly-rune-ui` as a dev build's checkout: no session sits in it, but its repository's
+        // words name one that would otherwise fall outside the newest 20.
+        let root = PathBuf::from("/Users/example/code/open-source/anomaly-rune-ui");
+        let dev = Clue::new(
+            Source::DevBuild,
+            Pointer::Folder(smart::Folder {
+                path: root.clone(),
+                root: root.clone(),
+                tree: true,
+                repo: None,
+            }),
+            format!("the app rune runs from {}", root.display()),
+        );
+        let mut candidates: Vec<Candidate> = (0..25)
+            .map(|i| {
+                candidate(
+                    &format!("ses_{i}"),
+                    &format!("Recent {i}"),
+                    &format!("/Users/example/code/r{i}"),
+                    10_000 - i,
+                )
+            })
+            .collect();
+        candidates.push(candidate(
+            "ses_rune",
+            "Rune UI polish",
+            "/Users/example/code/somewhere-else",
+            1,
+        ));
+        let ev = Evidence {
+            clues: vec![dev.clone()],
+            candidates: candidates.clone(),
+            now_ms: 100_000,
+            ..Evidence::default()
+        };
+        // The hint keeps the checkout's path for Jev to read.
+        let targets = pick_targets(
+            &ev,
+            &Judgement {
+                decision: Decision::Keep {
+                    reason: String::new(),
+                },
+                ranking: Vec::new(),
+            },
+            &Asking::default(),
+        );
+        assert!(
+            targets.iter().any(|c| c.id == "ses_rune"),
+            "the repository's words kept its session in the shortlist: {:?}",
+            targets.iter().map(|c| &c.id).collect::<Vec<_>>()
+        );
+        let hints = hints(&ev, &targets);
+        assert!(
+            hints
+                .iter()
+                .any(|h| h.contains("anomaly-rune-ui") && h.contains("no open session")),
+            "{hints:?}"
+        );
+        // The words also weigh the session in smart routing, without a folder match.
+        let judgement = smart::decide(&ev, smart::Policy::Weigh);
+        assert!(
+            judgement
+                .ranking
+                .iter()
+                .any(|s| s.candidate.id == "ses_rune" && s.clues() > 0),
+            "the checkout's name points at the session"
+        );
     }
 
     #[test]
