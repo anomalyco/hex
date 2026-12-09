@@ -674,7 +674,7 @@ final class KeyboardLayoutTests: XCTestCase {
             XCTAssertNil(layout.hitTest(CGPoint(x: layout.stripFrame.maxX + 2, y: layout.stripFrame.midY)), "dead zone starts no dictation")
             XCTAssertLessThanOrEqual(layout.stripFrame.maxX, hex.frame.minX)
         }
-        XCTAssertEqual(HexKeyControl.markSize(inStrip: true, room: 34), 30, accuracy: 0.001)
+        XCTAssertEqual(HexKeyControl.markSize(inStrip: true, room: 34), 26, accuracy: 0.001)
         XCTAssertEqual(HexKeyControl.markSize(inStrip: false, room: 55.5), 25, accuracy: 0.001, "docked iPad mini / 11-inch")
         XCTAssertEqual(HexKeyControl.markSize(inStrip: false, room: 61.17), 26, accuracy: 0.001, "docked iPad 13-inch")
         XCTAssertEqual(HexKeyControl.markSize(inStrip: false, room: 42), 22, accuracy: 0.001, "phone keycap")

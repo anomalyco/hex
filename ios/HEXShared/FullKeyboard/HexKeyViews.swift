@@ -82,11 +82,14 @@ final class HexKeyControl: UIControl {
         return true
     }
 
-    /// Drawn mark size: 30 pt in Apple's 34 pt strip capsule, 25–26 pt on docked iPad keycaps,
+    /// The pressed strip capsule sits this far inside the 48 × 34 pt key: 44 × 30 pt.
+    nonisolated static let stripChipInset: CGFloat = 2
+
+    /// Drawn mark size: 26 pt in Apple's 34 pt strip cell, 25–26 pt on docked iPad keycaps,
     /// and 22 pt on 42–45 pt phone keycaps.
     nonisolated static func markSize(inStrip: Bool, room: CGFloat) -> CGFloat {
         if inStrip {
-            return min(30, min(room, max(room * 0.85, room - 4)))
+            return min(26, min(room, max(room * 0.85, room - 4)))
         }
         return room >= 50 ? min(26, max(25, room * 0.44)) : min(22, room * 0.53)
     }
@@ -173,7 +176,8 @@ final class HexKeyControl: UIControl {
             let fill = isWarm ? palette.stripHexWarmPressedFill : palette.stripHexPressedFill
             fill.setFill()
             let chip = CGRect(x: cap.minX, y: markMidY - room / 2, width: cap.width, height: room)
-            UIBezierPath(roundedRect: chip, cornerRadius: room / 2).fill()
+                .insetBy(dx: Self.stripChipInset, dy: Self.stripChipInset)
+            UIBezierPath(roundedRect: chip, cornerRadius: chip.height / 2).fill()
         }
         let markSize = Self.markSize(inStrip: inStrip, room: room)
         let markRect = CGRect(x: cap.midX - markSize / 2, y: markMidY - markSize / 2, width: markSize, height: markSize)
