@@ -12,7 +12,7 @@ import { OptionKey, SoundToggle, useShout } from "./Shout"
 // `width` is the closed line's width in ems, its stop included; a phone sizes the type to fit it.
 // The halves are written without full stops. When the key has left the line, each half is a short sentence and
 // gets its full stop (and its capital): that is the click's doing (styles.css, Shout.tsx), for any wording.
-export type Headline = { left: string[]; right: string[]; balance: number; width: number; line?: "block" }
+export type Headline = { left: string[]; right: string[]; balance: number; width: number }
 const HEADLINE: Headline = { left: ["You", "speak"], right: ["It", "appears"], balance: -0.0557, width: 9.2 }
 
 // What a screen reader says for the h1, in both states: the two sentences.
@@ -53,11 +53,7 @@ export default function App() {
   // The prerendered HTML is the Mac page; switch before the first paint, then
   // refine with client hints.
   const [platform, setPlatform] = useState<Platform>("mac")
-  // ?line=block centres the headline (words and key) as one block; the default
-  // puts the key on the window's centre line.
-  const [line, setLine] = useState<"block">()
   useLayoutEffect(() => {
-    if (new URLSearchParams(location.search).get("line") === "block") setLine("block")
     let current = true
     const guess = guessPlatform()
     setPlatform(guess)
@@ -115,7 +111,6 @@ export default function App() {
                 the key has gone, and the cards take that room. */}
             <div
               className="hero__line"
-              data-line={headline.line ?? line}
               style={{ "--bal": headline.balance, "--line-em": headline.width } as CSSProperties}
             >
               <h1 aria-label={`${sentence(headline.left)} ${sentence(headline.right)}`} data-avoid>

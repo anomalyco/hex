@@ -1617,8 +1617,7 @@ button.download:hover {
 /* The headline: its left half | the key | its right half. The line is a grid and the
    h1 is its subgrid, so the key is the h1's sibling and still sits between the
    two parts. The side tracks are equal, which puts the key on the window's
-   centre line; ?line=block sizes them to their words, which centres the line
-   as one block. The column gap is half a word space: without the key (scripts
+   centre line. The column gap is half a word space: without the key (scripts
    off, in a browser that does not know the scripting query at the end of this
    file) the two gaps make one. */
 .hero__line {
@@ -1633,10 +1632,6 @@ button.download:hover {
   width: max-content;
   max-width: 100%;
   margin-bottom: calc(var(--f) * 0.06);
-}
-
-.hero__line[data-line="block"] {
-  grid-template-columns: auto auto auto;
 }
 
 
@@ -1753,8 +1748,7 @@ button.download:hover {
 @media (max-width: 40rem) {
   /* The type is as large as lets the closed line, the plain headline of the
      show, stand in one row. */
-  .hero__line,
-  .hero__line[data-line="block"] {
+  .hero__line {
     --f: min(2.65rem, calc((100vw - 2.5rem - 2px) / var(--line-em, 7.5)));
     --k: 0.9rem;
     --shift: 0px;
