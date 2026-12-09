@@ -1266,6 +1266,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Sent to {}", "Gönderildi: {}"),
     ("Processing…", "İşleniyor…"),
     ("Undo", "Geri al"),
+    ("Redo", "Yinele"),
     ("already sent", "zaten gönderildi"),
     ("no suggestions", "öneri yok"),
     ("No sessions match", "Eşleşen oturum yok"),

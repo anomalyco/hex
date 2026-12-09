@@ -1280,6 +1280,7 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Sent to {}", "Enviado para {}"),
     ("Processing…", "Processando…"),
     ("Undo", "Desfazer"),
+    ("Redo", "Refazer"),
     ("already sent", "já enviado"),
     ("no suggestions", "nenhuma sugestão"),
     ("No sessions match", "Nenhuma sessão corresponde"),

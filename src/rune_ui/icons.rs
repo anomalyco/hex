@@ -362,3 +362,13 @@ line_icon!(
     "hex-row-crop",
     ["M7 2.5V17h14.5", "M2.5 7H17v14.5"]
 );
+line_icon!(
+    UNDO,
+    "hex-row-undo",
+    ["M9 14 4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11"]
+);
+line_icon!(
+    REDO,
+    "hex-row-redo",
+    ["m15 14 5-5-5-5", "M20 9H9.5a5.5 5.5 0 0 0 0 11H13"]
+);
