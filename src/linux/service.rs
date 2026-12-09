@@ -1183,7 +1183,10 @@ mod tests {
         use std::os::unix::process::ExitStatusExt;
         let terminated = std::process::ExitStatus::from_raw(libc::SIGTERM);
         let failed = std::process::ExitStatus::from_raw(1 << 8);
-        assert!(stopped_by_own_restart(&["--no-block", "restart"], terminated));
+        assert!(stopped_by_own_restart(
+            &["--no-block", "restart"],
+            terminated
+        ));
         assert!(stopped_by_own_restart(&["restart"], terminated));
         assert!(!stopped_by_own_restart(&["--no-block", "restart"], failed));
         assert!(!stopped_by_own_restart(&["start"], terminated));
