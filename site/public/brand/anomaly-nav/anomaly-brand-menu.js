@@ -1,7 +1,8 @@
 // Anomaly brand menu: a right-click on the product's lockup in the navigation (.anomaly-nav-home) opens a small menu of cards.
 // Each card copies one of the product's brand files to the clipboard as SVG text. The last card chooses the ink: black or white.
 // It also opens with the context-menu key or Shift+F10 when the lockup has focus, and with a long press (500 ms) on a touch screen.
-// A left click on the lockup still goes home. The A is not touched.
+// A left click on the lockup still goes home. The A is not touched. What belongs to the menu does not reach the page's own listeners:
+// the right-click and the long press that open it, presses and clicks on its cards, and the keys it uses while it is open.
 //
 // Include, once in a page:  <script defer src=".../anomaly-brand-menu.js" data-manifest="brand-menu-<id>.json"></script>
 // The manifest's address is read from the script's own address. The script changes nothing in the page when it loads. Nothing else is loaded with the page: the stylesheet
@@ -12,7 +13,7 @@
   const script = document.currentScript, here = (script && script.src) || document.baseURI
   const manifestURL = new URL((script && script.dataset.manifest) || 'brand-menu.json', here).href
   const cssURL = new URL('anomaly-brand-menu.css', here).href
-  const HOME = '.anomaly-nav-home', LONG_PRESS = 500, COPIED = 1200, GAP = 10, PAD = 8
+  const HOME = '.anomaly-nav-home', LONG_PRESS = 500, COPIED = 1200, PAD = 8
   const COLOURS = ['--bg', '--fg', '--soft', '--line', '--hover']   // the switcher's own names: the menu takes the site's switcher's values
   const INKS = [['black', 'Black'], ['white', 'White']]
   let menu = null, data = null, rows = [], ready = null, broken = false, anchor = null, ink = 'black', filesAsked = false
@@ -57,11 +58,11 @@
       b.textContent = word; inks.appendChild(b) }
     menu.appendChild(inks); document.body.appendChild(menu)
     if (typeof menu.showPopover === 'function') menu.setAttribute('popover', 'manual')   // the top layer: above the sticky row and everything else
-    menu.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return
-      if (b.dataset.ink) { setInk(b.dataset.ink); return }
-      const row = rows.find(r => r.b === b); if (row) copy(row) })
-    menu.addEventListener('contextmenu', e => e.preventDefault())
   }
+  // A click on a card (the window's listener below hands it over): an ink, or a copy.
+  const clicked = e => { const b = e.target.closest ? e.target.closest('button') : null; if (!b) return
+    if (b.dataset.ink) { setInk(b.dataset.ink); return }
+    const row = rows.find(r => r.b === b); if (row) copy(row) }
 
   // The brand files: asked for when the menu first opens. The pictures are the files themselves; their text is what a card copies.
   const askFiles = () => { if (filesAsked) return Promise.resolve(); filesAsked = true
@@ -80,11 +81,12 @@
     const cs = getComputedStyle(sw); for (const c of COLOURS) { const v = cs.getPropertyValue(c).trim(); if (v) menu.style.setProperty(c, v) }
     if (cs.fontFamily) menu.style.fontFamily = cs.fontFamily }
 
-  // The first card's left edge under the lockup's left edge, the same distance under the row as the switcher. The menu's own padding is room for the cards' shadows.
+  // The first card's left edge under the lockup's left edge. How far under the lockup is the stylesheet's (the menu's top margin, --abm-under: the
+  // switcher's 10 px; in a narrow window, 10 px under the top bar). The menu's own padding is room for the cards' shadows.
   const place = () => { const r = anchor.getBoundingClientRect(), mark = anchor.querySelector('.anomaly-nav-lockup'), x = mark ? mark.getBoundingClientRect().left : r.left, edge = innerWidth <= 640 ? 8 : 12
-    const w = menu.offsetWidth - 2 * PAD, h = menu.offsetHeight - 2 * PAD
-    const left = Math.max(edge, Math.min(x, innerWidth - w - edge)), top = Math.max(edge, Math.min(r.bottom + GAP, innerHeight - h - edge))
-    menu.style.left = (left - PAD) + 'px'; menu.style.top = (top - PAD) + 'px' }
+    const w = menu.offsetWidth - 2 * PAD, h = menu.offsetHeight - 2 * PAD, under = parseFloat(getComputedStyle(menu).marginTop) || 0
+    const left = Math.max(edge, Math.min(x, innerWidth - w - edge)), top = Math.max(edge, Math.min(r.bottom + under, innerHeight - h - edge))
+    menu.style.left = (left - PAD) + 'px'; menu.style.top = (top - PAD - under) + 'px' }
 
   const open = async (a, byKey) => {
     if (broken) return
@@ -115,37 +117,63 @@
   const oldCopy = s => { const t = el('textarea', '', { readonly: '', 'aria-hidden': 'true' }), had = document.activeElement; t.value = s; t.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0'
     menu.appendChild(t); t.select(); let ok = false; try { ok = document.execCommand('copy') } catch (e) { } t.remove(); if (had && had.focus) had.focus({ preventScroll: true }); return ok }
 
+  // Everything below listens on the window in the capture phase, so that it comes before the page's own listeners. What belongs to the menu
+  // stops there and does not reach the page: the right-click and the long press that open it, every press and click on a card, and, while the
+  // menu is open, the keys that the menu uses. Every other key, and every key when the menu is closed, passes untouched.
+  const quiet = e => { e.stopPropagation(); e.stopImmediatePropagation() }
+  const mine = e => !!menu && e.target instanceof Node && menu.contains(e.target)
+  const on = (types, fn, passive) => { for (const t of types.split(' ')) addEventListener(t, fn, { capture: true, passive: !!passive }) }
+
   // Opening. The right-click (also the context-menu key in most browsers, and a long press in Android browsers).
-  document.addEventListener('contextmenu', e => { const a = home(e.target)
-    if (!a) { if (isOpen() && !menu.contains(e.target)) close(false); return }   // a right-click elsewhere: this menu closes, the browser's own opens
+  on('contextmenu', e => { if (mine(e)) { e.preventDefault(); quiet(e); return }
+    const a = home(e.target)
+    if (!a) { if (isOpen()) close(false); return }   // a right-click elsewhere: this menu closes, the browser's own opens
     if (broken) return
-    e.preventDefault(); open(a, e.button === 0 && !e.clientX && !e.clientY) })
-  document.addEventListener('keydown', e => { const a = home(e.target)
-    if (a && !broken && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) { e.preventDefault(); open(a, true); return }
-    if (!isOpen()) return
-    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true); return }
-    if (!menu.contains(e.target)) return
-    if (e.key === 'Tab') { close(true); return }   // focus goes back to the lockup, and the browser moves on from there
-    const l = items(), i = l.indexOf(document.activeElement), step = { ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1 }[e.key]
-    if (step && (e.key === 'ArrowDown' || e.key === 'ArrowUp' || (i >= 0 && l[i].dataset.ink))) { e.preventDefault(); l[i < 0 ? (step > 0 ? 0 : l.length - 1) : (i + step + l.length) % l.length].focus({ preventScroll: true }) }
-    else if (e.key === 'Home') { e.preventDefault(); l[0].focus({ preventScroll: true }) } else if (e.key === 'End') { e.preventDefault(); l[l.length - 1].focus({ preventScroll: true }) } }, true)
-  // The long press. The click that follows the lift of the finger does not go home.
+    e.preventDefault(); quiet(e); open(a, e.button === 0 && !e.clientX && !e.clientY) })
+
+  // The keys. KEYS are the menu's while it is open (no Control, Alt or Command with them). A key that went down in the menu is the menu's until it comes up.
+  const KEYS = new Set(['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'Enter', ' ', 'Spacebar', 'Escape', 'Esc', 'Tab']), down = new Set()
+  const menuKey = e => KEYS.has(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey
+  on('keydown', e => { const a = home(e.target)
+    if (a && !broken && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) { e.preventDefault(); quiet(e); open(a, true); return }
+    if (!isOpen() || !menuKey(e)) return
+    quiet(e); down.add(e.code)
+    if (e.key === 'Tab') { close(true); return }   // focus goes back to the lockup, and the browser moves on from there (the page's listeners do not hear it)
+    e.preventDefault()
+    if (e.key === 'Escape' || e.key === 'Esc') { close(true); return }
+    const l = items(), i = l.indexOf(document.activeElement), step = { ArrowDown: 1, ArrowUp: -1, ArrowRight: 1, ArrowLeft: -1 }[e.key], go = n => l[n].focus({ preventScroll: true })
+    if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') { if (i >= 0 && !e.repeat) l[i].click() }
+    else if (e.key === 'Home') go(0); else if (e.key === 'End') go(l.length - 1)
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || (i >= 0 && l[i].dataset.ink)) go(i < 0 ? (step > 0 ? 0 : l.length - 1) : (i + step + l.length) % l.length) })
+  on('keyup keypress', e => { if (!down.has(e.code) && !(isOpen() && menuKey(e))) return
+    quiet(e); e.preventDefault(); if (e.type === 'keyup') down.delete(e.code) })
+
+  // Presses. On a card: the menu's alone. Outside the menu: it closes. The right button on the lockup, and the lift after a long press: not the page's.
+  const afterLongPress = e => (swallowUntil === Infinity || Date.now() < swallowUntil) && home(e.target)
+  on('pointerdown', e => { if (mine(e)) { quiet(e); return } if (isOpen()) close(false); if (e.button === 2 && !broken && home(e.target)) quiet(e) }, true)
+  on('pointerup pointercancel mousedown mouseup auxclick', e => { if (mine(e) || (e.button === 2 && !broken && home(e.target)) || afterLongPress(e)) quiet(e) }, true)
+  on('pointermove mousemove dblclick', e => { if (mine(e)) quiet(e) }, true)
+  on('click', e => { if (mine(e)) { quiet(e); clicked(e); return }
+    if (afterLongPress(e)) { e.preventDefault(); quiet(e) }   // the click that follows the lift of the finger does not go home
+    if (swallowUntil !== Infinity) swallowUntil = 0 })
+
+  // The long press.
   const letGo = () => { clearTimeout(press); press = 0; pressAt = null }
-  document.addEventListener('touchstart', e => { const a = home(e.target); letGo(); if (!a || e.touches.length !== 1 || broken) return
+  on('touchstart', e => { if (mine(e)) { quiet(e); return }
+    const a = home(e.target); letGo(); if (!a || e.touches.length !== 1 || broken) return
     prepare(a); warm().catch(() => {}); pressAt = [e.touches[0].clientX, e.touches[0].clientY]
-    press = setTimeout(() => { press = 0; swallowUntil = Infinity; open(a, false) }, LONG_PRESS) }, { passive: true })
-  document.addEventListener('touchmove', e => { if (pressAt && e.touches[0] && Math.hypot(e.touches[0].clientX - pressAt[0], e.touches[0].clientY - pressAt[1]) > 10) letGo() }, { passive: true })
-  const lifted = () => { letGo(); if (swallowUntil === Infinity) swallowUntil = Date.now() + 700 }
-  document.addEventListener('touchend', lifted, { passive: true }); document.addEventListener('touchcancel', lifted, { passive: true })
-  document.addEventListener('click', e => { if (Date.now() < swallowUntil && home(e.target)) { e.preventDefault(); e.stopPropagation() } if (swallowUntil !== Infinity) swallowUntil = 0 }, true)
+    press = setTimeout(() => { press = 0; swallowUntil = Infinity; open(a, false) }, LONG_PRESS) }, true)
+  on('touchmove', e => { if (mine(e)) { quiet(e); return }
+    if (pressAt && e.touches[0] && Math.hypot(e.touches[0].clientX - pressAt[0], e.touches[0].clientY - pressAt[1]) > 10) letGo() }, true)
+  on('touchend touchcancel', e => { if (mine(e)) { quiet(e); return }
+    letGo(); if (swallowUntil === Infinity) { swallowUntil = Date.now() + 700; if (home(e.target)) quiet(e) } }, true)
 
   // The first sign of use: the stylesheet and the manifest come then.
   const sign = e => { const a = home(e.target); if (a && !broken) { prepare(a); warm().catch(() => {}) } }
   document.addEventListener('pointerover', sign, { passive: true }); document.addEventListener('focusin', sign)
 
-  // Closing: a press outside, a scroll, a resize, the window out of focus, another popover (the switcher) opening.
-  document.addEventListener('pointerdown', e => { if (isOpen() && !menu.contains(e.target)) close(false) }, true)
-  document.addEventListener('toggle', e => { if (e.newState === 'open' && e.target !== menu) close(false) }, true)
+  // Closing, besides a press outside and Escape: a scroll, a resize, the window out of focus, another popover (the switcher) opening.
+  on('toggle', e => { if (e.newState === 'open' && e.target !== menu) close(false) })
   addEventListener('resize', closeNow); addEventListener('blur', closeNow); addEventListener('pagehide', closeNow)
 
   window.AnomalyBrandMenu = { open: a => open(a || document.querySelector(HOME), true), close: () => close(), prepare: prepareAll, manifest: manifestURL }
