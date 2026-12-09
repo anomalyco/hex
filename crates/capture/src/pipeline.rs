@@ -103,7 +103,7 @@ pub fn prepare_visuals(
     if selected.is_empty() {
         return None;
     }
-    let (mut annotated_frames, autocrop) = autocrop::annotate_and_crop(
+    let (annotated_frames, autocrop) = autocrop::annotate_and_crop(
         selected,
         baseline,
         crop_settings,
@@ -118,19 +118,25 @@ pub fn prepare_visuals(
     let keyframes: Vec<model::Keyframe> =
         annotated_frames.iter().map(|(kf, _)| kf.clone()).collect();
     let contact_sheet = render::render_contact_sheet_for_duration(duration_ms, &annotated_frames);
-    render::stamp_keyframe_badges(&mut annotated_frames);
-    let contact_sheet_webp = crate::contact_sheet::encode(&contact_sheet).ok()?;
-    let frame_pngs: Vec<(String, Vec<u8>)> = std::thread::scope(|scope| {
+    // Overlap single-threaded WebP encoding with per-frame badge stamping and PNG encoding,
+    // dropping each frame buffer as soon as its PNG completes.
+    let (contact_sheet_webp, frame_pngs) = std::thread::scope(|scope| {
         let workers: Vec<_> = annotated_frames
-            .iter()
+            .into_iter()
             .map(|(kf, frame)| {
-                scope.spawn(move || render::encode_png(frame).ok().map(|b| (kf.file.clone(), b)))
+                scope.spawn(move || {
+                    render::encode_stamped_keyframe_png(frame, &kf)
+                        .ok()
+                        .map(|b| (kf.file, b))
+                })
             })
             .collect();
-        workers
+        let sheet = crate::contact_sheet::encode(&contact_sheet).ok()?;
+        let pngs = workers
             .into_iter()
             .map(|w| w.join().ok().flatten())
-            .collect::<Option<Vec<_>>>()
+            .collect::<Option<Vec<_>>>()?;
+        Some((sheet, pngs))
     })?;
     Some(PreparedVisuals {
         keyframes,
@@ -528,6 +534,8 @@ pub fn finalize_capture_bundle_for_config(
             let times: Vec<u64> = preview.iter().map(|(k, _)| k.t).collect();
             let decoded = movie_frames_at(movie, &times, video_offset_ms, 0).unwrap_or_default();
             if duration_ms >= 20_000 {
+                // `RgbaFrame::rgba` is `Arc<Vec<u8>>`, so caching decoded frames shares pixel
+                // storage with zero upfront copy while speculative visuals render.
                 let cache = if marks_fill {
                     Vec::new()
                 } else {
@@ -730,6 +738,7 @@ pub fn build_bundle_from_parts(
     let (keyframes, autocrop, selected_at, annotated_at, rendered_at, output) = if matches_prepared
     {
         drop(frames);
+        extras.full_frames = None;
         let mut prep = extras.prepared.take().unwrap();
         let keyframes: Vec<model::Keyframe> = selected.into_iter().map(|(kf, _)| kf).collect();
         let selected_at = std::time::Instant::now();
@@ -750,7 +759,7 @@ pub fn build_bundle_from_parts(
             frames.truncate(1);
             frames.pop()
         };
-        let selected = match &extras.full_frames {
+        let selected = match extras.full_frames.take() {
             Some(decode) if !selected.is_empty() => {
                 let times: Vec<u64> = selected.iter().map(|(k, _)| k.t).collect();
                 match decode(&times) {
@@ -1087,5 +1096,159 @@ mod tests {
         assert_eq!(merged[1].1.t_ms, 2_000);
         assert_eq!(merged[2].1.width, 160);
         assert_eq!(merged[2].1.t_ms, 3_000);
+    }
+
+    #[test]
+    fn prepare_visuals_shares_decoded_rgba_without_duplicating_and_matches_serial() {
+        let kf = |index: usize, t: u64| model::Keyframe {
+            index,
+            t,
+            reason: model::KeyframeReason::Click,
+            file: format!("frames/frame-{index:02}.png"),
+            event: "tap".into(),
+            said: None,
+            mark_id: None,
+            cursor: None,
+        };
+        let make_frame = |t: u64, seed: u8| {
+            let pixels: Vec<u8> = (0..(240 * 180 * 4))
+                .map(|i| seed.wrapping_add((i % 211) as u8))
+                .collect();
+            RgbaFrame::new(t, 240, 180, pixels)
+        };
+        let decoded = vec![
+            make_frame(1_000, 10),
+            make_frame(10_000, 90),
+            make_frame(20_000, 170),
+        ];
+        let snapshots: Vec<Vec<u8>> = decoded.iter().map(|f| (*f.rgba).clone()).collect();
+        let cache = decoded.clone();
+        for (a, b) in cache.iter().zip(&decoded) {
+            assert!(std::sync::Arc::ptr_eq(&a.rgba, &b.rgba));
+            assert_eq!(std::sync::Arc::strong_count(&a.rgba), 2);
+        }
+        let preview: Vec<_> = [1_000_u64, 10_000, 20_000]
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                (
+                    kf(i + 1, t),
+                    RgbaFrame::new(t, 16, 12, vec![0; 16 * 12 * 4]),
+                )
+            })
+            .collect();
+        let (merged, matched) = merge_full_keyframes(preview, decoded);
+        assert_eq!(matched, 3);
+        for (cached, (_, frame)) in cache.iter().zip(&merged) {
+            assert!(std::sync::Arc::ptr_eq(&cached.rgba, &frame.rgba));
+            assert_eq!(std::sync::Arc::strong_count(&cached.rgba), 2);
+        }
+        let target = TargetInfo {
+            mode: CaptureMode::Window,
+            display_id: 1,
+            window_id: Some(7),
+            app: Some("App".into()),
+            bundle_id: None,
+            window_title: None,
+            frame: model::TargetFrame {
+                x: 0.0,
+                y: 0.0,
+                width: 240.0,
+                height: 180.0,
+                scale: 1.0,
+            },
+        };
+        let cached_ptrs: Vec<_> = cache
+            .iter()
+            .map(|f| std::sync::Arc::as_ptr(&f.rgba))
+            .collect();
+        let prepared = prepare_visuals(
+            merged,
+            None,
+            None,
+            &target,
+            25_000,
+            &[],
+            &[],
+            &[],
+            &windows::ActivityLog::default(),
+        )
+        .expect("prepared visuals");
+
+        // Cached decoded frames remain untouched and return to unique ownership.
+        for ((cached, &orig_ptr), orig_bytes) in cache.iter().zip(&cached_ptrs).zip(&snapshots) {
+            assert_eq!(std::sync::Arc::as_ptr(&cached.rgba), orig_ptr);
+            assert_eq!(std::sync::Arc::strong_count(&cached.rgba), 1);
+            assert_eq!(cached.rgba.as_slice(), orig_bytes.as_slice());
+        }
+
+        // Order and bytes match serial contact-sheet + stamped PNG rendering.
+        let mut reference: Vec<_> = cache
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                (
+                    kf(i + 1, f.t_ms),
+                    RgbaFrame::new(f.t_ms, f.width, f.height, (*f.rgba).clone()),
+                )
+            })
+            .collect();
+        let expected_sheet = crate::contact_sheet::encode(
+            &render::render_contact_sheet_for_duration(25_000, &reference),
+        )
+        .unwrap();
+        assert_eq!(prepared.contact_sheet_webp, expected_sheet);
+        render::stamp_keyframe_badges(&mut reference);
+        let expected_pngs: Vec<_> = reference
+            .iter()
+            .map(|(k, f)| (k.file.clone(), render::encode_png(f).unwrap()))
+            .collect();
+        assert_eq!(prepared.frame_pngs.len(), expected_pngs.len());
+        for ((got_file, got_png), (exp_file, exp_png)) in
+            prepared.frame_pngs.iter().zip(&expected_pngs)
+        {
+            assert_eq!(got_file, exp_file);
+            let got_rgba = render::decode_png(std::io::Cursor::new(got_png)).unwrap();
+            let exp_rgba = render::decode_png(std::io::Cursor::new(exp_png)).unwrap();
+            assert_eq!(
+                (got_rgba.width, got_rgba.height),
+                (exp_rgba.width, exp_rgba.height)
+            );
+            assert_eq!(got_rgba.rgba.as_slice(), exp_rgba.rgba.as_slice());
+        }
+
+        // Uniquely owned frames match serial encoding byte-for-byte (both WebP and PNGs).
+        let unique_selected: Vec<_> = cache
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                (
+                    kf(i + 1, f.t_ms),
+                    RgbaFrame::new(f.t_ms, f.width, f.height, (*f.rgba).clone()),
+                )
+            })
+            .collect();
+        let unique_prepared = prepare_visuals(
+            unique_selected,
+            None,
+            None,
+            &target,
+            25_000,
+            &[],
+            &[],
+            &[],
+            &windows::ActivityLog::default(),
+        )
+        .expect("unique prepared visuals");
+        assert_eq!(unique_prepared.contact_sheet_webp, expected_sheet);
+        assert_eq!(unique_prepared.frame_pngs, expected_pngs);
+
+        // Cache lookup returns the original Arc allocation without copying.
+        let lookup = movie_keyframes_with_cache(PathBuf::from("unused.mp4"), 0, cache);
+        let fetched = lookup(&[20_000, 1_000]).unwrap();
+        assert_eq!(fetched.len(), 2);
+        assert_eq!(std::sync::Arc::as_ptr(&fetched[0].rgba), cached_ptrs[2]);
+        assert_eq!(std::sync::Arc::as_ptr(&fetched[1].rgba), cached_ptrs[0]);
+        assert_eq!(std::sync::Arc::strong_count(&fetched[0].rgba), 1);
     }
 }

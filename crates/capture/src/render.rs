@@ -36,6 +36,73 @@ pub fn encode_png(frame: &RgbaFrame) -> anyhow::Result<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Encodes a keyframe PNG with its mark and corner index badges applied.
+///
+/// Uniquely owned buffers are stamped in place. Shared buffers (such as raw predecoded keyframes
+/// kept cached while speculative visuals render) with no interior mark badges only copy the top
+/// badge band so the full-resolution RGBA buffer stays zero-copy shared.
+pub fn encode_stamped_keyframe_png(
+    mut frame: RgbaFrame,
+    keyframe: &Keyframe,
+) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(
+        frame.width > 0 && frame.height > 0,
+        "PNG dimensions must be nonzero"
+    );
+    let expected = (frame.width as usize)
+        .checked_mul(frame.height as usize)
+        .and_then(|n| n.checked_mul(4));
+    anyhow::ensure!(
+        expected == Some(frame.rgba.len()),
+        "Invalid RGBA buffer length"
+    );
+    let w = frame.width as f32;
+    let h = frame.height as f32;
+    let badge_k = (h / 480.0).min(w / 280.0).max(0.45);
+    let size = 16.0 * badge_k;
+    let badge_h = size * 1.5;
+    let inset = 5.0 * badge_k;
+    let ring = (1.4 * badge_k).max(1.0);
+    let band_h = ((inset + badge_h + ring + size * 0.5).ceil() as u32 + 4).min(frame.height);
+    if std::sync::Arc::strong_count(&frame.rgba) > 1
+        && frame.mark_badges.is_empty()
+        && band_h < frame.height
+    {
+        use std::io::Write;
+        let band_bytes = (frame.width as usize) * (band_h as usize) * 4;
+        let mut band = RgbaFrame::new(
+            frame.t_ms,
+            frame.width,
+            band_h,
+            frame.rgba[..band_bytes].to_vec(),
+        );
+        draw_keyframe_badge(
+            &mut band,
+            [0.0, 0.0, w, h],
+            keyframe,
+            badge_k,
+            frame.badge_top_right,
+        );
+        let mut bytes = Vec::with_capacity((frame.rgba.len() / 8).max(16_384));
+        {
+            let mut encoder = png::Encoder::new(&mut bytes, frame.width, frame.height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_compression(png::Compression::Fast);
+            encoder.set_filter(png::Filter::Sub);
+            let mut writer = encoder.write_header()?;
+            let mut stream = writer.stream_writer_with_size(64 * 1024)?;
+            stream.write_all(&band.rgba)?;
+            stream.write_all(&frame.rgba[band_bytes..])?;
+            stream.finish()?;
+        }
+        return Ok(bytes);
+    }
+    mark_badges::stamp(&mut frame, [0.0, 0.0, w, h]);
+    stamp_keyframe_badge_in_place(&mut frame, keyframe);
+    encode_png(&frame)
+}
+
 pub fn save_png(frame: &RgbaFrame, path: &Path) -> anyhow::Result<()> {
     crate::routing::undo::write_private(path, &encode_png(frame)?)?;
     Ok(())
@@ -119,14 +186,14 @@ fn blend(frame: &mut RgbaFrame, x: i32, y: i32, color: Color, coverage: f32) {
     if x < 0 || y < 0 || x >= frame.width as i32 || y >= frame.height as i32 {
         return;
     }
-    let i = (y as usize * frame.width as usize + x as usize) * 4;
-    let Some(dst) = frame.rgba.get_mut(i..i + 4) else {
-        return;
-    };
     let a = (color[3] as f32 / 255.0 * coverage).clamp(0.0, 1.0);
     if a <= 0.0 {
         return;
     }
+    let i = (y as usize * frame.width as usize + x as usize) * 4;
+    let Some(dst) = frame.rgba_mut().get_mut(i..i + 4) else {
+        return;
+    };
     let da = dst[3] as f32 / 255.0;
     let out = a + da * (1.0 - a);
     for c in 0..3 {
@@ -175,12 +242,14 @@ fn rounded(frame: &mut RgbaFrame, rect: [f32; 4], radius: f32, color: Color) {
             } else {
                 (left, left)
             };
-        let row = py as usize * frame.width as usize * 4;
-        for pixel in frame.rgba[row + start as usize * 4..row + end as usize * 4]
-            .as_chunks_mut::<4>()
-            .0
-        {
-            pixel.copy_from_slice(&color);
+        if start < end {
+            let row = py as usize * frame.width as usize * 4;
+            for pixel in frame.rgba_mut()[row + start as usize * 4..row + end as usize * 4]
+                .as_chunks_mut::<4>()
+                .0
+            {
+                pixel.copy_from_slice(&color);
+            }
         }
         for px in (left..start).chain(end..right) {
             let coverage = (0.5 - rounded_distance(px as f32 + 0.5, py as f32 + 0.5, rect, radius))
@@ -1081,7 +1150,7 @@ fn blit_scaled(dst: &mut RgbaFrame, src: &RgbaFrame, rect: [f32; 4], radius: f32
 
             if full_cov && rgba[3] == 255 {
                 let out_i = dst_row + px as usize * 4;
-                dst.rgba[out_i..out_i + 4].copy_from_slice(&rgba);
+                dst.rgba_mut()[out_i..out_i + 4].copy_from_slice(&rgba);
             } else if rgba[3] > 0 {
                 blend(dst, px, py, rgba, coverage);
             }
@@ -1933,7 +2002,7 @@ mod tests {
     fn portrait_frames_scale_without_smearing_lower_rows() {
         // Rows past the frame's width once blended with row `width - 1`.
         let mut frame = solid(100, 400, [200, 0, 0, 255]);
-        frame.rgba[200 * 100 * 4..]
+        frame.rgba_mut()[200 * 100 * 4..]
             .as_chunks_mut::<4>()
             .0
             .iter_mut()
@@ -1958,5 +2027,66 @@ mod tests {
         assert!(lines.iter().all(|s| text_width(s, 16.0, false) <= 81.0));
         let sheet = render_contact_sheet_for_duration(8000, &[]);
         assert!(sheet.width > 0 && sheet.height > 0);
+    }
+
+    #[test]
+    fn encode_stamped_keyframe_png_matches_in_place_and_keeps_shared_buffer_clean() {
+        for (w, h, index, dodge) in [
+            (320, 240, 1, false),
+            (640, 480, 12, true),
+            (200, 160, 7, false),
+        ] {
+            let pixels: Vec<u8> = (0..(w * h * 4) as usize)
+                .map(|i| ((i * 29 + 13) % 251) as u8)
+                .collect();
+            let mut cached = RgbaFrame::new(1_000, w, h, pixels.clone());
+            cached.badge_top_right = dodge;
+            let shared = cached.clone();
+            assert!(std::sync::Arc::ptr_eq(&cached.rgba, &shared.rgba));
+            assert_eq!(std::sync::Arc::strong_count(&cached.rgba), 2);
+
+            let kf = Keyframe {
+                index,
+                t: 1_000,
+                reason: KeyframeReason::Click,
+                file: format!("frames/frame-{index:02}.png"),
+                event: "tap".into(),
+                said: None,
+                mark_id: None,
+                cursor: None,
+            };
+            let cached_ptr = std::sync::Arc::as_ptr(&cached.rgba);
+            let streamed = encode_stamped_keyframe_png(shared, &kf).unwrap();
+            let streamed_again = encode_stamped_keyframe_png(cached.clone(), &kf).unwrap();
+            assert_eq!(
+                streamed, streamed_again,
+                "streamed PNG must be deterministic"
+            );
+            assert_eq!(std::sync::Arc::as_ptr(&cached.rgba), cached_ptr);
+            assert_eq!(std::sync::Arc::strong_count(&cached.rgba), 1);
+            assert_eq!(cached.rgba.as_slice(), pixels.as_slice());
+
+            let mut reference = RgbaFrame::new(1_000, w, h, pixels.clone());
+            reference.badge_top_right = dodge;
+            let mut pair = vec![(kf.clone(), reference)];
+            stamp_keyframe_badges(&mut pair);
+            let expected = encode_png(&pair[0].1).unwrap();
+            let decoded_streamed = decode_png(std::io::Cursor::new(&streamed)).unwrap();
+            let decoded_expected = decode_png(std::io::Cursor::new(&expected)).unwrap();
+            assert_eq!(
+                (decoded_streamed.width, decoded_streamed.height),
+                (decoded_expected.width, decoded_expected.height)
+            );
+            assert_eq!(
+                decoded_streamed.rgba.as_slice(),
+                decoded_expected.rgba.as_slice(),
+                "size={w}x{h} index={index} dodge={dodge}"
+            );
+
+            // Uniquely owned frames take the in-place path and match encode_png byte-for-byte.
+            let mut unique = RgbaFrame::new(1_000, w, h, pixels);
+            unique.badge_top_right = dodge;
+            assert_eq!(encode_stamped_keyframe_png(unique, &kf).unwrap(), expected);
+        }
     }
 }

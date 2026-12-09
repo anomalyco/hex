@@ -1950,7 +1950,7 @@ mod tests {
         let mut frame = solid(100, 50, 0);
         for y in 10..20 {
             for x in 40..60 {
-                frame.rgba[(y * 100 + x) * 4] = 255;
+                frame.rgba_mut()[(y * 100 + x) * 4] = 255;
             }
         }
         let out = crop_frame(&frame, [0.4, 0.2, 0.6, 0.4]);
@@ -1965,7 +1965,7 @@ mod tests {
         for y in 400..800 {
             for x in 1280..1920 {
                 let i = (y * 2560 + x) * 4;
-                big.rgba[i..i + 3].copy_from_slice(&[230, 230, 230]);
+                big.rgba_mut()[i..i + 3].copy_from_slice(&[230, 230, 230]);
             }
         }
         let regions = change_regions(&small, &big);
@@ -1989,7 +1989,7 @@ mod tests {
                 if x % 7 < 4 {
                     for dy in 0..4 {
                         let i = ((y + dy) * 1728 + x) * 4;
-                        frame.rgba[i..i + 3].copy_from_slice(&[20, 20, 20]);
+                        frame.rgba_mut()[i..i + 3].copy_from_slice(&[20, 20, 20]);
                     }
                 }
             }
@@ -2018,12 +2018,12 @@ mod tests {
         for (w, h) in [(640, 360), (320, 180), (1920, 1080)] {
             let mut frame = solid(w, h, 255);
             let last = frame.rgba.len() - 4;
-            frame.rgba[last..last + 3].copy_from_slice(&[0, 0, 0]);
+            frame.rgba_mut()[last..last + 3].copy_from_slice(&[0, 0, 0]);
             let content = Content::from_frame(&frame, [1920.0, 1080.0]);
             assert_eq!((content.cols, content.rows), (640, 360));
         }
         let mut short = solid(640, 360, 255);
-        short.rgba.truncate(640 * 100 * 4);
+        short.rgba_mut().truncate(640 * 100 * 4);
         Content::from_frame(&short, [1920.0, 1080.0]);
     }
 
@@ -2036,7 +2036,7 @@ mod tests {
             t_ms: 0,
             width: w,
             height: h,
-            rgba: (0..len).map(|i| (i * 37 % 251) as u8).collect(),
+            rgba: std::sync::Arc::new((0..len).map(|i| (i * 37 % 251) as u8).collect()),
             badge_top_right: false,
             mark_badges: Vec::new(),
         };
@@ -2126,7 +2126,7 @@ mod tests {
                     // Letters with a 4 px space between words.
                     if x % 48 < 44 {
                         let i = (y * 1728 + x) * 4;
-                        frame.rgba[i..i + 3].copy_from_slice(&[220, 220, 220]);
+                        frame.rgba_mut()[i..i + 3].copy_from_slice(&[220, 220, 220]);
                     }
                 }
             }
