@@ -2413,12 +2413,12 @@ pub use capsule_keys::{
 };
 // Only the macOS/Windows key taps read these.
 #[cfg_attr(target_os = "linux", allow(unused_imports))]
-pub use capsule_keys::{list_open, popover_open, wants_escape};
+pub use capsule_keys::{list_open, popover_open};
 // The Windows hook is the only reader of `takes_text`.
 #[cfg_attr(not(target_os = "windows"), allow(unused_imports))]
 pub use capsule_keys::takes_text;
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
-pub use capsule_keys::{ListTap, list_key};
+pub use capsule_keys::{ListTap, list_key, wants_escape};
 
 // The key grab and its state live in `capsule_keys`.
 
