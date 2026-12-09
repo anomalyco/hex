@@ -715,16 +715,71 @@ pub fn extract_frames_range(
                     fs::remove_file(entry.path())?;
                 }
             }
-            let mut written = Vec::with_capacity(decoded.len());
-            for (idx, frame) in decoded.iter().enumerate() {
-                let out_path = output_dir.join(format!("frame-{:03}.png", idx + 1));
-                crate::render::save_png(frame, &out_path)?;
-                written.push(out_path);
-            }
-            return Ok(written);
+            return write_extracted_frames(&decoded, &output_dir);
         }
     }
     existing_keyframes(&directory, from_ms, to_ms, fps)
+}
+
+const MAX_BURST_ENCODE_WORKERS: usize = 8;
+
+fn write_extracted_frames(
+    decoded: &[crate::model::RgbaFrame],
+    output_dir: &Path,
+) -> Result<Vec<PathBuf>> {
+    if decoded.is_empty() {
+        return Ok(Vec::new());
+    }
+    let paths: Vec<PathBuf> = (0..decoded.len())
+        .map(|idx| output_dir.join(format!("frame-{:03}.png", idx + 1)))
+        .collect();
+    if decoded.len() == 1 {
+        crate::render::save_png(&decoded[0], &paths[0])?;
+        return Ok(paths);
+    }
+    let workers = std::thread::available_parallelism()
+        .map_or(4, std::num::NonZeroUsize::get)
+        .clamp(1, MAX_BURST_ENCODE_WORKERS)
+        .min(decoded.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let failed = std::sync::atomic::AtomicBool::new(false);
+    let errors = std::sync::Mutex::new(Vec::<(usize, anyhow::Error)>::new());
+    std::thread::scope(|scope| -> Result<()> {
+        let handles: Vec<_> = (0..workers)
+            .map(|_| {
+                scope.spawn(|| {
+                    while !failed.load(std::sync::atomic::Ordering::Relaxed) {
+                        let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(frame) = decoded.get(idx) else {
+                            break;
+                        };
+                        if let Err(err) = crate::render::save_png(frame, &paths[idx]) {
+                            failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                            errors
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .push((idx, err));
+                            break;
+                        }
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("PNG encoding worker panicked"))?;
+        }
+        Ok(())
+    })?;
+    let mut errs = errors
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    errs.sort_by_key(|(idx, _)| *idx);
+    if let Some((_, err)) = errs.into_iter().next() {
+        return Err(err);
+    }
+    Ok(paths)
 }
 
 fn generated_frame(path: &Path) -> bool {
@@ -937,5 +992,61 @@ mod tests {
         assert_eq!(cfg.transcriber.as_deref(), Some("hex"));
         assert_eq!(cfg.auto_send, None);
         assert!(cfg.usb_apps.is_empty());
+    }
+
+    #[test]
+    fn write_extracted_frames_matches_serial_order_and_bytes() {
+        let fixture = Fixture::new();
+        let out_dir = fixture.0.join("burst");
+        fs::create_dir_all(&out_dir).unwrap();
+        assert!(write_extracted_frames(&[], &out_dir).unwrap().is_empty());
+
+        // Use more frames than MAX_BURST_ENCODE_WORKERS to exercise dynamic work sharing.
+        let frames: Vec<_> = (0..12_u8)
+            .map(|i| {
+                let pixels: Vec<u8> = (0..(16 * 12 * 4))
+                    .map(|p| i.wrapping_mul(19).wrapping_add((p % 251) as u8))
+                    .collect();
+                crate::model::RgbaFrame::new(u64::from(i) * 100, 16, 12, pixels)
+            })
+            .collect();
+        let single = write_extracted_frames(&frames[..1], &out_dir).unwrap();
+        assert_eq!(single, vec![out_dir.join("frame-001.png")]);
+        assert_eq!(
+            fs::read(&single[0]).unwrap(),
+            crate::render::encode_png(&frames[0]).unwrap()
+        );
+
+        let written = write_extracted_frames(&frames, &out_dir).unwrap();
+        assert_eq!(written.len(), frames.len());
+        for (idx, (path, frame)) in written.iter().zip(&frames).enumerate() {
+            assert_eq!(path, &out_dir.join(format!("frame-{:03}.png", idx + 1)));
+            assert_eq!(
+                fs::read(path).unwrap(),
+                crate::render::encode_png(frame).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn write_extracted_frames_propagates_encode_errors() {
+        let fixture = Fixture::new();
+        let out_dir = fixture.0.join("burst-err");
+        fs::create_dir_all(&out_dir).unwrap();
+        let valid = crate::model::RgbaFrame::new(0, 4, 4, vec![42; 4 * 4 * 4]);
+        let invalid = crate::model::RgbaFrame {
+            t_ms: 100,
+            width: 4,
+            height: 4,
+            rgba: std::sync::Arc::new(vec![1, 2, 3]),
+            badge_top_right: false,
+            mark_badges: Vec::new(),
+        };
+        let err = write_extracted_frames(&[valid.clone(), invalid, valid], &out_dir)
+            .expect_err("truncated RGBA buffer must fail");
+        assert!(
+            err.to_string().contains("Invalid RGBA buffer length"),
+            "{err:#}"
+        );
     }
 }

@@ -394,7 +394,7 @@ pub(super) fn load(movie: PathBuf, words: Vec<Word>) -> anyhow::Result<Clip> {
     let poster_edge = probe.width.max(probe.height).min(POSTER_PX);
     let decode_shot =
         |frame: scrawl_capture::model::RgbaFrame, scale: f32| -> anyhow::Result<Shot> {
-            let rgba = std::sync::Arc::new(frame.rgba);
+            let rgba = frame.rgba;
             let image = rune::ImageCache::new(std::sync::Arc::new(|| {})).rgba(
                 frame.width,
                 frame.height,
