@@ -126,7 +126,10 @@ mod tests {
     /// path still reads back as the command Hex wrote.
     #[test]
     fn printed_strings_read_back() {
-        assert_eq!(string_value("'Hex: dictation'").as_deref(), Some("Hex: dictation"));
+        assert_eq!(
+            string_value("'Hex: dictation'").as_deref(),
+            Some("Hex: dictation")
+        );
         assert_eq!(
             string_value("\"'/home/a b/hex' dictation toggle\"").as_deref(),
             Some("'/home/a b/hex' dictation toggle")

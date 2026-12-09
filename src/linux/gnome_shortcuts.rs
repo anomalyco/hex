@@ -9,7 +9,9 @@ use color_eyre::eyre::Result;
 
 use crate::app_settings::{AppSettings, HotkeyBinding};
 use crate::desktop::host::DesktopShortcuts;
-use crate::linux::gsettings::{gsettings, string_list, string_list_text, string_text, string_value};
+use crate::linux::gsettings::{
+    gsettings, string_list, string_list_text, string_text, string_value,
+};
 
 const LIST_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const ENTRY_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
@@ -76,7 +78,11 @@ pub(crate) fn remove() -> Result<()> {
 }
 
 fn listed() -> Result<Vec<String>> {
-    Ok(string_list(&gsettings(&["get", LIST_SCHEMA, "custom-keybindings"])?))
+    Ok(string_list(&gsettings(&[
+        "get",
+        LIST_SCHEMA,
+        "custom-keybindings",
+    ])?))
 }
 
 /// Sets the string `key` of the entry at `path` to `value`, unless it
@@ -323,7 +329,10 @@ mod tests {
         ];
         let (reset, paths) = list_after(&doubled, &["hex-dictation"]);
         assert!(reset.is_empty());
-        assert_eq!(paths, [own("custom0"), own("hex-dictation"), own("custom0")]);
+        assert_eq!(
+            paths,
+            [own("custom0"), own("hex-dictation"), own("custom0")]
+        );
     }
 
     #[test]
