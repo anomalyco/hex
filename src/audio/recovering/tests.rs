@@ -488,6 +488,65 @@ fn where_the_os_reports_new_devices_only_a_failed_open_is_retried() {
     );
 }
 
+/// A route generation only the pinned-microphone test changes.
+static PINNED_ROUTE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+#[test]
+fn a_pinned_microphone_opens_as_named_until_unpinned() {
+    let overrides = Arc::new(Mutex::new(Vec::new()));
+    let recorded = overrides.clone();
+    let mut input = RecoveringAudioInput::with_opener_for_test(
+        Some("USB Mic"),
+        || PINNED_ROUTE_GENERATION.load(Ordering::Acquire),
+        move |request| {
+            recorded
+                .lock()
+                .unwrap()
+                .push(request.device_override.clone());
+            let name = request.device_override.as_deref().unwrap_or("USB Mic");
+            if request.keep.as_deref() == Some(name) {
+                return Ok(Opened::Unchanged {
+                    selection: Selection::InUse,
+                });
+            }
+            Ok(Opened::Input(Box::new(named_input(name))))
+        },
+    );
+
+    input.pin_capture_device(Some("Foot Pedal Mic".into()));
+    input.request_open();
+    assert!(matches!(
+        settle(&mut input, false),
+        RecoveringAudioInputEvent::Reopened
+    ));
+    assert_eq!(input.device_name(), "Foot Pedal Mic");
+
+    // A route change never moves a pinned capture.
+    PINNED_ROUTE_GENERATION.fetch_add(1, Ordering::AcqRel);
+    assert!(matches!(
+        settle(&mut input, true),
+        RecoveringAudioInputEvent::Timeout
+    ));
+    assert_eq!(input.device_name(), "Foot Pedal Mic");
+
+    // Unpinned, the selection comes back once capture is idle.
+    input.pin_capture_device(None);
+    assert!(matches!(
+        settle(&mut input, false),
+        RecoveringAudioInputEvent::Timeout
+    ));
+    assert_eq!(input.device_name(), "Foot Pedal Mic");
+    assert!(matches!(
+        settle(&mut input, true),
+        RecoveringAudioInputEvent::Reopened
+    ));
+    assert_eq!(input.device_name(), "USB Mic");
+    assert_eq!(
+        *overrides.lock().unwrap(),
+        [Some("Foot Pedal Mic".to_owned()), None]
+    );
+}
+
 #[test]
 fn closed_input_applies_selection_without_opening() {
     let mut input = RecoveringAudioInput::closed(None, 3, Some("Old microphone"));

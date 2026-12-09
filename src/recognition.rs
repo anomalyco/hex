@@ -101,6 +101,9 @@ pub enum RecognitionControl {
         print: Option<PrintReply>,
         /// Skip processing for the dictation this starts.
         raw: bool,
+        /// The input device the dictation this starts records from, as
+        /// `input_devices` lists it, instead of the selection.
+        microphone: Option<String>,
         reply: SyncSender<ControlReply>,
     },
     /// What is recording, for `hex status`.
@@ -409,6 +412,7 @@ pub fn listen(
                         action,
                         print,
                         raw,
+                        microphone,
                         reply,
                     } => {
                         let other_recording = programmatic.is_some();
@@ -418,6 +422,7 @@ pub fn listen(
                             action,
                             print,
                             raw,
+                            microphone,
                             other_recording,
                             suspended,
                             &mut hotkeys,

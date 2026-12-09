@@ -87,6 +87,7 @@ pub(crate) fn cancel() {
         action: CaptureAction::Cancel,
         print: None,
         raw: false,
+        microphone: None,
         reply,
     }) {
         tracing::warn!(%error, "could not reach the listener for the screenshot");

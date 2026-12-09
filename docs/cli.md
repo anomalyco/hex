@@ -36,7 +36,8 @@ hex
 ├── dictation start|stop|toggle
 │   ├── start --print              (macOS) answer with the transcript when the recording ends
 │   ├── stop --print               print the transcript instead of pasting it (below)
-│   └── start|toggle --raw         paste the transcript as heard, skipping the Output steps
+│   ├── start|toggle --raw         paste the transcript as heard, skipping the Output steps
+│   └── start|toggle --mic <name>  (macOS) record this dictation from that microphone (below)
 ├── paste-last                     paste the last dictation (Option-Shift-V); refused while recording
 ├── typed-text                     Labs › Transform typed text (Linux): replace the focused field's text
 ├── transcribe <file> [--model <id>] [--language L]  print an audio or video file's transcript
@@ -143,6 +144,33 @@ transcript as heard, skipping the Output pane's steps, as the Dictate without
 processing shortcut (`raw_dictation_hotkey`) does. History keeps it as `raw`,
 and Paste Last pastes it. `--raw` with `stop` is a usage error
 (exit 2); `stop --print` of a raw dictation prints the transcript as heard.
+
+`dictation start --mic <name>` and `toggle --mic <name>` (macOS) record the
+dictation they start from that connected microphone, without changing the
+saved `microphone` setting: the next dictation records from the saved one
+again. The name matches an input as Settings lists it, exactly, then in any
+case, then as the only input whose name contains it (`--mic shure` picks
+"Shure MV7"). A name that matches nothing answers `not-found` and one that
+matches several `invalid-value`; both list the inputs, and nothing records.
+The microphone is used as named, like `hex app --device`: never passed over
+for being Bluetooth, and a route change doesn't move it while it records. When
+another microphone was open, it closes and the named one opens for the
+recording, as a press does with the microphone released while idle: the
+recording starts and the start tone plays once its first audio arrives. If
+the microphone goes away while it records, the recording is lost as with
+`--device`. `--mic` combines with `--print` and `--raw`; with `stop` or
+`cancel` it is a usage error (exit 2), and a `toggle` that stops ignores it.
+A start answers `Recording from <microphone>; …`; an older running Hex
+ignores `--mic` and answers without the name. On Linux and Windows it answers
+`unsupported`.
+
+A USB foot pedal can drive dictation two ways. Set the pedal (in its own
+software, Karabiner-Elements, or similar) to send a key nothing else uses,
+such as F18, and make it the shortcut (`hex settings set dictation_hotkey
+f18`): with `shortcut_mode` `hold` the recording lasts while the pedal is
+down. To also pick the microphone, have the pedal run `hex dictation start
+--mic <name>` when pressed and `hex dictation stop` when released, or
+`hex dictation toggle --mic <name>` on each press.
 
 `dictation cancel` discards the recording in any shortcut mode: nothing is
 transcribed, pasted, or saved to History, and dictations already transcribing
@@ -667,7 +695,8 @@ read-only              the key can't be set here (the message says where)
 invalid-value          the value doesn't parse or is out of range
 confirmation-required  clears history; pass --yes
 shortcut-in-use        another Hex shortcut already uses that binding
-not-found              no such capture (or no readable supported annotation manifest), or no meeting with that id
+not-found              no such capture (or no readable supported annotation manifest), no meeting with that id,
+                       or no connected microphone for `dictation --mic`
 meeting-recording      deleting a meeting that is still recording
 meeting-mismatch       `meeting-stop` named an id, but another meeting (or one still
                        starting) is recording; it keeps recording

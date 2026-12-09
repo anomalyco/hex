@@ -410,6 +410,7 @@ impl Hud {
                     action: crate::control::CaptureAction::Stop,
                     print: None,
                     raw: false,
+                    microphone: None,
                     reply: tx,
                 });
             }
