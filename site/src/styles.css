@@ -242,12 +242,18 @@ a {
   filter: drop-shadow(0 0 6px rgba(255, 200, 120, 0.25));
 }
 
+/* The key's top line: its label at the left and, on the Mac, its symbol at
+   the right, their middles on one line. A key without a symbol keeps the
+   line's height, so its label stands where the Mac's does. */
+.keycap__top {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  justify-content: space-between;
+  min-height: calc(var(--k, 1rem) * 1.125);
+}
+
 .keycap__label {
-  align-self: flex-start;
-  /* The dish is a column with space-between: without the Mac's glyph above
-     it, the label is the only child and would sit at the top. The auto margin
-     keeps it on the bottom row, where the canvas shatter draws the legend. */
-  margin-top: auto;
   font-size: calc(var(--k, 1rem) * 0.9);
   font-weight: 540;
   line-height: 1;
@@ -255,19 +261,11 @@ a {
   white-space: nowrap;
 }
 
-/* Linux's chord reads as a second, smaller legend beside the key's own. */
-.keycap__chord {
-  margin-left: calc(var(--k, 1rem) * 0.22);
-  font-size: calc(var(--k, 1rem) * 0.72);
-  font-weight: 500;
-  color: rgba(246, 247, 250, 0.66);
-}
-
-/* The hint is the key's second line: the legend's type, size and left edge,
+/* The hint is the key's bottom line: the label's type, size and left edge,
    in the quieter colour the caption under the key had. */
 .keycap__hint {
   align-self: flex-start;
-  margin-top: calc(var(--k, 1rem) * 0.3125);
+  margin-top: auto;
   color: rgba(244, 244, 246, 0.48);
   font-size: calc(var(--k, 1rem) * 0.9);
   font-weight: 540;

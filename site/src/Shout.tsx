@@ -295,20 +295,12 @@ export function OptionKey({
       <span className="keycap__well" aria-hidden="true" />
       <span className="keycap__cap" aria-hidden="true">
         <span className="keycap__dish">
-          {(os === "mac" || os === "mobile") && (
-            <svg viewBox="0 0 24 18" className="keycap__glyph">
-              <path d="M2.5 3.5h5.2l6.2 11h7.6M14.2 3.5h7.3" />
-            </svg>
-          )}
-          <span className="keycap__label">
-            {os === "linux" ? (
-              <>
-                alt<span className="keycap__chord">+ space</span>
-              </>
-            ) : os === "windows" ? (
-              "alt"
-            ) : (
-              "option"
+          <span className="keycap__top">
+            <span className="keycap__label">{os === "linux" ? "alt + space" : os === "windows" ? "alt" : "option"}</span>
+            {(os === "mac" || os === "mobile") && (
+              <svg viewBox="0 0 24 18" className="keycap__glyph">
+                <path d="M2.5 3.5h5.2l6.2 11h7.6M14.2 3.5h7.3" />
+              </svg>
             )}
           </span>
           <span className="keycap__hint">

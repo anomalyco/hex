@@ -915,29 +915,19 @@ Object.assign(DRAW, {
       ctx.restore()
     }
 
-    // 5. The legend at bottom-left of dish, over the hint; a chord's second key is smaller and dimmer.
+    // 5. The legend at top-left of dish, its middle on the glyph's (19 px under the dish's top); a chord
+    // ("alt + space") is one line in one size.
     ctx.save()
     ctx.fillStyle = "rgba(248, 249, 252, 0.96)"
     ctx.textBaseline = "alphabetic"
     ctx.shadowColor = "rgba(255, 196, 110, 0.55)"
     ctx.shadowBlur = 8
-    const first = key.split(" ")[0]
-    const chord = key.slice(first.length)
-    const hintY = dY + dH - 10
-    const legendY = hintY - 19.5
     ctx.font = `560 14.5px ${SANS}`
-    ctx.fillText(first, dX + 12, legendY)
-    if (chord.trim()) {
-      const x = dX + 12 + ctx.measureText(first).width
-      ctx.font = `520 11.5px ${SANS}`
-      ctx.fillStyle = "rgba(248, 249, 252, 0.7)"
-      ctx.fillText(chord, x, legendY)
-    }
-    // 6. The hint the key carries at rest, as the page's key shows it when it breaks.
+    ctx.fillText(key, dX + 12, dY + 24.3)
+    // 6. The hint the key carries at rest, at bottom-left, as the page's key shows it when it breaks.
     ctx.shadowBlur = 0
-    ctx.font = `560 14.5px ${SANS}`
     ctx.fillStyle = "rgba(244, 244, 246, 0.48)"
-    ctx.fillText(matchMedia("(pointer: coarse)").matches ? "Tap to play" : "Click to play", dX + 12, hintY)
+    ctx.fillText(matchMedia("(pointer: coarse)").matches ? "Tap to play" : "Click to play", dX + 12, dY + dH - 10)
     ctx.restore()
   },
 })
