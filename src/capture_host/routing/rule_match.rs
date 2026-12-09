@@ -42,7 +42,8 @@ pub enum RuleMatch {
         subpath: Option<String>,
         /// Rule key and display text for the whole site (host, plus port when
         /// non-default; a `*.localhost` dev site keeps its bare hostname so the rule
-        /// survives its proxy's port changes).
+        /// survives its proxy's port changes, while a plain loopback site such as
+        /// `127.0.0.1:5295` keeps the exact port since it hosts one project).
         host: String,
         /// Whether the subpath option is selected by default (true on shared
         /// hosts like `github.com` and whenever a subpath exists).
@@ -152,11 +153,13 @@ pub fn rule_match_with_dev_build(
     if let Some(url) = url
         && let Some(parsed) = routing::parse_url(url)
     {
-        if parsed.is_loopback() {
-            // A dev proxy (`portless`, Nexus) serves every app on one port and rotates the
-            // apps' own ports, so a `*.localhost` rule is its bare hostname. Plain
-            // `localhost`, IP hosts, and other loopback names still teach no rule.
-            let host = routing::localhost_rule_key(&parsed.host)?;
+        // A dev proxy (`portless`, Nexus) serves every app on one port and rotates the
+        // apps' own ports, so a `*.localhost` rule is its bare hostname. Plain `localhost`,
+        // IP hosts, and other loopback names run any project on a fixed port, so the user's
+        // explicit rule keeps that port (`127.0.0.1:5295`, `localhost:4325`, `[::1]:8080`):
+        // it is theirs to make, and it only ever comes from `Always…` or a saved
+        // `routing.sites` rule — 2-pick learning still never keys a plain loopback host.
+        if let Some(host) = routing::localhost_rule_key(&parsed.host) {
             return Some(RuleMatch::Site {
                 subpath: None,
                 host,
@@ -191,7 +194,8 @@ pub fn rule_match_with_dev_build(
     })
 }
 
-/// Computes the host and optional subpath rule keys for a non-loopback URL.
+/// Computes the host and optional subpath rule keys for a URL that isn't a bare
+/// `*.localhost` dev-proxy route (a loopback site keeps its port here).
 fn site_scope(url: &str, parsed: &routing::WebUrl) -> RuleMatch {
     let default_port = if parsed.scheme == "https" { 443 } else { 80 };
     let host_only = if parsed.host.contains(':') {
@@ -333,18 +337,71 @@ mod tests {
                 default_subpath: false,
             })
         );
-        // Plain localhost and loopback IPs run any project, so they never teach a rule.
-        assert_eq!(
-            rule_match(Some("http://localhost:3000/"), None, None, None),
-            None
+    }
+
+    #[test]
+    fn a_plain_loopback_site_offers_its_host_and_port() {
+        // Plain localhost and loopback IPs run any project, so Hex never learns a rule for
+        // them on its own; the user's explicit `Always…` still keys the exact port.
+        let ipv4 = rule_match(
+            Some("http://127.0.0.1:5295/"),
+            None,
+            Some("com.brave.Browser"),
+            Some("Brave Browser"),
         );
         assert_eq!(
-            rule_match(Some("http://127.0.0.1:3000/"), None, None, None),
-            None
+            ipv4,
+            Some(RuleMatch::Site {
+                subpath: None,
+                host: "127.0.0.1:5295".into(),
+                default_subpath: false,
+            })
         );
         assert_eq!(
-            rule_match(Some("http://[::1]:3000/"), None, None, None),
-            None
+            ipv4.unwrap().rule_key(false),
+            (RuleKind::Site, "127.0.0.1:5295".into())
+        );
+        // A dev server's own subpath is offered beside the whole site, like any other site.
+        let localhost = rule_match(
+            Some("http://localhost:4325/hex/annotate/"),
+            None,
+            None,
+            None,
+        );
+        assert_eq!(
+            localhost,
+            Some(RuleMatch::Site {
+                subpath: Some("localhost:4325/hex/".into()),
+                host: "localhost:4325".into(),
+                default_subpath: true,
+            })
+        );
+        let localhost = localhost.unwrap();
+        assert_eq!(
+            localhost.rule_key(false),
+            (RuleKind::Site, "localhost:4325".into())
+        );
+        assert_eq!(
+            localhost.rule_key(true),
+            (RuleKind::Site, "localhost:4325/hex/".into())
+        );
+        // IPv6 hosts keep their brackets in the key, and a non-default port stays on it.
+        assert_eq!(
+            rule_match(Some("http://[::1]:8080/tasks"), None, None, None),
+            Some(RuleMatch::Site {
+                subpath: Some("[::1]:8080/tasks/".into()),
+                host: "[::1]:8080".into(),
+                default_subpath: true,
+            })
+        );
+        // The default port is left off, as for any other site.
+        assert_eq!(
+            rule_match(Some("http://localhost/"), None, None, None),
+            Some(RuleMatch::Site {
+                subpath: None,
+                host: "localhost".into(),
+                default_subpath: false,
+            })
         );
     }
 
