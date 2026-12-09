@@ -36,9 +36,10 @@ impl Flow {
     }
 
     /// The keys the capsule takes from Hex's tap: the picker's, an open
-    /// list's (Escape only in a list Kit opened or the picker), a compact
-    /// finished capsule's shortcut to open session search, or, with Labs ›
-    /// Shortcut pastes a capture, the shortcut that presses Paste.
+    /// list's (Escape only in a list Kit opened, an Undo reopened, or the
+    /// picker), the `Always…` configurator's Escape, a compact finished
+    /// capsule's shortcut to open session search, or, with Labs › Shortcut
+    /// pastes a capture, the shortcut that presses Paste.
     pub(crate) fn keys(&self) -> Option<crate::capture_host::CapsuleKeys> {
         use crate::capture_host::CapsuleKeys;
         if self.shortcut_pastes_now() {
@@ -53,12 +54,25 @@ impl Flow {
             // Nothing to list; ✕ dismisses, or it
             // leaves by itself.
             Phase::TakenBack { .. } => None,
+            // The `Always…` configurator takes Escape and a click away only:
+            // the capture shortcut still starts a new capture.
+            Phase::Sent(Sent {
+                always: Some(_), ..
+            })
+            | Phase::Routed(Routed {
+                always: Some(_), ..
+            }) => Some(CapsuleKeys::Popover),
             Phase::Routed(Routed {
-                open: Some(open), ..
+                open: Some(open),
+                taken_back,
+                ..
             }) => Some(if open.typing {
                 CapsuleKeys::List
             } else if open.arrows {
                 CapsuleKeys::Arrows { search: self.aimed }
+            } else if *taken_back {
+                // An Undo reopened these: Escape folds them back.
+                CapsuleKeys::SuggestFold { search: self.aimed }
             } else {
                 CapsuleKeys::Suggest {
                     cycle: false,
@@ -70,14 +84,6 @@ impl Flow {
                 search: false,
             }),
             Phase::Queued { .. } => Some(CapsuleKeys::Suggest {
-                cycle: false,
-                search: false,
-            }),
-            // While the `Always…` configurator is open, listen for clicks away
-            // without taking keys from the app in front.
-            Phase::Sent(Sent {
-                always: Some(_), ..
-            }) => Some(CapsuleKeys::Suggest {
                 cycle: false,
                 search: false,
             }),

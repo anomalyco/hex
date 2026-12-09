@@ -452,18 +452,16 @@ pub(crate) fn follow(capsule: CaptureCapsule, ink: InkOverlay) {
                 };
                 ink.wake();
                 let inputs = follow.next(&snapshot);
-                // The first frame goes ahead of "Copied", so the capsule
-                // lands with it rather than swapping its check a moment on.
-                let mut screenless = false;
-                if inputs
+                // The capture's first frame replaces the check once it
+                // decodes, after the capsule has already started animating:
+                // decoding first would hold "Copied" back by a frame's
+                // 200–400 ms of the pre-send countdown.
+                let written = inputs
                     .iter()
-                    .any(|input| matches!(input, Input::Written { .. }))
-                    && let Some((bundle, _)) = &follow.shown
-                {
+                    .any(|input| matches!(input, Input::Written { .. }));
+                let mut screenless = false;
+                if written && let Some((bundle, _)) = &follow.shown {
                     screenless = !bundle.join("frames/frame-01.png").exists();
-                    if let Some(image) = first_frame(&images, bundle) {
-                        capsule.thumbnail(image);
-                    }
                 }
                 for input in inputs {
                     // The common first-capture failure, whose own reason is
@@ -475,6 +473,12 @@ pub(crate) fn follow(capsule: CaptureCapsule, ink: InkOverlay) {
                         continue;
                     }
                     capsule.input(input);
+                }
+                if written
+                    && let Some((bundle, _)) = &follow.shown
+                    && let Some(image) = first_frame(&images, bundle)
+                {
+                    capsule.thumbnail(image);
                 }
                 // Sent with only the voice and marks: the helper follows
                 // once its capsule folds.
@@ -1076,6 +1080,32 @@ mod tests {
             rule_match: None,
         });
         snapshot
+    }
+
+    /// The written bundle comes to the capsule before its route, so the
+    /// follow loop can push both at once and decode the first frame after:
+    /// the capsule animates in while the frame's 200–400 ms decode runs.
+    #[test]
+    fn a_written_capture_announces_its_bundle_before_its_route() {
+        let mut follow = Follow::default();
+        follow.next(&recording("a"));
+        let inputs = follow.next(&routed(
+            "a",
+            RouteAnswer::Guess {
+                suggested: vec![dest("HEX", "same page")],
+                recent: Vec::new(),
+                site: None,
+            },
+            None,
+        ));
+        assert!(
+            matches!(inputs.first(), Some(Input::Written { .. })),
+            "{inputs:?}"
+        );
+        assert!(
+            matches!(inputs.get(1), Some(Input::Routed(_))),
+            "{inputs:?}"
+        );
     }
 
     #[test]

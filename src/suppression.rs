@@ -773,7 +773,9 @@ unsafe extern "C" fn event_callback(
     if matches!(
         event_type,
         EVENT_LEFT_MOUSE_DOWN | EVENT_RIGHT_MOUSE_DOWN | EVENT_OTHER_MOUSE_DOWN
-    ) && (crate::capture_host::list_open() || crate::capture_host::suggesting())
+    ) && (crate::capture_host::list_open()
+        || crate::capture_host::suggesting()
+        || crate::capture_host::popover_open())
     {
         crate::capture_host::capsule_key(crate::capture_host::CapsuleKey::Press);
     }

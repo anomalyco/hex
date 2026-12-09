@@ -22,7 +22,7 @@ use super::Disposition;
 use super::disposition::Handled;
 use super::modifiers::ModifierState;
 use crate::capture_host::{
-    CapsuleKey, EditKey, TextStep, capsule_key, list_open, suggesting, takes_text,
+    CapsuleKey, EditKey, TextStep, capsule_key, list_open, popover_open, suggesting, takes_text,
 };
 
 /// Which of the capsule's states takes keys now: the typed search takes every
@@ -420,7 +420,7 @@ pub(super) fn press(message: u32) {
     if matches!(
         message,
         WM_LBUTTONDOWN | WM_MBUTTONDOWN | WM_RBUTTONDOWN | WM_XBUTTONDOWN
-    ) && (list_open() || suggesting())
+    ) && (list_open() || suggesting() || popover_open())
     {
         capsule_key(CapsuleKey::Press);
     }
@@ -439,6 +439,10 @@ fn mode() -> Option<Mode> {
     if list_open() {
         Some(Mode::Search)
     } else if suggesting() {
+        Some(Mode::Suggest)
+    } else if popover_open() {
+        // The `Always…` configurator takes Escape alone (`takes` refuses the
+        // rest), and the capture shortcut stays free for a new capture.
         Some(Mode::Suggest)
     } else {
         None
