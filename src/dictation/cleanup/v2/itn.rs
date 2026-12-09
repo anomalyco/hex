@@ -717,29 +717,8 @@ pub(super) fn url(tokens: &[&str]) -> Option<String> {
     (scheme || bare).then_some(joined)
 }
 
-/// A CODE span: "foo underscore bar" is foo_bar, "use state" is useState.
-pub(super) fn code(tokens: &[&str]) -> Option<String> {
-    let norms = norms(tokens);
-    if norms.is_empty() {
-        return None;
-    }
-    if norms
-        .iter()
-        .any(|word| symbol(word).is_some() || word == "forward")
-    {
-        let joined = symbol_join(&norms);
-        return CODE_MARK.is_match(&joined).then_some(joined);
-    }
-    if (2..=6).contains(&norms.len()) && norms.iter().all(|word| IDENTIFIER.is_match(word)) {
-        let mut out = norms[0].clone();
-        for word in &norms[1..] {
-            out.push_str(&word[..1].to_ascii_uppercase());
-            out.push_str(&word[1..]);
-        }
-        return Some(out);
-    }
-    None
-}
+mod code;
+pub(super) use code::code;
 
 /// A span formatted by its kind's grammar, or `None` to keep it as heard.
 pub(super) fn format(kind: Kind, tokens: &[&str]) -> Option<String> {
