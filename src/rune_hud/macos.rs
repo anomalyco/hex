@@ -2,6 +2,13 @@
 //! bar, in it, or out of the notch (`hud_placement`), from `NSScreen`'s
 //! metrics, and kept on every Space. The main thread's pump hands it the
 //! listener's events.
+//!
+//! A start's reveal needs no extra pre-paint here: the HUD's overlay prewarms
+//! and macOS keeps its panel, so Rune commits and draws the reveal frame into
+//! that retained panel at alpha zero before it orders the panel in
+//! (`show_fading` → `refresh_for_reveal_at`), and the first frame on screen
+//! is the current one. The pump only has to keep frames coming while
+//! [`DictationIndicatorUi::animating`] is true.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
