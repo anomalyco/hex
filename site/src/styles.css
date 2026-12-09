@@ -14,6 +14,16 @@
   font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01";
   text-rendering: optimizeLegibility;
   color-scheme: only dark;
+  /* The surface of the folder tabs with their panel, and of the cards: #141414
+     on the page's #070707, a step lighter than the #0d0d0d it was. Its outline,
+     its rules and the edge of its buttons are a hair stronger than they were
+     (0.1, 0.07 and 0.14), and its muted text a hair lighter (#777b82), so that
+     each stands off the lighter fill as it did off the darker one. */
+  --surface: rgba(242, 242, 239, 0.0555);
+  --surface-line: rgba(242, 242, 239, 0.106);
+  --surface-rule: rgba(242, 242, 239, 0.075);
+  --surface-edge: rgba(242, 242, 239, 0.145);
+  --surface-muted: #7a7e85;
 }
 
 * {
@@ -832,7 +842,7 @@ button.download:hover {
 }
 
 .facts li + li {
-  border-left: 1px solid rgba(242, 242, 239, 0.07);
+  border-left: 1px solid var(--surface-rule);
 }
 
 .facts strong {
@@ -842,14 +852,14 @@ button.download:hover {
 }
 
 .facts span {
-  color: #777b82;
+  color: var(--surface-muted);
   font-size: 0.75rem;
 }
 
 .features {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  border-top: 1px solid rgba(242, 242, 239, 0.07);
+  border-top: 1px solid var(--surface-rule);
 }
 
 .feature {
@@ -860,11 +870,11 @@ button.download:hover {
 }
 
 .feature:nth-child(even) {
-  border-left: 1px solid rgba(242, 242, 239, 0.07);
+  border-left: 1px solid var(--surface-rule);
 }
 
 .feature:nth-child(n + 3) {
-  border-top: 1px solid rgba(242, 242, 239, 0.07);
+  border-top: 1px solid var(--surface-rule);
 }
 
 .feature h2 {
@@ -889,7 +899,7 @@ button.download:hover {
   gap: 0.25rem 0.4rem;
   margin: auto 0 0;
   padding: 0.6rem 0 0;
-  color: #777b82;
+  color: var(--surface-muted);
   font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
   font-size: 0.72rem;
   line-height: 1.5;
@@ -909,7 +919,7 @@ button.download:hover {
 /* The questions: native <details>, so they open without scripts and every
    answer is in the HTML. The mark sits in the install rows' action column. */
 .faq details {
-  border-top: 1px solid rgba(242, 242, 239, 0.07);
+  border-top: 1px solid var(--surface-rule);
 }
 
 .faq summary {
@@ -940,7 +950,7 @@ button.download:hover {
   width: 1rem;
   height: 1rem;
   justify-self: center;
-  color: #777b82;
+  color: var(--surface-muted);
   transition:
     color 160ms ease,
     transform 240ms cubic-bezier(0.32, 0.72, 0, 1);
@@ -990,11 +1000,11 @@ button.download:hover {
   }
 
   .facts li:nth-child(even) {
-    border-left: 1px solid rgba(242, 242, 239, 0.07);
+    border-left: 1px solid var(--surface-rule);
   }
 
   .facts li:nth-child(n + 3) {
-    border-top: 1px solid rgba(242, 242, 239, 0.07);
+    border-top: 1px solid var(--surface-rule);
   }
 
   .features {
@@ -1006,7 +1016,7 @@ button.download:hover {
   }
 
   .feature + .feature {
-    border-top: 1px solid rgba(242, 242, 239, 0.07);
+    border-top: 1px solid var(--surface-rule);
   }
 
   .facts li,
@@ -1140,9 +1150,9 @@ button.download:hover {
   width: 100%;
   flex-direction: column;
   overflow: hidden;
-  border: 1px solid rgba(242, 242, 239, 0.1);
+  border: 1px solid var(--surface-line);
   border-radius: 0.8rem;
-  background: rgba(242, 242, 239, 0.025);
+  background: var(--surface);
 }
 
 .stack__row {
@@ -1156,7 +1166,7 @@ button.download:hover {
 }
 
 .stack__row + .stack__row {
-  border-top: 1px solid rgba(242, 242, 239, 0.07);
+  border-top: 1px solid var(--surface-rule);
 }
 
 .stack__label {
@@ -1171,7 +1181,7 @@ button.download:hover {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem 0.75rem;
-  color: #777b82;
+  color: var(--surface-muted);
   font-size: 0.8rem;
 }
 
@@ -1180,7 +1190,7 @@ button.download:hover {
   flex: none;
   gap: 0.15rem;
   padding: 0.15rem;
-  border: 1px solid rgba(242, 242, 239, 0.1);
+  border: 1px solid var(--surface-line);
   border-radius: 0.5rem;
 }
 
@@ -1188,7 +1198,7 @@ button.download:hover {
   padding: 0.2rem 0.5rem;
   border: 0;
   border-radius: 0.35rem;
-  color: #777b82;
+  color: var(--surface-muted);
   background: transparent;
   font: inherit;
   font-size: 0.75rem;
@@ -1226,7 +1236,7 @@ button.download:hover {
   height: 2.25rem;
   align-items: center;
   justify-content: center;
-  border: 1px solid rgba(242, 242, 239, 0.14);
+  border: 1px solid var(--surface-edge);
   border-radius: 0.55rem;
   color: #f2f2ef;
   background: transparent;
@@ -1258,8 +1268,8 @@ button.download:hover {
    into the edge and paints over the panel's border under the tab; at an end it
    runs straight down instead. From the exploration's variant A. */
 .install--a {
-  --join-line: rgba(242, 242, 239, 0.1);
-  --join-fill: rgba(242, 242, 239, 0.025);
+  --join-line: var(--surface-line);
+  --join-fill: var(--surface);
   --join-ease: cubic-bezier(0.32, 0.72, 0, 1);
   --flare: 0.5rem;
   gap: 0;
@@ -1512,7 +1522,7 @@ button.download:hover {
 }
 
 .stack__title + .stack__row {
-  border-top: 1px solid rgba(242, 242, 239, 0.07);
+  border-top: 1px solid var(--surface-rule);
 }
 
 /* A download in the no-script list names itself; the switcher's icon button
