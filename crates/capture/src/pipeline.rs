@@ -671,10 +671,126 @@ fn mark_transcript_pending(bundle_dir: &Path, bundle: &ScrawlBundle) {
     }
 }
 
+/// A mark or click placed on a display capture, and when: its box in capture points, or a point
+/// (a zero-size box).
+struct Ink {
+    t: u64,
+    bounds: [f64; 4],
+}
+
+/// Where the ink on a display capture landed: the topmost app window in the nearest window
+/// snapshot at or before it. `None` for a dock, menu bar or nameless window.
+fn ink_window<'a>(
+    ink: &Ink,
+    windows: &'a [crate::model::WindowSnapshot],
+) -> Option<&'a crate::model::WindowEntry> {
+    let snapshot = windows.iter().rev().find(|s| s.t <= ink.t)?;
+    let [x0, y0, x1, y1] = ink.bounds;
+    let center_x = (x0 + x1) / 2.0;
+    let center_y = (y0 + y1) / 2.0;
+    snapshot.windows.iter().find(|w| {
+        let [wx, wy, ww, wh] = w.bounds;
+        let app_layer = w.layer == 0 || (1..=crate::windows::PANEL_LAYER_MAX).contains(&w.layer);
+        app_layer
+            && w.layer != 20
+            && w.layer != 24
+            && !w.app.is_empty()
+            && center_x >= f64::from(wx)
+            && center_x <= f64::from(wx + ww)
+            && center_y >= f64::from(wy)
+            && center_y <= f64::from(wy + wh)
+    })
+}
+
+/// The window most of a display capture's ink landed in, when that's at least [`INK_SHARE`] of it:
+/// drawing on Deadbolt's floating card makes the capture about Deadbolt, not whatever app was
+/// frontmost. Captures with no marks or clicks are left alone.
+fn ink_target(
+    target: &TargetInfo,
+    marks: &[Mark],
+    events: &[InteractionEvent],
+    windows: &[crate::model::WindowSnapshot],
+) -> Option<crate::model::WindowEntry> {
+    if target.mode != CaptureMode::Display || windows.is_empty() {
+        return None;
+    }
+    let width = target.frame.width.max(1.0);
+    let height = target.frame.height.max(1.0);
+    let mut ink: Vec<Ink> = Vec::new();
+    for mark in marks {
+        // A flag is a moment, not ink on anything.
+        if mark.shape == Shape::Flag {
+            continue;
+        }
+        let [x0, y0, x1, y1] = mark.box_norm;
+        ink.push(Ink {
+            t: mark.t0,
+            bounds: [
+                f64::from(x0) * width,
+                f64::from(y0) * height,
+                f64::from(x1) * width,
+                f64::from(y1) * height,
+            ],
+        });
+    }
+    for event in events {
+        let (t, x, y) = match event {
+            InteractionEvent::Click { t, x, y, .. }
+            | InteractionEvent::Point { t, x, y, .. }
+            | InteractionEvent::Scroll { t, x, y, .. } => (*t, *x, *y),
+            InteractionEvent::Drag { t, x0, y0, .. } => (*t, *x0, *y0),
+            _ => continue,
+        };
+        let (x, y) = (f64::from(x) * width, f64::from(y) * height);
+        ink.push(Ink {
+            t,
+            bounds: [x, y, x, y],
+        });
+    }
+    if ink.is_empty() {
+        return None;
+    }
+    let mut landed: Vec<(u32, usize, crate::model::WindowEntry)> = Vec::new();
+    for item in &ink {
+        let Some(window) = ink_window(item, windows) else {
+            continue;
+        };
+        match landed.iter_mut().find(|(id, _, _)| *id == window.id) {
+            Some((_, count, _)) => *count += 1,
+            None => landed.push((window.id, 1, window.clone())),
+        }
+    }
+    let (_, count, window) = landed
+        .into_iter()
+        .max_by_key(|(id, count, _)| (*count, *id))?;
+    (count * 100 >= ink.len() * INK_SHARE).then_some(window)
+}
+
+/// The share of a display capture's ink that makes a window its subject, in percent.
+const INK_SHARE: usize = 70;
+
+/// Names the window most of a display capture's ink landed in, when there is one (see
+/// [`ink_target`]).
+fn promote_display_target(
+    target: &mut TargetInfo,
+    marks: &[Mark],
+    events: &[InteractionEvent],
+    windows: &[crate::model::WindowSnapshot],
+) {
+    let Some(window) = ink_target(target, marks, events, windows) else {
+        return;
+    };
+    target.app = Some(window.app);
+    target.bundle_id = window.bundle_id;
+    if !window.title.is_empty() {
+        target.window_title = Some(window.title);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_bundle_from_parts(
     bundle_dir: &Path,
-    target: TargetInfo,
+    mut target: TargetInfo,
     duration_ms: u64,
     frames: Vec<RgbaFrame>,
     strokes: Vec<Stroke>,
@@ -705,6 +821,9 @@ pub fn build_bundle_from_parts(
             frame: None,
         });
     }
+    // Ink drawn on a floating panel names that panel's app (Deadbolt's card), not whatever app
+    // was frontmost when the display capture began.
+    promote_display_target(&mut target, &marks, &events, &extras.activity.windows);
     let bench = std::env::var_os("SCRAWL_BENCH").is_some();
     let started = std::time::Instant::now();
     let selected = select_keyframes(
@@ -1250,5 +1369,164 @@ mod tests {
         assert_eq!(std::sync::Arc::as_ptr(&fetched[0].rgba), cached_ptrs[2]);
         assert_eq!(std::sync::Arc::as_ptr(&fetched[1].rgba), cached_ptrs[0]);
         assert_eq!(std::sync::Arc::strong_count(&fetched[0].rgba), 1);
+    }
+
+    fn display() -> TargetInfo {
+        TargetInfo {
+            mode: CaptureMode::Display,
+            app: Some("OpenCode".into()),
+            bundle_id: Some("anomaly.opencode-rune".into()),
+            window_title: Some("OpenCode".into()),
+            window_id: None,
+            display_id: 1,
+            frame: crate::model::TargetFrame {
+                x: 0.0,
+                y: 0.0,
+                width: 1000.0,
+                height: 500.0,
+                scale: 2.0,
+            },
+        }
+    }
+
+    fn window(
+        id: u32,
+        app: &str,
+        bundle: &str,
+        bounds: [i32; 4],
+        layer: i32,
+    ) -> crate::model::WindowEntry {
+        crate::model::WindowEntry {
+            id,
+            app: app.into(),
+            bundle_id: Some(bundle.into()),
+            regular: layer == 0,
+            title: format!("{app} window"),
+            bounds,
+            layer,
+            frontmost: false,
+        }
+    }
+
+    fn ink_mark(id: &str, t0: u64, box_norm: [f32; 4]) -> Mark {
+        Mark {
+            id: id.into(),
+            strokes: Vec::new(),
+            t0,
+            t1: t0 + 200,
+            box_norm,
+            shape: Shape::Circle,
+            from: None,
+            to: None,
+            pin: None,
+            on: None,
+            description: String::new(),
+            frame: None,
+        }
+    }
+
+    #[test]
+    fn ink_on_an_accessory_apps_card_names_that_app() {
+        let deadbolt = window(
+            2,
+            "Deadbolt",
+            "com.thoughtbot.deadbolt",
+            [520, 120, 450, 340],
+            26,
+        );
+        let opencode = window(1, "OpenCode", "anomaly.opencode-rune", [0, 0, 1000, 500], 0);
+        let windows = vec![
+            crate::model::WindowSnapshot {
+                t: 0,
+                windows: vec![deadbolt.clone(), opencode.clone()],
+            },
+            // Deadbolt's card was dismissed at 5.437 s.
+            crate::model::WindowSnapshot {
+                t: 5_437,
+                windows: vec![opencode.clone()],
+            },
+        ];
+        // Four marks on the card (centres inside 520..970 × 120..460), one on the editor behind.
+        let marks = vec![
+            ink_mark("m1", 581, [0.60, 0.40, 0.62, 0.42]),
+            ink_mark("m2", 900, [0.70, 0.50, 0.72, 0.52]),
+            ink_mark("m3", 1_400, [0.80, 0.60, 0.82, 0.62]),
+            ink_mark("m4", 1_804, [0.55, 0.30, 0.57, 0.32]),
+            ink_mark("m5", 2_000, [0.10, 0.10, 0.12, 0.12]),
+        ];
+        let mut target = display();
+        promote_display_target(&mut target, &marks, &[], &windows);
+        assert_eq!(target.app.as_deref(), Some("Deadbolt"));
+        assert_eq!(target.bundle_id.as_deref(), Some("com.thoughtbot.deadbolt"));
+        assert_eq!(target.window_title.as_deref(), Some("Deadbolt window"));
+        assert_eq!(target.mode, CaptureMode::Display, "still a display capture");
+        // A click is ink too, and a click on the card after it closed lands on the editor.
+        let clicks = vec![crate::model::InteractionEvent::Click {
+            t: 6_000,
+            x: 0.6,
+            y: 0.2,
+            button: None,
+            label: None,
+            role: None,
+        }];
+        let mut later = display();
+        promote_display_target(&mut later, &[], &clicks, &windows);
+        assert_eq!(later.bundle_id.as_deref(), Some("anomaly.opencode-rune"));
+    }
+
+    #[test]
+    fn ink_split_between_windows_promotes_neither() {
+        let card = window(
+            2,
+            "Deadbolt",
+            "com.thoughtbot.deadbolt",
+            [520, 120, 450, 340],
+            26,
+        );
+        let editor = window(1, "OpenCode", "anomaly.opencode-rune", [0, 0, 1000, 500], 0);
+        let windows = [crate::model::WindowSnapshot {
+            t: 0,
+            windows: vec![card, editor],
+        }];
+        let marks = vec![
+            ink_mark("m1", 100, [0.60, 0.40, 0.62, 0.42]),
+            ink_mark("m2", 200, [0.10, 0.10, 0.12, 0.12]),
+            ink_mark("m3", 300, [0.20, 0.20, 0.22, 0.22]),
+        ];
+        let mut target = display();
+        promote_display_target(&mut target, &marks, &[], &windows);
+        assert_eq!(
+            target.app.as_deref(),
+            Some("OpenCode"),
+            "one of three is not most"
+        );
+        // A window capture, or ink with no snapshot at all, is left alone.
+        let mut window_capture = display();
+        window_capture.mode = CaptureMode::Window;
+        promote_display_target(&mut window_capture, &marks, &[], &windows);
+        assert_eq!(window_capture.app.as_deref(), Some("OpenCode"));
+        let mut never = display();
+        promote_display_target(&mut never, &[], &[], &windows);
+        assert_eq!(never.app.as_deref(), Some("OpenCode"));
+    }
+
+    #[test]
+    fn a_flag_is_a_moment_not_ink() {
+        let card = window(
+            2,
+            "Deadbolt",
+            "com.thoughtbot.deadbolt",
+            [520, 120, 450, 340],
+            26,
+        );
+        let windows = [crate::model::WindowSnapshot {
+            t: 0,
+            windows: vec![card],
+        }];
+        let mut flag = ink_mark("f1", 100, [0.0, 0.0, 1.0, 1.0]);
+        flag.shape = Shape::Flag;
+        let mut target = display();
+        promote_display_target(&mut target, &[flag], &[], &windows);
+        assert_eq!(target.app.as_deref(), Some("OpenCode"));
     }
 }

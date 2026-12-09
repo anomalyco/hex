@@ -741,6 +741,62 @@ fn with_named_sessions(evidence: &Evidence) -> Vec<Candidate> {
     candidates
 }
 
+/// The distinctive words in a folder's name: `anomaly-rune-ui` names `anomaly` and `rune`. A
+/// dev build's checkout is worth these when no session sits in the folder but one's title or
+/// folder uses the repository's own words.
+pub fn folder_words(folder: &Folder) -> Vec<String> {
+    let name = folder
+        .root
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    words(&name)
+        .into_iter()
+        .filter(|w| w.chars().count() >= 4 && !is_common(w))
+        .collect()
+}
+
+/// Whether `word` names `candidate` the way [`Candidate::names`] counts it.
+pub fn names_word(candidate: &Candidate, word: &str) -> bool {
+    candidate.names().get(word).is_some_and(|n| n.counts(word))
+}
+
+/// The sessions a dev build's checkout names by the repository's own words, when none sits in the
+/// folder: `anomaly-rune-ui` names a session titled "Rune UI". Jev's shortlist puts these before
+/// the newest sessions fill it.
+pub fn dev_build_named(evidence: &Evidence) -> Vec<Candidate> {
+    let mut found: Vec<Candidate> = Vec::new();
+    for folder in evidence
+        .clues
+        .iter()
+        .filter_map(|clue| match &clue.pointer {
+            Pointer::Folder(folder) if clue.source == Source::DevBuild => Some(folder),
+            _ => None,
+        })
+    {
+        for word in folder_words(folder) {
+            for candidate in evidence.candidates.iter() {
+                if names_word(candidate, &word) && !found.iter().any(|f| f.id == candidate.id) {
+                    found.push(candidate.clone());
+                }
+            }
+        }
+    }
+    found
+}
+
+/// What a folder clue adds to a hint: the sessions in it, or that none is, unless the folder is
+/// the home folder or `/` (where a capture says nothing about a project).
+pub fn folder_hint(folder: &Folder, inside: &[String]) -> Option<String> {
+    if is_home_or_root(&folder.root) {
+        return None;
+    }
+    Some(if inside.is_empty() {
+        "(no open session directly in that folder.)".to_owned()
+    } else {
+        format!("Sessions in that project: {}.", inside.join(", "))
+    })
+}
+
 /// How many candidates each word names.
 fn word_frequency(candidates: &[Candidate]) -> BTreeMap<String, u32> {
     let mut frequency = BTreeMap::new();
@@ -848,6 +904,18 @@ fn support(
                     full / 2,
                     format!("{} (another checkout of the same repository)", clue.note),
                 )),
+                // A dev build's checkout name ("anomaly-rune-ui") still names a session when none
+                // sits in the folder: a session titled "Rune UI" is where its work goes. Other
+                // folders' names wait for a session in them.
+                Fit::None if clue.source == Source::DevBuild => {
+                    let word = folder_words(folder)
+                        .into_iter()
+                        .find(|w| names.get(w).is_some_and(|n| n.counts(w)))?;
+                    Some((
+                        full / 3,
+                        format!("{}: \u{201c}{word}\u{201d} names it", clue.note),
+                    ))
+                }
                 Fit::None => None,
             }
         }

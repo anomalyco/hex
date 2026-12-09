@@ -45,10 +45,22 @@ struct Pick {
 
 /// What a capture's picks are remembered under: the tab's origin, else the
 /// captured terminal's folder (never the home folder or `/`), else the app.
+#[cfg(test)]
 pub(super) fn key(
     url: Option<&str>,
     terminal: Option<&Path>,
     bundle_id: Option<&str>,
+) -> Option<String> {
+    key_with_dev_build(url, terminal, bundle_id, None)
+}
+
+/// [`key`] with the checkout an unbundled dev build runs from: it keys like a terminal folder, so
+/// Labs › Suggest the last session and Repeat the last send work for a dev build with no bundle ID.
+pub(super) fn key_with_dev_build(
+    url: Option<&str>,
+    terminal: Option<&Path>,
+    bundle_id: Option<&str>,
+    dev_build: Option<&Path>,
 ) -> Option<String> {
     if let Some(parsed) = url.and_then(routing::parse_url) {
         return Some(format!("site:{}", parsed.origin()));
@@ -56,8 +68,11 @@ pub(super) fn key(
     if let Some(folder) = terminal.filter(|folder| policy::is_terminal_folder(folder)) {
         return Some(format!("terminal:{}", folder.display()));
     }
-    let id = bundle_id.map(str::trim).filter(|id| !id.is_empty())?;
-    Some(format!("app:{id}"))
+    if let Some(id) = bundle_id.map(str::trim).filter(|id| !id.is_empty()) {
+        return Some(format!("app:{id}"));
+    }
+    let folder = dev_build.filter(|folder| policy::is_terminal_folder(folder))?;
+    Some(format!("terminal:{}", folder.display()))
 }
 
 fn file() -> Option<PathBuf> {
@@ -306,6 +321,16 @@ mod tests {
             Some("app:dev.rune.opencode")
         );
         assert_eq!(key(None, None, Some("  ")), None);
+        // An unbundled dev build keys on its checkout, like a terminal's folder.
+        let root = std::env::temp_dir().join("anomaly-rune-ui");
+        assert_eq!(
+            key_with_dev_build(None, None, None, Some(&root)),
+            Some(format!("terminal:{}", root.display()))
+        );
+        assert_eq!(
+            key_with_dev_build(None, None, Some("anomaly.hex"), Some(&root)).as_deref(),
+            Some("app:anomaly.hex")
+        );
     }
 
     #[test]

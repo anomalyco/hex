@@ -301,6 +301,54 @@ pub fn discover_target(window_query: Option<&str>) -> TargetInfo {
     discover_target_at(window_query, current_mouse_location().map(|p| [p.x, p.y]))
 }
 
+/// One on-screen window's identity, from ScreenCaptureKit, for naming the display capture it
+/// belongs to. Frames are in global top-left points, like the window server's.
+#[derive(Clone, Debug, PartialEq)]
+struct AppWindow {
+    layer: i32,
+    bounds: [f64; 4],
+    app: String,
+    bundle_id: Option<String>,
+    title: Option<String>,
+}
+
+impl AppWindow {
+    fn contains(&self, point: [f64; 2]) -> bool {
+        let [x, y, width, height] = self.bounds;
+        point[0] >= x && point[0] <= x + width && point[1] >= y && point[1] <= y + height
+    }
+
+    fn overlaps(&self, rect: [f64; 4]) -> bool {
+        let [x, y, width, height] = self.bounds;
+        let [rx, ry, rw, rh] = rect;
+        x < rx + rw && x + width > rx && y < ry + rh && y + height > ry
+    }
+
+    /// A normal window, or a substantive floating panel (a picker, an accessory app's card), never
+    /// a menu bar extra, a pop-up menu or a system overlay.
+    fn names_an_app(&self) -> bool {
+        let [_, _, width, height] = self.bounds;
+        self.layer == 0
+            || ((1..crate::windows::PANEL_LAYER_MAX).contains(&self.layer)
+                && width >= 120.0
+                && height >= 80.0)
+    }
+}
+
+/// The app window a display capture is about: the topmost app window under `point` on `display`,
+/// else the topmost normal window on that display, front to back (`windows` is in that order).
+/// `None` when the display has no app window, so the caller can fall back to the frontmost app.
+fn display_window<'a>(
+    windows: &'a [AppWindow],
+    point: Option<[f64; 2]>,
+    display: [f64; 4],
+) -> Option<&'a AppWindow> {
+    let app_windows = || windows.iter().filter(|w| w.names_an_app());
+    point
+        .and_then(|point| app_windows().find(|w| w.contains(point)))
+        .or_else(|| app_windows().find(|w| w.layer == 0 && w.overlaps(display)))
+}
+
 /// Like `discover_target`, recording the display under `point` (see `pick_display`).
 pub fn discover_target_at(window_query: Option<&str>, point: Option<[f64; 2]>) -> TargetInfo {
     objc2::rc::autoreleasepool(|_| {
@@ -353,6 +401,38 @@ pub fn discover_target_at(window_query: Option<&str>, point: Option<[f64; 2]>) -
                 let first = own.iter().position(|w| w.window_layer() == 0).unwrap_or(0);
                 own.into_iter().nth(first)
             });
+            // Every app window on screen, front to back, without the host's chrome, helpers and
+            // the system's own overlays: what a display capture can be about.
+            let our_pid = std::process::id() as i32;
+            let windows: Vec<AppWindow> =
+                crate::windows::in_z_order(content.windows(), &raw_windows_now(), |w| {
+                    w.window_id()
+                })
+                .into_iter()
+                .filter(|w| w.is_on_screen())
+                .filter_map(|w| {
+                    let owner = w.owning_application()?;
+                    let pid = owner.process_id();
+                    let app = owner.application_name();
+                    if app.is_empty()
+                        || pid == our_pid
+                        || is_helper_process(pid)
+                        || crate::windows::is_passive_system_owner(&app)
+                        || crate::windows::is_system_prompt_owner(&app)
+                    {
+                        return None;
+                    }
+                    let f = w.frame();
+                    let bundle_id = owner.bundle_identifier();
+                    Some(AppWindow {
+                        layer: w.window_layer(),
+                        bounds: [f.origin.x, f.origin.y, f.size.width, f.size.height],
+                        app,
+                        bundle_id: (!bundle_id.is_empty()).then_some(bundle_id),
+                        title: w.title(),
+                    })
+                })
+                .collect();
             let rects: Vec<[f64; 4]> = displays
                 .iter()
                 .map(|d| {
@@ -367,15 +447,30 @@ pub fn discover_target_at(window_query: Option<&str>, point: Option<[f64; 2]>) -
             if let Some(display) = displays.get(pick_display(&rects, point, focused)) {
                 let f = display.frame();
                 let rect = [f.origin.x, f.origin.y, f.size.width, f.size.height];
-                let window_title = front_window.as_ref().and_then(|w| w.title());
+                // The window under the pointer on the recorded display names the app, even when
+                // another display's window (or none) is frontmost; only a display with no app
+                // window falls back to the global frontmost app.
+                let window = display_window(&windows, point, rect);
+                let (app, bundle_id, window_title) = match window {
+                    Some(window) => (
+                        Some(window.app.clone()),
+                        window.bundle_id.clone(),
+                        window.title.clone(),
+                    ),
+                    None => (
+                        frontmost.as_ref().map(|(_, name, _)| name.clone()),
+                        frontmost.as_ref().and_then(|(_, _, bid)| bid.clone()),
+                        front_window.as_ref().and_then(|w| w.title()),
+                    ),
+                };
                 let scale = screens
                     .iter()
                     .find(|s| s.id == display.display_id())
                     .map_or_else(|| display_of(&screens, rect).1, |s| s.scale);
                 return TargetInfo {
                     mode: CaptureMode::Display,
-                    app: frontmost.as_ref().map(|(_, name, _)| name.clone()),
-                    bundle_id: frontmost.and_then(|(_, _, bid)| bid),
+                    app,
+                    bundle_id,
                     window_title,
                     window_id: None,
                     display_id: display.display_id(),
@@ -413,8 +508,8 @@ fn display_of(screens: &[crate::screens::Screen], rect: [f64; 4]) -> (u32, f64) 
     )
 }
 
-/// Lists all on-screen normal (`window_layer == 0`) windows in front-to-back order for the
-/// Window picker.
+/// Lists all on-screen normal (`window_layer == 0`) windows, and substantive floating panels (a
+/// picker, an accessory app's card), in front-to-back order for the Window picker.
 pub fn list_selectable_windows() -> Vec<TargetInfo> {
     objc2::rc::autoreleasepool(|_| {
         let Ok(content) = SCShareableContent::get() else {
@@ -426,11 +521,17 @@ pub fn list_selectable_windows() -> Vec<TargetInfo> {
             .into_iter()
             .filter(|w| {
                 let f = w.frame();
-                w.is_on_screen()
-                    && w.window_layer() == 0
-                    && f.size.width >= 80.0
+                let layer = w.window_layer();
+                let normal = layer == 0 && f.size.width >= 80.0 && f.size.height >= 80.0;
+                let panel = (1..crate::windows::PANEL_LAYER_MAX).contains(&layer)
+                    && f.size.width >= 120.0
                     && f.size.height >= 80.0
-                    && w.owning_application().is_some()
+                    && w.owning_application().as_ref().is_some_and(|a| {
+                        let app = a.application_name();
+                        !crate::windows::is_passive_system_owner(&app)
+                            && !crate::windows::is_system_prompt_owner(&app)
+                    });
+                w.is_on_screen() && (normal || panel) && w.owning_application().is_some()
             })
             .map(|w| {
                 let f = w.frame();
@@ -1079,6 +1180,71 @@ mod tests {
         assert_eq!(paste_app(9, 9, 7), Some(7), "the host in front");
         assert_eq!(paste_app(9, 9, 9), None);
         assert_eq!(paste_app(0, 9, 0), None);
+    }
+
+    fn window(layer: i32, bounds: [f64; 4], app: &str) -> AppWindow {
+        AppWindow {
+            layer,
+            bounds,
+            app: app.into(),
+            bundle_id: Some(format!("com.example.{}", app.to_lowercase())),
+            title: Some(format!("{app} window")),
+        }
+    }
+
+    #[test]
+    fn a_display_capture_names_the_window_under_the_pointer_on_its_display() {
+        let display = [0.0, 0.0, 1000.0, 500.0];
+        // Front to back: Deadbolt's accessory card over OpenCode, a pop-up menu above both on
+        // another spot, and Safari on a second display.
+        let windows = vec![
+            window(26, [520.0, 120.0, 450.0, 340.0], "Deadbolt"),
+            window(101, [100.0, 100.0, 200.0, 120.0], "Menu"),
+            window(0, [0.0, 0.0, 1000.0, 500.0], "OpenCode"),
+            window(0, [1200.0, 0.0, 1000.0, 500.0], "Safari"),
+        ];
+        let under_card = display_window(&windows, Some([600.0, 200.0]), display).unwrap();
+        assert_eq!(
+            under_card.app, "Deadbolt",
+            "an accessory app's card under the pointer, not the app behind it"
+        );
+        assert_eq!(
+            under_card.bundle_id.as_deref(),
+            Some("com.example.deadbolt")
+        );
+        // Outside the card: the normal window behind it.
+        assert_eq!(
+            display_window(&windows, Some([100.0, 400.0]), display)
+                .unwrap()
+                .app,
+            "OpenCode"
+        );
+        // The pointer on a pop-up menu doesn't make the menu the capture's app.
+        assert_eq!(
+            display_window(&windows, Some([150.0, 150.0]), display)
+                .unwrap()
+                .app,
+            "OpenCode"
+        );
+        // With no pointer, the topmost normal window on the display.
+        assert_eq!(
+            display_window(&windows, None, display).unwrap().app,
+            "OpenCode"
+        );
+        // The second display names its own window, not the frontmost app on the first.
+        assert_eq!(
+            display_window(
+                &windows,
+                Some([1500.0, 100.0]),
+                [1200.0, 0.0, 1000.0, 500.0]
+            )
+            .unwrap()
+            .app,
+            "Safari"
+        );
+        // A display with only chrome has no app window: the caller falls back to the frontmost.
+        let chrome = [window(25, [0.0, 0.0, 100.0, 40.0], "Control Center")];
+        assert_eq!(display_window(&chrome, Some([10.0, 10.0]), display), None);
     }
 
     #[test]
