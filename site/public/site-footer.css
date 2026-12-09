@@ -95,7 +95,8 @@
   text-underline-offset: 2px;
 }
 
-.copyright a:hover {
+.copyright a:hover,
+.copyright a[aria-current="page"] {
   color: #f2f2ef;
 }
 

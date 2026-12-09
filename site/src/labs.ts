@@ -128,8 +128,9 @@ h1 { margin: 0; font-size: clamp(40px, 8vw, 64px); font-weight: 600; letter-spac
 .note a { text-decoration-color: #4a4b50; text-underline-offset: 3px; }
 .note a:hover { text-decoration-color: currentColor; }
 code { white-space: nowrap; font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; color: #d6d7db; background: #141416; border: 1px solid #222326; border-radius: 6px; padding: 2px 6px; }
-.about { margin: 56px 0 0; padding: 24px 0 0; border-top: 1px solid #1d1e21; color: #8a8b90; font-size: 15px; }
-.about p { margin: 0 0 8px; }
+/* A page's last line: a link that belongs to its subject and is not in the footer (a lab's way to every lab). */
+.about { margin: 24px 0 0; color: #8a8b90; font-size: 15px; }
+.about p { margin: 0; }
 ol { list-style: none; margin: 40px 0 0; padding: 0; }
 li { border-top: 1px solid #1d1e21; }
 li a { display: grid; grid-template-columns: 1fr auto; gap: 4px 24px; padding: 18px 0; text-decoration: none; }
@@ -243,8 +244,7 @@ export function renderLab(lab: Lab, channel: Channel, origin: string): string {
 <p class="note">${get.where}</p>
 <p class="note">${first} Or run <code>hex labs on ${escape(lab.id)}</code>.</p>
 <section class="about">
-<p>Labs are features we're trying out, each off until you turn it on in Settings › Labs.</p>
-<p><a href="${INDEX_PATH}">Every lab</a></p>
+<p>Labs are features we're trying out, each off until you turn it on in Settings › Labs. <a href="${INDEX_PATH}">Every lab</a></p>
 </section>`
   return shell(
     origin,
@@ -256,6 +256,8 @@ export function renderLab(lab: Lab, channel: Channel, origin: string): string {
       imageAlt: `Hex Labs: ${lab.title}. ${cardLine(lab.summary)}`,
     },
     body,
+    // (The page ends at its last line, 36 px above the footer's links, as the home page does.)
+    { style: "main { padding-bottom: 0; }\n" },
   )
 }
 

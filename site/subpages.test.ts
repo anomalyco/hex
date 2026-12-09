@@ -57,12 +57,18 @@ test("every generated page carries the shared header and footer exactly once", (
     // The footer marks the page you are on, when it lists it.
     if (path === MAC_PATH) expect(html).toContain('<a href="/hex/mac" aria-current="page">Mac</a>')
     if (path === CHANGELOG_PATH) expect(html).toContain('<a href="/hex/changelog" aria-current="page">Changelog</a>')
+    // The privacy policy is linked from every page, on the footer's copyright line, and marked on its own page.
+    expect({ path, privacy: html.split(`All rights reserved. · <a href="/hex/privacy"${path === PRIVACY_PATH ? ' aria-current="page"' : ""}>Privacy</a>`).length - 1 }).toEqual({ path, privacy: 1 })
+    // No page keeps a row of links the footer repeats: the phone pages have none, a lab keeps its way to every lab.
+    if (path === IPHONE_PATH || path === ANDROID_PATH || path === PRIVACY_PATH) expect({ path, row: html.includes('<section class="about">') }).toEqual({ path, row: false })
+    if (path.startsWith(`${INDEX_PATH}/`)) expect(html).toContain(`<a href="${INDEX_PATH}">Every lab</a></p>\n</section>`)
   }
   expect(HOME.split(ANOMALY_NAV).length - 1).toBe(1)
   expect(HOME.split(siteFooter()).length - 1).toBe(1)
   expect(HOME).not.toContain('aria-current="page">Changelog')
   // Its own link is the footer's first, and marked.
   expect(HOME).toContain('<a href="/hex/" aria-current="page">Hex</a>')
+  expect(HOME).toContain('All rights reserved. · <a href="/hex/privacy">Privacy</a>')
   expect(MEETINGS.split('<nav class="anomaly-nav"').length - 1).toBe(1)
   expect(MEETINGS.split('class="anomaly-github"').length - 1).toBe(1)
   expect(MEETINGS.split(siteFooter("/hex/meetings/")).length - 1).toBe(1)

@@ -74,8 +74,7 @@ const STYLE = `
 .mcp td { color: #b4b5ba; font-size: 15px; }
 /* Two links that belong to this page's subject. The other pages are in the footer, 36 px under this line as under the
    home page's last section. */
-.mcp .about { margin-top: 24px; padding-top: 0; border-top: 0; font-size: 14px; }
-.mcp .about p { margin: 0; }
+.mcp .about { font-size: 14px; }
 main { padding-bottom: 0; }
 .mcp td, .mcp .row > span, .mcp .note { text-wrap: pretty; }
 @media (max-width: 640px) {

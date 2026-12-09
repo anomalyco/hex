@@ -47,6 +47,10 @@ const PROSE = `
 .prose { margin: 56px 0 0; }
 .prose section { padding: 28px 0 0; margin: 28px 0 0; border-top: 1px solid #1d1e21; }
 .prose section:first-child { margin-top: 0; }
+/* Each of these pages ends where its last section ends: the footer under it (public/site-footer.css) has the links to
+   the other pages and to the privacy policy, 36 px under the page as on the home page. */
+main { padding-bottom: 0; }
+.prose section:last-child > :last-child { margin-bottom: 0; }
 .prose h2 { margin: 0 0 12px; font-size: 20px; font-weight: 600; letter-spacing: -0.015em; line-height: 1.3; }
 .prose h3 { margin: 22px 0 6px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
 .prose p, .prose li { color: #b4b5ba; max-width: 38em; text-wrap: pretty; }
@@ -102,11 +106,7 @@ export function renderIphone(origin: string): string {
 <h2>Get help</h2>
 <p>Something not working, or have an idea? <a href="${ISSUES}">Open an issue on GitHub</a>. Report a security problem privately through <a href="${SECURITY}">GitHub's vulnerability reporting</a>.</p>
 </section>
-</div>
-<section class="about">
-<p>Hex also runs on Mac, Windows, and Linux.</p>
-<p><a href="${withBase("/")}">Hex for your computer</a> · <a href="${PRIVACY_PATH}">Privacy policy</a></p>
-</section>`
+</div>`
   return shell(
     origin,
     {
@@ -173,11 +173,7 @@ export function renderAndroid(origin: string): string {
 <h2>Get help</h2>
 <p>Something not working, or have an idea? <a href="${ISSUES}">Open an issue on GitHub</a>. Report a security problem privately through <a href="${SECURITY}">GitHub's vulnerability reporting</a>.</p>
 </section>
-</div>
-<section class="about">
-<p>Hex also runs on iPhone, Mac, Windows, and Linux.</p>
-<p><a href="${IPHONE_PATH}">Hex for iPhone</a> · <a href="${withBase("/")}">Hex for your computer</a> · <a href="${PRIVACY_PATH}">Privacy policy</a></p>
-</section>`
+</div>`
   return shell(
     origin,
     {
@@ -279,7 +275,6 @@ export function renderPrivacy(origin: string): string {
       imageAlt: "Hex for iPhone privacy policy: what you say and type stays on your iPhone.",
     },
     body,
-    // (The page ends where its last section ends: the footer's links are 36 px under it, as on the home page.)
-    { style: `${PROSE}main { padding-bottom: 0; }\n.prose section:last-child > :last-child { margin-bottom: 0; }\n` },
+    { style: PROSE },
   )
 }
