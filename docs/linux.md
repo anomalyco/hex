@@ -293,6 +293,10 @@ curl -fsSL https://anoma.ly/hex/files/install-linux.sh | sh -s -- uninstall
 ```
 
 or, with a saved copy of the installer, `sh install-linux.sh uninstall`.
+If you use Hex's GNOME keyboard shortcuts (GNOME 46 and older), first choose
+Settings › Desktop shortcuts › **Remove** so Hex takes its entries out of
+GNOME Settings › Keyboard › Custom Shortcuts; stopping Hex leaves them in
+place.
 
 ### Upgrading from 2.3.1
 
@@ -594,8 +598,17 @@ into GNOME Settings › Keyboard › Custom Shortcuts with your shortcuts:
 dictation toggles), `hex paste-last`, `hex typed-text` while Transform typed
 text is on and its shortcut is bound, and `hex annotate toggle` while Annotate
 is on. Hex removes them while it's disabled and puts them back when you enable
-it; **Remove** takes them out for good. Keys you change in GNOME Settings stay.
-Hex never touches your other custom shortcuts.
+it; **Remove** takes them out for good. Quitting, restarting, or updating Hex
+leaves them in place (they do nothing while Hex isn't running), and Hex writes
+only entries that changed. Before uninstalling Hex, choose **Remove** so its
+entries don't stay behind. Keys you change in GNOME Settings stay. Hex never
+touches your other custom shortcuts.
+
+If GNOME custom shortcuts stop firing while their commands still work from a
+terminal, and `journalctl --user` shows `gsd-media-keys` logging `Could not
+find accelerator for accel id`, GNOME's shortcut daemon is holding a stale
+key. Restart it with `pkill gsd-media-keys; systemctl --user start
+org.gnome.SettingsDaemon.MediaKeys.target`.
 
 `hex dictation stop --print` stops the same way, then waits up to 60 s and
 writes the transcript to stdout instead of pasting it, after the same
