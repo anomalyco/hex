@@ -17,8 +17,8 @@ test("the headline is one h1: the two halves of the line, without the key", () =
   const headings = rendered.match(/<h1[\s>][\s\S]*?<\/h1>/g) ?? []
   expect(headings).toHaveLength(1)
   expect(headings[0]).not.toContain("<button")
-  expect(headings[0].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()).toBe("You speak It appears")
-  expect(headings[0]).toContain('aria-label="You speak. It appears."')
+  expect(headings[0].replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim()).toBe("Speak. It appears.")
+  expect(headings[0]).toContain('aria-label="Speak. It appears."')
 })
 
 function textOf(markup: string): string {

@@ -118,7 +118,7 @@ button { font: inherit; color: inherit; }
    has them, so the switch between the two pages holds still: the head's top on that page's --head-ink-top, the head
    as tall as that page's egg (0.627 of its head box; this head's ink is 0.931 of its own box's width, and starts
    0.0975 of that width under the box's top), and the top of the capitals of this headline's first line where the
-   top of the capitals of "You speak" is (in a 0.98 line the capitals start 0.1148 em under the line's top). The
+   top of the capitals of "Speak." is (in a 0.98 line the capitals start 0.1148 em under the line's top). The
    --d- lengths are that page's own, copied: its head's room, its ruler for the head's top (this page's old centred
    layout), its headline's size, its key's, and its hero's top padding at each of its three layouts. */
 .page {
@@ -138,7 +138,7 @@ button { font: inherit; color: inherit; }
 @supports (height: 100dvh) { .page { --d-stage: max(34rem, calc(100dvh - env(safe-area-inset-bottom, 0px))); } }
 @media (max-width: 25rem) { .page { --d-lines: 3; } }
 @media (max-height: 46rem) and (min-width: 40rem) { .page { --d-f: clamp(2.65rem, 6.5vw, 3.4rem); --d-pad: 0.5rem; } }
-/* (A phone: that page's line stacks, and "You speak" is the first of its rows, in a 1.08 line.) */
+/* (A phone: that page's line stacks, and "Speak." is the first of its rows, in a 1.08 line.) */
 @media (max-width: 40rem) { .page { --d-f: min(2.65rem, calc((100vw - 2.5rem - 2px) / 9.2)); --d-cap: calc(var(--d-ink-top) + var(--d-room) * 0.625 + var(--d-pad) + var(--d-f) * 0.1766); } }
 @media (max-width: 39rem) { .page { --d-pad: 1rem; } }
 .hero__bean { width: var(--bean); aspect-ratio: 1 / 1.08; flex: none; margin-bottom: calc(var(--d-cap) - var(--h1) * 0.1148 - var(--d-ink-top) + 0.55px - var(--bean) * 0.9825); }

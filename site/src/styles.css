@@ -1633,11 +1633,13 @@ button.download:hover {
   --f: clamp(2.65rem, 6.5vw, 5.5rem);
   --k: clamp(0.75rem, calc(var(--f) / 5.5), 1rem);
   /* From the ink of each half to the key's box, in ems: the same on both sides.
-     App.tsx sets --ink-l and --ink-r (where each half's ink stands against its
-     own box, in ems) and --line-em for each headline. */
+     App.tsx sets --ink-a, --ink-l, --ink-r and --ink-z (where the halves' ink
+     stands against their boxes, in ems) and --line-em for each headline. The
+     line is as wide as its ink and is centred, so its ink is centred under the
+     head; the key is where the two sentences leave it. */
   --gap: 0.26;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: auto auto auto;
   align-items: center;
   column-gap: calc(var(--f) * 0.103);
   width: max-content;
@@ -1682,16 +1684,19 @@ button.download:hover {
   margin: 0 calc(var(--f) * (var(--gap) - 0.103));
 }
 
-/* The clear space is measured from ink, not from the halves' boxes: the left
-   half's last letter passes its box (by --ink-l), so the box stands that much
-   further from the key; the right half's first letter starts inside its box (by
-   --ink-r), so the box stands that much nearer. The key does not move: the two
-   tracks beside it are equal whatever the halves' widths are. */
+/* Everything is measured from ink, not from the halves' boxes, so each half's
+   margins bring its box to its ink: its first letter starts inside the box (by
+   --ink-a on the left half, --ink-r on the right), its last mark ends past the
+   box's edge on the left half (by --ink-l; negative when it ends inside) and
+   inside it on the right half (by --ink-z). The clear space beside the key is
+   then --gap on both sides, and the line's ends are its ink's ends. */
 .hero__half:first-child {
   margin-right: calc(var(--f) * var(--ink-l, 0));
+  margin-left: calc(var(--f) * var(--ink-a, 0) * -1);
 }
 
 .hero__half:last-child {
+  margin-right: calc(var(--f) * var(--ink-z, 0) * -1);
   margin-left: calc(var(--f) * var(--ink-r, 0) * -1);
 }
 
@@ -1715,34 +1720,15 @@ button.download:hover {
   white-space: normal;
 }
 
-.page[data-key-exploded] .hero__line .hero__half,
-.page[data-phase="started"] .hero__line .hero__half {
-  margin: 0;
+/* (Closed, the line is one row of text, centred: its two ends stay its ink's.) */
+.page[data-key-exploded] .hero__line .hero__half:first-child,
+.page[data-phase="started"] .hero__line .hero__half:first-child {
+  margin-right: 0;
 }
 
-/* When the key has left, each half is a short sentence: it ends in a full
-   stop and starts with a capital, whatever its words are (the halves are
-   written without stops). The first stop takes the key's place and the second
-   ends the line. Each is the ::after of its half's last word, so the show
-   moves it with that word and the h1's text does not change. The last one
-   hangs: it takes no room, so the words stand where they would without it.
-   Shout.tsx brings both from the middle of the burst. */
-.page[data-key-exploded] .hero__half .hero__word:last-child::after,
-.page[data-phase="started"] .hero__half .hero__word:last-child::after {
-  display: inline-block;
-  content: ".";
-  transform-origin: 50% 85%;
-}
-
-.page[data-key-exploded] .hero__half .hero__word:first-child::first-letter,
-.page[data-phase="started"] .hero__half .hero__word:first-child::first-letter {
-  text-transform: uppercase;
-}
-
-.page[data-key-exploded] .hero__half:last-child .hero__word:last-child::after,
-.page[data-phase="started"] .hero__half:last-child .hero__word:last-child::after {
-  width: 0;
-  transform-origin: 0 85%;
+.page[data-key-exploded] .hero__line .hero__half:last-child,
+.page[data-phase="started"] .hero__line .hero__half:last-child {
+  margin-left: 0;
 }
 
 .page[data-key-exploded] .hero__line .keycap,
@@ -1759,8 +1745,9 @@ button.download:hover {
 /* A phone: the line does not fit, so it stacks: "Speak." / the key / "It
    appears.", each centred. */
 @media (max-width: 40rem) {
-  /* The type is as large as lets the closed line, the plain headline of the
-     show, stand in one row. */
+  /* The type is as large as lets --line-em ems stand in one row: the closed
+     line the page had ("You speak. It appears."). The line is shorter now and
+     the type keeps that size. */
   .hero__line {
     --f: min(2.65rem, calc((100vw - 2.5rem - 2px) / var(--line-em, 7.5)));
     --k: 0.9rem;
@@ -1783,14 +1770,12 @@ button.download:hover {
     grid-column: 1;
     grid-row: 1;
     justify-self: center;
-    margin-right: 0;
   }
 
   .hero__half:last-child {
     grid-column: 1;
     grid-row: 3;
     justify-self: center;
-    margin-left: 0;
   }
 
   /* (The key is as far under the first row's baseline as it is over the top of
@@ -1830,19 +1815,6 @@ button.download:hover {
 
   .hero__half {
     margin: 0;
-  }
-
-  .hero__half .hero__word:last-child::after {
-    display: inline-block;
-    content: ".";
-  }
-
-  .hero__half .hero__word:first-child::first-letter {
-    text-transform: uppercase;
-  }
-
-  .hero__half:last-child .hero__word:last-child::after {
-    width: 0;
   }
 }
 

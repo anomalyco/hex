@@ -244,13 +244,9 @@ export class ScreenBreak {
     targetCtx.textBaseline = "middle"
     targetCtx.textAlign = "center"
     targetCtx.fillStyle = "#f4f4f6"
-    // The headline as the page shows it during the show: each half a short sentence, with the capital and the
-    // full stop the page's stylesheet gives it then.
+    // The headline as the page shows it: each half a short sentence, written with its capital and its full stop.
     const halves = [...this.root.querySelectorAll(".hero__half")].map((half) =>
-      [...half.querySelectorAll("[data-title-word]")].map((el, i, all) => {
-        const word = (el.textContent || "").trim()
-        return { el, last: i === all.length - 1, text: (i ? word : word.charAt(0).toUpperCase() + word.slice(1)) + (i === all.length - 1 ? "." : "") }
-      }),
+      [...half.querySelectorAll("[data-title-word]")].map((el, i, all) => ({ el, last: i === all.length - 1, text: (el.textContent || "").trim() })),
     )
     if (cleanMode && h1) {
       const hr = h1.getBoundingClientRect()

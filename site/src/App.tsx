@@ -5,21 +5,16 @@ import { ANOMALY_GITHUB, ANOMALY_NAV } from "./nav"
 import { guessPlatform, refinePlatform, type Platform } from "./platform"
 import { OptionKey, SoundToggle, useShout } from "./Shout"
 
-// The headline: two halves with the key between them, which stays on the
-// window's centre line. The two gaps beside the key are equal by ink, so `ink`
-// says where each half's ink stands against its own box there, in ems: how far
-// the last letter of the left half passes its box's right edge (the k of
-// "speak": the headline's negative letter-spacing ends the box short of the
-// letter), and how far inside its box the first letter of the right half
-// starts (the I of "It": its side bearing). Measure both again for new words.
-// `width` is the closed line's width in ems, its stop included; a phone sizes the type to fit it.
-// The halves are written without full stops. When the key has left the line, each half is a short sentence and
-// gets its full stop (and its capital): that is the click's doing (styles.css, Shout.tsx), for any wording.
-type Headline = { left: string[]; right: string[]; ink: [left: number, right: number]; width: number }
-const HEADLINE: Headline = { left: ["You", "speak"], right: ["It", "appears"], ink: [0.0455, 0.0776], width: 9.2 }
-
-// What a screen reader says for the h1, in both states: the two sentences.
-const sentence = (words: string[]) => `${words.join(" ").replace(/^./, (c) => c.toUpperCase())}.`
+// The headline: two short sentences with the key between them, each written as it reads, with its full stop. The
+// line is centred by its ink, from the first letter's to the last stop's, and the two gaps beside the key are equal
+// by ink. So `ink` says where the ink stands against the boxes, in ems: how far inside the left half's box its first
+// letter starts (the S: its side bearing); how far its last mark passes the box's right edge (the stop after "Speak":
+// negative, the stop ends inside its box); how far inside the right half's box its first letter starts (the I of
+// "It"); and how far inside that box the last stop ends. Measure all four again for new words.
+// `width` sizes the type on a phone: the widest line the page has had to fit in one row there, in ems ("You speak. It
+// appears."). The line is shorter now; the number stays, so the type keeps its size.
+type Headline = { left: string[]; right: string[]; ink: [start: number, left: number, right: number, end: number]; width: number }
+const HEADLINE: Headline = { left: ["Speak."], right: ["It", "appears."], ink: [0.0485, -0.0245, 0.0776, 0.0245], width: 9.2 }
 
 function Half({ words, from }: { words: string[]; from: number }) {
   return (
@@ -125,9 +120,11 @@ export default function App() {
                 the key has gone, and the cards take that room. */}
             <div
               className="hero__line"
-              style={{ "--ink-l": headline.ink[0], "--ink-r": headline.ink[1], "--line-em": headline.width } as CSSProperties}
+              style={
+                { "--ink-a": headline.ink[0], "--ink-l": headline.ink[1], "--ink-r": headline.ink[2], "--ink-z": headline.ink[3], "--line-em": headline.width } as CSSProperties
+              }
             >
-              <h1 aria-label={`${sentence(headline.left)} ${sentence(headline.right)}`} data-avoid>
+              <h1 aria-label={`${headline.left.join(" ")} ${headline.right.join(" ")}`} data-avoid>
                 <Half words={headline.left} from={0} /> <Half words={headline.right} from={headline.left.length} />
               </h1>
               <OptionKey

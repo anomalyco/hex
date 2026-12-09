@@ -23,44 +23,19 @@ const readMuted = () => {
     return false
   }
 }
-// The key breaks and the headline closes over its place, punctuated: a full stop after its left half and one at
-// its end (styles.css). The two halves glide from where they were to where they land, and the two stops come with
-// them from the middle of the burst, embers of the key that cool to the headline's colour: all on one clock and
-// one curve.
+// The key breaks and the headline closes over its place: its two sentences, which have their full stops already,
+// glide from where they were to where they land, on one clock and one curve.
 const CLOSE = { duration: 450, easing: "cubic-bezier(0.3, 0, 0.2, 1)" }
 function breakKey(root: HTMLElement | null) {
   if (!root || root.hasAttribute("data-key-exploded")) return
   const halves = [...root.querySelectorAll<HTMLElement>(".hero__line h1 > *")]
   const from = halves.map((el) => el.getBoundingClientRect())
-  const key = root.querySelector(".keycap")?.getBoundingClientRect()
-  const words = halves.map((half) => half.querySelector<HTMLElement>(".hero__word:last-child"))
-  const bare = words[0]?.getBoundingClientRect().width ?? 0
   root.setAttribute("data-key-exploded", "")
-  const moved = halves.map((el, i) => {
-    const to = el.getBoundingClientRect()
-    return { x: from[i].left - to.left, y: from[i].top - to.top }
-  })
-  // A stop is its word's ::after. The first takes room: its middle is half its advance in from the word's right
-  // edge. The last hangs: its middle is half an advance out. Both sit a little over the baseline (0.97 em under
-  // the top of an Inter line).
-  const advance = (words[0]?.getBoundingClientRect().width ?? 0) - bare
-  words.forEach((word, i) => {
-    if (!word || !key?.width) return
-    const to = word.getBoundingClientRect()
-    const style = getComputedStyle(word)
-    const x = key.left + key.width / 2 - (to.right + (i ? 0.5 : -0.5) * advance) - moved[i].x
-    const y = key.top + key.height / 2 - (to.top + parseFloat(style.fontSize) * 0.91) - moved[i].y
-    word.animate(
-      [
-        { transform: `translate(${x}px, ${y}px) scale(1.9)`, color: "#ffc978", textShadow: "0 0 0.3em rgba(255, 138, 36, 0.95)" },
-        { transform: "none", color: style.color, textShadow: "0 0 0.3em rgba(255, 138, 36, 0)" },
-      ],
-      { ...CLOSE, pseudoElement: "::after" },
-    )
-  })
   halves.forEach((el, i) => {
-    if (Math.abs(moved[i].x) < 0.5 && Math.abs(moved[i].y) < 0.5) return
-    el.animate([{ transform: `translate(${moved[i].x}px, ${moved[i].y}px)` }, { transform: "none" }], CLOSE)
+    const to = el.getBoundingClientRect()
+    const moved = { x: from[i].left - to.left, y: from[i].top - to.top }
+    if (Math.abs(moved.x) < 0.5 && Math.abs(moved.y) < 0.5) return
+    el.animate([{ transform: `translate(${moved.x}px, ${moved.y}px)` }, { transform: "none" }], CLOSE)
   })
 }
 const newContext = () => {
