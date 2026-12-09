@@ -13,6 +13,7 @@ use crate::desktop::i18n::{tr, tr_fill};
 use super::tuning;
 mod always;
 mod done;
+mod hold;
 mod keys;
 mod press;
 mod routes;
@@ -996,11 +997,18 @@ impl Flow {
     /// The pointer came onto the capsule or left it. Moving on it, an Undo
     /// countdown holds (and the router holds a rule's send with it).
     pub(crate) fn hover(&mut self, on: bool, now: f64) -> Vec<Action> {
+        let was = self.hovered;
         self.hovered = on;
         if !on {
             self.aimed = false;
             self.touched = false;
             self.hold_floor = self.hold_floor.max(now + CHIPS_LINGER_S);
+        } else if !was {
+            // Rune queues a move before the hover that ends it: entering the
+            // capsule in one move arrives with `hovered` still false, so the
+            // move alone never touched it. Coming onto it is the move.
+            self.touched = true;
+            self.aimed = true;
         }
         if let (
             false,
@@ -1018,94 +1026,6 @@ impl Flow {
             }
         }
         self.hold_countdown(now)
-    }
-
-    /// The Undo window's clock: held, it stands where the pointer stopped it.
-    fn clock(&self, now: f64) -> f64 {
-        self.pause.map_or(now, |pause| pause.since.min(now))
-    }
-
-    /// The `Always…` configurator open on the finished capsule: a pick's
-    /// Undo, or a rule's send, waits while Kit chooses.
-    fn always_open(&self) -> bool {
-        match &self.phase {
-            Phase::Sent(sent) => sent.always.is_some(),
-            Phase::Routed(routed) => routed.always.is_some(),
-            _ => false,
-        }
-    }
-
-    /// Where the window an open `Always…` holds ends. The configurator
-    /// hides the ring, so it names the end the countdown goes on from
-    /// instead: a pick's Undo, or the router's send.
-    fn always_end(&self) -> Option<f64> {
-        match &self.phase {
-            Phase::Sent(sent) if sent.always.is_some() && sent.undoable => Some(sent.at + undo_s()),
-            Phase::Routed(routed)
-                if routed.always.is_some() && !routed.delivered && !routed.sending =>
-            {
-                Some(routed.at + send_hold_s())
-            }
-            _ => None,
-        }
-    }
-
-    /// Where Undo's window ends, as the capsule draws it now.
-    fn countdown(&self, now: f64) -> Option<f64> {
-        match self.pres_of(now) {
-            Pres::Done(done) if done.undo => done.countdown.or_else(|| self.always_end()),
-            _ => None,
-        }
-    }
-
-    /// Holds the Undo countdown while the pointer is on the capsule and
-    /// has moved there (one that starts under a resting pointer runs until
-    /// it moves), and lets it go on with what it had left
-    /// (at least [`RESUME_LEFT_S`]) once the pointer leaves. The router
-    /// holds a rule's send alongside ([`Action::Hold`]); a pick went
-    /// already, so only its Undo waits. An open `Always…` holds what it
-    /// covers wherever the pointer is: Kit is choosing the rule's scope.
-    fn hold_countdown(&mut self, now: f64) -> Vec<Action> {
-        let end = self.countdown(now);
-        let holding = self.always_open() || (self.hovered && self.touched);
-        match (holding, end, self.pause) {
-            (true, Some(end), Some(pause)) if pause.end == end => Vec::new(),
-            (true, Some(end), old) => {
-                let router = matches!(self.phase, Phase::Routed(_));
-                self.pause = Some(Pause {
-                    since: now,
-                    end,
-                    router,
-                });
-                match (old.is_some_and(|old| old.router), router) {
-                    (_, true) => vec![Action::Hold(true)],
-                    (true, false) => vec![Action::Hold(false)],
-                    (false, false) => Vec::new(),
-                }
-            }
-            (_, _, Some(pause)) => {
-                self.pause = None;
-                if end == Some(pause.end) {
-                    let window = match self.phase {
-                        Phase::Routed(_) => send_hold_s(),
-                        _ => undo_s(),
-                    };
-                    let left = (pause.end - pause.since).clamp(RESUME_LEFT_S, window);
-                    let by = now + left - pause.end;
-                    match &mut self.phase {
-                        Phase::Routed(routed) => routed.at += by,
-                        Phase::Sent(sent) => sent.at += by,
-                        _ => {}
-                    }
-                }
-                if pause.router {
-                    vec![Action::Hold(false)]
-                } else {
-                    Vec::new()
-                }
-            }
-            _ => Vec::new(),
-        }
     }
 
     /// The pointer moved on the capsule: it may change the keys the
@@ -1174,8 +1094,11 @@ impl Flow {
             self.aimed = false;
         }
         // A new stage or answer is a new countdown under a resting pointer:
-        // it holds only once the pointer moves.
-        if matches!(input, Input::Stage(_) | Input::Routed(_)) {
+        // it holds only once the pointer moves. A refinement changes nothing
+        // under the pointer, but off it the countdown is never touched.
+        if matches!(input, Input::Stage(_) | Input::Routed(_))
+            || (matches!(input, Input::Refined(_)) && !self.hovered)
+        {
             self.touched = false;
         }
         let before = self.phase.clone();
@@ -1319,6 +1242,14 @@ impl Flow {
                 let end = at + send_hold_s();
                 (end > now).then_some(end)
             }
+            // A rule's send went: Undo fades at the end of its own window,
+            // a full undo_s() after the router acknowledged it.
+            Phase::Routed(Routed {
+                route: Route::Rule { .. },
+                at,
+                delivered: true,
+                ..
+            }) => undo_at(*at),
             Phase::Sent(sent) if sent.always.is_some() => None,
             Phase::Sent(sent) if sent.undoable => undo_at(sent.at),
             _ => None,
@@ -1873,18 +1804,21 @@ mod tests {
         let mut late = Flow::new();
         late.input(Input::Routed(rule()), 0.0);
         late.input(Input::Settled, 3.0);
-        let leaves = undo_s().max(3.0 + tuning::get().brief_hold_s);
+        // Undo keeps a full window after the router acknowledges the send.
+        let leaves = 3.0 + undo_s();
+        assert!(done(&late, 3.0).undo);
+        assert_eq!(done(&late, 3.0).countdown, Some(leaves));
         assert!(!late.tick(leaves - 0.1));
         assert_eq!(late.next_due(3.0), Some(leaves));
         assert!(late.tick(leaves));
         assert_eq!(late.pres(leaves), Pres::Hidden);
     }
 
-    /// A rule's ring drains over the router's own hold, so it ends as the
-    /// send goes, and Undo leaves the moment the router posts it: it never
-    /// shows, or acts, once the send has gone.
+    /// A rule's ring drains over the router's own hold, and once the router
+    /// acknowledges the send Undo keeps a full window to take it back (the
+    /// router can still undo a send it just posted).
     #[test]
-    fn a_rules_ring_is_the_routers_hold_and_undo_ends_when_it_sends() {
+    fn a_rules_ring_is_the_routers_hold_and_undo_follows_its_send() {
         assert_eq!(send_hold_s(), crate::capture_host::SEND_HOLD.as_secs_f64());
         let mut flow = Flow::new();
         flow.input(Input::Routed(rule()), 10.0);
@@ -1897,24 +1831,115 @@ mod tests {
         let sent_at = 10.0 + send_hold_s();
         flow.input(Input::Sending, sent_at);
         let going = done(&flow, sent_at);
-        assert!(!going.undo, "posting, Undo can't stop it");
-        assert_eq!(going.countdown, None);
-        assert!(flow.input(Input::Undo, sent_at).is_empty());
-        flow.input(Input::Settled, sent_at + 0.2);
-        let sent = done(&flow, sent_at + 0.2);
-        assert!(!sent.undo);
-        assert_eq!(sent.text, "Sent to SEER");
+        assert!(going.undo, "posting, a click still stops the send");
+        assert_eq!(going.countdown, None, "nothing left for the ring to count");
+        assert!(!going.inspect, "never swaps under the cursor mid-send");
+        assert_eq!(
+            flow.input(Input::Undo, sent_at),
+            [Action::Undo { to: "SEER".into() }],
+            "Undo stops a send the router is still posting"
+        );
 
-        // A pick, sent at once, keeps its own window to take it back.
+        // Once it went, Undo lives a full undo_s() from the acknowledgement,
+        // so it never disappears under the pointer mid-send.
+        let mut flow = Flow::new();
+        flow.input(Input::Routed(rule()), 10.0);
+        flow.input(Input::Sending, 11.0);
+        flow.input(Input::Settled, 11.2);
+        let sent = done(&flow, 11.2);
+        assert!(sent.undo, "a full window after the send went");
+        assert_eq!(sent.countdown, Some(11.2 + undo_s()));
+        assert_eq!(sent.window, undo_s());
+        assert_eq!(sent.text, "Sent to SEER");
+        assert_eq!(flow.next_due(11.2), Some(11.2 + undo_s()));
+        assert_eq!(
+            flow.input(Input::Undo, 12.0),
+            [Action::Undo { to: "SEER".into() }]
+        );
+        let mut stale = Flow::new();
+        stale.input(Input::Routed(rule()), 10.0);
+        stale.input(Input::Settled, 10.2);
+        assert!(stale.input(Input::Undo, 10.2 + undo_s()).is_empty());
+
+        // An explicit send over the suggestions opens Undo at once.
         let mut flow = Flow::new();
         flow.input(Input::Routed(guess()), 0.0);
         flow.input(Input::OpenList, 0.5);
         flow.input(Input::SendRow(0), 1.0);
-        flow.input(Input::Sending, 1.1);
-        assert_eq!(done(&flow, 1.1).window, undo_s());
-        assert!(done(&flow, 1.1).undo);
+        assert_eq!(done(&flow, 1.0).window, undo_s());
+        assert!(done(&flow, 1.0).undo);
+    }
+    /// A guess refining into a rule starts the rule's hold then, not when
+    /// the guess first arrived: its countdown is a full send_hold_s().
+    #[test]
+    fn a_guess_that_refines_into_a_rule_starts_its_hold_then() {
+        let mut flow = Flow::new();
+        flow.input(Input::Routed(guess()), 0.0);
+        assert!(!done(&flow, 0.0).undo, "a guess sends nothing");
+        flow.input(Input::Refined(rule()), 2.0);
+        let refined = done(&flow, 2.0);
+        assert!(refined.undo, "the refined rule can be taken back");
+        assert_eq!(refined.countdown, Some(2.0 + send_hold_s()));
+        assert_eq!(flow.next_due(2.0), Some(2.0 + send_hold_s()));
+        // A rule refining again keeps its hold.
+        flow.input(Input::Refined(rule()), 2.5);
+        assert_eq!(done(&flow, 2.5).countdown, Some(2.0 + send_hold_s()));
     }
 
+    /// A search opened over a rule's undelivered send holds it wherever the
+    /// pointer is, so the router never sends behind the search.
+    #[test]
+    fn a_search_over_a_rules_send_holds_it_until_it_closes() {
+        let mut flow = Flow::new();
+        flow.input(Input::Routed(rule()), 10.0);
+        assert_eq!(
+            flow.input(Input::OpenList, 10.4),
+            [Action::Hold(true)],
+            "opening the search holds the router's send"
+        );
+        assert_eq!(flow.next_due(10.4), None, "it waits while the search is up");
+        assert!(!flow.tick(11.9), "it never sends behind the search");
+        let left = send_hold_s() - 0.4;
+        let actions = flow.input(Input::Escape, 12.0);
+        assert!(actions.contains(&Action::Hold(false)), "{actions:?}");
+        let resumed = done(&flow, 12.0);
+        assert!(resumed.undo, "the send still shows Undo");
+        assert_eq!(
+            resumed.countdown,
+            Some(12.0 + left),
+            "with what it had left"
+        );
+    }
+
+    /// A pick's match scope can arrive after the pick shows: `Always…` opens
+    /// on it then, as it would have at once.
+    #[test]
+    fn a_picks_scope_arrives_even_after_the_pick_shows() {
+        let site = crate::capture_host::RuleMatch::Site {
+            subpath: Some("github.com/acme/web".into()),
+            host: "github.com".into(),
+            default_subpath: true,
+        };
+        let mut flow = Flow::new();
+        flow.input(Input::Routed(guess()), 0.0);
+        flow.input(Input::OpenList, 0.1);
+        flow.input(Input::SendRow(0), 0.2);
+        assert_eq!(done(&flow, 0.2).always_button, None, "no scope yet");
+        flow.input(Input::RuleMatch(Some(site.clone())), 0.3);
+        assert_eq!(
+            done(&flow, 0.3).always_button,
+            Some(false),
+            "the scope reaches the pick already shown"
+        );
+
+        // A send the router reported went learns it too, for `Always…`.
+        let mut flow = Flow::new();
+        flow.input(Input::RuleMatch(Some(site)), 0.0);
+        flow.input(Input::Delivered(Delivered::Sent { to: "SEER".into() }), 0.1);
+        let shown = done(&flow, 0.1);
+        assert!(!shown.undo);
+        assert_eq!(shown.always_button, Some(false));
+    }
     /// The pointer moving onto the capsule holds Undo's countdown (the
     /// router holds a rule's send with it); leaving lets it go on with what
     /// it had left.
@@ -1922,8 +1947,10 @@ mod tests {
     fn hover_holds_the_undo_countdown_and_leaving_resumes_it() {
         let mut flow = Flow::new();
         flow.input(Input::Routed(rule()), 10.0);
-        assert!(flow.hover(true, 10.25).is_empty(), "not until it moves");
-        assert_eq!(flow.pointer_moved(10.25).actions, [Action::Hold(true)]);
+        // Rune queues a move before the hover that ends it: coming onto the
+        // capsule in one move is the move.
+        assert_eq!(flow.hover(true, 10.25), [Action::Hold(true)]);
+        assert!(flow.pointer_moved(10.25).actions.is_empty(), "already held");
         for t in [12.0, 15.0, 30.0] {
             let held = done(&flow, t);
             assert!(held.undo, "Undo never runs out under the pointer");
@@ -1950,7 +1977,10 @@ mod tests {
         flow.input(Input::SendRow(0), 1.0);
         assert!(flow.hover(true, 1.0 + undo_s() - 0.5).is_empty(), "it went");
         let moved = flow.pointer_moved(1.0 + undo_s() - 0.5);
-        assert!(moved.held && moved.actions.is_empty(), "{moved:?}");
+        assert!(
+            !moved.held && moved.actions.is_empty(),
+            "the hover already held it: {moved:?}"
+        );
         assert!(done(&flow, 20.0).undo);
         assert!(flow.hover(false, 20.0).is_empty());
         assert_eq!(done(&flow, 20.0).countdown, Some(20.0 + RESUME_LEFT_S));
@@ -1960,8 +1990,7 @@ mod tests {
         // An Undo while it's held still counts and lets the router go.
         let mut flow = Flow::new();
         flow.input(Input::Routed(rule()), 1.0);
-        flow.hover(true, 1.0);
-        assert_eq!(flow.pointer_moved(1.0).actions, [Action::Hold(true)]);
+        assert_eq!(flow.hover(true, 1.0), [Action::Hold(true)]);
         assert_eq!(done(&flow, 9.0).held, Some(send_hold_s()));
         let actions = flow.input(Input::Undo, 9.0);
         assert_eq!(actions.first(), Some(&Action::Undo { to: "SEER".into() }));
@@ -2020,9 +2049,12 @@ mod tests {
         flow.hover(true, 4.0);
         assert!(!flow.tick(undo_s() + 10.0));
         assert_eq!(flow.next_due(undo_s() + 10.0), None);
+        // Let go at 20 with four seconds left on it: the capsule waits them
+        // out, and the linger only adds to that.
         flow.hover(false, 20.0);
-        assert!(!flow.tick(20.0 + CHIPS_LINGER_S - 0.1));
-        assert!(flow.tick(20.0 + CHIPS_LINGER_S));
+        let gone = 20.0 + (3.0 + undo_s() - 4.0);
+        assert!(!flow.tick(gone - 0.1));
+        assert!(flow.tick(gone));
 
         let mut flow = Flow::new();
         flow.input(Input::Routed(rule()), 0.0);
@@ -2128,13 +2160,10 @@ mod tests {
             );
             // At once, the same suggestions, the wrong one last.
             assert_eq!(rows(&flow, 1.0), ["HEX", "HOME", "SEER"], "{how}");
-            // 1-3 pick; Escape stays the app's.
+            // 1-3 pick; Escape folds the reopened list.
             assert_eq!(
                 flow.keys(),
-                Some(CapsuleKeys::Suggest {
-                    cycle: false,
-                    search: false
-                }),
+                Some(CapsuleKeys::SuggestFold { search: false }),
                 "{how}"
             );
             // The router's answer changes nothing, and nothing times out.
@@ -2190,10 +2219,7 @@ mod tests {
         assert_eq!(list.selected, 0);
         assert_eq!(
             flow.keys(),
-            Some(crate::capture_host::CapsuleKeys::Suggest {
-                cycle: false,
-                search: false
-            })
+            Some(crate::capture_host::CapsuleKeys::SuggestFold { search: false })
         );
         // It never leaves by itself.
         assert!(flow.next_due(1.2).is_none());
@@ -2881,10 +2907,7 @@ mod tests {
         assert!(list.suggesting());
         assert_eq!(
             flow.keys(),
-            Some(CapsuleKeys::Suggest {
-                cycle: false,
-                search: false
-            })
+            Some(CapsuleKeys::SuggestFold { search: false })
         );
     }
 
@@ -2896,18 +2919,10 @@ mod tests {
         let mut flow = Flow::new();
         flow.input(Input::Routed(rule_of_three()), 0.0);
         flow.input(Input::Undo, 0.2);
-        flow.hover(true, 0.5);
-        assert!(
-            flow.pointer_moved(0.5).keys,
-            "the pointer on them changes the keys"
-        );
-        assert_eq!(
-            flow.keys(),
-            Some(CapsuleKeys::Suggest {
-                cycle: false,
-                search: true
-            })
-        );
+        // Rune's move arrives before the hover that ends it: coming onto the
+        // capsule counts as the move that lets typing search.
+        assert_eq!(flow.hover(true, 0.5), []);
+        assert_eq!(flow.keys(), Some(CapsuleKeys::SuggestFold { search: true }));
         for typed in ["h", "e", "x"] {
             flow.input(Input::Type(typed.into()), 1.0);
         }
@@ -2936,10 +2951,7 @@ mod tests {
     #[test]
     fn typing_stays_the_apps_until_the_pointer_moves_onto_the_suggestions() {
         use crate::capture_host::CapsuleKeys;
-        let quiet = Some(CapsuleKeys::Suggest {
-            cycle: false,
-            search: false,
-        });
+        let quiet = Some(CapsuleKeys::SuggestFold { search: false });
         let mut flow = Flow::new();
         flow.input(Input::Routed(rule_of_three()), 0.0);
         flow.input(Input::Undo, 0.2);
@@ -2948,14 +2960,17 @@ mod tests {
             flow.pointer_moved(0.2) == Moved::default(),
             "a move off the capsule changes nothing"
         );
-        flow.hover(true, 0.5);
+        // The pointer rests on the capsule before the list opens: it holds
+        // from the list's own arrival, not from a new hover.
+        flow.hover(true, 0.4);
+        flow.input(Input::Routed(rule_of_three()), 0.5);
+        flow.input(Input::Undo, 0.6);
         assert_eq!(flow.keys(), quiet, "opened under a resting pointer");
-        flow.pointer_moved(0.5);
+        assert!(flow.pointer_moved(0.6).keys);
         assert_ne!(flow.keys(), quiet);
         flow.hover(false, 1.0);
         assert_eq!(flow.keys(), quiet, "the pointer left");
         flow.hover(true, 1.5);
-        flow.pointer_moved(1.5);
         flow.input(Input::Routed(rule_of_three()), 2.0);
         flow.input(Input::Undo, 2.2);
         assert_eq!(flow.keys(), quiet, "a new answer under a resting pointer");
@@ -3169,9 +3184,13 @@ mod tests {
         let mut flow = Flow::new();
         flow.input(Input::Routed(rule_of_three()), 0.0);
         flow.input(Input::Undo, 0.2);
-        // Escape is never Hex's here: it changes nothing.
+        // Escape folds the list an Undo reopened, back to the capsule.
         assert!(flow.input(Input::Escape, 0.5).is_empty());
-        assert!(done(&flow, 0.5).open.is_some());
+        let folded = done(&flow, 0.5);
+        assert_eq!(folded.open, None);
+        assert_eq!(folded.text, "Taken back");
+        assert_eq!(folded.ask.as_deref(), Some("Send to…"));
+        // A click away then changes nothing more.
         flow.input(Input::ClickAway, 1.0);
         let folded = done(&flow, 1.0);
         assert_eq!(folded.open, None);
@@ -3233,14 +3252,18 @@ mod tests {
     fn shift_return_in_a_rules_list_saves_a_rule_elsewhere() {
         let mut flow = Flow::new();
         flow.input(Input::Routed(rule_of_three()), 0.0);
-        // A rule's list opens on the next best place.
+        // A rule's list opens on the next best place, holding the pending
+        // send until the pick takes over.
         flow.input(Input::OpenList, 0.5);
         assert_eq!(
             flow.input(Input::Send { always: true }, 1.0),
-            [Action::Send {
-                to: "ses_hex".into(),
-                always: Some("example.com".into())
-            }]
+            [
+                Action::Send {
+                    to: "ses_hex".into(),
+                    always: Some("example.com".into())
+                },
+                Action::Hold(false)
+            ]
         );
         assert_eq!(done(&flow, 1.0).why.as_deref(), Some("always"));
 
@@ -3382,7 +3405,13 @@ mod tests {
         );
         assert!(matches!(list.footer, Footer::Search { .. }));
         assert!(flow.next_due(6.0).is_none(), "an open list stays");
-        assert!(flow.input(Input::Escape, 7.0).is_empty());
+        // The send was still waiting: the list held it, and folding lets it
+        // go on.
+        assert_eq!(
+            flow.input(Input::Escape, 7.0),
+            [Action::Hold(false)],
+            "the router's send goes on"
+        );
         assert!(done(&flow, 7.0).open.is_none());
     }
 
@@ -3776,11 +3805,8 @@ mod tests {
             assert!(!flow.tick(30.0), "{by:?}: it waits while Kit chooses");
             assert_eq!(
                 flow.keys(),
-                Some(CapsuleKeys::Suggest {
-                    cycle: false,
-                    search: false,
-                }),
-                "{by:?}: a click away is seen"
+                Some(CapsuleKeys::Popover),
+                "{by:?}: Escape closes it, the shortcut starts a new capture"
             );
             let config = open.always_popover.expect("the configurator opens");
             assert!(config.use_subpath && config.to_session, "{by:?}");
@@ -3857,6 +3883,13 @@ mod tests {
         // Half a second in, the ring has a second left when it's held.
         assert_eq!(flow.click(Id::Always, 0.5), [Action::Hold(true)]);
         assert_eq!(flow.next_due(0.5), None);
+        // Escape closes the configurator, and the capture shortcut stays
+        // free to start a new capture while it is open.
+        assert_eq!(
+            flow.keys(),
+            Some(crate::capture_host::CapsuleKeys::Popover),
+            "the capture shortcut is not the popover's"
+        );
         assert_eq!(flow.click(Id::Always, 1.0), [Action::Hold(false)]);
         let folded = done(&flow, 1.0);
         assert!(folded.always_popover.is_none());
@@ -3957,7 +3990,17 @@ mod tests {
             flow.click(Id::Undo, 0.3),
             [Action::Undo { to: String::new() }]
         );
-        assert_eq!(done(&flow, 0.3).text, "Taken back");
+        let cancelled = done(&flow, 0.3);
+        assert_eq!(cancelled.text, "Taken back");
+        assert!(
+            cancelled.open.is_some(),
+            "the list it was opened from comes back"
+        );
+        assert_eq!(
+            rows(&flow, 0.3),
+            ["SEER"],
+            "with the cancelled session once"
+        );
     }
 
     #[test]

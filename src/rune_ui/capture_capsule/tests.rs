@@ -229,7 +229,9 @@ fn stills() -> Vec<(&'static str, Pres)> {
             let mut flow = Flow::new();
             flow.input(Input::Routed(rule()), 0.0);
             flow.input(Input::Settled, 0.2);
-            flow.pres(undo_s() + 1.0)
+            // The send's Undo window runs from the acknowledgement, a full
+            // undo_s(); the still is once it ended and Inspect took the slot.
+            flow.pres(0.2 + undo_s() + 1.0)
         }),
         ("guess", after(&routed(guess()))),
         // Shift down with the pointer on HEX: that row is where it goes.

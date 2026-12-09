@@ -481,10 +481,15 @@ pub(super) fn lone_back(from: &Dest, now: f64) -> Routed {
 }
 
 pub(super) fn routed_done(routed: &Routed, rule_match: Option<&RuleMatch>, now: f64) -> Done {
-    // A rule's Undo stops its send, so it lasts until the router posts it:
-    // the ring counts the router's hold, and Undo goes once the send has.
+    // Before it goes, a rule's ring counts the router's hold; once the
+    // router acknowledges the send, Undo keeps a full undo_s() window of its
+    // own (the router took `routed.at` then).
     let going = routed.delivered || routed.sending;
-    let window = send_hold_s();
+    let window = if routed.delivered {
+        undo_s()
+    } else {
+        send_hold_s()
+    };
     let countdown = (!going && now - routed.at < window).then_some(routed.at + window);
     let base = match &routed.route {
         // Sent nowhere, it waits for a pick: a click on Send to… reopens the list.
@@ -526,10 +531,13 @@ pub(super) fn routed_done(routed: &Routed, rule_match: Option<&RuleMatch>, now: 
                     && matches!(by, AutoSendBy::Jev | AutoSendBy::LastPick))
                 .then_some(open),
                 always_popover: routed.always.clone(),
-                undo: !going,
+                // Undo stays up while the router is posting (a click still
+                // stops the send), and for a full undo_s() once it went.
+                undo: open || !routed.delivered || now - routed.at < window,
                 // Open, the configurator holds the send: the ring stands
-                // still, as a pick's does.
-                countdown: (!going && !open && now - routed.at < window)
+                // still, as a pick's does. Mid-flight there is nothing left
+                // to count.
+                countdown: (!open && !routed.sending && now - routed.at < window)
                     .then_some(routed.at + window),
                 window,
                 ..Done::plain(
@@ -622,8 +630,10 @@ pub(super) fn routed_done(routed: &Routed, rule_match: Option<&RuleMatch>, now: 
             )),
             ..base
         },
+        // Undo, `Always…` and Inspect each take the top line's one action
+        // slot: Inspect waits until the send can no longer be taken back.
         None => Done {
-            inspect: base.split.is_none(),
+            inspect: !base.undo && base.always_button.is_none() && base.split.is_none(),
             ..base
         },
     }
