@@ -911,7 +911,7 @@ pub(crate) struct Flow {
     /// returns to what asked.
     helper_next: Option<(CaptureNeed, AskedBy)>,
     /// Structured match scope for the current capture's post-send `Always…`
-    /// configurator (website subpath/host, terminal folder, or non-general app).
+    /// configurator (website subpath/host, terminal folder, or app).
     rule_match: Option<RuleMatch>,
 }
 

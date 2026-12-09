@@ -668,4 +668,37 @@ mod tests {
             Some(format!("terminal:{}", root.display()))
         );
     }
+
+    #[test]
+    fn a_saved_rule_for_any_app_is_enforced_by_the_next_capture() {
+        // OpenCode (Rune), Ghostty and a browser: general-purpose apps Hex never
+        // offers a rule for on its own, yet a rule the user saved is theirs.
+        for id in [
+            "anomaly.opencode-rune",
+            "com.mitchellh.ghostty",
+            "com.brave.Browser",
+        ] {
+            let mut config = RouterConfig::default();
+            config.apps.insert(id.into(), "ses_saved".into());
+            let router = Router::new(config, RouterDirs::default());
+            let mut loaded = bundle("make this number bigger");
+            loaded.target.bundle_id = Some(id.into());
+            loaded.target.app = Some("Captured".into());
+            let live = rule_live(&router, &loaded, &look::Live::default());
+            let ruled: Vec<&smart::Clue> = live
+                .clues
+                .iter()
+                .filter(|clue| clue.source == smart::Source::AppRule)
+                .collect();
+            assert_eq!(ruled.len(), 1, "{id}: {:?}", live.clues);
+            assert_eq!(
+                ruled[0].pointer,
+                smart::Pointer::Session {
+                    id: "ses_saved".into(),
+                    directory: None,
+                },
+                "{id}"
+            );
+        }
+    }
 }

@@ -1813,13 +1813,16 @@ mod tests {
             assert!(is_opencode(id), "{id}");
             assert!(is_tool(id), "{id}");
         }
-        // A poisoned `routing.apps` entry for OpenCode can no longer match.
+        // An explicit `routing.apps` entry for OpenCode is the user's rule, and matches.
         for id in ["anomaly.opencode-rune", "rune-opencode.exe"] {
-            assert!(
-                super::super::policy::app_rule(id, &[(id.to_owned(), PathBuf::from("/code/rune"))])
-                    .is_none(),
+            let apps = vec![(id.to_owned(), PathBuf::from("/code/rune"))];
+            assert_eq!(
+                super::super::policy::app_rule(id, &apps),
+                Some((id.to_owned(), PathBuf::from("/code/rune"))),
                 "{id}"
             );
+            let clue = super::app_rule_clue(id, &apps).expect("the user's rule");
+            assert_eq!(clue.source, Source::AppRule, "{id}");
         }
         // Other apps and near-misses still name their projects.
         assert!(!is_opencode("anomaly.hex"));
