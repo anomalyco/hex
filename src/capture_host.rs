@@ -2408,9 +2408,12 @@ impl CaptureShortcut {
 }
 
 pub use capsule_keys::{
-    CapsuleKey, CapsuleKeyGrab, CapsuleKeys, EditKey, TextStep, capsule_key, list_open, picking,
-    popover_open, suggesting, take_keys, wants_escape,
+    CapsuleKey, CapsuleKeyGrab, CapsuleKeys, EditKey, TextStep, capsule_key, picking, suggesting,
+    take_keys,
 };
+// Only the macOS/Windows key taps read these.
+#[cfg_attr(target_os = "linux", allow(unused_imports))]
+pub use capsule_keys::{list_open, popover_open, wants_escape};
 // The Windows hook is the only reader of `takes_text`.
 #[cfg_attr(not(target_os = "windows"), allow(unused_imports))]
 pub use capsule_keys::takes_text;
