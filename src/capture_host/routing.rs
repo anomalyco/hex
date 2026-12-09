@@ -216,6 +216,13 @@ pub fn router() -> Router {
     }
 }
 
+/// `hex annotate route --url`: what routing sees for a page, without a capture. Runs here
+/// so saved `routing.sites` rules and the `~/.portless` route table are read as Hex reads
+/// them.
+pub fn explain_url(url: &str) -> anyhow::Result<routing::UrlExplanation> {
+    router().run(|| routing::explain_url(url))
+}
+
 fn sends(config: &RouterConfig) -> bool {
     config.send_captures && !opencode_disabled()
 }
@@ -280,7 +287,30 @@ const LOOK_GRACE: Duration = Duration::from_secs(1);
 
 /// Starts looking, or `None` when captures aren't sent (`autoSend` off).
 pub(super) fn look(context: RouteContext) -> Option<Look> {
-    look_with(context, router(), look::Senses::default())
+    look_with(context, router(), senses())
+}
+
+/// The look's outside steps, with macOS reading the captured browser's Accessibility tree
+/// before AppleScript (no Automation prompt, and the captured process rather than whichever
+/// window is frontmost when the look runs).
+fn senses() -> look::Senses {
+    look::Senses {
+        tab: tab_url,
+        ..look::Senses::default()
+    }
+}
+
+fn tab_url(front: Option<&str>, target: Option<&str>, pid: Option<i32>) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if [front, target]
+        .into_iter()
+        .flatten()
+        .any(|id| routing::browser_kind(id).is_some())
+        && let Some(url) = pid.and_then(crate::accessibility::browser_url)
+    {
+        return Some(url);
+    }
+    routing::capture_url(front, target, pid)
 }
 
 fn look_with(context: RouteContext, router: Router, senses: look::Senses) -> Option<Look> {
@@ -1902,19 +1932,19 @@ mod tests {
         fn no_sdk(_: &str) -> Option<routing::Registration> {
             None
         }
-        fn dev_server(port: u16) -> Option<PathBuf> {
-            (port == 4948).then(|| PathBuf::from("/p/board"))
+        fn dev_server(url: &routing::WebUrl) -> Option<PathBuf> {
+            (url.port == 4948).then(|| PathBuf::from("/p/board"))
         }
         fn no_terminal(_: &str, _: Option<i32>) -> Option<look::Pane> {
             None
         }
-        fn board_tab(_: Option<&str>, _: Option<&str>) -> Option<String> {
+        fn board_tab(_: Option<&str>, _: Option<&str>, _: Option<i32>) -> Option<String> {
             Some("https://board.example.com/cards".into())
         }
-        fn dev_tab(_: Option<&str>, _: Option<&str>) -> Option<String> {
+        fn dev_tab(_: Option<&str>, _: Option<&str>, _: Option<i32>) -> Option<String> {
             Some("http://127.0.0.1:4948/".into())
         }
-        fn no_tab(_: Option<&str>, _: Option<&str>) -> Option<String> {
+        fn no_tab(_: Option<&str>, _: Option<&str>, _: Option<i32>) -> Option<String> {
             None
         }
 
@@ -1947,7 +1977,9 @@ mod tests {
             }
         }
 
-        fn senses(tab: fn(Option<&str>, Option<&str>) -> Option<String>) -> look::Senses {
+        fn senses(
+            tab: fn(Option<&str>, Option<&str>, Option<i32>) -> Option<String>,
+        ) -> look::Senses {
             look::Senses {
                 hooks: Hooks {
                     sdk: no_sdk,
@@ -2909,6 +2941,15 @@ mod tests {
                 worker.current.unwrap().send.has_undo_handle(),
                 "it's still sent"
             );
+        }
+
+        /// `Policy::Weigh` is the default, so `Labs › Suggest the last session` and
+        /// `Repeat the last send` reach `smart::decide` at all; Jev still needs opting in.
+        #[test]
+        fn weighed_routing_is_on_by_default() {
+            let router = router_with(|_| {});
+            assert!(router.config().smart_routing);
+            assert!(!router.config().jev_routing);
         }
 
         #[test]

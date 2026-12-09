@@ -354,16 +354,19 @@ pub struct OfferRule {
     pub target: String,
 }
 
-/// The rule key a pick teaches: the tab's origin (never a loopback one), else the captured
-/// terminal's folder (never the home folder or `/`), else the app's bundle ID (never a
-/// general-purpose app's).
+/// The rule key a pick teaches: the tab's origin (never a loopback IP), or a `*.localhost`
+/// page's bare hostname (its dev proxy rotates ports), else the captured terminal's folder
+/// (never the home folder or `/`), else the app's bundle ID (never a general-purpose app's).
 pub fn rule_key(
     url: Option<&str>,
     terminal: Option<&Path>,
     bundle_id: Option<&str>,
 ) -> Option<(RuleKind, String)> {
     if let Some(parsed) = url.and_then(super::parse_url) {
-        // A dev server's port already says where it goes, and the next one gets another port.
+        if let Some(host) = super::localhost_rule_key(&parsed.host) {
+            return Some((RuleKind::Site, host));
+        }
+        // A direct dev server's port already says where it goes, and the next one gets another.
         return (!parsed.is_loopback()).then(|| (RuleKind::Site, parsed.origin()));
     }
     if let Some(folder) = terminal.filter(|folder| is_terminal_folder(folder)) {
@@ -926,6 +929,18 @@ mod tests {
             ),
             Some((RuleKind::Site, "https://board.example.com".to_owned()))
         );
+        // A `*.localhost` dev site keys on its bare hostname: the proxy rotates its port.
+        assert_eq!(
+            rule_key(Some("http://myapp.localhost:1355/board"), None, None),
+            Some((RuleKind::Site, "myapp.localhost".to_owned()))
+        );
+        assert_eq!(
+            rule_key(Some("https://api.myapp.localhost/x"), None, None),
+            Some((RuleKind::Site, "api.myapp.localhost".to_owned()))
+        );
+        // Plain localhost and loopback IPs run any project: no rule.
+        assert_eq!(rule_key(Some("http://localhost:3000/"), None, None), None);
+        assert_eq!(rule_key(Some("http://127.0.0.1:3000/"), None, None), None);
         assert_eq!(
             rule_key(None, None, Some("com.example.tool")),
             Some((RuleKind::App, "com.example.tool".to_owned()))

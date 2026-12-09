@@ -482,6 +482,12 @@ pub fn browser_pages(pid: i32) -> crate::dictation::browser_page::BrowserPages {
     pages
 }
 
+/// The likeliest page URL a browser process shows, read in-process (`AXURL`) without
+/// AppleScript or its Automation prompt (#831). The focused page first, else the main window's.
+pub fn browser_url(pid: i32) -> Option<String> {
+    browser_pages(pid).urls.into_iter().next()
+}
+
 /// Every page a browser and its installed web apps show (`browser_pages`
 /// of each), the browser's own first. An installed app such as Google Meet
 /// can show its window from its own process (#3417).

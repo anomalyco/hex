@@ -933,9 +933,60 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
     }
 }
 
+/// A `Host` this machine's loopback API answers to: `127.0.0.1`, `localhost`, or `[::1]`,
+/// with any port.
+fn loopback_host(host: &str) -> bool {
+    let host = host.trim();
+    let valid_port = |port: &str| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+    let name = match host.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((name, "")) => name,
+            Some((name, after)) => match after.strip_prefix(':') {
+                Some(port) if valid_port(port) => name,
+                _ => return false,
+            },
+            None => return false,
+        },
+        None => match host.rsplit_once(':') {
+            Some((name, port)) if valid_port(port) => name,
+            Some(_) => return false,
+            None => host,
+        },
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
+}
+
+/// Compares two bearers without returning early on the first different byte.
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+}
+
 fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction {
     let path = request.path.split('?').next().unwrap_or("/");
-    if request.authorization.as_deref() != Some(&format!("Bearer {}", context.token)) {
+    // A browser's DNS-rebinding host (`evil.example` resolving to 127.0.0.1) is refused
+    // before the bearer is even read.
+    if request
+        .host
+        .as_deref()
+        .is_some_and(|host| !loopback_host(host))
+    {
+        return RequestAction::Respond(HttpResponse::code(403, "invalid-host"));
+    }
+    let bearer = format!("Bearer {}", context.token);
+    if request
+        .authorization
+        .as_deref()
+        .is_none_or(|authorization| !constant_time_eq(authorization, &bearer))
+    {
         context
             .auth_limiter
             .observe(&context.events, &request.method, path);
@@ -1434,6 +1485,27 @@ mod tests {
             "OPTIONS /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         );
         assert!(preflight.starts_with("HTTP/1.1 401"));
+        // A browser's DNS-rebinding host is refused even with the real token.
+        let rebound = raw_request(
+            document.port,
+            &format!(
+                "GET /health HTTP/1.1\r\nHost: evil.example\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+                document.token
+            ),
+        );
+        assert!(rebound.starts_with("HTTP/1.1 403"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(response_body(&rebound)).unwrap()["code"],
+            "invalid-host"
+        );
+        let by_name = raw_request(
+            document.port,
+            &format!(
+                "GET /health HTTP/1.1\r\nHost: localhost:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+                document.port, document.token
+            ),
+        );
+        assert!(by_name.starts_with("HTTP/1.1 200"));
 
         let first = request(document.port, Some(&document.token), "/health");
         assert!(first.starts_with("HTTP/1.1 200"));
@@ -2085,6 +2157,7 @@ mod tests {
             HttpRequest {
                 method: "POST".into(),
                 path: "/transcriptions?model=parakeet_v2".into(),
+                host: None,
                 authorization: None,
                 dictation_token: None,
                 stream_token: None,
@@ -2105,6 +2178,7 @@ mod tests {
             HttpRequest {
                 method: "POST".into(),
                 path: "/transcriptions?model=parakeet_v2".into(),
+                host: None,
                 authorization: None,
                 dictation_token: None,
                 stream_token: None,
@@ -2153,6 +2227,7 @@ mod tests {
             HttpRequest {
                 method: "POST".into(),
                 path: "/models/parakeet_v2/prepare".into(),
+                host: None,
                 authorization: Some("Bearer test-token".into()),
                 dictation_token: None,
                 stream_token: None,
