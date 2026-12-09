@@ -90,7 +90,21 @@ export default function App() {
             {shout.phase === "started" && <SoundToggle muted={shout.muted} onToggle={shout.toggleMuted} />}
             <GitHubLink />
           </div>
-          <nav className="install__os section-switch" aria-label="Hex">
+          {/* Left and Right move between the two links, as on the platform tabs; Enter follows the link. */}
+          <nav
+            className="install__os section-switch"
+            aria-label="Hex"
+            data-at="dictation"
+            onKeyDown={(event) => {
+              if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return
+              const links = [...event.currentTarget.querySelectorAll("a")]
+              const at = links.indexOf(document.activeElement as HTMLAnchorElement)
+              if (at < 0) return
+              links[(at + (event.key === "ArrowRight" ? 1 : links.length - 1)) % links.length].focus()
+              event.preventDefault()
+            }}
+          >
+            <i className="section-switch__pill" aria-hidden="true" />
             <a href={import.meta.env.BASE_URL} aria-current="page">
               Dictation
             </a>

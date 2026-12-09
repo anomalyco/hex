@@ -77,5 +77,11 @@ test("the header's and footer's stylesheets load once on every page", () => {
   expect(MEETINGS.split('<link rel="stylesheet" href="/hex/site-footer.css">').length - 1).toBe(1)
   // The home page loads both from index.html, around the React root.
   expect(read("./index.html")).toContain('<link rel="stylesheet" href="%BASE_URL%site-footer.css" />')
+  // The change between Dictation and Meetings: one stylesheet, linked by both, and both switches have the pill it slides.
+  expect(read("./index.html")).toContain('<link rel="stylesheet" href="%BASE_URL%switch.css" />')
+  expect(MEETINGS.split('<link rel="stylesheet" href="/hex/switch.css">').length - 1).toBe(1)
+  expect(HOME).toContain('<nav class="install__os section-switch" aria-label="Hex" data-at="dictation"><i class="section-switch__pill" aria-hidden="true"></i>')
+  expect(MEETINGS).toMatch(/data-at="meetings" onkeydown="[^"]+">\n      <i class="section-switch__pill" aria-hidden="true"><\/i>/)
+  expect(read("./public/switch.css")).toContain("@view-transition")
   expect(read("./index.html")).toContain('<link rel="stylesheet" href="/brand/anomaly-nav/anomaly-nav.css" />')
 })

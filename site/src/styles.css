@@ -30,34 +30,7 @@
   box-sizing: border-box;
 }
 
-@view-transition {
-  navigation: auto;
-}
-
-.anomaly-nav {
-  view-transition-name: anomaly-nav;
-}
-
-.section-switch {
-  view-transition-name: anomaly-switch;
-}
-
-.anomaly-github {
-  view-transition-name: anomaly-github;
-}
-
-::view-transition-old(root),
-::view-transition-new(root) {
-  animation-duration: 150ms;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(*),
-  ::view-transition-old(*),
-  ::view-transition-new(*) {
-    animation: none !important;
-  }
-}
+/* (The change between this page and Meetings: public/switch.css, which both pages link.) */
 
 html {
   min-height: 100%;

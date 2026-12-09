@@ -1,0 +1,213 @@
+/* The change between Dictation (/hex/) and Meetings (/hex/meetings/): two documents, one soft change in place. Both pages
+   link this file (index.html; src/meetings-page.ts adds it to the Meetings page at build), so the rules below cannot
+   drift between them. It is a real navigation: without view transitions the pages change at once, as before.
+
+   What happens, in about 400 ms:
+   - the header (the A and the lockup, the GitHub mark) holds still: the old page's picture of it stays up until the
+     end, so nothing in it flickers while the new page's marks load;
+   - the switch's frame cross-fades its two labels and its pill slides to the other side;
+   - the head: the old one goes quickly (and shrinks a hair), the new one comes in behind it (from a hair larger), so
+     the two outlines are never both there at strength;
+   - the headline, then the paragraph, then what is under it: the old fades out (140 ms), the new fades in 80 ms
+     later (260 ms) and rises 7 px, each block 40 ms after the one above it;
+   - the page's ground is #070707 on both pages and does not change. */
+
+@view-transition {
+  navigation: auto;
+}
+
+.anomaly-nav {
+  view-transition-name: anomaly-nav;
+}
+
+.anomaly-github {
+  view-transition-name: anomaly-github;
+}
+
+.section-switch {
+  view-transition-name: anomaly-switch;
+}
+
+/* The switch's pill: its own element, so it can slide from one label to the other across the two documents. The frame
+   is a grid of two equal columns with 0.25rem round and between them. */
+.section-switch__pill {
+  position: absolute;
+  top: 0.25rem;
+  bottom: 0.25rem;
+  width: calc(50% - 0.375rem);
+  border-radius: 0.55rem;
+  background: rgba(242, 242, 239, 0.1);
+  pointer-events: none;
+  view-transition-name: hex-switch-pill;
+}
+
+.section-switch[data-at="dictation"] .section-switch__pill {
+  left: 0.25rem;
+}
+
+.section-switch[data-at="meetings"] .section-switch__pill {
+  right: 0.25rem;
+}
+
+.install__os.section-switch a[aria-current="page"] {
+  background: none;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  /* Dictation, at rest (during the show the whole page goes as one). The live head and the show are on the page's
+     canvas; the still stands in the head's box until the canvas has drawn. */
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) > canvas.stage {
+    view-transition-name: hex-stage;
+  }
+
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .show__head {
+    view-transition-name: hex-still-d;
+  }
+
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .hero__line {
+    view-transition-name: hex-line-d;
+  }
+
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .hero__device {
+    view-transition-name: hex-sub-d;
+  }
+
+  main.page:not(#page):not([data-phase="starting"]):not([data-phase="started"]) .hero__action {
+    view-transition-name: hex-more-d;
+  }
+
+  /* Meetings, before the call. The stage is the head and the page's grain; the still stands in the head's box until
+     the stage has drawn. */
+  main#page[data-phase="idle"] > #stage {
+    view-transition-name: hex-stage;
+  }
+
+  main#page[data-phase="idle"] #bean {
+    view-transition-name: hex-still-m;
+  }
+
+  main#page[data-phase="idle"] #hero > h1 {
+    view-transition-name: hex-line-m;
+  }
+
+  main#page[data-phase="idle"] .hero__sub {
+    view-transition-name: hex-sub-m;
+  }
+
+  main#page[data-phase="idle"] #join {
+    view-transition-name: hex-more-m;
+  }
+}
+
+/* The header holds still: the old page's picture of it, whole, until the change is done. */
+::view-transition-old(anomaly-nav),
+::view-transition-old(anomaly-github) {
+  animation: none;
+}
+
+::view-transition-new(anomaly-nav),
+::view-transition-new(anomaly-github) {
+  animation: none;
+  opacity: 0;
+}
+
+/* The switch: the labels change strength and the pill slides, on the tabs' own curve. */
+::view-transition-old(anomaly-switch),
+::view-transition-new(anomaly-switch) {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+::view-transition-group(hex-switch-pill) {
+  animation-duration: 280ms;
+  animation-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* What is left of the page (its ground, what is under the fold). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 220ms;
+}
+
+/* The head. */
+::view-transition-old(hex-stage),
+::view-transition-old(hex-still-d),
+::view-transition-old(hex-still-m) {
+  transform-origin: 50% 31%;
+  animation: 160ms cubic-bezier(0.3, 0, 0.6, 1) both hex-head-out;
+}
+
+::view-transition-new(hex-stage),
+::view-transition-new(hex-still-d),
+::view-transition-new(hex-still-m) {
+  transform-origin: 50% 31%;
+  animation: 300ms cubic-bezier(0.32, 0.72, 0, 1) 80ms both hex-head-in;
+}
+
+::view-transition-old(hex-still-d),
+::view-transition-new(hex-still-d),
+::view-transition-old(hex-still-m),
+::view-transition-new(hex-still-m) {
+  transform-origin: 50% 50%;
+}
+
+/* The words and what is under them: out, then in with a small rise, each block a little after the one above. */
+::view-transition-old(hex-line-d),
+::view-transition-old(hex-line-m),
+::view-transition-old(hex-sub-d),
+::view-transition-old(hex-sub-m),
+::view-transition-old(hex-more-d),
+::view-transition-old(hex-more-m) {
+  animation: 140ms ease-out both hex-out;
+}
+
+::view-transition-new(hex-line-d),
+::view-transition-new(hex-line-m) {
+  animation: 260ms cubic-bezier(0.32, 0.72, 0, 1) 80ms both hex-in;
+}
+
+::view-transition-new(hex-sub-d),
+::view-transition-new(hex-sub-m) {
+  animation: 260ms cubic-bezier(0.32, 0.72, 0, 1) 120ms both hex-in;
+}
+
+::view-transition-new(hex-more-d),
+::view-transition-new(hex-more-m) {
+  animation: 260ms cubic-bezier(0.32, 0.72, 0, 1) 160ms both hex-in;
+}
+
+@keyframes hex-head-out {
+  to {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
+
+@keyframes hex-head-in {
+  from {
+    opacity: 0;
+    transform: scale(1.015);
+  }
+}
+
+@keyframes hex-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes hex-in {
+  from {
+    opacity: 0;
+    transform: translateY(7px);
+  }
+}
+
+/* Less motion: the pages change at once. */
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}

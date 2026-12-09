@@ -11,23 +11,31 @@
         background: #070707;
         color-scheme: dark;
       }
-      /* Cross-document: the two pages cross-fade; the header parts stay still
-         (their view-transition-names are in src/styles.css). */
+      /* Cross-document: one page changes into the next (public/switch.css has what moves and how). */
       @view-transition {
         navigation: auto;
       }
-      ::view-transition-old(root),
-      ::view-transition-new(root) {
-        animation-duration: 150ms;
-      }
-      @media (prefers-reduced-motion: reduce) {
-        ::view-transition-group(*),
-        ::view-transition-old(*),
-        ::view-transition-new(*) {
-          animation: none !important;
-        }
-      }
     </style>
+    <!-- The headline's font, asked for with the page: the first frame (which the change from Meetings shows) is set in
+         it, not in the fallback. -->
+    <link rel="preload" as="font" type="font/woff2" crossorigin href="/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" />
+    <!-- While one page changes into the next, a click lands on the pictures of the change, not on the page under
+         them. So a click then ends the change at once and goes to what is under it: the switch (a click back), the
+         key. (The Meetings page has the same lines.) -->
+    <script>
+      addEventListener("pagereveal", (event) => {
+        const change = event.viewTransition
+        if (!change) return
+        const pass = (click) => {
+          if (click.target !== document.documentElement) return
+          removeEventListener("click", pass, true)
+          change.skipTransition()
+          change.finished.finally(() => document.elementFromPoint(click.clientX, click.clientY)?.click())
+        }
+        addEventListener("click", pass, true)
+        change.finished.finally(() => removeEventListener("click", pass, true))
+      })
+    </script>
     <!-- Hold the first frame (and the transition's new snapshot) until the
          header's markup is parsed. -->
     <link rel="expect" href="#header" blocking="render" />
@@ -72,6 +80,7 @@
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32-dark.png?v=20261208b" media="(prefers-color-scheme: dark)">
     <link rel="stylesheet" href="/brand/anomaly-nav/anomaly-nav.css" />
     <link rel="stylesheet" href="%BASE_URL%site-footer.css" />
+    <link rel="stylesheet" href="%BASE_URL%switch.css" />
     <link rel="prefetch" href="%BASE_URL%meetings/" />
     <link rel="alternate" type="text/markdown" href="%BASE_URL%llms.txt" title="llms.txt" />
     <script type="application/ld+json">

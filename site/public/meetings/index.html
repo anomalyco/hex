@@ -18,11 +18,33 @@
 <link rel="preload" href="img/avatar-greg.webp" as="image" type="image/webp">
 <link rel="preload" href="img/avatar-priya.webp" as="image" type="image/webp">
 <link rel="preload" href="img/emoji-knife.webp" as="image" type="image/webp">
+<!-- While one page changes into the next, a click lands on the pictures of the change, not on the page under them. So a
+     click then ends the change at once and goes to what is under it: the switch (a click back), "Start call". (The
+     Dictation page has the same lines.) -->
+<script>
+addEventListener("pagereveal", (event) => {
+  const change = event.viewTransition
+  if (!change) return
+  const pass = (click) => {
+    if (click.target !== document.documentElement) return
+    removeEventListener("click", pass, true)
+    change.skipTransition()
+    change.finished.finally(() => document.elementFromPoint(click.clientX, click.clientY)?.click())
+  }
+  addEventListener("click", pass, true)
+  change.finished.finally(() => removeEventListener("click", pass, true))
+})
+</script>
+<!-- Hold the first frame (and the picture the change from Dictation shows) until the hero is parsed. -->
+<link rel="expect" href="#call" blocking="render">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="tabs.css">
 <link rel="stylesheet" href="/hex/brand/anomaly-nav/anomaly-nav.css">
 <script src="/hex/brand/anomaly-nav/anomaly-nav.js" defer></script>
 <style>
+/* Cross-document: one page changes into the next (the site's switch.css has what moves and how). The opt-in is here, in
+   the page itself, so it is known before the first frame whatever the stylesheets' timing. */
+@view-transition { navigation: auto; }
 /* The site's Anomaly navigation, in the same place as every other page: the A
    at the window's top-left and the GitHub mark at its top-right. The kit's
    stylesheet does the rest; this only places them. */
@@ -56,7 +78,8 @@
     <div class="header__tools">
       <a class="anomaly-github" href="https://github.com/anomalyco/hex" aria-label="Hex on GitHub"><span style="--anomaly-github:url(/hex/brand/anomaly-nav/svg/github.svg)" aria-hidden="true"></span></a>
     </div>
-    <nav class="install__os section-switch" aria-label="Hex">
+    <nav class="install__os section-switch" aria-label="Hex" data-at="meetings" onkeydown="if(event.key==='ArrowLeft'||event.key==='ArrowRight'){const a=[...this.querySelectorAll('a')],i=a.indexOf(document.activeElement);if(i>=0){a[(i+(event.key==='ArrowRight'?1:a.length-1))%a.length].focus();event.preventDefault()}}">
+      <i class="section-switch__pill" aria-hidden="true"></i>
       <a href="/hex/">Dictation</a>
       <a href="/hex/meetings/" aria-current="page">Meetings</a>
     </nav>

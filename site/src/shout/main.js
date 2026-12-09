@@ -1588,7 +1588,10 @@ function updateHead(dt) {
   spring(fourthZoom, zoomTarget, 2.2, 0.78, dt)
 
   const fast = blastStage ? 1.6 : 1
-  const d = head.dir
+  // At rest the head starts as its still has it, looking straight ahead, and holds that while the still fades out over
+  // it (240 ms); then it turns to what it looks at. So the change from the picture to the live head shows nothing.
+  const wake = started ? 1 : smooth(0.3, 0.9, time)
+  const d = { x: head.dir.x * wake, y: head.dir.y * wake }
   spring(head.anger, anger, 1.6 * fast, 1, dt)
   spring(head.stretch, stretch, 4.2, 0.38, dt)
   spring(head.mouth, mouth, 9, 0.55, dt)

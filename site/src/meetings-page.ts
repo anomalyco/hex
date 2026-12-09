@@ -152,6 +152,6 @@ export function finishMeetings(html: string, origin: string): string {
   return html
     .replace(/<title>[^<]*<\/title>/, `<title>${escape(MEETINGS_TITLE)}</title>`)
     .replace(/<meta name="description" content="[^"]*">/, `<meta name="description" content="${escape(MEETINGS_DESCRIPTION)}">`)
-    .replace("</head>", `<link rel="stylesheet" href="${withBase("/site-footer.css")}">\n${meetingsJsonLd(origin)}\n</head>`)
+    .replace("</head>", `<link rel="stylesheet" href="${withBase("/site-footer.css")}">\n<link rel="stylesheet" href="${withBase("/switch.css")}">\n${meetingsJsonLd(origin)}\n</head>`)
     .replace(/<footer class="site-footer">[\s\S]*?<\/footer>/, `${meetingsDetails()}${siteFooter(withBase("/meetings/"))}`)
 }
