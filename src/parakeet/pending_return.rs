@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use color_eyre::eyre::Result;
 
-use crate::dictation::yolo_mode::SendGate;
+use crate::dictation::yolo_mode::{ReturnWindow, SendGate};
 use crate::history::History;
 use crate::paste::PasteMode;
 
@@ -22,6 +22,9 @@ pub(super) struct PendingReturn {
     send_at: Instant,
     /// The app in front when the text landed: Return goes only to it.
     target_pid: Option<i32>,
+    /// Keeps Escape from the app in front until this Return fires, expires,
+    /// or is cancelled, so cancelling the send never reaches the app.
+    _window: ReturnWindow,
     /// The History entry, recorded as a send until Return is known not to go.
     history_id: Option<u64>,
     /// What a correction watch follows when Return doesn't go.
@@ -38,13 +41,24 @@ impl PendingReturn {
         gate: SendGate,
         pasted_at: Instant,
         target_pid: Option<i32>,
+        data: (String, TranscriptionTarget, PasteMode, u64),
+    ) -> Self {
+        Self::with_window(gate, pasted_at, target_pid, data, ReturnWindow::arm())
+    }
+
+    pub(super) fn with_window(
+        gate: SendGate,
+        pasted_at: Instant,
+        target_pid: Option<i32>,
         (inserted, target, mode, generation): (String, TranscriptionTarget, PasteMode, u64),
+        window: ReturnWindow,
     ) -> Self {
         Self {
             send_at: gate.send_at(pasted_at),
             gate,
             pasted_at,
             target_pid,
+            _window: window,
             history_id: None,
             inserted,
             target,
@@ -93,7 +107,9 @@ impl PendingSend {
     }
 
     /// Presses Return once its time came, unless Escape came after the
-    /// release or another app than `front_pid` is now in front.
+    /// release or any app but the one the text landed in is now in front.
+    /// The app is read again here, at the moment Return would go, so
+    /// switching windows during the settle never sends into the wrong one.
     pub(super) fn resolve(
         &mut self,
         front_pid: Option<i32>,
@@ -103,7 +119,9 @@ impl PendingSend {
         let pending = self.0.take()?;
         let resolution = if pending.gate.escaped() {
             Resolution::Escaped
-        } else if front_pid != pending.target_pid {
+        } else if pending.target_pid.is_none() || front_pid != pending.target_pid {
+            // An app that could not be read when the text landed is never
+            // assumed to still be there.
             Resolution::Moved
         } else {
             match paste("", PasteMode::Return) {
@@ -176,17 +194,18 @@ fn finish(pending: PendingReturn, resolution: Resolution, history: Option<&Histo
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use color_eyre::eyre::eyre;
 
     use super::*;
-    use crate::dictation::yolo_mode::{ESCAPE_WINDOW, SETTLE};
+    use crate::dictation::yolo_mode::{RETURN_DELAY, SETTLE};
 
-    fn pending(escapes: &'static AtomicU64, submitted: Instant, pasted: Instant) -> PendingReturn {
-        PendingReturn::new(
-            SendGate::on(escapes, submitted),
+    fn pending(escapes: &'static AtomicU64, released: Instant, pasted: Instant) -> PendingReturn {
+        static PENDING: AtomicUsize = AtomicUsize::new(0);
+        PendingReturn::with_window(
+            SendGate::on(escapes, released, released),
             pasted,
             Some(42),
             (
@@ -195,6 +214,7 @@ mod tests {
                 PasteMode::Send,
                 0,
             ),
+            ReturnWindow::on(&PENDING),
         )
     }
 
@@ -213,13 +233,13 @@ mod tests {
     #[test]
     fn return_waits_for_its_window_without_blocking() {
         static ESCAPES: AtomicU64 = AtomicU64::new(0);
-        let submitted = Instant::now();
+        let released = Instant::now();
         let mut send = PendingSend::default();
         assert_eq!(send.deadline(), None, "nothing waits");
 
-        let pasted = submitted + Duration::from_millis(150);
-        send.schedule(pending(&ESCAPES, submitted, pasted));
-        assert_eq!(send.deadline(), Some(submitted + ESCAPE_WINDOW));
+        let pasted = released + Duration::from_millis(150);
+        send.schedule(pending(&ESCAPES, released, pasted));
+        assert_eq!(send.deadline(), Some(released + RETURN_DELAY));
 
         let (presses, mut paste) = presses();
         assert_eq!(
@@ -234,10 +254,10 @@ mod tests {
     #[test]
     fn a_slow_paste_settles_once_before_return() {
         static ESCAPES: AtomicU64 = AtomicU64::new(0);
-        let submitted = Instant::now() - ESCAPE_WINDOW;
+        let released = Instant::now() - RETURN_DELAY;
         let pasted = Instant::now();
         let mut send = PendingSend::default();
-        send.schedule(pending(&ESCAPES, submitted, pasted));
+        send.schedule(pending(&ESCAPES, released, pasted));
         assert_eq!(send.deadline(), Some(pasted + SETTLE));
     }
 
@@ -270,6 +290,76 @@ mod tests {
         assert!(presses.borrow().is_empty());
     }
 
+    /// An app the text's landing could not name is never assumed to still
+    /// be in front: Return stays unposted.
+    #[test]
+    fn an_unreadable_front_app_never_gets_return() {
+        static ESCAPES: AtomicU64 = AtomicU64::new(0);
+        static PENDING: AtomicUsize = AtomicUsize::new(0);
+        let now = Instant::now();
+        for front in [Some(42), None] {
+            let mut send = PendingSend::default();
+            send.schedule(PendingReturn::with_window(
+                SendGate::on(&ESCAPES, now, now),
+                now,
+                None,
+                (
+                    "a message".into(),
+                    TranscriptionTarget::Paste,
+                    PasteMode::Send,
+                    0,
+                ),
+                ReturnWindow::on(&PENDING),
+            ));
+            let (presses, mut paste) = presses();
+            assert_eq!(
+                send.resolve(front, &mut paste, None),
+                Some(Resolution::Moved)
+            );
+            assert!(presses.borrow().is_empty());
+        }
+    }
+
+    /// A pending Return keeps Escape from the app in front for exactly its
+    /// own wait: from the paste that scheduled it to the send, the cancellation,
+    /// or the Escape that ends it.
+    #[test]
+    fn a_pending_return_keeps_escape_until_it_ends() {
+        static ESCAPES: AtomicU64 = AtomicU64::new(0);
+        static PENDING: AtomicUsize = AtomicUsize::new(0);
+        let pending = || {
+            let now = Instant::now();
+            PendingReturn::with_window(
+                SendGate::on(&ESCAPES, now, now),
+                now,
+                Some(42),
+                (
+                    "a message".into(),
+                    TranscriptionTarget::Paste,
+                    PasteMode::Send,
+                    0,
+                ),
+                ReturnWindow::on(&PENDING),
+            )
+        };
+        let armed = || PENDING.load(Ordering::Acquire) == 1;
+        let (_, mut paste) = presses();
+        for end in ["resolve", "cancel"] {
+            let mut send = PendingSend::default();
+            send.schedule(pending());
+            assert!(armed(), "the window opens with the paste ({end})");
+            if end == "resolve" {
+                assert_eq!(
+                    send.resolve(Some(42), &mut paste, None),
+                    Some(Resolution::Sent)
+                );
+            } else {
+                assert_eq!(send.cancel(None), Some(Resolution::Cancelled));
+            }
+            assert!(!armed(), "the window closes when the Return ends ({end})");
+        }
+    }
+
     #[test]
     fn the_next_job_cancels_a_waiting_return() {
         static ESCAPES: AtomicU64 = AtomicU64::new(0);
@@ -299,9 +389,9 @@ mod tests {
     #[test]
     fn stopping_waits_out_the_window_then_sends() {
         static ESCAPES: AtomicU64 = AtomicU64::new(0);
-        let submitted = Instant::now() - ESCAPE_WINDOW + Duration::from_millis(30);
+        let released = Instant::now() - RETURN_DELAY + Duration::from_millis(30);
         let mut send = PendingSend::default();
-        send.schedule(pending(&ESCAPES, submitted, submitted));
+        send.schedule(pending(&ESCAPES, released, released));
         let (presses, mut paste) = presses();
         let started = Instant::now();
         assert_eq!(

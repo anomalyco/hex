@@ -20,6 +20,9 @@ use std::collections::VecDeque;
 /// A release always receives fresh audio before an early finish.
 pub(super) const MIN_RELEASE_TAIL: Duration = Duration::from_millis(40);
 const QUIET_BEFORE_RELEASE: usize = 3; // 60 ms, longer than a syllable gap.
+/// Below this, a release has too few frames to tell a finished phrase from a
+/// breath: quiet before it is never credited, and the base tail stays.
+const MINIMUM_QUIET_CREDIT: Duration = Duration::from_millis(250);
 
 /// Where a shortcut finish's tail stands, from the audio recorded so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -284,7 +287,10 @@ impl Recording {
         // A missing frame (including zero-filled capture gaps) is not
         // evidence of quiet. A tone or restored output in the fresh audio
         // also prevents shortening because every frame must be quiet.
-        if !self.voice.heard_speech || self.max_chunk_gap > CHUNK_GAP_TOLERANCE {
+        if !self.voice.heard_speech
+            || self.max_chunk_gap > CHUNK_GAP_TOLERANCE
+            || ended_at.duration_since(self.started_at) < MINIMUM_QUIET_CREDIT
+        {
             return None;
         }
         let release = self.frame_at(ended_at);
@@ -357,6 +363,24 @@ mod tests {
         assert_eq!(
             recording.quiet_release_tail(through, through + Duration::from_millis(60)),
             None
+        );
+    }
+
+    #[test]
+    fn a_capture_too_short_to_judge_never_credits_its_silence() {
+        // 80 ms of speech from the press, then quiet up to a 200 ms release:
+        // short enough that the quiet could be a breath between words.
+        let mut recording = Recording::new(CaptureInstant::ZERO, PARAKEET_SAMPLE_RATE);
+        let mut samples = (0..1_280)
+            .map(|index| 0.3 * (2.0 * std::f32::consts::PI * 180.0 * index as f32 / 16_000.0).sin())
+            .collect::<Vec<_>>();
+        samples.resize(8_000, 0.0);
+        recording.push_through(&samples, CaptureInstant::ZERO + Duration::from_millis(500));
+        let release = CaptureInstant::ZERO + Duration::from_millis(200);
+        assert_eq!(
+            recording.quiet_release_tail(release, release + POST_RELEASE_TAIL),
+            None,
+            "a capture this short keeps the base tail"
         );
     }
 

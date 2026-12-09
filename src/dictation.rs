@@ -2334,6 +2334,49 @@ mod tests {
         assert_eq!(clip.duration_ms(), 1_490);
     }
 
+    /// A person who finished speaking before releasing waits only the
+    /// silence they already had. Talking right up to the release keeps the
+    /// base tail, and speech that carries on still grows it.
+    #[test]
+    fn release_tail_follows_the_silence_before_the_release() {
+        let (tail, waited, _) = release_tail_for(voice(-800.0, 0.0), Duration::ZERO);
+        assert_eq!(tail, POST_RELEASE_TAIL, "talking up to key-up keeps 200 ms");
+        assert_eq!(waited, POST_RELEASE_TAIL);
+        let (tail, _, _) = release_tail_for(voice(-800.0, 350.0), Duration::ZERO);
+        assert!(
+            tail > POST_RELEASE_TAIL && tail <= MAX_RELEASE_TAIL,
+            "speech past the release grows the tail: {tail:?}"
+        );
+    }
+
+    /// A pause before the release is credited against the base tail: 100 ms
+    /// of quiet leaves about 100 ms to wait, and a full base tail of quiet
+    /// leaves only the shortest fresh-audio tail.
+    #[test]
+    fn a_pause_before_the_release_shortens_the_wait_by_that_much() {
+        let (tail, waited, _) = release_tail_for(voice(-800.0, -100.0), Duration::ZERO);
+        assert!(
+            (Duration::from_millis(60)..=Duration::from_millis(120)).contains(&tail),
+            "{tail:?}"
+        );
+        assert!(waited <= tail + Duration::from_millis(40), "{waited:?}");
+        for pause_ms in [200.0, 220.0] {
+            let (tail, waited, _) = release_tail_for(voice(-800.0, -pause_ms), Duration::ZERO);
+            assert_eq!(tail, release_tail::MIN_RELEASE_TAIL, "pause {pause_ms} ms");
+            assert!(waited <= Duration::from_millis(80), "{waited:?}");
+        }
+    }
+
+    /// Silence alone is never evidence that a phrase ended: with no speech
+    /// heard, the base tail stays and nothing is clipped early.
+    #[test]
+    fn a_silent_clip_never_shortens_its_tail() {
+        let (tail, waited, clip) = release_tail_for(|_| 0.0, Duration::ZERO);
+        assert_eq!(tail, POST_RELEASE_TAIL);
+        assert_eq!(waited, POST_RELEASE_TAIL);
+        assert_eq!(clip.duration_ms(), 1_650);
+    }
+
     #[test]
     fn a_short_pause_only_receives_its_measured_silence_credit() {
         let (tail, waited, _) = release_tail_for(voice(-800.0, -120.0), Duration::ZERO);
