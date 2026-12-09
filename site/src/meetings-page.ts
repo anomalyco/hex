@@ -8,6 +8,7 @@
 // when turned on, elsewhere.
 import { withBase } from "./base"
 import { siteFooter } from "./footer"
+import { TONES } from "./tones"
 import { faqPage, hexApp, MONO, type Question } from "./intent"
 import { escape } from "./labs"
 
@@ -46,7 +47,9 @@ export const MEETINGS_QUESTIONS: Question[] = [
 
 // Scoped to .mx, on the showcase's black and Inter, at the home page's sheet width.
 const STYLE = `<style>
-.mx { max-width: 42.5rem; margin: 0 auto; padding: clamp(3rem, 8vw, 5rem) 1.25rem 0; color: #f2f2ef; font-size: 16px; line-height: 1.55; }
+/* (The surfaces' cool family: src/tones.ts.) */
+.mx { ${TONES}
+  max-width: 42.5rem; margin: 0 auto; padding: clamp(3rem, 8vw, 5rem) 1.25rem 0; color: #f2f2ef; font-size: 16px; line-height: 1.55; }
 .mx h2 { margin: 3.5rem 0 0; font-size: 1.25rem; font-weight: 620; letter-spacing: -0.015em; line-height: 1.2; }
 .mx h2:first-child { margin-top: 0; }
 .mx h3 { margin: 1.6rem 0 0.35rem; font-size: 1rem; font-weight: 600; letter-spacing: -0.01em; }
@@ -66,7 +69,7 @@ const STYLE = `<style>
 .mx tbody th { width: 11rem; color: #f2f2ef; font-weight: 500; }
 .mx td { color: #b4b5ba; }
 .mx td:last-child { padding-right: 0; }
-.mx pre { margin: 1.25rem 0 0; overflow-x: auto; padding: 1rem 1.125rem; border: 1px solid rgba(242, 242, 239, 0.1); border-radius: 0.8rem; background: rgba(242, 242, 239, 0.025); color: #d6d7db; font: 0.8125rem/1.7 ${MONO}; }
+.mx pre { margin: 1.25rem 0 0; overflow-x: auto; padding: 1rem 1.125rem; border: 1px solid rgba(var(--wash-ink), 0.11); border-radius: 0.8rem; background: var(--wash-faint); color: #d6d7db; font: 0.8125rem/1.7 ${MONO}; }
 .mx pre code { font: inherit; }
 .mx pre span { color: #6f7075; }
 .mx__links { margin-top: 3.5rem !important; color: #8a8b90 !important; font-size: 0.875rem; }

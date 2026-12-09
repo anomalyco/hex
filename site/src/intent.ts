@@ -12,7 +12,7 @@ export const MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
 export type Question = { question: string; answer: string }
 
 export const STYLE = `
-.intent { --line: #1d1e21; --edge: rgba(242, 242, 239, 0.1); }
+.intent { --line: #1d1e21; --edge: rgba(var(--wash-ink), 0.11); }
 .intent a { text-decoration-color: #4a4b50; text-underline-offset: 3px; }
 .intent a:hover { text-decoration-color: currentColor; }
 .intent a:focus-visible, .intent .copy:focus-visible { outline: 2px solid #a9b9ff; outline-offset: 3px; }
@@ -40,7 +40,7 @@ export const STYLE = `
 .compare thead th { padding-top: 12px; padding-bottom: 12px; border-top: 0; color: #8a8b90; font-size: 13px; font-weight: 500; letter-spacing: 0.01em; }
 .compare tbody th { color: #f2f2ef; font-weight: 500; }
 .compare td { color: #9c9da2; }
-.compare .hex { padding-left: 18px; background: rgba(242, 242, 239, 0.035); color: #e6e7e9; }
+.compare .hex { padding-left: 18px; background: var(--wash); color: #e6e7e9; }
 .compare thead .hex { border-radius: 12px 12px 0 0; color: #f2f2ef; }
 .compare__brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
 .compare__brand svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 12; stroke-linejoin: miter; stroke-miterlimit: 10; }
@@ -58,14 +58,14 @@ export const STYLE = `
 .row__value { display: grid; min-width: 0; gap: 4px; text-wrap: pretty; }
 .row__value small { color: #8a8b90; font-size: 14px; }
 .cmd { display: block; overflow-x: auto; padding: 0; border: 0; background: none; color: #d6d7db; font: 13px/1.6 ${MONO}; white-space: pre; scrollbar-width: none; }
-.copy { display: inline-grid; width: 36px; height: 36px; place-items: center; padding: 0; border: 1px solid rgba(242, 242, 239, 0.14); border-radius: 9px; color: #f2f2ef; background: transparent; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease; }
+.copy { display: inline-grid; width: 36px; height: 36px; place-items: center; padding: 0; border: 1px solid var(--ground-edge); border-radius: 9px; color: #f2f2ef; background: transparent; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease; }
 .copy[hidden] { display: none; }
 a.copy { text-decoration: none; }
-.copy:hover { border-color: rgba(242, 242, 239, 0.3); background: rgba(242, 242, 239, 0.06); }
+.copy:hover { border-color: var(--ground-edge-strong); background: var(--surface); }
 .copy svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .copy svg + svg, .copy[data-copied] svg:first-child { display: none; }
 .copy[data-copied] svg + svg { display: block; }
-.block { margin: 20px 0 0; overflow-x: auto; padding: 16px 18px; border: 1px solid var(--edge); border-radius: 13px; background: rgba(242, 242, 239, 0.025); color: #d6d7db; font: 13px/1.7 ${MONO}; }
+.block { margin: 20px 0 0; overflow-x: auto; padding: 16px 18px; border: 1px solid var(--edge); border-radius: 13px; background: var(--wash-faint); color: #d6d7db; font: 13px/1.7 ${MONO}; }
 .block code { padding: 0; border: 0; background: none; font: inherit; white-space: pre; }
 .block .dim { color: #6f7075; }
 .questions h3 { margin: 26px 0 6px; font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }

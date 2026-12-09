@@ -4,6 +4,7 @@
 // OSes are never copied by hand; scripts/labs.ts writes the pages at build.
 import { DEV_DOWNLOAD_PATH, withBase } from "./base"
 import { siteFooter } from "./footer"
+import { TONES } from "./tones"
 import { ANOMALY_GITHUB, ANOMALY_NAV } from "./nav"
 
 export type Os = "macos" | "windows" | "linux"
@@ -87,7 +88,9 @@ export const INDEX_PATH = withBase("/labs")
 export const INDEX_CARD_PATH = withBase("/labs.png")
 
 const STYLE = `
-:root { color-scheme: only dark; }
+:root { color-scheme: only dark;
+  ${TONES}
+}
 html { background: #070707; }
 * { box-sizing: border-box; }
 @view-transition { navigation: auto; }
@@ -119,7 +122,7 @@ h1 { margin: 0; font-size: clamp(40px, 8vw, 64px); font-weight: 600; letter-spac
 .summary { margin: 18px 0 0; color: #b4b5ba; font-size: 20px; line-height: 1.45; max-width: 32em; text-wrap: pretty; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 40px 0 0; }
 .button { display: inline-flex; align-items: center; justify-content: center; min-height: 48px; padding: 0 22px; border-radius: 999px; font-weight: 600; text-decoration: none; transition: background-color 120ms ease, border-color 120ms ease; }
-.button--primary { background: #f2f2ef; color: #070707; }
+.button--primary { background: var(--paper); color: #070707; }
 .button--primary:hover { background: #ffffff; }
 .button--secondary { border: 1px solid #2c2d31; background: #121214; }
 .button--secondary:hover { border-color: #46474d; }

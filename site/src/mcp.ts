@@ -16,7 +16,7 @@ const DESCRIPTION =
 const MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
 
 const STYLE = `
-.mcp { --line: #1d1e21; --edge: rgba(242, 242, 239, 0.1); --rule: rgba(242, 242, 239, 0.07); }
+.mcp { --line: #1d1e21; --edge: rgba(var(--wash-ink), 0.11); --rule: rgba(var(--wash-ink), 0.075); }
 .mcp a { text-decoration-color: #4a4b50; text-underline-offset: 3px; }
 .mcp a:hover { text-decoration-color: currentColor; }
 .mcp code { font-size: 13px; }
@@ -31,9 +31,9 @@ const STYLE = `
 .mcp .row__value { display: grid; min-width: 0; gap: 4px; }
 .mcp .row__value small { color: #8a8b90; font-size: 14px; }
 .mcp .cmd { display: block; overflow-x: auto; padding: 0; border: 0; background: none; color: #d6d7db; font: 13px/1.6 ${MONO}; white-space: pre; scrollbar-width: none; }
-.mcp .copy { display: inline-grid; width: 36px; height: 36px; place-items: center; padding: 0; border: 1px solid rgba(242, 242, 239, 0.14); border-radius: 9px; color: #f2f2ef; background: transparent; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease; }
+.mcp .copy { display: inline-grid; width: 36px; height: 36px; place-items: center; padding: 0; border: 1px solid var(--ground-edge); border-radius: 9px; color: #f2f2ef; background: transparent; cursor: pointer; transition: background-color 160ms ease, border-color 160ms ease; }
 .mcp .copy[hidden] { display: none; }
-.mcp .copy:hover { border-color: rgba(242, 242, 239, 0.3); background: rgba(242, 242, 239, 0.06); }
+.mcp .copy:hover { border-color: var(--ground-edge-strong); background: var(--surface); }
 .mcp .copy:focus-visible, .mcp a:focus-visible { outline: 2px solid #a9b9ff; outline-offset: 3px; }
 .mcp .copy svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .mcp .copy svg + svg, .mcp .copy[data-copied] svg:first-child { display: none; }
@@ -46,7 +46,7 @@ const STYLE = `
 .clients > input:nth-of-type(1):checked ~ .clients__tabs label:nth-of-type(1),
 .clients > input:nth-of-type(2):checked ~ .clients__tabs label:nth-of-type(2),
 .clients > input:nth-of-type(3):checked ~ .clients__tabs label:nth-of-type(3),
-.clients > input:nth-of-type(4):checked ~ .clients__tabs label:nth-of-type(4) { color: #f2f2ef; background: rgba(242, 242, 239, 0.1); }
+.clients > input:nth-of-type(4):checked ~ .clients__tabs label:nth-of-type(4) { color: #f2f2ef; background: var(--ground-tint); }
 .clients > input:nth-of-type(1):focus-visible ~ .clients__tabs label:nth-of-type(1),
 .clients > input:nth-of-type(2):focus-visible ~ .clients__tabs label:nth-of-type(2),
 .clients > input:nth-of-type(3):focus-visible ~ .clients__tabs label:nth-of-type(3),
@@ -60,7 +60,7 @@ const STYLE = `
 .clients > input:nth-of-type(3):checked ~ .clients__panels > :nth-child(3),
 .clients > input:nth-of-type(4):checked ~ .clients__panels > :nth-child(4) { visibility: visible; }
 .clients h3 { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.code { display: flex; min-width: 0; flex: 1; flex-direction: column; overflow: hidden; border: 1px solid var(--edge); border-radius: 13px; background: rgba(242, 242, 239, 0.025); }
+.code { display: flex; min-width: 0; flex: 1; flex-direction: column; overflow: hidden; border: 1px solid var(--edge); border-radius: 13px; background: var(--wash-faint); }
 .code__head { display: flex; min-height: 46px; align-items: center; justify-content: space-between; gap: 16px; padding: 4px 4px 4px 18px; border-bottom: 1px solid var(--rule); color: #8a8b90; font: 13px ${MONO}; }
 .code pre { flex: 1; margin: 0; padding: 16px 18px; overflow-x: auto; color: #d6d7db; font: 13px/1.6 ${MONO}; }
 .code pre code { padding: 0; border: 0; background: none; font: inherit; white-space: pre; }

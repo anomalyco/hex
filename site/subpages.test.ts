@@ -9,6 +9,7 @@ import { join } from "node:path"
 import { CHANGELOG_PATH, releasesFrom, renderChangelog } from "./src/changelog"
 import { COMPARISONS, renderComparison } from "./src/compare"
 import { siteFooter } from "./src/footer"
+import { TONES } from "./src/tones"
 import { ANDROID_PATH, IPHONE_PATH, PRIVACY_PATH, renderAndroid, renderIphone, renderPrivacy } from "./src/iphone"
 import { INDEX_PATH, type Lab, renderIndex, renderLab, pagePath } from "./src/labs"
 import { LINUX_PATH, renderLinux } from "./src/linux"
@@ -94,6 +95,17 @@ test("the header's and footer's stylesheets load once on every page", () => {
   expect(HOME).toContain('<nav class="install__os section-switch" aria-label="Hex" data-at="dictation"><i class="section-switch__pill" aria-hidden="true"></i>')
   expect(MEETINGS).toMatch(/data-at="meetings" onkeydown="[^"]+">\n      <i class="section-switch__pill" aria-hidden="true"><\/i>/)
   expect(read("./public/switch.css")).toContain("@view-transition")
+})
+
+test("the surfaces are one grey family on every page: the home page's tokens are the static pages'", () => {
+  const css = read("./src/styles.css")
+  for (const line of TONES.split("\n")) expect(css).toContain(`\n  ${line.trim()}\n`)
+  // The static pages and the Meetings page's own section carry them; no surface is the warm text ink at an alpha.
+  expect(renderMac(ORIGIN, { dmg: "hex.dmg", homebrew: "brew install hex" })).toContain("--surface: rgba(158, 185, 254, 0.073);")
+  expect(MEETINGS).toContain("--wash-faint: rgba(159, 189, 249, 0.033);")
+  for (const file of ["./src/styles.css", "./src/intent.ts", "./src/mcp.ts", "./src/labs.ts", "./src/meetings-page.ts", "./public/switch.css"]) {
+    expect({ file, warm: /(background|border)[a-z-]*:[^;]*(242, 242, 239|#f2f2ef)/.test(read(file)) }).toEqual({ file, warm: false })
+  }
   expect(read("./index.html")).toContain('<link rel="stylesheet" href="/brand/anomaly-nav/anomaly-nav.css" />')
 })
 

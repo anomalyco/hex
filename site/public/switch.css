@@ -36,7 +36,8 @@
   bottom: 0.25rem;
   width: calc(50% - 0.375rem);
   border-radius: 0.55rem;
-  background: rgba(242, 242, 239, 0.1);
+  /* (The surfaces' cool family, src/tones.ts: its --ground-tint, as a plain value for both pages.) */
+  background: rgba(195, 212, 255, 0.117);
   pointer-events: none;
   view-transition-name: hex-switch-pill;
 }

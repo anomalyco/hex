@@ -19,10 +19,25 @@
      its rules and the edge of its buttons are a hair stronger than they were
      (0.1, 0.07 and 0.14), and its muted text a hair lighter (#777b82), so that
      each stands off the lighter fill as it did off the darker one. */
-  --surface: rgba(242, 242, 239, 0.0555);
-  --surface-line: rgba(242, 242, 239, 0.106);
-  --surface-rule: rgba(242, 242, 239, 0.075);
-  --surface-edge: rgba(242, 242, 239, 0.145);
+  /* One grey family with the option key and the egg: the key's face is cool (OKLCH hue 269, chroma 0.0098) and so is
+     the egg's lacquer, and these were the warm text ink at a low alpha, which over the ground has no hue. Each has the
+     lightness it had (the fill is 18 20 25, it was 20 20 20); only its hue and chroma changed. Over the neutral ground
+     a tinted fill is a strong ink at a low alpha; on a surface, lines and pressed fills are the family's white
+     (--tone) at the alphas they had, and on a faint wash lines take a stronger ink (--wash-ink). The text ink
+     (#f2f2ef) is as it was. src/tones.ts has the same lines for the static pages. */
+  --tone: 240, 242, 247;
+  --wash-ink: 212, 222, 251;
+  --paper: #f0f2f6;
+  --surface: rgba(158, 185, 254, 0.073);
+  --surface-line: rgba(var(--tone), 0.102);
+  --surface-rule: rgba(var(--tone), 0.075);
+  --surface-edge: rgba(var(--tone), 0.141);
+  --surface-press: rgba(var(--tone), 0.1);
+  --ground-tint: rgba(195, 212, 255, 0.117);
+  --ground-edge: rgba(208, 221, 254, 0.154);
+  --ground-edge-strong: rgba(228, 235, 255, 0.307);
+  --wash: rgba(163, 185, 251, 0.045);
+  --wash-faint: rgba(159, 189, 249, 0.033);
   --surface-muted: #7a7e85;
 }
 
@@ -539,10 +554,10 @@ h1 {
   align-items: center;
   gap: 0.7rem;
   padding: 0.75rem 1rem;
-  border: 1px solid #f2f2ef;
+  border: 1px solid var(--paper);
   border-radius: 0.8rem;
   color: #0c0d0f;
-  background: #f2f2ef;
+  background: var(--paper);
   font-size: 0.92rem;
   font-weight: 590;
   transition: background-color 160ms ease, border-color 160ms ease;
@@ -560,7 +575,7 @@ button.download:hover {
 }
 
 .download--disabled {
-  border-color: rgba(242, 242, 239, 0.14);
+  border-color: var(--ground-edge);
   color: #777b82;
   background: transparent;
   cursor: not-allowed;
@@ -571,9 +586,9 @@ button.download:hover {
   align-items: center;
   width: min(100%, 41rem);
   min-width: 0;
-  border: 1px solid rgba(242, 242, 239, 0.14);
+  border: 1px solid var(--ground-edge);
   border-radius: 0.8rem;
-  background: rgba(242, 242, 239, 0.04);
+  background: var(--wash);
 }
 
 .command code {
@@ -596,7 +611,7 @@ button.download:hover {
   border: 0;
   border-radius: 0.5rem;
   color: #0c0d0f;
-  background: #f2f2ef;
+  background: var(--paper);
   font: inherit;
   font-size: 0.8rem;
   font-weight: 590;
@@ -617,7 +632,7 @@ button.download:hover {
   grid-auto-flow: column;
   gap: 0.25rem;
   padding: 0.25rem;
-  border: 1px solid rgba(242, 242, 239, 0.1);
+  border: 1px solid var(--ground-tint);
   border-radius: 0.8rem;
 }
 
@@ -654,7 +669,7 @@ button.download:hover {
 
 .install__os:not([data-measured]) button[aria-selected="true"],
 .install__os a[aria-current="page"] {
-  background: rgba(242, 242, 239, 0.1);
+  background: var(--ground-tint);
 }
 
 /* Dictation or Meetings: the platform tabs' own box, in the top centre, on the
@@ -688,7 +703,7 @@ button.download:hover {
   left: 0;
   width: var(--tab-width);
   border-radius: 0.55rem;
-  background: rgba(242, 242, 239, 0.1);
+  background: var(--ground-tint);
   content: "";
   transform: translateX(var(--tab-x));
 }
@@ -715,7 +730,7 @@ button.download:hover {
 
 .install__arch {
   padding-left: 1.1rem;
-  border-left: 1px solid rgba(242, 242, 239, 0.14);
+  border-left: 1px solid var(--ground-edge);
 }
 
 .install__methods button {
@@ -735,7 +750,7 @@ button.download:hover {
 }
 
 .install__methods button[aria-selected="true"] {
-  border-bottom-color: #f2f2ef;
+  border-bottom-color: var(--paper);
   color: #f2f2ef;
 }
 
@@ -1194,7 +1209,7 @@ button.download:hover {
 }
 
 .stack__choices button[aria-pressed="true"] {
-  background: rgba(242, 242, 239, 0.1);
+  background: var(--surface-press);
 }
 
 /* Beside a row's switch the command wraps to its own line when it would be
@@ -1229,14 +1244,14 @@ button.download:hover {
 }
 
 .stack__action:hover {
-  border-color: rgba(242, 242, 239, 0.3);
-  background: rgba(242, 242, 239, 0.06);
+  border-color: rgba(var(--tone), 0.3);
+  background: rgba(var(--tone), 0.06);
 }
 
 .stack__action--primary {
-  border-color: #f2f2ef;
+  border-color: var(--paper);
   color: #0c0d0f;
-  background: #f2f2ef;
+  background: var(--paper);
 }
 
 .stack__action--primary:hover {
