@@ -196,6 +196,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Write common tech terms the standard way in English dictations: spoken letters such as a p i become API, and github becomes GitHub", "Écrire les termes techniques courants sous leur forme habituelle dans les dictées en anglais : des lettres dites une à une comme a p i deviennent API, et github devient GitHub"),
     ("Remove filler words", "Supprimer les mots de remplissage"),
     ("Remove filler words such as um and uh from dictations, without an AI model", "Supprime des dictées les mots de remplissage comme « um » et « uh », sans modèle d'IA"),
+    ("Clean up Italian", "Nettoyer l’italien"),
+    ("Remove ehm, uhm, and mmm from Italian dictations and fix slips like perchè and pò, without an AI model", "Supprime ehm, uhm et mmm des dictées en italien et corrige les fautes comme perchè et pò, sans modèle d'IA"),
     ("Clean up with Apple Intelligence", "Nettoyer avec Apple Intelligence"),
     ("Neutral voice", "Voix neutre"),
     ("Rewrites on this Mac instead of any other rewrite.", "Réécrit sur ce Mac au lieu de toute autre réécriture."),

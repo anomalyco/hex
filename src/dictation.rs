@@ -26,6 +26,7 @@ pub(crate) mod english_casing;
 mod environment;
 pub(crate) mod filler_words;
 pub(crate) mod indicator;
+pub(crate) mod italian_cleanup;
 pub(crate) mod live_text;
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) mod modes;

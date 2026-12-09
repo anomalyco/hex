@@ -513,6 +513,10 @@ pub(super) const KEYS: &[Key] = &[
         Kind::Bool,
         "Labs: write common tech terms the standard way in English dictations (spoken \"a p i\" \
          becomes API, \"github\" becomes GitHub), without an AI model",
+        "labs.italian_cleanup",
+        Kind::Bool,
+        "Labs: remove hesitations such as ehm and mmm from Italian dictations and respell accent and \
+         apostrophe slips such as perchè and pò, without an AI model",
     ),
     key(
         "labs.clean_up_with_apple_intelligence",
