@@ -528,6 +528,11 @@ fn push_kept_shifted(
         }
         entry.start_ms = entry.start_ms.saturating_sub(origin_ms);
         entry.end_ms = entry.end_ms.saturating_sub(origin_ms);
+        // Kept identical to `join_timed_entries`: a call app's start
+        // announcement is never part of the transcript.
+        if super::announcements::is_call_announcement(entry.source, entry.start_ms, &entry.text) {
+            continue;
+        }
         for word in &mut entry_words {
             word.start_ms = word.start_ms.saturating_sub(origin_ms);
             word.end_ms = word.end_ms.saturating_sub(origin_ms);

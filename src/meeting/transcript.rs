@@ -38,9 +38,11 @@ use super::{
     AudioPacket, MeetingManifest, MeetingSource, TranscriptEntry, set_owner_only, sync_directory,
 };
 
+mod announcements;
 mod chunker;
 mod echo_words;
 mod progress;
+use announcements::is_call_announcement;
 pub(super) use chunker::{CHUNK_OVERLAP, Chunk, Chunker, FloorTransitions, ms_samples};
 pub(super) use echo_words::suppress_microphone_utterances;
 pub use progress::snapshot as final_progress;
@@ -57,7 +59,10 @@ const MAX_PENDING_AUDIO: usize = RATE * 120;
 const DICTATION_WAIT: Duration = Duration::from_secs(20);
 /// Pause before retrying a chunk that dictation preempted.
 const PREEMPTED_RETRY: Duration = Duration::from_millis(250);
-const ECHO_WINDOW_MS: u64 = 1_500;
+/// Remote speech this far from a microphone turn can explain it: bleed is
+/// near-instant, and the two tracks' chunk boundaries can place the same
+/// moment a couple of seconds apart.
+const ECHO_WINDOW_MS: u64 = 2_500;
 /// Word-level segments closer than this are judged together.
 const UTTERANCE_GAP_MS: u64 = 700;
 const ECHO_SIMILARITY: f32 = 0.6;
@@ -582,6 +587,10 @@ fn join_timed_entries(
         }
         entry.start_ms = entry.start_ms.saturating_sub(origin_ms);
         entry.end_ms = entry.end_ms.saturating_sub(origin_ms);
+        // A call app's spoken start announcement is nobody's speech.
+        if is_call_announcement(entry.source, entry.start_ms, &entry.text) {
+            continue;
+        }
         for word in &mut entry_words {
             word.start_ms = word.start_ms.saturating_sub(origin_ms);
             word.end_ms = word.end_ms.saturating_sub(origin_ms);
@@ -2397,6 +2406,199 @@ mod tests {
     }
 
     #[test]
+    fn a_slack_huddle_transcription_announcement_is_not_a_speaker_turn() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                3_000,
+                6_000,
+                "AI notes and transcription on.",
+            ),
+            entry(
+                MeetingSource::System,
+                12_000,
+                15_000,
+                "Thanks everyone for joining.",
+            ),
+        ];
+        let (kept, _) = join_entries(entries, 0, &EchoEnvelope::default());
+        assert_eq!(
+            kept.iter()
+                .map(|entry| entry.text.as_str())
+                .collect::<Vec<_>>(),
+            ["Thanks everyone for joining."]
+        );
+    }
+
+    #[test]
+    fn genuine_sentences_that_mention_the_announcement_survive() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                3_000,
+                9_000,
+                "We keep AI notes and transcription on for every call, so nobody writes them up.",
+            ),
+            // Long after the call started: the same words are someone talking.
+            entry(
+                MeetingSource::System,
+                200_000,
+                203_000,
+                "And transcription on.",
+            ),
+        ];
+        let (kept, _) = join_entries(entries, 0, &EchoEnvelope::default());
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn a_verbatim_copy_is_echo_even_when_the_signal_hears_local_speech() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                1_000,
+                4_000,
+                "Please send the revised release checklist tomorrow.",
+            ),
+            entry(
+                MeetingSource::Microphone,
+                1_300,
+                4_300,
+                "Please send the revised release checklist tomorrow.",
+            ),
+        ];
+        let (kept, count) = suppress_echo(entries, |_, _| Some(Signal::Local));
+        assert_eq!(count, 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].source, MeetingSource::System);
+    }
+
+    #[test]
+    fn punctuation_and_case_drift_do_not_hide_an_echo() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                10_000,
+                12_400,
+                "Does it have AISDK support?",
+            ),
+            entry(
+                MeetingSource::Microphone,
+                10_400,
+                12_800,
+                "does it have aisdk support",
+            ),
+        ];
+        let (kept, count) = suppress_echo(entries, |_, _| None);
+        assert_eq!(count, 1);
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn a_trailing_fragment_of_a_remote_turn_is_echo() {
+        // Real Slack huddle bleed: the microphone re-hears the end of the
+        // remote sentence as its own turn.
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                49_000,
+                52_000,
+                "That's not a thing anymore, remember?",
+            ),
+            entry(
+                MeetingSource::Microphone,
+                51_400,
+                52_600,
+                "anymore, remember?",
+            ),
+        ];
+        for signal in [Signal::Local, Signal::Bleed] {
+            let (kept, count) = suppress_echo(entries.clone(), |_, _| Some(signal));
+            assert_eq!(count, 1, "{signal:?}");
+            assert_eq!(kept.len(), 1, "{signal:?}");
+            assert_eq!(kept[0].source, MeetingSource::System);
+        }
+        let (kept, count) = suppress_echo(entries, |_, _| None);
+        assert_eq!(count, 1);
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn an_echo_two_and_a_half_seconds_behind_the_remote_turn_is_dropped() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                10_000,
+                12_000,
+                "Ship the beta on Friday.",
+            ),
+            entry(
+                MeetingSource::Microphone,
+                14_000,
+                15_800,
+                "Ship the beta on Friday.",
+            ),
+        ];
+        let (kept, count) = suppress_echo(entries, |_, _| Some(Signal::Local));
+        assert_eq!(count, 1);
+        assert_eq!(kept.len(), 1);
+    }
+
+    #[test]
+    fn genuine_overlapping_speech_is_kept() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                1_000,
+                4_000,
+                "Please send the revised release checklist tomorrow.",
+            ),
+            // Same moment, different words: double-talk.
+            entry(
+                MeetingSource::Microphone,
+                1_050,
+                3_800,
+                "Wait, which checklist are we sending?",
+            ),
+            // The user starts first and keeps their own words.
+            entry(
+                MeetingSource::Microphone,
+                1_200,
+                3_900,
+                "The release checklist is on the wiki.",
+            ),
+        ];
+        let (kept, count) = suppress_echo(entries, |_, _| Some(Signal::Local));
+        assert_eq!(count, 0);
+        assert_eq!(
+            kept.iter()
+                .filter(|entry| entry.source == MeetingSource::Microphone)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn one_word_backchannels_that_the_remote_turn_contains_are_kept() {
+        let entries = vec![
+            entry(
+                MeetingSource::System,
+                10_000,
+                12_000,
+                "Punch it down a few points, right?",
+            ),
+            entry(MeetingSource::Microphone, 11_000, 11_400, "Right."),
+            entry(MeetingSource::Microphone, 12_600, 13_000, "Yeah."),
+        ];
+        // Bleed means the signal itself says the microphone heard the
+        // call, so only a signal that finds local speech is tested here.
+        for signal in [Some(Signal::Local), None] {
+            let (kept, count) = suppress_echo(entries.clone(), move |_, _| signal);
+            assert_eq!(count, 0, "{signal:?}");
+            assert_eq!(kept.len(), 3, "{signal:?}");
+        }
+    }
+    #[test]
     fn word_level_echo_is_dropped_as_one_utterance() {
         let mut entries = vec![entry(
             MeetingSource::System,
@@ -2417,7 +2619,7 @@ mod tests {
     }
 
     #[test]
-    fn delayed_verbatim_echo_can_override_local_envelope_evidence() {
+    fn a_verbatim_echo_can_override_local_envelope_evidence() {
         use super::super::echo::tests::{envelope, room_noise, speech};
         let system = speech(12.0, 11);
         // An unrelated envelope models bleed whose acoustic path cannot be
@@ -2458,8 +2660,9 @@ mod tests {
                 "Please do not send the revised release checklist tomorrow.",
             ),
             (1_780, "Please send"),
-            (1_000, "Please send the revised release checklist tomorrow."),
-            (5_000, "Please send the revised release checklist tomorrow."),
+            // Later than the echo window: the user really is repeating the
+            // sentence back.
+            (8_000, "Please send the revised release checklist tomorrow."),
         ] {
             let entries = vec![
                 entry(

@@ -184,6 +184,19 @@ fn ids_are_minted_per_meeting_and_never_reused_within_one() {
     assert_eq!(read.names().collect::<Vec<_>>(), ["Ben", "Ana"]);
 }
 
+#[test]
+fn a_speaker_label_that_draws_nothing_never_renders_as_bare_bold() {
+    // A name read from an older or hand-edited file can be empty; a heading
+    // still names the track it was heard on.
+    let blank = SpeakerName(String::new());
+    let label = Label::Named(&blank);
+    assert_eq!(label.heading(), "Them");
+    assert_eq!(
+        markdown::render_turns_markdown([(label, 2_940_000, "That's not a thing anymore.")]),
+        "**Them** · 49:00\nThat's not a thing anymore."
+    );
+    assert_eq!(Label::You.heading(), "You");
+}
 // MARK: Names are untrusted
 
 #[test]
@@ -231,7 +244,20 @@ fn a_name_keeps_what_real_names_need() {
 #[test]
 fn a_name_can_never_be_one_of_hexs_own_labels_or_nothing() {
     for shown in [
-        "You", " you ", "**You**", "THEM", "Speaker", "notes", "", " \n\t", "***", "\u{200B}",
+        "You",
+        " you ",
+        "**You**",
+        "THEM",
+        "Speaker",
+        "notes",
+        "",
+        " \n\t",
+        "***",
+        "\u{200B}",
+        "\u{200D}",
+        "\u{200C}",
+        "\u{FE0F}",
+        "\u{200D}\u{FE0F}",
     ] {
         assert_eq!(SpeakerName::parse(shown), None, "{shown:?}");
     }
