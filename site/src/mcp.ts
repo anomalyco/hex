@@ -13,7 +13,7 @@ export const MCP_CARD_PATH = withBase("/mcp.png")
 const DESCRIPTION =
   "hex mcp is Hex's local, read-only MCP server. It gives OpenCode, Claude Code, Claude Desktop, and Cursor your recorded meeting transcripts, chapters, and notes. No cloud, no account, no API key."
 
-const MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+const MONO = '"OpenMono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
 
 const STYLE = `
 .mcp { --line: #1d1e21; --edge: rgba(var(--wash-ink), 0.11); --rule: rgba(var(--wash-ink), 0.075); }

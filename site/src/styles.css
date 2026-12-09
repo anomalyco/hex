@@ -597,7 +597,7 @@ button.download:hover {
   overflow-x: auto;
   padding: 0.85rem 0 0.85rem 1rem;
   color: #f2f2ef;
-  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-family: "OpenMono", ui-monospace, "SFMono-Regular", Consolas, monospace;
   font-size: 0.8rem;
   white-space: pre;
   scrollbar-width: none;
@@ -896,7 +896,7 @@ button.download:hover {
   margin: auto 0 0;
   padding: 0.6rem 0 0;
   color: var(--surface-muted);
-  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-family: "OpenMono", ui-monospace, "SFMono-Regular", Consolas, monospace;
   font-size: 0.72rem;
   line-height: 1.5;
   list-style: none;
@@ -1220,8 +1220,13 @@ button.download:hover {
   display: block;
   overflow: hidden;
   color: #b9bbc0;
-  font-family: ui-monospace, "SFMono-Regular", Consolas, monospace;
+  font-family: "OpenMono", ui-monospace, "SFMono-Regular", Consolas, monospace;
   font-size: 0.78rem;
+  /* The line's height is set, so a row is as high in OpenMono as in the system
+     face that stands in until it arrives. The "…" that ends a cut command is
+     one cell wide (OpenMono's own is two). */
+  line-height: 1.12;
+  font-feature-settings: "NWID";
   white-space: nowrap;
   text-overflow: ellipsis;
 }

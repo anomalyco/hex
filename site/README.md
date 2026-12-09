@@ -110,6 +110,19 @@ resolve. Its card, `public/meetings/og-meetings.png`, shows the Hex mark,
 `bun run generate:og-meetings` (`CHROMIUM_PATH` names another Chromium when
 Playwright's isn't downloaded).
 
+## Mono font
+
+Commands, code, and the other mono text are set in OpenMono (SIL OFL 1.1).
+`public/fonts/` holds the shared web subset: two files a weight (`basic` and
+`ext`) for 400, 450, 500, 600, and 700, `openmono.css` with their `@font-face`
+rules, and `OFL.txt`, which must ship beside them. The files are copied
+unchanged from the set the Anomaly sites share; don't re-subset them here.
+Every page links `openmono.css` (`index.html`, `src/labs.ts`, and the Meetings
+build in `src/meetings-page.ts`, which also gives the showcase's `--mono` the
+face), and a browser fetches only the files a page uses. The home page and
+every page with code preload the Regular. The show's cards draw on a canvas, so
+`src/shout/main.js` waits for the two weights they use.
+
 ## Search and agents
 
 The landing page keeps its TV hero and puts the crawlable copy below it, on

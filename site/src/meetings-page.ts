@@ -82,6 +82,12 @@ const STYLE = `<style>
 }
 </style>`
 
+// The showcase's mono text in the site's mono face: its --mono (a system stack) starts with OpenMono, and its
+// semibold mono labels (a speaker's name beside a quote, a metric's new value, the diff counts, the clip's name) take
+// OpenMono's Bold, which has the weight the system's semibold had.
+const MONO_STYLE = `:root { --mono: "OpenMono", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, monospace; }
+.ln--q .ln__who, .metric__v b, .player__meta b, .pg--slack .sl-diff { font-weight: 700; }`
+
 export function meetingsDetails(): string {
   const how = HOW.map(([label, value]) => `<div><dt>${label}</dt><dd>${value}</dd></div>`).join("\n")
   const where = WHERE.map(([os, audio]) => `<tr><th scope="row">${os}</th><td>${audio}</td></tr>`).join("\n")
@@ -157,4 +163,6 @@ export function finishMeetings(html: string, origin: string): string {
     .replace(/<meta name="description" content="[^"]*">/, `<meta name="description" content="${escape(MEETINGS_DESCRIPTION)}">`)
     .replace("</head>", `<link rel="stylesheet" href="${withBase("/site-footer.css")}">\n<link rel="stylesheet" href="${withBase("/switch.css")}">\n${meetingsJsonLd(origin)}\n</head>`)
     .replace(/<footer class="site-footer">[\s\S]*?<\/footer>/, `${meetingsDetails()}${siteFooter(withBase("/meetings/"))}`)
+    // The mono face, after the showcase's own stylesheets.
+    .replace("</head>", `<link rel="stylesheet" href="${withBase("/fonts/openmono.css")}">\n<style>${MONO_STYLE}</style>\n</head>`)
 }

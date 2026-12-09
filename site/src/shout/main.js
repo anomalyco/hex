@@ -57,7 +57,8 @@ const v = {
   dprCap: 2,
 }
 
-await Promise.all(['600 26px "Inter Variable"', '800 26px "Inter Variable"', '400 13px "Inter Variable"'].map((f) => document.fonts.load(f)))
+// (The cards' canvas draws with these: Inter, and OpenMono for a card's number, its diff counts and its path.)
+await Promise.all(['600 26px "Inter Variable"', '800 26px "Inter Variable"', '400 13px "Inter Variable"', '500 12.5px "OpenMono"', '400 11px "OpenMono"'].map((f) => document.fonts.load(f)))
 let manifest = null
 let rtime = 0 // real seconds since mount (voice clips and their words run on this clock)
 const audio = new AudioEngine({ clock: () => rtime })

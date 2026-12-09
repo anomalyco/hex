@@ -135,7 +135,7 @@ h1 { margin: 0; font-size: clamp(40px, 8vw, 64px); font-weight: 600; letter-spac
 .note { margin: 18px 0 0; color: #8a8b90; font-size: 15px; max-width: 36em; }
 .note a { text-decoration-color: #4a4b50; text-underline-offset: 3px; }
 .note a:hover { text-decoration-color: currentColor; }
-code { white-space: nowrap; font: 14px ui-monospace, SFMono-Regular, Menlo, monospace; color: #d6d7db; background: #141416; border: 1px solid #222326; border-radius: 6px; padding: 2px 6px; }
+code { white-space: nowrap; font: 14px "OpenMono", ui-monospace, SFMono-Regular, Menlo, monospace; color: #d6d7db; background: #141416; border: 1px solid #222326; border-radius: 6px; padding: 2px 6px; }
 /* A page's last line: a link that belongs to its subject and is not in the footer (a lab's way to every lab). */
 .about { margin: 24px 0 0; color: #8a8b90; font-size: 15px; }
 .about p { margin: 0; }
@@ -155,7 +155,7 @@ export const MARK = `<svg aria-hidden="true" viewBox="-22.15 -10.95 188.9 188.9"
 
 export type Meta = { title: string; description: string; url: string; image: string; imageAlt: string; jsonLd?: unknown }
 
-function head(origin: string, meta: Meta, style: string): string {
+function head(origin: string, meta: Meta, style: string, code: boolean): string {
   const url = `${origin}${meta.url.slice("/hex".length)}`
   const image = `${origin}${meta.image.slice("/hex".length)}`
   const tags = [
@@ -189,6 +189,9 @@ function head(origin: string, meta: Meta, style: string): string {
     `<link rel="icon" type="image/svg+xml" href="/hex/favicon-dark.svg?v=20261208b" media="(prefers-color-scheme: dark)">`,
     `<link rel="icon" type="image/png" sizes="32x32" href="/hex/favicon-32.png?v=20261208b" media="(prefers-color-scheme: light)">`,
     `<link rel="icon" type="image/png" sizes="32x32" href="/hex/favicon-32-dark.png?v=20261208b" media="(prefers-color-scheme: dark)">`,
+    // The mono face (OpenMono, public/fonts/). A page that has code asks for its Regular with the page.
+    ...(code ? [`<link rel="preload" as="font" type="font/woff2" crossorigin href="${withBase("/fonts/openmono-400-basic.woff2")}">`] : []),
+    `<link rel="stylesheet" href="${withBase("/fonts/openmono.css")}">`,
     `<link rel="stylesheet" href="${withBase("/brand/anomaly-nav/anomaly-nav.css")}">`,
     `<link rel="stylesheet" href="${withBase("/site-footer.css")}">`,
     // Warm the landing page, so going back to it is as quick as the switch.
@@ -208,7 +211,7 @@ export function shell(origin: string, meta: Meta, body: string, page: { style?: 
   return `<!doctype html>
 <html lang="en">
 <head>
-${head(origin, meta, page.style ?? "")}
+${head(origin, meta, page.style ?? "", /<(?:code|pre)[\s>]/.test(body))}
 </head>
 <body>
 <header class="header" id="header">

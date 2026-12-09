@@ -5,7 +5,8 @@
 import { withBase } from "./base"
 import { escape } from "./labs"
 
-export const MONO = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace"
+// The mono face is OpenMono (public/fonts/openmono.css, linked by every page's head), then the system's.
+export const MONO = '"OpenMono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
 
 // One visible question and its answer. The answer may carry inline links and
 // code; the structured copy is the same words without the markup.

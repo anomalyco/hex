@@ -12,7 +12,7 @@ const COLS = Math.floor(SIZE / (SLOT_W * S))
 const ROWS = Math.floor(SIZE / (SLOT_H * S))
 
 const SANS = '"Inter Variable", ui-sans-serif, system-ui'
-const MONO = 'ui-monospace, "SF Mono", Menlo, monospace'
+const MONO = '"OpenMono", ui-monospace, "SF Mono", Menlo, monospace'
 
 // Dax, Jay and Frank are Kit's teammates (their real X avatars); every other sender is invented,
 // with a generated portrait. Everything anyone "says" here is invented and meant affectionately.
