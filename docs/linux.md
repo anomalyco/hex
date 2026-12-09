@@ -108,6 +108,9 @@ The window opens at 980×760 logical pixels and floats on tiling window
 managers with no window rule: it maps with its minimum size equal to its
 maximum, which sway, Hyprland, niri, and X11 managers such as i3 float, then
 drops the maximum so you can resize it down to 860×560 or up to any size.
+When the smallest connected screen can't fit 980×760 with room for a panel
+(a 1920×1080 screen at 1.6× is 1200×675), a closed window opens as large as
+fits that screen instead, never under 860×560.
 macOS and Windows open the same resizable window.
 
 Settings live in `settings.json` in Hex's data directory, the same file macOS

@@ -228,3 +228,100 @@ pub(super) fn set_launch_at_login(enabled: bool) -> Result<bool, String> {
     crate::linux::login_item::set_enabled(enabled).map_err(|error| format!("{error:#}"))?;
     crate::linux::login_item::is_enabled().map_err(|error| format!("{error:#}"))
 }
+
+/// Room kept around the window on a small screen, in logical pixels: a
+/// panel or bar and the window manager's gaps.
+const SCREEN_MARGIN: (f32, f32) = (40.0, 64.0);
+
+/// How long the window's request thread waits for the event loop to size the
+/// window before it opens it anyway.
+const FIT_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// Sizes the closed window to fit the smallest connected screen before it
+/// opens. Tiling window managers float it at its opening size, centred, and
+/// a 1200×675 screen (1920×1080 at 1.6×) cut off the top of 980×760.
+/// Blocks the calling thread for up to two turns of the event loop.
+pub(super) fn fit_before_open(window: &rune::AppHandle<super::Ui>) {
+    if window.is_visible() {
+        return;
+    }
+    let (sent, fitted) = std::sync::mpsc::channel();
+    window.update(move |_, tx| {
+        if let Some(size) = opening_size(&rune::displays()) {
+            tx.resize_window_instant(size);
+        }
+        let _ = sent.send(());
+    });
+    if fitted.recv_timeout(FIT_WAIT).is_err() {
+        return;
+    }
+    // The size applies at the end of the turn that ran the update, and an
+    // open taken in that turn would create the window first: wait one more.
+    let (sent, turned) = std::sync::mpsc::channel();
+    window.update_if(move |_, _| {
+        let _ = sent.send(());
+        false
+    });
+    let _ = turned.recv_timeout(FIT_WAIT);
+}
+
+/// The window's opening size when the smallest screen can't fit the usual
+/// one: as large as fits, never under the window's least size. `None` keeps
+/// the size it has.
+fn opening_size(displays: &[rune::Display]) -> Option<(f32, f32)> {
+    let (width, height) = displays
+        .iter()
+        .filter(|display| display.scale.is_finite() && display.scale > 0.0)
+        .map(|display| {
+            let logical = |pixels: u32| (f64::from(pixels) / display.scale).round() as f32;
+            (logical(display.size.0), logical(display.size.1))
+        })
+        .filter(|&(width, height)| width > 0.0 && height > 0.0)
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)))?;
+    let room = (width - SCREEN_MARGIN.0, height - SCREEN_MARGIN.1);
+    let (want, least) = (super::WINDOW_SIZE, super::MIN_WINDOW_SIZE);
+    if want.0 <= room.0 && want.1 <= room.1 {
+        return None;
+    }
+    Some((
+        want.0.min(room.0).max(least.0),
+        want.1.min(room.1).max(least.1),
+    ))
+}
+
+#[cfg(test)]
+mod opening_size_tests {
+    use super::opening_size;
+
+    fn display(size: (u32, u32), scale: f64) -> rune::Display {
+        rune::Display {
+            id: None,
+            name: None,
+            position: (0, 0),
+            size,
+            scale,
+            primary: true,
+        }
+    }
+
+    #[test]
+    fn a_large_screen_keeps_the_window_size() {
+        assert_eq!(opening_size(&[display((2560, 1440), 1.0)]), None);
+        assert_eq!(opening_size(&[]), None);
+    }
+
+    #[test]
+    fn a_scaled_screen_shorter_than_the_window_fits_it() {
+        // 1920×1080 at 1.6× is 1200×675 logical (#3679).
+        assert_eq!(
+            opening_size(&[display((1920, 1080), 1.6)]),
+            Some((980.0, 611.0))
+        );
+    }
+
+    #[test]
+    fn the_smallest_screen_decides_and_the_least_size_holds() {
+        let size = opening_size(&[display((3840, 2160), 1.0), display((1280, 720), 1.5)]);
+        assert_eq!(size, Some((860.0, 560.0)));
+    }
+}
