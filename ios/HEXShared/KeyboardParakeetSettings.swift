@@ -43,7 +43,9 @@ nonisolated struct KeyboardParakeetSettings {
         case noNeuralEngine
         /// It loaded, but not on the Neural Engine. Set aside in that keyboard process.
         case notOnNeuralEngine
-        /// The load threw. Set aside in that keyboard process until Try again (`purgesCompiled`).
+        /// The load threw (set aside in that keyboard process), or a load or transcription ended
+        /// the keyboard twice in a row (`KeyboardParakeetKillGuard`, a day on this build). Either
+        /// until Try again (`purgesCompiled`).
         case loadFailed
     }
 
