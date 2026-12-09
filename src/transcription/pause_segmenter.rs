@@ -27,13 +27,21 @@ const PAUSE: Duration = Duration::from_millis(600);
 const LONG_PIECE: Duration = Duration::from_secs(8);
 const LONG_PIECE_PAUSE: Duration = Duration::from_millis(300);
 
-/// Dictation pause-chunking thresholds: short dictations (<10 s) stay on the
-/// single-clip path untouched, while long dictations seal completed chunks at
-/// natural ≥400 ms pauses (or ≥300 ms once a piece reaches 18 s).
-const DICTATION_MINIMUM_PIECE: Duration = Duration::from_secs(10);
-const DICTATION_PAUSE: Duration = Duration::from_millis(400);
+/// Dictation pause-chunking thresholds: short dictations (<5 s) stay on the
+/// single-clip path untouched, while longer dictations seal completed chunks at
+/// natural ≥650 ms pauses (or ≥480 ms once a piece reaches 18 s).
+const DICTATION_MINIMUM_PIECE: Duration = Duration::from_secs(5);
+const DICTATION_PAUSE: Duration = Duration::from_millis(650);
 const DICTATION_LONG_PIECE: Duration = Duration::from_secs(18);
-const DICTATION_LONG_PIECE_PAUSE: Duration = Duration::from_millis(300);
+const DICTATION_LONG_PIECE_PAUSE: Duration = Duration::from_millis(480);
+
+/// Meeting chunking thresholds: cuts at natural ≥600 ms pauses after 3 s, and
+/// ≥480 ms pauses once a chunk reaches 8 s so brief mid-clause breaths do not
+/// split sentences before the chunker's 6..14 s soft-valley ceiling.
+const MEETING_MINIMUM_PIECE: Duration = Duration::from_secs(3);
+const MEETING_PAUSE: Duration = Duration::from_millis(600);
+const MEETING_LONG_PIECE: Duration = Duration::from_secs(8);
+const MEETING_LONG_PIECE_PAUSE: Duration = Duration::from_millis(480);
 
 #[derive(Clone, Copy)]
 struct Thresholds {
@@ -74,6 +82,26 @@ pub(crate) struct SpeechFrames {
 }
 
 impl SpeechFrames {
+    /// DC-removed frame energy, independent of the adaptive streaming floor.
+    pub(crate) fn level_db(frame: &[f32]) -> f32 {
+        let count = frame.len() as f32;
+        let mean = frame.iter().sum::<f32>() / count;
+        let energy = frame
+            .iter()
+            .map(|sample| (sample - mean) * (sample - mean))
+            .sum::<f32>()
+            / count;
+        if energy.is_finite() {
+            10.0 * energy.max(1e-18).log10()
+        } else {
+            0.0
+        }
+    }
+
+    pub(crate) fn quiet_at(level: f32, floor: f32) -> bool {
+        level <= (floor.max(LOWEST_FLOOR_DB) + QUIET_MARGIN_DB).max(QUIET_MINIMUM_DB)
+    }
+
     /// Whether `frame`, the next `FRAME_SAMPLES` samples, is speech.
     pub(crate) fn is_speech(&mut self, frame: &[f32]) -> bool {
         self.classify(frame).speech
@@ -84,7 +112,7 @@ impl SpeechFrames {
     pub(crate) fn classify(&mut self, frame: &[f32]) -> FrameLevel {
         let (level_db, floor_db) = self.measure(frame);
         FrameLevel {
-            quiet: level_db <= (floor_db + QUIET_MARGIN_DB).max(QUIET_MINIMUM_DB),
+            quiet: Self::quiet_at(level_db, floor_db),
             speech: level_db > (floor_db + SPEECH_MARGIN_DB).max(MINIMUM_SPEECH_DB),
         }
     }
@@ -95,18 +123,7 @@ impl SpeechFrames {
     /// it pins every frame to the floor and the whole dictation reads as a
     /// pause. The dictation silence gate removes DC the same way.
     fn measure(&mut self, frame: &[f32]) -> (f32, f32) {
-        let count = frame.len() as f32;
-        let mean = frame.iter().sum::<f32>() / count;
-        let energy = frame
-            .iter()
-            .map(|sample| (sample - mean) * (sample - mean))
-            .sum::<f32>()
-            / count;
-        let level_db = if energy.is_finite() {
-            10.0 * energy.max(1e-18).log10()
-        } else {
-            0.0
-        };
+        let level_db = Self::level_db(frame);
         let floor_db = match self.floor_db {
             Some(floor_db) if level_db >= floor_db => floor_db + FLOOR_RISE_DB_PER_FRAME,
             _ => level_db.max(LOWEST_FLOOR_DB),
@@ -128,7 +145,7 @@ pub struct PauseSegmenter {
 }
 
 impl PauseSegmenter {
-    /// A segmenter tuned for long dictations: leaves short dictations (<10 s)
+    /// A segmenter tuned for dictations: leaves short dictations (<5 s)
     /// whole and seals completed chunks at natural pauses so they can decode
     /// offline while the speaker keeps talking.
     pub fn for_dictation() -> Self {
@@ -138,6 +155,24 @@ impl PauseSegmenter {
             DICTATION_LONG_PIECE,
             DICTATION_LONG_PIECE_PAUSE,
         )
+    }
+
+    /// A segmenter tuned for meeting tracks: raises the ≥8 s pause threshold
+    /// to 480 ms so short mid-clause breaths wait for a sentence pause or the
+    /// chunker's soft-valley ceiling.
+    pub fn for_meeting() -> Self {
+        Self::with_thresholds(
+            MEETING_MINIMUM_PIECE,
+            MEETING_PAUSE,
+            MEETING_LONG_PIECE,
+            MEETING_LONG_PIECE_PAUSE,
+        )
+    }
+
+    /// Aligns the current piece's start sample with an external chunker that
+    /// deferred an early pause cut or cut at a ceiling.
+    pub fn set_piece_start(&mut self, piece_start: usize) {
+        self.piece_start = piece_start.min(self.position);
     }
 
     pub fn with_thresholds(
@@ -326,18 +361,74 @@ pub(crate) mod tests {
             .collect();
         assert!(
             short_cuts.is_empty(),
-            "short dictations under 10 s must stay whole: {short_cuts:?}"
+            "short dictations under 5 s must stay whole: {short_cuts:?}"
         );
 
-        let long = utterance(&[(10_500, 600), (11_000, 600), (4_000, 0)], -70.0);
+        let medium = utterance(&[(5_200, 800), (2_000, 0)], -70.0);
+        let mut segmenter = PauseSegmenter::for_dictation();
+        let medium_cuts: Vec<_> = medium
+            .chunks(320)
+            .filter_map(|chunk| segmenter.push(chunk))
+            .collect();
+        assert_eq!(medium_cuts.len(), 1, "{medium_cuts:?}");
+        // 650 ms rounds up to 660 ms frames; the cut retains half that pause.
+        assert_eq!(ms(medium_cuts[0]), 5_530);
+
+        let long = utterance(&[(12_500, 800), (13_000, 800), (4_000, 0)], -70.0);
         let mut segmenter = PauseSegmenter::for_dictation();
         let long_cuts: Vec<_> = long
             .chunks(320)
             .filter_map(|chunk| segmenter.push(chunk))
             .collect();
         assert_eq!(long_cuts.len(), 2, "{long_cuts:?}");
-        // 10.5 s speech + 400 ms pause -> cuts at 10.7 s (midpoint of the 400 ms window).
-        assert_eq!(ms(long_cuts[0]), 10_700);
-        assert_eq!(ms(long_cuts[1]), 22_300);
+        // 650 ms rounds up to 660 ms frames; the cut retains half that pause.
+        assert_eq!(ms(long_cuts[0]), 12_830);
+        assert_eq!(ms(long_cuts[1]), 26_630);
+    }
+
+    #[test]
+    fn meeting_segmenter_ignores_brief_breaths_and_syncs_piece_start() {
+        // After an early 600 ms pause at 3.5 s that a meeting chunker defers
+        // (< 6 s target), syncing `piece_start` back to 0 lets an 8.5 s piece
+        // ignore a 360 ms mid-clause breath yet cut cleanly on a 500 ms pause.
+        let audio = utterance(
+            &[(3_500, 600), (4_400, 360), (1_500, 500), (2_000, 0)],
+            -70.0,
+        );
+        let mut segmenter = PauseSegmenter::for_meeting();
+        let mut found = Vec::new();
+        for chunk in audio.chunks(320) {
+            if let Some(cut) = segmenter.push(chunk) {
+                if cut < 6 * SAMPLE_RATE {
+                    segmenter.set_piece_start(0);
+                } else {
+                    found.push(cut);
+                }
+            }
+        }
+        assert_eq!(found.len(), 1, "{found:?}");
+        // 3.5 + 0.6 + 4.4 + 0.36 + 1.5 = 10.36 s; 480 ms of the 500 ms pause
+        // completes at 10.84 s, cutting at its midpoint 10.60 s.
+        assert_eq!(ms(found[0]), 10_600);
+    }
+    #[test]
+    fn dictation_waits_for_clause_pauses_and_relaxes_after_eighteen_seconds() {
+        for (parts, expected) in [
+            (vec![(4_000, 800), (1_000, 0)], vec![]),
+            (vec![(5_200, 600), (1_000, 0)], vec![]),
+            (vec![(5_200, 660), (1_000, 0)], vec![5_530]),
+            (vec![(12_500, 600), (1_000, 0)], vec![]),
+            (vec![(12_500, 660), (1_000, 0)], vec![12_830]),
+            (vec![(18_500, 460), (1_000, 0)], vec![]),
+            (vec![(18_500, 480), (1_000, 0)], vec![18_740]),
+        ] {
+            let mut segmenter = PauseSegmenter::for_dictation();
+            let cuts: Vec<_> = utterance(&parts, -70.0)
+                .chunks(320)
+                .filter_map(|chunk| segmenter.push(chunk))
+                .map(ms)
+                .collect();
+            assert_eq!(cuts, expected, "{parts:?}");
+        }
     }
 }

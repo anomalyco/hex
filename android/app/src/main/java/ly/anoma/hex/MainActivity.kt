@@ -160,6 +160,7 @@ class MainActivity : ComponentActivity() {
         val id = imm.enabledInputMethodList.firstOrNull { it.packageName == packageName }?.id
         val selected = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
         val granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted && prefs.getBoolean("asked", false)) prefs.edit().remove("asked").apply()
         setup = Setup(granted, id != null, id != null && id == selected,
             prefs.getBoolean("asked", false) && !granted && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO))
     }

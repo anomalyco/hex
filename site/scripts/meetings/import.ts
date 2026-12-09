@@ -23,12 +23,12 @@ mkdirSync(dest, { recursive: true })
 for (const name of readdirSync(dest)) if (name !== MEETINGS_CARD) rmSync(join(dest, name), { recursive: true, force: true })
 let bytes = 0
 for (const file of bundle.files) {
-  mkdirSync(dirname(join(dest, file)), { recursive: true })
-  copyFileSync(join(source, file), join(dest, file))
-  bytes += statSync(join(dest, file)).size
+  const target = join(dest, file)
+  mkdirSync(dirname(target), { recursive: true })
+  copyFileSync(join(source, file), target)
+  // Session ids, dev page targets, and the bundle's own social and canonical tags
+  // never ship from any HTML file, not just index.html.
+  if (file.endsWith(".html")) writeFileSync(target, stripHead(readFileSync(target, "utf8")))
+  bytes += statSync(target).size
 }
-
-// Session ids and the bundle's own social and canonical tags never ship.
-const index = join(dest, "index.html")
-writeFileSync(index, stripHead(readFileSync(index, "utf8")))
 console.log(`Meetings: ${bundle.files.length} files, ${(bytes / 1024 / 1024).toFixed(2)} MiB from ${source}`)

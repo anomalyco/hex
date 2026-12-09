@@ -54,7 +54,7 @@ final class KeyboardLocalDictation {
 
         mutating func discard() {
             stopLive()
-            _ = pcmFile.close()
+            pcmFile.cancel()
             try? FileManager.default.removeItem(at: pcmFile.url)
         }
     }
@@ -100,6 +100,7 @@ final class KeyboardLocalDictation {
         var watch: KeyboardCaptureWatch
         var resources: CaptureResources
         var loudness: Float = -62
+        var stopRequested = false
     }
 
     @MainActor
@@ -180,12 +181,25 @@ final class KeyboardLocalDictation {
         }
     }
 
+    private static var activeAudioHolders: Set<Int> = []
+    private static var pendingOtherAudioResume = false
+    static let pendingStopGrace: TimeInterval = 0.75
+
     private var session: Session = .idle
     private var phase: KeyboardLocalCapturePhase { session.phase }
 
     private func setSession(_ next: Session) {
         let oldPhase = session.phase
+        if next.isHoldingAudioSession && !session.isHoldingAudioSession {
+            Self.releaseGeneration &+= 1
+            Self.warmDucking.end()
+        }
         session = next
+        if next.isHoldingAudioSession {
+            Self.activeAudioHolders.insert(ownerID)
+        } else {
+            Self.activeAudioHolders.remove(ownerID)
+        }
         let newPhase = next.phase
         if case .idle = newPhase {
             liveText?.end()
@@ -218,8 +232,22 @@ final class KeyboardLocalDictation {
     /// Another app played audio as this capture began, which WebKit's capture interrupts.
     private var otherAudioAtStart = false
     /// After a capture ends, long enough for WebKit to have let its audio session go.
-    static let resumeOtherAudioDelay: TimeInterval = 0.5
-    private static let audioSessionQueue = DispatchQueue(label: "anomaly.hex.keyboard.audio-session", qos: .userInitiated)
+    static let resumeOtherAudioDelay: TimeInterval = 0.15
+    private static var releaseGeneration = 0
+    private static let warmDucking = KeyboardWarmDucking()
+    private var keyboardHiding = false
+    private static let audioSessionQueue = KeyboardWarmDucking.audioSessionQueue
+
+    func syncWarmDucking(snapshot: KeyboardSnapshot, eligible: Bool, now: TimeInterval) {
+        let generation = Self.warmDucking.generation
+        Self.warmDucking.sync(owner: ownerID, snapshot: snapshot, eligible: eligible,
+                             coldCaptureActive: !Self.activeAudioHolders.isEmpty, now: now,
+                             behavior: WhileDictatingAudioSettings().behavior)
+        if generation != Self.warmDucking.generation { Self.releaseGeneration &+= 1 }
+    }
+
+    func endWarmDucking() { Self.warmDucking.end(owner: ownerID) }
+
 
     /// Keyboard dictation sets this process's audio session to record (WebKit captures for
     /// it), and iOS mutes a recording session's haptics by default: key haptics stay on. Runs
@@ -299,6 +327,10 @@ final class KeyboardLocalDictation {
     /// the memory a first dictation needs (it would open Hex instead) and without the
     /// microphone allowed (it would fail).
     func prepare(in host: UIView) {
+        keyboardHiding = false
+        if capture?.isTornDown == true { capture = nil }
+        if Self.sharedCapture?.isTornDown == true { Self.sharedCapture = nil }
+        if Self.pendingOtherAudioResume { releaseAudioSession() }
         guard Self.isSupported, capture == nil, !isActive, Self.ownership.canAcquire(by: ownerID) else { return }
         let headroom = os_proc_available_memory()
         let needed = Self.sharedCapture == nil ? Self.startHeadroomNeeded : Self.restartHeadroomNeeded
@@ -320,7 +352,10 @@ final class KeyboardLocalDictation {
         KeyboardProbeLog.shared.write("capture prepared in \(Int(Date().timeIntervalSince(started) * 1000)) ms \(KeyboardProbeLog.memory())")
     }
 
-    private func acquireCaptureForStart(in host: UIView) -> KeyboardWebCapture {
+    private func acquireCaptureForStart(in host: UIView) -> KeyboardWebCapture? {
+        keyboardHiding = false
+        if capture?.isTornDown == true { capture = nil }
+        if Self.sharedCapture?.isTornDown == true { Self.sharedCapture = nil }
         if let own = capture, own !== Self.sharedCapture {
             own.attach(to: host)
             return own
@@ -333,8 +368,13 @@ final class KeyboardLocalDictation {
             capture = shared
             return shared
         }
-        // Another live keyboard is actively recording with the shared web view: use a dedicated
-        // one here rather than stealing its stream.
+        // Cap secondary dedicated WKWebViews to 1 and enforce start headroom so duplicate VCs
+        // cannot trigger a 60 MB extension jetsam.
+        let headroom = os_proc_available_memory()
+        guard Self.dedicatedCaptures.isEmpty,
+              headroom == 0 || headroom >= Self.startHeadroomNeeded else {
+            return nil
+        }
         let dedicated = KeyboardWebCapture(host: host)
         capture = dedicated
         Self.dedicatedCaptures[ownerID] = dedicated
@@ -350,7 +390,7 @@ final class KeyboardLocalDictation {
     private func stopAndListenWhileIdleIfOwned() {
         if let capture, capture !== Self.sharedCapture || Self.ownership.owner == ownerID {
             listenWhileIdle(capture)
-            capture.stop()
+            capture.stop(discardPendingBuffer: true)
         }
     }
 
@@ -371,8 +411,10 @@ final class KeyboardLocalDictation {
     }
 
     private static func ownerDidDeinit(_ id: Int) {
+        warmDucking.end(owner: id)
+        activeAudioHolders.remove(id)
         if let dedicated = dedicatedCaptures.removeValue(forKey: id) {
-            dedicated.stop()
+            dedicated.stop(discardPendingBuffer: true)
             dedicated.tearDown()
         }
         guard ownership.ownerDidDeinit(id), let capture = sharedCapture else { return }
@@ -389,12 +431,18 @@ final class KeyboardLocalDictation {
             break
         }
         KeyboardParakeet.shared.handleMemoryWarning()
-        guard !isActive else { return }
+        KeyboardCohereNano.shared.handleMemoryWarning()
+        // Evict WebKit whenever microphone capture has already finished (including .transcribing!).
+        guard !session.isHoldingAudioSession else { return }
         let current = capture
         capture = nil
         if let current, current !== Self.sharedCapture {
             Self.dedicatedCaptures.removeValue(forKey: ownerID)
             current.tearDown()
+        }
+        for (id, dedicated) in Self.dedicatedCaptures where !Self.activeAudioHolders.contains(id) {
+            Self.dedicatedCaptures.removeValue(forKey: id)
+            dedicated.tearDown()
         }
         guard Self.ownership.evictForMemoryWarning(by: ownerID) else { return }
         let evicted = Self.sharedCapture
@@ -481,19 +529,6 @@ final class KeyboardLocalDictation {
         begin(in: host, microphone: microphone, pressedAt: pressedAt, armed: false)
     }
 
-    /// Touch-down on the Hex key: capture starts now, unseen, so the first words aren't lost
-    /// while the touch becomes a tap or a hold (`start` keeps it) or a slide or a cancelled
-    /// touch (`discard` drops it, with nothing transcribed). The microphone opens here.
-    func arm(in host: UIView, microphone: MicrophoneChoice, pressedAt: TimeInterval) {
-        // Without the microphone, the tap's own start says so.
-        guard !isActive, Self.microphoneAllowed else { return }
-        guard let jobID = begin(in: host, microphone: microphone, pressedAt: pressedAt, armed: true) else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.armedTimeout) { [weak self] in
-            guard let self, case .armed(let armed) = self.session, armed.job.id == jobID else { return }
-            self.discard(reason: "never kept")
-        }
-    }
-
     /// The touch became a slide (the style menu) or was cancelled: the touch-down capture
     /// stops, its audio is deleted, and nothing is transcribed.
     func discard(reason: String = "slide or cancelled touch") {
@@ -559,31 +594,29 @@ final class KeyboardLocalDictation {
             watch: KeyboardCaptureWatch(startedAt: requestedTime),
             resources: .awaitingAudioSession(timeline: timeline)
         )
+        guard let capture = acquireCaptureForStart(in: host) else {
+            fail(UserFacingError.Context.microphone.fallback, detail: "No memory or slot for secondary capture web view")
+            return nil
+        }
         setSession(armed ? .armed(.capturing(state)) : .active(state))
-        let capture = acquireCaptureForStart(in: host)
         capture.onEvent = { [weak self] event in
             self?.handle(event, jobID: jobID, requestedAt: requestedAt)
         }
-        // The audio session's calls are round trips to the audio server, which can be slow to
-        // answer (a call, another app's audio, a capture that just ended): on the main thread
-        // they held every key until it did. They run on the session's queue, after any earlier
-        // capture's release there, and the page starts once they're back, unless the job was
-        // dropped, stopped or replaced meanwhile.
+        let voiceIsolationEnabled = VoiceIsolationSettings().isEnabled
         let label = armed ? ", touch-down" : ""
         Self.audioSessionQueue.async { [weak self, weak capture] in
             log.write("start(web\(label)): mic=\(Self.describe(AVAudioApplication.shared.recordPermission)) app=\(appAllowed ? "granted" : "no") speech=\(Self.describe(SFSpeechRecognizer.authorizationStatus())) \(KeyboardProbeLog.memory())")
-            let input = Self.microphone(for: microphone)
             let otherAudio = AVAudioSession.sharedInstance().isOtherAudioPlaying
+            let input = Self.microphone(for: microphone, voiceIsolation: voiceIsolationEnabled)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, let capture, self.capture === capture,
                           self.advanceFromAudioSession(jobID: jobID) else { return }
                     self.otherAudioAtStart = self.otherAudioAtStart || otherAudio
-                    // Without a name to ask for, every choice but Bluetooth asks for the iPhone's own.
                     capture.start(
                         microphone: input?.name,
                         builtInFallback: microphone != .bluetooth,
-                        voiceIsolation: VoiceIsolationSettings().isEnabled
+                        voiceIsolation: voiceIsolationEnabled
                     )
                 }
             }
@@ -611,45 +644,60 @@ final class KeyboardLocalDictation {
     /// Asks the video or music the capture interrupted to resume (`InterruptedAudio`), once
     /// WebKit has let its session go and unless another capture has started.
     private func releaseAudioSession() {
-        guard otherAudioAtStart else { return }
+        Self.pendingOtherAudioResume = Self.pendingOtherAudioResume || otherAudioAtStart
         otherAudioAtStart = false
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.resumeOtherAudioDelay) { [weak self] in
-            guard let self else { return }
-            if self.session.isHoldingAudioSession {
-                // Another capture started: its end asks instead.
-                self.otherAudioAtStart = true
-                return
-            }
-            Self.audioSessionQueue.async {
-                let session = AVAudioSession.sharedInstance()
-                guard InterruptedAudio.shouldAskToResume(playingAtStart: true, playingNow: session.isOtherAudioPlaying) else {
-                    KeyboardProbeLog.shared.write("other audio kept playing through the capture")
-                    return
-                }
-                do {
-                    try InterruptedAudio.askToResume(session)
-                    KeyboardProbeLog.shared.write("asked the audio the capture interrupted to resume")
-                } catch {
-                    let ns = error as NSError
-                    KeyboardProbeLog.shared.write("asking interrupted audio to resume failed: \(ns.domain) \(ns.code)")
+        guard Self.pendingOtherAudioResume else { return }
+        Self.releaseGeneration &+= 1
+        let generation = Self.releaseGeneration
+        let settle = keyboardHiding ? 0.06 : Self.resumeOtherAudioDelay
+        let restore = {
+            DispatchQueue.main.asyncAfter(deadline: .now() + settle) {
+                guard Self.releaseGeneration == generation, Self.activeAudioHolders.isEmpty,
+                      !Self.warmDucking.isActive,
+                      Self.pendingOtherAudioResume else { return }
+                Self.pendingOtherAudioResume = false
+                Self.audioSessionQueue.async {
+                    do {
+                        try InterruptedAudio.restoreAfterWebCapture(
+                            AVAudioSession.sharedInstance(), playingAtStart: true
+                        )
+                    } catch {
+                        let ns = error as NSError
+                        KeyboardProbeLog.shared.write("restoring other audio failed: \(ns.domain) \(ns.code)")
+                        DispatchQueue.main.async { Self.pendingOtherAudioResume = true }
+                    }
                 }
             }
         }
+        if keyboardHiding {
+            // The extension may be suspended before WebKit answers. Stop tracks without
+            // flushing and give the GPU a short settle, retaining recovery for next prepare.
+            capture?.stop(discardPendingBuffer: true)
+            restore()
+        } else if let capture {
+            capture.afterStopped(restore)
+        } else {
+            restore()
+        }
     }
 
-    /// The input Settings › Microphone takes on this route (`MicrophoneRoute.capture`), read
-    /// from the keyboard's own session with the category Hex records in: CarPlay's and
-    /// Bluetooth hands-free inputs are listed only there. WebKit records in its own session,
-    /// which only getUserMedia's `deviceId` steers (WebKit then prefers that input), so the
-    /// page asks for this input by its name, the label WebKit gives it.
-    nonisolated private static func microphone(for choice: MicrophoneChoice) -> Microphone? {
+    nonisolated private static func microphone(for choice: MicrophoneChoice, voiceIsolation: Bool) -> Microphone? {
         let session = AVAudioSession.sharedInstance()
+        let allowingBluetooth = choice.allowsBluetooth
         do {
-            try session.setCategory(
-                .playAndRecord,
-                mode: .measurement,
-                options: MicrophoneRoute.categoryOptions(allowingBluetooth: choice.allowsBluetooth)
-            )
+            do {
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: MicrophoneRoute.mode(allowingBluetooth: allowingBluetooth, voiceIsolation: voiceIsolation),
+                    options: MicrophoneRoute.categoryOptions(allowingBluetooth: allowingBluetooth, voiceIsolation: voiceIsolation)
+                )
+            } catch where MicrophoneRoute.usesHighQualityBluetooth(allowingBluetooth: allowingBluetooth, voiceIsolation: voiceIsolation) {
+                try session.setCategory(
+                    .playAndRecord,
+                    mode: MicrophoneRoute.mode(allowingBluetooth: allowingBluetooth, voiceIsolation: false, highQualityAvailable: false),
+                    options: MicrophoneRoute.categoryOptions(allowingBluetooth: allowingBluetooth, voiceIsolation: false, highQualityAvailable: false)
+                )
+            }
             try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
             let inputs = session.microphones
             let input = MicrophoneRoute.capture(choice, from: inputs)
@@ -681,19 +729,19 @@ final class KeyboardLocalDictation {
     private func handle(_ event: KeyboardWebCapture.Event, jobID: String, requestedAt: Date) {
         let log = KeyboardProbeLog.shared
         switch event {
-        case .started(let sampleRate, let device, let steps):
-            log.write("web capture started in \(Int(Date().timeIntervalSince(requestedAt) * 1000)) ms at \(Int(sampleRate)) Hz from \(device) \(KeyboardProbeLog.memory())")
+        case .started(let sampleRate, let bufferFrames, let device, let steps):
+            log.write("web capture started in \(Int(Date().timeIntervalSince(requestedAt) * 1000)) ms at \(Int(sampleRate)) Hz (-> \(Int(KeyboardPCMFile.targetSampleRate)) Hz) from \(device) \(KeyboardProbeLog.memory())")
             var openError: Error?
             var accepted = false
             let matched = mutateCapturing(jobID: jobID) { state in
                 guard case .awaitingPage(var timeline) = state.resources else { return }
                 accepted = true
                 if let capture {
-                    timeline.noteStarted(capture: capture, steps: steps, sampleRate: sampleRate)
+                    timeline.noteStarted(capture: capture, steps: steps, sampleRate: sampleRate, bufferFrames: bufferFrames)
                 }
                 do {
                     let url = FileManager.default.temporaryDirectory.appendingPathComponent("keyboard-\(jobID).wav")
-                    let pcmFile = try KeyboardPCMFile(url: url, sampleRate: sampleRate)
+                    let pcmFile = try KeyboardPCMFile(url: url, inputSampleRate: sampleRate)
                     let live = KeyboardLiveDictation.start(sampleRate: sampleRate, text: liveText)
                     state.resources = .awaitingFirstAudio(
                         sink: AudioSink(pcmFile: pcmFile, live: live),
@@ -709,12 +757,13 @@ final class KeyboardLocalDictation {
                 return
             }
             if let openError {
-                capture?.stop()
+                capture?.stop(discardPendingBuffer: true)
                 fail(UserFacingError.Context.microphone.fallback, detail: "Could not create audio file: \(Self.describe(openError))")
             }
         case .samples(let data, let peak):
             guard !data.isEmpty else { return }
             let now = Date().timeIntervalSince1970
+            var stopAfterFirstChunk = false
             _ = mutateCapturing(jobID: jobID) { state in
                 state.watch.heardAudio(at: now)
                 state.loudness = peak > 0 ? max(-62, 20 * log10(peak)) : -62
@@ -723,12 +772,16 @@ final class KeyboardLocalDictation {
                     log.write("\(timeline.firstBuffer(at: now)) \(KeyboardProbeLog.memory())")
                     sink.append(data)
                     state.resources = .streaming(sink: sink, audioStartedAt: now)
+                    stopAfterFirstChunk = state.stopRequested
                 case .streaming(var sink, let audioStartedAt):
                     sink.append(data)
                     state.resources = .streaming(sink: sink, audioStartedAt: audioStartedAt)
                 case .awaitingAudioSession, .awaitingPage:
                     break
                 }
+            }
+            if stopAfterFirstChunk {
+                capture?.stop()
             }
         case .state(let pageState):
             let now = Date().timeIntervalSince1970
@@ -748,7 +801,7 @@ final class KeyboardLocalDictation {
             finishRecording(jobID: jobID)
         case .failed(let message):
             guard isCapturing(jobID) else { return }
-            capture?.stop()
+            capture?.stop(discardPendingBuffer: true)
             fail(
                 message.hasPrefix("NotAllowedError") ? "Allow the microphone in Hex first" : UserFacingError.Context.microphone.fallback,
                 detail: "Web capture: \(message)"
@@ -785,11 +838,25 @@ final class KeyboardLocalDictation {
     }
 
     func stop() {
-        guard case .active(let state) = session else { return }
+        guard case .active(var state) = session else { return }
         switch state.resources {
         case .awaitingAudioSession, .awaitingPage, .awaitingFirstAudio:
-            // Stopped (e.g. push-to-talk lifted early) before any audio arrived: cancel startup quietly.
-            stopUnstartedCapture(reason: "stopped before audio arrived")
+            guard !state.stopRequested else { return }
+            state.stopRequested = true
+            let jobID = state.job.id
+            setSession(.active(state))
+            // Give cold WebKit capture a brief grace window to deliver its buffered PTT speech
+            // before stopping; if nothing arrives in time, surface clear feedback instead of a silent drop.
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.pendingStopGrace) { [weak self] in
+                guard let self, case .active(let current) = self.session,
+                      current.job.id == jobID, !current.resources.isStreaming else { return }
+                self.stopAndListenWhileIdleIfOwned()
+                self.fail(
+                    String(localized: "Hold a little longer to talk"),
+                    detail: "push-to-talk released before audio arrived",
+                    duration: 3
+                )
+            }
         case .streaming:
             capture?.stop()
         }
@@ -820,7 +887,7 @@ final class KeyboardLocalDictation {
               case .streaming(var sink, var startedAt) = state.resources,
               let held = sink.sendHeld else { return }
         sink.sendHeld = nil
-        let ms = Int(Double(held.reduce(0) { $0 + $1.count } / 2) / sink.pcmFile.sampleRate * 1000)
+        let ms = Int(Double(held.reduce(0) { $0 + $1.count } / 2) / sink.pcmFile.inputSampleRate * 1000)
         KeyboardProbeLog.shared.write("\(sent ? "a send" : "not a send"): \(held.count) chunks (\(ms) ms) held since the field read empty go to the \(sent ? "new" : "same") dictation")
         if sent {
             guard let refreshed = startAfresh(sink: &sink, startedAt: startedAt) else { return }
@@ -846,13 +913,13 @@ final class KeyboardLocalDictation {
             text.begin(showsPreview: text.showsPreview, typesIntoField: text.typesIntoField)
         }
         do {
-            sink.pcmFile = try KeyboardPCMFile(url: old.url, sampleRate: old.sampleRate)
+            sink.pcmFile = try KeyboardPCMFile(url: old.url, inputSampleRate: old.inputSampleRate)
         } catch {
             capture?.stop()
             fail(UserFacingError.Context.microphone.fallback, detail: "Could not create audio file: \(Self.describe(error))")
             return nil
         }
-        sink.live = KeyboardLiveDictation.start(sampleRate: old.sampleRate, text: liveText)
+        sink.live = KeyboardLiveDictation.start(sampleRate: old.inputSampleRate, text: liveText)
         let restartedAt = Date().timeIntervalSince1970
         KeyboardProbeLog.shared.write("sent after \(String(format: "%.1f", restartedAt - startedAt)) s, frames=\(frames): a new dictation from the next chunk \(KeyboardProbeLog.memory())")
         return restartedAt
@@ -863,6 +930,8 @@ final class KeyboardLocalDictation {
     /// waiting for the page (WebKit may not answer once the keyboard is gone); and the job's
     /// text is held for the next keyboard instead of being lost with this one.
     func keyboardWillHide() {
+        endWarmDucking()
+        keyboardHiding = true
         switch session {
         case .armed:
             discard(reason: "keyboard hidden")
@@ -888,6 +957,7 @@ final class KeyboardLocalDictation {
         case .idle, .failed:
             break
         }
+        releaseAudioSession()
         parkCapture()
     }
 
@@ -1032,14 +1102,32 @@ final class KeyboardLocalDictation {
         let job = state.job
         let file = sink.pcmFile
         let seconds = Date().timeIntervalSince1970 - startedAt
-        let frames = file.close()
+        let frames: AVAudioFramePosition
+        do {
+            frames = try file.finish()
+        } catch {
+            try? FileManager.default.removeItem(at: file.url)
+            fail(
+                UserFacingError.Context.microphone.fallback,
+                detail: "Could not save audio file: \(Self.describe(error))"
+            )
+            return
+        }
         KeyboardProbeLog.shared.write("stopped after \(String(format: "%.1f", seconds)) s, frames=\(frames) \(KeyboardProbeLog.memory())")
         #if targetEnvironment(simulator)
         Self.keepForSimulator(file.url)
         #endif
-        guard !EmptyCapture.isTooShort(frames: frames, sampleRate: file.sampleRate) else {
+        guard !EmptyCapture.isTooShort(frames: frames, sampleRate: file.outputSampleRate) else {
             try? FileManager.default.removeItem(at: file.url)
-            endQuietly("too short to hold a word")
+            if state.stopRequested {
+                fail(
+                    String(localized: "Hold a little longer to talk"),
+                    detail: "push-to-talk capture too short",
+                    duration: 3
+                )
+            } else {
+                endQuietly("too short to hold a word")
+            }
             return
         }
         guard #available(iOS 26.0, *) else {
@@ -1101,7 +1189,7 @@ final class KeyboardLocalDictation {
                         raw: heard,
                         fixed: steps.fixed,
                         spelled: preferences.vocabulary.isEmpty ? nil : steps.spelled,
-                        tagged: CleanupTaggerSettings().isEnabled && preferences.style != .verbatim ? steps.tagged : nil,
+                        tagged: preferences.cleanupTagger && preferences.style != .verbatim ? steps.tagged : nil,
                         translated: translated,
                         formatted: steps.formatted
                     )
@@ -1140,7 +1228,8 @@ final class KeyboardLocalDictation {
     }
 
     /// `message` is what the keyboard shows; `detail`, for the log only, may carry codes.
-    private func fail(_ message: String, detail: String? = nil) {
+    private func fail(_ message: String, detail: String? = nil, duration: TimeInterval = 6) {
+        stopAndListenWhileIdleIfOwned()
         if case .armed(let armed) = session {
             if case .capturing(var state) = armed {
                 state.resources.discard()
@@ -1157,11 +1246,12 @@ final class KeyboardLocalDictation {
         endCaptureOwnership()
         releaseAudioSession()
         KeyboardProbeLog.shared.write("FAILED: \(detail ?? message) \(KeyboardProbeLog.memory())")
-        setSession(.failed(message: message, until: Date().timeIntervalSince1970 + 6))
+        setSession(.failed(message: message, until: Date().timeIntervalSince1970 + duration))
     }
 
     /// Nothing to insert and nothing wrong: back to idle without a message.
     private func endQuietly(_ reason: String) {
+        stopAndListenWhileIdleIfOwned()
         if case .active(var state) = session {
             state.resources.discard()
         }

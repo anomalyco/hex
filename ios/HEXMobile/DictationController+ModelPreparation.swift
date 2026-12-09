@@ -11,6 +11,43 @@ extension DictationController {
     /// ended Hex gets another try. English: the download stops (deleted unless complete, so a
     /// switch back needs none), and Hex prepares the engine it picks without it if Ultra was
     /// the one dictating (now, or once the dictation in flight is done).
+    /// Settings › Labs › 14-language speech model toggled, retried, or removed. Keeps the user's
+    /// current engine dictating while downloading or compiling; unloads cleanly when turned off or
+    /// removed while active.
+    func cohereNanoChanged() {
+        let settings = CohereNanoSettings()
+        CohereNanoDownload.shared.onInstalled = { [weak self] in
+            self?.syncCohereNano()
+        }
+        if settings.isEnabled {
+            ParakeetLoadGuard(model: CohereNanoTranscriber.loadGuardModel).forget()
+            if CohereNanoModelStore.isInstalled() {
+                CohereNanoDownload.shared.settle()
+                if isModelReady || phase == .preparingModel {
+                    syncCohereNano()
+                    return
+                }
+            } else if engine != .cohereNano {
+                // Keep the normal engine dictating uninterrupted while the model downloads.
+                return
+            }
+        } else if engine != .cohereNano, isModelReady, phase != .preparingModel {
+            // Cancel any beside-load without disturbing the active engine.
+            modelPrepGeneration &+= 1
+            return
+        }
+        switch phase {
+        case .recording, .transcribing, .requestingPermission:
+            pendingLanguagePreparation = true
+        case .modelRequired, .preparingModel, .ready, .failed:
+            if engine == .cohereNano, (!settings.isEnabled || !CohereNanoModelStore.isInstalled()) {
+                transcriber = ParakeetTranscriber()
+                isModelReady = false
+            }
+            prepareModel()
+        }
+    }
+
     func multilingualParakeetChanged() {
         let settings = MultilingualParakeetSettings()
         if settings.isEnabled {
@@ -55,6 +92,7 @@ extension DictationController {
         transition(model: .preparing)
         copied = false
         preparingMultilingualParakeet = false
+        preparingCohereNano = false
         modelPreparation = ModelPreparationProgress(
             fractionCompleted: 0,
             detail: String(localized: "Checking the speech model")
@@ -79,16 +117,27 @@ extension DictationController {
                 self.keyboardBridge.setModelInstalled(true)
                 self.isModelReady = true
                 self.transition(model: .ready)
+                if self.preparingCohereNano {
+                    self.cohereNanoLoaded()
+                }
                 if self.preparingMultilingualParakeet {
                     self.multilingualParakeetLoaded()
                 }
                 self.publishKeyboardSnapshot()
                 if self.pendingHandoff != nil {
                     self.activateWarmSessionAndRunHandoff()
+                } else {
+                    self.automaticallyWarmIfNeeded()
                 }
+                self.syncCohereNano()
                 self.syncMultilingualParakeet()
             } catch {
                 guard self.modelPrepGeneration == prepGen else { return }
+                if self.preparingCohereNano, fallbacksLeft > 0, !(error is CancellationError) {
+                    self.cohereNanoFailedToLoad(error)
+                    self.prepareModel(fallbacksLeft: fallbacksLeft - 1)
+                    return
+                }
                 if self.preparingMultilingualParakeet, fallbacksLeft > 0, !(error is CancellationError) {
                     // Parakeet Ultra didn't load: the engine Hex uses without it dictates, and
                     // Hex says why, with Try again.
@@ -114,7 +163,8 @@ extension DictationController {
                 self.pendingHandoff = nil
                 self.failModel(UserFacingError.message(for: error, context: .model))
                 self.publishKeyboardSnapshot()
-                // A downloaded Parakeet Ultra can still dictate.
+                // A downloaded 14-language model or Parakeet Ultra can still dictate.
+                self.syncCohereNano()
                 self.syncMultilingualParakeet()
             }
         }
@@ -174,6 +224,7 @@ extension DictationController {
         try Task.checkCancellation()
         engine = candidate.engine
         preparingMultilingualParakeet = candidate is ParakeetUltraTranscriber
+        preparingCohereNano = candidate is CohereNanoTranscriber
         try await candidate.prepare { [weak self] progress in
             Task { @MainActor [weak self] in
                 guard let self, self.modelPrepGeneration == generation else { return }
@@ -191,6 +242,43 @@ extension DictationController {
     /// Parakeet V2 dictates and leaves no room to load Parakeet Ultra beside it (English
     /// before iOS 26): Ultra takes its place and loads as it would at launch, rather than
     /// never getting its first load. False when V2 isn't the engine.
+    func replaceParakeetWithCohereNano(language: String, tokenID: Int32) -> Bool {
+        guard (transcriber is ParakeetTranscriber || transcriber is ParakeetUltraTranscriber),
+              phase != .preparingModel else { return false }
+        transcriber = ParakeetTranscriber()
+        isModelReady = false
+        prepareModel(candidate: CohereNanoTranscriber(language: language, tokenID: tokenID))
+        return true
+    }
+
+    func loadCohereNanoBeside(language: String, tokenID: Int32) {
+        guard phase != .preparingModel else { return }
+        modelPrepGeneration &+= 1
+        let prepGen = modelPrepGeneration
+        let backgroundTime = BackgroundTime("Prepare the 14-language speech model")
+        Task {
+            defer { backgroundTime.end() }
+            let candidate = CohereNanoTranscriber(language: language, tokenID: tokenID)
+            do {
+                try await candidate.prepare { _ in }
+                guard self.modelPrepGeneration == prepGen else { return }
+                self.transcriber = candidate
+                self.engine = candidate.engine
+                self.transcriptionLanguage = await candidate.languageName
+                self.transcriptionLanguageID = await candidate.languageIdentifier
+                self.languageOffer = nil
+                self.isModelReady = true
+                self.keyboardBridge.setModelInstalled(true)
+                self.transition(model: .ready)
+                self.cohereNanoLoaded()
+                self.publishKeyboardSnapshot()
+            } catch {
+                guard self.modelPrepGeneration == prepGen else { return }
+                self.cohereNanoFailedToLoad(error)
+            }
+        }
+    }
+
     func replaceParakeetWithMultilingual(language: String) -> Bool {
         guard transcriber is ParakeetTranscriber, phase != .preparingModel else { return false }
         transcriber = ParakeetTranscriber()
@@ -233,15 +321,19 @@ extension DictationController {
 
     func appMovedToBackground() {
         isInBackground = true
+        hasActiveScene = false
         multilingualDownload.appMovedToBackground()
     }
 
     /// Picks up a download that iOS cut off while Hex was in the background; FluidAudio
     /// resumes each file from the bytes it has.
     func appBecameActive() {
+        if isInBackground { suppressedAutomaticWarmUntilForeground = false }
         isInBackground = false
+        hasActiveScene = true
         refreshWarmDuration()
         resumeInterruptedWarmSessionIfPossible()
+        automaticallyWarmIfNeeded()
         multilingualDownload.appBecameActive()
         keepOnlyThePickedSpeechModel()
         guard preparationFailedInBackground else { return }
@@ -263,7 +355,7 @@ extension DictationController {
             setWarmSession(warmSession.clearingInterruption())
             publishKeyboardSnapshot()
         } catch {
-            audio.stopKeepalive()
+            audio.deactivateSession()
         }
     }
 

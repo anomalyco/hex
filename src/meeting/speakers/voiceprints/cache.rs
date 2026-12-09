@@ -32,6 +32,10 @@ pub(super) struct SplitCacheKey {
     pub(super) sig_hash: u64,
 }
 
+/// Opaque handle carrying `LiveNames`'s last healthy `VoiceBank` into finalize.
+#[derive(Clone)]
+pub(in crate::meeting::speakers) struct CarriedVoiceBank(pub(super) VoiceBank);
+
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) struct ScoreCacheKey {
     pub(super) bank_epoch: u64,
@@ -44,6 +48,7 @@ pub(super) struct ScoreCacheKey {
     pub(super) unhealthy_mode: bool,
     pub(super) local_overlap_clean: bool,
     pub(super) prev_speaker_near: Option<ParticipantKey>,
+    pub(super) sandwich_speaker: Option<ParticipantKey>,
 }
 
 pub(super) fn split_signature(entry: &TranscriptEntry, words: &[WordTiming]) -> u64 {
@@ -105,6 +110,24 @@ impl SessionVoiceCache {
         self.score_decisions.clear();
     }
 
+    pub(in crate::meeting::speakers) fn carried_bank(&self) -> Option<CarriedVoiceBank> {
+        self.last_bank
+            .as_ref()
+            .filter(|b| !b.profiles.is_empty())
+            .cloned()
+            .map(CarriedVoiceBank)
+    }
+
+    pub(in crate::meeting::speakers) fn seed_carryover_bank(
+        &mut self,
+        directory: &Path,
+        bank: CarriedVoiceBank,
+    ) {
+        self.reset_for(directory);
+        self.last_bank = Some(bank.0);
+        self.bank_epoch = self.bank_epoch.max(1);
+    }
+
     pub(super) fn bank_epoch(&self) -> u64 {
         self.bank_epoch
     }
@@ -116,9 +139,6 @@ impl SessionVoiceCache {
         prepared: &PreparedEvidence,
     ) -> Option<VoiceBank> {
         let saved = self.last_bank.as_ref()?;
-        if self.last_bank_counts.is_empty() {
-            return None;
-        }
         let active_keys: Vec<ParticipantKey> = remote_keys
             .iter()
             .copied()
@@ -135,12 +155,15 @@ impl SessionVoiceCache {
         for &key in &active_keys {
             let &(_, prev_cnt) = self.last_bank_counts.iter().find(|&&(k, _)| k == key)?;
             let now_cnt = eligible.get(&key).map_or(0, Vec::len);
-            if prev_cnt < 8 || now_cnt < prev_cnt || now_cnt >= prev_cnt + 8 {
+            if now_cnt != prev_cnt
+                && (prev_cnt < 8 || now_cnt < prev_cnt || now_cnt >= prev_cnt + 8)
+            {
                 return None;
             }
         }
         let enrolled_keys: Vec<ParticipantKey> = saved.profiles.iter().map(|p| p.key).collect();
-        if prepared.unenrolled_ring_count(remote_keys, &enrolled_keys) != self.last_unenrolled_rings
+        if (prepared.unenrolled_ring_count(remote_keys, &enrolled_keys) > 0)
+            != (self.last_unenrolled_rings > 0)
         {
             return None;
         }

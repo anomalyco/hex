@@ -15,11 +15,20 @@ use crate::meeting::watcher::MeetingMenuState;
 /// whether it had a recording or was still starting one, so `record` answers
 /// `busy` (a non-zero exit) rather than "already …", which would hide that
 /// nothing started.
+///
+/// A stop naming `expected_id` stops only that meeting: one that finds a
+/// different meeting recording, or one still starting (it has no id yet),
+/// answers `meeting-mismatch` and asks nothing, so a caller's late stop never
+/// ends the next meeting. With no meeting recording it answers as a plain stop.
 pub(crate) fn plan(
     state: &MeetingMenuState,
     stop: bool,
     title: Option<String>,
+    expected_id: Option<&str>,
 ) -> Result<MeetingRequest, ControlReply> {
+    if stop && let Some(expected) = expected_id {
+        check_expected(state, expected)?;
+    }
     match (state, stop) {
         (
             MeetingMenuState::Recording { stopping: true, .. }
@@ -32,7 +41,7 @@ pub(crate) fn plan(
         (MeetingMenuState::Starting { stopping: false }, false) => Err(ControlReply::unchanged(
             "A meeting recording is already starting",
         )),
-        (MeetingMenuState::Transcribing, false) => Err(ControlReply::error(
+        (MeetingMenuState::Transcribing { .. }, false) => Err(ControlReply::error(
             "busy",
             "the last meeting is still transcribing; try again when it finishes",
         )),
@@ -40,7 +49,7 @@ pub(crate) fn plan(
             title: title.filter(|title| !title.trim().is_empty()),
         }),
         (MeetingMenuState::Idle, true) => Err(ControlReply::unchanged("No meeting is recording")),
-        (MeetingMenuState::Transcribing, true) => Err(ControlReply::unchanged(
+        (MeetingMenuState::Transcribing { .. }, true) => Err(ControlReply::unchanged(
             "The meeting is already transcribing",
         )),
         // The stop already went to the recorder: asking again starts nothing.
@@ -49,9 +58,29 @@ pub(crate) fn plan(
             | MeetingMenuState::Starting { stopping: true },
             true,
         ) => Err(ControlReply::unchanged("The meeting is already stopping")),
+        // The recorder checks the id again when it stops: the meeting may
+        // end, and another start, before it reads this request.
         (MeetingMenuState::Starting { .. } | MeetingMenuState::Recording { .. }, true) => {
-            Ok(MeetingRequest::Stop)
+            Ok(match expected_id {
+                Some(id) => MeetingRequest::StopMeeting { id: id.to_owned() },
+                None => MeetingRequest::Stop,
+            })
         }
+    }
+}
+
+/// A stop for meeting `expected` against the meeting the recorder holds.
+fn check_expected(state: &MeetingMenuState, expected: &str) -> Result<(), ControlReply> {
+    match state {
+        MeetingMenuState::Recording { id, .. } if id != expected => Err(ControlReply::error(
+            "meeting-mismatch",
+            format!("the meeting recording is {id}, not {expected}"),
+        )),
+        MeetingMenuState::Starting { .. } => Err(ControlReply::error(
+            "meeting-mismatch",
+            format!("a meeting is still starting and has no id yet, so it isn't {expected}"),
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -68,6 +97,18 @@ fn stopping_busy() -> ControlReply {
 /// `transcribing` or `idle` once the recorder finishes with it; only then
 /// can a new recording start.
 pub(crate) fn report(state: &MeetingMenuState) -> MeetingReport {
+    report_with(
+        state,
+        crate::labs::meeting_lifecycle_events(),
+        crate::labs::meeting_api_status(),
+    )
+}
+
+/// [`report`], naming a transcribing meeting too when `transcribing_id`
+/// (Labs › Meeting events for other apps), as `/meetings/events` does, so a
+/// client needn't guess its folder. With `api_status` (Labs › Meeting status
+/// in the API) a recording also gives the epoch millisecond it started.
+fn report_with(state: &MeetingMenuState, transcribing_id: bool, api_status: bool) -> MeetingReport {
     let plain = |state: &str| MeetingReport {
         state: state.into(),
         ..Default::default()
@@ -79,18 +120,43 @@ pub(crate) fn report(state: &MeetingMenuState) -> MeetingReport {
         }
         MeetingMenuState::Recording {
             started,
+            started_at_ms,
+            id,
             title,
             stopping,
             ..
         } => MeetingReport {
+            id: Some(id.clone()),
             // A stop under way still names the recording, and keeps its
             // elapsed time: only `transcribing` or `idle` lets a new one start.
             state: (if *stopping { "stopping" } else { "recording" }).into(),
             title: Some(title.clone()),
             elapsed_seconds: Some(started.elapsed().as_secs()),
+            started_at_ms: api_status.then_some(*started_at_ms),
+            transcription: None,
         },
-        MeetingMenuState::Transcribing => plain("transcribing"),
+        MeetingMenuState::Transcribing { id } => MeetingReport {
+            id: id.clone().filter(|_| transcribing_id),
+            transcription: transcription_progress(
+                crate::labs::meeting_api_status(),
+                crate::meeting::final_progress(),
+            ),
+            ..plain("transcribing")
+        },
     }
+}
+
+/// The final transcript's progress, while Labs › Meeting status in the API
+/// is on and one runs with audio left to read.
+fn transcription_progress(
+    lab: bool,
+    progress: Option<(u64, u64)>,
+) -> Option<crate::control::TranscriptionProgress> {
+    let (transcribed_ms, total_ms) = progress.filter(|_| lab)?;
+    Some(crate::control::TranscriptionProgress {
+        transcribed_ms,
+        total_ms,
+    })
 }
 
 #[cfg(test)]
@@ -101,6 +167,7 @@ mod tests {
     fn recording(stopping: bool) -> MeetingMenuState {
         MeetingMenuState::Recording {
             started: Instant::now(),
+            started_at_ms: 1_700_000_000_000,
             id: "1700000000000".into(),
             title: "Design sync".into(),
             chapters: Vec::new(),
@@ -126,7 +193,7 @@ mod tests {
             recording(true),
             MeetingMenuState::Starting { stopping: true },
         ] {
-            let Err(reply) = plan(&state, false, None) else {
+            let Err(reply) = plan(&state, false, None, None) else {
                 panic!("a stopping meeting must not start another");
             };
             assert_eq!(code(&reply), "busy");
@@ -135,12 +202,12 @@ mod tests {
                 ControlReply::Error { message, .. } if message.contains("stopping")
             ));
             // Stopping it again is harmless: nothing is asked of the recorder.
-            let Err(reply) = plan(&state, true, None) else {
+            let Err(reply) = plan(&state, true, None, None) else {
                 panic!("a stop already under way must not ask again");
             };
             assert_eq!(code(&reply), "unchanged");
         }
-        let Err(reply) = plan(&recording(false), false, None) else {
+        let Err(reply) = plan(&recording(false), false, None, None) else {
             panic!("a recording must not start another");
         };
         assert_eq!(code(&reply), "unchanged");
@@ -149,35 +216,95 @@ mod tests {
     #[test]
     fn each_state_asks_the_recorder_for_one_thing() {
         assert_eq!(
-            plan(&MeetingMenuState::Idle, false, Some("  ".into())).unwrap(),
+            plan(&MeetingMenuState::Idle, false, Some("  ".into()), None).unwrap(),
             MeetingRequest::Start { title: None }
         );
         assert_eq!(
-            plan(&MeetingMenuState::Idle, false, Some("Design sync".into())).unwrap(),
+            plan(
+                &MeetingMenuState::Idle,
+                false,
+                Some("Design sync".into()),
+                None
+            )
+            .unwrap(),
             MeetingRequest::Start {
                 title: Some("Design sync".into())
             }
         );
         assert_eq!(
-            plan(&recording(false), true, None).unwrap(),
+            plan(&recording(false), true, None, None).unwrap(),
             MeetingRequest::Stop
         );
         assert_eq!(
-            plan(&MeetingMenuState::Starting { stopping: false }, true, None).unwrap(),
+            plan(
+                &MeetingMenuState::Starting { stopping: false },
+                true,
+                None,
+                None
+            )
+            .unwrap(),
             MeetingRequest::Stop
         );
         assert_eq!(
-            code(&plan(&MeetingMenuState::Idle, true, None).unwrap_err()),
+            code(&plan(&MeetingMenuState::Idle, true, None, None).unwrap_err()),
             "unchanged"
         );
         assert_eq!(
-            code(&plan(&MeetingMenuState::Transcribing, true, None).unwrap_err()),
+            code(
+                &plan(
+                    &MeetingMenuState::Transcribing { id: None },
+                    true,
+                    None,
+                    None
+                )
+                .unwrap_err()
+            ),
             "unchanged"
         );
         assert_eq!(
-            code(&plan(&MeetingMenuState::Transcribing, false, None).unwrap_err()),
+            code(
+                &plan(
+                    &MeetingMenuState::Transcribing { id: None },
+                    false,
+                    None,
+                    None
+                )
+                .unwrap_err()
+            ),
             "busy"
         );
+    }
+
+    #[test]
+    fn a_stop_naming_a_meeting_stops_only_that_meeting() {
+        let ours = Some("1700000000000");
+        assert_eq!(
+            plan(&recording(false), true, None, ours).unwrap(),
+            MeetingRequest::StopMeeting {
+                id: "1700000000000".into()
+            }
+        );
+        // A late stop for the last meeting leaves the next one recording.
+        for state in [
+            recording(false),
+            recording(true),
+            MeetingMenuState::Starting { stopping: false },
+            MeetingMenuState::Starting { stopping: true },
+        ] {
+            let reply = plan(&state, true, None, Some("1690000000000")).unwrap_err();
+            assert_eq!(code(&reply), "meeting-mismatch");
+        }
+        // Its own stop already under way, or nothing recording, changes nothing.
+        for state in [
+            recording(true),
+            MeetingMenuState::Idle,
+            MeetingMenuState::Transcribing { id: None },
+        ] {
+            assert_eq!(
+                code(&plan(&state, true, None, ours).unwrap_err()),
+                "unchanged"
+            );
+        }
     }
 
     #[test]
@@ -185,6 +312,7 @@ mod tests {
         let stopping = report(&recording(true));
         assert_eq!(stopping.state, "stopping");
         assert_eq!(stopping.title.as_deref(), Some("Design sync"));
+        assert_eq!(stopping.id.as_deref(), Some("1700000000000"));
         assert_eq!(stopping.elapsed_seconds, Some(0));
         assert_eq!(report(&recording(false)).state, "recording");
         assert_eq!(report(&MeetingMenuState::Idle).state, "idle");
@@ -197,8 +325,109 @@ mod tests {
             "stopping"
         );
         assert_eq!(
-            report(&MeetingMenuState::Transcribing).state,
+            report(&MeetingMenuState::Transcribing { id: None }).state,
             "transcribing"
         );
+    }
+
+    #[test]
+    fn the_lab_also_names_a_transcribing_meeting() {
+        assert_eq!(recording(false).meeting_id(), Some("1700000000000"));
+        assert_eq!(recording(true).meeting_id(), Some("1700000000000"));
+        let transcribing = MeetingMenuState::Transcribing {
+            id: Some("1700000000000".into()),
+        };
+        assert_eq!(transcribing.meeting_id(), Some("1700000000000"));
+        assert_eq!(MeetingMenuState::Idle.meeting_id(), None);
+        assert_eq!(
+            MeetingMenuState::Starting { stopping: false }.meeting_id(),
+            None
+        );
+        // A recording is always named; a transcribing one only with the lab.
+        for lab in [false, true] {
+            assert_eq!(
+                report_with(&recording(true), lab, false).id.as_deref(),
+                Some("1700000000000")
+            );
+            assert_eq!(report_with(&MeetingMenuState::Idle, lab, false).id, None);
+        }
+        assert_eq!(report_with(&transcribing, false, false).id, None);
+        assert_eq!(
+            report_with(&transcribing, true, false).id.as_deref(),
+            Some("1700000000000")
+        );
+    }
+
+    #[test]
+    fn transcription_progress_shows_only_while_the_lab_is_on_and_a_run_has_audio() {
+        assert_eq!(transcription_progress(false, Some((1_000, 4_000))), None);
+        assert_eq!(transcription_progress(true, None), None);
+        let progress = transcription_progress(true, Some((1_000, 4_000)));
+        let report = MeetingReport {
+            state: "transcribing".into(),
+            transcription: progress,
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            json["transcription"],
+            serde_json::json!({ "transcribed_ms": 1_000, "total_ms": 4_000 })
+        );
+        // Without it, status is the JSON it always was.
+        let idle = serde_json::to_value(report_of("idle")).unwrap();
+        assert!(idle.get("transcription").is_none());
+        let old: MeetingReport =
+            serde_json::from_str(r#"{"state":"idle","title":null,"elapsed_seconds":null}"#)
+                .unwrap();
+        assert_eq!(old.transcription, None);
+    }
+
+    #[test]
+    fn the_lab_gives_a_recording_its_fixed_start_time() {
+        for state in [recording(false), recording(true)] {
+            let first = report_with(&state, false, true);
+            assert_eq!(first.started_at_ms, Some(1_700_000_000_000));
+            assert_eq!(
+                report_with(&state, false, true).started_at_ms,
+                first.started_at_ms
+            );
+            let json = serde_json::to_value(&first).unwrap();
+            assert_eq!(json["started_at_ms"], 1_700_000_000_000_u64);
+            // Off, status is the JSON it always was.
+            let off = serde_json::to_value(report_with(&state, false, false)).unwrap();
+            assert!(off.get("started_at_ms").is_none());
+        }
+        for state in [
+            MeetingMenuState::Idle,
+            MeetingMenuState::Starting { stopping: false },
+            MeetingMenuState::Transcribing {
+                id: Some("1700000000000".into()),
+            },
+        ] {
+            let json = serde_json::to_value(report_with(&state, true, true)).unwrap();
+            assert!(json.get("started_at_ms").is_none());
+        }
+        let old: MeetingReport =
+            serde_json::from_str(r#"{"state":"recording","title":"x","elapsed_seconds":3}"#)
+                .unwrap();
+        assert_eq!(old.started_at_ms, None);
+    }
+
+    #[test]
+    fn a_new_recording_reads_the_wall_clock_once() {
+        let state = MeetingMenuState::recording_started("1".into(), "Sync".into());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let started = report_with(&state, false, true).started_at_ms.unwrap();
+        assert!(started <= now && now - started < 60_000);
+    }
+
+    fn report_of(state: &str) -> MeetingReport {
+        MeetingReport {
+            state: state.into(),
+            ..Default::default()
+        }
     }
 }

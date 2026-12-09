@@ -82,6 +82,7 @@ impl PendingContext {
             .as_deref()
             .and_then(browser_url);
         ContextSnapshot {
+            transcription_model: None,
             application: self.application,
             browser_url,
             window_title: None,
@@ -256,59 +257,42 @@ fn host_of(url: &str) -> Option<String> {
     browser_url(url).and_then(|url| url.host_str().map(normalize_host))
 }
 
-/// At most one UIA read runs at a time: a hung accessibility provider
-/// blocks its helper thread until it answers, and spawning more would
-/// pile blocked threads one per dictation.
-static URL_READ_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+/// Bound UIA provider connection and transaction waits so a hung browser tab
+/// never locks out subsequent URL or meeting reads permanently.
+const UIA_PROVIDER_TIMEOUT_MS: u32 = 1_500;
 
-fn spawn_url_read(window: isize) -> Option<mpsc::Receiver<Option<String>>> {
-    if URL_READ_IN_FLIGHT.swap(true, Ordering::AcqRel) {
-        tracing::debug!("skipping the browser URL read; a previous read is still blocked");
-        return None;
-    }
-    let (sender, receiver) = mpsc::channel();
-    let spawned = std::thread::Builder::new()
-        .name("windows-uia-context".into())
-        .spawn(move || {
-            let url = read_foreground_document_url(window);
-            URL_READ_IN_FLIGHT.store(false, Ordering::Release);
-            if url.is_none() {
-                tracing::debug!("the foreground browser exposed no page URL");
-            }
-            let _ = sender.send(url);
-        });
-    match spawned {
-        Ok(_) => Some(receiver),
-        Err(_) => {
-            URL_READ_IN_FLIGHT.store(false, Ordering::Release);
-            None
-        }
-    }
+/// Reusable UI Automation reader owned by one persistent MTA worker thread:
+/// avoids per-request thread spawns and COM initialization, bounds hung
+/// providers with `IUIAutomation2` timeouts, and prefetches `Value.Value` in
+/// a single cached cross-process call.
+struct UiaDocumentReader {
+    automation: IUIAutomation,
+    document_condition: windows::Win32::UI::Accessibility::IUIAutomationCondition,
+    value_cache: windows::Win32::UI::Accessibility::IUIAutomationCacheRequest,
 }
 
-fn read_foreground_document_url(window: isize) -> Option<String> {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-        CoUninitialize,
-    };
-    use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
-    use windows::Win32::UI::Accessibility::{
-        CUIAutomation, IUIAutomation, IUIAutomationValuePattern, TreeScope_Descendants,
-        UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_ValuePatternId,
-    };
+impl UiaDocumentReader {
+    fn new() -> Option<Self> {
+        use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+        use windows::Win32::System::Variant::{
+            VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4,
+        };
+        use windows::Win32::UI::Accessibility::{
+            AutomationElementMode_None, CUIAutomation, CUIAutomation8, IUIAutomation2,
+            UIA_ControlTypePropertyId, UIA_DocumentControlTypeId, UIA_ValueValuePropertyId,
+        };
+        use windows::core::Interface;
 
-    unsafe {
-        if window == 0 {
-            return None;
-        }
-        let com = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let url = (|| -> windows::core::Result<Option<String>> {
+        // SAFETY: plain COM calls on this worker's initialized MTA apartment.
+        unsafe {
             let automation: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-            let root = automation.ElementFromHandle(HWND(window as *mut _))?;
-            // An i32 VARIANT holding the Document control type; VT_I4 owns
-            // nothing, so the ManuallyDrop payload never needs dropping.
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)
+                    .or_else(|_| CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER))
+                    .ok()?;
+            if let Ok(timeouts) = automation.cast::<IUIAutomation2>() {
+                let _ = timeouts.SetConnectionTimeout(UIA_PROVIDER_TIMEOUT_MS);
+                let _ = timeouts.SetTransactionTimeout(UIA_PROVIDER_TIMEOUT_MS);
+            }
             let document_type = VARIANT {
                 Anonymous: VARIANT_0 {
                     Anonymous: std::mem::ManuallyDrop::new(VARIANT_0_0 {
@@ -322,172 +306,230 @@ fn read_foreground_document_url(window: isize) -> Option<String> {
                     }),
                 },
             };
-            let condition =
-                automation.CreatePropertyCondition(UIA_ControlTypePropertyId, &document_type)?;
-            // A browser window can hold several documents (docked
-            // DevTools, sidebars); the page is the first with a web URL.
-            let documents = root.FindAll(TreeScope_Descendants, &condition)?;
-            for index in 0..documents.Length()? {
+            let document_condition = automation
+                .CreatePropertyCondition(UIA_ControlTypePropertyId, &document_type)
+                .ok()?;
+            let value_cache = automation.CreateCacheRequest().ok()?;
+            value_cache.AddProperty(UIA_ValueValuePropertyId).ok()?;
+            value_cache
+                .SetAutomationElementMode(AutomationElementMode_None)
+                .ok()?;
+            Some(Self {
+                automation,
+                document_condition,
+                value_cache,
+            })
+        }
+    }
+
+    /// Reads the foreground browser's web URL. Tries `FindFirstBuildCache`
+    /// first so typical windows stop at the first Document without walking the
+    /// whole DOM, falling back to `FindAllBuildCache` only when an earlier
+    /// Document (such as docked DevTools or a sidebar) has no web URL.
+    fn foreground_url(&self, window: isize) -> Option<String> {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Accessibility::TreeScope_Descendants;
+
+        if window == 0 {
+            return None;
+        }
+        // SAFETY: read-only UIA queries on this thread's instance.
+        unsafe {
+            let root = self
+                .automation
+                .ElementFromHandle(HWND(window as *mut _))
+                .ok()?;
+            if let Ok(first) = root.FindFirstBuildCache(
+                TreeScope_Descendants,
+                &self.document_condition,
+                &self.value_cache,
+            ) && let Some(url) = cached_document_value(&first)
+            {
+                return Some(url);
+            }
+            let documents = root
+                .FindAllBuildCache(
+                    TreeScope_Descendants,
+                    &self.document_condition,
+                    &self.value_cache,
+                )
+                .ok()?;
+            for index in 0..documents.Length().ok()? {
                 let Ok(document) = documents.GetElement(index) else {
                     continue;
                 };
-                let Ok(pattern) =
-                    document.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-                else {
-                    continue;
-                };
-                let Ok(value) = pattern.CurrentValue() else {
-                    continue;
-                };
-                let value = value.to_string();
-                if value.starts_with("https://") || value.starts_with("http://") {
-                    return Ok(Some(value));
+                if let Some(url) = cached_document_value(&document) {
+                    return Some(url);
                 }
             }
-            Ok(None)
-        })();
-        if com.is_ok() {
-            CoUninitialize();
+            None
         }
-        url.ok().flatten()
+    }
+
+    /// The web address of `window`'s first Document, read in one cached call.
+    fn first_document_url(&self, window: isize) -> Option<String> {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Accessibility::TreeScope_Descendants;
+
+        if window == 0 {
+            return None;
+        }
+        // SAFETY: read-only UIA queries on this thread's instance.
+        unsafe {
+            let root = self
+                .automation
+                .ElementFromHandle(HWND(window as *mut _))
+                .ok()?;
+            let document = root
+                .FindFirstBuildCache(
+                    TreeScope_Descendants,
+                    &self.document_condition,
+                    &self.value_cache,
+                )
+                .ok()?;
+            cached_document_value(&document)
+        }
     }
 }
 
-/// At most one meeting page read runs at a time: a hung accessibility
-/// provider blocks its helper thread until it answers, and spawning more
-/// would pile blocked threads one per probe. Dictation keeps its own guard.
+fn cached_document_value(element: &IUIAutomationElement) -> Option<String> {
+    use windows::Win32::UI::Accessibility::UIA_ValueValuePropertyId;
+    // SAFETY: reads the cached `Value.Value` property populated by `Find*BuildCache`.
+    let variant = unsafe {
+        element
+            .GetCachedPropertyValue(UIA_ValueValuePropertyId)
+            .ok()?
+    };
+    let value = variant.to_string();
+    (value.starts_with("https://") || value.starts_with("http://")).then_some(value)
+}
+
+type UrlRequest = (isize, mpsc::Sender<Option<String>>);
+type MeetingPagesRequest = (Vec<isize>, mpsc::Sender<Vec<String>>);
+
+/// Persistent single-threaded MTA worker for dictation browser URL reads.
+static URL_READ_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static URL_WORKER: std::sync::OnceLock<Option<mpsc::Sender<UrlRequest>>> =
+    std::sync::OnceLock::new();
+
+fn url_worker() -> Option<&'static mpsc::Sender<UrlRequest>> {
+    URL_WORKER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<(isize, mpsc::Sender<Option<String>>)>();
+            std::thread::Builder::new()
+                .name("windows-uia-context".into())
+                .spawn(move || {
+                    use windows::Win32::System::Com::{
+                        COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
+                    };
+                    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                    let reader = UiaDocumentReader::new();
+                    for (window, reply) in rx {
+                        let url = reader.as_ref().and_then(|r| r.foreground_url(window));
+                        URL_READ_IN_FLIGHT.store(false, Ordering::Release);
+                        if url.is_none() {
+                            tracing::debug!("the foreground browser exposed no page URL");
+                        }
+                        let _ = reply.send(url);
+                    }
+                    drop(reader);
+                    if com.is_ok() {
+                        unsafe { CoUninitialize() };
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
+
+fn spawn_url_read(window: isize) -> Option<mpsc::Receiver<Option<String>>> {
+    if URL_READ_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+        tracing::debug!("skipping the browser URL read; a previous read is still blocked");
+        return None;
+    }
+    let Some(worker) = url_worker() else {
+        URL_READ_IN_FLIGHT.store(false, Ordering::Release);
+        return None;
+    };
+    let (sender, receiver) = mpsc::channel();
+    if worker.send((window, sender)).is_err() {
+        URL_READ_IN_FLIGHT.store(false, Ordering::Release);
+        return None;
+    }
+    Some(receiver)
+}
+
+/// Persistent single-threaded MTA worker for meeting browser page reads.
 static MEETING_READ_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+static MEETING_WORKER: std::sync::OnceLock<Option<mpsc::Sender<MeetingPagesRequest>>> =
+    std::sync::OnceLock::new();
+
+fn meeting_worker() -> Option<&'static mpsc::Sender<MeetingPagesRequest>> {
+    MEETING_WORKER
+        .get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<(Vec<isize>, mpsc::Sender<Vec<String>>)>();
+            std::thread::Builder::new()
+                .name("windows-uia-meeting".into())
+                .spawn(move || {
+                    use windows::Win32::System::Com::{
+                        COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
+                    };
+                    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+                    let reader = UiaDocumentReader::new();
+                    for (windows, reply) in rx {
+                        let urls = reader
+                            .as_ref()
+                            .map(|r| read_pages(r, windows))
+                            .unwrap_or_default();
+                        MEETING_READ_IN_FLIGHT.store(false, Ordering::Release);
+                        let _ = reply.send(urls);
+                    }
+                    drop(reader);
+                    if com.is_ok() {
+                        unsafe { CoUninitialize() };
+                    }
+                })
+                .ok()
+                .map(|_| tx)
+        })
+        .as_ref()
+}
 
 fn spawn_meeting_read(windows: Vec<HWND>) -> Option<mpsc::Receiver<Vec<String>>> {
     if MEETING_READ_IN_FLIGHT.swap(true, Ordering::AcqRel) {
         tracing::debug!("skipping the browser page read; a previous read is still blocked");
         return None;
     }
+    let Some(worker) = meeting_worker() else {
+        MEETING_READ_IN_FLIGHT.store(false, Ordering::Release);
+        return None;
+    };
     let windows: Vec<isize> = windows.into_iter().map(|window| window as isize).collect();
     let (sender, receiver) = mpsc::channel();
-    let spawned = std::thread::Builder::new()
-        .name("windows-uia-meeting".into())
-        .spawn(move || {
-            let urls = read_pages(windows);
-            MEETING_READ_IN_FLIGHT.store(false, Ordering::Release);
-            let _ = sender.send(urls);
-        });
-    match spawned {
-        Ok(_) => Some(receiver),
-        Err(_) => {
-            MEETING_READ_IN_FLIGHT.store(false, Ordering::Release);
-            None
-        }
+    if worker.send((windows, sender)).is_err() {
+        MEETING_READ_IN_FLIGHT.store(false, Ordering::Release);
+        return None;
     }
+    Some(receiver)
 }
 
 /// Reads each window's page in order, stopping at the first address that
-/// names a call. One UI Automation instance serves every window, so a
-/// meeting probe pays for COM and the automation object once, not per
-/// window.
-fn read_pages(windows: Vec<isize>) -> Vec<String> {
-    let urls = with_documents(|automation| {
-        let mut urls = Vec::new();
-        for window in windows {
-            let Some(url) = document_url(automation, window) else {
-                continue;
-            };
-            let names_call =
-                browser_url(&url).is_some_and(|url| crate::meeting::detection::names_call(&url));
-            urls.push(url);
-            if names_call {
-                break;
-            }
-        }
-        urls
-    });
-    urls.unwrap_or_default()
-}
-
-/// Runs `read` with one UI Automation instance on this helper thread,
-/// releasing COM afterwards; `None` when COM or the instance is unavailable.
-/// A meeting read reads several windows with the one instance.
-fn with_documents<T>(read: impl FnOnce(&IUIAutomation) -> T) -> Option<T> {
-    use windows::Win32::System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-        CoUninitialize,
-    };
-    use windows::Win32::UI::Accessibility::CUIAutomation;
-
-    // SAFETY: COM belongs to the calling helper thread, and the instance is
-    // created, used, and released before COM is uninitialized.
-    unsafe {
-        let com = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let automation: windows::core::Result<IUIAutomation> =
-            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER);
-        let answer = match automation {
-            Ok(automation) => {
-                let answer = read(&automation);
-                drop(automation);
-                Some(answer)
-            }
-            Err(_) => None,
+/// names a call.
+fn read_pages(reader: &UiaDocumentReader, windows: Vec<isize>) -> Vec<String> {
+    let mut urls = Vec::new();
+    for window in windows {
+        let Some(url) = reader.first_document_url(window) else {
+            continue;
         };
-        if com.is_ok() {
-            CoUninitialize();
+        let names_call =
+            browser_url(&url).is_some_and(|url| crate::meeting::detection::names_call(&url));
+        urls.push(url);
+        if names_call {
+            break;
         }
-        answer
     }
-}
-
-/// The web address of `window`'s first Document. UI Automation searches in
-/// pre-order and stops at the first match, so a page's own content is never
-/// searched, however many tabs or bookmarks the window shows. A window whose
-/// first Document has no web address answers nothing.
-fn document_url(automation: &IUIAutomation, window: isize) -> Option<String> {
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_I4};
-    use windows::Win32::UI::Accessibility::{
-        TreeScope_Descendants, UIA_ControlTypePropertyId, UIA_DocumentControlTypeId,
-    };
-
-    // SAFETY: read-only UI Automation queries; `window` came from
-    // EnumWindows and every element belongs to this thread's instance.
-    unsafe {
-        if window == 0 {
-            return None;
-        }
-        let root = automation.ElementFromHandle(HWND(window as *mut _)).ok()?;
-        // An i32 VARIANT holding the Document control type; VT_I4 owns
-        // nothing, so the ManuallyDrop payload never needs dropping.
-        let document_type = VARIANT {
-            Anonymous: VARIANT_0 {
-                Anonymous: std::mem::ManuallyDrop::new(VARIANT_0_0 {
-                    vt: VT_I4,
-                    wReserved1: 0,
-                    wReserved2: 0,
-                    wReserved3: 0,
-                    Anonymous: VARIANT_0_0_0 {
-                        lVal: UIA_DocumentControlTypeId.0,
-                    },
-                }),
-            },
-        };
-        let condition = automation
-            .CreatePropertyCondition(UIA_ControlTypePropertyId, &document_type)
-            .ok()?;
-        let document = root.FindFirst(TreeScope_Descendants, &condition).ok()?;
-        document_value(&document)
-    }
-}
-
-/// A Document element's page address, when its value is a web address.
-fn document_value(element: &IUIAutomationElement) -> Option<String> {
-    use windows::Win32::UI::Accessibility::{IUIAutomationValuePattern, UIA_ValuePatternId};
-
-    // SAFETY: read-only queries on an element from this thread's instance.
-    let pattern = unsafe {
-        element
-            .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
-            .ok()?
-    };
-    let value = unsafe { pattern.CurrentValue().ok()? }.to_string();
-    (value.starts_with("https://") || value.starts_with("http://")).then_some(value)
+    urls
 }
 
 #[cfg(test)]

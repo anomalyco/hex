@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::Receiver;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -262,6 +263,7 @@ fn meeting_live_replay() {
         audio_removed_at_ms: None,
         imported: false,
         speakers: Default::default(),
+        warnings: Vec::new(),
     };
     write_manifest(&directory, &manifest).unwrap();
 

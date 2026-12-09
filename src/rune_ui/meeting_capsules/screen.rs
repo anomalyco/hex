@@ -8,13 +8,11 @@
 //! scale. That scale is Rune's own, read from the view's [`rune::Cx::env`], so
 //! a capsule measures the display the way Rune laid it out.
 //!
-//! By default every capsule stays on the primary display, which is all
-//! [`primary_screen_size`] measures. With Labs › Indicator on any display on
-//! (`crate::labs::meeting_indicator_display`), [`displays`] lists every
-//! display with the pointer's first, [`release`] picks the corner of the
-//! display a throw lands on, and [`target`] resolves the display saved in
-//! settings for the next show. macOS and Windows have this; a native Wayland
-//! capsule has no display to measure, so Linux keeps the primary display.
+//! A capsule can rest on any display: [`displays`] lists every display with
+//! the pointer's first, [`release`] picks the corner of the display a throw
+//! lands on, and [`target`] resolves the display saved in settings for the
+//! next show. macOS and Windows have this; a native Wayland capsule has no
+//! display to measure, so Linux keeps the primary display.
 
 use rune::DisplayTarget;
 
@@ -87,8 +85,7 @@ impl Display {
     }
 }
 
-/// Where a released capsule lands while Labs › Indicator on any display is
-/// on.
+/// Where a released capsule lands.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Landing {
     /// The display it lands on, which Rune is told to place the window on.
@@ -220,21 +217,8 @@ fn target_in(_saved: &str) -> DisplayTarget {
     DisplayTarget::Primary
 }
 
-/// Rune's target for a capsule's next show: the display saved in settings
-/// while Labs › Indicator on any display is on, and the primary display while
-/// it is off, so turning the lab off brings a capsule pinned to another
-/// display back to the primary one instead of leaving the window there while
-/// every release measures the primary display.
-pub(super) fn placed_target(anywhere: bool, saved: Option<&str>) -> DisplayTarget {
-    if anywhere {
-        target(saved)
-    } else {
-        DisplayTarget::Primary
-    }
-}
-
 /// Every display, the one under the pointer first when it is on one: the
-/// display a release lands on while Labs › Indicator on any display is on.
+/// display a release lands on.
 ///
 /// `None` where a capsule has no display to measure: a native Wayland
 /// surface, or a call off the main thread on macOS.
@@ -357,6 +341,45 @@ pub(super) fn primary_screen_size(scale: f32) -> Option<(f32, f32)> {
 /// returns to the corner it started in.
 #[cfg(target_os = "linux")]
 pub(super) fn primary_screen_size(scale: f32) -> Option<(f32, f32)> {
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    #[derive(Default)]
+    struct Cached {
+        pixels: Option<(f32, f32)>,
+        checked: Option<Instant>,
+        loading: bool,
+    }
+    static CACHE: OnceLock<Mutex<Cached>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Mutex::default);
+    let mut cached = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if !cached.loading
+        && cached
+            .checked
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(5))
+    {
+        cached.loading = true;
+        if let Err(error) = std::thread::Builder::new()
+            .name("meeting-screen".into())
+            .spawn(move || {
+                let pixels = x11_primary_pixels();
+                let mut cached = cache.lock().unwrap_or_else(|e| e.into_inner());
+                cached.pixels = pixels;
+                cached.checked = Some(Instant::now());
+                cached.loading = false;
+            })
+        {
+            cached.loading = false;
+            cached.checked = Some(Instant::now());
+            tracing::warn!(%error, "could not refresh meeting display bounds");
+        }
+    }
+    cached
+        .pixels
+        .map(|(w, h)| (points(w, scale), points(h, scale)))
+}
+
+#[cfg(target_os = "linux")]
+fn x11_primary_pixels() -> Option<(f32, f32)> {
     use x11rb::connection::Connection as _;
     use x11rb::protocol::randr::ConnectionExt as _;
 
@@ -384,10 +407,7 @@ pub(super) fn primary_screen_size(scale: f32) -> Option<(f32, f32)> {
         .map_or((root.width_in_pixels, root.height_in_pixels), |monitor| {
             (monitor.width, monitor.height)
         });
-    Some((
-        points(f32::from(width), scale),
-        points(f32::from(height), scale),
-    ))
+    Some((f32::from(width), f32::from(height)))
 }
 
 /// Device pixels to points. A scale Rune hasn't set yet (0) counts as 1.
@@ -647,19 +667,6 @@ mod tests {
             target_in_displays(&displays, r"\\.\DISPLAY9"),
             DisplayTarget::Primary
         );
-    }
-
-    #[test]
-    fn the_display_lab_off_puts_a_capsule_back_on_the_primary_display() {
-        // Off, whatever the settings saved, a capsule shows on the primary
-        // display: turning the lab off mid-session moves a pinned capsule
-        // back instead of leaving it on another display.
-        assert_eq!(
-            placed_target(false, Some(r"\\.\DISPLAY2")),
-            DisplayTarget::Primary
-        );
-        assert_eq!(placed_target(false, None), DisplayTarget::Primary);
-        assert_eq!(placed_target(true, None), DisplayTarget::Primary);
     }
 
     #[test]

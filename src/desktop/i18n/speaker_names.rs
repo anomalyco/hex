@@ -1,4 +1,4 @@
-//! Labs › Speaker names' strings: the card that turns the lab on. Kept
+//! Speaker names' strings: the row in Meetings › Settings. Kept
 //! beside the main table so it stays under the source cap, like
 //! `meeting_mute`.
 //!

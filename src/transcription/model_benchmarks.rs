@@ -103,10 +103,6 @@ const QWEN3_ASR_1_7B_RECORD: BenchmarkRecord = BenchmarkRecord {
     value: 7.14,
     ..QWEN3_ASR_RECORD
 };
-const SENSEVOICE_RECORD: BenchmarkRecord = BenchmarkRecord {
-    value: 10.12,
-    ..QWEN3_ASR_RECORD
-};
 const QWENCLEO_RECORD: BenchmarkRecord = BenchmarkRecord {
     dataset: Some("Author's Egyptian Arabic test"),
     source: Some("The model author's own evaluation"),
@@ -231,6 +227,35 @@ const KB_WHISPER_MEDIUM_RECORD: BenchmarkRecord = BenchmarkRecord {
 /// French, German, Spanish, Portuguese, and Italian Granite trailed Parakeet
 /// v3 (7.08, 5.51, 4.69, 8.21, and 4.24% against 5.35, 5.17, 3.78, 4.91, and
 /// 3.06%), and in Japanese it tied Whisper turbo (5.04% CER against 5.02%).
+/// transcribe.cpp's published conversion benchmark for the Q8_0 file
+/// (`catalog/cohere-transcribe-2.0.json`, handy-computer/cohere-transcribe-2.0-gguf):
+/// LibriSpeech test-clean in full, batch 8, no timestamps, the `en` hint,
+/// decoded on CUDA at transcribe.cpp 4a4e08f9 (FLEURS Q8_0 14-language mean
+/// 4.31%, English 3.27%). Not measured in Hex.
+const COHERE_TRANSCRIBE_2_RECORD: BenchmarkRecord = BenchmarkRecord {
+    metric: ErrorMetric::Wer,
+    value: 1.37,
+    language: "en",
+    dataset: Some("LibriSpeech test-clean"),
+    source: Some("transcribe.cpp's published conversion benchmark"),
+    source_revision: Some("4a4e08f9"),
+    utterances: Some(2_620),
+    batch_size: Some(8),
+    timestamps: Some(false),
+    hardware: Some("CUDA"),
+};
+
+/// transcribe.cpp's published conversion benchmark for the Q8_0 file
+/// (`catalog/cohere-transcribe-2.0-nano.json`,
+/// handy-computer/cohere-transcribe-2.0-nano-gguf): LibriSpeech test-clean in
+/// full, batch 8, no timestamps, the `en` hint, decoded on CUDA at
+/// transcribe.cpp 4a4e08f9 (FLEURS Q8_0 14-language mean 5.67%, English 4.05%).
+/// Not measured in Hex.
+const COHERE_TRANSCRIBE_2_NANO_RECORD: BenchmarkRecord = BenchmarkRecord {
+    value: 1.59,
+    ..COHERE_TRANSCRIBE_2_RECORD
+};
+
 const GRANITE_SPEECH_5_RECORD: BenchmarkRecord = BenchmarkRecord {
     value: 4.77,
     language: "en",
@@ -245,7 +270,6 @@ pub fn benchmark(model: &ModelDefinition) -> Option<BenchmarkRecord> {
     match model.id {
         TranscriptionModelId::Qwen3Asr06B => Some(QWEN3_ASR_RECORD),
         TranscriptionModelId::Qwen3Asr17B => Some(QWEN3_ASR_1_7B_RECORD),
-        TranscriptionModelId::SenseVoiceSmall => Some(SENSEVOICE_RECORD),
         TranscriptionModelId::QwenCleoAsr17B => Some(QWENCLEO_RECORD),
         TranscriptionModelId::IvritWhisperLargeV3Turbo => Some(IVRIT_WHISPER_RECORD),
         TranscriptionModelId::ParakeetUltra => Some(PARAKEET_ULTRA_RECORD),
@@ -254,6 +278,8 @@ pub fn benchmark(model: &ModelDefinition) -> Option<BenchmarkRecord> {
         TranscriptionModelId::GigaAmV3 => Some(GIGAAM_V3_RECORD),
         TranscriptionModelId::NbWhisperMedium => Some(NB_WHISPER_MEDIUM_RECORD),
         TranscriptionModelId::KbWhisperMedium => Some(KB_WHISPER_MEDIUM_RECORD),
+        TranscriptionModelId::CohereTranscribe2 => Some(COHERE_TRANSCRIBE_2_RECORD),
+        TranscriptionModelId::CohereTranscribe2Nano => Some(COHERE_TRANSCRIBE_2_NANO_RECORD),
         TranscriptionModelId::GraniteSpeech5 => Some(GRANITE_SPEECH_5_RECORD),
         // The catalog's English figures: their dataset, source, and
         // conditions were not recorded.

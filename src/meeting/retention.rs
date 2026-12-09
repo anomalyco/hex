@@ -6,8 +6,9 @@ use std::path::Path;
 use color_eyre::eyre::{Result, eyre};
 
 use super::{
-    FINAL_PENDING_FILE, MeetingManifest, MeetingStatus, list_all, meeting_is_active,
-    notes_in_progress, now_ms, os, pending_final_transcripts, read_manifest, root, write_manifest,
+    FINAL_PENDING_FILE, MeetingManifest, MeetingStatus, final_transcript_exists, list_all,
+    meeting_is_active, notes_in_progress, now_ms, os, pending_final_transcripts, read_manifest,
+    root, write_manifest,
 };
 use crate::app_settings::MeetingRetention;
 
@@ -161,8 +162,9 @@ pub fn audio_expired(
 
 /// Moves the WAV tracks of meetings past a separate audio retention to the
 /// Trash, keeping their transcripts, notes, summary, and exported Markdown.
-/// One that is not Complete, has a pending final transcript, is recording,
-/// or is writing notes stays for a later pass. Returns how many lost audio.
+/// One that is not Complete, has a pending or missing final transcript, is
+/// recording, or is writing notes stays for a later pass. Returns how many
+/// lost audio.
 pub fn expire_audio(chosen: Option<MeetingRetention>) -> Result<usize> {
     let Some(chosen) = chosen else {
         return Ok(0);
@@ -217,6 +219,10 @@ pub(super) fn trash_audio_tracks(
     }
     if directory.join(FINAL_PENDING_FILE).exists() {
         return Err(eyre!("its final transcript is still pending"));
+    }
+    // The WAVs are the only way to rebuild a transcript that went missing.
+    if !final_transcript_exists(directory) {
+        return Err(eyre!("its final transcript is missing"));
     }
     if meeting_is_active(directory) != Some(false) {
         return Err(eyre!("the meeting is recording"));

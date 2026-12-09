@@ -70,6 +70,22 @@ pub(super) struct Capabilities {
     /// Labs › Transform typed text: run Output steps on text already typed in
     /// the focused field and replace it (Linux).
     pub(super) typed_text: bool,
+    /// Words on screen: read names and terms visible in the focused window
+    /// through Accessibility as temporary vocabulary (macOS).
+    pub(super) screen_vocabulary: bool,
+    /// Learn from corrections: watch the pasted field through Accessibility
+    /// and add corrected names to Vocabulary (macOS).
+    pub(super) learn_from_corrections: bool,
+    /// Speaker names: read who is speaking in Slack huddles to name remote
+    /// speakers in meeting transcripts (macOS Accessibility, Windows UI
+    /// Automation).
+    pub(super) meeting_speaker_names: bool,
+    /// Import audio: decode a local audio file into a meeting in Meetings
+    /// (macOS AVFoundation bridge).
+    pub(super) meeting_import: bool,
+    /// Labs › AirPods direct microphone: direct Linux Bluetooth L2CAP/DoAP
+    /// dictation capture without switching A2DP into hands-free call audio.
+    pub(super) airpods_direct_capture: bool,
 }
 
 impl Capabilities {
@@ -90,6 +106,11 @@ impl Capabilities {
         keyboard_model_switching: true,
         app_model_switching: false,
         typed_text: true,
+        screen_vocabulary: false,
+        learn_from_corrections: false,
+        meeting_speaker_names: false,
+        meeting_import: false,
+        airpods_direct_capture: true,
     };
 
     pub(super) const MACOS: Self = Self {
@@ -109,6 +130,11 @@ impl Capabilities {
         keyboard_model_switching: true,
         app_model_switching: true,
         typed_text: false,
+        screen_vocabulary: true,
+        learn_from_corrections: true,
+        meeting_speaker_names: true,
+        meeting_import: true,
+        airpods_direct_capture: false,
     };
 
     pub(super) const WINDOWS: Self = Self {
@@ -128,6 +154,11 @@ impl Capabilities {
         keyboard_model_switching: true,
         app_model_switching: true,
         typed_text: false,
+        screen_vocabulary: false,
+        learn_from_corrections: false,
+        meeting_speaker_names: true,
+        meeting_import: false,
+        airpods_direct_capture: false,
     };
 
     /// This OS's capabilities, with the rows its window host decides.
@@ -251,8 +282,6 @@ pub(super) struct ScrawlView {
     pub(super) folder_error: Option<String>,
     /// Turning captures on or off failed (the pane sets it).
     pub(super) enable_error: Option<String>,
-    /// How it works is open (the pane sets it).
-    pub(super) how_it_works: bool,
 }
 
 #[cfg(hex_capture)]
@@ -955,12 +984,40 @@ const DIFFERENCES: &[(&str, Difference)] = &[
              would need their own adapters",
         ),
     ),
+    (
+        "screen_vocabulary",
+        Difference::Pending(
+            "only macOS reads terms from the focused window through Accessibility so far",
+        ),
+    ),
+    (
+        "learn_from_corrections",
+        Difference::Pending(
+            "only macOS watches the pasted text field through Accessibility so far",
+        ),
+    ),
+    (
+        "meeting_speaker_names",
+        Difference::Pending(
+            "macOS reads call-app speakers through Accessibility and Windows through UI              Automation; Linux has no call-app speaker reader yet",
+        ),
+    ),
+    (
+        "meeting_import",
+        Difference::Pending("only macOS links the AVFoundation audio-import decoder bridge so far"),
+    ),
+    (
+        "airpods_direct_capture",
+        Difference::OsPattern(
+            "direct userspace Bluetooth L2CAP/DoAP capture uses Linux AF_BLUETOOTH sockets and BlueZ; macOS negotiates high-quality AirPods capture in CoreAudio",
+        ),
+    ),
 ];
 
 impl Capabilities {
     /// Every capability by name. Destructuring makes a new capability a
     /// compile error here until it is named.
-    pub(super) fn fields(self) -> [(&'static str, bool); 15] {
+    pub(super) fn fields(self) -> [(&'static str, bool); 20] {
         let Self {
             os: _,
             meetings,
@@ -978,6 +1035,11 @@ impl Capabilities {
             keyboard_model_switching,
             app_model_switching,
             typed_text,
+            screen_vocabulary,
+            learn_from_corrections,
+            meeting_speaker_names,
+            meeting_import,
+            airpods_direct_capture,
         } = self;
         [
             ("meetings", meetings),
@@ -995,6 +1057,11 @@ impl Capabilities {
             ("keyboard_model_switching", keyboard_model_switching),
             ("app_model_switching", app_model_switching),
             ("typed_text", typed_text),
+            ("screen_vocabulary", screen_vocabulary),
+            ("learn_from_corrections", learn_from_corrections),
+            ("meeting_speaker_names", meeting_speaker_names),
+            ("meeting_import", meeting_import),
+            ("airpods_direct_capture", airpods_direct_capture),
         ]
     }
 }

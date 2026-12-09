@@ -9,11 +9,16 @@ use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, WrapErr, eyre};
 use rodio::buffer::SamplesBuffer;
-use rodio::cpal::BufferSize;
-use rodio::{DeviceSinkBuilder, MixerDeviceSink, Source};
+use rodio::{MixerDeviceSink, Source};
 use serde::{Deserialize, Serialize};
 
+pub(crate) use crate::audio::audio_output_disabled;
+
+mod audible;
 mod imessage;
+mod output;
+
+use output::{Opened, open_output};
 
 /// Auditionable key-sound styles for the onboarding typing demo.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -169,6 +174,7 @@ enum Request {
     ProvisionalStart,
     RetractStart,
     Prepare,
+    Refresh,
 }
 
 static DICTATION_PLAYER: OnceLock<SyncSender<Request>> = OnceLock::new();
@@ -179,10 +185,17 @@ static VOLUME: AtomicU32 = AtomicU32::new(DEFAULT_VOLUME.to_bits());
 
 pub fn set_enabled(enabled: bool) {
     ENABLED.store(enabled, Ordering::Relaxed);
+    if !enabled {
+        enqueue(DICTATION_PLAYER.get(), Request::Refresh);
+    }
 }
 
 pub fn set_volume(volume: f32) {
-    VOLUME.store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+    let clamped = volume.clamp(0.0, 1.0);
+    VOLUME.store(clamped.to_bits(), Ordering::Relaxed);
+    if clamped == 0.0 {
+        enqueue(DICTATION_PLAYER.get(), Request::Refresh);
+    }
 }
 
 fn volume() -> f32 {
@@ -223,14 +236,6 @@ const IDLE_RELEASE_GRACE: Duration = Duration::from_secs(1);
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 const IDLE_RELEASE_GRACE: Duration = Duration::from_secs(5 * 60);
 const OPEN_RETRY_BACKOFF: Duration = Duration::from_secs(2);
-
-/// One opened output and the flag its stream error callback sets. The callback
-/// may run on a CoreAudio thread, so it only flips this flag. The flag is per
-/// sink: a late error from a dropped sink must never close a newer one.
-struct Opened<S> {
-    sink: S,
-    failed: Arc<AtomicBool>,
-}
 
 // Only the playback worker owns a device. It opens lazily for a tone, stays
 // open through the idle grace, and drops within one observation interval once
@@ -286,31 +291,64 @@ impl<S> FeedbackOutput<S> {
 
     /// Drops a sink whose stream reported a fatal error so the next tone opens
     /// a fresh one. The stream error callback may run on a CoreAudio thread and
-    /// only sets the per-sink flag; this worker thread clears it and logs the
-    /// one warning.
+    /// only records the per-sink fault; this worker thread clears it and logs
+    /// the one warning. The worker sleeps between tones, so the warning marks
+    /// when the failure was noticed, not when the stream failed.
     fn drop_failed(&mut self, now: Instant) {
-        let failed = self
+        if let Some(error) = self.take_failed(now) {
+            tracing::warn!(
+                error,
+                "feedback output stream failed; dropped it for the next tone"
+            );
+        }
+    }
+
+    /// Drops a failed sink without logging and names its error kind.
+    fn take_failed(&mut self, now: Instant) -> Option<&'static str> {
+        if !self
             .sink
             .as_ref()
-            .is_some_and(|opened| opened.failed.load(Ordering::Acquire));
-        if failed {
-            if let Some(opened) = self.sink.take() {
-                opened.failed.store(false, Ordering::Release);
-            }
-            self.playing_until = None;
-            self.retry_at = now;
-            tracing::warn!("feedback output stream failed; dropped it for the next tone");
+            .is_some_and(|opened| opened.failed.is_set())
+        {
+            return None;
         }
+        let error = self.sink.take().and_then(|opened| opened.failed.take());
+        self.playing_until = None;
+        self.retry_at = now;
+        error
+    }
+
+    /// When an open output should be checked for idle release; `None` once
+    /// no output stream is held, so the worker can sleep until the next tone.
+    fn idle_deadline(&self, now: Instant) -> Option<Instant> {
+        self.sink.as_ref()?;
+        Some(
+            self.playing_until
+                .map_or(now, |until| until + IDLE_RELEASE_GRACE),
+        )
     }
 
     /// Releases the device when sounds are off or nothing has played within the
     /// idle grace. A released device reopens immediately for the next tone.
+    /// A stream that failed while the output sat idle is released like any
+    /// idle output: nothing was lost, so it logs no warning.
     fn release_when_idle(&mut self, enabled: bool, now: Instant) {
-        self.drop_failed(now);
-        let idle = self
-            .playing_until
-            .is_none_or(|until| now >= until + IDLE_RELEASE_GRACE);
-        if !enabled || idle {
+        let idle = !enabled
+            || self
+                .playing_until
+                .is_none_or(|until| now >= until + IDLE_RELEASE_GRACE);
+        if let Some(error) = self.take_failed(now) {
+            if idle {
+                tracing::info!(error, "released feedback output after its stream failed");
+            } else {
+                tracing::warn!(
+                    error,
+                    "feedback output stream failed; dropped it for the next tone"
+                );
+            }
+            return;
+        }
+        if idle {
             self.playing_until = None;
             if self.sink.take().is_some() {
                 self.retry_at = now;
@@ -345,7 +383,7 @@ fn publish_player(
 }
 
 pub fn preload() -> Result<()> {
-    if DICTATION_PLAYER.get().is_some() {
+    if audio_output_disabled() || DICTATION_PLAYER.get().is_some() {
         return Ok(());
     }
     if LOADER_STARTED.swap(true, Ordering::AcqRel) {
@@ -373,12 +411,18 @@ pub fn preload() -> Result<()> {
             let mut start_tone = ProvisionalStart::default();
             let mut audition = Auditioning::default();
             loop {
-                let timeout = start_tone.wait(Instant::now(), OBSERVATION_INTERVAL);
-                let request = match receiver.recv_timeout(timeout) {
-                    Ok(request) => Some(request),
-                    Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
+                let request =
+                    match next_feedback_wait(Instant::now(), &start_tone, &output, &audition) {
+                        Some(timeout) => match receiver.recv_timeout(timeout) {
+                            Ok(request) => Some(request),
+                            Err(mpsc::RecvTimeoutError::Timeout) => None,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        },
+                        None => match receiver.recv() {
+                            Ok(request) => Some(request),
+                            Err(mpsc::RecvError) => break,
+                        },
+                    };
                 let received_at = Instant::now();
                 let timed_out = request.is_none();
                 let level = feedback_volume();
@@ -421,7 +465,7 @@ pub fn preload() -> Result<()> {
                         output.prepare(received_at);
                         None
                     }
-                    None => None,
+                    Some(Request::Refresh) | None => None,
                 };
                 if let Some((tone, percent)) = tone {
                     if let Some(sound) = sounds.get(sound_set(), tone) {
@@ -546,10 +590,13 @@ pub fn play_at(tone: Tone, percent: u8) {
         }
         _ => {}
     }
+    if audio_output_disabled() {
+        return;
+    }
     match tone {
         #[cfg(target_os = "macos")]
         Tone::Error if !sound_set().has_own_error() => play_system_sound(tone),
-        _ => enqueue(DICTATION_PLAYER.get(), Request::Play(tone, percent)),
+        _ => dispatch(Request::Play(tone, percent)),
     }
 }
 
@@ -572,19 +619,40 @@ pub enum SoundSet {
     Analog = 5,
     /// The team vote's winner (2026-10): one mechanical key's thock.
     Thock = 6,
+    /// Soft tone's rising start and a stop an octave under Soft tone's,
+    /// with Classic's cancel and error and no done sound. Listed and played
+    /// only while Labs › Rise and fall sounds is on; Classic plays instead.
+    RiseAndFall = 7,
 }
 
 impl SoundSet {
     /// In picker order, not the numeric order used by the playback worker.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Classic,
         Self::Signature,
         Self::Click,
         Self::Soft,
+        Self::RiseAndFall,
         Self::Wood,
         Self::Analog,
         Self::Thock,
     ];
+
+    /// Whether the sound picker lists it and dictation plays it: every set
+    /// but Rise and fall, which needs Labs › Rise and fall sounds.
+    pub fn available(self, rise_and_fall: bool) -> bool {
+        self != Self::RiseAndFall || rise_and_fall
+    }
+
+    /// The set that plays for a saved choice: Classic while the saved set
+    /// isn't available, keeping the choice for when it is.
+    pub fn playing(self, rise_and_fall: bool) -> Self {
+        if self.available(rise_and_fall) {
+            self
+        } else {
+            Self::Classic
+        }
+    }
 
     /// The English name Settings shows, translated where it is shown.
     pub fn name(self) -> &'static str {
@@ -596,6 +664,7 @@ impl SoundSet {
             Self::Wood => "Wood",
             Self::Analog => "Warm synth",
             Self::Thock => "Thock",
+            Self::RiseAndFall => "Rise and fall",
         }
     }
 
@@ -609,11 +678,12 @@ impl SoundSet {
             Self::Wood => "Soft marimba and hollow wood blocks",
             Self::Analog => "A mellow analogue synth",
             Self::Thock => "A deep, creamy keyboard key",
+            Self::RiseAndFall => "A rising start and a lower, falling stop",
         }
     }
 
-    /// Whether the set plays a sound for `cue`. Classic and Thock have no done
-    /// sound.
+    /// Whether the set plays a sound for `cue`. Classic, Thock and Rise and
+    /// fall have no done sound.
     #[cfg(test)]
     pub fn has(self, cue: Cue) -> bool {
         cue != Cue::Done || BUNDLED_SETS[self as usize].done.is_some()
@@ -678,14 +748,21 @@ pub fn set_sound_set(set: SoundSet) {
     SOUND_SET.store(set as u8, Ordering::Relaxed);
 }
 
+/// The saved set, or Classic while Labs › Rise and fall sounds is off and
+/// it saved Rise and fall.
 fn sound_set() -> SoundSet {
-    SoundSet::decode(SOUND_SET.load(Ordering::Relaxed))
+    SoundSet::decode(SOUND_SET.load(Ordering::Relaxed)).playing(crate::labs::rise_and_fall_sounds())
 }
 
-/// How long the current set's stop sound lasts, or zero while sounds are
-/// off. A dictation's release tail must not take it for speech.
+/// How long the current set's stop sound stays audible, or zero while sounds
+/// are off. A dictation's release tail must not take it for speech. Classic's
+/// file runs 428 ms, but its click is under -40 dBFS after about 100 ms;
+/// counting the silent decay kept a release tail from ever growing.
 pub fn stop_tone_length() -> Duration {
-    tone_length(BUNDLED_SETS[sound_set() as usize].stop)
+    if !sounds_enabled() {
+        return Duration::ZERO;
+    }
+    audible::length(BUNDLED_SETS[sound_set() as usize].stop)
 }
 
 /// How long the current set's start sound lasts, or zero while sounds are
@@ -711,12 +788,12 @@ fn tone_length(sound: &[u8]) -> Duration {
 /// Plays `what` of `set` in the picker, at the usual level or the default
 /// while feedback is off. It ends the audition still sounding, if any.
 pub fn audition(set: SoundSet, what: Audition) {
-    enqueue(DICTATION_PLAYER.get(), Request::Audition(set, what));
+    dispatch(Request::Audition(set, what));
 }
 
 /// Ends the audition still sounding, fading it out over [`RETRACT_FADE`].
 pub fn stop_audition() {
-    enqueue(DICTATION_PLAYER.get(), Request::StopAudition);
+    dispatch(Request::StopAudition);
 }
 
 /// The worker's view of the audition sounding, if any.
@@ -750,6 +827,10 @@ impl Auditioning {
         }
     }
 
+    fn release_deadline(&self) -> Option<Instant> {
+        self.while_off_until
+    }
+
     fn keep_output(&mut self, enabled: bool, now: Instant) -> bool {
         if enabled {
             self.while_off_until = None;
@@ -773,18 +854,6 @@ impl Auditioning {
             stopped.store(true, Ordering::Release);
         }
     }
-}
-
-/// One set's bundled files, in `resources/audio/sounds/<set>/`. A missing
-/// done tone stays silent, a missing error (macOS only) plays Basso, and a missing
-/// success plays the set's own stop sound.
-struct BundledSet {
-    start: &'static [u8],
-    stop: &'static [u8],
-    cancel: &'static [u8],
-    done: Option<&'static [u8]>,
-    error: Option<&'static [u8]>,
-    success: Option<&'static [u8]>,
 }
 
 macro_rules! bundled_sound {
@@ -815,61 +884,8 @@ macro_rules! synthesized_set {
     };
 }
 
-/// Indexed by the stable `SoundSet` discriminant, not its picker position.
-const BUNDLED_SETS: [BundledSet; 7] = [
-    synthesized_set!("signature"),
-    BundledSet {
-        start: bundled_sound!("classic", "start"),
-        stop: bundled_sound!("classic", "stop"),
-        cancel: bundled_sound!("classic", "cancel"),
-        done: None,
-        // macOS plays Basso; elsewhere Classic borrows Signature's error.
-        error: if cfg!(target_os = "macos") {
-            None
-        } else {
-            Some(bundled_sound!("signature", "error"))
-        },
-        success: None,
-    },
-    synthesized_set!("click"),
-    synthesized_set!("soft"),
-    synthesized_set!("wood"),
-    synthesized_set!("analog"),
-    // No done sound: the stop already says it (Kit, 2026-10-30).
-    BundledSet {
-        start: bundled_sound!("thock", "start"),
-        stop: bundled_sound!("thock", "stop"),
-        cancel: bundled_sound!("thock", "cancel"),
-        done: None,
-        error: Some(bundled_sound!("thock", "error")),
-        success: Some(bundled_sound!("thock", "success")),
-    },
-];
-
-/// One set, decoded.
-struct SetSounds {
-    start: SamplesBuffer,
-    stop: SamplesBuffer,
-    cancel: SamplesBuffer,
-    done: Option<SamplesBuffer>,
-    /// Played for failures; `None` plays macOS Basso.
-    error: Option<SamplesBuffer>,
-    success: Option<SamplesBuffer>,
-}
-
-impl SetSounds {
-    fn load(bundled: &BundledSet) -> Result<Self> {
-        let optional = |bytes: Option<&'static [u8]>| bytes.map(decode_wav).transpose();
-        Ok(Self {
-            start: decode_wav(bundled.start)?,
-            stop: decode_wav(bundled.stop)?,
-            cancel: decode_wav(bundled.cancel)?,
-            done: optional(bundled.done)?,
-            error: optional(bundled.error)?,
-            success: optional(bundled.success)?,
-        })
-    }
-}
+mod sets;
+use sets::{BUNDLED_SETS, SetSounds};
 
 mod onboarding;
 use onboarding::OnboardingSounds;
@@ -974,14 +990,14 @@ impl CaptureSounds {
 /// first, so modifiers pressed together for another shortcut stay silent.
 pub fn play_provisional_start() {
     if sounds_enabled() {
-        enqueue(DICTATION_PLAYER.get(), Request::ProvisionalStart);
+        dispatch(Request::ProvisionalStart);
     }
 }
 
 /// Withdraws a provisional start tone: drops it before it sounds, or fades it
 /// out over [`RETRACT_FADE`]. Has no effect on a tone that already finished.
 pub fn retract_start() {
-    enqueue(DICTATION_PLAYER.get(), Request::RetractStart);
+    dispatch(Request::RetractStart);
 }
 
 /// Opens the output ahead of a tone expected soon, without playing anything.
@@ -989,7 +1005,13 @@ pub fn retract_start() {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 pub fn prepare() {
     if sounds_enabled() {
-        enqueue(DICTATION_PLAYER.get(), Request::Prepare);
+        dispatch(Request::Prepare);
+    }
+}
+
+fn dispatch(request: Request) {
+    if !audio_output_disabled() {
+        enqueue(DICTATION_PLAYER.get(), request);
     }
 }
 
@@ -1005,6 +1027,7 @@ fn enqueue(player: Option<&SyncSender<Request>>, request: Request) {
 pub(crate) const CHORD_GRACE: Duration = Duration::from_millis(40);
 /// How quickly a retracted start tone fades out instead of clicking off.
 const RETRACT_FADE: Duration = Duration::from_millis(20);
+#[cfg(test)]
 const OBSERVATION_INTERVAL: Duration = Duration::from_millis(250);
 /// The output buffer, about 10 ms at 48 kHz. Rodio's default 50 ms buffer adds
 /// that much again to every tone.
@@ -1018,13 +1041,40 @@ struct ProvisionalStart {
     sounding: Option<Arc<AtomicBool>>,
 }
 
+/// Earliest wait before the feedback worker needs to wake on its own.
+/// Returns `None` when no provisional tone, audition, or open audio stream is
+/// active, so the thread blocks in `recv()` with zero idle wakeups.
+fn next_feedback_wait<S>(
+    now: Instant,
+    start_tone: &ProvisionalStart,
+    output: &FeedbackOutput<S>,
+    audition: &Auditioning,
+) -> Option<Duration> {
+    let earliest = [
+        start_tone.due(),
+        output.idle_deadline(now),
+        audition.release_deadline(),
+    ]
+    .into_iter()
+    .flatten()
+    .min()?;
+    Some(earliest.saturating_duration_since(now))
+}
+
 impl ProvisionalStart {
     fn request(&mut self, at: Instant) {
         self.retract();
         self.due = Some(at + CHORD_GRACE);
     }
 
-    /// How long the worker may block before the pending tone is due.
+    /// Earliest deadline at which the worker must wake for a pending tone,
+    /// audition release, or open output idle grace; `None` at rest so the
+    /// thread blocks with zero wakeups.
+    fn due(&self) -> Option<Instant> {
+        self.due
+    }
+
+    #[cfg(test)]
     fn wait(&self, now: Instant, observation: Duration) -> Duration {
         self.due
             .map_or(observation, |due| due.saturating_duration_since(now))
@@ -1114,107 +1164,6 @@ impl<S: Source> Source for Retractable<S> {
     }
 }
 
-/// Whether a stream error leaves the output unusable. An underrun or overrun
-/// is a glitch on a stream that keeps running. A default-output change is only
-/// safe on macOS, where cpal reports `DeviceChanged` after the default-output
-/// unit has already rerouted the stream. On Windows Hex opens one of the
-/// listed devices, never the default-output handle, so a default change never
-/// invalidates this stream; a removed device arrives as `DeviceNotAvailable`
-/// and drops the sink for a cold reopen at the next tone. Other kinds are
-/// treated as an output that may no longer work, at the same cost.
-fn stream_error_is_fatal(kind: rodio::cpal::ErrorKind) -> bool {
-    !matches!(
-        kind,
-        rodio::cpal::ErrorKind::Xrun | rodio::cpal::ErrorKind::DeviceChanged
-    )
-}
-
-/// The stream error callback. It may run on a CoreAudio thread, so it only
-/// flips `failed` on a fatal error: no logging, allocation, or locks. The
-/// playback worker reads the flag, drops the sink, and logs once from its own
-/// thread.
-fn fatal_error_callback(
-    failed: Arc<AtomicBool>,
-) -> impl FnMut(rodio::cpal::Error) + Send + 'static {
-    move |error: rodio::cpal::Error| {
-        if stream_error_is_fatal(error.kind()) {
-            failed.store(true, Ordering::Release);
-        }
-    }
-}
-
-/// Tones open the resolved default output or another listed output, never
-/// cpal's default handle: the handle's default-device monitor leaves Windows
-/// thread-pool threads STA, which later fails every default-handle activation
-/// in the process (`audio::default_endpoint`), including during the Bluetooth
-/// churn that opens this path.
-#[cfg(target_os = "windows")]
-fn open_output() -> Result<Opened<MixerDeviceSink>> {
-    let mut last_error = eyre!("no audio output device is available");
-    for device in crate::audio::default_output_candidates() {
-        // A fresh flag per attempt keeps a late error from a failed open from
-        // closing a later sink.
-        let failed = Arc::new(AtomicBool::new(false));
-        match open_listed_output(device, failed) {
-            Ok(mut opened) => {
-                opened.sink.log_on_drop(false);
-                return Ok(opened);
-            }
-            Err(error) => {
-                tracing::debug!(%error, "a listed audio output would not open; trying the next");
-                last_error = error;
-            }
-        }
-    }
-    Err(last_error)
-}
-
-/// Opens one of cpal's output devices with the tone buffer and the sink's
-/// failure flag.
-#[cfg(target_os = "windows")]
-fn open_listed_output(
-    device: rodio::cpal::Device,
-    failed: Arc<AtomicBool>,
-) -> Result<Opened<MixerDeviceSink>> {
-    DeviceSinkBuilder::from_device(device)
-        .and_then(|builder| {
-            builder
-                .with_buffer_size(BufferSize::Fixed(OUTPUT_BUFFER_FRAMES))
-                .with_error_callback(fatal_error_callback(failed.clone()))
-                .open_stream()
-        })
-        .map(|sink| Opened { sink, failed })
-        .wrap_err("could not open the audio output")
-}
-
-#[cfg(not(target_os = "windows"))]
-fn open_output() -> Result<Opened<MixerDeviceSink>> {
-    let failed = Arc::new(AtomicBool::new(false));
-    let mut opened = DeviceSinkBuilder::from_default_device()
-        .and_then(|builder| {
-            builder
-                .with_buffer_size(BufferSize::Fixed(OUTPUT_BUFFER_FRAMES))
-                .with_error_callback(fatal_error_callback(failed.clone()))
-                .open_stream()
-                .map(|sink| Opened {
-                    sink,
-                    failed: failed.clone(),
-                })
-        })
-        // rodio's all-device fallback (`open_default_sink`) takes no error
-        // callback, so a sink opened there keeps rodio's default callback and
-        // never flags a failure.
-        .or_else(|_| {
-            DeviceSinkBuilder::open_default_sink().map(|sink| Opened {
-                sink,
-                failed: Arc::new(AtomicBool::new(false)),
-            })
-        })
-        .wrap_err("could not open the audio output")?;
-    opened.sink.log_on_drop(false);
-    Ok(opened)
-}
-
 /// Opening an output device that also records (a USB headset, a Mac VM's one
 /// sound device) makes macOS show its microphone prompt, so until Hex has
 /// asked for the microphone, tones stay silent on such a device.
@@ -1237,6 +1186,9 @@ const fn output_waits_for_microphone() -> bool {
 impl FeedbackOutput<MixerDeviceSink> {
     /// Opens the output and starts its idle grace without playing anything.
     fn prepare(&mut self, now: Instant) {
+        if audio_output_disabled() {
+            return;
+        }
         let opening = Instant::now();
         self.drop_failed(now);
         let cold = self.sink.is_none();
@@ -1283,6 +1235,9 @@ impl FeedbackOutput<MixerDeviceSink> {
 
 #[cfg(target_os = "macos")]
 fn play_system_sound(tone: Tone) {
+    if audio_output_disabled() {
+        return;
+    }
     let sound = match tone {
         Tone::Error => "Basso",
         _ => return,
@@ -1298,6 +1253,9 @@ fn play_system_sound(tone: Tone) {
 /// caller waits for it.
 #[cfg(target_os = "macos")]
 fn spawn_system_sound(sound: &str, level: f32) -> Option<std::process::Child> {
+    if audio_output_disabled() {
+        return None;
+    }
     let volume = level.to_string();
     Command::new("/usr/bin/afplay")
         .args([
@@ -1447,7 +1405,11 @@ fn decode(bytes: &'static [u8]) -> Result<SamplesBuffer> {
 
 #[cfg(test)]
 mod tests {
+    use super::output::{StreamFault, open_output_device, stream_error_is_fatal};
     use super::*;
+    #[cfg(target_os = "macos")]
+    use rodio::DeviceSinkBuilder;
+    use rodio::cpal::BufferSize;
 
     impl<S> FeedbackOutput<S> {
         fn is_open(&self) -> bool {
@@ -1459,22 +1421,28 @@ mod tests {
     fn opened<S>(sink: S) -> Opened<S> {
         Opened {
             sink,
-            failed: Arc::new(AtomicBool::new(false)),
+            failed: Arc::new(StreamFault::default()),
         }
     }
 
     /// Every bundled sound of `set` with the longest it may run. The
-    /// classic sounds keep their original lengths.
+    /// classic sounds keep their original lengths, Rise and fall's cancel
+    /// among them.
     fn bundled(set: SoundSet) -> Vec<(&'static str, &'static [u8], Duration)> {
         let bundled = &BUNDLED_SETS[set as usize];
         let classic = set == SoundSet::Classic;
         let budget = |synthesized: u64, classic_ms: u64| {
             Duration::from_millis(if classic { classic_ms } else { synthesized })
         };
+        let cancel = if set == SoundSet::RiseAndFall {
+            Duration::from_millis(2_100)
+        } else {
+            budget(250, 2_100)
+        };
         let mut sounds = vec![
             ("start", bundled.start, budget(130, 300)),
             ("stop", bundled.stop, budget(250, 450)),
-            ("cancel", bundled.cancel, budget(250, 2_100)),
+            ("cancel", bundled.cancel, cancel),
         ];
         let optional = [
             ("done", bundled.done, budget(350, 0)),
@@ -1500,8 +1468,8 @@ mod tests {
         Duration::from_secs_f64((first / channels) as f64 / f64::from(rate))
     }
 
-    /// Every start sounds at once. The classic stop keeps its original soft
-    /// onset.
+    /// Every start sounds at once. The classic stop and cancel keep their
+    /// original soft onsets, and Rise and fall plays Classic's cancel.
     #[test]
     fn bundled_sounds_are_short_and_sound_immediately() {
         for set in SoundSet::ALL {
@@ -1512,7 +1480,12 @@ mod tests {
                     length <= budget,
                     "{set:?} {name} runs {length:?}, over {budget:?}"
                 );
-                if set == SoundSet::Classic && name != "start" {
+                let classic_sound = match set {
+                    SoundSet::Classic => name != "start",
+                    SoundSet::RiseAndFall => name == "cancel",
+                    _ => false,
+                };
+                if classic_sound {
                     continue;
                 }
                 let silence = leading_silence(sound);
@@ -1526,12 +1499,57 @@ mod tests {
 
     #[test]
     fn every_set_but_classic_has_every_sound() {
+        let classic_like = [SoundSet::Classic, SoundSet::RiseAndFall];
         for set in SoundSet::ALL {
             let bundled = &BUNDLED_SETS[set as usize];
             let own = bundled.error.is_some() && bundled.success.is_some();
-            assert_eq!(own, set != SoundSet::Classic, "{set:?}");
-            let done = ![SoundSet::Classic, SoundSet::Thock].contains(&set);
+            assert_eq!(own, !classic_like.contains(&set), "{set:?}");
+            let done = ![SoundSet::Classic, SoundSet::Thock, SoundSet::RiseAndFall].contains(&set);
             assert_eq!(bundled.done.is_some(), done, "{set:?}");
+        }
+        // Rise and fall plays Soft tone's start and Classic's cancel and error.
+        let rise = &BUNDLED_SETS[SoundSet::RiseAndFall as usize];
+        let soft = &BUNDLED_SETS[SoundSet::Soft as usize];
+        let classic = &BUNDLED_SETS[SoundSet::Classic as usize];
+        assert_eq!(rise.start, soft.start);
+        assert_eq!(rise.cancel, classic.cancel);
+        assert_eq!(rise.error, classic.error);
+        assert_ne!(rise.stop, soft.stop);
+    }
+
+    /// A release tail waits out only the audible part of the stop tone, so
+    /// speech carried past the release can still grow it. Classic's file
+    /// runs 428 ms, but its click is over by about 100 ms.
+    #[test]
+    fn stop_tones_count_only_their_audible_part() {
+        for set in SoundSet::ALL {
+            let stop = BUNDLED_SETS[set as usize].stop;
+            let audible = audible::length(stop);
+            assert!(!audible.is_zero(), "{set:?}");
+            let reader = hound::WavReader::new(std::io::Cursor::new(stop)).unwrap();
+            let file = Duration::from_secs_f64(
+                f64::from(reader.duration()) / f64::from(reader.spec().sample_rate),
+            );
+            assert!(audible <= file + Duration::from_millis(10), "{set:?}");
+        }
+        let classic = audible::length(BUNDLED_SETS[SoundSet::Classic as usize].stop);
+        assert!(
+            classic <= Duration::from_millis(150),
+            "Classic's stop counts as {classic:?}"
+        );
+    }
+
+    /// Rise and fall is listed and plays only with its lab on; a saved
+    /// choice of it plays Classic meanwhile and is kept.
+    #[test]
+    fn rise_and_fall_needs_its_lab() {
+        for set in SoundSet::ALL {
+            assert!(set.available(true), "{set:?}");
+            assert_eq!(set.playing(true), set);
+            let off = set != SoundSet::RiseAndFall;
+            assert_eq!(set.available(false), off, "{set:?}");
+            let plays = if off { set } else { SoundSet::Classic };
+            assert_eq!(set.playing(false), plays);
         }
     }
 
@@ -1678,6 +1696,7 @@ mod tests {
             (0, "signature"),
             (2, "click"),
             (3, "soft"),
+            (7, "rise_and_fall"),
             (4, "wood"),
             (5, "analog"),
             (6, "thock"),
@@ -1858,11 +1877,11 @@ mod tests {
         }
         let live = Cell::new(0);
         let opens = Cell::new(0);
-        let flags: RefCell<Vec<Arc<AtomicBool>>> = RefCell::new(Vec::new());
+        let flags: RefCell<Vec<Arc<StreamFault>>> = RefCell::new(Vec::new());
         let open = || {
             live.set(live.get() + 1);
             opens.set(opens.get() + 1);
-            let failed = Arc::new(AtomicBool::new(false));
+            let failed = Arc::new(StreamFault::default());
             flags.borrow_mut().push(failed.clone());
             Ok(Opened {
                 sink: Sink(&live),
@@ -1876,24 +1895,24 @@ mod tests {
 
         // The audio callback set the open sink's flag. A tone arriving before
         // the next idle observation drops that sink and reopens at once.
-        flags.borrow()[0].store(true, Ordering::Release);
+        flags.borrow()[0].record(rodio::cpal::ErrorKind::DeviceNotAvailable);
         output.open_for_tone(now, 0, open).unwrap();
         assert_eq!((opens.get(), live.get()), (2, 1));
         assert_eq!(output.playing_until, None);
         assert!(
-            !flags.borrow()[0].load(Ordering::Acquire),
+            !flags.borrow()[0].is_set(),
             "the dropped sink's flag is cleared"
         );
 
         // A stale error from the dropped sink cannot close the newer one.
         output.mark_playing(now, Duration::from_secs(1));
-        flags.borrow()[0].store(true, Ordering::Release);
+        flags.borrow()[0].record(rodio::cpal::ErrorKind::DeviceNotAvailable);
         output.release_when_idle(true, now);
         assert!(output.is_open());
 
         // The new sink's own error is noticed on the next idle observation,
         // even without a tone.
-        flags.borrow()[1].store(true, Ordering::Release);
+        flags.borrow()[1].record(rodio::cpal::ErrorKind::DeviceNotAvailable);
         output.release_when_idle(true, now);
         assert!(!output.is_open());
         assert_eq!(live.get(), 0);
@@ -1901,6 +1920,33 @@ mod tests {
         // The next tone opens again.
         output.open_for_tone(now, 0, open).unwrap();
         assert_eq!((opens.get(), live.get()), (3, 1));
+    }
+
+    /// A stream that failed while idle is released at the idle deadline and
+    /// the next tone opens a fresh output.
+    #[test]
+    fn a_stream_that_failed_while_idle_is_released_at_the_idle_deadline() {
+        let fault = Arc::new(StreamFault::default());
+        let mut output = FeedbackOutput::new();
+        let now = Instant::now();
+        output
+            .open_for_tone(now, 0, || {
+                Ok(Opened {
+                    sink: (),
+                    failed: fault.clone(),
+                })
+            })
+            .unwrap();
+        output.mark_playing(now, Duration::ZERO);
+        fault.record(rodio::cpal::ErrorKind::StreamInvalidated);
+        output.release_when_idle(true, now + IDLE_RELEASE_GRACE);
+        assert!(!output.is_open());
+        assert!(!fault.is_set());
+        assert_eq!(output.playing_until, None);
+        output
+            .open_for_tone(now + IDLE_RELEASE_GRACE, 0, || Ok(opened(())))
+            .unwrap();
+        assert!(output.is_open());
     }
 
     #[test]
@@ -2055,7 +2101,7 @@ mod tests {
                 .map(|description| description.name().to_owned());
         eprintln!("default output: {device:?}");
         let start = decode_wav(BUNDLED_SETS[SoundSet::Signature as usize].start).unwrap();
-        let open = || open_output().unwrap();
+        let open = || open_output_device().unwrap();
         let measure = |sink: &mut Option<Opened<MixerDeviceSink>>, label: &str| {
             let requested = Instant::now();
             let sink = sink.get_or_insert_with(open);
@@ -2293,5 +2339,62 @@ mod tests {
                 .to_string(),
             "could not open the audio output"
         );
+    }
+
+    #[test]
+    fn playback_and_system_sounds_are_silent_no_ops_in_tests() {
+        assert!(audio_output_disabled());
+        preload().unwrap();
+        assert!(
+            DICTATION_PLAYER.get().is_none(),
+            "preload never starts the audio worker under #[cfg(test)]"
+        );
+        assert!(
+            open_output().is_err(),
+            "open_output never opens an audio device under #[cfg(test)]"
+        );
+
+        let mut output = FeedbackOutput::<MixerDeviceSink>::new();
+        output.prepare(Instant::now());
+        assert!(!output.is_open());
+
+        set_enabled(true);
+        set_volume(1.0);
+        set_sound_set(SoundSet::Classic);
+        *LAST_STOP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+
+        play(Tone::Error);
+        play(Tone::DictationStart);
+        play_at(
+            Tone::Onboarding(OnboardingTone::Key(KeySoundStyle::Clack, 0)),
+            80,
+        );
+        audition(SoundSet::Signature, Audition::Dictation);
+        stop_audition();
+        play_provisional_start();
+        retract_start();
+        prepare();
+        play(Tone::DictationStop);
+        assert!(
+            LAST_STOP
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some(),
+            "in-memory stop timing updates still run while audio output is disabled"
+        );
+        assert!(DICTATION_PLAYER.get().is_none());
+
+        #[cfg(target_os = "macos")]
+        {
+            play_system_sound(Tone::Error);
+            assert!(
+                spawn_system_sound("Basso", 1.0).is_none(),
+                "spawn_system_sound never spawns afplay under #[cfg(test)]"
+            );
+        }
+
+        *LAST_STOP.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        set_volume(DEFAULT_VOLUME);
+        set_sound_set(SoundSet::default());
     }
 }

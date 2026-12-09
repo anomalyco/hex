@@ -11,11 +11,7 @@ impl Feature {
             Self::VoiceFilter => "Voice Filter",
             Self::LiveText => "Live text",
             Self::FasterLiveText => "Faster live text",
-            Self::FailureNotices => "Failure notices",
             Self::LiveTyping => "Live typing",
-            Self::LiveChapters => "Live chapters",
-            Self::ScreenVocabulary => "Words on screen",
-            Self::LearnFromCorrections => "Learn from corrections",
             Self::TerminalPaste => "Terminal paste",
             Self::KeyboardModelSwitching => "Switch model with keyboard language",
             Self::ModelSwitchShortcut => "Model switch shortcut",
@@ -32,8 +28,6 @@ impl Feature {
             Self::CleanUpWithAppleIntelligence => "Clean up with Apple Intelligence",
             Self::NeutralVoice => "Neutral voice",
             Self::PromptRewrite => "Rewrite as a prompt",
-            Self::CleanupTagger => "Clean up what I say",
-            Self::CleanupTaggerV2 => "Clean up what I say v2",
             Self::SecondDictationShortcut => "Second dictation shortcut",
             Self::TerminalPasteShortcut => "Terminal paste shortcut",
             Self::SmartSpacing => "Smart spacing",
@@ -66,8 +60,6 @@ impl Feature {
             Self::AnnotatePointerScreen => "Record the screen under the pointer",
             Self::Screenshots => "Screenshots",
             Self::AnnotateReplay => "Annotate last 15 seconds",
-            Self::MeetingImport => "Import audio",
-            Self::TranscriptEdits => "Delete transcript lines",
             Self::CapsLockDictation => "Caps Lock dictation",
             Self::OpenCodeInWsl => "OpenCode in WSL",
             Self::ApiProcessing => "Process API transcripts",
@@ -76,7 +68,6 @@ impl Feature {
             Self::MoreDictationShortcuts => "More dictation shortcuts",
             Self::PauseMenu => "Pause from menu bar",
             Self::CalendarMenu => "Upcoming meetings in menu bar",
-            Self::CalendarSelectAll => "Select all calendars",
             Self::VoicePrompt => "Rewrite by voice",
             Self::CursorContext => "Rewrite reads nearby text",
             Self::CopyCaptureZip => "Copy a capture as one file",
@@ -102,19 +93,28 @@ impl Feature {
             Self::IndicatorFollowsMouse => "Indicator follows mouse",
             Self::VoiceIsolation => "Voice isolation",
             Self::StopAnyCallRecording => "Stop every call recording when the call ends",
+            Self::MeetingApiStatus => "Meeting status in the API",
             Self::ClipboardPhrase => "Clipboard phrase",
             Self::MeetingMicrophoneMute => "Mute the microphone while recording",
-            Self::ConfirmLongCancels => "Confirm long cancels",
-            Self::MeetingIndicatorDisplay => "Indicator on any display",
             Self::MeetingAudioSource => "Choose meeting audio",
             Self::MiddleMouseDictation => "Middle mouse dictation",
-            Self::MeetingSpeakerNames => "Speaker names",
             Self::ScreenshotAutoClose => "Auto-close screenshot cards",
             Self::HideMeetingMenuBarTimer => "Hide meeting timer in menu bar",
             Self::DictationMenu => "Dictate from menu bar",
             Self::LiquidGlassHud => "Liquid Glass HUD",
             Self::VoiceRemote => "Voice remote",
             Self::MeetingRadar => "Meeting radar",
+            Self::MeetingShortcut => "Meeting shortcut",
+            Self::UnifiedCapture => "Unified capture",
+            Self::ClassicIndicator => "Classic indicator",
+            Self::RiseAndFallSounds => "Rise and fall sounds",
+            Self::MeetAppSpeakerNames => "Google Meet speaker names",
+            Self::KeepBluetoothMicWarm => "Keep Bluetooth microphone warm",
+            Self::AirPodsDirectCapture => "AirPods direct microphone",
+            Self::AirpodsStereo => "Keep AirPods in stereo",
+            Self::MeetingLifecycleEvents => "Meeting events for other apps",
+            Self::HorizonTyping => "Type into Omnissa Horizon",
+            Self::CohereSpellings => "Vocabulary for Cohere 2",
         }
     }
 
@@ -128,18 +128,8 @@ impl Feature {
             Self::FasterLiveText => {
                 "Show live words sooner, and paste text from the same shorter lookahead, at a little more GPU work"
             }
-            Self::FailureNotices => {
-                "When a dictation fails, show the reason next to the small recording indicator (Dictation HUD)"
-            }
             Self::LiveTyping => {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"
-            }
-            Self::LiveChapters => "Split a meeting's text into chapters while it records",
-            Self::ScreenVocabulary => {
-                "Names in the window you're dictating into help Hex spell them. Never saved"
-            }
-            Self::LearnFromCorrections => {
-                "When you fix a name in text Hex just pasted, Hex adds the corrected spelling to Vocabulary. It watches only that field, for up to 5 minutes, and never sends it anywhere."
             }
             Self::TerminalPaste => "Paste with Ctrl+Shift+V so terminals accept it",
             Self::KeyboardModelSwitching => {
@@ -156,7 +146,7 @@ impl Feature {
                 "Other apps see your dictation key too, so it can also be push-to-talk in apps like Discord"
             }
             Self::UnloadIdle => {
-                "Frees the speech model's memory after a while unused; the next dictation reloads it"
+                "Frees the speech model's memory after a while unused. The next dictation reloads it."
             }
             Self::KeepMicrophoneOpen => {
                 "With Turn off the mic when not dictating on, the microphone stays open for a while after each dictation, so the next one starts at once"
@@ -183,12 +173,6 @@ impl Feature {
             Self::PromptRewrite => {
                 "Turn dictations in chosen modes into a short prompt for coding agents on this Mac: the goal first, then constraints, done when, and open questions as lists"
             }
-            Self::CleanupTagger => {
-                "Remove ums, repeats, and things you correct out loud from English dictations, with a small model on this Mac that never adds a word"
-            }
-            Self::CleanupTaggerV2 => {
-                "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer"
-            }
             Self::SecondDictationShortcut => {
                 "Another shortcut that dictates like the main one, such as a key on an external keyboard"
             }
@@ -206,7 +190,7 @@ impl Feature {
                 "Tell left and right Option, Command, Shift, and Control apart, so Right Command + Right Option doesn't trigger from the left keys"
             }
             Self::TapOrHold => {
-                "In Toggle mode, hold the shortcut to dictate until you let go; a short tap still starts and stops"
+                "In Toggle mode, hold the shortcut to dictate until you let go. A short tap still starts and stops."
             }
             Self::DoubleTapModifiers => {
                 "In Double-tap mode, tap a shortcut made only of Option, Command, Shift, Control, or Globe, with no letter or number key, twice to dictate"
@@ -248,17 +232,17 @@ impl Feature {
                 "Show only downloaded speech models in the list, with the space they take"
             }
             Self::SectionKeyAlone => {
-                "Use the key left of 1 on ISO keyboards, § or a dead key such as ^, alone as a shortcut; Hex takes it from every app while it's bound"
+                "Use the key left of 1 on ISO keyboards, § or a dead key such as ^, alone as a shortcut. Hex takes it from every app while it's bound."
             }
             Self::MicrophoneKeyAlone => {
-                "Use the mic key in F5's spot on Mac laptops as a shortcut; once set, only Hex gets it"
+                "Use the mic key in F5's spot on Mac laptops as a shortcut. Once set, only Hex gets it."
             }
             Self::KeepRecordings => {
                 "Keep the audio of your dictations in History, so you can turn them into text again with another speech model"
             }
             Self::Appearance => "Use light or dark for the main window instead of the system's",
             Self::HideMenuBarIcon => {
-                "Hide Hex's icon from the menu bar. Shortcuts keep working; open Hex again from Finder or Spotlight for Settings"
+                "Hide Hex's icon from the menu bar. Shortcuts keep working. Open Hex again from Finder or Spotlight for Settings."
             }
             Self::GnomeClipboardRestore => {
                 "Put back what you copied before a dictation, through XWayland. Works only while XWayland is already running"
@@ -273,7 +257,7 @@ impl Feature {
                 "On GNOME, float the recording offer and the small recording indicator over your call. Works only while XWayland is already running"
             }
             Self::GnomeAnnotate => {
-                "On GNOME, show Annotate's recording controls and drawing over your screen. Works only while XWayland is already running; Esc can't stop drawing there, so use the pen button or let go of the Annotate key"
+                "On GNOME, show Annotate's recording controls and drawing over your screen. Works only while XWayland is already running. Esc can't stop drawing there, so use the pen button or let go of the Annotate key."
             }
             Self::AnnotatePointerScreen => {
                 "On Wayland, a capture records the monitor you point at, and each monitor remembers its own screen"
@@ -283,12 +267,6 @@ impl Feature {
             }
             Self::AnnotateReplay => {
                 "Save the last 15 seconds of your screen. macOS shows the screen-recording dot the whole time it's on"
-            }
-            Self::MeetingImport => {
-                "Add an audio file to Meetings and turn it into text on this Mac"
-            }
-            Self::TranscriptEdits => {
-                "Select lines in a saved meeting transcript and delete them. Summaries, copies, and the Markdown file use what's left"
             }
             Self::CapsLockDictation => {
                 "Press Caps Lock to start dictating and again to finish. Hex keeps Caps Lock off and uses its light while it records and writes the text"
@@ -312,13 +290,10 @@ impl Feature {
                 "Add Pause Hex to the menu bar. While paused, Hex ignores its shortcuts so other apps get the keys"
             }
             Self::CalendarMenu => {
-                "Show your next calendar meetings in the menu bar menu. Choosing one with a call link opens it; that click doesn't start a recording."
-            }
-            Self::CalendarSelectAll => {
-                "Adds a button to the Calendars row to include or leave out every calendar at once."
+                "Show your next calendar meetings in the menu bar menu. Choosing one with a call link opens it. That click doesn't start a recording."
             }
             Self::VoicePrompt => {
-                "Say \"rewrite this\" and then what you want; Hex redoes the text with the mode's AI model"
+                "Say \"rewrite this\" and then what you want. Hex redoes the text with the mode's AI model."
             }
             Self::CursorContext => {
                 "Rewrite uses the text around the cursor to spell names and terms right and fit where it pastes."
@@ -330,19 +305,16 @@ impl Feature {
                 "Press Return after a dictation is pasted, so the message sends itself"
             }
             Self::CopyDictationAudio => {
-                "Copy a kept dictation's audio as a file from History, the menu bar, or the tray; needs Keep recordings"
+                "Copy a kept dictation's audio as a file from History, the menu bar, or the tray. Needs Keep recordings."
             }
             Self::StopPhrase => {
-                "Say a phrase to finish a hands-free dictation; the phrase isn't added to the text"
-            }
-            Self::ConfirmLongCancels => {
-                "After 10 seconds, cancelling a dictation takes two presses, so one slip keeps your words"
+                "Say a phrase to finish a hands-free dictation. The phrase isn't added to the text."
             }
             Self::HoldThroughKeys if cfg!(target_os = "windows") => {
-                "If a shortcut is made only of Ctrl, Alt, Shift, or the Windows key, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation; let go to finish"
+                "If a shortcut is made only of Ctrl, Alt, Shift, or the Windows key, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation. Let go to finish."
             }
             Self::HoldThroughKeys => {
-                "If a shortcut is made only of Option, Command, Shift, Control, or Globe, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation; let go to finish"
+                "If a shortcut is made only of Option, Command, Shift, Control, or Globe, with no letter or number key, pressing another key or clicking after the first second no longer ends the dictation. Let go to finish."
             }
             Self::ModesEditor => {
                 "Edit each mode's apps, corrections and OpenCode rewrite in a Modes pane"
@@ -354,7 +326,7 @@ impl Feature {
                 "Drop a WAV, MP3, AAC, M4A, MP4, MOV, AIFF, CAF, FLAC, OGG, Opus, WebM, or MKV file on the Hex window to save its transcript as a text file next to it"
             }
             Self::PasteLastPicker => {
-                "Tap Paste Last to paste the newest dictation or annotation; hold it to pick another"
+                "Tap Paste Last to paste the newest dictation or annotation. Hold it to pick another."
             }
             Self::VocabularyFiles => {
                 "Import terms from a CSV file in the Vocabulary sheet, or save the whole list as one"
@@ -399,23 +371,20 @@ impl Feature {
             Self::StopAnyCallRecording => {
                 "Also stop an offered, calendar, or by-hand call recording 30 s after its call app leaves the microphone, even with Stop when the call ends off"
             }
+            Self::MeetingApiStatus => {
+                "Apps that use Hex's local API can read a recording meeting's microphone and system audio levels, and how far its transcript has got"
+            }
             Self::ClipboardPhrase => {
                 "Say \"my clipboard\" while dictating and Hex pastes what you copied there, in quotes"
             }
             Self::MeetingMicrophoneMute => {
                 "Adds a mute button to meeting recordings. Hex keeps recording the call's audio but leaves out your microphone until you unmute."
             }
-            Self::MeetingIndicatorDisplay => {
-                "Drag the meeting recording indicator to another display and it stays there"
-            }
             Self::MeetingAudioSource => {
                 "Record one app or one output device in meetings instead of all computer audio"
             }
             Self::MiddleMouseDictation => {
                 "Hold the middle mouse button for half a second to start dictating hands-free, and again to finish. Escape cancels"
-            }
-            Self::MeetingSpeakerNames => {
-                "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts"
             }
             Self::ScreenshotAutoClose => {
                 "Close each screenshot card in the corner by itself after five seconds, unless your pointer is on it"
@@ -434,6 +403,37 @@ impl Feature {
             }
             Self::MeetingRadar => {
                 "Mute call audio to your ears while Hex keeps transcribing, and tap your shoulder when someone mentions your watched names or topics"
+            }
+            Self::MeetingShortcut => "Start or stop recording a meeting with a keyboard shortcut",
+            Self::UnifiedCapture => {
+                "One capture bar for screenshots and recordings, a finer crosshair, Shift to annotate, and a Trash target for cards"
+            }
+            Self::ClassicIndicator => {
+                "Show Hex's classic slim red recording bar instead of the dot indicator"
+            }
+            Self::RiseAndFallSounds => {
+                "Add Rise and fall to Sounds: a rising start and a lower, falling stop"
+            }
+            Self::MeetAppSpeakerNames => {
+                "Name remote speakers in calls you take in the installed Google Meet app, from who its window shows speaking"
+            }
+            Self::KeepBluetoothMicWarm => {
+                "Keep a Bluetooth headset's microphone open between dictations so recording starts right away. Headset audio stays in call quality while it's open."
+            }
+            Self::AirPodsDirectCapture => {
+                "Use your AirPods microphone directly over Bluetooth without switching headphones into call-quality audio."
+            }
+            Self::AirpodsStereo => {
+                "Keep supported AirPods in 48 kHz stereo with faster mic startup while dictating"
+            }
+            Self::MeetingLifecycleEvents => {
+                "Let apps on this computer see which meeting Hex is recording and when it starts, stops, or fails"
+            }
+            Self::HorizonTyping => {
+                "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard"
+            }
+            Self::CohereSpellings => {
+                "Cohere Transcribe 2 and 2 Nano write your vocabulary terms in place of their Misheard as spellings"
             }
         }
     }

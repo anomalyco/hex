@@ -2,6 +2,13 @@
 //! bar, in it, or out of the notch (`hud_placement`), from `NSScreen`'s
 //! metrics, and kept on every Space. The main thread's pump hands it the
 //! listener's events.
+//!
+//! A start's reveal needs no extra pre-paint here: the HUD's overlay prewarms
+//! and macOS keeps its panel, so Rune commits and draws the reveal frame into
+//! that retained panel at alpha zero before it orders the panel in
+//! (`show_fading` → `refresh_for_reveal_at`), and the first frame on screen
+//! is the current one. The pump only has to keep frames coming while
+//! [`DictationIndicatorUi::animating`] is true.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -47,26 +54,37 @@ pub(crate) fn pointer_screen(
                 && pointer.y <= frame.origin.y + frame.size.height
         })
         .or_else(|| NSScreen::mainScreen(mtm))?;
+    Some((
+        screen_metrics(&screen),
+        primary.frame().origin.y + primary.frame().size.height,
+        screen.backingScaleFactor(),
+        screen_number(&screen),
+    ))
+}
+
+fn screen_metrics(screen: &NSScreen) -> hud_placement::Screen {
     let rect = |r: NSRect| hud_placement::Rect {
         x: r.origin.x,
         y: r.origin.y,
         width: r.size.width,
         height: r.size.height,
     };
-    let metrics = hud_placement::Screen {
+    hud_placement::Screen {
         frame: rect(screen.frame()),
         visible: rect(screen.visibleFrame()),
         safe_top: screen.safeAreaInsets().top,
         aux_left: screen.auxiliaryTopLeftArea().size.width,
         aux_right: screen.auxiliaryTopRightArea().size.width,
         bar: NSStatusBar::systemStatusBar().thickness(),
-    };
-    Some((
-        metrics,
-        primary.frame().origin.y + primary.frame().size.height,
-        screen.backingScaleFactor(),
-        screen_number(&screen),
-    ))
+    }
+}
+
+/// Metrics for the display whose `NSScreenNumber` (`CGDirectDisplayID`) is `id`.
+pub(crate) fn screen_by_id(mtm: MainThreadMarker, id: u32) -> Option<hud_placement::Screen> {
+    NSScreen::screens(mtm)
+        .iter()
+        .find(|screen| screen_number(screen) == Some(id))
+        .map(|screen| screen_metrics(&screen))
 }
 
 /// The screen's `NSScreenNumber` (`CGDirectDisplayID`), the id Rune's
@@ -86,10 +104,7 @@ fn content(island_spread: f32) -> hud_placement::Content {
     let (width, height) = WINDOW;
     hud_placement::Content {
         window: (f64::from(width), f64::from(height)),
-        plate: (
-            f64::from(width) - 24.0,
-            f64::from(crate::rune_hud::dot_scope::PLATE_HEIGHT),
-        ),
+        plate: (f64::from(width) - 24.0, f64::from(super::plate_height())),
         island_spread: f64::from(island_spread),
     }
 }
@@ -195,8 +210,12 @@ pub(crate) struct DictationIndicatorUi {
     /// new window, with a new number, when it remakes the overlay.
     panel: Option<(u32, Retained<NSWindow>)>,
     /// This show's re-home attempts: a stranding gets a bounded few, and a
-    /// panel seen on the active Space or a hide starts the budget over.
+    /// panel seen on the active Space, a hide, or a new dictation starts the
+    /// budget over.
     rehome: rehome::Rehome,
+    /// A hide was sent for a finished HUD stranded on another Space, and
+    /// `shown` has not flipped yet: send it once.
+    hiding_stranded: bool,
 }
 
 impl DictationIndicatorUi {
@@ -205,17 +224,27 @@ impl DictationIndicatorUi {
             hud,
             panel: None,
             rehome: rehome::Rehome::default(),
+            hiding_stranded: false,
         }
     }
 
     pub(crate) fn handle(&mut self, event: HudEvent) {
+        if matches!(&event, HudEvent::Started) {
+            // Each dictation gets its own re-home attempts, even when a
+            // stranded HUD never got to hide since the last one (#3690).
+            self.rehome.started();
+            self.hiding_stranded = false;
+        }
         self.hud.send(event);
     }
 
     /// Whether the HUD wants the display's frames: the pump ticks every
-    /// frame only while it does.
+    /// frame only while it is both shown and animating.
     pub(crate) fn animating(&self) -> bool {
-        self.hud.animating.load(Ordering::Acquire)
+        super::wants_frame(
+            self.hud.animating.load(Ordering::Acquire),
+            self.hud.shown.load(Ordering::Acquire),
+        )
     }
 
     /// Keeps a showing HUD on the pointer's screen and the active Space, and
@@ -226,16 +255,20 @@ impl DictationIndicatorUi {
         if !shown {
             // Each show gets a fresh budget.
             self.rehome.hide();
-        } else if let Some(mtm) = MainThreadMarker::new() {
+            self.hiding_stranded = false;
+            return;
+        }
+        if let Some(mtm) = MainThreadMarker::new() {
             self.rehome_on_active_space(mtm);
         }
         if !animating {
             return;
         }
-        let pointer = crate::labs::liquid_glass_hud().then(|| {
-            let p = NSEvent::mouseLocation();
-            (p.x, p.y)
-        });
+        let pointer =
+            (crate::labs::liquid_glass_hud() && !crate::labs::classic_indicator()).then(|| {
+                let p = NSEvent::mouseLocation();
+                (p.x, p.y)
+            });
         self.hud.overlay.update_if(move |hud, _| {
             hud.sync_placement();
             hud.sync_pointer_hover(pointer)
@@ -313,8 +346,10 @@ impl DictationIndicatorUi {
     /// so an attempt is judged, and logged, only on a later tick: one that
     /// still finds the panel elsewhere after [`rehome::wait`] counts it and
     /// tries again with a longer wait, for at most [`rehome::MAX_REPAIRS`]
-    /// attempts, reset when the panel is seen on the active Space or the HUD
-    /// hides, so a repair that did not take cannot loop.
+    /// attempts, reset when the panel is seen on the active Space, the HUD
+    /// hides, or a dictation starts, so a repair that did not take cannot
+    /// loop. A finished HUD left stranded is hidden there
+    /// ([`Self::hide_if_stranded_and_done`]).
     fn rehome_on_active_space(&mut self, mtm: MainThreadMarker) {
         let Some((number, panel)) = self.panel(mtm) else {
             return;
@@ -360,6 +395,33 @@ impl DictationIndicatorUi {
         if decision.repair == rehome::Repair::Rehome {
             rehome_panel(&panel);
         }
+        self.hide_if_stranded_and_done(number, located);
+    }
+
+    /// Hides a HUD whose dictation ended while its panel is stuck on another
+    /// Space after every re-home failed. The HUD hides itself only from a
+    /// drawn frame, and a panel on a Space the user is not on draws none, so
+    /// it stayed "shown" there across later dictations, each of which then
+    /// reused the stuck panel instead of showing afresh (#2875, #3690). A
+    /// recording's HUD is left alone so its attempts can still land.
+    fn hide_if_stranded_and_done(&mut self, number: u32, located: rehome::Located) {
+        if self.hiding_stranded
+            || located != rehome::Located::Elsewhere
+            || !self.rehome.spent()
+            || self.hud.recording.load(Ordering::Acquire)
+        {
+            return;
+        }
+        self.hiding_stranded = true;
+        tracing::info!(
+            window = number,
+            "the dictation HUD finished on another Space; hiding it there"
+        );
+        self.hud.overlay.update_if(|hud, _| {
+            let shown = hud.is_shown();
+            hud.hide();
+            shown
+        });
     }
 }
 
@@ -451,6 +513,11 @@ impl Hud {
         else {
             return;
         };
+        let classic = crate::labs::classic_indicator();
+        if self.was_classic != classic {
+            self.was_classic = classic;
+            self.clear_placement();
+        }
         let tuning = self.model.tuning();
         if tuning.pretend_notch {
             metrics = metrics.pretending_notch();
@@ -458,9 +525,9 @@ impl Hud {
         let (width, height) = WINDOW;
         let content = content(tuning.island_spread);
         // Labs' notch indicator takes any shown position on a notched screen;
-        // Hidden and flat screens leave HUD Lab's placement standing.
+        // Classic indicator draws its own slim bar below the notch instead.
         let ears = hud_placement::notch_placement(
-            crate::labs::notch_indicator(),
+            !classic && crate::labs::notch_indicator(),
             self.position,
             &metrics,
             content,

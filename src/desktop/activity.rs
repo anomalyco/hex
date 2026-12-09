@@ -14,12 +14,24 @@ pub(crate) struct DesktopActivity {
 
 impl DesktopActivity {
     pub(crate) fn refresh(&mut self, reader: &mut EventReader) {
-        if let Err(error) = reader.refresh() {
-            tracing::warn!(%error, path = %reader.path().display(), "could not refresh desktop activity");
-            self.error = Some(error.to_string());
-            return;
+        self.refresh_changed(reader);
+    }
+
+    pub(crate) fn refresh_changed(&mut self, reader: &mut EventReader) -> bool {
+        match reader.refresh_changed() {
+            Ok(false) if self.error.is_none() => false,
+            Ok(_) => {
+                *self = Self::from_events(reader.events().iter().rev());
+                true
+            }
+            Err(error) => {
+                tracing::warn!(%error, path = %reader.path().display(), "could not refresh desktop activity");
+                let message = Some(error.to_string());
+                let changed = self.error != message;
+                self.error = message;
+                changed
+            }
         }
-        *self = Self::from_events(reader.events().iter().rev());
     }
 
     pub(crate) fn state_label(&self) -> Option<ListenerStatus> {

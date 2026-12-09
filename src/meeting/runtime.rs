@@ -3,23 +3,22 @@
 //! events drive, and the recording state the trays read. The macOS app runs
 //! the same controller and capsules from `macos_rune`.
 
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::{Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Instant;
 
 use color_eyre::Result;
 
 use crate::desktop::tray_menu::MeetingTray;
 use crate::meeting::MeetingRequest;
+use crate::meeting::active::mirror_event;
 use crate::meeting::watcher::{ControllerEvent, MeetingMenuState};
 use crate::rune_ui::{Destination, Ui};
 
 static REQUESTS: OnceLock<SyncSender<MeetingRequest>> = OnceLock::new();
 /// The app, whose clipboard the tray's copy writes.
 static APP: OnceLock<rune::AppHandle<Ui>> = OnceLock::new();
-static STATE: Mutex<MeetingMenuState> = Mutex::new(MeetingMenuState::Idle);
 
 /// The meeting controller and the thread that shows its events. Detection
 /// stays idle until the user turns Meetings on.
@@ -44,10 +43,11 @@ impl Meetings {
                     command_receiver,
                     request_receiver,
                 ) {
-                    tracing::error!(%error, "meeting controller stopped");
+                    let detail = format!("{error:#}");
+                    tracing::error!(error = %detail, "meeting controller stopped");
                     let _ = event_sender.send(ControllerEvent::Failed {
                         title: "Meeting detection stopped".into(),
-                        error: error.to_string(),
+                        error: detail,
                     });
                 }
             })?;
@@ -96,6 +96,7 @@ impl Meetings {
     /// recording keeps its audio and finishes its transcript at the next
     /// launch.
     pub(crate) fn join(self) {
+        crate::meeting::watcher::wake();
         if self.controller.join().is_err() {
             tracing::error!("meeting controller panicked");
         }
@@ -112,15 +113,14 @@ pub(crate) fn request(request: MeetingRequest) -> Result<(), String> {
         .get()
         .ok_or("meetings are not running")?
         .try_send(request)
-        .map_err(|error| format!("could not reach the meeting recorder: {error}"))
+        .map_err(|error| format!("could not reach the meeting recorder: {error}"))?;
+    crate::meeting::watcher::wake();
+    Ok(())
 }
 
 /// The recording state the tray shows.
 pub(crate) fn state() -> MeetingMenuState {
-    STATE
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clone()
+    crate::meeting::active::state()
 }
 
 /// The recorder as the tray shows it; `None` while Meetings is off.
@@ -136,7 +136,7 @@ pub(crate) fn tray_state() -> Option<MeetingTray> {
         MeetingMenuState::Starting { .. } => MeetingTray::Starting,
         MeetingMenuState::Recording { stopping: true, .. } => MeetingTray::Stopping,
         MeetingMenuState::Recording { .. } => MeetingTray::Recording,
-        MeetingMenuState::Transcribing => MeetingTray::Transcribing,
+        MeetingMenuState::Transcribing { .. } => MeetingTray::Transcribing,
     })
 }
 
@@ -164,7 +164,7 @@ fn offer_unshown(window: &rune::AppHandle<Ui>, reason: String) {
         );
     }
     window.update(move |ui, tx| {
-        crate::rune_ui::meeting_failed(ui, message);
+        crate::rune_ui::meeting_failed(ui, crate::rune_ui::MeetingFailureKind::Recording, message);
         crate::rune_ui::show(ui, Destination::Meetings(None), tx);
     });
     window.open();
@@ -172,10 +172,9 @@ fn offer_unshown(window: &rune::AppHandle<Ui>, reason: String) {
 
 /// Mirrors an event into the recording state and the window.
 fn follow(event: &ControllerEvent, window: &rune::AppHandle<Ui>) {
-    {
-        let mut state = STATE.lock().unwrap_or_else(|error| error.into_inner());
-        mirror(&mut state, event);
-    }
+    let before = state();
+    crate::meeting::finished_events::follow(&before, event);
+    mirror_event(event);
     match event {
         ControllerEvent::Finished(manifest) => {
             tracing::info!(id = %manifest.id, "meeting transcript ready");
@@ -184,10 +183,15 @@ fn follow(event: &ControllerEvent, window: &rune::AppHandle<Ui>) {
             tracing::info!(%id, "meeting had no speech; moved to the Trash");
         }
         ControllerEvent::Failed { title, error } => {
-            tracing::error!(%title, %error, "meeting failed");
+            let kind = if matches!(before, MeetingMenuState::Transcribing { .. }) {
+                crate::rune_ui::MeetingFailureKind::Transcription
+            } else {
+                crate::rune_ui::MeetingFailureKind::Recording
+            };
+            tracing::error!(%title, %error, ?kind, "meeting failed");
             let message = format!("{title}: {error}");
             window.update(move |ui, tx| {
-                crate::rune_ui::meeting_failed(ui, message);
+                crate::rune_ui::meeting_failed(ui, kind, message);
                 crate::rune_ui::show(ui, Destination::Meetings(None), tx);
             });
             window.open();
@@ -235,62 +239,16 @@ fn follow(event: &ControllerEvent, window: &rune::AppHandle<Ui>) {
     }
 }
 
-/// The recorder state the tray, the menu bar, and `hex status` read. The
-/// window's own notices go through [`follow`].
-fn mirror(state: &mut MeetingMenuState, event: &ControllerEvent) {
-    match event {
-        ControllerEvent::Starting(_) => *state = MeetingMenuState::Starting { stopping: false },
-        ControllerEvent::RecordingStarted { id, title, .. } => {
-            *state = MeetingMenuState::Recording {
-                started: Instant::now(),
-                id: id.clone(),
-                title: title.clone(),
-                chapters: Vec::new(),
-                warning: None,
-                stopping: false,
-            };
-        }
-        ControllerEvent::SourceWarning { warning } => state.source_warning(*warning),
-        ControllerEvent::Retitled { title } => {
-            if let MeetingMenuState::Recording { title: shown, .. } = state {
-                shown.clone_from(title);
-            }
-        }
-        ControllerEvent::Chapters(chapters) => {
-            if let MeetingMenuState::Recording {
-                chapters: shown, ..
-            } = state
-            {
-                shown.clone_from(chapters);
-            }
-        }
-        // The recorder holds this recording until it finishes transcribing;
-        // a recording still starting has no title to keep yet.
-        ControllerEvent::Stopping => state.stopping_requested(),
-        ControllerEvent::Transcribing => *state = MeetingMenuState::Transcribing,
-        ControllerEvent::Finished(_)
-        | ControllerEvent::Discarded(_)
-        | ControllerEvent::Failed { .. } => *state = MeetingMenuState::Idle,
-        ControllerEvent::Offer(..)
-        | ControllerEvent::OfferWithdrawn(_)
-        | ControllerEvent::Reminder { .. }
-        | ControllerEvent::ReminderWithdrawn { .. }
-        | ControllerEvent::CallEnded { .. }
-        | ControllerEvent::CallEndedWithdrawn
-        | ControllerEvent::ImportFailed { .. }
-        | ControllerEvent::TranscriptEditFailed { .. }
-        | ControllerEvent::NotesProgress(_)
-        | ControllerEvent::NotesFinished(_) => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::meeting::active::mirror;
+    use std::time::Instant;
 
     fn recorded(stopping: bool) -> MeetingMenuState {
         MeetingMenuState::Recording {
             started: Instant::now(),
+            started_at_ms: 1_700_000_000_000,
             id: "1700000000000".into(),
             title: "Design sync".into(),
             chapters: Vec::new(),
@@ -332,7 +290,7 @@ mod tests {
         mirror(&mut state, &ControllerEvent::Stopping);
         assert_eq!(state, MeetingMenuState::Starting { stopping: true });
         mirror(&mut state, &ControllerEvent::Transcribing);
-        assert_eq!(state, MeetingMenuState::Transcribing);
+        assert_eq!(state, MeetingMenuState::Transcribing { id: None });
         mirror(&mut state, &ControllerEvent::Finished(finished()));
         assert_eq!(state, MeetingMenuState::Idle);
 
@@ -348,7 +306,13 @@ mod tests {
             } if title == "Design sync"
         ));
         mirror(&mut state, &ControllerEvent::Transcribing);
-        assert_eq!(state, MeetingMenuState::Transcribing);
+        // The final pass still names the recording it came from.
+        assert_eq!(
+            state,
+            MeetingMenuState::Transcribing {
+                id: Some("1700000000000".into())
+            }
+        );
 
         // Every way the recorder finishes ends at Idle, where a new
         // recording can start.
@@ -372,8 +336,8 @@ mod tests {
         let mut state = MeetingMenuState::Idle;
         mirror(&mut state, &ControllerEvent::Stopping);
         assert_eq!(state, MeetingMenuState::Idle);
-        let mut state = MeetingMenuState::Transcribing;
+        let mut state = MeetingMenuState::Transcribing { id: None };
         mirror(&mut state, &ControllerEvent::Stopping);
-        assert_eq!(state, MeetingMenuState::Transcribing);
+        assert_eq!(state, MeetingMenuState::Transcribing { id: None });
     }
 }

@@ -66,7 +66,8 @@ fn unsupported(name: &str, env: &Environment<'_>) -> Option<ControlError> {
     {
         "belongs to a Labs feature that only dev builds have".to_owned()
     } else if let Some(feature) = Feature::for_settings_key(name)
-        && (name.starts_with("labs.") || name == "capture.replay_hotkey")
+        && (name.starts_with("labs.")
+            || matches!(name, "capture.replay_hotkey" | "meetings.hotkey"))
         && !(env.feature_on_os)(feature)
     {
         "belongs to a Labs feature this OS doesn't have".to_owned()
@@ -89,10 +90,15 @@ mod tests {
 
     fn capability(os: Os, name: &str) -> bool {
         match name {
-            "calendar" | "dock_icon" => os == Os::Macos,
+            "calendar"
+            | "dock_icon"
+            | "screen_vocabulary"
+            | "learn_from_corrections"
+            | "meeting_import" => os == Os::Macos,
+            "meeting_speaker_names" => os != Os::Linux,
             "meetings" | "keyboard_model_switching" => true,
             "fun" => os != Os::Windows,
-            "typed_text" => os == Os::Linux,
+            "typed_text" | "airpods_direct_capture" => os == Os::Linux,
             "app_model_switching" => os != Os::Linux,
             "listener_control" => os != Os::Macos,
             "share_shortcut" => os == Os::Windows,
@@ -166,7 +172,8 @@ mod tests {
                             );
                         }
                         for key in keys().filter(|key| {
-                            key.key.starts_with("labs.") || key.key == "capture.replay_hotkey"
+                            key.key.starts_with("labs.")
+                                || matches!(key.key, "capture.replay_hotkey" | "meetings.hotkey")
                         }) {
                             if let Some(feature) = Feature::for_settings_key(key.key)
                                 && (!features(feature) || !feature.audience().reaches(dev_build))

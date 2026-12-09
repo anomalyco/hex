@@ -4,70 +4,21 @@
 //   scrawl-helper mirror --out FILE.mov [--device ID] [--microphone UID --microphone-name NAME | --no-microphone]
 //                                                       live mirror window + native recording (JSON lines)
 //   scrawl-helper transcribe FILE [--locale ID]          SpeechAnalyzer transcript with word timings
-//   scrawl-helper transcribe-stream [--locale ID]        the same while recording: PCM on stdin, JSON lines (LiveTranscribe.swift)
 //   scrawl-helper speech-model [--install] [--locale ID] the speech model's status; install it (JSON lines)
 //   scrawl-helper frames MOVIE --out-dir DIR (--every MS | --at MS,MS…) [--max-edge PX]
 //   scrawl-helper audio MOVIE OUT.wav                   16 kHz mono PCM of every audio track, mixed
 //   scrawl-helper probe MOVIE                           duration and video size
 //   scrawl-helper shrink MOVIE --out FILE.mov|.mp4 [--max-edge PX] [--bitrate BPS | --quality 0-1]
 //                        [--fps N] [--from MS --to MS] [--progress]   HEVC copy, same timeline
-//   scrawl-helper export PLAN.json                      shareable .mp4: crop/camera, burned-in ink, audio (Export.swift)
+//   scrawl-helper trim MOVIE --out FILE.mp4 --from MS --to MS
+//   scrawl-helper mux MOVIE --out FILE.mp4 [--audio FILE --offset MS]…
 //   scrawl-helper permissions                           what Scrawl has been granted, as JSON
-//   scrawl-helper sck-probe [--watch SECONDS]           can this process capture with ScreenCaptureKit (ScreenProbe.swift)
-//   scrawl-helper qr TEXT                               half-block QR code for `scrawl link`
 //
 // Every timestamp in the output is integer milliseconds. Scrawl drives the long-running
 // `mirror` command over stdin (`stop`, `cancel`) and reads its events from stdout.
 
 import AppKit
-import CoreImage
 import Foundation
-
-func renderQR(_ message: String) -> String? {
-  guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
-  filter.setValue(Data(message.utf8), forKey: "inputMessage")
-  filter.setValue("L", forKey: "inputCorrectionLevel")
-  guard let image = filter.outputImage else { return nil }
-  let extent = image.extent.integral
-  let width = Int(extent.width)
-  let height = Int(extent.height)
-  guard width > 0, height > 0 else { return nil }
-  var pixels = [UInt8](repeating: 255, count: width * height * 4)
-  let context = CIContext(options: [.useSoftwareRenderer: true])
-  context.render(
-    image,
-    toBitmap: &pixels,
-    rowBytes: width * 4,
-    bounds: extent,
-    format: .RGBA8,
-    colorSpace: CGColorSpaceCreateDeviceRGB()
-  )
-  func isDark(_ x: Int, _ y: Int) -> Bool {
-    guard x >= 0, x < width, y >= 0, y < height else { return false }
-    // CIImage origin is bottom-left; flip y so top row renders first.
-    let flippedY = (height - 1) - y
-    return pixels[(flippedY * width + x) * 4] < 128
-  }
-  let pad = 1
-  var lines: [String] = []
-  var y = -pad
-  while y < height + pad {
-    var line = ""
-    for x in -pad ..< (width + pad) {
-      let top = isDark(x, y)
-      let bottom = (y + 1 < height + pad) ? isDark(x, y + 1) : false
-      switch (top, bottom) {
-      case (true, true): line.append("█")
-      case (true, false): line.append("▀")
-      case (false, true): line.append("▄")
-      case (false, false): line.append(" ")
-      }
-    }
-    lines.append(line)
-    y += 2
-  }
-  return lines.joined(separator: "\n")
-}
 
 func emit(_ object: Any) {
   guard let data = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys, .withoutEscapingSlashes]) else { return }
@@ -119,8 +70,6 @@ case "mirror":
 case "transcribe":
   guard arguments.count >= 2 else { fail("transcribe needs a file") }
   runAsync { emit(try await Transcriber.transcribe(URL(filePath: arguments[1]), preferred: option("--locale", in: arguments))) }
-case "transcribe-stream":
-  runAsync { try await LiveTranscriber.run(preferred: option("--locale", in: arguments)) }
 case "speech-model":
   let install = arguments.contains("--install")
   runAsync { await SpeechModel.run(install: install, preferred: option("--locale", in: arguments)) }
@@ -159,11 +108,7 @@ case "trim":
   runAsync {
     emit(try await Media.trim(movie: URL(filePath: arguments[1]), out: URL(filePath: out), fromMs: from, toMs: to))
   }
-case "export":
-  guard arguments.count >= 2 else { fail("export needs PLAN.json") }
-  runAsync { try await Exporter.run(plan: URL(filePath: arguments[1])) }
 case "mux":
-  // mux MOVIE --out FILE.mp4 [--audio FILE --offset MS]…
   guard arguments.count >= 2, let out = option("--out", in: arguments) else {
     fail("mux needs MOVIE --out FILE.mp4 [--audio FILE --offset MS]…")
   }
@@ -178,14 +123,6 @@ case "probe":
   runAsync { emit(try await Media.probe(URL(filePath: arguments[1]))) }
 case "permissions":
   emit(Permissions.statuses())
-case "sck-probe":
-  let watch = option("--watch", in: arguments).flatMap(Double.init)
-  runAsync { await ScreenProbe.run(watch: watch) }
-case "qr":
-  guard arguments.count >= 2, let qr = renderQR(arguments[1]) else {
-    fail("qr needs a text argument")
-  }
-  emit(["qr": qr])
 default:
-  fail("usage: scrawl-helper devices|mirror|transcribe|transcribe-stream|speech-model|frames|audio|probe|export|shrink|trim|mux|permissions|sck-probe|qr …")
+  fail("usage: scrawl-helper devices|mirror|transcribe|speech-model|frames|audio|probe|shrink|trim|mux|permissions …")
 }

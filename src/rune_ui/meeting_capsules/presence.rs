@@ -161,6 +161,7 @@ impl Capsule {
         timer: Option<offer::After>,
         tx: &mut Tx,
     ) {
+        self.deadlines = Default::default();
         self.state = State::from_kind(kind, false, timer);
         self.presentation = presentation;
         self.stage = Default::default();
@@ -245,6 +246,9 @@ impl Capsule {
             s.ghost = None;
             s.last = None;
             self.stage = Default::default();
+            self.live = Live::default();
+            self.waveform = None;
+            self.radar.clear();
             if let Some(hide) = &self.hide {
                 hide();
             }

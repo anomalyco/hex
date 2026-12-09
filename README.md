@@ -48,10 +48,9 @@ start with the model recommended for them. That model also serves meetings and
 Settings' picker offers more, among others:
 
 - Parakeet v3: 25 European languages, and it hears which one you speak
-- Cohere Transcribe: the fewest wrong words, in 14 languages; a big download
+- Cohere Transcribe 2: the fewest wrong words, in 14 languages, with auto-detect and word timing
 - Whisper large-v3-turbo: almost any language, and it reads your vocabulary
 - Qwen3-ASR 0.6B: Chinese and 29 more, and it reads your vocabulary
-- SenseVoice Small: Chinese, Japanese, Korean and English; a small download
 - Nemotron 3.5 ASR: writes while you talk, in 27 languages
 - Granite Speech 5.0: IBM's model, seven languages, with punctuation
 - one-language models: ivrit.ai Whisper for Hebrew, GigaAM v3 for Russian,

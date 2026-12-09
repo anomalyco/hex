@@ -25,11 +25,41 @@ static COMMITTED_REVISION: AtomicU64 = AtomicU64::new(0);
 
 /// Load provenance travels with a snapshot, but isn't a preference and never
 /// participates in settings equality or serialization.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct FileStamp {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(windows)]
+    created: u64,
+    #[cfg(unix)]
+    dev_ino: (u64, u64),
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    let metadata = fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::MetadataExt;
+    Some(FileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+        #[cfg(windows)]
+        created: metadata.creation_time(),
+        #[cfg(unix)]
+        dev_ino: (metadata.dev(), metadata.ino()),
+    })
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Source {
     pub(crate) revision: u64,
     path: Option<PathBuf>,
     writable: bool,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    file_stamp: Option<FileStamp>,
 }
 
 impl PartialEq for Source {
@@ -44,6 +74,8 @@ fn stamp(settings: &mut AppSettings, path: &Path, writable: bool, revision: &mut
         revision: *revision,
         path: Some(path.into()),
         writable,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        file_stamp: file_stamp(path),
     };
 }
 
@@ -69,6 +101,24 @@ impl LaunchNote {
 }
 
 impl AppSettings {
+    /// The saved Speech engine (`transcription_device`), read without
+    /// loading, normalizing, or writing anything else, for a command that
+    /// never loads settings (`hex model import`). Auto when unreadable.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn saved_transcription_device() -> super::TranscriptionDevice {
+        #[derive(Deserialize)]
+        struct File {
+            #[serde(default)]
+            transcription_device: super::TranscriptionDevice,
+        }
+        path()
+            .ok()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|data| serde_json::from_slice::<File>(&data).ok())
+            .map(|file| file.transcription_device)
+            .unwrap_or_default()
+    }
+
     /// Launch stays available even when the data folder itself cannot be
     /// resolved. Invalid settings are recovered by `load_from` in place.
     pub(crate) fn load_for_launch() -> LaunchLoad {
@@ -168,6 +218,7 @@ impl AppSettings {
         };
         crate::labs::apply(&settings.labs);
         super::chinese::apply_chinese_output(settings.chinese_script, settings.cjk_spacing);
+        super::dictation_defaults::apply_dictation_defaults(&settings);
         crate::dictation::vocabulary::apply(&settings.vocabulary, settings.vocabulary_boost);
         #[cfg(not(target_os = "macos"))]
         crate::transcription::local_transcriber::set_device(settings.transcription_device);
@@ -322,6 +373,13 @@ impl AppSettings {
         let Some(path) = self.source.path.as_deref() else {
             return Ok(None);
         };
+        if self.source.writable
+            && self.source.revision >= COMMITTED_REVISION.load(Ordering::Acquire)
+            && self.source.file_stamp.is_some()
+            && file_stamp(path) == self.source.file_stamp
+        {
+            return Ok(None);
+        }
         let (settings, issue) = Self::load_checked_from(path)?;
         if issue.is_none()
             && (!self.source.writable

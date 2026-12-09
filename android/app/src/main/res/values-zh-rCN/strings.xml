@@ -133,6 +133,8 @@
     <string name="settings_privacy_lab_words">你选择导入的文件中的词语。关闭后不再用于建议；点按“移除导入的词语”即可删除。</string>
     <string name="settings_privacy_lab_learned">你保留原样输入的词，会加入 Android 的个人词典，其他键盘也能读取。可在那里删除，或在 Hex 添加时轻点提示行删除；卸载 Hex 不会删除它们。</string>
     <string name="settings_privacy_updates"></string>
+    <string name="settings_privacy_speech_recognizer">开启实验室中的“供应用使用的语音识别器”后，当某个应用通过 Android 语音识别器请求 Hex 时，Hex 会在这台手机上听写，并把文字交给该应用，由它按自己的政策处理。Hex 不保存录音或副本。</string>
+    <string name="settings_privacy_speech_requests">开启实验室中的“响应应用的语音输入请求”后，当某个应用或其他键盘请求语音输入时，Hex 会在这台手机上听写，并把文字交给发出请求的应用，由它按自己的政策处理。Hex 不保存录音或副本。</string>
     <string name="settings_privacy_feedback">只有在“发送反馈”中点按“发送”时，反馈才会离开这台手机：你的留言、保留的图片、你填写的邮箱（如有），以及 Hex 和这台手机的相关信息会发送到 Anomaly 的反馈收件箱（Bellhop）。你的听写、录音、词汇和更正都不会包含在内。</string>
     <string name="settings_privacy_policy">隐私政策</string>
     <string name="settings_licences">开源许可</string>
@@ -191,6 +193,7 @@
     <string name="space_hold_cursor_detail">按住空格键后滑动即可移动光标。在 Hex 菜单中切换语言</string>
     <string name="hold_delay">长按延迟</string>
     <string name="hold_delay_detail">按住按键多久后显示重音字母和符号，或触发空格键的长按操作</string>
+    <string name="hold_delay_very_short">很短</string>
     <string name="hold_delay_short">短</string>
     <string name="hold_delay_default">默认</string>
     <string name="hold_delay_long">长</string>
@@ -229,6 +232,8 @@
     <string name="marks_keep_space_detail">紧接在所选单词后输入的逗号或句号直接跟在单词后面，并在其后保留空格</string>
     <string name="hold_click">长按展开时振动</string>
     <string name="hold_click_detail">开启触感反馈时，长按按键在符号或重音字母出现时轻振一下</string>
+    <string name="slide_ticks">滑动时轻振</string>
+    <string name="slide_ticks_detail">开启触感反馈时，在空格键上滑动时光标每移动一个字符轻振一下，从删除键滑动时每选中一个词轻振一下</string>
     <string name="closing_quote_takes_space">右引号吸收空格</string>
     <string name="closing_quote_takes_space_detail">引号未闭合时输入的右引号直接跟在前面的单词后面</string>
     <string name="swiftkey_layout">SwiftKey 布局</string>
@@ -241,6 +246,8 @@
     <string name="fast_taps_detail">快速点击时，每个按键周围的识别范围更大。会根据你撤销的自动更正和你选择的更正，在这台手机上自行调整。</string>
     <string name="letter_spaces">空格键上方的字母可当作空格</string>
     <string name="letter_spaces_detail">在空格键正上方点到的字母可当作漏按的空格，一个词中多次也可以</string>
+    <string name="shifted_words">整个词偏了一个键</string>
+    <string name="shifted_words_detail">整只手偏到旁边一个键打出的词，仍可识别为你想打的词</string>
     <string name="adaptive_touch">自适应触控</string>
     <string name="adaptive_touch_detail">学习你点击每个按键的位置。内容只留在这台手机上，只保存平均位置，不保存你输入的内容。</string>
     <string name="adaptive_touch_learning">正在学习：已有 %1$d/%2$d 次轻点</string>
@@ -260,13 +267,21 @@
     <string name="speech_requests_detail">当其他键盘的麦克风（例如 SwiftKey 的）或某个应用向 Android 请求语音输入时，Hex 会聆听并把文字发回。第一次时，Android 会问用哪个应用：选择 Hex 和“始终”。</string>
     <string name="voice_bar_from_menu">从 Hex 菜单切换到语音栏</string>
     <string name="voice_bar_from_menu_detail">在 Hex 菜单中加入“仅语音”，在同一个输入框里把按键收起为一个小听写栏</string>
+    <string name="voice_bar_first">以语音栏打开</string>
+    <string name="voice_bar_first_detail">开启“从 Hex 菜单切换到语音栏”后，键盘以小听写栏打开。“显示键盘”会恢复按键，直到键盘关闭。密码输入框始终显示按键。</string>
     <string name="hex_key_left">Hex 键放在左侧</string>
     <string name="hex_key_left_detail">把按住说话的 Hex 键移到建议栏的左端</string>
     <string name="volume_in_menu">Hex 菜单中的音量</string>
     <string name="volume_in_menu_detail">在 Hex 菜单中添加“音量”，用于打开手机的音量控制</string>
+    <string name="recent_languages_first">最近使用的语言优先</string>
+    <string name="recent_languages_first_detail">在 Hex 菜单中，将你最近选择的语言排在“自动”之后的最前面</string>
     <string name="key_click_volume">按键音量</string>
     <string name="key_click_volume_detail">按你设定的音量播放按键音，而不是手机的默认音量。仍遵循触摸提示音设置</string>
     <string name="key_click_volume_percent">%1$d%%</string>
+    <string name="key_vibration">按键振动强度</string>
+    <string name="key_vibration_detail">按你设定的强度振动按键，而不是手机的默认强度。仍遵循触感反馈和触摸反馈设置</string>
+    <string name="key_vibration_unsupported">这部手机无法调整振动强度，按键保持默认振动</string>
+    <string name="key_vibration_percent">%1$d%%</string>
     <string name="key_colors">按键颜色</string>
     <string name="key_color">颜色</string>
     <string name="key_color_black">黑色</string>
@@ -374,6 +389,8 @@
     <string name="words_refused_bad_version">Hex 没有打开此文件：Hex 不认识它的版本。</string>
     <string name="words_refused_cant_open">Hex 无法打开该文件。</string>
     <string name="quick_dictation">从快捷设置听写</string>
+    <string name="speech_recognizer">供应用使用的语音识别器</string>
+    <string name="speech_recognizer_detail">使用 Android 语音识别器的应用（例如语音助手或智能眼镜的配套应用）可以用 Hex 代替 Google。Hex 会一直聆听到你说完为止，连接了蓝牙耳机时通过它收音，即使屏幕关闭也可以，然后把文字发回。在该应用中选择 Hex，或在 Android 提供时将其设为手机的语音输入。</string>
     <string name="quick_dictation_detail">在快捷设置中添加 Hex 功能块。在任何应用中点按它并说话，Hex 会复制文字供你粘贴。适用于无法使用 Hex 键盘的应用，例如工作应用。</string>
     <string name="dictation_sounds">听写提示音</string>
     <string name="dictation_sounds_detail">Hex 开始聆听、你完成、取消或听写失败时播放提示音，文字较慢送达时再播放一声。静音和振动模式下不会播放。</string>

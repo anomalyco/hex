@@ -1,6 +1,6 @@
 //! The meetings previews and scenes show: one recording, one with notes, one
 //! without, and one that failed, plus variants with more call services and
-//! live chapters (Labs).
+//! live chapters.
 
 use super::{Chapter, Meeting, MeetingsPane, Status, Transcript, Turn, transcript_markdown};
 
@@ -77,12 +77,13 @@ impl MeetingsPane {
                 reveal: crate::meeting::RevealTarget::Folder(preview_folder(id)),
                 folder: preview_folder(id),
                 error: None,
+                has_saved_audio: false,
                 export_error: None,
                 notes_error: None,
                 live_error: None,
                 microphone_warning: None,
-                transcript: Transcript::Loaded(Vec::new()),
-                chapters: Vec::new(),
+                transcript: Transcript::loaded(Vec::new()),
+                chapters: Vec::new().into(),
                 imported: false,
                 kept_for: Some("7 days"),
             };
@@ -98,7 +99,7 @@ impl MeetingsPane {
             7,
         );
         live.app = Some("Zoom".into());
-        live.transcript = Transcript::Loaded(conversation[..6].to_vec());
+        live.transcript = Transcript::loaded(conversation[..6].to_vec());
         let mut notes = meeting(
             "preview-notes",
             "Arcade launch plan",
@@ -115,7 +116,7 @@ impl MeetingsPane {
             "One login for every Anomaly Arcade game, aiming for twenty to thirty games over the next couple of months. The build screen needs a proposal before more polish."
                 .into(),
         );
-        notes.transcript = Transcript::Loaded(conversation.clone());
+        notes.transcript = Transcript::loaded(conversation.clone());
         let mut design = meeting(
             "preview-design",
             "Design review",
@@ -125,7 +126,7 @@ impl MeetingsPane {
             24,
         );
         design.app = Some("FaceTime".into());
-        design.transcript = Transcript::Loaded(conversation[2..6].to_vec());
+        design.transcript = Transcript::loaded(conversation[2..6].to_vec());
         let failed_clock = clock(9, 58);
         let mut failed = meeting(
             "preview-failed",
@@ -165,8 +166,8 @@ impl MeetingsPane {
         pane
     }
 
-    /// The fixture with live chapters (Labs) on the
-    /// meeting with notes, its title extended by them.
+    /// The fixture with live chapters on the meeting with notes, its title
+    /// extended by them.
     pub(in crate::rune_ui) fn chapters_fixture() -> Self {
         let mut pane = Self::fixture();
         let chapters = [
@@ -215,7 +216,8 @@ impl MeetingsPane {
                         .into(),
                     }
                 })
-                .collect();
+                .collect::<Vec<_>>()
+                .into();
         }
         pane
     }

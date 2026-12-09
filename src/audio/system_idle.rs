@@ -86,6 +86,7 @@ fn hold(reason: Reason, held: bool) {
         released = released(),
         "dictation availability changed"
     );
+    super::airpods_stereo::poke();
 }
 
 /// Starts watching the display, the session, and system sleep. Call once on

@@ -1,0 +1,92 @@
+{
+  "kind": "keyboard.touch",
+  "device": {
+    "platform": "ios",
+    "pointerType": "touch",
+    "family": "phone",
+    "hz": 60
+  },
+  "language": {
+    "primary": "en",
+    "partner": "es",
+    "switches": [
+      {
+        "atRelMs": 25,
+        "via": "space_swipe",
+        "to": "es"
+      }
+    ]
+  },
+  "layouts": [
+    {
+      "layoutHash": "eeb7d9877e1d10e4",
+      "keys": [
+        {
+          "id": 97,
+          "x": 0,
+          "y": 0,
+          "width": 40,
+          "height": 50
+        },
+        {
+          "id": 98,
+          "x": 40,
+          "y": 0,
+          "width": 40,
+          "height": 50
+        }
+      ]
+    }
+  ],
+  "mode": "real_drop_features",
+  "events": [
+    {
+      "interaction": "swipe",
+      "touches": [
+        {
+          "phase": "began",
+          "x": 21,
+          "y": 25,
+          "r": 4,
+          "tRelMs": 0,
+          "layoutHash": "eeb7d9877e1d10e4",
+          "resolvedKeyId": 97,
+          "underKeyId": 98
+        },
+        {
+          "phase": "moved",
+          "x": 41,
+          "y": 25,
+          "tRelMs": 10,
+          "layoutHash": "eeb7d9877e1d10e4",
+          "resolvedKeyId": 98
+        },
+        {
+          "phase": "ended",
+          "x": 60,
+          "y": 25,
+          "tRelMs": 20,
+          "layoutHash": "eeb7d9877e1d10e4",
+          "resolvedKeyId": 98
+        }
+      ],
+      "swipe": {
+        "pointCount": 3,
+        "decodeUs": 1234,
+        "chosenRank": 1,
+        "topScore": -2,
+        "margin": 2
+      },
+      "autocorrect": {
+        "triggered": true,
+        "undone": true,
+        "revertedVia": "strip_revert",
+        "editDist": 2,
+        "keyDist": 1,
+        "fromInDict": false,
+        "toInDict": true,
+        "decodeUs": 765
+      }
+    }
+  ]
+}

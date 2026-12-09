@@ -56,6 +56,8 @@ pub(crate) enum ShortcutTarget {
     /// Labs › Model switch shortcut: swaps the dictation model with the
     /// saved other one.
     ModelSwitch,
+    /// Labs › Meeting shortcut: starts or stops recording a meeting.
+    Meeting,
     /// Labs › More dictation shortcuts (macOS): row `index`.
     ExtraDictation(usize),
     /// Toggle mode's cancel shortcut.

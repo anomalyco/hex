@@ -1,16 +1,20 @@
 package ly.anoma.hex.typing
 
 import android.content.Context
+import android.content.SharedPreferences
 import java.security.MessageDigest
+import java.util.Base64
+import java.util.Locale
 import ly.anoma.hex.keyboard.HeldDeleteWords
 import ly.anoma.hex.keyboard.HoldDelay
 import ly.anoma.hex.keyboard.KeyClick
+import ly.anoma.hex.keyboard.KeyVibration
 import ly.anoma.hex.keyboard.KeyboardHeight
 import ly.anoma.hex.keyboard.KeyColor
 import ly.anoma.hex.speech.Spoken
 
-internal class TypingPreferences(context: Context) {
-    private val prefs = context.getSharedPreferences("typing", Context.MODE_PRIVATE)
+internal class TypingPreferences(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences("typing", Context.MODE_PRIVATE))
     var layout: Spoken?
         get() = Spoken.matching(prefs.getString("layout", null))
         set(value) { prefs.edit().putString("layout", value?.layoutCode).apply() }
@@ -119,6 +123,11 @@ internal class TypingPreferences(context: Context) {
     var holdClick: Boolean
         get() = prefs.getBoolean(HOLD_CLICK, false)
         set(value) { prefs.edit().putBoolean(HOLD_CLICK, value).apply() }
+    /** Labs › Keyboard › Tick while sliding: with Haptics on, a space bar slide (or the Hold space trackpad) ticks for
+     * each character the cursor moves, and a Delete slide for each word its selection gains or loses (#3453). Off by default. */
+    var slideTicks: Boolean
+        get() = prefs.getBoolean(SLIDE_TICKS, false)
+        set(value) { prefs.edit().putBoolean(SLIDE_TICKS, value).apply() }
     /** Labs › Keyboard › Closing quotes take the space: a " or ” typed while a quote is open in the paragraph takes
      * the space before it, however it got there (#3001). Off by default. */
     var closingQuoteTakesSpace: Boolean
@@ -162,6 +171,11 @@ internal class TypingPreferences(context: Context) {
     var letterSpaces: Boolean
         get() = prefs.getBoolean(LETTER_SPACES, false)
         set(value) { prefs.edit().putBoolean(LETTER_SPACES, value).apply() }
+    /** Labs › Keyboard › Whole word one key off: a spelling no dictionary knows is also read with all its taps moved by
+     * one key ([ShiftedHand], #3378). Off by default. */
+    var shiftedWords: Boolean
+        get() = prefs.getBoolean(SHIFTED_WORDS, false)
+        set(value) { prefs.edit().putBoolean(SHIFTED_WORDS, value).apply() }
     /** Labs › Keyboard › Clipboard history: the last texts copied, kept on this phone and offered in the Hex menu
      * ([ly.anoma.hex.keyboard.ClipboardHistory]). Off by default; off, the clipboard is never read for it. */
     var clipboardHistory: Boolean
@@ -187,6 +201,11 @@ internal class TypingPreferences(context: Context) {
     var volumeInMenu: Boolean
         get() = prefs.getBoolean(VOLUME_IN_MENU, false)
         set(value) { prefs.edit().putBoolean(VOLUME_IN_MENU, value).apply() }
+    /** Labs › Keyboard › Recent languages first: the Hex menu's Language page lists the languages last picked there
+     * first, after Automatic (#3603). Off by default. */
+    var recentLanguagesFirst: Boolean
+        get() = prefs.getBoolean(RECENT_LANGUAGES_FIRST, false)
+        set(value) { prefs.edit().putBoolean(RECENT_LANGUAGES_FIRST, value).apply() }
     /** Labs › Keyboard › Key click volume: the key click at [keyClickPercent] instead of the phone's own level (#3005).
      * Off by default. */
     var keyClickVolume: Boolean
@@ -198,6 +217,18 @@ internal class TypingPreferences(context: Context) {
         set(value) { prefs.edit().putInt(KEY_CLICK_PERCENT, KeyClick.clamp(value)).apply() }
     /** The percent the keys click at, or null for the phone's own level (the lab off). */
     val clickPercent: Int? get() = if (keyClickVolume) keyClickPercent else null
+    /** Labs › Keyboard › Keypress vibration strength: typing taps at [keyVibrationPercent] of the vibrator's range
+     * instead of its default tap, on phones with amplitude control (#3319). Off by default. */
+    var keyVibration: Boolean
+        get() = prefs.getBoolean(KEY_VIBRATION, false)
+        set(value) { prefs.edit().putBoolean(KEY_VIBRATION, value).apply() }
+    /** Labs › Keyboard › Keypress vibration strength's slider, [KeyVibration.MIN]–[KeyVibration.MAX]%; kept while
+     * the lab is off. */
+    var keyVibrationPercent: Int
+        get() = KeyVibration.clamp(prefs.getInt(KEY_VIBRATION_PERCENT, KeyVibration.DEFAULT))
+        set(value) { prefs.edit().putInt(KEY_VIBRATION_PERCENT, KeyVibration.clamp(value)).apply() }
+    /** The percent typing taps play at, or null for the usual tap (the lab off). */
+    val vibrationPercent: Int? get() = if (keyVibration) keyVibrationPercent else null
     /** Labs › Keyboard › Voice-only mode: a "voice" subtype other keyboards switch to for dictation
      * alone, off by default. */
     var voiceOnly: Boolean
@@ -208,6 +239,11 @@ internal class TypingPreferences(context: Context) {
     var voiceBarFromMenu: Boolean
         get() = prefs.getBoolean(VOICE_BAR_FROM_MENU, false)
         set(value) { prefs.edit().putBoolean(VOICE_BAR_FROM_MENU, value).apply() }
+    /** Labs › Keyboard › Open as the voice bar: with Voice bar from the Hex menu on, each showing of the keyboard starts
+     * as the dictation bar, and Show keyboard brings the keys back until it closes (#3578). Off by default. */
+    var voiceBarFirst: Boolean
+        get() = prefs.getBoolean(VOICE_BAR_FIRST, false)
+        set(value) { prefs.edit().putBoolean(VOICE_BAR_FIRST, value).apply() }
     /** Settings › Keyboard › Height: Normal until another step is chosen. */
     var height: KeyboardHeight
         get() = KeyboardHeight.of(prefs.getString(HEIGHT, null))
@@ -235,9 +271,9 @@ internal class TypingPreferences(context: Context) {
     private fun pair(language: String, original: String, replacement: String): String {
         // A smart apostrophe counts as the straight one it replaces, so rejecting a fix twice still
         // blocks it when the keyboard inserts the fix's curly spelling.
-        val bytes = (language + "\u0000" + original.lowercase().replace('\u2019', '\'') + "\u0000" +
-            replacement.lowercase().replace('\u2019', '\'')).toByteArray()
-        return android.util.Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes), android.util.Base64.NO_WRAP)
+        val bytes = (language + "\u0000" + original.lowercase(Locale.ROOT).replace('\u2019', '\'') + "\u0000" +
+            replacement.lowercase(Locale.ROOT).replace('\u2019', '\'')).toByteArray()
+        return Base64.getEncoder().encodeToString(MessageDigest.getInstance("SHA-256").digest(bytes))
     }
     fun blocked(language: String, original: String, replacement: String) =
         prefs.getInt(pair(language, original, replacement), 0) >= 2
@@ -262,6 +298,7 @@ internal class TypingPreferences(context: Context) {
         const val MARKS_TAKE_FIX_SPACE = "marksTakeFixSpace"
         const val MARKS_KEEP_SPACE = "marksKeepSpace"
         const val HOLD_CLICK = "holdClick"
+        const val SLIDE_TICKS = "slideTicks"
         const val CLOSING_QUOTE_TAKES_SPACE = "closingQuoteTakesSpace"
         const val SWIFTKEY_LAYOUT = "swiftKeyLayout"
         const val COMPACT_GERMAN = "compactGerman"
@@ -270,6 +307,7 @@ internal class TypingPreferences(context: Context) {
         const val FAST_TAPS = "fastTaps"
         const val FAST_TAPS_GAIN = "fastTapsGain"
         const val LETTER_SPACES = "letterSpaces"
+        const val SHIFTED_WORDS = "shiftedWords"
         const val USE_IMPORTED_WORDS = "importedWords"
         /** A counter [ImportedWords] bumps whenever the imported list changes, so the keyboard reads it again. */
         const val IMPORTED_WORDS = "importedWordsRevision"
@@ -280,12 +318,16 @@ internal class TypingPreferences(context: Context) {
         const val OFFER_COPIED = "offerCopied"
         const val VOICE_ONLY = "voiceOnly"
         const val VOICE_BAR_FROM_MENU = "voiceBarFromMenu"
+        const val VOICE_BAR_FIRST = "voiceBarFirst"
         const val HEIGHT = "keyboardHeight"
         const val HOLD_DELAY = "holdDelay"
         const val HEX_KEY_LEFT = "hexKeyLeft"
         const val VOLUME_IN_MENU = "volumeInMenu"
+        const val RECENT_LANGUAGES_FIRST = "recentLanguagesFirst"
         const val KEY_CLICK_VOLUME = "keyClickVolume"
         const val KEY_CLICK_PERCENT = "keyClickPercent"
+        const val KEY_VIBRATION = "keyVibration"
+        const val KEY_VIBRATION_PERCENT = "keyVibrationPercent"
         const val KEY_COLORS = "keyColors"
         const val KEY_COLOR = "keyColor"
         const val TEST_KEYBOARD_ON_HOME = "testKeyboardOnHome"

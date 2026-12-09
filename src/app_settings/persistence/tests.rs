@@ -111,15 +111,54 @@ fn a_retired_playground_switch_loads_cleanly_without_backup() {
     for raw in [
         br#"{"labs":{"playground":true}}"#.as_slice(),
         br#"{"labs":{"playground":false}}"#.as_slice(),
+        br#"{"labs":{"cleanup_tagger":true,"cleanup_tagger_v2":false,"screen_vocabulary":false,"learn_from_corrections":true}}"#.as_slice(),
+        br#"{"labs":{"live_chapters":false,"meeting_import":true,"transcript_edits":false,"meeting_speaker_names":false}}"#.as_slice(),
+        br#"{"labs":{"failure_notices":false,"confirm_long_cancels":true,"meeting_indicator_display":true,"calendar_bulk_select":false}}"#.as_slice(),
     ] {
         let file = SettingsFile::new(raw);
-        let (_, issue) = AppSettings::load_checked_from(&file.path).unwrap();
-        assert!(issue.is_none(), "retired labs.playground must load cleanly");
+        let (settings, issue) = AppSettings::load_checked_from(&file.path).unwrap();
+        assert!(issue.is_none(), "retired labs switches must load cleanly");
+        assert!(settings.clean_up_what_i_say);
+        assert!(settings.screen_vocabulary);
+        assert!(settings.learn_from_corrections);
+        assert!(settings.meetings.speaker_names);
+        assert!(settings.meetings.live_chapters);
         assert!(
             file.backups().is_empty(),
             "must not create unreadable backup"
         );
     }
+}
+
+/// SenseVoice Small was removed from the catalog for its upstream licence. A
+/// settings file that still chooses it costs only the speech model: the rest
+/// loads, launch is not refused, and the file stays as its owner left it.
+#[test]
+fn a_removed_catalog_model_falls_back_without_blocking_launch() {
+    let raw = br#"{
+        "sound_effects": false,
+        "meetings": {"enabled": true},
+        "transcription": {"model": "sense_voice_small", "language": "zh"}
+    }"#;
+    let file = SettingsFile::new(raw);
+    let (settings, issue) = AppSettings::load_checked_from(&file.path).unwrap();
+    assert!(
+        issue.is_none(),
+        "a removed model is not unreadable settings"
+    );
+    assert_eq!(
+        settings.transcription,
+        TranscriptionSelection::default(),
+        "the removed model falls back to the default selection"
+    );
+    assert!(!settings.sound_effects);
+    assert!(settings.meetings.enabled);
+    assert_eq!(
+        fs::read(&file.path).unwrap(),
+        raw,
+        "a stale model never rewrites the file"
+    );
+    assert!(file.backups().is_empty());
 }
 
 #[test]

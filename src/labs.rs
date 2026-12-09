@@ -385,11 +385,17 @@ pub(crate) fn apply(settings: &LabsSettings) {
     // Labs › Pause from menu bar: turning it off resumes at once, without
     // waiting for the menu to refresh; the menu row hides itself there.
     crate::shortcut_pause::reconcile(pause_menu());
-    // Labs › Clean up what I say and its v2: turning one off frees its
-    // loaded model.
-    crate::dictation::cleanup::reconcile(cleanup_tagger(), cleanup_tagger_v2());
     // Labs › Meeting radar: turning it off immediately restores call audio.
     crate::meeting::radar::reconcile_lab(meeting_radar());
+    #[cfg(target_os = "macos")]
+    {
+        crate::dictation::audio::notify_policy_changed();
+        crate::audio::airpods_stereo::reconcile();
+    }
+    #[cfg(target_os = "linux")]
+    if !airpods_direct_capture() {
+        crate::linux::airpods::shutdown();
+    }
 }
 
 #[cfg(test)]
@@ -424,16 +430,16 @@ pub fn active_names(settings: &AppSettings) -> Vec<String> {
 pub fn log_launch() {
     tracing::info!(
         live_text = live_text(),
-        failure_notices = failure_notices(),
         live_typing = live_typing(),
-        live_chapters = live_chapters(),
+        live_chapters = crate::app_settings::meeting_live_chapters(),
+        speaker_names = crate::app_settings::meeting_speaker_names(),
         typed_text = typed_text(),
-        screen_vocabulary = screen_vocabulary(),
-        learn_from_corrections = learn_from_corrections(),
+        clean_up_what_i_say = crate::app_settings::clean_up_what_i_say(),
+        screen_vocabulary = crate::app_settings::screen_vocabulary(),
+        learn_from_corrections = crate::app_settings::learn_from_corrections(),
         cursor_context = cursor_context(),
         copy_dictation_audio = copy_dictation_audio(),
         hold_through_keys = hold_through_keys(),
-        confirm_long_cancels = confirm_long_cancels(),
         "labs"
     );
 }
@@ -460,6 +466,24 @@ mod tests {
         let error = resolve("yearly-stats", |_| true).unwrap_err().to_string();
         assert!(error.contains("history-stats"), "{error}");
         assert_eq!(Feature::from_name("yearly-stats"), None);
+        for name in [
+            "clean-up-what-i-say",
+            "clean-up-what-i-say-v2",
+            "screen-vocabulary",
+            "learn-from-corrections",
+            "speaker-names",
+            "live-chapters",
+            "transcript-edits",
+            "meeting-import",
+            "failure-notices",
+            "confirm-long-cancels",
+            "meeting-indicator-display",
+            "calendar-select-all",
+        ] {
+            let error = resolve(name, |_| true).unwrap_err().to_string();
+            assert!(error.contains("graduated"), "{name}: {error}");
+            assert_eq!(Feature::from_name(name), None);
+        }
     }
 
     #[test]
@@ -619,35 +643,6 @@ mod tests {
     }
 
     #[test]
-    fn the_cleanup_tagger_is_a_macos_output_lab_off_by_default() {
-        let feature = Feature::CleanupTagger;
-        assert_eq!(feature.name(), "clean-up-what-i-say");
-        assert_eq!(feature.settings_key(), "labs.cleanup_tagger");
-        assert_eq!(feature.group(), Group::Output);
-        assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos]);
-        assert_eq!(feature.added(), 20261126);
-        assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
-        assert_eq!(Feature::from_name("clean-up-what-i-say"), Some(feature));
-    }
-
-    #[test]
-    fn the_cleanup_tagger_v2_is_a_dev_output_lab_off_by_default() {
-        let feature = Feature::CleanupTaggerV2;
-        assert_eq!(feature.name(), "clean-up-what-i-say-v2");
-        assert_eq!(feature.settings_key(), "labs.cleanup_tagger_v2");
-        assert_eq!(feature.group(), Group::Output);
-        assert_eq!(feature.audience(), Audience::Dev);
-        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
-        assert_eq!(feature.added(), 20261127);
-        assert!(!feature.on(&AppSettings::default()));
-        assert!(feature.on_this_os());
-        assert!(resolve(feature.name(), |f| f.audience().reaches(false)).is_err());
-        assert_eq!(Feature::from_name("clean-up-what-i-say-v2"), Some(feature));
-    }
-
-    #[test]
     fn the_middle_mouse_dictation_lab_is_a_macos_shortcuts_lab_off_by_default() {
         let feature = Feature::MiddleMouseDictation;
         assert_eq!(feature.name(), "middle-mouse-dictation");
@@ -658,24 +653,6 @@ mod tests {
         assert!(!feature.on(&AppSettings::default()));
         assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
         assert_eq!(Feature::from_name("middle-mouse-dictation"), Some(feature));
-    }
-
-    #[test]
-    fn the_speaker_names_lab_is_a_macos_and_windows_meetings_lab_off_by_default() {
-        let feature = Feature::MeetingSpeakerNames;
-        assert_eq!(feature.name(), "speaker-names");
-        assert_eq!(feature.settings_key(), "labs.meeting_speaker_names");
-        assert_eq!(feature.title(), "Speaker names");
-        assert_eq!(feature.group(), Group::Meetings);
-        assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows]);
-        assert_eq!(feature.added(), 20261127);
-        assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(
-            feature.on_this_os(),
-            cfg!(any(target_os = "macos", target_os = "windows"))
-        );
-        assert_eq!(Feature::from_name("speaker-names"), Some(feature));
     }
 
     #[test]
@@ -773,25 +750,6 @@ mod tests {
     }
 
     #[test]
-    fn the_meeting_indicator_display_lab_is_a_desktop_meetings_lab_off_by_default() {
-        let feature = Feature::MeetingIndicatorDisplay;
-        assert_eq!(feature.name(), "meeting-indicator-display");
-        assert_eq!(feature.group(), Group::Meetings);
-        assert_eq!(feature.audience(), Audience::Everyone);
-        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows]);
-        assert_eq!(feature.added(), 20261124);
-        assert!(!feature.on(&AppSettings::default()));
-        assert_eq!(
-            feature.on_this_os(),
-            cfg!(any(target_os = "macos", target_os = "windows"))
-        );
-        assert_eq!(
-            Feature::from_name("meeting-indicator-display"),
-            Some(feature)
-        );
-    }
-
-    #[test]
     fn the_choose_meeting_audio_lab_ships_on_every_os_and_is_off_by_default() {
         let feature = Feature::MeetingAudioSource;
         assert_eq!(feature.name(), "meeting-audio-source");
@@ -822,6 +780,146 @@ mod tests {
         assert!(!feature.on(&AppSettings::default()));
         assert!(feature.on_this_os());
         assert_eq!(Feature::from_name("stop-any-call-recording"), Some(feature));
+    }
+
+    #[test]
+    fn the_keep_bluetooth_mic_warm_lab_is_a_macos_dictation_lab_off_by_default() {
+        let feature = Feature::KeepBluetoothMicWarm;
+        assert_eq!(feature.name(), "keep-bluetooth-mic-warm");
+        assert_eq!(feature.settings_key(), "labs.keep_bluetooth_mic_warm");
+        assert_eq!(feature.title(), "Keep Bluetooth microphone warm");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261203);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(Feature::from_name("keep-bluetooth-mic-warm"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.keep_bluetooth_mic_warm"),
+            Some(feature)
+        );
+    }
+
+    #[test]
+    fn the_airpods_stereo_lab_is_a_macos_dictation_lab_off_by_default() {
+        let feature = Feature::AirpodsStereo;
+        assert_eq!(feature.name(), "airpods-stereo");
+        assert_eq!(feature.settings_key(), "labs.airpods_stereo");
+        assert_eq!(feature.title(), "Keep AirPods in stereo");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261204);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(Feature::from_name("airpods-stereo"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.airpods_stereo"),
+            Some(feature)
+        );
+    }
+
+    #[test]
+    fn the_horizon_typing_lab_is_a_macos_output_lab_off_by_default() {
+        let feature = Feature::HorizonTyping;
+        assert_eq!(feature.name(), "horizon-typing");
+        assert_eq!(feature.settings_key(), "labs.horizon_typing");
+        assert_eq!(feature.title(), "Type into Omnissa Horizon");
+        assert_eq!(feature.group(), Group::Output);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos]);
+        assert_eq!(feature.added(), 20261208);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "macos"));
+        assert_eq!(Feature::from_name("horizon-typing"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.horizon_typing"),
+            Some(feature)
+        );
+    }
+
+    #[test]
+    fn the_cohere_spellings_lab_is_a_dictation_lab_on_every_os_off_by_default() {
+        let feature = Feature::CohereSpellings;
+        assert_eq!(feature.name(), "cohere-spellings");
+        assert_eq!(feature.settings_key(), "labs.cohere_spellings");
+        assert_eq!(feature.title(), "Vocabulary for Cohere 2");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
+        assert_eq!(
+            Feature::for_settings_key("labs.cohere_spellings"),
+            Some(feature)
+        );
+    }
+
+    #[test]
+    fn the_meeting_lifecycle_events_lab_is_a_meetings_lab_on_every_os_off_by_default() {
+        let feature = Feature::MeetingLifecycleEvents;
+        assert_eq!(feature.name(), "meeting-lifecycle-events");
+        assert_eq!(feature.settings_key(), "labs.meeting_lifecycle_events");
+        assert_eq!(feature.title(), "Meeting events for other apps");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(
+            Feature::from_name("meeting-lifecycle-events"),
+            Some(feature)
+        );
+    }
+
+    #[test]
+    fn the_meet_app_speaker_names_lab_is_a_windows_meetings_lab_off_by_default() {
+        let feature = Feature::MeetAppSpeakerNames;
+        assert_eq!(feature.name(), "meet-app-speaker-names");
+        assert_eq!(feature.settings_key(), "labs.meet_app_speaker_names");
+        assert_eq!(feature.title(), "Google Meet speaker names");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Windows]);
+        assert_eq!(feature.added(), 20261203);
+        assert!(!feature.on(&AppSettings::default()));
+        assert_eq!(feature.on_this_os(), cfg!(target_os = "windows"));
+        assert_eq!(Feature::from_name("meet-app-speaker-names"), Some(feature));
+    }
+
+    #[test]
+    fn the_classic_indicator_lab_ships_on_every_os_and_is_off_by_default() {
+        let feature = Feature::ClassicIndicator;
+        assert_eq!(feature.settings_key(), "labs.classic_indicator");
+        assert_eq!(feature.name(), "classic-indicator");
+        assert_eq!(feature.title(), "Classic indicator");
+        assert_eq!(feature.group(), Group::Dictation);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert_eq!(feature.added(), 20261202);
+        assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
+        assert_eq!(Feature::from_name("classic-indicator"), Some(feature));
+        assert_eq!(
+            Feature::for_settings_key("labs.classic_indicator"),
+            Some(feature)
+        );
+    }
+
+    #[test]
+    fn the_meeting_shortcut_lab_ships_on_every_os_and_owns_meetings_hotkey() {
+        let feature = Feature::MeetingShortcut;
+        assert_eq!(feature.settings_key(), "labs.meeting_shortcut");
+        assert_eq!(feature.name(), "meeting-shortcut");
+        assert_eq!(feature.group(), Group::Meetings);
+        assert_eq!(feature.audience(), Audience::Everyone);
+        assert_eq!(feature.oses(), &[Os::Macos, Os::Windows, Os::Linux]);
+        assert_eq!(feature.added(), 20261202);
+        assert_eq!(feature.extra_settings_keys(), ["meetings.hotkey"]);
+        assert!(!feature.on(&AppSettings::default()));
+        assert!(feature.on_this_os());
+        assert_eq!(Feature::from_name("meeting-shortcut"), Some(feature));
+        assert_eq!(Feature::for_settings_key("meetings.hotkey"), Some(feature));
     }
 
     #[test]
@@ -884,15 +982,6 @@ mod tests {
             cfg!(target_os = "windows")
         );
         assert_eq!(bank.is_on(Feature::TypedText), cfg!(target_os = "linux"));
-    }
-
-    #[test]
-    fn live_chapters_ships_on_every_os() {
-        assert_eq!(
-            Feature::LiveChapters.oses(),
-            &[Os::Macos, Os::Windows, Os::Linux]
-        );
-        assert!(Feature::LiveChapters.on_this_os());
     }
 
     #[test]
@@ -977,5 +1066,51 @@ mod tests {
             labs.clipboard_phrase_text,
             crate::dictation::clipboard_phrase::DEFAULT_PHRASE
         );
+    }
+
+    #[test]
+    fn unified_capture_requires_screenshots_and_screenshots_declares_companion_keys() {
+        let unified = Feature::UnifiedCapture;
+        assert_eq!(unified.name(), "unified-capture");
+        assert_eq!(unified.settings_key(), "labs.unified_capture");
+        assert_eq!(unified.group(), Group::Annotate);
+        assert_eq!(unified.audience(), Audience::Everyone);
+        assert_eq!(unified.oses(), &[Os::Macos]);
+        assert!(!unified.on(&AppSettings::default()));
+
+        let base = LabsSettings::default();
+        // Turning on unified_capture without screenshots leaves the runtime gate false.
+        apply(&LabsSettings {
+            unified_capture: true,
+            screenshots: false,
+            ..base.clone()
+        });
+        assert!(!unified_capture());
+
+        // With both enabled on macOS, unified_capture() matches screenshots().
+        apply(&LabsSettings {
+            unified_capture: true,
+            screenshots: true,
+            ..base.clone()
+        });
+        assert_eq!(unified_capture(), screenshots());
+        apply(&base);
+
+        for key in [
+            "screenshots.hotkey",
+            "screenshots.record_hotkey",
+            "screenshots.folder",
+            "screenshots.scale_to_1x",
+            "screenshots.max_resolution",
+            "screenshots.frame_rate",
+            "screenshots.quality",
+            "screenshots.export_size",
+            "screenshots.export_folder",
+            "screenshots.record_kind",
+            "screenshots.record_microphone",
+            "screenshots.record_system_audio",
+        ] {
+            assert_eq!(Feature::for_settings_key(key), Some(Feature::Screenshots));
+        }
     }
 }

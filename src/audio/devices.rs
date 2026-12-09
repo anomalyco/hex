@@ -26,6 +26,10 @@ pub struct InputDevices {
     /// The OS default, a Bluetooth headset that `system_default` stands in
     /// for so the headset keeps its audio quality.
     pub bluetooth_default_passed_over: Option<String>,
+    /// Inputs that still open when saved but are left out of `names`: on
+    /// Linux, ALSA's devices while the sound server's microphones are
+    /// listed instead, so one saved before stays chosen, not "not connected".
+    pub also_opens: Vec<String>,
 }
 
 pub fn input_devices() -> Result<InputDevices> {
@@ -79,20 +83,35 @@ pub fn input_devices() -> Result<InputDevices> {
         Some(stand_in) => (Some(stand_in.input), Some(stand_in.bluetooth)),
         None => (system_default, bluetooth_default_passed_over),
     };
+    // A sound server holds the cards ALSA lists, so Linux offers its sources
+    // instead, which open through ALSA's default device (#3559).
+    #[cfg(target_os = "linux")]
+    let (listed, also_opens) =
+        match crate::linux::input::route::pinnable_inputs().filter(|sources| !sources.is_empty()) {
+            Some(sources) => (sources, listed),
+            None => (listed, Vec::new()),
+        };
+    #[cfg(not(target_os = "linux"))]
+    let also_opens = Vec::new();
     let mut names = listed
         .into_iter()
         .filter(|name| !crate::audio::hex_microphone::is_hex_virtual_device_name(name))
         .collect::<Vec<_>>();
     names.sort_by_key(|name| name.to_lowercase());
     names.dedup();
-    Ok(InputDevices {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
+    let mut devices = InputDevices {
         names,
         system_default,
         default_is_hex_microphone,
         off_with_lid_closed,
         default_is_off_with_lid_closed,
         bluetooth_default_passed_over,
-    })
+        also_opens,
+    };
+    #[cfg(target_os = "linux")]
+    crate::linux::airpods::augment_devices(&mut devices, default.as_deref());
+    Ok(devices)
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]

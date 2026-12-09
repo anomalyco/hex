@@ -171,11 +171,8 @@ pub(crate) fn for_capture<R>(terms: &[String], work: impl FnOnce() -> R) -> R {
     work()
 }
 
-/// Live screen and active-document terms take the top 24 priority slots so
-/// neither Qwen3-ASR's 24-term cap nor Parakeet's 128-term bias cap crowds
-/// them out, while a matching saved entry keeps its canonical spelling and
-/// explicit `sounds_like` overrides. Remaining mode and shared entries follow
-/// in order, each term once.
+/// Saved terms come first; unique screen terms follow. Each model applies its
+/// own term and character budget after this model-independent merge.
 fn transcription_entries() -> Vec<VocabularyEntry> {
     let shared = entries();
     if !DICTATING.with(Cell::get) {
@@ -199,37 +196,25 @@ fn transcription_entries() -> Vec<VocabularyEntry> {
     SCREEN_TERMS.with(|terms| prioritize_screen(&shared, &terms.borrow()))
 }
 
-/// Promotes up to `MAX_QWEN_TERMS` (24) live `screen_terms` to the front of
-/// `base`, reusing a matching saved entry so its casing and `sounds_like`
-/// overrides survive, then appends remaining `base` entries without duplicates.
+/// Saved and mode vocabulary owns the first slots. Screen terms use only
+/// remaining capacity, never displacing a saved spelling or pronunciation.
 pub(crate) fn prioritize_screen(
     base: &[VocabularyEntry],
     screen_terms: &[String],
 ) -> Vec<VocabularyEntry> {
-    if screen_terms.is_empty() {
-        return base.to_vec();
-    }
-    let mut out = Vec::with_capacity(base.len() + screen_terms.len().min(MAX_QWEN_TERMS));
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<_> = base
+        .iter()
+        .filter(|entry| seen.insert(entry.term.to_lowercase()))
+        .cloned()
+        .collect();
     for raw in screen_terms {
-        if out.len() >= MAX_QWEN_TERMS {
-            break;
-        }
         let term = clean(raw);
-        if term.is_empty() || contains(&out, &term) {
-            continue;
-        }
-        if let Some(saved) = base.iter().find(|entry| same(&entry.term, &term)) {
-            out.push(saved.clone());
-        } else {
+        if !term.is_empty() && seen.insert(term.to_lowercase()) {
             out.push(VocabularyEntry {
                 term,
                 sounds_like: Vec::new(),
             });
-        }
-    }
-    for entry in base {
-        if !contains(&out, &entry.term) {
-            out.push(entry.clone());
         }
     }
     out
@@ -270,8 +255,24 @@ pub fn entries() -> Vec<VocabularyEntry> {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) fn uses_terms() -> bool {
     let (_, selection) = crate::app_settings::transcription_selection();
-    let definition = crate::transcription::models::definition(selection.model);
+    uses_terms_for(selection.model)
+}
+
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn uses_terms_for(model: crate::transcription::models::TranscriptionModelId) -> bool {
+    let definition = crate::transcription::models::definition(model);
     terms_used(
+        definition.vocabulary_use(),
+        VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed)),
+    )
+}
+
+/// Whether a live stream of `model` compiles and rescores vocabulary terms
+/// passed at stream begin (`gguf_session::with_vocabulary` applies
+/// `VocabularySlot::Bias` to streams, never `Prompt` or `Terms`).
+pub(crate) fn streams_terms_for(model: crate::transcription::models::TranscriptionModelId) -> bool {
+    let definition = crate::transcription::models::definition(model);
+    stream_terms_used(
         definition.vocabulary_use(),
         VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed)),
     )
@@ -287,6 +288,14 @@ fn terms_used(
         VocabularyUse::Prompt => true,
         VocabularyUse::None => false,
     }
+}
+
+fn stream_terms_used(
+    vocabulary_use: crate::transcription::models::VocabularyUse,
+    boost: VocabularyBoost,
+) -> bool {
+    vocabulary_use == crate::transcription::models::VocabularyUse::Bias
+        && boost != VocabularyBoost::Off
 }
 
 /// The terms and options a Parakeet run biases its transcript with, read
@@ -449,11 +458,26 @@ fn spelling_is_usable(spelling: &str) -> bool {
         >= 2
 }
 
+/// Whether a model of this architecture, which takes no vocabulary, still
+/// has its listed "sounds like" spellings corrected after a whole-clip run:
+/// Cohere Transcribe 2 and 2 Nano (`cohere_v2`), with Labs › Vocabulary with
+/// Cohere Transcribe 2 on. Read per run, so the toggle applies from the next
+/// one.
+pub(crate) fn corrects_spellings_only(architecture: &str) -> bool {
+    spellings_only_architecture(architecture) && crate::labs::cohere_spellings()
+}
+
+/// The architectures [`corrects_spellings_only`] covers.
+pub(crate) fn spellings_only_architecture(architecture: &str) -> bool {
+    architecture == "cohere_v2"
+}
+
 /// Replaces each listed "sounds like" spelling in `transcript` with its term.
 /// Called after a whole-clip run whose model read the vocabulary as a prompt
-/// (Whisper, Qwen3-ASR). Parakeet's engine already swaps the exact spelling,
-/// and a model with no vocabulary slot never read the list, so neither is
-/// corrected here. The text and its segments get every spelling; the timed
+/// (Whisper, Qwen3-ASR), or of Cohere Transcribe 2 with its Labs toggle on
+/// ([`corrects_spellings_only`]). Parakeet's engine already swaps the exact
+/// spelling, and another model with no vocabulary slot never read the list,
+/// so neither is corrected here. The text and its segments get every spelling; the timed
 /// words get only single-word spellings and keep their times.
 pub(crate) fn correct_sounds_like(transcript: &mut transcribe_cpp::Transcript) {
     let Some(corrections) = sounds_like_corrections() else {
@@ -480,7 +504,7 @@ fn correct(transcript: &mut transcribe_cpp::Transcript, corrections: &SoundsLike
 /// keeps a long list from crowding out the audio or being echoed.
 /// Maximum vocabulary terms passed to Qwen3-ASR's system-message `vocabulary`
 /// slot, preventing long screen-term lists from triggering prompt echoes.
-pub(crate) const MAX_QWEN_TERMS: usize = 24;
+pub(crate) const MAX_QWEN_TERMS: usize = 48;
 pub(crate) const QWEN_VOCABULARY_CHARS: usize = 1_000;
 
 pub(crate) fn prompt_chars(architecture: &str) -> Option<usize> {
@@ -802,7 +826,7 @@ mod tests {
     }
 
     #[test]
-    fn a_captures_screen_terms_take_top_priority_slots_and_leave_with_it() {
+    fn a_captures_screen_terms_follow_saved_terms_and_leave_with_it() {
         apply(
             &[entry("StaleTerm", &[]), entry("OpenCode", &["open code"])],
             VocabularyBoost::Normal,
@@ -812,9 +836,9 @@ mod tests {
         assert_eq!(
             inside,
             [
-                entry("Qdrant", &[]),
-                entry("OpenCode", &["open code"]),
                 entry("StaleTerm", &[]),
+                entry("OpenCode", &["open code"]),
+                entry("Qdrant", &[]),
             ]
         );
         // A later job, such as a local API request or a meeting, hears none.
@@ -825,43 +849,52 @@ mod tests {
     }
 
     #[test]
-    fn screen_terms_survive_parakeet_and_qwen_caps_past_128_saved_entries() {
-        let mut saved: Vec<VocabularyEntry> = (0..160)
-            .map(|index| entry(&format!("SavedEntry{index}"), &[]))
-            .collect();
-        saved.push(entry("OpenCode", &["open code"]));
-        apply(&saved, VocabularyBoost::Normal);
-
-        let live_screen: Vec<String> = (0..22)
-            .map(|index| format!("LiveScreen{index}"))
-            .chain(["opencode".to_string(), "tsx".to_string()])
-            .collect();
-
-        let (biased_terms, bias_opts) = for_dictation(|| {
-            for_capture(&live_screen, || transcription_bias().expect("bias active"))
-        });
-        assert_eq!(biased_terms.len(), MAX_BIASED_TERMS);
-        assert_eq!(biased_terms[0], "LiveScreen0");
-        assert_eq!(biased_terms[22], "OpenCode");
-        assert_eq!(biased_terms[23], "tsx");
-        assert_eq!(biased_terms[24], "SavedEntry0");
-        assert!(
-            bias_opts
-                .sounds_like
-                .contains(&(22, "open code".to_string())),
-            "promoted saved entry keeps its explicit sounds_like override"
+    fn screen_terms_never_evict_saved_vocabulary_from_qwen() {
+        let saved = vec![
+            entry("Hex", &[]),
+            entry("OpenCode", &["open code"]),
+            entry("Rune", &[]),
+        ];
+        let screen: Vec<String> = (0..24).map(|i| format!("ScreenWord{i}")).collect();
+        let combined = prioritize_screen(&saved, &screen);
+        assert_eq!(&combined[..saved.len()], saved.as_slice());
+        let terms = terms_for(&combined, MAX_QWEN_TERMS, QWEN_VOCABULARY_CHARS);
+        for entry in &saved {
+            assert!(terms.contains(&entry.term));
+        }
+        assert_eq!(terms.len(), 27);
+        let saved_many: Vec<_> = (0..24).map(|i| entry(&format!("Saved{i}"), &[])).collect();
+        let all = terms_for(
+            &prioritize_screen(&saved_many, &screen),
+            MAX_QWEN_TERMS,
+            QWEN_VOCABULARY_CHARS,
         );
-        assert!(bias_opts.contextual_terms.contains(&23));
-
-        let qwen_terms = for_dictation(|| {
-            for_capture(&live_screen, || {
-                transcription_terms(MAX_QWEN_TERMS, QWEN_VOCABULARY_CHARS)
-            })
-        });
-        assert_eq!(qwen_terms.len(), MAX_QWEN_TERMS);
-        assert_eq!(qwen_terms[0], "LiveScreen0");
-        assert_eq!(qwen_terms[22], "OpenCode");
-        assert_eq!(qwen_terms[23], "tsx");
+        assert_eq!(all.len(), 48);
+        assert_eq!(all[17], "Saved17");
+        assert_eq!(
+            all[..24],
+            saved_many
+                .iter()
+                .map(|e| e.term.clone())
+                .collect::<Vec<_>>()
+        );
+        let full: Vec<_> = (0..160).map(|i| entry(&format!("Saved{i}"), &[])).collect();
+        let merged = prioritize_screen(&full, &screen);
+        assert_eq!(&merged[..full.len()], full.as_slice());
+        assert_eq!(merged.len(), full.len() + screen.len());
+        let saved = &full[..48];
+        let merged = prioritize_screen(saved, &screen);
+        assert_eq!(terms_for(&merged, 128, usize::MAX).len(), 72);
+        assert_eq!(terms_for(&merged, 128, usize::MAX)[48], "ScreenWord0");
+        assert!(prompt_for(&merged, 500).unwrap().contains("ScreenWord0"));
+        assert_eq!(
+            prioritize_screen(&[entry("Rune", &[]), entry("RUNE", &[])], &["rune".into()]).len(),
+            1
+        );
+        assert_eq!(
+            terms_for(&full, MAX_QWEN_TERMS, QWEN_VOCABULARY_CHARS).len(),
+            48
+        );
     }
 
     #[test]
@@ -893,6 +926,22 @@ mod tests {
         assert!(!terms_used(VocabularyUse::Bias, VocabularyBoost::Off));
         assert!(terms_used(VocabularyUse::Prompt, VocabularyBoost::Off));
         assert!(!terms_used(VocabularyUse::None, VocabularyBoost::Normal));
+        assert!(stream_terms_used(
+            VocabularyUse::Bias,
+            VocabularyBoost::Normal
+        ));
+        assert!(!stream_terms_used(
+            VocabularyUse::Bias,
+            VocabularyBoost::Off
+        ));
+        assert!(!stream_terms_used(
+            VocabularyUse::Prompt,
+            VocabularyBoost::Normal
+        ));
+        assert!(!stream_terms_used(
+            VocabularyUse::None,
+            VocabularyBoost::Normal
+        ));
     }
 
     #[test]

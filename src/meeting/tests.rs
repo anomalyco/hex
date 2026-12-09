@@ -184,14 +184,22 @@ fn capture_failures_are_persisted_instead_of_looking_interrupted() {
         audio_removed_at_ms: None,
         imported: false,
         speakers: Default::default(),
+        warnings: Vec::new(),
     };
     write_manifest(&directory, &manifest).unwrap();
 
-    persist_meeting_failure(&directory, &eyre!("capture setup failed"));
+    use color_eyre::eyre::WrapErr as _;
+    let err = Err::<(), _>(eyre!("output truncated"))
+        .wrap_err("capture setup failed")
+        .unwrap_err();
+    persist_meeting_failure(&directory, &err);
 
     let manifest = read_manifest(&directory).unwrap();
     assert_eq!(manifest.status, MeetingStatus::Failed);
-    assert_eq!(manifest.error.as_deref(), Some("capture setup failed"));
+    assert_eq!(
+        manifest.error.as_deref(),
+        Some("capture setup failed: output truncated")
+    );
     assert!(manifest.ended_at_ms.is_some());
     assert!(manifest.duration_ms.is_some());
     fs::remove_dir_all(directory).unwrap();
@@ -236,6 +244,7 @@ fn mid_meeting_capture_loss_proceeds_to_transcription_when_audio_was_recorded() 
         audio_removed_at_ms: None,
         imported: false,
         speakers: Default::default(),
+        warnings: Vec::new(),
     };
     let (sender, receiver) = mpsc::sync_channel(4);
 
@@ -395,9 +404,9 @@ fn renaming_updates_the_manifest_and_an_unedited_markdown_heading() {
     let renamed = rename_meeting_with(&directory, "  Arcade   planning ", false).unwrap();
     assert_eq!(renamed.title, "Arcade planning");
     assert_eq!(read_manifest(&directory).unwrap().title, "Arcade planning");
-    // Only live chapters read the title's source; with the experiment off
+    // Live chapters read the title's source; with `meetings.live_chapters` off
     // the manifest gains no field.
-    let live_chapters = crate::labs::live_chapters();
+    let live_chapters = crate::app_settings::meeting_live_chapters();
     assert_eq!(
         fs::read_to_string(directory.join("manifest.json"))
             .unwrap()
@@ -660,6 +669,15 @@ fn a_meeting_with_speech_or_a_failure_is_never_discarded() {
     write_final_transcript(&directory, &[]);
     let mut manifest = read_manifest(&directory).unwrap();
     manifest.error = Some("a stale failure".into());
+    write_manifest(&directory, &manifest).unwrap();
+    assert_kept(&base, &manifest);
+    fs::remove_dir_all(base).unwrap();
+
+    // Complete with a skipped-chunk warning stays so recorded audio is never trashed.
+    let (base, directory) = finished_meeting("discard-warning", "Design sync");
+    write_final_transcript(&directory, &[]);
+    let mut manifest = read_manifest(&directory).unwrap();
+    manifest.warnings = vec!["skipped 1 system audio chunk during transcription".into()];
     write_manifest(&directory, &manifest).unwrap();
     assert_kept(&base, &manifest);
     fs::remove_dir_all(base).unwrap();
@@ -977,6 +995,8 @@ fn audio_expiry_keeps_a_rename_that_lands_while_the_wavs_move() {
     write_manifest(&directory, &manifest).unwrap();
     fs::write(directory.join("system.wav"), b"system").unwrap();
     fs::write(directory.join("microphone.wav"), b"microphone").unwrap();
+    fs::write(directory.join("transcript.ndjson"), b"{}\n").unwrap();
+    fs::write(directory.join("transcript.md"), b"# Design sync\n").unwrap();
     let mut renamed = None;
     trash_audio_tracks(
         &directory,
@@ -1010,6 +1030,8 @@ fn audio_expiry_keeps_a_rename_that_lands_while_the_wavs_move() {
 fn audio_expiry_leaves_unfinished_pending_locked_or_annotated_meetings() {
     let (base, directory) = finished_meeting("audio-skip", "Design sync");
     fs::write(directory.join("system.wav"), b"system").unwrap();
+    fs::write(directory.join("transcript.ndjson"), b"{}\n").unwrap();
+    fs::write(directory.join("transcript.md"), b"# Design sync\n").unwrap();
     let mut trashed = Vec::new();
     fn try_audio(directory: &Path, notes_busy: bool, trashed: &mut Vec<PathBuf>) -> Result<()> {
         trash_audio_tracks(
@@ -1052,10 +1074,29 @@ fn audio_expiry_leaves_unfinished_pending_locked_or_annotated_meetings() {
         assert!(trashed.is_empty());
     }
 
-    // Once it is Complete with no pending transcript, only its audio moves.
+    // A Complete meeting whose final transcript is missing keeps its audio,
+    // the only way left to rebuild that transcript.
     let mut manifest = read_manifest(&directory).unwrap();
     manifest.status = MeetingStatus::Complete;
     write_manifest(&directory, &manifest).unwrap();
+    fs::remove_file(directory.join("transcript.md")).unwrap();
+    assert!(
+        try_audio(&directory, false, &mut trashed)
+            .unwrap_err()
+            .to_string()
+            .contains("missing")
+    );
+    assert!(trashed.is_empty());
+    assert!(directory.join("system.wav").exists());
+    assert!(
+        read_manifest(&directory)
+            .unwrap()
+            .audio_removed_at_ms
+            .is_none()
+    );
+
+    // Once it is Complete with its transcript published, only its audio moves.
+    fs::write(directory.join("transcript.md"), b"# Design sync\n").unwrap();
     try_audio(&directory, false, &mut trashed).unwrap();
     assert_eq!(trashed, [directory.join("system.wav")]);
     fs::remove_dir_all(base).unwrap();
@@ -1098,6 +1139,7 @@ fn retention_manifest(
         audio_removed_at_ms: None,
         imported: false,
         speakers: Default::default(),
+        warnings: Vec::new(),
     }
 }
 
@@ -1276,7 +1318,7 @@ fn hex_rewriting_its_markdown_keeps_it_hexs_and_a_user_edit_does_not() {
     fs::remove_dir_all(base).unwrap();
 }
 
-fn packet_at(source: MeetingSource, arrival_ms: u64, samples: usize) -> AudioPacket {
+pub(super) fn packet_at(source: MeetingSource, arrival_ms: u64, samples: usize) -> AudioPacket {
     AudioPacket {
         source,
         pts_us: None,
@@ -1289,26 +1331,16 @@ fn packet_at(source: MeetingSource, arrival_ms: u64, samples: usize) -> AudioPac
 
 #[test]
 fn contiguous_audio_with_jitter_is_not_padded() {
-    let track = TrackManifest {
-        first_arrival_us: Some(100_000),
-        samples: 16_000,
-        ..TrackManifest::default()
-    };
     // One second of audio held, the next 100 ms packet arrives 300 ms late.
     let late = packet_at(MeetingSource::Microphone, 1_500, 1_600);
-    assert_eq!(missing_samples(&track, &late), 0);
+    assert_eq!(missing_samples(Some(1_000_000), &late), 0);
 }
 
 #[test]
 fn a_source_that_resumes_after_an_outage_is_padded_back_onto_the_timeline() {
-    let track = TrackManifest {
-        first_arrival_us: Some(0),
-        samples: 16_000,
-        ..TrackManifest::default()
-    };
     // The source went silent after one second and resumed at 11.1 s.
     let resumed = packet_at(MeetingSource::System, 11_100, 1_600);
-    assert_eq!(missing_samples(&track, &resumed), 160_000);
+    assert_eq!(missing_samples(Some(1_000_000), &resumed), 160_000);
 }
 
 #[test]
@@ -1340,8 +1372,8 @@ fn writer_fills_a_capture_gap_with_silence_and_records_it() {
     assert!(stats.microphone.gaps.is_empty());
     assert_eq!(stats.system.gaps.len(), 1);
     assert_eq!(stats.system.gaps[0].start_ms, 200);
-    assert_eq!(stats.system.gaps[0].duration_ms, 4_900);
-    assert_eq!(stats.system.samples, 3_200 + 78_400 + 1_600);
+    assert_eq!(stats.system.gaps[0].duration_ms, 5_000);
+    assert_eq!(stats.system.samples, 3_200 + 80_000 + 1_600);
     let wav = WavReader::open(directory.join("system.wav")).unwrap();
     assert_eq!(u64::from(wav.len()), stats.system.samples);
     fs::remove_dir_all(directory).unwrap();

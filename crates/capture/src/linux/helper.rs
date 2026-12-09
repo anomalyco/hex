@@ -1,7 +1,6 @@
 //! The Linux side of `scrawl-helper`: the same calls as `src/helper.rs`, answered in process.
 //! Movies go through `ffmpeg` (`linux::media`); the screen is asked for through the portal
-//! when a capture starts, so nothing needs granting ahead of time. Transcription is the
-//! host's (Hex's model); there is no cabled-iPhone mirror on Linux.
+//! when a capture starts, so nothing needs granting ahead of time.
 
 use std::path::{Path, PathBuf};
 
@@ -13,10 +12,6 @@ use crate::model::{RgbaFrame, TranscriptData};
 /// There is no helper executable on Linux; its work happens in process.
 pub fn path() -> Result<PathBuf> {
     bail!("scrawl-helper is macOS-only")
-}
-
-pub fn ui_path() -> Result<PathBuf> {
-    bail!("scrawl-ui-helper is macOS-only")
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -71,7 +66,6 @@ pub fn register_speech_hooks(install: InstallSpeechFn, transcribe: TranscribeSpe
     let _ = SPEECH_HOOKS.set((install, transcribe));
 }
 
-/// The host registers its transcriber; Linux has no speech model of its own.
 pub fn install_speech_model(
     _stop: &dyn Fn() -> bool,
     mut line: impl FnMut(SpeechModelLine),
@@ -82,7 +76,6 @@ pub fn install_speech_model(
     install(&mut line)
 }
 
-/// On-device transcription with measured word timings (Parakeet through `transcribe.cpp`).
 pub fn transcribe(audio: &Path) -> Result<TranscriptData> {
     let Some((_, transcribe_fn)) = SPEECH_HOOKS.get() else {
         bail!("no transcriber is registered");
@@ -109,11 +102,6 @@ pub fn probe(movie: &Path) -> Result<Probe> {
     crate::linux::media::probe(movie)
 }
 
-/// Re-encodes `movie` into `out` as H.264 with its long edge at most `max_edge`.
-pub fn shrink(movie: &Path, out: &Path, max_edge: u32) -> Result<crate::retention::Shrunk> {
-    crate::linux::media::shrink(movie, out, max_edge)
-}
-
 /// Mixes a movie's audio to 16 kHz mono WAV, aligned to the movie's start.
 pub fn export_audio(movie: &Path, wav: &Path) -> Result<()> {
     crate::linux::media::export_audio(movie, wav)
@@ -129,9 +117,4 @@ pub enum FrameTimes<'a> {
 /// Decodes movie frames into memory; `max_edge` 0 keeps native size.
 pub fn frames(movie: &Path, times: FrameTimes, max_edge: u32) -> Result<Vec<RgbaFrame>> {
     crate::linux::media::frames(movie, times, max_edge)
-}
-
-/// Renders `text` as a compact Unicode half-block QR code for the terminal.
-pub fn qr(_text: &str) -> Result<String> {
-    bail!("QR codes need CoreImage (macOS)")
 }

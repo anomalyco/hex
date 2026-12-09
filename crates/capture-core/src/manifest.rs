@@ -8,14 +8,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::input::RecordedInput;
 use crate::plan::{MANIFEST_NAME, Rect, Source};
-use crate::session::SourceCursor;
 
 /// The manifest format. Readers refuse a newer major version.
 pub const MANIFEST_VERSION: u32 = 1;
-/// The cursor and input sidecar format. Readers refuse a newer major version.
-pub const SIDECAR_VERSION: u32 = 1;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Manifest {
@@ -124,61 +120,6 @@ pub enum FileKind {
 pub struct Marker {
     pub host_ns: u64,
     pub label: String,
-}
-
-/// The cursor sidecar written to [`Names::cursor`](crate::Names::cursor).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CursorBundle {
-    pub version: u32,
-    pub sources: Vec<SourceCursor>,
-}
-
-impl CursorBundle {
-    /// Reads a cursor sidecar JSON file, refusing a newer major version.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the file is missing, malformed, or from a newer version.
-    pub fn read_file(path: &Path) -> std::io::Result<Self> {
-        let bytes = fs::read(path)?;
-        let bundle: Self = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-        if bundle.version > SIDECAR_VERSION {
-            return Err(std::io::Error::other(format!(
-                "cursor sidecar version {} is newer than {SIDECAR_VERSION}",
-                bundle.version
-            )));
-        }
-        Ok(bundle)
-    }
-}
-
-/// The input sidecar written to [`Names::input`](crate::Names::input).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct InputBundle {
-    pub version: u32,
-    pub clock: Clock,
-    pub anchor_ns: u64,
-    pub dropped: u64,
-    pub events: Vec<RecordedInput>,
-}
-
-impl InputBundle {
-    /// Reads an input sidecar JSON file, refusing a newer major version.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error when the file is missing, malformed, or from a newer version.
-    pub fn read_file(path: &Path) -> std::io::Result<Self> {
-        let bytes = fs::read(path)?;
-        let bundle: Self = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-        if bundle.version > SIDECAR_VERSION {
-            return Err(std::io::Error::other(format!(
-                "input sidecar version {} is newer than {SIDECAR_VERSION}",
-                bundle.version
-            )));
-        }
-        Ok(bundle)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

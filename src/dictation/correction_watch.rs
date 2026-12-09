@@ -181,7 +181,7 @@ pub(crate) fn watch_paste(
         pasted,
         matches!(mode, crate::paste::PasteMode::CopyOnly),
         sent,
-    ) || !crate::labs::learn_from_corrections()
+    ) || !crate::app_settings::learn_from_corrections()
     {
         return;
     }
@@ -250,7 +250,8 @@ fn landed(
 ) -> Option<String> {
     let deadline = std::time::Instant::now() + LANDING;
     loop {
-        if !crate::labs::learn_from_corrections() || crate::paste::paste_generation() != generation
+        if !crate::app_settings::learn_from_corrections()
+            || crate::paste::paste_generation() != generation
         {
             return None;
         }
@@ -284,7 +285,7 @@ fn tick(
 ) -> Result<String, Stop> {
     if let Some(stop) = ending(
         crate::paste::paste_generation() == generation,
-        crate::labs::learn_from_corrections(),
+        crate::app_settings::learn_from_corrections(),
         started.elapsed() >= WATCH,
     ) {
         return Err(stop);
@@ -302,7 +303,7 @@ fn tick(
 /// updates were saved.
 #[cfg(target_os = "macos")]
 fn finish(stop: Stop, baseline: &str, inserted: &str, latest: &str) -> usize {
-    if !stop.learns() || !crate::labs::learn_from_corrections() {
+    if !stop.learns() || !crate::app_settings::learn_from_corrections() {
         return 0;
     }
     let known = vocabulary::entries();

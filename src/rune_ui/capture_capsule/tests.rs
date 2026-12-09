@@ -200,15 +200,24 @@ fn stills() -> Vec<(&'static str, Pres)> {
             ))]),
         ),
         ("rule-sent", after(&routed(rule()))),
+        // A Jev auto-send from an app that can carry a rule: `Always…`
+        // turns the pick into one, as a manual send's does.
         ("rule-jev", {
             let to = Dest::new("ACME", "suggested");
-            after(&routed(Route::Rule {
+            let mut beats = vec![In(Input::RuleMatch(Some(
+                crate::capture_host::RuleMatch::App {
+                    bundle_id: "anomaly.hex".into(),
+                    name: "Hex".into(),
+                },
+            )))];
+            beats.extend(routed(Route::Rule {
                 to: to.clone(),
                 suggested: vec![to],
                 recent: vec![Dest::new("HOME", "yesterday")],
                 site: None,
                 by: crate::capture_host::AutoSendBy::Jev,
-            }))
+            }));
+            after(&beats)
         }),
         (
             "rule-resolving",
@@ -220,7 +229,9 @@ fn stills() -> Vec<(&'static str, Pres)> {
             let mut flow = Flow::new();
             flow.input(Input::Routed(rule()), 0.0);
             flow.input(Input::Settled, 0.2);
-            flow.pres(undo_s() + 1.0)
+            // The send's Undo window runs from the acknowledgement, a full
+            // undo_s(); the still is once it ended and Inspect took the slot.
+            flow.pres(0.2 + undo_s() + 1.0)
         }),
         ("guess", after(&routed(guess()))),
         // Shift down with the pointer on HEX: that row is where it goes.
@@ -474,7 +485,7 @@ fn every_state_draws_its_pieces() {
         ("failed", &["done", "close"]),
         // A rule or Jev auto-send shows its muted provenance beside Sending to ….
         ("rule-sent", &["done", "why", "undo", "close"]),
-        ("rule-jev", &["done", "why", "undo", "close"]),
+        ("rule-jev", &["done", "why", "always", "undo", "close"]),
         ("rule-final", &["done", "inspect", "close"]),
         ("guess", &["done", "split", "send", "more", "close"]),
         ("guess-five", &["done", "split", "send", "more", "close"]),
@@ -1062,6 +1073,58 @@ fn renders_the_recording_level() {
     }
 }
 
+/// Labs › Unified capture: an Annotate recording's pen as the pill that
+/// names its mode ([`super::badge`]), resting and drawing, against
+/// `tests/golden/capture-capsule-recording-annotate*.png`.
+/// `HEX_UPDATE_GOLDENS=1` rewrites them. Without a GPU adapter it skips.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_annotate_pill_goldens() {
+    super::surface::FIXTURE_SHORTCUT.set(true);
+    let Ok(gpu) = rune::render::Gpu::try_new(rune::render::Gpu::instance(), None) else {
+        eprintln!("skipping the Annotate pill's goldens: no GPU adapter");
+        return;
+    };
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden");
+    let mut misses = Vec::new();
+    for (name, from) in [
+        ("recording-annotate", "recording"),
+        ("recording-annotate-drawing", "recording-drawing"),
+    ] {
+        let (_, pres) = stills().into_iter().find(|(n, _)| *n == from).unwrap();
+        for dark in [false, true] {
+            let theme = if dark { "dark" } else { "light" };
+            let mut state = CapsuleState::still(pres.clone(), "0:07", None);
+            let shown = state.surface.pres.clone();
+            state.surface.badge = true;
+            state.surface = std::mem::take(&mut state.surface).settled(shown);
+            let mut rt = crate::rune_ui::offscreen::runtime(
+                state,
+                view,
+                (PANEL_W, PANEL_H),
+                env(dark),
+                text(),
+            );
+            rt.settle_all();
+            rt.frame(0.0);
+            assert!(
+                rt.elements()
+                    .iter()
+                    .any(|e| e.text.as_deref() == Some("Annotate")),
+                "{name}: the pill names its mode"
+            );
+            let (w, h, pixels) = draw(&gpu, &mut rt, TOP + 40.0 + 36.0);
+            let file = format!("capture-capsule-{name}-{theme}");
+            let path = folder.join(format!("{file}.png"));
+            if let Err(miss) =
+                crate::rune_ui::offscreen::compare_golden(&file, &path, w, h, &pixels)
+            {
+                misses.push(miss);
+            }
+        }
+    }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
 /// Pixels of the panel's top `height` points, at 2×.
 fn render(gpu: &rune::render::Gpu, pres: Pres, dark: bool) -> (u32, u32, Vec<u8>) {
     let height = match &pres {
@@ -1074,7 +1137,7 @@ fn render(gpu: &rune::render::Gpu, pres: Pres, dark: bool) -> (u32, u32, Vec<u8>
             ..
         }) => super::surface::LIST_Y + super::always_view::always_height(config) + 28.0,
         _ => {
-            let (shell, _) = super::surface::layout_at(&pres, "0:00", false);
+            let (shell, _) = super::surface::layout_at(&pres, "0:00", false, false);
             (shell[1] + shell[3] + 36.0).max(TOP + 40.0 + 36.0)
         }
     };

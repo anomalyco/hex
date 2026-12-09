@@ -61,6 +61,7 @@ final class LanguageLearningTests: XCTestCase {
         XCTAssertEqual(journal.typingLearning(for: .german).typos, ["tihs": "this"], "never-tagged fixes count everywhere")
         XCTAssertEqual(journal.typingLearning(for: .german).rejected, ["and"])
 
+        journal.flush()
         let stored = TypingJournal.load(from: directory.appendingPathComponent(TypingJournal.fileName))
         XCTAssertEqual(stored.corrections.first?.language, "en")
         XCTAssertEqual(
@@ -75,6 +76,40 @@ final class LanguageLearningTests: XCTestCase {
         XCTAssertEqual(blended.rejected, ["and", "chat", "from"])
     }
 
+    /// Words on their way to a list (typed and left to stand) are counted per language too,
+    /// a keep learns a word in its own language only, and Delete what Hex learned takes every
+    /// language's counts with its words.
+    func testWordsOnTheirWayStayInTheirLanguage() {
+        let shared = LearnedWordsStore(defaults: defaults)
+        let french = shared.scoped(to: "fr")
+        let english = shared.scoped(to: "en")
+        for _ in 0..<2 {
+            LearnedWordsStore.beginSession()
+            french.recordStood("zephyrterm")
+            english.recordStood("zephyrterm")
+        }
+        XCTAssertFalse(french.contains("zephyrterm"), "two sessions in each language are not three in either")
+        XCTAssertFalse(english.contains("zephyrterm"))
+        XCTAssertNotNil(defaults.data(forKey: "keyboard.learnedWords.fr.pending"))
+        XCTAssertNotNil(defaults.data(forKey: "keyboard.learnedWords.en.pending"))
+        XCTAssertNil(defaults.data(forKey: "keyboard.learnedWords.pending"), "the shared list has none of its own")
+        LearnedWordsStore.beginSession()
+        english.recordStood("zephyrterm")
+        XCTAssertTrue(english.contains("zephyrterm"))
+        XCTAssertFalse(shared.scoped(to: "fr").contains("zephyrterm"), "English's word, not French's")
+        XCTAssertEqual(french.pendingCounts(for: "zephyrterm")?.sessions, 2)
+        french.recordExplicitKeep("quoi")
+        XCTAssertTrue(french.contains("quoi"), "the first keep learns it")
+        XCTAssertFalse(english.contains("quoi"))
+        XCTAssertFalse(shared.contains("quoi"))
+
+        TypingJournal.delete(in: directory, settings: settings)
+        for key in defaults.dictionaryRepresentation().keys {
+            XCTAssertFalse(LearnedWordsStore.isScopedKey(key), key)
+        }
+        XCTAssertFalse(french.contains("quoi"))
+        XCTAssertNil(french.pendingCounts(for: "zephyrterm"))
+    }
     func testDictationFixesStayInTheLanguageTheyWereDictatedIn() {
         settings.learnsPerLanguage = true
         let journal = TypingJournal(directory: directory, settings: settings)
@@ -95,6 +130,7 @@ final class LanguageLearningTests: XCTestCase {
             journal.dictationCorrections(language: "fr"),
             [DictationCorrection(heard: "merci", meant: "Merci!"), DictationCorrection(heard: "tihs", meant: "this")]
         )
+        journal.flush()
         XCTAssertEqual(
             TypingJournal.storedDictationCorrections(settings: settings, directory: directory, language: "en-US"),
             [DictationCorrection(heard: "cloud", meant: "Claude"), DictationCorrection(heard: "tihs", meant: "this")]
@@ -111,6 +147,7 @@ final class LanguageLearningTests: XCTestCase {
 
         journal.recordDictation(fix("cloud", "Claude"), language: "en")
         journal.recordDictation(fix("cloud", "Claude"), language: "fr")
+        journal.flush()
         XCTAssertNil(
             TypingJournal.load(from: directory.appendingPathComponent(TypingJournal.fileName)).dictationFixes.first?.language,
             "made in two languages: it belongs to every one of them"
@@ -154,7 +191,7 @@ final class LanguageLearningTests: XCTestCase {
         engine.learnedWords.learn("the")
         engine.setPartner(.french, available: available)
 
-        let keyboard = FullKeyboardEngine(target: FixtureTextTarget(), autocorrect: engine)
+        let keyboard = FullKeyboardEngine(suggestionExecution: .immediate, target: FixtureTextTarget(), autocorrect: engine)
         keyboard.journal = journal
 
         XCTAssertEqual(engine.learning.typos, ["wrod": "word"])
@@ -215,6 +252,7 @@ final class LanguageLearningTests: XCTestCase {
         journal.recordDictation(fix("cloud", "Claude"), language: "en")
         journal.recordDictation(fix("cloud", "Claud"), language: "fr")
         journal.recordDictation(fix("cloud", "Claud"), language: "fr")
+        journal.flush()
 
         let snapshot = TypingJournal.load(from: directory.appendingPathComponent(TypingJournal.fileName))
         XCTAssertTrue(snapshot.learnedDictationFixes.isEmpty, "one heard word fixed two ways reads as ambiguous across languages")

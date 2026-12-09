@@ -12,14 +12,12 @@ nonisolated enum ShiftState: Equatable, Sendable {
 /// Shift as a pure state machine. Shift changes on touch-down so a left-thumb chord
 /// (shift down, letter down) types a capital; a quick double tap locks.
 nonisolated struct ShiftStateMachine: Equatable, Sendable {
-    static let doubleTapWindow: TimeInterval = 0.3
+    static let doubleTapWindow: TimeInterval = 0.35
 
     private(set) var state: ShiftState = .off
     private(set) var isHeld = false
     private var typedWhileHeld = false
     private var lastTapDown: TimeInterval?
-    /// This press turned shift on (from off).
-    private var pressTurnedOn = false
     /// Auto-capitalization turned this shift on, rather than a press of yours or caps lock.
     private var isAutomatic = false
 
@@ -33,16 +31,9 @@ nonisolated struct ShiftStateMachine: Equatable, Sendable {
     /// capitalize either way; only the Dvorak punctuation keys' `<`, `>` and `:` read it.
     var isUserShift: Bool { isHeld || state == .locked || (state == .on && !isAutomatic) }
 
-    /// Whether the keys still look as they did before this press. Apple's keyboard shows a press
-    /// that turns shift on only when it lifts (iOS 27.2: held from off, the key isn't shaded and
-    /// the letters stay lowercase), though a letter typed meanwhile is a capital; a press that
-    /// turns shift or caps lock off shades the key at once.
-    var pressShowsOff: Bool { isHeld && pressTurnedOn && !typedWhileHeld }
-
     mutating func shiftDown(now: TimeInterval) {
         isHeld = true
         typedWhileHeld = false
-        pressTurnedOn = false
         isAutomatic = false
         if state == .locked {
             state = .off
@@ -51,7 +42,6 @@ nonisolated struct ShiftStateMachine: Equatable, Sendable {
             state = .locked
             lastTapDown = nil
         } else {
-            pressTurnedOn = state == .off
             state = state == .off ? .on : .off
             lastTapDown = now
         }
@@ -59,7 +49,6 @@ nonisolated struct ShiftStateMachine: Equatable, Sendable {
 
     mutating func shiftUp() {
         isHeld = false
-        pressTurnedOn = false
         if typedWhileHeld {
             // A chord, not a tap: it neither stays on nor counts toward a double tap.
             typedWhileHeld = false
@@ -99,6 +88,7 @@ nonisolated struct ShiftStateMachine: Equatable, Sendable {
             state = .on
             isAutomatic = true
         } else {
+            guard isAutomatic else { return }
             state = .off
             isAutomatic = false
         }
@@ -127,7 +117,8 @@ nonisolated enum AutoCapitalization {
     }
 
     private static let sentenceEnders: Set<Character> = [".", "!", "?"]
-    private static let closers: Set<Character> = ["\"", "'", ")", "]", "\u{201D}", "\u{2019}"]
+    /// Closing marks a sentence can end behind. Hex's double-space period fires after these too.
+    static let closers: Set<Character> = ["\"", "'", ")", "]", "\u{201D}", "\u{2019}"]
 
     /// Whether the next letter should be a capital. `before` is the text before the cursor,
     /// which web views sometimes report as `nil` even when the field has text: only the
@@ -162,12 +153,13 @@ nonisolated enum AutoCapitalization {
     }
 }
 
-/// Two spaces in a row after a word become ". ".
+/// Two spaces in a row after a word or a closing mark become ". ".
 nonisolated enum DoubleSpacePeriod {
     static let window: TimeInterval = 0.35
 
     /// `lastSpaceAt` is when this keyboard typed the space now before the cursor (nil if
-    /// anything else happened since). Requires a letter or digit right before that space.
+    /// anything else happened since). Requires a letter, digit or closing mark right before
+    /// that space.
     static func shouldReplace(
         before: String?,
         lastSpaceAt: TimeInterval?,
@@ -179,7 +171,7 @@ nonisolated enum DoubleSpacePeriod {
         }
         guard before.last == " " else { return false }
         guard let previous = before.dropLast().last else { return false }
-        return previous.isLetter || previous.isNumber
+        return previous.isLetter || previous.isNumber || AutoCapitalization.closers.contains(previous)
     }
 }
 
@@ -195,8 +187,8 @@ nonisolated struct KeyboardLayerState: Equatable, Sendable {
         layer = next
     }
 
-    mutating func didInsert(_ text: String) {
-        guard layer != .letters else { return }
+    mutating func didInsert(_ text: String, field: KeyboardFieldKind = .text) {
+        guard layer != .letters, !field.isNumberPad else { return }
         if text == " " || text == "\n" || text == "'" || text == "\u{02BC}" {
             layer = .letters
         }

@@ -57,6 +57,9 @@ extension AutocorrectEngine {
         "in", "on", "at", "of", "with", "by", "from", "into", "within", "without",
         "during", "despite", "the", "a", "an", "my", "your", "his", "her", "our",
         "their", "its", "these", "those",
+        // A modal or infinitival marker takes a bare verb, never a second finite
+        // subject+verb contraction ("will wed her", "can well imagine", "to wed").
+        "can", "could", "will", "would", "shall", "should", "may", "might", "must", "to",
     ]
 
     /// Whether `token`, at the end of `before`, starts a sentence.
@@ -66,13 +69,7 @@ extension AutocorrectEngine {
     }
 
     private static func calibratedPairCost(of word: String, after previous: String?, model: TypingDecoderModel) -> Double {
-        guard let index = model.index(of: word) else { return contextUnknownCost }
-        let unigram = word.count >= 4 ? min(contextUnknownCost, model.unigramCost(index)) : model.unigramCost(index)
-        let backoff = 0.92 + unigram
-        guard let previous, let prevIndex = model.index(of: previous), let pair = model.bigramCost(prevIndex, index) else {
-            return backoff
-        }
-        return min(pair, backoff)
+        model.calibratedPairCost(of: word, after: previous, unknownCost: contextUnknownCost)
     }
 
     /// Forward (single-word, `next == nil`) context cost with internal contraction bigram `u2 | u1`.

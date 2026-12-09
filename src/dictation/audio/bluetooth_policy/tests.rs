@@ -17,6 +17,45 @@ fn capture_time() -> CaptureInstant {
     CaptureInstant::from_nanos(60_000_000_000)
 }
 
+#[test]
+fn turning_stereo_off_releases_idle_stream_even_with_keep_warm() {
+    let (mut owner, _) = owner_with_transport(
+        Transport::Bluetooth,
+        true,
+        RecordingEnvironmentController::for_test(),
+    );
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
+    owner.bluetooth_policy.stereo_enabled = Some(true);
+    owner.reconcile_input_at(Instant::now());
+    assert!(
+        !owner.input.is_open(),
+        "old stereo admission must be dropped"
+    );
+    assert!(
+        owner.input.is_opening(),
+        "warm policy reopens through the handshake"
+    );
+}
+
+#[test]
+fn turning_stereo_off_defers_stream_close_until_capture_finishes() {
+    let (mut owner, _) = owner_with_transport(
+        Transport::Bluetooth,
+        true,
+        RecordingEnvironmentController::for_test(),
+    );
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
+    owner.bluetooth_policy.stereo_enabled = Some(true);
+    owner.slot = CaptureSlot::Recording {
+        kind: CaptureKind::Hotkey,
+    };
+    owner.reconcile_input_at(Instant::now());
+    assert!(owner.input.is_open());
+    owner.slot = CaptureSlot::Idle;
+    owner.reconcile_input_at(Instant::now());
+    assert!(!owner.input.is_open());
+}
+
 fn owner_with_transport(
     transport: Transport,
     open: bool,
@@ -418,4 +457,311 @@ fn built_in_and_usb_microphones_are_completely_unchanged() {
         owner.reconcile_input_at(t0 + Duration::from_secs(3_600 + 1_800));
         assert!(!owner.input.is_open(), "{transport:?}");
     }
+}
+
+#[test]
+fn keep_bluetooth_mic_warm_lab_keeps_stream_warm_across_media_and_idle_hours() {
+    // Startup with the lab on skips `closed_for_bluetooth`: the Bluetooth lookup
+    // isn't even needed to park it closed.
+    let lookup_called = Arc::new(AtomicBool::new(false));
+    let flag = lookup_called.clone();
+    let _ = open_initial_input_with(
+        Some("Hex nonexistent Bluetooth test mic"),
+        0,
+        None,
+        false,
+        true,
+        move |_, _| {
+            flag.store(true, Ordering::SeqCst);
+            Some("Wireless Headset".into())
+        },
+    );
+    assert!(
+        !lookup_called.load(Ordering::SeqCst),
+        "startup with Keep Bluetooth microphone warm opens instead of parking closed"
+    );
+
+    // Runtime: even with PauseMedia active, external audio playing, and 1 hour of
+    // idle time, Bluetooth stays warm and starts follow-up dictations in Recording
+    // (`0 ms`) with zero start/stop codec switching.
+    let environment = RecordingEnvironmentController::for_test_behavior(
+        RecordingAudioBehavior::PauseMedia,
+        |_, _| (),
+        |_| true,
+    );
+    let (mut owner, audio) = owner_with_transport(Transport::Bluetooth, true, environment);
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
+    owner
+        .bluetooth_policy
+        .set_output_probe_for_test(|| Some(true));
+
+    assert!(audio.is_bluetooth());
+    assert!(audio.is_open());
+
+    let t0_capture = capture_time();
+    let release_1 = record_utterance(&mut owner, t0_capture);
+    let finish_1 = control(&mut owner, |reply| Command::Finish {
+        at: release_1,
+        tail: POST_RELEASE_TAIL,
+        reply,
+    });
+    assert!(matches!(finish_1, Finish::Transcribe(_)));
+
+    let t0 = Instant::now();
+    for elapsed_secs in [0, 20, 60, 3_600] {
+        owner.reconcile_input_at(t0 + Duration::from_secs(elapsed_secs));
+        assert!(
+            owner.input.is_open(),
+            "warm Bluetooth closed at {elapsed_secs}s"
+        );
+        assert!(audio.is_open());
+    }
+
+    let t1_capture = t0_capture + Duration::from_secs(3_600);
+    assert!(control(&mut owner, |reply| Command::Start {
+        at: t1_capture,
+        kind: CaptureKind::Hotkey,
+        reply,
+    }));
+    assert!(
+        matches!(owner.slot, CaptureSlot::Recording { .. }),
+        "follow-up dictation starts immediately on the warm Bluetooth stream"
+    );
+    control(&mut owner, |reply| Command::Cancel { reply });
+
+    // Turning the lab off at runtime returns to BluetoothPolicy: active output
+    // closes the stream on the next poll.
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(false));
+    owner.reconcile_input_at(t0 + Duration::from_secs(3_601));
+    assert!(
+        !owner.input.is_open(),
+        "turning the lab off closes Bluetooth"
+    );
+    assert!(!audio.is_open());
+
+    // Turning the lab back on while idle opens the closed Bluetooth stream via
+    // plain `request_open` (not failure recovery) on the next reconcile pass.
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
+    owner.reconcile_input_at(t0 + Duration::from_secs(3_602));
+    assert!(owner.input.is_opening());
+    assert!(!audio.is_recovering());
+
+    // Away (display asleep / locked / Mac asleep) alone — even without
+    // `SetReleaseWhileIdle(true)` — releases the warm stream and keeps it
+    // closed until the person returns.
+    let (mut owner, audio) = owner_with_transport(
+        Transport::Bluetooth,
+        true,
+        RecordingEnvironmentController::for_test(),
+    );
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
+    assert!(owner.handle(Command::SetAway(true)));
+    owner.reconcile_input_at(t0);
+    assert!(!owner.input.is_open());
+    assert!(!owner.input.is_active());
+    assert!(!audio.is_open());
+    owner.reconcile_input_at(t0 + Duration::from_secs(10));
+    assert!(!owner.input.is_active(), "stays closed while away");
+
+    assert!(owner.handle(Command::SetAway(false)));
+    owner.reconcile_input_at(t0 + Duration::from_secs(11));
+    assert!(
+        owner.input.is_opening(),
+        "returning from away warms Bluetooth back up"
+    );
+}
+
+#[test]
+fn keep_bluetooth_mic_warm_backs_off_cleanly_on_open_failed_instead_of_spinning() {
+    use color_eyre::eyre::eyre;
+    use std::sync::atomic::AtomicUsize;
+
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_for_opener = attempts.clone();
+    let mut input = RecoveringAudioInput::with_stream_opener_for_test(None, move || {
+        attempts_for_opener.fetch_add(1, Ordering::SeqCst);
+        Err(eyre!("AirPods are in their closed case"))
+    });
+    input.set_transport_for_test(Transport::Bluetooth);
+
+    let (mut owner, audio) = Owner::new(
+        input,
+        "Wireless Headset".into(),
+        RecordingEnvironmentController::for_test(),
+        PendingInputEvents::default(),
+        false,
+        None,
+    );
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
+
+    // Initial reconcile triggers a single policy open (`!is_recovering()`).
+    owner.reconcile_input();
+    assert!(owner.input.is_opening());
+    assert!(!audio.is_recovering());
+
+    // Wait for the background opener thread to fail, then pump `recv_timeout`
+    // + `handle_input` + `reconcile_input` across several 5 ms ticks (< 250 ms
+    // initial backoff). Zero extra opener threads may spawn during backoff!
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let ev = owner.input.recv_timeout(Duration::from_millis(5), true);
+        let failed = matches!(ev, RecoveringAudioInputEvent::OpenFailed(_));
+        owner.handle_input(ev);
+        owner.reconcile_input();
+        if failed {
+            break;
+        }
+        assert!(Instant::now() < deadline, "opener did not complete");
+    }
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert!(
+        owner.input.is_recovering() && audio.is_recovering(),
+        "OpenFailed transitions warm Bluetooth into backed-off recovery"
+    );
+    assert!(!owner.input.is_opening());
+
+    // Tight idle passes inside the 250 ms backoff window spawn zero new opens.
+    for _ in 0..5 {
+        let ev = owner.input.recv_timeout(Duration::ZERO, true);
+        owner.handle_input(ev);
+        owner.reconcile_input();
+    }
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "zero-backoff reopen storm regressed"
+    );
+
+    // Turning the lab off while backed off immediately clears recovery without
+    // arming a 20 s burst window on a stream that never opened.
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(false));
+    owner.reconcile_input();
+    assert!(!owner.input.is_active());
+    assert!(!audio.is_recovering());
+}
+
+#[test]
+fn live_runtime_toggle_wakes_parked_dictation_audio_worker_immediately() {
+    let mut input = RecoveringAudioInput::with_stream_opener_for_test(None, move || {
+        let (mut stream, samples) = AudioInput::channel_for_test();
+        std::mem::forget(samples);
+        stream.device_name = "AirPods Pro".into();
+        stream.transport = Transport::Bluetooth;
+        Ok(Opened::Input(Box::new(stream)))
+    });
+    input.set_transport_for_test(Transport::Bluetooth);
+
+    let base_labs = crate::app_settings::LabsSettings::default();
+    crate::labs::apply(&base_labs);
+
+    let audio = DictationAudio::with_input(
+        input,
+        "AirPods Pro".into(),
+        RecordingEnvironmentController::for_test(),
+        PendingInputEvents::default(),
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(!audio.is_open());
+
+    // Give `Owner::run` a moment to park inside `self.commands.recv()`.
+    std::thread::sleep(Duration::from_millis(20));
+    assert!(!audio.is_open());
+
+    // Flipping `labs.keep_bluetooth_mic_warm` at runtime via `labs::apply`
+    // sends `Command::ReconcilePolicy`, waking `Owner::run` immediately.
+    let mut warm_labs = base_labs.clone();
+    warm_labs.keep_bluetooth_mic_warm = true;
+    crate::labs::apply(&warm_labs);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !audio.is_open() {
+        assert!(
+            Instant::now() < deadline,
+            "DictationAudio stayed parked after toggling KeepBluetoothMicWarm on"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(audio.device_name(), "AirPods Pro");
+
+    // Flipping it back off wakes and closes once output is running or idle window passes;
+    // restore process-wide Labs defaults before returning.
+    crate::labs::apply(&base_labs);
+    drop(audio);
+}
+
+#[test]
+fn release_while_idle_with_keep_bluetooth_mic_warm_closes_before_resuming_paused_media() {
+    let sequence: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+    let open_flag: Arc<Mutex<Option<DictationAudio>>> = Arc::new(Mutex::new(None));
+
+    let env_seq = sequence.clone();
+    let env_audio = open_flag.clone();
+    let (resumed_tx, resumed_rx) = mpsc::sync_channel(1);
+    let environment = RecordingEnvironmentController::for_test_behavior(
+        RecordingAudioBehavior::PauseMedia,
+        move |effect, _| {
+            struct Guard {
+                effect: Effect,
+                seq: Arc<Mutex<Vec<&'static str>>>,
+                audio: Arc<Mutex<Option<DictationAudio>>>,
+                resumed: mpsc::SyncSender<()>,
+            }
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    if self.effect == Effect::Pause {
+                        let bt_open = self
+                            .audio
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .is_some_and(DictationAudio::is_open);
+                        self.seq.lock().unwrap().push(if bt_open {
+                            "resume_while_bt_open"
+                        } else {
+                            "resume_after_bt_closed"
+                        });
+                        let _ = self.resumed.send(());
+                    }
+                }
+            }
+            if effect == Effect::Pause {
+                env_seq.lock().unwrap().push("pause_held");
+            }
+            Guard {
+                effect,
+                seq: env_seq.clone(),
+                audio: env_audio.clone(),
+                resumed: resumed_tx.clone(),
+            }
+        },
+        |_| true,
+    );
+
+    let (mut owner, audio) = owner_with_transport(Transport::Bluetooth, true, environment);
+    owner.release_while_idle = true;
+    owner.bluetooth_policy.set_keep_warm_for_test(Some(true));
+    owner
+        .bluetooth_policy
+        .set_output_probe_for_test(|| Some(false));
+    *open_flag.lock().unwrap() = Some(audio);
+
+    let release = record_utterance(&mut owner, capture_time());
+    let finish = control(&mut owner, |reply| Command::Finish {
+        at: release,
+        tail: POST_RELEASE_TAIL,
+        reply,
+    });
+    assert!(matches!(finish, Finish::Transcribe(_)));
+    assert!(!owner.input.is_open());
+
+    resumed_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("PauseMedia guard dropped");
+    assert_eq!(
+        *sequence.lock().unwrap(),
+        vec!["pause_held", "resume_after_bt_closed"]
+    );
 }

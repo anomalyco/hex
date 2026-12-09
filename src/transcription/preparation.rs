@@ -93,6 +93,12 @@ impl TranscriptionPreparation {
     }
 
     /// Only the application controller consumes completions and commits settings.
+    #[cfg(target_os = "macos")]
+    pub fn is_active(&self) -> bool {
+        let state = self.0.borrow();
+        state.active.is_some() || state.pending.is_some()
+    }
+
     pub fn poll(&self) -> Option<Result<TranscriptionSelection, String>> {
         let mut state = self.0.borrow_mut();
         if !state.active.as_ref()?.worker.is_finished() {

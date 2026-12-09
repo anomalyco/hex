@@ -1,6 +1,56 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "While dictating" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "听写时"
+          }
+        }
+      }
+    },
+    "Do nothing" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不做任何操作"
+          }
+        }
+      }
+    },
+    "Lower audio" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "降低音量"
+          }
+        }
+      }
+    },
+    "Pause media" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂停媒体"
+          }
+        }
+      }
+    },
+    "Controls other apps’ audio when Hex records in the app, with the Action Button, or with Keep mic warm on. Without Keep mic warm, in-keyboard dictation may pause other audio." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "控制 Hex 在应用内、通过操作按钮或开启“保持麦克风预热”时录音期间其他应用的音频。未开启麦克风预热时，键盘内听写可能会暂停其他音频。"
+          }
+        }
+      }
+    },
     "" : {
       "shouldTranslate" : false
     },
@@ -668,6 +718,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "在听写栏上显示表情符号键"
+          }
+        }
+      }
+    },
+    "Animate suggestions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "建议词动画"
           }
         }
       }
@@ -1749,12 +1809,12 @@
         }
       }
     },
-    "Keeps the mic open after a dictation so the next starts at once" : {
+    "A duration warms the mic when you open Hex, so keyboard dictation starts at once and your music keeps playing. Shows iOS’s orange mic indicator while active." : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "听写后保持麦克风开启，下次听写可立即开始"
+            "value" : "选择时长后，打开 Hex 时麦克风便会保持就绪，让键盘听写即刻开始，音乐继续播放。启用期间，iOS 会显示橙色麦克风指示灯。"
           }
         }
       }
@@ -1859,12 +1919,12 @@
         }
       }
     },
-    "Learns on this iPhone from your taps and the words you fix in Hex" : {
+    "Learns on this iPhone from your taps and the words you use and fix in Hex" : {
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "在这台 iPhone 上从你的轻点和你在 Hex 中修正的词中学习"
+            "value" : "在这台 iPhone 上从你的轻点以及你在 Hex 中使用和修正的词中学习"
           }
         }
       }
@@ -2505,6 +2565,116 @@
         }
       }
     },
+    "Shift key targets" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "偏移按键触控区"
+          }
+        }
+      }
+    },
+    "Moves each key's tap area slightly to match where your thumbs land" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "根据你拇指的落点微调每个按键的点击区域"
+          }
+        }
+      }
+    },
+    "Smart context autocorrect" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "智能语境自动纠错"
+          }
+        }
+      }
+    },
+    "Understands the sentence to catch wrong words across languages" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "理解整句语境，在多种语言中纠正用错的词"
+          }
+        }
+      }
+    },
+    "Not downloaded · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未下载 · %@"
+          }
+        }
+      }
+    },
+    "Downloading…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在下载…"
+          }
+        }
+      }
+    },
+    "Needs an iPhone with 6 GB of memory" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "需要配备 6 GB 内存的 iPhone"
+          }
+        }
+      }
+    },
+    "Download" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载"
+          }
+        }
+      }
+    },
+    "The typing model didn't download. Check your connection and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入模型未能下载。请检查网络连接，然后再试一次。"
+          }
+        }
+      }
+    },
+    "The typing model couldn't be prepared. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法准备输入模型。请再试一次。"
+          }
+        }
+      }
+    },
+    "Free up %@ to download the typing model." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请腾出 %@ 的可用空间，以便下载输入模型。"
+          }
+        }
+      }
+    },
     "Live words" : {
       "localizations" : {
         "zh-Hans" : {
@@ -2861,6 +3031,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "全部共享"
+          }
+        }
+      }
+    },
+    "Share diagnostic log" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "分享诊断日志"
+          }
+        }
+      }
+    },
+    "%@ · Model load and memory events (no typed text)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · 模型加载与内存事件（不含输入文本）"
           }
         }
       }
@@ -6647,6 +6837,26 @@
         }
       }
     },
+    "Trackpad haptics" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "触控板触感"
+          }
+        }
+      }
+    },
+    "On the space bar trackpad, ticks at words, lines, and edges" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在空格键触控板上经过词、行和边缘时轻震"
+          }
+        }
+      }
+    },
     "Steadier key haptics" : {
       "localizations" : {
         "zh-Hans" : {
@@ -6663,6 +6873,826 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "用另一种方式播放按键触感。如果快速打字时触感丢失，可以试试。"
+          }
+        }
+      }
+    },
+    "14-language speech model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型"
+          }
+        }
+      }
+    },
+    "On-device speech model for 14 languages including Arabic, Chinese, Japanese, Korean, Vietnamese, and Greek, with automatic language detection (~418 MB on Wi-Fi)." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "支持阿拉伯语、中文、日语、韩语、越南语、希腊语等 14 种语言的设备端语音模型，支持自动语言检测（通过 Wi-Fi 下载，约 418 MB）。"
+          }
+        }
+      }
+    },
+    "Waiting for Wi-Fi" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待连接 Wi-Fi"
+          }
+        }
+      }
+    },
+    "Getting ready…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在准备…"
+          }
+        }
+      }
+    },
+    "Ready in app and keyboard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已可在 App 和键盘中使用"
+          }
+        }
+      }
+    },
+    "Getting ready in keyboard…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在键盘中准备…"
+          }
+        }
+      }
+    },
+    "Ready in app" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已可在 App 中使用"
+          }
+        }
+      }
+    },
+    "Download progress" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载进度"
+          }
+        }
+      }
+    },
+    "Use mobile data to download the 14-language speech model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "使用蜂窝数据下载 14 种语言语音模型"
+          }
+        }
+      }
+    },
+    "Cancel 14-language speech model download" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消下载 14 种语言语音模型"
+          }
+        }
+      }
+    },
+    "Try getting the 14-language speech model ready again" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重试准备 14 种语言语音模型"
+          }
+        }
+      }
+    },
+    "Download 14-language speech model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "下载 14 种语言语音模型"
+          }
+        }
+      }
+    },
+    "Remove 14-language speech model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "移除 14 种语言语音模型"
+          }
+        }
+      }
+    },
+    "Free up %@ to download the 14-language speech model." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请腾出 %@ 的可用空间，以便下载 14 种语言语音模型。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model didn't download. Check your connection and try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型未能下载。请检查网络连接后再试。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model couldn't be prepared. Try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法准备 14 种语言语音模型。请再试一次。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model isn't ready." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型尚未就绪。"
+          }
+        }
+      }
+    },
+    "Not enough memory for the 14-language speech model." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内存不足，无法载入 14 种语言语音模型。"
+          }
+        }
+      }
+    },
+    "Not enough memory for the 14-language speech model. Hex is using its usual model." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "内存不足，无法载入 14 种语言语音模型。Hex 正在使用默认模型。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model isn't downloaded yet." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型尚未下载。"
+          }
+        }
+      }
+    },
+    "Hex closed while getting the 14-language speech model ready, likely short of memory." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Hex 在准备 14 种语言语音模型时意外关闭，可能是内存不足所致。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model files are damaged." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型文件已损坏。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model vocabulary couldn't be read." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取 14 种语言语音模型的词表。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model has an unexpected layout." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型的结构异常。"
+          }
+        }
+      }
+    },
+    "Couldn't read the recording." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法读取录音。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model produced an invalid result." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型返回了无效结果。"
+          }
+        }
+      }
+    },
+    "The 14-language speech model didn't return a result." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "14 种语言语音模型未返回结果。"
+          }
+        }
+      }
+    },
+    "%@ · %lld pinned" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ · %lld 条已置顶"
+          }
+        }
+      }
+    },
+    "%lld clips" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 条剪贴内容"
+          }
+        }
+      }
+    },
+    "%lld dictations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld 条听写"
+          }
+        }
+      }
+    },
+    "%lldh" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld小时"
+          }
+        }
+      }
+    },
+    "%lldm" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%lld分钟"
+          }
+        }
+      }
+    },
+    "1 clip" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 条剪贴内容"
+          }
+        }
+      }
+    },
+    "1 dictation" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1 条听写"
+          }
+        }
+      }
+    },
+    "24 hours" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "24 小时"
+          }
+        }
+      }
+    },
+    "7 days" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "7 天"
+          }
+        }
+      }
+    },
+    "All" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "全部"
+          }
+        }
+      }
+    },
+    "Allow Full Access in Settings › Hex to save copies automatically." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在“设置 › Hex”中允许完全访问以自动保存复制内容。"
+          }
+        }
+      }
+    },
+    "Allow paste in Settings › Hex to save copies automatically, including Universal Clipboard." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在“设置 › Hex”中允许粘贴以自动保存复制内容（包括通用剪贴板）。"
+          }
+        }
+      }
+    },
+    "Applies to unpinned clips. Pinned clips stay until you delete them." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "仅适用于未置顶的剪贴内容。已置顶的内容会保留至手动删除。"
+          }
+        }
+      }
+    },
+    "Back to keyboard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "返回键盘"
+          }
+        }
+      }
+    },
+    "Clear all clips" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除所有剪贴内容"
+          }
+        }
+      }
+    },
+    "Clear clipboard history" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除剪贴板历史记录"
+          }
+        }
+      }
+    },
+    "Clear clipboard history?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要清除剪贴板历史记录吗？"
+          }
+        }
+      }
+    },
+    "Clear dictations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除听写记录"
+          }
+        }
+      }
+    },
+    "Clear unpinned" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除未置顶内容"
+          }
+        }
+      }
+    },
+    "Clear unpinned clips" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除未置顶的剪贴内容"
+          }
+        }
+      }
+    },
+    "Clear unpinned keeps your pinned clips." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "“清除未置顶内容”会保留已置顶的剪贴内容。"
+          }
+        }
+      }
+    },
+    "Clear?" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "清除？"
+          }
+        }
+      }
+    },
+    "Clip actions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剪贴操作"
+          }
+        }
+      }
+    },
+    "Clipboard history" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "剪贴板历史记录"
+          }
+        }
+      }
+    },
+    "Confirm clear unpinned clips" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "确认清除未置顶的剪贴内容"
+          }
+        }
+      }
+    },
+    "Copy text or dictate to see it here" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "复制文本或听写后会显示在这里"
+          }
+        }
+      }
+    },
+    "Dictations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "听写"
+          }
+        }
+      }
+    },
+    "Empty" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "空"
+          }
+        }
+      }
+    },
+    "Earlier today" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "今天早些时候"
+          }
+        }
+      }
+    },
+    "For automatic capture and Universal Clipboard, choose Settings › Apps › Hex › Paste from Other Apps › Allow." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "要启用自动保存和通用剪贴板，请前往“设置 › App › Hex › 从其他App粘贴 › 允许”。"
+          }
+        }
+      }
+    },
+    "Forever" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "永久"
+          }
+        }
+      }
+    },
+    "Hold a clip to pin it" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "长按剪贴内容以置顶"
+          }
+        }
+      }
+    },
+    "Hold for clipboard history" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "长按打开剪贴板历史记录"
+          }
+        }
+      }
+    },
+    "Inserts link without tracking parameters" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插入去除追踪参数的链接"
+          }
+        }
+      }
+    },
+    "Inserts trimmed plain text" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "插入去除多余空白的纯文本"
+          }
+        }
+      }
+    },
+    "Just now" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刚刚"
+          }
+        }
+      }
+    },
+    "Keep clips for" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "保留时间"
+          }
+        }
+      }
+    },
+    "Keeps recent copies and dictations on this device. Hold Paste or tap the clipboard icon to open." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "在此设备上保留最近的复制和听写内容。长按“粘贴”或轻点剪贴板图标即可打开。"
+          }
+        }
+      }
+    },
+    "Links" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "链接"
+          }
+        }
+      }
+    },
+    "No links saved" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无保存的链接"
+          }
+        }
+      }
+    },
+    "No recent dictations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无最近的听写"
+          }
+        }
+      }
+    },
+    "Nothing copied yet" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无复制内容"
+          }
+        }
+      }
+    },
+    "now" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "刚刚"
+          }
+        }
+      }
+    },
+    "Older" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "更早"
+          }
+        }
+      }
+    },
+    "Open iOS Settings for paste access" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开 iOS 设置以配置粘贴权限"
+          }
+        }
+      }
+    },
+    "Opens recent copies and dictations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "打开最近的复制和听写内容"
+          }
+        }
+      }
+    },
+    "Paste access" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "粘贴权限"
+          }
+        }
+      }
+    },
+    "Paste clean" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "纯净粘贴"
+          }
+        }
+      }
+    },
+    "Pin" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "置顶"
+          }
+        }
+      }
+    },
+    "Pinned" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已置顶"
+          }
+        }
+      }
+    },
+    "Read" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读取"
+          }
+        }
+      }
+    },
+    "Read clipboard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "读取剪贴板"
+          }
+        }
+      }
+    },
+    "Tap to paste. Hold for actions." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "轻点粘贴，长按查看更多操作。"
+          }
+        }
+      }
+    },
+    "Universal Clipboard" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "通用剪贴板"
+          }
+        }
+      }
+    },
+    "Unpin" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "取消置顶"
           }
         }
       }

@@ -12,7 +12,8 @@ pub struct ScreenshotSettings {
     pub hotkey: HotkeyBinding,
     /// Opens the recording toolbar: Command-Shift-5 by default.
     pub record_hotkey: Option<HotkeyBinding>,
-    /// Where screenshots are saved; `None` is the Desktop.
+    /// Where screenshots are saved; `None` is `<Pictures>/Hex`
+    /// (`~/Pictures/Hex` on macOS).
     pub folder: Option<PathBuf>,
     /// A recording keeps one pixel a point, so a Retina display records at
     /// its size in points: a quarter of the pixels.
@@ -90,6 +91,48 @@ impl RecordKind {
             Self::Area => "area",
             Self::Window => "window",
             Self::Screen => "screen",
+        }
+    }
+
+    #[cfg(all(target_os = "macos", hex_capture))]
+    pub(crate) const fn flipped(self) -> Self {
+        match self {
+            Self::Area => Self::Window,
+            Self::Window | Self::Screen => Self::Area,
+        }
+    }
+
+    /// The scope a repeated shortcut steps on to: an area, a window, the
+    /// full screen, and round again.
+    #[cfg(all(target_os = "macos", hex_capture))]
+    pub(crate) const fn next(self) -> Self {
+        match self {
+            Self::Area => Self::Window,
+            Self::Window => Self::Screen,
+            Self::Screen => Self::Area,
+        }
+    }
+
+    #[cfg(all(target_os = "macos", hex_capture))]
+    pub(crate) const fn into_mode(self) -> crate::rune_ui::capture_capsule::flow::Mode {
+        use crate::rune_ui::capture_capsule::flow::Mode;
+        match self {
+            Self::Area => Mode::Area,
+            Self::Window => Mode::Window,
+            Self::Screen => Mode::Screen,
+        }
+    }
+
+    #[cfg(all(target_os = "macos", hex_capture))]
+    pub(crate) const fn from_mode(
+        mode: crate::rune_ui::capture_capsule::flow::Mode,
+    ) -> Option<Self> {
+        use crate::rune_ui::capture_capsule::flow::Mode;
+        match mode {
+            Mode::Area => Some(Self::Area),
+            Mode::Window => Some(Self::Window),
+            Mode::Screen => Some(Self::Screen),
+            Mode::Iphone => None,
         }
     }
 }
@@ -241,11 +284,13 @@ impl ExportSize {
 pub const SCREENSHOT_FRAME_RATES: [u32; 2] = [30, 60];
 
 impl ScreenshotSettings {
-    /// The folder screenshots go to.
+    /// The folder screenshots go to: the chosen folder, else
+    /// `<Pictures>/Hex` (`~/Pictures/Hex` on macOS).
     pub fn folder(&self) -> PathBuf {
         self.folder
             .clone()
-            .unwrap_or_else(crate::app_paths::desktop_dir)
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .unwrap_or_else(crate::app_paths::screenshots_dir)
     }
 
     /// Where the editor's Save panel starts: the folder it last saved to,
@@ -325,6 +370,21 @@ impl AppSettings {
             .filter(|binding| !self.hotkey_in_use(HotkeySlot::ScreenshotRecord, binding))
     }
 
+    /// Labs › Unified capture's Annotate shortcut while it takes effect:
+    /// ⌘⇧6, beside ⌘⇧4 and ⌘⇧5, with the Lab and Annotate on. It's never
+    /// saved or chosen, so any shortcut of the user's on that chord keeps
+    /// it, in use or not.
+    pub fn active_screenshot_annotate_hotkey(&self) -> Option<HotkeyBinding> {
+        if !(self.screenshot_recording_available() && self.labs.unified_capture) {
+            return None;
+        }
+        let binding = annotate_binding();
+        let taken = HotkeySlot::all_in(self)
+            .filter_map(|slot| slot.get(self))
+            .any(|other| binding.overlaps(other));
+        (!taken).then_some(binding)
+    }
+
     /// Whether Labs › Screenshots can record: macOS, the Lab on, and
     /// Annotate on, since a recording is an Annotate capture.
     pub fn screenshot_recording_available(&self) -> bool {
@@ -390,6 +450,26 @@ pub fn screenshot_hotkey() -> Option<RuntimeHotkey> {
         .unwrap_or_else(|error| error.into_inner())
 }
 
+/// Command-Shift-6, the key after the screenshot and record shortcuts'.
+fn annotate_binding() -> HotkeyBinding {
+    HotkeyBinding {
+        key: Some(super::HotkeyKey {
+            code: 22,
+            label: "6".into(),
+        }),
+        ..HotkeyBinding::screenshot_default()
+    }
+}
+
+/// Labs › Unified capture's Annotate shortcut the session tap takes, while
+/// it takes effect.
+pub fn screenshot_annotate_hotkey() -> Option<RuntimeHotkey> {
+    *SCREENSHOT_ANNOTATE_HOTKEY
+        .get_or_init(Default::default)
+        .read()
+        .unwrap_or_else(|error| error.into_inner())
+}
+
 /// The record shortcut the session tap takes, while it takes effect.
 pub fn screenshot_record_hotkey() -> Option<RuntimeHotkey> {
     *SCREENSHOT_RECORD_HOTKEY
@@ -399,6 +479,13 @@ pub fn screenshot_record_hotkey() -> Option<RuntimeHotkey> {
 }
 
 pub(super) fn apply_screenshots(settings: &AppSettings) {
+    *SCREENSHOT_ANNOTATE_HOTKEY
+        .get_or_init(Default::default)
+        .write()
+        .unwrap_or_else(|error| error.into_inner()) = settings
+        .active_screenshot_annotate_hotkey()
+        .as_ref()
+        .map(HotkeyBinding::runtime);
     *SCREENSHOT_RECORD_HOTKEY
         .get_or_init(Default::default)
         .write()
@@ -420,3 +507,74 @@ pub(super) fn apply_screenshots(settings: &AppSettings) {
 static SCREENSHOT_SETTINGS: OnceLock<RwLock<ScreenshotSettings>> = OnceLock::new();
 static SCREENSHOT_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
 static SCREENSHOT_RECORD_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
+static SCREENSHOT_ANNOTATE_HOTKEY: OnceLock<RwLock<Option<RuntimeHotkey>>> = OnceLock::new();
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[cfg(all(target_os = "macos", hex_capture))]
+    fn unified_captures_annotate_shortcut_is_command_shift_6_unless_its_taken() {
+        let mut settings = AppSettings::default();
+        settings.labs.screenshots = true;
+        settings.capture.enabled = true;
+        // Only with Labs › Unified capture.
+        assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
+        settings.labs.unified_capture = true;
+        let six = settings
+            .active_screenshot_annotate_hotkey()
+            .expect("⌘⇧6 while the Lab and Annotate are on");
+        assert_eq!(six.key.as_ref().map(|key| key.code), Some(22));
+        assert_eq!(six.modifiers, HotkeyBinding::screenshot_default().modifiers);
+        assert!(!six.overlaps(&settings.screenshots.hotkey));
+        assert!(!six.overlaps(settings.screenshots.record_hotkey.as_ref().unwrap()));
+
+        // A recording is an Annotate capture, and so is this.
+        settings.capture.enabled = false;
+        assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
+        settings.capture.enabled = true;
+
+        // The user's own shortcut on that chord keeps it.
+        settings.screenshots.record_hotkey = Some(six.clone());
+        assert_eq!(settings.active_screenshot_annotate_hotkey(), None);
+    }
+    #[test]
+    fn default_folder_resolves_to_pictures_hex_and_custom_folder_overrides() {
+        let mut settings = ScreenshotSettings::default();
+        assert_eq!(settings.folder, None);
+        let default_folder = settings.folder();
+        assert_eq!(default_folder, crate::app_paths::screenshots_dir());
+        assert_eq!(
+            default_folder.file_name().and_then(|n| n.to_str()),
+            Some("Hex")
+        );
+        assert_eq!(
+            default_folder
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
+            crate::app_paths::pictures_dir()
+                .file_name()
+                .and_then(|n| n.to_str())
+        );
+        assert_ne!(
+            default_folder.file_name().and_then(|n| n.to_str()),
+            Some("Desktop")
+        );
+        assert_eq!(settings.export_folder(), default_folder);
+
+        // An empty path in JSON falls back to the default folder rather than cwd.
+        settings.folder = Some(PathBuf::new());
+        assert_eq!(settings.folder(), default_folder);
+
+        // An explicit custom folder is preserved untouched across serde round-trips.
+        let custom = std::env::temp_dir().join("custom-screenshots-folder");
+        settings.folder = Some(custom.clone());
+        assert_eq!(settings.folder(), custom);
+        let json = serde_json::to_string(&settings).unwrap();
+        let reloaded: ScreenshotSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(reloaded.folder, Some(custom.clone()));
+        assert_eq!(reloaded.folder(), custom);
+    }
+}

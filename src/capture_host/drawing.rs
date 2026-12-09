@@ -65,11 +65,15 @@ struct PenTransition {
 #[derive(Default)]
 struct Drawing {
     mode: Mode,
+    attached: bool,
 }
 
 impl Drawing {
     const fn new() -> Self {
-        Self { mode: Mode::Off }
+        Self {
+            mode: Mode::Off,
+            attached: false,
+        }
     }
 
     fn drawing(&self, armed: bool, now: Instant) -> bool {
@@ -236,25 +240,31 @@ impl Drawing {
 
     fn reset(&mut self) {
         self.mode = Mode::Off;
+        self.attached = false;
     }
 
     /// Called when the capture engine attaches its input sink. Returns `true`
     /// if a pending `hex annotate draw` pen just turned on.
     fn on_attach(&mut self) -> bool {
-        if matches!(self.mode, Mode::PendingPen) {
-            self.mode = Mode::Pen { button_down: false };
-            true
-        } else {
-            self.mode = Mode::Off;
-            false
+        self.attached = true;
+        match self.mode {
+            Mode::PendingPen => {
+                self.mode = Mode::Pen { button_down: false };
+                true
+            }
+            Mode::Pen { .. } => false,
+            _ => {
+                self.mode = Mode::Off;
+                false
+            }
         }
     }
 
     /// Requests the pen once the starting capture attaches, or turns it on at
     /// once if the capture is already attached.
     #[cfg(any(target_os = "linux", test))]
-    fn arm_pen_on_attach(&mut self, armed: bool) -> bool {
-        if armed {
+    fn arm_pen_on_attach(&mut self) -> bool {
+        if self.attached {
             self.set_pen(true, true).changed
         } else {
             self.mode = Mode::PendingPen;
@@ -366,11 +376,19 @@ pub(super) fn on_attach() {
     }
 }
 
+/// Whether the attached input sink should wait for Shift to come up before
+/// pure Shift draws ink: true whenever Shift is held at attach time, unless
+/// this capture was started by holding Shift alone (`shift_start`).
+pub(super) fn await_shift_on_attach(mods: Modifiers, shift_start: bool) -> bool {
+    mods.shift && !(shift_start && mods.shift_only())
+}
+
 /// Arms the pen for a recording started by `hex annotate draw`, or turns it on
 /// immediately if the engine already attached.
 #[cfg(target_os = "linux")]
 pub(super) fn arm_pen_on_attach() {
-    if state().arm_pen_on_attach(wants_input()) {
+    let activated = state().arm_pen_on_attach();
+    if activated {
         tracing::info!(on = true, "Annotate pen");
     }
 }
@@ -633,17 +651,62 @@ mod tests {
         let now = Instant::now();
         let mut d = Drawing::new();
 
-        assert!(!d.arm_pen_on_attach(false));
+        // Order 1: arm_pen_on_attach runs before on_attach.
+        assert!(!d.arm_pen_on_attach());
         assert!(!d.drawing(false, now));
         assert!(d.on_attach());
         assert!(d.drawing(true, now));
         assert!(!d.inking(true, now));
 
+        // Order 2: on_attach runs before arm_pen_on_attach.
+        d.reset();
+        assert!(!d.on_attach());
+        assert!(d.arm_pen_on_attach());
+        assert!(d.drawing(true, now));
+
         // Failed start resets PendingPen so a later capture doesn't inherit it.
         d.reset();
-        assert!(!d.arm_pen_on_attach(false));
+        assert!(!d.arm_pen_on_attach());
         d.reset();
         assert!(!d.on_attach());
         assert!(!d.drawing(true, now));
+    }
+
+    #[test]
+    fn shift_start_only_bypasses_await_shift_release_when_shift_held_alone() {
+        let shift_only = Modifiers {
+            shift: true,
+            ..Modifiers::default()
+        };
+        let opt_shift = Modifiers {
+            option: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        let cmd_shift = Modifiers {
+            command: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        let ctrl_shift = Modifiers {
+            control: true,
+            shift: true,
+            ..Modifiers::default()
+        };
+        let none = Modifiers::default();
+
+        // Explicit shift_start with bare Shift held skips await_shift_release.
+        assert!(!await_shift_on_attach(shift_only, true));
+        // If another modifier is also held (e.g. ⌥⇧S, ⌘⇧, ⌃⇧), still await release.
+        assert!(await_shift_on_attach(opt_shift, true));
+        assert!(await_shift_on_attach(cmd_shift, true));
+        assert!(await_shift_on_attach(ctrl_shift, true));
+        assert!(!await_shift_on_attach(none, true));
+
+        // Normal start (including a later ⌥⇧S capture after a refused shift start)
+        // always awaits release whenever Shift is held.
+        assert!(await_shift_on_attach(shift_only, false));
+        assert!(await_shift_on_attach(opt_shift, false));
+        assert!(!await_shift_on_attach(none, false));
     }
 }

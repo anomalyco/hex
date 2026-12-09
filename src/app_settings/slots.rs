@@ -22,6 +22,8 @@ pub enum HotkeySlot {
     SecondDictation,
     /// Labs › Model switch shortcut.
     ModelSwitch,
+    /// Labs › Meeting shortcut.
+    Meeting,
     /// Labs › More dictation shortcuts (macOS): row `index`'s binding.
     ExtraDictation(usize),
     /// Labs › Terminal paste shortcut (Windows, Linux).
@@ -121,6 +123,20 @@ impl HotkeySlot {
                     && s.model_switch_hotkey
                         .as_ref()
                         .is_some_and(|b| b.key.is_some())
+            },
+        },
+        SlotDescriptor {
+            slot: Self::Meeting,
+            key: "meetings.hotkey",
+            get: |s| s.meetings.hotkey.as_ref(),
+            set: |s, b| s.meetings.hotkey = Some(b),
+            reset: |s| s.meetings.hotkey = None,
+            clear: Some(|s| s.meetings.hotkey = None),
+            reserved_against: |s, _| {
+                s.meetings.enabled
+                    && !crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
+                    && crate::labs::Feature::MeetingShortcut.saved_on(s)
+                    && s.meetings.hotkey.as_ref().is_some_and(|b| b.key.is_some())
             },
         },
         SlotDescriptor {

@@ -10,7 +10,7 @@
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use rune::{El, TextEdit, Tx, col, row, text};
-use rune_kit::{Menu as KitMenu, MenuItem, Placement, Select, SelectAppearance, TextInput};
+use rune_kit::{Select, SelectAppearance, TextInput};
 
 use super::controls::{ButtonKind, Paint, button};
 use super::list_detail::{self as ld, Item};
@@ -212,12 +212,6 @@ impl HistoryPane {
                 .is_some_and(|usage| usage.dictations() > 0)
     }
 
-    /// Whether a rollup file exists, so Clear all history can still delete
-    /// it when no entry is retained.
-    pub(super) fn has_usage(&self) -> bool {
-        self.store.as_ref().is_some_and(History::has_usage)
-    }
-
     /// While the pane shows, picks up new dictations and search edits. It
     /// searches again only when the query or the store's revision changed,
     /// and sums the stats again when the entries or the toggle changed, or
@@ -256,13 +250,14 @@ impl HistoryPane {
         let Some(store) = self.store.as_ref().filter(|_| visible) else {
             return answered || played || copied || changed;
         };
-        let stale = self.search.text != self.searched || self.revision != Some(store.revision());
-        if stale {
+        let revision_changed = self.revision != Some(store.revision());
+        if self.search.text != self.searched || revision_changed {
             let previous = std::mem::take(&mut self.entries);
             self.reload_entries();
             changed |= self.entries != previous;
         }
-        if changed || self.stats.is_some() != stats_on || self.usage.is_some() != stats_on {
+        if revision_changed || self.stats.is_some() != stats_on || self.usage.is_some() != stats_on
+        {
             self.reload_stats(stats_on);
             return true;
         }
@@ -504,7 +499,8 @@ impl HistoryPane {
     }
 }
 
-fn set_retention(ui: &mut Ui, retention: HistoryRetention) {
+/// Saves how long dictations are kept (General › History).
+pub(super) fn set_retention(ui: &mut Ui, retention: HistoryRetention) {
     ui.open = None;
     if ui.settings.history_retention == retention {
         return;
@@ -515,7 +511,9 @@ fn set_retention(ui: &mut Ui, retention: HistoryRetention) {
     ui.history.reload(ui.settings.labs.history_stats);
 }
 
-fn clear(ui: &mut Ui) {
+/// Clear all history: the first call asks, the second clears (General ›
+/// History's button and its confirmation).
+pub(super) fn clear(ui: &mut Ui) {
     ui.history.delete_armed = None;
     if !ui.history.clear_armed {
         ui.history.clear_armed = true;
@@ -750,14 +748,14 @@ pub(super) fn poll(ui: &mut Ui) -> bool {
     changed
 }
 
-/// The header's retention menu and the list + detail body.
+/// The header's actions and the list + detail body.
 pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     #[cfg(all(target_os = "macos", hex_capture))]
     if ui.history.unified.enabled {
         return unified::view(ui, p, layer);
     }
     let pane = &ui.history;
-    let actions = header_actions(ui, p, layer);
+    let actions = header_actions(ui, p);
     let mut notices = Vec::new();
     if let Some(error) = &pane.error {
         notices.push(error_panel(
@@ -798,7 +796,6 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
                             title: entry.final_text.replace('\n', " "),
                             meta,
                             meta_ink: None,
-                            note: None,
                             time: event_age(entry.timestamp_ms),
                             hover: vec![copy_action(ui, p, id, true)],
                             selected,
@@ -841,124 +838,34 @@ pub(super) fn pane(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> (Vec<El>, El) {
     )
 }
 
-/// What the retention menu's trigger says: how long History keeps
-/// dictations, or that it is off.
-fn kept_label(retention: HistoryRetention) -> String {
-    match retention {
-        HistoryRetention::Off => tr("History off").to_string(),
-        HistoryRetention::Forever => tr("Kept forever").to_string(),
-        other => tr_fill("Kept {}", tr(other.label())),
+/// What Clear all is called: its row's title, and the button that confirms
+/// it. With annotations in the list too, it says it clears only dictations.
+pub(super) fn clear_labels(ui: &Ui) -> (&'static str, &'static str) {
+    #[cfg(all(target_os = "macos", hex_capture))]
+    if ui.history.unified.enabled {
+        let label = tr("Clear dictation history");
+        return (label, label);
     }
+    let _ = ui;
+    let label = tr("Clear all history");
+    (label, label)
 }
 
-/// One menu for everything about keeping: how long, Labs › Keep recordings
-/// where that lab shows, and Clear all history… last. Once Clear all is
-/// chosen, the menu gives way to its confirmation until it is answered.
-fn header_actions(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<El> {
-    let (confirm_clear, offer_clear) = (tr("Clear all history"), tr("Clear all history…"));
-    #[cfg(all(target_os = "macos", hex_capture))]
-    let (confirm_clear, offer_clear) = if ui.history.unified.enabled {
-        (
-            tr("Clear dictation history"),
-            tr("Clear dictation history…"),
-        )
-    } else {
-        (confirm_clear, offer_clear)
-    };
-    if ui.history.clear_armed {
-        return vec![
-            button(
-                p,
-                "history-confirm-clear",
-                confirm_clear,
-                ButtonKind::Danger,
-                |ui: &mut Ui, _| clear(ui),
-            ),
-            button(
-                p,
-                "history-cancel-clear",
-                tr("Cancel"),
-                ButtonKind::Secondary,
-                |ui: &mut Ui, _| ui.history.clear_armed = false,
-            ),
-        ];
-    }
-    let saved = ui.settings.history_retention;
-    let open = ui.open == Some(Menu::HistoryRetention);
-    let current = kept_label(saved);
-    let trigger = Select::new::<&str>("history-retention-field", &[])
-        .appearance(SelectAppearance::Inline)
-        .current(Some(&current))
-        .open(open)
-        .on_toggle(|ui: &mut Ui| {
-            ui.open = (ui.open != Some(Menu::HistoryRetention)).then_some(Menu::HistoryRetention);
-        })
-        .trigger(p.k)
-        .label(tr("History retention"))
-        .a11y_value(current.clone());
-    let mut menu = KitMenu::new("history-retention")
-        .trigger(trigger)
-        .placement(Placement::BottomEnd)
-        .gutter(4.0)
-        .min_width(320.0)
-        .open(open)
-        .on_close(|ui: &mut Ui| ui.open = None);
-    for retention in HistoryRetention::ALL {
-        let mut item = MenuItem::new(tr(retention.label())).checked(saved == retention);
-        if retention.is_off() {
-            item = item.description(tr("Keeps no new dictations"));
-        }
-        menu = menu.item(item.on_select(move |ui: &mut Ui| set_retention(ui, retention)));
-    }
-    let keep_audio = crate::labs::Feature::KeepRecordings;
-    if keep_audio
-        .audience()
-        .reaches(crate::dev_build::is_dev_build())
-        && keep_audio.managed().is_none()
-    {
-        menu = menu.separator().item(
-            MenuItem::new(tr("Keep audio too"))
-                .badge(tr("Lab"))
-                .description(tr("Lets you transcribe a dictation again"))
-                .checked(ui.settings.labs.keep_recordings)
-                .on_select(move |ui: &mut Ui| {
-                    ui.open = None;
-                    let on = !ui.settings.labs.keep_recordings;
-                    ui.update(|settings| keep_audio.set(settings, on));
-                }),
-        );
-    }
-    let nothing = ui.history.entries.is_empty()
-        && ui.history.searched.trim().is_empty()
-        && !ui.history.has_usage();
-    menu = menu.separator().item(
-        MenuItem::new(offer_clear)
-            .danger(true)
-            .disabled(nothing)
-            .on_select(|ui: &mut Ui| {
-                ui.open = None;
-                clear(ui);
-            }),
-    );
-    let menu = menu.build(p.k, layer);
+/// The header's actions: Stats, with Labs › Dictation stats. How long
+/// History keeps things is a setting, in General › History.
+fn header_actions(ui: &Ui, p: Paint) -> Vec<El> {
     if ui.settings.labs.history_stats && ui.history.has_stats() {
-        return vec![
-            row()
-                .key("history-actions")
-                .gap(8.0)
-                .child(menu)
-                .child(button(
-                    p,
-                    "history-stats-open",
-                    tr("Stats"),
-                    ButtonKind::Secondary,
-                    |ui: &mut Ui, _| {
-                        ui.open_modal(Modal::HistoryStats);
-                    },
-                )),
-        ];
+        return vec![button(
+            p,
+            "history-stats-open",
+            tr("Stats"),
+            ButtonKind::Secondary,
+            |ui: &mut Ui, _| {
+                ui.open_modal(Modal::HistoryStats);
+            },
+        )];
     }
-    vec![menu]
+    Vec::new()
 }
 
 /// Copy as an icon: a row's hover action, or the card's.
@@ -1002,15 +909,15 @@ fn empty(ui: &Ui, p: Paint) -> Option<El> {
             p,
             "history-empty",
             ld::SEARCH_ICON,
-            tr("No dictations match."),
-            None,
+            tr("No dictations match"),
+            Some(tr("Try another search")),
         )
     } else if retention.is_off() {
         ld::empty_state(
             p,
             "history-empty",
             ld::HISTORY_ICON,
-            tr("History is off."),
+            tr("History is off"),
             Some(tr("Choose how long to keep dictations to see them here.")),
         )
     } else {
@@ -1025,7 +932,7 @@ fn empty(ui: &Ui, p: Paint) -> Option<El> {
             p,
             "history-empty",
             ld::HISTORY_ICON,
-            tr("No dictations retained yet."),
+            tr("No dictations retained yet"),
             Some(&hint),
         )
     })
@@ -1042,13 +949,24 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
                 p,
                 "history-detail",
                 ld::HISTORY_ICON,
-                tr("Select a history entry."),
-                None,
+                tr("Select a history entry"),
+                Some(tr("Its text and details show here")),
             )
         });
     };
     let id = entry.id;
-    let mut latency = tr_named(
+    // One number: from the end of speech to the paste, or the model's own
+    // time when the whole wasn't measured.
+    let latency = format!(
+        "{} ms",
+        if entry.total_ms > 0 {
+            entry.total_ms
+        } else {
+            entry.inference_ms
+        }
+    );
+    // The parts behind that number, for whoever rests the pointer on it.
+    let mut timings = tr_named(
         "{audio} ms audio · {inference} ms inference",
         &[
             ("audio", &entry.audio_ms.to_string()),
@@ -1056,26 +974,26 @@ fn detail(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         ],
     );
     if entry.total_ms > 0 {
-        latency.push_str(&format!(
+        timings.push_str(&format!(
             " · {}",
             tr_fill("{} ms total", &entry.total_ms.to_string())
         ));
     }
     let mut facts = Vec::new();
     if let Some(application) = &entry.application {
-        facts.push((tr("Application"), application.clone()));
+        facts.push((tr("Application"), application.clone(), None));
     }
     if let Some(processing) = &entry.processing {
         let mut summary = format!("{} · {} ms", processing.profile, processing.latency_ms);
         if let Some(fallback) = &processing.fallback {
             summary.push_str(&format!(" · {}", tr_fill("fell back: {}", fallback)));
         }
-        facts.push((tr("Processing"), summary));
+        facts.push((tr("Processing"), summary, None));
     }
     if let Some(model) = model_label(entry.model.as_deref(), entry.language.as_deref()) {
-        facts.push((tr("Speech model"), model));
+        facts.push((tr("Speech model"), model, None));
     }
-    facts.push((tr("Latency"), latency));
+    facts.push((tr("Latency"), latency, Some(timings)));
     let mut body = col().key("detail-body").gap(20.0).child(
         text(entry.final_text.clone())
             .key("final")
@@ -1485,4 +1403,79 @@ fn versions_section(ui: &Ui, p: Paint, entry: &HistoryEntry) -> El {
         );
     }
     section
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::{HistoryDraft, HistoryStore};
+
+    #[test]
+    fn search_keystrokes_filter_entries_without_recomputing_store_stats() {
+        let dir = std::env::temp_dir().join(format!(
+            "hex-ui-history-search-stats-{}-{}",
+            std::process::id(),
+            crate::history::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = History::new(HistoryStore::open(
+            dir.join("history.json"),
+            HistoryRetention::Week,
+            crate::history::now_ms(),
+        ));
+        for text in ["alpha note", "bravo note"] {
+            store
+                .record(HistoryDraft {
+                    kind: HistoryKind::Dictation,
+                    raw_text: text.into(),
+                    final_text: text.into(),
+                    application: None,
+                    processing: None,
+                    audio_ms: 1_000,
+                    inference_ms: 0,
+                    total_ms: 0,
+                    recording: None,
+                    model: None,
+                })
+                .unwrap();
+        }
+        let mut pane = HistoryPane::shared(Some(store.clone()));
+        assert!(pane.poll(true, false, true, 40));
+        assert_eq!(pane.entries.len(), 2);
+        assert_eq!(pane.stats.as_ref().unwrap().dictations, 2);
+
+        // Place a sentinel on `pane.stats`: search typing must keep it untouched.
+        pane.stats.as_mut().unwrap().dictations = 99;
+        pane.search = TextEdit::new("alpha");
+        assert!(pane.poll(true, false, true, 40));
+        assert_eq!(pane.entries.len(), 1);
+        assert_eq!(
+            pane.stats.as_ref().unwrap().dictations,
+            99,
+            "typing in search must not rerun reload_stats"
+        );
+
+        // A new dictation advances store revision and refreshes stats.
+        store
+            .record(HistoryDraft {
+                kind: HistoryKind::Dictation,
+                raw_text: "alpha second".into(),
+                final_text: "alpha second".into(),
+                application: None,
+                processing: None,
+                audio_ms: 1_000,
+                inference_ms: 0,
+                total_ms: 0,
+                recording: None,
+                model: None,
+            })
+            .unwrap();
+        assert!(pane.poll(true, false, true, 40));
+        assert_eq!(pane.entries.len(), 2);
+        assert_eq!(pane.stats.as_ref().unwrap().dictations, 3);
+        drop(pane);
+        drop(store);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

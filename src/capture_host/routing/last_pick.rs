@@ -45,10 +45,22 @@ struct Pick {
 
 /// What a capture's picks are remembered under: the tab's origin, else the
 /// captured terminal's folder (never the home folder or `/`), else the app.
+#[cfg(test)]
 pub(super) fn key(
     url: Option<&str>,
     terminal: Option<&Path>,
     bundle_id: Option<&str>,
+) -> Option<String> {
+    key_with_dev_build(url, terminal, bundle_id, None)
+}
+
+/// [`key`] with the checkout an unbundled dev build runs from: it keys like a terminal folder, so
+/// Labs › Suggest the last session and Repeat the last send work for a dev build with no bundle ID.
+pub(super) fn key_with_dev_build(
+    url: Option<&str>,
+    terminal: Option<&Path>,
+    bundle_id: Option<&str>,
+    dev_build: Option<&Path>,
 ) -> Option<String> {
     if let Some(parsed) = url.and_then(routing::parse_url) {
         return Some(format!("site:{}", parsed.origin()));
@@ -56,8 +68,11 @@ pub(super) fn key(
     if let Some(folder) = terminal.filter(|folder| policy::is_terminal_folder(folder)) {
         return Some(format!("terminal:{}", folder.display()));
     }
-    let id = bundle_id.map(str::trim).filter(|id| !id.is_empty())?;
-    Some(format!("app:{id}"))
+    if let Some(id) = bundle_id.map(str::trim).filter(|id| !id.is_empty()) {
+        return Some(format!("app:{id}"));
+    }
+    let folder = dev_build.filter(|folder| policy::is_terminal_folder(folder))?;
+    Some(format!("terminal:{}", folder.display()))
 }
 
 fn file() -> Option<PathBuf> {
@@ -152,11 +167,18 @@ fn read(file: &Path) -> Store {
 fn write(file: &Path, store: &Store) {
     let written = (|| -> std::io::Result<()> {
         if let Some(parent) = file.parent() {
-            std::fs::create_dir_all(parent)?;
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.create(parent)?;
         }
-        let tmp = file.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_vec_pretty(store)?)?;
-        std::fs::rename(&tmp, file)
+        let mut bytes = serde_json::to_vec_pretty(store).map_err(std::io::Error::other)?;
+        bytes.push(b'\n');
+        crate::durable::write_private(file, &bytes)
     })();
     if let Err(error) = written {
         tracing::warn!(%error, "could not save the last capture pick");
@@ -276,29 +298,39 @@ mod tests {
 
     #[test]
     fn a_capture_is_keyed_by_its_site_then_its_terminal_then_its_app() {
+        let (repo, expected_terminal, root) = if cfg!(windows) {
+            (r"C:\code\hex", r"terminal:C:\code\hex", r"C:\")
+        } else {
+            ("/code/hex", "terminal:/code/hex", "/")
+        };
         assert_eq!(
             key(
                 Some("https://nightmail.dev/tv?look=4"),
-                Some(Path::new("/code/hex")),
+                Some(Path::new(repo)),
                 Some("net.imput.helium")
             )
             .as_deref(),
             Some("site:https://nightmail.dev")
         );
         assert_eq!(
-            key(
-                None,
-                Some(Path::new("/code/hex")),
-                Some("com.mitchellh.ghostty")
-            )
-            .as_deref(),
-            Some("terminal:/code/hex")
+            key(None, Some(Path::new(repo)), Some("com.mitchellh.ghostty")).as_deref(),
+            Some(expected_terminal)
         );
         assert_eq!(
-            key(None, Some(Path::new("/")), Some("dev.rune.opencode")).as_deref(),
+            key(None, Some(Path::new(root)), Some("dev.rune.opencode")).as_deref(),
             Some("app:dev.rune.opencode")
         );
         assert_eq!(key(None, None, Some("  ")), None);
+        // An unbundled dev build keys on its checkout, like a terminal's folder.
+        let root = std::env::temp_dir().join("anomaly-rune-ui");
+        assert_eq!(
+            key_with_dev_build(None, None, None, Some(&root)),
+            Some(format!("terminal:{}", root.display()))
+        );
+        assert_eq!(
+            key_with_dev_build(None, None, Some("anomaly.hex"), Some(&root)).as_deref(),
+            Some("app:anomaly.hex")
+        );
     }
 
     #[test]
@@ -434,5 +466,15 @@ mod tests {
         assert!(counts(false, "last-pick"));
         assert!(!counts(false, "rule"));
         assert!(!counts(false, ""));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn last_picks_file_is_written_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, file) = store();
+        record_in(&file, "site:https://nightmail.dev", "ses_home", "a", 100);
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
     }
 }

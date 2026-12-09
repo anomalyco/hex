@@ -78,6 +78,7 @@ hex annotate zoom <capture> --at "the width changes"   # …or a phrase from it
 hex annotate zoom <capture> --mark 2       # …or one mark, drawn whole
 hex annotate zoom <capture> --mark 1 --frame 4         # ✎① of keyframe #4
 hex annotate frames <capture> --from 0:04 --to 0:06 --fps 4
+hex annotate zoom <capture> --at 0:21 --json             # zoom or frames as JSON
 hex annotate skill                         # this guide, from the installed Hex
 ```
 
@@ -121,6 +122,11 @@ the whole screen instead of the bundle's auto-crop. `--at` takes a time
 mark's number from the summary or its id (`m2`), and `--frame` says which
 keyframe's `✎①` the number counts when several have one.
 
+`--json` prints the same as one JSON object instead: `path`, `from_ms`,
+`to_ms`, `cells` (`index`, `time_ms`, `time`), `said` (empty when nothing
+was said), and `mark` (the mark as `inspect --marks --json` gives it, or
+`null` for `--at`).
+
 ### frames
 
 Extracts one plain PNG per frame across a time range, at `--fps` frames a
@@ -131,7 +137,8 @@ are too small to read. The range must not end before it starts, `--to` is
 clamped to the recording's length, and one call writes at most 240 frames;
 narrow the range or lower `--fps`. Without a video, or over an empty range, it
 prints the bundle's existing keyframe PNGs in `frames/` that fall in the range
-instead.
+instead. `--json` prints `{"from_ms", "to_ms", "fps", "paths"}` instead, with
+the range after clamping.
 
 ### Leaving the bundle as it is
 
@@ -139,6 +146,35 @@ instead.
 there replaces the frames it generated. Leave every other file and folder in
 the bundle alone: Hex and Scrawl manage them, and retention removes the video
 and audio after a while.
+
+## Where captures go
+
+Hex routes a finished capture to an OpenCode session from what it can see, and
+`hex annotate route` explains that decision without sending anything:
+
+```sh
+hex annotate route latest
+hex annotate route --url http://myapp.localhost:1355/board   # no capture needed
+hex annotate route --url http://myapp.localhost:1355/board --json
+```
+
+Read the output top to bottom. `URL` is the page; `Proxy` names a local dev
+proxy route (`portless` or Nexus) and the app process behind it; `Listener` is
+the project folder that process runs in (`listener_dir`); `Rule` is the saved `routing.sites`
+rule covering the page, if any; `Clues`, `Sessions`, and `Decision` show what
+was weighed and why.
+
+- A `*.localhost` page (`myapp.localhost:1355`) can be saved as a
+  port-agnostic `myapp.localhost` rule to a project folder or a session.
+- Plain `localhost` and loopback IPs never teach a rule: any project can run
+  there.
+- A page can name its session with `<meta name="opencode-session"
+  content="ses_…">` or a `.opencode-session` file in the folder it serves.
+- `portless` and Nexus put every app behind one proxy port; Hex reads their
+  `routes.json` to find the app behind the page, and ignores a stale process.
+- If a capture went to the wrong session, run `hex annotate route latest`,
+  fix the page marker or add an `Always…` rule, then record again. Routing
+  never rewrites a capture.
 
 ## When the CLI isn't there
 

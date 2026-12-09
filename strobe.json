@@ -32,7 +32,7 @@
         "HEX_DISABLE_UPDATES": "1",
         "HF_HUB_CACHE": "{home}/.cache/huggingface/hub"
       },
-      "unset": ["HEX_*", "WGPU_*", "RUNE_*", "HF_HOME", "RUST_LOG"],
+      "unset": ["HEX_*", "WGPU_*", "RUNE_*", "HF_HOME", "HF_ENDPOINT", "RUST_LOG"],
       "moved": ["~/Library/Application Support/hex"],
       "files": {
         "hex-data/onboarding-complete": "",

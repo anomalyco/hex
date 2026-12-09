@@ -157,6 +157,8 @@ pub(super) struct Timeline {
     limit: usize,
     /// Where audio past the limit started being dropped.
     truncated_at: Option<CaptureInstant>,
+    rolling: Option<super::words::rolling::Rolling>,
+    kept: usize,
 }
 
 impl Timeline {
@@ -185,7 +187,18 @@ impl Timeline {
             gaps: Vec::new(),
             limit: (limit.as_nanos() * u128::from(SAMPLE_RATE) / 1_000_000_000) as usize,
             truncated_at: None,
+            rolling: None,
+            kept: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_rolling(&mut self, rolling: super::words::rolling::Rolling) {
+        self.rolling = Some(rolling);
+    }
+
+    pub(super) fn roll_words(&mut self, cancel: transcribe_cpp::CancelToken) {
+        self.rolling = super::words::rolling::Rolling::start(cancel);
     }
 
     pub(super) fn push(&mut self, samples: &[f32], sample_rate: u32, through: CaptureInstant) {
@@ -244,8 +257,33 @@ impl Timeline {
         }
     }
 
+    #[cfg(any(test, target_os = "macos"))]
     pub(super) fn finish(
+        self,
+        through: CaptureInstant,
+        closed: Option<CaptureSinkClosed>,
+    ) -> RecordedAudio {
+        self.finish_with_words(through, closed).0
+    }
+
+    pub(super) fn finish_with_words(
         mut self,
+        through: CaptureInstant,
+        closed: Option<CaptureSinkClosed>,
+    ) -> (
+        RecordedAudio,
+        Option<std::sync::Arc<dyn scrawl_capture::transcribe::Transcriber>>,
+    ) {
+        let audio = self.finish_audio(through, closed);
+        let words = self
+            .rolling
+            .take()
+            .and_then(|rolling| rolling.seal(self.kept));
+        (audio, words)
+    }
+
+    fn finish_audio(
+        &mut self,
         through: CaptureInstant,
         closed: Option<CaptureSinkClosed>,
     ) -> RecordedAudio {
@@ -291,11 +329,12 @@ impl Timeline {
                     Vec::new(),
                     SAMPLE_RATE,
                     self.clock_ms(first),
-                    self.gaps,
+                    std::mem::take(&mut self.gaps),
                 )
                 .stopping_audio_at(stopped);
             }
         };
+        self.kept = kept;
         let stopped_at = self.truncated_at.map(|at| self.clock_ms(at));
         // The file keeps its partial name. `audio.wav` may only appear once the
         // capture's build is journaled, so a stopped capture waiting its turn
@@ -305,7 +344,7 @@ impl Timeline {
             kept.saturating_sub(self.lead()),
             SAMPLE_RATE,
             self.clock_ms(first),
-            self.gaps,
+            std::mem::take(&mut self.gaps),
         )
         .stopping_audio_at(stopped_at)
     }
@@ -373,6 +412,8 @@ impl Timeline {
         };
         if let Err(error) = written {
             self.fail(through, error);
+        } else if let Some(rolling) = &mut self.rolling {
+            rolling.push(samples);
         }
     }
 
@@ -390,6 +431,8 @@ impl Timeline {
         };
         if let Err(error) = written {
             self.fail(through, error);
+        } else if let Some(rolling) = &mut self.rolling {
+            rolling.silence(samples);
         }
     }
 
@@ -405,6 +448,9 @@ impl Timeline {
         let mut file = WavFile::create(&self.partial)?;
         file.write_silence(lead)?;
         self.file = Some(file);
+        if let Some(rolling) = &mut self.rolling {
+            rolling.silence(lead);
+        }
         Ok(())
     }
 
@@ -425,6 +471,9 @@ impl Timeline {
             "the capture's audio could not be written; the rest is a gap"
         );
         self.failed = true;
+        if let Some(rolling) = &mut self.rolling {
+            rolling.abort();
+        }
         // The file stops at the last sample that reached it, which is where the
         // failed chunk would have started.
         let stopped = self

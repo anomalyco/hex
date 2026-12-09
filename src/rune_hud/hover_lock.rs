@@ -297,7 +297,10 @@ pub(super) fn view(hud: &Hud, _cx: &mut Cx<Hud>) -> El {
         .description(tr("Dictation"))
         .live_region(LiveRegion::Polite);
 
-    if !crate::labs::liquid_glass_hud() || !hud.hover.ui_visible() {
+    if !crate::labs::liquid_glass_hud()
+        || crate::labs::classic_indicator()
+        || !hud.hover.ui_visible()
+    {
         hud.hover.ui_built.store(false, Ordering::Release);
         return root;
     }

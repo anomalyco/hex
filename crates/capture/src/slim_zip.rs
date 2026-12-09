@@ -518,6 +518,37 @@ mod tests {
     }
 
     #[test]
+    fn webp_light_copy_keeps_the_manifest_named_sheet() {
+        let fixture = Fixture::new();
+        let directory = fixture.bundle();
+        let mut bundle = crate::bundle::read_manifest(&directory).unwrap();
+        bundle.contact_sheet = "contact-sheet.webp".into();
+        fs::rename(
+            directory.join("contact-sheet.png"),
+            directory.join(&bundle.contact_sheet),
+        )
+        .unwrap();
+        crate::capture::publish_manifest(&directory, &bundle).unwrap();
+        let entries = read_zip(&write(&directory).unwrap());
+        assert!(entries.iter().any(|e| e.name == bundle.contact_sheet));
+        assert!(
+            !entries
+                .iter()
+                .any(|e| e.name.contains("full") || e.name == "contact-sheet.png")
+        );
+        let summary = &entries
+            .iter()
+            .find(|e| e.name == "summary.md")
+            .unwrap()
+            .data;
+        assert!(
+            std::str::from_utf8(summary)
+                .unwrap()
+                .contains("Open contact-sheet.webp")
+        );
+    }
+
+    #[test]
     fn crc32_matches_the_standard_vector() {
         assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
         assert_eq!(crc32(b""), 0);

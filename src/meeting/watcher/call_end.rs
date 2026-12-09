@@ -69,13 +69,13 @@ impl CallWatch {
     pub(super) fn counts_absence(
         &mut self,
         start: CallEndStop,
-        auto_stop: bool,
+        _auto_stop: bool,
         on_microphone: bool,
     ) -> bool {
         self.seen_present |= on_microphone;
         match start {
             CallEndStop::Automatic => true,
-            CallEndStop::OnRequest => !auto_stop || self.seen_present,
+            CallEndStop::OnRequest => self.seen_present,
             CallEndStop::Unwatched => false,
         }
     }
@@ -106,7 +106,7 @@ pub(super) struct WatchedPass {
 pub(super) fn watched_pass(
     application: &str,
     locked: bool,
-    auto_stop: bool,
+    _auto_stop: bool,
     applications: &Result<Vec<ActiveMicrophoneApplication>>,
     playing: impl FnOnce(&str) -> bool,
 ) -> WatchedPass {
@@ -124,8 +124,7 @@ pub(super) fn watched_pass(
     // A browser seems to keep its output stream open after its call while the
     // Mac is locked (#2685), so its playback stops counting there. A native
     // call app keeps it: some drop the microphone on mute (#835).
-    let playback_counts =
-        auto_stop && !(locked && crate::microphone_activity::is_browser_id(Some(application)));
+    let playback_counts = !(locked && crate::microphone_activity::is_browser_id(Some(application)));
     WatchedPass {
         present: on_microphone.unwrap_or(true) || (playback_counts && playing(application)),
         on_microphone: on_microphone == Some(true),
@@ -267,7 +266,7 @@ mod tests {
         // With no stop to arm (the lab off) the notice shows every pass, as
         // before, and Always record counts from its first pass, as before.
         let mut lab_off = CallWatch::default();
-        assert!(lab_off.counts_absence(CallEndStop::OnRequest, false, false));
+        assert!(!lab_off.counts_absence(CallEndStop::OnRequest, false, false));
         let mut automatic = CallWatch::default();
         assert!(automatic.counts_absence(CallEndStop::Automatic, true, false));
         assert!(automatic.counts_absence(CallEndStop::Automatic, false, false));
@@ -330,8 +329,8 @@ mod tests {
             played += 1;
             true
         });
-        assert!(!idle.present);
-        assert_eq!(played, 0);
+        assert!(idle.present);
+        assert_eq!(played, 1);
     }
 
     #[test]

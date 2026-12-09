@@ -10,7 +10,9 @@ android/benchmark/typing/quality-gate.py (#2374).
 supplements) and its accent-keys.json, critical-cases.json and thresholds.json; it writes OUT/input.json
 for the opt-in TypingGateReplayTests, which types every input through FullKeyboardEngine on the
 simulator and writes OUT/output-<lang>.json. `run` does all three, one xcodebuild per language (a
-fresh process each, so one language's UITextChecker state never meets another's).
+fresh process each, so one language's UITextChecker state never meets another's), plus
+HEXMobileTests/RealThumbGateTests whenever `en` is included (without altering typing-quality.json
+or thresholds).
 
 Inputs, as quality-gate.py builds them:
 - noisy: the 2,000 sentences' hit keys and taps, moved onto Hex's layout key by key from the
@@ -105,7 +107,7 @@ def model_words(path):
 
 
 def lists_dir(lang):
-    return MODELS if (MODELS / (lang + '.valid')).exists() else ANDROID_MODELS
+    return MODELS if any((MODELS / (lang + ext)).exists() for ext in ('.valid', '.validb')) else ANDROID_MODELS
 
 
 def prepare(out, langs):
@@ -197,7 +199,14 @@ def score(out, langs):
         outputs = json.loads((out / f'output-{lang}.json').read_text(encoding='utf-8'))
         lists = lists_dir(lang)
         scored = model_words(lists / (lang + '.hextm'))
-        lexicon = scored | {line.split('\t')[0] for line in (lists / (lang + '.valid')).read_text(encoding='utf-8').splitlines()}
+        packed = lists / (lang + '.validb')
+        if packed.exists():
+            import runpy
+            unpack = runpy.run_path(str(IOS / 'scripts' / 'pack-valid-words.py'))['unpack']
+            valid = {word.decode('utf-8') for word in unpack(packed.read_bytes())}
+        else:
+            valid = {line.split('\t')[0] for line in (lists / (lang + '.valid')).read_text(encoding='utf-8').splitlines()}
+        lexicon = scored | valid
         subs = {c: s['substitute'] if isinstance(s, dict) else s for c, s in maps[lang].items()}
         table = str.maketrans(subs)
         ambiguous_forms = set()
@@ -284,6 +293,21 @@ def score(out, langs):
     return int(any(not r['passed'] for r in results))
 
 
+def run_real_thumb_gate(out, destination):
+    log = out / 'xcodebuild-real-thumb.log'
+    with log.open('w') as f:
+        code = subprocess.call(
+            ['xcodebuild', 'test', '-project', str(IOS / 'HEXMobile.xcodeproj'), '-scheme', 'HEXMobile',
+             '-destination', destination, '-only-testing:HEXMobileTests/RealThumbGateTests',
+             '-parallel-testing-enabled', 'NO', 'SWIFT_OPTIMIZATION_LEVEL=-O'],
+            cwd=IOS, env=dict(os.environ), stdout=f, stderr=subprocess.STDOUT)
+    if code:
+        print(f'real-thumb gate: FAIL ({code}); see {log}', file=sys.stderr)
+        return 1
+    print('real-thumb gate: PASS', file=sys.stderr)
+    return 0
+
+
 def run(out, langs, destination):
     prepare(out, langs)
     for lang in langs:
@@ -297,7 +321,10 @@ def run(out, langs, destination):
         if code or not (out / f'output-{lang}.json').exists():
             raise SystemExit(f'{lang}: xcodebuild failed ({code}); see {log}')
         print(f'{lang}: replayed', file=sys.stderr)
-    return score(out, langs)
+    status = score(out, langs)
+    if 'en' in langs:
+        status |= run_real_thumb_gate(out, destination)
+    return status
 
 
 def main():

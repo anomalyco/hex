@@ -5,13 +5,15 @@
 //! state is [`PlatformState`](super::platform::PlatformState)
 //! data and their actions are [`PlatformRequest`]s.
 
+use crate::rune_ui::lists::row_button;
 use rune::{El, Icon, row, text};
 
 use super::controls::{
-    ButtonKind, CardRow, Choice, DESCRIPTION, Paint, button, card, folder_label, folding, icon_row,
-    icon_toggle_row, note, section, select, setting_row,
+    ButtonKind, CardRow, Choice, DESCRIPTION, Paint, SELECT_WIDTH, SelectAction, card,
+    folder_label, folding, icon_row, icon_toggle_row, nested, note, section, select_sized,
+    setting_row,
 };
-use super::lists::{PermissionControl, permission_control, small_button};
+use super::lists::{PermissionControl, permission_control};
 use super::paste_access::PasteAccess;
 use super::platform::{CalendarRequest, MeetingRequest, NotesAvailability, Os, PlatformRequest};
 use super::settings::toggle_menu;
@@ -104,7 +106,7 @@ pub(super) fn permissions_section(ui: &Ui, p: Paint) -> Option<El> {
                     key,
                     name,
                     Some(tr("Turns on when Hex restarts")),
-                    button(
+                    row_button(
                         p,
                         &format!("{key}-restart"),
                         tr("Restart Hex"),
@@ -478,9 +480,8 @@ pub(super) fn meetings_toggle(ui: &Ui, p: Paint) -> El {
 /// export folder and file choices; behind Advanced the indicator and the
 /// granted permission.
 pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<El> {
-    use super::general::advanced_toggle;
     let meetings = &ui.settings.meetings;
-    let mut rows = vec![meetings_toggle(ui, p)];
+    let mut rows: Vec<CardRow> = vec![meetings_toggle(ui, p).into()];
     let mut more = Vec::new();
     // Only macOS asks before Hex may hear the other participants.
     if meetings.enabled && ui.platform.caps.permissions {
@@ -521,7 +522,7 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
         if permitted && !ui.platform.asked(PermissionKind::SystemAudio) {
             more.push(system_audio);
         } else {
-            rows.push(system_audio);
+            rows.push(system_audio.into());
         }
     }
     let mut after = Vec::new();
@@ -539,14 +540,61 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                 ui.update(|settings| settings.meetings.show_recording_indicator = show);
             },
         ));
+        if ui.platform.caps.meeting_speaker_names {
+            rows.push(
+                icon_toggle_row(
+                    p,
+                    "meeting-speaker-names",
+                    &icons::TAG,
+                    tr("Speaker names"),
+                    tr(
+                        "Read who is speaking from Slack huddles to name remote speakers in meeting transcripts",
+                    ),
+                    meetings.speaker_names,
+                    |ui: &mut Ui| {
+                        let on = !ui.settings.meetings.speaker_names;
+                        ui.update(|settings| settings.meetings.speaker_names = on);
+                    },
+                )
+                .into(),
+            );
+        }
+        rows.push(
+            icon_toggle_row(
+                p,
+                "meeting-live-chapters",
+                &icons::LIST,
+                tr("Live chapters"),
+                tr("Split a meeting's text into chapters while it records"),
+                meetings.live_chapters,
+                |ui: &mut Ui| {
+                    let on = !ui.settings.meetings.live_chapters;
+                    ui.update(|settings| settings.meetings.live_chapters = on);
+                },
+            )
+            .into(),
+        );
+        // Labs › Meeting shortcut: start or stop recording a meeting with a
+        // keyboard shortcut.
+        if Feature::MeetingShortcut.on(&ui.settings) && ui.records_shortcuts() {
+            rows.extend(super::general::shortcut_rows(
+                ui,
+                p,
+                "meeting-shortcut",
+                &icons::KEYBOARD,
+                tr("Shortcut"),
+                ShortcutTarget::Meeting,
+                Some(tr("Start or stop recording a meeting")),
+            ));
+        }
         // Labs › Choose meeting audio: which app or output the system track
         // records. Off, the row isn't there and every output is recorded.
         if Feature::MeetingAudioSource.on(&ui.settings) {
-            rows.push(meeting_audio_row(ui, p, layer));
+            rows.push(meeting_audio_row(ui, p, layer).into());
         }
         // Labs › Meeting radar: watched names or topics for remote turns.
         if Feature::MeetingRadar.on(&ui.settings) {
-            rows.push(super::meetings::radar_terms::row(ui, p));
+            rows.push(super::meetings::radar_terms::row(ui, p).into());
         }
         after.extend(summaries_rows(ui, p, layer));
         after.push(retention_row(ui, p, layer).into());
@@ -562,16 +610,18 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                     .key("controls")
                     .gap(8.0)
                     .center_y()
-                    .child(button(
+                    .child(super::list_detail::quiet_action(
                         p,
                         "reveal-meeting-folder",
+                        &rune_theme_opencode::icons::OUTLINE_ARROW_UP_RIGHT,
+                        None,
                         tr("Reveal"),
-                        ButtonKind::Secondary,
+                        None,
                         |ui: &mut Ui, _| {
                             ui.ask(PlatformRequest::Meeting(MeetingRequest::RevealFolder))
                         },
                     ))
-                    .child(button(
+                    .child(row_button(
                         p,
                         "choose-meeting-folder",
                         &folder_label(&ui.settings.meetings.resolved_output_folder()),
@@ -622,9 +672,8 @@ pub(super) fn meetings_settings(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
         sections.push(call_start_section(ui, p, layer));
         sections.push(section(p, "after-meeting", tr("After a meeting"), after));
         sections.push(section(p, "meeting-export", tr("Export"), export));
-        sections.push(advanced_toggle(ui, p, Pane::Meetings));
-        if super::general::advanced_open(ui, Pane::Meetings) {
-            sections.push(card(p, "advanced", more));
+        if !more.is_empty() {
+            sections.push(section(p, "advanced", tr("Advanced"), more));
         }
     }
     sections
@@ -659,11 +708,11 @@ fn retention_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
         tr("Keep meetings"),
         match chosen {
             None => Some(tr(
-                "Moves new meetings in Hex to the Trash; exported Markdown stays",
+                "Moves new meetings in Hex to the Trash. Exported Markdown stays.",
             )),
             Some(MeetingRetention::Forever) => None,
             Some(_) => Some(tr(
-                "Moves meetings in Hex to the Trash; exported Markdown stays",
+                "Moves meetings in Hex to the Trash. Exported Markdown stays.",
             )),
         },
         control,
@@ -761,7 +810,7 @@ fn audio_retention_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
     icon_row(
         p,
         "meeting-audio-retention",
-        &icons::CLOCK,
+        &icons::WAVE,
         tr("Keep audio"),
         match chosen {
             None => Some(tr(
@@ -839,8 +888,9 @@ pub(super) fn provider_icon(provider: CallProvider) -> &'static Icon {
     }
 }
 
-/// The filled generic call icon for apps without a dedicated service mark,
-/// matching the brand icons' filled style.
+/// The filled generic call mark for apps without a dedicated service mark,
+/// matching the service marks' filled style. A settings row about calls
+/// leads with the outline `icons::CALL` instead, like the rows around it.
 pub(super) fn call_icon() -> &'static Icon {
     &CALL_ICON
 }
@@ -869,7 +919,7 @@ fn calendar_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>, rows: &mut Vec<El>) {
             Some(tr(
                 "Allow Hex under Privacy & Security › Calendars to get meeting reminders",
             )),
-            button(
+            row_button(
                 p,
                 "calendar-privacy",
                 tr("Open settings"),
@@ -888,7 +938,7 @@ fn calendar_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>, rows: &mut Vec<El>) {
             &icons::CALENDAR,
             tr("Remind me before meetings"),
             Some(tr("Names each recording after its calendar event")),
-            button(
+            row_button(
                 p,
                 "calendar-connect-button",
                 if view.connecting {
@@ -972,13 +1022,14 @@ fn calendar_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>, rows: &mut Vec<El>) {
                             .color(p.muted()),
                     )
             });
-            setting_row(
+            // Under Calendars, on its title's edge.
+            nested(setting_row(
                 p,
                 &format!("upcoming{index}"),
                 &meeting.title,
                 Some(&meeting.when),
                 provider.unwrap_or_else(|| row().key("provider")),
-            )
+            ))
         }));
     }
     if let Some(error) = &view.error {
@@ -1031,69 +1082,66 @@ fn calendars_row(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> El {
             }
         })
         .collect();
-    let select = select(
+    // The menu ends with Select all or Deselect all, so the row at rest is
+    // the select alone.
+    let actions = if calendars.is_empty() {
+        Vec::new()
+    } else {
+        let label = if included == calendars.len() {
+            tr("Deselect all")
+        } else {
+            tr("Select all")
+        };
+        vec![SelectAction {
+            key: "select-all",
+            label: label.to_owned(),
+            choose: Box::new(|ui: &mut Ui| {
+                // Read the calendars and the direction now, at the click, not
+                // when the menu was drawn.
+                let ids: Vec<String> = ui
+                    .platform
+                    .calendar
+                    .calendars
+                    .iter()
+                    .map(|info| info.id.clone())
+                    .collect();
+                let all_included = ids
+                    .iter()
+                    .all(|id| ui.settings.meetings.calendar.includes(id));
+                ui.update(move |settings| {
+                    let excluded = &mut settings.meetings.calendar.excluded_calendars;
+                    if all_included {
+                        // Deselect all: the setting stores exclusions, so
+                        // calendars added later are still included.
+                        *excluded = ids;
+                    } else {
+                        excluded.clear();
+                    }
+                });
+            }),
+        }]
+    };
+    let control = select_sized(
         p,
         "calendar-calendars-control",
         tr("Calendars"),
         &label,
+        None,
         ui.open == Some(Menu::Calendars),
         choices,
+        actions,
         |ui: &mut Ui| toggle_menu(ui, Menu::Calendars),
         layer,
+        SELECT_WIDTH,
     );
-    // Labs › Select all calendars adds one bulk button; off, the row is the
-    // select alone, exactly as before.
-    let control = if bulk_select_on(ui) && !calendars.is_empty() {
-        row()
-            .key("calendar-calendars-controls")
-            .gap(8.0)
-            .center_y()
-            .child(small_button(
-                p,
-                "calendar-select-all",
-                if included == calendars.len() {
-                    tr("Deselect all")
-                } else {
-                    tr("Select all")
-                },
-                |ui: &mut Ui, _| {
-                    // Read the calendars and the direction now, at the click,
-                    // not when the row was drawn.
-                    let ids: Vec<String> = ui
-                        .platform
-                        .calendar
-                        .calendars
-                        .iter()
-                        .map(|info| info.id.clone())
-                        .collect();
-                    let all_included = ids
-                        .iter()
-                        .all(|id| ui.settings.meetings.calendar.includes(id));
-                    ui.update(move |settings| {
-                        let excluded = &mut settings.meetings.calendar.excluded_calendars;
-                        if all_included {
-                            // Deselect all: the setting stores exclusions, so
-                            // calendars added later are still included.
-                            *excluded = ids;
-                        } else {
-                            excluded.clear();
-                        }
-                    });
-                },
-            ))
-            .child(select)
-    } else {
-        select
-    };
-    setting_row(p, "calendar-calendars", tr("Calendars"), None, control)
-}
-
-/// Whether Labs › Select all calendars adds the Calendars row's bulk button.
-/// The lab is UI only: its own toggle, in this build, with no organization
-/// lock, as `in_place_on` reads its lab (`src/rune_ui/model_import.rs:73`).
-fn bulk_select_on(ui: &Ui) -> bool {
-    let feature = Feature::CalendarSelectAll;
-    feature.shipped() && feature.managed().is_none() && feature.on(&ui.settings)
+    icon_row(
+        p,
+        "calendar-calendars",
+        &icons::CALENDAR,
+        tr("Calendars"),
+        None,
+        control,
+    )
 }
 
 /// The virtual microphone driver's row: install, update, or uninstall it.
@@ -1109,7 +1157,7 @@ pub(super) fn driver_row(ui: &Ui, p: Paint) -> El {
         );
     };
     let action = |key: &str, label: &str, request: PlatformRequest| {
-        button(
+        row_button(
             p,
             key,
             label,

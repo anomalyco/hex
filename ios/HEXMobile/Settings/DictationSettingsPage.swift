@@ -218,7 +218,14 @@ struct DictationSettingsPage: View {
                     detail: String(localized: "Drops ums, repeats and corrected words"),
                     isOn: toggleBinding(
                         { CleanupTaggerSettings().isEnabled },
-                        { CleanupTaggerSettings().isEnabled = $0 }
+                        { enabled in
+                            CleanupTaggerSettings().isEnabled = enabled
+                            if enabled {
+                                CleanupV3Engine.shared.prepare()
+                            } else {
+                                CleanupV3Engine.shared.unload()
+                            }
+                        }
                     )
                 )
 
@@ -292,7 +299,7 @@ struct DictationSettingsPage: View {
             SettingsSectionHeader(title: "Microphone")
 
             SettingsCard {
-                // Hidden where the keyboard dictates by itself and it would say Off.
+                // Available on every iOS version; Off remains the iOS 26+ default.
                 if keepsWarmRow || dictation.showsKeepMicWarm {
                     VStack(alignment: .leading, spacing: 4) {
                         SettingsAdaptiveRow(title: String(localized: "Keep mic warm")) {
@@ -311,7 +318,7 @@ struct DictationSettingsPage: View {
                         // A privacy point too: the microphone stays open for the time picked.
                         // Under the row, full width: beside the four segments it wrapped to three
                         // lines.
-                        Text("Keeps the mic open after a dictation so the next starts at once")
+                        Text("A duration warms the mic when you open Hex, so keyboard dictation starts at once and your music keeps playing. Shows iOS’s orange mic indicator while active.")
                             .font(.footnote)
                             .foregroundStyle(HexTheme.textMuted)
                             .fixedSize(horizontal: false, vertical: true)

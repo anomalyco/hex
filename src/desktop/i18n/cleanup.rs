@@ -1,12 +1,15 @@
-//! Labs › Clean up what I say's strings in the languages whose tables live
-//! beside the main one: Hex's tagger taking ums, repeats, and spoken
-//! corrections out of English dictations.
+//! Clean up what I say's strings in the languages whose tables live
+//! beside the main one.
 //!
 //! Not yet reviewed by native speakers, like their neighbouring tables.
 
 pub(super) const FRENCH: &[(&str, &str)] = &[
     ("Clean up what I say", "Nettoyer ce que je dis"),
     ("Clean up what I say v2", "Nettoyer ce que je dis v2"),
+    (
+        "Removes ums, repeats, and self-corrections in English, and writes spoken numbers, emails, and links as text",
+        "Retire en anglais les « um », les répétitions et les autocorrections, et écrit en texte les nombres, e-mails et liens prononcés",
+    ),
     (
         "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer",
         "Testez le prochain modèle de nettoyage sur les dictées en anglais, qui écrit aussi en texte les nombres, e-mails et liens prononcés, depuis un dossier de modèle sur cet ordinateur",
@@ -21,6 +24,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     ("Clean up what I say", "Limpar o que eu digo"),
     ("Clean up what I say v2", "Limpar o que eu digo v2"),
     (
+        "Removes ums, repeats, and self-corrections in English, and writes spoken numbers, emails, and links as text",
+        "Remove em inglês os “um”, as repetições e as autocorreções, e escreve como texto os números, e-mails e links falados",
+    ),
+    (
         "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer",
         "Teste o próximo modelo de limpeza nos ditados em inglês, que também escreve como texto os números, e-mails e links falados, a partir de uma pasta de modelo neste computador",
     ),
@@ -33,6 +40,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
 pub(super) const RUSSIAN: &[(&str, &str)] = &[
     ("Clean up what I say", "Очищать сказанное"),
     ("Clean up what I say v2", "Очищать сказанное v2"),
+    (
+        "Removes ums, repeats, and self-corrections in English, and writes spoken numbers, emails, and links as text",
+        "Убирает в английских диктовках «um», повторы и самоисправления, а произнесённые числа, адреса e-mail и ссылки записывает текстом",
+    ),
     (
         "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer",
         "Проверяйте следующую модель очистки на диктовках на английском: она также записывает произнесённые числа, адреса e-mail и ссылки текстом, из папки модели на этом компьютере",
@@ -48,6 +59,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     ("Clean up what I say", "A kimondottak megtisztítása"),
     ("Clean up what I say v2", "A kimondottak megtisztítása v2"),
     (
+        "Removes ums, repeats, and self-corrections in English, and writes spoken numbers, emails, and links as text",
+        "Eltávolítja az angol diktálásokból az „um”-okat, az ismétléseket és az önjavításokat, a kimondott számokat, e-mail-címeket és linkeket pedig szövegként írja",
+    ),
+    (
         "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer",
         "Az angol diktálásokon kipróbálhatod a következő tisztító modellt, amely a kimondott számokat, e-mail-címeket és linkeket is szövegként írja, egy modellmappából ezen a számítógépen",
     ),
@@ -60,6 +75,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
 pub(super) const TURKISH: &[(&str, &str)] = &[
     ("Clean up what I say", "Söylediklerimi temizle"),
     ("Clean up what I say v2", "Söylediklerimi temizle v2"),
+    (
+        "Removes ums, repeats, and self-corrections in English, and writes spoken numbers, emails, and links as text",
+        "İngilizce diktelerde “um”ları, tekrarları ve kendi düzeltmelerinizi kaldırır; söylenen sayıları, e-postaları ve bağlantıları metin olarak yazar",
+    ),
     (
         "Test the next cleanup model on English dictations, which also writes spoken numbers, emails, and links as text, from a model folder on this computer",
         "Bu bilgisayardaki bir model klasöründen, İngilizce diktelerde söylenen sayıları, e-postaları ve bağlantıları da metin olarak yazan yeni temizleme modelini deneyin",

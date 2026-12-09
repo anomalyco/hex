@@ -4,8 +4,15 @@ import Foundation
 /// local day, kept 14 days and at most 64 MB each. Events are encoded and appended on one
 /// serial utility queue; every failure (no Full Access, a full disk) drops events silently.
 nonisolated final class TypingLogStore: @unchecked Sendable {
+    // Both the research app and its extension compile this branch. Never fall back to
+    // production logs, even when the research directory has no recordings yet.
+    #if HEX_RESEARCH
+    static let folderName = "ResearchTypingLogs"
+    #else
     static let folderName = "TypingLogs"
+    #endif
     static let fileExtension = "ndjson"
+    static let diagnosticLogFileName = "keyboard-capture-probe.log"
     static let retentionDays = 14
     static let dailyCap = 64 * 1024 * 1024
     /// Room kept under the cap so the `cap_reached` line always fits.
@@ -15,6 +22,21 @@ nonisolated final class TypingLogStore: @unchecked Sendable {
         FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: KeyboardBridge.appGroup)?
             .appendingPathComponent(folderName, isDirectory: true)
+    }
+
+    static var diagnosticLogURL: URL? {
+        FileManager.default
+            .containerURL(forSecurityApplicationGroupIdentifier: KeyboardBridge.appGroup)?
+            .appendingPathComponent(diagnosticLogFileName)
+    }
+
+    /// Returns the keyboard diagnostic probe log URL and size when it exists and is non-empty.
+    static func diagnosticLog(at url: URL? = diagnosticLogURL) -> (url: URL, bytes: Int)? {
+        guard let url,
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let bytes = (attributes[.size] as? NSNumber)?.intValue,
+              bytes > 0 else { return nil }
+        return (url, bytes)
     }
 
     /// File names are Gregorian dates in the iPhone's time zone, whatever its calendar.

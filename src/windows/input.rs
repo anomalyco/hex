@@ -29,6 +29,7 @@ use crate::dictation::ShortcutMode;
 mod activity;
 mod capsule;
 mod disposition;
+mod foreground;
 mod modifier_chord;
 mod modifiers;
 mod rearm;
@@ -215,6 +216,8 @@ pub enum HotkeyAction {
     /// Labs › Model switch shortcut: swap the dictation model with the saved
     /// other one. It starts no capture.
     ModelSwitch,
+    /// Labs › Meeting shortcut: start or stop recording a meeting.
+    Meeting,
     /// The Annotate key went down, and came up (`CaptureUp`).
     Capture,
     CaptureUp,
@@ -279,6 +282,10 @@ struct CallbackState {
     model_switch_vk: Option<u32>,
     /// The model switch key went down while Hex held it; its release is ours.
     model_switch_down: bool,
+    /// Labs › Meeting shortcut, while Meetings and the lab are on and bound.
+    meeting: Option<WindowsHotkey>,
+    meeting_vk: Option<u32>,
+    meeting_down: bool,
     annotate: Option<WindowsHotkey>,
     annotate_trigger_vk: Option<u32>,
     annotate_trigger_down: bool,
@@ -289,8 +296,7 @@ struct CallbackState {
     cancel_vk: Option<u32>,
     /// The cancel key went down while Hex held it; its release is ours too.
     cancel_down: bool,
-    /// Labs › Confirm long cancels: when the capture started, and a cancel
-    /// press waiting for its second.
+    /// When the capture started, and a cancel press waiting for its second.
     cancel_confirm: crate::dictation::cancel_confirm::CancelConfirm,
     modifiers: ModifierState,
     /// The same read with AltGr's synthesized Left Ctrl still counted, which
@@ -445,6 +451,7 @@ pub(crate) fn set_capture_inhibited(inhibited: bool) {
         // capture never reaches these flags: left set, the next press would
         // read as that release and be swallowed (#3253).
         state.model_switch_down = false;
+        state.meeting_down = false;
         state.cancel_down = false;
         state.drawing_escape_down = false;
         state.mask_release = false;
@@ -506,6 +513,7 @@ impl WindowsHotkeyMonitor {
         terminal_paste: Option<WindowsHotkey>,
         second: Option<WindowsHotkey>,
         model_switch: Option<WindowsHotkey>,
+        meeting: Option<WindowsHotkey>,
         annotate: Option<WindowsHotkey>,
         cancel: Option<WindowsHotkey>,
         double_tap_enabled: bool,
@@ -526,6 +534,7 @@ impl WindowsHotkeyMonitor {
             chord_virtual_key(terminal_paste.as_ref(), "Terminal paste shortcut")?;
         let second_trigger_vk = chord_virtual_key(second.as_ref(), "Second dictation shortcut")?;
         let model_switch_vk = chord_virtual_key(model_switch.as_ref(), "Model switch shortcut")?;
+        let meeting_vk = chord_virtual_key(meeting.as_ref(), "Meeting shortcut")?;
         let annotate_trigger_vk = chord_virtual_key(annotate.as_ref(), "Annotate")?;
         let label = binding.label();
         let (event_sender, events) = mpsc::sync_channel(EVENT_CAPACITY);
@@ -551,6 +560,9 @@ impl WindowsHotkeyMonitor {
             model_switch,
             model_switch_vk,
             model_switch_down: false,
+            meeting,
+            meeting_vk,
+            meeting_down: false,
             annotate,
             annotate_trigger_vk,
             annotate_trigger_down: false,
@@ -949,7 +961,16 @@ fn process_button(
                 state.mask_release = false;
                 return Handled::PASS;
             }
-            if !modifier_event && is_down {
+            // A click joining a held modifier-only dictation past its chord
+            // window is no chord: recording goes on, and Alt's release stays
+            // masked so it never opens the menu bar of the app in front.
+            let held_click = is_down
+                && hold_through::is_mouse_button(vk)
+                && state.trigger_vk.is_none()
+                && state.capture.is_down()
+                && state.capture.flavour().normal()
+                && state.capture.holds_past_chord_window(time);
+            if !modifier_event && is_down && !held_click {
                 state.mask_release = false;
             }
             // A dictation shortcut's modifiers are down and its key may
@@ -1010,12 +1031,10 @@ fn process_button(
             if cancel_event {
                 if is_down && !state.cancel_down {
                     state.cancel_down = true;
-                    // Labs › Confirm long cancels: a long capture's first
-                    // press asks and keeps recording.
-                    let cancels = state.cancel_confirm.press_with_notice(
-                        crate::labs::confirm_long_cancels(),
-                        std::time::Instant::now(),
-                    );
+                    // A long capture's first press asks and keeps recording.
+                    let cancels = state
+                        .cancel_confirm
+                        .press_with_notice(std::time::Instant::now());
                     if let Some(action) = cancels.then(|| state.capture.cancel()).flatten() {
                         watchdog::note_cancelled();
                         send_event(state, action, time);
@@ -1087,6 +1106,33 @@ fn process_button(
                 } else if is_up {
                     state.model_switch_down = false;
                 }
+            } else if state.meeting_vk == Some(vk)
+                && (state.meeting_down
+                    || (is_down
+                        && state
+                            .meeting
+                            .as_ref()
+                            .is_some_and(|binding| state.holds(binding))))
+            {
+                suppressed = true;
+                state.mask_release |= is_down && holds_menu(state.meeting.as_ref());
+                if is_down && !state.meeting_down {
+                    state.meeting_down = true;
+                    if !state.dirty {
+                        if state.trigger_vk.is_none()
+                            && state.capture.is_down()
+                            && state.capture.flavour().normal()
+                            && let Some(action) = state.capture.interrupt()
+                        {
+                            send_event(state, action, time);
+                        }
+                        if state.capture.is_idle() {
+                            send_event(state, HotkeyAction::Meeting, time);
+                        }
+                    }
+                } else if is_up {
+                    state.meeting_down = false;
+                }
             } else if state.trigger_vk == Some(vk) {
                 if is_down {
                     if state.trigger_down {
@@ -1134,8 +1180,10 @@ fn process_button(
                 // A key or button joining a held modifier-only shortcut makes
                 // a chord meant for another application, such as Alt+Tab,
                 // unless Labs › Hold through other keys keeps the long hold
-                // and leaves the key to the app in front.
+                // and leaves the key to the app in front. A click past the
+                // chord window always keeps it, as on macOS (#3481).
                 if is_down
+                    && !held_click
                     && state.trigger_vk.is_none()
                     && state.capture.is_down()
                     && state.capture.flavour().normal()
@@ -1184,6 +1232,7 @@ fn send_event(state: &mut CallbackState, action: HotkeyAction, timestamp_ms: u32
         HotkeyAction::Finish | HotkeyAction::Cancel => state.cancel_confirm.ended(),
         HotkeyAction::PasteLast
         | HotkeyAction::ModelSwitch
+        | HotkeyAction::Meeting
         | HotkeyAction::Capture
         | HotkeyAction::CaptureUp => {}
     }
@@ -1510,6 +1559,9 @@ mod tests {
             model_switch: None,
             model_switch_vk: None,
             model_switch_down: false,
+            meeting: None,
+            meeting_vk: None,
+            meeting_down: false,
             annotate: None,
             annotate_trigger_vk: None,
             annotate_trigger_down: false,

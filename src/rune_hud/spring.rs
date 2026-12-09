@@ -15,6 +15,14 @@ impl Spec {
         Self { duration, bounce }
     }
 
+    /// Constructs a critically damped spring (`bounce = 0`) from its angular frequency `ω` (rad/s).
+    pub fn from_omega(omega: f32) -> Self {
+        Self {
+            duration: std::f32::consts::TAU / omega.max(0.1),
+            bounce: 0.0,
+        }
+    }
+
     pub fn omega(self) -> f32 {
         std::f32::consts::TAU / self.duration.max(0.01)
     }
@@ -108,6 +116,12 @@ impl Spring {
             self.x = self.target + (x0 + c * dt) * exp;
             self.v = (v0 - omega * c * dt) * exp;
         }
+    }
+
+    /// Tests whether both displacement and ω-scaled velocity are within `eps` of `self.target`.
+    pub fn settled(&self, spec: Spec, eps: f32) -> bool {
+        let omega = spec.omega();
+        (self.x - self.target).abs() <= eps && self.v.abs() <= eps * omega
     }
 }
 

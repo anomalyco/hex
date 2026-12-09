@@ -20,8 +20,8 @@ reports errors with their line numbers.
 - `type text [panic 0.2-0.9]`: you type by hand, typos and all. Panic (0 calm, 1 frantic) sets the pace and how hard the keys hit; without it, panic stays where it was.
 - `careful text [pace 0.09]`: slow, even typing, trying very hard.
 - `delete 3` removes characters, `wait 0.4` pauses, and `wait freeze` holds the long silence.
-- `send` sends the draft. Add `meant <text>` when it went out wrong: each word that differs counts as a typo. `send slip` means a finger hit Return by accident. Type what the fingers hit (`sorry fart fingers`), and put what you meant on the send.
-- `autocorrect inconvience -> incontinence`: slow motion as Return goes down, the swap, and the AUTOCORRECT slam. The next `send` sends it.
+- `send` sends the draft. Add `meant <text>` when it went out wrong: each word that differs counts as a typo. `send slip` means a finger hit Return by accident. Type what the fingers hit (`sorry fat fingers`), and put what you meant on the send.
+- `autocorrect definately -> definitely`: slow motion as Return goes down, the swap, and the AUTOCORRECT slam. The next `send` sends it.
 - `read` puts "Read" under your last message. `dots 0.5` shows the boss typing (`dots` alone is the usual length, `dots 0.4 after 0.2` runs under what follows). `flare` flashes the pill. `elbow` knocks Caps Lock on, or off again.
 - `tap ❤ 👍 1.1 ‼`: tapbacks on the line just above (`tap @desk …` for a named one), even if a later line lands first. Each lands 0.2 s after the last unless you give it a time. Glyphs: `❤ 👍 👎 ‼ ? haha`.
 - `end removed`, `end left`, `end blocked` or `end undelivered` cuts you off mid-word with that system line ("Jay removed you from “Launch Room”", "Jay left the conversation", "Jay blocked you", "Message not delivered"). `end removed: custom text` changes the wording.
@@ -69,8 +69,9 @@ after a reply has gone out, so give it a few replies. They are listed in
 
 A scene holds at most 18 lines in "Without Hex" (counting yours and the
 ending) and 8 in "With Hex", one `autocorrect`, one `elbow`, and 4
-tapbacks per line. "Without Hex" runs 26–36 s and "With Hex" finishes
-within 8 s of the shortcut. Check a folder of scenes, with every mistake
+tapbacks per line. "Without Hex" runs 26–36 s (the C scenes and the
+shipping default keep v3's approved 22 s), and "With Hex" finishes within 8 s
+of the shortcut. Check a folder of scenes, with every mistake
 reported by line:
 
 ```sh

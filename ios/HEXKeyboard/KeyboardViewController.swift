@@ -5,7 +5,7 @@ import UIKit
 @MainActor
 final class KeyboardViewController: UIInputViewController {
     private let bridge = KeyboardBridge()
-    private let viewModel = KeyboardViewModel()
+    let viewModel = KeyboardViewModel()
     private let localDictation = KeyboardLocalDictation()
     private var pollTimer: Timer?
     private var coldStartJobID = UUID().uuidString
@@ -47,6 +47,7 @@ final class KeyboardViewController: UIInputViewController {
         return KeyboardViewController.lastKeyboardID
     }()
     private var pollInterval: TimeInterval = 0
+    private var lastSettingsSyncAt: TimeInterval = 0
     private var didWarmLexicon = false
     /// Learn how I type: what becomes of each dictation Hex inserts.
     private let dictationEdits = DictationEditTracker()
@@ -85,7 +86,7 @@ final class KeyboardViewController: UIInputViewController {
     private lazy var barHaptics = UIImpactFeedbackGenerator(style: FullKeyboardView.keyTickStyle(hapticStrength))
     private var barCoreHaptics: CoreHapticsKeyTickDriver?
     /// Settings › Labs › Steadier key haptics as of the last bridge sync.
-    private var usesCoreHapticsKeyTicks = false
+    private var usesCoreHapticsKeyTicks = true
     /// Settings › Keyboard › Strength as of the last bridge sync.
     private var hapticStrength = KeyHapticStrength.light {
         didSet {
@@ -102,7 +103,8 @@ final class KeyboardViewController: UIInputViewController {
     /// iOS warned this keyboard about memory: optional work stays off.
     private var memoryWarned = false
     /// The launch's optional work ran: Translation's languages may be listed from now on.
-    private var mayRunOptionalWork = false
+    var mayRunOptionalWork = false
+    var languageSignature: String?
 
     /// Haptics need Full Access, and Settings › Keyboard › Haptics covers both keyboards.
     private var allowsKeyHaptics: Bool {
@@ -143,6 +145,7 @@ final class KeyboardViewController: UIInputViewController {
         KeyboardLocalDictation.allowHapticsWhileRecording()
         _ = Self.hostLeaveObserver
         configureView()
+        lastSettingsSyncAt = 0
         syncFromBridge(animated: false)
     }
 
@@ -152,6 +155,7 @@ final class KeyboardViewController: UIInputViewController {
         isRetired = false
         autoStartPending = true
         coldStartJobID = UUID().uuidString
+        lastSettingsSyncAt = 0
         // The keyboard may come back for another field: settle on where the dictation was last seen.
         dictationEdits.finish(nil)
         mountSurface()
@@ -207,7 +211,15 @@ final class KeyboardViewController: UIInputViewController {
             self?.autoStartDictationIfPending()
             // Settings › Dictation › Speech model in keyboard: last, and it loads off the main thread.
             // After a memory warning it loads nothing, and says so.
-            if let self, self.isShown, self.hasFullAccess { KeyboardParakeet.shared.warmUp(memoryWarned: self.memoryWarned) }
+            if let self, self.isShown, self.hasFullAccess {
+                if KeyboardCohereNano.wantsTakeover() {
+                    KeyboardParakeet.shared.releaseForOtherModel()
+                    KeyboardCohereNano.shared.warmUp(memoryWarned: self.memoryWarned)
+                } else {
+                    KeyboardCohereNano.shared.releaseIfUnused()
+                    KeyboardParakeet.shared.warmUp(memoryWarned: self.memoryWarned)
+                }
+            }
         }
         launchWork = [lexicon, optional, autoStart]
         DispatchQueue.main.asyncAfter(deadline: .now() + KeyboardLaunchWork.afterFirstFrame, execute: lexicon)
@@ -249,10 +261,11 @@ final class KeyboardViewController: UIInputViewController {
         super.viewWillDisappear(animated)
         bridge.recordKeyboardHidden(at: Date().timeIntervalSince1970)
         switchGuess.keyboardHid(in: currentDocument, at: Date().timeIntervalSince1970)
+        KeyboardNeuralLM.shared.clearPrefetch()
         autoStartPending = false
         isRetired = false
         if dictationEdits.isTracking { dictationEdits.finish(editContext) }
-        TypingJournal.sharedIfEnabled()?.save()
+        TypingJournal.sharedIfEnabled()?.flush()
         AdaptiveTouch.current?.save()
         isShown = false
         Self.onScreen.disappeared(keyboardID)
@@ -275,12 +288,16 @@ final class KeyboardViewController: UIInputViewController {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         guard !isShown else { return }
-        tearDownSurface()
+        fullKeyboard?.keyboardDidDisappear()
+        backdrop?.removeFromSuperview()
+        backdrop = nil
     }
 
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
         memoryWarned = true
+        // First: it is the cheapest of the keyboard's models to load again.
+        KeyboardNeuralLM.shared.handleMemoryWarning()
         fullKeyboard?.handleMemoryWarning()
         barCoreHaptics?.tearDown()
         barCoreHaptics = nil
@@ -289,6 +306,8 @@ final class KeyboardViewController: UIInputViewController {
         EmojiLibrary.evictCached()
         localDictation.handleMemoryWarning()
         typingLog?.flush()
+        TypingJournal.sharedIfEnabled()?.flush()
+        if !isShown { tearDownSurface() }
     }
 
     override func viewWillLayoutSubviews() {
@@ -370,6 +389,7 @@ final class KeyboardViewController: UIInputViewController {
     private func beginTypingLogSession(trigger: String) {
         guard let log = TypingLogger.sharedIfEnabled() else {
             typingLog = nil
+            TypingLogger.observeTypingModel(nil, on: .shared)
             return
         }
         typingLog = log
@@ -379,6 +399,7 @@ final class KeyboardViewController: UIInputViewController {
         let traits = TypingLogTraits(textDocumentProxy, document: TypingLogTraits.documentIdentifier(of: textDocumentProxy))
         typingLogTraits = traits
         log.beginSession(typingLogSessionInfo(trigger: trigger, traits: traits))
+        TypingLogger.observeTypingModel(log, on: .shared)
         attachTypingLog()
     }
 
@@ -388,6 +409,7 @@ final class KeyboardViewController: UIInputViewController {
         pendingHostContext?.cancel()
         pendingHostContext = nil
         guard let log = typingLog else { return }
+        TypingLogger.observeTypingModel(nil, on: .shared)
         if logDictationEdits.isTracking { logDictationEdits.finish(context) }
         fullKeyboard?.typingLog = nil
         log.endSession(reason: reason)
@@ -460,6 +482,8 @@ final class KeyboardViewController: UIInputViewController {
         let bundle = Bundle.main.infoDictionary
         let orientation = fullKeyboard?.orientation ?? FullKeyboardView.orientation(for: traitCollection)
         let dark = textDocumentProxy.keyboardAppearance == .dark || traitCollection.userInterfaceStyle == .dark
+        let kbSettings = FullKeyboardSettings()
+        let adaptiveActive = fullKeyboard?.engine.adaptiveTouch?.isActive ?? AdaptiveTouch.current?.isActive ?? false
         return TypingLogSessionInfo(
             trigger: trigger,
             surface: fullKeyboard == nil ? "bar" : "full",
@@ -478,20 +502,28 @@ final class KeyboardViewController: UIInputViewController {
             inputMode: textDocumentProxy.documentInputMode?.primaryLanguage,
             fullAccess: hasFullAccess,
             settings: [
-                TypingLogField("autocorrect", .bool(FullKeyboardSettings().autocorrect)),
-                TypingLogField("spatialAutocorrect", .bool(FullKeyboardSettings().spatialAutocorrect)),
-                TypingLogField("swipeTyping", .bool(FullKeyboardSettings().swipeTyping)),
-                TypingLogField("emoji", .bool(FullKeyboardSettings().emojiKey)),
-                TypingLogField("emojiSuggestions", .bool(FullKeyboardSettings().emojiSuggestions)),
-                TypingLogField("key_popups", .bool(FullKeyboardSettings().keyPopups)),
-                TypingLogField("haptics", .bool(FullKeyboardSettings().haptics)),
+                TypingLogField("autocorrect", .bool(kbSettings.autocorrect)),
+                TypingLogField("spatialAutocorrect", .bool(kbSettings.spatialAutocorrect)),
+                TypingLogField("swipeTyping", .bool(kbSettings.swipeTyping)),
+                TypingLogField("emoji", .bool(kbSettings.emojiKey)),
+                TypingLogField("emojiSuggestions", .bool(kbSettings.emojiSuggestions)),
+                TypingLogField("key_popups", .bool(kbSettings.keyPopups)),
+                TypingLogField("haptics", .bool(kbSettings.haptics)),
                 TypingLogField("learnHowIType", .bool(TypingJournalSettings().isEnabled)),
                 TypingLogField("cleanupTagger", .bool(CleanupTaggerSettings().isEnabled)),
                 TypingLogField("hexKeyPlacement", .string(HexKeyPlacement.current.rawValue)),
                 TypingLogField("keyboardLayout", .string(fullKeyboard?.engine.language.rawValue ?? "")),
                 TypingLogField("dictationLanguage", .string(LanguageSettings().dictationLanguage ?? "automatic")),
                 TypingLogField("style", .string(bridge.style.rawValue)),
-            ]
+            ] + TypingLogSessionInfo.adaptiveAndSmartContextSettings(
+                adaptiveTouch: AdaptiveTouchSettings().isEnabled(fullAccess: hasFullAccess),
+                adaptiveTouchActive: adaptiveActive,
+                adaptiveTouchHitTest: kbSettings.adaptiveTouchHitTest,
+                smartContextAutocorrect: kbSettings.smartContextAutocorrect,
+                smartContextModelInstalled: TypingLMModelStore.installed() != nil,
+                smartContextEligible: TypingLMHardwareGate.isEligible(),
+                smartContextStatus: KeyboardNeuralLM.shared.status
+            )
         )
     }
 
@@ -534,6 +566,7 @@ final class KeyboardViewController: UIInputViewController {
         }
         if !sent.typed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             bridge.recordSuccessfulDictation()
+            recordClipboardDictationIfEnabled(sent.typed)
         }
         fullKeyboard?.hideUndo()
         localDictation.releaseSend(sent: true)
@@ -616,7 +649,7 @@ final class KeyboardViewController: UIInputViewController {
     private func retireSupersededKeyboard() {
         autoStartPending = false
         if dictationEdits.isTracking { dictationEdits.finish(nil) }
-        TypingJournal.sharedIfEnabled()?.save()
+        TypingJournal.sharedIfEnabled()?.flush()
         AdaptiveTouch.current?.save()
         fullKeyboard?.engine.commitHangulComposition()
         fullKeyboard?.tearDownKeyHaptics()
@@ -637,6 +670,7 @@ final class KeyboardViewController: UIInputViewController {
     private func restoreRetiredKeyboard() {
         isRetired = false
         autoStartPending = false
+        lastSettingsSyncAt = 0
         mountSurface()
         fullKeyboard?.prepareForField()
         isShown = true
@@ -705,12 +739,6 @@ final class KeyboardViewController: UIInputViewController {
             guard let self else { return }
             if self.localDictation.isActive {
                 self.localDictation.stop()
-                // Loading the cleanup model while recording starts ran older iPhones out of
-                // keyboard memory, so it loads after the microphone closes.
-                CleanupTagger.prepareIfEnabled(
-                    style: self.bridge.style,
-                    language: LanguageSettings().effectiveDictationLanguage
-                )
             } else {
                 self.stopWarmDictation()
             }
@@ -804,10 +832,15 @@ final class KeyboardViewController: UIInputViewController {
         }
         viewModel.onOpenURL = { [weak self] url in
             guard let self else { return }
-            if url == self.viewModel.coldStartURL, case .opensHex(let reason?) = self.viewModel.route {
+            let openedColdStart = url == self.viewModel.coldStartURL
+            if openedColdStart, case .opensHex(let reason?) = self.viewModel.route {
                 KeyboardSelfDictation().recordHandedToHex(reason)
             }
             ContainingAppOpener.open(url, from: self)
+            if openedColdStart {
+                self.coldStartJobID = UUID().uuidString
+                self.refreshColdStartURL(now: Date().timeIntervalSince1970, force: true)
+            }
         }
         viewModel.onDismissTranslationNote = { [weak self] in self?.showTranslationNote(nil) }
 
@@ -843,9 +876,9 @@ final class KeyboardViewController: UIInputViewController {
                 target: DocumentProxyTextTarget { [weak self] in self?.textDocumentProxy }
             )
             keyboard.hostController = self
-            keyboard.onPreferredHeightChange = { [weak self] in
-                self?.view.setNeedsLayout()
-                self?.view.layoutIfNeeded()
+            keyboard.onPreferredHeightChange = { [weak self, weak keyboard] in
+                guard let self, let keyboard else { return }
+                self.applyHeight(keyboard.preferredHeight)
             }
             keyboard.allowsHaptics = { [weak self] in
                 self?.allowsKeyHaptics ?? false
@@ -932,23 +965,34 @@ final class KeyboardViewController: UIInputViewController {
         defer { isSyncingFromBridge = false }
         let now = Date().timeIntervalSince1970
         reportFullAccess(force: false)
-        updateKeyboardTraits()
-        hapticsSetting = FullKeyboardSettings().haptics
-        hapticStrength = FullKeyboardSettings().hapticStrength
-        let coreTicks = FullKeyboardSettings().coreHapticsKeyTicks
-        if coreTicks != usesCoreHapticsKeyTicks {
-            usesCoreHapticsKeyTicks = coreTicks
-            if !coreTicks {
-                barCoreHaptics?.tearDown()
-                barCoreHaptics = nil
+        let isRecordingOrStarting = localDictation.isActive
+            || viewModel.stagePhase == .starting || viewModel.stagePhase == .recording || viewModel.stagePhase == .transcribing
+        let shouldSyncSettings = lastSettingsSyncAt == 0 || (!isRecordingOrStarting && now - lastSettingsSyncAt >= 1.0)
+        if shouldSyncSettings {
+            lastSettingsSyncAt = now
+            updateKeyboardTraits()
+            let kbSettings = FullKeyboardSettings()
+            hapticsSetting = kbSettings.haptics
+            hapticStrength = kbSettings.hapticStrength
+            let coreTicks = kbSettings.coreHapticsKeyTicks
+            if coreTicks != usesCoreHapticsKeyTicks {
+                usesCoreHapticsKeyTicks = coreTicks
+                if !coreTicks {
+                    barCoreHaptics?.tearDown()
+                    barCoreHaptics = nil
+                }
             }
+            fullKeyboard?.syncSettings()
+            syncTypingLogEnabled()
+            syncTypingLM(shown: isShown, memoryWarned: memoryWarned)
         }
-        fullKeyboard?.syncSettings()
-        syncTypingLogEnabled()
+        // The keyboard's own dictation is over: a typing model set aside for it comes back.
+        if !localDictation.isActive { KeyboardNeuralLM.shared.resumeAfterDictation(memoryWarned: memoryWarned) }
         let effectiveFullAccess = dictationAccess(now: now)
         syncLocalDictationAvailability(access: effectiveFullAccess)
 
         guard effectiveFullAccess else {
+            localDictation.endWarmDucking()
             viewModel.applyBridgeState(
                 hasFullAccess: false,
                 snapshot: .offline,
@@ -971,6 +1015,9 @@ final class KeyboardViewController: UIInputViewController {
         localDictation.healIfStalled(now: now)
         let localSnapshot = localDictation.snapshot(now: now)
         let appSnapshot = bridge.snapshot()
+        localDictation.syncWarmDucking(snapshot: appSnapshot,
+            eligible: isShown && !isRetired && viewModel.pendingCommand?.kind != .stop
+                && viewModel.pendingCommand?.kind != .cancel, now: now)
         let snap = localSnapshot ?? appSnapshot
         if let timeline = warmStartTimeline, timeline.observe(snap, now: now) { warmStartTimeline = nil }
         var insertedResult = false
@@ -995,7 +1042,9 @@ final class KeyboardViewController: UIInputViewController {
         }
         refreshOfferedDictation(app: appSnapshot, now: now)
 
-        syncLanguageState()
+        if shouldSyncSettings || languageSignature == nil {
+            syncLanguageState()
+        }
 
         viewModel.applyBridgeState(
             hasFullAccess: true,
@@ -1143,8 +1192,22 @@ final class KeyboardViewController: UIInputViewController {
         bridge.lastInsertedResultID = resultID
         if !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             bridge.recordSuccessfulDictation()
+            recordClipboardDictationIfEnabled(transcript)
         }
         showTranslationNote(translationFailure)
+    }
+
+    private func recordClipboardDictationIfEnabled(_ text: String) {
+        guard hasFullAccess, ClipboardHistorySettings().isEnabled else { return }
+        let sensitive = ClipboardPrivacy.isSensitiveField(
+            isSecureTextEntry: textDocumentProxy.isSecureTextEntry,
+            textContentType: textDocumentProxy.textContentType,
+            keyboardType: textDocumentProxy.keyboardType,
+            autocorrectionType: textDocumentProxy.autocorrectionType
+        )
+        guard !sensitive else { return }
+        ClipboardHistoryStore.shared.addDictation(text)
+        fullKeyboard?.refreshClipboardPanelIfOpen()
     }
 
     /// Translate what I say pasted a dictation as spoken: both keyboards say so with the fix
@@ -1267,6 +1330,8 @@ final class KeyboardViewController: UIInputViewController {
         localDictationAvailable = available
         viewModel.onLocalDictateTap = available ? { [weak self] in
             guard let self else { return }
+            // Where the keyboard's memory is tight, the typing model makes room for dictation.
+            KeyboardNeuralLM.shared.yieldForDictation()
             self.localDictation.start(
                 in: self.view,
                 microphone: self.bridge.microphone,
@@ -1284,104 +1349,6 @@ final class KeyboardViewController: UIInputViewController {
         localDictation.prepare(in: view)
     }
 
-    // MARK: - Dictation language
-
-    /// The dictation language's dictionary, for lowercasing a dictation that continues a
-    /// sentence; nil (case kept) when the iPhone has no dictionary for it.
-    private func dictationWordCheck() -> ((String) -> Bool)? {
-        let settings = LanguageSettings()
-        let language = settings.resolvedDictationLanguage
-            ?? settings.effectiveDictationLanguage
-            ?? Locale.preferredLanguages.first
-            ?? "en-US"
-        guard TranscriptFormatter.lowercasesContinuations(in: language),
-              let code = KeyboardLanguage.spellCheckLanguage(
-            forDictation: language,
-            available: UITextChecker.availableLanguages
-        ) else { return nil }
-        let checker = SystemTextChecker(language: code)
-        return { checker.isWordValid($0) }
-    }
-
-    /// What `syncLanguageState` last read, so the 25 Hz poll only works out the choices on a change.
-    private var languageSignature: String?
-    /// Apple Speech's languages are listed once per keyboard process.
-    private static var didListDictationLanguages = false
-
-    /// Settings › Dictation language, what Automatic picks, and the switch's choices, plus
-    /// Translate what I say's target and paste switch, from the App Group (iOS 26, where
-    /// dictation is Apple Speech).
-    private func syncLanguageState() {
-        guard KeyboardLocalDictation.isSupported else { return }
-        let settings = LanguageSettings()
-        let explicit = settings.dictationLanguage
-        // Automatic follows the keyboard's language while it switches between two or more.
-        let automatic = settings.keyboardDictationLanguage() ?? settings.automaticDictationLanguage
-        let recent = settings.recentDictationLanguages
-        let removed = settings.removedDictationLanguages
-        let supported = settings.supportedDictationLanguages
-        let translation = DictationTranslationSettings()
-        let target = translation.isEnabled ? translation.targetLanguage : nil
-        // Apple's translation (iOS 26+) backs the keyboards' Translate to <language> switch.
-        let translationLanguage: String? = if #available(iOS 26.0, *) { translation.targetLanguage } else { nil }
-        let translationLanguages = Self.translationLanguages
-        let hinglish = HinglishSettings().isEnabled
-        let greeklish = GreeklishSettings().isEnabled
-        let signature = [
-            explicit ?? "", automatic ?? "", recent.joined(separator: ","), removed.joined(separator: ","),
-            "\(supported.count)",
-            target ?? "", "\(hinglish)", "\(greeklish)",
-            translationLanguage ?? "", "\(translationLanguages?.count ?? -1)",
-        ].joined(separator: "|")
-        guard signature != languageSignature else { return }
-        languageSignature = signature
-        let choices = settings.keyboardLanguageChoices(hinglish: hinglish, greeklish: greeklish)
-        let more = DictationLanguageSwitch.more(choices: choices, preferred: Locale.preferredLanguages, supported: supported)
-        if viewModel.dictationLanguage != explicit { viewModel.dictationLanguage = explicit }
-        if viewModel.automaticLanguage != automatic { viewModel.automaticLanguage = automatic }
-        if viewModel.languageChoices != choices { viewModel.languageChoices = choices }
-        if viewModel.moreLanguages != more { viewModel.moreLanguages = more }
-        if viewModel.translationTarget != target { viewModel.translationTarget = target }
-        if viewModel.translationLanguage != translationLanguage { viewModel.translationLanguage = translationLanguage }
-        let targets = translationLanguage.map {
-            DictationTranslationSettings.targetChoices(
-                current: $0,
-                dictation: choices,
-                preferred: Locale.preferredLanguages,
-                supported: translationLanguages
-            )
-        } ?? []
-        if viewModel.translationTargetChoices != targets { viewModel.translationTargetChoices = targets }
-        listTranslationLanguagesIfNeeded()
-    }
-
-    /// Apple's translation languages (minimal identifiers), listed once per keyboard process
-    /// so the Hex key menu offers only targets Apple can translate into.
-    private static var translationLanguages: [String]?
-    private static var didListTranslationLanguages = false
-
-    private func listTranslationLanguagesIfNeeded() {
-        guard #available(iOS 26.0, *), hasFullAccess, mayRunOptionalWork, !Self.didListTranslationLanguages else { return }
-        Self.didListTranslationLanguages = true
-        Task { [weak self] in
-            Self.translationLanguages = await DictationTranslator.supportedTargets()
-            self?.languageSignature = nil
-            self?.syncLanguageState()
-        }
-    }
-
-    /// Asks Apple Speech which languages it has and what Automatic picks, so the switch can
-    /// offer them before Hex has listed them.
-    private func listDictationLanguagesIfNeeded() {
-        guard #available(iOS 26.0, *), hasFullAccess, !Self.didListDictationLanguages else { return }
-        Self.didListDictationLanguages = true
-        Task { [weak self] in
-            _ = await AppleSpeechLanguages.options()
-            _ = await AppleSpeechLanguages.automatic()
-            self?.languageSignature = nil
-            self?.syncLanguageState()
-        }
-    }
 
     private func refreshColdStartURL(now: TimeInterval, force: Bool) {
         let bucket = Int(now / 2.0)
@@ -1432,15 +1399,14 @@ final class KeyboardViewController: UIInputViewController {
         }
     }
 
-    /// In-keyboard dictation starts listening as the finger lands on the Hex key, not when the
-    /// touch has become a tap (on lifting) or a hold (0.35 s): both keep that capture, and a
-    /// slide to the menu or a cancelled touch drops it (`onHexKeyAbandon`). The same checks as
-    /// the Hex key's own choice of in-keyboard dictation; a warm Hex session records instead.
+    /// Records the Hex key's touch-down timestamp and silently pre-warms the HTML capture page
+    /// without opening the audio session or `getUserMedia` until a tap or hold commits, so
+    /// sliding onto the Hex menu never pauses music or flashes the microphone indicator.
     private func hexKeyPressed(at time: TimeInterval) {
         hexKeyPressedAt = time
         guard viewModel.route == .inKeyboard,
               viewModel.stagePhase == .idle || viewModel.stagePhase == .failed else { return }
-        localDictation.arm(in: view, microphone: bridge.microphone, pressedAt: time)
+        prepareLocalDictationIfNeeded()
     }
 
     /// The touch-down that led to this start, if it was the Hex key's in the last 2 s.
@@ -1466,6 +1432,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func stopWarmDictation() {
+        localDictation.endWarmDucking()
         let now = Date().timeIntervalSince1970
         guard let jobID = viewModel.currentSnapshot.jobID ?? viewModel.pendingCommand?.jobID else { return }
         viewModel.setPendingCommand(
@@ -1477,6 +1444,7 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func cancelWarmDictation() {
+        localDictation.endWarmDucking()
         let now = Date().timeIntervalSince1970
         guard let jobID = viewModel.currentSnapshot.jobID ?? viewModel.pendingCommand?.jobID else { return }
         viewModel.setPendingCommand(

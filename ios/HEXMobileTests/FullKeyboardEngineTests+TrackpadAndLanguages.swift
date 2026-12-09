@@ -150,11 +150,11 @@ extension FullKeyboardEngineTests {
 
         slide(1, by: -40)
         XCTAssertEqual(steps, [1])
-        slide(2, by: 32)
+        slide(2, by: 45)
         XCTAssertEqual(steps, [1, -1])
         XCTAssertEqual(target.text, "hi", "a swipe types nothing")
 
-        slide(3, by: 20)
+        slide(3, by: 30)
         XCTAssertEqual(target.text, "hi ", "a short slip is a space")
         XCTAssertEqual(steps, [1, -1])
 

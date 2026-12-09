@@ -1,4 +1,4 @@
-//! The Labs store: a search and the Discover and Turned on tabs in the
+//! The Labs store: a search and the Discover and Enabled tabs in the
 //! title bar, group chips, the newest labs as featured cards, then every
 //! lab as a card in two columns under its group's header. A header folds
 //! its group; a search or chip shows every match open. A card's switch
@@ -9,22 +9,19 @@ use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Switch, TextInput};
 
 use super::super::Ui;
-use super::super::controls::{
-    DESCRIPTION, METRICS, Paint, PushSize, segment_label_width, segmented_reserved_tx,
-};
+use super::super::controls::{DESCRIPTION, METRICS, Paint, PushSize, segmented_tx};
 use super::super::list_detail::{FOLDED, UNFOLDED};
 use super::super::lists::{Tone, tone_tag};
 use super::{Row, Tab, extras, flip, group, row_key, shown};
-use crate::desktop::i18n::{tr, tr_fill};
+use crate::desktop::i18n::tr;
 use crate::labs::Group;
 use crate::rune_ui::{Menu as OpenMenu, settings::toggle_menu};
 use rune_kit::{Menu, MenuItem, Placement};
 
-/// The search field beside the title.
+/// The search field at the title bar's end.
 pub(in crate::rune_ui) fn search_field(ui: &Ui, p: Paint) -> El {
-    let count = shown(ui).len();
     let mut field = TextInput::new(&ui.lab_store.search)
-        .placeholder(tr_fill("Search {} labs", &count.to_string()))
+        .placeholder(tr("Search labs"))
         .width(Some(SEARCH_WIDTH))
         .leading_icon(p.k.glyph.search)
         .on_edit(|ui: &mut Ui| &mut ui.lab_store.search);
@@ -41,45 +38,22 @@ const SEARCH_WIDTH: f32 = 220.0;
 /// Between cards, across and down.
 const GAP: f32 = 8.0;
 
-/// Discover and Turned on, at the title bar's end.
+/// Discover and Enabled, beside the title as every pane's views are.
 pub(in crate::rune_ui) fn tabs(ui: &Ui, p: Paint) -> El {
-    let rows = shown(ui);
-    let on = rows.iter().filter(|row| row.on).count();
-    let turned_on = tr_fill("Turned on · {}", &on.to_string());
-    // Room for every count this build can reach, with its digits as wide as the
-    // widest one, so turning a lab on leaves the tabs where they are instead of
-    // pulling the tab out from under the pointer.
-    let reserved_count = tr_fill("Turned on · {}", &widest_count(p, rows.len()));
-    let labels = [tr("Discover"), turned_on.as_str()];
-    let reserved = [tr("Discover"), reserved_count.as_str()];
     let selected = match ui.lab_store.tab {
         Tab::Discover => 0,
         Tab::On => 1,
     };
-    segmented_reserved_tx(
+    segmented_tx(
         p,
         "labs-tab",
-        &labels,
-        &reserved,
+        &[tr("Discover"), tr("Enabled")],
         selected,
         |ui: &mut Ui, index: usize, tx: &mut Tx| {
             tx.settle();
             ui.lab_store.tab = if index == 0 { Tab::Discover } else { Tab::On };
         },
     )
-}
-
-/// The widest count `most` labs can show: as many digits as `most` has, each
-/// the widest digit the font draws, since digits differ in width.
-fn widest_count(p: Paint, most: usize) -> String {
-    let width = |digit: char| {
-        let mut buffer = [0; 4];
-        segment_label_width(p, digit.encode_utf8(&mut buffer))
-    };
-    let widest = ('0'..='9')
-        .max_by(|a, b| width(*a).total_cmp(&width(*b)))
-        .unwrap_or('0');
-    widest.to_string().repeat(most.to_string().len().max(1))
 }
 
 /// The page under the title bar: the chips, then the scrolling cards.
@@ -89,7 +63,12 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
     let query = store.query();
     let newest = rows.iter().map(|row| row.lab.added()).max().unwrap_or(0);
     let is_new = |row: &Row| newest > 0 && row.lab.added() == newest;
-    let mut content = col().key("content").px(METRICS.gutter).gap(12.0);
+    // Headings, cards, and the footer share the page's edge, as a settings
+    // page's do.
+    let mut content = col()
+        .key("content")
+        .px(METRICS.edge())
+        .gap(METRICS.section_gap);
     let browsing = store.tab == Tab::Discover && store.group.is_none() && query.is_empty();
     // Labs in New in Labs aren't repeated in the grid below.
     let mut featured_labs = Vec::new();
@@ -99,15 +78,17 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
         featured.truncate(2);
         featured_labs = featured.iter().map(|row| row.lab).collect();
         if !featured.is_empty() {
-            content = content
-                .child(heading(p, "new-heading", tr("New in Labs")))
-                .child(pair(
-                    "featured",
-                    featured
-                        .into_iter()
-                        .map(|row| card(ui, p, row, true, true, layer))
-                        .collect(),
-                ));
+            content = content.child(
+                section("new")
+                    .child(heading(p, "new-heading", tr("New in Labs")))
+                    .child(pair(
+                        "featured",
+                        featured
+                            .into_iter()
+                            .map(|row| card(ui, p, row, true, true, layer))
+                            .collect(),
+                    )),
+            );
         }
     }
     let matching: Vec<&Row> = rows
@@ -144,7 +125,8 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
                 continue;
             }
             let open = filtering || group::open(ui, group, &rows);
-            content = content.child(group_header(p, group, members.len(), open, filtering));
+            let mut section = section(&format!("section-{}", group.id()))
+                .child(group_header(p, group, open, filtering));
             if open {
                 let mut grid = col().key(format!("grid-{}", group.id())).gap(GAP);
                 for (index, pair_rows) in members.chunks(2).enumerate() {
@@ -156,8 +138,9 @@ pub(in crate::rune_ui) fn page(ui: &Ui, p: Paint, cx: &rune::Cx<Ui>, layer: &mut
                             .collect(),
                     ));
                 }
-                content = content.child(grid);
+                section = section.child(grid);
             }
+            content = content.child(section);
         }
     }
     content = content.child(footer(p));
@@ -191,6 +174,12 @@ fn matches(row: &Row, query: &str) -> bool {
             .any(|copy| copy.to_lowercase().contains(query))
 }
 
+/// A heading over its cards, as far apart as a settings section's label
+/// and card; sections sit `section_gap` apart.
+fn section(key: &str) -> El {
+    col().key(key).gap(METRICS.label_gap)
+}
+
 fn heading(p: Paint, key: &str, title: &str) -> El {
     p.section_label(title).key(key)
 }
@@ -205,26 +194,19 @@ fn pair(key: &str, cards: Vec<El>) -> El {
         .children(cards.into_iter().map(|card| card.min_w(0.0)))
 }
 
-/// A group's header: its name and count. While browsing it is a button
+/// A group's header: its name. While browsing it is a button
 /// with a chevron that folds the group (remembered); under a search or
 /// chip it is a plain heading.
-fn group_header(p: Paint, group: Group, count: usize, open: bool, filtering: bool) -> El {
+fn group_header(p: Paint, group: Group, open: bool, filtering: bool) -> El {
     let c = &p.k.c;
     let name = group::name(group);
     let mut header = row()
         .key(format!("group-{}", group.id()))
         .gap(6.0)
         .center_y()
-        .child(heading(p, "label", name).a11y_hidden())
-        .child(
-            text(count.to_string())
-                .key("count")
-                .font(p.k.ty.small)
-                .color(p.faint())
-                .a11y_hidden(),
-        );
+        .child(heading(p, "label", name).a11y_hidden());
     if filtering {
-        return header.role("heading").level(2).label(name).mt(8.0);
+        return header.role("heading").level(2).label(name);
     }
     header = header
         .child(
@@ -242,71 +224,57 @@ fn group_header(p: Paint, group: Group, count: usize, open: bool, filtering: boo
         .hover(c.hover)
         .press(c.pressed)
         .on_press(move |ui: &mut Ui| group::fold(ui, group));
-    // As wide as its words, with the hover fill just past them.
+    // As wide as its words, with the hover fill just past them; the fill's
+    // overhang takes no room, so the label sits where a plain heading does.
     row()
         .key(format!("group-{}-slot", group.id()))
         .role("none")
-        .mt(8.0)
+        .mt(-2.0)
+        .mb(-2.0)
         .ml(-4.0)
         .child(header.px(4.0).py(2.0))
 }
 
-const CHIP_PX: f32 = 7.0;
-const COUNT_GAP: f32 = 4.0;
+const CHIP_PX: f32 = 8.0;
 const CHIP_GAP: f32 = 4.0;
 
 /// All and the selected category always stay on the row. Measure the translated
-/// labels and counts with the same fonts and insets the pills use to draw.
+/// labels with the same font and insets the pills use to draw.
 fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El {
     let selected = ui.lab_store.group;
     let more = format!("{}…", tr("More"));
     let frame = 2.0 * (CHIP_PX + p.hair);
     let label_width = |s: &str| rune::text::measure(s, &[], p.k.ty.ui, None).0;
-    let pill_width = |s: &str, count: usize| {
-        frame
-            + label_width(s)
-            + COUNT_GAP
-            + rune::text::measure(&count.to_string(), &[], p.k.ty.small, None).0
-    };
+    let pill_width = |s: &str| frame + label_width(s);
     let all = tr("All");
     let mut bar = row()
         .key("chips")
-        .px(METRICS.gutter)
-        .pt(super::super::list_detail::BODY_TOP)
-        .pb(8.0)
+        .px(METRICS.edge())
+        // As much room under the chips as over them, so the first heading
+        // doesn't crowd the row.
+        .py(super::super::list_detail::BODY_TOP)
         .gap(CHIP_GAP)
-        .child(chip(
-            p,
-            "chip-all",
-            all,
-            rows.len(),
-            selected.is_none(),
-            None,
-        ));
+        .child(chip(p, "chip-all", all, selected.is_none(), None));
     let mut groups = Vec::new();
     for group in Group::ALL {
         let count = rows.iter().filter(|row| row.group == group).count();
         if count > 0 || selected == Some(group) {
-            groups.push((
-                group,
-                count,
-                CHIP_GAP + pill_width(group::name(group), count),
-            ));
+            groups.push((group, CHIP_GAP + pill_width(group::name(group))));
         }
     }
-    let mut room = width - 2.0 * METRICS.gutter - pill_width(all, rows.len());
-    let overflow = groups.iter().map(|g| g.2).sum::<f32>() > room;
+    let mut room = width - 2.0 * METRICS.edge() - pill_width(all);
+    let overflow = groups.iter().map(|g| g.1).sum::<f32>() > room;
     if overflow {
         room -= CHIP_GAP + frame + label_width(&more);
     }
     if let Some(g) = groups.iter().find(|g| Some(g.0) == selected) {
-        room -= g.2;
+        room -= g.1;
     }
     let mut hidden = Vec::new();
-    for (group, count, cost) in groups {
+    for (group, cost) in groups {
         let chosen = Some(group) == selected;
         if overflow && !chosen && cost > room {
-            hidden.push((group, count));
+            hidden.push(group);
             continue;
         }
         if !chosen {
@@ -316,7 +284,6 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
             p,
             &format!("chip-{}", group.id()),
             group::name(group),
-            count,
             chosen,
             Some(group),
         ));
@@ -339,28 +306,19 @@ fn chips(ui: &Ui, p: Paint, rows: &[Row], width: f32, layer: &mut Vec<El>) -> El
         .gutter(4.0)
         .open(open)
         .on_close(|ui: &mut Ui| ui.open = None);
-    for (group, count) in hidden {
+    for group in hidden {
         menu = menu.item(
-            MenuItem::new(group::name(group))
-                .shortcut(count.to_string())
-                .on_select_tx(move |ui: &mut Ui, tx| {
-                    tx.settle();
-                    ui.open = None;
-                    ui.lab_store.group = Some(group);
-                }),
+            MenuItem::new(group::name(group)).on_select_tx(move |ui: &mut Ui, tx| {
+                tx.settle();
+                ui.open = None;
+                ui.lab_store.group = Some(group);
+            }),
         );
     }
     bar.child(menu.build(p.k, layer))
 }
 
-fn chip(
-    p: Paint,
-    key: &str,
-    label: &str,
-    count: usize,
-    selected: bool,
-    group: Option<Group>,
-) -> El {
+fn chip(p: Paint, key: &str, label: &str, selected: bool, group: Option<Group>) -> El {
     chip_frame(p, selected)
         .key(key)
         .role("radio")
@@ -371,12 +329,6 @@ fn chip(
         } else {
             p.muted()
         }))
-        .child(
-            text(count.to_string())
-                .key("count")
-                .font(p.k.ty.small)
-                .color(p.faint()),
-        )
         .on_press_tx(move |ui: &mut Ui, tx: &mut Tx| {
             tx.settle();
             ui.lab_store.group = group;
@@ -388,7 +340,6 @@ fn chip_frame(p: Paint, selected: bool) -> El {
     let chip = row()
         .h(26.0)
         .px(CHIP_PX)
-        .gap(COUNT_GAP)
         .center_y()
         .radius(13.0)
         .border(
@@ -410,10 +361,10 @@ fn chip_frame(p: Paint, selected: bool) -> El {
     }
 }
 
-/// One lab as a card: tile, name and tags on one line, up to two lines of
-/// description, its switch, and while on any settings of its own. A note
-/// under the description may run to three lines, so a caveat such as where
-/// the text goes is never cut short. `featured` cards sit under New in Labs,
+/// One lab as a card: tile, name and tags on one line, up to three lines of
+/// description clear of its switch, and while on any settings of its own. A
+/// note under the description may run to three lines too, so a caveat such
+/// as where the text goes is never cut short. `featured` cards sit under New in Labs,
 /// so they carry no New tag.
 fn card(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mut Vec<El>) -> El {
     let c = &p.k.c;
@@ -442,7 +393,6 @@ fn card(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mut V
         .children(tags)
         .child(el().key("spacer").grow(1.0).min_w(8.0))
         .child(lab_switch(p, entry).key(row_key(lab)));
-    // The description runs under the switch too.
     let mut copy = col()
         .key("copy")
         .grow(1.0)
@@ -455,7 +405,8 @@ fn card(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mut V
                 .key("description")
                 .font(DESCRIPTION)
                 .color(p.muted())
-                .max_lines(2),
+                .wrap()
+                .pr(SWITCH_CLEAR),
         );
     if let Some(note) = &entry.note {
         copy = copy.child(
@@ -463,7 +414,8 @@ fn card(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mut V
                 .key("note")
                 .font(DESCRIPTION)
                 .color(p.muted())
-                .max_lines(3),
+                .wrap()
+                .pr(SWITCH_CLEAR),
         );
     }
     if let Some(extras) = extras(ui, p, entry, layer) {
@@ -478,7 +430,8 @@ fn card(ui: &Ui, p: Paint, entry: &Row, new: bool, featured: bool, layer: &mut V
         .key(key)
         .role("group")
         .label(entry.title)
-        .padding(CARD_PADDING)
+        .px(CARD_PX)
+        .py(CARD_PY)
         .gap(10.0)
         .items_start()
         .radius(p.k.radius.lg)
@@ -502,7 +455,13 @@ fn flashing(ui: &Ui, id: &str) -> bool {
         .is_some_and(|(linked, at)| linked == id && at.elapsed() < super::FLASH)
 }
 
-const CARD_PADDING: f32 = 12.0;
+/// As a settings row's inset, so a card's tile starts on the gutter.
+const CARD_PX: f32 = METRICS.row_px;
+const CARD_PY: f32 = 12.0;
+/// The switch's box. The lines under the title end a little short of the
+/// card's edge, so they don't crowd the switch above them.
+const SWITCH_W: f32 = 44.0;
+const SWITCH_CLEAR: f32 = 36.0;
 const TILE: f32 = 32.0;
 
 /// A lab's switch: it flips the lab; a locked lab's is disabled.
@@ -515,7 +474,7 @@ fn lab_switch(p: Paint, entry: &Row) -> El {
         .disabled(entry.locked)
         .on_toggle(move |ui: &mut Ui| flip(ui, lab))
         .build(p.k)
-        .size(44.0, 20.0)
+        .size(SWITCH_W, 20.0)
         .justify_end()
 }
 
@@ -532,7 +491,6 @@ fn footer(p: Paint) -> El {
         .key("restart-onboarding");
     row()
         .key("footer")
-        .mt(12.0)
         .gap(8.0)
         .center_y()
         .child(
@@ -580,7 +538,8 @@ mod tests {
             .unwrap()
             .1(&mut ui);
         let text = TextSystem::new(rune_theme_opencode::FONTS, rune_theme_opencode::FAMILIES);
-        let mut rt = offscreen::runtime(ui, view, (860.0, 560.0), Env::new(true, 2.0), text);
+        // Narrow enough that the chips overflow into More.
+        let mut rt = offscreen::runtime(ui, view, (700.0, 560.0), Env::new(true, 2.0), text);
         settle(&mut rt);
         assert!(rt.find("chip-more").is_some());
         assert!(rt.find("chip-models").is_none());

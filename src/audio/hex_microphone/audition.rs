@@ -73,6 +73,9 @@ pub fn stop_demo_playback() {
 
 pub fn play_demo_track(track: DemoPlaybackTrack) {
     super::stop_demo_recording();
+    if crate::audio::audio_output_disabled() {
+        return;
+    }
     let clip = {
         let Ok(buffers) = super::demo_buffers_lock().lock() else {
             return;
@@ -121,6 +124,9 @@ fn play(revision: u64, clip: Clip) {
         .then(|| compute_peaks(&samples, WAVEFORM_BARS));
     let duration =
         Duration::from_secs_f64(samples.len() as f64 / f64::from(HEX_MICROPHONE_SAMPLE_RATE));
+    if crate::audio::audio_output_disabled() {
+        return;
+    }
     let Ok(mut sink) = crate::audio::open_default_output_sink() else {
         return;
     };
@@ -195,5 +201,13 @@ mod tests {
         );
         state.replace(None);
         assert!(state.track.is_none() && state.pending.is_none());
+    }
+
+    #[test]
+    fn play_demo_track_is_a_silent_no_op_in_tests() {
+        play_demo_track(DemoPlaybackTrack::You);
+        play_demo_track(DemoPlaybackTrack::Effect(Muted));
+        assert!(!busy());
+        assert!(!PLAYER.lock().unwrap().worker);
     }
 }

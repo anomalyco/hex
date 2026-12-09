@@ -8,23 +8,27 @@
 //! finisher hands it to the one `capture-route` thread ([`Routes`]), which
 //! decides, sends a saved rule's answer at once, and carries out the
 //! capsule's Send and Undo for the newest capture, in the order
-//! they came. Every change lands in the snapshot's `last.route`.
+//! they came. Network delivery, undo, and retry sweeps run on background I/O
+//! workers so `capture-route` stays responsive. Every change lands in the
+//! snapshot's `last.route`.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use scrawl_capture::capture::RouteContext;
-use scrawl_capture::delivery::{self, Delivery};
+use scrawl_capture::delivery;
 use scrawl_capture::model::{Destination, ScrawlBundle};
-use scrawl_capture::routing::{self, Shown, jev, look, policy, smart, undo};
+use scrawl_capture::routing::{self, Shown, jev, look, policy, smart};
 use scrawl_capture::{Router, RouterConfig, RouterDirs, RuleKind, Undone};
 
 use super::{SharedOutcomes, lock};
 
+mod io;
 mod last_pick;
 mod opencode;
 mod preparation;
@@ -32,29 +36,37 @@ pub(crate) mod rule_match;
 mod send;
 mod session_name;
 
+use io::{AsyncIo, IoCompleted, IoRequest, cli_deliver_older, forget_rule, persist_rule};
 pub use rule_match::{AutoSendBy, RuleMatch};
+#[cfg(test)]
+use send::{AUTH_REFUSED, FILES_UNSEEN, send_why};
 use send::{
-    Clock, DeliverOutcome, PickAction, SavedRule, SendState, Sent, UndoPlan, delivery_kind,
-    describe,
+    Clock, DeliverOutcome, PickAction, SavedRule, SendCancel, SendState, Sent, UndoPlan, deliver,
+    delivery_kind, describe, unreachable_why,
 };
 
+use session_name::{name_answer, session_name_local};
 #[cfg(test)]
-use session_name::session_name_by;
-use session_name::{name_answer, session_name};
+use session_name::{session_name, session_name_by};
 
 /// How often sends OpenCode didn't take are retried.
 const RETRY_EVERY: Duration = Duration::from_secs(15);
 /// How long taking back a send may wait on OpenCode.
 const UNDO_DEADLINE: Duration = Duration::from_secs(10);
 /// How long a rule's send waits for Undo before it goes. The capsule's
-/// Undo ring drains over this same time, from when the rule shows.
-pub const SEND_HOLD: Duration = Duration::from_secs(3);
+/// Undo ring drains over this same time, from when the rule shows. Three
+/// seconds is deliberate: an auto-send must not fly past before the person
+/// can react.
+pub const SEND_HOLD: Duration = Duration::from_millis(3000);
 /// A held send resumes with at least this long left, so it never goes the
 /// instant the pointer leaves the capsule.
 const RESUME_LEFT: Duration = Duration::from_secs(1);
 /// A hold the capsule never ends (it closed under the pointer) lapses.
 const HOLD_MAX: Duration = Duration::from_secs(120);
-const QUEUE: usize = 16;
+const QUEUE: usize = 64;
+/// How long a quit waits for room to queue its [`Job::Stop`]. The worker
+/// takes it as soon as it finishes the job in hand.
+const STOP_ENQUEUE_WAIT: Duration = Duration::from_millis(50);
 
 // ---------------------------------------------------------------------------
 // What views see.
@@ -70,7 +82,7 @@ pub struct CaptureRoute {
     /// always: true }` saves it.
     pub offer: Option<String>,
     /// Structured match scope for the post-send `Always…` configurator
-    /// (site subpath vs whole host, terminal folder, or non-general app).
+    /// (site subpath vs whole host, terminal folder, or app).
     pub rule_match: Option<RuleMatch>,
 }
 
@@ -117,8 +129,7 @@ pub enum RouteAnswer {
     ResolvingRule { name: String },
     /// A rule the person saved (`routing.sites`, `routing.terminals` or
     /// `routing.apps`, a Shift pick's among them) says where it goes: sent to `to`
-    /// after the countdown, unless Undo cancels it. `site` is what the
-    /// rule matches, for an always-rule sending it elsewhere instead.
+    /// after the countdown, unless Undo cancels it.
     Rule {
         to: RouteDest,
         suggested: Vec<RouteDest>,
@@ -126,12 +137,8 @@ pub enum RouteAnswer {
         site: Option<String>,
         by: AutoSendBy,
     },
-    /// Guesses, best first: everything else the router found (Jev's pick,
-    /// HOME when Jev couldn't tell, a dev server's port, a page or its
-    /// publisher, a name that was said). Nothing is sent until one is
-    /// picked; picking one with `always` saves a rule for `site`, which is
-    /// what an always-rule would match (the site's host, the terminal's
-    /// folder or the app's name), `None` when no rule can be made.
+    /// Guesses, best first: everything else the router found. Nothing is sent
+    /// until one is picked.
     Guess {
         suggested: Vec<RouteDest>,
         recent: Vec<RouteDest>,
@@ -176,12 +183,17 @@ pub enum RouteDelivery {
 // ---------------------------------------------------------------------------
 // The router.
 
-/// The router with Hex's `capture.routing` and private annotation-router folder. Never reads
-/// `~/.config/scrawl`. Its own log lines name sites and sessions, so they
-/// go to tracing's debug level, except how sends went (`deliver: …`).
+/// The router with Hex's `capture.routing` and private annotation-router folder.
+/// Never reads `~/.config/scrawl/config.json`.
 pub fn router() -> Router {
     let settings = crate::app_settings::capture_settings();
-    let config = settings.routing.config().clone();
+    let config = if cfg!(test) {
+        settings.routing.config().clone()
+    } else {
+        settings
+            .routing
+            .effective_config_with(None, |name| std::env::var(name).ok())
+    };
     let dirs = crate::app_paths::support_dir()
         .map(|support| {
             let router = support.join("annotation-router");
@@ -200,26 +212,41 @@ pub fn router() -> Router {
                 tracing::debug!(line, "capture router");
             }
         })
-        .with_summary(scrawl_capture::sketch::summary_markdown);
-    #[cfg(target_os = "windows")]
-    let router = router.with_opencode(std::sync::Arc::new(opencode::Wsl));
-    router
+        .with_summary(scrawl_capture::sketch::summary_markdown)
+        .with_https(opencode::https_post);
+    if cfg!(test) {
+        router
+    } else {
+        router.with_opencode(Arc::new(opencode::Local))
+    }
+}
+
+/// `hex annotate route --url`: what routing sees for a page, without a capture. Runs here
+/// so saved `routing.sites` rules and the `~/.portless` route table are read as Hex reads
+/// them.
+pub fn explain_url(url: &str) -> anyhow::Result<routing::UrlExplanation> {
+    router().run(|| routing::explain_url(url))
 }
 
 fn sends(config: &RouterConfig) -> bool {
-    config.send_captures && std::env::var_os("SCRAWL_NO_OPENCODE").is_none() && !opencode_managed()
+    config.send_captures && !opencode_disabled()
 }
 
-/// Whether an organization turned OpenCode processing off, which includes
-/// sending captures to OpenCode sessions (`DisableOpenCodeProcessing`).
-fn opencode_managed() -> bool {
+/// Whether an organization or environment turned OpenCode processing off.
+pub(super) fn opencode_managed() -> bool {
     crate::policy::Policy::current().locks(crate::policy::Lock::OpenCodeProcessing)
+}
+
+fn opencode_disabled() -> bool {
+    opencode_managed()
+        || std::env::var_os("HEX_NO_OPENCODE").is_some()
+        || std::env::var_os("SCRAWL_NO_OPENCODE").is_some()
 }
 
 /// Whether Jev has an active credential available (`$OPENCODE_API_KEY` or
 /// OpenCode's credential) within `budget`. Blocks; call it off the UI thread.
 pub fn jev_available(budget: Duration) -> bool {
-    if opencode_managed() || std::env::var_os("SCRAWL_NO_OPENCODE").is_some() {
+    if opencode_disabled() {
         return false;
     }
     router().run(|| jev::available(budget))
@@ -257,20 +284,38 @@ pub(super) struct Look {
     seen: Receiver<Option<look::Live>>,
     /// When routing stops waiting for it.
     until: Instant,
-    local: std::sync::Arc<Mutex<look::Live>>,
+    local: Arc<Mutex<look::Live>>,
     model: jev::Hooks,
 }
 
-/// How long past its deadline a look's last step may run before routing
-/// goes on without it.
 const LOOK_GRACE: Duration = Duration::from_secs(1);
 
 /// Starts looking, or `None` when captures aren't sent (`autoSend` off).
-/// The whole look has [`look::LOOK_DEADLINE`]: the steps not begun by then
-/// are skipped, and routing waits at most [`LOOK_GRACE`] more for the one
-/// under way (the tab's osascript, 6 s at worst), then goes on without it.
 pub(super) fn look(context: RouteContext) -> Option<Look> {
-    look_with(context, router(), look::Senses::default())
+    look_with(context, router(), senses())
+}
+
+/// The look's outside steps, with macOS reading the captured browser's Accessibility tree
+/// before AppleScript (no Automation prompt, and the captured process rather than whichever
+/// window is frontmost when the look runs).
+fn senses() -> look::Senses {
+    look::Senses {
+        tab: tab_url,
+        ..look::Senses::default()
+    }
+}
+
+fn tab_url(front: Option<&str>, target: Option<&str>, pid: Option<i32>) -> Option<String> {
+    #[cfg(target_os = "macos")]
+    if [front, target]
+        .into_iter()
+        .flatten()
+        .any(|id| routing::browser_kind(id).is_some())
+        && let Some(url) = pid.and_then(crate::accessibility::browser_url)
+    {
+        return Some(url);
+    }
+    routing::capture_url(front, target, pid)
 }
 
 fn look_with(context: RouteContext, router: Router, senses: look::Senses) -> Option<Look> {
@@ -279,7 +324,7 @@ fn look_with(context: RouteContext, router: Router, senses: look::Senses) -> Opt
     }
     let deadline = Instant::now() + look::LOOK_DEADLINE;
     let (found, seen) = mpsc::sync_channel(1);
-    let local = std::sync::Arc::new(Mutex::new(look::Live::default()));
+    let local = Arc::new(Mutex::new(look::Live::default()));
     {
         let router = router.clone();
         let local = local.clone();
@@ -317,7 +362,7 @@ fn look_with(context: RouteContext, router: Router, senses: look::Senses) -> Opt
 }
 
 // ---------------------------------------------------------------------------
-// The capture-route thread.
+// The capture-route thread and off-thread delivery / retry I/O.
 
 pub(super) enum Job {
     Written {
@@ -334,11 +379,7 @@ pub(super) enum Job {
         target: String,
     },
     Undo,
-    /// The pointer is on the capsule (`true`) or left it: a rule's send
-    /// waiting out its Undo window pauses there and resumes after.
     Hold(bool),
-    /// `hex capture send`: any capture, to `to` or where its route or its
-    /// last send says.
     #[cfg_attr(target_os = "windows", allow(dead_code))]
     SendBundle {
         bundle: PathBuf,
@@ -346,6 +387,12 @@ pub(super) enum Job {
         always: bool,
         reply: SyncSender<Result<String, String>>,
     },
+    /// Wakes `capture-route` when background preparation, delivery, or retry
+    /// results are ready.
+    Wake,
+    /// Ends `capture-route` for a quit, cancelling a rule still inside its
+    /// Undo countdown instead of sending it.
+    Stop,
 }
 
 /// The running host's route queue, for `hex capture send`, with the
@@ -353,14 +400,9 @@ pub(super) enum Job {
 static JOBS: Mutex<Option<(u64, SyncSender<Job>)>> = Mutex::new(None);
 static NEXT_ROUTES: AtomicU64 = AtomicU64::new(0);
 
-/// How long `hex capture send` waits for the send, inside the control
-/// deadline.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 const CLI_WAIT: Duration = Duration::from_secs(8);
 
-/// Sends `bundle` through the `capture-route` thread and says what became
-/// of it: as the capsule's pick when it is the newest capture, so its
-/// route and Undo follow.
 #[cfg_attr(target_os = "windows", allow(dead_code))]
 pub(super) fn send_bundle(
     bundle: PathBuf,
@@ -398,9 +440,11 @@ pub(super) struct Routes {
 impl Routes {
     pub(super) fn start(outcomes: SharedOutcomes) -> std::io::Result<Self> {
         let (jobs, queued) = mpsc::sync_channel(QUEUE);
+        let worker_jobs = jobs.clone();
+        let io = AsyncIo::start(worker_jobs.clone())?;
         let thread = thread::Builder::new()
             .name("capture-route".into())
-            .spawn(move || Worker::new(outcomes).run(&queued))?;
+            .spawn(move || Worker::live(outcomes, worker_jobs, io).run(&queued))?;
         let id = NEXT_ROUTES.fetch_add(1, Ordering::Relaxed);
         *JOBS.lock().unwrap_or_else(|error| error.into_inner()) = Some((id, jobs.clone()));
         Ok(Self { id, jobs, thread })
@@ -415,16 +459,36 @@ impl Routes {
         send(&self.jobs, job)
     }
 
-    /// Ends the thread once its queue is empty and every other sender is
-    /// gone.
+    /// Ends the thread: a [`Job::Stop`] reaches it even though it holds a
+    /// sender of its own queue, which a dropped sender alone never
+    /// disconnects.
     pub(super) fn stop(self, deadline: Instant) {
         let mut global = JOBS.lock().unwrap_or_else(|error| error.into_inner());
         if global.as_ref().is_some_and(|(id, _)| *id == self.id) {
             *global = None;
         }
         drop(global);
+        self.enqueue_stop();
         drop(self.jobs);
         super::join_by(self.thread, deadline, "capture-route");
+    }
+
+    /// Queues the stop without waiting on a full queue: shutdown must not
+    /// stall behind work whose answer is about to be thrown away.
+    fn enqueue_stop(&self) {
+        let give_up = Instant::now() + STOP_ENQUEUE_WAIT;
+        loop {
+            match self.jobs.try_send(Job::Stop) {
+                Ok(()) | Err(TrySendError::Disconnected(_)) => return,
+                Err(TrySendError::Full(_)) if Instant::now() < give_up => {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                Err(TrySendError::Full(_)) => {
+                    tracing::warn!("the capture router is behind; leaving it to its deadline");
+                    return;
+                }
+            }
+        }
     }
 }
 
@@ -446,17 +510,11 @@ struct Routed {
     url: Option<String>,
     app: Option<String>,
     bundle_id: Option<String>,
-    /// What an always-rule would match.
     rule: Option<(RuleKind, String)>,
-    /// Structured match scope for the post-send `Always…` configurator.
     rule_match: Option<RuleMatch>,
-    /// What a hand pick of this capture is remembered under (Labs › Suggest
-    /// the last session).
     pick_key: Option<String>,
     candidates: Vec<smart::Candidate>,
     answer: RouteAnswer,
-    /// The send, hold, delivery, and undo lifecycle; [`CaptureRoute::delivery`]
-    /// and [`CaptureRoute::offer`] are projected from this.
     send: SendState,
 }
 
@@ -485,7 +543,7 @@ impl Routed {
 }
 
 /// Posts a capture to an OpenCode session.
-type Forward = fn(&Path, &str) -> anyhow::Result<scrawl_capture::handoff::Posted>;
+pub(super) type Forward = fn(&Path, &str) -> anyhow::Result<scrawl_capture::handoff::Posted>;
 
 struct Worker {
     outcomes: SharedOutcomes,
@@ -494,9 +552,14 @@ struct Worker {
     forward: Forward,
     pending: Option<preparation::Pending>,
     older: Vec<(Routed, Option<preparation::Pending>)>,
+    wake: Option<SyncSender<Job>>,
+    async_io: Option<AsyncIo>,
+    next_send_id: u64,
+    cancelled_sends: HashSet<u64>,
 }
 
 impl Worker {
+    #[cfg(test)]
     fn new(outcomes: SharedOutcomes) -> Self {
         Self {
             outcomes,
@@ -505,6 +568,25 @@ impl Worker {
             forward: scrawl_capture::handoff::send_bundle,
             pending: None,
             older: Vec::new(),
+            wake: None,
+            async_io: None,
+            next_send_id: 0,
+            cancelled_sends: HashSet::new(),
+        }
+    }
+
+    fn live(outcomes: SharedOutcomes, wake: SyncSender<Job>, io: AsyncIo) -> Self {
+        Self {
+            outcomes,
+            current: None,
+            retry_at: Instant::now() + RETRY_EVERY,
+            forward: scrawl_capture::handoff::send_bundle,
+            pending: None,
+            older: Vec::new(),
+            wake: Some(wake),
+            async_io: Some(io),
+            next_send_id: 0,
+            cancelled_sends: HashSet::new(),
         }
     }
 
@@ -523,6 +605,10 @@ impl Worker {
                 wait
             };
             match jobs.recv_timeout(wait) {
+                Ok(Job::Stop) => {
+                    self.stop();
+                    break;
+                }
                 Ok(job) => self.handle(job),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
@@ -547,23 +633,101 @@ impl Worker {
                 to,
                 always,
                 reply,
-            } => {
-                let _ = reply.try_send(self.send_bundle(&bundle, to.as_deref(), always));
+            } => self.handle_send_bundle(&bundle, to, always, reply),
+            Job::Wake => {}
+            // `run` ends the loop on `Stop` before it reaches `handle`.
+            Job::Stop => {}
+        }
+    }
+
+    /// Ends `capture-route` for a quit. A rule still inside its Undo
+    /// countdown is cancelled here and never sent: quitting must not deliver
+    /// behind the person's back. Dropping the worker's own queue sender lets
+    /// the channel finally disconnect.
+    fn stop(&mut self) {
+        for routed in self
+            .current
+            .iter_mut()
+            .chain(self.older.iter_mut().map(|(routed, _)| routed))
+        {
+            routed.send.cancel_scheduled();
+        }
+        self.pending = None;
+        self.wake = None;
+    }
+
+    fn drain_async_io(&mut self) {
+        loop {
+            let Some(completed) = self
+                .async_io
+                .as_ref()
+                .and_then(|io| io.completed.try_recv().ok())
+            else {
+                break;
+            };
+            match completed {
+                IoCompleted::Delivered {
+                    id,
+                    bundle,
+                    dest,
+                    by_hand,
+                    rule_spec,
+                    outcome,
+                    elapsed_ms,
+                    cancelled,
+                } => self.finish_delivery(
+                    id, &bundle, &dest, by_hand, rule_spec, None, *outcome, elapsed_ms, cancelled,
+                ),
+                IoCompleted::Undone {
+                    bundle,
+                    session,
+                    to,
+                    sent,
+                    result,
+                } => self.finish_undo(&bundle, session, to, sent, result),
+                IoCompleted::Retried {
+                    sent,
+                    given_up,
+                    agent_host,
+                } => {
+                    self.apply_retried(&sent);
+                    self.apply_given_up(&given_up, agent_host);
+                }
             }
         }
     }
 
+    fn handle_send_bundle(
+        &mut self,
+        bundle: &Path,
+        to: Option<String>,
+        always: bool,
+        reply: SyncSender<Result<String, String>>,
+    ) {
+        if !self.is_current(bundle)
+            && !always
+            && let Some(io) = &self.async_io
+        {
+            io.send(IoRequest::CliDeliver {
+                router: router(),
+                bundle: bundle.to_path_buf(),
+                to,
+                forward: self.forward,
+                reply,
+            });
+            return;
+        }
+        let _ = reply.try_send(self.send_bundle(bundle, to.as_deref(), always));
+    }
+
     /// `hex capture send`: the newest capture as the capsule's pick, any
-    /// other straight to `to` or where it last went. `always` (newest only)
-    /// also saves a rule for its site or app, as the capsule's ⇧⏎ does.
+    /// other straight to `to` or where it last went.
     fn send_bundle(
         &mut self,
         bundle: &Path,
         to: Option<&str>,
         always: bool,
     ) -> Result<String, String> {
-        // Named by the CLI, the routed capture is acted on even when a newer
-        // one has taken the capsule.
         if self.is_current(bundle) {
             let current = self.current.as_ref().ok_or("no capture")?;
             let to = match to {
@@ -595,45 +759,15 @@ impl Worker {
         if always {
             return Err("only the last routed capture can save a rule".into());
         }
-        let dest = match to {
-            Some(to) if to.starts_with("ses") => Destination {
-                title: session_name(to, to, &[]),
-                session: to.to_owned(),
-                via: "chosen".into(),
-                url: None,
-                directory: None,
-            },
-            Some(_) => return Err("an older capture is sent to a session id (ses…)".into()),
-            None => recorded_destination(bundle)
-                .ok_or("it was never sent anywhere; say where with --to")?,
-        };
-        let loaded = scrawl_capture::handoff::load_bundle(bundle)
-            .map_err(|error| format!("couldn't read the capture: {error:#}"))?;
-        let delivery =
-            deliver(&router(), bundle, &dest, loaded.1.target.app, self.forward).delivery();
-        tracing::info!(
-            bundle = %bundle_name(bundle),
-            session = dest.session,
-            delivery = delivery_kind(&delivery),
-            "capture sent from the CLI"
-        );
-        match delivery {
-            RouteDelivery::Failed { why, .. } => Err(why),
-            delivery => Ok(describe(&delivery)),
-        }
+        cli_deliver_older(&router(), bundle, to, self.forward)
     }
 
-    /// The capsule's pick: sends the newest capture to `to` now, after
-    /// taking back a send elsewhere. `always` also saves a rule for its
-    /// site or app.
     fn chosen(&mut self, to: &str, always: bool) {
         if let Some(dest) = self.resolve(to) {
             self.choose(dest, always);
         }
     }
 
-    /// Saves a rule chosen from the post-send `Always…` configurator and
-    /// attaches it to the current capture so Undo can also revert it.
     fn save_rule(&mut self, kind: RuleKind, key: String, target: String) {
         if let Some(saved) = persist_rule((kind, key, target))
             && let Some(current) = self.current.as_mut()
@@ -656,29 +790,35 @@ impl Worker {
         let Some(current) = self.current.as_mut() else {
             return;
         };
-        current.send.cancel_pending_for_pick();
+        let prev_saved = current.send.cancel_pending_for_pick();
         match current.send.pick_action(&dest.session) {
-            // Accepting the offered rule, or a second click.
             PickAction::AlreadyThere => {
                 if let Some(spec) = rule_spec
                     && let Some(saved) = persist_rule(spec)
                     && let Some(current) = self.current.as_mut()
                 {
                     current.send.attach_saved_rule(saved);
+                } else if let (Some(saved), Some(current)) = (prev_saved, self.current.as_mut()) {
+                    current.send.attach_saved_rule(saved);
                 }
             }
-            PickAction::Redirect => self.redirect_to(dest, rule_spec),
+            PickAction::Redirect => self.redirect_to(dest, rule_spec, prev_saved),
             PickAction::SendFresh => {
                 self.correct(jev::Action::Redirect, "chip", Some(&dest));
-                self.send_current(dest, Some("chosen"), rule_spec);
+                self.send_current(dest, Some("chosen"), rule_spec, prev_saved);
             }
         }
     }
 
-    fn redirect_to(&mut self, dest: Destination, rule_spec: Option<(RuleKind, String, String)>) {
+    fn redirect_to(
+        &mut self,
+        dest: Destination,
+        rule_spec: Option<(RuleKind, String, String)>,
+        prev_saved: Option<SavedRule>,
+    ) {
         self.take_back();
         self.correct(jev::Action::Redirect, "reroute", Some(&dest));
-        self.send_current(dest, Some("chosen"), rule_spec);
+        self.send_current(dest, Some("chosen"), rule_spec, prev_saved);
     }
 
     fn hold(&mut self, on: bool) {
@@ -692,11 +832,14 @@ impl Worker {
             return;
         }
         self.pending = None;
-        if self
+        if let Some(saved) = self
             .current
             .as_mut()
-            .is_some_and(|current| current.send.cancel_scheduled())
+            .and_then(|current| current.send.cancel_scheduled())
         {
+            if let Some(saved) = saved {
+                forget_rule(&saved);
+            }
             last_pick::cancelled(self.current.as_ref());
             self.publish();
             return;
@@ -714,60 +857,54 @@ impl Worker {
         }
     }
 
-    /// Takes back the current capture's send, whatever state it is in;
-    /// `false` when there was none. One OpenCode wouldn't give back, or one
-    /// delivered later by a background retry without an undo handle, is too
-    /// late.
     fn take_back(&mut self) -> bool {
         let Some(current) = self.current.as_mut() else {
             return false;
         };
+        let bundle = current.bundle.clone();
+        let router = current.router.clone();
         match current.send.begin_undo() {
+            UndoPlan::InFlight {
+                id,
+                session,
+                to,
+                cancel,
+            } => {
+                // Queued right here, ahead of any send a later pick enqueues, and settled on
+                // the delivery thread, so `Undo(M1)` can never run after `Deliver(M2)`.
+                self.cancelled_sends.insert(id);
+                if let Some(io) = &self.async_io {
+                    io.send(IoRequest::UndoInFlight {
+                        router,
+                        bundle,
+                        session,
+                        to,
+                        cancel,
+                    });
+                }
+                self.correct(jev::Action::Cancel, "dismiss", None);
+                true
+            }
             UndoPlan::Handle { session, to, sent } => {
-                let undone = current.router.undo(&sent.delivery_id, UNDO_DEADLINE);
-                current.send = match undone {
-                    Ok(report) if report.undone != Undone::Unfinished => {
-                        tracing::info!(
-                            bundle = %bundle_name(&current.bundle),
-                            undone = report.undone.label(),
-                            "capture send taken back"
-                        );
-                        match report.undone {
-                            Undone::Withdrawn | Undone::Reverted | Undone::Disowned => {
-                                SendState::TakenBack
-                            }
-                            Undone::Gone | Undone::TooOld | Undone::Unfinished => {
-                                SendState::TooLate {
-                                    session,
-                                    to,
-                                    retry_undo: None,
-                                }
-                            }
-                        }
-                    }
-                    // Still where it went (or staged for removal, which
-                    // another undo can finish): the capsule, already showing
-                    // it taken back, hears that it's too late.
-                    failed => {
-                        let error = match failed {
-                            Ok(report) => report.text(),
-                            Err(error) => format!("{error:#}"),
-                        };
-                        tracing::warn!(error = %error, "could not take a capture's send back");
-                        SendState::TooLate {
-                            session,
-                            to,
-                            retry_undo: Some(sent),
-                        }
-                    }
-                };
+                if let Some(io) = &self.async_io {
+                    io.send(IoRequest::Undo {
+                        router,
+                        bundle,
+                        session,
+                        to,
+                        sent,
+                    });
+                } else {
+                    let undone = router.undo(&sent.delivery_id, UNDO_DEADLINE);
+                    self.finish_undo(&bundle, session, to, sent, undone);
+                }
                 true
             }
             UndoPlan::RetriedNoHandle => true,
             UndoPlan::Queued => {
-                let _ = std::fs::remove_file(current.bundle.join(delivery::PENDING));
-                if let Some(q) = current.router.dirs().retries.as_deref() {
-                    delivery::annotations::forget(q, &current.bundle);
+                let _ = std::fs::remove_file(bundle.join(delivery::PENDING));
+                if let Some(q) = router.dirs().retries.as_deref() {
+                    delivery::annotations::forget(q, &bundle);
                 }
                 self.correct(jev::Action::Cancel, "dismiss", None);
                 true
@@ -776,56 +913,201 @@ impl Worker {
         }
     }
 
+    fn finish_undo(
+        &mut self,
+        bundle: &Path,
+        session: String,
+        to: String,
+        sent: Sent,
+        undone: anyhow::Result<scrawl_capture::UndoReport>,
+    ) {
+        let next_state = match undone {
+            Ok(report) if report.undone != Undone::Unfinished => {
+                // `outcome` names how: withdrawn, reverted, disowned (it joined work already
+                // running, so a short follow-up replaced it), or gone (nothing has it).
+                tracing::info!(
+                    bundle = %bundle_name(bundle),
+                    outcome = report.undone.label(),
+                    "capture send taken back"
+                );
+                match report.undone {
+                    Undone::Withdrawn | Undone::Reverted | Undone::Disowned | Undone::Gone => {
+                        SendState::TakenBack
+                    }
+                    // Past the window, or a revert that couldn't be finished: it's still there.
+                    Undone::TooOld | Undone::Unfinished => SendState::TooLate {
+                        session,
+                        to,
+                        retry_undo: None,
+                    },
+                }
+            }
+            failed => {
+                let error = match failed {
+                    Ok(report) => report.text(),
+                    Err(error) => format!("{error:#}"),
+                };
+                tracing::warn!(error = %error, "could not take a capture's send back");
+                SendState::TooLate {
+                    session,
+                    to,
+                    retry_undo: Some(sent),
+                }
+            }
+        };
+        if let Some(current) = self.current.as_mut().filter(|c| c.bundle == bundle)
+            && matches!(current.send, SendState::TakenBack)
+        {
+            current.send = next_state;
+            self.publish();
+        }
+    }
+
     fn send_current(
         &mut self,
         mut dest: Destination,
         via: Option<&str>,
         rule_spec: Option<(RuleKind, String, String)>,
+        pre_saved: Option<SavedRule>,
     ) {
-        let started = Instant::now();
         if let Some(via) = via {
             via.clone_into(&mut dest.via);
         }
-        if let Some(current) = self.current.as_mut() {
-            dest.title = session_name(&dest.session, &dest.title, &current.candidates);
-            current.send = SendState::Sending {
-                to: dest.title.clone(),
-            };
-        }
-        self.publish();
+        self.next_send_id += 1;
+        let send_id = self.next_send_id;
+        let by_hand = via == Some("chosen");
         let Some(current) = self.current.as_mut() else {
             return;
         };
-        let outcome = deliver(
-            &current.router,
-            &current.bundle,
-            &dest,
-            current.app.clone(),
-            self.forward,
-        );
-        let delivery = outcome.delivery();
-        tracing::info!(
-            bundle = %bundle_name(&current.bundle),
-            session = dest.session,
-            delivery = delivery_kind(&delivery),
-            elapsed_ms = started.elapsed().as_millis() as u64,
-            "capture sent"
-        );
-        let saved = if outcome.succeeded_or_queued() {
-            last_pick::sent(current, via == Some("chosen"), &dest);
-            rule_spec.and_then(persist_rule)
-        } else {
-            None
+        dest.title = session_name_local(&dest.session, &dest.title, &current.candidates);
+        let router = current.router.clone();
+        let bundle = current.bundle.clone();
+        let app = current.app.clone();
+        if let Some(io) = &self.async_io {
+            let cancel = Arc::new(SendCancel::default());
+            current.send = SendState::Sending {
+                id: send_id,
+                session: dest.session.clone(),
+                to: dest.title.clone(),
+                saved: pre_saved,
+                cancel: Arc::clone(&cancel),
+            };
+            self.publish();
+            io.send(IoRequest::Deliver {
+                id: send_id,
+                router,
+                bundle,
+                dest,
+                app,
+                by_hand,
+                rule_spec,
+                forward: self.forward,
+                cancel,
+            });
+            return;
+        }
+        current.send = SendState::Sending {
+            id: send_id,
+            session: dest.session.clone(),
+            to: dest.title.clone(),
+            saved: None,
+            cancel: Arc::new(SendCancel::default()),
         };
-        current.send = outcome.into_state(saved);
         self.publish();
+        let started = Instant::now();
+        let outcome = deliver(&router, &bundle, &dest, app, self.forward);
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        self.finish_delivery(
+            send_id, &bundle, &dest, by_hand, rule_spec, pre_saved, outcome, elapsed_ms, None,
+        );
     }
 
-    /// The always-rule sending the current capture's site or app to
-    /// `session` itself: its site or app, else the key of the rule offered
-    /// after its send. Never `session`'s folder: a folder rule sends to the
-    /// newest session in that repository, which is another session
-    /// whenever two work in it (a worktree's beside its main checkout's).
+    #[expect(clippy::too_many_arguments, reason = "settles one in-flight send")]
+    fn finish_delivery(
+        &mut self,
+        send_id: u64,
+        bundle: &Path,
+        dest: &Destination,
+        by_hand: bool,
+        rule_spec: Option<(RuleKind, String, String)>,
+        pre_saved: Option<SavedRule>,
+        outcome: DeliverOutcome,
+        elapsed_ms: u64,
+        // The undo `capture-deliver` already ran in place because this send was taken back
+        // while it was in flight.
+        cancelled: Option<anyhow::Result<scrawl_capture::UndoReport>>,
+    ) {
+        if self.cancelled_sends.remove(&send_id) {
+            match outcome {
+                DeliverOutcome::Delivered {
+                    session,
+                    to,
+                    undo: Some(sent),
+                    ..
+                } => {
+                    // An inline undo settles it now; otherwise the queued take-back runs on
+                    // `capture-deliver` and reports through `finish_undo` itself.
+                    if let Some(undone) = cancelled {
+                        self.finish_undo(bundle, session, to, sent, undone);
+                    }
+                }
+                DeliverOutcome::Queued { .. } => {
+                    let _ = std::fs::remove_file(bundle.join(delivery::PENDING));
+                    let target_router = self
+                        .current
+                        .as_ref()
+                        .filter(|c| c.bundle == bundle)
+                        .map(|c| c.router.clone())
+                        .unwrap_or_else(router);
+                    if let Some(q) = target_router.dirs().retries.as_deref() {
+                        delivery::annotations::forget(q, bundle);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        let delivery = outcome.delivery();
+        tracing::info!(
+            bundle = %bundle_name(bundle),
+            session = dest.session,
+            delivery = delivery_kind(&delivery),
+            elapsed_ms,
+            "capture sent"
+        );
+
+        let is_current = self.current.as_ref().is_some_and(|c| {
+            c.bundle == bundle && matches!(c.send, SendState::Sending { id, .. } if id == send_id)
+        });
+        if is_current {
+            let current = self.current.as_mut().expect("checked");
+            let attached = current.send.take_saved_rule().or(pre_saved);
+            let saved = if outcome.succeeded_or_queued() {
+                last_pick::sent(current, by_hand, dest);
+                rule_spec.and_then(persist_rule).or(attached)
+            } else {
+                attached
+            };
+            current.send = outcome.into_state(saved);
+            self.publish();
+            return;
+        }
+
+        if let Some((older, _)) = self.older.iter_mut().find(|(c, _)| {
+            c.bundle == bundle && matches!(c.send, SendState::Sending { id, .. } if id == send_id)
+        }) {
+            let attached = older.send.take_saved_rule().or(pre_saved);
+            let saved = if outcome.succeeded_or_queued() {
+                last_pick::sent(older, by_hand, dest);
+                rule_spec.and_then(persist_rule).or(attached)
+            } else {
+                attached
+            };
+            older.send = outcome.into_state(saved);
+        }
+    }
+
     fn rule_for(&self, session: &str) -> Option<(RuleKind, String, String)> {
         let current = self.current.as_ref()?;
         let (kind, key) = current.rule.clone().or_else(|| {
@@ -835,8 +1117,6 @@ impl Worker {
         Some((kind, key, session.to_owned()))
     }
 
-    /// Logs the person correcting or confirming the router (with Jev routing
-    /// on); `detail` is how (`chip`, `reroute`, `dismiss`).
     fn correct(&self, action: jev::Action, detail: &str, to: Option<&Destination>) {
         if let Some(current) = &self.current {
             current.router.run(|| {
@@ -850,9 +1130,6 @@ impl Worker {
         }
     }
 
-    /// The session `to` names for the newest capture: a session ID, or a
-    /// name from its route, suggestions first. `None` (logged) when there
-    /// is no routed capture or nothing matches.
     fn resolve(&self, to: &str) -> Option<Destination> {
         if !self.acting_on_last() {
             return None;
@@ -860,8 +1137,6 @@ impl Worker {
         self.listed_as(to)
     }
 
-    /// The routed capture's session named `to`: listed by id or title, or
-    /// any session id.
     fn listed_as(&self, to: &str) -> Option<Destination> {
         let current = self.current.as_ref()?;
         let to = to.trim();
@@ -873,9 +1148,10 @@ impl Worker {
         });
         let (session, title) = match found {
             Some(dest) => (dest.session.clone(), dest.name.clone()),
-            None if to.starts_with("ses") => {
-                (to.to_owned(), session_name(to, to, &current.candidates))
-            }
+            None if to.starts_with("ses") => (
+                to.to_owned(),
+                session_name_local(to, to, &current.candidates),
+            ),
             None => {
                 tracing::info!("the capsule named a session the route doesn't list");
                 return None;
@@ -896,8 +1172,6 @@ impl Worker {
         })
     }
 
-    /// Commands act on the snapshot's newest capture only, and only when
-    /// it is the one routed.
     fn acting_on_last(&self) -> bool {
         let last = lock(&self.outcomes)
             .last
@@ -920,9 +1194,6 @@ impl Worker {
         }
     }
 
-    /// Applies the bundles a background retry pass just delivered: moves a
-    /// matching queued current capture into [`SendState::Delivered`] (with
-    /// `undo: None`) while keeping its session ID and any saved rule.
     fn apply_retried(&mut self, sent_bundles: &[PathBuf]) {
         let matched = self
             .current
@@ -934,54 +1205,93 @@ impl Worker {
         }
     }
 
-    /// Retries sends OpenCode didn't take, unless another process owns
-    /// retries: Scrawl's app, or anything serving Scrawl's ingest port.
+    fn apply_given_up(&mut self, given_up: &[(PathBuf, String)], agent_host: bool) {
+        let Some(current) = self.current.as_mut() else {
+            return;
+        };
+        if let Some((_, error)) = given_up.iter().find(|(dir, _)| *dir == current.bundle)
+            && current.send.mark_given_up(error, agent_host)
+        {
+            self.publish();
+        }
+    }
+
+    /// Schedules a single-flight background retry pass so `capture-route`
+    /// never blocks on stalled OpenCode retries.
     fn retry(&mut self) {
-        if cfg!(test)
-            || opencode_managed()
-            || crate::app_settings::scrawl_app_running()
-            || ingest_port_served()
+        if cfg!(test) || opencode_disabled() || crate::app_settings::scrawl_app_running() {
+            return;
+        }
+        let Some(io) = &self.async_io else {
+            return;
+        };
+        if io
+            .retrying
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
         {
             return;
         }
-        let router = router();
-        let captures = crate::app_settings::capture_settings().captures_dir();
-        let report = router
-            .dirs()
-            .retries
-            .as_deref()
-            .map(|q| {
-                router.run(|| {
-                    delivery::annotations::retry(
-                        q,
-                        &captures,
-                        now_ms(),
-                        scrawl_capture::handoff::send_bundle_to_session,
-                    )
-                })
-            })
-            .unwrap_or_default();
-        let outbox = router.retry_outbox();
-        if !report.sent.is_empty() || !outbox.sent.is_empty() {
-            tracing::info!(
-                captures = report.sent.len(),
-                prompts = outbox.sent.len(),
-                "retried sends went"
-            );
+        struct ResetFlag(Arc<AtomicBool>);
+        impl Drop for ResetFlag {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
         }
-        let sent_bundles: Vec<PathBuf> = report.sent.into_iter().map(|(dir, _)| dir).collect();
-        self.apply_retried(&sent_bundles);
+        let flag = ResetFlag(Arc::clone(&io.retrying));
+        let done = io.completed_tx.clone();
+        let wake = self.wake.clone();
+        let _ = thread::Builder::new()
+            .name("capture-retry".into())
+            .spawn(move || {
+                let _reset = flag;
+                if ingest_port_served() {
+                    return;
+                }
+                let router = router();
+                let agent_host = router.config().agent_host().is_some();
+                let captures = crate::app_settings::capture_settings().captures_dir();
+                let report = router
+                    .dirs()
+                    .retries
+                    .as_deref()
+                    .map(|q| {
+                        router.run(|| {
+                            delivery::annotations::retry(
+                                q,
+                                &captures,
+                                now_ms(),
+                                scrawl_capture::handoff::send_bundle_to_session,
+                            )
+                        })
+                    })
+                    .unwrap_or_default();
+                if !report.sent.is_empty() || !report.given_up_bundles.is_empty() {
+                    tracing::info!(
+                        captures = report.sent.len(),
+                        given_up = report.given_up_bundles.len(),
+                        "retried capture sends settled"
+                    );
+                    let sent = report.sent.into_iter().map(|(dir, _)| dir).collect();
+                    let _ = done.send(IoCompleted::Retried {
+                        sent,
+                        given_up: report.given_up_bundles,
+                        agent_host,
+                    });
+                    if let Some(wake) = wake {
+                        let _ = wake.try_send(Job::Wake);
+                    }
+                }
+            });
     }
 }
 
 /// What the router made of a capture, before it is shown.
 enum Decided {
     Judged(smart::Decision),
-    /// OpenCode's sessions couldn't be read: why, in a few words.
     Unreachable(String),
 }
 
-/// Why a look read no sessions at all, when its read failed.
 fn sessions_unread(live: &look::Live) -> Option<String> {
     live.candidates
         .is_empty()
@@ -989,8 +1299,6 @@ fn sessions_unread(live: &look::Live) -> Option<String> {
         .flatten()
 }
 
-/// A decision as shown: nowhere to go for want of the sessions reads
-/// Unreachable; anything a clue named outright still routes.
 fn judged(decision: smart::Decision, unread: Option<&str>) -> Decided {
     match (decision, unread) {
         (smart::Decision::Keep { .. }, Some(error)) => Decided::Unreachable(unreachable_why(error)),
@@ -998,96 +1306,7 @@ fn judged(decision: smart::Decision, unread: Option<&str>) -> Decided {
     }
 }
 
-/// A failed session read (`couldn't list sessions: …`, outer context
-/// first) in the few words the capsule shows under "Couldn't reach
-/// OpenCode".
-fn unreachable_why(error: &str) -> String {
-    let error = ["couldn't list sessions: ", "couldn't list every session: "]
-        .into_iter()
-        .find_map(|prefix| error.strip_prefix(prefix))
-        .unwrap_or(error);
-    if auth_refused(error) {
-        AUTH_REFUSED.into()
-    } else if error.contains("didn't answer in time") || error.contains("took over") {
-        "didn't answer in time".into()
-    } else if error.contains("Could not reach server") {
-        "it isn't running".into()
-    } else {
-        error.to_owned()
-    }
-}
-
-/// A send to an OpenCode server on another Mac, with no agent host to copy
-/// the bundle there first.
-const FILES_UNSEEN: &str = "OpenCode can't see files";
-
-/// OpenCode answered but refused Hex's credentials (HTTP 401 or 403): the
-/// password in its registration was missing or didn't match, as when the
-/// service runs in WSL and writes its registration inside WSL's home.
-const AUTH_REFUSED: &str = "OpenCode needs a password Hex doesn't have";
-
-/// What process.log says beside [`AUTH_REFUSED`]; it never names the
-/// password itself.
-const AUTH_HINT: &str = "OpenCode refused Hex's password. Hex reads it from OpenCode's \
-                         service.json under this user's ~/.local/state/opencode (or \
-                         OPENCODE_PASSWORD); on Windows, turn on Labs › OpenCode in WSL \
-                         when OpenCode runs there. The capture is saved and copied either way";
-
-/// Whether a failed request (`{err:#}`) was OpenCode refusing the
-/// credentials.
-fn auth_refused(error: &str) -> bool {
-    ["HTTP 401", "HTTP 403", "401 Unauthorized", "403 Forbidden"]
-        .iter()
-        .any(|status| error.contains(status))
-}
-
-/// A failed send (`{err:#}`, outer context first) in the few words the
-/// capsule shows under "Copied". What OpenCode said comes first: it was
-/// reached. `agent_host` is whether bundles are copied to its Mac first.
-fn send_why(error: &str, agent_host: bool) -> String {
-    let fit = |line: &str| match line.char_indices().nth(60) {
-        Some((end, _)) => format!("{}…", &line[..end]),
-        None => line.to_owned(),
-    };
-    // The server reads the contact sheet from its own disk.
-    if error.contains("Unable to read attachment") && !agent_host {
-        return FILES_UNSEEN.into();
-    }
-    if auth_refused(error) {
-        return AUTH_REFUSED.into();
-    }
-    if error.contains("HTTP 404") {
-        return "session not found".into();
-    }
-    if let Some(said) = error.strip_prefix("OpenCode said: ") {
-        let said = said.split(": OpenCode API failed").next().unwrap_or(said);
-        return fit(said.lines().next().unwrap_or(said));
-    }
-    if error.starts_with("Could not reach server") {
-        "OpenCode isn't running".into()
-    } else if error.contains("didn't answer in time") {
-        "OpenCode didn't answer".into()
-    } else {
-        fit(&delivery::short(error))
-    }
-}
-
-/// `routing.sites`, `routing.apps` or `routing.terminals`, as `kind` says.
-fn rules_of(
-    config: &scrawl_capture::RouterConfig,
-    kind: RuleKind,
-) -> &std::collections::BTreeMap<String, String> {
-    match kind {
-        RuleKind::Site => &config.sites,
-        RuleKind::App => &config.apps,
-        RuleKind::Terminal => &config.terminals,
-    }
-}
-
-/// What the capsule calls the thing a rule would match: a site's origin
-/// or an app's bundle ID as they are, and a terminal by its folder's name
-/// ("hex terminal").
-fn site_of((kind, key): &(RuleKind, String)) -> String {
+pub(super) fn site_of((kind, key): &(RuleKind, String)) -> String {
     match kind {
         RuleKind::Site | RuleKind::App => key.clone(),
         RuleKind::Terminal => {
@@ -1099,77 +1318,6 @@ fn site_of((kind, key): &(RuleKind, String)) -> String {
     }
 }
 
-/// Saves `settings.json`'s routing as `edit` makes it, then has the app
-/// reload its settings.
-fn edit_routing(
-    edit: impl FnOnce(&scrawl_capture::RouterConfig) -> color_eyre::Result<scrawl_capture::RouterConfig>,
-) -> color_eyre::Result<()> {
-    let mut settings = crate::app_settings::AppSettings::load()?;
-    let base = settings.clone();
-    let next = edit(settings.capture.routing.config())?;
-    settings.capture.routing = next.into();
-    base.update(&settings)?;
-    #[cfg(target_os = "macos")]
-    if let Some(runtime) = crate::macos_rune::runtime() {
-        let _ = runtime.send(crate::macos_rune::Request::ReloadSettings);
-    }
-    Ok(())
-}
-
-/// Saves an always-rule into `settings.json`, returning the undo record when
-/// it wrote cleanly.
-fn persist_rule((kind, key, target): (RuleKind, String, String)) -> Option<SavedRule> {
-    let mut saved = None;
-    let result = edit_routing(|config| {
-        let key = key.trim();
-        saved = Some(SavedRule {
-            kind,
-            key: key.to_owned(),
-            before: rules_of(config, kind).get(key).cloned(),
-            was_refused: config.refused_rules.iter().any(|k| k == key),
-        });
-        config
-            .with_rule(kind, key, &target)
-            .map_err(|error| color_eyre::eyre::eyre!("{error:#}"))
-    });
-    match result {
-        Ok(()) => {
-            tracing::info!("saved a capture routing rule");
-            saved
-        }
-        Err(error) => {
-            tracing::warn!(%error, "could not save a capture routing rule");
-            None
-        }
-    }
-}
-
-/// Undo of a Shift pick: the rule it saved goes, and what its key held
-/// before comes back.
-fn forget_rule(saved: &SavedRule) {
-    let result = edit_routing(|config| {
-        let mut next = config.clone();
-        let rules = match saved.kind {
-            RuleKind::Site => &mut next.sites,
-            RuleKind::App => &mut next.apps,
-            RuleKind::Terminal => &mut next.terminals,
-        };
-        match &saved.before {
-            Some(before) => rules.insert(saved.key.clone(), before.clone()),
-            None => rules.remove(&saved.key),
-        };
-        if saved.was_refused && !next.refused_rules.contains(&saved.key) {
-            next.refused_rules.push(saved.key.clone());
-        }
-        Ok(next)
-    });
-    match result {
-        Ok(()) => tracing::info!("took back a capture routing rule"),
-        Err(error) => tracing::warn!(%error, "could not take back a capture routing rule"),
-    }
-}
-
-/// The answer to show, and the destination of a rule's send.
 fn answer_for(
     decided: Decided,
     url: Option<&str>,
@@ -1206,14 +1354,10 @@ fn answer_for(
             smart::Source::Rule | smart::Source::AppRule | smart::Source::TerminalRule,
         )) => Some(AutoSendBy::Rule),
         Some(smart::Basis::Jev) if jev_auto_send => Some(AutoSendBy::Jev),
-        // Labs › Repeat the last send: a pick made minutes ago.
         _ if last_pick::sends(to) => Some(AutoSendBy::LastPick),
         _ => None,
     };
     let mut answered = match decided {
-        // Saved site, terminal, or app rules always auto-send; confident Jev
-        // picks auto-send only when `Auto-send with Jev` is enabled, and a
-        // pick made minutes ago only with Labs › Repeat the last send.
         Decided::Judged(smart::Decision::Send { to, instead }) if auto_by(&to).is_some() => {
             let by = auto_by(&to).expect("checked");
             let dest = smart::destination_of(&to, url);
@@ -1249,19 +1393,13 @@ fn answer_for(
         }),
         Decided::Unreachable(why) => Answered::of(RouteAnswer::Unreachable { why }),
     };
-    // The early local read, a saved rule, or a list read without a title can
-    // leave a `ses…` id where a name goes; the capsule and the bundle say the
-    // title instead.
     name_answer(&mut answered.answer, answered.send.as_mut(), candidates);
     answered
 }
 
-/// What [`answer_for`] made of a decision.
 struct Answered {
     answer: RouteAnswer,
-    /// A saved rule's send, which goes at once.
     send: Option<Destination>,
-    /// Rule or guess, and why, for the capture's `routing.json`.
     shown: Option<Shown>,
 }
 
@@ -1275,8 +1413,6 @@ impl Answered {
     }
 }
 
-/// The reason that put `to` first, as the router wrote it ("Jev couldn't
-/// tell, so HOME").
 fn lead_why(to: &smart::Scored) -> String {
     to.lead()
         .or_else(|| to.reasons.first())
@@ -1284,8 +1420,6 @@ fn lead_why(to: &smart::Scored) -> String {
         .unwrap_or_default()
 }
 
-/// Every session read and not already shown, newest first, with how long
-/// ago each moved: the capsule lists the newest and searches them all.
 fn recent(candidates: &[smart::Candidate], shown: &[&str], now_ms: u64) -> Vec<RouteDest> {
     let mut recent: Vec<_> = candidates
         .iter()
@@ -1303,8 +1437,6 @@ fn recent(candidates: &[smart::Candidate], shown: &[&str], now_ms: u64) -> Vec<R
         .collect()
 }
 
-/// A destination's `via` as a quiet word: a real reason in plain words,
-/// or nothing (a pick with no reason behind it, such as Jev's).
 fn why(via: &str) -> &str {
     match via {
         "rule" | "app-rule" | "terminal-rule" => "rule",
@@ -1327,7 +1459,6 @@ fn why(via: &str) -> &str {
     }
 }
 
-/// Every session the route lists, suggestions first.
 fn listed(answer: &RouteAnswer) -> Vec<&RouteDest> {
     match answer {
         RouteAnswer::Looking
@@ -1348,129 +1479,12 @@ fn listed(answer: &RouteAnswer) -> Vec<&RouteDest> {
     }
 }
 
-/// Where a capture's bundle says it was sent.
 fn recorded_destination(bundle: &Path) -> Option<Destination> {
     scrawl_capture::handoff::load_bundle(bundle)
         .ok()
         .and_then(|(_, loaded)| loaded.destination)
 }
 
-/// Records where the capture went in its bundle, sends it, and remembers
-/// the send for an undo. A send OpenCode didn't take is queued for
-/// [`Worker::retry`].
-fn deliver(
-    router: &Router,
-    bundle: &Path,
-    dest: &Destination,
-    app: Option<String>,
-    forward: Forward,
-) -> DeliverOutcome {
-    if opencode_managed() {
-        return DeliverOutcome::Failed {
-            to: dest.title.clone(),
-            why: crate::policy::Lock::OpenCodeProcessing.refusal().into(),
-        };
-    }
-    router.run(|| {
-        // The bundle and its summary name the session too, so they say its
-        // title rather than a `ses…` id when one reached this far.
-        let titled = Destination {
-            title: session_name(&dest.session, &dest.title, &[]),
-            ..dest.clone()
-        };
-        let dest = &titled;
-        let recorded = scrawl_capture::handoff::load_bundle(bundle).and_then(
-            |(_, mut loaded): (PathBuf, ScrawlBundle)| {
-                routing::record_destination(bundle, &mut loaded, dest.clone())
-            },
-        );
-        if let Err(error) = recorded {
-            tracing::warn!(error = %format!("{error:#}"), "could not record a capture's destination");
-        }
-        // An explicit new send supersedes any earlier queued attempt.
-        if scrawl_capture::bundle::manifest_name(bundle) == Some(scrawl_capture::bundle::MANIFEST) {
-            let _ = std::fs::remove_file(bundle.join(delivery::PENDING));
-            if let Some(q) = router.dirs().retries.as_deref() {
-                delivery::annotations::forget(q, bundle);
-            }
-        }
-        let (delivery, posted) = delivery::deliver_by(
-            bundle,
-            &dest.session,
-            &dest.title,
-            None,
-            forward,
-        );
-        let undo = posted.map(|posted| {
-            let sent = undo::remember(
-                &dest.session,
-                Some(&dest.title),
-                &posted,
-                undo::Origin {
-                    kind: "capture".into(),
-                    bundle: Some(bundle.to_path_buf()),
-                    app,
-                    ..undo::Origin::default()
-                },
-            );
-            Sent {
-                delivery_id: sent.delivery_id,
-            }
-        });
-        let to = dest.title.clone();
-        match delivery {
-            Delivery::Sent { .. } => DeliverOutcome::Delivered {
-                session: dest.session.clone(),
-                to,
-                undo,
-                offer: routing::learn_capture(bundle, &dest.session),
-            },
-            Delivery::Queued { error, .. } => {
-                let remembered = scrawl_capture::bundle::manifest_name(bundle)
-                    != Some(scrawl_capture::bundle::MANIFEST)
-                    || router
-                        .dirs()
-                        .retries
-                        .as_deref()
-                        .is_some_and(|q| delivery::annotations::remember(q, bundle, &dest.session).is_ok());
-                if !remembered {
-                    return DeliverOutcome::Failed {
-                        to,
-                        why: "Couldn't remember this send for retry".into(),
-                    };
-                }
-                let agent_host = router.config().agent_host().is_some();
-                let why = send_why(&error, agent_host);
-                if why == FILES_UNSEEN {
-                    tracing::warn!(
-                        error = delivery::short(&error),
-                        "OpenCode can't read a capture from its own disk; if it runs on another \
-                         Mac, set capture.routing.agentHost to that Mac's SSH host. Retrying"
-                    );
-                } else if why == AUTH_REFUSED {
-                    tracing::warn!("{AUTH_HINT}. Retrying");
-                } else {
-                    tracing::warn!(
-                        error = delivery::short(&error),
-                        "a capture's send didn't go; retrying"
-                    );
-                }
-                DeliverOutcome::Queued {
-                    session: dest.session.clone(),
-                    to,
-                    why,
-                }
-            }
-            Delivery::Saved => DeliverOutcome::Failed {
-                to,
-                why: "nothing was sent".into(),
-            },
-        }
-    })
-}
-
-/// Whether something serves Scrawl's ingest port: that process retries
-/// deliveries, and two must never race over a bundle.
 fn ingest_port_served() -> bool {
     let port = scrawl_capture::phone::DEFAULT_INGEST_PORT;
     std::net::TcpStream::connect_timeout(
@@ -1504,7 +1518,6 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
 }
-
 #[cfg(test)]
 mod tests {
     use super::super::CaptureEnd;
@@ -1992,19 +2005,19 @@ mod tests {
         fn no_sdk(_: &str) -> Option<routing::Registration> {
             None
         }
-        fn dev_server(port: u16) -> Option<PathBuf> {
-            (port == 4948).then(|| PathBuf::from("/p/board"))
+        fn dev_server(url: &routing::WebUrl) -> Option<PathBuf> {
+            (url.port == 4948).then(|| PathBuf::from("/p/board"))
         }
         fn no_terminal(_: &str, _: Option<i32>) -> Option<look::Pane> {
             None
         }
-        fn board_tab(_: Option<&str>, _: Option<&str>) -> Option<String> {
+        fn board_tab(_: Option<&str>, _: Option<&str>, _: Option<i32>) -> Option<String> {
             Some("https://board.example.com/cards".into())
         }
-        fn dev_tab(_: Option<&str>, _: Option<&str>) -> Option<String> {
+        fn dev_tab(_: Option<&str>, _: Option<&str>, _: Option<i32>) -> Option<String> {
             Some("http://127.0.0.1:4948/".into())
         }
-        fn no_tab(_: Option<&str>, _: Option<&str>) -> Option<String> {
+        fn no_tab(_: Option<&str>, _: Option<&str>, _: Option<i32>) -> Option<String> {
             None
         }
 
@@ -2037,7 +2050,9 @@ mod tests {
             }
         }
 
-        fn senses(tab: fn(Option<&str>, Option<&str>) -> Option<String>) -> look::Senses {
+        fn senses(
+            tab: fn(Option<&str>, Option<&str>, Option<i32>) -> Option<String>,
+        ) -> look::Senses {
             look::Senses {
                 hooks: Hooks {
                     sdk: no_sdk,
@@ -2179,6 +2194,262 @@ mod tests {
                 settle(&mut worker);
                 assert!(worker.current.as_ref().unwrap().sent_session().is_none());
             }
+        }
+
+        #[test]
+        fn the_saved_rule_hold_is_three_seconds() {
+            assert_eq!(
+                SEND_HOLD,
+                Duration::from_millis(3000),
+                "an auto-send must leave time to react"
+            );
+        }
+
+        /// A capture a saved rule has already answered, still inside its
+        /// `SEND_HOLD` countdown.
+        fn held_send(bundle: &Path) -> Routed {
+            let destination = Destination {
+                session: "ses_board".into(),
+                title: "BOARD".into(),
+                via: "rule".into(),
+                url: None,
+                directory: None,
+            };
+            Routed {
+                bundle: bundle.to_path_buf(),
+                router: router_with(|config| {
+                    config
+                        .apps
+                        .insert("com.example.board".into(), "ses_board".into());
+                }),
+                url: None,
+                app: None,
+                bundle_id: None,
+                rule: None,
+                rule_match: None,
+                pick_key: None,
+                candidates: vec![candidate("ses_board", "BOARD", 0)],
+                answer: RouteAnswer::Rule {
+                    to: RouteDest {
+                        session: "ses_board".into(),
+                        name: "BOARD".into(),
+                        why: "rule".into(),
+                        directory: None,
+                    },
+                    suggested: Vec::new(),
+                    recent: Vec::new(),
+                    site: None,
+                    by: AutoSendBy::Rule,
+                },
+                send: SendState::Scheduled {
+                    destination,
+                    clock: Clock::start(Instant::now()),
+                    saved: None,
+                },
+            }
+        }
+
+        /// A quit cancels the countdown and never delivers it, and the
+        /// worker's own queue sender goes so the channel can disconnect.
+        #[test]
+        fn stopping_cancels_a_held_rule_and_drops_the_workers_queue_sender() {
+            let mut worker = worker(SharedOutcomes::default());
+            let bundle = written("com.example.board");
+            worker.current = Some(held_send(&bundle));
+            let (jobs, _queued) = mpsc::sync_channel(1);
+            worker.wake = Some(jobs);
+            worker.stop();
+            assert!(worker.wake.is_none(), "the worker's own sender is dropped");
+            assert_eq!(
+                worker.current.as_ref().unwrap().send.delivery(),
+                Some(RouteDelivery::TakenBack),
+                "a quit never sends a rule it was holding"
+            );
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
+        }
+
+        /// The regression itself: `capture-route` held a sender of its own
+        /// queue, so dropping `Routes`' sender never disconnected it and every
+        /// quit waited out the two-second shutdown deadline.
+        #[test]
+        fn stopping_the_route_thread_is_quick_and_never_delivers() {
+            static DELIVERED: AtomicBool = AtomicBool::new(false);
+            fn never(_: &Path, _: &str) -> anyhow::Result<scrawl_capture::handoff::Posted> {
+                DELIVERED.store(true, Ordering::Relaxed);
+                Ok(scrawl_capture::handoff::Posted {
+                    message_id: Some("msg_test".into()),
+                    delivery: "queue".into(),
+                    was_idle: None,
+                })
+            }
+
+            let (jobs, queued) = mpsc::sync_channel(QUEUE);
+            let io = AsyncIo::start(jobs.clone()).expect("capture-deliver");
+            let bundle = written("com.example.board");
+            let mut routed = held_send(&bundle);
+            if let Some(clock) = routed.send.clock_mut() {
+                clock.expire_at(Instant::now() + Duration::from_millis(120));
+            }
+            let mut worker = Worker {
+                forward: never,
+                ..Worker::live(SharedOutcomes::default(), jobs.clone(), io)
+            };
+            worker.current = Some(routed);
+
+            let started = Instant::now();
+            let running = thread::spawn(move || worker.run(&queued));
+            // The rule is still held when the quit arrives.
+            thread::sleep(Duration::from_millis(20));
+            assert!(send(&jobs, Job::Stop), "the stop is queued");
+
+            while !running.is_finished() && started.elapsed() < Duration::from_secs(2) {
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert!(running.is_finished(), "capture-route never stopped");
+            running.join().expect("capture-route");
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(250),
+                "capture-route took {elapsed:?} to stop"
+            );
+            // Past the countdown it was holding: nothing may have gone out.
+            thread::sleep(Duration::from_millis(160));
+            assert!(
+                !DELIVERED.load(Ordering::Relaxed),
+                "a quit delivered a held rule"
+            );
+            assert!(
+                !send(&jobs, Job::Wake),
+                "the queue is closed with the thread"
+            );
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
+        }
+
+        /// `Routes` starts and stops at once rather than sitting out the
+        /// shutdown deadline it is given.
+        #[test]
+        fn stopping_routes_does_not_wait_out_the_shutdown_deadline() {
+            let routes = Routes::start(SharedOutcomes::default()).expect("capture-route");
+            let jobs = routes.jobs();
+            let started = Instant::now();
+            routes.stop(Instant::now() + Duration::from_secs(2));
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < Duration::from_millis(250),
+                "capture-route took {elapsed:?} to stop"
+            );
+            assert!(
+                !send(&jobs, Job::Wake),
+                "an outstanding sender sees the queue close"
+            );
+        }
+
+        #[test]
+        fn undoing_an_in_flight_send_flags_it_for_the_delivery_thread() {
+            let cancel = Arc::new(SendCancel::default());
+            let mut send = SendState::Sending {
+                id: 7,
+                session: "ses_board".into(),
+                to: "BOARD".into(),
+                saved: None,
+                cancel: Arc::clone(&cancel),
+            };
+            let plan = send.begin_undo();
+            assert!(
+                matches!(plan, UndoPlan::InFlight { id: 7, .. }),
+                "an in-flight send is taken back where it is"
+            );
+            assert!(
+                cancel.taken_back(),
+                "capture-deliver must see it before pulling the next send"
+            );
+            assert!(matches!(send, SendState::TakenBack));
+        }
+
+        #[test]
+        fn a_send_opencode_says_is_gone_is_reported_taken_back() {
+            let outcomes = SharedOutcomes::default();
+            let mut worker = worker(outcomes.clone());
+            let bundle = written("com.brave.Browser");
+            lock(&outcomes).settle(bundle.clone(), CaptureEnd::Failed("test".into()));
+            let look = look_with(
+                RouteContext {
+                    front_bundle_id: Some("com.brave.Browser".into()),
+                    captured_bundle_id: Some("com.brave.Browser".into()),
+                    app_pid: None,
+                },
+                router_with(|_| {}),
+                senses(dev_tab),
+            )
+            .unwrap();
+            worker.written(bundle.clone(), look);
+            settle(&mut worker);
+            worker.current.as_mut().unwrap().send = SendState::TakenBack;
+            worker.finish_undo(
+                &bundle,
+                "ses_board".into(),
+                "BOARD".into(),
+                Sent {
+                    delivery_id: "dlv_gone".into(),
+                },
+                Ok(scrawl_capture::UndoReport {
+                    undone: Undone::Gone,
+                    session: Some("ses_board".into()),
+                    message_id: Some("msg_test".into()),
+                }),
+            );
+            let published = lock(&outcomes)
+                .last
+                .as_ref()
+                .and_then(|last| last.route.clone())
+                .and_then(|route| route.delivery);
+            assert_eq!(
+                published,
+                Some(RouteDelivery::TakenBack),
+                "gone means nothing has it, never \"already sent\""
+            );
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
+        }
+
+        #[test]
+        fn a_disowned_send_is_reported_taken_back() {
+            let outcomes = SharedOutcomes::default();
+            let mut worker = worker(outcomes.clone());
+            let bundle = written("com.brave.Browser");
+            lock(&outcomes).settle(bundle.clone(), CaptureEnd::Failed("test".into()));
+            let look = look_with(
+                RouteContext {
+                    front_bundle_id: Some("com.brave.Browser".into()),
+                    captured_bundle_id: Some("com.brave.Browser".into()),
+                    app_pid: None,
+                },
+                router_with(|_| {}),
+                senses(dev_tab),
+            )
+            .unwrap();
+            worker.written(bundle.clone(), look);
+            settle(&mut worker);
+            worker.current.as_mut().unwrap().send = SendState::TakenBack;
+            worker.finish_undo(
+                &bundle,
+                "ses_board".into(),
+                "BOARD".into(),
+                Sent {
+                    delivery_id: "dlv_disowned".into(),
+                },
+                Ok(scrawl_capture::UndoReport {
+                    undone: Undone::Disowned,
+                    session: Some("ses_board".into()),
+                    message_id: Some("msg_test".into()),
+                }),
+            );
+            let published = lock(&outcomes)
+                .last
+                .as_ref()
+                .and_then(|last| last.route.clone())
+                .and_then(|route| route.delivery);
+            assert_eq!(published, Some(RouteDelivery::TakenBack));
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
         }
 
         /// Both timings of the page read: already available at publication or
@@ -2400,14 +2671,15 @@ mod tests {
                 .set_paused(Instant::now(), Duration::ZERO);
             worker.prepared();
             assert_eq!(POSTS.load(Ordering::Relaxed), 0, "held, it waits");
-            // Held 10 s with 2 s left: it goes 2 s after the pointer leaves.
+            // Held 10 s: preserve the remaining countdown when the pointer leaves.
             let current = worker.current.as_mut().unwrap();
             let since = Instant::now() - Duration::from_secs(10);
+            let remaining = SEND_HOLD - Duration::from_millis(250);
             current
                 .send
                 .clock_mut()
                 .unwrap()
-                .set_paused(since, Duration::from_secs(2));
+                .set_paused(since, remaining);
             worker.hold(false);
             let current = worker.current.as_ref().unwrap();
             let clock = current.send.clock().unwrap();
@@ -2416,7 +2688,7 @@ mod tests {
                 .due()
                 .unwrap()
                 .saturating_duration_since(Instant::now());
-            assert!(left > Duration::from_millis(1900) && left <= Duration::from_secs(2));
+            assert!(left > remaining - Duration::from_millis(100) && left <= remaining);
             worker.prepared();
             assert_eq!(POSTS.load(Ordering::Relaxed), 0, "not before its time");
             drop(found);
@@ -3000,6 +3272,15 @@ mod tests {
             );
         }
 
+        /// `Policy::Weigh` is the default, so `Labs › Suggest the last session` and
+        /// `Repeat the last send` reach `smart::decide` at all; Jev still needs opting in.
+        #[test]
+        fn weighed_routing_is_on_by_default() {
+            let router = router_with(|_| {});
+            assert!(router.config().smart_routing);
+            assert!(!router.config().jev_routing);
+        }
+
         #[test]
         fn the_port_ladder_is_a_guess() {
             for smart in [false, true] {
@@ -3232,6 +3513,89 @@ mod tests {
             );
             std::fs::remove_dir_all(dir.parent().unwrap()).ok();
             std::fs::remove_dir_all(retries.parent().unwrap()).ok();
+        }
+        #[test]
+        fn permanent_http_refusal_fails_immediately_without_queuing_retry() {
+            fn not_found(_: &Path, _: &str) -> anyhow::Result<scrawl_capture::handoff::Posted> {
+                Err(
+                    anyhow::Error::new(scrawl_capture::opencode::HttpStatus(404))
+                        .context("OpenCode API failed: HTTP 404 Not Found"),
+                )
+            }
+            let dir = temp("hex-refused").join("note.hexannotation");
+            std::fs::create_dir(&dir).unwrap();
+            let b: ScrawlBundle = serde_json::from_slice(include_bytes!(
+                "../../tests/fixtures/annotations/marked-v1.json"
+            ))
+            .unwrap();
+            scrawl_capture::bundle::publish(&dir, &b).unwrap();
+            let router = router_with(|_| {});
+            let retries = router.dirs().retries.clone().unwrap();
+            let outcomes = SharedOutcomes::default();
+            let mut worker = worker(outcomes.clone());
+            worker.forward = not_found;
+            lock(&outcomes).settle(dir.clone(), CaptureEnd::Failed("test".into()));
+            let (look, found) = held_look(router, look::Live::default());
+            let _ = found.try_send(Some(look::Live::default()));
+            worker.written(dir.clone(), look);
+            settle(&mut worker);
+
+            worker.chosen("ses_board", false);
+            assert!(
+                !dir.join(delivery::PENDING).exists(),
+                "404 refusal must not write .deliver.json"
+            );
+            assert_eq!(retries.read_dir().map_or(0, |d| d.count()), 0);
+            assert_eq!(
+                worker.current.as_ref().unwrap().send.delivery(),
+                Some(RouteDelivery::Failed {
+                    to: "session".into(),
+                    why: "session not found".into(),
+                })
+            );
+            std::fs::remove_dir_all(dir.parent().unwrap()).ok();
+            std::fs::remove_dir_all(retries.parent().unwrap()).ok();
+        }
+
+        #[test]
+        fn apply_given_up_transitions_queued_send_to_failed() {
+            fn offline(_: &Path, _: &str) -> anyhow::Result<scrawl_capture::handoff::Posted> {
+                anyhow::bail!("Could not reach server")
+            }
+            let context = RouteContext {
+                front_bundle_id: Some("com.brave.Browser".into()),
+                captured_bundle_id: Some("com.brave.Browser".into()),
+                app_pid: None,
+            };
+            let outcomes = SharedOutcomes::default();
+            let mut worker = worker(outcomes.clone());
+            worker.forward = offline;
+            let bundle = written("com.brave.Browser");
+            lock(&outcomes).settle(bundle.clone(), CaptureEnd::Failed("test".into()));
+            let look = look_with(context, router_with(|_| {}), senses(dev_tab)).unwrap();
+            worker.written(bundle.clone(), look);
+            settle(&mut worker);
+
+            worker.chosen("ses_board", false);
+            assert!(matches!(
+                worker.current.as_ref().unwrap().send.delivery(),
+                Some(RouteDelivery::Queued { .. })
+            ));
+            worker.apply_given_up(
+                &[(
+                    bundle.clone(),
+                    "OpenCode API failed: HTTP 404 Not Found".into(),
+                )],
+                false,
+            );
+            assert_eq!(
+                worker.current.as_ref().unwrap().send.delivery(),
+                Some(RouteDelivery::Failed {
+                    to: "BOARD".into(),
+                    why: "session not found".into(),
+                })
+            );
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
         }
     }
 }

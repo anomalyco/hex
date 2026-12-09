@@ -1,8 +1,9 @@
 import UIKit
+import UniformTypeIdentifiers
 
-/// What the strip offers from the clipboard. Deciding to offer reads only whether
-/// something is there (`hasStrings`), never its contents; the clipboard is read when the
-/// Paste chip is tapped.
+/// What the strip offers from the clipboard. Deciding to offer reads only what is there
+/// (`hasStrings`, `hasURLs` and the item's types), never its contents; the clipboard is read
+/// when the Paste chip is tapped.
 ///
 /// iOS asks "Allow Paste" for every read while Settings › Apps › Hex › Paste from Other Apps
 /// is Ask, its default. The keyboard's reads count as Hex's own: on the simulator, pasted
@@ -141,7 +142,7 @@ struct KeyboardClipboardTracker {
 
     private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = UserDefaults(suiteName: KeyboardBridge.appGroup)) {
+    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults) {
         self.defaults = defaults
     }
 
@@ -210,9 +211,36 @@ struct KeyboardClipboardTracker {
         [.numberPad, .asciiCapableNumberPad, .decimalPad, .phonePad].contains(keyboardType)
     }
 
+    @MainActor private static var generalCache: (changeCount: Int, holdsText: Bool, checkedAt: TimeInterval)?
+
+    /// Whether the pasteboard holds text the keyboard can type, and not a file's. A copied file
+    /// (an image file included) carries the file's URL, which `hasStrings` counts, and pasting
+    /// it would type the path. Deciding reads the item's types, never its contents.
+    @MainActor
+    private static func holdsText(_ pasteboard: UIPasteboard = .general, changeCount: Int? = nil) -> Bool {
+        if pasteboard === UIPasteboard.general {
+            let now = CACurrentMediaTime()
+            if let cached = generalCache, now - cached.checkedAt < 0.5, changeCount == nil {
+                return cached.holdsText
+            }
+            let currentChange = changeCount ?? pasteboard.changeCount
+            if let cached = generalCache, cached.changeCount == currentChange {
+                generalCache = (currentChange, cached.holdsText, now)
+                return cached.holdsText
+            }
+            let result = (pasteboard.hasStrings || pasteboard.hasURLs)
+                && !pasteboard.types.contains(UTType.fileURL.identifier)
+            generalCache = (currentChange, result, now)
+            return result
+        }
+        guard pasteboard.hasStrings || pasteboard.hasURLs else { return false }
+        return !pasteboard.types.contains(UTType.fileURL.identifier)
+    }
+
     /// What the Paste chip inserts, in one read: text, else a link. Reading `string` and then
     /// `url` would ask Allow Paste twice for a link.
     static func read(_ pasteboard: UIPasteboard = .general) -> String? {
+        guard holdsText(pasteboard) else { return nil }
         if pasteboard.hasStrings { return pasteboard.string }
         if pasteboard.hasURLs { return pasteboard.url?.absoluteString }
         return nil
@@ -248,6 +276,12 @@ struct KeyboardClipboardTracker {
         defaults?.set(pasteboard.changeCount, forKey: Key.ownedChange)
     }
 
+    /// True when `changeCount` matches a copy written by Hex itself.
+    func isOwnedCopy(changeCount: Int) -> Bool {
+        guard let owned = defaults?.object(forKey: Key.ownedChange) as? Int else { return false }
+        return owned == changeCount
+    }
+
     /// A paste that returned immediately without prompting: if the clipboard came from another
     /// app, Paste from Other Apps is Allow, so clear the app-side banner and reset the counter.
     func recordSilentPaste(pasteboard: UIPasteboard = .general) {
@@ -269,10 +303,18 @@ struct KeyboardClipboardTracker {
     }
 
     private func hasFreshCopy(pasteboard: UIPasteboard, now: Date) -> Bool {
-        guard pasteboard.hasStrings || pasteboard.hasURLs else { return false }
+        if pasteboard === UIPasteboard.general,
+           let cached = Self.generalCache,
+           CACurrentMediaTime() - cached.checkedAt < 0.5,
+           !cached.holdsText {
+            return false
+        }
         let change = pasteboard.changeCount
+        if let defaults, defaults.object(forKey: Key.usedChange) != nil, defaults.integer(forKey: Key.usedChange) == change {
+            return false
+        }
+        guard Self.holdsText(pasteboard, changeCount: change) else { return false }
         guard let defaults else { return true }
-        guard defaults.integer(forKey: Key.usedChange) != change else { return false }
         if defaults.integer(forKey: Key.seenChange) != change {
             defaults.set(change, forKey: Key.seenChange)
             defaults.set(now.timeIntervalSince1970, forKey: Key.seenAt)

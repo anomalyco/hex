@@ -52,6 +52,7 @@ final class FullKeyboardView: UIView {
     private(set) var palette = FullKeyboardPalette(isDark: false)
     private var didApplyPalette = false
     private var subscriptions: Set<AnyCancellable> = []
+    private var modelRefreshPending = false
     var showsRecording = false
     /// The Hex key's last tap or hold started a dictation here (not by opening Hex).
     private var dictatingFromHexKey = false
@@ -91,12 +92,12 @@ final class FullKeyboardView: UIView {
         }
     }
     private var keyTicks = UIImpactFeedbackGenerator(style: FullKeyboardView.keyTickStyle(.light))
-    /// Settings › Labs › Steadier key haptics (off by default): drives key ticks directly
+    /// Settings › Labs › Steadier key haptics (on by default): drives key ticks directly
     /// through `CHHapticEngine` instead of `keyTicks`.
-    private var usesCoreHapticsKeyTicks = false
-    private var coreHapticsTicks: CoreHapticsKeyTickDriver?
+    var usesCoreHapticsKeyTicks = true
+    var coreHapticsTicks: CoreHapticsKeyTickDriver?
 
-    private func activeCoreHapticsTicks() -> CoreHapticsKeyTickDriver {
+    func activeCoreHapticsTicks() -> CoreHapticsKeyTickDriver {
         if let existing = coreHapticsTicks { return existing }
         let created = CoreHapticsKeyTickDriver()
         coreHapticsTicks = created
@@ -125,18 +126,30 @@ final class FullKeyboardView: UIView {
         return feedback
     }()
     let clipboard = KeyboardClipboardTracker()
+    /// Settings › Labs › Keyboard › Clipboard history (`FullKeyboardView+Clipboard.swift`).
+    var clipboardHistoryOverride: Bool? { didSet { syncClipboardHistory(checkPasteboard: false); refreshStrip() } }
+    var clipboardStore: ClipboardHistoryStore = .shared
+    lazy var clipboardReader = ClipboardHistoryReader(store: clipboardStore, tracker: clipboard)
+    var clipboardPanel: ClipboardPanelView?
     /// What the strip's Paste chip offers now.
     var stripOffer: KeyboardClipboardOffer?
     /// Settings › Labs › Hide word suggestions: the strip keeps its height, chips,
     /// status and notices but shows no words (`refreshStrip`).
-    private var hidesWordSuggestions = false
+    var hidesWordSuggestions = false
     /// Settings › Labs › Emoji shortcodes, cached by `syncEmojiShortcodes`: the strip
     /// offers emoji for a ":name" and the closing ":" completes one while it is on.
-    private(set) var emojiShortcodesEnabled = false
+    var emojiShortcodesEnabled = false
     /// Settings › Labs › Key colors: Automatic keeps iOS's glass; another theme
     /// paints the keyboard's own colours. Read again by `syncSettings`, which rebuilds the
     /// palette when it changes.
-    private var keyboardTheme = FullKeyboardSettings().effectiveKeyboardTheme
+    var keyboardTheme = FullKeyboardSettings().effectiveKeyboardTheme
+    struct TapOffsetsKey: Equatable {
+        let hasModel: Bool
+        let journalID: ObjectIdentifier?
+        let keysRevision: Int
+        let layoutRevision: Int
+    }
+    var lastTapOffsetsKey: TapOffsetsKey?
     /// A paste iOS asked about or refused: the strip points to the setting that stops it.
     var showsAllowPasteHint = false
     var showsModelNotice = false
@@ -157,7 +170,16 @@ final class FullKeyboardView: UIView {
     /// Fixtures and tests turn the ABC experiment on or off; otherwise the App Group's switch.
     var emojiLettersUnderEmojiKeyOverride: Bool? { didSet { setNeedsLayout() } }
     /// Where emoji use is kept; fixtures give a seeded store.
-    var makeEmojiUsage: () -> EmojiUsageStore = { EmojiUsageStore() }
+    var makeEmojiUsage: () -> EmojiUsageStore = { EmojiUsageStore() } {
+        didSet { cachedEmojiUsage = nil }
+    }
+    private var cachedEmojiUsage: EmojiUsageStore?
+    var currentEmojiUsage: EmojiUsageStore {
+        if let cachedEmojiUsage { return cachedEmojiUsage }
+        let created = makeEmojiUsage()
+        cachedEmojiUsage = created
+        return created
+    }
     var emojiLibrary: EmojiLibrary?
     var emojiPanel: EmojiPanelView?
     var emojiSearchField: EmojiSearchField?
@@ -201,6 +223,11 @@ final class FullKeyboardView: UIView {
         stripView.onHoldSuggestion = { [weak self] suggestion in self?.offerVocabulary(suggestion) }
         stripView.onUndoDictation = { [weak self] in self?.undoDictation() }
         stripView.onPaste = { [weak self] in self?.pasteFromClipboard() }
+        stripView.onHoldPaste = { [weak self] in self?.openClipboardPanelFromHold() }
+        stripView.onOpenClipboardHistory = { [weak self] in
+            self?.keyFeedback()
+            self?.openClipboardPanel()
+        }
         stripView.onOpenHexFromHint = { [weak self] in self?.openSetupFromHint() }
         stripView.onDismissNotice = { [weak self] in self?.dismissStripNotice() }
         stripView.onOpenNotice = { [weak self] in
@@ -257,6 +284,10 @@ final class FullKeyboardView: UIView {
         }
         hexKey.onMenuDrag = { [weak self] point in self?.forwardMenuPoint(point, release: false) }
         hexKey.onMenuRelease = { [weak self] point in self?.forwardMenuPoint(point, release: true) }
+        hexKey.yieldsTouch = { [weak self] point in
+            guard let self, self.hexKey.inStrip else { return false }
+            return self.engine.takesStripTouch(at: self.hexKey.convert(point, to: self.plane))
+        }
 
         plane.onKeyDown = { [weak self] _ in self?.keyFeedback() }
         plane.onAccentMenuOpened = { [weak self] in self?.selectionFeedback() }
@@ -289,8 +320,7 @@ final class FullKeyboardView: UIView {
         routedTarget.onSearchReturn = { [weak self] in self?.endEmojiSearch() }
 
         model.objectWillChange
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _ in self?.refreshFromModel() }
+            .sink { [weak self] _ in self?.scheduleRefreshFromModel() }
             .store(in: &subscriptions)
 
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitVerticalSizeClass.self]) { (view: FullKeyboardView, _) in
@@ -298,29 +328,33 @@ final class FullKeyboardView: UIView {
             view.setNeedsLayout()
         }
 
-        engine.autocorrect.isEnabled = FullKeyboardSettings().autocorrect
-        engine.autocorrect.allowsSwearing = FullKeyboardSettings().suggestSwearWords
-        engine.autocorrect.setVocabulary(CustomVocabularySettings().terms)
-        engine.autoCapitalizes = FullKeyboardSettings().autoCapitalization
-        engine.showsKeyPopups = FullKeyboardSettings().keyPopups
-        engine.trackpadSelectionState.enabled = FullKeyboardSettings().twoThumbSelection
-        engine.trackpadSelectionState.hapticsEnabled = FullKeyboardSettings().trackpadHaptics
-        usesCoreHapticsKeyTicks = FullKeyboardSettings().coreHapticsKeyTicks
-        engine.deletesSwipedWordsLetterByLetter = FullKeyboardSettings().deletesSwipedWordsLetterByLetter
-        engine.quickAccentsEnabled = FullKeyboardSettings().quickAccents
-        syncEmojiShortcodes()
-        hidesWordSuggestions = FullKeyboardSettings().hideWordSuggestions
-        syncHexPlacement()
-        syncNumberRow()
-        syncJoinsUnfoldedKeyboard()
-        syncDvorakPunctuation()
-        syncCommaPeriodKeys()
-        refreshEmojiKey()
-        syncSpatialAutocorrect()
-        refreshLanguageSignals()
-        syncLanguage()
-        syncSwipeTyping()
-        engine.configureForField()
+        let initialSettings = FullKeyboardSettings()
+        engine.performBatchUpdates {
+            engine.autocorrect.isEnabled = initialSettings.autocorrect
+            engine.autocorrect.allowsSwearing = initialSettings.suggestSwearWords
+            engine.autocorrect.setVocabulary(CustomVocabularySettings().terms)
+            engine.autoCapitalizes = initialSettings.autoCapitalization
+            engine.showsKeyPopups = initialSettings.keyPopups
+            StripMotion.animatesSuggestions = initialSettings.animateSuggestions
+            engine.trackpadSelectionState.enabled = initialSettings.twoThumbSelection
+            engine.trackpadSelectionState.hapticsEnabled = initialSettings.trackpadHaptics
+            usesCoreHapticsKeyTicks = initialSettings.coreHapticsKeyTicks
+            engine.deletesSwipedWordsLetterByLetter = initialSettings.deletesSwipedWordsLetterByLetter
+            engine.quickAccentsEnabled = initialSettings.quickAccents
+            syncEmojiShortcodes()
+            hidesWordSuggestions = initialSettings.hideWordSuggestions
+            syncHexPlacement()
+            syncNumberRow()
+            syncJoinsUnfoldedKeyboard()
+            syncDvorakPunctuation()
+            syncCommaPeriodKeys()
+            refreshEmojiKey()
+            refreshLanguageSignals()
+            syncLanguage()
+            syncSpatialAutocorrect()
+            syncSwipeTyping()
+            engine.configureForField()
+        }
         applyAppearance()
         livePreview.attach(to: self)
         refreshFromModel()
@@ -447,12 +481,14 @@ final class FullKeyboardView: UIView {
 
     // MARK: - Host events
 
+    private var warmedTextCheckerLanguage: KeyboardLanguage?
+
     func warmUpTextCheckerAsync() {
+        guard warmedTextCheckerLanguage != engine.language else { return }
         DispatchQueue.main.async { [weak self] in
             guard let self, let checker = self.engine.autocorrect.checker as? SystemTextChecker else { return }
+            self.warmedTextCheckerLanguage = self.engine.language
             checker.warmUp()
-            // German's capitalisation list reads with the dictionary, off the open path, and only
-            // while the German model is on: the dictionary engine never asks for it.
             if self.engine.language == .german, self.engine.letterOdds != nil,
                self.engine.autocorrect.germanCapitals == nil {
                 self.engine.autocorrect.germanCapitals = GermanCapitals.bundled()
@@ -506,7 +542,7 @@ final class FullKeyboardView: UIView {
         preferredLanguages = Locale.preferredLanguages
     }
 
-    private func syncLanguage() {
+    func syncLanguage() {
         let settings = languageSettings
         let list = if let languageOverride {
             KeyboardLanguageList(languages: [languageOverride], current: languageOverride)
@@ -566,150 +602,14 @@ final class FullKeyboardView: UIView {
         plane.spaceLabel = languages.spaceLabel ?? (model.hasFullAccess ? model.languageSummary : nil)
     }
 
-    /// Settings › Labs › Emoji shortcodes, in the App Group: cached for the strip, and
-    /// the engine's closing ":" hook is set only while it is on, so an off keyboard types a
-    /// colon exactly as it did before the experiment.
-    private func syncEmojiShortcodes() {
-        emojiShortcodesEnabled = FullKeyboardSettings().emojiShortcodes
-        engine.emojiShortcode = emojiShortcodesEnabled
-            ? { [weak self] before in self?.emojiShortcodeReplacement(before: before) }
-            : nil
-    }
-
-    func syncSettings() {
-        syncLanguage()
-        // Learn each language separately: each keyboard language's own learned words, and the
-        // partner's own; Learn how I type's journal filters its fixes the same way.
-        let learnsPerLanguage = TypingJournalSettings().learnsPerLanguage
-        if engine.autocorrect.learnsPerLanguage != learnsPerLanguage {
-            engine.autocorrect.learnsPerLanguage = learnsPerLanguage
-            engine.refreshSuggestions()
-        }
-        let journal = TypingJournal.sharedIfEnabled()
-        if engine.journal !== journal {
-            engine.journal = journal
-        }
-        // Adaptive touch keeps its averages on disk only with Full Access; without, in memory.
-        let adaptive = AdaptiveTouch.sharedIfEnabled(persistent: hostController?.hasFullAccess == true)
-        if engine.adaptiveTouch !== adaptive {
-            engine.adaptiveTouch = adaptive
-        }
-        engine.korean.isEnabled = FullKeyboardSettings().koreanKeyboard
-        engine.showsKeyPopups = FullKeyboardSettings().keyPopups
-        engine.autoCapitalizes = FullKeyboardSettings().autoCapitalization
-        engine.deletesSwipedWordsLetterByLetter = FullKeyboardSettings().deletesSwipedWordsLetterByLetter
-        engine.quickAccentsEnabled = FullKeyboardSettings().quickAccents
-        syncEmojiShortcodes()
-        let selectionEnabled = FullKeyboardSettings().twoThumbSelection
-        engine.trackpadSelectionState.enabled = selectionEnabled
-        engine.trackpadSelectionState.hapticsEnabled = FullKeyboardSettings().trackpadHaptics
-        // Turned off mid-selection: end it now rather than let a thumb keep picking.
-        if !selectionEnabled, engine.isSelectionActive {
-            plane.cancelAllTouches()
-        }
-        let hidesSuggestions = FullKeyboardSettings().hideWordSuggestions
-        if hidesSuggestions != hidesWordSuggestions {
-            hidesWordSuggestions = hidesSuggestions
-            refreshStrip()
-        }
-        let theme = FullKeyboardSettings().effectiveKeyboardTheme
-        if theme != keyboardTheme {
-            keyboardTheme = theme
-            applyAppearance()
-        }
-        hapticStrength = FullKeyboardSettings().hapticStrength
-        let coreTicks = FullKeyboardSettings().coreHapticsKeyTicks
-        if coreTicks != usesCoreHapticsKeyTicks {
-            usesCoreHapticsKeyTicks = coreTicks
-            if !coreTicks {
-                coreHapticsTicks?.tearDown()
-                coreHapticsTicks = nil
-            } else if allowsHaptics() {
-                activeCoreHapticsTicks().prepare()
-            }
-        }
-        syncHexPlacement()
-        syncNumberRow()
-        syncJoinsUnfoldedKeyboard()
-        syncDvorakPunctuation()
-        syncCommaPeriodKeys()
-        refreshEmojiKey()
-        let wantsAutocorrect = FullKeyboardSettings().autocorrect
-        if engine.autocorrect.isEnabled != wantsAutocorrect {
-            engine.autocorrect.isEnabled = wantsAutocorrect
-            engine.refreshSuggestions()
-        }
-        let vocabulary = CustomVocabularySettings().terms
-        if engine.autocorrect.vocabulary != vocabulary {
-            engine.autocorrect.setVocabulary(vocabulary)
-            engine.refreshSuggestions()
-        }
-        let wantsSwearing = FullKeyboardSettings().suggestSwearWords
-        if engine.autocorrect.allowsSwearing != wantsSwearing {
-            engine.autocorrect.allowsSwearing = wantsSwearing
-            engine.refreshSuggestions()
-        }
-        syncSpatialAutocorrect()
-        syncSwipeTyping()
-    }
-
     /// Fixtures pin where the Hex key sits; otherwise Settings › Keyboard › Hex key.
     var hexPlacementOverride: HexKeyPlacement? { didSet { syncHexPlacement() } }
 
     /// Fixtures and tests turn Swipe typing on or off; otherwise its switch in Settings › Keyboard.
     var swipeOverride: Bool? { didSet { syncSwipeTyping() } }
-
-    /// Settings › Keyboard › Swipe typing (on by default): on the English and Spanish layouts, a
-    /// drag across the letters types a word, read with the layout language's bundled model, and
-    /// with Settings › Labs › Swipe typing in more languages on also in every language
-    /// that has one (`FullKeyboardSettings.swipesIn`). Off under VoiceOver, which has its own
-    /// way to type. Elsewhere a drag stays a slide to another key.
-    private func syncSwipeTyping() {
-        let settings = FullKeyboardSettings()
-        let on = (swipeOverride ?? settings.swipeTyping) && settings.swipesIn(engine.language)
-            && !UIAccessibility.isVoiceOverRunning
-        let model = on ? settings.typingModel(for: engine.language) : nil
-        if plane.swipe?.model !== model {
-            plane.swipe = model.map { SwipeTyping(engine: engine, model: $0) }
-        } else {
-            plane.swipe?.syncWords()
-        }
-    }
-
-    /// Settings › Keyboard › Spatial autocorrect (on by default): maps the layout language's
-    /// bundled model when the keyboard opens (English, Spanish, French, and German while its experiment
-    /// in Settings › Labs is on; others keep `UITextChecker`), and moves the keys'
-    /// centres to where Learn how I type saw you tap. The same word list lets the likely next
-    /// letter claim a few points of its neighbour's touch target whether or not Spatial
-    /// autocorrect is on (`FullKeyboardEngine.letterOdds`; only while autocorrecting).
-    private func syncSpatialAutocorrect() {
-        let settings = FullKeyboardSettings()
-        let words = settings.typingModel(for: engine.language)
-        if engine.letterOdds !== words {
-            engine.letterOdds = words
-        }
-        let model = settings.spatialAutocorrect ? words : nil
-        if engine.autocorrect.decoder?.model !== model {
-            engine.autocorrect.decoder = model.map { TypingDecoder(model: $0) }
-            engine.refreshSuggestions()
-        }
-        // Bilingual autocorrect reads the same taps with the other language's model, where it has one.
-        if let partner = engine.autocorrect.partner {
-            let theirs = settings.spatialAutocorrect ? settings.typingModel(for: partner.language) : nil
-            if partner.decoder?.model !== theirs {
-                partner.decoder = theirs.map { TypingDecoder(model: $0) }
-                engine.refreshSuggestions()
-            }
-        }
-        let keys = model == nil ? [:] : (engine.journal?.current.keys ?? [:])
-        engine.tapOffsets = TypingDecoder.offsets(from: keys, layout: engine.layout)
-    }
-
     /// The field or its contents changed outside these keys.
     func textDidChange() {
         applyAppearance()
-        let field = engine.field
-        let routeField = KeyboardFieldRouting.route(for: engine.target.keyboardType).field
         // While you search emoji the keys still type the query, whatever the host changed.
         if routedTarget.isSearching {
             refreshReturnKey()
@@ -718,7 +618,7 @@ final class FullKeyboardView: UIView {
         // A field change (or the host's own edit) ends a range whose text no longer holds,
         // and clears any Dictate still waiting on its words.
         engine.selectionTextChanged()
-        if routeField != field {
+        if engine.didSwitchField {
             plane.cancelAllTouches()
             engine.configureForField()
             refreshEmojiKey()
@@ -729,6 +629,7 @@ final class FullKeyboardView: UIView {
         if let undo = lastDictation, undoPlan(undo) == nil {
             hideUndo()
         }
+        syncClipboardHistory()
         refreshReturnKey()
         refreshStrip()
     }
@@ -737,8 +638,10 @@ final class FullKeyboardView: UIView {
     func prepareForField() {
         stripView.appearing = true
         closeEmojiPanel()
+        closeClipboardPanel()
         refreshLanguageSignals()
         syncSettings()
+        engine.journal?.refreshNow()
         plane.cancelAllTouches()
         trackpadHaptics.tearDown()
         engine.configureForField()
@@ -759,10 +662,28 @@ final class FullKeyboardView: UIView {
     /// The keyboard is on screen: from here the strip's words roll as they change.
     func keyboardDidAppear() {
         stripView.appearing = false
+        syncClipboardHistory()
+    }
+
+    /// Releases transient popups and idle Metal panels when the keyboard hides while keeping the
+    /// core key plane and lexicon warm for instant re-appearance.
+    func keyboardDidDisappear() {
+        closeEmojiPanel()
+        closeClipboardPanel()
+        clipboardReader.stopObserving()
+        dismissStyleMenu()
+        plane.cancelAllTouches()
+        endCalloutLinger()
+        if !showsRecording, let panel = recordingPanel {
+            panel.tearDown()
+            panel.removeFromSuperview()
+            recordingPanel = nil
+        }
     }
 
     /// Frees non-essential UI and Metal drawables when the extension approaches its memory ceiling.
     func handleMemoryWarning() {
+        KeyboardKeyPlaneView.purgeCaches()
         dismissStyleMenu()
         if !engine.isTrackpadActive {
             trackpadHaptics.tearDown()
@@ -801,15 +722,18 @@ final class FullKeyboardView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        syncPosture()
-        let isLandscape = orientation == .landscape
-        engine.typingLog?.viewGeometry(size: bounds.size, safeArea: safeAreaInsets)
-        engine.orientation = orientation
-        engine.horizontalInset = isLandscape ? max(safeAreaInsets.left, safeAreaInsets.right) : 0
-        engine.width = bounds.width
         let lift = appliedLift
-        engine.availableHeight = bounds.height - lift
+        engine.performBatchUpdates {
+            syncPosture()
+            let isLandscape = orientation == .landscape
+            engine.typingLog?.viewGeometry(size: bounds.size, safeArea: safeAreaInsets)
+            engine.orientation = orientation
+            engine.horizontalInset = isLandscape ? max(safeAreaInsets.left, safeAreaInsets.right) : 0
+            engine.width = bounds.width
+            engine.availableHeight = bounds.height - lift
+        }
         engine.typingLog?.commitGeometry()
+        syncSpatialAutocorrect()
         let layout = engine.layout
 
         let content = CGRect(x: 0, y: lift, width: bounds.width, height: bounds.height - lift)
@@ -827,12 +751,14 @@ final class FullKeyboardView: UIView {
         stripView.hexOnLeading = layout.hexOnLeading
         stripView.hintBand = layout.stripHintBand.offsetBy(dx: -layout.stripFrame.minX, dy: -layout.stripFrame.minY)
         stripView.barMidX = layout.stripBarFrame.midX - layout.stripFrame.minX
-        // The bar from the keyboard's top to the strip's bottom, up to the Hex key beside it.
+        // The bar from the keyboard's top to the strip's bottom, stopping before the Hex cell's buffer.
         var bar = CGRect(x: layout.stripBarFrame.minX, y: 0, width: layout.stripBarFrame.width, height: layout.stripBarFrame.maxY)
         if let hex = layout.key(.hex), hex.row < 0 {
+            let leadingEnd = max(layout.stripFrame.minX, hex.hitFrame.maxX)
+            let trailingEnd = min(layout.stripFrame.maxX, hex.hitFrame.minX)
             bar = layout.hexOnLeading
-                ? CGRect(x: hex.hitFrame.maxX, y: bar.minY, width: bar.maxX - hex.hitFrame.maxX, height: bar.height)
-                : CGRect(x: bar.minX, y: bar.minY, width: hex.hitFrame.minX - bar.minX, height: bar.height)
+                ? CGRect(x: leadingEnd, y: bar.minY, width: bar.maxX - leadingEnd, height: bar.height)
+                : CGRect(x: bar.minX, y: bar.minY, width: trailingEnd - bar.minX, height: bar.height)
         }
         stripView.barTouchFrame = bar.offsetBy(dx: -layout.stripFrame.minX, dy: -layout.stripFrame.minY)
 
@@ -846,13 +772,14 @@ final class FullKeyboardView: UIView {
             hexKey.keycapFrame = hex.frame.offsetBy(dx: -hex.hitFrame.minX, dy: -hex.hitFrame.minY)
             hexKey.markCenterY = layout.metrics.stripTop + layout.metrics.stripTextCenter - hex.hitFrame.minY
         }
-        if let globe = layout.key(.globe), emojiPanel == nil || routedTarget.isSearching {
+        if let globe = layout.key(.globe), (emojiPanel == nil || routedTarget.isSearching) && clipboardPanel == nil {
             globeButton.isHidden = false
             globeButton.frame = globe.hitFrame.offsetBy(dx: 0, dy: lift)
         } else {
             globeButton.isHidden = true
         }
         layoutEmoji(content: content, lift: lift)
+        layoutClipboard()
 
         if let panel = recordingPanel {
             panel.frame = recordingPanelFrame
@@ -873,7 +800,7 @@ final class FullKeyboardView: UIView {
 
     // MARK: - State
 
-    private func applyAppearance() {
+    func applyAppearance() {
         let isDark = appearanceOverride
             ?? FullKeyboardPalette.isDark(traits: traitCollection)
         let next = FullKeyboardPalette(isDark: isDark, theme: keyboardTheme)
@@ -896,6 +823,7 @@ final class FullKeyboardView: UIView {
         emojiPanel?.palette = next
         emojiSearchField?.palette = next
         emojiResults?.palette = next
+        clipboardPanel?.palette = next
     }
 
     func refreshReturnKey() {
@@ -904,6 +832,16 @@ final class FullKeyboardView: UIView {
             automatically: engine.target.enablesReturnKeyAutomatically,
             hasText: engine.target.hasText
         )
+    }
+
+    private func scheduleRefreshFromModel() {
+        guard !modelRefreshPending else { return }
+        modelRefreshPending = true
+        RunLoop.main.perform { [weak self] in
+            guard let self else { return }
+            self.modelRefreshPending = false
+            self.refreshFromModel()
+        }
     }
 
     private func refreshFromModel() {
@@ -951,25 +889,45 @@ final class FullKeyboardView: UIView {
             selectionTookStrip = true
         } else if selection == nil, selectionTookStrip {
             selectionTookStrip = false
-            stripView.isHidden = stripWasHiddenBeforeSelection || emojiPanel != nil || showsRecording
+            stripView.isHidden = stripWasHiddenBeforeSelection || emojiPanel != nil || clipboardPanel != nil || showsRecording
         }
         // Without Full Access the strip suggests and corrects like any keyboard's; what
         // dictation needs shows only once the Hex key is tapped (`showFullAccessHint`).
         let status = model.failureMessage
+        let fieldIsEmpty = !engine.target.hasText && (engine.typingContext ?? "").isEmpty
         var clipboardOffer = clipboard.offer(
             textContentType: engine.target.textContentType,
             keyboardType: engine.target.keyboardType,
             autocorrectionType: engine.target.autocorrectionType,
-            fieldIsEmpty: !engine.target.hasText,
+            fieldIsEmpty: fieldIsEmpty,
             hasFullAccess: model.hasFullAccess,
             canSwitchKeyboard: currentPosture.map { !$0.splitsKeyboard } ?? false
         )
+        if hidesPasteInPasswordField, clipboardOffer == .paste {
+            clipboardOffer = nil
+        }
         // A dictation that didn't go in by itself comes before a copy, but not in a code field.
         if model.hasFullAccess, model.offeredDictation != nil {
             if clipboardOffer?.leadsToAppleKeyboard != true { clipboardOffer = .dictation }
         }
         stripOffer = clipboardOffer
-        var suggestions = withStripEmoji(engine.suggestions, quiet: lastDictation != nil || status != nil || clipboardOffer != nil)
+        let quiet = lastDictation != nil || status != nil || clipboardOffer != nil
+        let contextTail = String((engine.typingContext ?? engine.textBefore ?? "").suffix(48))
+        let stripEmojiKey = StripEmojiCacheKey(
+            raw: engine.suggestions,
+            contextTail: contextTail,
+            quiet: quiet,
+            showsEmoji: showsEmojiSuggestions,
+            shortcodes: emojiShortcodesEnabled
+        )
+        var suggestions: [KeyboardSuggestion]
+        if let cached = lastStripEmoji, cached.key == stripEmojiKey {
+            suggestions = cached.result
+        } else {
+            let computed = withStripEmoji(engine.suggestions, quiet: quiet)
+            lastStripEmoji = (stripEmojiKey, computed)
+            suggestions = computed
+        }
         // The experiment hides the words, not the strip: Undo, Paste, status, notices and the
         // Hex key keep their places, and an empty strip offers the clipboard as it does when no
         // word is suggested. What you typed before a correction (`.revert`) stays, so Delete
@@ -985,9 +943,19 @@ final class FullKeyboardView: UIView {
             statusText: status,
             clipboard: clipboardOffer,
             fullAccessHint: showsFullAccessHint && !model.hasFullAccess,
-            notice: dictationBlockNotice ?? allowPasteNotice ?? vocabularyNotice ?? stoppedNotice ?? translationNotice ?? modelNotice
+            notice: dictationBlockNotice ?? allowPasteNotice ?? vocabularyNotice ?? stoppedNotice ?? translationNotice ?? modelNotice,
+            showsClipboardHistory: showsClipboardHistoryInStrip
         )
     }
+
+    private struct StripEmojiCacheKey: Equatable {
+        let raw: [KeyboardSuggestion]
+        let contextTail: String
+        let quiet: Bool
+        let showsEmoji: Bool
+        let shortcodes: Bool
+    }
+    private var lastStripEmoji: (key: StripEmojiCacheKey, result: [KeyboardSuggestion])?
 
     /// Why the Hex key can't dictate here, from iOS 26 (`KeyboardDictationBlock`): one line, Open
     /// Hex, and ✕.
@@ -1064,14 +1032,6 @@ final class FullKeyboardView: UIView {
             self?.typingLog?.ui("dictation_cancel")
             self?.model.onCancelTap?()
         }
-        panel.onCycleStyle = { [weak self] in
-            guard let self else { return }
-            self.typingLog?.ui("style", [
-                TypingLogField("style", .string(self.model.style.next.rawValue)),
-                TypingLogField("from", .string("recording_panel")),
-            ])
-            self.model.onStyleSelected?(self.model.style.next)
-        }
         panel.hexOnLeading = engine.layout.hexOnLeading
         insertSubview(panel, belowSubview: callout)
         recordingPanel = panel
@@ -1085,10 +1045,12 @@ final class FullKeyboardView: UIView {
         }
         // A new selection replaces any Dictate still waiting on its words.
         if engine.isSelectionActive { engine.clearPendingSelectionDictation() }
-        plane.setNeedsDisplay()
+        plane.invalidateChanges()
         updateCallout()
         refreshStrip()
-        if globeButton.isHidden != (engine.layout.key(.globe) == nil) || hexKey.frame != engine.layout.key(.hex)?.hitFrame {
+        let showsGlobe = engine.layout.key(.globe) != nil && (emojiPanel == nil || routedTarget.isSearching) && clipboardPanel == nil
+        let expectedHex = engine.layout.key(.hex)?.hitFrame.offsetBy(dx: 0, dy: appliedLift)
+        if globeButton.isHidden == showsGlobe || (expectedHex != nil && hexKey.frame != expectedHex) {
             setNeedsLayout()
         }
     }
@@ -1218,7 +1180,7 @@ final class FullKeyboardView: UIView {
     private func takesBarHold(at point: CGPoint) -> Bool {
         let m = engine.layout.metrics
         let bar = CGRect(x: 0, y: appliedLift, width: bounds.width, height: m.stripTop + m.stripHeight)
-        guard bar.contains(point), !showsRecording, emojiPanel == nil, styleMenu == nil,
+        guard bar.contains(point), !showsRecording, emojiPanel == nil, clipboardPanel == nil, styleMenu == nil,
               !(showsFullAccessHint && !model.hasFullAccess), vocabularyNotice == nil, stoppedNotice == nil, translationNotice == nil,
               modelNotice == nil
         else { return false }
@@ -1420,7 +1382,7 @@ final class FullKeyboardView: UIView {
 
     /// The globe's touches go to UIKit's keyboard list (`InputModeListTouch`).
     private func configureGlobe() {
-        globeButton.removeTarget(nil, action: nil, for: .allEvents)
+        globeButton.removeTarget(self, action: #selector(globeTouch(_:with:)), for: .allTouchEvents)
         guard hostController != nil else { return }
         globeButton.addTarget(self, action: #selector(globeTouch(_:with:)), for: .allTouchEvents)
     }

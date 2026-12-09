@@ -20,7 +20,7 @@ struct TypingJournalSettings {
 
     private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = UserDefaults(suiteName: KeyboardBridge.appGroup)) {
+    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults) {
         self.defaults = defaults
     }
 
@@ -129,16 +129,28 @@ extension TypingJournalSnapshot {
     }
 }
 
+nonisolated private final class TypingJournalLifecycleObservers {
+    var tokens: [NSObjectProtocol] = []
+
+    deinit {
+        for token in tokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+}
+
 @MainActor
 final class TypingJournal {
     static let fileName = "typing-journal.json"
+    static let defaultSaveInterval: TimeInterval = 2
+    private static let writeQueue = DispatchQueue(label: "anomaly.hex.typing-journal.writer", qos: .utility)
     private static var shared: TypingJournal?
 
     /// The one journal this process writes while Learn how I type is on, shared by the
     /// keys and dictation so they never overwrite each other; nil while it is off.
     static func sharedIfEnabled(settings: TypingJournalSettings = TypingJournalSettings()) -> TypingJournal? {
         guard settings.isEnabled else {
-            shared?.save()
+            shared?.flush()
             shared = nil
             return nil
         }
@@ -150,30 +162,60 @@ final class TypingJournal {
 
     private let url: URL?
     private let settings: TypingJournalSettings
+    private let saveInterval: TimeInterval
+    private let lifecycle = TypingJournalLifecycleObservers()
     private var snapshot: TypingJournalSnapshot
     /// Taps not yet written, added to whatever is on disk when saving.
     private var pendingKeys: [String: TypingJournalKeyStats] = [:]
     private var unsavedTaps = 0
+    private var needsSave = false
+    private var pendingSaveWork: DispatchWorkItem?
+    private var inFlightWrites = 0
+    private var writeSequence = 0
+    nonisolated(unsafe) private var completedWrites = 0
     private var erasedWord: String?
     private var loadedAt: TimeInterval
     private var fileDate: Date?
+    private var lastDiskCheckAt: TimeInterval = 0
     private var learning: (revision: Int, disabled: Set<String>, value: TypingLearning)?
     /// `typingLearning(for:)`, one language at a time, for Learn each language separately.
     private var languageLearning: [String: (revision: Int, disabled: Set<String>, value: TypingLearning)] = [:]
     /// Bumped whenever corrections or dictation fixes change.
     private(set) var revision = 0
+    /// Bumped whenever per-key tap offsets (`snapshot.keys` or `pendingKeys`) change.
+    private(set) var keysRevision = 0
+    private static let diskStatMinInterval: TimeInterval = 1.0
+
+    /// Completed disk writes performed by this journal instance (for tests).
+    var writeCount: Int { Self.writeQueue.sync { completedWrites } }
 
     init(
         directory: URL? = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: KeyboardBridge.appGroup
         ),
-        settings: TypingJournalSettings = TypingJournalSettings()
+        settings: TypingJournalSettings = TypingJournalSettings(),
+        saveInterval: TimeInterval = TypingJournal.defaultSaveInterval
     ) {
         url = directory?.appendingPathComponent(Self.fileName)
         self.settings = settings
+        self.saveInterval = max(0, saveInterval)
         snapshot = Self.load(from: url)
-        loadedAt = Date().timeIntervalSince1970
+        loadedAt = max(Date().timeIntervalSince1970, settings.erasedAt)
         fileDate = url.flatMap(Self.modificationDate)
+        lastDiskCheckAt = CACurrentMediaTime()
+        let notifications: [Notification.Name] = [
+            UIApplication.willResignActiveNotification,
+            UIApplication.didEnterBackgroundNotification,
+            .NSExtensionHostWillResignActive,
+            .NSExtensionHostDidEnterBackground,
+        ]
+        lifecycle.tokens = notifications.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.flush()
+                }
+            }
+        }
     }
 
     static func load(from url: URL?) -> TypingJournalSnapshot {
@@ -192,13 +234,16 @@ final class TypingJournal {
         ),
         settings: TypingJournalSettings = TypingJournalSettings()
     ) {
-        settings.erasedAt = Date().timeIntervalSince1970
+        let now = Date().timeIntervalSince1970
+        settings.erasedAt = max(now.nextUp, settings.erasedAt.nextUp)
         settings.disabledDictationFixes = []
         settings.eraseLearnedWords()
+        shared?.refreshFromDisk(force: true)
         if let url = directory?.appendingPathComponent(fileName) {
-            try? FileManager.default.removeItem(at: url)
+            writeQueue.sync {
+                try? FileManager.default.removeItem(at: url)
+            }
         }
-        shared?.refreshFromDisk()
     }
 
     /// The learned dictation fixes on disk, for the app's dictation; empty while off.
@@ -234,10 +279,30 @@ final class TypingJournal {
         return merged
     }
 
+    /// Per-key tap stats without cloning the ~3,500 correction/dictation arrays on `snapshot`.
+    var currentKeys: [String: TypingJournalKeyStats] {
+        dropPendingIfErased()
+        guard !pendingKeys.isEmpty else { return snapshot.keys }
+        var merged = snapshot.keys
+        for (key, stats) in pendingKeys {
+            var entry = merged[key] ?? TypingJournalKeyStats()
+            entry.count += stats.count
+            entry.dx += stats.dx
+            entry.dy += stats.dy
+            merged[key] = entry
+        }
+        return merged
+    }
+
+    /// Picks up external writes on keyboard appearance without per-keystroke `stat()` churn.
+    func refreshNow() {
+        refreshFromDisk(force: true)
+    }
+
     /// Typo fixes, rejected autocorrections, and single-word dictation spellings for the keys,
     /// derived once per change.
     var typingLearning: TypingLearning {
-        refreshFromDisk()
+        refreshFromDisk(force: false)
         let disabled = settings.disabledDictationFixes
         if let learning, learning.revision == revision, learning.disabled == disabled { return learning.value }
         var value = TypingLearning.derive(from: snapshot.corrections)
@@ -251,7 +316,7 @@ final class TypingJournal {
     /// tagged; off, all of them.
     func typingLearning(for language: KeyboardLanguage?) -> TypingLearning {
         guard settings.learnsPerLanguage, let language else { return typingLearning }
-        refreshFromDisk()
+        refreshFromDisk(force: false)
         let code = language.rawValue
         let disabled = settings.disabledDictationFixes
         if let cached = languageLearning[code], cached.revision == revision, cached.disabled == disabled {
@@ -267,7 +332,7 @@ final class TypingJournal {
 
     /// The learned dictation fixes, minus the ones switched off in Typing insights.
     func dictationCorrections(language: String? = nil) -> [DictationCorrection] {
-        refreshFromDisk()
+        refreshFromDisk(force: true)
         return snapshot.dictationCorrections(
             disabled: settings.disabledDictationFixes,
             language: settings.learnsPerLanguage ? LanguageLearning.dictationCode(language) : nil
@@ -283,8 +348,9 @@ final class TypingJournal {
         stats.dx += Double((point.x - key.frame.midX) / key.frame.width)
         stats.dy += Double((point.y - key.frame.midY) / key.frame.height)
         pendingKeys[character] = stats
+        keysRevision &+= 1
         unsavedTaps += 1
-        if unsavedTaps >= 40 { save() }
+        if unsavedTaps >= 40 { scheduleSave() }
     }
 
     /// Called before a backspace removes part of the word being typed.
@@ -307,7 +373,7 @@ final class TypingJournal {
     func record(_ kind: TypingJournalCorrection.Kind, typed: String, final: String, language: String? = nil) {
         guard !typed.isEmpty, !final.isEmpty, typed != final else { return }
         if kind != .retyped { erasedWord = nil }
-        refreshFromDisk()
+        refreshFromDisk(force: true)
         snapshot.corrections.append(
             TypingJournalCorrection(
                 kind: kind, typed: typed, final: final, at: Date().timeIntervalSince1970, language: language
@@ -317,13 +383,13 @@ final class TypingJournal {
             snapshot.corrections.removeFirst(snapshot.corrections.count - TypingJournalSnapshot.correctionLimit)
         }
         revision += 1
-        save()
+        scheduleSave()
     }
 
     /// Adds what happened to one dictation: its outcome, and its word pairs with counts,
     /// kept under the language it was dictated in (`LanguageLearning.dictationCode`).
     func recordDictation(_ result: DictationEditResult, language: String? = nil) {
-        refreshFromDisk()
+        refreshFromDisk(force: true)
         let now = Date().timeIntervalSince1970
         snapshot.dictationOutcomes.append(TypingJournalDictationOutcome(
             outcome: result.outcome,
@@ -340,34 +406,128 @@ final class TypingJournal {
             result, into: snapshot.dictationFixes, at: now, language: LanguageLearning.dictationCode(language)
         )
         revision += 1
-        save()
+        scheduleSave()
     }
 
-    func save() {
-        refreshFromDisk()
+    /// Coalesces rapid word corrections and tap batches into at most one background write per
+    /// `saveInterval`, keeping JSON encoding and `.atomic` disk sync off the main thread.
+    private func scheduleSave() {
+        if !needsSave, inFlightWrites == 0 {
+            refreshFromDisk(force: true)
+        }
+        needsSave = true
+        guard pendingSaveWork == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.enqueueSave()
+            }
+        }
+        pendingSaveWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + saveInterval, execute: work)
+    }
+
+    private func enqueueSave() {
+        pendingSaveWork = nil
+        dropPendingIfErased()
+        guard needsSave || !pendingKeys.isEmpty else { return }
+        if inFlightWrites > 0 {
+            scheduleSave()
+            return
+        }
         Self.add(pendingKeys, to: &snapshot)
         pendingKeys = [:]
         unsavedTaps = 0
-        guard let url, let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? data.write(to: url, options: .atomic)
-        fileDate = Self.modificationDate(url)
+        needsSave = false
+        guard let url else { return }
+        let snapshotToWrite = snapshot
+        let generation = loadedAt
+        writeSequence += 1
+        let sequence = writeSequence
+        inFlightWrites += 1
+        Self.writeQueue.async { [weak self] in
+            let writtenDate = Self.writeSnapshot(snapshotToWrite, to: url)
+            if writtenDate != nil { self?.completedWrites += 1 }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.inFlightWrites -= 1
+                    if self.writeSequence == sequence, self.loadedAt == generation, !self.needsSave {
+                        self.fileDate = writtenDate
+                    }
+                }
+            }
+        }
+    }
+
+    /// Synchronously flushes any unsaved taps, corrections, or dictation fixes on the serial
+    /// writer queue so nothing is lost when the keyboard disappears or the host backgrounds.
+    func flush() {
+        pendingSaveWork?.cancel()
+        pendingSaveWork = nil
+        dropPendingIfErased()
+        guard needsSave || !pendingKeys.isEmpty else {
+            if inFlightWrites > 0 {
+                writeSequence += 1
+                Self.writeQueue.sync {}
+                fileDate = url.flatMap(Self.modificationDate)
+            }
+            return
+        }
+        if !needsSave, inFlightWrites == 0 {
+            refreshFromDisk(force: true)
+        }
+        Self.add(pendingKeys, to: &snapshot)
+        pendingKeys = [:]
+        unsavedTaps = 0
+        needsSave = false
+        guard let url else { return }
+        let snapshotToWrite = snapshot
+        writeSequence += 1
+        let writtenDate = Self.writeQueue.sync { () -> Date? in
+            let date = Self.writeSnapshot(snapshotToWrite, to: url)
+            if date != nil { self.completedWrites += 1 }
+            return date
+        }
+        fileDate = writtenDate
+    }
+
+    func save() {
+        flush()
+    }
+
+    nonisolated private static func writeSnapshot(_ snapshot: TypingJournalSnapshot, to url: URL) -> Date? {
+        autoreleasepool {
+            guard let data = try? JSONEncoder().encode(snapshot),
+                  (try? data.write(to: url, options: .atomic)) != nil
+            else { return nil }
+            return modificationDate(url)
+        }
     }
 
     /// Picks up what another process (the keyboard, or the app's keyboard preview) wrote,
     /// and forgets everything when Delete what Hex learned ran since this journal loaded.
-    private func refreshFromDisk() {
+    private func refreshFromDisk(force: Bool = false) {
         dropPendingIfErased()
-        guard let url else { return }
+        guard !needsSave, inFlightWrites == 0, let url else { return }
+        let now = CACurrentMediaTime()
+        if !force, now - lastDiskCheckAt < Self.diskStatMinInterval {
+            return
+        }
+        lastDiskCheckAt = now
         let date = Self.modificationDate(url)
         guard date != fileDate else { return }
         snapshot = Self.load(from: url)
         fileDate = date
         revision += 1
+        keysRevision &+= 1
     }
 
     private func dropPendingIfErased() {
         let erasedAt = settings.erasedAt
         guard erasedAt > loadedAt else { return }
+        pendingSaveWork?.cancel()
+        pendingSaveWork = nil
+        needsSave = false
         snapshot = TypingJournalSnapshot()
         pendingKeys = [:]
         unsavedTaps = 0
@@ -375,6 +535,7 @@ final class TypingJournal {
         loadedAt = erasedAt
         fileDate = nil
         revision += 1
+        keysRevision &+= 1
     }
 
     private static func add(_ pending: [String: TypingJournalKeyStats], to snapshot: inout TypingJournalSnapshot) {
@@ -387,7 +548,7 @@ final class TypingJournal {
         }
     }
 
-    private static func modificationDate(_ url: URL) -> Date? {
+    nonisolated private static func modificationDate(_ url: URL) -> Date? {
         (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
     }
 }

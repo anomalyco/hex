@@ -139,7 +139,11 @@ pub(super) fn delete_in(
 /// under the meetings root: no separators, no `.` or `..`, no empty name, so
 /// a caller can't point deletion anywhere else.
 pub(super) fn plausible_id(id: &str) -> bool {
-    !id.is_empty() && id != "." && id != ".." && !id.contains(['/', '\\']) && !id.contains('\0')
+    !id.is_empty()
+        && id != "."
+        && id != ".."
+        && !id.contains(['/', '\\', ':'])
+        && !id.contains('\0')
 }
 
 pub(super) fn delete_meeting(

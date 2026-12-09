@@ -722,7 +722,7 @@ pub(in crate::rune_ui) fn poll(ui: &mut Ui, tx: &mut Tx) -> bool {
     // a fixture shows one moment and stays still.
     advance_to(s, now, tx);
     let ready = s.step() == Step::Ready;
-    if live_window {
+    if live_window && ui.is_on_screen() {
         tx.wake_after(FRAME);
     }
     // Hex is ready ends the tour's practice too, so a run quit on it

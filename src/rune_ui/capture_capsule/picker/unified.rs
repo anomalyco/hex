@@ -1,0 +1,560 @@
+//! Labs › Unified capture (macOS): the finer crosshair, lighter veil with
+//! corner ticks, compact readout, and the capture bar under the menu bar,
+//! drawn inside the picker overlay.
+
+use std::time::Duration;
+
+use rune::{El, Spring, TextStyle, el};
+
+use super::super::{flow::Mode, surface};
+use super::unified_bar::bar;
+use super::{BADGE_H, BADGE_PX, DimStyle, FADE, Kind, POINTER_GAP, PickerState, WINDOW_RADIUS};
+use crate::desktop::overlay_dock::Claim;
+use crate::rune_ui::controls::Paint;
+
+/// Classic picker look vs Labs › Unified capture look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Look {
+    Classic,
+    Unified,
+}
+
+/// Cached window resolution under the pointer for Shift-to-Annotate.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AnnotateAim {
+    /// Windows have not loaded yet, or the pointer has only been seen over the
+    /// capture bar since opening or crossing displays.
+    #[default]
+    Unresolved,
+    /// Windows loaded and the pointer is over empty desktop.
+    Desktop,
+    /// Windows loaded and `id` is the front-most window under the pointer.
+    Window(u32),
+}
+
+/// Whether the picker / unified bar is aiming a screenshot or a recording.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Shot,
+    Record,
+}
+
+/// A choice or lifecycle signal emitted by the unified capture bar.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum BarAction {
+    Purpose(Purpose),
+    Target(Mode),
+    Annotate,
+    Close,
+    Microphone(String),
+    SystemAudio(bool),
+    Dragging(bool),
+    MenuOpen(bool),
+    /// The bar's claim in the overlay dock; `None` once the picker closes.
+    Dock(Option<Claim>),
+}
+
+/// The unified capture bar's state inside [`PickerState`].
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[derive(Clone)]
+pub(crate) struct Bar {
+    pub purpose: Purpose,
+    pub annotate: bool,
+    pub microphone: String,
+    pub microphones: Option<Vec<String>>,
+    pub load_microphones: fn() -> Vec<String>,
+    pub system_audio: bool,
+    pub over: bool,
+    pub act: fn(BarAction),
+}
+
+pub(super) const MOVE: Spring = Spring::new(0.065, 0.0);
+const VEIL_AREA: f32 = 0.18;
+const VEIL_WINDOW: f32 = 0.07;
+const VEIL_MIN: f32 = 4.0;
+pub(super) const RETICLE: f32 = 22.0;
+const POINTER_DISC: f32 = 18.0;
+const ARM: f32 = 9.0; // 9 + 4 gap + 9
+const ARM_W: f32 = 1.0;
+const TICK: f32 = 6.0;
+pub(super) const TICK_MIN_SIDE: f32 = 24.0;
+const AREA_RING: f32 = 1.0;
+const WINDOW_RING: f32 = 1.0;
+const SCREEN_RING: f32 = 1.5;
+pub(super) const READOUT_H: f32 = 18.0;
+pub(super) const READOUT_PX: f32 = 6.0;
+pub(super) const READOUT_GAP: f32 = 12.0;
+
+impl PickerState {
+    /// Configure and place unified capture in the same update, without an
+    /// aim-less staging frame. Classic keeps its hidden-pose/fade sequence.
+    pub(super) fn open_session(
+        &mut self,
+        id: u64,
+        mode: Mode,
+        screen_label: &'static str,
+        bar: Option<Bar>,
+        tx: &mut rune::Tx,
+    ) {
+        self.session_id = id;
+        self.menu_open = false;
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .annotate = AnnotateAim::Unresolved;
+        self.screen_label = screen_label;
+        self.unified = bar;
+        self.want = Some(mode);
+        // Poll includes placement AND the overlay's show transition. Calling
+        // follow alone would lose that transition on the next poll. Only
+        // unified opens opaque: keep classic's existing hidden-pose poll so
+        // the host's poll cannot advance its fade in this same update/frame.
+        if self.unified.is_some() {
+            super::poll(self, self.now, tx);
+        } else {
+            self.restage();
+        }
+        tx.wake_after(Duration::ZERO);
+    }
+
+    pub(super) fn look(&self) -> Look {
+        if self.unified.is_some() {
+            Look::Unified
+        } else {
+            Look::Classic
+        }
+    }
+
+    pub(super) fn bar_visible(&self) -> bool {
+        self.scene.on
+            && !self.lifecycle.is_picked()
+            && self.aim.as_ref().is_none_or(|aim| aim.drag.is_none())
+    }
+
+    pub(super) fn pointer_offset(&self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let half = if self.unified.is_some() {
+            if self.aim.as_ref().is_some_and(|aim| aim.mode == Mode::Area) {
+                RETICLE * 0.5
+            } else {
+                POINTER_DISC * 0.5
+            }
+        } else {
+            super::CAMERA * 0.5
+        };
+        [x - half, y - half]
+    }
+
+    pub(super) fn bar_act(&self, action: BarAction) {
+        if let Some(bar) = &self.unified {
+            (bar.act)(action);
+        }
+    }
+
+    pub(super) fn set_unified_drag(&self, dragging: bool) {
+        self.bar_act(BarAction::Dragging(dragging));
+    }
+
+    pub(super) fn set_unified_menu(&mut self, open: bool) {
+        if self.menu_open != open {
+            self.menu_open = open;
+            self.bar_act(BarAction::MenuOpen(open));
+        }
+    }
+
+    pub(super) fn reset_unified_over(&mut self) {
+        if let Some(bar) = &mut self.unified {
+            bar.over = false;
+        }
+        self.set_unified_menu(false);
+    }
+
+    pub(super) fn unified_menu_open(&self) -> bool {
+        self.menu_open
+    }
+}
+
+impl super::PickerOverlay {
+    /// Atomically transitions and stages session `id` on the main thread when
+    /// `prepare` returns `Some((mode, screen_label, bar))`.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn open_session_with(
+        &self,
+        id: u64,
+        opened: std::time::Instant,
+        fast_path: bool,
+        prepare: impl FnOnce() -> Option<(Mode, &'static str, Option<Bar>)> + Send + 'static,
+    ) {
+        self.overlay.update(move |s, tx| {
+            let Some((mode, screen_label, bar)) = prepare() else {
+                return;
+            };
+            s.open_session(id, mode, screen_label, bar, tx);
+            tracing::info!(target: "hex::screenshots",
+                open_ms = opened.elapsed().as_secs_f64() * 1000.0,
+                fast_path, placed = s.aim.is_some(), "screenshot picker staged");
+        });
+    }
+
+    /// Closes session `id` if it is still the staged session on the main thread
+    /// (so a late close from a superseded session never hides a newer one).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn close_session(&self, id: u64) {
+        self.overlay.update(move |s, tx| {
+            if s.session_id != id {
+                return;
+            }
+            s.want = None;
+            tx.wake_after(Duration::ZERO);
+        });
+    }
+
+    /// Switches target `mode` for session `id` if `current()` still holds.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn set_session_mode_if(
+        &self,
+        id: u64,
+        mode: Mode,
+        current: impl FnOnce() -> bool + Send + 'static,
+    ) {
+        self.overlay.update(move |s, tx| {
+            if s.session_id != id || !current() {
+                return;
+            }
+            s.want = Some(mode);
+            tx.wake_after(Duration::ZERO);
+        });
+    }
+
+    /// Mutates the active unified bar for session `id` if `current()` still holds.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn update_bar_if(
+        &self,
+        id: u64,
+        current: impl FnOnce() -> bool + Send + 'static,
+        f: impl FnOnce(&mut Bar) + Send + 'static,
+    ) {
+        self.overlay.update(move |s, tx| {
+            if s.session_id != id || !current() {
+                return;
+            }
+            if let Some(bar) = &mut s.unified {
+                f(bar);
+                s.dock_bar();
+                tx.instant();
+            }
+        });
+    }
+
+    /// The bar aims a screenshot or a recording now, as a click on that
+    /// segment does (⌘⇧4, ⌘⇧5 and Tab while it's open), if `current()` still
+    /// holds on the main thread. Its segment moves over rather than jumps.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn set_bar_purpose_if(
+        &self,
+        id: u64,
+        purpose: Purpose,
+        current: impl FnOnce() -> bool + Send + 'static,
+    ) {
+        self.overlay.update(move |s, tx| {
+            if s.session_id == id
+                && current()
+                && let Some(bar) = &mut s.unified
+                && bar.purpose != purpose
+            {
+                bar.purpose = purpose;
+                if let Some(pointer) = s.aim.as_ref().and_then(|a| a.pointer) {
+                    s.camera.set(s.pointer_offset(pointer));
+                }
+                s.dock_bar();
+                tx.animated();
+            }
+        });
+    }
+
+    /// Snapshots the cached window resolution under the pointer without
+    /// blocking on WindowServer.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn annotate_aim(&self) -> AnnotateAim {
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .annotate
+    }
+
+    /// The active picker display's target (`CaptureTarget::Display { at }`),
+    /// if a display is staged.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub(crate) fn display_target(&self) -> Option<crate::capture_host::CaptureTarget> {
+        self.shared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .display
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) fn resolve_annotate_aim(
+    aim: AnnotateAim,
+    fallback_window: impl FnOnce() -> Option<u32>,
+) -> crate::capture_host::CaptureTarget {
+    match aim {
+        AnnotateAim::Window(id) => crate::capture_host::CaptureTarget::Window { id },
+        AnnotateAim::Desktop => crate::capture_host::CaptureTarget::Pointer,
+        AnnotateAim::Unresolved => fallback_window()
+            .map_or(crate::capture_host::CaptureTarget::Pointer, |id| {
+                crate::capture_host::CaptureTarget::Window { id }
+            }),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn resolve_window_under_pointer() -> Option<u32> {
+    let pointer = scrawl_capture::screens::pointer()?;
+    let scale = crate::capture_host::pixels_per_point();
+    let at = pointer.map(|v| (v / scale) as f32);
+    let windows: Vec<super::Window> = scrawl_capture::capture::list_selectable_windows()
+        .iter()
+        .filter_map(|target| super::Window::from_target(target, scale))
+        .collect();
+    super::window_at(&windows, at).map(|w| w.id)
+}
+
+/// Tabular small-medium readout style for Area dimensions.
+pub(super) fn readout_style() -> TextStyle {
+    surface::small().features("'tnum' 1")
+}
+
+/// Measurement metrics `(style, height, px, pointer_gap)` for a unified badge.
+pub(super) fn badge_metrics(kind: Kind) -> (TextStyle, f32, f32, f32) {
+    match kind {
+        Kind::Area => (readout_style(), READOUT_H, READOUT_PX, READOUT_GAP),
+        _ => (surface::medium(), BADGE_H, BADGE_PX, POINTER_GAP),
+    }
+}
+
+/// Outside veil opacity for the unified look: zero before drag and on full
+/// screen, light on windows, and crisp on areas once dragged past `VEIL_MIN`.
+pub(super) fn veil_alpha(kind: Kind, tw: f32, th: f32) -> f32 {
+    match kind {
+        Kind::None | Kind::Screen => 0.0,
+        Kind::Window => VEIL_WINDOW,
+        Kind::Area => {
+            if tw < VEIL_MIN && th < VEIL_MIN {
+                0.0
+            } else {
+                VEIL_AREA
+            }
+        }
+    }
+}
+
+pub(super) fn dim_style(p: Paint, kind: Kind, tw: f32, th: f32, tinted: bool) -> DimStyle {
+    let k = p.k;
+    let veil = veil_alpha(kind, tw, th);
+    match kind {
+        Kind::None => DimStyle {
+            veil,
+            radius: 0.0,
+            ring: 0.0,
+            ring_color: k.alpha(k.c.white, 0.0),
+            edge: 0.0,
+            edge_radius: 0.0,
+            edge_color: k.alpha(k.c.black, 0.0),
+            tint: k.alpha(k.c.white, 0.0),
+        },
+        Kind::Area => DimStyle {
+            veil,
+            radius: 0.0,
+            ring: AREA_RING,
+            ring_color: k.alpha(k.c.white, 0.96),
+            edge: p.hair,
+            edge_radius: 0.0,
+            edge_color: k.alpha(k.c.black, 0.34),
+            tint: k.alpha(k.c.white, 0.0),
+        },
+        Kind::Window => DimStyle {
+            veil,
+            radius: WINDOW_RADIUS,
+            ring: WINDOW_RING,
+            ring_color: k.alpha(k.c.border_focus, 0.98),
+            edge: 0.0,
+            edge_radius: WINDOW_RADIUS,
+            edge_color: k.alpha(k.c.black, 0.0),
+            tint: k.alpha(k.c.border_focus, if tinted { 0.11 } else { 0.0 }),
+        },
+        Kind::Screen => DimStyle {
+            veil,
+            radius: 0.0,
+            ring: SCREEN_RING,
+            ring_color: k.c.border_focus,
+            edge: 0.0,
+            edge_radius: 0.0,
+            edge_color: k.alpha(k.c.black, 0.0),
+            tint: k.alpha(k.c.border_focus, if tinted { 0.07 } else { 0.0 }),
+        },
+    }
+}
+
+/// Four outside corner ticks (`TICK × TICK`) over one-pixel larger dark twins.
+pub(super) fn add_ticks(mut target: El, p: Paint, tw: f32, th: f32) -> El {
+    let k = p.k;
+    let light = k.alpha(k.c.white, 0.96);
+    let dark = k.alpha(k.c.black, 0.34);
+    let pad = p.hair;
+    // 1.5 pt strokes 2.5 pt out on Retina; whole pixels (1 and 3) on a 1x display.
+    let (stroke, outset) = (2.0 - pad, 2.0 + pad);
+    // `border_sides` order is `[top, right, bottom, left]`.
+    let corners = [
+        (-outset, -outset, [true, false, false, true]),
+        (tw + outset - TICK, -outset, [true, true, false, false]),
+        (
+            tw + outset - TICK,
+            th + outset - TICK,
+            [false, true, true, false],
+        ),
+        (-outset, th + outset - TICK, [false, false, true, true]),
+    ];
+    for (cx, cy, mask) in corners {
+        let dark_sides = mask.map(|on| if on { stroke + 2.0 * pad } else { 0.0 });
+        let light_sides = mask.map(|on| if on { stroke } else { 0.0 });
+        target = target
+            .child(
+                el().absolute(cx - pad, cy - pad)
+                    .size(TICK + 2.0 * pad, TICK + 2.0 * pad)
+                    .border_sides(dark_sides, dark),
+            )
+            .child(
+                el().absolute(cx, cy)
+                    .size(TICK, TICK)
+                    .border_sides(light_sides, light),
+            );
+    }
+    target
+}
+
+/// Finer 22 × 22 crosshair with four 9 × 1 white arms over dark twins one
+/// device pixel larger (even on 1x displays) and a 4 pt open centre.
+pub(super) fn reticle(p: Paint) -> El {
+    let k = p.k;
+    let white = k.c.white;
+    let dark = k.alpha(k.c.black, 0.5);
+    // On a 1x display the arms move half a point onto the pointer's own pixel.
+    let nudge = (p.hair - 0.5).max(0.0);
+    let arm_off = (RETICLE - ARM_W) * 0.5 + nudge;
+    let far = RETICLE - ARM + 2.0 * nudge;
+    let arms = [
+        (0.0, arm_off, ARM, ARM_W),
+        (far, arm_off, ARM, ARM_W),
+        (arm_off, 0.0, ARM_W, ARM),
+        (arm_off, far, ARM_W, ARM),
+    ];
+    let mut box_el = el()
+        .key("reticle")
+        .trace_name("reticle")
+        .absolute(0.0, 0.0)
+        .size(RETICLE, RETICLE)
+        .a11y_hidden();
+    for (ax, ay, aw, ah) in arms {
+        box_el = box_el.child(
+            el().absolute(ax - p.hair, ay - p.hair)
+                .size(aw + 2.0 * p.hair, ah + 2.0 * p.hair)
+                .fill(dark),
+        );
+    }
+    for (ax, ay, aw, ah) in arms {
+        box_el = box_el.child(el().absolute(ax, ay).size(aw, ah).fill(white));
+    }
+    box_el
+}
+
+/// Compact 18 pt pointer disc for Window and Full screen modes: a small camera
+/// silhouette for Screenshot or a crisp record dot for Record.
+fn window_pointer(p: Paint, purpose: Purpose) -> El {
+    let k = p.k;
+    let mut disc = el()
+        .key("camera")
+        .trace_name("camera")
+        .absolute(0.0, 0.0)
+        .size(POINTER_DISC, POINTER_DISC)
+        .radius(POINTER_DISC * 0.5)
+        .fill(k.c.bg_base)
+        .border(p.hair, k.c.border_base)
+        .a11y_hidden();
+    for shadow in &k.elevation.raised {
+        disc = disc.box_shadow(*shadow);
+    }
+    match purpose {
+        Purpose::Shot => {
+            let ink = p.text();
+            disc.child(
+                el().absolute(7.0, 4.75)
+                    .size(4.0, 1.25)
+                    .corners([0.75, 0.75, 0.0, 0.0])
+                    .fill(ink),
+            )
+            .child(
+                el().trace_name("camera-body")
+                    .absolute(4.0, 6.0)
+                    .size(10.0, 7.0)
+                    .radius(1.75)
+                    .fill(ink)
+                    .child(
+                        el().absolute(2.75, 1.25)
+                            .size(4.5, 4.5)
+                            .radius(2.25)
+                            .fill(k.c.bg_base)
+                            .child(
+                                el().absolute(1.25, 1.25)
+                                    .size(2.0, 2.0)
+                                    .radius(1.0)
+                                    .fill(ink),
+                            ),
+                    ),
+            )
+        }
+        Purpose::Record => disc.child(
+            el().trace_name("record-dot")
+                .absolute(5.5, 5.5)
+                .size(7.0, 7.0)
+                .radius(3.5)
+                .fill(p.danger()),
+        ),
+    }
+}
+
+/// Completes the unified picker view: badge, reticle or compact pointer, and bar.
+pub(super) fn finish_view(
+    root: El,
+    layer: El,
+    p: Paint,
+    gp: Paint,
+    s: &PickerState,
+    bar_state: &Bar,
+    reduced: bool,
+) -> El {
+    let mode = s.aim.as_ref().map(|aim| aim.mode);
+    let dragging = s.aim.as_ref().is_some_and(|aim| aim.drag.is_some());
+    let over_bar = s.bar_visible() && (bar_state.over || s.unified_menu_open());
+    let pointer = if mode == Some(Mode::Area) {
+        reticle(p)
+            .live_offset(&s.camera)
+            .opacity(if s.scene.on && !dragging && !over_bar {
+                1.0
+            } else {
+                0.0
+            })
+            .opacity_motion(FADE)
+    } else {
+        window_pointer(p, bar_state.purpose)
+            .live_offset(&s.camera)
+            .opacity(if s.scene.on && !over_bar { 1.0 } else { 0.0 })
+            .opacity_motion(FADE)
+    };
+    let badge = super::badge_pill(gp, &s.badge, &s.badge_alpha, reduced, Look::Unified);
+    root.child(layer.child(badge))
+        .child(pointer)
+        .child(bar(gp, s, bar_state))
+}

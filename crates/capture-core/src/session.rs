@@ -14,22 +14,15 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use serde::{Deserialize, Serialize};
+use screencapturekit::cm::{CMTime, SCFrameStatus};
 
-use crate::clicks::ClickMonitor;
-use crate::cursor::{
-    CursorCapture, CursorClickCaptureStatus, CursorCollector, Millis, PointerSampler, Rect,
-};
 use crate::error::Error;
-use crate::external_audio::{ExternalAudioSink, ExternalAudioWriter};
 use crate::final_frame_hold::hold_final_video_frame;
-use crate::frames::FrameSampler;
-use crate::input::{HostInputDrain, InputLog, RecordedInput};
 use crate::manifest::{
-    Clock, FileEntry, FileKind, MANIFEST_VERSION, Manifest, Marker, Permission, SIDECAR_VERSION,
-    SourceEntry, TrackKind, format_utc_rfc3339_millis, write_json,
+    Clock, FileEntry, FileKind, MANIFEST_VERSION, Manifest, Marker, Permission, SourceEntry,
+    TrackKind, format_utc_rfc3339_millis,
 };
-use crate::plan::{Exclusions, Names, Source};
+use crate::plan::{Exclusions, Names, Rect, Source};
 use crate::system_audio::SystemAudioWriter;
 use crate::time::{HostTime, MediaTime, host_delta_millis};
 
@@ -41,6 +34,56 @@ pub(crate) const RECORDING_CALLBACK_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const STREAM_STOP_TIMEOUT: Duration = Duration::from_secs(10);
 const STREAM_STOP_UNRESPONSIVE: &str =
     "ScreenCaptureKit stopped responding while stopping the recording";
+
+/// Tracks the Mach host timestamp of the first eligible frame after output attachment.
+#[derive(Default)]
+pub(crate) struct FirstFrame {
+    attached: Option<u64>,
+    first: Option<u64>,
+    closed: bool,
+}
+
+impl FirstFrame {
+    pub(crate) fn arm(&mut self, attached_ticks: u64) {
+        if !self.closed {
+            self.attached = Some(attached_ticks);
+        }
+    }
+
+    pub(crate) fn observe_frame(
+        &mut self,
+        status: Option<SCFrameStatus>,
+        pts: CMTime,
+        display_time: Option<u64>,
+    ) {
+        if self.closed || self.first.is_some() {
+            return;
+        }
+        let Some(display_time) = display_time else {
+            return;
+        };
+        if self.attached.is_none_or(|attached| display_time < attached) {
+            return;
+        }
+        if status.is_some_and(|s| {
+            !matches!(
+                s,
+                SCFrameStatus::Complete | SCFrameStatus::Idle | SCFrameStatus::Started
+            )
+        }) {
+            return;
+        }
+        if !pts.is_valid() || pts.timescale <= 0 {
+            return;
+        }
+        self.first = Some(display_time);
+    }
+
+    pub(crate) fn close(&mut self) -> Option<u64> {
+        self.closed = true;
+        self.first
+    }
+}
 
 #[derive(Clone, Debug)]
 pub(crate) enum RecordingEvent {
@@ -109,6 +152,9 @@ pub(crate) trait SourceStream: Send {
     /// Removes the recording output. The output finishes its file afterwards and reports the
     /// result through the source's events.
     fn detach_output(&self) -> Result<(), String>;
+    /// Joins any background output-finishing worker so `self.path` is quiescent before final-frame
+    /// hold, metadata inspection, or file removal.
+    fn join_output(&mut self, _deadline: Instant) {}
     /// Removes the frame and audio handlers.
     fn remove_handlers(&mut self) -> Result<(), String>;
     fn stopper(&self) -> Stopper;
@@ -187,7 +233,7 @@ pub(crate) struct SourceRun {
     pub path: PathBuf,
     pub stream: Box<dyn SourceStream>,
     pub events: RecordingEvents,
-    pub collector: Arc<Mutex<CursorCollector>>,
+    pub first_frame: Arc<Mutex<FirstFrame>>,
     /// When the recording output was attached.
     pub attached: HostTime,
     pub width: u32,
@@ -195,12 +241,6 @@ pub(crate) struct SourceRun {
     pub scale: Option<f64>,
     pub rect: Rect,
     pub audio_tracks: Vec<TrackKind>,
-}
-
-/// A source's part of the result.
-struct SourceOutcome {
-    entry: SourceEntry,
-    cursor: SourceCursor,
 }
 
 impl SourceRun {
@@ -230,7 +270,7 @@ impl SourceRun {
         deadline: Instant,
         timeouts: Timeouts,
         stop_at: HostTime,
-    ) -> SourceOutcome {
+    ) -> SourceEntry {
         if let Err(error) = self.stream.remove_handlers() {
             stop.ancillary_error.get_or_insert(Error::Stop(error));
         }
@@ -243,13 +283,11 @@ impl SourceRun {
             stop.record_stream_stop(self.stream.stopper(), timeouts.stream_stop);
             None
         };
-        let (first_frame, mut cursor) = {
-            let mut collector = self
-                .collector
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            (collector.first_frame_host_time(), collector.close())
-        };
+        let first_frame = self
+            .first_frame
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .close();
 
         if stop.recording_output_removed {
             loop {
@@ -274,6 +312,9 @@ impl SourceRun {
                 }
             }
         }
+        // Always ensure any background writer worker (`capture-video-finish`) has finished or
+        // cancelled before stopping the stream, holding the final frame, or removing files.
+        self.stream.join_output(deadline);
         if let Some(stopper) = stopper {
             stop.record_stream_stop(stopper, timeouts.stream_stop);
         }
@@ -289,7 +330,6 @@ impl SourceRun {
         {
             duration_ms = duration_ms.max(held_end_ms);
         }
-        cursor.telemetry = cursor.telemetry.sanitized_for_duration(Millis(duration_ms));
         if let Err(error) = fs::metadata(&self.path) {
             stop.ancillary_error.get_or_insert(Error::Output(error));
         }
@@ -300,25 +340,18 @@ impl SourceRun {
         let start_ns = first_frame
             .map_or(self.attached, HostTime::from_ticks)
             .as_nanos();
-        SourceOutcome {
-            entry: SourceEntry {
-                source: self.source,
-                label: self.label,
-                file: self.name,
-                start_ns,
-                duration_ms,
-                width: self.width,
-                height: self.height,
-                scale: self.scale,
-                frame: self.rect,
-                audio_tracks: self.audio_tracks,
-                error: error.map(|error| error.to_string()),
-            },
-            cursor: SourceCursor {
-                source: self.source,
-                start_ns,
-                capture: cursor,
-            },
+        SourceEntry {
+            source: self.source,
+            label: self.label,
+            file: self.name,
+            start_ns,
+            duration_ms,
+            width: self.width,
+            height: self.height,
+            scale: self.scale,
+            frame: self.rect,
+            audio_tracks: self.audio_tracks,
+            error: error.map(|error| error.to_string()),
         }
     }
 }
@@ -336,42 +369,13 @@ fn hold_final_frame(path: &Path, recorded: MediaTime) -> Option<u64> {
     }
 }
 
-/// One source's cursor telemetry, as written to [`Names::cursor`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SourceCursor {
-    pub source: Source,
-    /// When the source's video starts on the host clock. Each `source_time` counts from here.
-    pub start_ns: u64,
-    #[serde(flatten)]
-    pub capture: CursorCapture,
-}
-
-#[derive(Serialize)]
-struct CursorFile<'a> {
-    version: u32,
-    sources: &'a [SourceCursor],
-}
-
-#[derive(Serialize)]
-struct InputFile<'a> {
-    version: u32,
-    clock: Clock,
-    anchor_ns: u64,
-    dropped: u64,
-    events: &'a [RecordedInput],
-}
-
 /// What a finished recording produced. Each source's problems are in its manifest entry, so a
 /// partly failed recording still returns every file that survived.
 #[derive(Clone, Debug)]
 pub struct Finished {
     pub dir: PathBuf,
     pub manifest: Manifest,
-    pub cursor: Vec<SourceCursor>,
-    pub input: Vec<RecordedInput>,
-    /// Host events dropped because the input queue was full.
-    pub input_dropped: u64,
-    /// Problems outside any one source: audio files, the input log, the manifest.
+    /// Problems outside any one source: audio files or the manifest.
     pub errors: Vec<String>,
 }
 
@@ -404,12 +408,6 @@ pub(crate) struct Active {
     pub started_at: Option<String>,
     pub sources: Vec<SourceRun>,
     pub markers: Vec<Marker>,
-    pub pointer: Option<PointerSampler>,
-    pub clicks: Option<ClickMonitor>,
-    pub host_input: Option<HostInputDrain>,
-    pub input_log: Option<Arc<InputLog>>,
-    pub frames: Vec<Arc<FrameSampler>>,
-    pub external: Option<ExternalAudioWriter>,
     pub system_audio: Option<Arc<SystemAudioWriter>>,
     pub stopping: Arc<AtomicBool>,
     pub missing_permissions: Vec<Permission>,
@@ -425,12 +423,6 @@ impl Active {
             started_at: format_utc_rfc3339_millis(SystemTime::now()),
             sources: Vec::new(),
             markers: Vec::new(),
-            pointer: None,
-            clicks: None,
-            host_input: None,
-            input_log: None,
-            frames: Vec::new(),
-            external: None,
             system_audio: None,
             stopping: Arc::new(AtomicBool::new(false)),
             missing_permissions: Vec::new(),
@@ -439,19 +431,8 @@ impl Active {
     }
 
     /// Everything after the cut: runs on the finishing thread.
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn finish(mut self, stop_at: HostTime, discard: bool) -> Finished {
         let mut errors = Vec::new();
-        for sampler in &self.frames {
-            sampler.flush();
-        }
-        if let Some(mut clicks) = self.clicks.take()
-            && !clicks.stop()
-        {
-            errors.push("the click monitor thread panicked".to_owned());
-        }
-        let input_dropped = self.host_input.take().map_or(0, |mut drain| drain.stop());
-
         // Cut every source before waiting on any of them.
         let deadline = Instant::now() + self.timeouts.callback;
         let stops = in_parallel(
@@ -459,11 +440,6 @@ impl Active {
             self.sources.iter_mut().collect(),
             SourceRun::detach,
         );
-        if let Some(mut pointer) = self.pointer.take()
-            && !pointer.stop()
-        {
-            errors.push("the pointer sampler thread panicked".to_owned());
-        }
         let anchor = self.anchor;
         let timeouts = self.timeouts;
         let placeholders = self
@@ -491,15 +467,11 @@ impl Active {
             |(run, stop)| run.finish(stop, deadline, timeouts, stop_at),
         );
         let mut sources = Vec::with_capacity(outcomes.len());
-        let mut cursor = Vec::with_capacity(outcomes.len());
-        for (outcome, (source, label, file, width, height, scale, rect)) in
+        for (entry, (source, label, file, width, height, scale, rect)) in
             outcomes.into_iter().zip(placeholders)
         {
-            match outcome {
-                Some(outcome) => {
-                    sources.push(outcome.entry);
-                    cursor.push(outcome.cursor);
-                }
+            match entry {
+                Some(entry) => sources.push(entry),
                 None => sources.push(SourceEntry {
                     source,
                     label,
@@ -526,23 +498,6 @@ impl Active {
                 start_ns: Some(source.start_ns),
             })
             .collect::<Vec<_>>();
-        let mut audio_gaps = Vec::new();
-        if let Some(external) = self.external.take() {
-            let summary = external.finish(stop_at);
-            if let Some(error) = summary.error {
-                errors.push(format!("microphone audio: {error}"));
-            }
-            audio_gaps = summary.gaps;
-            if let Some(name) = &self.names.microphone {
-                files.push(FileEntry {
-                    name: name.clone(),
-                    kind: FileKind::Microphone {
-                        sample_rate: summary.sample_rate,
-                    },
-                    start_ns: Some(anchor.as_nanos()),
-                });
-            }
-        }
         if let Some(system) = self.system_audio.take() {
             let summary = system.finish();
             if let Some(error) = summary.error {
@@ -562,42 +517,6 @@ impl Active {
                 });
             }
         }
-        let input = self
-            .input_log
-            .take()
-            .map(|log| log.take())
-            .unwrap_or_default();
-        if let Some(name) = &self.names.cursor {
-            let file = CursorFile {
-                version: SIDECAR_VERSION,
-                sources: &cursor,
-            };
-            match write_json(&self.dir, name, &file) {
-                Ok(()) => files.push(FileEntry {
-                    name: name.clone(),
-                    kind: FileKind::Cursor,
-                    start_ns: None,
-                }),
-                Err(error) => errors.push(format!("cursor telemetry: {error}")),
-            }
-        }
-        if let Some(name) = &self.names.input {
-            let file = InputFile {
-                version: SIDECAR_VERSION,
-                clock: Clock::MachHostNs,
-                anchor_ns: anchor.as_nanos(),
-                dropped: input_dropped,
-                events: &input,
-            };
-            match write_json(&self.dir, name, &file) {
-                Ok(()) => files.push(FileEntry {
-                    name: name.clone(),
-                    kind: FileKind::Input,
-                    start_ns: None,
-                }),
-                Err(error) => errors.push(format!("input log: {error}")),
-            }
-        }
         let manifest = Manifest {
             version: MANIFEST_VERSION,
             clock: Clock::MachHostNs,
@@ -606,7 +525,7 @@ impl Active {
             sources,
             files,
             markers: std::mem::take(&mut self.markers),
-            audio_gaps,
+            audio_gaps: Vec::new(),
             missing_permissions: std::mem::take(&mut self.missing_permissions),
         };
         if discard {
@@ -620,31 +539,13 @@ impl Active {
         Finished {
             dir: self.dir,
             manifest,
-            cursor,
-            input,
-            input_dropped,
             errors,
         }
     }
 
     fn remove_files(&self) {
         let names = &self.names;
-        for name in names
-            .videos
-            .iter()
-            .chain(
-                [
-                    &names.microphone,
-                    &names.system_audio,
-                    &names.cursor,
-                    &names.input,
-                ]
-                .into_iter()
-                .flatten(),
-            )
-            .map(String::as_str)
-            .chain([names.manifest_name()])
-        {
+        for name in names.all().chain([names.manifest_name()]) {
             match fs::remove_file(self.dir.join(name)) {
                 Ok(()) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -694,22 +595,15 @@ where
 /// A recording in progress.
 pub struct Recording {
     pub(crate) active: Option<Active>,
-    pub(crate) external_sink: Option<ExternalAudioSink>,
 }
 
 impl Recording {
-    /// The moment the recording started: the manifest's `anchor_ns` and sample 0 of the
-    /// external microphone WAV.
+    /// The moment the recording started: the manifest's `anchor_ns`.
     #[must_use]
     pub fn anchor(&self) -> HostTime {
         self.active
             .as_ref()
             .map_or_else(HostTime::default, |active| active.anchor)
-    }
-
-    /// The sink for [`Mic::External`](crate::Mic::External) audio. Returns it once.
-    pub fn external_audio(&mut self) -> Option<ExternalAudioSink> {
-        self.external_sink.take()
     }
 
     /// Records a named moment on the bundle's clock (`HostTime::now()`).
@@ -725,15 +619,6 @@ impl Recording {
                 label: label.into(),
             });
         }
-    }
-
-    /// Whether the core's own click tap is running ([`Input::Tap`](crate::Input::Tap)).
-    #[must_use]
-    pub fn click_status(&self) -> CursorClickCaptureStatus {
-        self.active
-            .as_ref()
-            .and_then(|active| active.clicks.as_ref())
-            .map_or(CursorClickCaptureStatus::NotRequested, ClickMonitor::status)
     }
 
     /// Checks every source for failures reported since the last check.
@@ -791,13 +676,9 @@ impl Recording {
             return Finishing::failed(Error::FinisherLost);
         };
         active.stopping.store(true, Ordering::Release);
-        if let Some(external) = &active.external {
-            external.signal_stop(stop_at);
-        }
         if let Some(system) = &active.system_audio {
             system.cut(stop_at);
         }
-        self.external_sink = None;
         Finishing::spawn(active, stop_at, discard)
     }
 }

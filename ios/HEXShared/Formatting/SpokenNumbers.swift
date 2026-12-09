@@ -7,7 +7,7 @@ nonisolated struct DictationNumberSettings {
 
     private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = UserDefaults(suiteName: KeyboardBridge.appGroup)) {
+    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults) {
         self.defaults = defaults
     }
 
@@ -23,8 +23,8 @@ nonisolated struct DictationNumberSettings {
 /// whole sentence into words now and then ("The ratio is five point five.", "november twenty
 /// second"), most often in a real voice: in Ryan's cloned voice it wrote words where Apple wrote
 /// digits in 53 of 80 sentences, against 11 of 80 in macOS voices (macOS 27.2.1, FluidAudio
-/// 0.15.5, `experiments/2026-11-22-hex-numbers`). Runs in `CleanupTagger.cleanIfEnabled` after
-/// `SpokenCleanupRules.spokenCounts` and before the tagger, in every style but Verbatim. Text
+/// 0.15.5, `experiments/2026-11-22-hex-numbers`). Runs in `DictationPipeline.run` after
+/// `SpokenCleanupRules.spokenCounts` and before cleanup tagging, in every style but Verbatim. Text
 /// that already has digits keeps them as written ("2,400", "$4.99", "7:15").
 ///
 /// What becomes digits:

@@ -7,11 +7,42 @@ struct TypingLogsView: View {
     @State private var days: [TypingLogDay] = []
     /// Event counts by day and size, counted off the main thread when a row shows.
     @State private var counts: [String: Int] = [:]
+    @State private var diagnosticLog: (url: URL, bytes: Int)?
     @State private var confirmingDelete = false
+
+    #if HEX_RESEARCH
+    @State var researchSplit = PromptDrill.Split.train
+    @State private var researchPreview: ResearchPreviewItem?
+    @State private var researchError: String?
+    @State private var readingResearch = false
+    #endif
 
     var body: some View {
         NavigationStack {
             List {
+                #if HEX_RESEARCH
+                Section {
+                    Picker("Dataset split", selection: $researchSplit) {
+                        Text("Train").tag(PromptDrill.Split.train)
+                        Text("Holdout").tag(PromptDrill.Split.holdout)
+                    }
+                    Button("Drop last 60s session") {
+                        readingResearch = true
+                        researchError = nil
+                        Task {
+                            do { researchPreview = try await ResearchSession.lastMinute(split: researchSplit) }
+                            catch let failure as ResearchSieve.Failure { researchError = failure.localizedDescription }
+                            catch { researchError = "Couldn’t read the local session. Dismiss the keyboard and try again." }
+                            readingResearch = false
+                        }
+                    }
+                    .disabled(readingResearch)
+                    if readingResearch { ProgressView("Reading local touches…") }
+                    if let researchError { Text(researchError).foregroundStyle(.red) }
+                } footer: {
+                    Text("Preview the latest research keyboard session. Key codes and coordinates can reveal what you typed.")
+                }
+                #endif
                 Section {
                     if days.isEmpty {
                         Text("No logs yet")
@@ -23,6 +54,12 @@ struct TypingLogsView: View {
                     }
                 } footer: {
                     Text("One file per day, kept for 14 days. Password, code and card fields are never logged.")
+                }
+
+                if let diagnostic = diagnosticLog {
+                    Section {
+                        diagnosticRow(diagnostic)
+                    }
                 }
 
                 if !days.isEmpty {
@@ -58,6 +95,9 @@ struct TypingLogsView: View {
         }
         .preferredColorScheme(.dark)
         .onAppear(perform: reload)
+        #if HEX_RESEARCH
+        .sheet(item: $researchPreview) { ResearchPreview(item: $0) }
+        #endif
     }
 
     private func row(_ day: TypingLogDay) -> some View {
@@ -107,9 +147,34 @@ struct TypingLogsView: View {
         counts[key] = count
     }
 
+    private func diagnosticRow(_ diagnostic: (url: URL, bytes: Int)) -> some View {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(diagnostic.bytes), countStyle: .file)
+        return Button {
+            ShareSheet.present([diagnostic.url])
+        } label: {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Share diagnostic log")
+                        .foregroundStyle(.primary)
+                    Text("\(size) · Model load and memory events (no typed text)")
+                        .font(.caption)
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "square.and.arrow.up")
+                    .foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Share diagnostic log")
+    }
+
     private func reload() {
         TypingLogStore.prune(in: TypingLogStore.defaultDirectory)
         days = TypingLogStore.days()
+        diagnosticLog = TypingLogStore.diagnosticLog()
     }
 }
 
@@ -136,6 +201,7 @@ enum ShareSheet {
     }
 }
 
+#if DEBUG
 /// `--snap-state experiments` (Settings › Labs) and `--snap-state typing-logs`
 /// (the Typing logs screen) on Simulator; pass `--experiment-typing-logs` to show it on.
 struct ExperimentsSnapshotStage: View {
@@ -160,3 +226,4 @@ struct ExperimentsSnapshotStage: View {
         }
     }
 }
+#endif

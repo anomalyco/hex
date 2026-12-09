@@ -76,6 +76,29 @@ fn tap(rt: &mut Runtime<Ui>, key: &str) {
     settle(rt);
 }
 
+/// Presses a lab's switch, scrolling the Labs store to it first: the store
+/// is taller than most windows.
+fn tap_lab(rt: &mut Runtime<Ui>, key: &str) {
+    for _ in 0..400 {
+        let Some(view) = rt
+            .elements()
+            .into_iter()
+            .find(|e| !e.exiting && e.key.as_deref() == Some("scroll"))
+        else {
+            break;
+        };
+        let (view, target) = (view.rect, element(rt, key).rect);
+        if target[1] >= view[1] && target[1] + target[3] <= view[1] + view[3] {
+            break;
+        }
+        // A positive delta moves the content down.
+        let dy = if target[1] < view[1] { 20.0 } else { -20.0 };
+        rt.wheel(view[0] + view[2] / 2.0, view[1] + view[3] / 2.0, dy);
+        rt.frame(1.0 / 60.0);
+    }
+    tap(rt, key);
+}
+
 /// Wheels a scrolling body until `key` sits inside it, for a page taller
 /// than the window.
 fn scroll_into_view(rt: &mut Runtime<Ui>, key: &str, viewport: &str) {
@@ -122,7 +145,7 @@ fn tap_option(rt: &mut Runtime<Ui>, index: usize) {
     let key = format!("option{index}");
     for _ in 0..400 {
         let option = element(rt, &key).rect;
-        let list = element(rt, "listbox").rect;
+        let list = listbox(rt).rect;
         let middle = option[1] + option[3] / 2.0;
         if middle > list[1] && middle < list[1] + list[3] {
             break;
@@ -252,7 +275,7 @@ fn an_unconfirmed_portal_shortcut_is_not_called_refused() {
 }
 
 /// #1120: a check the person asked for says how it went; the hourly check
-/// alone keeps the footer's words.
+/// alone leaves the footer at the version and its refresh button.
 #[test]
 fn an_asked_update_check_says_how_it_went() {
     fn status(rt: &mut Runtime<Ui>, status: DesktopUpdateStatus) {
@@ -266,8 +289,19 @@ fn an_asked_update_check_says_how_it_went() {
     }
     let mut rt = runtime("portal", true, PANE_SIZE);
     status(&mut rt, DesktopUpdateStatus::Current);
-    assert!(texts(&rt).iter().any(|text| text == "Check for updates"));
-    tap(&mut rt, "update-status");
+    let check = element(&rt, "update-check");
+    assert_eq!(check.label.as_deref(), Some("Check for updates"));
+    assert!(
+        rt.find("update-status").is_none(),
+        "nothing asked, nothing said"
+    );
+    status(&mut rt, DesktopUpdateStatus::Checking);
+    assert!(
+        rt.find("update-status").is_none(),
+        "the hourly check is quiet"
+    );
+    status(&mut rt, DesktopUpdateStatus::Current);
+    tap(&mut rt, "update-check");
     assert!(
         sent(&rt)
             .iter()
@@ -314,18 +348,10 @@ fn a_refused_note_sits_with_the_shortcut_the_desktop_kept() {
 }
 
 #[test]
-fn each_panes_advanced_fold_starts_closed_and_stays_its_own() {
-    let mut rt = runtime("portal", true, TALL_SIZE);
-    assert!(
-        rt.find("avoid-bluetooth-microphone").is_none(),
-        "closed at first"
-    );
-    tap(&mut rt, "advanced-toggle");
-    tap(&mut rt, "advanced-toggle");
-    tap(&mut rt, "advanced-toggle");
-    settle(&mut rt);
+fn general_shows_every_setting_without_a_fold() {
+    let rt = runtime("portal", true, TALL_SIZE);
+    assert!(rt.find("advanced-toggle").is_none());
     assert!(rt.find("avoid-bluetooth-microphone").is_some());
-    assert_eq!(rt.state.advanced, vec![Pane::General]);
 }
 
 #[test]
@@ -360,7 +386,7 @@ fn gnome_desktops_point_to_the_clipboard_lab_until_it_is_on() {
     settle(&mut rt);
     assert!(rt.find("clipboard-restore-note").is_some());
     open_labs(&mut rt);
-    tap(&mut rt, "lab-gnome-clipboard-restore");
+    tap_lab(&mut rt, "lab-gnome-clipboard-restore");
     assert!(rt.state.settings.labs.gnome_clipboard_restore);
     tap(&mut rt, "nav-general");
     assert!(rt.find("terminal-paste").is_some(), "back on General");
@@ -439,7 +465,6 @@ fn backspace_in_an_optional_recorder_turns_the_shortcut_off() {
 #[test]
 fn choosing_an_update_channel_saves_it_and_checks_now() {
     let mut rt = runtime("portal", true, GOLDEN_SIZE);
-    tap(&mut rt, "advanced-toggle");
     assert_eq!(rt.state.settings.updates.channel, None);
     let (other, index) = other_update_channel();
     pick(&mut rt, "update-channel", index);
@@ -471,7 +496,6 @@ fn other_update_channel() -> (crate::app_settings::UpdateChannel, usize) {
 #[test]
 fn choosing_the_channel_in_effect_keeps_following_the_build() {
     let mut rt = runtime("portal", true, GOLDEN_SIZE);
-    tap(&mut rt, "advanced-toggle");
     assert_eq!(rt.state.settings.updates.channel, None);
     let build = crate::updater::build_channel();
     let index = crate::app_settings::UpdateChannel::ALL
@@ -487,7 +511,6 @@ fn choosing_the_channel_in_effect_keeps_following_the_build() {
 #[test]
 fn installs_that_never_update_hide_the_update_channel() {
     let mut rt = runtime("portal", true, GOLDEN_SIZE);
-    tap(&mut rt, "advanced-toggle");
     assert!(rt.find("update-channel").is_some());
     if let Some(view) = &mut rt.state.view {
         view.update_status = DesktopUpdateStatus::PackageManager;
@@ -506,7 +529,6 @@ fn installs_that_never_update_hide_the_update_channel() {
 #[test]
 fn the_interface_language_menu_is_system_first_then_alphabetical() {
     let mut rt = runtime("portal", true, GOLDEN_SIZE);
-    tap(&mut rt, "advanced-toggle");
     let ordered = crate::desktop::i18n::language_menu_order();
     assert_eq!(ordered[0], (None, "System"));
     let deutsch = ordered
@@ -554,8 +576,8 @@ fn the_microphone_switch_sits_beside_the_picker_and_needs_no_confirmation() {
         rt.find("basics/microphone-mode").is_some(),
         "in General, not Advanced"
     );
-    let ready = "The mic stays ready so dictation starts instantly; your system shows it in use";
-    let released = "The mic opens only while you dictate; the first moment can be clipped";
+    let ready = "The mic stays ready so dictation starts instantly. Your system shows it in use.";
+    let released = "The mic opens only while you dictate. The first moment can be clipped.";
     assert!(texts(&rt).iter().any(|text| text == ready));
     tap(&mut rt, "microphone-mode");
     assert!(rt.state.settings.release_microphone_while_idle);
@@ -904,7 +926,7 @@ fn the_modes_editor_lab_brings_modes_back_to_the_sidebar() {
     assert_eq!(rt.state.pane, Pane::Output);
     // Its card turns the editor on.
     tap(&mut rt, "nav-labs");
-    tap(&mut rt, "lab-modes-editor");
+    tap_lab(&mut rt, "lab-modes-editor");
     assert!(rt.state.settings.labs.modes_editor);
     // It joins the sidebar right after Output, and Command-3 opens it.
     tap(&mut rt, "nav-output");
@@ -1112,6 +1134,13 @@ fn element(rt: &Runtime<Ui>, key: &str) -> rune::ElementInfo {
         .unwrap_or_else(|| panic!("no element {key}"))
 }
 
+fn listbox(rt: &Runtime<Ui>) -> rune::ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.role == "listbox")
+        .expect("no element listbox")
+}
+
 /// The sidebar's items, top to bottom, with their drawn rects.
 fn nav_items(rt: &Runtime<Ui>) -> Vec<(Pane, [f32; 4])> {
     let mut items: Vec<_> = Pane::ALL
@@ -1242,7 +1271,7 @@ fn a_settings_row_shows_no_hover_or_press_of_its_own() {
 #[test]
 fn hover_leaves_at_once() {
     let mut rt = runtime("mac-settings", true, PANE_SIZE);
-    for key in ["update-status", "dictation-hotkey", "microphone-control"] {
+    for key in ["update-check", "dictation-hotkey", "microphone-control"] {
         let (x, y) = rt.find(key).unwrap_or_else(|| panic!("no element {key}"));
         rt.pointer_move(x, y);
         rt.frame(1.0 / 120.0);
@@ -1460,7 +1489,7 @@ fn unavailable_opencode_is_explained_beside_each_switch() {
 
 #[test]
 fn history_selects_deletes_and_clears_in_two_steps() {
-    let mut rt = runtime("history", true, PANE_SIZE);
+    let mut rt = runtime("history", true, TALL_SIZE);
     tap(&mut rt, "history-entry3");
     assert_eq!(rt.state.history.selected, Some(3));
     // Delete… only asks. Cancel keeps the entry.
@@ -1483,19 +1512,22 @@ fn history_selects_deletes_and_clears_in_two_steps() {
     tap(&mut rt, "history-confirm-delete");
     assert!(rt.state.history.delete_armed.is_none());
     assert!(rt.state.history.entries.iter().all(|entry| entry.id != 3));
-    // Clear all history… sits at the bottom of the retention menu and only
-    // asks; Cancel keeps everything, and only the confirmation clears.
-    tap(&mut rt, "history-retention-field-trigger");
-    let clear = menu_item(&rt, "history-retention", "Clear all history…");
-    tap(&mut rt, &clear);
+    // Clear all history is General › History's, and its button only asks;
+    // Cancel keeps everything, and only the confirmation clears.
+    tap(&mut rt, "nav-general");
+    tap(&mut rt, "history-clear");
     assert!(rt.state.history.clear_armed);
     assert_eq!(rt.state.history.entries.len(), 2);
-    assert!(rt.find("history-retention-field-trigger").is_none());
+    assert!(rt.find("history-clear").is_none());
     tap(&mut rt, "history-cancel-clear");
     assert!(!rt.state.history.clear_armed);
     assert_eq!(rt.state.history.entries.len(), 2);
-    tap(&mut rt, "history-retention-field-trigger");
-    tap(&mut rt, &clear);
+    // Leaving General answers it too.
+    tap(&mut rt, "history-clear");
+    tap(&mut rt, "nav-output");
+    tap(&mut rt, "nav-general");
+    assert!(!rt.state.history.clear_armed);
+    tap(&mut rt, "history-clear");
     tap(&mut rt, "history-confirm-clear");
     assert!(rt.state.history.entries.is_empty());
 }
@@ -1522,19 +1554,17 @@ fn history_clear_removes_a_usage_rollup_with_no_entries() {
     )
     .unwrap();
     let check = history.clone();
-    let mut rt = runtime("history-empty", true, PANE_SIZE);
+    let mut rt = runtime("history-empty", true, TALL_SIZE);
     rt.state.history = history::HistoryPane::shared(Some(history));
     rt.state
         .history
         .reload(rt.state.settings.labs.history_stats);
-    rt.state.pane = Pane::History;
+    rt.state.pane = Pane::General;
     rt.invalidate();
     settle(&mut rt);
     assert!(check.has_usage(), "the rollup exists with no entries");
 
-    tap(&mut rt, "history-retention-field-trigger");
-    let clear = menu_item(&rt, "history-retention", "Clear all history…");
-    tap(&mut rt, &clear);
+    tap(&mut rt, "history-clear");
     assert!(rt.state.history.clear_armed);
     tap(&mut rt, "history-confirm-clear");
     assert!(!check.has_usage(), "Clear all deleted the rollup");
@@ -1591,15 +1621,7 @@ fn history_delete_confirmation_stops_when_the_pane_moves_on() {
             .iter()
             .any(|entry| entry.id == first)
     );
-    // Clear all history… answers it, then asks for its own confirmation.
     tap(&mut rt, &format!("history-entry{first}"));
-    tap(&mut rt, "history-delete");
-    tap(&mut rt, "history-retention-field-trigger");
-    let clear = menu_item(&rt, "history-retention", "Clear all history…");
-    tap(&mut rt, &clear);
-    assert!(rt.state.history.delete_armed.is_none());
-    assert!(rt.find("history-confirm-delete").is_none());
-    tap(&mut rt, "history-cancel-clear");
     // Leaving History answers it too.
     tap(&mut rt, "history-delete");
     tap(&mut rt, "nav-output");
@@ -2318,25 +2340,23 @@ fn history_command_click_deselects_the_only_selected_row() {
 }
 
 #[test]
-fn history_menu_sets_retention_and_keep_recordings() {
-    let mut rt = runtime("history-menu", true, PANE_SIZE);
-    let shown = texts(&rt);
-    assert!(shown.iter().any(|text| text == "Kept 7 days"));
-    let day = menu_item(&rt, "history-retention", "24 hours");
-    tap(&mut rt, &day);
-    assert_eq!(
-        rt.state.settings.history_retention,
-        crate::history::HistoryRetention::Day
-    );
-    assert!(texts(&rt).iter().any(|text| text == "Kept 24 hours"));
-    tap(&mut rt, "history-retention-field-trigger");
-    let audio = menu_item(&rt, "history-retention", "Keep audio too");
-    tap(&mut rt, &audio);
+fn general_sets_history_retention_and_keep_recordings() {
+    use crate::history::HistoryRetention;
+    let mut rt = runtime("history", true, TALL_SIZE);
+    tap(&mut rt, "nav-general");
+    assert!(rt.find("history-retention-field-trigger").is_none());
+    let index = |retention: HistoryRetention| {
+        HistoryRetention::ALL
+            .iter()
+            .position(|choice| *choice == retention)
+            .unwrap()
+    };
+    pick(&mut rt, "history-retention", index(HistoryRetention::Day));
+    assert_eq!(rt.state.settings.history_retention, HistoryRetention::Day);
+    tap(&mut rt, "history-keep-audio");
     assert!(rt.state.settings.labs.keep_recordings);
-    tap(&mut rt, "history-retention-field-trigger");
-    let off = menu_item(&rt, "history-retention", "Off");
-    tap(&mut rt, &off);
-    assert!(texts(&rt).iter().any(|text| text == "History off"));
+    pick(&mut rt, "history-retention", index(HistoryRetention::Off));
+    assert!(rt.state.settings.history_retention.is_off());
 }
 
 /// The key of `menu`'s item labelled `label`.
@@ -2437,6 +2457,28 @@ fn a_rows_copy_leaves_the_selection() {
     assert_eq!(rt.state.history.selected, Some(2));
 }
 
+/// A long row title trims before the time's place, which the hover actions
+/// take, so the icons never paint over the words.
+#[test]
+fn a_long_row_title_ends_before_the_hover_actions() {
+    let rt = runtime("captures", true, PANE_SIZE);
+    let part = |key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.path.contains("capture4/") && e.key.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("capture4 has no {key}"))
+            .rect
+    };
+    let title = part("title");
+    let actions = part("hover");
+    assert!(
+        title[0] + title[2] <= actions[0],
+        "the title ends at {} but its hover actions start at {}",
+        title[0] + title[2],
+        actions[0]
+    );
+}
+
 /// A hovered row's Copy, pressed a point inside its right edge, copies
 /// rather than scrolling when the list overflows under the scroll bar. The
 /// row fill still reaches the search field's edge, so selection stays flush.
@@ -2530,17 +2572,17 @@ fn history_search_without_matches_says_so() {
         .reload(rt.state.settings.labs.history_stats);
     rt.invalidate();
     settle(&mut rt);
-    assert!(texts(&rt).iter().all(|text| text != "No dictations match."));
+    assert!(texts(&rt).iter().all(|text| text != "No dictations match"));
     tap(&mut rt, "history-search");
     rt.paste("zebra");
     settle(&mut rt);
     assert!(rt.state.history.entries.is_empty());
     let texts = texts(&rt);
-    assert!(texts.iter().any(|text| text == "No dictations match."));
+    assert!(texts.iter().any(|text| text == "No dictations match"));
     assert!(
         texts
             .iter()
-            .all(|text| text != "No dictations retained yet.")
+            .all(|text| text != "No dictations retained yet")
     );
     let _ = std::fs::remove_dir_all(&directory);
 }
@@ -3203,7 +3245,7 @@ fn language_always_sits_above_speech_model_and_switches_or_opens_the_picker() {
         .unwrap();
 
     // No Mandarin model installed: picking Mandarin opens the Mandarin picker
-    // with Qwen3-ASR 0.6B, SenseVoice Small, and Qwen3-ASR 1.7B ready to download.
+    // with Qwen3-ASR 0.6B and Qwen3-ASR 1.7B ready to download.
     pick(&mut rt, "transcription-language", mandarin);
     assert!(rt.state.is_modal(Modal::Picker));
     assert_eq!(
@@ -3211,7 +3253,7 @@ fn language_always_sits_above_speech_model_and_switches_or_opens_the_picker() {
         Some("Mandarin Chinese")
     );
     let shown = texts(&rt);
-    for expected in ["Qwen3-ASR 0.6B", "SenseVoice Small", "Qwen3-ASR 1.7B"] {
+    for expected in ["Qwen3-ASR 0.6B", "Qwen3-ASR 1.7B"] {
         assert!(
             shown.iter().any(|text| text == expected),
             "missing {expected} in {shown:?}"
@@ -3344,7 +3386,7 @@ fn the_language_menu_opens_on_its_chosen_language() {
     .position(|code| *code == "fr")
     .unwrap();
     let row = element(&rt, &format!("option{french}")).rect;
-    let list = element(&rt, "listbox").rect;
+    let list = listbox(&rt).rect;
     assert!(
         row[1] >= list[1] - 0.5 && row[1] + row[3] <= list[1] + list[3] + 0.5,
         "row {row:?} outside list {list:?}"
@@ -3525,7 +3567,7 @@ fn wheel_down(rt: &mut Runtime<Ui>, x: f32, y: f32, precise: bool) {
 /// row and in its sheet; Parakeet-based and prompt-reading models show none.
 #[test]
 fn the_vocabulary_row_says_when_the_model_ignores_the_list() {
-    let note = "Cohere Transcribe doesn't use these terms; rewriting and search still do";
+    let note = "Cohere Transcribe doesn't use these terms. Rewriting and search still do.";
     let shows_note = |rt: &Runtime<Ui>| texts(rt).iter().any(|text| text == note);
     let sheet_note = |rt: &Runtime<Ui>| {
         rt.elements()
@@ -3603,7 +3645,10 @@ fn the_sound_sets_sheet_plays_and_chooses_sets() {
 #[test]
 fn a_download_in_progress_can_be_cancelled() {
     let mut rt = runtime("picker-downloading", true, PANE_SIZE);
-    tap(&mut rt, "model1/action/cell/slot/preparing/cancel-model");
+    // The comparison columns follow the language's recommendations, so find
+    // the downloading model's cancel control rather than a fixed column.
+    let cancel = element(&rt, "preparing/cancel-model").path;
+    tap(&mut rt, &cancel);
     assert!(matches!(sent(&rt), [Request::CancelModel]));
 }
 
@@ -4187,7 +4232,21 @@ fn the_microphone_field_names_the_input_in_use() {
     assert_eq!(field(&mut rt).as_deref(), Some("System default, Alex Pods"));
     let texts = texts(&rt);
     assert!(texts.contains(&"not connected".to_owned()), "{texts:?}");
-    assert!(texts.contains(&"Shure MV7 isn't connected; using your Mac's input".to_owned()));
+    assert!(texts.contains(&"Shure MV7 isn't connected. Using your Mac's input.".to_owned()));
+}
+
+#[test]
+fn a_saved_microphone_that_still_opens_unlisted_stays_chosen() {
+    let mut rt = runtime("mac-microphone-missing", true, TALL_SIZE);
+    if let Ok(devices) = &mut rt.state.microphones {
+        devices.also_opens = vec!["Shure MV7".into()];
+    }
+    rt.invalidate();
+    settle(&mut rt);
+    assert_eq!(microphone_value(&mut rt).as_deref(), Some("Shure MV7"));
+    let texts = texts(&rt);
+    assert!(texts.contains(&"Shure MV7".to_owned()), "{texts:?}");
+    assert!(!texts.contains(&"not connected".to_owned()), "{texts:?}");
 }
 
 #[test]
@@ -4516,7 +4575,6 @@ fn goldens() {
     check_golden("vocabulary-budget", false, PANE_SIZE);
     check_golden("windows-labs", false, PANE_SIZE);
     check_golden("linux-labs", false, PANE_SIZE);
-    check_golden("history-menu", true, PANE_SIZE);
 }
 
 mod application_picker;

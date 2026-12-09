@@ -16,14 +16,16 @@ pub(super) enum Shortcut {
     SecondDictation,
     /// Labs › Model switch shortcut.
     ModelSwitch,
+    /// Labs › Meeting shortcut.
+    Meeting,
 }
 
 // `HeldKeys` keeps one bit per shortcut.
-const _: () = assert!(Shortcut::ALL.len() <= u8::BITS as usize);
+const _: () = assert!(Shortcut::ALL.len() <= u16::BITS as usize);
 
 impl Shortcut {
     /// Every shortcut, in declaration order: `index` is its place here.
-    pub(super) const ALL: [Self; 8] = [
+    pub(super) const ALL: [Self; 9] = [
         Self::Dictation,
         Self::PasteLast,
         Self::TypedText,
@@ -32,6 +34,7 @@ impl Shortcut {
         Self::TerminalPaste,
         Self::SecondDictation,
         Self::ModelSwitch,
+        Self::Meeting,
     ];
 
     pub(super) fn index(self) -> usize {
@@ -46,7 +49,11 @@ impl Shortcut {
             Self::RawDictation => Some(DictationFlavour::Raw),
             Self::TerminalPaste => Some(DictationFlavour::TerminalPaste),
             Self::SecondDictation => Some(DictationFlavour::Second),
-            Self::PasteLast | Self::TypedText | Self::Capture | Self::ModelSwitch => None,
+            Self::PasteLast
+            | Self::TypedText
+            | Self::Capture
+            | Self::ModelSwitch
+            | Self::Meeting => None,
         }
     }
 
@@ -71,6 +78,7 @@ impl Shortcut {
             Self::TerminalPaste => ("terminal-paste", "Terminal paste shortcut"),
             Self::SecondDictation => ("second-dictation", "Second dictation shortcut"),
             Self::ModelSwitch => ("model-switch", "Model switch shortcut"),
+            Self::Meeting => ("meeting", "Meeting shortcut"),
         }
     }
 }

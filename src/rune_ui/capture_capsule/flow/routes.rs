@@ -21,11 +21,18 @@ pub(super) fn short(name: &str) -> String {
 pub(super) fn refine(
     mut routed: Routed,
     route: Route,
-    _now: f64,
+    now: f64,
     suggest: bool,
     arrows: Option<Open>,
 ) -> Routed {
     let resolving = matches!(routed.route, Route::ResolvingRule { .. });
+    // A guess that refines into a rule starts a fresh router hold (and, once
+    // it goes, a fresh Undo window): its countdown begins now, not when the
+    // guess first arrived.
+    let was_rule = matches!(
+        routed.route,
+        Route::Rule { .. } | Route::ResolvingRule { .. }
+    );
     // Sessions to arrow through arrive for the first time: a list that was
     // folded, or one already showing, is left as it is.
     let listless = sections(&routed.route) == (&[][..], &[][..]);
@@ -36,6 +43,14 @@ pub(super) fn refine(
             .map(|d| d.session.clone())
     });
     routed.route = keep_rows(&routed.route, route);
+    if !was_rule
+        && matches!(
+            routed.route,
+            Route::Rule { .. } | Route::ResolvingRule { .. }
+        )
+    {
+        routed.at = now;
+    }
     if resolving && suggest && matches!(routed.route, Route::Guess { .. }) {
         routed.open = Some(Open::suggesting());
     }
@@ -268,9 +283,9 @@ mod tests {
                 site: None,
                 by: AutoSendBy::Rule,
             }),
-            2.0,
+            send_hold_s() / 2.0,
         );
-        let Pres::Done(done) = flow.pres(2.0) else {
+        let Pres::Done(done) = flow.pres(send_hold_s() / 2.0) else {
             panic!("missing capsule");
         };
         assert_eq!(done.countdown, Some(send_hold_s()));

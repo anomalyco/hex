@@ -52,33 +52,48 @@ internal class SpaceGesture(private val start: Float, private val step: Float, p
 /** Moves the cursor whole characters (grapheme clusters, so 👍🏽 is one) from where a slide began: left
  * from the selection's start, right from its end. Without a known position, or in a password field
  * whose text it shouldn't read, it steps with arrow keys instead. */
-internal class CursorSlide(private val target: KeyboardTextTarget, private val start: Int, private val end: Int, readable: Boolean) {
+internal class CursorSlide(private val target: KeyboardTextTarget, start: Int, end: Int, readable: Boolean) {
     private val window = 2000
     private val left: IntArray
     private val right: IntArray
     private val arrows = !readable || start < 0 || end < 0
+    private val originStart: Int
+    private val originEnd: Int
     private var at = 0
 
     init {
-        left = if (arrows) IntArray(0) else boundaries(target.before(window).orEmpty(), backwards = true)
-        right = if (arrows) IntArray(0) else boundaries(target.after(window).orEmpty(), backwards = false)
+        val beforeText = if (arrows) "" else target.before(window).orEmpty()
+        val afterText = if (arrows) "" else target.after(window).orEmpty()
+        originStart = if (arrows) 0 else maxOf(start, beforeText.length)
+        originEnd = if (arrows) 0 else maxOf(end, originStart)
+        left = if (arrows) IntArray(0) else boundaries(beforeText, backwards = true)
+        right = if (arrows) IntArray(0) else boundaries(afterText, backwards = false)
     }
 
-    fun moveTo(characters: Int) {
+    /** Moves to [characters] from the origin; true when the cursor moved (false at the text's start or end, or
+     * already there). With arrow keys the text's ends can't be read, so any step counts as a move. */
+    fun moveTo(characters: Int): Boolean {
         if (arrows) {
+            if (characters == at) return false
             while (at > characters) { target.sendKey(KeyEvent.KEYCODE_DPAD_LEFT); at-- }
             while (at < characters) { target.sendKey(KeyEvent.KEYCODE_DPAD_RIGHT); at++ }
-            return
+            return true
         }
         val next = characters.coerceIn(-left.size, right.size)
-        if (next == at) return
+        if (next == at) return false
         at = next
-        val position = when {
-            next < 0 -> start - left[-next - 1]
-            next > 0 -> end + right[next - 1]
-            else -> if (start == end) start else return
+        when {
+            next < 0 -> {
+                val pos = (originStart - left[-next - 1]).coerceIn(0, originStart)
+                target.setSelection(pos, pos)
+            }
+            next > 0 -> {
+                val pos = originEnd + right[next - 1]
+                target.setSelection(pos, pos)
+            }
+            else -> target.setSelection(originStart, originEnd)
         }
-        target.setSelection(position, position)
+        return true
     }
 
     private companion object {

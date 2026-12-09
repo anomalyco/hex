@@ -30,9 +30,8 @@ keyboard on, with Parakeet on the Neural Engine in the keyboard's own process
 (`HEXKeyboard/KeyboardParakeet.swift`, below). With Full Access, the web view
 and its page load as the keyboard shows (unless memory is already short), without
 the microphone, so no orange dot shows until you dictate; the full keyboard's
-Hex key then starts capture as the finger lands, before the touch is a tap or
-a hold, and a slide to the style menu or a cancelled touch drops it with
-nothing transcribed (its orange dot shows for that moment). Until the first
+Hex key prepares only the page on touch-down. Capture starts when the tap or
+hold commits; sliding to the style menu never opens the microphone. Until the first
 real PCM audio buffer arrives, the keyboard shows a calm starting state
 (dim resting dots and a spinner in Done's spot, with ✕ active to cancel) and
 switches to active recording only once audio is flowing. iOS ends a keyboard that passes
@@ -54,18 +53,25 @@ Picking a duration on **Keep
 mic warm** starts an `AVAudioEngine` input session immediately so
 subsequent taps on **Dictate** record directly inside the keyboard with zero
 app switches; picking `Off` or tapping the header timer ends it. Unless
-chosen, it is `Off`, with the row hidden, where the keyboard dictates by
+chosen, it is `Off` where the keyboard dictates by
 itself (`KeyboardSelfDictation`: iOS 26, and the keyboard hasn't opened Hex
 for a dictation in the last 7 days, for any reason: the keyboard records its
 own (memory, a missing speech model) and Hex records
 every keyboard launch, since TestFlight build 129 showed keyboards that opened
 Hex for reasons they left no record of; a dictation the keyboard finishes by
 itself clears it), and `15m` elsewhere; worked out on each read, never
-stored. The row shows whenever a duration is in effect, and stays on the
-page once picked. Once on iOS 26, a stored `15m` (which tapping the old
+stored. The row is always visible in Settings › Dictation › Microphone. Once on iOS 26, a stored `15m` (which tapping the old
 default to warm the mic also stored) was taken for not chosen where the
 keyboard dictates by itself. A Dictate that opens Hex there brings the `15m`
 default back from that launch, so it warms as before 129.
+
+An explicitly saved non-Off duration also warms when Hex opens or returns to the
+foreground, once the model is ready and microphone access is already allowed.
+It never asks for permission automatically. An accepted in-app recording (at least
+0.30 s) carries over into that warm window; starting, cancelling or discarding a
+short cold recording does not. Turn off suppresses automatic warming until the
+next background-to-foreground visit; expiry and errors do not. The Warm Hex
+Keyboard Shortcut warms once without changing an Off preference.
 
 ## Styles (`TranscriptFormatter`, run by `DictationPipeline` wherever Hex dictates: the app, the keyboard's warm session and cold start, the Action Button, Control Center and in-keyboard dictation)
 
@@ -174,7 +180,7 @@ emoticon (":-)").
 name for @) and "at sign" become "@", and an address said around it joins
 up: "John at the rate Gmail dot com" becomes "john@gmail.com", "dot" turning
 into "." only inside the address (`SpokenCleanupRules.spokenSymbols`, run by
-`CleanupTagger.cleanIfEnabled` with Clean up what I say on or off, in the app
+`DictationPipeline.run` with Clean up what I say on or off, in the app
 and in-keyboard dictation). "at the rate" needs a domain after it, so "at the
 rate of 5%" and "at the rate we planned" stay; "at" alone is never touched.
 Apple's `SpeechTranscriber` glues the domain to the word before ("at the
@@ -192,17 +198,16 @@ between them, is written in digits: Apple's `SpeechTranscriber` writes
 1, 2, 3." "123" right after "test" or "testing" and ending its clause, which
 Parakeet and `DictationTranscriber` write for a quick "testing one two
 three", becomes "1, 2, 3" too (`SpokenCleanupRules.spokenCounts`, run by
-`CleanupTagger.cleanIfEnabled` before the tagger, with Clean up what I say on
+`DictationPipeline.run` before cleanup tagging, with Clean up what I say on
 or off). Other numbers stay ("Chapter one, two and three", "room 123", "test
-123 passed"). The tagger alone took a count in words for a self-correction
-("Test one two three" became "Test three."); `CleanupGuard` keeps it.
+123 passed").
 
 ## Numbers as digits (Settings › Dictation, on by default; English, every style but Verbatim)
 
 Numbers said in words are written in digits, as Apple's
 `SpeechTranscriber` writes them, so every engine reads the same
-(`SpokenNumbers`, run by `CleanupTagger.cleanIfEnabled` after Spoken counts and before
-the tagger, so the tagger never removes a number in digits outside a self-correction).
+(`SpokenNumbers`, run by `DictationPipeline.run` after Spoken counts and before
+cleanup tagging, so the tagger never removes a number in digits outside a paired self-correction).
 Parakeet V2 now and then writes a whole sentence in words ("The ratio is five point
 five.", "november twenty second"), mostly in a real voice: 53 of 80 test sentences in
 Ryan's cloned voice against 11 of 80 in macOS voices (macOS 27.2.1). It writes decimals ("5.5", "3.1.4", "1.2
@@ -329,8 +334,6 @@ were rewritten (7 of 336, "730." to "7.30."); words settle only at a pause. With
 results words came 2.7–3.5 s late, and `DictationTranscriber` rewrote 15% of them. The simulator has no speech models: in
 simulator builds only, `LiveTranscriptReplay` plays a recorded run (`live-replay.json` in
 the App Group, or the keyboard's own Library for an unsigned build) from the first audio.
-`ParakeetLiveTranscriber` (the audio so far again about once a second, a 20 s window) is
-written for when the speech model's own words should show, and not used yet.
 
 ## Apple Intelligence cleanup (Settings › Labs › Clean up with Apple Intelligence, iOS 26+)
 
@@ -377,10 +380,14 @@ follows on the keyboard, else the iPhone's first. Picking it never takes
 dictation away: until Ultra is ready, Hex and the keyboard dictate as they would
 with it off, and Hex switches to Ultra once it has loaded (a dictation in flight
 isn't interrupted). Picking it downloads
-FluidInference's Core ML build (632 MB, pinned to revision `95eaa59`, each file
-checked against its SHA-256 and resumed from its `.partial`) into Application
-Support, out of backups, beside that engine (`ParakeetUltraDownload`): home and the
-switch say "Downloading the multilingual model: 123.4 MB of 632.2 MB" with a bar. A
+FluidInference's Core ML build (`Repo.parakeetUltra`, 632 MB, each file streamed into
+`.partial` and resumed by byte range through FluidAudio `0.18.5`'s `ModelHub`) into the
+shared App Group (`SpeechModelStore.parakeetUltra`, `parakeet-ultra`), out of backups,
+beside that engine (`ParakeetUltraDownload`): home and the switch say "Downloading the
+multilingual model: 123.4 MB of 632.2 MB" with a bar. Earlier `0.15.5` installs at
+`parakeet-ultra-coreml-95eaa59` (in the App Group or the app's Application Support) are
+renamed in place at launch (`moveLegacyDownloads`), and `SpeechModelStore.availableParakeetUltra`
+lets the keyboard still load a complete `0.15.5` folder before Hex next opens. A
 dropped connection, or bytes that stop for 20 s, tries again by itself after 2, 4, 8,
 16, then 30 s, starting over whenever it got further; in the background it waits for
 Hex to come back to the front, which picks it up at once (and starts a fresh
@@ -391,10 +398,9 @@ more) runs beside the usual engine too, except where Parakeet V2 dictates and le
 no room for it (English before iOS 26), where Ultra takes V2's place for that load;
 later launches load it directly when Core ML has compiled it for this iOS. Picking English stops the download, then deletes it
 unless it is complete; a launch deletes a part-way leftover only when English reads as
-stored, never when the App Group can't be read (a launch before the first unlock). FluidAudio 0.15.5 has no
-`.ultra`, so `ParakeetUltraModel` loads the four models itself and hands
-FluidAudio v3 `AsrModels` (its own loader would replace a folder it can't load
-with v3's download). It is chosen only with 1.5 GB left to load it
+stored, never when the App Group can't be read (a launch before the first unlock). Both
+the host app (`AsrModels.load(version: .ultra)`) and the keyboard (`AsrModelVersion.ultra`
+with per-bundle cancellation checks) load it natively as `.ultra`. It is chosen only with 1.5 GB left to load it
 (`os_proc_available_memory`), and never again after a load that ended Hex
 (`ParakeetLoadGuard`, its own keys) until Try again beside the status, or English
 picked and Multilingual again. The keyboard dictates its languages itself, as it does English: with
@@ -452,17 +458,18 @@ first frame and launch work, off the main thread (the preprocessor on the CPU, t
 on the CPU and Neural Engine, one chunk at a time, never the GPU, which iOS gives a
 keyboard only in the background role), and keeps it while its process lives, until a
 memory warning. Its first load compiles it for the Neural Engine in the keyboard's own
-Caches (17 s for V2, 12 s for Ultra on an iPhone 17 Pro); a dictation never waits for
+Caches (17 s for V2, 12 s for Ultra on an iPhone 17 Pro on FluidAudio 0.15.5; re-measure on 0.18.5); a dictation never waits for
 that, and uses Apple's speech recognition exactly as with the switch off whenever
 the model isn't loaded, isn't on the Neural Engine (the keyboard's Neural Engine memory,
 else Core ML's compute plan before iOS 27), another transcription runs, the keyboard's
 memory limit (footprint plus `os_proc_available_memory`) is under 131 MB (V2 and Ultra
 alike: with the model loaded the keyboard records at up to 91 MB, and Ultra's
 transcription rose 9 MB in Hex's keyboard, V2's 16 MB), too little is
-left, the recording is longer than 90 s or there isn't room for it (FluidAudio holds the
-whole recording in memory, about 0.42 MB a second measured, counted at 0.5 MB on top of
-the 24 MB transcription headroom; Apple's speech recognition streams the file, so a long
-dictation goes there and arrives a little later), it hears nothing, or it fails
+left, the recording is longer than 90 s or there isn't room for it (`KeyboardPCMFile`
+downsamples capture chunks incrementally to a 16 kHz mono PCM16 WAV so transcription avoids
+48 kHz resample spikes and maps clips over 15 s in place, counted at 0.125 MB a second on
+top of the 24 MB transcription headroom; Apple's speech recognition streams longer files),
+it hears nothing, or it fails
 (`KeyboardParakeetBudget` has the measured numbers). Core ML keys what it compiled to the files themselves: a model downloaded
 again, or moved, compiles again, so the log calls a load "cold" by its time (5 s or
 more), and moving a legacy folder forgets the app's compile record for it
@@ -506,7 +513,8 @@ downloaded: Apple's speech recognition takes that dictation whatever the keyboar
 (build 147 said "Ready in the keyboard", which reads as Parakeet taking Hinglish). Each dictation logs
 its engine, the keyboard's limit, footprint before and at peak, load and transcription
 time to `keyboard-capture-probe.log`. Measured in Hex's keyboard on an iPhone 17 Pro
-(iOS 27.2, keyboard limit 177 MB) with the app force-quit: V2's first load 15.4 s, the
+(iOS 27.2, FluidAudio 0.15.5, keyboard limit 177 MB; re-measure on a physical iPhone on
+FluidAudio 0.18.5) with the app force-quit: V2's first load 15.4 s, the
 keyboard recording at 56 MB and peaking at 72 MB while V2 transcribed 9.4 s of audio in
 0.28 s (Apple's speech recognition, same clip: 0.34 s), with 468 MB on the Neural Engine
 outside the footprint. Twenty dictations in one keyboard process stayed on V2 with a
@@ -514,43 +522,26 @@ peak of 96 MB, ten hide-and-show cycles and a five-minute hide kept the process 
 model, a new process reloaded it in 0.3 s, and Ultra peaked at 66 MB (607 MB on the
 Neural Engine). A probe keyboard
 put 60 s of audio at 0.25–0.5 s; on the CPU, four chunks at once passed the limit
-there, so the keyboard never runs that. Linking FluidAudio into the keyboard grows its binary from
-5.9 to 12.6 MB and, with the switch off, its footprint at launch by about 0.2 MB
+there, so the keyboard never runs that. On 0.15.5, linking FluidAudio into the keyboard grew its binary from
+5.9 to 12.6 MB (`project.yml` passes `traits: []` on 0.18.5 so TTS, G2P, diarizer and
+`NemoTextProcessing` stay out) and, with the switch off, its footprint at launch by about 0.2 MB
 (writable data dyld fixes up), with no change to its first frame.
 
 ## Clean up what I say (Settings › Dictation › Clean up what I say)
 
-Off by
-default. For every style but `Verbatim`, Hex's dictation cleanup tagger
-labels each spoken word KEEP or DELETE on the iPhone and drops ums,
-repeats, and the words a spoken correction replaces ("3pm, actually 4pm"
-becomes "4pm"); a word goes only above P(DELETE) 0.98.
-`CleanupReconstruction`, a port of the tagger's `reconstruct.js`, then
-repairs the commas and capitals next to a deletion. It never adds,
-reorders, or changes words. The tagger only knows English (run on
-Spanish it dropped negations: "Te digo que no puedo ir" became "Te
-puedo ir"), so Spanish, German and Norwegian get word rules instead
-(`SpokenCleanupRules`): the language's hesitation sounds go (the
-styles' list below), a filler between commas goes ("este", "o sea"),
-and a correction marker set off by commas ("digo", "perdón", "no",
-"mejor dicho"; "nein", "ich meine"; "nei", "nei vent", "jeg mener")
-drops the words it replaces, counted back to the nearest earlier word
-that matches the repair's first word or is of its kind (a number,
-weekday, month, or today and tomorrow): "a las 3, digo, a las 4" becomes
-"a las 4". With no such word the sentence stays as said, and other
-languages stay as heard. It runs after transcription and learned fixes
-and custom vocabulary, before Apple Intelligence
-cleanup, translation, and formatting, in in-keyboard dictation and in the
-app. The tagger is a BERT L-4/H-512 token classifier fine-tuned from
-Google's Apache-2.0 `bert_uncased_L-4_H-512_A-8` on generated examples,
-shipped as an int8 Core ML model (28.5 MB) with its WordPiece vocabulary
-once, in `HEXKeyboard.appex` (`HEXKeyboard/CleanupTagger/`). The app loads
-it from there. `CleanupTokenizer` matches Hugging Face's `BertTokenizer`,
-including its Unicode 8.0 character classes. The model loads on the Neural
-Engine or CPU when a dictation starts recording with the experiment on,
-stays loaded, and is freed on a memory warning. Cleanup gets 150 ms; a
-timeout, an error, or a result with no words left keeps the transcript as
-heard.
+On by default. For every style but `Verbatim`, Spanish, German and Norwegian run
+deterministic word rules (`SpokenCleanupRules`) in both the app and `HEXKeyboard.appex`,
+while English dictations in the host app run Hex's schema-3 structural Span-CRF model
+(`CleanupTaggerV3.1`, `HEXMobile/CleanupV3/`, matching desktop's `GuardMode::Pure`).
+`HEXKeyboard.appex` ships no cleanup model weights and keeps full deterministic formatting
+(`spokenSymbols`, `spokenCounts`, `SpokenNumbers`, and non-English `SpokenCleanupRules`)
+inside `DictationPipeline.run`. In the host app, `CleanupV3ModelStore` downloads
+`HexCleanupTagger-3-macos.zip` (`model-cleanup-tagger-3`) on demand into
+`Application Support/models/cleanup-v3/`, compiles `CleanupTaggerV3.mlpackage` once per
+package content hash, loads on `.cpuOnly`, warms on a serial worker queue, unloads on memory
+warnings or when toggled off, and enforces pure safety invariants (`CleanupV3Safety`) plus
+post-tagger compound, email, 24-hour clock, and developer-token normalization within a
+350 ms–1,000 ms windowed budget while preserving every newline and paragraph break.
 
 ## Custom vocabulary (Settings › Dictation › Custom vocabulary)
 
@@ -626,13 +617,16 @@ learned fix for words a replacement already covers is left out. `madeBy.version`
 **Opening a file** (`.hexwords`, `docs/specs/hex-words.md`, code in `HEXShared/HexWords/`).
 Hex declares `anomaly.hex.words` (conforming to `public.json`, extension `hexwords`, MIME type
 `application/vnd.anomaly.hex-words+json`) and owns it as a document type that is copied in
-(`LSSupportsOpeningDocumentsInPlace` NO), so AirDrop, Files and Open in Hex all arrive in
+(`LSSupportsOpeningDocumentsInPlace` NO), so AirDrop, Files and Open in Hex arrive in
 `onOpenURL` as a copy iOS makes in Hex's container (`Documents/Inbox`, or `tmp/<bundle id>-Inbox`
-on iOS 27); Open a words file… arrives the same way.
-`HexInbox` copies the file to a private temporary folder under a name Hex picks, reads it there
-(the spec's check pass, then `JSONSerialization`), shows the review sheet over whatever is on
-screen and deletes both copies when the sheet closes: after Add, Cancel or a refusal (a launch
-also clears copies a sheet never got to delete; Inbox copies only once an hour old). It logs
+on iOS 27). **Open a words file…** (`WordsFilePage`'s `.fileImporter`) instead hands Hex a
+security-scoped URL in place, including from remote File Providers such as Tailscale Taildrive
+or iCloud Drive: `HexInbox` coordinates reading it off `@MainActor` with `NSFileCoordinator`
+while holding the security scope, checks the 8 MB limit and copies the coordinated URL into its
+private temporary folder inside the accessor, reads it there, and presents the sheet back on
+`@MainActor`. Local Inbox copies delete both copies when the sheet closes (after Add, Cancel or
+a refusal), while in-place picker URLs delete only Hex's temporary copy (a launch also clears
+copies a sheet never got to delete; Inbox copies only once an hour old). It logs
 counts and reasons only. A refused file shows one sentence and Done, and so does one that can't
 be opened at all ("Hex couldn’t open that file."). Otherwise the sheet
 (`HexWordsReviewSheet`) shows the file's claimed maker, a Vocabulary and a Word replacements
@@ -1005,9 +999,10 @@ app, a warm session and the Action Button each kept 59.8 s.
   notification on a phone, with the ringer on and on silent, is unverified.
 - Phone/FaceTime/Siri audio interruptions finalize captures `>= 300 ms` so
   spoken words are not lost, cancel shorter taps cleanly out of `Listening`,
-  and resume warm keepalive when iOS signals `.shouldResume`. Hex's own
+  and resume warm keepalive when iOS signals `.shouldResume` (or iOS 27’s
+  `resumptionRecommendationNotification`). Hex's own
   recording (the app, a warm session's keepalive and captures) is
-  `playAndRecord` with `mixWithOthers` and A2DP output, never `duckOthers`,
+  `playAndRecord` with `mixWithOthers` and A2DP output by default,
   so it doesn't interrupt another app's video or music, and ending a session
   deactivates with `notifyOthersOnDeactivation`. It sets no preferred sample
   rate: `playAndRecord` runs the microphone and the output at one rate, and
@@ -1023,11 +1018,19 @@ app, a warm session and the Action Button each kept 59.8 s.
   the iPhone's hears the speakers and the road), else the iPhone's, so AirPods
   and other Bluetooth headphones keep playing at full quality and nothing
   waits for call audio; **iPhone** always the built-in one; **Bluetooth** also
-  Bluetooth hands-free microphones (AirPods, Bluetooth car kits, which iOS
-  can't tell from headphones), in call audio (8–16 kHz) and still mixing. Only
-  Bluetooth adds `allowBluetoothHFP`, and the input is always set
-  explicitly. The warm keepalive stays on the iPhone's microphone whatever the
-  choice, so a warm session never holds a car or headset in call audio between
+  Bluetooth microphones (AirPods, Bluetooth car kits, which iOS can't tell from
+  headphones) while still mixing. On iOS 26+ without Voice Isolation, Bluetooth
+  records in `.default` mode with `bluetoothHighQualityRecording` alongside
+  `allowBluetoothHFP` (and `setPrefersNoInterruptionsFromSystemAlerts(true)`,
+  reset on teardown), so supported AirPods capture full-bandwidth bidirectional
+  audio and other headsets or car kits fall back to HFP call audio (8–16 kHz);
+  Voice Isolation keeps `.voiceChat`. Only Bluetooth adds `allowBluetoothHFP`,
+  and the input is always set explicitly. The warm keepalive stays on the
+  iPhone's microphone whatever the
+  choice and uses `.measurement`, even with Voice Isolation on. Leaving a
+  voice-chat or Bluetooth capture deactivates with `notifyOthersOnDeactivation`
+  before restarting keepalive. A background `cannotInterruptOthers` category
+  transition falls back to plain mixing on the built-in microphone. Thus a warm session never holds a car or headset in call audio between
   dictations; a dictation moves to its input as it starts (a Bluetooth
   headset's call link can take 0.5–2 s, unmeasured here). The setting replaced
   Always use iPhone microphone: left on it reads as Automatic, turned off as
@@ -1037,9 +1040,12 @@ app, a warm session and the Action Button each kept 59.8 s.
   headphones play over A2DP. Its capture session (`playAndRecord`,
   `videoChat`, no `mixWithOthers`) no app can change: other apps' video and
   music pause while it records and WebKit ends it without telling them, so
-  once it has ended the keyboard activates and deactivates its own session with
-  `notifyOthersOnDeactivation` (`InterruptedAudio`), for players that resume
-  on `.shouldResume`. Unverified on an iPhone: the simulator has no audio
+  after track teardown the keyboard pulses its own playback session with
+  `notifyOthersOnDeactivation` (`InterruptedAudio`). If audio is still playing,
+  the pulse mixes, so unducking never pauses it. If it stopped, the pulse is
+  non-mixable, for players that honor resume notifications. Done retains the
+  final buffer; cancellation and hide skip it. Cleanup follows `.stopped` with
+  a 150 ms GPU settle (300 ms teardown fallback); hide uses a 60 ms fast path. Unverified on an iPhone: the simulator has no audio
   interruptions.
 
 ## Action Button, Control Center, Back Tap & Live Activity
@@ -1054,3 +1060,46 @@ app, a warm session and the Action Button each kept 59.8 s.
   can't leave it behind (`LiveActivityCoordinator`). Every end also ends any
   other Hex activity, and launch, returning to Hex, and ending the warm
   session (Keep mic warm › Off) end any no dictation owns.
+
+### Keep mic warm and other audio
+
+Settings › Dictation › Microphone always offers **Keep mic warm**: Off, 5m, 15m,
+or 1h. The iOS 26+ default stays **Off**. With it off, in-keyboard WebKit capture
+can pause music, and resumption depends on the player. With it on, keyboard
+requests go through Hex’s mixing app session, keeping music playing with
+Automatic or iPhone microphone. iOS shows its orange microphone indicator for
+the entire warm window. This setting is available only in Settings.
+
+### Labs › Dictation › While dictating
+
+**Do nothing** (default), **Lower audio**, and **Pause media** match desktop Hex.
+The App Group stores `experiments.whileDictating`; an absent or unknown value
+means Do nothing without writing a default. Simulator launch argument:
+`--experiment-while-dictating do-nothing|lower-audio|pause-media`.
+
+Active app and system-intent captures (including background Action Button and
+Control Center) apply the choice in HEXMobile. For a background keyboard capture,
+Lower audio instead uses the foreground keyboard's `.playback` / `.default` session
+with `mixWithOthers` and `duckOthers`, leaving the app's warm recording session
+unchanged. It never interrupts spoken audio. The app reports its own ducking in
+the snapshot so the keyboard cannot double-duck. Pause media stays in HEXMobile;
+a non-mixable keyboard session would interrupt the app's recorder. iOS chooses
+the attenuation, and each player decides whether to resume.
+
+Idle keepalive always mixes, with neither ducking nor Voice Isolation. Stop,
+cancel, failure and interruption release app-owned attenuation with `notifyOthersOnDeactivation`
+before keepalive restarts; interruption waits until the call ends. If background
+reactivation fails, the warm session becomes cold after audio has been released.
+If iOS refuses a background interrupting capture transition with
+`cannotInterruptOthers` (`!int`, 560557684), capture falls back to plain mixing
+on the iPhone microphone. The preference is not changed.
+
+The keyboard releases its assertion on stop, cancel, hide, retirement, loss of
+Full Access, interruption, media-services reset or host suspension, with a 65 s
+watchdog if a snapshot is missed. Unchanged snapshots do no audio-session work.
+Cold WebKit capture never ducks and may still pause media regardless of this
+setting. There is no “Only on speakers” control.
+
+The foreground-keyboard mechanism was demonstrated on a physical iPhone (iOS 27).
+CarPlay, spoken-audio players, Bluetooth routes and suspension during capture
+still need physical-device verification of this implementation.

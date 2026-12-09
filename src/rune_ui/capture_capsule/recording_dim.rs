@@ -98,6 +98,9 @@ impl DimState {
 
     /// Fades out, then hides.
     fn close(&mut self, tx: &mut Tx) {
+        if !self.shown && !self.opening && !self.on {
+            return;
+        }
         self.opening = false;
         if self.on {
             self.on = false;
@@ -108,6 +111,11 @@ impl DimState {
 }
 
 fn poll(s: &mut DimState, now: f64, tx: &mut Tx) -> bool {
+    // Unused display slots must never enter the exit fade: that would show
+    // a transparent full-screen window just to hide it again.
+    if !s.shown && !s.opening && !s.on {
+        return false;
+    }
     let mut changed = false;
     if s.opening && s.shown {
         // The hidden pose is on screen: fade in from it.
@@ -164,7 +172,13 @@ pub(crate) fn view(s: &DimState, cx: &mut Cx<DimState>) -> El {
             .size(w, h)
             .opacity(if s.on { 1.0 } else { 0.0 })
             .opacity_motion(FADE)
-            .child(picker::dim(p, s.kind, [x - dx, y - dy, tw, th], false)),
+            .child(picker::dim(
+                p,
+                s.kind,
+                [x - dx, y - dy, tw, th],
+                false,
+                picker::unified::Look::Classic,
+            )),
     )
 }
 
@@ -196,6 +210,8 @@ impl RecordingDim {
                     .release_gpu_when_hidden()
                     .poll(poll)
                     .on_created(move |c| {
+                        #[cfg(target_os = "windows")]
+                        crate::windows::full_screen::mark_overlay("Hex recording dim");
                         if let Some(window) = c.window_number {
                             crate::capture_host::exclude_window(
                                 crate::capture_host::OwnWindow::Dim(n),
@@ -243,5 +259,23 @@ impl RecordingDim {
         for overlay in &self.overlays {
             overlay.set_exclude_from_capture(!shown);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unused_display_slots_never_enter_an_exit_fade() {
+        for _ in 0..DIM_WINDOWS {
+            let mut s = DimState::new();
+            let mut tx = Tx::default();
+            s.close(&mut tx);
+            assert!(!poll(&mut s, 0.0, &mut tx));
+            assert!(!s.shown);
+            assert_eq!(s.off_since, None);
+        }
+        eprintln!("METRIC overlay.unused_dim_slots checked={DIM_WINDOWS} shown=0");
     }
 }

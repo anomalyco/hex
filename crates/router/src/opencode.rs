@@ -100,15 +100,35 @@ pub fn on_path(name: &str) -> Option<PathBuf> {
     })
 }
 
-/// The Mac whose OpenCode server holds Kit's sessions when it isn't this one: an SSH host from
-/// the host's [`RouterConfig::agent_host`](crate::RouterConfig).
+/// The SSH host whose OpenCode server holds sessions when it isn't this computer:
+/// `HEX_AGENT_HOST` (or silent fallback `SCRAWL_AGENT_HOST`) in live runs, else
+/// [`RouterConfig::agent_host`](crate::RouterConfig).
 pub fn agent_host() -> Option<String> {
+    #[cfg(not(test))]
+    if crate::env::get().live
+        && let Some(host) = crate::config::env_agent_host()
+    {
+        return Some(host);
+    }
     crate::env::get().config.agent_host().map(str::to_owned)
+}
+
+fn configured_agent_opencode() -> Option<String> {
+    #[cfg(not(test))]
+    if crate::env::get().live
+        && let Some(opencode) = crate::config::env_agent_opencode()
+    {
+        return Some(opencode);
+    }
+    crate::env::get()
+        .config
+        .configured_agent_opencode()
+        .map(str::to_owned)
 }
 
 /// The `opencode` command to run on the agent host (`agentOpencode`, default `opencode`).
 fn agent_opencode() -> String {
-    crate::env::get().config.agent_opencode().to_owned()
+    configured_agent_opencode().unwrap_or_else(|| "opencode".to_owned())
 }
 
 pub fn shell_quote(text: &str) -> String {
@@ -137,6 +157,11 @@ pub fn ssh(host: &str) -> Command {
         return command;
     }
     let mut command = Command::new(system_tool("ssh"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
     remote::reuse_connection(&mut command);
     command.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=8", host]);
     command
@@ -165,6 +190,11 @@ pub const SLIM_ZIP_TEMP_SUFFIX: &str = ".slim.zip.tmp";
 /// follows.
 fn light_files_tar(parent: &Path, name: &std::ffi::OsStr) -> Command {
     let mut tar = Command::new(system_tool("tar"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        tar.creation_flags(0x0800_0000);
+    }
     tar.arg("-C")
         .arg(parent)
         .args([
@@ -218,13 +248,19 @@ pub fn sync_bundle_to(host: &str, bundle_dir: &Path) -> Result<()> {
     } else {
         format!(" && touch {bundle_q}/{MEDIA_PENDING}")
     };
-    let output = ssh(host)
-        .arg(format!(
-            "mkdir -p {parent_q} && tar -C {parent_q} -xf -{mark_pending}"
-        ))
-        .stdin(tar.stdout.take().context("No tar output")?)
-        .output()
-        .context("Could not start ssh")?;
+    let mut ssh_cmd = ssh(host);
+    ssh_cmd.arg(format!(
+        "mkdir -p {parent_q} && tar -C {parent_q} -xf -{mark_pending}"
+    ));
+    let tar_out = tar.stdout.take().context("No tar output")?;
+    let output = match remote::bounded_stream(&mut ssh_cmd, tar_out, SYNC_LIGHT_TIMEOUT) {
+        Ok(output) => output,
+        Err(err) => {
+            let _ = tar.kill();
+            let _ = tar.wait();
+            return Err(err);
+        }
+    };
     let _ = tar.wait();
     ensure!(
         output.status.success(),
@@ -253,7 +289,13 @@ pub fn sync_bundle_to(host: &str, bundle_dir: &Path) -> Result<()> {
         let _ = fs::write(&sending, host);
         crate::env::spawn(move || {
             let _done = RemoveOnDrop(sending);
-            let Ok(mut bg_tar) = Command::new(system_tool("tar"))
+            let mut bg_tar_cmd = Command::new(system_tool("tar"));
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                bg_tar_cmd.creation_flags(0x0800_0000);
+            }
+            let Ok(mut bg_tar) = bg_tar_cmd
                 .arg("-C")
                 .arg(&parent_owned)
                 .arg("-cf")
@@ -266,12 +308,11 @@ pub fn sync_bundle_to(host: &str, bundle_dir: &Path) -> Result<()> {
                 return;
             };
             if let Some(stdout) = bg_tar.stdout.take() {
-                let _ = ssh(&host_owned)
-                    .arg(remote)
-                    .stdin(stdout)
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
+                let mut ssh_cmd = ssh(&host_owned);
+                ssh_cmd.arg(remote);
+                if remote::bounded_stream(&mut ssh_cmd, stdout, SYNC_HEAVY_TIMEOUT).is_err() {
+                    let _ = bg_tar.kill();
+                }
             }
             let _ = bg_tar.wait();
         });
@@ -303,8 +344,12 @@ fn opencode_api_within(
         let body = data.map(serde_json::to_vec).transpose()?;
         return local_request(&method.to_ascii_uppercase(), path, body.as_deref(), timeout);
     };
+    let payload = data.map(serde_json::to_vec).transpose()?;
+    let large_payload = payload
+        .as_ref()
+        .is_some_and(|bytes| bytes.len() > 32 * 1024);
     let started = std::time::Instant::now();
-    if crate::env::get().config.agent_opencode.is_none() {
+    if configured_agent_opencode().is_none() || large_payload {
         match remote::request(&host, method, path, data, timeout) {
             Err(error) if error.is::<remote::MissingClient>() => {}
             result => return result,
@@ -312,24 +357,24 @@ fn opencode_api_within(
     }
     let timeout = timeout.saturating_sub(started.elapsed());
     ensure!(!timeout.is_zero(), "Agent host request timed out");
-    let command = {
-        let mut remote = format!(
-            "PATH=\"$HOME/bin:$HOME/.opencode/bin:/opt/homebrew/bin:$PATH\" {} api {} {}",
+    let mut command = ssh(&host);
+    let remote = if payload.is_some() {
+        format!(
+            "PATH=\"$HOME/bin:$HOME/.opencode/bin:/opt/homebrew/bin:$PATH\"; body=$(cat); exec {} api {} {} --data \"$body\"",
             agent_opencode(),
             shell_quote(method),
             shell_quote(path)
-        );
-        if let Some(data) = data {
-            remote.push_str(&format!(
-                " --data {}",
-                shell_quote(&serde_json::to_string(data)?)
-            ));
-        }
-        let mut command = ssh(&host);
-        command.arg(remote);
-        command
+        )
+    } else {
+        format!(
+            "PATH=\"$HOME/bin:$HOME/.opencode/bin:/opt/homebrew/bin:$PATH\" exec {} api {} {}",
+            agent_opencode(),
+            shell_quote(method),
+            shell_quote(path)
+        )
     };
-    let output = bounded_output(command, timeout)?;
+    command.arg(remote);
+    let output = remote::bounded_input(&mut command, payload, timeout)?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let message = format!("OpenCode API failed: {}", stderr.trim());
@@ -349,11 +394,11 @@ fn opencode_api_within(
 
 /// How long a request to the local service may take (a prompt with inline images included).
 const SERVICE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+const SYNC_LIGHT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const SYNC_HEAVY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// How much of the agent host's `opencode api` stderr is kept; the rest is read and dropped.
 const CLI_STDERR_LIMIT: u64 = 64 * 1024;
-
-use remote::bounded_output;
 pub(crate) mod remote;
 #[cfg(all(test, unix))]
 mod remote_fixture;
@@ -953,7 +998,7 @@ pub fn send_bundle(bundle_dir: &Path, session: &str) -> Result<Posted> {
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
         "Invalid OpenCode session ID"
     );
-    if let Some(host) = agent_host().filter(|_| crate::env::get().config.agent_opencode.is_some()) {
+    if let Some(host) = agent_host().filter(|_| configured_agent_opencode().is_some()) {
         let started = std::time::Instant::now();
         sync_bundle_to(&host, &directory)?;
         crate::env::log(format!(
@@ -966,23 +1011,25 @@ pub fn send_bundle(bundle_dir: &Path, session: &str) -> Result<Posted> {
     // A capture with no screen (`no_screen`) sends its words alone: its sheet is blank.
     let files = if bundle.keyframes.is_empty() {
         Vec::new()
-    } else if agent_host().is_some() && crate::env::get().config.agent_opencode.is_some() {
+    } else if agent_host().is_some() && configured_agent_opencode().is_some() {
         vec![serde_json::json!({
             "uri": file_uri(&directory.join(&bundle.contact_sheet)),
-            "name": "contact-sheet.png",
-            "description": "Scrawl contact sheet: the capture's keyframes in order",
+            "name": bundle.contact_sheet,
+            "mime": bundle.contact_sheet_mime(),
+            "description": "Hex contact sheet: the capture's keyframes in order",
         })]
     } else {
         inline_contact_sheet(&directory, &bundle)
     };
     let attached = if files.is_empty() {
-        "No images."
+        "No images.".to_owned()
     } else {
-        "Attached: the contact sheet (every keyframe in order). Full-size keyframes are in frames/ and frames-full/ in that folder if you need a closer look."
+        format!(
+            "Attached: {} (every keyframe in order). Keyframes are in frames/ in that folder if you need a closer look.",
+            bundle.contact_sheet
+        )
     };
-    let availability = if agent_host().is_some()
-        && crate::env::get().config.agent_opencode.is_none()
-    {
+    let availability = if agent_host().is_some() && configured_agent_opencode().is_none() {
         " Folder files are copied in the background and may not have arrived yet; the attached image is ready now."
     } else {
         ""
@@ -998,6 +1045,7 @@ pub fn send_bundle(bundle_dir: &Path, session: &str) -> Result<Posted> {
     } else {
         directory.display().to_string()
     };
+    let summary = header_folder_as(&summary, &directory.display().to_string(), &recorded);
     let text = format!(
         "{}\n\n{attached}{availability}\nRecorded at {}.\nThis capture is {} ms long.",
         summary.trim_end(),
@@ -1005,7 +1053,7 @@ pub fn send_bundle(bundle_dir: &Path, session: &str) -> Result<Posted> {
         bundle.duration_ms,
     );
     let posted = post_prompt(session, serde_json::json!({ "text": text, "files": files }))?;
-    if let Some(host) = agent_host().filter(|_| crate::env::get().config.agent_opencode.is_none()) {
+    if let Some(host) = agent_host().filter(|_| configured_agent_opencode().is_none()) {
         crate::env::spawn(move || {
             let started = std::time::Instant::now();
             let result = sync_bundle_to(&host, &directory);
@@ -1017,6 +1065,24 @@ pub fn send_bundle(bundle_dir: &Path, session: &str) -> Result<Posted> {
         });
     }
     Ok(posted)
+}
+
+/// `summary` with its `[hex-annotate … · <folder>]` header naming `seen` instead of `host`,
+/// so an agent reads the same openable folder in the header and the "Recorded at" line. A
+/// summary whose first line isn't that header passes through unchanged.
+pub fn header_folder_as(summary: &str, host: &str, seen: &str) -> String {
+    if host == seen {
+        return summary.to_owned();
+    }
+    let (first, rest) = summary.split_once('\n').unwrap_or((summary, ""));
+    let tail = format!(" · {host}]");
+    match first.strip_suffix(tail.as_str()) {
+        Some(head) if head.starts_with("[hex-annotate ") => {
+            let newline = if summary.contains('\n') { "\n" } else { "" };
+            format!("{head} · {seen}]{newline}{rest}")
+        }
+        _ => summary.to_owned(),
+    }
 }
 
 /// A `file://` URL for an absolute path, percent-encoding everything but unreserved
@@ -1052,9 +1118,9 @@ const MAX_INLINE_BYTES: usize = 12 << 20;
 /// The contact sheet as a `data:` URL, so an OpenCode server on another machine gets the
 /// picture without the bundle's folder. Unreadable or oversized, it is left out.
 fn inline_contact_sheet(directory: &Path, bundle: &ScrawlBundle) -> Vec<serde_json::Value> {
-    if bundle.contact_sheet.is_empty() {
+    let Some(mime) = bundle.contact_sheet_mime() else {
         return Vec::new();
-    }
+    };
     let Ok(bytes) = fs::read(directory.join(&bundle.contact_sheet)) else {
         return Vec::new();
     };
@@ -1063,9 +1129,10 @@ fn inline_contact_sheet(directory: &Path, bundle: &ScrawlBundle) -> Vec<serde_js
         return Vec::new();
     }
     vec![serde_json::json!({
-        "uri": format!("data:image/png;base64,{encoded}"),
-        "name": "contact-sheet.png",
-        "description": "Scrawl contact sheet: the capture's keyframes in order",
+        "uri": format!("data:{mime};base64,{encoded}"),
+        "name": bundle.contact_sheet,
+        "mime": mime,
+        "description": "Hex contact sheet: the capture's keyframes in order",
     })]
 }
 
@@ -1544,7 +1611,7 @@ mod session_lookup {
     fn agent_host_output_is_bounded() {
         let mut command = Command::new("/bin/sh");
         command.args(["-c", "head -c 200000 /dev/zero >&2; printf ok; exit 3"]);
-        let output = bounded_output(command, std::time::Duration::from_secs(2)).unwrap();
+        let output = remote::bounded_output(command, std::time::Duration::from_secs(2)).unwrap();
         assert_eq!(output.stdout, b"ok");
         assert_eq!(output.stderr.len() as u64, CLI_STDERR_LIMIT);
         assert_eq!(output.status.code(), Some(3));
@@ -1639,6 +1706,20 @@ mod host_transport {
     use crate::env::{self, Env, OpenCode, Reply};
 
     type Seen = Vec<(String, String, Option<Vec<u8>>)>;
+
+    #[test]
+    fn header_folder_is_renamed_only_in_the_header() {
+        let host = r"C:\Users\u\captures\a.hexannotation";
+        let seen = "/mnt/c/Users/u/captures/a.hexannotation";
+        let summary = format!("[hex-annotate 0:09 · App · {host}]\n- #1 (0:01) “see {host}”\n");
+        assert_eq!(
+            header_folder_as(&summary, host, seen),
+            format!("[hex-annotate 0:09 · App · {seen}]\n- #1 (0:01) “see {host}”\n")
+        );
+        assert_eq!(header_folder_as(&summary, host, host), summary);
+        let other = format!("Some notes · {host}]\n");
+        assert_eq!(header_folder_as(&other, host, seen), other);
+    }
 
     /// The real host's summary header names the capture folder on this machine.
     fn summary_with_windows_path(_bundle: &ScrawlBundle, directory: &Path) -> String {
@@ -1811,12 +1892,32 @@ mod host_transport {
             let text = sent["text"].as_str().unwrap();
             let expected = mapped.unwrap_or(&canonical);
             assert!(text.contains(expected), "{text}");
+            assert!(
+                text.starts_with(&format!("[hex-annotate · captured · {expected}]")),
+                "the summary header names the folder as the server sees it: {text}"
+            );
             if mapped.is_some() {
-                assert!(
-                    text.contains(&canonical),
-                    "the summary header keeps the Windows path: {text}"
-                );
+                assert!(!text.contains(&canonical), "{text}");
             }
+        }
+        std::fs::write(bundle.join("contact-sheet.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        let mut with_sheet: ScrawlBundle =
+            serde_json::from_slice(&std::fs::read(bundle.join("scrawl.json")).unwrap()).unwrap();
+        for (name, mime) in [
+            ("contact-sheet.png", "image/png"),
+            ("contact-sheet.webp", "image/webp"),
+        ] {
+            std::fs::write(bundle.join(name), b"image fixture").unwrap();
+            with_sheet.contact_sheet = name.into();
+            let files = inline_contact_sheet(&bundle, &with_sheet);
+            assert_eq!(files[0]["name"], name);
+            assert_eq!(files[0]["mime"], mime);
+            assert!(
+                files[0]["uri"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with(&format!("data:{mime};base64,"))
+            );
         }
         std::fs::remove_dir_all(root).unwrap();
     }

@@ -2,7 +2,7 @@
 //! long dictations.
 //!
 //! When a capture has no live stream (for example Unified English with Live
-//! Text off, or a non-streaming GGUF model), short dictations (<10 s) send
+//! Text off, or a non-streaming GGUF model), short dictations (<5 s) send
 //! nothing until release and take the single-clip offline path untouched. Once
 //! the speaker talks past the dictation minimum and pauses cleanly, each
 //! sealed chunk runs through the exact same offline whole-clip decoder on the
@@ -36,6 +36,8 @@ const MAX_IN_FLIGHT_CHUNKS: usize = 2;
 /// pauses at the start of a slice from biasing Unified English into
 /// unpunctuated output.
 const CHUNK_LEAD_IN_SAMPLES: usize = 1_600;
+/// Maximum quiet tail sent to the decoder (80 ms at 16 kHz).
+const CHUNK_TAIL_SAMPLES: usize = 1_280;
 
 /// One capture's background pause-chunk pre-encoder.
 ///
@@ -104,6 +106,7 @@ impl PauseChunks {
                 continue;
             }
             if self.in_flight.load(Ordering::Acquire) >= MAX_IN_FLIGHT_CHUNKS {
+                self.segmenter.set_piece_start(self.sealed_end);
                 continue;
             }
             let samples = recorded[self.sealed_end..cut].to_vec();
@@ -180,6 +183,7 @@ impl PauseChunks {
         (self.submitted > 0).then(|| PauseChunkFinish {
             session: self.id,
             sealed_end: self.sealed_end,
+            model: self.selection.model,
             cancel: self.cancel.clone(),
             screen_terms: self.heard.take().unwrap_or_default(),
         })
@@ -225,6 +229,7 @@ pub(crate) struct PreEncodeChunk {
 pub(crate) struct PauseChunkFinish {
     pub(super) session: u64,
     pub(super) sealed_end: usize,
+    model: crate::transcription::models::TranscriptionModelId,
     pub(super) cancel: CancelToken,
     /// Labs › Words on screen's terms the chunks were decoded with, so a join
     /// keeps a term's capital.
@@ -278,14 +283,16 @@ pub(super) fn handle_chunk(
         return;
     }
     let chunk_len = chunk.samples.len();
-    if !crate::transcription::gguf_session::chunk_may_hold_speech(&chunk.samples) {
+    let unheard = detector_heard_nothing(&chunk.samples);
+    if !worth_decoding(unheard, &chunk.samples) {
         entry.covered_samples += chunk_len;
         return;
     }
-    let samples = trim_leading_silence(chunk.samples);
+    let samples = trim_leading_silence(trim_trailing_silence(chunk.samples));
     let started = Instant::now();
     match run_chunk(&chunk.selection, samples, &chunk.cancel) {
         Ok(text) if !chunk.cancel.is_cancelled() => {
+            let text = drop_silence_phrase(unheard, text);
             let trimmed = text.trim();
             if !trimmed.is_empty() {
                 entry.texts.push(trimmed.to_string());
@@ -336,6 +343,43 @@ pub(super) fn take_usable(
     Ok(entry.texts)
 }
 
+/// Whether a pause chunk or the tail after the last one goes to the decoder.
+/// The speech detector alone misses short, soft last words ("they can't
+/// be", "way too token heavy") on a few hundred milliseconds of audio, and a
+/// skipped tail drops them from the dictation. Audio with any frame at
+/// speech level is decoded; only a piece that is quiet by both measures is
+/// skipped. `unheard` is [`detector_heard_nothing`] for the same samples.
+fn worth_decoding(unheard: bool, samples: &[f32]) -> bool {
+    !unheard || speech_level(samples)
+}
+
+/// Whether the speech detector ran and heard no speech in `samples`, so the
+/// piece reached the decoder only by its level ([`worth_decoding`]).
+fn detector_heard_nothing(samples: &[f32]) -> bool {
+    !crate::transcription::gguf_session::chunk_may_hold_speech(samples)
+}
+
+/// Drops the decode of a piece the detector heard nothing in when it is only
+/// a stock phrase Whisper invents for silence ("Thank you.", "Okay.", #3573),
+/// so a breath after the last word no longer appends one.
+fn drop_silence_phrase(unheard: bool, text: String) -> String {
+    if unheard && crate::transcription::subtitle_credits::is_silence_phrase(&text) {
+        String::new()
+    } else {
+        text
+    }
+}
+
+/// Whether any frame rises to speech over the piece's own noise floor.
+fn speech_level(samples: &[f32]) -> bool {
+    let mut frames = SpeechFrames::default();
+    samples
+        .as_chunks::<FRAME_SAMPLES>()
+        .0
+        .iter()
+        .any(|frame| frames.classify(frame).speech)
+}
+
 /// Trims excess leading silence before the first non-quiet frame down to
 /// [`CHUNK_LEAD_IN_SAMPLES`]. Leaves an all-quiet slice untouched so quiet
 /// microphones (#841) are never stripped.
@@ -353,6 +397,25 @@ pub(crate) fn trim_leading_silence(mut samples: Vec<f32>) -> Vec<f32> {
         if trim > 0 {
             samples.drain(..trim);
         }
+    }
+    samples
+}
+
+/// Caps only confirmed quiet tail frames; original sample coverage is counted
+/// before this trim, so the next chunk still starts at the pause midpoint.
+fn trim_trailing_silence(mut samples: Vec<f32>) -> Vec<f32> {
+    let frames = samples.as_chunks::<FRAME_SAMPLES>().0;
+    // A fixed whole-chunk floor cannot climb into continuous speech.
+    let floor = frames
+        .iter()
+        .map(|frame| SpeechFrames::level_db(frame))
+        .fold(f32::INFINITY, f32::min);
+    if let Some(index) = frames
+        .iter()
+        .rposition(|frame| !SpeechFrames::quiet_at(SpeechFrames::level_db(frame), floor))
+    {
+        let end = (index + 1) * FRAME_SAMPLES;
+        samples.truncate(samples.len().min(end + CHUNK_TAIL_SAMPLES));
     }
     samples
 }
@@ -376,6 +439,23 @@ pub(super) fn join_transcripts(prefix: Vec<String>, tail: &str, terms: &[String]
         pieces.push(piece);
     }
     crate::transcription::cjk_spacing::join_pieces(pieces.iter().map(String::as_str))
+}
+
+/// Whether any piece other than the dictation's last ends in a question
+/// mark. Each chunk is punctuated without the words after it, so a clause cut
+/// at a pause often gains a `?` that splits one sentence ("whether the backup
+/// finished? And then send me the log"); only a decode of the whole clip
+/// punctuates such a seam as one pass would. `tail_follows` is whether a
+/// decoded tail comes after the last prefix chunk.
+fn asks_before_a_seam(prefix: &[String], tail_follows: bool) -> bool {
+    let seams = if tail_follows {
+        prefix.len()
+    } else {
+        prefix.len().saturating_sub(1)
+    };
+    prefix[..seams]
+        .iter()
+        .any(|piece| super::pause_casing::asks_at_seam(piece))
 }
 
 #[cfg(target_os = "macos")]
@@ -453,7 +533,19 @@ impl Worker {
         let tail = clip[finish.sealed_end..].to_vec();
         let chunks = prefix.len();
         let tail_ms = tail.len() / 16;
-        if tail.is_empty() || !crate::transcription::gguf_session::chunk_may_hold_speech(&tail) {
+        let unheard = !tail.is_empty() && detector_heard_nothing(&tail);
+        let tail_skipped = tail.is_empty() || !worth_decoding(unheard, &tail);
+        if asks_before_a_seam(&prefix, !tail_skipped) {
+            // Counts only: the transcript is never logged.
+            tracing::info!(
+                session = finish.session,
+                chunks,
+                "a pause chunk ended in a question mark; transcribing the full clip"
+            );
+            self.offline(clip, offline, Source::Offline, started, job);
+            return;
+        }
+        if tail_skipped {
             let text = join_transcripts(prefix, "", &terms);
             let finish_ms = started.elapsed().as_millis() as u64;
             tracing::info!(
@@ -464,6 +556,7 @@ impl Worker {
                 "finished chunked dictation"
             );
             job.finish(Ok(Transcribed {
+                model: Some(finish.model),
                 text,
                 source: Source::Chunked,
                 finish_ms,
@@ -484,6 +577,7 @@ impl Worker {
             offline(model, tail)
         })
         .map(|tail_text| {
+            let tail_text = drop_silence_phrase(unheard, tail_text);
             let text = join_transcripts(prefix, &tail_text, &terms);
             let finish_ms = started.elapsed().as_millis() as u64;
             tracing::info!(
@@ -494,6 +588,7 @@ impl Worker {
                 "finished chunked dictation"
             );
             Transcribed {
+                model: super::model_id(model),
                 text,
                 source: Source::Chunked,
                 finish_ms,
@@ -682,18 +777,96 @@ mod tests {
     }
 
     #[test]
+    fn a_question_mark_before_a_seam_decodes_the_whole_clip() {
+        fn pieces(texts: &[&str]) -> Vec<String> {
+            texts.iter().map(|text| text.to_string()).collect()
+        }
+        let asked = pieces(&["Can you check whether the backup finished?"]);
+        assert!(asks_before_a_seam(&asked, true));
+        // The dictation's own last piece may end in a real question.
+        assert!(!asks_before_a_seam(&asked, false));
+        let middle = pieces(&["make exports faster?", "for files like this."]);
+        assert!(asks_before_a_seam(&middle, false));
+        let plain = pieces(&["we should probably do", "onboarding audits."]);
+        assert!(!asks_before_a_seam(&plain, true));
+        assert!(!asks_before_a_seam(&[], true));
+    }
+
+    #[test]
     fn short_dictations_submit_zero_chunks_and_return_none_on_finish() {
+        for parts in [
+            vec![(4_000, 600), (4_000, 0)],
+            vec![(3_500, 800), (1_500, 0)],
+        ] {
+            let (tx, rx) = mpsc::channel();
+            let requests = Arc::new(AtomicU64::new(0));
+            let mut chunks = PauseChunks::new(1, selection(), requests.clone(), tx);
+            let audio = utterance(&parts, -70.0);
+            for end in (320..=audio.len()).step_by(320) {
+                chunks.observe(&audio[..end]);
+            }
+            assert_eq!(chunks.submitted_chunks(), 0, "{parts:?}");
+            assert_eq!(requests.load(Ordering::Acquire), 0, "{parts:?}");
+            assert!(chunks.into_finish().is_none(), "{parts:?}");
+            assert!(rx.try_iter().next().is_none(), "{parts:?}");
+        }
+    }
+
+    #[test]
+    fn medium_dictation_seals_and_pre_encodes_first_chunk_during_hold() {
         let (tx, rx) = mpsc::channel();
         let requests = Arc::new(AtomicU64::new(0));
-        let mut chunks = PauseChunks::new(1, selection(), requests.clone(), tx);
-        let audio = utterance(&[(4_000, 600), (4_000, 0)], -70.0);
-        for end in (320..=audio.len()).step_by(320) {
+        let mut chunks = PauseChunks::new(2, selection(), requests.clone(), tx);
+        // 7.6 s capture with an 800 ms pause after 5.2 s of speech: crosses the
+        // 5 s dictation floor and pre-encodes its first chunk before key-up.
+        let audio = utterance(&[(5_200, 800), (1_600, 0)], f32::NEG_INFINITY);
+        let mut cache = None;
+        let mut decoded = None;
+        let mut tail_trimmed_len = None;
+
+        for end in (1_600..=audio.len()).step_by(1_600) {
             chunks.observe(&audio[..end]);
+            while let Ok(Command::PreEncodeChunk(chunk)) = rx.try_recv() {
+                assert!(
+                    end < audio.len(),
+                    "first chunk must seal during the hold before key-up"
+                );
+                let tail_trimmed = trim_trailing_silence(chunk.samples.clone());
+                tail_trimmed_len = Some(tail_trimmed.len());
+                let expected = trim_leading_silence(tail_trimmed);
+                handle_chunk(&mut cache, chunk, |_, samples, _| {
+                    assert_eq!(samples, expected);
+                    decoded = Some(samples.len());
+                    Ok("We should probably do.".into())
+                });
+            }
         }
-        assert_eq!(chunks.submitted_chunks(), 0);
-        assert_eq!(requests.load(Ordering::Acquire), 0);
-        assert!(chunks.into_finish().is_none());
-        assert!(rx.try_iter().next().is_none());
+
+        assert_eq!(chunks.submitted_chunks(), 1);
+        assert_eq!(requests.load(Ordering::Acquire), 1);
+        assert!(decoded.is_some());
+        // Trailing pause in the sealed chunk is capped to CHUNK_TAIL_SAMPLES.
+        assert_eq!(tail_trimmed_len, Some(5_200 * 16 + CHUNK_TAIL_SAMPLES));
+        let finish = chunks.into_finish().expect("sealed first chunk");
+        assert_eq!(finish.sealed_end, 5_530 * 16);
+        // Tail trims the 470 ms post-cut pause down to CHUNK_LEAD_IN_SAMPLES
+        // (plus up to one 20 ms frame for the 10 ms half-frame cut offset).
+        let tail = trim_leading_silence(audio[finish.sealed_end..].to_vec());
+        assert_eq!(
+            tail.len(),
+            CHUNK_LEAD_IN_SAMPLES + FRAME_SAMPLES / 2 + 1_600 * 16
+        );
+        let prefix = take_usable(&mut cache, &finish, audio.len()).expect("usable");
+        // Seam repair strips dangling period & fresh-clip capital across 5 s cut.
+        assert_eq!(
+            join_transcripts(prefix.clone(), "Onboarding audits.", &[]),
+            "We should probably do onboarding audits."
+        );
+        // Active screen/saved terms keep their capital across the seam.
+        assert_eq!(
+            join_transcripts(prefix, "Qdrant indexing.", &["Qdrant".into()]),
+            "We should probably do Qdrant indexing."
+        );
     }
 
     #[test]
@@ -701,7 +874,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let requests = Arc::new(AtomicU64::new(0));
         let mut chunks = PauseChunks::new(7, selection(), requests.clone(), tx);
-        let audio = utterance(&[(10_500, 600), (11_000, 600), (4_000, 0)], -70.0);
+        let audio = utterance(&[(12_500, 800), (13_000, 800), (4_000, 0)], -70.0);
         let mut cache = None;
         let mut chunk_index = 0;
 
@@ -736,7 +909,7 @@ mod tests {
         let requests = Arc::new(AtomicU64::new(0));
         let mut chunks = PauseChunks::new(3, selection(), requests, tx);
         let audio = utterance(
-            &[(11_000, 600), (11_000, 600), (11_000, 600), (2_000, 0)],
+            &[(13_000, 800), (13_000, 800), (13_000, 800), (2_000, 0)],
             -70.0,
         );
         chunks.observe(&audio);
@@ -758,11 +931,30 @@ mod tests {
     }
 
     #[test]
+    fn deferred_cut_retries_at_the_next_pause_without_a_new_minimum_piece() {
+        let (tx, rx) = mpsc::channel();
+        let mut chunks = PauseChunks::new(77, selection(), Arc::new(AtomicU64::new(0)), tx);
+        let mut audio = utterance(&[(13_000, 800), (13_000, 800), (13_000, 800)], -70.0);
+        chunks.observe(&audio);
+        assert_eq!(chunks.submitted_chunks(), 2);
+        let sealed = chunks.sealed_end();
+        let Command::PreEncodeChunk(first) = rx.try_recv().unwrap() else {
+            panic!("chunk")
+        };
+        handle_chunk(&mut None, first, |_, _, _| Ok("first".into()));
+        audio.extend(utterance(&[(2_000, 800)], -70.0));
+        chunks.observe(&audio);
+        assert_eq!(chunks.submitted_chunks(), 3);
+        assert!(chunks.sealed_end() > sealed);
+        assert!(chunks.sealed_end() < audio.len());
+    }
+
+    #[test]
     fn dropping_unsubmitted_or_cancelled_chunks_aborts_and_notifies_engine() {
         let (tx, rx) = mpsc::channel();
         let requests = Arc::new(AtomicU64::new(0));
         let mut chunks = PauseChunks::new(9, selection(), requests, tx);
-        let audio = utterance(&[(11_000, 600), (2_000, 0)], -70.0);
+        let audio = utterance(&[(13_000, 800), (2_000, 0)], -70.0);
         chunks.observe(&audio);
         assert_eq!(chunks.submitted_chunks(), 1);
         let Command::PreEncodeChunk(chunk) = rx.try_recv().unwrap() else {
@@ -789,7 +981,7 @@ mod tests {
     fn failed_or_over_end_chunks_refuse_and_trigger_full_clip_fallback() {
         let (tx, rx) = mpsc::channel();
         let mut chunks = PauseChunks::new(5, selection(), Arc::new(AtomicU64::new(0)), tx);
-        let audio = utterance(&[(11_000, 600), (2_000, 0)], -70.0);
+        let audio = utterance(&[(13_000, 800), (2_000, 0)], -70.0);
         chunks.observe(&audio);
         let Command::PreEncodeChunk(chunk) = rx.try_recv().unwrap() else {
             panic!("expected chunk");
@@ -840,7 +1032,7 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut chunks = PauseChunks::new(12, selection(), Arc::new(AtomicU64::new(0)), tx)
             .with_screen_terms(qdrant);
-        let audio = utterance(&[(10_500, 600), (11_000, 600), (4_000, 0)], -70.0);
+        let audio = utterance(&[(12_500, 800), (13_000, 800), (4_000, 0)], -70.0);
         let mut cache = None;
         let heard = record(&mut chunks, &rx, &audio, &mut cache);
 
@@ -875,8 +1067,8 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         let mut chunks = PauseChunks::new(13, selection(), Arc::new(AtomicU64::new(0)), tx)
             .with_screen_terms(landing);
-        let audio = utterance(&[(10_500, 600), (11_000, 600), (4_000, 0)], -70.0);
-        let first = utterance(&[(10_500, 600)], -70.0).len() + 3_200;
+        let audio = utterance(&[(12_500, 800), (13_000, 800), (4_000, 0)], -70.0);
+        let first = utterance(&[(12_500, 800)], -70.0).len() + 3_200;
         let mut cache = None;
         let mut heard = record(&mut chunks, &rx, &audio[..first], &mut cache);
         READ_LANDED.with(|landed| landed.set(true));
@@ -917,7 +1109,7 @@ mod tests {
         let requests = Arc::new(AtomicU64::new(0));
         let mut first = PauseChunks::new(10, selection(), requests.clone(), tx.clone());
         let mut second = PauseChunks::new(11, selection(), requests, tx);
-        let audio = utterance(&[(11_000, 600), (2_000, 0)], -70.0);
+        let audio = utterance(&[(13_000, 800), (2_000, 0)], -70.0);
 
         first.observe(&audio);
         let Command::PreEncodeChunk(chunk1) = rx.try_recv().unwrap() else {
@@ -951,5 +1143,93 @@ mod tests {
             take_usable(&mut cache, &second_finish, audio.len()).unwrap(),
             vec!["Second.".to_string()]
         );
+    }
+    #[test]
+    fn continuous_speech_never_loses_its_final_three_seconds() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        let mut seed = 17;
+        let mut audio = noise(200, -45.0, &mut seed);
+        audio.extend(noise(10_000, -20.0, &mut seed));
+        let speech_end = audio.len();
+        assert_eq!(trim_trailing_silence(audio.clone()).len(), speech_end);
+        audio.extend(noise(800, -45.0, &mut seed));
+        let trimmed = trim_trailing_silence(audio.clone());
+        assert_eq!(trimmed.len(), speech_end + CHUNK_TAIL_SAMPLES);
+        assert!(trimmed == audio[..trimmed.len()]);
+    }
+
+    #[test]
+    fn sealed_chunk_caps_quiet_tail_without_changing_coverage() {
+        let (tx, rx) = mpsc::channel();
+        let mut chunks = PauseChunks::new(42, selection(), Arc::new(AtomicU64::new(0)), tx);
+        let audio = utterance(&[(12_500, 800), (2_000, 0)], f32::NEG_INFINITY);
+        chunks.observe(&audio);
+        let Command::PreEncodeChunk(chunk) = rx.try_recv().unwrap() else {
+            panic!("expected chunk");
+        };
+        let covered = chunk.samples.len();
+        let tail_trimmed = trim_trailing_silence(chunk.samples.clone());
+        assert_eq!(tail_trimmed.len(), 12_500 * 16 + CHUNK_TAIL_SAMPLES);
+        assert_eq!(tail_trimmed, audio[..tail_trimmed.len()]);
+        let expected = trim_leading_silence(tail_trimmed);
+        let mut cache = None;
+        handle_chunk(&mut cache, chunk, |_, samples, _| {
+            assert_eq!(samples, expected);
+            Ok("A clause".into())
+        });
+        let finish = chunks.into_finish().unwrap();
+        assert_eq!(finish.sealed_end, covered);
+        assert_eq!(covered, 12_830 * 16);
+        assert_eq!(
+            take_usable(&mut cache, &finish, audio.len()).unwrap(),
+            ["A clause"]
+        );
+        let quiet = vec![0.; 16_000];
+        assert_eq!(trim_trailing_silence(quiet.clone()), quiet);
+        let speech = utterance(&[(1_000, 0)], -70.0);
+        assert_eq!(trim_trailing_silence(speech.clone()), speech);
+    }
+
+    fn worth_decoding_alone(samples: &[f32]) -> bool {
+        worth_decoding(detector_heard_nothing(samples), samples)
+    }
+
+    #[test]
+    fn a_last_word_the_detector_misses_is_still_decoded() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        let _detector = crate::transcription::speech_detector::override_for_test(Some(false));
+        let mut seed = 5;
+        // The pause the cut sat in, then a short soft word, then the release tail.
+        let mut tail = noise(300, -60.0, &mut seed);
+        tail.extend(noise(250, -30.0, &mut seed));
+        tail.extend(noise(200, -60.0, &mut seed));
+        assert!(worth_decoding_alone(&tail));
+        // Room noise alone the detector hears nothing in stays skipped.
+        assert!(!worth_decoding_alone(&noise(800, -60.0, &mut seed)));
+        let _detector = crate::transcription::speech_detector::override_for_test(Some(true));
+        assert!(worth_decoding_alone(&noise(800, -60.0, &mut seed)));
+    }
+
+    #[test]
+    fn a_stock_phrase_from_a_piece_the_detector_heard_nothing_in_is_dropped() {
+        use crate::transcription::pause_segmenter::tests::noise;
+        let mut seed = 7;
+        let mut tail = noise(300, -60.0, &mut seed);
+        tail.extend(noise(250, -30.0, &mut seed));
+        tail.extend(noise(200, -60.0, &mut seed));
+        let silent = crate::transcription::speech_detector::override_for_test(Some(false));
+        let unheard = detector_heard_nothing(&tail);
+        assert!(unheard && worth_decoding(unheard, &tail));
+        assert_eq!(drop_silence_phrase(unheard, " Thank you.".into()), "");
+        assert_eq!(drop_silence_phrase(unheard, "Okay.".into()), "");
+        // A soft last word the detector missed is still kept.
+        assert_eq!(
+            drop_silence_phrase(unheard, "they can't be".into()),
+            "they can't be"
+        );
+        drop(silent);
+        let _heard = crate::transcription::speech_detector::override_for_test(Some(true));
+        let unheard = detector_heard_nothing(&tail);
+        assert_eq!(drop_silence_phrase(unheard, "Okay.".into()), "Okay.");
     }
 }

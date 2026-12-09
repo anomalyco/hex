@@ -117,7 +117,13 @@ pub enum ControlCommand {
         #[serde(default)]
         title: Option<String>,
     },
-    MeetingStop,
+    /// Stop & Transcribe. With `id` (the id `hex status` and
+    /// `hex meetings list --json` print), only that meeting: another one
+    /// recording answers `meeting-mismatch` and keeps recording.
+    MeetingStop {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+    },
     MeetingCopyLast,
     /// Move a finished meeting to the Trash, as the Meetings pane's Delete
     /// does: its exported Markdown and notes file, then its recording folder.
@@ -232,6 +238,10 @@ pub enum ControlReply {
     Done {
         message: String,
         changed: bool,
+        /// `meeting-record`: the recording's id, once it is confirmed
+        /// recording (absent on a reply sent before then).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
     Status(Box<StatusReport>),
     Settings {
@@ -266,6 +276,17 @@ impl ControlReply {
         Self::Done {
             message: message.into(),
             changed: true,
+            id: None,
+        }
+    }
+
+    /// A done reply naming what it acted on, such as the recording a
+    /// `meeting-record` confirmed.
+    pub fn done_with_id(message: impl Into<String>, id: impl Into<String>) -> Self {
+        Self::Done {
+            message: message.into(),
+            changed: true,
+            id: Some(id.into()),
         }
     }
 
@@ -273,6 +294,7 @@ impl ControlReply {
         Self::Done {
             message: message.into(),
             changed: false,
+            id: None,
         }
     }
 
@@ -689,8 +711,29 @@ impl From<CaptureSnapshot> for CaptureReport {
 pub struct MeetingReport {
     /// idle, starting, recording, stopping, or transcribing.
     pub state: String,
+    /// The recording's meeting id (recording or stopping, and with Labs ›
+    /// Meeting events for other apps transcribing), as
+    /// `hex meetings list --json` prints it.
+    pub id: Option<String>,
     pub title: Option<String>,
     pub elapsed_seconds: Option<u64>,
+    /// While recording or stopping with Labs › Meeting status in the API
+    /// on: when the recording started, in Unix epoch milliseconds, the same
+    /// on every poll.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<u64>,
+    /// While `transcribing` with Labs › Meeting status in the API on: how
+    /// much of the recording the final transcript has covered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcription: Option<TranscriptionProgress>,
+}
+
+/// The audio a meeting's final transcript has covered, out of what it reads
+/// again after the stop (tracks the live transcript finished count for none).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct TranscriptionProgress {
+    pub transcribed_ms: u64,
+    pub total_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -790,6 +833,24 @@ pub struct ModelInfo {
     /// Hugging Face cache, used where it is).
     #[serde(default)]
     pub source: String,
+    /// Whether the model hears which language is spoken (it offers `auto`).
+    /// `null` for a found file Hex hasn't checked, or from an older Hex.
+    #[serde(default)]
+    pub supports_language_detection: Option<bool>,
+    /// Whether the selected language reaches transcription. `false` for
+    /// models that transcribe every language they know whatever is selected.
+    /// `null` for a found file Hex hasn't checked, or from an older Hex.
+    #[serde(default)]
+    pub accepts_language_hint: Option<bool>,
+    /// How many seconds of speech one second of transcription covers
+    /// (`~33x` → 33). `null` where Hex has no figure (imports, found files).
+    #[serde(default)]
+    pub realtime: Option<f32>,
+    /// The model file's architecture: `parakeet`, `whisper`, `qwen3_asr`,
+    /// `cohere_asr`, `cohere_v2`, `gigaam`, `sensevoice`, or
+    /// `granite_speech5_ctc`. `null` when Hex doesn't know it.
+    #[serde(default)]
+    pub architecture: Option<String>,
 }
 
 /// Every model `hex model` can name, with what this computer has installed.
@@ -802,18 +863,7 @@ pub fn model_infos(
     let found = found_models::scan();
     let mut infos: Vec<ModelInfo> = readiness::catalog_models(&selection.language)
         .into_iter()
-        .map(|model| ModelInfo {
-            id: model.id.as_str().into(),
-            name: model.name.into(),
-            languages: model.languages.into_iter().map(Into::into).collect(),
-            size: model.size,
-            installed: model.readiness.installed,
-            selected: model.id == selection.model,
-            streams: model.streams,
-            vocabulary: readiness::vocabulary_use_label(model.vocabulary).into(),
-            supports_recognition_hints: model.vocabulary == VocabularyUse::Prompt,
-            source: model.source,
-        })
+        .map(|model| listed_catalog_model(model, selection.model))
         .collect();
     // Compatible files that aren't catalog models and aren't in use yet:
     // `hex model use` takes their id and checks them in full first.
@@ -835,9 +885,39 @@ pub fn model_infos(
             vocabulary: readiness::vocabulary_use_label(vocabulary).into(),
             supports_recognition_hints: vocabulary == VocabularyUse::Prompt,
             source: format!("found: {} (not tested by Hex)", model.source()),
+            supports_language_detection: None,
+            accepts_language_hint: None,
+            realtime: None,
+            architecture: Some(model.architecture.clone()),
         });
     }
     infos
+}
+
+/// How `hex model list` shows one catalog or imported model; `selected` is
+/// the model dictation uses now.
+fn listed_catalog_model(
+    model: crate::transcription::readiness::CatalogModelInfo,
+    selected: crate::transcription::models::TranscriptionModelId,
+) -> ModelInfo {
+    use crate::transcription::models::VocabularyUse;
+    use crate::transcription::readiness;
+    ModelInfo {
+        id: model.id.as_str().into(),
+        name: model.name.into(),
+        languages: model.languages.into_iter().map(Into::into).collect(),
+        size: model.size,
+        installed: model.readiness.installed,
+        selected: model.id == selected,
+        streams: model.streams,
+        vocabulary: readiness::vocabulary_use_label(model.vocabulary).into(),
+        supports_recognition_hints: model.vocabulary == VocabularyUse::Prompt,
+        source: model.source,
+        supports_language_detection: Some(model.supports_language_detection),
+        accepts_language_hint: Some(model.accepts_language_hint),
+        realtime: model.realtime,
+        architecture: model.architecture.map(Into::into),
+    }
 }
 
 /// The selection `hex model use` or `install` asks for: a known, available
@@ -866,10 +946,21 @@ pub fn model_selection_in(
     use crate::labs::Feature;
     let policy = crate::policy::Policy::current();
     let labs = ModelLabs {
-        k_quants: Feature::KQuantModels.enabled_under(settings, policy),
+        k_quants: Feature::KQuantModels.enabled_under(settings, policy)
+            && crate::labs::k_quants_run_on(settings.transcription_device),
         parakeet_ultra: Feature::ParakeetUltra.enabled_under(settings, policy),
     };
     model_selection_where(settings, model, language, labs)
+}
+
+/// What an import with K-quant weights needs before it can be chosen.
+fn k_quant_requirement() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "its weights need Labs › Smaller model files: hex labs on k-quant-models"
+    } else {
+        "its weights need Labs › Smaller model files and the speech engine on the CPU: \
+         hex labs on k-quant-models && hex settings set transcription_device cpu"
+    }
 }
 
 /// The Labs that gate which models can be chosen.
@@ -941,18 +1032,15 @@ fn model_selection_where(
             ),
         ));
     }
-    // An import whose weights use the K quants runs only on macOS, with its
-    // Labs toggle on.
+    // An import whose weights use the K quants runs only with its Labs
+    // toggle on, and on Linux and Windows only on the CPU.
     if let Some(TranscriptionModelId::Custom(id)) = parsed
         && custom_models::uses_k_quants(id)
         && !k_quants
     {
         return Err(ControlError::new(
             "model-unavailable",
-            format!(
-                "`{model}` can't be used: its weights need Labs › Smaller model files on macOS: \
-                 hex labs on k-quant-models"
-            ),
+            format!("`{model}` can't be used: {}", k_quant_requirement()),
         ));
     }
     let id = parsed
@@ -1092,6 +1180,54 @@ pub fn memory_footprint() -> Option<u64> {
 mod tests {
     use super::*;
 
+    /// A listing says what the language setting does, how fast the model is
+    /// and its family, under the CLI's snake_case names.
+    #[test]
+    fn a_model_listing_says_what_the_language_setting_does_how_fast_it_is_and_its_family() {
+        use crate::transcription::models::TranscriptionModelId;
+        let catalog = crate::transcription::readiness::catalog_models("en");
+        let listed = |id: TranscriptionModelId| {
+            let model = catalog
+                .iter()
+                .find(|model| model.id == id)
+                .expect("catalog model listed")
+                .clone();
+            let info = listed_catalog_model(model, id);
+            serde_json::to_value(info).unwrap()
+        };
+
+        // Parakeet v3 hears the language but transcribes whatever it hears.
+        let parakeet = listed(TranscriptionModelId::ParakeetV3);
+        assert_eq!(parakeet["supports_language_detection"], true);
+        assert_eq!(parakeet["accepts_language_hint"], false);
+        assert_eq!(parakeet["realtime"], 33.0);
+        assert_eq!(parakeet["architecture"], "parakeet");
+        assert_eq!(parakeet["selected"], true);
+
+        // Whisper hears the language and takes the one selected.
+        let whisper = listed(TranscriptionModelId::WhisperLargeV3Turbo);
+        assert_eq!(whisper["supports_language_detection"], true);
+        assert_eq!(whisper["accepts_language_hint"], true);
+        assert_eq!(whisper["realtime"], 19.0);
+        assert_eq!(whisper["architecture"], "whisper");
+    }
+
+    /// The newer fields are optional, so a reply from an older Hex still reads.
+    #[test]
+    fn a_model_listing_from_an_older_hex_reads_without_the_newer_fields() {
+        let info: ModelInfo = serde_json::from_value(serde_json::json!({
+            "id": "parakeet_v3", "name": "Parakeet", "languages": ["en"],
+            "size": "640 MB", "installed": true, "selected": true, "streams": false,
+            "vocabulary": "bias", "supports_recognition_hints": false,
+        }))
+        .unwrap();
+        assert_eq!(info.source, "");
+        assert_eq!(info.supports_language_detection, None);
+        assert_eq!(info.accepts_language_hint, None);
+        assert_eq!(info.realtime, None);
+        assert_eq!(info.architecture, None);
+    }
+
     /// A K-quant import can't be chosen while Labs › Smaller model files is
     /// off; an ordinary import is unaffected. The explicit flag keeps this off
     /// the process-wide switch.
@@ -1141,9 +1277,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, "model-unavailable");
         assert!(
-            error
-                .message
-                .contains("Labs › Smaller model files on macOS"),
+            error.message.contains("Labs › Smaller model files"),
             "{}",
             error.message
         );
@@ -1167,29 +1301,34 @@ mod tests {
             crate::transcription::models::TranscriptionModelId::Custom(plain)
         );
         // `hex settings apply` turns the lab on and chooses these weights in
-        // one payload, while this process's own switch stays off (the lab is
-        // macOS only).
-        if cfg!(target_os = "macos") {
-            let rules = settings::ShortcutRules {
-                key_named: |name| Err(format!("no key {name}")),
-                rule: |_, _| Ok(()),
-            };
-            let payload = serde_json::json!({
-                "transcription.model": k_quant.as_str(),
-                "labs.k_quant_models": true,
-            });
-            let refused = serde_json::json!({ "transcription.model": k_quant.as_str() });
-            let error =
-                settings::apply_all(&settings, refused.as_object().unwrap(), &rules).unwrap_err();
-            assert_eq!(error.code, "model-unavailable");
-            let change =
-                settings::apply_all(&settings, payload.as_object().unwrap(), &rules).unwrap();
-            assert!(change.settings.labs.k_quant_models);
-            assert_eq!(
-                change.settings.transcription.model,
-                crate::transcription::models::TranscriptionModelId::Custom(k_quant)
-            );
-        }
+        // one payload, while this process's own switch stays off. On Linux
+        // and Windows they run only on the CPU, so the lab alone isn't enough
+        // there (#3590).
+        let rules = settings::ShortcutRules {
+            key_named: |name| Err(format!("no key {name}")),
+            rule: |_, _| Ok(()),
+        };
+        let apply = |payload: serde_json::Value| {
+            settings::apply_all(&settings, payload.as_object().unwrap(), &rules)
+        };
+        let refused = apply(serde_json::json!({ "transcription.model": k_quant.as_str() }));
+        assert_eq!(refused.unwrap_err().code, "model-unavailable");
+        let lab_only = apply(serde_json::json!({
+            "transcription.model": k_quant.as_str(),
+            "labs.k_quant_models": true,
+        }));
+        assert_eq!(lab_only.is_ok(), cfg!(target_os = "macos"));
+        let change = apply(serde_json::json!({
+            "transcription.model": k_quant.as_str(),
+            "labs.k_quant_models": true,
+            "transcription_device": "cpu",
+        }))
+        .unwrap();
+        assert!(change.settings.labs.k_quant_models);
+        assert_eq!(
+            change.settings.transcription.model,
+            crate::transcription::models::TranscriptionModelId::Custom(k_quant)
+        );
         crate::transcription::custom_models::remove(k_quant).unwrap();
         crate::transcription::custom_models::remove(plain).unwrap();
         crate::transcription::models::set_test_models_dir(None);
@@ -1334,7 +1473,10 @@ mod tests {
             ControlCommand::MeetingRecord {
                 title: Some("Design sync".into()),
             },
-            ControlCommand::MeetingStop,
+            ControlCommand::MeetingStop { id: None },
+            ControlCommand::MeetingStop {
+                id: Some("1790000500000-1002".into()),
+            },
             ControlCommand::MeetingCopyLast,
             ControlCommand::MeetingDelete {
                 id: "1790000500000-1002".into(),
@@ -1438,6 +1580,19 @@ mod tests {
             serde_json::json!({"version": CONTROL_VERSION, "command": "meeting-record",
                 "title": "Standup"})
         );
+        // A plain stop stays as it was; one naming a meeting adds its id.
+        let stop: ControlRequest = serde_json::from_value(
+            serde_json::json!({"version": CONTROL_VERSION, "command": "meeting-stop"}),
+        )
+        .unwrap();
+        assert_eq!(stop.command, ControlCommand::MeetingStop { id: None });
+        assert_eq!(
+            serde_json::to_value(ControlRequest::new(ControlCommand::MeetingStop {
+                id: None
+            }))
+            .unwrap(),
+            serde_json::json!({"version": CONTROL_VERSION, "command": "meeting-stop"})
+        );
         // A meeting delete names its id, and nothing else.
         let json = serde_json::to_value(ControlRequest::new(ControlCommand::MeetingDelete {
             id: "1790000500000-1002".into(),
@@ -1521,10 +1676,30 @@ mod tests {
     }
 
     #[test]
+    fn done_names_an_id_only_when_it_has_one() {
+        let plain = ControlResponse::from(ControlReply::done("Started"));
+        let plain = serde_json::to_value(plain).unwrap();
+        assert_eq!(plain.get("id"), None);
+        let named = serde_json::to_value(ControlResponse::from(ControlReply::done_with_id(
+            "Recording “Design sync”",
+            "1790000500000-1002",
+        )))
+        .unwrap();
+        assert_eq!(named["id"], "1790000500000-1002");
+        assert_eq!(named["changed"], true);
+        let old: ControlResponse = serde_json::from_value(serde_json::json!(
+            {"version": CONTROL_VERSION, "status": "done", "message": "Started", "changed": true}
+        ))
+        .unwrap();
+        assert_eq!(old.reply, ControlReply::done("Started"));
+    }
+
+    #[test]
     fn every_reply_round_trips() {
         for reply in [
             ControlReply::done("Started dictation"),
             ControlReply::unchanged("Already recording"),
+            ControlReply::done_with_id("Recording “Design sync”", "1790000500000-1002"),
             ControlReply::Status(Box::default()),
             ControlReply::Settings {
                 settings: vec![settings::SettingValue {
@@ -1691,10 +1866,7 @@ mod tests {
         let french = pick("whisper_large_v3_turbo", Some("fr")).unwrap();
         assert_eq!(french.language, "fr");
         // Whisper's wildcard takes any language Hex knows, not any string.
-        for (model, language) in [
-            ("whisper_large_v3_turbo", "klingon"),
-            ("sense_voice_small", "de"),
-        ] {
+        for (model, language) in [("whisper_large_v3_turbo", "klingon"), ("parakeet_v2", "de")] {
             assert_eq!(
                 pick(model, Some(language)).unwrap_err().code,
                 "invalid-value",

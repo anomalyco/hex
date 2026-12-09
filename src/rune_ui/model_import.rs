@@ -276,6 +276,9 @@ pub(super) fn status_note(model: &ModelDefinition) -> Option<String> {
     };
     match custom_models::status(id) {
         // Missing or changed wins: fixing the file is the first thing to do.
+        Status::Ready if custom_models::uses_k_quants(id) && crate::labs::k_quants_need_cpu() => {
+            Some(tr("Set General › Speech engine to CPU to use it.").into())
+        }
         Status::Ready => (custom_models::uses_k_quants(id) && !crate::labs::k_quant_models())
             .then(|| tr("Turn on Labs › Smaller model files to use it.").into()),
         Status::Missing => Some(tr("Its file is missing. Import it again, or remove it.").into()),
@@ -307,6 +310,9 @@ pub(super) fn selection_notice(ui: &Ui) -> Option<String> {
     // The same order fallback_reason uses: a file to fix is named first, and
     // only a ready import can be waiting on its Labs toggle.
     let notice = match custom_models::status(id) {
+        Status::Ready if custom_models::uses_k_quants(id) && crate::labs::k_quants_need_cpu() => {
+            "{model} runs only on the CPU, so Hex uses {fallback} until you set General › Speech engine to CPU or choose another model"
+        }
         Status::Ready if custom_models::uses_k_quants(id) && !crate::labs::k_quant_models() => {
             "{model} needs Labs › Smaller model files, so Hex uses {fallback} until you turn it on or choose another model"
         }

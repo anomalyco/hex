@@ -13,6 +13,8 @@ nonisolated enum DictationEngine: Equatable, Sendable {
     case parakeetV2
     /// FluidAudio Parakeet Ultra (multilingual).
     case parakeetUltra
+    /// Opt-in Labs 14-language Core ML model (35 s int8_pc, auto-LID).
+    case cohereNano
 
     var displayName: String {
         switch self {
@@ -20,6 +22,7 @@ nonisolated enum DictationEngine: Equatable, Sendable {
         case .appleSpeech, .onDeviceRecognizer: "Apple Speech"
         case .parakeetV2: "Parakeet V2"
         case .parakeetUltra: "Parakeet Ultra"
+        case .cohereNano: "Cohere Nano"
         }
     }
 
@@ -42,7 +45,7 @@ nonisolated enum DictationEngine: Equatable, Sendable {
         switch self {
         case .appleSpeech, .onDeviceRecognizer:
             !keyboardNeedsHex
-        case .undecided, .parakeetV2, .parakeetUltra:
+        case .undecided, .parakeetV2, .parakeetUltra, .cohereNano:
             false
         }
     }

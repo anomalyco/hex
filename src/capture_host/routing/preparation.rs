@@ -47,6 +47,17 @@ impl Drop for Pending {
     }
 }
 
+/// Adds the session a capture opens by naming (`Source::Named`) to `clues`, even when a saved
+/// site, terminal or app rule matched: saying "to Deadbolt, …" overrides the rule, and
+/// `smart::decide` obeys a named address first.
+fn add_spoken_address(clues: &mut Vec<smart::Clue>, bundle: &ScrawlBundle, live: &look::Live) {
+    if let Some(named) = look::spoken_address(bundle, &live.candidates)
+        && !clues.contains(&named)
+    {
+        clues.push(named);
+    }
+}
+
 /// Rules are matched using only the captured identity and the locally read URL and terminal
 /// folder. Folder resolution is separate: no session ID is invented for a repository.
 /// The publisher's session is evidence for a suggestion, never a saved rule.
@@ -73,10 +84,8 @@ fn rule_live(router: &Router, loaded: &ScrawlBundle, live: &look::Live) -> look:
             pointer,
             format!("routing.sites sends {key}"),
         ));
-    } else if let Some(clue) = live
-        .terminal
-        .as_deref()
-        .and_then(|folder| look::terminal_rule_clue(folder, &config.terminal_rules()))
+    } else if let Some(folder) = live.rule_folder(loaded.target.bundle_id.as_deref())
+        && let Some(clue) = look::terminal_rule_clue(&folder, &config.terminal_rules())
     {
         clues.push(clue);
     } else if let Some(clue) = loaded
@@ -100,7 +109,7 @@ impl Worker {
         if self
             .current
             .as_ref()
-            .is_some_and(|c| c.send.is_pending_rule())
+            .is_some_and(|c| c.send.is_pending_rule() || c.send.is_in_flight())
             && let Some(mut current) = self.current.take()
         {
             // The capsule now shows the new capture: the older send goes on.
@@ -115,22 +124,25 @@ impl Worker {
         let ruled = rule_live(&look.router, &loaded, &live);
         let app = loaded.target.app.clone();
         let bundle_id = loaded.target.bundle_id.clone();
-        let rule = policy::rule_key(
+        let rule = policy::rule_key_with_dev_build(
             live.url.as_deref(),
             live.terminal.as_deref(),
             bundle_id.as_deref(),
+            live.dev_build.as_deref(),
         );
-        let scope = rule_match::rule_match(
+        let scope = rule_match::rule_match_with_dev_build(
             live.url.as_deref(),
             live.terminal.as_deref(),
             bundle_id.as_deref(),
+            live.dev_build.as_deref(),
             app.as_deref(),
         );
         let site = rule.as_ref().map(site_of);
-        let pick_key = last_pick::key(
+        let pick_key = last_pick::key_with_dev_build(
             live.url.as_deref(),
             live.terminal.as_deref(),
             bundle_id.as_deref(),
+            live.dev_build.as_deref(),
         );
         let early = look.router.run(|| {
             let evidence = smart::Evidence {
@@ -139,7 +151,7 @@ impl Worker {
                 address: None,
                 now_ms: loaded.created_at_ms,
                 url: live.url.clone(),
-                terminal: live.terminal.clone(),
+                terminal: live.rule_folder(loaded.target.bundle_id.as_deref()),
                 sessions_error: None,
             };
             smart::decide(&evidence, smart::Policy::Weigh)
@@ -170,6 +182,7 @@ impl Worker {
             Some(destination) => SendState::Scheduled {
                 destination,
                 clock: Clock::start(now),
+                saved: None,
             },
             None if !ruled.clues.is_empty() => SendState::ResolvingRule {
                 clock: Clock::start(now),
@@ -199,6 +212,7 @@ impl Worker {
         let (updates, receiver) = mpsc::sync_channel(2);
         let cancelled = Arc::new(AtomicBool::new(false));
         let cancel = cancelled.clone();
+        let wake = self.wake.clone();
         let spawn = thread::Builder::new()
             .name("capture-judge".into())
             .spawn(move || {
@@ -216,14 +230,11 @@ impl Worker {
                 }
                 look.router.run(|| {
                     let mut rules = rule_live(&look.router, &loaded, &live);
-                    // A partial final read cannot unmatch a rule already
-                    // established locally for this same capture.
                     if rules.clues.is_empty() {
                         rules.clues = ruled.clues;
                     }
+                    add_spoken_address(&mut rules.clues, &loaded, &live);
                     let ruled = !rules.clues.is_empty();
-                    // A saved rule is explicit. Background suggestions cannot override it,
-                    // including a newly recognized spoken name.
                     let evidence = if ruled {
                         smart::Evidence {
                             clues: rules.clues,
@@ -231,17 +242,16 @@ impl Worker {
                             address: None,
                             now_ms: loaded.created_at_ms,
                             url: live.url.clone(),
-                            terminal: live.terminal.clone(),
+                            terminal: live.rule_folder(loaded.target.bundle_id.as_deref()),
                             sessions_error: live.error.clone(),
                         }
                     } else {
                         let mut evidence = look::evidence_for(&loaded, &bundle, live.clone());
-                        // Labs › Suggest the last session: where the last capture of
-                        // this site, terminal folder or app was sent by hand.
-                        let key = last_pick::key(
+                        let key = last_pick::key_with_dev_build(
                             live.url.as_deref(),
                             live.terminal.as_deref(),
                             loaded.target.bundle_id.as_deref(),
+                            live.dev_build.as_deref(),
                         );
                         evidence.clues.extend(last_pick::clue(
                             key.as_deref(),
@@ -255,10 +265,11 @@ impl Worker {
                     } else {
                         smart::Policy::Ladder
                     };
-                    let judgement = smart::decide(&evidence, policy);
-                    // Jev is a hosted call with the capture's transcript and the desktop's
-                    // context: it runs only while `Auto-send with Jev` is on, whatever
-                    // flags an older settings file still holds.
+                    let mut judgement = smart::decide(&evidence, policy);
+                    super::session_name::hydrate_judgement_titles(
+                        &mut judgement,
+                        &evidence.candidates,
+                    );
                     let refine =
                         !ruled && look.router.config().jev_auto_send() && !jev::settled(&judgement);
                     let _ = updates.send(Update {
@@ -267,11 +278,12 @@ impl Worker {
                         evidence: evidence.clone(),
                         model: None,
                     });
+                    if let Some(wake) = &wake {
+                        let _ = wake.try_send(Job::Wake);
+                    }
                     if !refine || cancel.load(Ordering::Relaxed) {
                         return;
                     }
-                    // The deterministic answer is already usable. The model's whole
-                    // request (recent messages included) has a hard three-second budget.
                     let started = Instant::now();
                     let hooks = jev::Hooks {
                         deadline: Some(started + Duration::from_secs(3)),
@@ -294,18 +306,22 @@ impl Worker {
                     if cancel.load(Ordering::Relaxed) {
                         return;
                     }
-                    let judgement = policy::suggest(
+                    let mut judgement = policy::suggest(
                         policy::AutoSend::configured(),
                         judgement,
                         &mut record,
                         &live.candidates,
                     );
+                    super::session_name::hydrate_judgement_titles(&mut judgement, &live.candidates);
                     let _ = updates.send(Update {
                         live,
                         judgement,
                         evidence,
                         model: Some(record),
                     });
+                    if let Some(wake) = &wake {
+                        let _ = wake.try_send(Job::Wake);
+                    }
                 });
             });
         if spawn.is_ok() {
@@ -320,6 +336,7 @@ impl Worker {
     }
 
     pub(super) fn prepared(&mut self) {
+        self.drain_async_io();
         self.prepared_current();
         let current = self.current.take();
         let pending = self.pending.take();
@@ -329,7 +346,7 @@ impl Worker {
             self.pending = preparing;
             self.prepared_current();
             if let (Some(current), pending) = (self.current.take(), self.pending.take())
-                && current.send.is_pending_rule()
+                && (current.send.is_pending_rule() || current.send.is_in_flight())
             {
                 self.older.push((current, pending));
             }
@@ -353,10 +370,11 @@ impl Worker {
             let Some(current) = &mut self.current else {
                 return;
             };
-            let live_rule = policy::rule_key(
+            let live_rule = policy::rule_key_with_dev_build(
                 update.live.url.as_deref(),
                 update.live.terminal.as_deref(),
                 None,
+                update.live.dev_build.as_deref(),
             );
             let site = live_rule.as_ref().or(current.rule.as_ref()).map(site_of);
             let answered = answer_for(
@@ -370,19 +388,18 @@ impl Worker {
                 now_ms(),
                 current.router.config().jev_auto_send(),
             );
-            let live_scope = rule_match::rule_match(
+            let live_scope = rule_match::rule_match_with_dev_build(
                 update.live.url.as_deref(),
                 update.live.terminal.as_deref(),
                 current.bundle_id.as_deref(),
+                update.live.dev_build.as_deref(),
                 current.app.as_deref(),
             );
-            // The finished look may have read a tab or a terminal folder the
-            // early one hadn't: a pick is remembered under the same key the
-            // clue was read from.
-            if let Some(key) = last_pick::key(
+            if let Some(key) = last_pick::key_with_dev_build(
                 update.live.url.as_deref(),
                 update.live.terminal.as_deref(),
                 current.bundle_id.as_deref(),
+                update.live.dev_build.as_deref(),
             ) {
                 current.pick_key = Some(key);
             }
@@ -394,17 +411,12 @@ impl Worker {
             if live_scope.is_some() {
                 current.rule_match = live_scope;
             }
-            // The capsule starts a rule's Undo ring when it first shows the
-            // rule, so a send whose rule was still being looked up holds from
-            // now: the ring and the send share one deadline.
             let shown = matches!(
                 current.answer,
                 RouteAnswer::Rule { .. } | RouteAnswer::ResolvingRule { .. }
             );
-            // A rule already sent may gain its recent list, but never another send.
             let undelivered = !current.send.has_delivery();
             let send = undelivered.then_some(answered.send).flatten();
-            // Once posted, an updated session list cannot change the destination shown.
             if undelivered {
                 current.answer = keep_rows(&current.answer, answered.answer);
             } else if let (
@@ -451,9 +463,9 @@ impl Worker {
     fn send_due(&mut self) {
         let now = Instant::now();
         if let Some(current) = &mut self.current
-            && let Some(destination) = current.send.take_due(now)
+            && let Some((destination, saved)) = current.send.take_due(now)
         {
-            self.send_current(destination, None, None);
+            self.send_current(destination, None, None, saved);
         }
     }
 
@@ -541,5 +553,152 @@ fn keep_rows(shown: &RouteAnswer, next: RouteAnswer) -> RouteAnswer {
         _ => RouteAnswer::Nothing {
             recent: suggested.into_iter().chain(recent).collect(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate(id: &str, title: &str, directory: &str) -> smart::Candidate {
+        smart::Candidate {
+            id: id.into(),
+            title: title.into(),
+            directory: Some(directory.into()),
+            repo: None,
+            updated_ms: 0,
+            viewed_ms: None,
+        }
+    }
+
+    fn bundle(text: &str) -> ScrawlBundle {
+        serde_json::from_value(serde_json::json!({
+            "version": 1, "id": "t", "createdAtMs": 0, "durationMs": 1_000,
+            "target": {"mode": "window", "displayId": 1,
+                "frame": {"x": 0.0, "y": 0.0, "width": 100.0, "height": 100.0, "scale": 2.0}},
+            "transcript": {"source": "test", "text": text, "segments": []},
+            "strokes": [], "marks": [], "events": [], "keyframes": [], "contactSheet": ""
+        }))
+        .unwrap()
+    }
+
+    fn app_rule() -> smart::Clue {
+        smart::Clue::new(
+            smart::Source::AppRule,
+            smart::Pointer::Session {
+                id: "ses_card".into(),
+                directory: None,
+            },
+            "routing.apps sends com.example.card to ses_card",
+        )
+    }
+
+    #[test]
+    fn speaking_a_destination_overrides_a_saved_app_rule() {
+        let config = RouterConfig {
+            smart_routing: true,
+            jev_routing: true,
+            ..RouterConfig::default()
+        };
+        let _env = scrawl_capture::env::enter(std::sync::Arc::new(scrawl_capture::env::Env {
+            config,
+            ..Default::default()
+        }));
+        let live = look::Live {
+            candidates: vec![
+                candidate("ses_deadbolt", "Deadbolt", "/p/deadbolt"),
+                candidate("ses_card", "Card", "/p/card"),
+            ],
+            ..look::Live::default()
+        };
+        let loaded = bundle("to Deadbolt, make this number bigger");
+        let mut clues = vec![app_rule()];
+        add_spoken_address(&mut clues, &loaded, &live);
+        assert_eq!(
+            clues
+                .iter()
+                .filter(|c| c.source == smart::Source::Named)
+                .count(),
+            1,
+            "the spoken destination joins the saved rule's clue"
+        );
+        let evidence = smart::Evidence {
+            clues,
+            candidates: live.candidates.clone(),
+            now_ms: 0,
+            ..smart::Evidence::default()
+        };
+        match smart::decide(&evidence, smart::Policy::Weigh).decision {
+            smart::Decision::Send { to, .. } => {
+                assert_eq!(
+                    to.candidate.id, "ses_deadbolt",
+                    "the named session, not the rule's"
+                )
+            }
+            other => panic!("a send to the named session: {other:?}"),
+        }
+        // A capture that doesn't open by naming anything keeps the rule alone.
+        let mut clues = vec![app_rule()];
+        add_spoken_address(&mut clues, &bundle("make this number bigger"), &live);
+        assert_eq!(clues.len(), 1);
+    }
+
+    #[test]
+    fn an_unbundled_dev_builds_saved_folder_rule_matches_the_next_capture() {
+        let root = std::env::temp_dir().join("anomaly-rune-ui");
+        let live = look::Live {
+            dev_build: Some(root.clone()),
+            ..look::Live::default()
+        };
+        assert_eq!(live.rule_folder(None), Some(root.clone()));
+        assert_eq!(live.rule_folder(Some("")), Some(root.clone()));
+        assert_eq!(
+            live.rule_folder(Some("anomaly.hex")),
+            None,
+            "a bundle ID keys that app's rule instead"
+        );
+        // `Always…` saved `routing.terminals[root]`, and the next capture of the build matches it.
+        let saved = vec![(root.display().to_string(), PathBuf::from("ses_rune"))];
+        let folder = live.rule_folder(None).expect("the checkout");
+        let clue = look::terminal_rule_clue(&folder, &saved).expect("the saved rule");
+        assert_eq!(clue.source, smart::Source::TerminalRule);
+        // Repeat the last send and 2-pick learning key it like a terminal's folder.
+        assert_eq!(
+            last_pick::key_with_dev_build(None, None, None, live.dev_build.as_deref()),
+            Some(format!("terminal:{}", root.display()))
+        );
+    }
+
+    #[test]
+    fn a_saved_rule_for_any_app_is_enforced_by_the_next_capture() {
+        // OpenCode (Rune), Ghostty and a browser: general-purpose apps Hex never
+        // offers a rule for on its own, yet a rule the user saved is theirs.
+        for id in [
+            "anomaly.opencode-rune",
+            "com.mitchellh.ghostty",
+            "com.brave.Browser",
+        ] {
+            let mut config = RouterConfig::default();
+            config.apps.insert(id.into(), "ses_saved".into());
+            let router = Router::new(config, RouterDirs::default());
+            let mut loaded = bundle("make this number bigger");
+            loaded.target.bundle_id = Some(id.into());
+            loaded.target.app = Some("Captured".into());
+            let live = rule_live(&router, &loaded, &look::Live::default());
+            let ruled: Vec<&smart::Clue> = live
+                .clues
+                .iter()
+                .filter(|clue| clue.source == smart::Source::AppRule)
+                .collect();
+            assert_eq!(ruled.len(), 1, "{id}: {:?}", live.clues);
+            assert_eq!(
+                ruled[0].pointer,
+                smart::Pointer::Session {
+                    id: "ses_saved".into(),
+                    directory: None,
+                },
+                "{id}"
+            );
+        }
     }
 }

@@ -26,6 +26,10 @@ internal object VoiceOnly {
      * menu's Voice only collapsed them, except in a password field, which always gets its keys. */
     fun collapses(lab: Boolean, collapsed: Boolean, secure: Boolean) = lab && collapsed && !secure
 
+    /** Labs › Keyboard › Open as the voice bar: a new showing starts collapsed only with it and Voice bar from the Hex
+     * menu both on, so Show keyboard and the menu's Voice only still move between the two (#3578). */
+    fun opensCollapsed(menuLab: Boolean, firstLab: Boolean) = menuLab && firstLab
+
     /** Whether showing the bar records: a restart after a leave was asked for keeps it idle instead. */
     fun startsOnShow(restarting: Boolean, left: Boolean) = !restarting || !left
 

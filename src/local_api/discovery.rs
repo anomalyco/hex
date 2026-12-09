@@ -539,17 +539,30 @@ pub(super) fn write_discovery(path: &Path, document: &DiscoveryDocument) -> Resu
     // ACL (the user, SYSTEM and Administrators).
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&temporary)?;
-    let mut data = serde_json::to_vec(document)?;
-    data.push(b'\n');
-    file.write_all(&data)?;
-    file.sync_all()?;
+    let written = (|| -> Result<()> {
+        let mut file = options.open(&temporary)?;
+        let mut data = serde_json::to_vec(document)?;
+        data.push(b'\n');
+        file.write_all(&data)?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
+    }
     #[cfg(unix)]
-    fs::set_permissions(
+    if let Err(error) = fs::set_permissions(
         &temporary,
         std::os::unix::fs::PermissionsExt::from_mode(0o600),
-    )?;
-    fs::rename(&temporary, path)?;
+    ) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.into());
+    }
+    if let Err(error) = crate::durable::rename_atomic(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(error.into());
+    }
     crate::durable::sync_directory(parent)?;
     Ok(())
 }

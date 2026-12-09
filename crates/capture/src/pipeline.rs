@@ -3,19 +3,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
 
-use crate::audio::{self, RecordedAudio};
+use crate::audio::RecordedAudio;
 use crate::autocrop;
 use crate::capture;
 use crate::handoff;
 use crate::helper;
 use crate::keyframes::select_keyframes;
 use crate::model::{
-    self, CaptureMode, DeviceInfo, InteractionEvent, Mark, RgbaFrame, SCALE, ScrawlBundle, Shape,
-    Stroke, TargetFrame, TargetInfo, TranscriptData, TranscriptSegment, WordTiming,
-    keyframe_budget,
+    self, CaptureMode, DeviceInfo, InteractionEvent, Mark, RgbaFrame, ScrawlBundle, Shape, Stroke,
+    TargetInfo, TranscriptData, keyframe_budget,
 };
-use crate::recover;
-use crate::render::{self, render_synthetic_demo_frame};
+use crate::render;
 use crate::sketch::{marks_of, summary_markdown};
 use crate::speech_model;
 use crate::transcribe;
@@ -82,14 +80,12 @@ pub struct StageTimings {
     pub transcribe_ms: Option<u64>,
 }
 
-/// Pre-rendered keyframe visuals and encoded PNGs computed while transcription is running.
+/// Pre-rendered keyframe PNGs and a WebP sheet computed while transcription is running.
 pub struct PreparedVisuals {
     pub keyframes: Vec<model::Keyframe>,
     pub autocrop: Option<model::AutocropInfo>,
-    pub contact_sheet_png: Vec<u8>,
+    pub contact_sheet_webp: Vec<u8>,
     pub frame_pngs: Vec<(String, Vec<u8>)>,
-    pub full_sheet_png: Option<Vec<u8>>,
-    pub full_frame_pngs: Vec<(String, Vec<u8>)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -107,7 +103,7 @@ pub fn prepare_visuals(
     if selected.is_empty() {
         return None;
     }
-    let (mut annotated_frames, mut cropped) = autocrop::annotate_and_crop(
+    let (annotated_frames, autocrop) = autocrop::annotate_and_crop(
         selected,
         baseline,
         crop_settings,
@@ -121,62 +117,32 @@ pub fn prepare_visuals(
     );
     let keyframes: Vec<model::Keyframe> =
         annotated_frames.iter().map(|(kf, _)| kf.clone()).collect();
-    let (full_sheet, contact_sheet) = std::thread::scope(|scope| {
-        let full_handle = cropped.as_ref().map(|(_, full)| {
-            scope.spawn(|| render::render_contact_sheet_for_duration(duration_ms, full))
-        });
-        let sheet = render::render_contact_sheet_for_duration(duration_ms, &annotated_frames);
-        (full_handle.and_then(|h| h.join().ok()), sheet)
-    });
-    render::stamp_keyframe_badges(&mut annotated_frames);
-    if let Some((_, full)) = &mut cropped {
-        render::stamp_keyframe_badges(full);
-    }
-    let contact_sheet_png = render::encode_png(&contact_sheet).ok()?;
-    let frame_pngs: Vec<(String, Vec<u8>)> = std::thread::scope(|scope| {
+    let contact_sheet = render::render_contact_sheet_for_duration(duration_ms, &annotated_frames);
+    // Overlap single-threaded WebP encoding with per-frame badge stamping and PNG encoding,
+    // dropping each frame buffer as soon as its PNG completes.
+    let (contact_sheet_webp, frame_pngs) = std::thread::scope(|scope| {
         let workers: Vec<_> = annotated_frames
-            .iter()
+            .into_iter()
             .map(|(kf, frame)| {
-                scope.spawn(move || render::encode_png(frame).ok().map(|b| (kf.file.clone(), b)))
+                scope.spawn(move || {
+                    render::encode_stamped_keyframe_png(frame, &kf)
+                        .ok()
+                        .map(|b| (kf.file, b))
+                })
             })
             .collect();
-        workers
+        let sheet = crate::contact_sheet::encode(&contact_sheet).ok()?;
+        let pngs = workers
             .into_iter()
             .map(|w| w.join().ok().flatten())
-            .collect::<Option<Vec<_>>>()
+            .collect::<Option<Vec<_>>>()?;
+        Some((sheet, pngs))
     })?;
-    let (autocrop, full_sheet_png, full_frame_pngs) = match (cropped, full_sheet) {
-        (Some((info, full)), Some(sheet)) => {
-            let sheet_png = render::encode_png(&sheet).ok()?;
-            let full_pngs: Vec<(String, Vec<u8>)> = std::thread::scope(|scope| {
-                let workers: Vec<_> = full
-                    .iter()
-                    .map(|(kf, frame)| {
-                        scope.spawn(move || {
-                            let name = std::path::Path::new(&kf.file)
-                                .file_name()
-                                .and_then(|n| n.to_str())?
-                                .to_owned();
-                            render::encode_png(frame).ok().map(|b| (name, b))
-                        })
-                    })
-                    .collect();
-                workers
-                    .into_iter()
-                    .map(|w| w.join().ok().flatten())
-                    .collect::<Option<Vec<_>>>()
-            })?;
-            (Some(info), Some(sheet_png), full_pngs)
-        }
-        _ => (None, None, Vec::new()),
-    };
     Some(PreparedVisuals {
         keyframes,
         autocrop,
-        contact_sheet_png,
+        contact_sheet_webp,
         frame_pngs,
-        full_sheet_png,
-        full_frame_pngs,
     })
 }
 
@@ -360,7 +326,7 @@ pub fn finalize_capture_bundle_with_flags(
 
 /// Fast-path finalizer for plain video clips (Screenshots `⌘⇧5`): waits for the movie and
 /// transcribes narration in parallel, skipping candidate selection, autocrop, keyframe decoding,
-/// and PNG contact-sheet generation. Returns an error if the movie did not finish cleanly.
+/// and WebP contact-sheet generation. Returns an error if the movie did not finish cleanly.
 pub fn finalize_clip_bundle(
     bundle_dir: &Path,
     target: TargetInfo,
@@ -503,41 +469,12 @@ pub fn finalize_capture_bundle_for_config(
         let _ = crate::routing::undo::write_private(&wav_path, &wav_bytes);
     }
     let wav_path = bundle_dir.join("audio.wav");
-    let journal = |video: Option<&Path>, video_offset_ms: u64| {
-        recover::write(
-            bundle_dir,
-            &recover::Unfinished {
-                target: target.clone(),
-                duration_ms,
-                video: video
-                    .and_then(|v| v.file_name())
-                    .map(|name| name.to_string_lossy().into_owned()),
-                video_offset_ms,
-                strokes: strokes.clone(),
-                events: events.clone(),
-                note: note.clone(),
-                windows: activity.windows.clone(),
-                cursor: activity.cursor.clone(),
-            },
-        );
-    };
-    // The movie may still be finishing: the journal guesses its start until it is done.
-    let hint = movie
-        .as_ref()
-        .map(|m| (m.path().to_path_buf(), m.offset_hint_ms()));
-    // The journal comes first: a movie and a finished `audio.wav` with no
-    // journal is what recovery rebuilds, so the streamed audio may only take
-    // its final name once this bundle is journaled.
-    journal(
-        hint.as_ref().map(|(path, _)| path.as_path()),
-        hint.as_ref().map_or(0, |h| h.1),
-    );
     let recorded_audio = settle_streamed_audio(bundle_dir, recorded_audio, &wav_path)?;
     let has_wav = wav_path.exists();
     let crop_settings = (target.mode == CaptureMode::Display)
         .then(|| match engine_cfg {
             Some(cfg) => autocrop::Settings::from_engine_config(cfg),
-            None => autocrop::Settings::configured(),
+            None => Some(autocrop::Settings::default()),
         })
         .flatten();
     let agent_context = engine_cfg.map(|cfg| cfg.experiment(handoff::AGENT_CONTEXT));
@@ -560,12 +497,6 @@ pub fn finalize_capture_bundle_for_config(
         });
         // Only what reads the movie waits for it to finish.
         finished = movie.and_then(capture::Movie::wait);
-        if finished != hint {
-            journal(
-                finished.as_ref().map(|(path, _)| path.as_path()),
-                finished.as_ref().map_or(0, |f| f.1),
-            );
-        }
         let pre = if let Some((ref movie, video_offset_ms)) = finished
             && !frames.is_empty()
         {
@@ -603,6 +534,8 @@ pub fn finalize_capture_bundle_for_config(
             let times: Vec<u64> = preview.iter().map(|(k, _)| k.t).collect();
             let decoded = movie_frames_at(movie, &times, video_offset_ms, 0).unwrap_or_default();
             if duration_ms >= 20_000 {
+                // `RgbaFrame::rgba` is `Arc<Vec<u8>>`, so caching decoded frames shares pixel
+                // storage with zero upfront copy while speculative visuals render.
                 let cache = if marks_fill {
                     Vec::new()
                 } else {
@@ -666,9 +599,6 @@ pub fn finalize_capture_bundle_for_config(
             ..SourceExtras::default()
         },
     );
-    if built.is_ok() {
-        recover::finished(bundle_dir);
-    }
     built
 }
 
@@ -734,92 +664,6 @@ fn settle_streamed_audio(
     }
 }
 
-/// Builds a Screen capture's bundle in `out`, which holds its video and `audio.wav`, from them
-/// and what the recording logged: `scrawl reprocess` and `scrawl recover`.
-pub fn rebuild_screen_bundle(out: &Path, old: recover::Unfinished) -> Result<String> {
-    rebuild_screen_bundle_with(out, old, None, &recover::Media::SYSTEM)
-}
-
-/// `autocrop` as in `SourceExtras`: `None` follows the config, `Some(None)` keeps the whole frame.
-pub fn rebuild_screen_bundle_with(
-    out: &Path,
-    old: recover::Unfinished,
-    autocrop: Option<Option<autocrop::Settings>>,
-    media: &recover::Media,
-) -> Result<String> {
-    let started_at = std::time::Instant::now();
-    let video = old
-        .video
-        .as_ref()
-        .map(|name| out.join(name))
-        .filter(|p| p.is_file())
-        .context("The bundle has no video")?;
-    let wav = out.join("audio.wav");
-    // A crash between the journal and the audio's final name leaves every
-    // sample under the partial name: adopt it before rebuilding.
-    let partial = out.join(crate::recover::PARTIAL_AUDIO);
-    if !wav.is_file() && partial.is_file() {
-        let _ = std::fs::rename(&partial, &wav);
-    }
-    let recorded = if wav.is_file() {
-        Some(audio::recorded_audio_from_wav(std::fs::read(&wav)?)?)
-    } else {
-        None
-    };
-    let offset = old.video_offset_ms;
-    let ((transcript, transcribe_ms), joined) = std::thread::scope(|scope| {
-        let frames = scope.spawn(|| {
-            let t0 = std::time::Instant::now();
-            let res = (media.frames)(&video, helper::FrameTimes::Every(220), 640);
-            (res, t0.elapsed().as_millis() as u64)
-        });
-        let t0 = std::time::Instant::now();
-        let tr = (media.transcribe)(recorded.as_ref().map(|_| wav.as_path()), recorded.as_ref());
-        ((tr, t0.elapsed().as_millis() as u64), frames.join())
-    });
-    let (frames, candidates_ms) = joined.map_err(|_| anyhow::anyhow!("Frame decoding panicked"))?;
-    let mut frames = frames?;
-    for frame in &mut frames {
-        frame.t_ms += offset;
-    }
-    // A macOS movie's final frame is held to the recording's stop, which can fall just past the
-    // capture's end: those frames repeat the last one.
-    frames.retain(|frame| frame.t_ms <= old.duration_ms);
-    let (decode, movie) = (media.frames, video.clone());
-    let full_frames: Option<FullFrames> = Some(Box::new(move |times: &[u64]| {
-        movie_frames_at_with(decode, &movie, times, offset, 0)
-    }));
-    Ok(build_bundle_from_parts(
-        out,
-        old.target,
-        old.duration_ms,
-        frames,
-        old.strokes,
-        old.events,
-        transcript,
-        Some(video),
-        old.note,
-        SourceExtras {
-            activity: windows::ActivityLog {
-                windows: old.windows,
-                cursor: old.cursor,
-                ..Default::default()
-            },
-            full_frames,
-            video_offset_ms: offset,
-            autocrop,
-            timings: StageTimings {
-                started_at: Some(started_at),
-                candidates_ms: Some(candidates_ms),
-                transcribe_ms: Some(transcribe_ms),
-                ..Default::default()
-            },
-            ..SourceExtras::default()
-        },
-    )?
-    .2)
-}
-
 /// A bundle without its transcript yet (the speech model was still downloading) gets it later.
 fn mark_transcript_pending(bundle_dir: &Path, bundle: &ScrawlBundle) {
     if bundle.transcript.missing.as_ref().is_some_and(|m| m.retry) {
@@ -827,10 +671,126 @@ fn mark_transcript_pending(bundle_dir: &Path, bundle: &ScrawlBundle) {
     }
 }
 
+/// A mark or click placed on a display capture, and when: its box in capture points, or a point
+/// (a zero-size box).
+struct Ink {
+    t: u64,
+    bounds: [f64; 4],
+}
+
+/// Where the ink on a display capture landed: the topmost app window in the nearest window
+/// snapshot at or before it. `None` for a dock, menu bar or nameless window.
+fn ink_window<'a>(
+    ink: &Ink,
+    windows: &'a [crate::model::WindowSnapshot],
+) -> Option<&'a crate::model::WindowEntry> {
+    let snapshot = windows.iter().rev().find(|s| s.t <= ink.t)?;
+    let [x0, y0, x1, y1] = ink.bounds;
+    let center_x = (x0 + x1) / 2.0;
+    let center_y = (y0 + y1) / 2.0;
+    snapshot.windows.iter().find(|w| {
+        let [wx, wy, ww, wh] = w.bounds;
+        let app_layer = w.layer == 0 || (1..=crate::windows::PANEL_LAYER_MAX).contains(&w.layer);
+        app_layer
+            && w.layer != 20
+            && w.layer != 24
+            && !w.app.is_empty()
+            && center_x >= f64::from(wx)
+            && center_x <= f64::from(wx + ww)
+            && center_y >= f64::from(wy)
+            && center_y <= f64::from(wy + wh)
+    })
+}
+
+/// The window most of a display capture's ink landed in, when that's at least [`INK_SHARE`] of it:
+/// drawing on Deadbolt's floating card makes the capture about Deadbolt, not whatever app was
+/// frontmost. Captures with no marks or clicks are left alone.
+fn ink_target(
+    target: &TargetInfo,
+    marks: &[Mark],
+    events: &[InteractionEvent],
+    windows: &[crate::model::WindowSnapshot],
+) -> Option<crate::model::WindowEntry> {
+    if target.mode != CaptureMode::Display || windows.is_empty() {
+        return None;
+    }
+    let width = target.frame.width.max(1.0);
+    let height = target.frame.height.max(1.0);
+    let mut ink: Vec<Ink> = Vec::new();
+    for mark in marks {
+        // A flag is a moment, not ink on anything.
+        if mark.shape == Shape::Flag {
+            continue;
+        }
+        let [x0, y0, x1, y1] = mark.box_norm;
+        ink.push(Ink {
+            t: mark.t0,
+            bounds: [
+                f64::from(x0) * width,
+                f64::from(y0) * height,
+                f64::from(x1) * width,
+                f64::from(y1) * height,
+            ],
+        });
+    }
+    for event in events {
+        let (t, x, y) = match event {
+            InteractionEvent::Click { t, x, y, .. }
+            | InteractionEvent::Point { t, x, y, .. }
+            | InteractionEvent::Scroll { t, x, y, .. } => (*t, *x, *y),
+            InteractionEvent::Drag { t, x0, y0, .. } => (*t, *x0, *y0),
+            _ => continue,
+        };
+        let (x, y) = (f64::from(x) * width, f64::from(y) * height);
+        ink.push(Ink {
+            t,
+            bounds: [x, y, x, y],
+        });
+    }
+    if ink.is_empty() {
+        return None;
+    }
+    let mut landed: Vec<(u32, usize, crate::model::WindowEntry)> = Vec::new();
+    for item in &ink {
+        let Some(window) = ink_window(item, windows) else {
+            continue;
+        };
+        match landed.iter_mut().find(|(id, _, _)| *id == window.id) {
+            Some((_, count, _)) => *count += 1,
+            None => landed.push((window.id, 1, window.clone())),
+        }
+    }
+    let (_, count, window) = landed
+        .into_iter()
+        .max_by_key(|(id, count, _)| (*count, *id))?;
+    (count * 100 >= ink.len() * INK_SHARE).then_some(window)
+}
+
+/// The share of a display capture's ink that makes a window its subject, in percent.
+const INK_SHARE: usize = 70;
+
+/// Names the window most of a display capture's ink landed in, when there is one (see
+/// [`ink_target`]).
+fn promote_display_target(
+    target: &mut TargetInfo,
+    marks: &[Mark],
+    events: &[InteractionEvent],
+    windows: &[crate::model::WindowSnapshot],
+) {
+    let Some(window) = ink_target(target, marks, events, windows) else {
+        return;
+    };
+    target.app = Some(window.app);
+    target.bundle_id = window.bundle_id;
+    if !window.title.is_empty() {
+        target.window_title = Some(window.title);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_bundle_from_parts(
     bundle_dir: &Path,
-    target: TargetInfo,
+    mut target: TargetInfo,
     duration_ms: u64,
     frames: Vec<RgbaFrame>,
     strokes: Vec<Stroke>,
@@ -861,6 +821,9 @@ pub fn build_bundle_from_parts(
             frame: None,
         });
     }
+    // Ink drawn on a floating panel names that panel's app (Deadbolt's card), not whatever app
+    // was frontmost when the display capture began.
+    promote_display_target(&mut target, &marks, &events, &extras.activity.windows);
     let bench = std::env::var_os("SCRAWL_BENCH").is_some();
     let started = std::time::Instant::now();
     let selected = select_keyframes(
@@ -886,8 +849,6 @@ pub fn build_bundle_from_parts(
         Prepared(PreparedVisuals),
         Rendered {
             annotated: Vec<(model::Keyframe, RgbaFrame)>,
-            cropped: Option<(model::AutocropInfo, Vec<(model::Keyframe, RgbaFrame)>)>,
-            full_sheet: Option<RgbaFrame>,
             contact_sheet: RgbaFrame,
         },
     }
@@ -896,6 +857,7 @@ pub fn build_bundle_from_parts(
     let (keyframes, autocrop, selected_at, annotated_at, rendered_at, output) = if matches_prepared
     {
         drop(frames);
+        extras.full_frames = None;
         let mut prep = extras.prepared.take().unwrap();
         let keyframes: Vec<model::Keyframe> = selected.into_iter().map(|(kf, _)| kf).collect();
         let selected_at = std::time::Instant::now();
@@ -916,7 +878,7 @@ pub fn build_bundle_from_parts(
             frames.truncate(1);
             frames.pop()
         };
-        let selected = match &extras.full_frames {
+        let selected = match extras.full_frames.take() {
             Some(decode) if !selected.is_empty() => {
                 let times: Vec<u64> = selected.iter().map(|(k, _)| k.t).collect();
                 match decode(&times) {
@@ -942,10 +904,10 @@ pub fn build_bundle_from_parts(
 
         let crop_settings = match extras.autocrop {
             Some(settings) => settings,
-            None if target.mode == CaptureMode::Display => autocrop::Settings::configured(),
+            None if target.mode == CaptureMode::Display => Some(autocrop::Settings::default()),
             None => None,
         };
-        let (mut annotated_frames, mut cropped) = autocrop::annotate_and_crop(
+        let (mut annotated_frames, autocrop) = autocrop::annotate_and_crop(
             selected,
             baseline.as_ref(),
             crop_settings.as_ref(),
@@ -961,19 +923,10 @@ pub fn build_bundle_from_parts(
             annotated_frames.iter().map(|(kf, _)| kf.clone()).collect();
         let annotated_at = std::time::Instant::now();
 
-        let (full_sheet, contact_sheet) = std::thread::scope(|scope| {
-            let full_handle = cropped.as_ref().map(|(_, full)| {
-                scope.spawn(|| render::render_contact_sheet_for_duration(duration_ms, full))
-            });
-            let sheet = render::render_contact_sheet_for_duration(duration_ms, &annotated_frames);
-            (full_handle.map(|h| h.join().unwrap()), sheet)
-        });
+        let contact_sheet =
+            render::render_contact_sheet_for_duration(duration_ms, &annotated_frames);
         render::stamp_keyframe_badges(&mut annotated_frames);
-        if let Some((_, full)) = &mut cropped {
-            render::stamp_keyframe_badges(full);
-        }
         let rendered_at = std::time::Instant::now();
-        let autocrop = cropped.as_ref().map(|(info, _)| info.clone());
         (
             keyframes,
             autocrop,
@@ -982,8 +935,6 @@ pub fn build_bundle_from_parts(
             rendered_at,
             BundleOutput::Rendered {
                 annotated: annotated_frames,
-                cropped,
-                full_sheet,
                 contact_sheet,
             },
         )
@@ -1016,7 +967,7 @@ pub fn build_bundle_from_parts(
         marks,
         events,
         keyframes,
-        contact_sheet: "contact-sheet.png".into(),
+        contact_sheet: "contact-sheet.webp".into(),
         video: video_rel,
         video_offset_ms: extras.video_offset_ms,
         audio: audio_rel,
@@ -1053,21 +1004,10 @@ pub fn build_bundle_from_parts(
             }
             crate::routing::undo::write_private(
                 &bundle_dir.join(&bundle.contact_sheet),
-                &prep.contact_sheet_png,
+                &prep.contact_sheet_webp,
             )?;
             for (rel, bytes) in &prep.frame_pngs {
                 crate::routing::undo::write_private(&bundle_dir.join(rel), bytes)?;
-            }
-            if let (Some(info), Some(full_sheet_png)) = (&bundle.autocrop, &prep.full_sheet_png) {
-                let full_dir = bundle_dir.join(&info.full_frames);
-                std::fs::create_dir_all(&full_dir)?;
-                crate::routing::undo::write_private(
-                    &bundle_dir.join(&info.full_contact_sheet),
-                    full_sheet_png,
-                )?;
-                for (name, bytes) in &prep.full_frame_pngs {
-                    crate::routing::undo::write_private(&full_dir.join(name), bytes)?;
-                }
             }
             crate::routing::undo::write_private(
                 &bundle_dir.join("summary.md"),
@@ -1077,31 +1017,9 @@ pub fn build_bundle_from_parts(
         }
         BundleOutput::Rendered {
             annotated,
-            cropped,
-            full_sheet,
             contact_sheet,
         } => {
-            std::thread::scope(|scope| -> Result<()> {
-                let full_write = match (&cropped, &full_sheet) {
-                    (Some((info, full)), Some(sheet)) => Some(
-                        scope.spawn(|| autocrop::write_full_frames(bundle_dir, info, full, sheet)),
-                    ),
-                    _ => None,
-                };
-                let written = capture::write_bundle_files(
-                    bundle_dir,
-                    &bundle,
-                    &annotated,
-                    &contact_sheet,
-                    &summary,
-                );
-                if let Some(handle) = full_write {
-                    handle
-                        .join()
-                        .map_err(|_| anyhow::anyhow!("Full-frame writer panicked"))??;
-                }
-                written
-            })?;
+            capture::write_bundle_files(bundle_dir, &bundle, &annotated, &contact_sheet, &summary)?;
             // Last, once everything else is on disk: a bundle with a manifest is complete.
             capture::publish_manifest(bundle_dir, &bundle)?;
         }
@@ -1150,182 +1068,6 @@ pub fn build_bundle_from_parts(
 
     mark_transcript_pending(bundle_dir, &bundle);
     Ok((bundle_dir.to_path_buf(), bundle, summary))
-}
-
-/// Generates a rich, deterministic multi-frame demo bundle showcasing clicks, circles, arrows, pins, and aligned speech.
-pub fn generate_demo_bundle(out: Option<PathBuf>) -> Result<(PathBuf, ScrawlBundle, String)> {
-    let bundle_dir = out.unwrap_or_else(|| {
-        handoff::default_captures_dir().join(format!("{}.scrawl", make_bundle_id()))
-    });
-    let (fw, fh) = (1280_u32, 800_u32);
-    let target = TargetInfo {
-        mode: CaptureMode::Window,
-        app: Some("OpenCode".into()),
-        bundle_id: Some("ai.opencode.desktop".into()),
-        window_title: Some("session/tool-running — OpenCode".into()),
-        window_id: Some(4210),
-        display_id: 1,
-        frame: TargetFrame {
-            x: 100.0,
-            y: 60.0,
-            width: f64::from(fw),
-            height: f64::from(fh),
-            scale: 2.0,
-        },
-    };
-
-    let frames = vec![
-        render_synthetic_demo_frame(fw, fh, 400, 0),
-        render_synthetic_demo_frame(fw, fh, 1_500, 1),
-        render_synthetic_demo_frame(fw, fh, 3_600, 1),
-        render_synthetic_demo_frame(fw, fh, 6_400, 2),
-        render_synthetic_demo_frame(fw, fh, 9_200, 2),
-    ];
-
-    // 1. Circle around the shifted header band (cx=0.52, cy=0.14, r_x=0.14, r_y=0.06)
-    let mut circle_pts = Vec::new();
-    for i in 0..=36 {
-        let angle = (i as f32 / 36.0) * std::f32::consts::TAU;
-        let x = ((0.52 + 0.13 * angle.cos()) * SCALE as f32).round() as i32;
-        let y = ((0.15 + 0.055 * angle.sin()) * SCALE as f32).round() as i32;
-        circle_pts.extend_from_slice(&[x, y, i * 18]);
-    }
-    let circle_stroke = Stroke {
-        t0: 2_900,
-        t1: 2_900 + 36 * 18,
-        fw,
-        fh,
-        on: Some("Band header".into()),
-        pin: None,
-        laser: false,
-        pts: circle_pts,
-    };
-
-    // 2. Arrow pointing from sidebar item to the tool card (shaft + arrowhead)
-    let mut shaft_pts = Vec::new();
-    for i in 0..=12 {
-        let t = i as f32 / 12.0;
-        let x = ((0.22 + (0.44 - 0.22) * t) * SCALE as f32).round() as i32;
-        let y = ((0.48 + (0.36 - 0.48) * t) * SCALE as f32).round() as i32;
-        shaft_pts.extend_from_slice(&[x, y, i * 16]);
-    }
-    let arrow_shaft = Stroke {
-        t0: 5_800,
-        t1: 5_800 + 12 * 16,
-        fw,
-        fh,
-        on: Some("Used 12 tools".into()),
-        pin: None,
-        laser: false,
-        pts: shaft_pts,
-    };
-    let arrow_head = Stroke {
-        t0: 6_100,
-        t1: 6_160,
-        fw,
-        fh,
-        on: Some("Used 12 tools".into()),
-        pin: None,
-        laser: false,
-        pts: vec![
-            (0.41 * SCALE as f32) as i32,
-            (0.35 * SCALE as f32) as i32,
-            0,
-            (0.44 * SCALE as f32) as i32,
-            (0.36 * SCALE as f32) as i32,
-            30,
-            (0.42 * SCALE as f32) as i32,
-            (0.40 * SCALE as f32) as i32,
-            60,
-        ],
-    };
-
-    // 3. Numbered pin on the composer send button
-    let pin_stroke = Stroke {
-        t0: 8_900,
-        t1: 8_900,
-        fw,
-        fh,
-        on: Some("Send button".into()),
-        pin: Some(1),
-        laser: false,
-        pts: vec![
-            (0.88 * SCALE as f32) as i32,
-            (0.88 * SCALE as f32) as i32,
-            0,
-        ],
-    };
-
-    let strokes = vec![circle_stroke, arrow_shaft, arrow_head, pin_stroke];
-    let events = vec![
-        InteractionEvent::Click {
-            t: 1_250,
-            x: 0.46,
-            y: 0.36,
-            button: Some("left".into()),
-            label: Some("Used 12 tools".into()),
-            role: Some("button".into()),
-        },
-        InteractionEvent::Scroll {
-            t: 4_800,
-            x: 0.55,
-            y: 0.55,
-            dx: 0.0,
-            dy: -240.0,
-            label: Some("Transcript".into()),
-        },
-    ];
-
-    let transcript = TranscriptData {
-        source: "speech-analyzer".into(),
-        model: Some("SpeechTranscriber en_US".into()),
-        text: "When I click Used 12 tools this band header jumps down by four pixels, and the row spacing under the card feels too tight.".into(),
-        segments: vec![
-            TranscriptSegment {
-                t0: 600,
-                t1: 4_100,
-                text: "When I click Used 12 tools this band header jumps down by four pixels,".into(),
-            },
-            TranscriptSegment {
-                t0: 5_400,
-                t1: 9_400,
-                text: "and the row spacing under the card feels too tight.".into(),
-            },
-        ],
-        words: vec![
-            WordTiming { t0: 600, t1: 850, text: "When".into() },
-            WordTiming { t0: 850, t1: 980, text: "I".into() },
-            WordTiming { t0: 980, t1: 1_320, text: "click".into() },
-            WordTiming { t0: 1_320, t1: 1_650, text: "Used".into() },
-            WordTiming { t0: 1_650, t1: 1_900, text: "12".into() },
-            WordTiming { t0: 1_900, t1: 2_300, text: "tools".into() },
-            WordTiming { t0: 2_450, t1: 2_700, text: "this".into() },
-            WordTiming { t0: 2_700, t1: 3_050, text: "band".into() },
-            WordTiming { t0: 3_050, t1: 3_400, text: "header".into() },
-            WordTiming { t0: 3_400, t1: 3_700, text: "jumps".into() },
-            WordTiming { t0: 3_700, t1: 3_900, text: "down".into() },
-            WordTiming { t0: 3_900, t1: 4_100, text: "by four pixels,".into() },
-            WordTiming { t0: 5_400, t1: 5_800, text: "and the".into() },
-            WordTiming { t0: 5_800, t1: 6_300, text: "row spacing".into() },
-            WordTiming { t0: 6_300, t1: 7_200, text: "under the card".into() },
-            WordTiming { t0: 7_800, t1: 9_400, text: "feels too tight.".into() },
-        ],
-        estimated: false,
-        missing: None,
-    };
-
-    build_bundle_from_parts(
-        &bundle_dir,
-        target,
-        9_800,
-        frames,
-        strokes,
-        events,
-        transcript,
-        None,
-        Some("Header inset shifts on expand".into()),
-        SourceExtras::default(),
-    )
 }
 
 #[cfg(test)]
@@ -1397,7 +1139,11 @@ mod tests {
     #[test]
     fn artifact_failures_do_not_publish_a_manifest() {
         let root = std::env::temp_dir().join(make_bundle_id());
-        let (_, mut bundle, _) = generate_demo_bundle(Some(root.join("demo.scrawl"))).unwrap();
+        std::fs::create_dir_all(&root).unwrap();
+        let mut bundle: ScrawlBundle = serde_json::from_slice(include_bytes!(
+            "../../../tests/fixtures/annotations/marked-v1.json"
+        ))
+        .unwrap();
         let frame = RgbaFrame::new(0, 1, 1, vec![20, 30, 40, 255]);
         let mut key = bundle.keyframes[0].clone();
         key.file = "frames/missing/frame.png".into();
@@ -1469,5 +1215,318 @@ mod tests {
         assert_eq!(merged[1].1.t_ms, 2_000);
         assert_eq!(merged[2].1.width, 160);
         assert_eq!(merged[2].1.t_ms, 3_000);
+    }
+
+    #[test]
+    fn prepare_visuals_shares_decoded_rgba_without_duplicating_and_matches_serial() {
+        let kf = |index: usize, t: u64| model::Keyframe {
+            index,
+            t,
+            reason: model::KeyframeReason::Click,
+            file: format!("frames/frame-{index:02}.png"),
+            event: "tap".into(),
+            said: None,
+            mark_id: None,
+            cursor: None,
+        };
+        let make_frame = |t: u64, seed: u8| {
+            let pixels: Vec<u8> = (0..(240 * 180 * 4))
+                .map(|i| seed.wrapping_add((i % 211) as u8))
+                .collect();
+            RgbaFrame::new(t, 240, 180, pixels)
+        };
+        let decoded = vec![
+            make_frame(1_000, 10),
+            make_frame(10_000, 90),
+            make_frame(20_000, 170),
+        ];
+        let snapshots: Vec<Vec<u8>> = decoded.iter().map(|f| (*f.rgba).clone()).collect();
+        let cache = decoded.clone();
+        for (a, b) in cache.iter().zip(&decoded) {
+            assert!(std::sync::Arc::ptr_eq(&a.rgba, &b.rgba));
+            assert_eq!(std::sync::Arc::strong_count(&a.rgba), 2);
+        }
+        let preview: Vec<_> = [1_000_u64, 10_000, 20_000]
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| {
+                (
+                    kf(i + 1, t),
+                    RgbaFrame::new(t, 16, 12, vec![0; 16 * 12 * 4]),
+                )
+            })
+            .collect();
+        let (merged, matched) = merge_full_keyframes(preview, decoded);
+        assert_eq!(matched, 3);
+        for (cached, (_, frame)) in cache.iter().zip(&merged) {
+            assert!(std::sync::Arc::ptr_eq(&cached.rgba, &frame.rgba));
+            assert_eq!(std::sync::Arc::strong_count(&cached.rgba), 2);
+        }
+        let target = TargetInfo {
+            mode: CaptureMode::Window,
+            display_id: 1,
+            window_id: Some(7),
+            app: Some("App".into()),
+            bundle_id: None,
+            window_title: None,
+            frame: model::TargetFrame {
+                x: 0.0,
+                y: 0.0,
+                width: 240.0,
+                height: 180.0,
+                scale: 1.0,
+            },
+        };
+        let cached_ptrs: Vec<_> = cache
+            .iter()
+            .map(|f| std::sync::Arc::as_ptr(&f.rgba))
+            .collect();
+        let prepared = prepare_visuals(
+            merged,
+            None,
+            None,
+            &target,
+            25_000,
+            &[],
+            &[],
+            &[],
+            &windows::ActivityLog::default(),
+        )
+        .expect("prepared visuals");
+
+        // Cached decoded frames remain untouched and return to unique ownership.
+        for ((cached, &orig_ptr), orig_bytes) in cache.iter().zip(&cached_ptrs).zip(&snapshots) {
+            assert_eq!(std::sync::Arc::as_ptr(&cached.rgba), orig_ptr);
+            assert_eq!(std::sync::Arc::strong_count(&cached.rgba), 1);
+            assert_eq!(cached.rgba.as_slice(), orig_bytes.as_slice());
+        }
+
+        // Order and bytes match serial contact-sheet + stamped PNG rendering.
+        let mut reference: Vec<_> = cache
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                (
+                    kf(i + 1, f.t_ms),
+                    RgbaFrame::new(f.t_ms, f.width, f.height, (*f.rgba).clone()),
+                )
+            })
+            .collect();
+        let expected_sheet = crate::contact_sheet::encode(
+            &render::render_contact_sheet_for_duration(25_000, &reference),
+        )
+        .unwrap();
+        assert_eq!(prepared.contact_sheet_webp, expected_sheet);
+        render::stamp_keyframe_badges(&mut reference);
+        let expected_pngs: Vec<_> = reference
+            .iter()
+            .map(|(k, f)| (k.file.clone(), render::encode_png(f).unwrap()))
+            .collect();
+        assert_eq!(prepared.frame_pngs.len(), expected_pngs.len());
+        for ((got_file, got_png), (exp_file, exp_png)) in
+            prepared.frame_pngs.iter().zip(&expected_pngs)
+        {
+            assert_eq!(got_file, exp_file);
+            let got_rgba = render::decode_png(std::io::Cursor::new(got_png)).unwrap();
+            let exp_rgba = render::decode_png(std::io::Cursor::new(exp_png)).unwrap();
+            assert_eq!(
+                (got_rgba.width, got_rgba.height),
+                (exp_rgba.width, exp_rgba.height)
+            );
+            assert_eq!(got_rgba.rgba.as_slice(), exp_rgba.rgba.as_slice());
+        }
+
+        // Uniquely owned frames match serial encoding byte-for-byte (both WebP and PNGs).
+        let unique_selected: Vec<_> = cache
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                (
+                    kf(i + 1, f.t_ms),
+                    RgbaFrame::new(f.t_ms, f.width, f.height, (*f.rgba).clone()),
+                )
+            })
+            .collect();
+        let unique_prepared = prepare_visuals(
+            unique_selected,
+            None,
+            None,
+            &target,
+            25_000,
+            &[],
+            &[],
+            &[],
+            &windows::ActivityLog::default(),
+        )
+        .expect("unique prepared visuals");
+        assert_eq!(unique_prepared.contact_sheet_webp, expected_sheet);
+        assert_eq!(unique_prepared.frame_pngs, expected_pngs);
+
+        // Cache lookup returns the original Arc allocation without copying.
+        let lookup = movie_keyframes_with_cache(PathBuf::from("unused.mp4"), 0, cache);
+        let fetched = lookup(&[20_000, 1_000]).unwrap();
+        assert_eq!(fetched.len(), 2);
+        assert_eq!(std::sync::Arc::as_ptr(&fetched[0].rgba), cached_ptrs[2]);
+        assert_eq!(std::sync::Arc::as_ptr(&fetched[1].rgba), cached_ptrs[0]);
+        assert_eq!(std::sync::Arc::strong_count(&fetched[0].rgba), 1);
+    }
+
+    fn display() -> TargetInfo {
+        TargetInfo {
+            mode: CaptureMode::Display,
+            app: Some("OpenCode".into()),
+            bundle_id: Some("anomaly.opencode-rune".into()),
+            window_title: Some("OpenCode".into()),
+            window_id: None,
+            display_id: 1,
+            frame: crate::model::TargetFrame {
+                x: 0.0,
+                y: 0.0,
+                width: 1000.0,
+                height: 500.0,
+                scale: 2.0,
+            },
+        }
+    }
+
+    fn window(
+        id: u32,
+        app: &str,
+        bundle: &str,
+        bounds: [i32; 4],
+        layer: i32,
+    ) -> crate::model::WindowEntry {
+        crate::model::WindowEntry {
+            id,
+            app: app.into(),
+            bundle_id: Some(bundle.into()),
+            regular: layer == 0,
+            title: format!("{app} window"),
+            bounds,
+            layer,
+            frontmost: false,
+        }
+    }
+
+    fn ink_mark(id: &str, t0: u64, box_norm: [f32; 4]) -> Mark {
+        Mark {
+            id: id.into(),
+            strokes: Vec::new(),
+            t0,
+            t1: t0 + 200,
+            box_norm,
+            shape: Shape::Circle,
+            from: None,
+            to: None,
+            pin: None,
+            on: None,
+            description: String::new(),
+            frame: None,
+        }
+    }
+
+    #[test]
+    fn ink_on_an_accessory_apps_card_names_that_app() {
+        let deadbolt = window(
+            2,
+            "Deadbolt",
+            "com.thoughtbot.deadbolt",
+            [520, 120, 450, 340],
+            26,
+        );
+        let opencode = window(1, "OpenCode", "anomaly.opencode-rune", [0, 0, 1000, 500], 0);
+        let windows = vec![
+            crate::model::WindowSnapshot {
+                t: 0,
+                windows: vec![deadbolt.clone(), opencode.clone()],
+            },
+            // Deadbolt's card was dismissed at 5.437 s.
+            crate::model::WindowSnapshot {
+                t: 5_437,
+                windows: vec![opencode.clone()],
+            },
+        ];
+        // Four marks on the card (centres inside 520..970 × 120..460), one on the editor behind.
+        let marks = vec![
+            ink_mark("m1", 581, [0.60, 0.40, 0.62, 0.42]),
+            ink_mark("m2", 900, [0.70, 0.50, 0.72, 0.52]),
+            ink_mark("m3", 1_400, [0.80, 0.60, 0.82, 0.62]),
+            ink_mark("m4", 1_804, [0.55, 0.30, 0.57, 0.32]),
+            ink_mark("m5", 2_000, [0.10, 0.10, 0.12, 0.12]),
+        ];
+        let mut target = display();
+        promote_display_target(&mut target, &marks, &[], &windows);
+        assert_eq!(target.app.as_deref(), Some("Deadbolt"));
+        assert_eq!(target.bundle_id.as_deref(), Some("com.thoughtbot.deadbolt"));
+        assert_eq!(target.window_title.as_deref(), Some("Deadbolt window"));
+        assert_eq!(target.mode, CaptureMode::Display, "still a display capture");
+        // A click is ink too, and a click on the card after it closed lands on the editor.
+        let clicks = vec![crate::model::InteractionEvent::Click {
+            t: 6_000,
+            x: 0.6,
+            y: 0.2,
+            button: None,
+            label: None,
+            role: None,
+        }];
+        let mut later = display();
+        promote_display_target(&mut later, &[], &clicks, &windows);
+        assert_eq!(later.bundle_id.as_deref(), Some("anomaly.opencode-rune"));
+    }
+
+    #[test]
+    fn ink_split_between_windows_promotes_neither() {
+        let card = window(
+            2,
+            "Deadbolt",
+            "com.thoughtbot.deadbolt",
+            [520, 120, 450, 340],
+            26,
+        );
+        let editor = window(1, "OpenCode", "anomaly.opencode-rune", [0, 0, 1000, 500], 0);
+        let windows = [crate::model::WindowSnapshot {
+            t: 0,
+            windows: vec![card, editor],
+        }];
+        let marks = vec![
+            ink_mark("m1", 100, [0.60, 0.40, 0.62, 0.42]),
+            ink_mark("m2", 200, [0.10, 0.10, 0.12, 0.12]),
+            ink_mark("m3", 300, [0.20, 0.20, 0.22, 0.22]),
+        ];
+        let mut target = display();
+        promote_display_target(&mut target, &marks, &[], &windows);
+        assert_eq!(
+            target.app.as_deref(),
+            Some("OpenCode"),
+            "one of three is not most"
+        );
+        // A window capture, or ink with no snapshot at all, is left alone.
+        let mut window_capture = display();
+        window_capture.mode = CaptureMode::Window;
+        promote_display_target(&mut window_capture, &marks, &[], &windows);
+        assert_eq!(window_capture.app.as_deref(), Some("OpenCode"));
+        let mut never = display();
+        promote_display_target(&mut never, &[], &[], &windows);
+        assert_eq!(never.app.as_deref(), Some("OpenCode"));
+    }
+
+    #[test]
+    fn a_flag_is_a_moment_not_ink() {
+        let card = window(
+            2,
+            "Deadbolt",
+            "com.thoughtbot.deadbolt",
+            [520, 120, 450, 340],
+            26,
+        );
+        let windows = [crate::model::WindowSnapshot {
+            t: 0,
+            windows: vec![card],
+        }];
+        let mut flag = ink_mark("f1", 100, [0.0, 0.0, 1.0, 1.0]);
+        flag.shape = Shape::Flag;
+        let mut target = display();
+        promote_display_target(&mut target, &[flag], &[], &windows);
+        assert_eq!(target.app.as_deref(), Some("OpenCode"));
     }
 }

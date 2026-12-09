@@ -27,6 +27,12 @@ for (const file of [...bundle.files, MEETINGS_CARD]) {
   bytes += size
 }
 
+// Every HTML file loses its capture markers, not just index.html.
+for (const file of bundle.files.filter((file) => file.endsWith(".html") && file !== "index.html")) {
+  const path = join(dir, file)
+  writeFileSync(path, stripHead(readFileSync(path, "utf8")))
+}
+
 const index = join(dir, "index.html")
 const html = stripHead(readFileSync(index, "utf8"))
 if (!html.includes("</head>")) throw new Error("meetings/index.html has no </head>")

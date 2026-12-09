@@ -325,9 +325,21 @@ pub(super) fn laptop_deck(p: Paint) -> El {
 mod tests {
     use super::*;
 
+    use crate::rune_ui::onboarding_kit::scene_script;
+
+    /// A small scene with one autocorrect, for the camera's slow motion: the
+    /// shipping scene fixes its typos by hand instead.
+    fn autocorrected() -> Onboard {
+        const SRC: &str = "title Room\nboss Jay coral\nJay: so?\nstart\ncareful So sorry for the inconvience\nautocorrect inconvience -> inconvenience\nsend\nend removed\nwith\nhex Yes, on my way.\nscore {hex}\ntyped {secs}\n";
+        let script: &'static Script = Box::leak(Box::new(scene_script::parse(SRC).unwrap()));
+        let mut s = Onboard::new(Flow::Versus);
+        s.scene = Scene::play(&s.timing, script);
+        s
+    }
+
     #[test]
     fn autocorrect_pushes_in_hits_with_a_shake_and_pulls_back_out() {
-        let s = Onboard::new(Flow::Versus);
+        let s = autocorrected();
         let &(from, to) = s.scene.slows().first().expect("autocorrect slows time");
         let hit = s.scene.slams().next().expect("and hits");
         assert_eq!(camera(&s, from - 0.1), (1.0, [0.0, 0.0]));

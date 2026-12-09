@@ -22,7 +22,7 @@ pub(crate) struct Inspect {
     /// List the marks instead of the summary.
     #[arg(long)]
     marks: bool,
-    /// Print JSON instead of text: scrawl.json, or with --marks the marks.
+    /// Print JSON instead of text: annotation.json (or legacy scrawl.json), or with --marks the marks.
     #[arg(long)]
     json: bool,
 }
@@ -50,6 +50,9 @@ pub(crate) struct Zoom {
     /// Show the whole screen even when the bundle's keyframes are auto-cropped.
     #[arg(long)]
     full: bool,
+    /// Print JSON instead of text: the sheet's path, range, cells, mark, and narration.
+    #[arg(long)]
+    json: bool,
 }
 
 #[derive(Args, Debug)]
@@ -66,6 +69,9 @@ pub(crate) struct Frames {
     /// Frames per second to extract (1 to 240).
     #[arg(long, default_value_t = 4)]
     fps: u32,
+    /// Print JSON instead of text: the clamped range, the rate, and each PNG's path.
+    #[arg(long)]
+    json: bool,
 }
 
 /// `hex annotate inspect`.
@@ -126,12 +132,15 @@ fn inspect_capture(_: &Inspect) -> Result<String, String> {
 fn zoom_capture(args: &Zoom) -> Result<String, String> {
     crate::capture_host::annotate_read::zoom(
         &args.capture,
-        args.at.as_deref(),
-        args.mark.as_deref(),
-        args.frame,
+        crate::capture_host::annotate_read::Moment {
+            at: args.at.as_deref(),
+            mark: args.mark.as_deref(),
+            keyframe: args.frame,
+        },
         args.span,
         args.frames,
         args.full,
+        args.json,
     )
     .map_err(|error| error.message)
 }
@@ -143,8 +152,14 @@ fn zoom_capture(_: &Zoom) -> Result<String, String> {
 
 #[cfg(hex_capture)]
 fn frames_capture(args: &Frames) -> Result<String, String> {
-    crate::capture_host::annotate_read::frames(&args.capture, &args.from, &args.to, args.fps)
-        .map_err(|error| error.message)
+    crate::capture_host::annotate_read::frames(
+        &args.capture,
+        &args.from,
+        &args.to,
+        args.fps,
+        args.json,
+    )
+    .map_err(|error| error.message)
 }
 
 #[cfg(not(hex_capture))]
@@ -210,15 +225,15 @@ mod tests {
                 assert_eq!(args.at.as_deref(), Some("0:12"));
                 assert_eq!(args.span, 1.5);
                 assert_eq!(args.frames, 16);
-                assert!(!args.full);
+                assert!(!args.full && !args.json);
             }
             other => panic!("expected zoom, got {other:?}"),
         }
-        match command(&["zoom", "--mark", "2", "--frame", "3", "--full"]) {
+        match command(&["zoom", "--mark", "2", "--frame", "3", "--full", "--json"]) {
             CaptureCommand::Zoom(args) => {
                 assert_eq!(args.mark.as_deref(), Some("2"));
                 assert_eq!(args.frame, Some(3));
-                assert!(args.full);
+                assert!(args.full && args.json);
                 assert_eq!(args.span, 2.0);
                 assert_eq!(args.frames, 12);
             }
@@ -228,7 +243,12 @@ mod tests {
             CaptureCommand::Frames(args) => {
                 assert_eq!(args.capture, "latest");
                 assert_eq!(args.fps, 4);
+                assert!(!args.json);
             }
+            other => panic!("expected frames, got {other:?}"),
+        }
+        match command(&["frames", "--from", "0:04", "--to", "0:06", "--json"]) {
+            CaptureCommand::Frames(args) => assert!(args.json),
             other => panic!("expected frames, got {other:?}"),
         }
         assert!(matches!(command(&["skill"]), CaptureCommand::Skill));

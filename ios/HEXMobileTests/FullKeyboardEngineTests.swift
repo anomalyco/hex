@@ -26,7 +26,7 @@ final class FullKeyboardEngineTests: XCTestCase {
         target = FixtureTextTarget()
         target.autocapitalizationType = UITextAutocapitalizationType.none
         let ac = AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
-        engine = FullKeyboardEngine(target: target, autocorrect: ac)
+        engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: ac)
         engine.width = 393
         engine.clock = { [unowned self] in self.now }
         engine.configureForField()
@@ -81,6 +81,7 @@ final class FullKeyboardEngineTests: XCTestCase {
         let field = FixtureTextTarget(text: text)
         field.autocapitalizationType = UITextAutocapitalizationType.none
         let keys = FullKeyboardEngine(
+            suggestionExecution: .immediate,
             target: field,
             autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
         )
@@ -122,7 +123,7 @@ final class FullKeyboardEngineTests: XCTestCase {
         target.autocapitalizationType = UITextAutocapitalizationType.none
         target.smartQuotesType = quotes
         target.smartDashesType = dashes
-        engine = FullKeyboardEngine(target: target, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
+        engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults)))
         engine.width = 393
         engine.clock = { [unowned self] in self.now }
         engine.language = language
@@ -137,6 +138,7 @@ final class FullKeyboardEngineTests: XCTestCase {
         let field = target ?? FixtureTextTarget(text: text)
         field.autocapitalizationType = UITextAutocapitalizationType.none
         let keys = FullKeyboardEngine(
+            suggestionExecution: .immediate,
             target: field,
             autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
         )
@@ -293,21 +295,57 @@ final class FullKeyboardEngineTests: XCTestCase {
         XCTAssertNotEqual(try XCTUnwrap(AdaptiveTouchGeometry(layout: engine.layout)).key, punctuation)
     }
 
-    /// Settings › Labs › Dvorak punctuation keys: a URL or email field already has its own
-    /// `.` key on the bottom row, so its Dvorak row 1 stays Apple's rather than have two keys
-    /// that type the same character, while the semicolon still joins the space bar.
+    /// Settings › Labs › Dvorak punctuation keys (#3405): on the joined keyboard, web search, URL
+    /// and email fields keep row 1's `,` and `.` (never moving `.` beside space), while URL keeps
+    /// `/` and email keeps `@` beside space; on the split Duo, non-text fields keep their
+    /// field-specific punctuation beside space.
     func testDvorakPunctuationKeepsFieldsOwnPeriodKey() throws {
         engine.width = 402
         engine.letterLayout = .dvorak
         engine.dvorakPunctuation = true
         for keyboardType in [UIKeyboardType.URL, .emailAddress, .webSearch] {
+            while !target.text.isEmpty { target.deleteBackward() }
             target.keyboardType = keyboardType
             engine.configureForField()
             XCTAssertNotEqual(engine.layout.field, .text, "\(keyboardType.rawValue)")
-            XCTAssertEqual(engine.layout.keys.filter { $0.kind == .character(".") }.count, 1, "the field's own . only")
-            XCTAssertNil(engine.layout.key(.character(",")), "row 1 stays Apple's")
-            XCTAssertEqual(engine.layout.key(.character("."))?.row, 3)
+            XCTAssertEqual(engine.layout.keys.filter { $0.kind == .character(".") }.count, 1, "one period key only")
+            XCTAssertEqual(engine.layout.key(.character(","))?.row, 0, "joined row 1 keeps comma")
+            XCTAssertEqual(engine.layout.key(.character("."))?.row, 0, "joined row 1 keeps period")
+            XCTAssertEqual(engine.layout.key(.character("."))?.shifted, ">")
             XCTAssertEqual(engine.layout.key(.character(";"))?.shifted, ":")
+            XCTAssertEqual(engine.layout.key(.character(";"))?.row, 3)
+            if keyboardType == .URL {
+                XCTAssertEqual(engine.layout.key(.character("/"))?.row, 3)
+                tap(.character("a"))
+                tap(.character("."))
+                tap(.character("/"))
+                XCTAssertEqual(target.text, "a./")
+            } else if keyboardType == .emailAddress {
+                XCTAssertEqual(engine.layout.key(.character("@"))?.row, 3)
+                tap(.character("a"))
+                tap(.character("@"))
+                tap(.character("."))
+                XCTAssertEqual(target.text, "a@.")
+            } else {
+                XCTAssertNil(engine.layout.key(.character("/")))
+                XCTAssertNil(engine.layout.key(.character("@")))
+                tap(.character("a"))
+                tap(.character("."))
+                XCTAssertEqual(target.text, "a.")
+            }
+        }
+
+        // Split Duo keeps field-specific punctuation beside the right space bar.
+        engine.posture = .unfoldedWide
+        engine.windowInset = 75
+        engine.width = 801
+        for keyboardType in [UIKeyboardType.URL, .emailAddress, .webSearch] {
+            target.keyboardType = keyboardType
+            engine.configureForField()
+            XCTAssertTrue(engine.layout.isSplit)
+            XCTAssertEqual(engine.layout.keys.filter { $0.kind == .character(".") }.count, 1)
+            XCTAssertNil(engine.layout.key(.character(",")), "split non-text keeps Apple's row 1")
+            XCTAssertEqual(engine.layout.key(.character("."))?.row, 3)
             XCTAssertEqual(engine.layout.key(.character(";"))?.row, 3)
         }
     }
@@ -785,5 +823,127 @@ final class FullKeyboardEngineTests: XCTestCase {
         XCTAssertFalse(engine.isTrackpadActive)
         engine.touchEnded(id: 1, at: slid)
         XCTAssertEqual(target.text, "hi ")
+    }
+
+    func testRolloverCommitsHeldLetterBeforeBiasingNextKeysHitTest() throws {
+        let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
+        engine.letterOdds = model
+        tap(.character("s"))
+        // Hold "q" down with thumb 1; before thumb 1 lifts, thumb 2 taps 2 pt inside "i" next to "u".
+        // After "s" alone, "u" cannot claim "i"; once rollover commits "q" ("sq") BEFORE `key(at:)`,
+        // "u" ("squ...") overwhelmingly beats "sqi" and claims the border tap.
+        down(1, .character("q"))
+        let u = try XCTUnwrap(engine.layout.key(.character("u")))
+        let i = try XCTUnwrap(engine.layout.key(.character("i")))
+        let borderTap = CGPoint(x: u.hitFrame.maxX + 2, y: u.frame.midY)
+        XCTAssertTrue(i.hitFrame.contains(borderTap))
+        engine.touchBegan(id: 2, at: borderTap)
+        up(1, .character("q"))
+        engine.touchEnded(id: 2, at: borderTap)
+        XCTAssertEqual(target.text, "squ")
+    }
+
+    func testTenPointBorderDriftKeepsKeyAndPreservesDownPointInTokenTaps() {
+        let f = engine.layout.key(.character("f"))!
+        let start = CGPoint(x: f.hitFrame.maxX - 2, y: f.frame.midY)
+        let drifted = CGPoint(x: f.hitFrame.maxX + 10, y: f.frame.midY)
+        engine.touchBegan(id: 1, at: start)
+        engine.touchMoved(id: 1, to: drifted)
+        XCTAssertEqual(engine.touches[1]?.key.kind, .character("f"))
+        engine.touchEnded(id: 1, at: drifted)
+        XCTAssertEqual(target.text, "f")
+        XCTAssertEqual(engine.tokenTaps.first ?? nil, start, "drifted lift within cushion keeps original downPoint")
+    }
+
+    func testTakesStripTouchLeavesSuggestionCenterlineFree() {
+        tap(.character("t"))
+        tap(.character("h"))
+        now += 0.05
+        let strip = engine.layout.stripFrame
+        let e = engine.layout.key(.character("e"))!
+        let labelCenter = CGPoint(x: e.frame.midX, y: strip.maxY - 19)
+        let bottomRim = CGPoint(x: e.frame.midX, y: strip.maxY - 6)
+        XCTAssertFalse(engine.takesStripTouch(at: labelCenter), "25 pt suggestion text centerline stays tappable")
+        XCTAssertTrue(engine.takesStripTouch(at: bottomRim), "bottom 8 pt rim still protects high row-1 taps")
+        now += 0.13
+        XCTAssertFalse(engine.takesStripTouch(at: bottomRim), "0.12 s guard expires promptly")
+    }
+
+    func testCapsLockSurvivesABCLayerSwitchAndTwoThumb123ChordReturnsToLetters() {
+        tap(.shift)
+        now += 0.1
+        tap(.shift)
+        XCTAssertEqual(engine.shift.state, .locked)
+        tap(.layerSwitch(.numbers))
+        tap(.character("1"))
+        tap(.layerSwitch(.letters))
+        XCTAssertEqual(engine.shift.state, .locked, "tapping ABC from 123 preserves Caps Lock")
+        tap(.character("a"))
+        XCTAssertEqual(target.text, "1A")
+        tap(.shift)
+
+        // Two-thumb chord: hold 123 with thumb 1, tap "7" with thumb 2, release 123 -> back on letters.
+        let numbersKeyPoint = point(.layerSwitch(.numbers))
+        engine.touchBegan(id: 10, at: numbersKeyPoint)
+        XCTAssertEqual(engine.layout.layer, .numbers)
+        tap(.character("7"))
+        engine.touchEnded(id: 10, at: numbersKeyPoint)
+        XCTAssertEqual(engine.layout.layer, .letters, "releasing held 123 after tapping a digit returns to letters")
+        tap(.character("b"))
+        XCTAssertEqual(target.text, "1A7b")
+    }
+
+    func testIPadNumberPadsOmitABCAndStayOnNumbersAcrossSpace() {
+        for placement in [KeyboardPadPlacement.docked(.mini), .floating] {
+            let padField = FixtureTextTarget()
+            padField.keyboardType = .numberPad
+            let padEngine = FullKeyboardEngine(
+                suggestionExecution: .immediate,
+                target: padField,
+                autocorrect: AutocorrectEngine(learnedWords: LearnedWordsStore(defaults: defaults))
+            )
+            padEngine.width = placement == .floating ? 320 : 744
+            padEngine.pad = placement
+            padEngine.configureForField()
+            XCTAssertEqual(padEngine.layout.layer, .numbers)
+            XCTAssertNil(padEngine.layout.key(.layerSwitch(.letters)), "iPad number pad ((placement)) must not expose ABC")
+            let space = padEngine.layout.key(.space)!
+            let p = CGPoint(x: space.frame.midX, y: space.frame.midY)
+            padEngine.touchBegan(id: 1, at: p)
+            padEngine.touchEnded(id: 1, at: p)
+            XCTAssertEqual(padEngine.layout.layer, .numbers, "space on iPad number pad must not flip to letters")
+        }
+    }
+
+    func testTextSubFieldSwitchesReconfigureLayerCapsLockAndEmojiKey() {
+        let field = FixtureTextTarget()
+        field.autocapitalizationType = UITextAutocapitalizationType.none
+        field.documentIdentifier = UUID()
+        let model = KeyboardViewModel()
+        let view = FullKeyboardView(model: model, target: field)
+        view.emojiOverride = true
+        view.frame = CGRect(x: 0, y: 0, width: 393, height: 290)
+        view.prepareForField()
+        view.refreshEmojiKey()
+        XCTAssertTrue(view.engine.showsEmoji)
+
+        // Lock Caps Lock, then switch to another .text field (different documentIdentifier & .asciiCapable).
+        let shiftKey = view.engine.layout.key(.shift)!
+        let shiftPt = CGPoint(x: shiftKey.frame.midX, y: shiftKey.frame.midY)
+        view.engine.touchBegan(id: 1, at: shiftPt)
+        view.engine.touchEnded(id: 1, at: shiftPt)
+        view.engine.touchBegan(id: 2, at: shiftPt)
+        view.engine.touchEnded(id: 2, at: shiftPt)
+        XCTAssertEqual(view.engine.shift.state, .locked)
+
+        field.documentIdentifier = UUID()
+        field.keyboardType = .asciiCapable
+        view.textDidChange()
+        XCTAssertNotEqual(view.engine.shift.state, .locked, "switching documentIdentifier resets Caps Lock")
+        XCTAssertFalse(view.engine.showsEmoji, ".asciiCapable hides Emoji key on .text field switch")
+
+        field.keyboardType = .numbersAndPunctuation
+        view.textDidChange()
+        XCTAssertEqual(view.engine.layout.layer, .numbers, ".numbersAndPunctuation opens on 123")
     }
 }

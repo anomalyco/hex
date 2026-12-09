@@ -267,6 +267,8 @@ pub(crate) enum HotkeyEvent {
     /// Labs › Model switch shortcut: swap the dictation model with the saved
     /// other one, while nothing records.
     ModelSwitch,
+    /// Labs › Meeting shortcut: start or stop recording a meeting.
+    Meeting,
     /// The Annotate key went down: nothing recording, a capture starts;
     /// recording, the capture host waits to tell a tap from a hold.
     Capture,
@@ -301,6 +303,7 @@ pub(crate) enum ListenerCommand {
     /// state machine to finish the capture if it is still hands-free. Its
     /// words come back with the finish, so its job strips the right ones.
     FinishPhrase(String),
+    FinishAtLimit,
 }
 
 impl From<ShortcutCommand> for ListenerCommand {
@@ -333,6 +336,8 @@ pub(crate) struct HotkeyOptions {
     /// Labs › Model switch shortcut, while the lab is on, a model is saved,
     /// and it is bound: one key that swaps the dictation model.
     pub(crate) model_switch: Option<LinuxHotkey>,
+    /// Labs › Meeting shortcut, while Meetings and the lab are on and bound.
+    pub(crate) meeting: Option<LinuxHotkey>,
     /// Annotate's one key, while Annotate is on: tap to start and stop,
     /// hold to draw.
     pub(crate) capture: Option<LinuxHotkey>,
@@ -418,7 +423,7 @@ pub(crate) struct ShortcutKeys(Arc<Mutex<HeldKeys>>);
 #[derive(Debug, Default)]
 struct HeldKeys {
     /// Modifier shortcuts pressed without their release, by [`Shortcut::index`].
-    held: u8,
+    held: u16,
     last: Option<Instant>,
 }
 
@@ -622,11 +627,8 @@ struct ShortcutState {
     /// Dictate without processing, Labs › Terminal paste, or Labs › Second
     /// dictation.
     flavour: DictationFlavour,
-    /// Labs › Confirm long cancels: when the capture started, and a cancel
-    /// press waiting for its second.
+    /// When the capture started, and a cancel press waiting for its second.
     cancel_confirm: crate::dictation::cancel_confirm::CancelConfirm,
-    /// Its lab, read at each cancel press; tests turn it on.
-    confirm_long_cancels: fn() -> bool,
 }
 
 impl ShortcutState {
@@ -642,7 +644,6 @@ impl ShortcutState {
             key_hold: KeyHold::Up,
             flavour: DictationFlavour::Normal,
             cancel_confirm: Default::default(),
-            confirm_long_cancels: crate::labs::confirm_long_cancels,
         }
     }
 
@@ -746,8 +747,8 @@ impl ShortcutState {
         Some(HotkeyEvent::Finish)
     }
 
-    /// One input's transition, keeping Labs › Confirm long cancels' capture
-    /// start in step with the events it produces.
+    /// One input's transition, keeping the capture start in step with the
+    /// events it produces.
     fn update(&mut self, input: Input, now: Instant) -> Option<HotkeyEvent> {
         let event = self.transition(input, now);
         match &event {
@@ -773,11 +774,10 @@ impl ShortcutState {
                 None
             }
             Input::Lost => self.cancel(),
-            // Labs › Confirm long cancels: a long capture's first press asks
-            // and keeps recording.
+            // A long capture's first press asks and keeps recording.
             Input::Cancel if self.wants_cancel() => self
                 .cancel_confirm
-                .press_with_notice((self.confirm_long_cancels)(), now)
+                .press_with_notice(now)
                 .then(|| self.cancel())
                 .flatten(),
             Input::Cancel => None,
@@ -909,6 +909,8 @@ impl ShortcutState {
                 self.idle().then_some(HotkeyEvent::ModelSwitch)
             }
             Input::Released(Shortcut::ModelSwitch) => None,
+            Input::Pressed(Shortcut::Meeting) => Some(HotkeyEvent::Meeting),
+            Input::Released(Shortcut::Meeting) => None,
             Input::Pressed(Shortcut::Capture) => Some(HotkeyEvent::Capture),
             Input::Released(Shortcut::Capture) => Some(HotkeyEvent::CaptureUp),
             Input::Command(command) => match command {
@@ -977,6 +979,10 @@ impl CommandQueue {
     /// shortcut's finishing press would, if it still records hands-free.
     pub(crate) fn finish_hands_free(&self, phrase: String) {
         let _ = self.self_sender.send(ListenerCommand::FinishPhrase(phrase));
+    }
+
+    pub(crate) fn finish_at_limit(&self) {
+        let _ = self.self_sender.send(ListenerCommand::FinishAtLimit);
     }
 }
 
@@ -1094,6 +1100,7 @@ impl Dispatcher {
                     self.pending.push(HotkeyEvent::FinishPhrase(phrase));
                 }
             }
+            ListenerCommand::FinishAtLimit => self.pending.extend(self.state.finish_hands_free()),
         }
     }
 
@@ -1293,6 +1300,7 @@ impl Backend {
                 .model_switch
                 .as_ref()
                 .map(|key| (Shortcut::ModelSwitch, key)),
+            options.meeting.as_ref().map(|key| (Shortcut::Meeting, key)),
         ];
         let desktop_assigns = crate::linux::portal::desktop_assigns_triggers();
         let mut shortcuts = Vec::new();
@@ -1692,6 +1700,18 @@ mod tests {
 
     /// Labs › Model switch shortcut: its press asks for one swap while idle,
     /// and while a capture records it neither swaps nor ends the capture.
+    #[test]
+    fn the_meeting_shortcut_emits_on_press_and_has_its_portal_id() {
+        let mut test = Test::new(true);
+        test.press(Shortcut::Meeting);
+        test.release(Shortcut::Meeting);
+        assert_eq!(test.events, [HotkeyEvent::Meeting]);
+        assert_eq!(
+            Shortcut::Meeting.portal_id(),
+            ("meeting", "Meeting shortcut")
+        );
+    }
+
     #[test]
     fn the_model_switch_shortcut_switches_only_while_idle() {
         let mut idle = Test::new(true);
@@ -2576,13 +2596,12 @@ mod tests {
         assert_eq!(test.events, [START, Cancel, START, Cancel, START, Finish]);
     }
 
-    /// Labs › Confirm long cancels: past ten seconds, the first cancel press
+    /// Confirm long cancels: past ten seconds, the first cancel press
     /// keeps recording and a second within the window discards it; a short
     /// recording still cancels at once, and so does `hex dictation cancel`.
     #[test]
     fn a_long_toggled_recording_needs_a_second_cancel() {
         let mut test = Test::with(toggle_with_cancel());
-        test.state.confirm_long_cancels = || true;
         test.tap();
         test.now += Duration::from_secs(2);
         test.input(Input::Cancel);

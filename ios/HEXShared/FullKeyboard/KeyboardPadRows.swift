@@ -124,11 +124,13 @@ extension KeyboardLayout {
         let pageKey: (KeyKind, String) = layer == .letters ? (.layerSwitch(.numbers), "123") : (.layerSwitch(.letters), language.lettersKeyLabel)
         var lead: [(KeyKind, CGFloat, String)] = []
         if showsGlobe { lead.append((.globe, small, "globe")) }
-        lead.append((pageKey.0, small, pageKey.1))
+        if !field.isNumberPad { lead.append((pageKey.0, small, pageKey.1)) }
         lead.append((.hex, small, "hex"))
         // Apple's docked web search row is its text row, `.` staying on row 3 (iPad mini, iOS 27.2).
         var trail = field == .webSearch ? [] : field.keysRightOfSpace(width: lw)
-        trail.append(showsEmoji && layer == .letters ? (.emoji, wide, "emoji") : (pageKey.0, wide, pageKey.1))
+        if !field.isNumberPad {
+            trail.append(showsEmoji && layer == .letters ? (.emoji, wide, "emoji") : (pageKey.0, wide, pageKey.1))
+        }
         trail.append((.dismiss, wide, "dismiss"))
         x = left
         for (kind, w, label) in lead { add(kind, 3, x, w, label); x += w + g }

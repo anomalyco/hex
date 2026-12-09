@@ -4,23 +4,26 @@
 //! menu bar and the meeting capsules show its events.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use color_eyre::eyre::{Result, eyre};
 
 use crate::calendar::{CalendarMeeting, CallProvider, ReminderScheduler, ReminderUpdate};
+#[cfg(test)]
 use crate::dictation::context::ContextSnapshot;
 use crate::meeting::detection::{
-    AutoStop, BrowserPageMemory, CallPresence, CallSwitch, Detection, MeetingCandidate,
-    MeetingDetector, MeetingSource, OfferId, candidate_from_microphone,
+    AutoStop, CallPresence, CallSwitch, Detection, MeetingCandidate, MeetingDetector,
+    MeetingSource, OfferId, candidate_from_microphone,
 };
 use crate::meeting::recovery::PendingFinals;
 use crate::meeting::{self, MeetingRequest, MeetingStart, TrackWarning};
-use crate::microphone_activity::{ActiveMicrophoneApplication, active_microphone_applications};
+#[cfg(test)]
+use crate::microphone_activity::ActiveMicrophoneApplication;
+use crate::microphone_activity::active_microphone_applications;
 
 use call_end::{CallEndStop, CallWatch, icon_application, stops_when_call_ends};
 use call_switch::{
@@ -28,11 +31,18 @@ use call_switch::{
 };
 use import::{ImportWorker, poll_import, start_import};
 
+mod browser_probe;
 mod calendar_sync;
 mod call_end;
 mod call_switch;
 mod import;
 mod publication;
+
+use browser_probe::BrowserWatch;
+#[cfg(test)]
+use browser_probe::{
+    TAB_QUERY_BACKOFF, TAB_QUERY_INTERVAL, TAB_QUERY_MAX_AGE, TAB_QUERY_WATCH, TabProbe,
+};
 
 #[cfg(test)]
 use calendar_sync::calendar_snooze;
@@ -45,6 +55,11 @@ pub(crate) enum ControllerCommand {
     /// offered again once its app releases and retakes the microphone.
     OfferTimedOut(OfferId),
     Stop,
+    /// Stop only the recording of meeting `id` (`hex meetings stop --id`).
+    StopMeeting(String),
+    /// Labs › Meeting shortcut: start a manual meeting when idle, or stop the
+    /// active recording.
+    Toggle,
     /// Discard from the recording capsule's ✕: stop capture, skip the final
     /// transcript, and move the recording to the Trash.
     Discard,
@@ -157,6 +172,9 @@ pub(crate) enum ControllerEvent {
 }
 
 struct ActiveRecording {
+    /// The meeting's id once capture reports it started; `None` while the
+    /// recording is still starting.
+    id: Option<String>,
     title: String,
     application: Option<String>,
     app_label: String,
@@ -215,6 +233,10 @@ pub enum MeetingMenuState {
     },
     Recording {
         started: Instant,
+        /// When it started, in Unix epoch milliseconds, read once so every
+        /// `hex status` names the same instant (Labs › Meeting status in
+        /// the API).
+        started_at_ms: u64,
         id: String,
         title: String,
         /// Live chapters, for Copy Section (Labs).
@@ -227,10 +249,32 @@ pub enum MeetingMenuState {
         /// transcribing, so nothing new can start yet.
         stopping: bool,
     },
-    Transcribing,
+    /// The final pass runs; `id` names the recording it came from, when the
+    /// recorder reported one.
+    Transcribing {
+        id: Option<String>,
+    },
 }
 
 impl MeetingMenuState {
+    /// A recording that starts now, as `RecordingStarted` leaves it.
+    pub(crate) fn recording_started(id: String, title: String) -> Self {
+        let started_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+            });
+        Self::Recording {
+            started: Instant::now(),
+            started_at_ms,
+            id,
+            title,
+            chapters: Vec::new(),
+            warning: None,
+            stopping: false,
+        }
+    }
+
     /// Sets the recording's microphone warning; other states have none.
     pub(crate) fn source_warning(&mut self, warning: Option<TrackWarning>) {
         if let Self::Recording { warning: shown, .. } = self {
@@ -245,8 +289,23 @@ impl MeetingMenuState {
     pub(crate) fn stopping_requested(&mut self) {
         match self {
             Self::Starting { stopping } | Self::Recording { stopping, .. } => *stopping = true,
-            Self::Idle | Self::Transcribing => {}
+            Self::Idle | Self::Transcribing { .. } => {}
         }
+    }
+
+    /// The recording or transcribing meeting's id, if the recorder reported one.
+    pub(crate) fn meeting_id(&self) -> Option<&str> {
+        match self {
+            Self::Recording { id, .. } => Some(id),
+            Self::Transcribing { id } => id.as_deref(),
+            Self::Idle | Self::Starting { .. } => None,
+        }
+    }
+
+    /// Capture ended and the final pass runs, keeping the recording's id.
+    pub(crate) fn transcribing(&mut self) {
+        let id = self.meeting_id().map(str::to_owned);
+        *self = Self::Transcribing { id };
     }
 }
 
@@ -267,7 +326,7 @@ pub(crate) fn controller_loop(
     let mut importing: Option<ImportWorker> = None;
     let mut reminders = Reminders::default();
     let mut observed_microphone_apps = Vec::new();
-    let mut browser = BrowserWatch::new(ContextSnapshot::capture_for_meeting);
+    let mut browser = BrowserWatch::live();
     let mut pending_finals = PendingFinals::new();
     let mut expiry = MeetingExpiry::default();
     tracing::info!("meeting watcher started");
@@ -289,6 +348,8 @@ pub(crate) fn controller_loop(
                     ControllerCommand::Record(MeetingCandidate::manual_titled(title), None)
                 }
                 MeetingRequest::Stop => ControllerCommand::Stop,
+                MeetingRequest::StopMeeting { id } => ControllerCommand::StopMeeting(id),
+                MeetingRequest::Toggle => ControllerCommand::Toggle,
                 MeetingRequest::Summarize(id) => ControllerCommand::Summarize(id),
                 MeetingRequest::Import(path) => ControllerCommand::Import(path),
                 MeetingRequest::DeleteTranscript { id, entries } => {
@@ -372,7 +433,12 @@ pub(crate) fn controller_loop(
             detector.withdraw_offer();
         }
         flush_withdrawn_offers(&mut detector, &events);
-        thread::sleep(Duration::from_millis(500));
+        let wait = if enabled || recording.is_some() || importing.is_some() {
+            Duration::from_millis(500)
+        } else {
+            expiry.next_due()
+        };
+        wait_for_tick(wait, shutdown);
     }
 
     // The app is quitting: a recording keeps its audio, and its transcript
@@ -381,13 +447,21 @@ pub(crate) fn controller_loop(
     crate::desktop::process_exit::begin_quitting();
     if let Some(active) = recording {
         active.stop.store(true, Ordering::Relaxed);
-        let manifest = active
-            .worker
-            .join()
-            .map_err(|_| eyre!("meeting recorder panicked"))??;
-        // The drain publishes a kept final pass exactly as the running
-        // controller would; it starts no notes.
-        meeting::keep_or_discard(&manifest);
+        // Disconnect before joining: the recorder may be blocked sending
+        // its final update into this bounded channel.
+        drop(active.updates);
+        match active.worker.join() {
+            Ok(Ok(manifest)) if active.discard.load(Ordering::Relaxed) => {
+                if let Err(error) = meeting::trash(&manifest.id) {
+                    tracing::warn!(%error, "could not trash discarded recording during shutdown");
+                }
+            }
+            Ok(Ok(manifest)) => {
+                meeting::keep_or_discard(&manifest);
+            }
+            Ok(Err(error)) => tracing::warn!(%error, "meeting recorder failed during shutdown"),
+            Err(_) => tracing::error!("meeting recorder panicked during shutdown"),
+        }
     }
     if let Some(importing) = importing {
         // A failed import during shutdown is reported, not propagated: it
@@ -419,6 +493,34 @@ const EXPIRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// what was recorded, since kept meetings are a liability. A separate audio
 /// retention runs after the whole-meeting pass, and only while its Labs
 /// feature is on.
+/// Wakes the meeting watcher when settings, commands, or shutdown change its
+/// state so it can sleep with zero idle wakeups while Meetings is off.
+static WATCHER_WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+pub(crate) fn wake() {
+    let (lock, condvar) = &WATCHER_WAKE;
+    *lock.lock().unwrap_or_else(|error| error.into_inner()) = true;
+    condvar.notify_all();
+}
+
+fn wait_for_tick(duration: Duration, shutdown: &AtomicBool) {
+    if shutdown.load(Ordering::Relaxed) || duration.is_zero() {
+        return;
+    }
+    let (lock, condvar) = &WATCHER_WAKE;
+    let mut woken = lock.lock().unwrap_or_else(|error| error.into_inner());
+    if *woken {
+        *woken = false;
+        return;
+    }
+    let (mut woken, _) = condvar
+        .wait_timeout_while(woken, duration, |woken| {
+            !*woken && !shutdown.load(Ordering::Relaxed)
+        })
+        .unwrap_or_else(|error| error.into_inner());
+    *woken = false;
+}
+
 #[derive(Default)]
 struct MeetingExpiry {
     last: Option<(
@@ -429,6 +531,12 @@ struct MeetingExpiry {
 }
 
 impl MeetingExpiry {
+    fn next_due(&self) -> Duration {
+        self.last.map_or(EXPIRY_INTERVAL, |(at, _, _)| {
+            EXPIRY_INTERVAL.saturating_sub(at.elapsed())
+        })
+    }
+
     fn poll(&mut self) {
         let retention = crate::app_settings::meeting_retention();
         let audio = crate::app_settings::meeting_audio_retention();
@@ -463,17 +571,10 @@ fn handle_command(
         ControllerCommand::Import(_) if !enabled => {
             tracing::warn!("ignored an audio import while meetings are off");
         }
-        ControllerCommand::Import(_) if !crate::labs::meeting_import() => {
-            tracing::warn!("ignored an audio import while Labs › Import audio is off");
-            let _ = events.send(ControllerEvent::ImportFailed {
-                error: "Labs › Import audio is off".into(),
-            });
-        }
         ControllerCommand::Import(path) => start_import(recording, importing, path, events),
         ControllerCommand::DeleteTranscript { .. } if !enabled => {
             tracing::warn!("ignored a transcript edit while meetings are off");
         }
-        // The edit refuses on its own while the lab is off.
         ControllerCommand::DeleteTranscript { id, entries } => {
             if let Err(error) = meeting::edit::delete_entries(&id, &entries) {
                 tracing::warn!(%error, meeting = id, "could not delete transcript lines");
@@ -541,6 +642,27 @@ fn handle_command(
                 active.end(detector, events);
             }
         }
+        ControllerCommand::StopMeeting(expected) => match recording.as_ref() {
+            Some(active) if active.id.as_deref() == Some(expected.as_str()) => {
+                active.end(detector, events);
+            }
+            Some(active) => tracing::info!(
+                expected,
+                recording = active.id.as_deref().unwrap_or("starting"),
+                "ignored a stop for a meeting that is no longer recording"
+            ),
+            None => {}
+        },
+        ControllerCommand::Toggle if !enabled || !crate::labs::meeting_shortcut() => {}
+        ControllerCommand::Toggle => match recording.as_ref() {
+            Some(active) => active.end(detector, events),
+            None => {
+                let candidate = MeetingCandidate::manual_titled(None);
+                tracing::info!("meeting recording started from shortcut");
+                let start = reminders.start_for(&candidate);
+                start_recording(recording, reminders, start, false, None, events);
+            }
+        },
         ControllerCommand::Discard => {
             if let Some(active) = recording.as_ref() {
                 active.throw_away(detector, events);
@@ -581,7 +703,10 @@ fn handle_command(
         }
         ControllerCommand::Summarize(id) => start_notes(id, events),
         ControllerCommand::OfferTimedOut(id) => detector.offer_timed_out(id),
-        ControllerCommand::Dismiss | ControllerCommand::Record(..) => {}
+        ControllerCommand::Dismiss => {
+            detector.withdraw_offer();
+        }
+        ControllerCommand::Record(..) => {}
     }
 }
 
@@ -628,6 +753,9 @@ impl Start {
 /// How often the reminder poll rereads the calendar without a change
 /// notification.
 const CALENDAR_REREAD_MS: i64 = 60_000;
+/// Minimum spacing between `change_count`-triggered EventKit reads so sync
+/// bursts coalesce into a single read without stalling the controller loop.
+const CALENDAR_CHANGE_COOLDOWN_MS: i64 = 15_000;
 
 /// Calendar reminders on the controller thread: a bounded EventKit read on
 /// each store change or once a minute, and a cheap scheduler pass on every
@@ -684,6 +812,15 @@ impl Reminders {
         }
     }
 
+    fn should_read(&self, now_ms: i64, changes: u64) -> bool {
+        let Some(read_at) = self.read_at_ms else {
+            return true;
+        };
+        let elapsed = (now_ms - read_at).abs();
+        elapsed >= CALENDAR_REREAD_MS
+            || (self.change_count != Some(changes) && elapsed >= CALENDAR_CHANGE_COOLDOWN_MS)
+    }
+
     fn poll(&mut self, enabled: bool, recording: bool, events: &SyncSender<ControllerEvent>) {
         let settings = crate::app_settings::calendar_settings();
         // Labs › Upcoming meetings in menu bar lists the same read with
@@ -725,10 +862,7 @@ impl Reminders {
         let now_ms = crate::calendar::wall_clock_ms();
         let changes = crate::calendar::change_count();
         self.prepare_read(reminders, menu);
-        let stale = self
-            .read_at_ms
-            .is_none_or(|read_at| (now_ms - read_at).abs() >= CALENDAR_REREAD_MS);
-        if stale || self.change_count != Some(changes) {
+        if self.should_read(now_ms, changes) {
             self.change_count = Some(changes);
             self.read_at_ms = Some(now_ms);
             match crate::calendar::read_meetings(&settings, now_ms) {
@@ -864,6 +998,7 @@ fn start_recording(
     // recording. Every recording begins with the microphone in.
     reminders.scheduler.clear();
     crate::meeting::capture::set_microphone_muted(false);
+    crate::meeting::capture::reset_track_activity();
     crate::meeting::radar::set_playback_muted(false);
     if automatic {
         tracing::info!(
@@ -896,6 +1031,7 @@ fn start_recording(
     });
     let _ = events.send(ControllerEvent::Starting(offer));
     *recording = Some(ActiveRecording {
+        id: None,
         title: start.title,
         application,
         app_label,
@@ -925,6 +1061,7 @@ fn poll_recording(
             match update {
                 meeting::RecordingUpdate::Started { id, title } => {
                     active.reported_started = true;
+                    active.id = Some(id.clone());
                     active.title = title.clone();
                     if !active.stop.load(Ordering::Relaxed) {
                         let _ = events.send(ControllerEvent::RecordingStarted {
@@ -976,7 +1113,7 @@ fn poll_recording(
             Err(error) => {
                 let _ = events.send(ControllerEvent::Failed {
                     title: active.title,
-                    error: error.to_string(),
+                    error: format!("{error:#}"),
                 });
             }
         }
@@ -1170,220 +1307,7 @@ fn call_app_playing(application: &str) -> bool {
     })
 }
 
-/// How often a browser's tabs are queried while it has just started holding
-/// the microphone: enough to find a call's site within the 20 s unknown-page
-/// threshold (`detection::BROWSER_STABLE_FOR`).
-const TAB_QUERY_INTERVAL: Duration = Duration::from_secs(1);
-/// How long that one-second burst lasts after a browser starts holding the
-/// microphone.
-const TAB_QUERY_BURST: Duration = Duration::from_secs(30);
-/// How often they are queried after the burst; `BrowserPageMemory` (60 s)
-/// carries the page between answers.
-const TAB_QUERY_BACKOFF: Duration = Duration::from_secs(30);
-/// How often they are queried while a recording watches its page for another
-/// call (Stop when the call ends): a switched call must be named well
-/// within `detection::CALL_CHANGED_AFTER`, and no answer older than
-/// [`TAB_QUERY_MAX_AGE`] says what the browser shows.
-const TAB_QUERY_WATCH: Duration = Duration::from_secs(2);
-/// A tab query that finished longer ago than this no longer says what the
-/// browser shows.
-const TAB_QUERY_MAX_AGE: Duration = Duration::from_secs(5);
-
-type TabQuery = fn(&str) -> Result<ContextSnapshot>;
-
-/// A page and when its query finished.
-type Answer = Option<(ContextSnapshot, Instant)>;
-
-struct InFlight {
-    bundle_id: String,
-    /// The probe's generation when the query started; a reset since makes
-    /// the answer stale.
-    generation: u64,
-    answer: Receiver<Answer>,
-}
-
-/// Reads a browser's tabs off the controller thread, one query at a time. A
-/// query is an AppleScript round trip that can take seconds (it is killed
-/// after its own timeout), so the loop only starts one and reads the newest
-/// finished answer; it never waits for one.
-struct TabProbe {
-    query: TabQuery,
-    running: Option<InFlight>,
-    generation: u64,
-    started: Option<Instant>,
-    /// The browser this watch began for, and when: its first 30 s ask every
-    /// second, then every 30 s.
-    burst: Option<(String, Instant)>,
-    latest: Option<(String, ContextSnapshot, Instant)>,
-}
-
-impl TabProbe {
-    fn new(query: TabQuery) -> Self {
-        Self {
-            query,
-            running: None,
-            generation: 0,
-            started: None,
-            burst: None,
-            latest: None,
-        }
-    }
-
-    /// The browser's newest answered page, or nothing yet. When `watching` is
-    /// true (a recording watches its page for another call under Stop when the
-    /// call ends), queries run every [`TAB_QUERY_WATCH`] instead of backing off.
-    fn page(&mut self, bundle_id: &str, now: Instant, watching: bool) -> ContextSnapshot {
-        let received = self
-            .running
-            .as_ref()
-            .map(|flight| (flight.generation, flight.answer.try_recv()));
-        match received {
-            Some((generation, Ok(answer))) => {
-                let queried = self.running.take().map(|flight| flight.bundle_id);
-                if generation == self.generation
-                    && let Some(queried) = queried
-                {
-                    self.latest = answer.map(|(page, at)| (queried, page, at));
-                }
-            }
-            Some((_, Err(mpsc::TryRecvError::Disconnected))) => self.running = None,
-            Some((_, Err(mpsc::TryRecvError::Empty))) | None => {}
-        }
-        let interval = self.interval(bundle_id, now, watching);
-        if self.running.is_none()
-            && self
-                .started
-                .is_none_or(|started| now.saturating_duration_since(started) >= interval)
-        {
-            self.started = Some(now);
-            let (sender, receiver) = mpsc::sync_channel(1);
-            let query = self.query;
-            let queried = bundle_id.to_string();
-            let spawned = thread::Builder::new()
-                .name("meeting-browser-tabs".into())
-                .spawn(move || {
-                    let answer = query(&queried)
-                        .map_err(
-                            |error| tracing::debug!(%error, "could not read the browser's tabs"),
-                        )
-                        .ok()
-                        .map(|page| (page, Instant::now()));
-                    let _ = sender.send(answer);
-                });
-            if spawned.is_ok() {
-                self.running = Some(InFlight {
-                    bundle_id: bundle_id.to_string(),
-                    generation: self.generation,
-                    answer: receiver,
-                });
-            }
-        }
-        match &self.latest {
-            Some((bundle, page, at))
-                if bundle == bundle_id
-                    && now.saturating_duration_since(*at) <= TAB_QUERY_MAX_AGE =>
-            {
-                page.clone()
-            }
-            _ => ContextSnapshot::default(),
-        }
-    }
-
-    /// Nothing is watched: an answer, finished or still being read, must not
-    /// outlive the call. A query in flight is not abandoned (it ends by its
-    /// own timeout, and no second one starts beside it); its answer is
-    /// dropped. The next call starts with a fresh one-second burst.
-    fn reset(&mut self) {
-        self.latest = None;
-        self.burst = None;
-        self.generation += 1;
-    }
-
-    /// How far apart this browser's tab queries are: every two seconds while
-    /// a recording watches its page for another call, else one second through
-    /// the first 30 s it holds the microphone, then every 30 s.
-    fn interval(&mut self, bundle_id: &str, now: Instant, watching: bool) -> Duration {
-        if watching {
-            return TAB_QUERY_WATCH;
-        }
-        let bursting = match &self.burst {
-            Some((watching, since)) if watching.as_str() == bundle_id => {
-                now.saturating_duration_since(*since) < TAB_QUERY_BURST
-            }
-            _ => true,
-        };
-        if self
-            .burst
-            .as_ref()
-            .is_none_or(|(watching, _)| watching.as_str() != bundle_id)
-        {
-            self.burst = Some((bundle_id.to_string(), now));
-        }
-        if bursting {
-            TAB_QUERY_INTERVAL
-        } else {
-            TAB_QUERY_BACKOFF
-        }
-    }
-}
-
-/// What the browser holding the microphone shows: the newest tab query, else
-/// a page it showed a moment ago, so a call's site survives a slow or failed
-/// query and a window in front of the browser.
-struct BrowserWatch {
-    probe: TabProbe,
-    memory: BrowserPageMemory,
-}
-
-impl BrowserWatch {
-    fn new(query: TabQuery) -> Self {
-        Self {
-            probe: TabProbe::new(query),
-            memory: BrowserPageMemory::default(),
-        }
-    }
-
-    fn reset(&mut self) {
-        self.probe.reset();
-        self.memory.forget();
-    }
-
-    fn context(
-        &mut self,
-        application: Option<&ActiveMicrophoneApplication>,
-        snoozed: impl Fn(&str) -> bool,
-    ) -> ContextSnapshot {
-        let browser = application.filter(|application| application.is_browser());
-        let Some((application, bundle_id)) =
-            browser.and_then(|application| Some((application, application.canonical_bundle_id()?)))
-        else {
-            self.reset();
-            return ContextSnapshot::default();
-        };
-        if snoozed(bundle_id) {
-            self.reset();
-            return ContextSnapshot::default();
-        }
-        let now = Instant::now();
-        let page = self.probe.page(bundle_id, now, false);
-        self.memory.recall(application, page, now)
-    }
-
-    /// The page while a recording watches it for another call (Stop
-    /// when the call ends): read every couple of seconds rather than backing
-    /// off, so a call switched to in the same browser is named. It is the
-    /// probe's newest answer, never `BrowserPageMemory`'s: a page seen once
-    /// must not name the call for 60 s while the reads fail.
-    fn recording_context(&mut self, application: &ActiveMicrophoneApplication) -> ContextSnapshot {
-        if !application.is_browser() {
-            return ContextSnapshot::default();
-        }
-        let Some(bundle_id) = application.canonical_bundle_id() else {
-            return ContextSnapshot::default();
-        };
-        self.probe.page(bundle_id, Instant::now(), true)
-    }
-}
+// `TabProbe` and `BrowserWatch` live in `watcher/browser_probe.rs`.
 
 /// One detection pass; `Err` when microphone activity could not be read.
 fn detect_meeting(
@@ -1418,26 +1342,38 @@ fn detect_meeting(
         tracing::info!(?applications, "microphone application activity changed");
         *observed_microphone_apps = observed;
     }
-    let application = microphone_apps
+    if microphone_apps.iter().any(|application| {
+        application
+            .canonical_bundle_id()
+            .is_some_and(|id| detector.is_application_snoozed(id))
+    }) {
+        detector.keep_snooze_alive();
+    }
+    let mut applications = microphone_apps
         .into_iter()
         .filter(|application| application.is_supported_meeting_app())
-        .min_by_key(|application| application.detection_priority());
-    let context = browser.context(application.as_ref(), |bundle_id| {
-        detector.is_application_snoozed(bundle_id)
-    });
-    let candidate =
-        application.and_then(|application| candidate_from_microphone(&application, &context));
-    // A Don't offer call shows nothing, but Settings still lists where it was.
-    let unoffered = candidate
-        .as_ref()
-        .filter(|candidate| {
-            candidate.policy(choices, default) == crate::app_settings::MeetingPolicy::NeverOffer
+        .filter(|application| {
+            application
+                .canonical_bundle_id()
+                .is_none_or(|id| !detector.is_application_snoozed(id))
         })
-        .cloned();
+        .collect::<Vec<_>>();
+    applications.sort_by_key(|application| application.detection_priority());
+    let mut candidate = None;
+    for application in applications {
+        let context = browser.context(Some(&application), |_| false);
+        let Some(found) = candidate_from_microphone(&application, &context) else {
+            continue;
+        };
+        if found.policy(choices, default) == crate::app_settings::MeetingPolicy::NeverOffer {
+            seen_calls.note(&found, crate::calendar::wall_clock_ms());
+            continue;
+        }
+        candidate = Some(found);
+        break;
+    }
     let detection = detector.detect(candidate, choices, default);
     if let Some(Detection::Offer(seen) | Detection::Record(seen)) = &detection {
-        seen_calls.note(seen, crate::calendar::wall_clock_ms());
-    } else if let Some(seen) = &unoffered {
         seen_calls.note(seen, crate::calendar::wall_clock_ms());
     }
     if let Some(Detection::Offer(candidate)) = &detection {
@@ -1595,6 +1531,7 @@ mod tests {
         let (events, _received) = mpsc::sync_channel(4);
         let (_update_sender, updates) = mpsc::sync_channel(1);
         let mut recording = Some(ActiveRecording {
+            id: None,
             title: "WhatsApp call".into(),
             application: Some("net.whatsapp.WhatsApp".into()),
             app_label: "WhatsApp".into(),
@@ -1637,6 +1574,7 @@ mod tests {
     ) -> ActiveRecording {
         let (_update_sender, updates) = mpsc::sync_channel(1);
         ActiveRecording {
+            id: Some("1700000000000".into()),
             title: "Meet - Design sync".into(),
             application: application.map(str::to_string),
             app_label: "Google Meet".into(),
@@ -1685,6 +1623,42 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_naming_another_meeting_leaves_the_recording_running() {
+        let stop = |recording: ActiveRecording, command| {
+            let (events, _received) = mpsc::sync_channel(4);
+            let mut recording = Some(recording);
+            handle_command(
+                &mut recording,
+                &mut None,
+                &mut MeetingDetector::default(),
+                &mut Reminders::default(),
+                command,
+                true,
+                &events,
+            );
+            recording.unwrap().stop.load(Ordering::Relaxed)
+        };
+        let ours = || active_recording(None, false, None);
+        // A late stop for the last meeting never ends the next one.
+        assert!(!stop(
+            ours(),
+            ControllerCommand::StopMeeting("1690000000000".into())
+        ));
+        // Nor one still starting, which has no id yet.
+        let mut starting = ours();
+        starting.id = None;
+        assert!(!stop(
+            starting,
+            ControllerCommand::StopMeeting("1700000000000".into())
+        ));
+        assert!(stop(
+            ours(),
+            ControllerCommand::StopMeeting("1700000000000".into())
+        ));
+        assert!(stop(ours(), ControllerCommand::Stop));
+    }
+
+    #[test]
     fn keep_recording_disarms_the_call_switch_stop_too() {
         let (events, _received) = mpsc::sync_channel(4);
         let mut active = active_recording(
@@ -1711,6 +1685,96 @@ mod tests {
             "the call switch stop was dropped"
         );
         assert!(!active.stop.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn toggle_command_respects_gates_and_stops_idempotently() {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        struct ResetLab;
+        impl Drop for ResetLab {
+            fn drop(&mut self) {
+                crate::labs::apply(&crate::app_settings::LabsSettings::default());
+            }
+        }
+        let _reset = ResetLab;
+
+        let (events, read) = mpsc::sync_channel(4);
+        let mut recording = None;
+        let mut importing = None;
+        let mut detector = MeetingDetector::default();
+        let mut reminders = Reminders::default();
+
+        // Lab off: Toggle starts nothing even with Meetings on.
+        crate::labs::apply(&crate::app_settings::LabsSettings::default());
+        handle_command(
+            &mut recording,
+            &mut importing,
+            &mut detector,
+            &mut reminders,
+            ControllerCommand::Toggle,
+            true,
+            &events,
+        );
+        assert!(recording.is_none());
+        assert!(read.try_recv().is_err());
+
+        // Meetings off: Toggle starts nothing even with the lab on.
+        let labs_on = crate::app_settings::LabsSettings {
+            meeting_shortcut: true,
+            ..Default::default()
+        };
+        crate::labs::apply(&labs_on);
+        handle_command(
+            &mut recording,
+            &mut importing,
+            &mut detector,
+            &mut reminders,
+            ControllerCommand::Toggle,
+            false,
+            &events,
+        );
+        assert!(recording.is_none());
+        assert!(read.try_recv().is_err());
+
+        // Active recording with both on: first Toggle stops it, and a second
+        // Toggle while stopping/transcribing neither emits again nor restarts.
+        let mut active = active_recording(None, false, None);
+        let (_updates, worker_rx) = mpsc::sync_channel(1);
+        let (finish, wait) = mpsc::channel();
+        active.worker = thread::spawn(move || {
+            wait.recv().unwrap();
+            Err(eyre!("fixture"))
+        });
+        active.updates = worker_rx;
+        recording = Some(active);
+
+        handle_command(
+            &mut recording,
+            &mut importing,
+            &mut detector,
+            &mut reminders,
+            ControllerCommand::Toggle,
+            true,
+            &events,
+        );
+        assert!(recording.as_ref().unwrap().stop.load(Ordering::Relaxed));
+        assert!(matches!(read.try_recv(), Ok(ControllerEvent::Stopping)));
+
+        handle_command(
+            &mut recording,
+            &mut importing,
+            &mut detector,
+            &mut reminders,
+            ControllerCommand::Toggle,
+            true,
+            &events,
+        );
+        assert!(recording.is_some());
+        assert!(read.try_recv().is_err());
+
+        finish.send(()).unwrap();
+        assert!(recording.unwrap().worker.join().unwrap().is_err());
     }
 
     #[test]
@@ -2041,6 +2105,7 @@ mod tests {
         let (events, received) = mpsc::sync_channel(4);
         let (_update_sender, updates) = mpsc::sync_channel(1);
         let mut recording = Some(ActiveRecording {
+            id: None,
             title: "Zoom call".into(),
             application: None,
             app_label: "Zoom".into(),
@@ -2546,5 +2611,64 @@ mod tests {
         assert!(ReadSources::new(false, false, true).meetings);
         assert!(!ReadSources::new(false, false, false).meetings);
         assert!(ReadSources::new(true, false, false).meetings);
+    }
+
+    #[test]
+    fn calendar_change_count_bursts_coalesce_behind_fifteen_second_cooldown() {
+        let mut reminders = Reminders::default();
+        assert!(reminders.should_read(1_000, 1));
+        reminders.change_count = Some(1);
+        reminders.read_at_ms = Some(1_000);
+
+        // Rapid EventKit notifications inside the 15 s cooldown do not re-read,
+        // and keeping `change_count = Some(1)` ensures the burst flushes once at 16_000 ms.
+        for (ms, changes) in [(1_500, 2), (3_000, 5), (10_000, 9), (15_999, 12)] {
+            assert!(!reminders.should_read(ms, changes), "read early at {ms}");
+        }
+        assert!(reminders.should_read(16_000, 12));
+        reminders.change_count = Some(12);
+        reminders.read_at_ms = Some(16_000);
+
+        // Unchanged store waits for the 60 s periodic reread.
+        assert!(!reminders.should_read(40_000, 12));
+        assert!(reminders.should_read(76_000, 12));
+
+        // Forced reads (`prepare_read` clearing `read_at_ms`) still fire immediately.
+        reminders.read_at_ms = None;
+        assert!(reminders.should_read(76_100, 12));
+    }
+
+    #[test]
+    fn tab_probe_reuses_persistent_worker_thread_across_queries() {
+        static THREADS: std::sync::Mutex<Vec<thread::ThreadId>> = std::sync::Mutex::new(Vec::new());
+        fn record_thread(_: &str) -> Result<ContextSnapshot> {
+            THREADS.lock().unwrap().push(thread::current().id());
+            Ok(banshee_tab())
+        }
+        let mut probe = TabProbe::new(record_thread);
+        let base = Instant::now();
+        for step in 0..3_u64 {
+            let at = base + Duration::from_secs(step * 2);
+            probe.page("com.brave.Browser", at, true);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while probe.running.is_some() {
+                assert!(Instant::now() < deadline);
+                probe.page("com.brave.Browser", at, true);
+                thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let ids = THREADS.lock().unwrap().clone();
+        assert_eq!(ids.len(), 3);
+        assert!(ids.iter().all(|id| *id == ids[0]));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn compiled_in_process_applescript_executes_and_caches_without_osascript() {
+        let script = "with timeout of 1 second\nreturn \"https://meet.google.com/abc-defg-hij\" & linefeed & \"Meet - Standup\"\nend timeout";
+        let first = browser_probe::run_test_applescript_cached("hex.test.script", script).unwrap();
+        let second = browser_probe::run_test_applescript_cached("hex.test.script", script).unwrap();
+        assert_eq!(first, second);
+        assert!(first.starts_with("https://meet.google.com/abc-defg-hij\nMeet - Standup"));
     }
 }

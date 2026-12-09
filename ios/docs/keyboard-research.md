@@ -1,0 +1,178 @@
+# Internal keyboard research
+
+`HEXMobileResearch` is a separate iPhone app (`anomaly.hex.mobile.research`) with
+the real keyboard extension, built from the same `HEXKeyboard` and `HEXShared`
+sources under the separate `HEXKeyboardResearch` bundle ID. It shares the existing
+App Group for keyboard settings. Both research targets use `ResearchTypingLogs/`;
+public targets use `TypingLogs/`. Reading, sharing and deleting research logs never
+falls back to the public directory, including when no research logs exist.
+
+## Public builds have no research collector
+
+Only the research host includes `HEXResearch/`. Both research targets define
+`HEX_RESEARCH` in **Debug and Release** to select the isolated log directory.
+The two call sites in the shared app UI are guarded with that flag. The research keyboard includes neither the research sources nor
+the network transport. Public `HEXMobile` and `HEXKeyboard` never compile them.
+
+`HEXMobile/PrivacyInfo.xcprivacy` is unchanged. The research host has its own
+manifest. Every public **Release** build runs `scripts/audit-ios-privacy.sh`
+after embedding extensions. The gate checks:
+
+- Generated target dependencies, source/resource phases and all configurations.
+- Global and inherited xcconfig flags, including optional local includes.
+- The pinned public privacy manifest SHA-256 and bundled app/keyboard manifests.
+- App/extension `Info.plist`, compiled `.strings` and `.loctable` contents.
+- `nm` and `strings` on the public app and every embedded extension.
+- Absence of research vocabulary resources.
+
+Both research targets disable `SWIFT_EMIT_LOC_STRINGS` so internal UI copy cannot
+be extracted into the public app’s shared localization catalog.
+
+The source-only check is useful before building, but is explicitly **not** binary proof:
+
+```sh
+xcodegen generate --spec ios/project.yml
+scripts/audit-ios-privacy.sh --source-only
+scripts/audit-ios-privacy.sh /path/to/HEX.app
+```
+
+## First sprint on an iPhone
+
+1. Install the development-signed `HEXResearch.app`. With an unlocked, paired
+   iPhone, the install command for the fetched build is:
+
+   ```sh
+   xcrun devicectl device install app --device "$HEX_IPHONE" .lab-output/research-device/HEXResearch.app
+   ```
+
+   Set `HEX_IPHONE` to the device identifier shown by `xcrun devicectl list devices`.
+   Developer Mode and an Apple development profile covering that device are required.
+   Unsigned simulator builds cannot be installed on an iPhone.
+
+2. Add **Hex Research Keyboard** in Settings → General → Keyboard → Keyboards.
+   Allow Full Access so the extension can write local files to the shared App Group.
+3. Open **Hex Research**, enable local typing logs, choose a pack, and start.
+   Use the globe key to select **Hex Research Keyboard** in the native text input.
+4. Type or swipe one word, then tap **Finish word**. **Finish sprint** dismisses
+   the keyboard and reads its flushed log. Missing touches or incomplete writes
+   fail closed; **Read sprint again** retries the file read without sending.
+   Empty input cannot finish a word. Windowed exports ignore fingers already down
+   at the start and discard fingers still down at the end, retaining only complete
+   gestures; at least one complete gesture must remain.
+5. Inspect the measured summary, then **Preview & drop to Crucible**. Export
+   locally or explicitly approve the request. No upload happens on completion,
+   app launch, backgrounding, or opening a preview.
+6. Turn local logging off when finished. The existing raw day files remain local,
+   with their existing 14-day retention and Delete all control.
+
+The five packs cover QWERTY, fast/fat-finger taps, swipe paths, English alternating
+with Spanish/German/French/Norwegian, and developer-word autocorrect traps.
+Configure languages and swipe settings through **Keyboard settings** before a
+bilingual/swipe sprint. Leaving the app cancels the current sprint.
+
+Training and holdout prompts are disjoint in pack metadata. Both splits use the
+single committed `HEXResearch/vocabulary.json` index table: a UTF-8 JSON array,
+sorted by UTF-16 code units, plus one newline. Its exact bytes are SHA-256 hashed;
+unit tests check that every pack token is covered and both splits use the same
+fingerprint. Index 0 means unknown. The encoder never
+hashes or exports a free-typed word as a label. Holdout drops have
+`trainingAllowed: false` and scope `["eval", "arena"]`.
+
+## Session drops and wire contract
+
+**Drop last 60s session**, also available in the research build's Typing logs
+screen, selects the latest **research** session with touches in that wall-clock
+interval and honors the selected Train/Holdout split. The log screen has its own
+split picker, initialized from the lab selection.
+The previous day's file is also read for midnight crossings. The day-file layout
+dictionary is retained so a slice can refer to geometry logged earlier. NDJSON
+is parsed once per sprint or session drop; all attempts and summary calculations
+reuse the parsed rows.
+
+`ResearchSieve` constructs fresh typed values matching Crucible's
+`src/core/keyboard.ts` and `src/dataset/keyboard-bridge.ts`. It does not serialize
+input dictionaries. String context, document IDs, dictation transcripts and candidate
+words have no output fields. **Per-touch key codes and coordinates are included
+and can reveal what was typed.** Unsupported keys become 255; unsupported
+languages become `other`.
+Layout definitions reject unsupported/duplicate IDs rather than invent geometry.
+
+- Key IDs: ASCII, the bridge's fixed multilingual table at 128+, controls at
+  240–250, outside/unknown at 255.
+- Geometry: integer points, int16 bounds, JavaScript-compatible rounding.
+- Layout identity: 16-hex FNV-1a over sorted sanitized keys in the bridge's exact
+  `id,x,y,width,height` JSON order.
+- Touch times: monotonic milliseconds relative to the first exported touch.
+- Swipe latency: integer microseconds; confidence scores rounded to int16.
+  Feature-only `chosenRank` is the **committed reading rank**, not correctness.
+  In a prompt drill it is the known target's position in the top four.
+- Autocorrect: observed edit/key distance, dictionary membership, undo route and
+  microseconds. Legacy logs missing evidence omit the metric; they never imply
+  a zero or a miss.
+- Bounds: 16 layouts, 200 events, 512 touches/event, 64 language switches,
+  30 KiB compact payload and 32 KiB request. An oversized session is rejected.
+- A drill attempt is one token; multiple completed swipes in one attempt are
+  rejected instead of mislabeling a retry as a successful trajectory.
+
+The summary's target offset is mean radial distance in points, measured only when
+tap count aligns with target letters. Swipe accuracy has a known-target
+denominator. Decode percentiles combine observed insert, correction, and swipe
+timings. The current Crucible contract has no standalone tap-latency field:
+uncorrected tap `decode_us` contributes to the local summary, while correction and
+swipe `decodeUs` travel in the payload. No metric is synthesized when absent.
+
+The exact previewed/exported bytes are a schema-v2 `DropEnvelope` containing
+`KeyboardTouchPayload`, domain-separated canonical content SHA-256, explicit
+consent, licence restrictions, a coarse UTC day, and a random installation
+pseudonym stored in Keychain. No device identifier, filename, absolute timestamp,
+or raw session ID is sent. The receiver assigns dataset splits; it must honor the
+licence and consent restrictions.
+
+## Receiver setup
+
+Configure the **complete** HTTPS endpoint ending in
+`/v1/drops/keyboard.touch` and a **write-only** Bearer token in the research UI.
+Both are stored in this app's device-only Keychain. There is no default endpoint,
+embedded token, GET/list client, automatic upload or automatic retry. Redirects
+are refused. Export remains available without a connection.
+
+The receiver must explicitly pin the digest shown under **Receiver policy** for
+the versioned closed, zero-prose projection in `ResearchDrop.policy`. This is an
+internal feature-only policy, not an attestation that an unrelated server policy
+or an audio/prose scanner ran. Do not copy an arbitrary server policy hash into
+this collector. A receiver with a different pinned policy should reject it.
+No live upload is necessary to run the drill or export a drop.
+
+## Verification
+
+Run Xcode work on an admitted worker:
+
+```sh
+hivemind run --kind xcode-test --fetch -- sh -c \
+  'xcodegen generate --spec ios/project.yml && xcodebuild test -project ios/HEXMobile.xcodeproj -scheme HEXMobileResearch -only-testing:HEXResearchTests CODE_SIGNING_ALLOWED=NO'
+
+hivemind run --kind xcode-build -- sh -c \
+  'xcodegen generate --spec ios/project.yml && xcodebuild build -project ios/HEXMobile.xcodeproj -scheme HEXMobile -configuration Release -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO'
+
+hivemind run --kind xcode-build -- sh -c \
+  'xcodegen generate --spec ios/project.yml && xcodebuild build -project ios/HEXMobile.xcodeproj -scheme HEXMobileResearch -configuration Release -destination "generic/platform=iOS" CODE_SIGNING_ALLOWED=NO'
+```
+
+The sieve tests include fake passwords, OTP digits, medical prose, UUIDs, malicious
+language/key labels, malformed input, missing/duplicate geometry, incomplete
+gestures at both window boundaries, reversed clocks, multiple sessions, shared
+vocabulary fingerprints, isolated log directories, split
+disjointness, consent, request hashing and transport URL validation. The public
+keyboard's existing real-input log replay test checks tap/correction timings;
+a separate test checks swipe scores and the bilingual partner.
+
+`HEXResearchUITests` waits for the native setup controls and captures the screen
+as an XCTest attachment. The checked-in visual reference is
+`HEXResearchUITests/Goldens/typing-lab.png`. It is for human review, not a
+pixel-tolerance assertion. The reference JSON fixtures also compare the Swift
+projection and complete envelope with Crucible's bridge, closed schema and
+admission gate (the fixture README records the reference commit).
+
+Simulator tests prove projection and build isolation. A physical iPhone is still
+the acceptance test for extension enablement, touch feel,
+and the first approved upload to the configured receiver.

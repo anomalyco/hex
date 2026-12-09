@@ -1447,7 +1447,7 @@ pub fn demo_snapshot() -> DemoSnapshot {
 // ── macOS CoreAudio HAL Sink Client ─────────────────────────────────────────
 
 #[cfg(target_os = "macos")]
-mod macos_hal;
+pub(super) mod macos_hal;
 
 #[cfg(target_os = "linux")]
 mod pipewire_source;

@@ -8,7 +8,7 @@ nonisolated struct DictationLowercaseSettings {
 
     private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = UserDefaults(suiteName: KeyboardBridge.appGroup)) {
+    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults) {
         self.defaults = defaults
     }
 
@@ -28,7 +28,7 @@ nonisolated struct DictationPeriodSettings {
 
     private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = UserDefaults(suiteName: KeyboardBridge.appGroup)) {
+    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults) {
         self.defaults = defaults
     }
 
@@ -51,7 +51,7 @@ nonisolated struct HinglishSettings {
 
     private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = UserDefaults(suiteName: KeyboardBridge.appGroup)) {
+    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults) {
         self.defaults = defaults
     }
 
@@ -91,7 +91,7 @@ nonisolated struct GreeklishSettings {
 
     private let defaults: UserDefaults?
 
-    init(defaults: UserDefaults? = UserDefaults(suiteName: KeyboardBridge.appGroup)) {
+    init(defaults: UserDefaults? = KeyboardBridge.sharedDefaults) {
         self.defaults = defaults
     }
 
@@ -124,15 +124,14 @@ nonisolated struct GreeklishSettings {
 /// (`KeyboardLocalDictation`), so a style and Lowercase apply on every path.
 ///
 /// In order: Hinglish (Hindi in Latin letters, while that experiment is on) or Greeklish
-/// (Greek in Latin letters, while that one is on), Word replacements, learned fixes, custom vocabulary, Numbers as
-/// digits and Clean up what I say (`CleanupTagger.cleanIfEnabled`, which guards its own memory
-/// in the keyboard),
-/// `refine` (Clean up with Apple Intelligence, only in the app), translation, the style
-/// (`TranscriptFormatter`, with Format lists' `SpokenLists` and Spoken punctuation's
-/// `SpokenPunctuation` inside it), the spellings again,
-/// Lowercase, then French spacing (`FrenchSpacing`, in every style but Verbatim). The style,
-/// Lowercase and French spacing are string rules with no model, so in-keyboard dictation needs
-/// no more memory to run them.
+/// (Greek in Latin letters, while that one is on), Word replacements, learned fixes, custom vocabulary,
+/// deterministic spoken symbols, counts, and Numbers as digits, Clean up what I say
+/// (`SpokenCleanupRules` for Spanish/German/Norwegian everywhere, and `CleanupTaggerV3` via
+/// `cleanupOverride` in the host app), `refine` (Clean up with Apple Intelligence, only in the app),
+/// translation, the style (`TranscriptFormatter`, with Format lists' `SpokenLists` and Spoken
+/// punctuation's `SpokenPunctuation` inside it), the spellings again, Lowercase, then French spacing
+/// (`FrenchSpacing`, in every style but Verbatim). Every step run in `HEXKeyboard` is deterministic
+/// string processing with no cleanup model in memory.
 nonisolated struct DictationPipeline: Sendable {
     var style: DictationStyle
     /// The dictation language (BCP 47).
@@ -148,9 +147,11 @@ nonisolated struct DictationPipeline: Sendable {
     var formatLists = false
     /// Settings › Dictation › Spoken punctuation (`SpokenPunctuation`), inside the style.
     var spokenPunctuation = false
-    /// Settings › Dictation › Numbers as digits (`SpokenNumbers`), before Clean up what I say's
-    /// tagger, in every style but Verbatim.
+    /// Settings › Dictation › Numbers as digits (`SpokenNumbers`), before cleanup tagging,
+    /// in every style but Verbatim.
     var numbersAsDigits = false
+    /// Settings › Dictation › Clean up what I say (`CleanupTaggerSettings`).
+    var cleanupTagger = true
     /// Labs › Hinglish: Hindi is written in Latin letters before every other step, so
     /// learned fixes, vocabulary and the style see the Latin words.
     var hinglish = false
@@ -172,6 +173,7 @@ nonisolated struct DictationPipeline: Sendable {
         var formatLists = false
         var spokenPunctuation = false
         var numbersAsDigits = false
+        var cleanupTagger = true
         var hinglish = false
         var greeklish = false
         var endsWithPeriod = true
@@ -190,6 +192,7 @@ nonisolated struct DictationPipeline: Sendable {
             lists: DictationListSettings = DictationListSettings(),
             punctuation: DictationPunctuationSettings = DictationPunctuationSettings(),
             numbers: DictationNumberSettings = DictationNumberSettings(),
+            cleanupTagger: CleanupTaggerSettings = CleanupTaggerSettings(),
             hinglish: HinglishSettings = HinglishSettings(),
             greeklish: GreeklishSettings = GreeklishSettings(),
             period: DictationPeriodSettings = DictationPeriodSettings()
@@ -203,6 +206,7 @@ nonisolated struct DictationPipeline: Sendable {
                 formatLists: lists.isEnabled,
                 spokenPunctuation: punctuation.isEnabled,
                 numbersAsDigits: numbers.isEnabled,
+                cleanupTagger: cleanupTagger.isEnabled,
                 hinglish: hinglish.isEnabled,
                 greeklish: greeklish.isEnabled,
                 endsWithPeriod: period.isEnabled
@@ -220,6 +224,7 @@ nonisolated struct DictationPipeline: Sendable {
         formatLists: Bool = false,
         spokenPunctuation: Bool = false,
         numbersAsDigits: Bool = false,
+        cleanupTagger: Bool = CleanupTaggerSettings().isEnabled,
         hinglish: Bool = false,
         greeklish: Bool = false,
         endsWithPeriod: Bool = true,
@@ -234,6 +239,7 @@ nonisolated struct DictationPipeline: Sendable {
         self.formatLists = formatLists
         self.spokenPunctuation = spokenPunctuation
         self.numbersAsDigits = numbersAsDigits
+        self.cleanupTagger = cleanupTagger
         self.hinglish = hinglish
         self.greeklish = greeklish
         self.endsWithPeriod = endsWithPeriod
@@ -255,6 +261,7 @@ nonisolated struct DictationPipeline: Sendable {
             formatLists: preferences.formatLists,
             spokenPunctuation: preferences.spokenPunctuation,
             numbersAsDigits: preferences.numbersAsDigits,
+            cleanupTagger: preferences.cleanupTagger,
             hinglish: preferences.hinglish,
             greeklish: preferences.greeklish,
             endsWithPeriod: preferences.endsWithPeriod,
@@ -324,20 +331,25 @@ nonisolated struct DictationPipeline: Sendable {
         let spelled = SoundAlikeSpelling.apply(vocabulary, to: VocabularySpelling.apply(vocabulary, to: fixed), language: language)
         let protectedTerms = DictationCorrections.recognitionHints(vocabulary: vocabulary, corrections: corrections)
         let tagged: String
-        if let cleanupOverride,
-           style != .verbatim,
-           !spelled.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           SpeechLanguagePicker.isEnglish(language),
-           let overridden = await cleanupOverride(spelled) {
-            tagged = overridden
+        if style == .verbatim || spelled.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            tagged = spelled
         } else {
-            tagged = await CleanupTagger.cleanIfEnabled(
-                spelled,
-                style: style,
-                language: language,
-                protectedTerms: protectedTerms,
-                numbers: numbersAsDigits
+            let counted = SpokenCleanupRules.spokenCounts(
+                in: SpokenCleanupRules.spokenSymbols(in: spelled, language: language),
+                language: language
             )
+            let deterministic = numbersAsDigits
+                ? SpokenNumbers.digits(in: counted, language: language, protectedTerms: protectedTerms)
+                : counted
+            if !cleanupTagger {
+                tagged = deterministic
+            } else if !SpeechLanguagePicker.isEnglish(language) {
+                tagged = SpokenCleanupRules.clean(deterministic, language: language)
+            } else if let cleanupOverride, let overridden = await cleanupOverride(deterministic) {
+                tagged = overridden
+            } else {
+                tagged = deterministic
+            }
         }
         let refined = await refine?(tagged) ?? tagged
         let outcome = await DictationTranslator.translate(

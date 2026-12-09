@@ -416,10 +416,13 @@ fn initial_rect_clamps_huge_images_and_grows_tiny_ones_while_keeping_aspect() {
 fn open_in_preview_command_targets_preview_on_macos_and_viewer_elsewhere() {
     let path = PathBuf::from("/tmp/Hex Screenshot 2026-11-27 at 10.00.00.png");
     let cmd = super::super::files::open_in_preview_command(&path);
+    #[cfg(not(target_os = "windows"))]
     let args: Vec<_> = cmd
         .get_args()
         .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
+    #[cfg(target_os = "windows")]
+    let _ = &cmd;
     #[cfg(target_os = "macos")]
     {
         assert_eq!(cmd.get_program(), "/usr/bin/open");

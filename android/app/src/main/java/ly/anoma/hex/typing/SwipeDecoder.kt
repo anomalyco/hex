@@ -130,11 +130,17 @@ internal class SwipeDecoder(val model: TypingModel, val parameters: Parameters =
         }
         val size get() = texts.size
         companion object {
-            /** A contraction's first word: "do" for "don't", "i" for "i'm". */
-            fun head(contraction: String): String? {
-                if (contraction.endsWith("n't")) return contraction.dropLast(3)
-                val apostrophe = contraction.indexOf('\'')
-                return if (apostrophe > 0) contraction.substring(0, apostrophe) else null
+            /** A contraction's first word: "do" for "don't", "will" for "won't", "i" for "i'm". */
+            fun head(contraction: String): String? = when (val lower = contraction.lowercase(java.util.Locale.ROOT).replace('\u2019', '\'')) {
+                "won't" -> "will"
+                "can't" -> "can"
+                "shan't" -> "shall"
+                "y'all" -> "you"
+                "ain't", "o'clock", "ma'am", "c'mon" -> null
+                else -> {
+                    if (lower.endsWith("n't")) lower.dropLast(3).takeIf { it.isNotEmpty() }
+                    else lower.indexOf('\'').let { if (it > 0) lower.substring(0, it) else null }
+                }
             }
         }
     }

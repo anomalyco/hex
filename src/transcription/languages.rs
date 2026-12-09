@@ -52,9 +52,11 @@ pub const LANGUAGES: &[(&str, &str)] = &[
     ("ca", "Catalan"),
 ];
 
-/// Names for the other languages Whisper knows, which Settings lists only
-/// for a model that declares them (an import), after [`LANGUAGES`].
-const OTHER_LANGUAGES: &[(&str, &str)] = &[
+/// Names for the other languages Whisper knows, and Norwegian Bokmål, which
+/// Settings lists only for a model that declares them (an import), after
+/// [`LANGUAGES`].
+pub(crate) const OTHER_LANGUAGES: &[(&str, &str)] = &[
+    ("nb", "Norwegian Bokmål"),
     ("nn", "Norwegian Nynorsk"),
     ("ta", "Tamil"),
     ("ur", "Urdu"),

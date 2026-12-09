@@ -1,17 +1,23 @@
-//! The stream geometry Hex asks a Parakeet buffered model for: the env
-//! overrides, else Labs › Faster live text, else the model's own default.
+//! The stream geometry Hex asks a Parakeet streaming model for: the env
+//! overrides (buffered models), else Labs › Faster live text, else the
+//! model's own default.
 //!
 //! A live stream's first words can only be decoded once the model has heard a
 //! whole `chunk + right` lookahead, so a smaller tuple shows live text sooner,
 //! and the final text comes from that same stream, so it uses the same tuple.
-//! The model's GGUF carries the menus every request must come from
-//! (`stt.parakeet.encoder.att_chunk_{left,chunk,right}_choices`, in encoder
-//! frames), and the native stream begin validates each field against them, so
-//! nothing here is hard-coded to one model's menu.
+//! The model's GGUF carries the menus every request must come from, in
+//! encoder frames: a buffered model's
+//! `stt.parakeet.encoder.att_chunk_{left,chunk,right}_choices`, or a
+//! cache-aware model's (such as Nemotron's)
+//! `stt.parakeet.encoder.att_context_size_choices`, whose chunk is
+//! `att_context_right + 1` frames. The native stream begin validates each
+//! field against them, so nothing here is hard-coded to one model's menu.
 
 use std::path::Path;
 
-use transcribe_cpp::{ParakeetBufferedStreamOptions, StreamExtension, StreamOptions};
+use transcribe_cpp::{
+    ParakeetBufferedStreamOptions, ParakeetStreamOptions, StreamExtension, StreamOptions,
+};
 
 use crate::transcription::gguf_header;
 
@@ -30,7 +36,7 @@ const FASTER_MIN_FRAMES: i32 = 2;
 /// menu, and the default geometry takes care of a model that has none.
 const SHIPPED_FRAME_MS: i32 = 80;
 
-/// What a model's GGUF says about its buffered-stream geometry.
+/// What a model's GGUF says about its Parakeet stream geometry.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum StreamMenus {
     /// A buffered model's own chunk and right menus, in encoder frames.
@@ -41,8 +47,12 @@ pub(crate) enum StreamMenus {
         chunk_frames: Vec<i32>,
         right_frames: Vec<i32>,
     },
-    /// The header was read and carries no buffered menus: a cache-aware
-    /// Parakeet such as Nemotron, which takes no buffered extension at all.
+    /// A cache-aware model's `att_context_right` choices, in encoder frames
+    /// and the order its GGUF lists them (the first is the model's default).
+    /// It takes no buffered extension; a chunk is `right + 1` frames.
+    CacheAware { right_frames: Vec<i32> },
+    /// The header was read and carries neither menu, so there is nothing to
+    /// fit a request to.
     NotBuffered,
 }
 
@@ -57,7 +67,26 @@ impl StreamMenus {
 
     /// The menus `header` carries, as [`Self::read`] reads them.
     fn from_header(header: &gguf_header::GgufHeader) -> Self {
-        Self::buffered(header).unwrap_or(Self::NotBuffered)
+        Self::buffered(header)
+            .or_else(|| Self::cache_aware(header))
+            .unwrap_or(Self::NotBuffered)
+    }
+
+    /// The cache-aware menu, when the header has `(left, right)` pairs.
+    fn cache_aware(header: &gguf_header::GgufHeader) -> Option<Self> {
+        let pairs = header
+            .int32_arrays
+            .get("stt.parakeet.encoder.att_context_size_choices")?;
+        if pairs.is_empty() || !pairs.len().is_multiple_of(2) {
+            return None;
+        }
+        let mut right_frames: Vec<i32> = Vec::new();
+        for &right in pairs.iter().skip(1).step_by(2) {
+            if right >= 0 && !right_frames.contains(&right) {
+                right_frames.push(right);
+            }
+        }
+        (!right_frames.is_empty()).then_some(Self::CacheAware { right_frames })
     }
 
     /// The buffered menus, when the header has all of them.
@@ -117,7 +146,22 @@ fn faster_frames(chunk_choices: &[i32], right_choices: &[i32]) -> Option<(i32, i
     Some((chunk, right))
 }
 
-/// What one process asks a buffered stream for. Two readings that differ
+/// The cache-aware selection rule: the largest `att_context_right` from
+/// [`FASTER_MIN_FRAMES`] to [`FASTER_TARGET_FRAMES`] frames in the model's
+/// own menu, so the lab's chunk stays near the buffered target (Nemotron's
+/// `[13, 6, 3, 0]` and `[13, 6, 1, 0]` both give 6: a 560 ms chunk against
+/// the default's 1.12 s). `None` keeps the default, as does a pick that is
+/// already the model's default.
+fn faster_cache_aware_right(right_choices: &[i32]) -> Option<i32> {
+    let right = right_choices
+        .iter()
+        .copied()
+        .filter(|frames| (FASTER_MIN_FRAMES..=FASTER_TARGET_FRAMES).contains(frames))
+        .max()?;
+    (right_choices.first() != Some(&right)).then_some(right)
+}
+
+/// What one process asks a Parakeet stream for. Two readings that differ
 /// describe different geometry, so a cached probe is refreshed when they do
 /// not match; see [`StreamCache`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -146,9 +190,9 @@ impl StreamTuning {
         }
     }
 
-    /// The tuning a model uses: only a Parakeet buffered model has geometry
-    /// to tune, so every other architecture keeps the default (no extension)
-    /// and is never re-probed.
+    /// The tuning a model uses: only a Parakeet model has geometry to tune, so
+    /// every other architecture keeps the default (no extension) and is never
+    /// re-probed.
     pub(crate) fn for_model(parakeet: bool, current: Self) -> Self {
         if parakeet { current } else { Self::default() }
     }
@@ -159,11 +203,11 @@ impl StreamTuning {
         self.faster && self.chunk_ms.is_none() && self.right_ms.is_none()
     }
 
-    /// The buffered-stream extension this tuning asks for, or `None` for the
-    /// model's own default geometry. `HEX_STREAM_CHUNK_MS` and
-    /// `HEX_STREAM_RIGHT_MS` take precedence over the Labs toggle; a chunk
-    /// alone keeps setting the right context too, as it always has.
-    fn extension(self, menus: Option<&StreamMenus>) -> Option<ParakeetBufferedStreamOptions> {
+    /// The stream extension this tuning asks for, or `None` for the model's
+    /// own default geometry. `HEX_STREAM_CHUNK_MS` and `HEX_STREAM_RIGHT_MS`
+    /// take precedence over the Labs toggle; a chunk alone keeps setting the
+    /// right context too, as it always has.
+    fn extension(self, menus: Option<&StreamMenus>) -> Option<StreamExtension> {
         let (chunk_ms, right_ms) = if self.chunk_ms.is_some() || self.right_ms.is_some() {
             (self.chunk_ms, self.right_ms.or(self.chunk_ms))
         } else if self.faster {
@@ -172,7 +216,14 @@ impl StreamTuning {
                     let (chunk_ms, right_ms) = menus.faster()?;
                     (Some(chunk_ms), Some(right_ms))
                 }
-                // A model with no buffered menu takes no buffered extension.
+                // A cache-aware model picks a shorter right context instead.
+                Some(StreamMenus::CacheAware { right_frames }) => {
+                    let right = faster_cache_aware_right(right_frames)?;
+                    return Some(StreamExtension::ParakeetStream(ParakeetStreamOptions {
+                        att_context_right: Some(right),
+                    }));
+                }
+                // A model with no menu at all takes no extension.
                 Some(StreamMenus::NotBuffered) => return None,
                 // The header could not be read: ask in shipped frames and
                 // let the native probe validate it against the real menu.
@@ -184,17 +235,19 @@ impl StreamTuning {
         } else {
             return None;
         };
-        Some(ParakeetBufferedStreamOptions {
-            left_ms: None,
-            chunk_ms,
-            right_ms,
-        })
+        Some(StreamExtension::ParakeetBuffered(
+            ParakeetBufferedStreamOptions {
+                left_ms: None,
+                chunk_ms,
+                right_ms,
+            },
+        ))
     }
 
     /// The stream options this tuning asks for.
     pub(crate) fn options(self, menus: Option<&StreamMenus>) -> StreamOptions {
         StreamOptions {
-            family: self.extension(menus).map(StreamExtension::ParakeetBuffered),
+            family: self.extension(menus),
             ..Default::default()
         }
     }
@@ -335,8 +388,69 @@ mod tests {
         assert_eq!(StreamMenus::from_header(&header), unified());
     }
 
+    /// The cache-aware right context the lab asks `menus` for.
+    fn cache_aware_right(menus: &StreamMenus) -> Option<i32> {
+        match geometry(lab(), Some(menus)).family {
+            Some(StreamExtension::ParakeetStream(options)) => options.att_context_right,
+            other => {
+                assert!(other.is_none(), "not a cache-aware extension: {other:?}");
+                None
+            }
+        }
+    }
+
     #[test]
-    fn a_read_header_without_chunk_menus_is_a_cache_aware_model() {
+    fn a_cache_aware_models_context_pairs_come_from_the_gguf_header() {
+        let header = read_header(gguf_with(&GgufParts {
+            u32s: &[("stt.parakeet.encoder.subsampling_factor", 8)],
+            int32_arrays: &[(
+                "stt.parakeet.encoder.att_context_size_choices",
+                &[56, 13, 56, 6, 56, 3, 56, 0],
+            )],
+            ..GgufParts::default()
+        }));
+        assert_eq!(
+            StreamMenus::from_header(&header),
+            StreamMenus::CacheAware {
+                right_frames: vec![13, 6, 3, 0]
+            }
+        );
+        // An odd-length array is not a list of pairs.
+        let odd = read_header(gguf_with(&GgufParts {
+            int32_arrays: &[(
+                "stt.parakeet.encoder.att_context_size_choices",
+                &[56, 13, 56],
+            )],
+            ..GgufParts::default()
+        }));
+        assert_eq!(StreamMenus::from_header(&odd), StreamMenus::NotBuffered);
+    }
+
+    #[test]
+    fn faster_live_text_halves_a_cache_aware_models_chunk() {
+        // Nemotron 3.5's menu and English Nemotron's: 6 frames, a 560 ms chunk.
+        for menu in [vec![13, 6, 3, 0], vec![13, 6, 1, 0]] {
+            let menus = StreamMenus::CacheAware { right_frames: menu };
+            assert_eq!(cache_aware_right(&menus), Some(6));
+        }
+        // Nothing between 2 and 7 frames, or only the default: keep it.
+        for menu in [vec![13, 1, 0], vec![6, 0]] {
+            let menus = StreamMenus::CacheAware { right_frames: menu };
+            assert_eq!(cache_aware_right(&menus), None);
+        }
+        // With the lab off, the model keeps its own default.
+        let menus = StreamMenus::CacheAware {
+            right_frames: vec![13, 6, 3, 0],
+        };
+        assert!(
+            geometry(StreamTuning::default(), Some(&menus))
+                .family
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_read_header_without_any_menu_takes_no_extension() {
         let header = read_header(gguf_with(&GgufParts {
             u32s: &[("stt.parakeet.encoder.subsampling_factor", 8)],
             ..GgufParts::default()
@@ -368,10 +482,11 @@ mod tests {
     #[test]
     fn the_env_overrides_win_over_the_lab_and_keep_right_following_chunk() {
         let menus = unified();
-        let wire = |tuning: StreamTuning| {
-            tuning
-                .extension(Some(&menus))
-                .map(|options| (options.chunk_ms, options.right_ms))
+        let wire = |tuning: StreamTuning| match tuning.extension(Some(&menus)) {
+            Some(StreamExtension::ParakeetBuffered(options)) => {
+                Some((options.chunk_ms, options.right_ms))
+            }
+            _ => None,
         };
         // A chunk alone still sets the right context, as it always has.
         assert_eq!(wire(env()), Some((Some(160), Some(160))));

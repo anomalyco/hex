@@ -70,7 +70,7 @@ internal object SpokenNumbers {
                         val hasDigit: Boolean, val startsSentence: Boolean, val letters: Boolean) {
         /** Inside a protected term. */
         var protected = false
-        val word = core.lowercase()
+        val word = core.lowercase(java.util.Locale.ROOT)
         /** Nothing but the word: no mark after it ends the number. */
         val open: Boolean get() = trail.isEmpty()
         val capital get() = core.isNotEmpty() && Character.isUpperCase(core.codePointAt(0))
@@ -133,7 +133,7 @@ internal object SpokenNumbers {
      * "Seven Eleven"). */
     private fun protect(tokens: List<Token>, terms: List<String>): List<Token> {
         fun words(text: String): List<String> {
-            val lower = text.lowercase()
+            val lower = text.lowercase(java.util.Locale.ROOT)
             val at = characters(lower)
             val words = mutableListOf<String>()
             var start = -1
@@ -310,7 +310,7 @@ internal object SpokenNumbers {
      * capitalised word after it, a name ("Twenty One Pilots", "Fifty Shades", "Eleven Labs", "Ten Thousand Villages").
      * "Twenty people" at a sentence start can't be told from a title, so it is a number. */
     private fun isName(t: List<Token>, i: Int, end: Int): Boolean {
-        fun capitalised(token: Token) = token.capital && token.core != token.core.uppercase()
+        fun capitalised(token: Token) = token.capital && token.core != token.core.uppercase(java.util.Locale.ROOT)
         if (!t[i].capital || end + 1 >= t.size || !t[end + 1].capital) return false
         if (t[i].startsSentence && !(i < end && (i + 1..end).any { capitalised(t[it]) })) return false
         val next = t[end + 1].word

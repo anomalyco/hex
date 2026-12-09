@@ -65,20 +65,43 @@ final class ShiftStateMachineTests: XCTestCase {
         var shift = ShiftStateMachine()
         shift.shiftDown(now: 0)
         shift.shiftUp()
-        shift.shiftDown(now: 0.31)
+        shift.shiftDown(now: 0.36)
         shift.shiftUp()
         XCTAssertEqual(shift.state, .off)
     }
 
-    func testDoubleTapFromAutoCapsLocks() {
+    func testDoubleTapFromAutoCapsLocksCapsLock() {
         var shift = ShiftStateMachine()
         shift.refreshAutoCapitalization(true)
         shift.shiftDown(now: 0)
         shift.shiftUp()
-        XCTAssertEqual(shift.state, .off, "one tap clears auto-caps")
-        shift.shiftDown(now: 0.15)
+        XCTAssertEqual(shift.state, .off, "first tap clears auto-caps")
+        shift.shiftDown(now: 0.2)
         shift.shiftUp()
-        XCTAssertEqual(shift.state, .locked)
+        XCTAssertEqual(shift.state, .locked, "quick second tap locks caps lock like iOS and Android")
+    }
+
+    func testSlowSecondTapAfterClearingAutoCapsTurnsOnOneShotShift() {
+        var shift = ShiftStateMachine()
+        shift.refreshAutoCapitalization(true)
+        shift.shiftDown(now: 0)
+        shift.shiftUp()
+        XCTAssertEqual(shift.state, .off)
+        shift.shiftDown(now: 0.5)
+        shift.shiftUp()
+        XCTAssertEqual(shift.state, .on, "slow second tap is one-shot user shift, not caps lock")
+        XCTAssertTrue(shift.isUserShift)
+    }
+
+    func testRefreshAutoCapitalizationFalsePreservesManualShift() {
+        var shift = ShiftStateMachine()
+        shift.shiftDown(now: 0)
+        shift.shiftUp()
+        XCTAssertEqual(shift.state, .on)
+        XCTAssertTrue(shift.isUserShift)
+        shift.refreshAutoCapitalization(false)
+        XCTAssertEqual(shift.state, .on, "host echo refresh must leave manual shift alone")
+        XCTAssertTrue(shift.isUserShift)
     }
 
     func testAutoCapsLeavesAHeldShiftAlone() {
@@ -167,6 +190,18 @@ final class ShiftStateMachineTests: XCTestCase {
     func testDoubleSpaceAfterAWordTypesAPeriod() {
         XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "late ", lastSpaceAt: 10, now: 10.2))
         XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "at 7 ", lastSpaceAt: 10, now: 10.35))
+    }
+
+    /// A closing mark before the first space counts too: "(like this)␣␣" typed no period while
+    /// only a letter or digit did.
+    func testDoubleSpaceAfterAClosingMarkTypesAPeriod() {
+        XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "(like this) ", lastSpaceAt: 10, now: 10.2))
+        XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "[like this] ", lastSpaceAt: 10, now: 10.2))
+        XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "\u{201C}like this\u{201D} ", lastSpaceAt: 10, now: 10.2))
+        XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "don\u{2019}t ", lastSpaceAt: 10, now: 10.2))
+        XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "\"like this\" ", lastSpaceAt: 10, now: 10.2))
+        XCTAssertTrue(DoubleSpacePeriod.shouldReplace(before: "'like this' ", lastSpaceAt: 10, now: 10.2))
+        XCTAssertFalse(DoubleSpacePeriod.shouldReplace(before: "(like this, ", lastSpaceAt: 10, now: 10.2), "after a comma")
     }
 
     func testDoubleSpaceEdgeCases() {

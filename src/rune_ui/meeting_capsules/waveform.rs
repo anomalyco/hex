@@ -307,13 +307,25 @@ fn either_track_lights_the_same_field_and_silence_parks_it() {
 }
 
 pub(super) fn poll(c: &mut Capsule, _: f64, tx: &mut rune::Tx) -> bool {
-    let Some((changed, moving)) = feed(c, Instant::now(), meeting::track_levels) else {
+    poll_at(c, Instant::now(), meeting::track_levels, tx)
+}
+
+pub(super) fn poll_at(
+    c: &mut Capsule,
+    now: Instant,
+    levels: impl FnOnce() -> [f32; 2],
+    tx: &mut rune::Tx,
+) -> bool {
+    let moving_before = c.waveform.as_ref().is_some_and(|w| w.presence.x > 0.0);
+    let Some((changed, moving)) = feed(c, now, levels) else {
         return false;
     };
     if c.waveform.is_some() {
         tx.wake_after(Duration::from_millis(if moving { 16 } else { 50 }));
     }
-    changed
+    // The compositor owns subsequent waveform frames. Only waking a parked
+    // field or removing its slot needs a UI commit.
+    changed && (!moving_before || c.waveform.is_none())
 }
 
 /// One sample of the field at `now`: whether what it draws changed, and
@@ -362,21 +374,36 @@ pub(super) fn fit(c: &mut Capsule) {
 }
 
 #[derive(Default)]
-pub(super) struct Ink(Option<(DeviceKey, Painter)>);
+pub(super) struct Ink {
+    painter: Option<(DeviceKey, Painter)>,
+    moving: bool,
+}
 
 impl Compositor<Capsule> for Ink {
+    fn release_gpu(&mut self) {
+        self.painter = None;
+        self.moving = false;
+    }
+
+    fn animating(&self) -> bool {
+        self.moving
+    }
+
     fn render(&mut self, f: &mut Frame<'_, Capsule>) {
+        self.moving = false;
         f.draw_ui();
         let Some((rect, opacity)) = f.rt.presented(KEY) else {
-            self.0 = None;
+            self.painter = None;
             return;
         };
         let dev = f.device_key();
         let scale = f.rt.env.scale;
         fit(&mut f.rt.state);
         let Some(wave) = f.rt.state.waveform.as_mut() else {
+            self.painter = None;
             return;
         };
+        self.moving = wave.presence.x > 0.0 || wave.cooling.is_some();
         wave.reduced = f.rt.reduced_motion;
         let Some(drawn) = wave.drawn.as_mut() else {
             return;
@@ -398,13 +425,13 @@ impl Compositor<Capsule> for Ink {
             scale,
         };
         if self
-            .0
+            .painter
             .as_ref()
             .is_none_or(|(key, p)| *key != dev || p.format != f.format)
         {
-            self.0 = Some((dev, Painter::dots_only(f.device, f.format)));
+            self.painter = Some((dev, Painter::dots_only(f.device, f.format)));
         }
-        let painter = &self.0.as_ref().unwrap().1;
+        let painter = &self.painter.as_ref().unwrap().1;
         // The field is composited after the UI, so it must inherit the
         // header's presented opacity explicitly during the offer handoff.
         drawn.pose.opacity = opacity * wave.fade;

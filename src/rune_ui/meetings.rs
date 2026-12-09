@@ -89,10 +89,43 @@ pub(super) struct Chapter {
 
 // Only the macOS host reports the states fixtures do not show.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq)]
 pub(super) enum Transcript {
-    Loaded(Vec<Turn>),
+    Loaded {
+        turns: std::sync::Arc<[Turn]>,
+        /// Lowercased turn texts joined by spaces, built once per loaded transcript.
+        search: std::sync::Arc<str>,
+    },
     Unavailable(String),
+}
+
+impl PartialEq for Transcript {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Loaded { turns: left, .. }, Self::Loaded { turns: right, .. }) => {
+                std::sync::Arc::ptr_eq(left, right) || left == right
+            }
+            (Self::Unavailable(left), Self::Unavailable(right)) => left == right,
+            _ => false,
+        }
+    }
+}
+
+impl Transcript {
+    pub(super) fn loaded(turns: Vec<Turn>) -> Self {
+        let cap = turns.iter().map(|turn| turn.text.len() + 1).sum();
+        let mut search = String::with_capacity(cap);
+        for (index, turn) in turns.iter().enumerate() {
+            if index > 0 {
+                search.push(' ');
+            }
+            search.extend(turn.text.chars().flat_map(char::to_lowercase));
+        }
+        Self::Loaded {
+            turns: turns.into(),
+            search: search.into(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,13 +148,15 @@ pub(super) struct Meeting {
     /// The meeting's recording folder, which `Reveal files` always opens.
     pub(super) folder: std::path::PathBuf,
     pub(super) error: Option<String>,
+    /// True while at least one recorded audio track is still saved on disk.
+    pub(super) has_saved_audio: bool,
     pub(super) export_error: Option<String>,
     pub(super) notes_error: Option<String>,
     pub(super) live_error: Option<String>,
     /// The microphone was digitally silent for part of this recording.
     pub(super) microphone_warning: Option<crate::meeting::TrackWarning>,
     pub(super) transcript: Transcript,
-    pub(super) chapters: Vec<Chapter>,
+    pub(super) chapters: std::sync::Arc<[Chapter]>,
     /// Imported from an audio file (Labs › Import audio): its one track is
     /// labelled Speaker.
     pub(super) imported: bool,
@@ -133,23 +168,27 @@ pub(super) struct Meeting {
 impl Meeting {
     fn turns(&self) -> &[Turn] {
         match &self.transcript {
-            Transcript::Loaded(turns) => turns,
+            Transcript::Loaded { turns, .. } => turns,
             Transcript::Unavailable(_) => &[],
         }
     }
 
-    fn searchable(&self) -> String {
-        let mut text = format!(
+    fn matches_query(&self, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        if let Transcript::Loaded { search, .. } = &self.transcript
+            && search.contains(query)
+        {
+            return true;
+        }
+        let header = format!(
             "{} {} {}",
             self.title,
             self.app.as_deref().unwrap_or_default(),
             self.summary.as_deref().unwrap_or_default()
         );
-        for turn in self.turns() {
-            text.push(' ');
-            text.push_str(&turn.text);
-        }
-        text.to_lowercase()
+        header.to_lowercase().contains(query)
     }
 }
 
@@ -166,6 +205,12 @@ pub(super) enum View {
 pub(super) fn available(ui: &Ui) -> bool {
     !crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
         && (ui.settings.meetings.enabled || ui.platform.developer)
+}
+
+/// Whether the pane shows its setup screen, which names itself: no pane
+/// header sits above it. A managed Meetings shows its locked row instead.
+pub(super) fn setup_shown(ui: &Ui) -> bool {
+    !available(ui) && !crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
 }
 
 /// Whether something can write a meeting's notes when asked: OpenCode once
@@ -187,6 +232,20 @@ fn notes_running_label(ui: &Ui) -> &'static str {
         .running_label()
 }
 
+/// Which stage of a meeting failed, so the pane never tells the user their
+/// call wasn't recorded when its audio was saved and only transcription failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MeetingFailureKind {
+    Recording,
+    Transcription,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RuntimeError {
+    pub(super) kind: MeetingFailureKind,
+    pub(super) message: String,
+}
+
 #[derive(Default)]
 pub(super) struct MeetingsPane {
     pub(super) view: View,
@@ -194,7 +253,7 @@ pub(super) struct MeetingsPane {
     pub(super) meetings: Vec<Meeting>,
     error: Option<String>,
     /// The last recording that could not start or finish.
-    pub(super) runtime_error: Option<String>,
+    pub(super) runtime_error: Option<RuntimeError>,
     /// The last audio file that could not be imported (Labs › Import audio).
     pub(super) import_error: Option<String>,
     /// The audio file dialog while it is open.
@@ -219,11 +278,10 @@ pub(super) struct MeetingsPane {
     pub(super) local: super::meetings_host::LocalMeetings,
 }
 
-/// `42 min`, `1 h 05 min`, or `< 1 min`.
+/// `42 min` or `1 h 05 min`; anything under a minute reads `1 min`.
 pub(super) fn length(milliseconds: u64) -> String {
-    let minutes = milliseconds / 60_000;
+    let minutes = (milliseconds / 60_000).max(1);
     match minutes {
-        0 => tr("< 1 min").into(),
         1..=59 => tr_fill("{} min", &minutes.to_string()),
         _ => tr_named(
             "{hours} h {minutes} min",
@@ -259,7 +317,7 @@ impl MeetingsPane {
         let query = self.search.text.trim().to_lowercase();
         self.meetings
             .iter()
-            .filter(|meeting| query.is_empty() || meeting.searchable().contains(&query))
+            .filter(|meeting| meeting.matches_query(&query))
             .collect()
     }
 
@@ -520,7 +578,7 @@ fn recording_action(ui: &Ui, p: Paint) -> El {
         ),
     };
     // Importing is a second way in, never a competing main action.
-    if crate::labs::meeting_import() && active.is_none() && !pane.start_pending {
+    if ui.platform.caps.meeting_import && active.is_none() && !pane.start_pending {
         return row()
             .key("meeting-actions")
             .gap(8.0)
@@ -560,7 +618,7 @@ fn mute_control(p: Paint) -> Option<El> {
     })
 }
 
-/// The Labs › Import audio file dialog: one supported audio file.
+/// The Import audio file dialog: one supported audio file.
 fn choose_import(ui: &mut Ui) {
     if ui.meetings.import_chooser.is_some() {
         return;
@@ -620,6 +678,12 @@ fn row_meta(pane: &MeetingsPane, meeting: &Meeting, p: Paint) -> (String, Option
         Status::Complete => (None, None),
     };
     let mut parts: Vec<String> = state.map(String::from).into_iter().collect();
+    // A failed row says why in place of its app and length, on the same
+    // line, so every row stays two lines.
+    if let Some(reason) = failure_reason(meeting) {
+        parts.push(reason);
+        return (parts.join(" · "), ink);
+    }
     parts.extend(meeting.app.clone());
     if !meeting.status.is_active() {
         parts.push(length(meeting.duration_ms));
@@ -658,21 +722,18 @@ fn is_default_call(prefix: &str, app: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(app))
 }
 
-/// One concise muted line under a failed meeting row's status, falling back
-/// to `"Couldn't record"` when no error text was stored.
+/// Why a failed meeting failed, in one concise line for its row's state
+/// line; none when no error text was stored.
 fn failure_reason(meeting: &Meeting) -> Option<String> {
     if meeting.status != Status::Failed {
         return None;
     }
-    let reason = meeting
+    meeting
         .error
         .as_deref()
         .and_then(|error| error.lines().map(str::trim).find(|line| !line.is_empty()))
-        .map(|line| line.strip_suffix('.').unwrap_or(line));
-    Some(match reason {
-        Some(line) if !line.is_empty() => line.to_owned(),
-        _ => tr("Couldn't record").to_owned(),
-    })
+        .map(|line| line.strip_suffix('.').unwrap_or(line).to_owned())
+        .filter(|line| !line.is_empty())
 }
 
 /// The icon before a row's title: the call service's when its app names
@@ -735,11 +796,17 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
         ));
     }
     if let Some(error) = &pane.runtime_error {
+        let headline = match error.kind {
+            MeetingFailureKind::Recording => tr("Meeting could not be recorded."),
+            MeetingFailureKind::Transcription => {
+                tr("Meeting could not be transcribed. Your audio is saved.")
+            }
+        };
         notices.push(dismissible_error_panel(
             p,
             "meeting-runtime-error",
-            tr("Meeting could not be recorded."),
-            error,
+            headline,
+            &error.message,
             |ui: &mut Ui| ui.meetings.runtime_error = None,
         ));
     }
@@ -795,7 +862,6 @@ fn recordings(ui: &Ui, p: Paint, layer: &mut Vec<El>, action: El) -> (Vec<El>, E
                         title: shown_title(meeting).to_owned(),
                         meta,
                         meta_ink,
-                        note: failure_reason(meeting),
                         time: meeting.clock.clone(),
                         hover: completed
                             .then(|| copy_action(p, pane, meeting, "row"))
@@ -1011,18 +1077,16 @@ fn copy_actions(
     ]
 }
 
-/// Whether the pane offers selection for this meeting: the lab is on, and
-/// the meeting is a finished transcript with turns and no summary running.
+/// Whether the pane offers selection for this meeting: Meetings is available,
+/// and the meeting is a finished transcript with turns and no summary running.
 fn selectable(ui: &Ui, meeting: &Meeting) -> bool {
     available(ui)
-        && crate::labs::Feature::TranscriptEdits.on(&ui.settings)
-        && crate::labs::Feature::TranscriptEdits.managed().is_none()
         && meeting.status == Status::Complete
         && !meeting.notes_running
         && !meeting.turns().is_empty()
 }
 
-/// Drops a selection the pane no longer offers, before it is drawn: the lab
+/// Drops a selection the pane no longer offers, before it is drawn: Meetings
 /// went off, the selected meeting left Complete, or its notes started
 /// running. Returns whether anything was dropped.
 pub(super) fn settle_selection(ui: &mut Ui) -> bool {
@@ -1134,7 +1198,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_rows_show_one_line_reason_or_fallback() {
+    fn failed_rows_show_one_line_reason() {
         let pane = MeetingsPane::fixture();
         assert_eq!(
             failure_reason(pane.meeting("preview-failed").unwrap()).as_deref(),
@@ -1142,7 +1206,7 @@ mod tests {
         );
         let mut bare = pane.meeting("preview-failed").unwrap().clone();
         bare.error = None;
-        assert_eq!(failure_reason(&bare).as_deref(), Some("Couldn't record"));
+        assert_eq!(failure_reason(&bare), None);
         assert_eq!(failure_reason(pane.meeting("preview-notes").unwrap()), None);
     }
 

@@ -11,6 +11,7 @@ import Foundation
 nonisolated final class HexWordList: @unchecked Sendable {
     let byteCount: Int
     private let base: UnsafePointer<UInt8>
+    private let compact: CompactValidWords?
 
     init?(url: URL) {
         let fd = open(url.path, O_RDONLY)
@@ -21,7 +22,13 @@ nonisolated final class HexWordList: @unchecked Sendable {
         let size = Int(info.st_size)
         guard let mapped = mmap(nil, size, PROT_READ, MAP_PRIVATE, fd, 0), mapped != MAP_FAILED else { return nil }
         let bytes = UnsafePointer(mapped.assumingMemoryBound(to: UInt8.self))
-        guard bytes[size - 1] == 10 else { munmap(mapped, size); return nil }
+        if size >= 4, Array(UnsafeBufferPointer(start: bytes, count: 4)) == Array("HXVB".utf8) {
+            guard let compact = CompactValidWords(base: bytes, byteCount: size) else { munmap(mapped, size); return nil }
+            self.compact = compact
+        } else {
+            guard bytes[size - 1] == 10 else { munmap(mapped, size); return nil }
+            self.compact = nil
+        }
         base = bytes
         byteCount = size
     }
@@ -33,7 +40,7 @@ nonisolated final class HexWordList: @unchecked Sendable {
     /// Whether the list has `word` (lowercase NFC, as the builder writes them): one bisection over
     /// the mapped bytes, nothing allocated for a native string.
     func contains(_ word: String) -> Bool {
-        line(of: word) != nil
+        compact?.contains(word) ?? (line(of: word) != nil)
     }
 
     /// The number after `word`'s tab (a `.capitals` percent, a `.valid` cost), or nil when the
@@ -58,6 +65,7 @@ nonisolated final class HexWordList: @unchecked Sendable {
 
     /// Where `word`'s line ends (its tab or newline) and where its newline is.
     private func line(of word: String) -> (end: Int, next: Int)? {
+        guard compact == nil else { return nil }
         var word = word
         return word.withUTF8 { key -> (Int, Int)? in
             guard !key.isEmpty else { return nil }
@@ -89,10 +97,11 @@ nonisolated final class HexWordList: @unchecked Sendable {
     @MainActor static func bundled(_ language: String, _ kind: String = "valid") -> HexWordList? {
         let name = language + "." + kind
         if let cached = loaded[name] { return cached }
-        var url = Bundle.main.url(forResource: language, withExtension: kind)
+        let extensions = kind == "valid" ? ["validb", "valid"] : [kind]
+        var url = extensions.lazy.compactMap { Bundle.main.url(forResource: language, withExtension: $0) }.first
         if url == nil, let plugins = Bundle.main.builtInPlugInsURL,
            let keyboard = Bundle(url: plugins.appendingPathComponent("HEXKeyboard.appex")) {
-            url = keyboard.url(forResource: language, withExtension: kind)
+            url = extensions.lazy.compactMap { keyboard.url(forResource: language, withExtension: $0) }.first
         }
         let list = url.flatMap { HexWordList(url: $0) }
         loaded[name] = list
@@ -142,8 +151,7 @@ nonisolated struct HexOwnWords: Sendable {
 
 @MainActor
 extension AutocorrectEngine {
-    /// Gives this engine's spelling dictionary the decoder model's language's own words, when the
-    /// keyboard ships a list for it, or takes them away. Called whenever `decoder` changes.
+    /// Gives this language its validity lists independently of the spatial decoder switch.
     func useOwnWords(_ model: TypingDecoderModel?) {
         guard let system = checker as? SystemTextChecker else { return }
         system.ownWords = model.flatMap { model in
@@ -156,6 +164,7 @@ extension AutocorrectEngine {
     /// Whether this language has words to correct with: the phone's dictionary, or Hex's own
     /// model for it. A missing system dictionary never switches a Hex model off.
     var hasWords: Bool {
-        hasDictionary || decoder?.model.language == language.rawValue
+        hasDictionary || (checker as? SystemTextChecker)?.ownWords?.language == language.rawValue
+            || decoder?.model.language == language.rawValue
     }
 }

@@ -118,11 +118,26 @@ pub const MIN_AREA: f64 = 32.0;
 /// without leaving it, so the `TargetFrame` and the display-local `sourceRect` are the same
 /// rect. Returns the display's index and the rect in global points.
 pub fn area_on_display(screens: &[Screen], area: Rect) -> Option<(usize, Rect)> {
+    area_on_display_min(screens, area, false)
+}
+
+/// Like [`area_on_display`], scaling `MIN_AREA` by the display's DPI scale when `scale_min` is
+/// `true` (Windows, where `Screen::frame` and `area` are physical pixels).
+pub fn area_on_display_min(
+    screens: &[Screen],
+    area: Rect,
+    scale_min: bool,
+) -> Option<(usize, Rect)> {
     let i = index_for_rect(screens, area)?;
     let [dx, dy, dw, dh] = screens[i].frame;
     let [cx, cy, cw, ch] = clamp_to(area, screens[i].frame);
+    let min_area = if scale_min && screens[i].scale.is_finite() && screens[i].scale > 0.0 {
+        MIN_AREA * screens[i].scale
+    } else {
+        MIN_AREA
+    };
     let grow = |start: f64, len: f64, origin: f64, extent: f64| {
-        let len = len.max(MIN_AREA).min(extent);
+        let len = len.max(min_area).min(extent);
         (start.min(origin + extent - len).max(origin), len)
     };
     let (x, w) = grow(cx, cw, dx, dw);

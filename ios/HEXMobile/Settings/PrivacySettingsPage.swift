@@ -26,7 +26,7 @@ struct PrivacySettingsPage: View {
                 // dictation bar inserts. On until turned off (`TypingJournalSettings`).
                 SettingsToggleRow(
                     title: String(localized: "Learn how I type"),
-                    detail: String(localized: "Learns on this iPhone from your taps and the words you fix in Hex"),
+                    detail: String(localized: "Learns on this iPhone from your taps and the words you use and fix in Hex"),
                     isOn: $learnTyping
                 )
 

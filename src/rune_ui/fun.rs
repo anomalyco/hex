@@ -9,6 +9,7 @@
 //! host (`PlatformState::{hex_microphone, tuning, demo}`, `PlatformRequest::
 //! {SetTuning, HexMicrophoneDemo}`).
 
+use crate::rune_ui::lists::row_button;
 use rune::{El, LineCap, Shape, canvas, col, row, text};
 
 use super::Ui;
@@ -27,6 +28,8 @@ use crate::desktop::i18n::{tr, tr_fill};
 
 const SLIDER_WIDTH: f32 = 300.0;
 const WAVE_HEIGHT: f32 = 28.0;
+/// A track's name and, for Original, its play button.
+const TRACK_LABEL_W: f32 = 84.0;
 
 /// A tunable of the live filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -269,7 +272,13 @@ pub(super) fn pane(ui: &Ui, p: Paint) -> El {
                 p,
                 "effect",
                 tr("What callers hear"),
-                vec![effect_grid(ui, p), try_it(ui, p)],
+                // One row, so no rule parts the effects from their preview.
+                vec![
+                    col()
+                        .key("effects-and-preview")
+                        .child(effect_grid(ui, p))
+                        .child(try_it(ui, p)),
+                ],
             ))
             .child(card(p, "fun-hex-microphone", vec![setup]));
         if ui.platform.tuning.mode != VoiceFilterMode::Normal {
@@ -335,7 +344,7 @@ fn effect_grid(ui: &Ui, p: Paint) -> El {
             .min_w(180.0)
             .grow(1.0)
             .center_y()
-            .pr(4.0)
+            .pr(8.0)
             .border(p.hair, if applied { p.accent() } else { c.border_weak })
             .radius(p.k.radius.md)
             .fill(if applied { c.layer_01 } else { c.bg_base })
@@ -466,7 +475,7 @@ fn uninstall_row(ui: &Ui, p: Paint) -> El {
     let control = if uninstalling {
         tone_tag(p, "state", tr("Uninstalling…"), Tone::Neutral)
     } else {
-        button(
+        row_button(
             p,
             "uninstall",
             tr("Uninstall"),
@@ -529,37 +538,18 @@ fn try_it(ui: &Ui, p: Paint) -> El {
                 .color(p.text()),
         );
     }
-    let original = demo.playing == Some(DemoPlaybackTrack::You);
-    controls = controls.child(small_button(
-        p,
-        "fun-play-you",
-        if original {
-            tr("Stop")
-        } else {
-            tr("Play original")
-        },
-        move |ui, _| {
-            ask_demo(
-                ui,
-                if original {
-                    DemoRequest::StopPlayback
-                } else {
-                    DemoRequest::Play(DemoPlaybackTrack::You)
-                },
-            )
-        },
-    ));
     let mut record = row().key("record").center_y().gap(8.0).child(
         text(tr("Stays in memory"))
             .key("memory")
-            .font(p.k.ty.small)
+            .font(p.k.ty.ui)
             .color(p.muted()),
     );
     if demo.is_recording {
         record = record.child(pulsing_dot(p.danger()));
     }
     let recording = demo.is_recording;
-    record = record.child(small_button(
+    // As tall as the Example / Your voice switch on the same line.
+    record = record.child(button(
         p,
         "fun-demo-record",
         if recording {
@@ -567,7 +557,8 @@ fn try_it(ui: &Ui, p: Paint) -> El {
         } else {
             tr("Record 5s")
         },
-        move |ui, _| {
+        ButtonKind::Secondary,
+        move |ui: &mut Ui, _| {
             ask_demo(
                 ui,
                 if recording {
@@ -610,21 +601,61 @@ fn waveforms(p: Paint, demo: &DemoSnapshot, applied: VoiceFilterMode) -> El {
         demo.span.start_ms / 1000.0,
         demo.span.end_ms / 1000.0
     );
-    let track = |key: &str, label: &str, accent: bool, peaks: &[f32]| {
+    // Original plays from its own row, as each effect plays from its tile.
+    let original = demo.playing == Some(DemoPlaybackTrack::You);
+    // A quiet glyph, not a boxed button: the track is the thing, and the
+    // effects above already carry the page's play buttons.
+    let play_original = super::list_detail::quiet_action(
+        p,
+        "fun-play-you",
+        if original {
+            &rune_theme_opencode::icons::STOP
+        } else {
+            &super::controls::PLAY
+        },
+        None,
+        if original {
+            tr("Stop")
+        } else {
+            tr("Play original")
+        },
+        None,
+        move |ui: &mut Ui, _| {
+            ask_demo(
+                ui,
+                if original {
+                    DemoRequest::StopPlayback
+                } else {
+                    DemoRequest::Play(DemoPlaybackTrack::You)
+                },
+            )
+        },
+    );
+    let track = |key: &str, label: &str, accent: bool, peaks: &[f32], play: Option<El>| {
         row()
             .key(key)
             .gap(12.0)
             .center_y()
             .child(
-                text(label)
-                    .key("label")
-                    .font(if accent {
-                        p.k.ty.small_medium
-                    } else {
-                        p.k.ty.small
-                    })
-                    .color(if accent { p.accent() } else { p.faint() })
-                    .w(80.0),
+                row()
+                    .key("name")
+                    .w(TRACK_LABEL_W)
+                    .gap(4.0)
+                    .center_y()
+                    .child(
+                        text(label)
+                            .key("label")
+                            .font(if accent {
+                                p.k.ty.small_medium
+                            } else {
+                                p.k.ty.small
+                            })
+                            .color(if accent { p.accent() } else { p.faint() })
+                            .truncate()
+                            .shrink()
+                            .min_w(0.0),
+                    )
+                    .children(play),
             )
             .child(
                 canvas(bars(p, peaks, &demo.span, demo.duration_ms, accent))
@@ -678,8 +709,20 @@ fn waveforms(p: Paint, demo: &DemoSnapshot, applied: VoiceFilterMode) -> El {
                         .color(p.faint()),
                 ),
         )
-        .child(track("you", tr("Original"), false, &demo.peaks_you))
-        .child(track("call", mode_label(effect), true, &demo.peaks_call));
+        .child(track(
+            "you",
+            tr("Original"),
+            false,
+            &demo.peaks_you,
+            Some(play_original),
+        ))
+        .child(track(
+            "call",
+            mode_label(effect),
+            true,
+            &demo.peaks_call,
+            None,
+        ));
     if active {
         card = card.child(
             rune_kit::Progress::new(Some(progress))

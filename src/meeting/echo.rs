@@ -21,7 +21,7 @@ const DISCONTINUITY_MS: u64 = 40;
 /// acoustic path adds tens of milliseconds; the margins absorb the arrival
 /// latency of each source's first packet, which anchors its timeline.
 const LAG_MIN_FRAMES: i64 = -15;
-const LAG_MAX_FRAMES: i64 = 30;
+const LAG_MAX_FRAMES: i64 = 60;
 /// Bleed gain and the noise floor are estimated over this much audio on
 /// each side of a segment.
 const CONTEXT_MS: u64 = 5_000;
@@ -76,7 +76,7 @@ pub(super) enum Signal {
     Local,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct Track {
     /// dB per frame; frame `i` starts at `i * FRAME_MS` on the timeline.
     frames: Vec<f32>,
@@ -92,9 +92,9 @@ impl Track {
         self.anchor_ms + self.samples_since_anchor * 1_000 / u64::from(self.rate.max(1))
     }
 
-    fn push(&mut self, start_ms: u64, samples: &[f32], rate: u32) {
+    fn push(&mut self, start_ms: u64, samples: &[f32], rate: u32) -> bool {
         if rate == 0 || samples.is_empty() {
-            return;
+            return false;
         }
         if self.rate != rate || self.expected_ms().abs_diff(start_ms) > DISCONTINUITY_MS {
             self.anchor_ms = start_ms;
@@ -103,6 +103,7 @@ impl Track {
             self.sum = 0.0;
             self.count = 0;
         }
+        let mut rewound = false;
         let frame_len = (rate as usize * FRAME_MS as usize / 1_000).max(1);
         for &sample in samples {
             self.sum += f64::from(sample) * f64::from(sample);
@@ -112,6 +113,9 @@ impl Track {
                 let frame_start_ms = self.anchor_ms
                     + (self.samples_since_anchor - frame_len as u64) * 1_000 / u64::from(rate);
                 let index = (frame_start_ms / FRAME_MS) as usize;
+                if index + 1 < self.frames.len() {
+                    rewound = true;
+                }
                 if self.frames.len() <= index {
                     self.frames.resize(index + 1, SILENT_DB);
                 }
@@ -120,6 +124,7 @@ impl Track {
                 self.count = 0;
             }
         }
+        rewound
     }
 
     fn at(&self, frame: i64) -> f32 {
@@ -132,11 +137,14 @@ impl Track {
 }
 
 /// Frame energies of both meeting tracks on one millisecond timeline.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct EchoEnvelope {
     tracks: [Track; 2],
-    /// Envelope correlation and lag per coupling block.
+    /// Envelope correlation and lag per finalized coupling block.
     couplings: RefCell<HashMap<i64, Option<(f32, i64)>>>,
+    /// Per-snapshot cache for unfinalized tail blocks, cleared when new frames land.
+    live_couplings: RefCell<HashMap<i64, Option<(f32, i64)>>>,
+    generation: u64,
 }
 
 impl EchoEnvelope {
@@ -148,13 +156,59 @@ impl EchoEnvelope {
         samples: &[f32],
         rate: u32,
     ) {
-        self.tracks[index(source)].push(start_ms, samples, rate);
+        let prev_len = self.tracks[index(source)].frames.len();
+        let rewound = self.tracks[index(source)].push(start_ms, samples, rate);
+        if rewound || self.tracks[index(source)].frames.len() != prev_len {
+            self.live_couplings.get_mut().clear();
+        }
+        if rewound {
+            self.couplings.get_mut().clear();
+            self.generation = self.generation.wrapping_add(1);
+        }
     }
 
     /// Forgets one source, before rebuilding it from its recording.
     pub(super) fn clear(&mut self, source: MeetingSource) {
         self.tracks[index(source)] = Track::default();
         self.couplings.get_mut().clear();
+        self.live_couplings.get_mut().clear();
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.tracks[0].frames.is_empty() && self.tracks[1].frames.is_empty()
+    }
+
+    /// Capture-clock timestamp before which `assess(start_ms, end_ms)` (for
+    /// `end_ms <= cutoff`) cannot change as new audio frames append at the tail.
+    pub(super) fn stable_before_ms(&self, system_advancing: bool) -> u64 {
+        let [system, microphone] = &self.tracks;
+        if system.frames.is_empty() && microphone.frames.is_empty() {
+            return u64::MAX;
+        }
+        if microphone.frames.is_empty() {
+            return (system.frames.len() as u64 * FRAME_MS).saturating_sub(CONTEXT_MS + FRAME_MS);
+        }
+        let mic_ctx_ms =
+            (microphone.frames.len() as u64 * FRAME_MS).saturating_sub(CONTEXT_MS + FRAME_MS);
+        if !system_advancing && system.frames.is_empty() {
+            return mic_ctx_ms;
+        }
+        let recorded = microphone.frames.len().min(system.frames.len()) as i64;
+        let reach = (COUPLING_CONTEXT_MS / FRAME_MS) as i64;
+        let min_needed = COUPLING_BLOCK_FRAMES / 2 + reach + LAG_MAX_FRAMES;
+        if recorded < min_needed {
+            return 0;
+        }
+        let max_block = (recorded - min_needed) / COUPLING_BLOCK_FRAMES;
+        let coupling_ms = (((max_block + 1) * COUPLING_BLOCK_FRAMES - 2).max(0) as u64) * FRAME_MS;
+        let remote_ctx_ms =
+            ((recorded - (2 - LAG_MIN_FRAMES)).max(0) as u64 * FRAME_MS).saturating_sub(CONTEXT_MS);
+        coupling_ms.min(mic_ctx_ms).min(remote_ctx_ms)
     }
 
     /// The best envelope correlation and lag, in frames, of the microphone
@@ -164,17 +218,26 @@ impl EchoEnvelope {
         if let Some(coupling) = self.couplings.borrow().get(&block) {
             return *coupling;
         }
+        if let Some(coupling) = self.live_couplings.borrow().get(&block) {
+            return *coupling;
+        }
         let [system, microphone] = &self.tracks;
         let center = block * COUPLING_BLOCK_FRAMES + COUPLING_BLOCK_FRAMES / 2;
         let reach = (COUPLING_CONTEXT_MS / FRAME_MS) as i64;
+        let start = (center - reach).max(0);
         let end = center + reach;
+        let window_end = end.min(microphone.frames.len() as i64);
         let recorded = microphone.frames.len().min(system.frames.len()) as i64;
         let mut best: Option<(f32, i64)> = None;
+        let mut pairs = Vec::with_capacity((window_end - start).max(0) as usize);
         for lag in LAG_MIN_FRAMES..=LAG_MAX_FRAMES {
-            let pairs = ((center - reach).max(0)..end.min(microphone.frames.len() as i64))
-                .map(|frame| (microphone.at(frame), system.at(frame - lag)))
-                .filter(|(_, system)| *system > SYSTEM_ACTIVE_DB)
-                .collect::<Vec<_>>();
+            pairs.clear();
+            for frame in start..window_end {
+                let sys_db = system.at(frame - lag);
+                if sys_db > SYSTEM_ACTIVE_DB {
+                    pairs.push((microphone.at(frame), sys_db));
+                }
+            }
             if pairs.len() < MIN_SYSTEM_FRAMES {
                 continue;
             }
@@ -186,6 +249,8 @@ impl EchoEnvelope {
         // Audio still arriving can change the estimate.
         if end + LAG_MAX_FRAMES <= recorded {
             self.couplings.borrow_mut().insert(block, best);
+        } else {
+            self.live_couplings.borrow_mut().insert(block, best);
         }
         best
     }
@@ -223,7 +288,7 @@ impl EchoEnvelope {
             .clone()
             .map(|frame| microphone.at(frame))
             .collect::<Vec<_>>();
-        let floor = percentile(&mut floor, 0.1)?;
+        let floor = percentile(&mut floor, 0.1)?.min(-50.0);
         let active = (first..last)
             .filter(|&frame| microphone.at(frame) >= floor + ACTIVE_ABOVE_FLOOR_DB)
             .collect::<Vec<_>>();
@@ -269,7 +334,7 @@ impl EchoEnvelope {
         ]
         .into_iter()
         .flatten()
-        .reduce(f32::max)
+        .reduce(f32::min)
         .or_else(|| span_gain(context, 1))?;
 
         let local = active
@@ -432,6 +497,22 @@ pub(super) mod tests {
         let envelope = envelope(&system, &microphone);
         assert_eq!(envelope.assess(2_000, 5_000), Some(Signal::Bleed));
         assert_eq!(envelope.assess(6_000, 9_500), Some(Signal::Bleed));
+    }
+
+    #[test]
+    fn bluetooth_lag_is_bleed_but_simultaneous_speech_is_local() {
+        let system = speech(14.0, 11);
+        let mut microphone = bleed(&system, 780, 0.08);
+        let delayed = envelope(&system, &microphone);
+        assert_eq!(delayed.coupling(100, 250).unwrap().1, 39);
+        assert_eq!(delayed.assess(2_000, 5_000), Some(Signal::Bleed));
+        for (offset, sample) in speech(3.0, 29).iter().enumerate() {
+            microphone[7 * RATE as usize + offset] += sample * 0.9;
+        }
+        assert_eq!(
+            envelope(&system, &microphone).assess(7_000, 10_000),
+            Some(Signal::Local)
+        );
     }
 
     #[test]

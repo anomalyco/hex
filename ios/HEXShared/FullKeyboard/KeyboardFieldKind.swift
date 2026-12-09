@@ -25,14 +25,15 @@ nonisolated extension KeyboardFieldKind {
     var isNumberPad: Bool { self == .numberPad || self == .decimalPad }
 
     /// The keys right of the space bar, each `width` wide: Apple's `.` and `/` in a URL field,
-    /// `@` and `.` in an email field, and `.` in a web search field.
-    func keysRightOfSpace(width: CGFloat) -> [(KeyKind, CGFloat, String)] {
-        switch self {
-        case .text: []
+    /// `@` and `.` in an email field, and `.` in a web search field. `includingPeriod` drops `.`
+    /// where joined Dvorak punctuation already puts `.` on row 1.
+    func keysRightOfSpace(width: CGFloat, includingPeriod: Bool = true) -> [(KeyKind, CGFloat, String)] {
+        let keys: [(KeyKind, CGFloat, String)] = switch self {
+        case .text, .numberPad, .decimalPad: []
         case .url: [(.character("."), width, "."), (.character("/"), width, "/")]
         case .email: [(.character("@"), width, "@"), (.character("."), width, ".")]
         case .webSearch: [(.character("."), width, ".")]
-        case .numberPad, .decimalPad: []
         }
+        return includingPeriod ? keys : keys.filter { $0.0 != .character(".") }
     }
 }

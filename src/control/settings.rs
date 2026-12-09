@@ -161,6 +161,42 @@ fn unknown(name: &str) -> ControlError {
             "Settings search no longer needs a lab. Use Cmd+K (Ctrl+K off macOS) in the Hex window.",
         );
     }
+    if name == "labs.transcript_edits" {
+        return ControlError::new(
+            "unknown-setting",
+            "Select lines on finished meeting transcripts no longer needs a lab.",
+        );
+    }
+    if name == "labs.meeting_import" {
+        return ControlError::new(
+            "unknown-setting",
+            "Import audio… in Meetings on macOS no longer needs a lab.",
+        );
+    }
+    if name == "labs.failure_notices" {
+        return ControlError::new(
+            "unknown-setting",
+            "Failure notices are always on now: a failed dictation says why beside the HUD.",
+        );
+    }
+    if name == "labs.confirm_long_cancels" {
+        return ControlError::new(
+            "unknown-setting",
+            "Confirm long cancels is always on now: after 5 seconds, cancelling a dictation takes two presses.",
+        );
+    }
+    if name == "labs.meeting_indicator_display" {
+        return ControlError::new(
+            "unknown-setting",
+            "Indicator on any display no longer needs a lab: a meeting capsule can be thrown to any display on macOS and Windows.",
+        );
+    }
+    if name == "labs.calendar_bulk_select" {
+        return ControlError::new(
+            "unknown-setting",
+            "Select all no longer needs a lab: it is in the Calendars menu in Meetings settings on macOS.",
+        );
+    }
     if let Some((_, replacement)) = RETIRED.iter().find(|(retired, _)| *retired == name) {
         return ControlError::new(
             "unknown-setting",
@@ -217,7 +253,11 @@ fn describe(key: &Key, json: &Value, environment: &access::Environment<'_>) -> S
 }
 
 fn pointer(key: &str) -> String {
-    format!("/{}", key.replace('.', "/"))
+    match key {
+        "capture.routing.agent_host" => "/capture/routing/agentHost".into(),
+        "capture.routing.agent_opencode" => "/capture/routing/agentOpencode".into(),
+        _ => format!("/{}", key.replace('.', "/")),
+    }
 }
 
 /// Validates `raw` for `name` against `settings` and returns the settings
@@ -603,6 +643,23 @@ fn parse(key: &Key, raw: &str, shortcuts: &ShortcutRules) -> Result<Value, Contr
                 }
                 _ => Value::String((*choice).into()),
             })
+        }
+        #[cfg(hex_capture)]
+        Kind::Text
+            if matches!(
+                name,
+                "capture.routing.agent_host" | "capture.routing.agent_opencode"
+            ) =>
+        {
+            if trimmed.starts_with('-') || !scrawl_capture::config::safe_word(trimmed) {
+                let what = if name == "capture.routing.agent_host" {
+                    "expected an SSH host name or user@host"
+                } else {
+                    "expected a command name or path"
+                };
+                return Err(invalid(name, what));
+            }
+            Ok(Value::String(trimmed.into()))
         }
         Kind::Text => Ok(Value::String(raw.into())),
         Kind::Path => {
@@ -1294,6 +1351,44 @@ mod tests {
                 "{invalid} was accepted"
             );
         }
+    }
+
+    #[test]
+    fn meeting_shortcut_cli_sets_clears_and_refuses_modifier_only_bindings() {
+        let settings = AppSettings::default();
+        assert_eq!(
+            get(&settings, "meetings.hotkey").unwrap()[0].value,
+            Value::Null
+        );
+        let enabled = apply(&settings, "labs.meeting_shortcut", "on", &rules())
+            .unwrap()
+            .settings;
+        assert!(enabled.labs.meeting_shortcut);
+        let bound = apply(&enabled, "meetings.hotkey", "ctrl+shift+m", &rules())
+            .unwrap()
+            .settings;
+        assert!(
+            bound
+                .meetings
+                .hotkey
+                .as_ref()
+                .is_some_and(|b| b.key.is_some())
+        );
+        let cleared = apply(&bound, "meetings.hotkey", "none", &rules())
+            .unwrap()
+            .settings;
+        assert_eq!(cleared.meetings.hotkey, None);
+        let host_rules = ShortcutRules {
+            rule: crate::rune_ui::shortcut_rules().rule,
+            ..rules()
+        };
+        assert_eq!(
+            apply(&enabled, "meetings.hotkey", "ctrl+shift", &host_rules)
+                .unwrap_err()
+                .code,
+            "invalid-value",
+            "modifier-only meeting shortcut is refused"
+        );
     }
 
     #[test]
@@ -2120,5 +2215,79 @@ mod tests {
         .unwrap();
         assert!(!change.settings.labs.parakeet_ultra);
         assert_eq!(change.settings.transcription.model.as_str(), "parakeet_v3");
+    }
+
+    #[cfg(hex_capture)]
+    #[test]
+    fn capture_routing_agent_host_and_opencode_read_write_and_save_compatibly() {
+        let base = AppSettings::default();
+        assert_eq!(
+            get(&base, "capture.routing.agent_host").unwrap()[0].value,
+            Value::Null
+        );
+        assert_eq!(
+            get(&base, "capture.routing.agent_opencode").unwrap()[0].value,
+            Value::Null
+        );
+
+        let updated = apply(
+            &base,
+            "capture.routing.agent_host",
+            "  user@devbox.example  ",
+            &rules(),
+        )
+        .unwrap()
+        .settings;
+        let updated = apply(
+            &updated,
+            "capture.routing.agent_opencode",
+            "~/bin/opencode",
+            &rules(),
+        )
+        .unwrap()
+        .settings;
+
+        assert_eq!(
+            updated.capture.routing.config().agent_host(),
+            Some("user@devbox.example")
+        );
+        assert_eq!(
+            updated.capture.routing.config().configured_agent_opencode(),
+            Some("~/bin/opencode")
+        );
+        assert_eq!(
+            get(&updated, "capture.routing.agent_host").unwrap()[0].value,
+            Value::String("user@devbox.example".into())
+        );
+        assert_eq!(
+            get(&updated, "capture.routing.agent_opencode").unwrap()[0].value,
+            Value::String("~/bin/opencode".into())
+        );
+
+        // Saved JSON preserves camelCase keys inside capture.routing.
+        let saved = serde_json::to_value(&updated).unwrap();
+        assert_eq!(
+            saved.pointer("/capture/routing/agentHost"),
+            Some(&Value::String("user@devbox.example".into()))
+        );
+        assert_eq!(
+            saved.pointer("/capture/routing/agentOpencode"),
+            Some(&Value::String("~/bin/opencode".into()))
+        );
+
+        // Clearing with `none` restores None; invalid values are rejected.
+        let cleared = apply(&updated, "capture.routing.agent_host", "none", &rules())
+            .unwrap()
+            .settings;
+        assert_eq!(cleared.capture.routing.config().agent_host, None);
+        for bad in ["-oProxyCommand=id", "bad host", "host;id"] {
+            assert_eq!(
+                apply(&base, "capture.routing.agent_host", bad, &rules())
+                    .unwrap_err()
+                    .code,
+                "invalid-value",
+                "{bad}"
+            );
+        }
     }
 }

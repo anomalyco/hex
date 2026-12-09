@@ -46,9 +46,12 @@ mod evidence;
 mod fbank;
 mod floor;
 mod handoff;
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+mod meet;
 mod model;
 mod names;
 mod naming;
+pub(super) use naming::CarryoverScope;
 mod prepared;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod reader;
@@ -58,12 +61,12 @@ mod resolve;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod slack;
 mod voiceprints;
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 mod watch;
 
 pub(super) use naming::{LiveNames, LiveTable, name_transcript_timed};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub(super) use watch::SpeakerReader;
+pub(super) use watch::floor_transitions;
 
 /// The longest name the table keeps, in characters.
 const NAME_CHARS: usize = 64;
@@ -203,6 +206,8 @@ pub enum NameSource {
 /// One remote speaker a meeting could name.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct Speaker {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key: Option<evidence::ParticipantKey>,
     id: SpeakerId,
     name: SpeakerName,
     from: NameSource,
@@ -226,6 +231,7 @@ impl Speakers {
             .find(|id| self.name(id).is_none())
             .expect("a meeting has fewer speakers than there are ids");
         self.0.push(Speaker {
+            key: None,
             id: id.clone(),
             name,
             from,
@@ -256,6 +262,8 @@ impl From<Vec<serde_json::Value>> for Speakers {
     fn from(saved: Vec<serde_json::Value>) -> Self {
         #[derive(Deserialize)]
         struct Saved {
+            #[serde(default)]
+            key: Option<evidence::ParticipantKey>,
             id: String,
             name: SpeakerName,
             from: NameSource,
@@ -270,7 +278,12 @@ impl From<Vec<serde_json::Value>> for Speakers {
                 continue;
             };
             let (name, from) = (row.name, row.from);
-            speakers.0.push(Speaker { id, name, from });
+            speakers.0.push(Speaker {
+                id,
+                name,
+                from,
+                key: row.key,
+            });
         }
         speakers
     }

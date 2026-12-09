@@ -8,6 +8,7 @@
 #include <whisper.h>
 
 #include <sched.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -42,46 +43,57 @@ static void drop_pool(whisper_context *ctx) {
 }
 extern "C" JNIEXPORT jlong JNICALL
 Java_ly_anoma_hex_speech_Whisper_load(JNIEnv *env, jobject, jobject assets, jstring file) {
+    try {
 #ifdef NDEBUG
-    // whisper.cpp also installs this callback for ggml. Set it before either engine starts.
-    static const bool quiet = [] {
-        whisper_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
-        return true;
-    }();
-    (void)quiet;
+        // whisper.cpp also installs this callback for ggml. Set it before either engine starts.
+        static const bool quiet = [] {
+            whisper_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
+            return true;
+        }();
+        (void)quiet;
 #endif
-    auto options = whisper_context_default_params();
-    options.use_gpu = false;
-    whisper_context *ctx = nullptr;
-    if (file) {
-        const char *path = env->GetStringUTFChars(file, nullptr);
-        if (!path) return 0;
-        ctx = whisper_init_from_file_with_params(path, options);
-        env->ReleaseStringUTFChars(file, path);
-    } else {
-        auto manager = AAssetManager_fromJava(env, assets);
-        if (!manager) return 0;
-        std::unique_ptr<AAsset, decltype(&AAsset_close)> model(
-            AAssetManager_open(manager, "whisper-tiny.bin", AASSET_MODE_BUFFER), AAsset_close);
-        if (!model) return 0;
-        auto data = const_cast<void *>(AAsset_getBuffer(model.get()));
-        if (!data) return 0;
-        // The weights are copied into the context, so the asset can close afterwards.
-        ctx = whisper_init_from_buffer_with_params(data, AAsset_getLength(model.get()), options);
-    }
+        auto options = whisper_context_default_params();
+        options.use_gpu = false;
+        whisper_context *ctx = nullptr;
+        if (file) {
+            const char *path = env->GetStringUTFChars(file, nullptr);
+            if (!path) return 0;
+            try {
+                ctx = whisper_init_from_file_with_params(path, options);
+            } catch (...) {
+                env->ReleaseStringUTFChars(file, path);
+                return 0;
+            }
+            env->ReleaseStringUTFChars(file, path);
+        } else {
+            auto manager = AAssetManager_fromJava(env, assets);
+            if (!manager) return 0;
+            std::unique_ptr<AAsset, decltype(&AAsset_close)> model(
+                AAssetManager_open(manager, "whisper-tiny.bin", AASSET_MODE_BUFFER), AAsset_close);
+            if (!model) return 0;
+            auto data = const_cast<void *>(AAsset_getBuffer(model.get()));
+            if (!data) return 0;
+            // The weights are copied into the context, so the asset can close afterwards.
+            ctx = whisper_init_from_buffer_with_params(data, AAsset_getLength(model.get()), options);
+        }
 #ifndef NDEBUG
-    __android_log_print(ANDROID_LOG_DEBUG, "HexSpeech", "%s model %s", file ? "small" : "tiny", ctx ? "loaded" : "failed");
+        __android_log_print(ANDROID_LOG_DEBUG, "HexSpeech", "%s model %s", file ? "small" : "tiny", ctx ? "loaded" : "failed");
 #endif
-    return reinterpret_cast<jlong>(ctx);
+        return reinterpret_cast<jlong>(ctx);
+    } catch (...) {
+        return 0;
+    }
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_ly_anoma_hex_speech_Whisper_free(JNIEnv *, jobject, jlong ctx) {
-    drop_pool(reinterpret_cast<whisper_context *>(ctx));
-    whisper_free(reinterpret_cast<whisper_context *>(ctx));
+    try {
+        drop_pool(reinterpret_cast<whisper_context *>(ctx));
+        whisper_free(reinterpret_cast<whisper_context *>(ctx));
 #ifndef NDEBUG
-    __android_log_print(ANDROID_LOG_DEBUG, "HexSpeech", "model freed");
+        __android_log_print(ANDROID_LOG_DEBUG, "HexSpeech", "model freed");
 #endif
+    } catch (...) {}
 }
 
 // The dictation the person discarded (✕, or Home's Cancel), by MicCapture's job number. whisper.cpp asks after each
@@ -118,6 +130,8 @@ static jlong pool_mask(jlong fast, int threads) {
         if (fast & bit) { usable |= bit; ++cores; CPU_SET(core, &wanted); }
     }
     if (cores < threads) return 0;
+    // Never mutate the Android UI/main thread's CPU affinity.
+    if (gettid() == getpid()) return (core_bits(allowed) & usable) == usable ? usable : 0;
     bool pinned = sched_setaffinity(0, sizeof(wanted), &wanted) == 0;
     cpu_set_t got;
     if (pinned) pinned = sched_getaffinity(0, sizeof(got), &got) == 0 && core_bits(got) == usable;
@@ -135,14 +149,20 @@ static int unpinned_threads(int threads) {
 }
 
 extern "C" JNIEXPORT jlong JNICALL
-Java_ly_anoma_hex_speech_Whisper_usableCores(JNIEnv *, jobject, jlong fast, jint threads) { return pool_mask(fast, threads); }
+Java_ly_anoma_hex_speech_Whisper_usableCores(JNIEnv *, jobject, jlong fast, jint threads) {
+    try { return pool_mask(fast, threads); } catch (...) { return 0; }
+}
 
 // The cores the model's pool is kept on: -1 for no pool, 0 for any core.
 extern "C" JNIEXPORT jlong JNICALL
 Java_ly_anoma_hex_speech_Whisper_poolCores(JNIEnv *, jobject, jlong handle) {
-    std::lock_guard<std::mutex> hold(pools_lock);
-    auto found = pools.find(reinterpret_cast<whisper_context *>(handle));
-    return found == pools.end() ? -1 : found->second.mask;
+    try {
+        std::lock_guard<std::mutex> hold(pools_lock);
+        auto found = pools.find(reinterpret_cast<whisper_context *>(handle));
+        return found == pools.end() ? -1 : found->second.mask;
+    } catch (...) {
+        return -1;
+    }
 }
 
 // Keeps a pool of [threads] worker threads with the model for its decodes, or none (0), ggml's default. A pool of
@@ -151,30 +171,34 @@ Java_ly_anoma_hex_speech_Whisper_poolCores(JNIEnv *, jobject, jlong handle) {
 // off the little ones instead of being one of them.
 extern "C" JNIEXPORT jboolean JNICALL
 Java_ly_anoma_hex_speech_Whisper_threadPool(JNIEnv *, jobject, jlong handle, jint threads, jlong fast) {
-    auto ctx = reinterpret_cast<whisper_context *>(handle);
-    if (!ctx) return false;
-    const jlong mask = threads > 0 ? pool_mask(fast, threads) : 0;
-    if (threads > 0 && mask == 0) threads = unpinned_threads(threads);
-    {
+    try {
+        auto ctx = reinterpret_cast<whisper_context *>(handle);
+        if (!ctx || gettid() == getpid()) return false;
+        const jlong mask = threads > 0 ? pool_mask(fast, threads) : 0;
+        if (threads > 0 && mask == 0) threads = unpinned_threads(threads);
+        {
+            std::lock_guard<std::mutex> hold(pools_lock);
+            auto found = pools.find(ctx);
+            if (found != pools.end() && found->second.count == threads && found->second.mask == mask) return true;
+        }
+        drop_pool(ctx);
+        if (threads <= 0) return true;
+        auto params = ggml_threadpool_params_default(threads);
+        // Started paused: the workers sleep as soon as they start instead of polling for a graph, and the first decode's
+        // kickoff is where ggml applies the mask to the thread that runs it (ggml-cpu.c: kickoff resumes a paused pool), then
+        // hexspeech's decode puts that thread's own affinity back. Not strict, as ggml's per-graph pools are: every worker
+        // may use every core of the mask.
+        params.paused = true;
+        for (int core = 0; core < GGML_MAX_N_THREADS && core < 64; ++core)
+            if (mask & (static_cast<jlong>(1) << core)) params.cpumask[core] = true;
+        auto pool = ggml_threadpool_new(&params);
+        if (!pool) return false;
         std::lock_guard<std::mutex> hold(pools_lock);
-        auto found = pools.find(ctx);
-        if (found != pools.end() && found->second.count == threads && found->second.mask == mask) return true;
+        pools[ctx] = {pool, threads, mask};
+        return true;
+    } catch (...) {
+        return false;
     }
-    drop_pool(ctx);
-    if (threads <= 0) return true;
-    auto params = ggml_threadpool_params_default(threads);
-    // Started paused: the workers sleep as soon as they start instead of polling for a graph, and the first decode's
-    // kickoff is where ggml applies the mask to the thread that runs it (ggml-cpu.c: kickoff resumes a paused pool), then
-    // hexspeech's decode puts that thread's own affinity back. Not strict, as ggml's per-graph pools are: every worker
-    // may use every core of the mask.
-    params.paused = true;
-    for (int core = 0; core < GGML_MAX_N_THREADS && core < 64; ++core)
-        if (mask & (static_cast<jlong>(1) << core)) params.cpumask[core] = true;
-    auto pool = ggml_threadpool_new(&params);
-    if (!pool) return false;
-    std::lock_guard<std::mutex> hold(pools_lock);
-    pools[ctx] = {pool, threads, mask};
-    return true;
 }
 
 // The last decode's timings, for Labs › Diagnostics: microseconds spent sampling, in the encoder, decoding one token at a
@@ -187,9 +211,13 @@ static jlong last[10];
 
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_ly_anoma_hex_speech_Whisper_timings(JNIEnv *env, jobject) {
-    auto result = env->NewLongArray(10);
-    if (result) env->SetLongArrayRegion(result, 0, 10, last);
-    return result;
+    try {
+        auto result = env->NewLongArray(10);
+        if (result) env->SetLongArrayRegion(result, 0, 10, last);
+        return result;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 // Whether a decode up to 30 s (one window, no timestamps) repeated itself: it never wrote end-of-text, stopping at its
@@ -270,10 +298,14 @@ static jlong againWhy(whisper_context *ctx, whisper_state *state, const std::str
 // The name of the file this code was loaded from (libhexspeech.so, or another build of it), for Labs › Diagnostics.
 extern "C" JNIEXPORT jstring JNICALL
 Java_ly_anoma_hex_speech_Whisper_library(JNIEnv *env, jobject) {
-    Dl_info info{};
-    if (!dladdr(reinterpret_cast<void *>(&Java_ly_anoma_hex_speech_Whisper_library), &info) || !info.dli_fname) return nullptr;
-    const char *name = std::strrchr(info.dli_fname, '/');
-    return env->NewStringUTF(name ? name + 1 : info.dli_fname);
+    try {
+        Dl_info info{};
+        if (!dladdr(reinterpret_cast<void *>(&Java_ly_anoma_hex_speech_Whisper_library), &info) || !info.dli_fname) return nullptr;
+        const char *name = std::strrchr(info.dli_fname, '/');
+        return env->NewStringUTF(name ? name + 1 : info.dli_fname);
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 // What the last decode chose with Labs › Automatic listens for the language: the candidate it wrote in (0, the keyboard's
@@ -284,17 +316,22 @@ static jlong chosen[5] = {-1, 0, -1, -1, -1};
 
 extern "C" JNIEXPORT jlongArray JNICALL
 Java_ly_anoma_hex_speech_Whisper_language(JNIEnv *env, jobject) {
-    auto result = env->NewLongArray(5);
-    if (result) env->SetLongArrayRegion(result, 0, 5, chosen);
-    return result;
+    try {
+        auto result = env->NewLongArray(5);
+        if (result) env->SetLongArrayRegion(result, 0, 5, chosen);
+        return result;
+    } catch (...) {
+        return nullptr;
+    }
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboolean small, jshortArray samples,
                                          jint count, jint threads, jstring language, jboolean translate, jstring prompt,
                                          jlong job) {
+    try {
     auto ctx = reinterpret_cast<whisper_context *>(handle);
-    if (!ctx || count < 1 || count > env->GetArrayLength(samples)) return nullptr;
+    if (!ctx || !samples || count < 1 || count > env->GetArrayLength(samples)) return nullptr;
     std::vector<float> pcm(count);
     jshort page[2048];
     for (int i = 0; i < count; i += 2048) {
@@ -405,7 +442,19 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboo
     // and for the speed test also times the no-pool run: keep what it had and put it back once the decode ends. A
     // masked pool runs only when that is saved, else this decode keeps ggml's own threads and no pinning.
     cpu_set_t mine;
-    const bool attach = pool && (!mask || sched_getaffinity(0, sizeof(mine), &mine) == 0);
+    const bool main_thread = gettid() == getpid();
+    const bool attach = pool && !main_thread && (!mask || sched_getaffinity(0, sizeof(mine), &mine) == 0);
+    struct PoolRestore {
+        ggml_threadpool *pool;
+        jlong mask;
+        cpu_set_t *mine;
+        bool active;
+        ~PoolRestore() {
+            if (!active) return;
+            ggml_threadpool_pause(pool);
+            if (mask) sched_setaffinity(0, sizeof(*mine), mine);
+        }
+    } restore{pool, mask, &mine, attach};
     // The pool outlives the state, which never frees it. A decode stopped by abort ends between graphs, so the pool is
     // idle and the next graph resets its abort flag.
     if (attach) hex_whisper_state_set_threadpool(state.get(), pool);
@@ -413,53 +462,49 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboo
     const auto started = std::chrono::steady_clock::now();
 #endif
     int status = whisper_full_with_state(ctx, state.get(), params, pcm.data(), count);
+    whisper_timings spent{};
+    hex_whisper_state_timings(state.get(), &spent);
     // A prompt in front of a short clip can make Whisper repeat the clip's sentence to its token limit ("Sarah is at the
     // station" ten times in 2.2 s, prompted "stadium", the word custom vocabulary or Labs › Learn from my fixes adds),
     // and its retry at 0.2 keeps the prompt and repeats too; or write it twice, nothing, or only the prompt. Such a decode
     // runs once more without the prompt, in a fresh state, and that text is used: the dictation as it would have come out
-    // with no words added. Only those decodes pay for it; past 30 s, with timestamps, none is checked.
-    std::unique_ptr<whisper_state, decltype(&whisper_free_state)> again(nullptr, whisper_free_state);
+    // with no words added. Free the first state before allocating the retry state so two states never coexist in memory.
     jlong again_us = 0;
     const jlong why = status == 0 && params.initial_prompt && params.no_timestamps ? againWhy(ctx, state.get(), hint, params.entropy_thold, count) : 0;
     if (why != 0) {
-        again.reset(whisper_init_state(ctx));
-        if (again) {
-            if (attach) hex_whisper_state_set_threadpool(again.get(), pool);
-            // The same languages: the choice reads only the audio, so it comes out as the first decode's did.
-            listen(again.get());
-            params.initial_prompt = nullptr;
-            const auto from = std::chrono::steady_clock::now();
-            status = whisper_full_with_state(ctx, again.get(), params, pcm.data(), count);
-            again_us = std::max<jlong>(1, std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from).count());
-        }
-    }
-    whisper_state *result_state = again ? again.get() : state.get();
-    // Paused workers wait on a condition variable until the next graph instead of polling.
-    if (attach) ggml_threadpool_pause(pool);
-    // Where this decode's threads were kept, for Labs › Diagnostics: read back from this thread, which ggml pinned to the
-    // pool's mask at the first graph unless the kernel refused (then it reads as any core).
-    jlong kept = attach ? 0 : -1;
-    if (attach && mask) {
-        cpu_set_t now_on;
-        if (sched_getaffinity(0, sizeof(now_on), &now_on) == 0) {
-            jlong on = 0;
-            for (int core = 0; core < 64; ++core) if (CPU_ISSET(core, &now_on)) on |= static_cast<jlong>(1) << core;
-            if (on != 0 && (on & ~mask) == 0) kept = on;
-        }
-        sched_setaffinity(0, sizeof(mine), &mine);
-    }
-    whisper_timings spent{};
-    hex_whisper_state_timings(state.get(), &spent);
-    if (again) {
+        state.reset();
+        state.reset(whisper_init_state(ctx));
+        if (!state) return nullptr;
+        if (attach) hex_whisper_state_set_threadpool(state.get(), pool);
+        // The same languages: the choice reads only the audio, so it comes out as the first decode's did.
+        listen(state.get());
+        params.initial_prompt = nullptr;
+        const auto from = std::chrono::steady_clock::now();
+        status = whisper_full_with_state(ctx, state.get(), params, pcm.data(), count);
+        again_us = std::max<jlong>(1, std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - from).count());
         whisper_timings more{};
-        hex_whisper_state_timings(again.get(), &more);
+        hex_whisper_state_timings(state.get(), &more);
         spent.sample_ms += more.sample_ms; spent.encode_ms += more.encode_ms; spent.decode_ms += more.decode_ms;
         spent.batchd_ms += more.batchd_ms; spent.prompt_ms += more.prompt_ms;
     }
+    // Paused workers wait on a condition variable until the next graph instead of polling.
+    jlong kept = attach ? 0 : -1;
+    if (attach) {
+        ggml_threadpool_pause(pool);
+        if (mask) {
+            cpu_set_t now_on;
+            if (sched_getaffinity(0, sizeof(now_on), &now_on) == 0) {
+                jlong on = 0;
+                for (int core = 0; core < 64; ++core) if (CPU_ISSET(core, &now_on)) on |= static_cast<jlong>(1) << core;
+                if (on != 0 && (on & ~mask) == 0) kept = on;
+            }
+            sched_setaffinity(0, sizeof(mine), &mine);
+        }
+        restore.active = false;
+    }
     const jlong now[10] = {static_cast<jlong>(spent.sample_ms * 1000), static_cast<jlong>(spent.encode_ms * 1000),
                           static_cast<jlong>(spent.decode_ms * 1000), static_cast<jlong>(spent.batchd_ms * 1000),
-                          static_cast<jlong>(spent.prompt_ms * 1000), params.audio_ctx, params.n_threads, kept, again_us,
-                           again ? why : 0};
+                          static_cast<jlong>(spent.prompt_ms * 1000), params.audio_ctx, params.n_threads, kept, again_us, why};
     std::copy(std::begin(now), std::end(now), std::begin(last));
 #ifndef NDEBUG
     // Diagnostics identify the engine and task only; no audio or recognized text is logged.
@@ -467,12 +512,12 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboo
     __android_log_print(ANDROID_LOG_DEBUG, "HexSpeech", "%s %s %s in %lld ms, %d samples, %d threads, window %d, max %d tokens%s",
                         small ? "small" : "tiny", translate ? "translate" : "transcribe",
                         status == 0 ? "complete" : abandoned.load() == job ? "abandoned" : "failed", static_cast<long long>(ms),
-                        count, params.n_threads, params.audio_ctx, params.max_tokens, again ? ", again without the prompt" : "");
+                        count, params.n_threads, params.audio_ctx, params.max_tokens, why != 0 ? ", again without the prompt" : "");
 #endif
     {
         float p[3] = {-1, -1, -1};
         int64_t us = 0;
-        const int which = languages.size() > 1 ? hex_whisper_state_language(result_state, p, 3, &us) : -1;
+        const int which = languages.size() > 1 ? hex_whisper_state_language(state.get(), p, 3, &us) : -1;
         chosen[0] = which;
         chosen[1] = us;
         for (int i = 0; i < 3; ++i)
@@ -480,11 +525,14 @@ Java_ly_anoma_hex_speech_Whisper_decode(JNIEnv *env, jobject, jlong handle, jboo
     }
     if (status != 0) return nullptr;
     std::string text;
-    for (int i = 0; i < whisper_full_n_segments_from_state(result_state); ++i)
-        text += whisper_full_get_segment_text_from_state(result_state, i);
+    for (int i = 0; i < whisper_full_n_segments_from_state(state.get()); ++i)
+        text += whisper_full_get_segment_text_from_state(state.get(), i);
     // JNI's modified UTF-8 is not standard UTF-8 (notably for supplementary code points).
     auto result = env->NewByteArray(static_cast<jsize>(text.size()));
     if (result) env->SetByteArrayRegion(result, 0, static_cast<jsize>(text.size()),
                                         reinterpret_cast<const jbyte *>(text.data()));
     return result;
+    } catch (...) {
+        return nullptr;
+    }
 }

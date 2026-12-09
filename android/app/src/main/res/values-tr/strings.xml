@@ -133,6 +133,8 @@
     <string name="settings_privacy_lab_clipboard">Kopyaladıklarınızı okur ve son 20 metni, sabitlemediğiniz sürece her birini bir saat tutar; bir uygulamanın hassas olarak işaretlediği metinleri ve bir parola alanı açıkken kopyalanan her şeyi atlar. Kapatmak bunları siler.</string>
     <string name="settings_privacy_lab_words">İçe aktarmayı seçtiğiniz bir dosyadaki kelimeler. Kapatmak önerileri durdurur; “İçe aktarılan kelimeleri kaldır” bunları siler.</string>
     <string name="settings_privacy_lab_learned">Yazdığınız gibi bıraktığınız kelimeler; diğer klavyelerin de okuyabildiği Android\'in kişisel sözlüğüne eklenir. Onları oradan kaldırın veya Hex bir kelime eklediğinde gösterdiği satıra dokunun; Hex\'i kaldırmak bunları silmez.</string>
+    <string name="settings_privacy_speech_recognizer">Labs\'taki “Uygulamalar için konuşma tanıyıcı”, bir uygulama Android\'in konuşma tanıyıcısından Hex\'i istediğinde bu telefonda dikte eder ve metni o uygulamaya verir; uygulama metni kendi politikasına göre işler. Hex kayıt veya kopya tutmaz.</string>
+    <string name="settings_privacy_speech_requests">Labs\'taki “Uygulamaların konuşma isteklerini yanıtla”, bir uygulama veya başka bir klavye sesli giriş istediğinde bu telefonda dikte eder ve metni o uygulamaya verir; uygulama metni kendi politikasına göre işler. Hex kayıt veya kopya tutmaz.</string>
     <string name="settings_privacy_feedback">Geri bildirim telefondan yalnızca “Geri bildirim gönder” bölümünde Gönder\'e dokunduğunuzda çıkar: o zaman mesajınız, tuttuğunuz resimler, eklediyseniz e-posta adresiniz ve Hex ile bu telefon hakkındaki ayrıntılar Anomaly\'nin geri bildirim gelen kutusuna (Bellhop) gider. Dikteleriniz, kayıtlarınız, kelime listeniz ve düzeltmeleriniz asla dahil edilmez.</string>
     <string name="settings_privacy_updates"></string>
     <string name="settings_privacy_policy">Gizlilik politikası</string>
@@ -192,6 +194,7 @@
     <string name="space_hold_cursor_detail">İmleci taşımak için boşluk tuşunu basılı tutun, sonra kaydırın. Dili Hex menüsünden değiştirin</string>
     <string name="hold_delay">Basılı tutma gecikmesi</string>
     <string name="hold_delay_detail">Bir tuşun vurgu ve simgelerinin ya da boşluk tuşunun basılı tutmasının devreye girme süresi</string>
+    <string name="hold_delay_very_short">Çok kısa</string>
     <string name="hold_delay_short">Kısa</string>
     <string name="hold_delay_default">Varsayılan</string>
     <string name="hold_delay_long">Uzun</string>
@@ -234,6 +237,8 @@
     <string name="marks_keep_space_detail">Seçilen kelimenin hemen ardından yazılan virgül veya nokta kelimeye bitişir ve arkasına bir boşluk gelir</string>
     <string name="hold_click">Basılı tutma açılınca tık sesi</string>
     <string name="hold_click_detail">Dokunsal geri bildirim açıkken, basılı tutulan tuş simgeleri veya aksanlı harfleri göründüğünde tıklar</string>
+    <string name="slide_ticks">Kaydırırken tık</string>
+    <string name="slide_ticks_detail">Dokunsal geri bildirim açıkken, boşluk tuşunda kaydırma imlecin geçtiği her karakterde, Delete\'ten kaydırma seçilen her kelimede tıklar</string>
     <string name="closing_quote_takes_space">Kapanış tırnağı boşluğu alır</string>
     <string name="closing_quote_takes_space_detail">Açık bir tırnak varken yazılan kapanış tırnağı önceki kelimeye bitişir</string>
     <string name="swiftkey_layout">SwiftKey düzeni</string>
@@ -246,6 +251,8 @@
     <string name="fast_taps_detail">Hızlı dokunuşları her tuşun çevresinde daha geniş bir alanla okur. Geri aldığınız otomatik düzeltmelerden ve seçtiğiniz düzeltmelerden bu telefonda kendini ayarlar.</string>
     <string name="letter_spaces">Boşluk çubuğunun üstündeki harfler boşluk olsun</string>
     <string name="letter_spaces_detail">Boşluk çubuğunun hemen üstünde basılan bir harf, bir kelimede birkaç kez bile, kaçırdığınız boşluk olabilir</string>
+    <string name="shifted_words">Bir tuş kaymış kelimeler</string>
+    <string name="shifted_words_detail">Eliniz bütün kelime boyunca bir tuş yana kaymışsa, kelime yine de demek istediğiniz şekilde okunabilir</string>
     <string name="adaptive_touch">Uyarlanabilir dokunma</string>
     <string name="adaptive_touch_detail">Her tuşa nereye dokunduğunuzu öğrenir. Bu telefonda kalır ve yazdıklarınızı değil, yalnızca ortalamaları saklar.</string>
     <string name="adaptive_touch_learning">Öğreniyor: %1$d / %2$d dokunma</string>
@@ -265,13 +272,21 @@
     <string name="speech_requests_detail">Başka bir klavyenin mikrofonu (örneğin SwiftKey\'inki) veya bir uygulama Android\'den sesli giriş istediğinde Hex dinler ve metni geri gönderir. İlk seferde Android hangi uygulamanın kullanılacağını sorar: Hex\'i ve Her zaman\'ı seçin.</string>
     <string name="voice_bar_from_menu">Hex menüsünden ses çubuğu</string>
     <string name="voice_bar_from_menu_detail">Hex menüsüne “Yalnızca ses” ekler; bu, tuşları aynı alanda küçük bir dikte çubuğuna katlar</string>
+    <string name="voice_bar_first">Ses çubuğu olarak aç</string>
+    <string name="voice_bar_first_detail">Hex menüsünden ses çubuğu açıkken klavye küçük dikte çubuğu olarak açılır. Klavyeyi göster, klavye kapanana kadar tuşları geri getirir. Parola alanları her zaman tuşlarını alır.</string>
     <string name="hex_key_left">Hex tuşu solda</string>
     <string name="hex_key_left_detail">Konuşmak için basılı tuttuğunuz Hex tuşunu öneri şeridinin sol ucuna taşır</string>
     <string name="volume_in_menu">Hex menüsünde ses düzeyi</string>
     <string name="volume_in_menu_detail">Hex menüsüne, telefonun ses düzeyi denetimlerini açan “Ses düzeyi” öğesini ekler</string>
+    <string name="recent_languages_first">Önce son kullanılan diller</string>
+    <string name="recent_languages_first_detail">Hex menüsünde en son seçtiğiniz dilleri Otomatik’ten sonra en üstte listeler</string>
     <string name="key_click_volume">Tuş tıklama ses düzeyi</string>
     <string name="key_click_volume_detail">Tuş tıklamasını telefonunkinin yerine sizin ayarladığınız düzeyde çalar. Dokunma seslerini izler</string>
     <string name="key_click_volume_percent">%%%1$d</string>
+    <string name="key_vibration">Tuşa basma titreşim gücü</string>
+    <string name="key_vibration_detail">Tuşa basmaları telefonunkinin yerine sizin ayarladığınız güçte titreştirir. Dokunsal geri bildirimi ve dokunma geri bildirimini izler</string>
+    <string name="key_vibration_unsupported">Bu telefon titreşim gücünü değiştiremiyor, bu yüzden tuşlar varsayılan titreşimi korur</string>
+    <string name="key_vibration_percent">%%%1$d</string>
     <string name="key_colors">Tuş renkleri</string>
     <string name="key_color">Renk</string>
     <string name="key_color_black">Siyah</string>
@@ -385,6 +400,8 @@
     <string name="words_refused_bad_version">Hex bu dosyayı açmadı: sürümünü Hex anlamıyor.</string>
     <string name="words_refused_cant_open">Hex bu dosyayı açamadı.</string>
     <string name="quick_dictation">Hızlı Ayarlar\'dan dikte et</string>
+    <string name="speech_recognizer">Uygulamalar için konuşma tanıyıcı</string>
+    <string name="speech_recognizer_detail">Android\'in konuşma tanıyıcısını kullanan uygulamalar, örneğin bir sesli asistan veya akıllı gözlüğünüzün uygulaması, Google yerine Hex\'i kullanabilir. Hex siz konuşmayı bitirene kadar dinler, bağlıysa Bluetooth kulaklığınızdan, ekran kapalıyken bile, ve metni geri gönderir. Hex\'i o uygulamada veya Android sunuyorsa telefonun sesli girişi olarak seçin.</string>
     <string name="quick_dictation_detail">Hızlı Ayarlar\'a bir Hex kutucuğu ekler. Herhangi bir uygulamada ona dokunun, konuşun; Hex metni yapıştırmanız için kopyalar. İş uygulamaları gibi Hex\'in klavyeniz olamadığı uygulamalar için.</string>
     <string name="dictation_sounds">Dikte sesleri</string>
     <string name="dictation_sounds_detail">Hex dinlemeye başladığında, bitirdiğinizde, iptal ettiğinizde ve bir dikte başarısız olduğunda bir ses; yavaş gelen metin ulaştığında başka bir ses. Sessiz ve titreşim modları bunları kapatır.</string>

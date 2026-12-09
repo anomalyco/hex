@@ -62,6 +62,15 @@ internal class SpatialDecoder(val model: TypingModel) {
         for (i in 1 until costs.size) {
             val base = model.bases[i]
             if (base != i && raw[base].isFinite()) costs[i] = minOf(raw[i], raw[base] + ACCENT_COST)
+            else if (!raw[i].isFinite()) {
+                val fallback = when (model.character(i)) {
+                    'ß' -> model.code('s')
+                    'œ' -> model.code('o')
+                    'æ' -> model.code('a')
+                    else -> 0
+                }
+                if (fallback != 0 && raw[fallback].isFinite()) costs[i] = raw[fallback] + ACCENT_COST
+            }
         }
         for (i in 1 until costs.size) costs[i] -= min
         val choices = (1 until costs.size).filter { costs[it] <= MAX_TAP_COST }.sortedBy { costs[it] }.toIntArray()
@@ -203,8 +212,11 @@ internal class SpatialDecoder(val model: TypingModel) {
     }
 
     /** [letterSpaces]: Labs › Keyboard › Letters over the space bar as spaces (#3233), which also reads several bottom-row
-     * taps over the bar in one word as spaces, and one ending it ([spaceTapReading]). */
-    fun decide(typed: String, taps: List<Tap>, previous: Int, swears: Boolean, letterSpaces: Boolean = false): Decision {
+     * taps over the bar in one word as spaces, and one ending it ([spaceTapReading]). [shifted]: Labs › Keyboard › Whole
+     * word one key off (#3378), the word's taps each moved by one key ([ShiftedHand.taps]), asked for only for a spelling
+     * no dictionary knows; null leaves them out. */
+    fun decide(typed: String, taps: List<Tap>, previous: Int, swears: Boolean, letterSpaces: Boolean = false,
+               shifted: (() -> List<List<Tap>>)? = null): Decision {
         val none = Decision(null, emptyList())
         if (typed.length !in 2..32 || taps.size != typed.length || model.neverSuggest.blocks(typed, swears, previous) ||
             typed.any { model.code(it) == 0 || it == '\'' }) return none
@@ -265,6 +277,8 @@ internal class SpatialDecoder(val model: TypingModel) {
                 }
             }
         }
+        if (shifted != null && !knownLiteral && typed.length >= ShiftedHand.MIN_LETTERS)
+            shiftedReading(shifted(), taps.size, previous, swears)?.let(readings::add)
         readings.sortWith(compareBy<Reading> { it.cost }.thenBy { it.text })
         val best = readings.firstOrNull()
         // A listed rare word takes a one-word fix as a spelling nobody knows does, but is split into
@@ -300,6 +314,21 @@ internal class SpatialDecoder(val model: TypingModel) {
         }
         if (best == null && replace == null) return none
         return Decision(replace, shown.take(3))
+    }
+
+    // The likeliest word of the same taps each moved by one key, read with no slips, its spatial cost and the word before's
+    // as for any reading plus [ShiftedHand.COST] once for the word: the whole word one key off.
+    private fun shiftedReading(sets: List<List<Tap>>, size: Int, previous: Int, swears: Boolean): Reading? {
+        var best: Reading? = null
+        for (set in sets) {
+            if (set.size != size) continue
+            for ((w, spatial) in search(set, 0, size, 0, swears, previous).sortedWith(spatialOrder).take(3)) {
+                if (model.neverSuggest.blocksFollowing(w, swears, previous)) continue
+                val cost = spatial + lmWeight * model.languageCost(previous, w) + ShiftedHand.COST
+                if (best == null || cost < best.cost) best = Reading(model.text(w), cost, model.frequencyCost(w))
+            }
+        }
+        return best
     }
 
     /** Whether [decide] reading [taps] would put [reading], one word, in place of [typed]: it beats the spelling as
@@ -547,8 +576,8 @@ internal class SpatialDecoder(val model: TypingModel) {
     }
 
     private fun key(last: Int, count: Int) = (last.toLong() shl 8) or count.toLong()
-    private companion object {
-        val spatialOrder = compareBy<Found> { it.cost }.thenBy { it.word }
+    companion object {
+        private val spatialOrder = compareBy<Found> { it.cost }.thenBy { it.word }
         const val EDIT_COST = 7.0
         const val MAX_TAP_COST = 9.0
         // An accented letter typed as its base letter's key (é from e).
@@ -568,6 +597,7 @@ internal class SpatialDecoder(val model: TypingModel) {
         const val BAR_WEIGHT = 3.0
         const val TRAILING_SPACE_COST = 2.0
         const val SHORT_WORD_FREQUENCY = 60
+
+        fun foldAccents(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036f' }
     }
-    private fun foldAccents(s: String) = Normalizer.normalize(s, Normalizer.Form.NFD).filter { it !in '\u0300'..'\u0308' || it == '\u0303' }
 }

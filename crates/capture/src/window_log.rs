@@ -59,11 +59,12 @@ impl ActivityLog {
         if !(0.0..=w).contains(&x_pt) || !(0.0..=h).contains(&y_pt) {
             return false;
         }
+        let (lw, lh) = frame.logical_size();
         let nx = round4(x_pt / w);
         let ny = round4(y_pt / h);
         if let Some(CursorSample(_, px, py)) = self.cursor.last() {
-            let dx = (nx - px) as f64 * w;
-            let dy = (ny - py) as f64 * h;
+            let dx = (nx - px) as f64 * lw;
+            let dy = (ny - py) as f64 * lh;
             if dx.hypot(dy) < CURSOR_MIN_MOVE_PT {
                 return false;
             }
@@ -99,7 +100,42 @@ pub struct AppMeta {
 
 /// Highest window level that is still an app's own window: floating panels, status-level
 /// launchers (25) and pop-up menus (101). Above are screen savers, shields and overlays.
-const PANEL_LAYER_MAX: i32 = 101;
+pub const PANEL_LAYER_MAX: i32 = 101;
+
+/// Pop-up menus, which belong to whichever app opened them, at the top of the panel range.
+const POPUP_MENU_LAYER: i32 = 101;
+
+/// System owners whose floating windows are chrome rather than anything a capture is about:
+/// the menu bar's own extras, notification banners and the Dock.
+const PASSIVE_PANEL_OWNERS: [&str; 6] = [
+    "Window Server",
+    "Control Center",
+    "Notification Center",
+    "SystemUIServer",
+    "Dock",
+    "Spotlight",
+];
+
+/// Whether `owner` is macOS showing its own chrome (menu bar extras, notifications, the Dock)
+/// rather than an app the capture could be about.
+pub fn is_passive_system_owner(owner: &str) -> bool {
+    PASSIVE_PANEL_OWNERS
+        .iter()
+        .any(|passive| owner.trim().eq_ignore_ascii_case(passive))
+}
+
+/// Whether `w` is a substantive floating panel: big enough to show content (a card, a picker, a
+/// floating window), not a system overlay or a pop-up menu. An agent app such as Deadbolt
+/// (`NSApplicationActivationPolicy::Accessory`) can be what a capture is about while its panel is
+/// never the frontmost regular app.
+pub fn is_substantive_panel(w: &RawWindow) -> bool {
+    (1..=PANEL_LAYER_MAX).contains(&w.layer)
+        && w.layer != POPUP_MENU_LAYER
+        && w.bounds[2] >= 120.0
+        && w.bounds[3] >= 80.0
+        && !is_passive_system_owner(&w.owner)
+        && !is_system_prompt(w)
+}
 
 /// The app whose floating panel has the keys while `front` stays the active app. Launchers
 /// (Invoke, Spotlight, Raycast) are non-activating panels, so `frontmostApplication` still names
@@ -200,9 +236,11 @@ pub fn filter_windows(
         let menubar = w.layer == 24 && w.title == "Menubar";
         let meta = app_meta(w.pid);
         // Floating panels, sheets and pop-up menus count when a regular app or the frontmost
-        // one owns them; other high layers are system chrome, notifications and overlays.
+        // one owns them, and a substantive panel (Deadbolt's card, a picker) counts even when its
+        // agent app isn't frontmost; other high layers are system chrome, notifications and
+        // overlays.
         let panel = (1..=PANEL_LAYER_MAX).contains(&w.layer)
-            && (meta.regular || Some(w.pid) == frontmost_pid);
+            && (meta.regular || Some(w.pid) == frontmost_pid || is_substantive_panel(w));
         if !(w.layer == 0 || menubar || is_dock || panel) {
             continue;
         }
@@ -225,15 +263,39 @@ pub fn filter_windows(
     out
 }
 
+/// `items` front to back by their windows' places in `raw` (the window server's list, front to
+/// back). ScreenCaptureKit documents no order for its windows, and can list a hidden window of
+/// an app (another Chrome profile) ahead of the one in front. Windows `raw` doesn't list keep
+/// their order, behind the rest.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn in_z_order<T>(
+    items: impl IntoIterator<Item = T>,
+    raw: &[RawWindow],
+    id: impl Fn(&T) -> u32,
+) -> Vec<T> {
+    let mut items: Vec<T> = items.into_iter().collect();
+    items.sort_by_cached_key(|item| {
+        let id = id(item);
+        raw.iter().position(|w| w.id == id).unwrap_or(usize::MAX)
+    });
+    items
+}
+
 /// Apps whose windows are macOS asking the user something, never what a capture is about:
 /// UserNotificationCenter shows the privacy alerts (ScreenCaptureKit's "bypass the system
 /// private window picker" among them), SecurityAgent the password sheets.
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 const SYSTEM_PROMPT_OWNERS: [&str; 2] = ["UserNotificationCenter", "SecurityAgent"];
 
+/// Whether `owner` asks the user something on macOS's behalf: a privacy alert or a password
+/// sheet, never what a capture is about.
+pub fn is_system_prompt_owner(owner: &str) -> bool {
+    SYSTEM_PROMPT_OWNERS.contains(&owner.trim())
+}
+
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn is_system_prompt(w: &RawWindow) -> bool {
-    w.alpha > 0.01 && SYSTEM_PROMPT_OWNERS.contains(&w.owner.as_str())
+    w.alpha > 0.01 && is_system_prompt_owner(&w.owner)
 }
 
 /// System prompts (see `SYSTEM_PROMPT_OWNERS`) overlapping `frame`, by window id, sorted.
@@ -415,9 +477,13 @@ pub fn snapshot(
 /// virtual desktop) or minimized windows have no alpha.
 #[cfg(target_os = "windows")]
 pub fn raw_windows() -> Vec<RawWindow> {
+    use windows::Win32::UI::WindowsAndMessaging::WS_EX_TRANSPARENT;
     let mut names: HashMap<u32, String> = HashMap::new();
     crate::win::top_level_windows()
         .into_iter()
+        // Click-through overlays (`WS_EX_TRANSPARENT`, such as Rune's `Hex ink` layer) pass all
+        // pointer input to the app beneath and never register `window_number` in `OWN_WINDOWS`.
+        .filter(|w| w.ex_style & WS_EX_TRANSPARENT.0 == 0)
         .map(|w| {
             let taskbar = matches!(w.class.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd");
             let owner = if taskbar {
@@ -440,7 +506,7 @@ pub fn raw_windows() -> Vec<RawWindow> {
                 3
             };
             RawWindow {
-                id: w.hwnd as u32,
+                id: (w.hwnd as usize) as u32,
                 pid: w.pid as i32,
                 owner,
                 title: w.title.clone(),
@@ -918,6 +984,53 @@ mod tests {
         assert!(hidden.iter().all(|w| w.id != 3));
     }
 
+    /// Deadbolt is an accessory app (no regular window), so its floating card never becomes the
+    /// frontmost regular app's window: it still counts, while system chrome doesn't.
+    #[test]
+    fn an_agent_apps_floating_card_counts_without_being_frontmost() {
+        let raw = |id, pid, owner: &str, bounds, layer| RawWindow {
+            id,
+            pid,
+            owner: owner.into(),
+            title: String::new(),
+            bounds,
+            layer,
+            alpha: 1.0,
+        };
+        let windows = [
+            raw(1, 13, "OpenCode", [0.0, 0.0, 1000.0, 500.0], 0),
+            raw(2, 30, "Deadbolt", [520.0, 120.0, 450.0, 340.0], 26),
+            raw(3, 31, "Control Center", [900.0, 0.0, 100.0, 40.0], 25),
+            raw(
+                4,
+                32,
+                "Notification Center",
+                [700.0, 300.0, 300.0, 120.0],
+                25,
+            ),
+            raw(5, 13, "OpenCode", [100.0, 100.0, 200.0, 120.0], 101),
+            raw(6, 30, "Deadbolt", [100.0, 100.0, 200.0, 120.0], 101),
+            raw(7, 30, "Deadbolt", [100.0, 100.0, 100.0, 60.0], 26),
+        ];
+        let out = filter_windows(&windows, frame(), 9, &[], Some(13), None, &mut |pid| {
+            AppMeta {
+                bundle_id: Some(format!("pid.{pid}")),
+                regular: pid == 13,
+            }
+        });
+        assert_eq!(
+            out.iter().map(|w| w.id).collect::<Vec<_>>(),
+            vec![1, 2, 5],
+            "the agent app's card counts; system chrome, its menu and tiny panel don't"
+        );
+        assert_eq!(out[1].bundle_id.as_deref(), Some("pid.30"));
+        assert!(!out[1].regular);
+        assert!(is_substantive_panel(&windows[1]));
+        assert!(!is_substantive_panel(&windows[3]), "too small");
+        assert!(!is_substantive_panel(&windows[4]), "system chrome");
+        assert!(!is_substantive_panel(&windows[5]), "a pop-up menu");
+    }
+
     /// Hosted in an app (Hex), the capture keeps the host's normal windows, which a capture can
     /// be about, and leaves out only its chrome: the windows it named and its overlays and panels.
     #[test]
@@ -1058,5 +1171,21 @@ mod tests {
             settings[0].clone(),
         ];
         assert!(!macos_is_asking(&behind));
+    }
+
+    #[test]
+    fn windows_sort_front_to_back_by_the_window_servers_order() {
+        let window = |id| RawWindow {
+            id,
+            pid: 7,
+            owner: "Google Chrome".into(),
+            title: String::new(),
+            bounds: [0.0, 39.0, 1710.0, 1073.0],
+            layer: 0,
+            alpha: 1.0,
+        };
+        // The window server has 2 in front of 1; 9 isn't in its list.
+        let raw = [window(3), window(2), window(1)];
+        assert_eq!(in_z_order([9, 1, 2], &raw, |id| *id), vec![2, 1, 9]);
     }
 }

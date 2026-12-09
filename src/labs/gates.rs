@@ -15,12 +15,6 @@ pub fn faster_live_text() -> bool {
     feature_on(Feature::FasterLiveText)
 }
 
-/// A failed dictation's explanation beside the HUD (read as each failure
-/// reaches the HUD).
-pub fn failure_notices() -> bool {
-    feature_on(Feature::FailureNotices)
-}
-
 /// Live typing: provisional words in the focused text field as an
 /// input-method preedit on Wayland, and the final text typed there instead of
 /// pasted (Linux; read as each hotkey capture starts).
@@ -29,16 +23,19 @@ pub fn live_typing() -> bool {
     feature_on(Feature::LiveTyping)
 }
 
-/// Live chapters while a meeting records.
-pub fn live_chapters() -> bool {
-    feature_on(Feature::LiveChapters)
-}
-
 /// Stop an offered, calendar, or by-hand call recording once its call app
 /// leaves the microphone (read as each recording's start and every
 /// controller pass while it runs).
 pub fn stop_any_call_recording() -> bool {
     feature_on(Feature::StopAnyCallRecording)
+}
+
+/// The local API's `GET /meetings/active/levels` answers with a recording
+/// meeting's per-source levels, and `/control` status adds the final
+/// transcript's progress (read per request and as the final transcript
+/// starts).
+pub fn meeting_api_status() -> bool {
+    feature_on(Feature::MeetingApiStatus)
 }
 
 /// A meeting recording can mute Hex's microphone without stopping: its
@@ -49,6 +46,22 @@ pub fn stop_any_call_recording() -> bool {
 /// menu bar offer the switch and the capsule shows its notice).
 pub fn meeting_microphone_mute() -> bool {
     feature_on(Feature::MeetingMicrophoneMute)
+}
+
+/// Labs › Meeting shortcut: start or stop recording a meeting with
+/// `meetings.hotkey` (every OS; read where the shortcut is activated and at
+/// the meeting controller).
+pub fn meeting_shortcut() -> bool {
+    feature_on(Feature::MeetingShortcut)
+}
+
+/// Labs › Meeting events for other apps: `hex status` and `/control` name
+/// the meeting being recorded or transcribed, and `GET /meetings/events?events=lifecycle`
+/// also streams its start, stop, transcribing, discard, and failure (every
+/// OS; read as each status answers, each subscriber connects, and each
+/// recorder event passes).
+pub fn meeting_lifecycle_events() -> bool {
+    feature_on(Feature::MeetingLifecycleEvents)
 }
 
 /// Labs › Meeting radar: mute call playback to your ears while Hex keeps
@@ -68,15 +81,13 @@ pub fn meeting_radar_terms() -> Vec<String> {
         .clone()
 }
 
-/// Labs › Speaker names: while a meeting records a call in an app Hex can
-/// read (Slack huddles), a reader saves who the app shows speaking, and the
-/// transcript's remote lines take those names (macOS and Windows; read
-/// where a recording would start its speaker reader and at each of the
-/// reader's looks, so nothing is read through Accessibility or UI
-/// Automation with the lab off, and
-/// each time a transcript is named, in the call and after it).
-pub fn meeting_speaker_names() -> bool {
-    feature_on(Feature::MeetingSpeakerNames)
+/// Labs › Google Meet speaker names: while a meeting records a
+/// call in a browser, read the installed Google Meet app's window for who is
+/// speaking (Windows; read where the speaker reader starts and at each of
+/// its looks).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn meet_app_speaker_names() -> bool {
+    feature_on(Feature::MeetAppSpeakerNames)
 }
 
 /// Labs › Hide meeting timer in menu bar: while a meeting records on macOS,
@@ -85,31 +96,6 @@ pub fn meeting_speaker_names() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn hide_meeting_menu_bar_timer() -> bool {
     feature_on(Feature::HideMeetingMenuBarTimer)
-}
-
-/// Labs › Indicator on any display: a released meeting capsule lands in
-/// the corner of the display under the pointer, and the capsules show on the
-/// display they were dragged to instead of only the primary display (macOS
-/// and Windows; read as each capsule draws and as each drag ends).
-pub fn meeting_indicator_display() -> bool {
-    feature_on(Feature::MeetingIndicatorDisplay)
-}
-
-/// Names and terms visible in the focused window join one dictation's
-/// vocabulary, read once as the capture becomes real (macOS; read by the
-/// listener at its hold threshold, its control start, or the released
-/// microphone opening).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn screen_vocabulary() -> bool {
-    feature_on(Feature::ScreenVocabulary)
-}
-
-/// Names a person fixes in text Hex just pasted join Vocabulary, read from
-/// that field alone for a few minutes after the paste (macOS; read as each
-/// paste commits).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn learn_from_corrections() -> bool {
-    feature_on(Feature::LearnFromCorrections)
 }
 
 /// Mouse buttons may be recorded as shortcuts (macOS).
@@ -219,6 +205,14 @@ pub fn return_to_app() -> bool {
     feature_on(Feature::ReturnToApp)
 }
 
+/// Omnissa Horizon's Mac client gets each dictation typed one paced key at a
+/// time instead of pasted, for deployments that block the clipboard (macOS;
+/// read as each paste starts and at each typed character).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn horizon_typing() -> bool {
+    feature_on(Feature::HorizonTyping)
+}
+
 /// Spoken formatting phrases become line breaks and quotation marks (read
 /// as each dictation's processing starts).
 pub fn spoken_formatting() -> bool {
@@ -266,22 +260,6 @@ pub fn prompt_rewrite() -> bool {
 /// dictation's processing starts).
 pub fn skip_short_rewrites() -> bool {
     feature_on(Feature::SkipShortRewrites)
-}
-
-/// Labs › Clean up what I say: Hex's cleanup tagger takes ums, repeats, false
-/// starts, and spoken corrections out of each English dictation on this Mac
-/// (macOS; read as each capture starts, which fetches and loads the model,
-/// and as each dictation's processing starts).
-pub fn cleanup_tagger() -> bool {
-    feature_on(Feature::CleanupTagger)
-}
-
-/// Labs › Clean up what I say v2: the next cleanup tagger cleans each
-/// English dictation in place of v1, from the model folder on this Mac
-/// (macOS developer builds; read as each capture starts, which loads the
-/// model, and as each dictation's processing starts).
-pub fn cleanup_tagger_v2() -> bool {
-    feature_on(Feature::CleanupTaggerV2)
 }
 
 /// A pasted dictation gets one leading space when the character before the
@@ -360,6 +338,14 @@ pub fn recent_dictations() -> bool {
     feature_on(Feature::RecentDictations)
 }
 
+/// Labs › Vocabulary for Cohere 2: a whole-clip Cohere
+/// Transcribe 2 or 2 Nano run writes each term in place of its listed "sounds
+/// like" spellings afterwards (every OS; read as each run finishes and by the
+/// Vocabulary sheet's notes).
+pub fn cohere_spellings() -> bool {
+    feature_on(Feature::CohereSpellings)
+}
+
 /// The menu bar's Vocabulary submenu: Add term…, the last saved terms, and
 /// Open vocabulary… (macOS; read each time the status item refreshes, as the
 /// menu opens, and by the menu's actions).
@@ -433,6 +419,19 @@ pub fn liquid_glass_hud() -> bool {
     feature_on(Feature::LiquidGlassHud)
 }
 
+/// Labs › Classic indicator: the dictation HUD draws Hex's classic slim red
+/// recording bar and processing orb instead of Dot scope (every OS; read at
+/// HUD placement, hover-lock gating, event handling, and frame rendering).
+pub fn classic_indicator() -> bool {
+    feature_on(Feature::ClassicIndicator)
+}
+
+/// Labs › Rise and fall sounds: dictation plays a saved Rise and fall sound
+/// set instead of Classic keys (every OS; read as each sound plays).
+pub fn rise_and_fall_sounds() -> bool {
+    feature_on(Feature::RiseAndFallSounds)
+}
+
 /// Labs › Voice remote: short standalone spoken commands scroll the
 /// OpenCode or frontmost window and switch OpenCode sessions silently, with
 /// a brief HUD echo and no paste (macOS developer builds; read only when a
@@ -448,6 +447,32 @@ pub fn voice_remote() -> bool {
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn voice_isolation() -> bool {
     feature_on(Feature::VoiceIsolation)
+}
+
+/// Keep a Bluetooth dictation microphone warm across dictations on macOS
+/// instead of closing it on media playback or after the 20 s burst window
+/// (macOS; read at startup and on every owner reconcile pass).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn keep_bluetooth_mic_warm() -> bool {
+    feature_on(Feature::KeepBluetoothMicWarm)
+}
+
+/// Capture dictation audio directly from connected AirPods over Bluetooth
+/// L2CAP/DoAP on Linux without switching stereo A2DP output into hands-free
+/// call audio (Linux; read where `AirPodsService` starts and on each audio
+/// open and device list).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn airpods_direct_capture() -> bool {
+    feature_on(Feature::AirPodsDirectCapture)
+}
+
+/// Keep supported AirPods in 48 kHz stereo with faster microphone startup
+/// while Hex uses them to dictate on macOS 26 or later, instead of switching
+/// to call-quality mono (macOS; read where the AirPods audio session opens
+/// and on each owner reconcile pass).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn airpods_stereo() -> bool {
+    feature_on(Feature::AirpodsStereo)
 }
 
 /// A paste on a Wayland desktop without data-control (GNOME) snapshots and
@@ -504,25 +529,20 @@ pub fn screenshot_auto_close() -> bool {
     feature_on(Feature::ScreenshotAutoClose)
 }
 
+/// Labs › Unified capture: one capture bar for screenshots and recordings,
+/// a finer crosshair, Shift to annotate, and a Trash target for cards (macOS).
+/// Needs Labs › Screenshots, which owns the picker, shortcuts, and cards.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn unified_capture() -> bool {
+    feature_on(Feature::UnifiedCapture) && screenshots()
+}
+
 /// Annotate's rolling 15 s display replay buffer (`SCClipBufferingOutput`,
 /// macOS 27+; read where the replay worker starts and on each `hex capture
 /// replay`).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn annotate_replay() -> bool {
     feature_on(Feature::AnnotateReplay)
-}
-
-/// Audio files may be imported as meetings (macOS; read where the Meetings
-/// pane offers Import audio and where an import starts).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub fn meeting_import() -> bool {
-    feature_on(Feature::MeetingImport)
-}
-
-/// A saved meeting's transcript lines may be deleted (read where the pane
-/// offers selection and where the controller starts an edit).
-pub fn transcript_edits() -> bool {
-    feature_on(Feature::TranscriptEdits)
 }
 
 /// "While dictating" applies only while the default output is speakers
@@ -597,13 +617,6 @@ pub fn voice_prompt_phrase() -> String {
         .read()
         .unwrap_or_else(|error| error.into_inner())
         .clone()
-}
-
-/// Labs › Confirm long cancels: a dictation's cancel shortcut asks for a
-/// second press once it has recorded for 10 seconds (read at each cancel
-/// press, by each OS's shortcut machine).
-pub fn confirm_long_cancels() -> bool {
-    feature_on(Feature::ConfirmLongCancels)
 }
 
 /// Labs › Stop phrase: a spoken phrase at the end of a hands-free dictation
@@ -714,10 +727,37 @@ pub fn api_timestamps() -> bool {
 }
 
 /// Labs › Smaller model files: your own speech model imports may use Q6_K,
-/// Q5_K, or Q4_K weights (macOS, where Metal has their kernels; read where an
-/// import's header is checked and where a saved selection loads).
+/// Q5_K, or Q4_K weights (read where an import's header is checked and where
+/// a saved selection loads). On Linux and Windows only while Speech engine is
+/// CPU ([`k_quants_run_on`]).
 pub fn k_quant_models() -> bool {
-    feature_on(Feature::KQuantModels)
+    feature_on(Feature::KQuantModels) && k_quants_run_here()
+}
+
+/// Labs › Smaller model files is on, but these files can't run until Speech
+/// engine is CPU (Linux and Windows), for the note that says so.
+pub fn k_quants_need_cpu() -> bool {
+    feature_on(Feature::KQuantModels) && !k_quants_run_here()
+}
+
+/// [`k_quants_run_on`] this process's Speech engine; macOS never reads it.
+fn k_quants_run_here() -> bool {
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        k_quants_run_on(crate::transcription::local_transcriber::chosen_device())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        true
+    }
+}
+
+/// Whether K-quant weights run with Speech engine set to `device`: Metal has
+/// their kernels on macOS, while the Linux and Windows Vulkan builds embed
+/// shaders only for the catalog's types, so there only the CPU runs them
+/// (#3590).
+pub fn k_quants_run_on(device: crate::app_settings::TranscriptionDevice) -> bool {
+    cfg!(target_os = "macos") || device == crate::app_settings::TranscriptionDevice::Cpu
 }
 
 /// The apps YOLO mode sends in (empty: everywhere), or None while off.

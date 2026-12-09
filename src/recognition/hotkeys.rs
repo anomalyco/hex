@@ -476,6 +476,7 @@ impl Hotkeys {
                 (active.raw, None)
             }
             HotkeyAction::PasteLast
+            | HotkeyAction::Meeting
             | HotkeyAction::ModelSwitch
             | HotkeyAction::Cancel
             | HotkeyAction::CancelShortcut => {
@@ -526,8 +527,9 @@ impl Hotkeys {
                 }
                 // Every machine carries the shared Paste Last and model switch
                 // keys; one action is enough.
-                Some(HotkeyAction::PasteLast | HotkeyAction::ModelSwitch)
-                    if shortcut != Shortcut::Dictation => {}
+                Some(
+                    HotkeyAction::PasteLast | HotkeyAction::ModelSwitch | HotkeyAction::Meeting,
+                ) if shortcut != Shortcut::Dictation => {}
                 Some(action) => actions.push((shortcut, action)),
                 None => {}
             }

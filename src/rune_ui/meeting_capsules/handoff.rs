@@ -224,10 +224,6 @@ impl Pill {
             ControllerEvent::Finished(m) if model.shown.as_ref() == Some(&m.id) => {
                 model.shown.take()
             }
-            ControllerEvent::Discarded(id) if model.shown.as_ref() == Some(id) => {
-                model.shown.take();
-                None
-            }
             _ => None,
         };
         model.apply(event, Instant::now());

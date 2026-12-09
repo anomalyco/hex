@@ -11,14 +11,14 @@ use std::ops::Deref;
 use std::sync::Arc;
 
 use super::artifacts::{
-    COHERE_ARTIFACT, COHERE_LANGUAGES, FLUID_SPEECH_PRO_ARTIFACT, GIGAAM_V3_E2E_RNNT_ARTIFACT,
-    GRANITE_SPEECH_5_ARTIFACT, GRANITE_SPEECH_5_LANGUAGES, IVRIT_WHISPER_ARTIFACT,
-    KB_WHISPER_MEDIUM_ARTIFACT, NB_WHISPER_MEDIUM_ARTIFACT, NEMOTRON_3_5_ASR_ARTIFACT,
-    NEMOTRON_3_5_LANGUAGES, NEMOTRON_3_5_LOCALES, ORUKEET_ARTIFACT, PARAKEET_ULTRA_ARTIFACT,
+    COHERE_2_ARTIFACT, COHERE_2_NANO_ARTIFACT, COHERE_ARTIFACT, COHERE_LANGUAGES,
+    FLUID_SPEECH_PRO_ARTIFACT, GIGAAM_V3_E2E_RNNT_ARTIFACT, GRANITE_SPEECH_5_ARTIFACT,
+    GRANITE_SPEECH_5_LANGUAGES, IVRIT_WHISPER_ARTIFACT, KB_WHISPER_MEDIUM_ARTIFACT,
+    NB_WHISPER_MEDIUM_ARTIFACT, NEMOTRON_3_5_ASR_ARTIFACT, NEMOTRON_3_5_LANGUAGES,
+    NEMOTRON_3_5_LOCALES, ORUKEET_ARTIFACT, PARAKEET_ULTRA_ARTIFACT,
     PARAKEET_UNIFIED_ENGLISH_ARTIFACT, PARAKEET_V2_ARTIFACT, PARAKEET_V3_ARTIFACT,
     PARAKEET_V3_LANGUAGES, QWEN_1_7B_ARTIFACT, QWEN_ARTIFACT, QWEN_LANGUAGES, QWENCLEO_ARTIFACT,
-    SENSEVOICE_ARTIFACT, UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT,
-    WHISPER_ARTIFACT,
+    UNDERDOG_BARK_3_CLEAN_ARTIFACT, UNDERDOG_BARK_3_PRO_ARTIFACT, WHISPER_ARTIFACT,
 };
 use super::languages::LANGUAGES;
 use super::models::TranscriptionModelId;
@@ -116,8 +116,13 @@ pub struct GgufArtifact {
 
 impl GgufArtifact {
     pub(super) fn download_url(&self) -> String {
+        self.download_url_from(super::hf_endpoint::endpoint())
+    }
+
+    /// The artifact's pinned URL under `endpoint` (no trailing slash).
+    pub(super) fn download_url_from(&self, endpoint: &str) -> String {
         format!(
-            "https://huggingface.co/{}/resolve/{}/{}",
+            "{endpoint}/{}/resolve/{}/{}",
             self.repository, self.revision, self.filename
         )
     }
@@ -160,6 +165,8 @@ impl ModelDefinition {
     pub fn runtime_language<'a>(&self, language: &'a str) -> &'a str {
         match self.id {
             TranscriptionModelId::WhisperLargeV3Turbo if language == "fil" => "tl",
+            // Whisper knows Bokmål only as Norwegian.
+            TranscriptionModelId::WhisperLargeV3Turbo if language == "nb" => "no",
             // Its prompt and advertised languages are locales: `de-DE`.
             TranscriptionModelId::Nemotron35Asr => NEMOTRON_3_5_LOCALES
                 .iter()
@@ -270,6 +277,31 @@ impl ModelDefinition {
 
     pub fn uses_vocabulary(&self) -> bool {
         self.vocabulary_use() != VocabularyUse::None
+    }
+
+    /// The `realtime` figure as a factor (`~33x` → 33): how many seconds of
+    /// speech one second of transcription covers. `None` where Hex has no
+    /// figure (an import, or a model the system manages).
+    pub fn realtime_factor(&self) -> Option<f32> {
+        let factor: f32 = self
+            .realtime
+            .trim_start_matches('~')
+            .strip_suffix('x')?
+            .parse()
+            .ok()?;
+        (factor > 0.0).then_some(factor)
+    }
+
+    /// The GGUF file's architecture (`parakeet`, `whisper`, `qwen3_asr`, …);
+    /// `None` for a model the system manages, or an import whose manifest
+    /// names no architecture Hex knows.
+    pub fn architecture(&self) -> Option<&'static str> {
+        match &self.runtime {
+            ModelRuntime::Gguf(artifact) if artifact.architecture != "unknown" => {
+                Some(artifact.architecture)
+            }
+            _ => None,
+        }
     }
 
     pub fn download_bytes(&self) -> Option<u64> {
@@ -431,17 +463,6 @@ pub const MODELS: &[ModelDefinition] = &[
         supports_language_detection: false,
     },
     ModelDefinition {
-        id: TranscriptionModelId::SenseVoiceSmall,
-        name: text("SenseVoice Small"),
-        realtime: "~72x",
-        word_error_rate: Some(10.11),
-        streams: false,
-        runtime: gguf(&SENSEVOICE_ARTIFACT),
-        languages: languages(&["zh", "yue", "en", "ja", "ko"]),
-        accepts_language_hint: true,
-        supports_language_detection: true,
-    },
-    ModelDefinition {
         id: TranscriptionModelId::CohereTranscribe,
         name: text("Cohere Transcribe"),
         realtime: "73x",
@@ -451,6 +472,38 @@ pub const MODELS: &[ModelDefinition] = &[
         languages: languages(COHERE_LANGUAGES),
         accepts_language_hint: true,
         supports_language_detection: false,
+    },
+    ModelDefinition {
+        id: TranscriptionModelId::CohereTranscribe2,
+        name: text("Cohere Transcribe 2"),
+        // Measured at 93x on Apple M5 Ultra Metal (Q8_0, word timestamps, 8.6 s
+        // English clip). Upstream reports 9.41x on Ryzen 7 PRO 4750U Vulkan
+        // (~1.17x Cohere v1's 7.58-8.46x on the same rig).
+        realtime: "~93x",
+        // LibriSpeech test-clean Q8_0, transcribe.cpp's published conversion
+        // benchmark (`model_benchmarks`; FLEURS 14-language mean 4.31%, en 3.27%).
+        word_error_rate: Some(1.37),
+        streams: false,
+        runtime: gguf(&COHERE_2_ARTIFACT),
+        languages: languages(COHERE_LANGUAGES),
+        accepts_language_hint: true,
+        supports_language_detection: true,
+    },
+    ModelDefinition {
+        id: TranscriptionModelId::CohereTranscribe2Nano,
+        name: text("Cohere Transcribe 2 Nano"),
+        // Measured at 110x on Apple M5 Ultra Metal (Q8_0, word timestamps, 8.6 s
+        // English clip). Upstream reports 31.34x on Ryzen 7 PRO 4750U Vulkan
+        // (~3.3x Cohere 2.0's 9.41x on the same rig).
+        realtime: "~110x",
+        // LibriSpeech test-clean Q8_0, transcribe.cpp's published conversion
+        // benchmark (`model_benchmarks`; FLEURS 14-language mean 5.67%, en 4.05%).
+        word_error_rate: Some(1.59),
+        streams: false,
+        runtime: gguf(&COHERE_2_NANO_ARTIFACT),
+        languages: languages(COHERE_LANGUAGES),
+        accepts_language_hint: true,
+        supports_language_detection: true,
     },
     ModelDefinition {
         id: TranscriptionModelId::UnderdogBark3Pro,

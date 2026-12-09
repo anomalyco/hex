@@ -157,7 +157,8 @@ fn and_decode(dir: &Path, name: &str, bytes: &[u8]) -> Result<ScrawlBundle> {
             bundle
                 .autocrop
                 .iter()
-                .flat_map(|c| [&c.full_frames, &c.full_contact_sheet]),
+                .flat_map(|c| [&c.full_frames, &c.full_contact_sheet])
+                .filter(|s| !s.is_empty()),
         )
     {
         let mut path = dir.to_owned();

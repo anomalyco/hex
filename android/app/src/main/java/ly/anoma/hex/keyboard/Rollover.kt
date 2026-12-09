@@ -22,5 +22,12 @@ internal class Rollover {
         return true
     }
 
+    /** Commits and clears any held key before an out-of-plane action (such as a strip tap). */
+    fun flush() {
+        val earlier = commit; val other = held
+        held = null; commit = null
+        if (other != null) earlier?.invoke()
+    }
+
     fun clear() { held = null; commit = null }
 }

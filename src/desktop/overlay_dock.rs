@@ -2,8 +2,8 @@
 //! the same edge of the same display.
 //!
 //! Every surface that rests on a screen edge (the meeting capsules, Annotate's
-//! capsule and recording toolbar, the dictation HUD) claims the body it draws
-//! there: its display, its edge, how it aligns along that edge, its size, and
+//! capsule and recording toolbar, the capture bar, the dictation HUD) claims
+//! the body it draws there: its display, its edge, how it aligns along that edge, its size, and
 //! its distance from the edge. A surface asks [`clearance`] how much farther
 //! from the edge than its natural place it must sit to clear every surface that
 //! outranks it on that edge of that display, [`GAP`] apart. Ranks are fixed:
@@ -12,7 +12,8 @@
 //! Meeting capsules     rank 0  anchored where the person put them; never move
 //! Annotate capsule,    rank 1  clear the meeting capsules
 //!   recording toolbar
-//! Dictation HUD        rank 2  clears both
+//! Capture bar          rank 2  clears both (Labs › Unified capture's picker)
+//! Dictation HUD        rank 3  clears them all
 //! ```
 //!
 //! A surface only ever moves for one that outranks it, and claims where it
@@ -48,6 +49,10 @@ pub(crate) enum Surface {
     /// offers on macOS only, so nothing else constructs it.
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     AnnotateToolbar,
+    /// The bar of Labs › Unified capture's picker, under the menu bar where
+    /// Annotate's capsule rests. macOS only, so nothing else constructs it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    CaptureBar,
     /// The dictation HUD.
     Dictation,
 }
@@ -58,7 +63,8 @@ impl Surface {
         match self {
             Self::MeetingPill | Self::MeetingPanel => 0,
             Self::AnnotateCapsule | Self::AnnotateToolbar => 1,
-            Self::Dictation => 2,
+            Self::CaptureBar => 2,
+            Self::Dictation => 3,
         }
     }
 }
@@ -558,6 +564,39 @@ mod tests {
         assert!(unmeasured(Align::Start, 12.0).meets_along(&unmeasured(Align::Start, 100.0)));
         assert!(!unmeasured(Align::Start, 12.0).meets_along(&unmeasured(Align::Start, 400.0)));
         assert!(unmeasured(Align::Center, 0.0).meets_along(&unmeasured(Align::End, 12.0)));
+    }
+
+    /// Labs › Unified capture's bar rests where Annotate's capsule does, so
+    /// it drops below a capsule that's up (and a meeting thrown to the
+    /// middle), and the HUD drops below the bar.
+    #[test]
+    fn the_capture_bar_clears_the_capsule_and_the_hud_clears_the_bar() {
+        let mut dock = Dock::new();
+        let bar = Claim {
+            size: (520.0, 44.0),
+            ..capsule(520.0)
+        };
+        assert_eq!(dock.clearance(Surface::CaptureBar, &bar), 0.0);
+        dock.claim(Surface::AnnotateCapsule, Some(capsule(400.0)));
+        let shift = dock.clearance(Surface::CaptureBar, &bar);
+        assert_eq!(bar.margin + shift, 24.0 + 44.0 + GAP);
+        // The capsule never moves for the bar.
+        dock.claim(
+            Surface::CaptureBar,
+            Some(Claim {
+                margin: bar.margin + shift,
+                ..bar.clone()
+            }),
+        );
+        assert_eq!(
+            dock.clearance(Surface::AnnotateCapsule, &capsule(400.0)),
+            0.0
+        );
+        let hud = hud(Edge::Top);
+        assert_eq!(
+            hud.margin + dock.clearance(Surface::Dictation, &hud),
+            bar.margin + shift + 44.0 + GAP
+        );
     }
 
     /// Equal ranks never move each other: Annotate's capsule and toolbar sit

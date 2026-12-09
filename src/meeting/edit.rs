@@ -29,8 +29,6 @@ use super::{
 pub enum EditRefusal {
     /// No meeting has that id.
     Unknown,
-    /// The transcript edit lab is off.
-    Disabled,
     /// The meeting is still recording.
     Recording,
     /// It is still transcribing.
@@ -52,7 +50,6 @@ impl EditRefusal {
     pub fn message(self) -> &'static str {
         match self {
             Self::Unknown => "No meeting has that id",
-            Self::Disabled => "Labs › Delete transcript lines is off",
             Self::Recording => "Stop the recording before deleting lines",
             Self::Transcribing => "Wait for the transcript to finish before deleting lines",
             Self::Notes => "Wait for the notes to finish before deleting lines",
@@ -112,9 +109,6 @@ impl std::error::Error for EditError {}
 /// can't race the rewrite, and refuses while the meeting records,
 /// transcribes, waits for its final transcript, or writes notes.
 pub fn delete_entries(id: &str, keys: &[TranscriptEntryKey]) -> Result<usize, EditError> {
-    if !crate::labs::transcript_edits() {
-        return Err(EditRefusal::Disabled.into());
-    }
     delete_in(&root().map_err(EditError::Failed)?, id, keys)
 }
 
@@ -217,20 +211,28 @@ fn remove_from_rolling(directory: &Path, keys: &[TranscriptEntryKey]) -> Result<
     }
     let lines = super::read_ndjson::<RollingLine>(&path)?;
     let temporary = directory.join(format!("{ROLLING_FILE}.tmp"));
-    let mut file = BufWriter::new(File::create(&temporary)?);
-    set_owner_only(&temporary, false)?;
-    for line in lines {
-        if let RollingLine::Entry(entry) = &line
-            && keys.iter().any(|key| key.matches(entry))
-        {
-            continue;
+    let written = (|| -> Result<()> {
+        let mut file = BufWriter::new(File::create(&temporary)?);
+        set_owner_only(&temporary, false)?;
+        for line in lines {
+            if let RollingLine::Entry(entry) = &line
+                && keys.iter().any(|key| key.matches(entry))
+            {
+                continue;
+            }
+            serde_json::to_writer(&mut file, &line)?;
+            file.write_all(b"\n")?;
         }
-        serde_json::to_writer(&mut file, &line)?;
-        file.write_all(b"\n")?;
+        file.flush()?;
+        file.get_ref().sync_all()?;
+        Ok(())
+    })();
+    if let Err(error) =
+        written.and_then(|()| crate::durable::rename_atomic(&temporary, &path).map_err(Into::into))
+    {
+        let _ = fs::remove_file(&temporary);
+        return Err(error);
     }
-    file.flush()?;
-    file.get_ref().sync_all()?;
-    fs::rename(&temporary, &path)?;
     sync_directory(directory)?;
     Ok(())
 }

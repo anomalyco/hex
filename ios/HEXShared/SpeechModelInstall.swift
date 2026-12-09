@@ -241,7 +241,7 @@ nonisolated enum SpeechModelInstall {
         let monitor = NWPathMonitor()
         defer { monitor.cancel() }
         let status = await withCheckedContinuation { (continuation: CheckedContinuation<NWPath.Status, Never>) in
-            let once = OnceFlag()
+            let once = OnceGate()
             monitor.pathUpdateHandler = { path in
                 if once.claim() { continuation.resume(returning: path.status) }
             }
@@ -377,15 +377,4 @@ nonisolated final class ProgressReading: @unchecked Sendable {
     }
 }
 
-private nonisolated final class OnceFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var claimed = false
 
-    func claim() -> Bool {
-        lock.withLock {
-            guard !claimed else { return false }
-            claimed = true
-            return true
-        }
-    }
-}

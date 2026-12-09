@@ -9,18 +9,16 @@
 
 use std::time::Duration;
 
-use super::super::words::Words;
-
 /// The wait for a warm model's first window, with room for a cold wake.
 pub(super) const WARM: Duration = Duration::from_millis(350);
 /// The added wait for each further window of a long line.
-pub(super) const PER_WINDOW: Duration = Duration::from_millis(150);
+pub(super) const PER_WINDOW: Duration = Duration::from_millis(250);
 /// The wait for a model still loading (about 30 ms Core ML / ~85 ms ONNX plus
 /// its warm-up run, with room), and the most any dictation waits.
 pub(super) const LOADING: Duration = Duration::from_millis(1_000);
-/// Fewest words a 512-token window holds: a typical line is ~1.2 tokens a
-/// word, so this over-counts windows and errs toward waiting.
-const WORDS_PER_WINDOW: usize = 300;
+/// Conservative window estimate, including overlap: 512 tokens on Core ML,
+/// 256 on Tract. Unusually long words still fail open at the overall deadline.
+const WORDS_PER_WINDOW: usize = if cfg!(target_os = "macos") { 300 } else { 140 };
 
 /// One dictation's wait.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,7 +37,7 @@ impl Budget {
         }
         let windows: u32 = text
             .split('\n')
-            .map(|line| Words::new(line).len().div_ceil(WORDS_PER_WINDOW))
+            .map(|line| line.split_whitespace().count().div_ceil(WORDS_PER_WINDOW))
             .map(|windows| u32::try_from(windows).unwrap_or(u32::MAX))
             .fold(0, u32::saturating_add);
         let extra = PER_WINDOW.saturating_mul(windows.saturating_sub(1));
@@ -91,9 +89,12 @@ mod tests {
 
     #[test]
     fn each_further_window_adds_headroom_and_a_wedged_model_still_bails_within_a_second() {
-        assert_eq!(Budget::for_text(&words(300), true), Budget::Warm(WARM));
         assert_eq!(
-            Budget::for_text(&words(301), true),
+            Budget::for_text(&words(WORDS_PER_WINDOW), true),
+            Budget::Warm(WARM)
+        );
+        assert_eq!(
+            Budget::for_text(&words(WORDS_PER_WINDOW + 1), true),
             Budget::Warm(WARM + PER_WINDOW)
         );
         // Lines are read on their own: two short lines are two windows.
@@ -102,8 +103,8 @@ mod tests {
             Budget::Warm(WARM + PER_WINDOW)
         );
         assert_eq!(
-            Budget::for_text(&words(600), true).duration(),
-            Duration::from_millis(500)
+            Budget::for_text(&words(2 * WORDS_PER_WINDOW), true).duration(),
+            Duration::from_millis(600)
         );
         // However long the dictation, the wait never passes the loading cap.
         assert_eq!(

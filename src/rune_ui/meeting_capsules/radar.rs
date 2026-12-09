@@ -369,6 +369,7 @@ mod tests {
             live: Live::default(),
             radar: Default::default(),
             waveform: None,
+            deadlines: Default::default(),
             commands,
             hide: None,
             show: None,

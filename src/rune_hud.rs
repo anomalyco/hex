@@ -11,6 +11,7 @@
 //!
 //! The Sounds sheet draws its preview of the HUD with the same [`Painter`].
 
+pub(crate) mod classic;
 /// Where the HUD sits beside the meeting capsules and Annotate's surfaces.
 mod dock;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -26,7 +27,7 @@ use painter::clear_pass;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::{activation_policy_changed, pointer_screen, screen_number};
+pub(crate) use macos::{activation_policy_changed, pointer_screen, screen_by_id, screen_number};
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) mod rehome;
 pub(crate) mod spring;
@@ -46,8 +47,6 @@ use rune::{OverlayHandle, OverlayOptions, OverlaySpec, ScreenEdge};
 use crate::app_settings::IndicatorPosition;
 use crate::dictation::indicator::{DictationIndicatorEvent, DotFrame, IndicatorModel};
 use crate::rune_hud::dot_scope::MAX_DOTS;
-#[cfg(not(target_os = "macos"))]
-use crate::rune_hud::dot_scope::PLATE_HEIGHT;
 use crate::rune_hud::hud_placement::{ISLAND_INSET, ISLAND_PAD, Island, Layout};
 use crate::rune_ui::live_text::Spot;
 #[cfg(target_os = "windows")]
@@ -91,6 +90,14 @@ pub(crate) fn live_text_place() -> Spot {
 
 fn set_live_text(spot: Spot) {
     *LIVE_TEXT.lock().unwrap_or_else(|error| error.into_inner()) = Some(spot);
+}
+
+pub(super) fn plate_height() -> f32 {
+    if crate::labs::classic_indicator() {
+        classic::CAPSULE_HEIGHT
+    } else {
+        dot_scope::PLATE_HEIGHT
+    }
 }
 
 /// How a listener reports to the HUD; sending never waits.
@@ -302,7 +309,7 @@ impl HudSender {
 /// Whether the HUD wants another frame: it is on screen and something still
 /// moves, its own exit included. A hidden HUD draws nothing, so a timer there
 /// would only turn the loop for nothing.
-#[cfg(any(target_os = "windows", test))]
+#[cfg(any(target_os = "windows", target_os = "macos", test))]
 fn wants_frame(animating: bool, shown: bool) -> bool {
     animating && shown
 }
@@ -340,6 +347,10 @@ impl HudPresence {
 /// The overlay's state: the model and what it last drew.
 pub(crate) struct Hud {
     model: IndicatorModel,
+    classic: classic::ClassicModel,
+    in_classic: bool,
+    #[cfg(target_os = "macos")]
+    was_classic: bool,
     drawn: Option<DotFrame>,
     /// Where the plate sits in the window (macOS placements).
     layout: Layout,
@@ -437,6 +448,7 @@ impl Hud {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(super) fn can_hover_lock(&self) -> bool {
         crate::labs::liquid_glass_hud()
+            && !crate::labs::classic_indicator()
             && self.is_shown()
             && (self.model.is_holding() || self.model.is_hands_free())
             && self.layout.island.is_none()
@@ -539,8 +551,21 @@ impl Hud {
                 }
             }
         }
-        self.model.handle(event, Instant::now(), self.reduce);
-        if !crate::labs::liquid_glass_hud() || self.model.active() || self.hover.animating() {
+        let now = Instant::now();
+        let classic_on = crate::labs::classic_indicator();
+        if classic_on {
+            self.classic.handle(&event, now, self.reduce);
+        } else if self.in_classic || self.classic.active() {
+            self.in_classic = false;
+            self.classic.reset();
+        }
+        self.model.handle(event, now, self.reduce);
+        let active = if classic_on {
+            self.classic.active()
+        } else {
+            self.model.active()
+        };
+        if (!crate::labs::liquid_glass_hud() && !classic_on) || active || self.hover.animating() {
             self.animating.store(true, Ordering::Release);
         }
         // A recording's own events are meters (the listener sends `Started`
@@ -550,8 +575,14 @@ impl Hud {
         // can't rebuild the window and surface on every meter for a HUD that
         // can never show (#1793).
         #[cfg(target_os = "windows")]
+        let recording = if classic_on {
+            self.classic.recording()
+        } else {
+            self.model.recording()
+        };
+        #[cfg(target_os = "windows")]
         if meter
-            && self.model.recording()
+            && recording
             && reshow_due(
                 self.last_drawn
                     .map(|at| Instant::now().saturating_duration_since(at)),
@@ -600,7 +631,7 @@ impl Hud {
             self.place_live_text_without_hud();
             #[cfg(not(target_os = "macos"))]
             {
-                let plate_start = TOP_OFFSET + (WINDOW.1 - PLATE_HEIGHT) / 2.0;
+                let plate_start = TOP_OFFSET + (WINDOW.1 - plate_height()) / 2.0;
                 set_live_text(Spot::Edge(ScreenEdge::Top, plate_start));
             }
             return None;
@@ -631,7 +662,7 @@ impl Hud {
                 *edge_placed = Some((position, margin));
             }
             // The plate sits in the middle of the window.
-            let past_plate = margin + (WINDOW.1 + PLATE_HEIGHT) / 2.0 + LIVE_TEXT_GAP;
+            let past_plate = margin + (WINDOW.1 + plate_height()) / 2.0 + LIVE_TEXT_GAP;
             set_live_text(Spot::Edge(edge, past_plate));
         }
     }
@@ -709,6 +740,7 @@ impl Hud {
         self.hover.reset(self.this.as_ref());
         let was_shown = self.is_shown();
         self.set_presence(HudPresence::Hidden);
+        self.animating.store(false, Ordering::Release);
         dock::release();
         if was_shown {
             if let Some(overlay) = &self.this {
@@ -851,6 +883,10 @@ pub(crate) fn install<S: 'static>(app: &mut rune::App<S>) -> HudSender {
         }),
         Hud {
             model,
+            classic: classic::ClassicModel::new(now),
+            in_classic: false,
+            #[cfg(target_os = "macos")]
+            was_classic: false,
             drawn: None,
             layout: Layout::default(),
             position: IndicatorPosition::Top,
@@ -1283,6 +1319,14 @@ impl Compositor<Hud> for HudCompositor {
     fn render(&mut self, f: &mut Frame<'_, Hud>) {
         let reduce = f.rt.reduced_motion;
         let target = Target::whole(f.size, f.rt.env.scale);
+        if crate::labs::classic_indicator() {
+            classic::render(self, f, target);
+            return;
+        }
+        if f.rt.state.in_classic || f.rt.state.classic.active() {
+            f.rt.state.in_classic = false;
+            f.rt.state.classic.reset();
+        }
 
         #[cfg(target_os = "macos")]
         {

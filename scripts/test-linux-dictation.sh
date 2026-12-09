@@ -107,8 +107,8 @@ dictate() {
 }
 dictate 1
 printf 'Captured, transcribed, and pasted: %s\n' "$(<"$work/pasted.txt")"
-# The CPU never streams by default, so that dictation took the whole-clip path.
-grep -Eq 'transcribed Linux dictation.*source.{0,32}offline' "$work/listener.log"
+# The CPU never streams by default, so that dictation took the non-streaming (offline or pause-chunked) path.
+grep -Eq 'transcribed Linux dictation.*source.{0,32}(offline|chunked)' "$work/listener.log"
 kill -TERM "$listener"
 wait "$listener"
 # Force a live stream on the CPU to exercise capture-time feeding, the finish,

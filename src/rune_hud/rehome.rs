@@ -119,6 +119,20 @@ impl Rehome {
         self.settle();
     }
 
+    /// A dictation started: it gets a fresh budget even when the HUD never
+    /// hid. A panel stranded on another Space draws no frames, so the hide
+    /// that would reset the budget can wait until the user goes back to that
+    /// Space, and every dictation until then got no re-home (#2875, #3690).
+    pub(crate) fn started(&mut self) {
+        self.settle();
+    }
+
+    /// Whether this stranding used every attempt without the panel being seen
+    /// on the active Space.
+    pub(crate) fn spent(&self) -> bool {
+        self.sent.is_none() && self.failed >= MAX_REPAIRS
+    }
+
     fn stranded(&mut self, now: Instant) -> Decision {
         let Some(sent) = self.sent else {
             if self.failed > 0 {
@@ -314,6 +328,23 @@ mod tests {
             repair(&mut rehome, spent, Located::Elsewhere),
             Repair::Rehome,
             "a new show gets its own attempts"
+        );
+    }
+
+    #[test]
+    fn each_dictation_starts_a_fresh_budget_without_a_hide() {
+        let start = Instant::now();
+        let mut rehome = Rehome::default();
+        assert!(!rehome.spent());
+        let spent = exhaust(&mut rehome, start);
+        assert!(rehome.spent());
+        assert_eq!(repair(&mut rehome, spent, Located::Elsewhere), Repair::None);
+        rehome.started();
+        assert!(!rehome.spent());
+        assert_eq!(
+            repair(&mut rehome, spent, Located::Elsewhere),
+            Repair::Rehome,
+            "the next dictation re-homes the still-shown panel again"
         );
     }
 

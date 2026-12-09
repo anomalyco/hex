@@ -21,7 +21,7 @@ const REST: f32 = 0.2;
 const REST_V: f32 = 4.0;
 /// The most time one step covers, so a stalled frame slows the flight
 /// rather than skipping it.
-const MAX_STEP: f64 = 1.0 / 20.0;
+const MAX_STEP: f64 = 1.0 / 30.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Flight {
@@ -37,6 +37,18 @@ impl Flight {
             rect: rect.map(Spring::at),
             lift: Spring::at(lift),
         }
+    }
+
+    /// Starts at `from` (`from_lift`) heading toward `to` (`to_lift`), so
+    /// `target()` names its destination and `resting()` stays false until it
+    /// arrives there.
+    pub(crate) fn from_to(from: [f32; 4], from_lift: f32, to: [f32; 4], to_lift: f32) -> Self {
+        let mut flight = Self::at(from, from_lift);
+        for (spring, target) in flight.rect.iter_mut().zip(to) {
+            spring.target = target;
+        }
+        flight.lift.target = to_lift;
+        flight
     }
 
     pub(crate) fn rect(&self) -> [f32; 4] {

@@ -21,6 +21,10 @@ extension FullKeyboardEngine {
         /// True once such a press slid onto a character key, so letting go back on the page
         /// key is a slide taken back rather than a tap.
         var hasSlid = false
+        /// True once another finger typed while this 123/#+= press was held (two-thumb chord).
+        var typedWhileHeld = false
+        /// Touch-down timestamp when supplied by `KeyboardKeyPlaneView`.
+        var downTime: TimeInterval?
         /// True once a spacebar press is held `trackpadHoldDelay` (`holdSpace`).
         var isTrackpad = false
         /// True once a spacebar press slides before its hold (`holdSpace`) while it switches
@@ -35,6 +39,8 @@ extension FullKeyboardEngine {
         /// True when the likelier next letter claimed this touch from the key under it; a
         /// small move then keeps it rather than sliding back (`letterReach`).
         var claimed = false
+        /// How far outside its key's hit frame a claimed touch came down.
+        var claimReach: CGFloat = 0
         /// Where the finger went down, before a strip touch moved onto row 1 (Adaptive touch).
         var downPoint: CGPoint = .zero
         /// A docked iPad key pulled down (`KeyboardFlicks`): how far its character has come, 0 to 1;

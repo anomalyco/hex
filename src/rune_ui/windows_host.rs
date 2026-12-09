@@ -32,6 +32,18 @@ pub(super) const QUIT_IN_WINDOW: bool = true;
 /// How often shortcut capture samples the keyboard.
 const CHORD_POLL: Duration = Duration::from_millis(16);
 
+/// Waits for either a queued thread message (so `NumpadWatch`'s global
+/// `WH_KEYBOARD_LL` hook dispatches immediately without 15-31 ms input stalls)
+/// or `timeout` before the next chord sample.
+fn wait_chord_message(timeout: Duration) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, QS_ALLINPUT};
+    let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+    // SAFETY: zero wait handles with `QS_ALLINPUT` waits only on this thread's message queue.
+    unsafe {
+        MsgWaitForMultipleObjects(0, std::ptr::null(), 0, ms, QS_ALLINPUT);
+    }
+}
+
 /// The runtime is found through its own module; nothing is handed over.
 #[derive(Default)]
 pub(crate) struct Connect {
@@ -97,7 +109,11 @@ impl Backend {
 
     /// Rune hides the window (`keep_running`) and the runtime keeps
     /// listening; without a tray Rune ends the app instead.
-    pub(super) fn closed(&mut self) {}
+    pub(super) fn closed(&mut self) {
+        if let Some(runtime) = &self.runtime {
+            runtime.set_window_open(false);
+        }
+    }
 
     /// The runtime publishes into shared memory; nothing to pull.
     pub(super) fn refresh(&mut self) {}
@@ -155,11 +171,17 @@ impl ChordWatch {
                 let numpad = NumpadWatch::install();
                 // The modifiers last shown while the chord is in progress.
                 let mut shown = capture.held();
+                let mut last_sample = std::time::Instant::now();
                 while !worker_stop.load(Ordering::Relaxed) {
-                    std::thread::sleep(CHORD_POLL);
+                    let remaining = CHORD_POLL.saturating_sub(last_sample.elapsed());
+                    wait_chord_message(remaining);
                     if let Some(numpad) = &numpad {
                         numpad.pump();
                     }
+                    if last_sample.elapsed() < CHORD_POLL {
+                        continue;
+                    }
+                    last_sample = std::time::Instant::now();
                     // Keys typed into another application never rebind a
                     // shortcut.
                     if !crate::windows::input::app_is_foreground() {

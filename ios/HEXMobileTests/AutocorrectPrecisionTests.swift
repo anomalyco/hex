@@ -27,7 +27,7 @@ final class AutocorrectPrecisionTests: XCTestCase {
         let autocorrect = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: store)
         let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
         autocorrect.decoder = TypingDecoder(model: model)
-        let engine = FullKeyboardEngine(target: target, autocorrect: autocorrect)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
         engine.width = 402
         var now: TimeInterval = 500
         engine.clock = { now }
@@ -83,7 +83,7 @@ final class AutocorrectPrecisionTests: XCTestCase {
         let model = try XCTUnwrap(TypingDecoderModel.bundled("en"))
         autocorrect.contextModel = model
         autocorrect.decoder = TypingDecoder(model: model)
-        let engine = FullKeyboardEngine(target: target, autocorrect: autocorrect)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
         engine.width = 402
         var now: TimeInterval = 800
         engine.clock = { now }
@@ -207,7 +207,7 @@ final class AutocorrectPrecisionTests: XCTestCase {
         let target = FixtureTextTarget()
         target.autocapitalizationType = UITextAutocapitalizationType.none
         let autocorrect = AutocorrectEngine(checker: SystemTextChecker(), learnedWords: LearnedWordsStore(defaults: defaults))
-        let engine = FullKeyboardEngine(target: target, autocorrect: autocorrect)
+        let engine = FullKeyboardEngine(suggestionExecution: .immediate, target: target, autocorrect: autocorrect)
         engine.journal = journal
         engine.width = 393
         var now: TimeInterval = 100

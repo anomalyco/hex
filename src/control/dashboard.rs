@@ -1,7 +1,10 @@
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const MEETING_REFRESH: Duration = Duration::from_secs(2);
 
 use color_eyre::Result;
 use crossterm::event::{self, Event as TerminalEvent, KeyCode};
@@ -34,14 +37,108 @@ pub fn run(path: PathBuf) -> Result<()> {
     result.map_err(Into::into)
 }
 
+#[derive(Default)]
+struct DashboardMeetings {
+    library: Option<meeting::query::Library>,
+    scanned_at: Option<Instant>,
+    scanned: Vec<Arc<meeting::query::Meeting>>,
+    manifests: Vec<MeetingManifest>,
+    transcript: Option<((String, usize), String)>,
+}
+
+impl DashboardMeetings {
+    #[cfg(test)]
+    fn with_root(root: impl Into<PathBuf>) -> Self {
+        Self {
+            library: Some(meeting::query::Library::new(root)),
+            ..Self::default()
+        }
+    }
+
+    fn refresh(&mut self, now: Instant) {
+        if self
+            .scanned_at
+            .is_some_and(|at| now.saturating_duration_since(at) < MEETING_REFRESH)
+        {
+            return;
+        }
+        self.scanned_at = Some(now);
+        let library = match &self.library {
+            Some(library) => library,
+            None => {
+                let Ok(root) = meeting::root() else {
+                    return;
+                };
+                self.library.insert(meeting::query::Library::new(root))
+            }
+        };
+        let Ok(scan) = library.scan() else {
+            return;
+        };
+        self.manifests = scan
+            .meetings
+            .iter()
+            .map(|item| MeetingManifest {
+                status: item.status,
+                ..item.manifest.clone()
+            })
+            .collect();
+        self.scanned = scan.meetings;
+    }
+
+    fn transcript_for(&mut self, selected: usize) -> &str {
+        let Some(chosen) = self.scanned.get(selected) else {
+            return "No transcript available";
+        };
+        let key = (chosen.id.clone(), Arc::as_ptr(chosen) as usize);
+        if self
+            .transcript
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != key)
+        {
+            let text = self
+                .library
+                .as_ref()
+                .and_then(|lib| render_transcript(lib.root(), chosen))
+                .unwrap_or_else(|| "No transcript available".into());
+            self.transcript = Some((key, text));
+        }
+        self.transcript
+            .as_ref()
+            .map_or("No transcript available", |(_, text)| text.as_str())
+    }
+}
+
+fn render_transcript(root: &Path, item: &meeting::query::Meeting) -> Option<String> {
+    let md_path = root.join(&item.id).join("transcript.md");
+    if item.source == meeting::query::TranscriptSource::Final
+        && let Ok(markdown) = std::fs::read_to_string(md_path)
+    {
+        return Some(markdown);
+    }
+    let mut out = format!("# {}\n\n", item.manifest.title);
+    out.push_str(&meeting::transcript_markdown(&item.manifest, &item.entries));
+    Some(out)
+}
+
 fn run_loop(terminal: &mut ratatui::DefaultTerminal, path: PathBuf) -> io::Result<()> {
     let mut view = View::Activity;
     let mut selected_meeting = 0;
     let mut events = EventReader::open(&path);
+    let mut meetings = DashboardMeetings::default();
     loop {
         events.refresh()?;
-        let meetings = meeting::list().unwrap_or_default();
-        selected_meeting = selected_meeting.min(meetings.len().saturating_sub(1));
+        if view == View::Meetings {
+            meetings.refresh(Instant::now());
+        }
+        let count = meetings.manifests.len();
+        selected_meeting = selected_meeting.min(count.saturating_sub(1));
+        let transcript = if view == View::Meetings {
+            meetings.transcript_for(selected_meeting).to_owned()
+        } else {
+            String::new()
+        };
+        let manifests = &meetings.manifests;
         terminal.draw(|frame| {
             draw(
                 frame,
@@ -49,8 +146,9 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, path: PathBuf) -> io::Resul
                 events.current_context().cloned().flatten(),
                 view,
                 &path,
-                &meetings,
+                manifests,
                 selected_meeting,
+                &transcript,
             )
         })?;
         if event::poll(Duration::from_millis(100))?
@@ -61,7 +159,7 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, path: PathBuf) -> io::Resul
                 KeyCode::Char('1') => view = View::Activity,
                 KeyCode::Char('2') => view = View::Meetings,
                 KeyCode::Down | KeyCode::Char('j') if view == View::Meetings => {
-                    selected_meeting = (selected_meeting + 1).min(meetings.len().saturating_sub(1));
+                    selected_meeting = (selected_meeting + 1).min(count.saturating_sub(1));
                 }
                 KeyCode::Up | KeyCode::Char('k') if view == View::Meetings => {
                     selected_meeting = selected_meeting.saturating_sub(1);
@@ -78,6 +176,7 @@ fn run_loop(terminal: &mut ratatui::DefaultTerminal, path: PathBuf) -> io::Resul
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw(
     frame: &mut ratatui::Frame,
     events: &VecDeque<VoiceEvent>,
@@ -86,6 +185,7 @@ fn draw(
     path: &Path,
     meetings: &[MeetingManifest],
     selected_meeting: usize,
+    transcript: &str,
 ) {
     let areas = Layout::default()
         .direction(Direction::Vertical)
@@ -218,7 +318,7 @@ fn draw(
 
     match view {
         View::Activity => draw_activity(frame, events, areas[2]),
-        View::Meetings => draw_meetings(frame, meetings, selected_meeting, areas[2]),
+        View::Meetings => draw_meetings(frame, meetings, selected_meeting, transcript, areas[2]),
     }
 
     frame.render_widget(
@@ -242,6 +342,7 @@ fn draw_meetings(
     frame: &mut ratatui::Frame,
     meetings: &[MeetingManifest],
     selected: usize,
+    transcript: &str,
     area: ratatui::layout::Rect,
 ) {
     let direction = if area.width >= 90 {
@@ -284,10 +385,6 @@ fn draw_meetings(
         panes[0],
     );
 
-    let transcript = meetings
-        .get(selected)
-        .and_then(|meeting| meeting::show(&meeting.id).ok())
-        .unwrap_or_else(|| "No transcript available".into());
     frame.render_widget(
         Paragraph::new(transcript)
             .wrap(Wrap { trim: false })
@@ -467,5 +564,55 @@ fn tab_style(active: bool) -> Style {
             .add_modifier(Modifier::BOLD)
     } else {
         Style::default().fg(Color::Cyan)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dashboard_meetings_caches_library_on_two_second_cadence() {
+        let dir = std::env::temp_dir().join(format!(
+            "hex-dashboard-cache-{}-{}",
+            std::process::id(),
+            crate::desktop::events::now_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/meetings/1790000500000-1002");
+        let first = dir.join("1790000500000-1002");
+        std::fs::create_dir_all(&first).unwrap();
+        for name in ["manifest.json", "transcript.ndjson", "transcript.md"] {
+            if fixture.join(name).exists() {
+                std::fs::copy(fixture.join(name), first.join(name)).unwrap();
+            }
+        }
+
+        let mut cache = DashboardMeetings::with_root(&dir);
+        let t0 = Instant::now();
+        cache.refresh(t0);
+        assert_eq!(cache.manifests.len(), 1);
+        assert!(cache.transcript_for(0).contains("Roadmap review"));
+
+        // Add a second meeting folder; within 2 s cadence it does not rescan.
+        let second = dir.join("1790000600000-1009");
+        std::fs::create_dir_all(&second).unwrap();
+        let manifest = std::fs::read_to_string(first.join("manifest.json"))
+            .unwrap()
+            .replace("1790000500000-1002", "1790000600000-1009")
+            .replace("1790000500000", "1790000600000");
+        std::fs::write(second.join("manifest.json"), manifest).unwrap();
+
+        cache.refresh(t0 + Duration::from_millis(500));
+        assert_eq!(
+            cache.manifests.len(),
+            1,
+            "10 Hz redraws inside 2 s skip rescanning"
+        );
+
+        cache.refresh(t0 + MEETING_REFRESH);
+        assert_eq!(cache.manifests.len(), 2, "rescans once 2 s cadence elapses");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

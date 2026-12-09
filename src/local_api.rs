@@ -19,6 +19,8 @@ mod dictation;
 mod discovery;
 mod http;
 mod meeting_events;
+mod meeting_levels;
+mod model_prepare;
 pub(crate) mod processing;
 mod streams;
 pub(crate) mod timestamps;
@@ -35,14 +37,17 @@ pub(crate) use discovery::{Discovered, Endpoint, discover, error_code};
 pub use discovery::{ExitWatch, watch_running};
 pub use discovery::{call_control, running_pid};
 use http::*;
+use model_prepare::*;
 pub use processing::Processing;
 pub use timestamps::Timestamps;
 use transcriptions::transcribe_audio;
 const API_VERSION: &str = "2";
 const LIVE_PROBE_TIMEOUT: Duration = Duration::from_millis(150);
-/// The longest the accept loop sleeps without a connection. Shutdown wakes
-/// it at once ([`wake_acceptor`]); this only bounds a shutdown whose wake
-/// could not connect.
+/// The longest the accept loop sleeps without a connection on Unix. Shutdown
+/// wakes it at once ([`wake_acceptor`]); this only bounds a shutdown whose
+/// wake could not connect. Windows waits on a socket event and a dedicated
+/// shutdown event with no polling timeout.
+#[cfg(any(unix, test))]
 const ACCEPT_WAIT: Duration = Duration::from_secs(1);
 /// The pause after an accept error before the next try.
 const ACCEPT_RETRY: Duration = Duration::from_millis(10);
@@ -69,6 +74,8 @@ type ModelPreparer =
 
 pub struct LocalApi {
     shutdown: Arc<AtomicBool>,
+    #[cfg(windows)]
+    shutdown_event: Option<Arc<WindowsShutdownEvent>>,
     worker: Option<JoinHandle<()>>,
     discovery: Option<DiscoveryLease>,
     document: DiscoveryDocument,
@@ -349,11 +356,21 @@ impl LocalApi {
             timestamps: options.timestamps,
             stream_threads: Mutex::default(),
         };
+        #[cfg(windows)]
+        let shutdown_event = WindowsShutdownEvent::new().map(Arc::new);
+        #[cfg(windows)]
+        let worker_shutdown_event = shutdown_event.clone();
         let (ready, readiness) = mpsc::sync_channel(1);
         let worker = thread::Builder::new()
             .name("local-api".into())
             .spawn(move || {
-                serve(listener, http_context, ready);
+                serve(
+                    listener,
+                    http_context,
+                    ready,
+                    #[cfg(windows)]
+                    worker_shutdown_event,
+                );
                 if !unexpected_shutdown.load(Ordering::Acquire) {
                     if let Some((path, document)) = worker_discovery {
                         remove_discovery_if_owned(&path, &document);
@@ -367,6 +384,10 @@ impl LocalApi {
             Ok(true) => {}
             Ok(false) | Err(_) => {
                 shutdown.store(true, Ordering::Release);
+                #[cfg(windows)]
+                if let Some(event) = &shutdown_event {
+                    event.signal();
+                }
                 wake_acceptor(document.port);
                 let _ = worker.join();
                 bail!("local API HTTP workers could not start");
@@ -381,6 +402,8 @@ impl LocalApi {
         tracing::info!(port = document.port, "local API started");
         Ok(Self {
             shutdown,
+            #[cfg(windows)]
+            shutdown_event,
             worker: Some(worker),
             discovery,
             document,
@@ -411,6 +434,10 @@ impl LocalApi {
             discovery.remove_if_owned();
         }
         self.shutdown.store(true, Ordering::Release);
+        #[cfg(windows)]
+        if let Some(event) = &self.shutdown_event {
+            event.signal();
+        }
         wake_acceptor(self.document.port);
         if worker.join().is_err() {
             tracing::error!("local API thread panicked during shutdown");
@@ -518,7 +545,12 @@ fn observe_stopped(events: &EventLog, observed: &AtomicBool) {
     }
 }
 
-fn serve(listener: TcpListener, context: HttpContext, ready: mpsc::SyncSender<bool>) {
+fn serve(
+    listener: TcpListener,
+    context: HttpContext,
+    ready: mpsc::SyncSender<bool>,
+    #[cfg(windows)] shutdown_event: Option<Arc<WindowsShutdownEvent>>,
+) {
     let (connections, pending) = mpsc::sync_channel(CONNECTION_QUEUE_CAPACITY);
     let pending = Arc::new(Mutex::new(pending));
     let shutdown = context.shutdown.clone();
@@ -541,6 +573,9 @@ fn serve(listener: TcpListener, context: HttpContext, ready: mpsc::SyncSender<bo
         tracing::error!("local API has no HTTP workers");
         return;
     }
+    #[cfg(windows)]
+    let accept_waiter = WindowsAcceptWaiter::new(&listener, shutdown_event.as_deref());
+
     if ready.send(true).is_err() {
         return;
     }
@@ -558,9 +593,12 @@ fn serve(listener: TcpListener, context: HttpContext, ready: mpsc::SyncSender<bo
             },
             // Waking on the next connection (or shutdown's wake) instead of
             // polling took a loopback request from 12.5 ms to 0.12 ms, and
-            // an idle Hex from 100 wakeups a second to one.
+            // on Windows an event-driven accept wait drops idle wakeups to 0/s.
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                #[cfg(unix)]
                 wait_for_connection(&listener, ACCEPT_WAIT);
+                #[cfg(windows)]
+                wait_for_connection(&listener, accept_waiter.as_ref());
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => {
@@ -589,35 +627,145 @@ fn serve(listener: TcpListener, context: HttpContext, ready: mpsc::SyncSender<bo
     }
 }
 
+#[cfg(unix)]
 /// Sleeps until `listener` has a connection to accept, or `limit` passes.
 fn wait_for_connection(listener: &TcpListener, limit: Duration) {
+    use std::os::fd::AsRawFd;
     let timeout = limit.as_millis() as i32;
-    #[cfg(unix)]
-    {
-        use std::os::fd::AsRawFd;
-        let mut pfd = libc::pollfd {
-            fd: listener.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `pfd` is one valid pollfd for the listener's fd.
+    let mut pfd = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is one valid pollfd for the listener's fd.
+    unsafe {
+        libc::poll(&raw mut pfd, 1, timeout);
+    }
+}
+
+#[cfg(windows)]
+struct WindowsShutdownEvent(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+// SAFETY: Win32 event handles can be signaled and waited on across threads.
+unsafe impl Send for WindowsShutdownEvent {}
+#[cfg(windows)]
+// SAFETY: Win32 event handles can be signaled and waited on across threads.
+unsafe impl Sync for WindowsShutdownEvent {}
+
+#[cfg(windows)]
+impl WindowsShutdownEvent {
+    fn new() -> Option<Self> {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        // SAFETY: anonymous manual-reset unsignaled event.
+        let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        (!handle.is_null()).then_some(Self(handle))
+    }
+
+    fn signal(&self) {
+        use windows_sys::Win32::System::Threading::SetEvent;
+        // SAFETY: `self.0` is a valid event handle owned by this wrapper.
         unsafe {
-            libc::poll(&raw mut pfd, 1, timeout);
+            SetEvent(self.0);
         }
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawSocket;
-        use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, WSAPOLLFD, WSAPoll};
-        let mut pfd = WSAPOLLFD {
-            fd: listener.as_raw_socket() as usize,
-            events: POLLRDNORM,
-            revents: 0,
-        };
-        // SAFETY: `pfd` is one valid entry for the listener's socket.
+}
+
+#[cfg(windows)]
+impl Drop for WindowsShutdownEvent {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        // SAFETY: `self.0` is owned by this wrapper and closed once.
         unsafe {
-            WSAPoll(&raw mut pfd, 1, timeout);
+            CloseHandle(self.0);
         }
+    }
+}
+
+#[cfg(windows)]
+struct WindowsAcceptWaiter {
+    accept_event: windows_sys::Win32::Networking::WinSock::WSAEVENT,
+    shutdown_event: windows_sys::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl WindowsAcceptWaiter {
+    fn new(listener: &TcpListener, shutdown: Option<&WindowsShutdownEvent>) -> Option<Self> {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::{
+            FD_ACCEPT, WSA_INVALID_EVENT, WSACloseEvent, WSACreateEvent, WSAEventSelect,
+        };
+        let shutdown_event = shutdown?.0;
+        // SAFETY: creates a manual-reset Winsock event object.
+        let accept_event = unsafe { WSACreateEvent() };
+        if accept_event == WSA_INVALID_EVENT || accept_event == 0 {
+            return None;
+        }
+        // SAFETY: binds `FD_ACCEPT` notifications on the nonblocking listener socket.
+        let rc = unsafe {
+            WSAEventSelect(
+                listener.as_raw_socket() as usize,
+                accept_event,
+                FD_ACCEPT as i32,
+            )
+        };
+        if rc != 0 {
+            // SAFETY: closes the unused event handle on registration failure.
+            unsafe {
+                WSACloseEvent(accept_event);
+            }
+            return None;
+        }
+        Some(Self {
+            accept_event,
+            shutdown_event,
+        })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for WindowsAcceptWaiter {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Networking::WinSock::WSACloseEvent;
+        // SAFETY: `accept_event` was created by `WSACreateEvent` and owned here.
+        unsafe {
+            WSACloseEvent(self.accept_event);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn wait_for_connection(listener: &TcpListener, waiter: Option<&WindowsAcceptWaiter>) {
+    use std::os::windows::io::AsRawSocket;
+    if let Some(waiter) = waiter {
+        use windows_sys::Win32::Networking::WinSock::{
+            WSA_INFINITE, WSAEnumNetworkEvents, WSANETWORKEVENTS, WSAWaitForMultipleEvents,
+        };
+        let events = [
+            waiter.accept_event as windows_sys::Win32::Foundation::HANDLE,
+            waiter.shutdown_event,
+        ];
+        // SAFETY: both handles remain valid for the duration of the wait.
+        unsafe {
+            WSAWaitForMultipleEvents(events.len() as u32, events.as_ptr(), 0, WSA_INFINITE, 0);
+            let mut network_events: WSANETWORKEVENTS = std::mem::zeroed();
+            WSAEnumNetworkEvents(
+                listener.as_raw_socket() as usize,
+                waiter.accept_event,
+                &raw mut network_events,
+            );
+        }
+        return;
+    }
+    use windows_sys::Win32::Networking::WinSock::{POLLRDNORM, WSAPOLLFD, WSAPoll};
+    let mut pfd = WSAPOLLFD {
+        fd: listener.as_raw_socket() as usize,
+        events: POLLRDNORM,
+        revents: 0,
+    };
+    // SAFETY: `pfd` is one valid entry for the listener's socket.
+    unsafe {
+        WSAPoll(&raw mut pfd, 1, 1000);
     }
 }
 
@@ -634,6 +782,17 @@ fn wake_acceptor(port: u16) {
 /// listener's non-blocking mode, under which every read returns `WouldBlock`
 /// at once and the request loops spin instead of waiting.
 fn prepare_connection(stream: &TcpStream) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawSocket;
+        use windows_sys::Win32::Networking::WinSock::WSAEventSelect;
+        // Accepted sockets inherit the listener's `WSAEventSelect` association,
+        // which rejects `ioctlsocket(FIONBIO, 0)` with `WSAEINVAL` until cleared.
+        // SAFETY: clearing the event association on a valid accepted socket.
+        unsafe {
+            WSAEventSelect(stream.as_raw_socket() as usize, 0, 0);
+        }
+    }
     stream.set_nonblocking(false)?;
     let _ = stream.set_nodelay(true);
     stream.set_read_timeout(Some(CONNECTION_TIMEOUT))?;
@@ -774,9 +933,60 @@ fn http_worker(pending: Arc<Mutex<Receiver<TcpStream>>>, context: Arc<HttpContex
     }
 }
 
+/// A `Host` this machine's loopback API answers to: `127.0.0.1`, `localhost`, or `[::1]`,
+/// with any port.
+fn loopback_host(host: &str) -> bool {
+    let host = host.trim();
+    let valid_port = |port: &str| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit());
+    let name = match host.strip_prefix('[') {
+        Some(rest) => match rest.split_once(']') {
+            Some((name, "")) => name,
+            Some((name, after)) => match after.strip_prefix(':') {
+                Some(port) if valid_port(port) => name,
+                _ => return false,
+            },
+            None => return false,
+        },
+        None => match host.rsplit_once(':') {
+            Some((name, port)) if valid_port(port) => name,
+            Some(_) => return false,
+            None => host,
+        },
+    };
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "127.0.0.1" | "localhost" | "::1"
+    )
+}
+
+/// Compares two bearers without returning early on the first different byte.
+fn constant_time_eq(left: &str, right: &str) -> bool {
+    let (left, right) = (left.as_bytes(), right.as_bytes());
+    left.len() == right.len()
+        && left
+            .iter()
+            .zip(right)
+            .fold(0_u8, |acc, (a, b)| acc | (a ^ b))
+            == 0
+}
+
 fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction {
     let path = request.path.split('?').next().unwrap_or("/");
-    if request.authorization.as_deref() != Some(&format!("Bearer {}", context.token)) {
+    // A browser's DNS-rebinding host (`evil.example` resolving to 127.0.0.1) is refused
+    // before the bearer is even read.
+    if request
+        .host
+        .as_deref()
+        .is_some_and(|host| !loopback_host(host))
+    {
+        return RequestAction::Respond(HttpResponse::code(403, "invalid-host"));
+    }
+    let bearer = format!("Bearer {}", context.token);
+    if request
+        .authorization
+        .as_deref()
+        .is_none_or(|authorization| !constant_time_eq(authorization, &bearer))
+    {
         context
             .auth_limiter
             .observe(&context.events, &request.method, path);
@@ -808,6 +1018,9 @@ fn handle_request(request: HttpRequest, context: &HttpContext) -> RequestAction 
     }
     if path == meeting_events::PATH {
         return meeting_events::action(&request, context);
+    }
+    if path == meeting_levels::PATH {
+        return meeting_levels::action(&request);
     }
     if request.method == "POST" && path == "/streams" {
         return streams::create_action(request);
@@ -1123,224 +1336,6 @@ fn client_aborted(stream: &TcpStream) -> bool {
     stream.set_nonblocking(false).is_err() || aborted
 }
 
-fn model_prepare_path(path: &str) -> Option<&str> {
-    let id = path.strip_prefix("/models/")?.strip_suffix("/prepare")?;
-    (!id.is_empty() && !id.contains('/')).then_some(id)
-}
-
-fn model_infos(path: &str) -> std::result::Result<Vec<ModelInfo>, &'static str> {
-    let language = selection_query(path)?.into_language();
-    if !crate::transcription::models::is_known_language(&language) {
-        return Err("unsupported-language");
-    }
-    Ok(crate::transcription::readiness::catalog_models(&language)
-        .into_iter()
-        .map(|model| ModelInfo {
-            id: model.id_str,
-            name: model.name,
-            installed: model.readiness.installed,
-            verified: model.readiness.verified,
-            managed: model.managed,
-            download_bytes: model.download_bytes,
-            languages: model.languages,
-            supports_language_detection: model.supports_language_detection,
-            source: model.source,
-        })
-        .collect())
-}
-
-fn installation_selection(
-    model: &crate::transcription::models::ModelDefinition,
-    path: &str,
-) -> std::result::Result<crate::transcription::models::TranscriptionSelection, &'static str> {
-    let query = selection_query(path)?;
-    validate_selection(model.id, query.into_language())
-}
-
-fn stream_model_prepare(
-    stream: &mut TcpStream,
-    model: crate::transcription::models::ModelRef,
-    selection: crate::transcription::models::TranscriptionSelection,
-    preparing: Arc<AtomicBool>,
-    shutdown: &AtomicBool,
-    transcription: crate::transcription::service::TranscriptionServiceHandle,
-) {
-    let preparer: ModelPreparer = Box::new({
-        let model = model.clone();
-        move |canceled, downloaded, stage| {
-            if model.runtime.is_gguf() {
-                crate::transcription::models::download_with_stage_progress(
-                    &model,
-                    &canceled,
-                    &downloaded,
-                    &stage,
-                )?;
-            }
-            if canceled.load(Ordering::Acquire) {
-                bail!("model preparation canceled");
-            }
-            crate::transcription::models::ModelPreparationStage::Loading.store(&stage);
-            transcription
-                .prepare(selection, canceled)
-                .map_err(|error| eyre!("model preparation failed: {error:?}"))
-        }
-    });
-    stream_model_prepare_with(stream, model, preparing, shutdown, preparer);
-}
-
-fn stream_model_prepare_with(
-    stream: &mut TcpStream,
-    model: crate::transcription::models::ModelRef,
-    preparing: Arc<AtomicBool>,
-    shutdown: &AtomicBool,
-    preparer: ModelPreparer,
-) {
-    if let Err(error) = write_sse_headers(stream) {
-        preparing.store(false, Ordering::Release);
-        tracing::debug!(%error, "model preparation client disconnected before streaming");
-        return;
-    }
-    let canceled = Arc::new(AtomicBool::new(false));
-    let downloaded = Arc::new(AtomicU64::new(0));
-    let initial_stage = if matches!(
-        &model.runtime,
-        crate::transcription::models::ModelRuntime::AppleSpeech
-    ) {
-        crate::transcription::models::ModelPreparationStage::Loading as u8
-    } else {
-        crate::transcription::models::ModelPreparationStage::Downloading as u8
-    };
-    let stage = Arc::new(AtomicU8::new(initial_stage));
-    let (result_sender, result_receiver) = mpsc::sync_channel(1);
-    let guard = PrepareGuard(preparing);
-    let worker = thread::spawn({
-        let canceled = canceled.clone();
-        let downloaded = downloaded.clone();
-        let stage = stage.clone();
-        move || {
-            let _guard = guard;
-            let result = preparer(canceled, downloaded, stage);
-            let _ = result_sender.send(result);
-        }
-    });
-
-    let mut last_stage = None;
-    let mut last_downloaded = u64::MAX;
-    let mut last_heartbeat = Instant::now();
-    let total_bytes = model.download_bytes().unwrap_or(0);
-    let mut connected = true;
-    let mut finished = None;
-    let result = loop {
-        if shutdown.load(Ordering::Acquire) {
-            canceled.store(true, Ordering::Release);
-            connected = false;
-            break None;
-        }
-        let current_stage = crate::transcription::models::ModelPreparationStage::load(&stage);
-        let current_downloaded = downloaded.load(Ordering::Relaxed);
-        let progress = match current_stage {
-            crate::transcription::models::ModelPreparationStage::Downloading
-                if last_stage != Some(current_stage) || last_downloaded != current_downloaded =>
-            {
-                Some(serde_json::json!({
-                    "type": "downloading",
-                    "downloadedBytes": current_downloaded,
-                    "totalBytes": total_bytes,
-                }))
-            }
-            crate::transcription::models::ModelPreparationStage::Verifying
-                if last_stage != Some(current_stage) =>
-            {
-                Some(serde_json::json!({ "type": "verifying" }))
-            }
-            crate::transcription::models::ModelPreparationStage::Loading
-                if last_stage != Some(current_stage) =>
-            {
-                Some(serde_json::json!({ "type": "loading" }))
-            }
-            _ => None,
-        };
-        if let Some(progress) = progress
-            && let Err(error) = write_sse(stream, &progress)
-        {
-            tracing::debug!(%error, "model preparation client disconnected");
-            canceled.store(true, Ordering::Release);
-            connected = false;
-            break None;
-        }
-        last_stage = Some(current_stage);
-        last_downloaded = current_downloaded;
-        // The last stage has been reported, so a finished result ends here.
-        if let Some(result) = finished.take() {
-            break Some(result);
-        }
-        if last_heartbeat.elapsed() >= Duration::from_secs(5) {
-            if stream.write_all(b": keep-alive\n\n").is_err() || stream.flush().is_err() {
-                canceled.store(true, Ordering::Release);
-                connected = false;
-                break None;
-            }
-            last_heartbeat = Instant::now();
-        }
-        match result_receiver.recv_timeout(Duration::from_millis(100)) {
-            Ok(result) => finished = Some(result),
-            Err(RecvTimeoutError::Disconnected) => {
-                finished = Some(Err(eyre!("model preparer stopped unexpectedly")));
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-        }
-    };
-    if worker.join().is_err() {
-        tracing::error!(model = model.id.as_str(), "model preparer panicked");
-        if connected {
-            let _ = write_sse(
-                stream,
-                &model_prepare_error("internal", "Model preparation stopped unexpectedly."),
-            );
-        }
-        return;
-    }
-    let Some(result) = result else {
-        return;
-    };
-    match result {
-        Ok(()) => {
-            let _ = write_sse(stream, &serde_json::json!({ "type": "ok" }));
-        }
-        Err(error) if canceled.load(Ordering::Acquire) => {
-            tracing::debug!(%error, model = model.id.as_str(), "model preparation canceled");
-            let _ = write_sse(
-                stream,
-                &model_prepare_error("cancelled", "Model preparation was cancelled."),
-            );
-        }
-        Err(error) => {
-            let failed_stage = crate::transcription::models::ModelPreparationStage::load(&stage);
-            let code = match failed_stage {
-                crate::transcription::models::ModelPreparationStage::Downloading => {
-                    "download-failed"
-                }
-                crate::transcription::models::ModelPreparationStage::Verifying => {
-                    "verification-failed"
-                }
-                crate::transcription::models::ModelPreparationStage::Loading => "load-failed",
-            };
-            tracing::error!(%error, model = model.id.as_str(), code, "model preparation failed");
-            let _ = write_sse(
-                stream,
-                &model_prepare_error(code, "The model could not be prepared."),
-            );
-        }
-    }
-}
-
-fn model_prepare_error(code: &str, message: &str) -> serde_json::Value {
-    serde_json::json!({
-        "type": "error",
-        "error": { "code": code, "message": message },
-    })
-}
-
 impl AuthObservationLimiter {
     fn observe(&self, events: &EventLog, method: &str, path: &str) {
         let now = Instant::now();
@@ -1490,6 +1485,27 @@ mod tests {
             "OPTIONS /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         );
         assert!(preflight.starts_with("HTTP/1.1 401"));
+        // A browser's DNS-rebinding host is refused even with the real token.
+        let rebound = raw_request(
+            document.port,
+            &format!(
+                "GET /health HTTP/1.1\r\nHost: evil.example\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+                document.token
+            ),
+        );
+        assert!(rebound.starts_with("HTTP/1.1 403"));
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(response_body(&rebound)).unwrap()["code"],
+            "invalid-host"
+        );
+        let by_name = raw_request(
+            document.port,
+            &format!(
+                "GET /health HTTP/1.1\r\nHost: localhost:{}\r\nAuthorization: Bearer {}\r\nConnection: close\r\n\r\n",
+                document.port, document.token
+            ),
+        );
+        assert!(by_name.starts_with("HTTP/1.1 200"));
 
         let first = request(document.port, Some(&document.token), "/health");
         assert!(first.starts_with("HTTP/1.1 200"));
@@ -2141,6 +2157,7 @@ mod tests {
             HttpRequest {
                 method: "POST".into(),
                 path: "/transcriptions?model=parakeet_v2".into(),
+                host: None,
                 authorization: None,
                 dictation_token: None,
                 stream_token: None,
@@ -2161,6 +2178,7 @@ mod tests {
             HttpRequest {
                 method: "POST".into(),
                 path: "/transcriptions?model=parakeet_v2".into(),
+                host: None,
                 authorization: None,
                 dictation_token: None,
                 stream_token: None,
@@ -2209,6 +2227,7 @@ mod tests {
             HttpRequest {
                 method: "POST".into(),
                 path: "/models/parakeet_v2/prepare".into(),
+                host: None,
                 authorization: Some("Bearer test-token".into()),
                 dictation_token: None,
                 stream_token: None,
@@ -2359,7 +2378,7 @@ mod tests {
                 ..Default::default()
             },
             None,
-            meeting_events::Source { hub: &HUB },
+            meeting_events::Source::on(&HUB, || false),
         )
         .unwrap();
         let port = api.document.port;

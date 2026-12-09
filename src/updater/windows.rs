@@ -10,7 +10,7 @@
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use color_eyre::eyre::{Result, WrapErr, bail};
 use fs2::FileExt;
@@ -224,9 +224,18 @@ pub fn stage(file: &Path, console: Option<&Path>, version: &str) -> Result<Stage
     let console_staging = support.join("updates").join("hex.com.staging");
     let _ = fs::remove_file(&staging);
     let _ = fs::remove_file(&console_staging);
-    fs::copy(file, &staging)?;
+    // Both paths live under %APPDATA%\hex\updates on the same NTFS volume:
+    // hard-linking avoids writing the entire binary a second time and avoids an
+    // extra Defender on-close scan, falling back to copy across volumes.
+    link_or_copy(file, &staging)?;
+    // Flush before running `--version` so Windows never stalls image mapping on
+    // dirty cache pages (covering the cross-volume copy fallback too); running
+    // `validate_executable` on this flushed inode warms both Defender and the
+    // image loader ahead of `activate`.
+    sync_file(&staging)?;
     if let Some(console) = console {
-        fs::copy(console, &console_staging)?;
+        link_or_copy(console, &console_staging)?;
+        sync_file(&console_staging)?;
     }
     let console_staging = console.map(|_| console_staging);
     let activation = validate_executable(&staging, version)
@@ -359,27 +368,33 @@ fn retarget_shortcuts(folders: &[PathBuf; 3], support: &Path, executable: &Path)
 /// cold PowerShell on a slow ARM machine can take many seconds.
 const SHORTCUT_UPDATE_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Waits for `child` without blocking Hex's update lock forever: a redirected
-/// Desktop on an unreachable network share can keep PowerShell from finishing.
+/// Same-volume NTFS hard link with copy fallback.
+fn link_or_copy(source: &Path, target: &Path) -> std::io::Result<()> {
+    fs::hard_link(source, target).or_else(|_| fs::copy(source, target).map(|_| ()))
+}
+
+/// Waits for `child` via `WaitForSingleObject` without blocking Hex's update
+/// lock forever: a redirected Desktop on an unreachable network share can keep
+/// PowerShell from finishing.
 fn wait_for_exit(child: &mut std::process::Child) -> Result<std::process::ExitStatus> {
-    let started = Instant::now();
-    loop {
-        match child
-            .try_wait()
-            .wrap_err("could not wait for the shortcut update")?
-        {
-            Some(status) => return Ok(status),
-            None if started.elapsed() >= SHORTCUT_UPDATE_TIMEOUT => {
-                let _ = child.kill();
-                let _ = child.wait();
-                bail!(
-                    "the shortcut update did not finish within {} s",
-                    SHORTCUT_UPDATE_TIMEOUT.as_secs()
-                );
-            }
-            None => std::thread::sleep(Duration::from_millis(50)),
-        }
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+
+    let timeout_ms = SHORTCUT_UPDATE_TIMEOUT.as_millis().min(u32::MAX as u128) as u32;
+    // SAFETY: `child` owns its process handle for the duration of this wait.
+    let wait = unsafe { WaitForSingleObject(child.as_raw_handle(), timeout_ms) };
+    if wait == WAIT_OBJECT_0 {
+        return child
+            .wait()
+            .wrap_err("could not read the shortcut update exit status");
     }
+    let _ = child.kill();
+    let _ = child.wait();
+    bail!(
+        "the shortcut update did not finish within {} s",
+        SHORTCUT_UPDATE_TIMEOUT.as_secs()
+    );
 }
 
 /// Every path arrives as an environment variable, so no path is interpolated
@@ -396,7 +411,7 @@ const SHORTCUT_REPOINT_SCRIPT: &str = "\
     $ErrorActionPreference = 'Stop'; \
     $shell = New-Object -ComObject WScript.Shell; \
     $executable = $env:HEX_EXECUTABLE; \
-    $working = [IO.Path]::GetDirectoryName($executable); \
+    $working = if ($env:USERPROFILE) { $env:USERPROFILE } else { [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($executable))) }; \
     $versions = $env:HEX_VERSIONS.TrimEnd('\\') + '\\'; \
     $staging = $env:HEX_STAGING; \
     $temp = if ($staging) { Join-Path $staging 'shortcut.tmp.lnk' } else { '' }; \
@@ -685,17 +700,17 @@ pub(super) fn activate(
     let executable = version_dir.join("hex.exe");
     let staged = version_dir.join("hex.exe.partial");
     let _ = fs::remove_file(&staged);
-    fs::rename(staging, &staged)?;
+    crate::durable::rename_atomic(staging, &staged)?;
     // FlushFileBuffers requires write access on Windows, unlike fsync.
     sync_file(&staged)?;
-    fs::rename(&staged, &executable)?;
+    crate::durable::rename_atomic(&staged, &executable)?;
     if let Some(console) = console {
         let installed = version_dir.join("hex.com");
         let staged = version_dir.join("hex.com.partial");
         let _ = fs::remove_file(&staged);
-        fs::rename(console, &staged)?;
+        crate::durable::rename_atomic(console, &staged)?;
         sync_file(&staged)?;
-        fs::rename(&staged, &installed)?;
+        crate::durable::rename_atomic(&staged, &installed)?;
         validate_console(&installed, version)?;
     }
 
@@ -706,7 +721,7 @@ pub(super) fn activate(
     let pointer_partial = support.join("current-version.partial");
     fs::write(&pointer_partial, format!("{version}\n"))?;
     sync_file(&pointer_partial)?;
-    fs::rename(&pointer_partial, &pointer)?;
+    crate::durable::rename_atomic(&pointer_partial, &pointer)?;
 
     let running = crate::VERSION;
     for entry in fs::read_dir(&versions)? {
@@ -729,20 +744,29 @@ pub(super) fn activate(
 /// only starts the new version when the old process has actually exited, so
 /// a slow shutdown can never produce two running instances.
 pub fn restart_into(staged: &Staged) -> Result<()> {
-    background_process::command("powershell.exe")
-        .args([
-            "-NoProfile",
-            "-WindowStyle",
-            "Hidden",
-            "-Command",
-            &restart_script(std::process::id()),
-        ])
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+    let script = restart_script(std::process::id());
+    let mut cmd = background_process::command("powershell.exe");
+    cmd.args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
         .env("HEX_EXECUTABLE", &staged.0)
         .env_remove("PSModulePath")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(home) = std::env::var_os("USERPROFILE") {
+        cmd.current_dir(home);
+    }
+    // Break away from any parent Job Object so exiting Hex to apply the update
+    // cannot terminate the restart watcher; fall back if the job forbids it.
+    let base_flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW;
+    cmd.creation_flags(base_flags | CREATE_BREAKAWAY_FROM_JOB)
         .spawn()
+        .or_else(|_| cmd.creation_flags(base_flags).spawn())
         .wrap_err("could not schedule the updated Hex version")?;
     Ok(())
 }
@@ -755,7 +779,8 @@ fn restart_script(pid: u32) -> String {
     format!(
         "$old = Get-Process -Id {pid} -ErrorAction SilentlyContinue; \
          if ($old -and -not $old.WaitForExit(300000)) {{ exit 1 }}; \
-         Start-Process -FilePath $env:HEX_EXECUTABLE -ArgumentList 'app'"
+         $cwd = if ($env:USERPROFILE) {{ $env:USERPROFILE }} else {{ [IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName([IO.Path]::GetDirectoryName($env:HEX_EXECUTABLE))) }}; \
+         Start-Process -FilePath $env:HEX_EXECUTABLE -ArgumentList 'app' -WorkingDirectory $cwd"
     )
 }
 
@@ -975,6 +1000,90 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn hard_link_staging_and_restart_handoff_work_end_to_end() {
+        let (profile, support, old) = installed("e2e-handoff");
+        fs::write(support.join("current-version"), "3.3.0\n").unwrap();
+        let stale = support.join(r"versions\1.0.0\hex.exe");
+        fs::create_dir_all(stale.parent().unwrap()).unwrap();
+        fs::write(&stale, b"stale").unwrap();
+        let updates = support.join("updates");
+        fs::create_dir_all(&updates).unwrap();
+        let download = updates.join("download.exe");
+        let staging = updates.join("hex.exe.staging");
+        fs::write(&download, b"simulated-binary").unwrap();
+
+        link_or_copy(&download, &staging).unwrap();
+        sync_file(&staging).unwrap();
+        let installed = activate(&support, "9.9.9", &staging, None).unwrap();
+        assert_eq!(installed, support.join(r"versions\9.9.9\hex.exe"));
+        assert_eq!(fs::read(&installed).unwrap(), b"simulated-binary");
+        assert!(old.exists(), "previous current-version must remain intact");
+        assert!(!stale.exists(), "older unused version must be pruned");
+        assert!(
+            !staging.exists(),
+            "staging file must be moved into versions"
+        );
+        assert_eq!(
+            fs::read_to_string(support.join("current-version")).unwrap(),
+            "9.9.9\n"
+        );
+
+        // Simulate restart_script waiting on a real exiting PID and launching the target in %USERPROFILE%.
+        let marker = profile.join("relaunched.txt");
+        let target_cmd = profile.join("fake-hex.cmd");
+        let tmp_marker = profile.join("relaunched.tmp");
+        fs::write(
+            &target_cmd,
+            format!(
+                "@echo off\r\n(echo %CD% & echo %*)>\"{}\"\r\nmove /y \"{}\" \"{}\" >nul\r\n",
+                tmp_marker.display(),
+                tmp_marker.display(),
+                marker.display()
+            ),
+        )
+        .unwrap();
+        let mut old_proc = background_process::command("powershell.exe")
+            .args(["-NoProfile", "-Command", "Start-Sleep -Milliseconds 150"])
+            .spawn()
+            .unwrap();
+        let old_pid = old_proc.id();
+        let script = restart_script(old_pid);
+        let mut watcher = background_process::command("powershell.exe")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+            .env("HEX_EXECUTABLE", &target_cmd)
+            .env_remove("PSModulePath")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let _ = old_proc.wait();
+        let status = wait_for_exit(&mut watcher).unwrap();
+        assert!(status.success(), "restart watcher failed: {status}");
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        let recorded = fs::read_to_string(&marker)
+            .expect("restart watcher must launch the updated executable after old PID exits");
+        let lines: Vec<&str> = recorded.lines().map(str::trim).collect();
+        let expected_cwd = std::env::var("USERPROFILE").unwrap();
+        assert_eq!(
+            lines.first().copied(),
+            Some(expected_cwd.as_str()),
+            "expected relaunched CWD == {expected_cwd}, got: {lines:?}"
+        );
+        assert_eq!(
+            lines.get(1).copied(),
+            Some("app"),
+            "expected 'app' argument passed to relaunched executable, got: {lines:?}"
+        );
+        let _ = fs::remove_dir_all(&profile);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn shortcuts_pointing_at_an_old_version_are_retargeted() {
         // A long path: WScript.Shell expands an 8.3 short name (`RUNNER~1`)
         // when it saves a shortcut, and the match is a prefix compare.
@@ -1020,7 +1129,11 @@ mod tests {
 
         let [managed, foreign, unrelated] = read_shortcuts([&managed, &foreign, &unrelated]);
         assert_eq!(managed.0, new.display().to_string());
-        assert_eq!(managed.1, new.parent().unwrap().display().to_string());
+        let expected_working = std::env::var("USERPROFILE")
+            .ok()
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| support.display().to_string());
+        assert_eq!(managed.1, expected_working);
         assert_eq!(managed.2, "app");
         assert_eq!(managed.3, format!("{},0", new.display()));
         let elsewhere = elsewhere.display().to_string();
@@ -1098,7 +1211,10 @@ mod tests {
                 executable.display().to_string(),
                 "app".to_owned(),
                 "Hex managed install".to_owned(),
-                working.display().to_string(),
+                std::env::var("USERPROFILE")
+                    .ok()
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| support.display().to_string()),
             ],
             "unexpected repaired shortcut: {text}"
         );

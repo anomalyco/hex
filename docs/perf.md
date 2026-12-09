@@ -1,5 +1,8 @@
 # Performance benchmarks
 
+For CPU-only capture-picker probes and the native overlay open-path audit,
+see [`perf/overlays.md`](../perf/overlays.md).
+
 Hex is benchmarked with [strobe](https://github.com/anomalyco/strobe) as a native
 app. strobe builds two variants (for example `origin/dev` and your checkout),
 launches each in a fresh private home, and compares them in alternating runs.

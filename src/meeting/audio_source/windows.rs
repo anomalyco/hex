@@ -18,16 +18,17 @@ pub(super) fn playing_apps() -> Vec<SourceEntry> {
     let Ok(endpoints) = crate::microphone_activity::active_endpoint_sessions(eRender) else {
         return Vec::new();
     };
-    // Without a snapshot each session pid answers for itself, as before.
-    // Listing reads start times, because attribution compares them.
-    let processes = crate::microphone_activity::running_processes(true).unwrap_or_default();
+    // Take one fast process snapshot without opening handles to all OS
+    // processes; `resolve_application_pid` queries start times lazily only for
+    // the few active audio-session ancestors it walks.
+    let mut processes = crate::microphone_activity::running_processes(false).unwrap_or_default();
     let own_pid = std::process::id();
     let mut apps: Vec<SourceEntry> = Vec::new();
     for pid in endpoints
         .iter()
         .flat_map(|endpoint| endpoint.pids.iter().copied())
     {
-        let app = crate::microphone_activity::application_pid(pid, &processes, own_pid);
+        let app = crate::microphone_activity::resolve_application_pid(pid, &mut processes, own_pid);
         if app == own_pid {
             continue;
         }

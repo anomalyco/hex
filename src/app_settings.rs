@@ -18,6 +18,7 @@ use crate::transcription::models::{TranscriptionModelId, TranscriptionSelection}
 #[cfg(hex_capture)]
 mod capture;
 mod chinese;
+mod dictation_defaults;
 mod dictation_processing;
 mod extra_shortcuts;
 mod hotkeys;
@@ -37,6 +38,9 @@ mod typing_speed;
 #[cfg(hex_capture)]
 pub use capture::*;
 pub use chinese::{ChineseScript, chinese_script, cjk_spacing};
+pub use dictation_defaults::{
+    clean_up_uses_english, clean_up_what_i_say, learn_from_corrections, screen_vocabulary,
+};
 pub use dictation_processing::{
     DictationMode, DictationPostProcessing, DictationProcessingSettings,
 };
@@ -50,8 +54,8 @@ pub(crate) use microphone_key::{MicrophoneKey, MicrophoneKeyTap};
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 pub use screenshots::{
     ExportSize, MaxResolution, RECORD_MICROPHONE_DEFAULT, RECORD_MICROPHONE_NONE, RecordKind,
-    RecordingQuality, SCREENSHOT_FRAME_RATES, ScreenshotSettings, screenshot_hotkey,
-    screenshot_record_hotkey, screenshot_settings,
+    RecordingQuality, SCREENSHOT_FRAME_RATES, ScreenshotSettings, screenshot_annotate_hotkey,
+    screenshot_hotkey, screenshot_record_hotkey, screenshot_settings,
 };
 #[cfg(target_os = "macos")]
 pub use screenshots::{
@@ -87,6 +91,8 @@ static MEETING_INDICATOR_DISPLAY: OnceLock<RwLock<Option<String>>> = OnceLock::n
 static MEETING_RETENTION: AtomicU8 = AtomicU8::new(RETENTION_UNSET);
 /// [`MeetingRetention::encode`]d; [`RETENTION_UNSET`] until settings apply.
 static MEETING_AUDIO_RETENTION: AtomicU8 = AtomicU8::new(RETENTION_UNSET);
+static MEETING_SPEAKER_NAMES: AtomicBool = AtomicBool::new(meetings::DEFAULT_SPEAKER_NAMES);
+static MEETING_LIVE_CHAPTERS: AtomicBool = AtomicBool::new(meetings::DEFAULT_LIVE_CHAPTERS);
 static MEETING_STOP_WHEN_CALL_ENDS: AtomicBool = AtomicBool::new(false);
 static MEETING_DESCRIPTIVE_FILENAMES: AtomicBool = AtomicBool::new(false);
 static MEETING_NOTES_FILE: AtomicBool = AtomicBool::new(false);
@@ -345,6 +351,12 @@ pub struct AppSettings {
     pub chinese_script: ChineseScript,
     #[serde(default = "chinese::default_cjk_spacing")]
     pub cjk_spacing: bool,
+    #[serde(default = "dictation_defaults::default_clean_up_what_i_say")]
+    pub clean_up_what_i_say: bool,
+    #[serde(default = "dictation_defaults::default_screen_vocabulary")]
+    pub screen_vocabulary: bool,
+    #[serde(default = "dictation_defaults::default_learn_from_corrections")]
+    pub learn_from_corrections: bool,
     /// Where the speech model runs (Linux and Windows).
     pub transcription_device: TranscriptionDevice,
     pub transcription_recents: Vec<TranscriptionSelection>,
@@ -506,6 +518,9 @@ impl Default for AppSettings {
             transcription: default_transcription(),
             chinese_script: ChineseScript::default(),
             cjk_spacing: chinese::default_cjk_spacing(),
+            clean_up_what_i_say: dictation_defaults::default_clean_up_what_i_say(),
+            screen_vocabulary: dictation_defaults::default_screen_vocabulary(),
+            learn_from_corrections: dictation_defaults::default_learn_from_corrections(),
             transcription_device: TranscriptionDevice::Auto,
             transcription_recents: Vec::new(),
             keyboard_model_switching: KeyboardModelSwitching::default(),
@@ -746,8 +761,16 @@ impl AppSettings {
             return;
         };
         let mut warnings = Vec::new();
-        self.capture.routing =
-            scrawl_capture::router_config_from_scrawl(&root, &mut warnings).into();
+        let own_host = self.capture.routing.config().agent_host.clone();
+        let own_opencode = self.capture.routing.config().agent_opencode.clone();
+        let mut imported = scrawl_capture::router_config_from_scrawl(&root, &mut warnings);
+        if own_host.is_some() {
+            imported.agent_host = own_host;
+        }
+        if own_opencode.is_some() {
+            imported.agent_opencode = own_opencode;
+        }
+        self.capture.routing = imported.into();
         // A warning quotes the value it dropped, which may be the Jev key.
         if !warnings.is_empty() {
             tracing::info!(
@@ -853,6 +876,7 @@ impl AppSettings {
             Ordering::Relaxed,
         );
         MEETINGS_ENABLED.store(self.meetings.available(), Ordering::Release);
+        crate::meeting::watcher::wake();
         crate::labs::apply(&self.labs);
         screenshots::apply_screenshots(self);
         #[cfg(hex_capture)]
@@ -863,6 +887,8 @@ impl AppSettings {
                 .unwrap_or_else(|error| error.into_inner()) = self.capture.clone();
             CAPTURE_ON.store(self.capture_on(), Ordering::Release);
             crate::capture_host::record_own_windows(self.capture.show_overlays_in_recordings);
+            #[cfg(target_os = "macos")]
+            crate::screenshots::reconcile_settings();
         }
         HEX_MICROPHONE_ENABLED.store(self.experimental.hex_microphone, Ordering::Release);
         crate::audio::hex_microphone::sync_from_settings(
@@ -890,6 +916,8 @@ impl AppSettings {
             MeetingRetention::encode(self.meetings.audio_retention),
             Ordering::Release,
         );
+        MEETING_SPEAKER_NAMES.store(self.meetings.speaker_names, Ordering::Release);
+        MEETING_LIVE_CHAPTERS.store(self.meetings.live_chapters, Ordering::Release);
         MEETING_STOP_WHEN_CALL_ENDS.store(self.meetings.stop_when_call_ends, Ordering::Release);
         MEETING_DESCRIPTIVE_FILENAMES.store(
             self.meetings.export.descriptive_filenames,
@@ -929,6 +957,7 @@ impl AppSettings {
             self.labs.voice_prompt,
         );
         chinese::apply_chinese_output(self.chinese_script, self.cjk_spacing);
+        dictation_defaults::apply_dictation_defaults(self);
         crate::dictation::vocabulary::apply(&self.vocabulary, self.vocabulary_boost);
     }
 
@@ -1140,6 +1169,7 @@ impl AppSettings {
             model_switch: self
                 .active_model_switch_hotkey()
                 .map(HotkeyBinding::runtime),
+            meeting: self.active_meeting_hotkey().map(HotkeyBinding::runtime),
             extra_dictation: std::array::from_fn(|index| {
                 self.active_extra_dictation_hotkey(index)
                     .map(HotkeyBinding::runtime)
@@ -1182,6 +1212,24 @@ impl AppSettings {
             .as_ref()
             .filter(|binding| binding.key.is_some())
             .filter(|binding| !self.hotkey_in_use(HotkeySlot::ModelSwitch, binding))
+    }
+
+    /// Labs › Meeting shortcut's binding while it takes effect: Meetings and
+    /// the lab on (and unlocked), bound with a key, and sharing no key with
+    /// another active shortcut. Otherwise nothing matches, suppresses, or
+    /// registers it.
+    pub fn active_meeting_hotkey(&self) -> Option<&HotkeyBinding> {
+        if !self.meetings.enabled
+            || crate::policy::Policy::current().locks(crate::policy::Lock::Meetings)
+            || !crate::labs::Feature::MeetingShortcut.saved_on(self)
+        {
+            return None;
+        }
+        self.meetings
+            .hotkey
+            .as_ref()
+            .filter(|binding| binding.key.is_some())
+            .filter(|binding| !self.hotkey_in_use(HotkeySlot::Meeting, binding))
     }
 
     /// Labs › Transform typed text's binding while it takes effect: Linux,
@@ -2339,6 +2387,66 @@ mod tests {
         ));
         assert_eq!(asked.providers.len(), 2);
         assert_eq!(asked.providers[0].policy, MeetingPolicy::Ask);
+    }
+
+    #[test]
+    fn meeting_hotkey_gates_on_meetings_and_lab_and_round_trips() {
+        let bare: AppSettings = serde_json::from_str(r#"{"meetings":{"enabled":true}}"#).unwrap();
+        assert_eq!(bare.meetings.hotkey, None);
+        assert_eq!(bare.active_meeting_hotkey(), None);
+
+        let chord = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: Some(HotkeyKey {
+                code: 46,
+                label: "M".into(),
+            }),
+        };
+        let mut settings = AppSettings::default();
+        settings.meetings.hotkey = Some(chord.clone());
+        assert_eq!(
+            settings.active_meeting_hotkey(),
+            None,
+            "inactive while Meetings and Labs › Meeting shortcut are off"
+        );
+        assert!(!settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+
+        settings.meetings.enabled = true;
+        assert_eq!(
+            settings.active_meeting_hotkey(),
+            None,
+            "inactive while Labs › Meeting shortcut is off"
+        );
+        assert!(!settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+
+        settings.labs.meeting_shortcut = true;
+        assert_eq!(settings.active_meeting_hotkey(), Some(&chord));
+        assert_eq!(settings.runtime_hotkeys().meeting, Some(chord.runtime()));
+        assert!(settings.hotkey_in_use(HotkeySlot::PasteLast, &chord));
+
+        settings.meetings.enabled = false;
+        assert_eq!(
+            settings.active_meeting_hotkey(),
+            None,
+            "inactive when Meetings turns off"
+        );
+
+        settings.meetings.enabled = true;
+        settings.meetings.hotkey = Some(HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: None,
+        });
+        assert_eq!(
+            settings.active_meeting_hotkey(),
+            None,
+            "a modifier-only binding never activates"
+        );
+
+        settings.meetings.hotkey = Some(chord.clone());
+        let decoded: AppSettings =
+            serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+        assert_eq!(decoded.meetings.hotkey, Some(chord));
+        assert!(decoded.labs.meeting_shortcut);
     }
 
     #[test]

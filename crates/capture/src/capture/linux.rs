@@ -9,16 +9,12 @@
 //!
 //! Frames are pixels; a recording is never upscaled (`MAX_CAPTURE_SCALE`).
 
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use super::{
-    CANDIDATE_EDGE, CARBON_CMD_KEY, CARBON_CONTROL_KEY, CARBON_OPTION_KEY, CARBON_SHIFT_KEY,
-    Sampler, SharedCaptureTelemetry, ShortcutConfig, ShortcutKind, shortcut_label,
-};
+use super::{CANDIDATE_EDGE, Sampler};
 use crate::linux::egl::{self, Reader};
 use crate::linux::media::{FPS, Writer};
 use crate::linux::pipewire::{self, Frame, PixelFormat, Stream, VideoFormat};
@@ -29,34 +25,16 @@ use crate::model::{CaptureMode, RgbaFrame, TargetFrame, TargetInfo};
 
 pub const MAX_CAPTURE_SCALE: f64 = 1.0;
 
-pub(super) const MOUSE_SOURCE: &str = "no pointer (Linux)";
-pub(super) const KEY_SOURCE: &str = "no key tap (Linux)";
-pub(super) const NO_KEY_SOURCE: &str = "no key tap (Linux)";
-
-pub const KEY_S: u16 = 0x53;
-pub const KEY_V: u16 = 0x56;
-
 /// How long a started stream may take to agree on a format.
 const FORMAT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long after agreeing a format to wait for the stream to allocate buffers and stream.
+const BUFFERS_TIMEOUT: Duration = Duration::from_secs(1);
 /// Long edges of the movie: a screen, and a window.
 const SCREEN_EDGE: u32 = 2560;
 const WINDOW_EDGE: u32 = 1920;
 
 pub fn main_display_id() -> u32 {
     0
-}
-
-pub fn key_code_for_char(ch: char) -> Option<u16> {
-    ch.is_ascii_alphanumeric()
-        .then(|| ch.to_ascii_uppercase() as u16)
-}
-
-pub fn layout_s_keycode() -> u16 {
-    KEY_S
-}
-
-pub fn layout_v_keycode() -> u16 {
-    KEY_V
 }
 
 /// The portal asks when a capture starts; there is nothing to grant ahead of time.
@@ -82,34 +60,8 @@ pub fn modifier_flags() -> u64 {
     0
 }
 
-pub fn shortcut_from_key_and_mods(
-    key: &str,
-    cmd: bool,
-    ctrl: bool,
-    alt: bool,
-    shift: bool,
-) -> Option<ShortcutConfig> {
-    let ch = key.chars().next().filter(|_| key.chars().count() == 1)?;
-    let key_code = key_code_for_char(ch)?;
-    if !cmd && !ctrl && !alt {
-        return None;
-    }
-    let mut carbon_modifiers = 0_u32;
-    for (held, bit) in [
-        (ctrl, CARBON_CONTROL_KEY),
-        (alt, CARBON_OPTION_KEY),
-        (shift, CARBON_SHIFT_KEY),
-        (cmd, CARBON_CMD_KEY),
-    ] {
-        if held {
-            carbon_modifiers |= bit;
-        }
-    }
-    Some(ShortcutConfig {
-        key_code: u32::from(key_code),
-        carbon_modifiers,
-        label: shortcut_label(carbon_modifiers, &ch.to_ascii_uppercase().to_string()),
-    })
+pub fn held_modifiers() -> crate::hosted_input::Modifiers {
+    crate::hosted_input::Modifiers::default()
 }
 
 pub fn record_external_frontmost_app() {}
@@ -170,42 +122,6 @@ pub fn wait_for_modifiers_released(_max_wait_ms: u64) {}
 /// Hex pastes through its own Linux paste path.
 pub fn post_synthetic_cmd_v() {}
 
-pub fn post_synthetic_click(_screen_x: f64, _screen_y: f64) {}
-
-pub fn install_global_hotkeys(_telemetry: &Arc<SharedCaptureTelemetry>) {}
-
-pub fn set_shortcuts(
-    telemetry: &SharedCaptureTelemetry,
-    record: ShortcutConfig,
-    paste: ShortcutConfig,
-) -> Result<(ShortcutConfig, ShortcutConfig), ShortcutKind> {
-    *telemetry
-        .shortcut
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = record.clone();
-    *telemetry
-        .paste_shortcut
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = paste.clone();
-    Ok((record, paste))
-}
-
-pub fn pause_shortcuts(telemetry: &SharedCaptureTelemetry, paused: bool) {
-    telemetry.shortcuts_paused.store(paused, Ordering::Release);
-}
-
-pub fn update_global_shortcut(
-    telemetry: &SharedCaptureTelemetry,
-    config: ShortcutConfig,
-) -> Option<ShortcutConfig> {
-    let (_, paste) = telemetry.shortcuts();
-    set_shortcuts(telemetry, config, paste)
-        .ok()
-        .map(|(record, _)| record)
-}
-
-pub fn start_global_input_tap(_telemetry: Arc<SharedCaptureTelemetry>) {}
-
 // MARK: Recording
 
 /// `(width, height)` with the long edge at most `edge`, both multiples of `step`.
@@ -240,7 +156,6 @@ enum Encoding {
     },
 }
 
-/// The recording thread: see `crate::capture::Sampler`. Writes its movie before it returns.
 /// The recorded screen's size in pixels while a screen recording runs.
 static RECORDED: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
 
@@ -262,9 +177,7 @@ static RECORDED_POINTS: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex:
 static RECORDED_OUTPUT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// The size of the screen being recorded in the desktop's logical points, as the screen-cast
-/// portal reported it (Wayland). A host drawing over the screen uses it rather than dividing
-/// the pixels by its own scale, which a fractional scale (1.5, 1.33) rounds up to a whole
-/// number. `None` when the portal didn't say, or said nothing a scale could come from.
+/// portal reported it (Wayland).
 pub fn recorded_screen_points() -> Option<(f64, f64)> {
     *RECORDED_POINTS
         .lock()
@@ -272,7 +185,6 @@ pub fn recorded_screen_points() -> Option<(f64, f64)> {
 }
 
 /// The Wayland output the portal records, by connector name, while a screen recording runs.
-/// `None` when the portal didn't name one.
 pub fn recorded_output() -> Option<String> {
     RECORDED_OUTPUT
         .lock()
@@ -280,9 +192,6 @@ pub fn recorded_output() -> Option<String> {
         .clone()
 }
 
-/// The screen's logical size from the portal's stream `size`, when it is smaller than the
-/// frames' `pixels` in the same shape: a size as large as the frames (some portals report
-/// pixels), missing, or of another shape gives no scale to trust.
 fn logical_screen(size: Option<(i32, i32)>, pixels: (u32, u32)) -> Option<(f64, f64)> {
     let (width, height) = size?;
     let (width, height) = (f64::from(width), f64::from(height));
@@ -309,8 +218,6 @@ pub(super) fn run_sampler(sampler: Sampler) -> Option<super::Movie> {
         Ok(movie) => movie,
         Err(error) => {
             scrawl_log(format!("Screen capture failed: {error:#}"));
-            // The host ends the capture only when the screen fails before the stop; at the
-            // stop this becomes the no-screen reason written with the voice and marks.
             *sampler
                 .failure
                 .lock()
@@ -333,7 +240,6 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
         .and_then(|()| portal::start(source, &sampler.stopping, &sampler.portal_token));
     let mut cast = match portal {
         Ok(cast) => cast,
-        // No silent widening to the whole screen: a window on X11 is the portal's to pick.
         Err(error) if x11 => bail!(
             "recording a window on X11 needs the desktop's ScreenCast portal ({error:#}); record the screen or an area instead"
         ),
@@ -346,13 +252,26 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
     let mut stream = Stream::connect(remote, cast.node)?;
     let mut asked = Instant::now();
     let mut tiled_offered = false;
+    let mut shared_memory_offered = false;
+    let mut agreed: Option<Instant> = None;
     let mut format = loop {
-        if let Some(format) = stream.format() {
-            break format;
-        }
+        let now = stream.format();
         if let Some(why) = stream.ended() {
-            // The desktop has neither linear GPU buffers nor shared memory (niri on NVIDIA):
-            // offer once more with the tiled layouts the GPU can read back.
+            // Some portals agree to a DMA-BUF format but only allocate shared memory.
+            if !shared_memory_offered
+                && !tiled_offered
+                && stream.format().is_some_and(|format| format.dmabuf)
+                && refused_buffers(&why)
+            {
+                shared_memory_offered = true;
+                scrawl_log(format!(
+                    "The screen stream could not allocate DMA-BUFs ({why}); offering shared memory only"
+                ));
+                stream.offer_shared_memory()?;
+                asked = Instant::now();
+                agreed = None;
+                continue;
+            }
             if !tiled_offered && refused_formats(&why) {
                 tiled_offered = true;
                 match egl::tiled_modifiers() {
@@ -370,6 +289,14 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
                 }
             }
             bail!("{why}");
+        }
+        // Buffers are allocated after the format is agreed: wait for streaming so a failed
+        // allocation can still be retried, but never long on a producer that stays paused.
+        if let Some(format) = now {
+            let at = *agreed.get_or_insert_with(Instant::now);
+            if stream.streaming() || at.elapsed() > BUFFERS_TIMEOUT {
+                break format;
+            }
         }
         if sampler.stopping.load(Ordering::Acquire) {
             return Ok(None);
@@ -402,8 +329,6 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
         SCREEN_EDGE
     };
     let out = fit(format.width, format.height, edge, 2);
-    // The video engine shrinks by at most 4× in one pass (radeonsi crashes past it), so the
-    // candidates come from the movie's frame at no less than a quarter of its size.
     let small_edge = (CANDIDATE_EDGE as u32).max(out.0.max(out.1).div_ceil(4));
     let small = fit(out.0, out.1, small_edge, 2);
     scrawl_log(format!(
@@ -442,11 +367,16 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
             &mut format,
             matches!(encoding, Encoding::Software { .. }),
         );
+        let newest = stream.newest();
+        let evicted = stream.take_evicted_fds();
+        if !evicted.is_empty()
+            && let Encoding::Hardware { encoder, .. } = &mut encoding
+        {
+            encoder.evict_fds(&evicted);
+        }
         let mut fresh_frame = false;
-        if let Some(frame) = stream.newest() {
+        if let Some(frame) = newest {
             let mut loaded = load(&mut encoding, &frame, &format);
-            // The GPU can encode but refused this screen's buffers (some drivers won't import
-            // the producer's layout): copy the frames on the CPU instead of failing.
             let refused = match (&loaded, &encoding) {
                 (Err(error), Encoding::Hardware { .. }) if !have_frame => {
                     Some(format!("{error:#}"))
@@ -457,7 +387,6 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
                 scrawl_log(format!(
                     "Hardware encoding refused the screen buffer, encoding on the CPU: {why}"
                 ));
-                // The muxer ends before x264 writes the same movie.
                 drop(std::mem::replace(
                     &mut encoding,
                     Encoding::Software {
@@ -475,8 +404,6 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
                     have_frame = true;
                     fresh_frame = true;
                 }
-                // Nothing of the screen recorded yet: end the capture with why rather than
-                // write one with no picture.
                 Err(error) if !have_frame => {
                     return Err(error.context("could not record the screen"));
                 }
@@ -497,7 +424,13 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
             match &encoding {
                 Encoding::Hardware { .. } => {
                     let due = (start.elapsed().as_secs_f64() * f64::from(FPS)) as u64 + 1;
-                    while written < due {
+                    // Bound duplicate-frame catch-up (e.g. after suspend/resume) to at most 2 s
+                    // and stop promptly when `sampler.stopping` is raised.
+                    let max_catchup = u64::from(FPS) * 2;
+                    if due.saturating_sub(written) > max_catchup {
+                        written = due - max_catchup;
+                    }
+                    while written < due && !sampler.stopping.load(Ordering::Acquire) {
                         if let Err(error) = encode(&mut encoding) {
                             scrawl_log(format!("Encoding failed: {error:#}"));
                             failed = true;
@@ -506,9 +439,6 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
                         written += 1;
                     }
                 }
-                // `Writer::x264` timestamps raw frames on the wall clock and expands to `FPS`
-                // inside ffmpeg, avoiding multi-GB/s duplicate pipe writes when a frame is still
-                // or a 4K software frame runs past one 16.7 ms tick.
                 Encoding::Software { .. } if fresh_frame => {
                     if let Err(error) = encode(&mut encoding) {
                         scrawl_log(format!("Encoding failed: {error:#}"));
@@ -575,15 +505,15 @@ fn record(sampler: &Sampler) -> Result<Option<super::Movie>> {
     Ok(Some(super::Movie::written(path, offset_ms)))
 }
 
-/// Whether a stream failure is PipeWire finding no format both sides take.
 fn refused_formats(why: &str) -> bool {
     why.contains("no more input formats") || why.contains("no more output formats")
 }
 
-/// Follows a format the producer settled on again mid-stream (`seen` is the last one): one
-/// with only a new buffer layout (a renegotiated modifier) is taken on the CPU path, so the
-/// buffers are read as they now are. The GPU encoder was opened for one layout and the movie for
-/// one size, so any other change is only logged, once.
+/// Whether PipeWire failed to allocate the agreed buffers (no buffer type both sides take).
+fn refused_buffers(why: &str) -> bool {
+    why.contains("alloc buffers")
+}
+
 fn follow_format(
     now: Option<VideoFormat>,
     seen: &mut VideoFormat,
@@ -609,9 +539,6 @@ fn follow_format(
     }
 }
 
-/// A screen or area on X11, read from the X server and encoded with x264 (see the module
-/// doc). Fails at once, with why, when the display can't be read or there's no encoder, so
-/// the capsule says so instead of writing a capture with no picture.
 fn record_x11(sampler: &Sampler) -> Result<Option<super::Movie>> {
     use crate::linux::x11::{Grabber, Rect};
     let area = (sampler.target.mode == CaptureMode::Region).then(|| {
@@ -742,8 +669,6 @@ fn start_encoding(
     software_encoding(format, out, path, unavailable)
 }
 
-/// x264 on the CPU, from frames copied out of the stream; `hardware` says why the GPU
-/// isn't encoding, when it was tried.
 fn software_encoding(
     format: &VideoFormat,
     out: (u32, u32),
@@ -784,8 +709,6 @@ fn load(encoding: &mut Encoding, frame: &Frame, format: &VideoFormat) -> Result<
                 None => error,
                 Some(why) => error.context(format!("hardware encoding is unavailable: {why}")),
             };
-            // A tiled GPU buffer's bytes aren't rows; the CPU must not read it as if they were,
-            // so the GPU copies it out as rows.
             if frame.dmabuf && format.modifier != pipewire::MODIFIER_LINEAR {
                 let reader = readback.get_or_insert_with(Box::default);
                 return reader.read(frame, format, pixels).map_err(|error| {
@@ -870,7 +793,6 @@ mod tests {
 
     #[test]
     fn a_fractionally_scaled_screen_keeps_its_logical_size() {
-        // 1.5 and 1.33: the overlay's whole-number scale (2) would give 1920x1080 and 1280x720.
         assert_eq!(
             logical_screen(Some((2560, 1440)), (3840, 2160)),
             Some((2560.0, 1440.0))
@@ -879,7 +801,6 @@ mod tests {
             logical_screen(Some((1920, 1080)), (2560, 1440)),
             Some((1920.0, 1080.0))
         );
-        // Nothing a scale could come from: unsaid, pixels, or another shape.
         assert_eq!(logical_screen(None, (3840, 2160)), None);
         assert_eq!(logical_screen(Some((3840, 2160)), (3840, 2160)), None);
         assert_eq!(logical_screen(Some((1440, 2560)), (3840, 2160)), None);
@@ -903,7 +824,6 @@ mod tests {
         let (mut seen, mut format) = (first, first);
         super::follow_format(Some(relaid), &mut seen, &mut format, true);
         assert_eq!(format, relaid);
-        // The GPU encoder keeps the layout it was opened for; a new size is never taken.
         let (mut seen, mut format) = (first, first);
         super::follow_format(Some(relaid), &mut seen, &mut format, false);
         assert_eq!((format, seen), (first, relaid));
@@ -920,6 +840,15 @@ mod tests {
     fn only_a_format_refusal_offers_tiled_buffers() {
         assert!(super::refused_formats("no more input formats"));
         assert!(!super::refused_formats("the screen stream ended"));
+    }
+
+    #[test]
+    fn only_a_buffer_allocation_failure_retries_shared_memory() {
+        assert!(super::refused_buffers(
+            "error alloc buffers: Invalid argument"
+        ));
+        assert!(!super::refused_buffers("no more input formats"));
+        assert!(!super::refused_buffers("the screen stream ended"));
     }
 
     #[test]

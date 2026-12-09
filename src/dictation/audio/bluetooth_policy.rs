@@ -1,8 +1,17 @@
 //! Bluetooth microphone lifecycle and media-aware teardown for macOS dictation.
 //!
-//! Opening a Bluetooth input switches the headset out of stereo A2DP into mono
-//! call audio: startup leaves it closed, paused or active media closes it at
-//! `0 s` before resuming, and a quiet room holds a `20 s` burst window.
+//! Opening a Bluetooth input on macOS switches the headset out of stereo A2DP
+//! into bidirectional hands-free call audio: `bluetoothd` claims paired AirPods
+//! L2CAP / DoAP / AACP channels exclusively in user space
+//! (`IOBluetoothDevice.openL2CAPChannelSync` is refused on system-owned PSMs,
+//! and CoreAudio exposes no macOS equivalent of iOS 26's
+//! `bluetoothHighQualityRecording`). By default startup leaves a Bluetooth
+//! input closed, paused or active media closes it at `0 s` before resuming, and
+//! a quiet room holds a `20 s` burst window. With **Labs › Keep Bluetooth
+//! microphone warm** (`labs.keep_bluetooth_mic_warm`) on, Hex keeps the
+//! Bluetooth input open across dictations so every utterance starts in `<100 ms`
+//! without profile switching or spatial recentering, at the cost of keeping
+//! headset audio quality active while open.
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -19,18 +28,42 @@ use crate::feedback;
 pub(super) const BLUETOOTH_BURST_WINDOW: Duration = Duration::from_secs(20);
 const OUTPUT_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
-#[derive(Default)]
 pub(super) struct BluetoothPolicy {
     deadline: Option<Instant>,
     last_output_check: Option<Instant>,
+    stereo_enabled: Option<bool>,
+    #[cfg(test)]
+    keep_warm: Option<bool>,
     #[cfg(test)]
     probe: Option<Arc<dyn Fn() -> Option<bool> + Send + Sync>>,
+}
+
+impl Default for BluetoothPolicy {
+    fn default() -> Self {
+        Self {
+            deadline: None,
+            last_output_check: None,
+            stereo_enabled: Some(crate::labs::airpods_stereo()),
+            #[cfg(test)]
+            keep_warm: None,
+            #[cfg(test)]
+            probe: None,
+        }
+    }
 }
 
 impl BluetoothPolicy {
     pub(super) fn clear(&mut self) {
         self.deadline = None;
         self.last_output_check = None;
+    }
+
+    pub(super) fn keeps_warm(&self) -> bool {
+        #[cfg(test)]
+        if let Some(keep_warm) = self.keep_warm {
+            return keep_warm;
+        }
+        crate::labs::keep_bluetooth_mic_warm()
     }
 
     pub(super) fn other_output_running(&mut self, now: Instant) -> bool {
@@ -70,6 +103,11 @@ impl BluetoothPolicy {
     }
 
     #[cfg(test)]
+    pub(super) fn set_keep_warm_for_test(&mut self, keep_warm: Option<bool>) {
+        self.keep_warm = keep_warm;
+    }
+
+    #[cfg(test)]
     pub(super) fn set_output_probe_for_test(
         &mut self,
         probe: impl Fn() -> Option<bool> + Send + Sync + 'static,
@@ -85,13 +123,33 @@ pub(super) fn open_initial_input(
     release_while_idle: bool,
     bluetooth_lookup: impl FnOnce(Option<&str>, Option<&str>) -> Option<String>,
 ) -> (RecoveringAudioInput, Option<String>) {
+    // The opener coordinates with the stereo worker before creating a stream.
+    let keep_bluetooth_warm = crate::labs::keep_bluetooth_mic_warm();
+    open_initial_input_with(
+        device_override,
+        selection_revision,
+        selected_device,
+        release_while_idle,
+        keep_bluetooth_warm,
+        bluetooth_lookup,
+    )
+}
+
+pub(super) fn open_initial_input_with(
+    device_override: Option<&str>,
+    selection_revision: u64,
+    selected_device: Option<&str>,
+    release_while_idle: bool,
+    keep_bluetooth_warm: bool,
+    bluetooth_lookup: impl FnOnce(Option<&str>, Option<&str>) -> Option<String>,
+) -> (RecoveringAudioInput, Option<String>) {
     if release_while_idle {
         return (
             RecoveringAudioInput::closed(device_override, selection_revision, selected_device),
             None,
         );
     }
-    if let Some(name) = bluetooth_lookup(device_override, selected_device) {
+    if !keep_bluetooth_warm && let Some(name) = bluetooth_lookup(device_override, selected_device) {
         let input = RecoveringAudioInput::closed_for_bluetooth(
             device_override,
             selection_revision,
@@ -105,10 +163,73 @@ pub(super) fn open_initial_input(
     )
 }
 
+#[cfg(target_os = "macos")]
+fn stereo_hfp_engaged(input: &RecoveringAudioInput) -> bool {
+    input
+        .device_uid()
+        .is_some_and(crate::audio::airpods_stereo::is_engaged_for_uid)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn stereo_hfp_engaged(_input: &RecoveringAudioInput) -> bool {
+    false
+}
+
 impl super::Owner {
+    pub(super) fn closes_for_bluetooth(&self) -> bool {
+        self.is_bluetooth() && !self.bluetooth_policy.keeps_warm()
+    }
+
+    /// Whether ending or cancelling a capture on a Bluetooth microphone must
+    /// sequence stream close / burst window before resuming paused media.
+    /// While Stereo HFP holds the headset, closing Hex's stream would not
+    /// return it to A2DP anyway, so keep the stop tone and skip the burst.
+    pub(super) fn teardowns_bluetooth(&self) -> bool {
+        if stereo_hfp_engaged(&self.input) {
+            return false;
+        }
+        self.is_bluetooth()
+            && (!self.bluetooth_policy.keeps_warm() || self.release_while_idle || self.away)
+    }
+
+    pub(super) fn on_open_failed(&mut self, error: &str) {
+        if !self.input.is_active() && (self.capture_sink_open() || !self.releases_while_idle()) {
+            self.input.back_off_open_failure(error);
+            self.state.recovering.store(true, Ordering::Release);
+        }
+        self.reconcile_input();
+    }
+
+    pub(super) fn after_selecting_microphone(&mut self, was_bluetooth: bool, device: Option<&str>) {
+        if was_bluetooth
+            && !self.release_while_idle
+            && !self.away
+            && self.input_idle()
+            && !self.input.is_active()
+        {
+            if !self.bluetooth_policy.keeps_warm()
+                && let Some(name) = crate::audio::bluetooth_idle_device(None, device)
+            {
+                *self
+                    .state
+                    .device_name
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = name;
+            } else {
+                self.input.request_open();
+            }
+        }
+    }
+
     fn bluetooth_idle_window(&self) -> Duration {
+        if self.away {
+            return Duration::ZERO;
+        }
         if !self.release_while_idle {
             return BLUETOOTH_BURST_WINDOW;
+        }
+        if self.bluetooth_policy.keeps_warm() {
+            return self.linger.configured_window().unwrap_or(Duration::ZERO);
         }
         self.linger
             .configured_window()
@@ -121,9 +242,10 @@ impl super::Owner {
         tail: Duration,
         reply: SyncSender<Finish>,
     ) {
+        crate::audio::airpods_stereo::note_dictation_activity();
         self.capture.limit_stream_to(at, tail);
         self.drain_through(at);
-        let bluetooth = self.is_bluetooth();
+        let bluetooth = self.teardowns_bluetooth();
         let announced = matches!(self.slot, super::CaptureSlot::Recording { .. })
             && !tail.is_zero()
             && self.capture.would_transcribe(at);
@@ -155,6 +277,7 @@ impl super::Owner {
             super::CaptureSlot::Recording { .. } => self.capture.finish_with_tail(at, tail),
             super::CaptureSlot::Idle => Finish::Discard,
         };
+        crate::audio::airpods_stereo::note_dictation_finished();
         self.leave();
         if bluetooth {
             self.teardown_bluetooth_environment(environment, announced);
@@ -184,7 +307,8 @@ impl super::Owner {
         let close_now = paused_media
             || self.away
             || window.is_zero()
-            || self.bluetooth_policy.other_output_running(now);
+            || (!self.bluetooth_policy.keeps_warm()
+                && self.bluetooth_policy.other_output_running(now));
         if !self.capture_sink_open() {
             if close_now {
                 self.linger.clear();
@@ -193,7 +317,11 @@ impl super::Owner {
                     self.close_input();
                 }
             } else if self.input.is_open() {
-                self.bluetooth_policy.arm(now, window);
+                if self.closes_for_bluetooth() {
+                    self.bluetooth_policy.arm(now, window);
+                } else {
+                    let _ = self.linger.may_close(now, false);
+                }
             }
         }
         match (environment, announced) {
@@ -205,22 +333,42 @@ impl super::Owner {
     }
 
     pub(super) fn reconcile_input_at(&mut self, now: Instant) {
+        let stereo = crate::labs::airpods_stereo();
+        if self.input_idle() {
+            let changed = self
+                .bluetooth_policy
+                .stereo_enabled
+                .replace(stereo)
+                .is_some_and(|previous| previous != stereo);
+            // Release the stream admission before changing profiles. An active
+            // dictation keeps its stream until its normal finish path.
+            if changed && self.is_bluetooth() && self.input.is_active() {
+                self.close_input();
+            }
+        }
+        let keep_bluetooth_warm = self.bluetooth_policy.keeps_warm();
         self.input
             .request_voice_isolation(crate::labs::voice_isolation(), self.input_idle());
-        if self.capture_sink_open() || (!self.is_bluetooth() && !self.release_while_idle) {
-            if self.release_while_idle {
+        if self.capture_sink_open()
+            || (!self.closes_for_bluetooth() && !self.release_while_idle && !self.away)
+        {
+            if self.release_while_idle || self.away {
                 self.linger.may_close(now, true);
             }
             self.bluetooth_policy.clear();
             if !self.input.is_active() {
-                self.input.request_recovery();
-                self.state.recovering.store(true, Ordering::Release);
+                if self.is_bluetooth() && keep_bluetooth_warm && !self.capture_sink_open() {
+                    self.input.request_open();
+                } else {
+                    self.input.request_recovery();
+                    self.state.recovering.store(true, Ordering::Release);
+                }
             }
             self.note_open();
             return;
         }
         let busy = !self.capture_idle();
-        if !self.is_bluetooth() {
+        if !self.closes_for_bluetooth() {
             if self.input.is_active() && ((self.away && !busy) || self.linger.may_close(now, busy))
             {
                 self.linger.clear();
@@ -231,7 +379,10 @@ impl super::Owner {
             self.bluetooth_policy.clear();
         } else if self.input.is_active() {
             let window = self.bluetooth_idle_window();
-            if self.away || self.bluetooth_policy.may_close_when_idle(now, window) {
+            if !self.input.is_open()
+                || self.away
+                || self.bluetooth_policy.may_close_when_idle(now, window)
+            {
                 self.linger.clear();
                 self.bluetooth_policy.clear();
                 self.close_input();

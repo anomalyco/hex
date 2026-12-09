@@ -99,8 +99,10 @@ impl Editor {
             (&mut self.prompt, old.prompt, next.prompt),
             (&mut self.deadline, old.deadline, next.deadline),
         ] {
-            if (!keep_drafts || field.text == before.text) && field.text != after.text {
-                *field = after;
+            // Saves trim, so a trailing space just typed isn't a change; a
+            // real one keeps the field's focus.
+            if (!keep_drafts || field.text == before.text) && field.text.trim() != after.text {
+                field.replace_text(after.text.clone());
             }
         }
         let values = |rows: &[(TextEdit, TextEdit)]| {
@@ -955,7 +957,7 @@ fn basics(
             Some(if ui.modes.focused_app_known {
                 tr("Switch when an app is frontmost")
             } else {
-                tr("Wayland doesn't report the frontmost app; these apply under X11")
+                tr("Wayland doesn't report the frontmost app. These apply under X11.")
             }),
             chips,
         ),
@@ -1083,7 +1085,7 @@ pub(super) fn application_picker(
                 .on_press(move |ui: &mut Ui| add_application(ui, name.clone()))
                 .child(match ui.modes.icon(&application.path) {
                     Some(icon) => application_icon("icon", &icon, ICON_SIZE),
-                    None => monogram(p, &application.name),
+                    None => monogram(p, &application.name, ICON_SIZE),
                 })
                 .child(
                     col()
@@ -1186,14 +1188,14 @@ pub(super) fn application_icon(key: impl Into<String>, icon: &rune::Pixels, size
 
 /// An app's initial on a tinted square, while its icon loads or when it has
 /// none.
-pub(super) fn monogram(p: Paint, name: &str) -> El {
+pub(super) fn monogram(p: Paint, name: &str, size: f32) -> El {
     let letter = name
         .chars()
         .find(|c| c.is_alphanumeric())
         .map_or("?".into(), |c| c.to_uppercase().to_string());
     row()
         .key("monogram")
-        .size(24.0, 24.0)
+        .size(size, size)
         .center()
         .radius(p.k.radius.sm)
         .fill(p.k.c.layer_03)
@@ -1529,6 +1531,23 @@ mod tests {
         assert_eq!(saved.name, "Draft");
         assert_eq!(saved.post_processing.prompt, "From CLI");
         assert_eq!(saved.post_processing.deadline_seconds, 17);
+    }
+
+    /// A draft's save trims what it saves; the field keeps its focus and the
+    /// trailing space just typed.
+    #[test]
+    fn a_draft_save_keeps_the_typing_in_its_field() {
+        let mut ui = Ui::with(settings(), super::super::Service::Fixture(Vec::new()));
+        ui.modes.select_in(&ui.settings, Selection::Custom(1));
+        ui.modes.editor.name.text = "Second ".into();
+        ui.modes.editor.prompt.text = "Keep it ".into();
+        ui.modes.editor.prompt.focused = true;
+        assert!(ui.flush_drafts());
+        let saved = &ui.settings.dictation_processing.modes[1];
+        assert_eq!(saved.post_processing.prompt, "Keep it");
+        assert_eq!(ui.modes.editor.name.text, "Second ");
+        assert_eq!(ui.modes.editor.prompt.text, "Keep it ");
+        assert!(ui.modes.editor.prompt.focused);
     }
 
     #[test]

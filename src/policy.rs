@@ -322,7 +322,7 @@ mod tests {
             .into_iter()
             .filter(|feature| feature.group() == Group::Meetings)
             .collect();
-        assert!(meetings_features.contains(&Feature::LiveChapters));
+        assert!(meetings_features.contains(&Feature::MeetingShortcut));
         assert!(meetings_features.contains(&Feature::MeetingAudioSource));
 
         let mut saved = AppSettings::default();
@@ -578,9 +578,12 @@ mod tests {
         let labs = Policy::default().with(Lock::Labs);
         assert_eq!(labs.setting_lock("labs.live_text"), Some(Lock::Labs));
         assert_eq!(labs.setting_lock("meetings.enabled"), None);
-        assert_eq!(labs.setting_lock("labs.live_chapters"), Some(Lock::Labs));
         assert_eq!(
-            meetings.setting_lock("labs.live_chapters"),
+            labs.setting_lock("labs.meeting_audio_source"),
+            Some(Lock::Labs)
+        );
+        assert_eq!(
+            meetings.setting_lock("labs.meeting_audio_source"),
             Some(Lock::Meetings)
         );
         assert_eq!(labs.setting_lock("pause_browser_media"), Some(Lock::Labs));

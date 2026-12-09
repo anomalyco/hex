@@ -2,13 +2,14 @@
 //! cards with the shortcuts in their place, Advanced options behind a
 //! disclosure, and recording shortcuts through the host.
 
+use crate::rune_ui::lists::row_button;
 use std::time::{Duration, Instant};
 
 use rune::{Edge, El, Key, KeyEvent, Transition, Tx, col, row, spacer, text};
 
 use super::controls::{
-    ButtonKind, Choice, DESCRIPTION, KEY_GAP, KeySize, METRICS, Paint, button, keycap, note,
-    pulsing_dot, section, setting_row, status_dot,
+    ButtonKind, Choice, DESCRIPTION, KEY_GAP, KeySize, METRICS, Paint, keycap, note, pulsing_dot,
+    section, setting_row, status_dot,
 };
 use super::host;
 use super::{Menu, Request, Service, ShortcutTarget, Ui};
@@ -514,8 +515,20 @@ pub(super) fn missing_microphone(ui: &Ui) -> Option<&str> {
     let listed = ui.microphones.as_ref().ok();
     ui.settings.microphone.as_deref().filter(|saved| {
         listed.is_some_and(|devices| {
-            !devices.names.is_empty() && !devices.names.iter().any(|name| name == saved)
+            !devices.names.is_empty()
+                && !devices.names.iter().any(|name| name == saved)
+                && !devices.also_opens.iter().any(|name| name == saved)
         })
+    })
+}
+
+/// A saved microphone that still opens though the list leaves it out (an
+/// ALSA name saved before Linux listed the sound server's microphones).
+fn unlisted_saved_microphone(ui: &Ui) -> Option<&str> {
+    let devices = ui.microphones.as_ref().ok()?;
+    ui.settings.microphone.as_deref().filter(|saved| {
+        !devices.names.iter().any(|name| name == saved)
+            && devices.also_opens.iter().any(|name| name == saved)
     })
 }
 
@@ -550,6 +563,14 @@ pub(super) fn microphone_choices(ui: &Ui) -> Vec<Choice> {
                 }),
             }
         }));
+    }
+    if let Some(saved) = unlisted_saved_microphone(ui) {
+        devices.push(Choice {
+            label: saved.to_owned(),
+            detail: None,
+            selected: true,
+            choose: Box::new(|ui: &mut Ui| ui.open = None),
+        });
     }
     if let Some(saved) = missing_microphone(ui) {
         devices.push(Choice {
@@ -638,7 +659,7 @@ pub(super) fn listener_card(ui: &Ui, p: Paint) -> (String, El) {
         });
     let action_label = if running { tr("Disable") } else { tr("Enable") };
     let action = if running {
-        button(
+        row_button(
             p,
             "toggle-listening",
             action_label,
@@ -646,7 +667,7 @@ pub(super) fn listener_card(ui: &Ui, p: Paint) -> (String, El) {
             |ui: &mut Ui, _| ui.send(Request::Desktop(DesktopAction::StopListening)),
         )
     } else {
-        button(
+        row_button(
             p,
             "toggle-listening",
             action_label,
@@ -790,7 +811,7 @@ fn gnome_shortcuts_row(ui: &Ui, p: Paint) -> El {
             "Adds dictation, paste last and Annotate to GNOME Settings › Keyboard › Custom Shortcuts with your shortcuts. GNOME runs them on the key press, so dictation toggles.",
         )
     };
-    let action = button(
+    let action = row_button(
         p,
         "gnome-shortcuts-control",
         if on {
@@ -845,7 +866,7 @@ pub(super) fn poll_input_sources(ui: &mut Ui, clock: f64) -> bool {
     }
     if ui.pane != super::Pane::General
         || !ui.live()
-        || !ui.window.as_ref().is_some_and(rune::AppHandle::is_visible)
+        || !ui.is_on_screen()
         || clock < ui.input_sources_listed_at + 2.0
     {
         return false;
@@ -875,7 +896,9 @@ pub(super) fn input_source_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
             let key = format!("input-source{index}");
             let model_key = format!("input-source-model{index}");
             let language_key = format!("input-source-language{index}");
-            super::speech_model::setting(
+            // No icon of its own: the name starts on the title rail, as the
+            // rows around it do.
+            super::controls::nested(super::speech_model::setting(
                 ui,
                 p,
                 super::speech_model::SpeechRow {
@@ -907,7 +930,7 @@ pub(super) fn input_source_rows(ui: &Ui, p: Paint, layer: &mut Vec<El>) -> Vec<E
                     });
                 },
                 layer,
-            )
+            ))
         })
         .collect()
 }
@@ -990,6 +1013,7 @@ pub(super) fn hotkey_key(target: ShortcutTarget) -> &'static str {
         ShortcutTarget::CaptureReplay => "capture-replay-hotkey",
         ShortcutTarget::SecondDictation => "second-dictation-hotkey",
         ShortcutTarget::ModelSwitch => "model-switch-hotkey",
+        ShortcutTarget::Meeting => "meeting-hotkey",
         // Settings keeps at most four rows, so every one has its own key.
         #[cfg(target_os = "macos")]
         ShortcutTarget::ExtraDictation(index) => EXTRA_HOTKEY_KEYS
@@ -1357,6 +1381,39 @@ mod erase_tests {
         assert!(!chord.is_bare_erase());
         record(&mut ui, ShortcutTarget::PasteLast, Ok(chord.clone()));
         assert_eq!(ui.settings.paste_last_hotkey, Some(chord));
+    }
+
+    #[test]
+    fn meeting_shortcut_requires_a_key_saves_and_clears_on_plain_erase() {
+        let mut ui = recording(ShortcutTarget::Meeting);
+        ui.settings.labs.meeting_shortcut = true;
+        record(
+            &mut ui,
+            ShortcutTarget::Meeting,
+            Ok(HotkeyBinding {
+                modifiers: HotkeyModifiers::control_option(),
+                key: None,
+            }),
+        );
+        assert_eq!(ui.settings.meetings.hotkey, None);
+
+        let chord = HotkeyBinding {
+            modifiers: HotkeyModifiers::control_option(),
+            key: Some(crate::app_settings::HotkeyKey {
+                code: 46,
+                label: "f12".into(),
+            }),
+        };
+        record(&mut ui, ShortcutTarget::Meeting, Ok(chord.clone()));
+        assert_eq!(ui.settings.meetings.hotkey, Some(chord));
+
+        begin_capture(&mut ui, ShortcutTarget::Meeting);
+        record(
+            &mut ui,
+            ShortcutTarget::Meeting,
+            Ok(erase(HotkeyModifiers::default())),
+        );
+        assert_eq!(ui.settings.meetings.hotkey, None);
     }
 }
 
