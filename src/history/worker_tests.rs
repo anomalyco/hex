@@ -309,3 +309,87 @@ fn pruning_cancels_queued_and_inflight_audio() {
         assert!(!recordings::path(&recordings::directory(&path), id).exists());
     }
 }
+
+#[test]
+fn open_shares_entries_with_disk_snapshot_until_mutated() {
+    let mut initial = store("cow-open");
+    let path = initial.path.clone();
+    let now = now_ms();
+    initial.record(draft("first", false), now).unwrap();
+    initial.record(draft("second", false), now + 1).unwrap();
+    drop(initial);
+
+    let mut reopened = HistoryStore::open(path, HistoryRetention::Forever, now + 2);
+    assert!(
+        Arc::ptr_eq(&reopened.entries, &reopened.disk_entries),
+        "loading should share one Arc between entries and disk_entries"
+    );
+    assert!(!reopened.prune(now + 3));
+    assert!(
+        Arc::ptr_eq(&reopened.entries, &reopened.disk_entries),
+        "no-op prune must not clone entries"
+    );
+    assert_eq!(reopened.delete_many(&[999]).unwrap(), 0);
+    assert!(
+        Arc::ptr_eq(&reopened.entries, &reopened.disk_entries),
+        "no-op delete_many must not clone entries"
+    );
+
+    reopened.defer_saves = true;
+    reopened.record(draft("third", false), now + 4).unwrap();
+    assert!(!Arc::ptr_eq(&reopened.entries, &reopened.disk_entries));
+    assert_eq!(reopened.disk_entries.len(), 2);
+    assert_eq!(reopened.entries.len(), 3);
+}
+
+#[test]
+fn open_async_loads_off_thread_and_blocks_early_callers_without_losing_entries() {
+    let base_now = now_ms();
+    let day_ms = 86_400_000_u64;
+    let mut seed = store("async-open");
+    let path = seed.path.clone();
+    seed.record(draft("expired", false), base_now.saturating_sub(2 * day_ms))
+        .unwrap();
+    let kept_id = seed
+        .record(draft("existing", false), base_now.saturating_sub(1_000))
+        .unwrap()
+        .unwrap();
+    drop(seed);
+
+    let (pause, hook) = Pause::new();
+    let history = History::open_async(
+        path.clone(),
+        HistoryRetention::Day,
+        PRUNE_INTERVAL,
+        move || {
+            hook();
+            base_now
+        },
+    );
+    pause.wait();
+
+    // Concurrent Paste Last / read and record join the in-flight load cleanly.
+    let reader_history = history.clone();
+    let reader = std::thread::spawn(move || reader_history.recent(5));
+    let writer_history = history.clone();
+    let writer = std::thread::spawn(move || writer_history.record(draft("fresh", false)).unwrap());
+
+    drop(pause);
+
+    let new_id = writer.join().unwrap().unwrap();
+    let seen = reader.join().unwrap();
+    assert!(
+        new_id > kept_id,
+        "new entry must not collide with loaded ids"
+    );
+    assert!(seen.iter().any(|entry| entry.final_text == "existing"));
+    assert!(seen.iter().all(|entry| entry.final_text != "expired"));
+
+    history.flush();
+    let saved = read_snapshot(&path).unwrap();
+    let texts: Vec<_> = saved
+        .iter()
+        .map(|entry| entry.final_text.as_str())
+        .collect();
+    assert_eq!(texts, ["existing", "fresh"]);
+}

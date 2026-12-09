@@ -18,7 +18,7 @@ impl Snapshot {
         Self {
             path: store.path.clone(),
             recordings: store.recordings.clone(),
-            entries: std::sync::Arc::new(store.entries.clone()),
+            entries: std::sync::Arc::clone(&store.entries),
             next_id: store.next_id,
             revision: store.revision,
             #[cfg(test)]
@@ -178,18 +178,19 @@ fn refresh_inner(store: &Mutex<HistoryStore>, merge_local: bool) {
             .max()
             .unwrap_or(1),
     );
+    let shared = std::sync::Arc::new(loaded.entries);
     if store.unsaved || store.prune_pending {
-        let entries = merge_entries(&store.disk_entries, &store.entries, &loaded.entries);
-        if entries != store.entries {
-            store.entries = entries;
+        let entries = merge_entries(&store.disk_entries, &store.entries, &shared);
+        if entries != *store.entries {
+            store.entries = std::sync::Arc::new(entries);
             store.cancel_recordings();
             store.touch();
         }
     } else {
-        store.entries = loaded.entries.clone();
+        store.entries = std::sync::Arc::clone(&shared);
         store.touch();
     }
-    store.disk_entries = std::sync::Arc::new(loaded.entries);
+    store.disk_entries = shared;
     store.file_state = current;
 }
 

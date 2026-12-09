@@ -180,14 +180,10 @@ impl super::History {
     /// The ordered output worker hands its only unretained text to the same
     /// owner Clear and retention use. No file read or write to recover it.
     pub(crate) fn recover_output(&self, last: LastDictation) {
-        self.store
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .recover_paste(last, super::now_ms());
+        self.lock_store().recover_paste(last, super::now_ms());
     }
 
     pub(crate) fn recovered_output(&self) -> Option<LastDictation> {
-        let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
-        store.recovered_paste(super::now_ms())
+        self.lock_store().recovered_paste(super::now_ms())
     }
 }
