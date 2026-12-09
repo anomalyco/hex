@@ -26,6 +26,11 @@ export const STYLE = `
 .vs__art { margin: 0 0 40px; overflow: hidden; border: 1px solid var(--edge); border-radius: 16px; background: #0c0c0e; }
 .vs__art img { display: block; width: 100%; height: auto; }
 .vs__vs { color: #5f6065; font-weight: 500; }
+/* The other product's name in a comparison's headline: a link to the next comparison that looks like the headline's own
+   text at rest. A thin line in the tone of "vs" fades in under it when the pointer is over it. */
+.intent .vs__next { color: inherit; cursor: pointer; text-decoration: underline transparent; text-decoration-thickness: 0.045em; text-underline-offset: 0.14em; transition: text-decoration-color 160ms ease; }
+.intent .vs__next:hover { text-decoration-color: #5f6065; }
+.intent .vs__next:focus-visible { border-radius: 0.08em; outline-offset: 0.08em; }
 .intent .actions { margin-top: 32px; }
 .compare { width: 100%; margin: 28px 0 0; border-collapse: separate; border-spacing: 0; table-layout: fixed; }
 .compare col.compare__label { width: 9.5rem; }

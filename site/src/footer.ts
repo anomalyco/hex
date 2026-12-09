@@ -30,6 +30,16 @@ const COMPARISONS: [label: string, href: string][] = [
   ["Hex vs Granola", "/vs-granola"],
 ]
 
+// The comparison after the one at `page` (its site path), in the footer's order, and round to the first after the
+// last: where the other product's name in a comparison page's headline goes (src/compare.ts). Nothing for a page that
+// is not in the list, or when it is the only one.
+export function nextComparison(page: string): { label: string; href: string } | undefined {
+  const at = COMPARISONS.findIndex(([, href]) => withBase(href) === page)
+  if (at < 0 || COMPARISONS.length < 2) return undefined
+  const [label, href] = COMPARISONS[(at + 1) % COMPARISONS.length]
+  return { label, href: withBase(href) }
+}
+
 function link([label, href]: [string, string], page: string | undefined): string {
   const target = href.startsWith("https://") ? href : withBase(href)
   const current = target === page ? ' aria-current="page"' : ""

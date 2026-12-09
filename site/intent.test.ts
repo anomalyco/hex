@@ -4,6 +4,7 @@
 import { expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { COMPARISONS, GRANOLA, renderComparison, SUPERWHISPER, WISPR_FLOW } from "./src/compare"
+import { nextComparison, siteFooter } from "./src/footer"
 import { LINUX_PATH, renderLinux } from "./src/linux"
 import { MAC_PATH, renderMac } from "./src/mac"
 import { renderWindows, WINDOWS_PATH } from "./src/windows"
@@ -57,7 +58,8 @@ test("each comparison is prerendered with its canonical, social tags, and a card
     expect(page).toContain(`<meta property="og:url" content="${url}">`)
     expect(page).toContain(`<meta property="og:image" content="${url}.png">`)
     expect(page).toContain('<meta name="twitter:card" content="summary_large_image">')
-    expect(page).toContain(`<h1 class="vs__title">Hex <span class="vs__vs">vs</span> ${comparison.name}</h1>`)
+    // (The name is a link to the next comparison: the test below.)
+    expect(text(page.match(/<h1 class="vs__title">.*?<\/h1>/s)?.[0] ?? "")).toBe(`Hex vs ${comparison.name}`)
     // Room for header art: none until a comparison sets it.
     expect(page).not.toContain("vs__art\"")
     expect(renderComparison({ ...comparison, art: { src: "/hex/vs.webp", alt: "Hex versus", width: 1440, height: 640 } }, ORIGIN)).toContain('<figure class="vs__art"><img src="/hex/vs.webp"')
@@ -163,6 +165,23 @@ test("the Meetings build adds the crawlable section, title, and FAQ to the showc
   expect(MEETINGS_QUESTIONS.length).toBe(5)
   expectFaqVisible(html)
   expect(() => finishMeetings("<html><head></head><body></body></html>", ORIGIN)).toThrow()
+})
+
+test("the other product's name in each comparison's headline links to the next comparison, and the last to the first", () => {
+  const order = [...siteFooter().matchAll(/<a href="(\/hex\/vs-[a-z-]+)">(Hex vs [^<]+)<\/a>/g)].map((m) => ({ href: m[1], label: m[2] }))
+  // The cycle is the footer's list, and every comparison page is in it.
+  expect(order.map((entry) => entry.href)).toEqual(COMPARISONS.map((comparison) => comparison.path))
+  COMPARISONS.forEach((comparison, i) => {
+    const next = order[(i + 1) % order.length]
+    expect(nextComparison(comparison.path)).toEqual(next)
+    const h1 = renderComparison(comparison, ORIGIN).match(/<h1[^>]*>(.*?)<\/h1>/s)?.[1] ?? ""
+    expect(h1).toBe(
+      `Hex <span class="vs__vs">vs</span> <a class="vs__next" href="${next.href}" title="Next comparison: ${next.label}" aria-label="${comparison.name}. Next comparison: ${next.label}">${comparison.name}</a>`,
+    )
+  })
+  expect(order.length).toBe(3)
+  expect(nextComparison("/hex/vs-granola")?.href).toBe("/hex/vs-wispr-flow")
+  expect(nextComparison("/hex/mac")).toBeUndefined()
 })
 
 const PAGES = ["/hex/mac", "/hex/windows", "/hex/linux", "/hex/vs-wispr-flow", "/hex/vs-superwhisper", "/hex/vs-granola"]
