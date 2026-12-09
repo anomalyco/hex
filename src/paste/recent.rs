@@ -116,9 +116,9 @@ impl Target {
     }
 }
 
-/// Labs › Paste Last picker (macOS): the picker, unified History, and the
-/// words a deliberate cancel keeps. Off, every one of those is exactly as it
-/// was before the lab.
+/// Labs › Paste Last picker (macOS): the picker and unified History. Off,
+/// both are exactly as they were before the lab; cancelled words have their
+/// own lab ([`crate::labs::keep_cancelled_words`]).
 pub(crate) fn enabled() -> bool {
     crate::labs::paste_last_picker()
 }

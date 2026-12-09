@@ -912,8 +912,10 @@ fn rows(ui: &Ui) -> Vec<Row> {
     rows.push(row(Feature::KeepRecordings, None));
     rows.push(row(Feature::CopyDictationAudio, None));
     // The picker is a Mac gesture and History; elsewhere neither exists.
+    // A cancelled dictation's words are the same Mac cancel path.
     if caps.os == super::platform::Os::Macos {
         rows.push(row(Feature::PasteLastPicker, None));
+        rows.push(row(Feature::KeepCancelledWords, None));
     }
     rows.push(row(Feature::OutputFixes, Some(&BOOK)));
     // The Modes editor's card carries its pane.
@@ -1137,6 +1139,7 @@ fn row_key(lab: Lab) -> &'static str {
         Feature::KeepRecordings => "lab-keep-recordings",
         Feature::CopyDictationAudio => "lab-copy-dictation-audio",
         Feature::PasteLastPicker => "lab-paste-last-picker",
+        Feature::KeepCancelledWords => "lab-keep-cancelled-words",
         Feature::Appearance => "lab-appearance",
         Feature::HideMenuBarIcon => "lab-hide-menu-bar-icon",
         Feature::PauseMenu => "lab-pause-menu",

@@ -322,7 +322,13 @@ pub fn listen(
             }
         }
         #[cfg(hex_capture)]
-        paste_lab.sync(crate::paste::recent::enabled());
+        {
+            let paste_picker = crate::labs::paste_last_picker();
+            paste_lab.sync(
+                paste_picker,
+                paste_picker || crate::labs::keep_cancelled_words(),
+            );
+        }
         let caps_lock_on = crate::labs::caps_lock_dictation();
         caps_lock.set_enabled(caps_lock_on);
         // Turning the lab off mid-capture cancels it, as unbinding the

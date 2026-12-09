@@ -171,6 +171,9 @@ impl Feature {
             Self::PasteLastPicker => {
                 "Tap Paste Last for the newest dictation or annotation, hold it to pick another, and see dictations, annotations, screenshots, and recordings together in History (macOS)"
             }
+            Self::KeepCancelledWords => {
+                "Keep what you said in History, labeled Cancelled, when you cancel a dictation instead of discarding it (macOS)"
+            }
             Self::ApiProcessing => {
                 "Let apps using Hex's local API ask for text with Global mode's replacements, corrections, rewriting, and transformations applied"
             }

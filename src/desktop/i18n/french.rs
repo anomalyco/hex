@@ -162,6 +162,8 @@ const TRANSLATIONS: &[(&str, &str)] = &[
     ("Copy recent dictations", "Copier les dictées récentes"),
     ("Paste Last picker", "Sélecteur Coller le dernier"),
     ("Tap Paste Last to paste the newest dictation or annotation. Hold it to pick another.", "Touchez Coller le dernier pour coller la dictée ou l’annotation la plus récente. Maintenez pour en choisir une autre."),
+    ("Keep cancelled words", "Conserver les mots annulés"),
+    ("A cancelled dictation keeps what you said in History, labeled Cancelled", "Une dictée annulée conserve ce que vous avez dit dans l’historique, marqué Annulé"),
     ("Copy one of your last five dictations from the menu bar, under Paste Last Dictation", "Copiez l'une de vos cinq dernières dictées depuis la barre des menus, sous Coller la dernière dictée"),
     ("Stop when the call ends", "Arrêter à la fin de l'appel"),
     ("Record your screen, draw on it, and talk over it", "Enregistrez votre écran, dessinez dessus et commentez à voix haute"),

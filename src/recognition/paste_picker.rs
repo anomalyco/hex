@@ -17,16 +17,19 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 
-/// Labs › Paste Last picker as the listener holds it: the picker and the
-/// cancel path's word writer exist only while the lab is on. `sync` runs on
-/// every listener pass, so the switch applies without a restart, and turning
-/// it off drops both (closing an open picker), leaving Paste Last and Cancel
-/// exactly as they are without the lab.
+/// Labs › Paste Last picker and Keep cancelled words as the listener holds
+/// them: the picker exists only while its lab is on, and the cancel path's
+/// word writer only while either lab asks for it. `sync` runs on every
+/// listener pass, so the switches apply without a restart, and turning them
+/// off drops them (closing an open picker), leaving Paste Last and Cancel
+/// exactly as they are without their labs.
 pub(super) struct Lab {
     history: Option<History>,
     engine: Option<Arc<TranscriptionEngine>>,
     picker: Option<Picker>,
     writer: Option<super::cancelled_words::Writer>,
+    /// Whether either lab wants cancelled words kept.
+    keep_cancelled: bool,
 }
 
 impl Lab {
@@ -36,15 +39,19 @@ impl Lab {
             engine,
             picker: None,
             writer: None,
+            keep_cancelled: false,
         }
     }
-    pub fn sync(&mut self, on: bool) {
-        if on {
+    pub fn sync(&mut self, picker_on: bool, keep_cancelled: bool) {
+        if picker_on {
             if self.picker.is_none() {
                 self.picker = Some(Picker::new(self.history.clone()));
             }
         } else {
             self.picker = None;
+        }
+        self.keep_cancelled = keep_cancelled;
+        if !keep_cancelled {
             self.writer = None;
         }
     }
@@ -54,9 +61,12 @@ impl Lab {
     pub fn picker(&mut self) -> Option<&mut Picker> {
         self.picker.as_mut()
     }
-    /// Started on the first deliberate cancel after the lab turns on.
+    /// Started on the first deliberate cancel after either lab turns on, and
+    /// never while both are off.
     pub fn writer(&mut self) -> Option<&super::cancelled_words::Writer> {
-        self.picker.as_ref()?;
+        if !self.keep_cancelled {
+            return None;
+        }
         if self.writer.is_none() {
             let history = self.history.clone()?;
             let engine = self.engine.clone()?;
@@ -274,7 +284,7 @@ mod tests {
         let held = OPTION_KEY_MASK | SHIFT_KEY_MASK;
         let at = |ms| CaptureInstant::from_nanos(ms * 1_000_000u64);
         let mut lab = Lab::new(None, None);
-        lab.sync(true);
+        lab.sync(true, false);
         let picker = lab.picker().unwrap();
         assert_eq!(picker.hold.press(binding, at(0), true), Effect::Wait);
         let up = key(v, false, held);
@@ -292,21 +302,34 @@ mod tests {
         let at = |ms| CaptureInstant::from_nanos(ms * 1_000_000u64);
         // Off at listener start: no picker, so Paste Last repastes.
         let mut lab = Lab::new(None, None);
-        lab.sync(false);
+        lab.sync(false, false);
         assert!(lab.picker().is_none() && lab.writer().is_none());
         // Turned on later: the next pass builds the picker, and a hold browses.
-        lab.sync(true);
+        lab.sync(true, false);
         let picker = lab.picker().expect("picker once the lab is on");
         assert_eq!(picker.hold.press(binding, at(0), true), Effect::Wait);
         assert_eq!(picker.hold.tick(at(400)), Effect::Browse);
         // Off again mid-hold: the picker and its pending hold are gone.
-        lab.sync(false);
+        lab.sync(false, false);
         assert!(lab.picker().is_none() && !lab.busy());
         // On once more: a fresh gesture, nothing left of the old hold.
-        lab.sync(true);
+        lab.sync(true, false);
         assert_eq!(
             lab.picker().unwrap().hold.press(binding, at(600), false),
             Effect::PasteLatest
         );
+    }
+
+    #[test]
+    fn keep_cancelled_words_turns_on_the_writer_without_the_picker() {
+        let mut lab = Lab::new(None, None);
+        lab.sync(false, true);
+        assert!(lab.picker().is_none());
+        assert!(
+            lab.keep_cancelled,
+            "only the cancel path's words are wanted"
+        );
+        lab.sync(false, false);
+        assert!(!lab.keep_cancelled, "both labs off drops the writer");
     }
 }

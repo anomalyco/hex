@@ -787,6 +787,17 @@
       "title": "Transcribe dropped audio"
     },
     {
+      "added": "2026-12-09",
+      "group": "history",
+      "groupTitle": "History",
+      "id": "keep-cancelled-words",
+      "oses": [
+        "macos"
+      ],
+      "summary": "A cancelled dictation keeps what you said in History, labeled Cancelled",
+      "title": "Keep cancelled words"
+    },
+    {
       "added": "2026-11-20",
       "group": "dictation",
       "groupTitle": "Dictation",
