@@ -799,6 +799,26 @@ impl TranscriptionEngine {
             .map_err(|_| eyre!("transcription engine stopped"))
     }
 
+    /// Runs `work` with the model on the engine thread and waits for its
+    /// result. Preparation proves a selection loads through the one thread
+    /// that owns the dictation model, so the listener's later reload finds
+    /// that model already active instead of loading it a second time.
+    #[cfg(target_os = "macos")]
+    pub fn run_and_wait<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&mut Model) -> R + Send + 'static,
+    ) -> Result<R> {
+        let (reply, receiver) = mpsc::sync_channel(1);
+        self.commands
+            .send(Command::Run(Box::new(move |model| {
+                let _ = reply.send(work(model));
+            })))
+            .map_err(|_| eyre!("transcription engine stopped"))?;
+        receiver
+            .recv()
+            .map_err(|_| eyre!("transcription engine stopped"))
+    }
+
     /// Runs `work` with the model unless a dictation request was sent first or
     /// a live stream is open, and returns `None` when one was. A request sent
     /// while `work` runs waits for it: transcribe.cpp cannot abort a Metal run.
@@ -3082,6 +3102,29 @@ mod tests {
                 .unwrap();
             assert_eq!(transcribed.text, "whole 5");
             assert_eq!(transcribed.source, Source::Offline);
+        }
+
+        /// Preparation proves a selection loads with this, so it must run the
+        /// work on the engine thread and report both success and failure.
+        #[test]
+        fn run_and_wait_reports_work_from_the_engine_thread() {
+            let engine = TranscriptionEngine::start(Model::default()).unwrap();
+            assert_eq!(
+                engine.run_and_wait(|model| model.model_id()).unwrap(),
+                None,
+                "no model is loaded yet"
+            );
+            assert_eq!(
+                engine
+                    .run_and_wait(|_| Err::<(), &'static str>("fixture load failed"))
+                    .unwrap(),
+                Err("fixture load failed")
+            );
+            assert_eq!(
+                engine.run_and_wait(|model| model.model_id()).unwrap(),
+                None,
+                "a failed load leaves the slot as it was"
+            );
         }
 
         fn claim_streaming_for_test(engine: &TranscriptionEngine) {
