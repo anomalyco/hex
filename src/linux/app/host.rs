@@ -5,6 +5,17 @@
 use super::*;
 use crate::desktop::process_exit::{PendingWork, arm_deadline, set_pending_work};
 
+impl LinuxDesktopHost {
+    /// Stops listening because Hex is quitting (a restart, an update, `hex
+    /// quit`), not because the person disabled it, so Hex's GNOME custom
+    /// shortcuts stay as they are: rewriting them on every restart can leave
+    /// GNOME's shortcut daemon holding a stale key (#3207, #3681).
+    pub(super) fn stop_for_quit(&mut self) {
+        self.quitting = true;
+        self.stop();
+    }
+}
+
 /// Sends the window's Quit without waiting. A full bounded queue means the
 /// window has not taken its earlier requests yet, so the host retries next
 /// turn; a closed queue can no longer run the window, so nothing is lost.
@@ -44,7 +55,7 @@ pub(super) fn run_host(
             if shutdown.load(Ordering::Acquire) && !stopping {
                 stopping = true;
                 linux_service::notify("STOPPING=1");
-                guard.stop();
+                guard.stop_for_quit();
                 guard.cancel_transcription_preparation();
             }
             guard.refresh();
