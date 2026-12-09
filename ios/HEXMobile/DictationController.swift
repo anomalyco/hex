@@ -788,10 +788,12 @@ final class DictationController {
                 guard let self, self.jobGeneration == captureGeneration, !Task.isCancelled else {
                     return
                 }
-                // The steps in-keyboard dictation runs too, plus Apple Intelligence's cleanup.
+                // The steps in-keyboard dictation runs too, plus Apple Intelligence's cleanup,
+                // in the language the transcript came out in.
+                let transcriptLanguage = await activeTranscriber.lastTranscriptLanguage ?? session.language
                 let pipeline = DictationPipeline(
                     preferences: session.preferences,
-                    language: session.language
+                    language: transcriptLanguage
                 )
                 let cleanupEngine = session.engine
                 let cleanupStyle = session.preferences.style
@@ -807,7 +809,7 @@ final class DictationController {
                         )
                     } : nil
                 ) { tagged in
-                    await self.cleanedTranscriptIfEnabled(tagged, session: session)
+                    await self.cleanedTranscriptIfEnabled(tagged, session: session, language: transcriptLanguage)
                 }
                 let translated = stages.translated
                 guard self.jobGeneration == captureGeneration, !Task.isCancelled else {
@@ -899,14 +901,15 @@ final class DictationController {
     /// The cleanup experiment's one pass, before formatting. Any failure keeps the raw text.
     private func cleanedTranscriptIfEnabled(
         _ rawText: String,
-        session: ActiveCaptureSession
+        session: ActiveCaptureSession,
+        language: String
     ) async -> String {
         guard session.usesCleanup,
               session.preferences.style != .verbatim,
               !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let cleaner,
               cleaner.isAvailable,
-              cleaner.supports(language: session.language) else {
+              cleaner.supports(language: language) else {
             return rawText
         }
         return await cleaner.clean(rawText) ?? rawText
