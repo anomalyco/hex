@@ -8,6 +8,8 @@
 //! rather than stored beside it.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use scrawl_capture::delivery::{self, Delivery};
@@ -42,8 +44,56 @@ pub(super) struct SavedRule {
 }
 
 /// How to take a send back once OpenCode accepted it.
+#[derive(Clone, Debug)]
 pub(super) struct Sent {
     pub(super) delivery_id: String,
+}
+
+/// A send's shared take-back state between `capture-route` (which decides to take it back)
+/// and `capture-deliver` (which settles it).
+///
+/// Undoing a send that is still in flight used to enqueue its `Undo` only once delivery
+/// finished, so picking another session first could queue `Deliver(M2)` ahead of
+/// `Undo(M1)` and steer the disown into the wrong session. The delivery thread now checks
+/// this handle the instant OpenCode accepts the send and takes it back right there, before
+/// it pulls the next request.
+#[derive(Debug, Default)]
+pub(super) struct SendCancel {
+    taken_back: AtomicBool,
+    undone: AtomicBool,
+    sent: Mutex<Option<Sent>>,
+}
+
+impl SendCancel {
+    /// Takes the send back: from here on it must not land in its session.
+    pub(super) fn take_back(&self) {
+        self.taken_back.store(true, Ordering::Release);
+    }
+
+    /// Whether the person took the send back while it was in flight.
+    pub(super) fn taken_back(&self) -> bool {
+        self.taken_back.load(Ordering::Acquire)
+    }
+
+    /// Whether the delivery thread (or the queued take-back request) already ran the undo.
+    /// Returns true when it had already.
+    pub(super) fn mark_undone(&self) -> bool {
+        self.undone.swap(true, Ordering::AcqRel)
+    }
+
+    /// Keeps OpenCode's undo handle as soon as the send is accepted, so a take-back queued
+    /// behind this delivery can run without waiting for `capture-route` to see it finish.
+    pub(super) fn remember(&self, sent: Sent) {
+        *lock_cancel(&self.sent) = Some(sent);
+    }
+
+    pub(super) fn take(&self) -> Option<Sent> {
+        lock_cancel(&self.sent).take()
+    }
+}
+
+fn lock_cancel<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 /// The countdown before a saved rule's send goes out.
@@ -131,9 +181,14 @@ pub(super) enum UndoPlan {
         to: String,
         sent: Sent,
     },
-    /// Send is currently in flight on `capture-deliver`: cancel/withdraw it as
-    /// soon as it completes.
-    InFlight { id: u64 },
+    /// Send is currently in flight on `capture-deliver`: take it back the moment OpenCode
+    /// accepts it, before the delivery thread pulls any later send.
+    InFlight {
+        id: u64,
+        session: String,
+        to: String,
+        cancel: Arc<SendCancel>,
+    },
     /// Delivered later by background retry with no undo handle: already
     /// transitioned to [`SendState::TooLate`].
     RetriedNoHandle,
@@ -227,6 +282,8 @@ pub(super) enum SendState {
         session: String,
         to: String,
         saved: Option<SavedRule>,
+        /// Shared with the delivery thread so an Undo can take it back in place.
+        cancel: Arc<SendCancel>,
     },
     /// OpenCode accepted the send (directly with an `undo` handle, or later
     /// via background retry with `undo: None`).
@@ -494,7 +551,21 @@ impl SendState {
     /// Begins taking back an in-flight, delivered, or queued send.
     pub(super) fn begin_undo(&mut self) -> UndoPlan {
         match std::mem::replace(self, Self::TakenBack) {
-            Self::Sending { id, .. } => UndoPlan::InFlight { id },
+            Self::Sending {
+                id,
+                session,
+                to,
+                cancel,
+                ..
+            } => {
+                cancel.take_back();
+                UndoPlan::InFlight {
+                    id,
+                    session,
+                    to,
+                    cancel,
+                }
+            }
             Self::Delivered {
                 session,
                 to,

@@ -41,7 +41,7 @@ pub use rule_match::{AutoSendBy, RuleMatch};
 #[cfg(test)]
 use send::{AUTH_REFUSED, FILES_UNSEEN, send_why};
 use send::{
-    Clock, DeliverOutcome, PickAction, SavedRule, SendState, Sent, UndoPlan, deliver,
+    Clock, DeliverOutcome, PickAction, SavedRule, SendCancel, SendState, Sent, UndoPlan, deliver,
     delivery_kind, describe, unreachable_why,
 };
 
@@ -54,8 +54,10 @@ const RETRY_EVERY: Duration = Duration::from_secs(15);
 /// How long taking back a send may wait on OpenCode.
 const UNDO_DEADLINE: Duration = Duration::from_secs(10);
 /// How long a rule's send waits for Undo before it goes. The capsule's
-/// Undo ring drains over this same time, from when the rule shows.
-pub const SEND_HOLD: Duration = Duration::from_millis(1500);
+/// Undo ring drains over this same time, from when the rule shows. Three
+/// seconds is deliberate: an auto-send must not fly past before the person
+/// can react.
+pub const SEND_HOLD: Duration = Duration::from_millis(3000);
 /// A held send resumes with at least this long left, so it never goes the
 /// instant the pointer leaves the capsule.
 const RESUME_LEFT: Duration = Duration::from_secs(1);
@@ -623,8 +625,9 @@ impl Worker {
                     rule_spec,
                     outcome,
                     elapsed_ms,
+                    cancelled,
                 } => self.finish_delivery(
-                    id, &bundle, &dest, by_hand, rule_spec, None, outcome, elapsed_ms,
+                    id, &bundle, &dest, by_hand, rule_spec, None, *outcome, elapsed_ms, cancelled,
                 ),
                 IoCompleted::Undone {
                     bundle,
@@ -812,8 +815,24 @@ impl Worker {
         let bundle = current.bundle.clone();
         let router = current.router.clone();
         match current.send.begin_undo() {
-            UndoPlan::InFlight { id } => {
+            UndoPlan::InFlight {
+                id,
+                session,
+                to,
+                cancel,
+            } => {
+                // Queued right here, ahead of any send a later pick enqueues, and settled on
+                // the delivery thread, so `Undo(M1)` can never run after `Deliver(M2)`.
                 self.cancelled_sends.insert(id);
+                if let Some(io) = &self.async_io {
+                    io.send(IoRequest::UndoInFlight {
+                        router,
+                        bundle,
+                        session,
+                        to,
+                        cancel,
+                    });
+                }
                 self.correct(jev::Action::Cancel, "dismiss", None);
                 true
             }
@@ -855,14 +874,19 @@ impl Worker {
     ) {
         let next_state = match undone {
             Ok(report) if report.undone != Undone::Unfinished => {
+                // `outcome` names how: withdrawn, reverted, disowned (it joined work already
+                // running, so a short follow-up replaced it), or gone (nothing has it).
                 tracing::info!(
                     bundle = %bundle_name(bundle),
-                    undone = report.undone.label(),
+                    outcome = report.undone.label(),
                     "capture send taken back"
                 );
                 match report.undone {
-                    Undone::Withdrawn | Undone::Reverted | Undone::Disowned => SendState::TakenBack,
-                    Undone::Gone | Undone::TooOld | Undone::Unfinished => SendState::TooLate {
+                    Undone::Withdrawn | Undone::Reverted | Undone::Disowned | Undone::Gone => {
+                        SendState::TakenBack
+                    }
+                    // Past the window, or a revert that couldn't be finished: it's still there.
+                    Undone::TooOld | Undone::Unfinished => SendState::TooLate {
                         session,
                         to,
                         retry_undo: None,
@@ -911,11 +935,13 @@ impl Worker {
         let bundle = current.bundle.clone();
         let app = current.app.clone();
         if let Some(io) = &self.async_io {
+            let cancel = Arc::new(SendCancel::default());
             current.send = SendState::Sending {
                 id: send_id,
                 session: dest.session.clone(),
                 to: dest.title.clone(),
                 saved: pre_saved,
+                cancel: Arc::clone(&cancel),
             };
             self.publish();
             io.send(IoRequest::Deliver {
@@ -927,6 +953,7 @@ impl Worker {
                 by_hand,
                 rule_spec,
                 forward: self.forward,
+                cancel,
             });
             return;
         }
@@ -935,13 +962,14 @@ impl Worker {
             session: dest.session.clone(),
             to: dest.title.clone(),
             saved: None,
+            cancel: Arc::new(SendCancel::default()),
         };
         self.publish();
         let started = Instant::now();
         let outcome = deliver(&router, &bundle, &dest, app, self.forward);
         let elapsed_ms = started.elapsed().as_millis() as u64;
         self.finish_delivery(
-            send_id, &bundle, &dest, by_hand, rule_spec, pre_saved, outcome, elapsed_ms,
+            send_id, &bundle, &dest, by_hand, rule_spec, pre_saved, outcome, elapsed_ms, None,
         );
     }
 
@@ -956,14 +984,11 @@ impl Worker {
         pre_saved: Option<SavedRule>,
         outcome: DeliverOutcome,
         elapsed_ms: u64,
+        // The undo `capture-deliver` already ran in place because this send was taken back
+        // while it was in flight.
+        cancelled: Option<anyhow::Result<scrawl_capture::UndoReport>>,
     ) {
         if self.cancelled_sends.remove(&send_id) {
-            let target_router = self
-                .current
-                .as_ref()
-                .filter(|c| c.bundle == bundle)
-                .map(|c| c.router.clone())
-                .unwrap_or_else(router);
             match outcome {
                 DeliverOutcome::Delivered {
                     session,
@@ -971,21 +996,20 @@ impl Worker {
                     undo: Some(sent),
                     ..
                 } => {
-                    if let Some(io) = &self.async_io {
-                        io.send(IoRequest::Undo {
-                            router: target_router,
-                            bundle: bundle.to_path_buf(),
-                            session,
-                            to,
-                            sent,
-                        });
-                    } else {
-                        let res = target_router.undo(&sent.delivery_id, UNDO_DEADLINE);
-                        self.finish_undo(bundle, session, to, sent, res);
+                    // An inline undo settles it now; otherwise the queued take-back runs on
+                    // `capture-deliver` and reports through `finish_undo` itself.
+                    if let Some(undone) = cancelled {
+                        self.finish_undo(bundle, session, to, sent, undone);
                     }
                 }
                 DeliverOutcome::Queued { .. } => {
                     let _ = std::fs::remove_file(bundle.join(delivery::PENDING));
+                    let target_router = self
+                        .current
+                        .as_ref()
+                        .filter(|c| c.bundle == bundle)
+                        .map(|c| c.router.clone())
+                        .unwrap_or_else(router);
                     if let Some(q) = target_router.dirs().retries.as_deref() {
                         delivery::annotations::forget(q, bundle);
                     }
@@ -2121,6 +2145,123 @@ mod tests {
                 settle(&mut worker);
                 assert!(worker.current.as_ref().unwrap().sent_session().is_none());
             }
+        }
+
+        #[test]
+        fn the_saved_rule_hold_is_three_seconds() {
+            assert_eq!(
+                SEND_HOLD,
+                Duration::from_millis(3000),
+                "an auto-send must leave time to react"
+            );
+        }
+
+        #[test]
+        fn undoing_an_in_flight_send_flags_it_for_the_delivery_thread() {
+            let cancel = Arc::new(SendCancel::default());
+            let mut send = SendState::Sending {
+                id: 7,
+                session: "ses_board".into(),
+                to: "BOARD".into(),
+                saved: None,
+                cancel: Arc::clone(&cancel),
+            };
+            let plan = send.begin_undo();
+            assert!(
+                matches!(plan, UndoPlan::InFlight { id: 7, .. }),
+                "an in-flight send is taken back where it is"
+            );
+            assert!(
+                cancel.taken_back(),
+                "capture-deliver must see it before pulling the next send"
+            );
+            assert!(matches!(send, SendState::TakenBack));
+        }
+
+        #[test]
+        fn a_send_opencode_says_is_gone_is_reported_taken_back() {
+            let outcomes = SharedOutcomes::default();
+            let mut worker = worker(outcomes.clone());
+            let bundle = written("com.brave.Browser");
+            lock(&outcomes).settle(bundle.clone(), CaptureEnd::Failed("test".into()));
+            let look = look_with(
+                RouteContext {
+                    front_bundle_id: Some("com.brave.Browser".into()),
+                    captured_bundle_id: Some("com.brave.Browser".into()),
+                    app_pid: None,
+                },
+                router_with(|_| {}),
+                senses(dev_tab),
+            )
+            .unwrap();
+            worker.written(bundle.clone(), look);
+            settle(&mut worker);
+            worker.current.as_mut().unwrap().send = SendState::TakenBack;
+            worker.finish_undo(
+                &bundle,
+                "ses_board".into(),
+                "BOARD".into(),
+                Sent {
+                    delivery_id: "dlv_gone".into(),
+                },
+                Ok(scrawl_capture::UndoReport {
+                    undone: Undone::Gone,
+                    session: Some("ses_board".into()),
+                    message_id: Some("msg_test".into()),
+                }),
+            );
+            let published = lock(&outcomes)
+                .last
+                .as_ref()
+                .and_then(|last| last.route.clone())
+                .and_then(|route| route.delivery);
+            assert_eq!(
+                published,
+                Some(RouteDelivery::TakenBack),
+                "gone means nothing has it, never \"already sent\""
+            );
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
+        }
+
+        #[test]
+        fn a_disowned_send_is_reported_taken_back() {
+            let outcomes = SharedOutcomes::default();
+            let mut worker = worker(outcomes.clone());
+            let bundle = written("com.brave.Browser");
+            lock(&outcomes).settle(bundle.clone(), CaptureEnd::Failed("test".into()));
+            let look = look_with(
+                RouteContext {
+                    front_bundle_id: Some("com.brave.Browser".into()),
+                    captured_bundle_id: Some("com.brave.Browser".into()),
+                    app_pid: None,
+                },
+                router_with(|_| {}),
+                senses(dev_tab),
+            )
+            .unwrap();
+            worker.written(bundle.clone(), look);
+            settle(&mut worker);
+            worker.current.as_mut().unwrap().send = SendState::TakenBack;
+            worker.finish_undo(
+                &bundle,
+                "ses_board".into(),
+                "BOARD".into(),
+                Sent {
+                    delivery_id: "dlv_disowned".into(),
+                },
+                Ok(scrawl_capture::UndoReport {
+                    undone: Undone::Disowned,
+                    session: Some("ses_board".into()),
+                    message_id: Some("msg_test".into()),
+                }),
+            );
+            let published = lock(&outcomes)
+                .last
+                .as_ref()
+                .and_then(|last| last.route.clone())
+                .and_then(|route| route.delivery);
+            assert_eq!(published, Some(RouteDelivery::TakenBack));
+            std::fs::remove_dir_all(bundle.parent().unwrap()).ok();
         }
 
         /// Both timings of the page read: already available at publication or
