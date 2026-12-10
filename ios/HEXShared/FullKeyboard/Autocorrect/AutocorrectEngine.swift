@@ -1124,6 +1124,8 @@ final class AutocorrectEngine {
             return addsCapitals ? nounCapitalised(for: token, typed: token) : nil
         }
 
+        // German ä/ö/ü typed as ae/oe/ue, the umlaut form a word (`umlautDigraphFix`).
+        if let umlauts = umlautDigraphFix(for: token) { return umlauts }
         // Spatial autocorrect, when on, decides alone: your taps, the word before, and a margin.
         if let decision = decoderDecision(for: token) {
             if let replacement = decision.replacement, mayOffer(replacement, replacing: token) {
