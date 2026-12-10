@@ -325,15 +325,17 @@ final class KeyboardViewController: UIInputViewController {
     private static let barHeight: CGFloat = 146
 
     /// On an iPad, iPadOS adds its shortcut bar (undo, redo, paste, and the app's own buttons)
-    /// to a custom keyboard. Mostly it sits above the keyboard, but some apps draw it over the
-    /// keyboard's top instead: in Notes on an iPad mini (iPadOS 26.6, TestFlight) its buttons
+    /// to a custom keyboard. It sits above the keyboard, but on iPadOS 26 some apps drew it over
+    /// the keyboard's top instead: in Notes on an iPad mini (iPadOS 26.6, TestFlight) its buttons
     /// reached about 40 pt down and covered the bar's top row and its language and style trays.
-    /// The keyboard can't tell which an app does, so on an iPad the bar keeps that strip clear.
+    /// The keyboard can't tell which an app does, so on iPadOS 26 the bar keeps that strip clear
+    /// (`KeyboardMetrics.padKeepsShortcutBarClear`); iPadOS 27 draws the bar above the keyboard.
     /// A floating keyboard is iPhone-wide and has no shortcut bar; before the first layout
     /// (no width yet) the keyboard is taken to be docked, as it mostly is.
     private var barTopInset: CGFloat {
         let width = view.bounds.width
-        return UIDevice.current.userInterfaceIdiom == .pad && (width == 0 || width >= 500) ? 44 : 0
+        let docked = width == 0 || width >= 500
+        return UIDevice.current.userInterfaceIdiom == .pad && docked && KeyboardMetrics.padKeepsShortcutBarClear ? 44 : 0
     }
 
     /// Keeps the dictation bar's top inset, and with it the keyboard's height, right for the

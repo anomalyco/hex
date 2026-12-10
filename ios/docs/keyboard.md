@@ -1101,8 +1101,14 @@ keeps every key whole and in place, and beyond that the keycaps and the gaps bet
 Dictating no longer grows the keyboard. On the iPhone Duo (`KeyboardPosture`,
 model `iPhone19,4`) iOS sets third-party keyboards in an inset platter with a band
 of its own above them, so the strip has no gap there, and the keys follow Apple's
-for each screen: 56 pt rows folded, 59.7 pt unfolded and turned, 51.7 pt unfolded
-upright, starting as far in from the screen's side as Apple's. Folded, the cover
+for each screen: 56 pt rows folded, 63.7 pt unfolded upright (49.6 pt keycaps on 14.1 pt
+gaps) and 55.1 pt unfolded and turned (41.7 pt on 13.4 pt), starting as far in from the
+screen's side as Apple's. The unfolded rows are Apple's, from #3683's screenshots beside
+its keyboard on a Duo (iOS 27.3): 637, 701, 764.7 and 828.3 pt down the 951 pt screen, and
+441.3, 496.7, 551.7 and 606.7 on the 669 pt one. Hex drew 59.7 and 51.7 pt rows, a row 3.3
+and 4 pt short, its keyboard 17 and 7 pt shorter with every row under Apple's. Row 4 stands
+3.3 pt (upright) and 4 pt (turned) above where iOS ends Hex's view, so the rows land on
+Apple's lines counted up from the bottom. Folded, the cover
 screen was measured beside Apple's keyboard on a Duo: its keycaps start 18.5 pt in
 (54.5 px of 1375 at 2.95 px per point), and row 4 stands on row 3's columns: 123
 from the edge to a gap before z, the globe on z (without it, space starts there),
@@ -1298,8 +1304,8 @@ key. Apple's split follows its own Split Keyboard preference, which a keyboard e
 can't read, so Hex splits whenever the Duo is in that posture (the iOS 27.2 simulator
 has Apple's off until `KeyboardShouldSplitInDefaultContext` is set). Settings › Labs ›
 Join the keyboard when unfolded (off by default, `experiments.joinKeyboardWhenUnfolded`,
-App Group) draws one joined keyboard there instead: unfoldedWide's own 39 pt rows on a
-51.7 pt row pitch, 19 pt in from the keyboard's own side as unfoldedTall's keys sit
+App Group) draws one joined keyboard there instead: unfoldedWide's own 41.7 pt rows on
+a 55.1 pt row pitch, 19 pt in from the keyboard's own side as unfoldedTall's keys sit
 from its screen's, with the iPhone's portrait bottom row (123 and the globe to z's
 right edge, the emoji key on x's column when the globe shows, space after them,
 return from m). Off, nothing changes.
@@ -1358,12 +1364,17 @@ the 11- and 13-inch's tab, caps lock and extra keys are a later step), counted f
 screen's bottom, where iPadOS leaves 20 pt empty under a third-party keyboard (3 pt under
 Apple's). Which way up comes from the keyboard's width against the screen, not the size
 classes, which an iPad keeps regular either way. Above the rows the strip is Apple's 44 pt
-bar with the words centred, and above it 44 pt stay clear, as the dictation bar keeps them:
-iPadOS always adds its own 55 pt bar above a docked keyboard (undo, redo, paste; empty in
-Windowed Apps), and in some apps it draws that bar over the keyboard's top instead (Notes on
-an iPad mini, iPadOS 26.6, TestFlight). So Hex is taller than Apple's (353 against 282 pt
-on the mini and 11-inch upright). Docked, the labels keep their upright sizes turned, and
-keys show no balloons, as Apple's don't.
+bar with the words centred, and above it 44 pt stay clear on iPadOS 26 only, as the
+dictation bar keeps them: iPadOS always adds its own 55 pt bar above a docked keyboard
+(undo, redo, paste; empty in Windowed Apps), and on iPadOS 26 some apps draw that bar over
+the keyboard's top instead (Notes on an iPad mini, iPadOS 26.6, TestFlight), so Hex kept the
+room clear there. iPadOS 27 draws the bar above the keyboard: Safari on an 11-inch iPad Pro
+(iPadOS 27.2.1, #3744) put it in the platter's own band and Hex's 44 pt sat empty, on top of
+its empty strip and the gap under it, which is the "very high empty space above the keys"
+the issue reports. So KeyboardMetrics.padKeepsShortcutBarClear keeps the room on 26 and drops
+it on 27, where Hex is Apple's height: the rows are counted up from the view's bottom, so
+every key stays exactly where it was and only the space above the strip goes. Docked, the
+labels keep their upright sizes turned, and keys show no balloons, as Apple's don't.
 Floating (iPadOS makes every keyboard 320 pt wide, with no bar above and its own globe and
 dictation band below), Hex is Apple's floating keyboard: 26 × 38.25 pt keys on a 54.3 pt
 pitch, 35.5 pt shift and delete, 123, space and return on row 3's columns, and the strip
