@@ -117,6 +117,7 @@ impl Feature {
             Self::MeetingTags => "Meeting tags",
             Self::HorizonTyping => "Type into Omnissa Horizon",
             Self::VocabularySpellings => "Misheard as for every model",
+            Self::SoundAlikeVocabulary => "Sound-alike vocabulary",
         }
     }
 
@@ -442,6 +443,9 @@ impl Feature {
             }
             Self::VocabularySpellings => {
                 "Models that take no vocabulary, like Cohere Transcribe 2, GigaAM and Apple Speech, write your terms in place of their Misheard as spellings"
+            }
+            Self::SoundAlikeVocabulary => {
+                "Spell names and split words from your Vocabulary your way when a transcript writes them another way that sounds the same"
             }
         }
     }

@@ -592,6 +592,15 @@ impl OfflineGgufSession {
                 if correct_spellings {
                     crate::dictation::vocabulary::correct_sounds_like(&mut transcript);
                 }
+                if kind.takes_vocabulary() {
+                    // Labs › Sound-alike vocabulary, for every model.
+                    let language = transcript
+                        .language
+                        .clone()
+                        .or_else(|| options.language.clone())
+                        .unwrap_or_default();
+                    crate::dictation::vocabulary::correct_sound_alikes(&mut transcript, &language);
+                }
                 transcript
             },
         );

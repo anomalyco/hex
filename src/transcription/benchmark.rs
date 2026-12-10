@@ -190,7 +190,13 @@ fn term_count(text: &str, term: &str) -> usize {
     count
 }
 
-pub fn run(manifest_path: &Path, warmups: usize, runs: usize, backend: Backend) -> Result<()> {
+pub fn run(
+    manifest_path: &Path,
+    warmups: usize,
+    runs: usize,
+    backend: Backend,
+    bias: bool,
+) -> Result<()> {
     if warmups == 0 {
         bail!("benchmark requires at least one warmup run");
     }
@@ -203,6 +209,21 @@ pub fn run(manifest_path: &Path, warmups: usize, runs: usize, backend: Backend) 
         .wrap_err_with(|| format!("could not parse {}", manifest_path.display()))?;
     validate_manifest(&manifest)?;
     let vocabulary = manifest.vocabulary;
+    if bias {
+        // The run hears with the scoring vocabulary, as a saved list would be
+        // heard; without `--bias` it hears with none.
+        let entries: Vec<_> = vocabulary
+            .iter()
+            .map(|term| crate::dictation::vocabulary::VocabularyEntry {
+                term: term.clone(),
+                sounds_like: Vec::new(),
+            })
+            .collect();
+        crate::dictation::vocabulary::apply(
+            &entries,
+            crate::dictation::vocabulary::VocabularyBoost::Normal,
+        );
+    }
     let root = manifest_path.parent().unwrap_or_else(|| Path::new("."));
     let clips = manifest
         .clips
@@ -228,6 +249,7 @@ pub fn run(manifest_path: &Path, warmups: usize, runs: usize, backend: Backend) 
             "warmups": warmups,
             "runs": runs,
             "scoring_vocabulary": vocabulary,
+            "bias": bias,
         }),
     )?;
 

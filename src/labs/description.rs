@@ -330,6 +330,9 @@ impl Feature {
             Self::VocabularySpellings => {
                 "After a whole-clip run of a model that takes no vocabulary (Cohere Transcribe 2 and 2 Nano, GigaAM, SenseVoice, Granite CTC, or Apple Speech on a Mac), replace each Misheard as spelling in your Vocabulary with its term, matching whole words and ignoring case, as Whisper and Qwen3-ASR runs already do. These models take no prompt or term list, so a name without a Misheard as spelling still comes out as the model hears it, live text is left as heard, and Vocabulary boost Off turns the replacement off. Off, these models ignore the vocabulary as before"
             }
+            Self::SoundAlikeVocabulary => {
+                "After a whole-clip run of any model, write a Vocabulary term where the transcript spelled it another way: a name the model capitalized mid-sentence that is spelled the same once accents and interchangeable spellings are evened out (Zofie as Žofie, Stacy as Stacey), or in English sounds the same and is at most two letters away (Jeff as Geoff), and a compound such as OpenCode, TypeGPU or kubectl split into two or three words (hive mind as HiveMind, cube cuttle as kubectl). Words in URLs, paths and identifiers, words another term spells, and words two terms fit equally are left as heard. Text can't hear the audio, so a lowercase ordinary word is never changed. Vocabulary boost Off turns it off, and live text is left as heard"
+            }
         }
     }
 }

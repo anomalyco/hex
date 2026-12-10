@@ -174,6 +174,16 @@ pub(crate) fn for_capture<R>(terms: &[String], work: impl FnOnce() -> R) -> R {
 /// Saved terms come first; unique screen terms follow. Each model applies its
 /// own term and character budget after this model-independent merge.
 fn transcription_entries() -> Vec<VocabularyEntry> {
+    let shared = saved_transcription_entries();
+    if !DICTATING.with(Cell::get) {
+        return shared;
+    }
+    SCREEN_TERMS.with(|terms| prioritize_screen(&shared, &terms.borrow()))
+}
+
+/// The saved list, after a dictation's focused mode's own terms: what
+/// [`transcription_entries`] hears with before screen terms join it.
+fn saved_transcription_entries() -> Vec<VocabularyEntry> {
     let shared = entries();
     if !DICTATING.with(Cell::get) {
         return shared;
@@ -193,7 +203,7 @@ fn transcription_entries() -> Vec<VocabularyEntry> {
     };
     #[cfg(not(target_os = "macos"))]
     let _ = focused;
-    SCREEN_TERMS.with(|terms| prioritize_screen(&shared, &terms.borrow()))
+    shared
 }
 
 /// Saved and mode vocabulary owns the first slots. Screen terms use only
@@ -493,6 +503,84 @@ pub(crate) fn correct_spellings_only(
         return;
     };
     correct_hex(transcript, &corrections);
+}
+
+/// Labs › Sound-alike vocabulary: the saved and mode terms (never screen
+/// terms, which nobody chose) a whole-clip transcript's names and split
+/// compounds are spelled as. `None` while the lab or the boost is off or the
+/// list is empty.
+fn sound_alike_terms() -> Option<Vec<String>> {
+    if !crate::labs::sound_alike_vocabulary()
+        || VocabularyBoost::from_index(BOOST.load(Ordering::Relaxed)) == VocabularyBoost::Off
+    {
+        return None;
+    }
+    let terms: Vec<String> = saved_transcription_entries()
+        .into_iter()
+        .map(|entry| entry.term)
+        .collect();
+    (!terms.is_empty()).then_some(terms)
+}
+
+/// Writes the vocabulary's spelling of each name and split compound a
+/// whole-clip transcript spelled another way ([`crate::dictation::sound_alike`]),
+/// after its model's own biasing and "sounds like" spellings. The text and
+/// its segments are corrected in context; each timed word alone, so it only
+/// takes a same-spelling name and keeps its times.
+pub(crate) fn correct_sound_alikes(transcript: &mut transcribe_cpp::Transcript, language: &str) {
+    let Some(terms) = sound_alike_terms() else {
+        return;
+    };
+    let terms: Vec<&str> = terms.iter().map(String::as_str).collect();
+    sound_alike_texts(
+        &terms,
+        language,
+        &mut transcript.text,
+        transcript
+            .segments
+            .iter_mut()
+            .map(|segment| &mut segment.text),
+        transcript.words.iter_mut().map(|word| &mut word.text),
+    );
+}
+
+/// [`correct_sound_alikes`] for an Apple Speech transcript.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn correct_sound_alikes_in(
+    transcript: &mut crate::transcription::transcript::Transcript,
+    language: &str,
+) {
+    let Some(terms) = sound_alike_terms() else {
+        return;
+    };
+    let terms: Vec<&str> = terms.iter().map(String::as_str).collect();
+    sound_alike_texts(
+        &terms,
+        language,
+        &mut transcript.text,
+        transcript
+            .segments
+            .iter_mut()
+            .map(|segment| &mut segment.text),
+        transcript.words.iter_mut().map(|word| &mut word.text),
+    );
+}
+
+fn sound_alike_texts<'a>(
+    terms: &[&str],
+    language: &str,
+    text: &mut String,
+    segments: impl Iterator<Item = &'a mut String>,
+    words: impl Iterator<Item = &'a mut String>,
+) {
+    use crate::dictation::sound_alike::apply;
+    *text = apply(terms, text, language);
+    for segment in segments {
+        *segment = apply(terms, segment, language);
+    }
+    for word in words {
+        *word = apply(terms, word, language);
+    }
 }
 
 fn correct_hex(

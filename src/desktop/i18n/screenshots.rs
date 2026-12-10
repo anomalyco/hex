@@ -63,6 +63,7 @@ pub(super) fn entries(
             super::window_refresh::FRENCH,
             super::horizon_typing::FRENCH,
             super::vocabulary_spellings::FRENCH,
+            super::sound_alike_vocabulary::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -104,6 +105,7 @@ pub(super) fn entries(
             super::window_refresh::PORTUGUESE,
             super::horizon_typing::PORTUGUESE,
             super::vocabulary_spellings::PORTUGUESE,
+            super::sound_alike_vocabulary::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -145,6 +147,7 @@ pub(super) fn entries(
             super::window_refresh::RUSSIAN,
             super::horizon_typing::RUSSIAN,
             super::vocabulary_spellings::RUSSIAN,
+            super::sound_alike_vocabulary::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -186,6 +189,7 @@ pub(super) fn entries(
             super::window_refresh::HUNGARIAN,
             super::horizon_typing::HUNGARIAN,
             super::vocabulary_spellings::HUNGARIAN,
+            super::sound_alike_vocabulary::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -227,6 +231,7 @@ pub(super) fn entries(
             super::window_refresh::TURKISH,
             super::horizon_typing::TURKISH,
             super::vocabulary_spellings::TURKISH,
+            super::sound_alike_vocabulary::TURKISH,
         ],
     };
 

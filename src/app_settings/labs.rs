@@ -368,6 +368,10 @@ pub struct LabsSettings {
     /// every model). Also read from the key this lab first shipped under.
     #[serde(alias = "cohere_spellings")]
     pub vocabulary_spellings: bool,
+    /// After a whole-clip run, names and split compounds a transcript spelled
+    /// another way take their Vocabulary spelling (Labs › Sound-alike
+    /// vocabulary).
+    pub sound_alike_vocabulary: bool,
     /// `hex annotate inspect`, `zoom`, `frames`, and `skill` read a capture
     /// bundle for a coding agent (Labs › Agent tools for captures).
     pub annotate_agent_tools: bool,
@@ -666,6 +670,7 @@ impl Default for LabsSettings {
             vocabulary_files: false,
             vocabulary_menu: false,
             vocabulary_spellings: false,
+            sound_alike_vocabulary: false,
             annotate_agent_tools: false,
             annotate_agent_install: false,
             annotate_shortcut_pastes: false,

@@ -80,6 +80,11 @@ pub(super) enum Command {
         /// Full-corpus measured passes.
         #[arg(long, default_value_t = 7)]
         runs: usize,
+        /// Hear with the manifest's scoring vocabulary (Parakeet's bias, the
+        /// "sounds like" and sound-alike passes) at Normal boost, instead of
+        /// none.
+        #[arg(long)]
+        bias: bool,
     },
 }
 

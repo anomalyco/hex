@@ -1132,6 +1132,19 @@
       ],
       "summary": "Models that take no vocabulary, like Cohere Transcribe 2, GigaAM and Apple Speech, write your terms in place of their Misheard as spellings",
       "title": "Misheard as for every model"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "sound-alike-vocabulary",
+      "oses": [
+        "macos",
+        "windows",
+        "linux"
+      ],
+      "summary": "Spell names and split words from your Vocabulary your way when a transcript writes them another way that sounds the same",
+      "title": "Sound-alike vocabulary"
     }
   ]
 }
