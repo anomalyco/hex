@@ -1114,7 +1114,7 @@ mod tests {
                 .finish_with(
                     Some(stream),
                     vec![0.1; 160],
-                    Box::new(|_, _| Ok(String::new())),
+                    Box::new(|_, _| Ok(String::new().into())),
                 )
                 .expect("finish queued");
             let id = match commands.try_recv() {

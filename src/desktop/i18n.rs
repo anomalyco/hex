@@ -21,6 +21,7 @@ mod calls;
 mod chinese_output;
 mod classic_indicator;
 mod cleanup;
+mod cleanup_language;
 mod clipboard_phrase;
 mod clock;
 mod cohere_v2;
@@ -493,6 +494,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(history_actions::TRANSLATIONS)
         .chain(start_in_menu_bar::TRANSLATIONS)
         .chain(speaker_diarization::TRANSLATIONS)
+        .chain(cleanup_language::TRANSLATIONS)
 }
 
 #[cfg(test)]

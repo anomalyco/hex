@@ -322,6 +322,7 @@ pub(crate) fn run(
                 };
                 let mut context = job.context.finish();
                 context.transcription_model = transcribed.model;
+                context.heard_language = transcribed.language;
                 output_settings.deliver(
                     text,
                     target,

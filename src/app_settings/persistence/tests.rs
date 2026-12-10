@@ -151,6 +151,8 @@ fn a_retired_playground_switch_loads_cleanly_without_backup() {
         br#"{"labs":{"failure_notices":false,"confirm_long_cancels":true,"meeting_indicator_display":true,"calendar_bulk_select":false}}"#.as_slice(),
         br#"{"labs":{"paste_last_picker":true,"keep_cancelled_words":false}}"#.as_slice(),
         br#"{"labs":{"paste_last_picker":false}}"#.as_slice(),
+        // A development build's switch that never shipped.
+        br#"{"labs":{"clean_up_on_auto":true}}"#.as_slice(),
     ] {
         let file = SettingsFile::new(raw);
         let (settings, issue) = AppSettings::load_checked_from(&file.path).unwrap();

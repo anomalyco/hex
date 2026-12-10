@@ -15,7 +15,7 @@ use crate::transcription::models::{
     AUTO_LANGUAGE, ModelDefinition, ModelRuntime, TranscriptionSelection,
 };
 use crate::transcription::stream_tuning::{StreamCache, StreamMenus, StreamTuning};
-use crate::transcription::transcript::TimestampLevel;
+use crate::transcription::transcript::{Heard, TimestampLevel};
 
 /// 8 s of audio reaches every stream window shape a dictation can use (the
 /// left context grows to 5.6 s), so the GPU driver compiles those kernels
@@ -651,7 +651,7 @@ impl OfflineGgufSession {
         samples: &[f32],
         options: &transcribe_cpp::RunOptions,
         max_audio_samples: Option<usize>,
-    ) -> Result<String> {
+    ) -> Result<Heard> {
         let (audio, _) = self.whisper_audio(samples);
         let samples = audio.as_ref();
         let Some(max_samples) =
@@ -659,10 +659,11 @@ impl OfflineGgufSession {
         else {
             return self
                 .run(samples, options)
-                .map(|transcript| transcript.text)
+                .map(|transcript| Heard::new(transcript.text, transcript.language))
                 .wrap_err("transcription failed");
         };
         let mut output = Vec::new();
+        let mut languages = Vec::new();
         for range in chunk_ranges(samples, max_samples) {
             let samples = &samples[range];
             if job_cancel().is_some_and(|cancel| cancel.is_cancelled()) {
@@ -681,11 +682,17 @@ impl OfflineGgufSession {
             let text = transcript.text.trim();
             if !text.is_empty() {
                 output.push(text.to_string());
+                languages.push(transcript.language);
             }
         }
-        Ok(crate::transcription::cjk_spacing::tidy(
-            &crate::transcription::cjk_spacing::join_pieces(output.iter().map(String::as_str)),
-        ))
+        Ok(Heard {
+            text: crate::transcription::cjk_spacing::tidy(
+                &crate::transcription::cjk_spacing::join_pieces(output.iter().map(String::as_str)),
+            ),
+            language: crate::transcription::transcript::agreed_language(
+                languages.iter().map(Option::as_deref),
+            ),
+        })
     }
 
     /// [`Self::transcribe_chunked`] with the model's own segment and word

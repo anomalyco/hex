@@ -55,7 +55,7 @@ pub fn transcribe_with_words(
                 .map_err(|error| format!("{error:#}"))?;
             let text = result.text.clone();
             let _ = send.send(result);
-            Ok(text)
+            Ok(text.into())
         });
         let pending = engine
             .upgrade()

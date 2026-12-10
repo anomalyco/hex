@@ -304,6 +304,16 @@ impl ModelDefinition {
         }
     }
 
+    /// Whether a run with no language asked for reports the language the
+    /// model heard, so Clean up what I say can run on its Auto dictations
+    /// heard as English. Whisper, Qwen3-ASR, and SenseVoice do; Parakeet
+    /// (with the models built on it), Cohere Transcribe 1 and 2, GigaAM,
+    /// Granite, and Apple Speech detect the language without saying which.
+    pub fn reports_language(&self) -> bool {
+        self.architecture()
+            .is_some_and(super::readiness::reports_language_for_architecture)
+    }
+
     pub fn download_bytes(&self) -> Option<u64> {
         match &self.runtime {
             ModelRuntime::Gguf(artifact) => Some(artifact.bytes),

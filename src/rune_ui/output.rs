@@ -11,9 +11,9 @@ use rune_kit::{Button, ButtonVariant, TextInput};
 
 use super::controls::{
     ButtonKind, CardRow, Choice, DESCRIPTION, METRICS, Paint, PushSize, button, card, folding,
-    icon_toggle_row, nested, note, page, raised, select_sized, setting_row, status_dot, toggle_row,
+    nested, note, page, raised, select_sized, setting_row, status_dot, toggle_row,
 };
-use super::icons::{ERASER, MIC};
+use super::icons::MIC;
 use super::lists::{STEP_BADGE, Tone, lead_mark, step_badge, tone_tag};
 use super::modes::{application_icon, monogram};
 use super::settings::toggle_menu;
@@ -22,6 +22,7 @@ use crate::app_settings::DictationMode;
 use crate::desktop::i18n::{tr, tr_fill};
 use crate::dictation::text_replacements::ReplacementSet;
 
+mod cleanup;
 mod examples;
 
 /// The narrowest the agent card's lead (spark and copy) gets before its
@@ -209,7 +210,7 @@ pub(super) fn pane(ui: &Ui, p: Paint, reduced: bool, layer: &mut Vec<El>) -> El 
     if ui.settings.labs.dictation_style {
         content = content.child(dictation_style(ui, p, layer));
     }
-    content = content.child(clean_up_what_i_say(ui, p));
+    content = content.child(cleanup::clean_up_what_i_say(ui, p));
     if super::general::chinese::shown(ui) {
         content = content.child(chinese_spacing(ui, p));
     }
@@ -392,49 +393,6 @@ fn every_dictation(ui: &Ui, p: Paint, mode: &DictationMode) -> El {
     )
 }
 
-/// On-device English cleanup tagger: removes disfluencies and formats spoken
-/// numbers, emails, and links; anyone who wants verbatim output can switch it
-/// off here.
-///
-/// The tagger reads only English, and "auto" says nothing about the
-/// language, so a multilingual model left on Detect skips it. The row says
-/// so rather than reading on over words it leaves as heard, whichever
-/// language is on Detect (the dictation's, a mode's, or a keyboard
-/// layout's): paused when nothing is English, else skipped on Detect (#3767).
-fn clean_up_what_i_say(ui: &Ui, p: Paint) -> El {
-    let on = ui.settings.clean_up_what_i_say;
-    let english = crate::app_settings::any_english_configured(&ui.settings);
-    let detect = on && crate::app_settings::any_detect_configured(&ui.settings);
-    let description = if detect && !english {
-        tr("Paused: dictation language is Detect")
-    } else if detect {
-        tr("Skipped when the dictation language is Detect")
-    } else {
-        tr("Removes ums and repeats, and writes numbers, emails, and links as text")
-    };
-    labeled(
-        p,
-        "clean-up-output",
-        tr("Cleanup"),
-        tr("English only"),
-        vec![
-            icon_toggle_row(
-                p,
-                "clean-up-what-i-say",
-                &ERASER,
-                tr("Clean up what I say"),
-                description,
-                ui.settings.clean_up_what_i_say,
-                |ui: &mut Ui| {
-                    let on = !ui.settings.clean_up_what_i_say;
-                    ui.update(|settings| settings.clean_up_what_i_say = on);
-                },
-            )
-            .into(),
-        ],
-    )
-}
-
 /// Space between Chinese characters and English words or numbers, shown in
 /// Output while Chinese or Cantonese is the dictation language.
 fn chinese_spacing(ui: &Ui, p: Paint) -> El {
@@ -524,7 +482,13 @@ fn without_processing(ui: &Ui, p: Paint) -> El {
 }
 
 /// A section label with a faint hint at its end, over a card.
-fn labeled(p: Paint, key: &str, title: &str, hint: &str, rows: Vec<CardRow>) -> El {
+fn labeled<'a>(
+    p: Paint,
+    key: &str,
+    title: &str,
+    hint: impl Into<Option<&'a str>>,
+    rows: Vec<CardRow>,
+) -> El {
     col()
         .key(key)
         .gap(METRICS.label_gap)
@@ -534,7 +498,10 @@ fn labeled(p: Paint, key: &str, title: &str, hint: &str, rows: Vec<CardRow>) -> 
                 .gap(8.0)
                 .center_y()
                 .child(p.section_label(title).grow(1.0))
-                .child(text(hint).key("hint").font(p.k.ty.small).color(p.faint())),
+                .children(
+                    hint.into()
+                        .map(|hint| text(hint).key("hint").font(p.k.ty.small).color(p.faint())),
+                ),
         )
         .child(card(p, "card", rows))
 }

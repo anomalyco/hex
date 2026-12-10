@@ -64,6 +64,7 @@ impl Worker {
             mut texts,
             spans,
             selection,
+            ..
         } = prefix;
         let mut tail_start = finish.sealed_end;
         let selection = selection.ok_or("the chunks' model selection was not kept")?;
@@ -92,7 +93,7 @@ impl Worker {
             let Some(held_model) = held(model, &selection) else {
                 return Err("the speech model changed during capture".into());
             };
-            let text = crate::dictation::vocabulary::for_capture(&finish.screen_terms, || {
+            let heard = crate::dictation::vocabulary::for_capture(&finish.screen_terms, || {
                 crate::transcription::gguf_session::with_job_cancel(cancel, || {
                     transcribe_dictation_chunk(held_model, samples)
                 })
@@ -100,7 +101,7 @@ impl Worker {
             if cancel.is_cancelled() {
                 return Err("transcription was abandoned".into());
             }
-            texts[window.start] = drop_silence_phrase(unheard, text).trim().to_string();
+            texts[window.start] = drop_silence_phrase(unheard, heard.text).trim().to_string();
             for text in &mut texts[window.start + 1..window.end] {
                 text.clear();
             }
