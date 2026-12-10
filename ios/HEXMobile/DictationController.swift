@@ -169,6 +169,11 @@ final class DictationController {
     /// (`SpeechModelUnavailable.lineBesideOffer`).
     var languageOfferLine: String?
     private let languageSettings: LanguageSettings
+    /// The App Group switches that pick Hex's engine (`EngineSettings.current`), read again
+    /// whenever Hex comes to the front.
+    @ObservationIgnored let engineSettings: () -> EngineSettings
+    /// `engineSettings` as the engine now dictating was picked with, nil before any.
+    @ObservationIgnored var preparedEngineSettings: EngineSettings?
     var modelPreparation = ModelPreparationProgress(
         fractionCompleted: 0,
         detail: String(localized: "Checking the speech model")
@@ -215,7 +220,8 @@ final class DictationController {
         learnedDictationCorrections: (@MainActor (String?) -> [DictationCorrection])? = nil,
         languageSettings: LanguageSettings = LanguageSettings(),
         multilingualDownload: ParakeetUltraDownload? = nil,
-        downloadNetwork: SpeechModelDownloadNetwork? = nil
+        downloadNetwork: SpeechModelDownloadNetwork? = nil,
+        engineSettings: @escaping () -> EngineSettings = { EngineSettings.current() }
     ) {
         // Before anything reads them: Parakeet's files live in the App Group now.
         SpeechModelStore.moveLegacyDownloads()
@@ -248,6 +254,7 @@ final class DictationController {
         self.fileManager = fileManager
         self.now = now
         self.languageSettings = languageSettings
+        self.engineSettings = engineSettings
         self.dictationLanguage = languageSettings.dictationLanguage
         self.followedKeyboardLanguage = languageSettings.keyboardDictationLanguage()
         resolvedBridge.reviewWarmDurationForKeyboardDictation()
