@@ -9,13 +9,14 @@ import java.util.Locale
 internal enum class Style { Polished, Casual, Notes, Verbatim }
 /** A keyboard layout's language: its keys, accents and typing model. Dictation languages are
  * [DictationLanguage]; a language can be dictated without a layout of its own, and a layout can have keys
- * without a typing model of its own yet ([hasModel] false): Русский's ЙЦУКЕН and Magyar's QWERTZ type their
- * letters as tapped. العربية is Labs › Keyboard › Arabic layout ([labs], off): its keys type as tapped too,
+ * without a typing model of its own yet ([hasModel] false): Русский's ЙЦУКЕН, Magyar's QWERTZ and Svenska's
+ * QWERTY type their letters as tapped. العربية is Labs › Keyboard › Arabic layout ([labs], off): its keys type as tapped too,
  * as iPhone Hex's Arabic does. */
 internal enum class Spoken(val code: String, val label: String, val hasModel: Boolean = true, val labs: Boolean = false) {
     English("en", "English"), Spanish("es", "Español"), German("de", "Deutsch"), Norwegian("no", "Norsk"),
     French("fr", "Français"), Italian("it", "Italiano"), Portuguese("pt", "Português"),
     Russian("ru", "Русский", hasModel = false), Hungarian("hu", "Magyar", hasModel = false),
+    Swedish("sv", "Svenska", hasModel = false),
     // Apple's Arabic keyboard's rows and holds, as iPhone Hex draws them (iOS KeyboardLanguage.swift, #2433):
     // Arabic writes without capitals, so shift types the same letters, and its digits are Eastern Arabic.
     Arabic("ar", "العربية", hasModel = false, labs = true);
@@ -44,8 +45,10 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
     // model is Brazil's, with Portugal's spellings among its real words (benchmark/typing/README.md).
     Portuguese("pt", "Português", Spoken.Portuguese),
     // Polish has no layout of its own yet: its letters are held on the English keys. Russian has its ЙЦУКЕН
-    // keys and Hungarian its QWERTZ, but neither has a typing model yet, so their letters type as tapped.
-    Polish("pl", "Polski", null), Russian("ru", "Русский", Spoken.Russian), Hungarian("hu", "Magyar", Spoken.Hungarian);
+    // keys, Hungarian its QWERTZ and Swedish its QWERTY, but none of them has a typing model yet, so their
+    // letters type as tapped.
+    Polish("pl", "Polski", null), Russian("ru", "Русский", Spoken.Russian), Hungarian("hu", "Magyar", Spoken.Hungarian),
+    Swedish("sv", "Svenska", Spoken.Swedish);
 
     companion object {
         fun matching(code: String?): DictationLanguage? = when (code) {
@@ -60,7 +63,7 @@ internal enum class DictationLanguage(val code: String, val label: String, val l
         /** Labs › Automatic listens for the language: the languages Automatic chooses among, at most three. Its own
          * language ([keyboard], [automatic]'s) comes first and is kept unless the speech is clearly another; then the
          * phone's other languages Hex dictates, in the phone's order; then the last one picked by hand ([picked]). Bokmål
-         * and Nynorsk are one ([matching]); Danish and Swedish, which Hex doesn't dictate, never count. */
+         * and Nynorsk are one ([matching]); Danish, which Hex doesn't dictate, never counts. */
         fun candidates(keyboard: DictationLanguage, system: List<String>, picked: DictationLanguage?): List<DictationLanguage> =
             (listOf(keyboard) + system.mapNotNull(::matching) + listOfNotNull(picked)).distinct().take(3)
         /** Labs › Keyboard › Recent languages first: how many hand-picked languages lead the Hex menu's Language page. */
