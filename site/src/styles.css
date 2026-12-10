@@ -1701,11 +1701,13 @@ button.download:hover {
   justify-self: start;
 }
 
-/* The key's middle is on the middle of the x-height band, 0.093em under the
-   middle of the line box. Its clear space is --gap a side: the column gap
-   (0.103em) and this margin make it. */
+/* The key stands on the words' middle: its cap's middle is on the middle between the capitals' top and the
+   baseline, and then 2.5 % of the cap's height higher (a square that is centred on capitals by measure looks low).
+   That is 0.006em under the middle of the line box. Only the key moves: `top` on a relative box leaves the line,
+   the words and the gaps where they are. Its clear space is --gap a side: the column gap (0.103em) and this
+   margin make it. */
 .hero__line .keycap {
-  top: calc(var(--f) * 0.093);
+  top: calc(var(--f) * 0.006);
   grid-column: 2;
   grid-row: 1;
   margin: 0 calc(var(--f) * (var(--gap) - 0.103));
