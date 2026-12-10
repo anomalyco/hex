@@ -797,6 +797,8 @@ fn rows(ui: &Ui) -> Vec<Row> {
             rows.push(row(Feature::RecentDictations, None));
             // macOS's status item hides itself while nothing records.
             rows.push(row(Feature::HideMenuBarIcon, None));
+            // A launch that is set up leaves the window closed (macOS).
+            rows.push(row(Feature::StartInMenuBar, None));
             // macOS's status item offers Pause Hex while its keyboard
             // listener stays up.
             rows.push(row(Feature::PauseMenu, None));

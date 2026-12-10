@@ -550,6 +550,17 @@
       "title": "Hide menu bar icon"
     },
     {
+      "added": "2026-12-10",
+      "group": "dictation",
+      "groupTitle": "Dictation",
+      "id": "start-in-menu-bar",
+      "oses": [
+        "macos"
+      ],
+      "summary": "Hex starts with its window closed and opens it only from the menu bar icon, even with the Dock icon shown",
+      "title": "Start in the menu bar"
+    },
+    {
       "added": "2026-11-03",
       "group": "output",
       "groupTitle": "Output",

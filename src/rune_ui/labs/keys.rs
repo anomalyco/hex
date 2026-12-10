@@ -62,6 +62,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::KeepCancelledWords => "lab-keep-cancelled-words",
         Feature::Appearance => "lab-appearance",
         Feature::HideMenuBarIcon => "lab-hide-menu-bar-icon",
+        Feature::StartInMenuBar => "lab-start-in-menu-bar",
         Feature::PauseMenu => "lab-pause-menu",
         Feature::CalendarMenu => "lab-calendar-menu",
         Feature::CapsLockDictation => "lab-caps-lock-dictation",

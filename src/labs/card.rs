@@ -55,6 +55,7 @@ impl Feature {
             Self::KeepRecordings => "Keep recordings",
             Self::Appearance => "Appearance",
             Self::HideMenuBarIcon => "Hide menu bar icon",
+            Self::StartInMenuBar => "Start in the menu bar",
             Self::GnomeClipboardRestore => "Restore clipboard on GNOME",
             Self::TypedText => "Transform typed text",
             Self::NotchIndicator => "Notch indicator",
@@ -262,6 +263,9 @@ impl Feature {
             Self::Appearance => "Use light or dark for the main window instead of the system's",
             Self::HideMenuBarIcon => {
                 "Hide Hex's icon from the menu bar. Shortcuts keep working. Open Hex again from Finder or Spotlight for Settings."
+            }
+            Self::StartInMenuBar => {
+                "Hex starts with its window closed and opens it only from the menu bar icon, even with the Dock icon shown"
             }
             Self::GnomeClipboardRestore => {
                 "Put back what you copied before a dictation, through XWayland. Works only while XWayland is already running"

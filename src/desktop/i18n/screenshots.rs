@@ -69,6 +69,7 @@ pub(super) fn entries(
             super::sound_alike_vocabulary::FRENCH,
             super::shortcut_picks_mode::FRENCH,
             super::history_actions::FRENCH,
+            super::start_in_menu_bar::FRENCH,
         ],
         Language::Portuguese => &[
             PORTUGUESE,
@@ -116,6 +117,7 @@ pub(super) fn entries(
             super::sound_alike_vocabulary::PORTUGUESE,
             super::shortcut_picks_mode::PORTUGUESE,
             super::history_actions::PORTUGUESE,
+            super::start_in_menu_bar::PORTUGUESE,
         ],
         Language::Russian => &[
             RUSSIAN,
@@ -163,6 +165,7 @@ pub(super) fn entries(
             super::sound_alike_vocabulary::RUSSIAN,
             super::shortcut_picks_mode::RUSSIAN,
             super::history_actions::RUSSIAN,
+            super::start_in_menu_bar::RUSSIAN,
         ],
         Language::Hungarian => &[
             HUNGARIAN,
@@ -210,6 +213,7 @@ pub(super) fn entries(
             super::sound_alike_vocabulary::HUNGARIAN,
             super::shortcut_picks_mode::HUNGARIAN,
             super::history_actions::HUNGARIAN,
+            super::start_in_menu_bar::HUNGARIAN,
         ],
         Language::Turkish => &[
             TURKISH,
@@ -257,6 +261,7 @@ pub(super) fn entries(
             super::sound_alike_vocabulary::TURKISH,
             super::shortcut_picks_mode::TURKISH,
             super::history_actions::TURKISH,
+            super::start_in_menu_bar::TURKISH,
         ],
     };
 

@@ -66,6 +66,7 @@ fn login_item_launch_starts_without_the_window() {
                     let ready = setup_ready && onboarding_completed && status_item_available;
                     let launch = LaunchWindow::decide(
                         false,
+                        false,
                         show_dock_icon,
                         setup_ready,
                         onboarding_completed,
@@ -79,6 +80,7 @@ fn login_item_launch_starts_without_the_window() {
                     );
                     let hidden = LaunchWindow::decide(
                         true,
+                        false,
                         show_dock_icon,
                         setup_ready,
                         onboarding_completed,
@@ -92,6 +94,31 @@ fn login_item_launch_starts_without_the_window() {
                 }
             }
         }
+    }
+}
+
+/// Labs > Start in the menu bar keeps a set-up launch windowless even with
+/// the Dock icon shown, and still opens the window before setup and the
+/// first-run tour, where there is nothing else to open Hex from.
+#[test]
+fn start_in_menu_bar_keeps_a_set_up_launch_windowless() {
+    for show_dock_icon in [false, true] {
+        let quiet = LaunchWindow::decide(false, true, show_dock_icon, true, true, true);
+        assert_eq!(quiet, LaunchWindow::Quiet);
+        assert!(!quiet.opens(true));
+        assert!(!quiet.opens(false));
+        assert_eq!(
+            LaunchWindow::decide(false, true, show_dock_icon, false, true, true),
+            LaunchWindow::Open
+        );
+        assert_eq!(
+            LaunchWindow::decide(false, true, show_dock_icon, true, false, true),
+            LaunchWindow::Open
+        );
+        assert_eq!(
+            LaunchWindow::decide(false, true, show_dock_icon, true, true, false),
+            LaunchWindow::Open
+        );
     }
 }
 

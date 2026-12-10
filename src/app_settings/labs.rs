@@ -253,6 +253,9 @@ pub struct LabsSettings {
     /// as a file on the clipboard; it stores no audio itself.
     pub copy_dictation_audio: bool,
     pub hide_menu_bar_icon: bool,
+    /// A manual launch leaves the window closed even with the Dock icon
+    /// shown; the menu bar icon opens it (Labs > Start in the menu bar).
+    pub start_in_menu_bar: bool,
     /// A Caps Lock press starts and stops dictation, and its light follows
     /// Hex's recording and processing (macOS).
     pub caps_lock_dictation: bool,
@@ -686,6 +689,7 @@ impl Default for LabsSettings {
             keep_recordings: false,
             copy_dictation_audio: false,
             hide_menu_bar_icon: false,
+            start_in_menu_bar: false,
             caps_lock_dictation: false,
             caps_lock_light: CapsLockLight::Steady,
             middle_mouse_dictation: false,

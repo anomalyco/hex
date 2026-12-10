@@ -141,6 +141,9 @@ impl Feature {
             Self::HideMenuBarIcon => {
                 "Hide Hex's menu bar icon; shortcuts keep working, and opening Hex again shows Settings"
             }
+            Self::StartInMenuBar => {
+                "Open Hex's window only from the menu bar icon: a launch, from the Finder or at login, keeps the window closed even with the Dock icon shown. Setup and the first-run tour still open it (macOS)"
+            }
             Self::GnomeClipboardRestore => {
                 "Put the previous clipboard back after a paste on GNOME Wayland, through the XWayland clipboard while XWayland is running"
             }

@@ -61,6 +61,7 @@ mod shortcut_picks_mode;
 mod signature;
 mod sound_alike_vocabulary;
 mod speaker_names;
+mod start_in_menu_bar;
 mod strings;
 mod style;
 mod text_language;
@@ -485,6 +486,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(sound_alike_vocabulary::TRANSLATIONS)
         .chain(shortcut_picks_mode::TRANSLATIONS)
         .chain(history_actions::TRANSLATIONS)
+        .chain(start_in_menu_bar::TRANSLATIONS)
 }
 
 #[cfg(test)]

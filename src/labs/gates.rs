@@ -411,6 +411,13 @@ pub fn hide_menu_bar_icon() -> bool {
     feature_on(Feature::HideMenuBarIcon)
 }
 
+/// A launch leaves the window closed even with the Dock icon shown; the
+/// menu bar icon opens it (macOS; read once, at launch).
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub fn start_in_menu_bar() -> bool {
+    feature_on(Feature::StartInMenuBar)
+}
+
 /// At either visible indicator position, the HUD grows out of the notch on
 /// a screen that has one (macOS; read each time the HUD is placed).
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
