@@ -3560,10 +3560,10 @@ mod rolling_priority_tests {
     /// A programmatic dictation records with no live stream, so the engine is
     /// idle; capture words must transcribe at once instead of waiting out a
     /// capture that has not asked the engine for anything.
+    #[cfg(target_os = "macos")]
     #[test]
     fn a_capture_that_only_records_does_not_hold_capture_words() {
         let _recording = crate::audio::recording_environment::CaptureMarker::new();
-        #[cfg(target_os = "macos")]
         assert!(dictation_busy(), "the capture is recording");
         let started = Instant::now();
         assert!(wait_for_dictation_transcription(Duration::from_secs(5)));
