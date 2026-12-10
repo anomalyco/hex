@@ -1082,7 +1082,7 @@
       "oses": [
         "macos"
       ],
-      "summary": "`hex dictation start --mic <name>` records that dictation from the microphone named. Your saved microphone stays.",
+      "summary": "hex dictation start --mic <name> records that dictation from the microphone named. Your saved microphone stays.",
       "title": "Pick the microphone from the CLI"
     },
     {

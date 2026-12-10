@@ -436,7 +436,7 @@ impl Feature {
                 "Keep a Bluetooth headset's microphone open between dictations so recording starts right away. Headset audio stays in call quality while it's open."
             }
             Self::DictationMic => {
-                "`hex dictation start --mic <name>` records that dictation from the microphone named. Your saved microphone stays."
+                "hex dictation start --mic <name> records that dictation from the microphone named. Your saved microphone stays."
             }
             Self::AirPodsDirectCapture => {
                 "Use your AirPods microphone directly over Bluetooth without switching headphones into call-quality audio."
