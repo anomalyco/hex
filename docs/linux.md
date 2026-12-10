@@ -32,6 +32,21 @@ elsewhere (KDE, GNOME). Shortcuts are general: the desktop's GlobalShortcuts por
 your desktop's own keybindings running `hex` commands (see
 [Shortcuts](#shortcuts)).
 
+With **Labs › Compositor shortcuts** on (`labs.compositor_shortcuts`, off by
+default), a Wayland compositor that advertises `xx_hotkey_manager_v1`
+(wayland-protocols' experimental `xx-hotkey-v1`; Hyprland 0.57 and newer)
+binds the shortcuts instead of the portal: Hex asks for exactly the keys
+Settings records, each as an unshifted keysym plus the modifiers, and the
+compositor answers `bound` or `denied` and then sends presses and releases.
+Settings shows a bound key as granted and a denied or revoked one as not
+granted; the compositor's reason goes to the log. The bindings live only as
+long as the listener's own Wayland connection, so stopping Hex releases every
+key and nothing is written to the compositor's config. Escape and mouse
+buttons stay unbound, as on the portal. Without the protocol, or with the lab
+off, the portal path above runs unchanged. Settings › Labs lists the card only
+where the compositor offers the protocol (or while it is on). The `xx-`
+namespace is experimental and will likely be renamed when it is stabilised.
+
 With **Labs › Live typing** on (`labs.live_typing`, off by default), a hotkey
 dictation's provisional words are an underlined input-method preedit in the
 focused text field and the final text is committed through

@@ -18,6 +18,7 @@
 //! [`keymap`] reads and resolves the keymap; a chord never mixes the two.
 
 mod keymap;
+pub(crate) use keymap::readable as wayland_readable;
 
 use std::collections::HashMap;
 use std::io::Write;

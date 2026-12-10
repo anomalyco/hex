@@ -394,6 +394,11 @@ pub(super) const KEYS: &[Key] = &[
         "Labs: live words with a shorter lookahead, so they appear sooner at a little more GPU work",
     ),
     key(
+        "labs.compositor_shortcuts",
+        Kind::Bool,
+        "Labs: on Wayland, shortcuts bind through the compositor's xx-hotkey-v1 protocol where it offers it (Hyprland 0.57 and newer), else the shortcuts portal (Linux)",
+    ),
+    key(
         "labs.live_typing",
         Kind::Bool,
         "Labs: provisional words in the focused text field as an underlined input-method preedit, and the final text typed there instead of pasted (Linux Wayland)",

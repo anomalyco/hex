@@ -12,6 +12,7 @@ impl Feature {
             Self::LiveText => "Live text",
             Self::FasterLiveText => "Faster live text",
             Self::LiveTyping => "Live typing",
+            Self::CompositorShortcuts => "Compositor shortcuts",
             Self::TerminalPaste => "Terminal paste",
             Self::KeyboardModelSwitching => "Switch model with keyboard language",
             Self::ModelSwitchShortcut => "Model switch shortcut",
@@ -139,6 +140,9 @@ impl Feature {
             }
             Self::FasterLiveText => {
                 "Show live words sooner, and paste text from the same shorter lookahead, at a little more GPU work"
+            }
+            Self::CompositorShortcuts => {
+                "On Wayland desktops that offer it, such as Hyprland, the desktop binds the exact keys you record, without a config edit"
             }
             Self::LiveTyping => {
                 "On Wayland, show your words in the text box as you speak, then Hex types the text there"

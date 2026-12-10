@@ -2510,6 +2510,7 @@ version = "3.8.0"
 dependencies = [
  "anyhow",
  "arboard",
+ "bitflags 2.13.2",
  "block2 0.6.2",
  "capture-core",
  "cc",

@@ -366,6 +366,9 @@ pub(super) struct PlatformState {
     /// typing can't work here (GNOME, KDE): its card says so. Fixtures keep
     /// it false.
     pub(super) live_typing_unsupported: bool,
+    /// This Wayland compositor offers `xx-hotkey-v1`, so Labs › Compositor
+    /// shortcuts can bind there (Hyprland 0.57+). Fixtures keep it false.
+    pub(super) compositor_hotkeys: bool,
     /// A scene's state: [`Self::setup_status`] reports `permissions` on
     /// every OS rather than asking this computer.
     preview: bool,
@@ -476,6 +479,7 @@ impl PlatformState {
             paste: None,
             clipboard_unrestorable: false,
             live_typing_unsupported: false,
+            compositor_hotkeys: false,
             preview: false,
             developer: false,
             accessibility_renamed: false,

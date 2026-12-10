@@ -1254,6 +1254,17 @@
       ],
       "summary": "Tell remote speakers apart by voice in meeting transcripts as Speaker 1, Speaker 2, and so on, matched on this device",
       "title": "Speaker diarization"
+    },
+    {
+      "added": "2026-12-10",
+      "group": "shortcuts",
+      "groupTitle": "Shortcuts",
+      "id": "compositor-shortcuts",
+      "oses": [
+        "linux"
+      ],
+      "summary": "On Wayland desktops that offer it, such as Hyprland, the desktop binds the exact keys you record, without a config edit",
+      "title": "Compositor shortcuts"
     }
   ]
 }

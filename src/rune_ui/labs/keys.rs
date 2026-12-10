@@ -15,6 +15,7 @@ pub(super) fn row_key(lab: super::Lab) -> &'static str {
         Feature::LiveText => "lab-live-text",
         Feature::FasterLiveText => "lab-faster-live-text",
         Feature::LiveTyping => "lab-live-typing",
+        Feature::CompositorShortcuts => "lab-compositor-shortcuts",
         Feature::TerminalPaste => "lab-terminal-paste",
         Feature::KeyboardModelSwitching => "lab-keyboard-model-switching",
         Feature::ModelSwitchShortcut => "lab-model-switch-shortcut",

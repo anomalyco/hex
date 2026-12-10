@@ -94,7 +94,7 @@ fn wait(connection: &Connection, queue: &mut EventQueue<Seat>, state: &mut Seat)
 
 /// Waits for the Wayland socket to be readable, the pattern `linux/clipboard.rs`
 /// uses for its own fds.
-fn readable(fd: std::os::fd::BorrowedFd<'_>, deadline: Instant) -> bool {
+pub(crate) fn readable(fd: std::os::fd::BorrowedFd<'_>, deadline: Instant) -> bool {
     let remaining = deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
         return false;
