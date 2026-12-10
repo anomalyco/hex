@@ -382,15 +382,33 @@ fn edit_routing(
 pub(super) fn persist_rule((kind, key, target): (RuleKind, String, String)) -> Option<SavedRule> {
     let mut saved = None;
     let result = edit_routing(|config| {
-        let key = key.trim();
+        // A site rule is saved without its scheme; remember the scheme-prefixed duplicate it
+        // replaces so Undo can put it back.
+        let key = match kind {
+            RuleKind::Site => scrawl_capture::routing::site_key(&key),
+            RuleKind::App | RuleKind::Terminal => key.trim().to_owned(),
+        };
+        let replaced = rules_of(config, kind)
+            .iter()
+            .filter(|(existing, _)| {
+                **existing != key
+                    && scrawl_capture::routing::policy::same_rule_key(kind, existing, &key)
+            })
+            .map(|(existing, value)| (existing.clone(), value.clone()))
+            .collect();
+        let was_refused = config
+            .refused_rules
+            .iter()
+            .any(|k| scrawl_capture::routing::policy::same_rule_key(kind, k, &key));
         saved = Some(SavedRule {
             kind,
-            key: key.to_owned(),
-            before: rules_of(config, kind).get(key).cloned(),
-            was_refused: config.refused_rules.iter().any(|k| k == key),
+            before: rules_of(config, kind).get(&key).cloned(),
+            replaced,
+            key: key.clone(),
+            was_refused,
         });
         config
-            .with_rule(kind, key, &target)
+            .with_rule(kind, key.as_str(), &target)
             .map_err(|error| color_eyre::eyre::eyre!("{error:#}"))
     });
     match result {
@@ -407,17 +425,24 @@ pub(super) fn persist_rule((kind, key, target): (RuleKind, String, String)) -> O
 
 pub(super) fn forget_rule(saved: &SavedRule) {
     let result = edit_routing(|config| {
-        let mut next = config.clone();
+        let mut next = config.without_rule(saved.kind, &saved.key);
         let rules = match saved.kind {
             RuleKind::Site => &mut next.sites,
             RuleKind::App => &mut next.apps,
             RuleKind::Terminal => &mut next.terminals,
         };
-        match &saved.before {
-            Some(before) => rules.insert(saved.key.clone(), before.clone()),
-            None => rules.remove(&saved.key),
-        };
-        if saved.was_refused && !next.refused_rules.contains(&saved.key) {
+        if let Some(before) = &saved.before {
+            rules.insert(saved.key.clone(), before.clone());
+        }
+        for (key, value) in &saved.replaced {
+            rules.insert(key.clone(), value.clone());
+        }
+        if saved.was_refused
+            && !next
+                .refused_rules
+                .iter()
+                .any(|k| scrawl_capture::routing::policy::same_rule_key(saved.kind, k, &saved.key))
+        {
             next.refused_rules.push(saved.key.clone());
         }
         Ok(next)
