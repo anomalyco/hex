@@ -32,7 +32,17 @@
 .anomaly-brand-menu .abm-row[data-ink='black'] .abm-thumb { background: var(--abm-tile-black); }
 .anomaly-brand-menu .abm-row[data-ink='white'] .abm-thumb { background: var(--abm-tile-white); }
 .anomaly-brand-menu .abm-row[data-ink] .abm-img { visibility: visible; }
-.anomaly-brand-menu .abm-label { align-self: center; box-sizing: border-box; padding: 0 12px 0 10px; }
+/* The card's words, and "Copied" in the same cell, one of them hidden: the cell is as wide as the wider of the two, so the card has exactly one
+   size whichever shows, and "Copied" starts where the words start, on their baseline. The two cross-fade in 120 ms (not with reduced motion). */
+.anomaly-brand-menu .abm-label { align-self: center; box-sizing: border-box; display: grid; justify-items: start; align-items: center; padding: 0 12px 0 10px; }
+.anomaly-brand-menu .abm-label > span { grid-area: 1 / 1; }
+.anomaly-brand-menu .abm-done, .anomaly-brand-menu .abm-row[data-state] .abm-words { opacity: 0; visibility: hidden; }
+.anomaly-brand-menu .abm-row[data-state] .abm-done { opacity: 1; visibility: visible; }
+@media (prefers-reduced-motion: no-preference) {
+  .anomaly-brand-menu .abm-label > span { transition: opacity .12s ease-out, visibility 0s linear 0s; }
+  .anomaly-brand-menu .abm-done, .anomaly-brand-menu .abm-row[data-state] .abm-words { transition-delay: 0s, .12s; }   /* the one that goes: it fades, then it is hidden */
+  .anomaly-brand-menu .abm-row[data-state] .abm-done { transition-delay: 0s, 0s; }
+}
 
 /* The last card: the ink of the files that the cards copy, two words. The pictures above change ground and ink with it. */
 .anomaly-brand-menu .abm-inks { --abm-row: 28px; gap: 2px; padding: 2px; border-radius: 8px; font-size: 12px; }

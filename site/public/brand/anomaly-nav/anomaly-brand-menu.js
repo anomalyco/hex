@@ -14,7 +14,7 @@
   const script = document.currentScript, here = (script && script.src) || document.baseURI
   const manifestURL = new URL((script && script.dataset.manifest) || 'brand-menu.json', here).href
   const cssURL = new URL('anomaly-brand-menu.css', here).href
-  const HOME = '.anomaly-nav-home', LONG_PRESS = 500, COPIED = 1200, PAD = 8
+  const HOME = '.anomaly-nav-home', LONG_PRESS = 500, COPIED = 1200, COPIED_WORD = 'Copied', PAD = 8
   const COLOURS = ['--bg', '--fg', '--soft', '--line', '--hover']   // the switcher's own names: the menu takes the site's switcher's values
   const INKS = [['black', 'Black'], ['white', 'White']]
   let menu = null, data = null, rows = [], ready = null, broken = false, anchor = null, ink = 'black', filesAsked = false
@@ -46,15 +46,18 @@
     menu = el('div', 'anomaly-brand-menu', { id: 'anomaly-brand-menu', role: 'menu', tabindex: '-1', 'aria-label': (data.name ? data.name + ' ' : '') + 'brand files', 'data-ink': ink })
     let widest = 24   // every picture stands in a tile of one width: the widest picture and 10 px each side
     rows = data.rows.map((row, i) => {
-      const b = el('button', 'abm-row', { type: 'button', role: 'menuitem', tabindex: '-1', 'data-kind': row.kind }), thumb = el('span', 'abm-thumb', { 'aria-hidden': 'true' }), label = el('span', 'abm-label')
+      const b = el('button', 'abm-row', { type: 'button', role: 'menuitem', tabindex: '-1', 'data-kind': row.kind }), thumb = el('span', 'abm-thumb', { 'aria-hidden': 'true' }), label = el('span', 'abm-label'), words = el('span', 'abm-words'), done = el('span', 'abm-done')
       const high = Math.min(row.kind === 'logo' ? 20 : 14, 72 / row.ratio), wide = high * row.ratio, files = {}, imgs = {}; widest = Math.max(widest, wide)
       // A row is one of two kinds. With "black" and "white" it copies the file of the ink that the ink card has chosen. With "ink" and "file" it is
       // one ink's card of its own: its picture stands on that ink's tile whatever the ink card says (a product can list each ink as its own card).
       if (row.ink) b.dataset.ink = row.ink
       for (const name of row.ink ? [row.ink] : INKS.map(k => k[0])) { files[name] = new URL(row.ink ? row.file : row[name], base).href
         imgs[name] = el('img', 'abm-img', { alt: '', draggable: 'false', decoding: 'sync', 'data-ink': name }); imgs[name].style.width = wide.toFixed(2) + 'px'; imgs[name].style.height = high.toFixed(2) + 'px'; thumb.appendChild(imgs[name]) }
-      label.textContent = row.label; b.style.setProperty('--i', i); b.append(thumb, label); menu.appendChild(b)
-      return { b, label, text: row.label, files, imgs, ink: row.ink || '' }
+      // "says": what a screen reader says for the card, where the words on it are not the action (a card that reads "Logo · Light SVG" says "Copy the logo ...").
+      if (row.says) b.setAttribute('aria-label', row.says)
+      // The card's words and "Copied" stand in one cell, one of them hidden: the card has one size whichever shows (the stylesheet cross-fades them).
+      words.textContent = row.label; done.textContent = COPIED_WORD; label.append(words, done); b.style.setProperty('--i', i); b.append(thumb, label); menu.appendChild(b)
+      return { b, done, says: row.says || '', files, imgs, ink: row.ink || '' }
     })
     menu.style.setProperty('--abm-thumb', Math.ceil(widest + 20) + 'px')
     if (data.ink !== false) {   // the ink card; a manifest with "ink": false has none
@@ -117,9 +120,9 @@
     try { const s = await text(row.files[row.ink || ink])
       try { await navigator.clipboard.writeText(s); ok = true } catch (e) { ok = oldCopy(s) } } catch (e) { }
     if (!isOpen()) return
-    restore(); copiedRow = row; row.label.style.minWidth = row.label.offsetWidth + 'px'; row.label.textContent = ok ? 'Copied' : 'Could not copy'; row.b.dataset.state = ok ? 'copied' : 'failed'
+    restore(); copiedRow = row; row.done.textContent = ok ? COPIED_WORD : 'Not copied'; row.b.dataset.state = ok ? 'copied' : 'failed'; if (row.says) row.b.setAttribute('aria-label', row.done.textContent)
     copiedTimer = setTimeout(() => close(), COPIED) }
-  const restore = () => { clearTimeout(copiedTimer); if (!copiedRow) return; copiedRow.label.textContent = copiedRow.text; copiedRow.label.style.minWidth = ''; delete copiedRow.b.dataset.state; copiedRow = null }
+  const restore = () => { clearTimeout(copiedTimer); if (!copiedRow) return; delete copiedRow.b.dataset.state; copiedRow.done.textContent = COPIED_WORD; if (copiedRow.says) copiedRow.b.setAttribute('aria-label', copiedRow.says); copiedRow = null }
   const oldCopy = s => { const t = el('textarea', '', { readonly: '', 'aria-hidden': 'true' }), had = document.activeElement; t.value = s; t.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0'
     menu.appendChild(t); t.select(); let ok = false; try { ok = document.execCommand('copy') } catch (e) { } t.remove(); if (had && had.focus) had.focus({ preventScroll: true }); return ok }
 
