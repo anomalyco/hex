@@ -63,6 +63,16 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
     var emojiSearch: Boolean
         get() = prefs.getBoolean(EMOJI_SEARCH, false)
         set(value) { prefs.edit().putBoolean(EMOJI_SEARCH, value).apply() }
+    /** Labs › Keyboard › Emoji favourites: a row above the picker's grid with the emoji you pin, then the ones you use
+     * most. Off by default. */
+    var emojiFavourites: Boolean
+        get() = prefs.getBoolean(EMOJI_FAVOURITES, false)
+        set(value) { prefs.edit().putBoolean(EMOJI_FAVOURITES, value).apply() }
+    /** Labs › Keyboard › Emoji favourites' pins, in the order they were pinned ([EmojiFavourites]); kept while the lab
+     * is off, and only emoji, never what you wrote. */
+    var pinnedEmoji: List<String>
+        get() = prefs.getString(PINNED_EMOJI, null)?.split(",")?.filter { it.isNotEmpty() }.orEmpty()
+        set(value) { prefs.edit().putString(PINNED_EMOJI, value.joinToString(",")).apply() }
     /** Labs › Keyboard › Keyboard tools: emoji, paste, settings and undo in the strip, off by default. */
     var keyboardTools: Boolean
         get() = prefs.getBoolean(KEYBOARD_TOOLS, false)
@@ -310,6 +320,8 @@ internal class TypingPreferences(private val prefs: SharedPreferences) {
         const val LOCAL_CURRENCY = "localCurrency"
         const val EMOJI_SUGGESTIONS = "emojiSuggestions"
         const val EMOJI_SEARCH = "emojiSearch"
+        const val EMOJI_FAVOURITES = "emojiFavourites"
+        const val PINNED_EMOJI = "pinnedEmoji"
         const val KEYBOARD_TOOLS = "keyboardTools"
         const val TOOLS_BETWEEN_WORDS = "toolsBetweenWords"
         const val SMART_QUOTES = "smartQuotes"
