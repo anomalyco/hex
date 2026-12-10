@@ -290,7 +290,8 @@ as `en,es`: the model is set to Auto and `labs.auto_languages` to that list, so
 a dictation is transcribed only in those languages. Every listed language must
 be one the model supports, and the model's Auto must be one the lab can limit
 (Whisper, Qwen3-ASR, and Cohere Transcribe 2 pick among the languages;
-Parakeet v3, its kin, and Granite keep out writing systems none of them use);
+Parakeet v3, its kin, Nemotron 3.5, and Granite block alphabets none of them
+use);
 otherwise it answers `invalid-value`, and with the lab off `disabled`. The
 list is shared by every model, and `hex settings set labs.auto_languages
 en,es` (or a JSON list; `[]` clears it) sets it alone.

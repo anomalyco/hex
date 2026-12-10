@@ -43,19 +43,22 @@ debug = false
 [profile.release]
 strip = true
 
-# transcribe.cpp 0.6.0 (branch hex/0.6.0-cohere-v2) plus four Hex patches:
+# transcribe.cpp 0.6.0 (branch hex/0.6.0-allowed-languages) plus five Hex patches:
 # - ggml-vulkan optional shader subset (GGML_VULKAN_SHADER_TYPES,
 #   GGML_VULKAN_MUL_MAT_ID; see `CMAKE_ARGS` in .cargo/config.toml)
 # - ggml-metal residency heartbeat that sleeps once its keep-alive runs out
 # - Fluid Speech Pro's pre-Conformer encoder block
 # - Parakeet vocabulary rescoring / RNN-T tree decoder, exact sounds-like
 #   spellings, default boost 1.5, and sublinear contextual short-term biasing
+# - Auto limited to a list of languages (RunOptions::allowed_languages and
+#   fallback_language): Whisper, Qwen3-ASR and Cohere 2 pick among them and
+#   report the pick; Parakeet-decoded heads mask scripts none of them use
 # (The NeMo padding-frame fix #252/#255 is included in upstream 0.4.2+.)
 # Drop this once a transcribe.cpp release carries them.
 [patch.crates-io]
-transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "48a100638f108a5c65ebce08658fb05a08cdf000" }
-transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "48a100638f108a5c65ebce08658fb05a08cdf000" }
-transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "48a100638f108a5c65ebce08658fb05a08cdf000" }
+transcribe-cpp = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
+transcribe-cpp-sys = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
+transcribe-cpp-types = { git = "https://github.com/anomalyco/transcribe.cpp", rev = "e5570b1e4584eacfb075d245366dc22a940e0f6e" }
 # The crates Rune patches in its own workspace (Rune's README, "Depending on
 # Rune"): a dependency's `[patch]` never reaches the workspace that depends on
 # it, and without these Hex builds against stock winit, sctk-adwaita,

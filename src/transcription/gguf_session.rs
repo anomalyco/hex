@@ -267,9 +267,39 @@ impl OfflineGgufSession {
     /// Lets a dictation's whole-clip runs on Auto be limited to the chosen
     /// languages `definition` knows (Labs › Only my languages).
     pub(crate) fn limit_auto_languages(&mut self, definition: &ModelDefinition, language: &str) {
+        let engine = self
+            .model
+            .capabilities()
+            .ok()
+            .map(|capabilities| capabilities.allowed_languages.into());
         self.languages = crate::transcription::auto_languages::ModelLanguages::for_selection(
-            definition, language,
+            definition, language, engine,
         );
+    }
+
+    /// `options` limited to the chosen languages (Labs › Only my languages),
+    /// read now so a change applies from the next run, with the limit it got.
+    /// Only a dictation on Auto is limited; a run given a language isn't.
+    fn with_auto_languages<'a>(
+        &self,
+        options: Cow<'a, transcribe_cpp::RunOptions>,
+    ) -> (
+        Cow<'a, transcribe_cpp::RunOptions>,
+        Option<crate::transcription::auto_languages::LanguageLimit>,
+    ) {
+        let limit = self
+            .languages
+            .as_ref()
+            .filter(|_| options.language.is_none())
+            .and_then(|languages| languages.limit());
+        match limit {
+            Some(limit) => {
+                let mut limited = options.into_owned();
+                crate::transcription::auto_languages::apply(&mut limited, &limit);
+                (Cow::Owned(limited), Some(limit))
+            }
+            None => (options, None),
+        }
     }
 
     /// `options` with the vocabulary added, read now so a settings change
@@ -510,7 +540,15 @@ impl OfflineGgufSession {
             None => self.model.session_with(&self.options)?,
         };
         session.set_cancel_token(cancel);
-        let options = self.with_vocabulary(options, true);
+        // A live dictation on a Parakeet-decoded head blocks the scripts the
+        // chosen languages don't use as it streams (Nemotron 3.5 on Auto).
+        let (options, limit) = self.with_auto_languages(self.with_vocabulary(options, true));
+        if let Some(limit) = &limit {
+            tracing::info!(
+                allowed = limit.allowed.join(","),
+                "streaming an Auto dictation among the chosen languages"
+            );
+        }
         let result = session
             .stream(&options, stream_options)
             .map(|mut stream| drive(&mut stream));
@@ -577,20 +615,10 @@ impl OfflineGgufSession {
             true => self.with_vocabulary(options, false),
             false => Cow::Borrowed(options),
         };
-        // Labs › Only my languages, read now so a change applies from the
-        // next run; a warm-up and a run given a language are left alone.
-        let limit = self
-            .languages
-            .as_ref()
-            .filter(|_| kind.takes_vocabulary() && options.language.is_none())
-            .and_then(|languages| languages.limit());
-        let options = match &limit {
-            Some(limit) => {
-                let mut limited = options.into_owned();
-                crate::transcription::auto_languages::apply(&mut limited, limit);
-                Cow::Owned(limited)
-            }
-            None => options,
+        // Labs › Only my languages; a warm-up is left alone.
+        let (options, limit) = match kind {
+            RunKind::Transcript => self.with_auto_languages(options),
+            RunKind::Warmup => (options, None),
         };
         // Parakeet's engine bias already writes a term in place of an exact
         // "sounds like" spelling; a prompt model needs the spelling corrected

@@ -1363,14 +1363,14 @@ mod tests {
                 .unwrap_err()
                 .code
         };
-        // No Auto, an Auto that can't be limited, a language the model
-        // lacks, and Auto in the list are all refused.
+        // Nemotron 3.5 blocks other alphabets on Auto, so it takes a list.
+        let nemotron = TranscriptionModelId::Nemotron35Asr.as_str();
+        let (selection, _) = model_request(&settings, nemotron, Some("en,de")).unwrap();
+        assert_eq!(selection.language, "auto");
+        // No Auto, a language the model lacks, and Auto in the list are all
+        // refused.
         assert_eq!(
             refused(TranscriptionModelId::ParakeetV2, "en,es"),
-            "invalid-value"
-        );
-        assert_eq!(
-            refused(TranscriptionModelId::Nemotron35Asr, "en,de"),
             "invalid-value"
         );
         assert_eq!(

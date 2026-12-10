@@ -73,8 +73,8 @@ impl Deref for ModelRef {
 /// definition so Settings needn't load it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AutoLanguages {
-    /// Auto can't be limited: the model has no Auto, or the engine can't
-    /// steer its guess yet.
+    /// Auto can't be limited: the model has no Auto, or transcribe.cpp
+    /// ignores the list for its family.
     None,
     /// The model guesses the language, then transcribes in it: the guess
     /// picks only among the chosen languages, and the model reports it.
@@ -100,6 +100,16 @@ pub enum ModelRuntime {
     /// A GGUF file: the catalog's pinned artifact, or an import's own.
     Gguf(Cow<'static, GgufArtifact>),
     AppleSpeech,
+}
+
+impl From<transcribe_cpp::AllowedLanguages> for AutoLanguages {
+    fn from(engine: transcribe_cpp::AllowedLanguages) -> Self {
+        match engine {
+            transcribe_cpp::AllowedLanguages::Pick => Self::Pick,
+            transcribe_cpp::AllowedLanguages::Script => Self::Script,
+            transcribe_cpp::AllowedLanguages::None => Self::None,
+        }
+    }
 }
 
 impl ModelRuntime {
@@ -254,17 +264,20 @@ impl ModelDefinition {
             .collect()
     }
 
-    /// How Labs › Only my languages limits this model's Auto: Whisper,
-    /// Qwen3-ASR, and Cohere Transcribe 2 pick among the chosen languages;
-    /// the heads with no language input (Parakeet v3 and its kin, Granite)
-    /// keep out other writing systems. Imports follow their architecture.
+    /// How Labs › Only my languages limits this model's Auto, as Settings
+    /// shows it before the model loads: Whisper, Qwen3-ASR, and Cohere
+    /// Transcribe 2 pick among the chosen languages; everything transcribe.cpp
+    /// decodes through Parakeet (v3 and its kin, Nemotron 3.5) and Granite's
+    /// CTC head block other writing systems. Imports follow their
+    /// architecture. A loaded model's own capability decides each run
+    /// (`auto_languages::ModelLanguages`).
     pub fn auto_languages(&self) -> AutoLanguages {
         if !self.supports_language_detection {
             return AutoLanguages::None;
         }
         match self.architecture() {
             Some("whisper" | "qwen3_asr" | "cohere_v2") => AutoLanguages::Pick,
-            Some(_) if !self.accepts_language_hint => AutoLanguages::Script,
+            Some("parakeet" | "granite_speech5_ctc") => AutoLanguages::Script,
             _ => AutoLanguages::None,
         }
     }
