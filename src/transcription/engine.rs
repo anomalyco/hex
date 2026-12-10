@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 mod model_lease;
 pub(crate) mod pause_casing;
 mod pause_chunks;
+mod pause_seams;
 mod slot;
 mod streaming;
 mod yielding;
