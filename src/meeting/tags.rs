@@ -64,7 +64,11 @@ pub fn set_tags(id: &str, tags: &[String]) -> Result<MeetingManifest> {
     set_tags_in(&super::root()?.join(id), tags, crate::labs::meeting_tags())
 }
 
-fn set_tags_in(directory: &Path, tags: &[String], frontmatter: bool) -> Result<MeetingManifest> {
+pub(crate) fn set_tags_in(
+    directory: &Path,
+    tags: &[String],
+    frontmatter: bool,
+) -> Result<MeetingManifest> {
     let tags = normalize(tags);
     // A Markdown failure is the closure's value, not its error, so the
     // manifest still saves the tags (as a rename keeps its title).

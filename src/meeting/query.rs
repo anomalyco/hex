@@ -278,6 +278,9 @@ pub struct Scan {
 }
 
 mod library;
+mod scope;
+pub use scope::SearchMatches;
+use scope::tagged;
 
 impl Library {
     pub fn list(&self, query: &ListQuery, now_ms: u64) -> Result<String> {
@@ -335,6 +338,7 @@ impl Library {
             .into_iter()
             .filter(|meeting| query.include_in_progress || !meeting.in_progress)
             .filter(|meeting| range.overlaps(meeting, now_ms))
+            .filter(|meeting| tagged(meeting, query.tag.as_deref()))
             .filter(|meeting| {
                 if words.is_empty() {
                     return true;
@@ -357,18 +361,7 @@ impl Library {
         if parsed.is_empty() {
             return Err(eyre!("The search query has no words."));
         }
-        let scan = self.scan()?;
-        let range = TimeRange::parse(query.since.as_deref(), query.until.as_deref(), now_ms)?;
-        let scope = match &query.meeting_id {
-            Some(id) => vec![self.meeting(id)?],
-            None => scan
-                .meetings
-                .iter()
-                .filter(|meeting| query.include_in_progress || !meeting.in_progress)
-                .filter(|meeting| range.overlaps(meeting, now_ms))
-                .cloned()
-                .collect(),
-        };
+        let (scan, scope) = self.search_scope(query, now_ms)?;
         let hits = rank(&scope, &parsed, query.fuzzy, &query.vocabulary);
         Ok(render_search(query, &parsed, &scope, &hits, &scan.skipped))
     }
@@ -917,6 +910,8 @@ pub struct ListQuery {
     pub query: Option<String>,
     pub limit: usize,
     pub include_in_progress: bool,
+    /// Only meetings carrying this tag, ignoring case (Labs › Meeting tags).
+    pub tag: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -930,6 +925,8 @@ pub struct SearchQuery {
     pub include_in_progress: bool,
     /// Fuzzy search also finds these terms' likely mis-transcriptions.
     pub vocabulary: Vec<VocabularyEntry>,
+    /// Search only meetings carrying this tag, ignoring case.
+    pub tag: Option<String>,
 }
 
 #[derive(Debug, Default)]
