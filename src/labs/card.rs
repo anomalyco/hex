@@ -123,6 +123,7 @@ impl Feature {
             Self::VocabularySpellings => "Misheard as for every model",
             Self::SoundAlikeVocabulary => "Sound-alike vocabulary",
             Self::ShortcutPicksMode => "Each shortcut picks a mode",
+            Self::HistoryActions => "History actions",
         }
     }
 
@@ -457,6 +458,9 @@ impl Feature {
             }
             Self::HorizonTyping => {
                 "Type dictations into Omnissa Horizon one key at a time instead of pasting, for sessions that block the clipboard"
+            }
+            Self::HistoryActions => {
+                "Compare a dictation with the transcript it started from, and copy an old dictation rewritten by one of your modes"
             }
             Self::VocabularySpellings => {
                 "Models that take no vocabulary, like Cohere Transcribe 2, GigaAM and Apple Speech, write your terms in place of their Misheard as spellings"

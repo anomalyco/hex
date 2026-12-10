@@ -186,7 +186,7 @@ fn builtin(id: &str) -> Option<(&'static str, &'static str)> {
 
 /// The Try field's sentence after every dictation's corrections and
 /// built-in steps. Scripts and rewriting run only when dictating.
-fn preview(mode: &DictationMode, input: &str) -> String {
+pub(super) fn preview(mode: &DictationMode, input: &str) -> String {
     let mut output = ReplacementSet::new(&mode.replacements).replace(input);
     for id in &mode.transformations {
         if let Some(next) = crate::personal_commands::apply_builtin_transformation(id, &output) {

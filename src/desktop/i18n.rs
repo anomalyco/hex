@@ -28,6 +28,7 @@ mod dictation_mic;
 mod failures;
 mod french;
 mod history;
+mod history_actions;
 mod horizon_typing;
 mod hud_height;
 mod hungarian;
@@ -481,6 +482,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(vocabulary_spellings::TRANSLATIONS)
         .chain(sound_alike_vocabulary::TRANSLATIONS)
         .chain(shortcut_picks_mode::TRANSLATIONS)
+        .chain(history_actions::TRANSLATIONS)
 }
 
 #[cfg(test)]

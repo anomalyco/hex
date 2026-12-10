@@ -570,6 +570,12 @@ pub(super) const KEYS: &[Key] = &[
          one matching the app in front (extra_dictation_hotkeys, macOS)",
     ),
     key(
+        "labs.history_actions",
+        Kind::Bool,
+        "Labs: History's detail compares a dictation with its original transcript and copies a \
+         mode's transformed version of it without changing the stored entry",
+    ),
+    key(
         "labs.terminal_paste_shortcut",
         Kind::Bool,
         "Labs: terminal_paste_hotkey dictates like the dictation shortcut and always pastes \

@@ -639,6 +639,13 @@ pub fn shortcut_picks_mode() -> bool {
     feature_on(Feature::ShortcutPicksMode)
 }
 
+/// History's detail card compares the cleaned text with the original
+/// transcript and copies a mode's transformed version of an entry without
+/// touching what History stored (read as the card draws).
+pub fn history_actions() -> bool {
+    feature_on(Feature::HistoryActions)
+}
+
 /// A half-second middle-button press starts or finishes a hands-free
 /// dictation, and Escape cancels any hands-free dictation (macOS; read by the
 /// event tap at each middle-button edge and by the listener on every pass).
