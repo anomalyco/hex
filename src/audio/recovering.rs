@@ -11,13 +11,13 @@ use std::time::{Duration, Instant};
 use color_eyre::eyre::{Result, eyre};
 
 use super::CaptureInstant;
-use super::interruption;
 use super::open::{InputOpenResult, OpenRequest, SelectedFallback, open_configured_input};
 use super::recovery::{MICROPHONE_RETRY_INITIAL, MICROPHONE_RETRY_MAX, MicrophoneRecovery};
 use super::routes::input_route_generation;
 use super::stream::{
     AudioInput, AudioInputEvent, Opened, STREAM_PROVEN_UPTIME, Selection, VoicePath,
 };
+use super::{backup, interruption};
 
 type Opener = Arc<dyn Fn(&OpenRequest) -> Result<Opened> + Send + Sync>;
 
@@ -238,7 +238,7 @@ impl RecoveringAudioInput {
         selected_device: Option<&str>,
     ) -> Self {
         let mut input = Self::closed(device_override, selection_revision, selected_device);
-        let opened = open_configured_input(&OpenRequest {
+        let request = OpenRequest {
             stereo_hfp: true,
             device_override: device_override.map(str::to_owned),
             selected_device: selected_device.map(str::to_owned),
@@ -250,7 +250,13 @@ impl RecoveringAudioInput {
             voice_processing: input.voice_isolation.enabled(),
             voice_processing_fallback: false,
             allow_direct_airpods: true,
-        })
+        };
+        let opened = backup::open_checked(
+            &request,
+            backup::configured(),
+            &open_configured_input,
+            &backup::resolves_to_bluetooth,
+        )
         .and_then(|opened| match opened {
             Opened::Input(input) => Ok(*input),
             Opened::Unchanged { .. } => Err(eyre!("nothing was open to keep")),
@@ -833,9 +839,12 @@ impl RecoveringAudioInput {
         };
         self.route_generation = (self.route_generation_source)();
         let opener = self.opener.clone();
+        let backup = backup::configured();
         let (sender, receiver) = mpsc::sync_channel(1);
         std::thread::spawn(move || {
-            let result = opener(&request).map_err(|error| format!("{error:#}"));
+            let result =
+                backup::open_checked(&request, backup, &*opener, &backup::resolves_to_bluetooth)
+                    .map_err(|error| format!("{error:#}"));
             let _ = sender.send((revision, result));
         });
         self.replacement = Some(PendingReplacement {
@@ -845,11 +854,12 @@ impl RecoveringAudioInput {
     }
 
     /// While the open input stands in for a saved microphone that would not
-    /// open, or that is not listed where the OS doesn't report new devices,
+    /// open or delivered only silence (Labs › Backup microphone), or that is
+    /// not listed where the OS doesn't report new devices,
     /// looks for it again with bounded backoff. A device change looks at once.
     fn after_resolving(&mut self, now: Instant) {
         let look_again = match self.input.as_ref().map(|input| input.selection) {
-            Some(Selection::Unopenable) => true,
+            Some(Selection::Unopenable | Selection::Silent) => true,
             Some(Selection::Unlisted | Selection::LidClosed) => !self.reports_new_devices,
             Some(Selection::InUse) | None => false,
         };

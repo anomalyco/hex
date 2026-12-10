@@ -610,7 +610,9 @@ fn parse(key: &Key, raw: &str, shortcuts: &ShortcutRules) -> Result<Value, Contr
     if key.optional && matches!(trimmed.to_ascii_lowercase().as_str(), "none" | "null" | "") {
         return Ok(Value::Null);
     }
-    if name == "microphone" && trimmed.eq_ignore_ascii_case("system-default") {
+    if matches!(name, "microphone" | "labs.backup_microphone_device")
+        && trimmed.eq_ignore_ascii_case("system-default")
+    {
         return Ok(Value::Null);
     }
     match key.kind {
