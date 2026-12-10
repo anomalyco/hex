@@ -7,10 +7,10 @@ import { withBase } from "./base"
 import { siteFooter } from "./footer"
 
 const FACTS = [
-  { term: "Free", detail: "No account" },
+  { term: "Open source", detail: "MIT licensed" },
   { term: "Offline", detail: "No network needed" },
   { term: "Private", detail: "Audio stays local" },
-  { term: "Open source", detail: "MIT licensed" },
+  { term: "Free", detail: "No account" },
 ]
 
 const FEATURES: { id: string; title: string; line: string; tags: ReactNode[] }[] = [
