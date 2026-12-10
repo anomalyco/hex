@@ -20,6 +20,9 @@
     <string name="keyboard_note_dismiss">Kapat</string>
     <string name="keyboard_note_learned">“%1$s” sözlüğünüze eklendi. Kaldırmak için dokunun</string>
     <string name="keyboard_note_low_memory">Bellek az: standart dikte kullanıldı.</string>
+    <string name="keyboard_note_computer_fallback">Bilgisayarınız yanıt vermedi: bu telefonda yazıya döküldü.</string>
+    <string name="keyboard_note_computer_unreachable">Bilgisayarınıza ulaşılamadı. Tekrar deneyin.</string>
+    <string name="keyboard_note_computer_unpaired">Bilgisayarınız bu telefonu kaldırdı. Labs\'te yeniden eşleyin.</string>
     <string name="keyboard_cancel_dictation">Dikteyi iptal et</string>
     <string name="keyboard_finish_dictation">Dikteyi bitir</string>
     <string name="keyboard_undo_dictation">Dikteyi geri al</string>
