@@ -73,6 +73,9 @@ struct FullKeyboardSettings {
     static let commaPeriodKeysLaunchArgument = "--experiment-comma-period-keys"
     /// Simulator scenes pass `--experiment-no-comma-key` for Settings › Labs › No comma key.
     static let noCommaKeyLaunchArgument = "--experiment-no-comma-key"
+    /// Simulator scenes pass `--experiment-emoji-favourites` for Settings › Labs ›
+    /// Emoji favourites.
+    static let emojiFavouritesLaunchArgument = "--experiment-emoji-favourites"
     /// Simulator scenes pass `--experiment-row-one-numbers` for Settings › Labs ›
     /// Numbers on row 1.
     static let rowOneNumbersLaunchArgument = "--experiment-row-one-numbers"
@@ -116,6 +119,7 @@ struct FullKeyboardSettings {
         static let dvorakPunctuation = "experiments.dvorakPunctuation"
         static let commaPeriodKeys = "experiments.commaPeriodKeys"
         static let noCommaKey = "experiments.noCommaKey"
+        static let emojiFavourites = "experiments.emojiFavourites"
         static let rowOneNumbers = "experiments.rowOneNumbers"
         static let quickAccents = "experiments.quickAccents"
         static let emojiShortcodes = "experiments.emojiShortcodes"
@@ -442,6 +446,13 @@ struct FullKeyboardSettings {
     var noCommaKey: Bool {
         get { defaults?.bool(forKey: Key.noCommaKey) ?? false }
         nonmutating set { defaults?.set(newValue, forKey: Key.noCommaKey) }
+    /// Settings › Labs › Emoji favourites (off by default): a long press on an emoji in the panel
+    /// offers to pin it, pinned emoji sit in a Favourites section above Frequently used in the
+    /// order they were pinned, and the same long press takes one out again. Off, the panel is
+    /// exactly as before. Stored as `experiments.emojiFavourites`.
+    var emojiFavourites: Bool {
+        get { defaults?.bool(forKey: Key.emojiFavourites) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Key.emojiFavourites) }
     }
 
     /// Settings › Labs › Numbers on row 1 (off by default): on an iPhone, 1 to 0 sit on the
@@ -541,6 +552,8 @@ struct FullKeyboardSettings {
         }
         if arguments.contains(Self.noCommaKeyLaunchArgument) {
             noCommaKey = true
+        if arguments.contains(Self.emojiFavouritesLaunchArgument) {
+            emojiFavourites = true
         }
         if arguments.contains(Self.rowOneNumbersLaunchArgument) {
             rowOneNumbers = true
