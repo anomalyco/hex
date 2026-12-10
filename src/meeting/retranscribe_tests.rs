@@ -120,28 +120,96 @@ fn only_an_idle_finished_meeting_can_be_claimed() {
     let root = fixture_root("claim", id);
     let directory = root.join(id);
     assert_eq!(
-        claim(&root, "1790000000999-9999").err(),
+        claim(&root, "1790000000999-9999", Claim::Run).err(),
         Some(Refusal::Unknown)
     );
-    assert_eq!(claim(&root, "../escape").err(), Some(Refusal::Unknown));
+    assert_eq!(
+        claim(&root, "../escape", Claim::Run).err(),
+        Some(Refusal::Unknown)
+    );
     {
         let _notes = InProgress::claim(id).unwrap();
-        assert_eq!(claim(&root, id).err(), Some(Refusal::Busy));
+        assert_eq!(claim(&root, id, Claim::Run).err(), Some(Refusal::Busy));
     }
     let mut manifest = read_manifest(&directory).unwrap();
     manifest.status = MeetingStatus::Interrupted;
     write_manifest(&directory, &manifest).unwrap();
-    assert_eq!(claim(&root, id).err(), Some(Refusal::NotFinished));
+    assert_eq!(
+        claim(&root, id, Claim::Run).err(),
+        Some(Refusal::NotFinished)
+    );
     manifest.status = MeetingStatus::Complete;
     write_manifest(&directory, &manifest).unwrap();
     fs::write(directory.join(FINAL_PENDING_FILE), b"").unwrap();
-    assert_eq!(claim(&root, id).err(), Some(Refusal::NotFinished));
+    assert_eq!(
+        claim(&root, id, Claim::Run).err(),
+        Some(Refusal::NotFinished)
+    );
     fs::remove_file(directory.join(FINAL_PENDING_FILE)).unwrap();
-    let (held, _) = claim(&root, id).unwrap();
+    let (held, _) = claim(&root, id, Claim::Run).unwrap();
     assert!(
         crate::meeting::notes_in_progress(id),
         "the run holds the notes claim"
     );
+    drop(held);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_failed_meeting_can_run_again_but_not_restore() {
+    let id = "1790000000250-3005";
+    let root = fixture_root("failed", id);
+    let directory = root.join(id);
+    fs::remove_file(directory.join("transcript.ndjson")).unwrap();
+    fs::remove_file(directory.join("transcript.md")).unwrap();
+    let mut manifest = read_manifest(&directory).unwrap();
+    manifest.status = MeetingStatus::Failed;
+    manifest.error = Some("transcription failed".into());
+    write_manifest(&directory, &manifest).unwrap();
+    assert_eq!(
+        claim(&root, id, Claim::Restore).err(),
+        Some(Refusal::NotFinished)
+    );
+    let (held, _) = claim(&root, id, Claim::Run).unwrap();
+    drop(held);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_run_on_a_failed_meeting_publishes_its_first_transcript() {
+    let id = "1790000000260-3006";
+    let root = fixture_root("recover", id);
+    let directory = root.join(id);
+    let heard = lines(&directory);
+    fs::remove_file(directory.join("transcript.ndjson")).unwrap();
+    fs::remove_file(directory.join("transcript.md")).unwrap();
+    let mut manifest = read_manifest(&directory).unwrap();
+    manifest.status = MeetingStatus::Failed;
+    manifest.error = Some("transcription failed".into());
+    manifest.notes = None;
+    manifest.chapters = vec![Chapter {
+        start_ms: 0,
+        title: "Kickoff".into(),
+        ..Chapter::default()
+    }];
+    write_manifest(&directory, &manifest).unwrap();
+
+    // The export goes to a folder of the test's own, never the real one.
+    let folder = root.join("Meetings");
+    let mut announced = Vec::new();
+    let announce = |id: &str| announced.push(id.to_string());
+    recover_to(&folder, &directory, &mut manifest, &heard, announce).unwrap();
+
+    assert_eq!(lines(&directory), heard);
+    let manifest = read_manifest(&directory).unwrap();
+    assert_eq!(manifest.status, MeetingStatus::Complete);
+    assert_eq!(manifest.error, None);
+    assert_eq!(manifest.chapters.len(), 1, "live chapters stay");
+    assert!(!has_previous(&directory), "there was nothing to keep");
+    assert_eq!(announced, [id], "subscribers hear it finished once");
+    let export = manifest.export_path.clone().unwrap();
+    assert!(export.starts_with(&folder) && export.is_file());
+    let (held, _) = claim(&root, id, Claim::Restore).unwrap();
     drop(held);
     fs::remove_dir_all(root).unwrap();
 }

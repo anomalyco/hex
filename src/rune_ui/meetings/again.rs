@@ -38,8 +38,11 @@ pub(super) fn menu_items(
     mut menu: KitMenu,
     items: &mut usize,
 ) -> KitMenu {
+    // A failed meeting's saved audio can run again too, as its retry; only
+    // a finished one has a transcript to restore.
+    let finished = meeting.status == Status::Complete;
     if !offered(ui)
-        || meeting.status != Status::Complete
+        || !(finished || meeting.status == Status::Failed)
         || meeting.notes_running
         || running(meeting)
     {
@@ -55,7 +58,7 @@ pub(super) fn menu_items(
         );
         *items += 1;
     }
-    if meeting.has_previous {
+    if finished && meeting.has_previous {
         let id = meeting.id.clone();
         menu = menu.item(MenuItem::new(tr("Restore previous transcript")).on_select(
             move |ui: &mut Ui| {
@@ -123,7 +126,7 @@ pub(super) fn panel(ui: &Ui, p: Paint, meeting: &Meeting, layer: &mut Vec<El>) -
             .again
             .as_ref()
             .filter(|pending| pending.id == meeting.id && offered(ui))
-            .map(|pending| language_row(ui, p, pending, layer)),
+            .map(|pending| language_row(ui, p, pending, meeting.status, layer)),
     }
 }
 
@@ -156,8 +159,10 @@ fn progress(p: Paint, meeting: &Meeting, done_ms: u64, total_ms: u64) -> El {
         ))
 }
 
-/// The run's language, Transcribe, and Cancel, above what it replaces.
-fn language_row(ui: &Ui, p: Paint, pending: &Pending, layer: &mut Vec<El>) -> El {
+/// The run's language, Transcribe, and Cancel, above what it replaces: a
+/// finished meeting's transcript, kept as Previous, or nothing for a failed
+/// meeting, which gets its first transcript and keeps its live chapters.
+fn language_row(ui: &Ui, p: Paint, pending: &Pending, status: Status, layer: &mut Vec<El>) -> El {
     let choices = choices(ui).unwrap_or_default();
     let labels: Vec<&'static str> = choices.iter().copied().map(language_name).collect();
     let model = definition(ui.settings.transcription.model).name.clone();
@@ -228,9 +233,15 @@ fn language_row(ui: &Ui, p: Paint, pending: &Pending, layer: &mut Vec<El>) -> El
                 )),
         )
         .child(
-            text(tr(
-                "Replaces the transcript, summary, and chapters. The current transcript is kept as Previous.",
-            ))
+            text(if status == Status::Failed {
+                tr(
+                    "Writes this meeting's first transcript from its saved audio. Its chapters are kept.",
+                )
+            } else {
+                tr(
+                    "Replaces the transcript, summary, and chapters. The current transcript is kept as Previous.",
+                )
+            })
             .key("again-note")
             .font(DESCRIPTION)
             .color(p.muted())

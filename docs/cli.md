@@ -428,28 +428,31 @@ the final transcript of a run Hex quit during, is refused with its own code
 works whether or not Meetings is on, so a caller should ask the person first
 and offer the same two-step confirmation the pane does.
 
-`meetings retranscribe <id> [--language L]` (Labs › Transcribe meetings
-again, `labs.meeting_retranscribe`) transcribes a finished meeting again from
-its saved WAV tracks, in language code `L` (such as `de` or `auto`, one the
-dictation model offers) or dictation's language, on the model dictation has
-loaded: it runs between dictations and never loads a second copy. It answers
-once the run is under way; the Meetings pane shows its progress and any
-failure. Nothing changes until it succeeds. The new transcript replaces the
-old one, rebuilds speaker names, clears the summary and chapters (a summary is
-written again when meetings are summarized automatically), and rewrites the
-exported Markdown unless it was edited. The old transcript, with its summary
-and chapters, is kept in the meeting's `previous/` folder until the meeting
-expires; `meetings restore-transcript <id>` swaps the two back, and swapping
-again returns the newer one. `--cancel` stops a run under way. It is refused,
-with exit 1 and nothing changed, when the lab or Meetings is off (`disabled`),
-for an unknown id (`not-found`), while a meeting records, another run is under
-way, or Hex is writing the meeting's notes (`busy`), for a meeting that isn't
-finished (`meeting-not-finished`), once its audio is gone (`meeting-audio-gone`, see Keep audio
-in Meetings › Settings), for a language the model doesn't take
-(`invalid-value`) or a model that isn't installed (`not-installed`), and,
-for restore, when nothing was replaced (`no-previous-transcript`). There is no model
-override: another model would need a second copy in memory beside
-dictation's.
+`meetings retranscribe <id> [--language L]` (Labs › Transcribe meetings again,
+`labs.meeting_retranscribe`) transcribes a finished or failed meeting again
+from its saved WAV tracks, in language code `L` (such as `de` or `auto`, one
+the dictation model offers) or dictation's language, on the model dictation
+has loaded: it runs between dictations and never loads a second copy. It
+answers once the run is under way; the Meetings pane shows its progress and
+any failure. Nothing changes until it succeeds. The new transcript replaces
+the old one, rebuilds speaker names, clears the summary and chapters (a
+summary is written again when meetings are summarized automatically), and
+rewrites the exported Markdown unless it was edited. A meeting whose final
+transcription failed can run too, as its retry: the run publishes its first
+transcript, exports the Markdown, keeps its live chapters, and marks it
+finished. The old transcript, with its summary and chapters, is kept in the
+meeting's `previous/` folder until the meeting expires;
+`meetings restore-transcript <id>` swaps the two back, and swapping again
+returns the newer one. `--cancel` stops a run under way. It is refused, with
+exit 1 and nothing changed, when the lab or Meetings is off (`disabled`), for
+an unknown id (`not-found`), while a meeting records, another run is under
+way, or Hex is writing the meeting's notes (`busy`), for a meeting that is
+neither finished nor failed (`meeting-not-finished`), once its audio is gone
+(`meeting-audio-gone`, see Keep audio in Meetings › Settings), for a language
+the model doesn't take (`invalid-value`) or a model that isn't installed
+(`not-installed`), and, for restore, when nothing was replaced
+(`no-previous-transcript`). There is no model override: another model would
+need a second copy in memory beside dictation's.
 
 ## `hex dev call-window` (dev builds, macOS)
 
@@ -733,7 +736,8 @@ meeting-transcribing   deleting a meeting that is still transcribing
 meeting-notes          deleting a meeting while Hex writes its notes
 meeting-final-pending  deleting a meeting that is waiting for its final transcript
                        (Hex quit during it; the next launch finishes it)
-meeting-not-finished   `meeting-retranscribe` on a meeting without a finished transcript
+meeting-not-finished   `meeting-retranscribe` on a meeting neither finished nor failed,
+                       or `meeting-restore-transcript` on one not finished
 meeting-audio-gone     `meeting-retranscribe` on a meeting whose WAV tracks are gone
 no-previous-transcript `meeting-restore-transcript` with nothing replaced to restore
 not-running            `meeting-retranscribe-cancel` with no run for that meeting

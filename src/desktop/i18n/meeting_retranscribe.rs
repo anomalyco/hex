@@ -11,6 +11,7 @@ pub(super) const TRANSLATIONS: &[(&str, [&str; 6])] = &[
     ("Transcribe again…", ["Transkrybuj ponownie…", "重新转写…", "もう一度文字起こし…", "Erneut transkribieren …", "Volver a transcribir…", "Розпізнати знову…"]),
     ("Restore previous transcript", ["Przywróć poprzednią transkrypcję", "恢复之前的转写", "前の文字起こしに戻す", "Vorheriges Transkript wiederherstellen", "Restaurar la transcripción anterior", "Відновити попередній транскрипт"]),
     ("Replaces the transcript, summary, and chapters. The current transcript is kept as Previous.", ["Zastępuje transkrypcję, podsumowanie i rozdziały. Obecna transkrypcja zostaje zachowana jako poprzednia.", "将替换转写、摘要和章节。当前转写会保留为之前的版本。", "文字起こし、要約、チャプターを置き換えます。今の文字起こしは前のものとして残ります。", "Ersetzt Transkript, Zusammenfassung und Kapitel. Das aktuelle Transkript bleibt als vorheriges erhalten.", "Reemplaza la transcripción, el resumen y los capítulos. La transcripción actual se conserva como la anterior.", "Замінює транскрипт, підсумок і розділи. Поточний транскрипт зберігається як попередній."]),
+    ("Writes this meeting's first transcript from its saved audio. Its chapters are kept.", ["Tworzy pierwszą transkrypcję tego spotkania z zapisanego audio. Rozdziały zostają zachowane.", "根据保存的音频生成这场会议的第一份转写。章节会保留。", "保存済みの音声からこの会議の最初の文字起こしを作ります。チャプターはそのまま残ります。", "Erstellt aus der gespeicherten Audioaufnahme das erste Transkript dieses Meetings. Die Kapitel bleiben erhalten.", "Crea la primera transcripción de esta reunión a partir del audio guardado. Los capítulos se conservan.", "Створює перший транскрипт цієї зустрічі зі збереженого аудіо. Розділи зберігаються."]),
     ("Transcribing again… {}%", ["Ponowna transkrypcja… {}%", "正在重新转写… {}%", "もう一度文字起こし中… {}%", "Erneute Transkription … {} %", "Volviendo a transcribir… {} %", "Повторне розпізнавання… {}%"]),
     ("Meeting could not be transcribed again.", ["Nie udało się ponownie przetworzyć spotkania.", "无法重新转写会议。", "会議をもう一度文字起こしできませんでした。", "Das Meeting konnte nicht erneut transkribiert werden.", "No se pudo volver a transcribir la reunión.", "Не вдалося повторно розпізнати зустріч."]),
 ];
@@ -29,6 +30,10 @@ pub(super) const FRENCH: &[(&str, &str)] = &[
     (
         "Replaces the transcript, summary, and chapters. The current transcript is kept as Previous.",
         "Remplace la transcription, le résumé et les chapitres. La transcription actuelle est gardée comme précédente.",
+    ),
+    (
+        "Writes this meeting's first transcript from its saved audio. Its chapters are kept.",
+        "Crée la première transcription de cette réunion à partir de l'audio enregistré. Les chapitres sont conservés.",
     ),
     ("Transcribing again… {}%", "Nouvelle transcription… {} %"),
     (
@@ -51,6 +56,10 @@ pub(super) const PORTUGUESE: &[(&str, &str)] = &[
     (
         "Replaces the transcript, summary, and chapters. The current transcript is kept as Previous.",
         "Substitui a transcrição, o resumo e os capítulos. A transcrição atual fica guardada como anterior.",
+    ),
+    (
+        "Writes this meeting's first transcript from its saved audio. Its chapters are kept.",
+        "Cria a primeira transcrição desta reunião a partir do áudio salvo. Os capítulos são mantidos.",
     ),
     ("Transcribing again… {}%", "Transcrevendo de novo… {}%"),
     (
@@ -77,6 +86,10 @@ pub(super) const RUSSIAN: &[(&str, &str)] = &[
         "Replaces the transcript, summary, and chapters. The current transcript is kept as Previous.",
         "Заменяет расшифровку, сводку и главы. Текущая расшифровка сохраняется как предыдущая.",
     ),
+    (
+        "Writes this meeting's first transcript from its saved audio. Its chapters are kept.",
+        "Создаёт первую расшифровку этой встречи из сохранённого аудио. Главы сохраняются.",
+    ),
     ("Transcribing again… {}%", "Повторное распознавание… {}%"),
     (
         "Meeting could not be transcribed again.",
@@ -95,6 +108,10 @@ pub(super) const HUNGARIAN: &[(&str, &str)] = &[
     (
         "Replaces the transcript, summary, and chapters. The current transcript is kept as Previous.",
         "Lecseréli az átiratot, az összefoglalót és a fejezeteket. A jelenlegi átirat előzőként megmarad.",
+    ),
+    (
+        "Writes this meeting's first transcript from its saved audio. Its chapters are kept.",
+        "A mentett hangból elkészíti a megbeszélés első átiratát. A fejezetek megmaradnak.",
     ),
     ("Transcribing again… {}%", "Újbóli átírás… {}%"),
     (
@@ -117,6 +134,10 @@ pub(super) const TURKISH: &[(&str, &str)] = &[
     (
         "Replaces the transcript, summary, and chapters. The current transcript is kept as Previous.",
         "Dökümü, özeti ve bölümleri değiştirir. Geçerli döküm önceki olarak saklanır.",
+    ),
+    (
+        "Writes this meeting's first transcript from its saved audio. Its chapters are kept.",
+        "Bu toplantının ilk dökümünü kayıtlı sesten oluşturur. Bölümler korunur.",
     ),
     ("Transcribing again… {}%", "Yeniden yazıya dökülüyor… %{}"),
     (

@@ -929,25 +929,44 @@ fn transcribe(
     // Transcription takes a while; the headings use a rename made meanwhile.
     keep_rename(directory, manifest);
     publish_transcript_files(directory, manifest, &transcript)?;
+    export_final_markdown(manifest, &transcript);
+    let _ = fs::remove_file(directory.join(FINAL_PENDING_FILE));
+    Ok(())
+}
 
-    match transcript::export_markdown(
+/// Writes the exported Markdown copy of a newly finished transcript to the
+/// meeting output folder, recording where it went or why it could not.
+fn export_final_markdown(manifest: &mut MeetingManifest, entries: &[TranscriptEntry]) {
+    export_final_markdown_to(
         &crate::app_settings::meeting_output_folder(),
         manifest,
-        &transcript,
+        entries,
+    );
+}
+
+/// [`export_final_markdown`] into `folder`.
+fn export_final_markdown_to(
+    folder: &Path,
+    manifest: &mut MeetingManifest,
+    entries: &[TranscriptEntry],
+) {
+    match transcript::export_markdown(
+        folder,
+        manifest,
+        entries,
         crate::app_settings::meeting_notes_file(),
     ) {
         Ok(path) => {
             tracing::info!(path = %path.display(), "published meeting transcript");
             manifest.export_sha256 = file_sha256(&path);
             manifest.export_path = Some(path);
+            manifest.export_error = None;
         }
         Err(error) => {
             tracing::warn!(error = %format!("{error:#}"), "could not publish meeting Markdown");
             manifest.export_error = Some(format!("{error:#}"));
         }
     }
-    let _ = fs::remove_file(directory.join(FINAL_PENDING_FILE));
-    Ok(())
 }
 
 /// Replaces `transcript.ndjson` and `transcript.md` atomically: both

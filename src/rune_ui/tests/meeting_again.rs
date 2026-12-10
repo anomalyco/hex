@@ -153,3 +153,43 @@ fn a_kept_transcript_can_be_restored() {
         ))]
     );
 }
+
+#[test]
+fn a_failed_meeting_with_its_audio_offers_transcribe_again_as_a_retry() {
+    let mut rt = window(true, None);
+    let failed = rt
+        .state
+        .meetings
+        .meetings
+        .iter_mut()
+        .find(|meeting| meeting.id == "preview-failed")
+        .unwrap();
+    failed.has_saved_audio = true;
+    failed.has_previous = true;
+    rt.state.meetings.selected = Some("preview-failed".into());
+    rt.invalidate();
+    settle(&mut rt);
+    tap(&mut rt, "meeting-more");
+    let labels = menu_labels(&rt);
+    assert!(labels.iter().any(|label| label == "Transcribe again…"));
+    assert!(
+        !labels
+            .iter()
+            .any(|label| label == "Restore previous transcript"),
+        "only a finished meeting restores"
+    );
+    let item = menu_item(&rt, "meeting-actions", "Transcribe again…");
+    tap(&mut rt, &item);
+    let shown = texts(&rt);
+    assert!(
+        shown
+            .iter()
+            .any(|text| text.starts_with("Writes this meeting's first transcript")),
+        "a failed meeting has no transcript to replace"
+    );
+    assert!(
+        !shown
+            .iter()
+            .any(|text| text.starts_with("Replaces the transcript"))
+    );
+}
