@@ -145,6 +145,8 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private val spaceGesture = SpaceGesture(KeyboardMetrics.CURSOR_START * density, KeyboardMetrics.CURSOR_STEP * density, slop.toFloat())
     private var cursorSlide: CursorSlide? = null
     private var spacePoint: KeyPoint? = null
+    /** Labs › Keyboard › Hold space to dictate: the space bar's hold started a dictation, which it finishes on lifting. */
+    private var talkingSpace = false
     // The page the keys show; a change of shift alone relabels them in place, so a held shift key
     // stays mounted and its own finger-up ends a chord.
     private var current: KeyboardPage? = null
@@ -152,13 +154,17 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
     private var shiftIcon: ImageView? = null
     // The Labs letter-symbol setting the keys were drawn with, so a change draws them when next shown.
     private var letterSymbolsDrawn = false
-    /** The space bar held still: the dictation-language menu, or with Labs › Keyboard › Hold space to move the cursor
-     * a trackpad, with a click to say so (the menu's long click had one too); TalkBack's long click still opens the menu. */
+    /** The space bar held still, which Labs › Keyboard › Hold space decides ([HoldSpace]): the dictation-language menu,
+     * the trackpad (with a click to say so), or a dictation that goes on while the key is held. */
     private val holdSpace = Runnable {
         // Not while the emoji search is open: its keys type into the search, and a hold there is a space.
         if (!spaceKey.isPressed || !spaceGesture.still || searching) return@Runnable
-        if (ime.feedback.spaceHoldCursor) { spaceGesture.hold(); tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent) }
-        else { spaceKey.isPressed = false; spaceKey.performLongClick() }
+        when (ime.feedback.holdSpace.hold) {
+            HoldSpace.Hold.LanguageList -> { spaceKey.isPressed = false; spaceKey.performLongClick() }
+            HoldSpace.Hold.Trackpad -> { spaceGesture.hold(); tap(context, ime.feedback.haptics, Tap.Press, ime.feedback.vibrationPercent) }
+            // As the Hex key held: the key leaves the rollover, so other keys type around it, and it types no space.
+            HoldSpace.Hold.Dictation -> if (ime.beginSpeech()) { talkingSpace = true; roll.up(spaceKey); clearCallout() }
+        }
     }
     private val deleteGesture = DeleteGesture(KeyboardMetrics.DELETE_START * density, KeyboardMetrics.DELETE_STEP * density,
         KeyboardMetrics.DELETE_CANCEL * density, slop.toFloat())
@@ -241,7 +247,12 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         }
         spaceKey.sound = AudioManager.FX_KEYPRESS_SPACEBAR
         spaceKey.label?.setTextColor(quiet)
-        spaceKey.setOnLongClickListener { host.openLanguageMenu(); true }
+        // TalkBack's long click is one action, not a hold, so it follows the choice: dictate on and off while Hold space
+        // is Dictate (as the Hex key's tap does), and the language list otherwise.
+        spaceKey.setOnLongClickListener {
+            if (ime.feedback.holdSpace.hold == HoldSpace.Hold.Dictation) ime.toggleSpeech() else host.openLanguageMenu()
+            true
+        }
         // A press that leaves the key still types its space on lifting: a quick tap that drifts must
         // never lose it. Only a slide that moved the cursor, the long press's menu, or a hold (Labs), types none.
         var spacePointer = MotionEvent.INVALID_POINTER_ID
@@ -250,10 +261,12 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
             val pressed = v.isPressed
             val slid = cursorSlide != null || spaceGesture.held
             v.isPressed = false
+            cursorSlide = null
+            // A hold that dictated types no space: lifting finishes the dictation, as the Hex key's lift does.
+            if (talkingSpace) { talkingSpace = false; ime.finishSpeech(); return }
             val typed = pressed && (searching || spaceGesture.up())
             if (typed) v.performClick()
             if (typed && !slid) spaceKey.typedOnLift()
-            cursorSlide = null
         }
         spaceKey.setOnTouchListener { v, e ->
             when (e.actionMasked) {
@@ -274,7 +287,7 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                 }
                 MotionEvent.ACTION_MOVE -> {
                     val idx = e.findPointerIndex(spacePointer)
-                    if (v.isPressed && idx >= 0) {
+                    if (v.isPressed && idx >= 0 && !talkingSpace) {
                         val characters = spaceGesture.move(e.getX(idx), e.getY(idx), e.eventTime)
                         if (!spaceGesture.still) removeCallbacks(holdSpace)
                         // After a hold the trackpad starts at the first whole character, not on a drift under one.
@@ -299,6 +312,11 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
                 MotionEvent.ACTION_CANCEL -> {
                     spacePointer = MotionEvent.INVALID_POINTER_ID
                     roll.up(v); removeCallbacks(holdSpace); v.isPressed = false; cursorSlide = null
+                    if (talkingSpace) {
+                        // As the Hex key's: the keyboard going away under the finger finishes, a cancel with it up discards.
+                        talkingSpace = false
+                        if (DictationField.cancelledHoldFinishes(ime.isInputViewShown && isShown)) ime.finishSpeech() else ime.cancelSpeech()
+                    }
                 }
             }
             true
@@ -1227,7 +1245,9 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         val label = if (next.translate) context.getString(R.string.keyboard_space_translate, DictationLanguage.Spanish.label)
             else next.spoken.label
         spaceKey.contentDescription = context.getString(R.string.keyboard_space)
-        spaceKey.longClickLabel = context.getString(R.string.keyboard_space_language_action, label)
+        // What TalkBack's long click does, which follows Labs › Keyboard › Hold space: dictate on and off, or the list.
+        spaceKey.longClickLabel = if (ime.feedback.holdSpace.hold == HoldSpace.Hold.Dictation)
+            context.getString(R.string.keyboard_space_dictate_action) else context.getString(R.string.keyboard_space_language_action, label)
         spaceKey.label?.text = label
         spaceKey.labelSize = if (next.translate) 12f else 14f
         spaceKey.requestLayout() // A longer language name is fitted to the bar again.
@@ -1250,8 +1270,9 @@ internal class KeyPlaneView(context: Context, private val ime: HexKeyboard, priv
         clearPressed(rows)
         clearPressed(bottom)
         clearPressed(emojiBottom)
-        // As the Hex key's: a dictation a held comma started goes on, and ✓ finishes it.
+        // As the Hex key's: a dictation a held comma or held space started goes on, and ✓ finishes it.
         talkingKey?.isPressed = false; talkingKey = null
+        talkingSpace = false
         deleting = false
         deleteKey?.isPressed = false
         ime.engine.cancelShift()

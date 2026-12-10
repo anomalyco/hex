@@ -215,8 +215,15 @@
     <string name="smart_quotes_detail">Types ’ ‘ “ ” for \' and \"</string>
     <string name="swipe_delete_letters">Delete swiped words letter by letter</string>
     <string name="swipe_delete_letters_detail">Delete after a swipe removes one letter, not the word</string>
-    <string name="space_hold_cursor">Hold space to move the cursor</string>
-    <string name="space_hold_cursor_detail">Hold the space bar, then slide to move the cursor. Change language from the Hex menu</string>
+    <!-- Labs › Keyboard › Hold space: one choice for what a still hold of the space bar does. -->
+    <string name="hold_space">Hold space</string>
+    <string name="hold_space_detail">What holding the space bar still does, then slide to move the cursor as before</string>
+    <string name="hold_space_languages">Change language</string>
+    <string name="hold_space_languages_detail">The dictation language list opens as you hold, as before</string>
+    <string name="hold_space_cursor_choice">Move the cursor</string>
+    <string name="hold_space_cursor_detail_choice">The key is a trackpad while you hold it. Change language from the Hex menu</string>
+    <string name="hold_space_dictation">Dictate</string>
+    <string name="hold_space_dictation_detail">Hex listens while you hold the key and writes when you lift</string>
     <string name="hold_delay">Hold delay</string>
     <string name="hold_delay_detail">How long to hold a key before its accents and symbols, or the space bar’s hold, kick in</string>
     <string name="hold_delay_very_short">Very short</string>

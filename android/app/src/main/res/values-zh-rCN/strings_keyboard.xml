@@ -33,6 +33,7 @@
     <string name="keyboard_more_characters">显示更多字符</string>
     <string name="keyboard_type_held">输入 %1$s</string>
     <string name="keyboard_space_language_action">听写语言，%1$s</string>
+    <string name="keyboard_space_dictate_action">听写</string>
     <string name="keyboard_transcribing">正在转录</string>
     <string name="keyboard_recording">正在录音</string>
     <string name="keyboard_keep">保留 %1$s</string>
