@@ -36,6 +36,9 @@ pub(super) fn shortcuts(settings: &AppSettings) -> (LinuxHotkey, HotkeyOptions) 
         // saved, it registers nothing.
         model_switch: settings.active_model_switch_hotkey().map(LinuxHotkey::from),
         meeting: settings.active_meeting_hotkey().map(LinuxHotkey::from),
+        // Labs › Compositor shortcuts, off by default: off, Wayland binds
+        // through the shortcuts portal only.
+        compositor_shortcuts: crate::labs::Feature::CompositorShortcuts.saved_on(settings),
         capture: settings
             .capture
             .enabled

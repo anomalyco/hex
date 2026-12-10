@@ -112,6 +112,10 @@ pub struct LabsSettings {
     /// Provisional words in the focused text field as a Wayland input-method
     /// preedit, with the final text committed there (Linux Wayland).
     pub live_typing: bool,
+    /// On Wayland, shortcuts bind through the compositor's `xx-hotkey-v1`
+    /// protocol where it offers it, else the shortcuts portal (Linux; Labs ›
+    /// Compositor shortcuts).
+    pub compositor_shortcuts: bool,
     /// The mode's OpenCode rewrite reads the text around the cursor as
     /// context (macOS); password fields are never read.
     pub cursor_context: bool,
@@ -641,6 +645,7 @@ impl Default for LabsSettings {
             live_text: false,
             faster_live_text: false,
             live_typing: false,
+            compositor_shortcuts: false,
             cursor_context: false,
             mouse_shortcuts: false,
             cancel_any_mode: false,

@@ -861,6 +861,12 @@ fn rows(ui: &Ui) -> Vec<Row> {
         rows.push(row(Feature::StandaloneSpecialKeys, Some(&KEYBOARD)));
         // Linux's shortcut machine reads it with the listener's options.
         rows.push(row(Feature::TapOrHold, Some(&KEYBOARD)));
+        // Only where the compositor offers `xx-hotkey-v1`, or while it is on.
+        if ui.platform.wayland
+            && (ui.platform.compositor_hotkeys || settings.labs.compositor_shortcuts)
+        {
+            rows.push(row(Feature::CompositorShortcuts, Some(&KEYBOARD)));
+        }
         rows.push(row(Feature::GnomeClipboardRestore, None));
         rows.push(row(Feature::TypedText, Some(&KEYBOARD)));
         rows.push(row(Feature::GnomeMeetingCapsules, None));

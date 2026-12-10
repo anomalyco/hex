@@ -24,6 +24,7 @@ mod cleanup;
 mod clipboard_phrase;
 mod clock;
 mod cohere_v2;
+mod compositor_shortcuts;
 mod confirm_cancel;
 mod dictation_menu;
 mod dictation_mic;
@@ -488,6 +489,7 @@ pub(super) fn all_translations() -> impl Iterator<Item = &'static (&'static str,
         .chain(vocabulary_spellings::TRANSLATIONS)
         .chain(sound_alike_vocabulary::TRANSLATIONS)
         .chain(shortcut_picks_mode::TRANSLATIONS)
+        .chain(compositor_shortcuts::TRANSLATIONS)
         .chain(history_actions::TRANSLATIONS)
         .chain(start_in_menu_bar::TRANSLATIONS)
         .chain(speaker_diarization::TRANSLATIONS)

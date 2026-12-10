@@ -27,6 +27,8 @@ pub(crate) mod activity;
 #[path = "input/shortcut.rs"]
 mod shortcut;
 use self::shortcut::Shortcut;
+#[path = "input/compositor_hotkeys.rs"]
+mod compositor_hotkeys;
 #[path = "input/keys.rs"]
 mod keys;
 #[path = "input/route.rs"]
@@ -341,6 +343,8 @@ pub(crate) struct HotkeyOptions {
     pub(crate) model_switch: Option<LinuxHotkey>,
     /// Labs › Meeting shortcut, while Meetings and the lab are on and bound.
     pub(crate) meeting: Option<LinuxHotkey>,
+    /// Labs › Compositor shortcuts: Wayland binds through `xx-hotkey-v1`.
+    pub(crate) compositor_shortcuts: bool,
     /// Annotate's one key, while Annotate is on: tap to start and stop,
     /// hold to draw.
     pub(crate) capture: Option<LinuxHotkey>,
@@ -1226,6 +1230,10 @@ impl Backend {
         binding: LinuxHotkey,
         options: HotkeyOptions,
     ) -> Result<()> {
+        // Labs › Compositor shortcuts: the compositor binds the exact keys.
+        if options.compositor_shortcuts && compositor_hotkeys::offered() {
+            return self.run_compositor_hotkeys(dispatcher, binding, options);
+        }
         let portal = match crate::linux::portal::Portal::connect(&self.stop)? {
             Some(portal) => portal,
             None => {
@@ -1277,35 +1285,7 @@ impl Backend {
         binding: LinuxHotkey,
         options: HotkeyOptions,
     ) -> Result<()> {
-        let requested = [
-            Some((Shortcut::Dictation, &binding)),
-            options
-                .paste_last
-                .as_ref()
-                .map(|key| (Shortcut::PasteLast, key)),
-            options.capture.as_ref().map(|key| (Shortcut::Capture, key)),
-            options
-                .raw_dictation
-                .as_ref()
-                .map(|key| (Shortcut::RawDictation, key)),
-            options
-                .typed_text
-                .as_ref()
-                .map(|key| (Shortcut::TypedText, key)),
-            options
-                .terminal_paste
-                .as_ref()
-                .map(|key| (Shortcut::TerminalPaste, key)),
-            options
-                .second_dictation
-                .as_ref()
-                .map(|key| (Shortcut::SecondDictation, key)),
-            options
-                .model_switch
-                .as_ref()
-                .map(|key| (Shortcut::ModelSwitch, key)),
-            options.meeting.as_ref().map(|key| (Shortcut::Meeting, key)),
-        ];
+        let requested = Shortcut::requested(&binding, &options);
         let desktop_assigns = crate::linux::portal::desktop_assigns_triggers();
         let mut shortcuts = Vec::new();
         let mut ids: [Option<String>; Shortcut::ALL.len()] = Default::default();
